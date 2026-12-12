@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+id = "svp-irom-candidate"
+system = "md"
+kind = "bios"
+bytes = 2048
+sha1 = "0b951ea9c6094b3c34e4f0b64d031c75c237564f"
+sha256 = "772dfb1896b490a406215aba4f83659f96281af95324db99130a05caebba2128"
+crc32 = "2421ec7e"
+source = "Owner-supplied observed candidate image (provenance unknown)"
+reference = "https://github.com/jdesiloniz/svpdev/wiki/Internal-ROM"
+notes = "SHA-1 matches the published hardware recovery. All four vector words match the final documented vector list. See docs/specs/md/svp.md for boot trace results."

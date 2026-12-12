@@ -1,0 +1,723 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::fmt::Write as _;
+use top_platform_sdl::{key_label, ui_key_for_usage};
+use top_runtime::{
+    Command,
+    input::{self, Control, Layout},
+};
+use top_ui::{
+    Modifiers,
+    settings::{BindingEdit, BindingTarget, ControlsPage, HotkeyRow},
+    shell::{Hotkey, KeyboardShortcut},
+};
+
+use super::Desktop;
+use crate::library;
+
+const SYSTEMS: &[&str] = &["Mega Drive", "Master System", "Game Gear", "Neo Geo CD"];
+
+pub(super) const fn input_layout(family: top_content::Family) -> Layout {
+    match family {
+        top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
+        top_content::Family::MasterSystem
+        | top_content::Family::Sg1000
+        | top_content::Family::Sc3000 => Layout::MasterSystem,
+        top_content::Family::GameGear => Layout::GameGear,
+        top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
+    }
+}
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// A pad drives the window with no game, and whenever the UI owns the
+    /// input: a dialog or the settings over the game, an open menu, the
+    /// slot picker or a focused text field (Q97).
+    pub(super) fn pad_drives_ui(&self) -> bool {
+        self.game.is_none() || self.ui_owns_input()
+    }
+
+    pub(super) fn sc_capture(&self) -> Option<bool> {
+        self.game
+            .as_ref()
+            .filter(|game| game.family == top_content::Family::Sc3000 || self.md_keyboard())
+            .map(|game| game.sc_capture)
+    }
+
+    pub(super) fn set_sc_capture(&mut self, enabled: bool) {
+        if let Some(game) = &mut self.game {
+            game.sc_capture = enabled;
+        }
+    }
+
+    pub(super) fn md_keyboard(&self) -> bool {
+        self.game.as_ref().is_some_and(|game| {
+            let status = game.core.runtime.status();
+            matches!(
+                game.family,
+                top_content::Family::MegaDrive | top_content::Family::S32x
+            ) && [status.port_one_device, status.port_two_device]
+                .into_iter()
+                .flatten()
+                .any(top_session::md_keyboard_device)
+        })
+    }
+
+    pub(super) fn md_mouse(&self) -> bool {
+        self.game.as_ref().is_some_and(|game| {
+            let status = game.core.runtime.status();
+            matches!(
+                game.family,
+                top_content::Family::MegaDrive | top_content::Family::S32x
+            ) && [status.port_one_device, status.port_two_device]
+                .into_iter()
+                .any(|device| {
+                    matches!(
+                        device,
+                        Some(top_session::MD_SEGA_MOUSE | top_session::MD_MEGA_MOUSE)
+                    )
+                })
+        })
+    }
+
+    pub(super) fn mega_mouse_start_available(&self) -> bool {
+        self.game.as_ref().is_some_and(|game| {
+            let status = game.core.runtime.status();
+            [status.port_one_device, status.port_two_device]
+                .contains(&Some(top_session::MD_MEGA_MOUSE))
+        }) && !self
+            .live_bindings()
+            .iter()
+            .any(|binding| binding.control == Control::Key(0x28))
+    }
+
+    /// The UI holds the keyboard and the pad, so neither reaches the game.
+    pub(super) fn ui_owns_input(&self) -> bool {
+        self.settings_window.is_open()
+            || self.vdp_viewers.editing_palette()
+            || self.import.is_some()
+            || self.dialog.is_some()
+            || self.disc_prompt.is_some()
+            || self.link_prompt.is_some()
+            || self.link_picker.is_some()
+            || self.xband_prompt.is_some()
+            || self.shell.owns_input(&self.bridge)
+    }
+
+    /// A binding row waits for the next key or controller button: give it
+    /// the first one pressed. Returns whether one was.
+    pub(super) fn take_capture(&mut self, pressed: &[Control]) -> bool {
+        if self.settings_window.capturing_rewind_controller() {
+            return self.capture_rewind_controller(pressed);
+        }
+        match (self.settings_window.capturing(), pressed.first()) {
+            (Some(target), Some(&control)) => {
+                self.capture(target, control);
+                true
+            }
+            _ => false,
+        }
+    }
+    /// The hotkey this key also triggers, by the shell's table.
+    fn hotkey(&self, usage: u16) -> Option<&'static str> {
+        let key = ui_key_for_usage(usage)?;
+        self.shell
+            .hotkeys
+            .action(KeyboardShortcut::new(Modifiers::NONE, key))
+            .map(Hotkey::title)
+    }
+
+    pub(super) fn game_family(&self, key: &str) -> Option<top_content::Family> {
+        if crate::launch::ngcd::game_key(key) {
+            return None;
+        }
+        self.game
+            .as_ref()
+            .filter(|game| game.key == key)
+            .map(|game| game.family)
+            .or_else(|| {
+                self.cartridge_page
+                    .as_ref()
+                    .filter(|(candidate, ..)| candidate == key)
+                    .and_then(|(_, _, _, family)| *family)
+            })
+    }
+
+    pub(super) fn selected_layout(&self) -> Layout {
+        self.settings_window
+            .game()
+            .map_or(self.controls_layout, |key| {
+                if crate::launch::ngcd::game_key(key) {
+                    Layout::NeoGeoCd
+                } else {
+                    self.game_family(key)
+                        .map_or(Layout::MegaDrive, input_layout)
+                }
+            })
+    }
+
+    /// The bindings a game runs with: the global layer and its overrides.
+    pub(super) fn binding_layer(&self, layout: Layout, game: Option<&str>) -> Vec<input::Binding> {
+        let config = &self.config.settings;
+        input::effective(
+            config.bindings(layout),
+            game.and_then(|key| config.game_bindings(layout).get(key))
+                .map_or(&[], Vec::as_slice),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn game_bindings(&self, game: &str) -> Vec<input::Binding> {
+        self.binding_layer(
+            self.game_family(game)
+                .map_or(Layout::MegaDrive, input_layout),
+            Some(game),
+        )
+    }
+
+    fn port_setting(&self, game: Option<&str>, option: &str) -> Option<&str> {
+        let config = &self.config.settings;
+        game.and_then(|game| config.game_options.get(game))
+            .and_then(|options| options.get(option))
+            .or_else(|| config.options.get(option))
+            .map(String::as_str)
+    }
+
+    /// Whether a port has a 6-button pad, for this game or globally.
+    fn six_button(&self, game: Option<&str>, option: &str) -> bool {
+        self.port_setting(game, option) == Some("6")
+    }
+
+    pub(super) fn pbc_md_pad(&self, game: Option<&str>) -> Option<bool> {
+        let key = game?;
+        let config = &self.config.settings;
+        (crate::launch::system_choice(config, key) == Some(top_content::PBC_KEY)).then(|| {
+            crate::launch::pbc_option(config, key, top_session::PbcLaunch::PAD) == Some("md3")
+        })
+    }
+
+    pub(super) fn input_board(&self, game: Option<&str>) -> Option<top_session::SmsBoard> {
+        self.game
+            .as_ref()
+            .filter(|r| game == Some(r.key.as_str()))
+            .and_then(|r| r.board.sms_profile)
+            .or_else(|| {
+                self.cartridge_page
+                    .as_ref()
+                    .filter(|(k, ..)| Some(k.as_str()) == game)
+                    .and(self.cartridge_sms_board)
+            })
+    }
+
+    pub(super) fn controls_page(&self) -> ControlsPage {
+        let game = self.settings_window.game();
+        let layout = self.selected_layout();
+        let bindings = game.map(|game| self.binding_layer(layout, Some(game)));
+        let global = self.config.settings.bindings(layout);
+        let stored = game
+            .and_then(|game| self.config.settings.game_bindings(layout).get(game))
+            .map_or(&[][..], Vec::as_slice);
+        let hotkey = |usage| self.hotkey(usage);
+        let running_board = self.input_board(game);
+        let mut page = ControlsPage {
+            catalog: self.device_catalog(),
+            layouts: game.is_none().then_some((SYSTEMS, layout as usize)),
+            options: if layout == Layout::MasterSystem {
+                use top_host_api::OptionSet;
+                top_session::SmsSettings::new(
+                    game.and(running_board)
+                        .unwrap_or(top_session::SmsBoard::Sms2ExportNtsc),
+                )
+                .schema()
+                .iter()
+                .filter(|option| {
+                    matches!(
+                        option.key.as_str(),
+                        top_session::SMS_3D_KEY
+                            | top_session::SMS_GLASSES_KEY
+                            | top_session::SMS_SWAP_EYES_KEY
+                            | top_session::SMS_ANAGLYPH_COLOUR_KEY
+                    ) || top_session::SMS_PORT_KEYS.contains(&option.key.as_str())
+                })
+                .cloned()
+                .collect()
+            } else {
+                Vec::new()
+            },
+            ports: library::bindings_page(
+                &library::BindingsView {
+                    bindings: bindings.as_deref().unwrap_or(global),
+                    global: bindings.is_some().then_some(global),
+                    stored,
+                    pbc_md_pad: self.pbc_md_pad(game),
+                    sms_reset: game.is_none_or(|key| {
+                        matches!(
+                            crate::launch::system_choice(&self.config.settings, key),
+                            None | Some("auto" | "sms" | "sms1-export-ntsc" | "sms1-export-pal")
+                        )
+                    }),
+                    six_button: library::PORTS.map(|(_, _, option)| self.six_button(game, option)),
+                    key: &key_label,
+                    hotkey: &hotkey,
+                },
+                layout,
+            ),
+        };
+        let ea_occupies_ports = self
+            .game
+            .as_ref()
+            .filter(|running| game.is_none_or(|key| key == running.key))
+            .map_or_else(
+                || self.port_setting(game, "md_pad_2") == Some("ea-tap"),
+                |running| {
+                    running.core.runtime.status().port_two_device == Some(top_session::MD_EA_TAP)
+                        || (game.is_none() && self.port_setting(None, "md_pad_2") == Some("ea-tap"))
+                },
+            );
+        for (port, section) in page.ports.iter_mut().enumerate().take(2) {
+            if let Some(profile) = self.port_pad_profile(layout, game, port) {
+                let converter_pause = (profile == input::Profile::SmsPad && port == 0)
+                    .then(|| section.rows.pop())
+                    .flatten();
+                section.rows = self.profile_section(profile, port, game).rows;
+                section.rows.extend(converter_pause);
+            } else if section
+                .device
+                .as_deref()
+                .and_then(|key| self.port_setting(game, key))
+                .is_some_and(|device| !matches!(device, "3" | "pad"))
+            {
+                section.rows.clear();
+            }
+            if port == 0 && layout == Layout::MegaDrive && ea_occupies_ports {
+                section.title = "Port 1 (used by EA 4 Way Play)".into();
+                section.device = None;
+                section.rows.clear();
+            }
+        }
+        page
+    }
+
+    fn port_pad_profile(
+        &self,
+        layout: Layout,
+        game: Option<&str>,
+        port: usize,
+    ) -> Option<input::Profile> {
+        if port < 2 && self.pbc_md_pad(game) == Some(false) {
+            return Some(input::Profile::SmsPad);
+        }
+        if layout == Layout::MegaDrive
+            && self.port_setting(game, top_session::PAD_KEYS.get(port)?) == Some("6")
+            && self.pbc_md_pad(game).is_none()
+        {
+            return Some(input::Profile::Md6);
+        }
+        if layout == Layout::MasterSystem
+            && port < 2
+            && game.and_then(|g| self.game_family(g)).is_some_and(|f| {
+                matches!(f, top_content::Family::Sg1000 | top_content::Family::Sc3000)
+            })
+        {
+            return Some(input::Profile::SgPad);
+        }
+        None
+    }
+
+    /// The bindings a hotkey competes with: the running game's, with its
+    /// overrides, or the global layer.
+    pub(super) fn live_bindings(&self) -> Vec<input::Binding> {
+        let base = self.base_bindings();
+        let Some(game) = &self.game else { return base };
+        let status = game.core.runtime.status();
+        let discrete = matches!(
+            game.family,
+            top_content::Family::Sg1000 | top_content::Family::Sc3000
+        );
+        let profiles = [status.port_one_device, status.port_two_device].map(|device| {
+            if game.is_pbc() && device.is_none() {
+                Some(input::Profile::SmsPad)
+            } else {
+                input::Profile::attached(game.input_layout(), device, discrete)
+            }
+        });
+        if !profiles.iter().flatten().any(|p| {
+            matches!(p, input::Profile::Md6 | input::Profile::SgPad)
+                || (game.linked && *p == input::Profile::GgPad)
+                || (game.is_pbc() && *p == input::Profile::SmsPad)
+        }) {
+            return base;
+        }
+        super::input_profiles::bindings(&self.config.settings, &game.key)
+            .active_pads(&base, profiles)
+    }
+
+    fn base_bindings(&self) -> Vec<input::Binding> {
+        let game = self.game.as_ref().map(|game| game.key.as_str());
+        library::launch_bindings(
+            self.binding_layer(self.live_layout(), game),
+            self.game.as_ref().is_some_and(|game| game.linked),
+        )
+    }
+
+    pub(super) fn live_layout(&self) -> Layout {
+        self.game
+            .as_ref()
+            .map_or(self.controls_layout, super::Running::input_layout)
+    }
+
+    pub(super) fn hotkey_rows(&self) -> Vec<HotkeyRow> {
+        let bindings = self.live_bindings();
+        library::hotkey_rows(&self.shell.hotkeys, &|key| {
+            bindings.iter().find_map(|binding| match binding.control {
+                Control::Key(usage) if ui_key_for_usage(usage) == Some(key) => Some(
+                    library::row_name(self.live_layout(), binding.port, binding.button),
+                ),
+                _ => None,
+            })
+        })
+    }
+
+    /// The key or button pressed for a binding row: bind it, clear the
+    /// row (Delete), or cancel (Escape). Tab is refused, as for hotkeys
+    /// (Q74). In a game's settings the change becomes that game's override.
+    pub(super) fn capture(&mut self, target: BindingTarget, control: Control) {
+        if target.port == top_ui::settings::PROFILE_BINDINGS {
+            self.capture_profile(target.row, control);
+            return;
+        }
+        let layout = self.selected_layout();
+        if let Some(profile) = self
+            .port_pad_profile(layout, self.settings_window.game(), target.port)
+            .filter(|p| target.row < p.actions().len())
+        {
+            self.capture_device(profile, target.port, target.row, control);
+        } else {
+            self.capture_pad(
+                layout,
+                target,
+                control,
+                self.pbc_md_pad(self.settings_window.game()),
+            );
+        }
+    }
+
+    pub(super) fn capture_pad(
+        &mut self,
+        layout: Layout,
+        target: BindingTarget,
+        control: Control,
+        pbc_md_pad: Option<bool>,
+    ) {
+        let Some((port, title, rows)) = library::control_section(layout, target.port, pbc_md_pad)
+        else {
+            self.settings_window.finish_capture("Nothing changed.");
+            return;
+        };
+        let Some(&(button, action)) = rows.get(target.row) else {
+            self.settings_window.finish_capture("Nothing changed.");
+            return;
+        };
+        let row = if layout == Layout::MegaDrive && pbc_md_pad.is_some() {
+            if button == input::Button::Select {
+                action.into()
+            } else {
+                format!("{action} on {}", title.to_lowercase())
+            }
+        } else {
+            library::row_name(layout, port, button)
+        };
+        let game = self.settings_window.game().map(str::to_owned);
+        let mut bindings = self.binding_layer(layout, game.as_deref());
+        let outcome = match control {
+            Control::Key(0x29) => format!("Cancelled. {} is unchanged.", capitalised(&row)),
+            Control::Key(0x2b) => format!(
+                "Tab moves between controls, so it cannot be bound. {} is unchanged.",
+                capitalised(&row)
+            ),
+            Control::Key(0x4c) => {
+                input::clear_row(&mut bindings, port, button);
+                format!("{} is now unbound.", capitalised(&row))
+            }
+            control => {
+                let name = library::control_label(control, &key_label);
+                let assigned = input::assign(&mut bindings, control, port, button);
+                let mut outcome = format!("{name} now presses {row}.");
+                for (port, button) in assigned.displaced {
+                    let _ = write!(
+                        outcome,
+                        " It no longer presses {}.",
+                        library::row_name(layout, port, button)
+                    );
+                }
+                if let Control::Key(usage) = control
+                    && let Some(action) = self.hotkey(usage)
+                {
+                    let _ = write!(outcome, " It is also the {action} hotkey.");
+                }
+                outcome
+            }
+        };
+        if !matches!(control, Control::Key(0x29 | 0x2b)) {
+            self.store_layout_bindings(layout, game.as_deref(), bindings);
+        }
+        self.settings_window.finish_capture(outcome);
+    }
+
+    /// Store a layer: the global bindings, or a game's as overrides of them.
+    /// A change that leaves the layer as stored writes nothing.
+    #[cfg(test)]
+    pub(super) fn store_bindings(&mut self, game: Option<&str>, bindings: Vec<input::Binding>) {
+        self.store_layout_bindings(self.selected_layout(), game, bindings);
+    }
+
+    pub(super) fn store_layout_bindings(
+        &mut self,
+        layout: Layout,
+        game: Option<&str>,
+        bindings: Vec<input::Binding>,
+    ) {
+        let config = &mut self.config.settings;
+        match game {
+            None if config.bindings(layout) == bindings => return,
+            None => *config.bindings_mut(layout) = bindings,
+            Some(game) => {
+                let previous = config
+                    .game_bindings(layout)
+                    .get(game)
+                    .map_or(&[][..], Vec::as_slice);
+                let rows = input::overrides_for(config.bindings(layout), &bindings, previous);
+                if rows == previous {
+                    return;
+                }
+                if rows.is_empty() {
+                    config.game_bindings_mut(layout).remove(game);
+                } else {
+                    config
+                        .game_bindings_mut(layout)
+                        .insert(game.to_owned(), rows);
+                }
+            }
+        }
+        self.bindings_changed();
+    }
+
+    /// Save the bindings and hand the running game its own.
+    pub(super) fn bindings_changed(&mut self) {
+        self.save_config();
+        let bindings = self.base_bindings();
+        if let Some(game) = &mut self.game
+            && let Err(error) = game.core.send(Command::ConfigureInput(
+                bindings,
+                super::input_profiles::bindings(&self.config.settings, &game.key),
+            ))
+        {
+            self.report(error);
+        }
+    }
+
+    pub(super) fn binding_edit(&mut self, edit: BindingEdit) {
+        let game = self.settings_window.game().map(str::to_owned);
+        let layout = self.selected_layout();
+        match (edit, game) {
+            (BindingEdit::SelectProfilePort(port @ 0..=1), _) => self.input_profile_port = port,
+            (BindingEdit::SelectProfile(choice), _) => {
+                self.input_profile_port = 0;
+                self.input_profile =
+                    choice.and_then(|index| self.compatible_profiles().get(index).copied());
+            }
+            (BindingEdit::Reset(top_ui::settings::PROFILE_BINDINGS), _) => self.reset_profile(None),
+            (BindingEdit::UseGlobal(target), _)
+                if target.port == top_ui::settings::PROFILE_BINDINGS =>
+            {
+                self.reset_profile(Some(target.row));
+            }
+            (BindingEdit::SelectLayout(index), None) => {
+                if let Some(&layout) = Layout::ALL.get(index) {
+                    self.controls_layout = layout;
+                }
+            }
+            (BindingEdit::Reset(index), None) => {
+                if let Some(profile) = self.port_pad_profile(layout, None, index) {
+                    self.reset_device(profile, index, None);
+                    return;
+                }
+                if let Some((port, _, rows)) = library::binding_section(layout, index) {
+                    input::reset_layout_rows(
+                        self.config.settings.bindings_mut(layout),
+                        layout,
+                        port,
+                        |button| rows.iter().any(|&(candidate, _)| candidate == button),
+                    );
+                    self.bindings_changed();
+                }
+            }
+            (BindingEdit::UseGlobal(target), Some(game)) => {
+                if let Some(profile) = self
+                    .port_pad_profile(layout, Some(&game), target.port)
+                    .filter(|p| target.row < p.actions().len())
+                {
+                    self.reset_device(profile, target.port, Some(target.row));
+                    return;
+                }
+                let binding = target_binding(layout, target, self.pbc_md_pad(Some(&game)));
+                let games = self.config.settings.game_bindings_mut(layout);
+                if let (Some((port, button)), Some(rows)) = (binding, games.get_mut(&game)) {
+                    rows.retain(|row| (row.port, row.button) != (port, button));
+                    if rows.is_empty() {
+                        games.remove(&game);
+                    }
+                    self.bindings_changed();
+                }
+            }
+            (BindingEdit::ResetGame, Some(game)) => self.reset_game_input(&game, layout),
+            _ => {}
+        }
+    }
+
+    fn reset_game_input(&mut self, game: &str, layout: Layout) {
+        let mut inherited = Vec::new();
+        if let Some(running) = self.game.as_ref().filter(|r| r.key == game && !r.is_pbc()) {
+            let keys = match running.family {
+                top_content::Family::MegaDrive | top_content::Family::S32x => {
+                    &top_session::PAD_KEYS[..]
+                }
+                top_content::Family::MasterSystem => &top_session::SMS_PORT_KEYS[..],
+                _ => &[],
+            };
+            for &key in keys {
+                if self
+                    .config
+                    .settings
+                    .game_options
+                    .get(game)
+                    .is_some_and(|opts| opts.contains_key(key))
+                {
+                    let default = if layout == Layout::MasterSystem {
+                        "pad"
+                    } else {
+                        "3"
+                    };
+                    inherited.push(top_host_api::HostEvent {
+                        at: None,
+                        kind: top_host_api::HostEventKind::Option {
+                            key: key.into(),
+                            value: self.port_setting(None, key).unwrap_or(default).into(),
+                        },
+                    });
+                }
+            }
+        }
+        let profiles_changed =
+            if let Some(options) = self.config.settings.game_options.get_mut(game) {
+                let before = options.len();
+                options.retain(|key, _| !key.starts_with("input."));
+                let removed = before != options.len();
+                if options.is_empty() {
+                    self.config.settings.game_options.remove(game);
+                }
+                removed
+            } else {
+                false
+            };
+        let changed = if layout == Layout::MegaDrive {
+            let removed_sms = self.pbc_md_pad(Some(game)).is_some()
+                && self
+                    .config
+                    .settings
+                    .game_sms_bindings
+                    .remove(game)
+                    .is_some();
+            library::reset_game_controls(&mut self.config.settings, game) || removed_sms
+        } else {
+            let config = &mut self.config.settings;
+            let mut changed = config.game_bindings_mut(layout).remove(game).is_some();
+            if layout == Layout::MasterSystem
+                && let Some(options) = config.game_options.get_mut(game)
+            {
+                for key in top_session::SMS_PORT_KEYS {
+                    changed |= options.remove(key).is_some();
+                }
+                if options.is_empty() {
+                    config.game_options.remove(game);
+                }
+            }
+            changed
+        };
+        if changed || profiles_changed {
+            self.bindings_changed();
+            for event in inherited {
+                if let Some(running) = &mut self.game
+                    && let Err(error) = running.core.send(Command::Input(event))
+                {
+                    self.report(error);
+                }
+            }
+        }
+    }
+
+    /// A shortcut for a hotkey, from the Hotkeys page. A shortcut another
+    /// action holds moves here, and the page says so (Q74).
+    pub(super) fn hotkey_edit(&mut self, index: usize, shortcut: Option<KeyboardShortcut>) {
+        let Some(&action) = Hotkey::ALL.get(index) else {
+            return;
+        };
+        let outcome = match self.shell.hotkeys.bind(action, shortcut) {
+            Err(_) => format!(
+                "This shortcut is reserved. {} is unchanged.",
+                action.title()
+            ),
+            Ok(displaced) => {
+                let mut outcome = match shortcut {
+                    Some(shortcut) => format!(
+                        "{} is now {}.",
+                        action.title(),
+                        library::shortcut_text(shortcut)
+                    ),
+                    None => format!("{} has no shortcut now.", action.title()),
+                };
+                if let Some(holder) = displaced {
+                    let _ = write!(outcome, " {} has none now.", holder.title());
+                }
+                let bindings = self.live_bindings();
+                let pad = shortcut
+                    .filter(|s| s.modifiers.is_none())
+                    .and_then(|s| {
+                        bindings.iter().find(|b| {
+                            matches!(b.control, Control::Key(usage)
+                                if ui_key_for_usage(usage) == Some(s.logical_key))
+                        })
+                    })
+                    .map(|b| library::row_name(self.live_layout(), b.port, b.button));
+                if let Some(row) = pad {
+                    let _ = write!(outcome, " That key also presses {row}.");
+                }
+                let changed: Vec<Hotkey> =
+                    [Some(action), displaced].into_iter().flatten().collect();
+                library::store_hotkeys(
+                    &self.shell.hotkeys,
+                    &mut self.config.settings.hotkeys,
+                    &changed,
+                );
+                self.save_config();
+                outcome
+            }
+        };
+        self.settings_window.finish_capture(outcome);
+    }
+}
+
+fn target_binding(
+    layout: Layout,
+    target: BindingTarget,
+    pbc_md_pad: Option<bool>,
+) -> Option<(input::Port, input::Button)> {
+    let (port, _, rows) = library::control_section(layout, target.port, pbc_md_pad)?;
+    let &(button, _) = rows.get(target.row)?;
+    Some((port, button))
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}

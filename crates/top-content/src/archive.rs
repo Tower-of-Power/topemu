@@ -1,0 +1,1122 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{
+    fmt,
+    fs::File,
+    io::{self, BufReader, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+use sevenz_rust2::{BlockDecoder, Password};
+use sha2::{Digest, Sha256};
+use zip::{CompressionMethod, ZipReadOptions, read::Config, unstable::read::ZipIterable};
+
+use crate::{
+    DeclaredSystem, FamilyCandidates, FamilyChoice, FamilyError, FamilyResolution, Foreign, HEAD,
+    has_rom_extension, identify, identify_family,
+};
+
+/// Cheap directory-name iteration has a separate, high sanity ceiling.
+pub const MAX_ARCHIVE_ENTRIES: usize = 100_000;
+/// Bound payload-prefix decoding independently of documentation/directories.
+pub const MAX_ROM_CANDIDATES: usize = 1024;
+/// Stop unrelated archives after this many failed candidates and zero ROMs.
+pub const MAX_INITIAL_MISSES: usize = 16;
+
+/// The largest supported cartridge (32 MiB), with room for copier headers.
+const MAX_MEMBER: u64 = 33 * 1024 * 1024;
+/// The legacy ZIP decoders buffer their packed stream before reading a prefix.
+const MAX_LEGACY_PACKED: u64 = 2 * MAX_MEMBER;
+/// Bound 7z header decoding and the LZMA and `PPMd` dictionary/model sizes.
+const SEVEN_Z_MEMORY_KIB: usize = 128 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+    Legacy,
+    Families,
+    Library,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArchiveFormat {
+    Zip,
+    SevenZip,
+}
+
+impl ArchiveFormat {
+    #[must_use]
+    pub fn from_prefix(head: &[u8]) -> Option<Self> {
+        if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
+            Some(Self::Zip)
+        } else if head.starts_with(b"7z\xbc\xaf\x27\x1c") {
+            Some(Self::SevenZip)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub fn from_extension(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?;
+        if extension.eq_ignore_ascii_case("zip") {
+            Some(Self::Zip)
+        } else if extension.eq_ignore_ascii_case("7z") {
+            Some(Self::SevenZip)
+        } else {
+            None
+        }
+    }
+
+    /// Inspect cartridge prefixes without extracting files to disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the archive cannot be opened, or if the scan is cancelled.
+    pub fn scan(self, file: File, cancelled: impl Fn() -> bool) -> io::Result<ArchiveScan> {
+        self.scan_members(file, cancelled, ScanMode::Legacy)
+    }
+
+    /// Scan for supported families, including members that require a
+    /// pre-load choice. Each member carries its unresolved family hints.
+    ///
+    /// # Errors
+    /// Returns an error if the archive cannot be opened or the scan is cancelled.
+    pub fn scan_families(
+        self,
+        file: File,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<ArchiveScan> {
+        self.scan_members(file, cancelled, ScanMode::Families)
+    }
+
+    /// Scan all supported cartridge families with the desktop archive limit.
+    ///
+    /// # Errors
+    /// Returns an error if the archive cannot be opened or the scan is cancelled.
+    pub fn scan_library(self, file: File, cancelled: impl Fn() -> bool) -> io::Result<ArchiveScan> {
+        self.scan_members(file, cancelled, ScanMode::Library)
+    }
+
+    fn scan_members(
+        self,
+        file: File,
+        cancelled: impl Fn() -> bool,
+        mode: ScanMode,
+    ) -> io::Result<ArchiveScan> {
+        let mut members = Vec::new();
+        let errors = self.visit(file, None, &cancelled, mode, |id, size, reader| {
+            let prefix = read_prefix(reader, size)?;
+            let legacy = identify(id.path(), &prefix, size);
+            let family = if mode == ScanMode::Legacy {
+                None
+            } else {
+                family_candidate(id.path(), &prefix, size, FamilyChoice::Auto, None)
+            };
+            let found = if mode == ScanMode::Legacy {
+                legacy.is_ok()
+            } else {
+                family.is_some()
+            };
+            if found {
+                members.push(Member {
+                    prefix_sha256: Sha256::digest(&prefix[..prefix.len().min(HEAD)]).into(),
+                    id,
+                    size,
+                    header: if legacy == Err(Foreign::S32x) {
+                        top_cart::Image::header_from_prefix(&prefix, size)
+                            .ok()
+                            .flatten()
+                    } else {
+                        legacy.ok().flatten()
+                    },
+                    family,
+                });
+                return Ok(Inspection {
+                    found: true,
+                    stop: false,
+                });
+            }
+            Ok(Inspection::default())
+        })?;
+        let multiple = members.len() > 1;
+        for member in &mut members {
+            member.id.multiple = multiple;
+        }
+        Ok(ArchiveScan { members, errors })
+    }
+
+    fn visit(
+        self,
+        file: File,
+        selected: Option<&MemberId>,
+        cancelled: &impl Fn() -> bool,
+        mode: ScanMode,
+        mut inspect: impl FnMut(MemberId, u64, &mut dyn Read) -> io::Result<Inspection>,
+    ) -> io::Result<Vec<String>> {
+        let mut visitor = Visitor {
+            inspect: &mut inspect,
+            selected: selected.is_some(),
+            mode,
+            attempts: 0,
+            found: false,
+            finished: false,
+            errors: Vec::new(),
+        };
+        match self {
+            Self::Zip => visit_zip(file, selected, cancelled, &mut visitor)?,
+            Self::SevenZip => visit_7z(file, selected, cancelled, &mut visitor)?,
+        }
+        Ok(visitor.errors)
+    }
+}
+
+#[derive(Default)]
+struct Inspection {
+    found: bool,
+    stop: bool,
+}
+
+type Inspect<'a> = dyn FnMut(MemberId, u64, &mut dyn Read) -> io::Result<Inspection> + 'a;
+
+struct Visitor<'a> {
+    inspect: &'a mut Inspect<'a>,
+    selected: bool,
+    mode: ScanMode,
+    attempts: usize,
+    found: bool,
+    finished: bool,
+    errors: Vec<String>,
+}
+
+impl Visitor<'_> {
+    fn member_too_large(&self, size: u64) -> bool {
+        (self.mode != ScanMode::Families && size > MAX_MEMBER) || size > isize::MAX as u64
+    }
+
+    fn record(&mut self, name: &str, result: io::Result<Inspection>) -> bool {
+        self.attempts += 1;
+        let stop = match result {
+            Ok(result) => {
+                self.found |= result.found;
+                result.stop
+            }
+            Err(error) => {
+                self.errors.push(member_error(name, error));
+                false
+            }
+        };
+        self.finished = stop
+            || (!self.selected
+                && (self.attempts >= MAX_ROM_CANDIDATES
+                    || (!self.found && self.attempts >= MAX_INITIAL_MISSES)));
+        self.finished
+    }
+
+    fn inspect(&mut self, id: MemberId, size: u64, reader: &mut dyn Read) -> bool {
+        let name = id.name.clone();
+        let result = (self.inspect)(id, size, reader);
+        self.record(&name, result)
+    }
+}
+
+/// Index and name both have to match when reopening a listed member.
+#[derive(Clone, Debug)]
+pub struct MemberId {
+    index: usize,
+    name: String,
+    multiple: bool,
+}
+
+// Display context is not part of a member's identity: rescans keep row IDs
+// stable when another cartridge is added to or removed from the archive.
+impl PartialEq for MemberId {
+    fn eq(&self, other: &Self) -> bool {
+        (self.index, &self.name) == (other.index, &other.name)
+    }
+}
+impl Eq for MemberId {}
+impl std::hash::Hash for MemberId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&(self.index, &self.name), state);
+    }
+}
+impl PartialOrd for MemberId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for MemberId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.index, &self.name).cmp(&(other.index, &other.name))
+    }
+}
+
+impl MemberId {
+    fn new(index: usize, name: &str) -> Self {
+        Self {
+            index,
+            name: name.into(),
+            multiple: false,
+        }
+    }
+
+    /// Reconstruct a library member locator. Reopening checks both its index
+    /// and name against the current archive before reading any payload.
+    #[must_use]
+    pub fn listed(index: usize, name: String, multiple: bool) -> Self {
+        Self {
+            index,
+            name,
+            multiple,
+        }
+    }
+
+    /// Whether the archive name needs a member name to disambiguate its rows.
+    #[must_use]
+    pub const fn shows_member_name(&self) -> bool {
+        self.multiple
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Archive paths can use either separator. Only the basename is used
+    /// for identification and display. No member name is opened on disk.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        Path::new(self.name.rsplit(['/', '\\']).next().unwrap_or(&self.name))
+    }
+}
+
+#[derive(Debug)]
+pub struct Member {
+    pub id: MemberId,
+    pub size: u64,
+    pub prefix_sha256: [u8; 32],
+    pub header: Option<[u8; 0x200]>,
+    /// Family hints from a family-aware scan.
+    pub family: Option<FamilyCandidates>,
+}
+
+#[derive(Debug)]
+pub struct ArchiveScan {
+    pub members: Vec<Member>,
+    pub errors: Vec<String>,
+}
+
+/// A loose cartridge, an archive to open, or a particular listed member.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Source {
+    pub path: PathBuf,
+    pub member: Option<MemberId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CartridgeKind {
+    MegaDrive,
+    S32x,
+}
+
+impl CartridgeKind {
+    fn accepts(self, id: &MemberId, head: &[u8], size: u64) -> bool {
+        let identified = identify(id.path(), head, size);
+        match self {
+            Self::MegaDrive => identified.is_ok(),
+            Self::S32x => identified == Err(Foreign::S32x),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::MegaDrive => "Mega Drive",
+            Self::S32x => "32X",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ReadKind {
+    Legacy(CartridgeKind),
+    Family(FamilyChoice, Option<DeclaredSystem>),
+    Library,
+}
+
+impl ReadKind {
+    fn accepts(self, id: &MemberId, head: &[u8], size: u64) -> bool {
+        match self {
+            Self::Legacy(kind) => kind.accepts(id, head, size),
+            Self::Family(choice, declared) => {
+                family_candidate(id.path(), head, size, choice, declared).is_some()
+            }
+            Self::Library => {
+                family_candidate(id.path(), head, size, FamilyChoice::Auto, None).is_some()
+            }
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Legacy(kind) => kind.name(),
+            Self::Family(..) | Self::Library => "supported",
+        }
+    }
+}
+
+fn family_candidate(
+    path: &Path,
+    head: &[u8],
+    size: u64,
+    choice: FamilyChoice,
+    declared: Option<DeclaredSystem>,
+) -> Option<FamilyCandidates> {
+    let candidate = identify_family(Some(path), head, size, declared).ok()?;
+    match candidate.resolve(choice) {
+        Ok(_) | Err(FamilyError::Ambiguous { .. }) => Some(candidate),
+        Err(FamilyError::Foreign(Foreign::NotCartridge)) if candidate.sega_header.is_some() => {
+            Some(candidate)
+        }
+        Err(_) => None,
+    }
+}
+
+#[derive(Debug)]
+pub struct ArchiveError(String);
+
+impl fmt::Display for ArchiveError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ArchiveError {}
+
+fn archive_error(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, ArchiveError(message.into()))
+}
+
+impl Source {
+    /// Reopen an exact member saved by a host. Loading verifies both fields.
+    #[must_use]
+    pub fn archive_member(path: PathBuf, index: usize, name: String) -> Self {
+        Self {
+            path,
+            member: Some(MemberId {
+                index,
+                name,
+                multiple: true,
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            member: None,
+        }
+    }
+
+    #[must_use]
+    pub fn game_path(&self) -> &Path {
+        self.member
+            .as_ref()
+            .map_or(self.path.as_path(), MemberId::path)
+    }
+
+    /// A file-derived display title, shared by library, playback and exports.
+    #[must_use]
+    pub fn title(&self) -> String {
+        let stem = |path: &Path| {
+            path.file_stem()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        };
+        let archive = stem(&self.path);
+        match &self.member {
+            Some(member) if member.multiple => format!("{archive} — {}", stem(member.path())),
+            _ => archive,
+        }
+    }
+
+    /// Return the cartridge bytes and its source. For Open on an archive,
+    /// choose the first matching member in archive order. A loose file is
+    /// returned unchanged for the caller's existing loader.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unreadable file or archive, or if the archive
+    /// contains no matching readable member.
+    pub fn read(&self, kind: CartridgeKind) -> io::Result<(Vec<u8>, Self)> {
+        self.read_kind(ReadKind::Legacy(kind), None)
+    }
+
+    /// Return the cartridge bytes and its source, refusing loose files larger
+    /// than the loader's cartridge size limit before reading them into memory.
+    ///
+    /// # Errors
+    /// Returns an I/O or archive error, or refuses an oversized loose file.
+    pub(crate) fn read_bounded(&self, kind: CartridgeKind) -> io::Result<(Vec<u8>, Self)> {
+        self.read_kind(ReadKind::Legacy(kind), Some(MAX_MEMBER))
+    }
+
+    /// Read a supported family from a loose file or archive. Ambiguity is
+    /// surfaced for the first candidate, so the caller can retry explicitly.
+    ///
+    /// # Errors
+    /// Returns an I/O or archive error, or an `InvalidData` error carrying
+    /// a typed `FamilyError` when a cartridge cannot be resolved.
+    pub fn read_family(
+        &self,
+        choice: FamilyChoice,
+        declared: Option<DeclaredSystem>,
+    ) -> io::Result<(Vec<u8>, Self, FamilyResolution)> {
+        let family_error = |error| io::Error::new(io::ErrorKind::InvalidData, error);
+        let (bytes, source) = self.read_kind(ReadKind::Family(choice, declared), None)?;
+        let len = u64::try_from(bytes.len()).map_err(io::Error::other)?;
+        let resolution = identify_family(Some(source.game_path()), &bytes, len, declared)
+            .and_then(|candidate| candidate.resolve(choice))
+            .map_err(family_error)?;
+        Ok((bytes, source, resolution))
+    }
+
+    /// Read the same member selected by the library scan before resolving
+    /// its system. A host can look up a pre-load choice by full payload hash.
+    ///
+    /// # Errors
+    /// Returns an I/O or archive error.
+    pub fn read_library_payload(&self) -> io::Result<(Vec<u8>, Self)> {
+        self.read_kind(ReadKind::Library, None)
+    }
+
+    /// Read a library cartridge with the same size limit for loose files as
+    /// for archive members, for background hashing.
+    ///
+    /// # Errors
+    /// Returns an I/O or archive error, or refuses an oversized cartridge.
+    pub fn read_library_payload_bounded(&self) -> io::Result<(Vec<u8>, Self)> {
+        self.read_kind(ReadKind::Library, Some(MAX_MEMBER))
+    }
+
+    fn read_kind(&self, kind: ReadKind, max_loose: Option<u64>) -> io::Result<(Vec<u8>, Self)> {
+        let mut file = File::open(&self.path)?;
+        let mut bytes = Vec::new();
+        std::io::Read::by_ref(&mut file)
+            .take(6)
+            .read_to_end(&mut bytes)?;
+        let format = ArchiveFormat::from_prefix(&bytes)
+            .or_else(|| ArchiveFormat::from_extension(&self.path));
+        let Some(format) = format else {
+            if self.member.is_some() {
+                return Err(missing_member());
+            }
+            if let Some(limit) = max_loose {
+                let oversized =
+                    || io::Error::new(io::ErrorKind::InvalidData, "Oversized cartridge");
+                if file.metadata()?.len() > limit {
+                    return Err(oversized());
+                }
+                file.take(limit - bytes.len() as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > limit {
+                    return Err(oversized());
+                }
+            } else {
+                file.read_to_end(&mut bytes)?;
+            }
+            return Ok((bytes, self.clone()));
+        };
+        file.seek(SeekFrom::Start(0))?;
+        let mut loaded = None;
+        let mut matches = 0;
+        let mode = match kind {
+            ReadKind::Legacy(_) => ScanMode::Legacy,
+            ReadKind::Family(..) => ScanMode::Families,
+            ReadKind::Library => ScanMode::Library,
+        };
+        let errors = format.visit(
+            file,
+            self.member.as_ref(),
+            &|| false,
+            mode,
+            |id, size, reader| {
+                let mut bytes = read_prefix(reader, size)?;
+                if !kind.accepts(&id, &bytes, size) {
+                    return Ok(Inspection::default());
+                }
+                matches += 1;
+                // Once the selected cartridge and a sibling are known, the
+                // display title is settled; no later payload needs inspecting.
+                if loaded.is_some() {
+                    return Ok(Inspection {
+                        found: true,
+                        stop: true,
+                    });
+                }
+                // Read one byte beyond the declared length so an incorrect size
+                // can't bypass the cap or suppress an end-of-stream CRC check.
+                let prefix_len = bytes.len() as u64;
+                reader.take(size + 1 - prefix_len).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 != size {
+                    return Err(io::Error::other(
+                        "Decoded size differs from the archive directory",
+                    ));
+                }
+                let stop = self.member.is_some() || matches > 1;
+                loaded = Some((
+                    bytes,
+                    Self {
+                        path: self.path.clone(),
+                        member: Some(id),
+                    },
+                ));
+                Ok(Inspection { found: true, stop })
+            },
+        )?;
+        if let Some((bytes, mut source)) = loaded {
+            if let Some(id) = &mut source.member {
+                id.multiple = self
+                    .member
+                    .as_ref()
+                    .map_or(matches > 1, |wanted| wanted.multiple);
+            }
+            Ok((bytes, source))
+        } else if let Some(error) = errors.into_iter().next() {
+            Err(archive_error(error))
+        } else if self.member.is_some() {
+            Err(missing_member())
+        } else {
+            Err(archive_error(format!(
+                "The archive contains no readable {} cartridges.",
+                kind.name()
+            )))
+        }
+    }
+}
+
+fn missing_member() -> io::Error {
+    archive_error("The listed cartridge is missing or has changed. Rescan the game library.")
+}
+
+/// Read the ordinary scan prefix, extending to the full length only for a
+/// headerless board candidate whose identity requires a complete digest.
+///
+/// # Errors
+/// Returns an I/O error if the requested bytes cannot be read.
+pub fn read_prefix(reader: &mut dyn Read, size: u64) -> io::Result<Vec<u8>> {
+    let count = size.min(HEAD as u64);
+    let mut prefix = Vec::new();
+    reader.take(count).read_to_end(&mut prefix)?;
+    let count = if top_cart::identify::needs_board_digest(&prefix, size) {
+        reader.take(size - count).read_to_end(&mut prefix)?;
+        size
+    } else {
+        count
+    };
+    if prefix.len() as u64 != count {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Incomplete archive member",
+        ));
+    }
+    Ok(prefix)
+}
+
+fn check_cancelled(cancelled: &impl Fn() -> bool) -> io::Result<()> {
+    if cancelled() {
+        return Err(io::Error::from(io::ErrorKind::Interrupted));
+    }
+    Ok(())
+}
+
+fn member_error(member: &str, error: impl fmt::Display) -> String {
+    format!("{member}: {error}.")
+}
+
+fn oversized(size: u64) -> io::Error {
+    archive_error(format!(
+        "Uncompressed size of {size} bytes exceeds the 33 MiB archive member limit"
+    ))
+}
+
+fn visit_zip(
+    file: File,
+    selected: Option<&MemberId>,
+    cancelled: &impl Fn() -> bool,
+    visitor: &mut Visitor<'_>,
+) -> io::Result<()> {
+    let mut archive = ZipIterable::try_new(BufReader::new(file), Config::default())
+        .map_err(|error| zip_open_error(&error))?;
+    let entries = archive.files().map_err(|error| zip_open_error(&error))?;
+    let mut index = 0;
+    while index < MAX_ARCHIVE_ENTRIES {
+        let Some(entry) = entries.next() else { break };
+        check_cancelled(cancelled)?;
+        let entry = entry.map_err(|error| zip_open_error(&error))?;
+        let entry_index = index;
+        index += 1;
+        if selected.is_some_and(|wanted| wanted.index != entry_index) {
+            continue;
+        }
+        let name = match entry.name() {
+            Ok(name) => name,
+            Err(error) => {
+                if selected.is_some() {
+                    return Err(missing_member());
+                }
+                visitor.errors.push(member_error(
+                    &format!("ZIP entry {}", entry_index + 1),
+                    error,
+                ));
+                continue;
+            }
+        };
+        let id = MemberId::new(entry_index, &name);
+        if selected.is_some_and(|wanted| *wanted != id) {
+            return Err(missing_member());
+        }
+        if !entry.is_file() {
+            continue;
+        }
+        if !rom_member(&name) {
+            continue;
+        }
+        let size = entry.size();
+        if size == 0 {
+            continue;
+        }
+        let result = if entry.encrypted() {
+            Err(archive_error("Encrypted ZIP entries are not supported"))
+        } else if visitor.member_too_large(size) {
+            Err(oversized(size))
+        } else if matches!(
+            entry.compression(),
+            CompressionMethod::Shrink | CompressionMethod::Reduce(_) | CompressionMethod::Implode
+        ) && entry.compressed_size() > MAX_LEGACY_PACKED
+        {
+            Err(archive_error(
+                "Packed size exceeds the 66 MiB legacy ZIP limit",
+            ))
+        } else {
+            match entry.with_reader(entries.reader_mut(), ZipReadOptions::default()) {
+                Ok(mut entry) => {
+                    if visitor.inspect(id, size, &mut entry) || selected.is_some() {
+                        break;
+                    }
+                    continue;
+                }
+                Err(error) => Err(io::Error::other(error)),
+            }
+        };
+        if visitor.record(id.name(), result) || selected.is_some() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn zip_open_error(error: &zip::result::ZipError) -> io::Error {
+    archive_error(format!("The ZIP archive could not be opened: {error}."))
+}
+
+fn visit_7z(
+    file: File,
+    selected: Option<&MemberId>,
+    cancelled: &impl Fn() -> bool,
+    visitor: &mut Visitor<'_>,
+) -> io::Result<()> {
+    let mut file = BufReader::new(file);
+    let password = Password::empty();
+    let archive = read_7z_header(&mut file, &password)?;
+    if selected.is_some_and(|id| {
+        archive
+            .files
+            .get(id.index)
+            .is_none_or(|entry| entry.name() != id.name)
+    }) {
+        return Err(missing_member());
+    }
+    // Check names before creating any decoder. No ROM-like names means no
+    // payload work, including solid installer archives.
+    let candidates = candidate_indices(&archive, selected);
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    for block in 0..archive.blocks.len() {
+        check_cancelled(cancelled)?;
+        if visitor.finished {
+            break;
+        }
+        let start = archive.stream_map.block_first_file_index[block];
+        let decoder = BlockDecoder::new_with_memory_limit(
+            1,
+            SEVEN_Z_MEMORY_KIB,
+            block,
+            &archive,
+            &password,
+            &mut file,
+        );
+        // Unreferenced blocks have zero-initialized stream-map indices. A
+        // neighbouring block's start is not the end of this block's entries.
+        let entries = decoder.entries();
+        if entries.is_empty() {
+            continue;
+        }
+        let end = start + entries.len();
+        let first = candidates.partition_point(|&i| i < start);
+        let after = candidates.partition_point(|&i| i < end);
+        let candidates = &candidates[first..after];
+        if candidates.is_empty() {
+            continue;
+        }
+        let Some(last) = last_decodable(entries, start, candidates, selected.is_some(), visitor)
+        else {
+            continue;
+        };
+        if archive.blocks[block]
+            .coders
+            .iter()
+            .any(|coder| coder.encoder_method_id() == sevenz_rust2::EncoderMethod::ID_AES256_SHA256)
+        {
+            if visitor.record(
+                archive.files[start].name(),
+                Err(archive_error("Encrypted 7z archives are not supported")),
+            ) || selected.is_some()
+            {
+                break;
+            }
+            continue;
+        }
+        let mut index = 0;
+        let mut done = false;
+        let result = decoder.for_each_entries(&mut |entry, reader| {
+            check_cancelled(cancelled)?;
+            let current = index;
+            index += 1;
+            if candidates.binary_search(&(start + current)).is_ok() {
+                let id = MemberId::new(start + current, entry.name());
+                done = visitor.inspect(id, entry.size(), reader);
+            }
+            // Leaving the block here avoids draining the final scan prefix.
+            Ok(!done && current < last)
+        });
+        check_cancelled(cancelled)?;
+        if let Err(error) = result {
+            done |= visitor.record(archive.files[start].name(), Err(io::Error::other(error)));
+        }
+        if done || selected.is_some() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn candidate_indices(archive: &sevenz_rust2::Archive, selected: Option<&MemberId>) -> Vec<usize> {
+    archive
+        .files
+        .iter()
+        .take(MAX_ARCHIVE_ENTRIES)
+        .enumerate()
+        .filter_map(|(i, entry)| {
+            (has_data(entry)
+                && rom_member(entry.name())
+                && selected.is_none_or(|wanted| wanted.index == i))
+            .then_some(i)
+        })
+        .collect()
+}
+
+fn read_7z_header(
+    file: &mut BufReader<File>,
+    password: &Password,
+) -> io::Result<sevenz_rust2::Archive> {
+    sevenz_rust2::Archive::read_with_memory_limit(file, password, SEVEN_Z_MEMORY_KIB).map_err(
+        |error| match &error {
+            sevenz_rust2::Error::PasswordRequired => {
+                archive_error("Encrypted 7z archives are not supported.")
+            }
+            sevenz_rust2::Error::UnsupportedCompressionMethod(method)
+                if method == "AES256_SHA256" =>
+            {
+                archive_error("Encrypted 7z archives are not supported.")
+            }
+            _ => archive_error(format!("The 7z archive could not be opened: {error}.")),
+        },
+    )
+}
+
+fn last_decodable(
+    entries: &[sevenz_rust2::ArchiveEntry],
+    start: usize,
+    candidates: &[usize],
+    selected: bool,
+    visitor: &mut Visitor<'_>,
+) -> Option<usize> {
+    let target = candidates
+        .last()?
+        .checked_sub(start)
+        .filter(|&i| i < entries.len())?;
+    if let Some(index) = entries[..=target]
+        .iter()
+        .position(|entry| visitor.member_too_large(entry.size()))
+    {
+        visitor.record(entries[index].name(), Err(oversized(entries[index].size())));
+        if selected || visitor.finished {
+            return None;
+        }
+        // Only a preceding ROM candidate warrants decoding the partial block.
+        candidates
+            .iter()
+            .rev()
+            .find_map(|&candidate| candidate.checked_sub(start).filter(|&i| i < index))
+    } else {
+        Some(target)
+    }
+}
+
+fn has_data(entry: &sevenz_rust2::ArchiveEntry) -> bool {
+    entry.has_stream() && !entry.is_directory() && !entry.is_anti_item() && entry.size() != 0
+}
+
+/// Apply to every path component and both archive separators before decoding.
+fn rom_member(name: &str) -> bool {
+    let mut basename = "";
+    for component in name.split(['/', '\\']) {
+        if component == "." {
+            continue;
+        }
+        let skipped_extension = Path::new(component).extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("app") || ext.eq_ignore_ascii_case("lproj")
+        });
+        if component.starts_with('.')
+            || component.eq_ignore_ascii_case("__MACOSX")
+            || skipped_extension
+        {
+            return false;
+        }
+        basename = component;
+    }
+    has_rom_extension(Path::new(basename))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod};
+    use std::{
+        fs,
+        io::{Cursor, Write},
+    };
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn family_scan_and_open_keep_ambiguity_and_large_members() {
+        use crate::{Family, SmsImageFormat, sms_payload};
+
+        let mut conflicting = vec![0; 0x8000];
+        conflicting[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        conflicting[0x7fff] = 0x6c;
+        let mut large = vec![0; usize::try_from(MAX_MEMBER).unwrap() + 1];
+        *large.last_mut().unwrap() = 0xbd;
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let path = dir.path().join("native.zip");
+        let mut zip = ZipWriter::new(File::create(&path).unwrap());
+        for (name, data) in [
+            ("ambiguous.sms", conflicting.as_slice()),
+            ("ambiguous.SG", conflicting.as_slice()),
+            ("oversized.gg", large.as_slice()),
+        ] {
+            zip.start_file(
+                name,
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )
+            .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let scan = ArchiveFormat::Zip
+            .scan_families(File::open(&path).unwrap(), || false)
+            .unwrap();
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        assert_eq!(scan.members.len(), 3);
+        assert_eq!(
+            scan.members[1].family.unwrap().resolve(FamilyChoice::Auto),
+            Err(FamilyError::Ambiguous {
+                first: Family::Sg1000,
+                second: Family::GameGear
+            }),
+        );
+        let library = ArchiveFormat::Zip
+            .scan_library(File::open(&path).unwrap(), || false)
+            .unwrap();
+        assert_eq!(library.members.len(), 2);
+        assert!(library.errors.iter().any(|error| error.contains("33 MiB")));
+        let (_, selected) = Source::file(&path).read_library_payload().unwrap();
+        assert_eq!(selected.member, Some(library.members[0].id.clone()));
+        let ambiguity = FamilyError::Ambiguous {
+            first: Family::MasterSystem,
+            second: Family::GameGear,
+        };
+        assert_eq!(
+            scan.members[0].family.unwrap().resolve(FamilyChoice::Auto),
+            Err(ambiguity)
+        );
+
+        let source = Source::file(path);
+        let error = source.read_family(FamilyChoice::Auto, None).unwrap_err();
+        assert_eq!(
+            error.get_ref().unwrap().downcast_ref::<FamilyError>(),
+            Some(&ambiguity)
+        );
+        let choice = FamilyChoice::Explicit(Family::GameGear);
+        let (bytes, opened, resolution) = source.read_family(choice, None).unwrap();
+        assert_eq!(opened.member.as_ref(), Some(&scan.members[0].id));
+        assert_eq!(bytes, conflicting);
+        assert_eq!(
+            scan.members[0].family.unwrap().resolve(choice),
+            Ok(resolution)
+        );
+        assert_eq!(
+            identify_family(None, &bytes, bytes.len() as u64, None)
+                .unwrap()
+                .resolve(choice)
+                .unwrap()
+                .family,
+            resolution.family
+        );
+
+        let selected = Source {
+            member: Some(scan.members[2].id.clone()),
+            ..source
+        };
+        let (bytes, opened, resolution) = selected.read_family(FamilyChoice::Auto, None).unwrap();
+        assert_eq!(opened, selected);
+        assert_eq!(resolution.family, Family::GameGear);
+        assert_eq!(
+            sms_payload(&bytes, SmsImageFormat::Raw),
+            sms_payload(&large, SmsImageFormat::Raw)
+        );
+    }
+
+    #[test]
+    fn direct_selection_does_not_decode_a_corrupt_independent_sibling() {
+        let dir = tempfile::tempdir().unwrap();
+        let sibling = vec![0x55; 64 * 1024];
+        let wanted = vec![0x77; 1024];
+        let members = [
+            ("sibling.md", sibling.as_slice()),
+            ("wanted.md", wanted.as_slice()),
+        ];
+        for format in [ArchiveFormat::Zip, ArchiveFormat::SevenZip] {
+            let mut bytes = match format {
+                ArchiveFormat::Zip => {
+                    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+                    for (name, data) in members {
+                        writer
+                            .start_file(
+                                name,
+                                SimpleFileOptions::default()
+                                    .compression_method(CompressionMethod::Stored),
+                            )
+                            .unwrap();
+                        writer.write_all(data).unwrap();
+                    }
+                    writer.finish().unwrap().into_inner()
+                }
+                ArchiveFormat::SevenZip => {
+                    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+                    writer.set_content_methods(vec![EncoderMethod::COPY.into()]);
+                    for (name, data) in members {
+                        writer
+                            .push_archive_entry(ArchiveEntry::new_file(name), Some(data))
+                            .unwrap();
+                    }
+                    writer.finish().unwrap().into_inner()
+                }
+            };
+            let start = bytes
+                .windows(sibling.len())
+                .position(|window| window == sibling)
+                .unwrap();
+            bytes[start] ^= 1;
+            let path = dir.path().join("archive");
+            fs::write(&path, bytes).unwrap();
+            let selected = MemberId::new(1, "wanted.md");
+            let mut decoded = Vec::new();
+            let errors = format
+                .visit(
+                    File::open(&path).unwrap(),
+                    Some(&selected),
+                    &|| false,
+                    ScanMode::Legacy,
+                    |id, size, reader| {
+                        decoded.push(id);
+                        assert_eq!(read_prefix(reader, size)?, wanted);
+                        Ok(Inspection {
+                            found: true,
+                            stop: true,
+                        })
+                    },
+                )
+                .unwrap();
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_eq!(decoded, [selected]);
+        }
+    }
+
+    #[test]
+    fn last_decodable_rejects_empty_or_out_of_range_entries() {
+        let mut inspect = |_, _, _: &mut dyn Read| -> io::Result<Inspection> {
+            panic!("no payload should be decoded")
+        };
+        let mut visitor = Visitor {
+            inspect: &mut inspect,
+            selected: false,
+            mode: ScanMode::Legacy,
+            attempts: 0,
+            found: false,
+            finished: false,
+            errors: Vec::new(),
+        };
+        assert_eq!(last_decodable(&[], 0, &[0], false, &mut visitor), None);
+        let entries = [ArchiveEntry::new_file("game.md")];
+        assert_eq!(last_decodable(&entries, 1, &[2], false, &mut visitor), None);
+        assert_eq!(last_decodable(&entries, 1, &[0], false, &mut visitor), None);
+        assert!(visitor.errors.is_empty());
+    }
+
+    #[test]
+    fn oversized_barrier_with_no_preceding_rom_never_starts_a_decoder() {
+        let mut entries: Vec<_> = ["readme.txt", "huge.bin", "game.md"]
+            .into_iter()
+            .map(ArchiveEntry::new_file)
+            .collect();
+        entries[0].size = 10;
+        entries[1].size = MAX_MEMBER + 1;
+        entries[2].size = 1024;
+        let mut inspect = |_, _, _: &mut dyn Read| -> io::Result<Inspection> {
+            panic!("no payload should be decoded")
+        };
+        let mut visitor = Visitor {
+            inspect: &mut inspect,
+            selected: false,
+            mode: ScanMode::Legacy,
+            attempts: 0,
+            found: false,
+            finished: false,
+            errors: Vec::new(),
+        };
+        assert_eq!(
+            last_decodable(&entries, 0, &[1, 2], false, &mut visitor),
+            None
+        );
+        assert_eq!(visitor.errors.len(), 1);
+    }
+}

@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{
+    ffi::{OsStr, OsString},
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+};
+
+mod ngcd_card;
+use ngcd_card::{CardConflict, ProfileCard};
+
+pub(crate) struct SaveWorker {
+    requests: Sender<Job>,
+    pub(crate) replies: Receiver<Reply>,
+    join: thread::JoinHandle<()>,
+}
+
+pub(crate) type Image = (u64, Vec<u8>);
+type Job = (Image, Vec<(PathBuf, Vec<u8>)>, bool);
+pub(crate) type Reply = (u64, io::Result<()>);
+
+impl SaveWorker {
+    pub(crate) fn start(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, true, false, atomic_replace)
+    }
+
+    pub(crate) fn start_profile_card(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, true, true, atomic_replace)
+    }
+
+    pub(crate) fn start_writing(path: PathBuf) -> io::Result<Self> {
+        Self::start_impl(path, false, false, atomic_replace).map(|(worker, _)| worker)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_with(
+        path: PathBuf,
+        replace: impl FnMut(&Path, &[u8]) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, true, false, replace)
+    }
+
+    fn start_impl(
+        path: PathBuf,
+        read_initial: bool,
+        profile_card: bool,
+        mut replace: impl FnMut(&Path, &[u8]) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
+        let (initial_tx, initial_rx) = mpsc::sync_channel(0);
+        let (requests, jobs) = mpsc::channel::<Job>();
+        let (results, replies) = mpsc::channel();
+        let core = thread::current();
+        let join = thread::Builder::new()
+            .name("top-save-io".into())
+            .spawn(move || {
+                let mut card = None;
+                let initial = if profile_card {
+                    ProfileCard::open(&path).map(|(store, bytes)| {
+                        card = Some(store);
+                        bytes
+                    })
+                } else if read_initial {
+                    read_optional(&path)
+                } else {
+                    Ok(None)
+                };
+                let initial = initial.map_err(|error| at_path(&path, error));
+                let ready = initial.is_ok();
+                if initial_tx.send(initial).is_err() || !ready {
+                    return;
+                }
+                for ((id, bytes), extra, backup) in jobs {
+                    // No-disc launches may have a fresh data root. Create
+                    // the battery directory on the first write, including
+                    // headless launches which do not stage desktop folders.
+                    let result = path
+                        .parent()
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
+                        .and_then(fs::create_dir_all)
+                        .and_then(|()| {
+                            extra
+                                .into_iter()
+                                .try_for_each(|(path, bytes)| {
+                                    replace(&path, &bytes).map_err(|e| at_path(&path, e))
+                                })
+                                .and_then(|()| {
+                                    if backup {
+                                        crate::bram_backup::preserve(&path, &bytes)?;
+                                    }
+                                    if let Some(card) = &mut card {
+                                        card.replace(&path, &bytes)
+                                    } else {
+                                        replace(&path, &bytes)
+                                    }
+                                })
+                        })
+                        .map_err(|e| at_path(&path, e));
+                    if results.send((id, result)).is_err() {
+                        break;
+                    }
+                    core.unpark();
+                }
+            })?;
+        let initial = initial_rx.recv().map_err(worker_gone)?;
+        match initial {
+            Ok(bytes) => Ok((
+                Self {
+                    requests,
+                    replies,
+                    join,
+                },
+                bytes,
+            )),
+            Err(error) => {
+                let _ = join.join();
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn write(&self, image: Image) -> io::Result<()> {
+        self.write_files(image, Vec::new())
+    }
+
+    pub(crate) fn write_files(
+        &self,
+        image: Image,
+        extra: Vec<(PathBuf, Vec<u8>)>,
+    ) -> io::Result<()> {
+        self.requests
+            .send((image, extra, false))
+            .map_err(worker_gone)
+    }
+
+    pub(crate) fn write_bram(&self, image: Image, backup: bool) -> io::Result<()> {
+        self.requests
+            .send((image, Vec::new(), backup))
+            .map_err(worker_gone)
+    }
+
+    pub(crate) fn close(self) -> io::Result<()> {
+        drop(self.requests);
+        self.join
+            .join()
+            .map_err(|_| io::Error::other("save worker panicked"))
+    }
+}
+
+fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn card_conflict(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<SaveIoError>())
+        .and_then(|error| error.source.get_ref())
+        .and_then(|error| error.downcast_ref::<CardConflict>())
+        .is_some()
+}
+
+pub(crate) fn worker_gone<T>(_: T) -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "save worker disconnected")
+}
+
+/// Commit a complete host file by replacing it with a sibling temporary file.
+///
+/// # Errors
+/// Returns write, sync, or rename errors from the host filesystem.
+pub fn atomic_replace(path: &Path, image: &[u8]) -> io::Result<()> {
+    replace_with(path, |file| file.write_all(image))
+}
+
+pub(crate) fn replace_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let original = match fs::metadata(path) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if original.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let (temp, mut file) = temp_file(parent, name, &options)?;
+    write(&mut file)?;
+    if let Some(original) = original {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, fchown};
+            let created = file.metadata()?;
+            // Try separately: an unprivileged writer may restore the group
+            // even when it cannot give the replacement to another owner.
+            if original.gid() != created.gid() {
+                let _ = fchown(&file, None, Some(original.gid()));
+            }
+            if original.uid() != created.uid() {
+                let _ = fchown(&file, Some(original.uid()), None);
+            }
+        }
+        // Writing or changing ownership may clear set-ID bits.
+        file.set_permissions(original.permissions())?;
+    }
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp.0, path)?;
+    sync_dir(parent)
+}
+
+/// Make the rename itself durable. On POSIX systems a rename is recorded in
+/// the directory, which needs its own fsync; until then a power cut can bring
+/// back the old name. Windows has no portable way to open a directory for that
+/// and replaces through `MoveFileEx`, so it skips this step.
+#[cfg(unix)]
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) const fn sync_dir(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+struct TempPath(PathBuf);
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn temp_file(parent: &Path, name: &OsStr, options: &OpenOptions) -> io::Result<(TempPath, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut basename = OsString::from(".");
+        basename.push(name);
+        basename.push(format!(".{}.{id}.tmp", std::process::id()));
+        let path = parent.join(basename);
+        match options.open(&path) {
+            Ok(file) => return Ok((TempPath(path), file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SaveIoError {
+    path: PathBuf,
+    source: io::Error,
+}
+impl std::fmt::Display for SaveIoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.source)
+    }
+}
+impl std::error::Error for SaveIoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+fn at_path(path: &Path, source: io::Error) -> io::Error {
+    if save_error_path(&source).is_some() {
+        return source;
+    }
+    io::Error::new(
+        source.kind(),
+        SaveIoError {
+            path: path.into(),
+            source,
+        },
+    )
+}
+/// File whose battery write failed, when supplied by the save worker.
+#[must_use]
+pub fn save_error_path(error: &io::Error) -> Option<&Path> {
+    error
+        .get_ref()?
+        .downcast_ref::<SaveIoError>()
+        .map(|error| error.path.as_path())
+}

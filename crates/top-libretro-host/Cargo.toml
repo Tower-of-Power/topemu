@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-libretro-host"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+loopback = []
+
+[[test]]
+name = "loopback"
+required-features = ["loopback"]
+
+[dev-dependencies]
+tempfile = "3"
+top-content = { path = "../top-content" }
+sha1 = { version = "0.10", default-features = false }
+top-core = { path = "../top-core" }
+top-session = { path = "../top-session" }
+
+[dependencies]
+top-host-api = { path = "../top-host-api" }
+top-libretro-abi = { path = "../top-libretro-abi" }
+xxhash-rust = { version = "0.8", features = ["xxh64"] }
+
+[target.'cfg(any(unix, windows))'.dependencies]
+libloading = "0.8"
+
+[lints.rust]
+warnings = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

@@ -1,0 +1,22 @@
+# Source https://github.com/nukeykt/Nuked-PSG
+# Commit d15a168c676f4669e23660be9225b34ad7c1764e
+# Licence GPL-2.0-or-later
+# Compiler gcc (GCC) 16.2.1 20260810
+# Flags -O2 -std=c11 -Wall -Wextra
+# No extra -D. Linked without -lm. Sources unmodified.
+# PSG read events (model read API): data = low byte, value = high byte (3de-spec, 2026-11-30).
+5374a2f46fc533d8c94545bee25df0549c058ab54b67dca9a900070e7419d7b4  t1-data-bit6.tpot
+bc1052a85dabe8d36d07e69321e7b3ab1be499cdee9d35f92f35f449d2e9496d  t1-register-protocol.tpot
+9939c7347bff29039aa8d1bbd0d1271395eb25413d8cdf55fd6ac8074b15a234  t10-sample-playback.tpot
+818dd429910828758d800bbf41828b9d1d84a41748d0a918f0e0fa0e851f5771  t2-period-live-compare.tpot
+4321cb14deb380f7a32eadf502d067ee11a5d0123a4c21fc95e18944d89e00d9  t2-period-zero.tpot
+753284b1dbdfa4da3d81f727dd5579553cfd283449bbba38802a3480b8a42d2f  t2-tone-periods.tpot
+83586f96ab0f8cb73827a5183eb51c6e74a4458f3bf21ba4d0c5a2c686e1e385  t3-noise-lfsr-reset.tpot
+2702b2edc02b5c340ae7c51804a89cc41a8036060f553dc55e104807f37c804b  t3-noise-modes.tpot
+60347b3a37921455c994f17e435e899c269df3bf3873e1e4b5d016f9e1e8e0a9  t3-noise-rate3-phase.tpot
+82129a0d0bda19cf108393c22c6fd533d5eccbc3bc9fc4e1db21073ac202483e  t3-noise-write-phase.tpot
+327515dd3c98ef3e31d7fa11c9e9da3b4e89af1fb0b02ce64ec583761a1a4a9b  t4-test-override.tpot
+677e4244dd12128924f1c32c514b7ee6be4ca30cace8c6e6e526ece1572e7c98  t4-volume-steps.tpot
+942931187405bab9b30515ed95798f14fc689ff815c13d10c42f228d7fc5b0ae  t5-ic-writes.tpot
+ff23c30952c18d5dd84f0dac78f48a6d01b27584cefcf582cdc6dc06f0fe1560  t5-reset-first-data.tpot
+ae045169db42bd47bb4ffdd66e78758bfc8212e77a48927b51c63b5f210b31e2  t7-model-reads.tpot

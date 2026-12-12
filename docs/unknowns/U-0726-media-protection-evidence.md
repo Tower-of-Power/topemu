@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-0726 — media protection evidence
+
+- **Question** — Which original anomalies survive representative raw and cooked CUE/CHD provenance, and can current media identity preserve every evidence difference needed by Protection On?
+- **Why it matters** — Silently regenerating checked data can change boot or in-game outcomes.
+- **What the references say** — Current `crates/top-content/src/disc/chd.rs:591-695` at `c08cb917` reconstructs cooked sectors and substitutes bad P/Q. `ref: mame@7713cf7:src/lib/util/chdcodec.cpp:364-377,437-449` preserves inputs while regenerating verified ECC (single-source (MAME) for codec path). No private pressing was checked.
+- **How it could be settled** — Round-trip synthetic malformed main sectors and valid/invalid Q, then compare hash-identified original and cooked captures. Record parser evidence and guest-visible results separately.
+- **Current implementation choice** — Retain provenance for raw and derived bytes. Keep invalid Q available in an NGCD evidence view when supplied, and surface insufficient evidence only at a relevant protection probe.
+
+See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.

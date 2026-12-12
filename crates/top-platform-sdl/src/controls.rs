@@ -1,0 +1,1063 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
+use top_runtime::input::{Button, Control, ControlChange, InputProvider, TrackballInput};
+
+use sdl3::{
+    GamepadSubsystem,
+    gamepad::{Button as SdlButton, Gamepad},
+    joystick::JoystickId,
+    keyboard::{Mod, Scancode},
+};
+
+mod gun;
+use gun::GunState;
+
+#[derive(Default)]
+struct TrackballState {
+    input: TrackballInput,
+    pending_press: u8,
+}
+
+type Trackball = Arc<Mutex<TrackballState>>;
+
+#[derive(Clone, Default)]
+struct Levels {
+    held: BTreeSet<Control>,
+    pad_presses: BTreeSet<Control>,
+    sc_capture: bool,
+    keyboard: Vec<ControlChange>,
+    keyboard_held: BTreeSet<Control>,
+    keyboard_sent: BTreeSet<Control>,
+    suspended: bool,
+}
+
+impl Levels {
+    fn sync_keyboard(&mut self) {
+        let releases = self
+            .keyboard_sent
+            .difference(&self.keyboard_held)
+            .map(|&control| ControlChange {
+                control,
+                pressed: false,
+            });
+        let makes = self
+            .keyboard_held
+            .difference(&self.keyboard_sent)
+            .map(|&control| ControlChange {
+                control,
+                pressed: true,
+            });
+        let sync: Vec<_> = releases.chain(makes).collect();
+        self.keyboard = sync;
+    }
+}
+
+type Shared = Arc<Mutex<Levels>>;
+
+/// Each field samples the last complete SDL pump. Pad presses since the last
+/// sample are held for at least one field. Storage is bounded by the number
+/// of controls. The default provider starts with every control released.
+#[derive(Clone, Default)]
+pub struct SdlInput {
+    shared: Shared,
+    previous: BTreeSet<Control>,
+    gun: Arc<Mutex<GunState>>,
+    trackball: Trackball,
+    mouse: Trackball,
+}
+
+impl SdlInput {
+    /// Read one held control from the last completed event pump.
+    #[must_use]
+    pub fn is_pressed(&self, control: Control) -> bool {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .held
+            .contains(&control)
+    }
+
+    fn sample_controls(&mut self, pad_taps: bool, change: &mut dyn FnMut(ControlChange)) -> bool {
+        let (next, sc_capture) = {
+            let mut levels = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut next = levels.held.clone();
+            if pad_taps {
+                next.append(&mut levels.pad_presses);
+            } else {
+                levels.pad_presses.clear();
+            }
+            (next, levels.sc_capture)
+        };
+        for (changes, pressed) in [
+            (self.previous.difference(&next), false),
+            (next.difference(&self.previous), true),
+        ] {
+            for &control in changes {
+                change(ControlChange { control, pressed });
+            }
+        }
+        self.previous = next;
+        sc_capture
+    }
+}
+
+impl InputProvider for SdlInput {
+    fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+        let keys: Vec<_> = {
+            let mut levels = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // RunField samples held keys while normal playback is paused.
+            if levels.suspended && capacity != 0 {
+                levels.sync_keyboard();
+            }
+            let count = levels.keyboard.len().min(capacity);
+            let keys: Vec<_> = levels.keyboard.drain(..count).collect();
+            for key in &keys {
+                if key.pressed {
+                    levels.keyboard_sent.insert(key.control);
+                } else {
+                    levels.keyboard_sent.remove(&key.control);
+                }
+            }
+            keys
+        };
+        for key in keys {
+            change(key);
+        }
+    }
+    fn set_suspended(&self, suspended: bool) {
+        let mut levels = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        levels.suspended = suspended;
+        levels.keyboard.clear();
+        levels.pad_presses.clear();
+        if !suspended {
+            levels.sync_keyboard();
+        }
+        drop(levels);
+        self.clear_gun_pulses();
+    }
+    fn mouse(&mut self) -> TrackballInput {
+        let mut state = self
+            .mouse
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        TrackballInput {
+            delta: std::mem::take(&mut state.input.delta),
+            buttons: state.input.buttons | std::mem::take(&mut state.pending_press),
+        }
+    }
+    fn set_mouse(&self, input: Option<TrackballInput>) {
+        let mut state = self
+            .mouse
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(input) = input {
+            for (value, delta) in state.input.delta.iter_mut().zip(input.delta) {
+                *value = value.saturating_add(delta);
+            }
+            state.pending_press |= input.buttons & !state.input.buttons;
+            state.input.buttons = input.buttons;
+        } else {
+            *state = TrackballState::default();
+        }
+    }
+
+    fn gun(&mut self) -> Option<top_runtime::input::GunInput> {
+        self.gun
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sample()
+    }
+    fn set_gun(&self, input: Option<top_runtime::input::GunInput>) {
+        self.gun
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .publish(input);
+    }
+    fn trackball(&mut self) -> TrackballInput {
+        let mut state = self
+            .trackball
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        TrackballInput {
+            delta: std::mem::take(&mut state.input.delta),
+            buttons: state.input.buttons | std::mem::take(&mut state.pending_press),
+        }
+    }
+    fn set_trackball(&self, input: Option<TrackballInput>) {
+        let mut state = self
+            .trackball
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(input) = input {
+            for (value, delta) in state.input.delta.iter_mut().zip(input.delta) {
+                *value = value.saturating_add(delta);
+            }
+            state.pending_press |= input.buttons & !state.input.buttons;
+            state.input.buttons = input.buttons;
+        } else {
+            *state = TrackballState::default();
+        }
+    }
+    fn clear_gun_pulses(&self) {
+        for state in [&self.trackball, &self.mouse] {
+            let mut state = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.input.delta = [0; 2];
+            state.pending_press = 0;
+        }
+        self.gun
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear_pulses();
+    }
+    fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
+        self.sample_controls(true, change);
+    }
+
+    fn poll_with_sc_capture(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
+        self.sample_controls(false, change)
+    }
+
+    fn release_sc_capture(&self) {
+        let mut levels = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if levels.sc_capture {
+            levels.sc_capture = false;
+            levels.held.retain(|control| !control.is_key());
+            levels.pad_presses.retain(|control| !control.is_key());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CaptureKey {
+    Host,
+    Matrix,
+    Keyboard,
+    Exit,
+}
+
+#[derive(Default)]
+pub(crate) struct Controls {
+    slots: Vec<Option<(JoystickId, Gamepad)>>,
+    held: BTreeSet<Control>,
+    pad_presses: BTreeSet<Control>,
+    sc_capture_requested: bool,
+    md_keyboard: bool,
+    keyboard_held: BTreeSet<Control>,
+    ui_captures_keyboard: bool,
+    shared: Shared,
+    gun: Arc<Mutex<GunState>>,
+    trackball: Trackball,
+    mouse: Trackball,
+}
+
+impl Controls {
+    pub fn provider(&self) -> SdlInput {
+        SdlInput {
+            shared: self.shared.clone(),
+            previous: BTreeSet::new(),
+            gun: self.gun.clone(),
+            trackball: self.trackball.clone(),
+            mouse: self.mouse.clone(),
+        }
+    }
+
+    pub fn publish(&mut self) {
+        let mut levels = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        levels.held.clone_from(&self.held);
+        levels.sc_capture = self.sc_capture();
+        if levels.suspended {
+            self.pad_presses.clear();
+        } else {
+            levels.pad_presses.append(&mut self.pad_presses);
+        }
+    }
+
+    pub const fn sc_capture(&self) -> bool {
+        self.sc_capture_requested && !self.ui_captures_keyboard
+    }
+
+    pub fn set_md_keyboard(&mut self, on: bool) {
+        if self.md_keyboard != on {
+            self.release_keys();
+            self.md_keyboard = on;
+        }
+    }
+
+    pub fn set_sc_capture(&mut self, on: bool) {
+        if on != self.sc_capture_requested {
+            self.sc_capture_requested = on;
+            self.release_keys();
+        }
+    }
+
+    pub fn focus_lost(&mut self) -> bool {
+        let captured = self.sc_capture_requested;
+        self.set_sc_capture(false);
+        self.release_keys();
+        captured
+    }
+
+    pub fn set_ui_captures_keyboard(&mut self, captures: bool) {
+        self.ui_captures_keyboard = captures;
+        if captures {
+            self.release_keys();
+        }
+    }
+
+    pub fn capture_key(
+        &mut self,
+        scan: Scancode,
+        modifiers: Mod,
+        pressed: bool,
+        repeat: bool,
+    ) -> CaptureKey {
+        use top_runtime::input::sc_reserved_usage;
+        if !self.sc_capture_requested {
+            return CaptureKey::Host;
+        }
+        let release = scan == Scancode::Escape
+            && (!self.md_keyboard
+                || (modifiers.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+                    && modifiers.intersects(Mod::LALTMOD | Mod::RALTMOD)));
+        if release && pressed && !repeat {
+            self.set_sc_capture(false);
+            return CaptureKey::Exit;
+        }
+        if !self.sc_capture() {
+            return CaptureKey::Host;
+        }
+        if self.md_keyboard {
+            if !repeat {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let usage = scan as u16;
+
+                let control = Control::Key(usage);
+                let changed = if pressed {
+                    self.keyboard_held.insert(control)
+                } else {
+                    self.keyboard_held.remove(&control)
+                };
+                if changed {
+                    self.queue_key(ControlChange { control, pressed });
+                }
+            }
+            return CaptureKey::Keyboard;
+        }
+        if modifiers.intersects(
+            Mod::LCTRLMOD
+                | Mod::RCTRLMOD
+                | Mod::LALTMOD
+                | Mod::RALTMOD
+                | Mod::LGUIMOD
+                | Mod::RGUIMOD,
+        ) {
+            self.release_keys();
+            return CaptureKey::Host;
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let usage = scan as u16;
+        if sc_reserved_usage(usage) {
+            return CaptureKey::Host;
+        }
+        if !repeat {
+            self.set(Control::Key(usage), pressed);
+        }
+        CaptureKey::Matrix
+    }
+
+    pub fn held(&self, control: Control) -> bool {
+        self.held.contains(&control)
+    }
+
+    pub fn set(&mut self, control: Control, pressed: bool) {
+        if pressed {
+            if self.held.insert(control) {
+                self.pad_presses.insert(control);
+            }
+        } else {
+            self.held.remove(&control);
+        }
+    }
+
+    fn release_controls(&mut self, keep: impl Fn(&Control) -> bool) {
+        self.held.retain(&keep);
+        self.pad_presses.retain(&keep);
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pad_presses
+            .retain(keep);
+    }
+
+    fn queue_key(&self, change: ControlChange) {
+        let mut levels = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if change.pressed {
+            levels.keyboard_held.insert(change.control);
+        } else {
+            levels.keyboard_held.remove(&change.control);
+        }
+        if levels.suspended {
+            return;
+        }
+        levels.keyboard.push(change);
+        if levels.keyboard.len() > 256 {
+            // Only discard an entire, not-yet-consumed tap. Never lose a release
+            // for a make the guest may already have received.
+            if let Some((make, release)) =
+                levels.keyboard.iter().enumerate().find_map(|(i, event)| {
+                    if !event.pressed {
+                        return None;
+                    }
+                    levels.keyboard[i + 1..]
+                        .iter()
+                        .position(|next| next.control == event.control && !next.pressed)
+                        .map(|j| (i, i + 1 + j))
+                })
+            {
+                levels.keyboard.remove(release);
+                levels.keyboard.remove(make);
+            }
+        }
+    }
+
+    pub fn release_keys(&mut self) {
+        for control in std::mem::take(&mut self.keyboard_held) {
+            self.queue_key(ControlChange {
+                control,
+                pressed: false,
+            });
+        }
+        self.release_controls(|control| !control.is_key());
+    }
+
+    pub fn add_pad(
+        &mut self,
+        id: JoystickId,
+        gamepads: &GamepadSubsystem,
+    ) -> Result<(), sdl3::Error> {
+        if self.slot(id).is_some() {
+            return Ok(());
+        }
+        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some((id, gamepads.open(id)?));
+        } else if u8::try_from(self.slots.len()).is_ok() {
+            self.slots.push(Some((id, gamepads.open(id)?)));
+        }
+        Ok(())
+    }
+
+    fn slot(&self, id: JoystickId) -> Option<u8> {
+        let slot = self
+            .slots
+            .iter()
+            .position(|pad| pad.as_ref().is_some_and(|(key, _)| *key == id))?;
+        u8::try_from(slot).ok()
+    }
+
+    pub fn remove_pad(&mut self, id: JoystickId) {
+        if let Some(slot) = self.slot(id) {
+            self.slots[usize::from(slot)] = None;
+            self.release_controls(
+                |control| !matches!(control, Control::Gamepad(s, _) if *s == slot),
+            );
+        }
+    }
+
+    /// Returns the control, so a binding page can capture it.
+    pub fn pad_button(
+        &mut self,
+        id: JoystickId,
+        button: SdlButton,
+        pressed: bool,
+    ) -> Option<Control> {
+        let control = self.pad_control(id, button)?;
+        self.set(control, pressed);
+        Some(control)
+    }
+
+    /// Lift every controller button, as when the UI takes the pad.
+    pub fn release_pads(&mut self) {
+        self.release_controls(|control| !matches!(control, Control::Gamepad(..)));
+    }
+
+    /// The control a pad button is, without pressing it for the game.
+    pub fn pad_control(&self, id: JoystickId, button: SdlButton) -> Option<Control> {
+        let slot = self.slot(id)?;
+        let button = match button {
+            SdlButton::South => Button::B,
+            SdlButton::West => Button::Y,
+            SdlButton::East => Button::A,
+            SdlButton::North => Button::X,
+            SdlButton::Back => Button::Select,
+            SdlButton::Start => Button::Start,
+            SdlButton::DPadUp => Button::Up,
+            SdlButton::DPadDown => Button::Down,
+            SdlButton::DPadLeft => Button::Left,
+            SdlButton::DPadRight => Button::Right,
+            SdlButton::LeftShoulder => Button::L,
+            SdlButton::RightShoulder => Button::R,
+            _ => return None,
+        };
+        Some(Control::Gamepad(slot, button))
+    }
+}
+
+#[cfg(test)]
+mod trackball_tests {
+    use super::*;
+
+    #[test]
+    fn pause_and_resume_discard_relative_motion() {
+        let mut input = SdlInput::default();
+        input.set_mouse(Some(TrackballInput {
+            delta: [12, -4],
+            buttons: 1,
+        }));
+        input.set_suspended(true);
+        assert_eq!(input.mouse().delta, [0; 2]);
+        input.set_mouse(Some(TrackballInput {
+            delta: [5, 9],
+            buttons: 1,
+        }));
+        input.set_suspended(false);
+        assert_eq!(input.mouse().delta, [0; 2]);
+    }
+
+    #[test]
+    fn trackball_motion_and_quick_press_are_consumed_once() {
+        let mut input = SdlInput::default();
+        input.set_trackball(Some(TrackballInput {
+            delta: [5, -4],
+            buttons: 2,
+        }));
+        input.set_trackball(Some(TrackballInput {
+            delta: [7, 3],
+            buttons: 0,
+        }));
+        assert_eq!(
+            input.trackball(),
+            TrackballInput {
+                delta: [12, -1],
+                buttons: 2
+            }
+        );
+        assert_eq!(input.trackball(), TrackballInput::default());
+        input.set_trackball(Some(TrackballInput {
+            delta: [8, 8],
+            buttons: 1,
+        }));
+        input.set_trackball(None);
+        assert_eq!(input.trackball(), TrackballInput::default());
+    }
+}
+
+#[cfg(test)]
+mod pad_tests {
+    use super::*;
+
+    #[test]
+    fn pad_taps_survive_one_field_sample() {
+        let mut controls = Controls::default();
+        let mut input = controls.provider();
+        let key = Control::Key(0x51); // Down
+        let button = Control::Gamepad(0, Button::Start);
+
+        // The key changes across pumps and the gamepad tap fits within one.
+        // The core is still running the preceding field throughout.
+        controls.set(key, true);
+        controls.publish();
+        controls.set(key, false);
+        controls.set(button, true);
+        controls.set(button, false);
+        controls.publish();
+
+        let mut sample = |field| {
+            let mut changes = Vec::new();
+            input.poll(field, &mut |event| {
+                changes.push((event.control, event.pressed));
+            });
+            changes
+        };
+        assert_eq!(sample(0), [(key, true), (button, true)]);
+        assert_eq!(sample(1), [(key, false), (button, false)]);
+        assert!(sample(2).is_empty());
+    }
+
+    #[test]
+    fn pending_pad_taps_are_canceled_by_ui_capture_and_pause() {
+        let mut controls = Controls::default();
+        let mut input = controls.provider();
+        let key = Control::Key(0x51);
+        let button = Control::Gamepad(0, Button::Start);
+        for control in [key, button] {
+            controls.set(control, true);
+            controls.set(control, false);
+        }
+        controls.publish();
+        controls.set_ui_captures_keyboard(true);
+        controls.release_pads();
+        controls.publish();
+        input.poll(0, &mut |_| panic!("UI capture must discard pending taps"));
+
+        input.set_suspended(true);
+        controls.set_ui_captures_keyboard(false);
+        controls.set(key, true);
+        controls.set(key, false);
+        controls.publish();
+        input.set_suspended(false);
+        input.poll(1, &mut |_| panic!("resume must discard taps from pause"));
+    }
+}
+
+#[cfg(test)]
+mod sc_tests {
+    use super::*;
+
+    #[test]
+    fn sc_sdl_keys_reach_the_ppi_at_runtime_boundaries() {
+        use std::{io, num::NonZeroU64};
+        use top_runtime::{
+            Command, Event, MonotonicClock, Reply, Runtime, RuntimeOptions,
+            input::{Input, Layout},
+        };
+        use top_session::{SmsBoard, SmsSettings};
+        use top_test_pattern::sc::{self, STEPS};
+
+        let mut controls = Controls::default();
+        controls.set_sc_capture(true);
+        let layout = Layout::MasterSystem;
+        let input = Input::for_layout(controls.provider(), layout.defaults(), layout)
+            .with_sc_keyboard(Vec::new());
+        let build = || {
+            SmsSettings::new(SmsBoard::Sc3000Ntsc)
+                .load(sc::probe(), None, None, NonZeroU64::MIN)
+                .map_err(|error| io::Error::other(format!("{error:?}")))
+        };
+        let (runtime, _frames) = Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                input: Some(input),
+                ..Default::default()
+            },
+            move |_| build(),
+        )
+        .unwrap();
+        let reply = |tag, command| {
+            runtime.send(tag, command).unwrap();
+            loop {
+                if let Event::Command {
+                    tag: received,
+                    result,
+                } = runtime.events().recv().unwrap()
+                {
+                    assert_eq!(received, tag);
+                    break result.unwrap();
+                }
+            }
+        };
+        let mut readback = build().unwrap();
+        for (field, step) in STEPS.iter().enumerate() {
+            if field == STEPS.len() - 1 {
+                // Both S and RESET were still held when Escape returned to the menu.
+                assert_eq!(
+                    controls.capture_key(Scancode::Escape, Mod::NOMOD, true, false),
+                    CaptureKey::Exit,
+                );
+            } else {
+                for (scan, held) in [
+                    (Scancode::A, step.a),
+                    (Scancode::S, step.s),
+                    (Scancode::RShift, step.shift),
+                    (Scancode::Delete, step.reset),
+                ] {
+                    assert_eq!(
+                        controls.capture_key(scan, Mod::NOMOD, held, false),
+                        CaptureKey::Matrix
+                    );
+                }
+            }
+            controls.set(Control::Gamepad(1, Button::Left), step.p2_left);
+            controls.publish();
+            let tag = 2 * field as u64;
+            assert!(matches!(reply(tag, Command::RunField), Reply::Done));
+            let Reply::State(bytes) = reply(
+                tag + 1,
+                Command::Save {
+                    label: "SC keyboard".into(),
+                },
+            ) else {
+                panic!("expected SC state")
+            };
+            readback.load_named_slot(&bytes).unwrap();
+            assert_eq!(&readback.work_ram()[..9], &step.bytes);
+        }
+        runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn sc_sdl_capture_reserves_host_keys_and_releases_old_levels() {
+        let mut controls = Controls::default();
+        let pad = Control::Gamepad(1, Button::Left);
+        controls.set(Control::Key(0x04), true);
+        controls.set(pad, true);
+        controls.set_sc_capture(true);
+        controls.publish();
+        let mut input = controls.provider();
+        assert!(!input.is_pressed(Control::Key(0x04)));
+        assert!(input.is_pressed(pad));
+        let none = Mod::NOMOD;
+        for (scan, mods) in [
+            (Scancode::F1, none),
+            (Scancode::F24, none),
+            (Scancode::A, Mod::LCTRLMOD),
+            (Scancode::A, Mod::RGUIMOD),
+            (Scancode::A, Mod::LALTMOD),
+        ] {
+            assert_eq!(
+                controls.capture_key(scan, mods, true, false),
+                CaptureKey::Host
+            );
+        }
+        assert_eq!(
+            controls.capture_key(Scancode::A, none, true, true),
+            CaptureKey::Matrix
+        );
+        controls.publish();
+        assert!(!input.is_pressed(Control::Key(0x04)));
+        for scan in [Scancode::A, Scancode::LShift, Scancode::Delete] {
+            assert_eq!(
+                controls.capture_key(scan, none, true, false),
+                CaptureKey::Matrix
+            );
+        }
+        controls.publish();
+        let mut edges = Vec::new();
+        assert!(input.poll_with_sc_capture(0, &mut |edge| edges.push(edge)));
+        assert_eq!(edges.len(), 4);
+        for usage in [0x04, 0x4c, 0xe1] {
+            assert!(input.is_pressed(Control::Key(usage)));
+        }
+        controls.release_keys(); // FocusLost path.
+        controls.publish();
+        edges.clear();
+        assert!(input.poll_with_sc_capture(1, &mut |edge| edges.push(edge)));
+        assert_eq!(edges.len(), 3);
+        assert!(
+            edges
+                .iter()
+                .all(|edge| !edge.pressed && edge.control.is_key())
+        );
+        assert!(input.is_pressed(pad));
+        for mods in [none, Mod::LCTRLMOD, Mod::LALTMOD, Mod::RGUIMOD] {
+            controls.set_sc_capture(true);
+            controls.capture_key(Scancode::A, none, true, false);
+            assert_eq!(
+                controls.capture_key(Scancode::Escape, mods, true, false),
+                CaptureKey::Exit
+            );
+            controls.publish();
+            assert!(!input.poll_with_sc_capture(2, &mut |_| {}));
+            assert!(!input.is_pressed(Control::Key(0x04)));
+        }
+
+        controls.set_sc_capture(true);
+        controls.capture_key(Scancode::A, none, true, false);
+        controls.publish();
+        assert!(input.is_pressed(Control::Key(0x04)));
+        input.release_sc_capture(); // Desktop::close path.
+        assert!(!input.poll_with_sc_capture(3, &mut |_| {}));
+        assert!(!input.is_pressed(Control::Key(0x04)));
+    }
+}
+
+#[cfg(test)]
+mod md_keyboard_tests {
+    use super::*;
+    #[test]
+    fn keyboard_burst_is_paced_and_pause_drops_typing_with_held_sync() {
+        let mut controls = Controls::default();
+        let mut provider = controls.provider();
+        controls.set_md_keyboard(true);
+        controls.set_sc_capture(true);
+        for _ in 0..40 {
+            controls.capture_key(Scancode::A, Mod::NOMOD, true, false);
+            controls.capture_key(Scancode::A, Mod::NOMOD, false, false);
+        }
+        let mut events = vec![];
+        provider.keyboard(0, &mut |event| events.push(event));
+        assert!(events.is_empty());
+        for _ in 0..80 {
+            let before = events.len();
+            provider.keyboard(1, &mut |event| events.push(event));
+            assert_eq!(events.len(), before + 1);
+        }
+        for pair in events.as_chunks::<2>().0 {
+            assert!(pair[0].pressed);
+            assert!(!pair[1].pressed);
+        }
+        assert!(controls.shared.lock().unwrap().keyboard_sent.is_empty());
+        controls.capture_key(Scancode::A, Mod::NOMOD, true, false);
+        provider.keyboard(1, &mut |_| {});
+        provider.set_suspended(true);
+        controls.capture_key(Scancode::A, Mod::NOMOD, false, false);
+        for _ in 0..40 {
+            controls.capture_key(Scancode::B, Mod::NOMOD, true, false);
+            controls.capture_key(Scancode::B, Mod::NOMOD, false, false);
+        }
+        controls.capture_key(Scancode::C, Mod::NOMOD, true, false);
+        assert!(controls.shared.lock().unwrap().keyboard.is_empty());
+        provider.set_suspended(false);
+        events.clear();
+        provider.keyboard(16, &mut |event| events.push(event));
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| (event.control, event.pressed))
+                .collect::<Vec<_>>(),
+            [(Control::Key(4), false), (Control::Key(6), true)]
+        );
+        assert!(controls.focus_lost());
+        assert!(!controls.sc_capture_requested);
+        provider.keyboard(16, &mut |event| events.push(event));
+        assert!(!events.last().unwrap().pressed);
+    }
+
+    #[test]
+    fn relative_mouse_samples_accumulate_keep_short_clicks_and_clear_on_release() {
+        let mut provider = SdlInput::default();
+        let writer = provider.clone();
+        writer.set_mouse(Some(TrackballInput {
+            delta: [8, -5],
+            buttons: 1,
+        }));
+        writer.set_mouse(Some(TrackballInput {
+            delta: [-2, 1],
+            buttons: 0,
+        }));
+        assert_eq!(
+            provider.mouse(),
+            TrackballInput {
+                delta: [6, -4],
+                buttons: 1
+            }
+        );
+        assert_eq!(provider.mouse(), TrackballInput::default());
+        writer.set_mouse(Some(TrackballInput {
+            delta: [50, 50],
+            buttons: 15,
+        }));
+        writer.set_mouse(None);
+        assert_eq!(provider.mouse(), TrackballInput::default());
+    }
+
+    #[test]
+    fn paused_keyboard_queue_is_bounded_and_keeps_a_release_for_consumed_make() {
+        let mut controls = Controls::default();
+        let mut provider = controls.provider();
+        controls.set_md_keyboard(true);
+        controls.set_sc_capture(true);
+        controls.capture_key(Scancode::A, Mod::NOMOD, true, false);
+        provider.keyboard(16, &mut |_| {});
+        controls.capture_key(Scancode::A, Mod::NOMOD, false, false);
+        for _ in 0..200 {
+            controls.capture_key(Scancode::B, Mod::NOMOD, true, false);
+            controls.capture_key(Scancode::B, Mod::NOMOD, false, false);
+        }
+        let mut keys = vec![];
+        assert!(controls.shared.lock().unwrap().keyboard.len() <= 256);
+        for _ in 0..32 {
+            provider.keyboard(16, &mut |key| keys.push(key));
+        }
+        assert!(keys.len() <= 256);
+        assert_eq!(keys[0].control, Control::Key(4));
+        assert!(!keys[0].pressed);
+        assert!(!keys.last().unwrap().pressed);
+    }
+
+    #[test]
+    fn capture_keeps_short_taps_modifiers_function_keys_and_escape() {
+        let mut controls = Controls::default();
+        let mut provider = controls.provider();
+        controls.set_md_keyboard(true);
+        controls.set_sc_capture(true);
+        for scan in [
+            Scancode::A,
+            Scancode::Escape,
+            Scancode::F1,
+            Scancode::LCtrl,
+            Scancode::CapsLock,
+        ] {
+            for pressed in [true, false] {
+                assert_eq!(
+                    controls.capture_key(scan, Mod::NOMOD, pressed, false),
+                    CaptureKey::Keyboard
+                );
+            }
+        }
+        controls.publish();
+        let mut events = vec![];
+        provider.keyboard(16, &mut |event| events.push((event.control, event.pressed)));
+        provider.keyboard(16, &mut |event| events.push((event.control, event.pressed)));
+        assert_eq!(events.len(), 10);
+        assert_eq!(
+            events[..2],
+            [(Control::Key(4), true), (Control::Key(4), false)]
+        );
+        assert_eq!(
+            controls.capture_key(Scancode::A, Mod::NOMOD, true, true),
+            CaptureKey::Keyboard
+        );
+        controls.capture_key(Scancode::B, Mod::NOMOD, true, false);
+        assert_eq!(
+            controls.capture_key(Scancode::Escape, Mod::LCTRLMOD | Mod::LALTMOD, true, false),
+            CaptureKey::Exit
+        );
+        let mut released = vec![];
+        provider.keyboard(16, &mut |event| {
+            released.push((event.control, event.pressed));
+        });
+        assert_eq!(
+            released,
+            [(Control::Key(5), true), (Control::Key(5), false)]
+        );
+        assert!(!controls.sc_capture());
+    }
+}
+
+#[cfg(test)]
+mod adapter_test {
+    use super::*;
+    use std::{io, num::NonZeroU64};
+    use top_runtime::{
+        Command, Event, MonotonicClock, Reply, Runtime, RuntimeOptions, input::Input,
+    };
+    use top_session::{Format, MdSettings};
+
+    // Poll all thirteen nibbles of the adapter on port 1. Save the two scan-code
+    // nibbles at RAM[status] and RAM[16+status] so idle polls preserve both edges.
+    fn cartridge() -> Vec<u8> {
+        let mut rom = vec![0; 0x200];
+        rom[..4].copy_from_slice(&0x00ff_f000_u32.to_be_bytes());
+        rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+        let mut words = vec![
+            0x207c_u16, 0x00a1, 0x0003, // movea.l #port,a0
+            0x227c, 0x00ff, 0, // movea.l #workram,a1
+            0x7200,
+        ]; // moveq #0,d1
+        let poll = words.len();
+        words.extend([0x10bc, 0x60, 0x117c, 0x60, 6]); // TH/TR outputs, idle high
+        for phase in 0..13 {
+            let tr = if phase % 2 == 0 { 0x20 } else { 0 };
+            words.extend([0x10bc, tr, 0x4e71, 0x4e71, 0x4e71, 0x1010, 0x0200, 15]);
+            words.extend([0x1340, 32 + phase]); // Protocol trace in guest RAM.
+            match phase {
+                8 => words.push(0x1200),              // move.b d0,d1 (status)
+                9 => words.extend([0x1380, 0x1000]),  // move.b d0,(0,a1,d1.w)
+                10 => words.extend([0x1380, 0x1010]), // move.b d0,(16,a1,d1.w)
+                _ => {}
+            }
+        }
+        let distance = i16::try_from((words.len() + 1 - poll) * 2).unwrap();
+        words.extend([0x6000, (-distance).cast_unsigned()]);
+        rom.extend(words.into_iter().flat_map(u16::to_be_bytes));
+        rom
+    }
+
+    #[test]
+    fn sdl_adapter_make_and_break_reach_guest_ram() {
+        let build = || {
+            let mut settings = MdSettings::default();
+            settings.select("md_pad_1", "saturn-keyboard").unwrap();
+            settings
+                .load(
+                    &cartridge(),
+                    Format::Raw,
+                    Box::default(),
+                    &[],
+                    NonZeroU64::MIN,
+                )
+                .map_err(|error| io::Error::other(format!("{error:?}")))
+        };
+        let mut controls = Controls::default();
+        controls.set_md_keyboard(true);
+        controls.set_sc_capture(true);
+        let (runtime, _frames) = Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                input: Some(Input::new(controls.provider(), vec![])),
+                ..Default::default()
+            },
+            move |_| build(),
+        )
+        .unwrap();
+        let reply = |tag, command| {
+            runtime.send(tag, command).unwrap();
+            loop {
+                if let Event::Command {
+                    tag: received,
+                    result,
+                } = runtime.events().recv().unwrap()
+                {
+                    assert_eq!(received, tag);
+                    break result.unwrap();
+                }
+            }
+        };
+        for (tag, pressed) in [(0, true), (1, false)] {
+            assert_eq!(
+                controls.capture_key(Scancode::A, Mod::NOMOD, pressed, false),
+                CaptureKey::Keyboard
+            );
+            controls.publish();
+            assert!(matches!(reply(tag, Command::RunField), Reply::Done));
+        }
+        let Reply::State(bytes) = reply(
+            2,
+            Command::Save {
+                label: "adapter".into(),
+            },
+        ) else {
+            panic!("expected state")
+        };
+        let mut reader = build().unwrap();
+        reader.load_slot(&bytes).unwrap();
+        let ram = reader
+            .memory_region(top_core::MdMemoryRegion::WorkRam)
+            .unwrap();
+        for status in [14, 7] {
+            assert_eq!(
+                (ram[status] << 4) | ram[16 + status],
+                0x1c,
+                "status {status}, trace {:x?}, codes {:x?}",
+                &ram[32..45],
+                &ram[..32]
+            );
+        }
+        runtime.shutdown().unwrap();
+    }
+}

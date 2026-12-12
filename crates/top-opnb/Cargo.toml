@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-opnb"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Sample-level YM2610 for Neo Geo CD."
+
+[dependencies]
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+
+[lints]
+workspace = true

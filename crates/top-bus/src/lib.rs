@@ -1,0 +1,849 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Master, transaction, line and observation contracts (ADR-0002 and ADR-0004).
+#![no_std]
+#![forbid(unsafe_code)]
+
+pub mod av;
+pub mod diagnostic;
+pub mod guest;
+mod line;
+pub mod observe;
+mod record;
+
+pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
+pub use record::{Cost, RecordPhase, Transaction};
+
+use top_state::{pod_enum, pod_struct};
+use top_time::Time;
+
+pub type MasterId = u8;
+pub type LineId = u16;
+pub type ResourceId = u16;
+pub type TargetId = u16;
+
+/// Stable IDs from the hardware hypothesis registry.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[repr(u16)]
+pub enum HackId {
+    H32Phase = 1,
+    NtscV30 = 2,
+    FirstBlankSchedule = 3,
+    DisplayTransition = 4,
+    LineZeroPrefetch = 5,
+    OddSatWrite = 6,
+    H32SpriteMask = 7,
+    WindowSliver = 8,
+    DebugForcing = 9,
+    SvpCartridgeBoot = 10,
+    DebugUnresolved = 11,
+    PbcMode4SlotPhase = 12,
+    NativeMode4Timing = 13,
+    GgRxErrorClear = 14,
+    GgLinkModel = 15,
+    TiVdpAccessPhase = 16,
+    ScBusRead = 17,
+    X32PreEnableComm = 18,
+    X32ResetEnable = 19,
+    SvpClockMultiplier = 21,
+    XbandOffline = 22,
+    NgcdAtomicDma = 23,
+    NgcdImmediateVram = 24,
+    NgcdPaletteByteLane = 25,
+    NgcdProtectionBypass = 26,
+    X32FastCartridgeRom = 27,
+}
+
+/// Which of the three HACK-0026 protection-compatibility paths fired (ADR-0016).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NgcdProtectionReason {
+    Recognition = 1,
+    PositionIndex = 2,
+    BootRecordOverlay = 3,
+}
+
+/// Which evidence layer was missing during a Protection-On probe (ADR-0016).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NgcdProtectionLayer {
+    PhysicalRecognition = 1,
+    RawMainChannelParity = 2,
+    SubcodeQ = 3,
+    DecoderFeature = 4,
+}
+
+/// The captured state of an asynchronous input, read as a start (ADR-0007 §5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AsyncIn {
+    pub level: u8,
+    pub edge_id: u64,
+    pub since: u64,
+    pub released: Option<u64>,
+}
+
+pod_struct!(AsyncIn { 1 => level: u8, 2 => edge_id: u64, 3 => since: u64, 4 => released: Option<u64> });
+
+/// What a master asks of a bus. Only kinds that reach `Bus::cycle` are
+/// listed: internal time goes through `Bus::charge`, and a 68000 address
+/// error never starts a cycle (ADR-0004 §3.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CycleKind {
+    #[default]
+    Read = 0,
+    Write = 1,
+    /// An opcode fetch: a 68000 program read, a Z80 M1.
+    Fetch = 2,
+    IoRead = 3,
+    IoWrite = 4,
+    /// Interrupt acknowledge. The vector, if any, is the cycle's data.
+    Iack = 5,
+    /// The two halves of an indivisible read-modify-write (68000 `TAS`).
+    /// The arbiter holds the bus between them (ADR-0004 §3.3).
+    RmwRead = 6,
+    RmwWrite = 7,
+    /// A routed output pin change with no bus occupancy.
+    Pin = 8,
+}
+
+pod_enum!(CycleKind: u8 {
+    Read = 0, Write = 1, Fetch = 2, IoRead = 3, IoWrite = 4, Iack = 5,
+    RmwRead = 6, RmwWrite = 7, Pin = 8,
+});
+
+impl CycleKind {
+    /// Whether the master drives the data bus.
+    #[must_use]
+    pub const fn is_write(self) -> bool {
+        matches!(self, Self::Write | Self::IoWrite | Self::RmwWrite)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Size {
+    #[default]
+    Byte = 1,
+    Word = 2,
+    Long = 4,
+}
+
+pod_enum!(Size: u8 { Byte = 1, Word = 2, Long = 4 });
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CycleStatus {
+    #[default]
+    Ok = 0,
+    BusError = 1,
+    OpenBus = 2,
+}
+
+pod_enum!(CycleStatus: u8 { Ok = 0, BusError = 1, OpenBus = 2 });
+
+/// One bus cycle as its master issues it (ADR-0002 §4.2). The record
+/// latches it at grant, and a reissue must be equal field for field.
+///
+/// The last three fields are what a master drives beyond address and data.
+/// They ride on the request so that a posted cycle keeps them, decode can
+/// read them, and an observer sees what the pins showed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CycleReq {
+    pub master: MasterId,
+    /// One per cycle: the retry token. Only equality matters.
+    pub seq: u32,
+    pub kind: CycleKind,
+    /// The address of the first byte accessed. A 68000 byte access to an
+    /// odd address carries the odd address; `strobes` gives the lanes.
+    pub addr: u32,
+    pub size: Size,
+    /// The value written, in the low `size` bytes whatever lane carries
+    /// it. `Cycle::data` returns a read the same way.
+    pub data: u32,
+    /// The edge of the request, on the master's own clock.
+    pub request: Time,
+    /// Function code `FC2–0` of a 68000. Zero for a master that has none.
+    pub fc: u8,
+    /// The address a Z80 drives in the refresh half of an opcode fetch.
+    pub refresh: Option<u16>,
+    /// Clocks the master's own micro-program adds to the nominal length
+    /// the composition's table gives this kind (ADR-0004 §4). They are
+    /// charged and scaled with the cycle; a wait is never requested here.
+    pub extra_clocks: u16,
+}
+
+pod_struct!(CycleReq {
+    1 => master: u8, 2 => seq: u32, 3 => kind: CycleKind, 4 => addr: u32,
+    5 => size: Size, 6 => data: u32, 7 => request: Time, 8 => fc: u8 => 0..8,
+    9 => refresh: Option<u16>, 10 => extra_clocks: u16,
+});
+
+impl CycleReq {
+    /// The data strobes of a 16-bit bus, `(upper, lower)`: `/UDS` and
+    /// `/LDS` of a 68000. They follow from size and address, so the
+    /// request does not carry them.
+    #[must_use]
+    pub const fn strobes(&self) -> (bool, bool) {
+        if matches!(self.kind, CycleKind::Pin) {
+            return (false, false);
+        }
+        match self.size {
+            Size::Byte => (self.addr & 1 == 0, self.addr & 1 != 0),
+            Size::Word | Size::Long => (true, true),
+        }
+    }
+}
+
+/// The timing of an in-cycle sample of the calling master (ADR-0002 §4.2).
+/// `Open`: its edge depends on an `end` that an open wait has not fixed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SampleAt {
+    #[default]
+    None,
+    At(u64),
+    Open,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub grant: u64,
+    pub sample: SampleAt,
+    pub effect: Option<u64>,
+    pub end: Option<u64>,
+}
+
+impl Timing {
+    /// Whether the effect precedes any outstanding sample or shares its edge.
+    #[must_use]
+    pub const fn result_first(self) -> bool {
+        match (self.effect, self.sample) {
+            (Some(effect), SampleAt::At(sample)) => effect <= sample,
+            (Some(_), SampleAt::None) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cycle {
+    pub grant: u64,
+    pub sample: SampleAt,
+    pub effect: u64,
+    pub end: u64,
+    pub data: u32,
+    pub status: CycleStatus,
+}
+
+/// What `Bus::cycle` returns (ADR-0002 §4.2). `Done`: complete, and the
+/// record is idle. `Granted`: the bus is occupied from `grant` and the
+/// target is unchanged; call `finish`. `Posted`: published, with nothing
+/// occupied, applied or charged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Done(Cycle),
+    Granted(Timing),
+    Posted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    Done(Cycle),
+    Pending,
+}
+
+/// The composition's bus as one master sees it (ADR-0002 §4.2).
+///
+/// Units: every edge here and in `Timing`, `Cycle`, `Limit` and
+/// `Master::now` is an absolute edge count of the master's clock domain (a
+/// tick on the Mega Drive side), always on that master's own clock grid.
+/// `charge` counts clocks: a core advances by the clocks it returns times
+/// its `ClockDef::period`.
+pub trait Bus {
+    /// A guest instruction retired normally, at its instruction boundary.
+    fn instruction_retired(&mut self, _at: u64) {}
+    /// Whether `probe` does anything. Every hook site in a core is
+    /// `if B::OBSERVED { bus.probe(&..) }` (ADR-0004 §9).
+    const OBSERVED: bool = false;
+
+    /// Record one spent stop point. Implementations that do not collect
+    /// execution counters compile the call sites away.
+    const COUNT_STEPS: bool = false;
+    /// Before/After/AddressError can change the horizon only when subscribed.
+    const ACCESS_PROBES: bool = Self::OBSERVED;
+    const INSTRUCTION_BYTES: bool = false;
+    const RULE_REGISTERS: bool = false;
+    fn wants_pc_registers(&self, _master: u8, _pc: u32) -> bool {
+        false
+    }
+    fn pc_registers(&mut self, _: observe::RegisterSample) {}
+    fn instruction_bytes(&mut self, _: u32, _: &[u8]) {}
+    fn step(&mut self) {}
+    /// Timestamped observation on the normal (including folded) execution path.
+    /// Unlike `COUNT_STEPS` this does not request individually dispatched steps.
+    fn phase_step(&mut self, _: u64) {}
+
+    /// Starts one access, or returns where its record stands. Calling
+    /// again with the same `seq` never starts a second cycle. The result
+    /// is inline if the grant and effect are legal at the call, even if
+    /// occupancy continues beyond the bound.
+    fn cycle(&mut self, req: &CycleReq) -> Access;
+    /// SH cache-line reads can capture all four longs on the initial beat.
+    fn fill_cycle(&mut self, req: &CycleReq, _beat: Option<u8>) -> Access {
+        self.cycle(req)
+    }
+    /// Retires the record and returns the result as soon as the effect
+    /// has been applied, regardless of the bound or the cycle's end.
+    /// Call whenever a closed result is the next phase, including at or
+    /// after the caller’s bound. Take any earlier sample and decide any
+    /// due asynchronous capture first. The result carries any sample still
+    /// owed. An early `Pending` leaves the record and all streams intact.
+    fn finish(&mut self, master: MasterId, seq: u32) -> Finish;
+    /// Accepts a reset at `at`, revokes the calling master's transaction,
+    /// releases its holds and returns its pins to their reset levels.
+    /// Returns the later of `at` and any committed occupancy (ADR-0007 §5).
+    fn abandon(&mut self, master: MasterId, at: u64) -> u64;
+
+    /// Records the caller's decision to dismiss the reset capture at `at`.
+    /// Its release must already have been captured.
+    /// The transaction, holds, occupancy and pins are unaffected.
+    fn dismiss(&mut self, master: MasterId, at: u64);
+
+    /// Commits the caller's exit from reset at the later of its free edge
+    /// and the release capture (ADR-0007 §5).
+    fn exit_reset(&mut self, _master: MasterId, _at: u64) {}
+
+    /// Whether this retry token already has a grant or an unretired result.
+    /// The query cannot publish, grant, ready or consume a transaction.
+    fn granted(&self, master: MasterId, seq: u32) -> bool;
+    /// The calling master’s exclusive start, sample and decision bound.
+    /// The bus gates closed results through `finish` (ADR-0008 §4).
+    /// A bus call may lower this bound, so the core reads it again after each.
+    fn until(&self) -> u64;
+    /// Internal work of the calling master: nominal clocks in, scaled
+    /// clocks out, at least one (ADR-0002 §9). A core never charges a bus
+    /// cycle; the composition debits that once, at grant.
+    fn charge(&mut self, nominal: u16) -> u32;
+    /// Permit a counted pre-phase and start in one dispatch. Both steps
+    /// retain their own budget, probes, and counter updates.
+    fn fold_start(&self) -> bool {
+        false
+    }
+
+    /// An ordinary call only needs boundary receipts that outlive its horizon.
+    fn boundary_horizon(&self) -> u64 {
+        u64::MAX
+    }
+
+    /// Handle a CPU boundary. Accepted history can outlive an ordinary call
+    /// even when the bus has no observer.
+    fn boundary(&mut self, master: MasterId, at: u64, handler_pc: Option<u32>, commit: u64) {
+        if at > self.boundary_horizon() {
+            self.retain_boundary(master, at, handler_pc);
+        }
+        if Self::OBSERVED {
+            let event = match handler_pc {
+                Some(pc) => ProbeEvent::HandlerEntry { master, pc, at },
+                None => ProbeEvent::InsnEnd { master, at },
+            };
+            self.probe_boundary(&event, commit);
+        }
+    }
+
+    fn retain_boundary(&mut self, _master: MasterId, _at: u64, _handler_pc: Option<u32>) {}
+
+    /// Track the acceptance associated with a later handler receipt.
+    fn interrupt_at(&mut self, _accepted: Option<u64>) {}
+
+    /// The master committed a micro-operation at this edge. Subsequent
+    /// probes at the same edge must include the commit in their stop cut.
+    fn committed(&mut self, _at: u64) {}
+
+    /// An observation hook. It cannot change the machine.
+    fn probe(&mut self, _event: &ProbeEvent) {}
+
+    /// Report the acceptance edge of a reset and the edge at which its
+    /// abandoned occupancy is free. The observer sees the decision edge.
+    fn probe_reset(&mut self, master: MasterId, decision: u64, _free: u64) {
+        if Self::OBSERVED {
+            self.probe(&ProbeEvent::Accept {
+                master,
+                kind: InputKind::Reset,
+                at: decision,
+            });
+        }
+    }
+
+    /// A boundary announced by its last commit. The next-phase edge in
+    /// the event can coincide with the commit that makes it observable.
+    fn probe_boundary(&mut self, event: &ProbeEvent, _commit: u64) {
+        if Self::OBSERVED {
+            self.probe(event);
+        }
+    }
+}
+
+/// How far one `run` may go: starts, samples and decisions before `until`, and at
+/// most `steps` stop points (ADR-0007 §6). Each sample, accepted start,
+/// deferred result, asynchronous decision and internal charge spends one
+/// unit. An inline result shares its start's unit, and a commit shares
+/// its last phase's unit. A refused phase spends nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limit {
+    pub until: u64,
+    pub steps: u32,
+}
+
+/// Why `run` returned. `Blocked` is a `Posted` cycle or a due or open `finish` that is pending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Bound,
+    Blocked,
+    Dormant,
+}
+
+/// A CPU core, or any other source of bus cycles (ADR-0002 §5).
+pub trait Master {
+    /// One `Received` per input line: what a sample reads at any edge
+    /// before the bound.
+    /// Asynchronous lines use an `AsyncIn` read as a start.
+    type Inputs;
+    /// The edge of this master's next phase.
+    fn now(&self) -> u64;
+    /// Runs to the limit, stopping before every phase it may not execute.
+    /// A refused early result returns `Bound` without spending a phase.
+    /// Every return is a legal savestate point.
+    fn run<B: Bus>(&mut self, bus: &mut B, inputs: &Self::Inputs, limit: Limit) -> Stop;
+    /// Dormant states only: the closed form of `edge - now` idle clocks.
+    fn skip_to(&mut self, edge: u64);
+}
+
+/// Where a sample stands (ADR-0004 §2.3). It is machine state: a sample
+/// that is `Taken` is never read again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SampleState {
+    #[default]
+    None = 0,
+    Due = 1,
+    Taken = 2,
+}
+
+pod_enum!(SampleState: u8 { None = 0, Due = 1, Taken = 2 });
+
+/// One sample of a core's inputs: its state, its edge once that is known,
+/// and what it read. `I` is the core's `Master::Inputs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sampled<I> {
+    pub state: SampleState,
+    pub edge: u64,
+    pub seen: I,
+}
+
+pod_struct!([I: top_state::Pod] Sampled<I> {
+    1 => state: SampleState, 2 => edge: u64, 3 => seen: I,
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind {
+    Interrupt,
+    Reset,
+    Dormant,
+    Halted,
+    Wake,
+    CostChange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeEvent {
+    Insn {
+        master: MasterId,
+        pc: u32,
+        at: u64,
+    },
+    /// Interrupt entry has completed, and the handler has yet to start.
+    HandlerEntry {
+        master: MasterId,
+        pc: u32,
+        at: u64,
+    },
+    /// The instruction and any synchronous exception have finished.
+    InsnEnd {
+        master: MasterId,
+        at: u64,
+    },
+    Before {
+        master: MasterId,
+        addr: u32,
+        kind: CycleKind,
+        at: u64,
+    },
+    After {
+        master: MasterId,
+        addr: u32,
+        data: u32,
+        kind: CycleKind,
+        at: u64,
+    },
+    /// A 68000 word or long access to an odd address. No cycle starts
+    /// (ADR-0004 §3.1), so this is the only place the access is visible:
+    /// `attempted` is the request the core would have issued, and `clocks`
+    /// what it charges for the faulted access.
+    AddressError {
+        attempted: CycleReq,
+        clocks: u16,
+    },
+    Accept {
+        master: MasterId,
+        kind: InputKind,
+        at: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DreqChannel {
+    Dreq0,
+    Dreq1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdapterObservation {
+    BusRequest(bool),
+    ResetPin(bool),
+    RvHole,
+    DreqReset,
+    DreqMask,
+    DreqStatus,
+    DreqCount,
+    DreqSignal,
+    VdpWidth,
+    VdpPhase,
+    VdpLatch,
+    VdpAccess,
+    VdpTiming,
+    PwmRegister,
+    PwmTiming,
+    PwmGain,
+    DreqPin { channel: DreqChannel, level: bool },
+    HighWindowRefresh { cm: bool },
+    IrqLatch,
+    VresCartridge,
+    WatchdogReset,
+    ShSaveLane,
+    ShMinimumWait,
+    Z80WriteLockup,
+    Z80PostPsg { bank: u16 },
+}
+
+impl AdapterObservation {
+    /// Repository path to the physical uncertainty behind this diagnostic.
+    #[must_use]
+    pub const fn ledger(self) -> &'static str {
+        match self {
+            Self::PwmRegister => "docs/unknowns/U-0204-x32-pwm-mono-status-byte-latch.md",
+            Self::PwmTiming
+            | Self::DreqPin {
+                channel: DreqChannel::Dreq1,
+                ..
+            } => "docs/unknowns/U-0054-x32-pwm-exact-timing.md",
+            Self::PwmGain => "docs/unknowns/U-0007-md-analog-audio-per-board.md",
+            Self::VdpPhase => "docs/unknowns/U-0051-x32-pixel-switch-delay-h32-mixing.md",
+            Self::VdpLatch => "docs/unknowns/U-0270-x32-vdp-register-latch-point.md",
+            Self::VdpAccess => "docs/unknowns/U-0050-x32-framebuffer-access-fen-pen.md",
+            Self::VdpTiming => "docs/unknowns/U-0055-x32-vdp-internals-framebuffer-timing.md",
+            Self::IrqLatch => "docs/unknowns/U-0202-x32-irq-latch-hint-counter.md",
+            Self::VresCartridge => "docs/unknowns/U-0320-x32-vres-straddling-rom-cycle.md",
+            Self::DreqReset | Self::WatchdogReset => {
+                "docs/unknowns/U-0205-x32-reset-domain-retention.md"
+            }
+            Self::BusRequest(_) => "docs/unknowns/U-0053-x32-z80-busreq-through-32x.md",
+            Self::ResetPin(_) => "docs/unknowns/U-0322-x32-m68k-reset-instruction-pin.md",
+            Self::DreqStatus => "docs/unknowns/U-0200-x32-sh2-dreq-status-bits.md",
+            Self::DreqCount => "docs/unknowns/U-0203-x32-dreq-count-edge-abort.md",
+            Self::DreqPin {
+                channel: DreqChannel::Dreq0,
+                ..
+            }
+            | Self::DreqSignal => "docs/unknowns/U-0056-x32-dreq-fifo-dmac-failure-conditions.md",
+            Self::VdpWidth | Self::DreqMask | Self::RvHole => {
+                "docs/unknowns/U-0201-x32-system-decode-masks-holes.md"
+            }
+            Self::HighWindowRefresh { .. } => "docs/unknowns/U-0323-x32-high-window-refresh.md",
+            Self::ShSaveLane => "docs/unknowns/U-0262-md-32x-side-save-access.md",
+            Self::ShMinimumWait => "docs/unknowns/U-0049-x32-bus-contention-exact-cycles.md",
+            Self::Z80WriteLockup | Self::Z80PostPsg { .. } => {
+                "docs/unknowns/U-0206-x32-z80-writes-adapter-windows.md"
+            }
+        }
+    }
+    /// Physical edge tracked by this observation in the unknowns ledger.
+    #[must_use]
+    pub const fn unknown(self) -> u16 {
+        match self {
+            Self::BusRequest(_) => 53,
+            Self::ResetPin(_) => 322,
+            Self::VdpWidth | Self::DreqMask | Self::RvHole => 201,
+            Self::DreqCount => 203,
+            Self::DreqStatus => 200,
+            Self::DreqPin {
+                channel: DreqChannel::Dreq0,
+                ..
+            }
+            | Self::DreqSignal => 56,
+            Self::HighWindowRefresh { .. } => 323,
+            Self::VdpPhase => 51,
+            Self::VdpLatch => 270,
+            Self::VdpAccess => 50,
+            Self::VdpTiming => 55,
+            Self::IrqLatch => 202,
+            Self::PwmRegister => 204,
+            Self::PwmTiming
+            | Self::DreqPin {
+                channel: DreqChannel::Dreq1,
+                ..
+            } => 54,
+            Self::PwmGain => 7,
+            Self::VresCartridge => 320,
+            Self::DreqReset | Self::WatchdogReset => 205,
+            Self::ShSaveLane => 262,
+            Self::ShMinimumWait => 49,
+            Self::Z80WriteLockup | Self::Z80PostPsg { .. } => 206,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    PwmPulse {
+        widths: [Option<u16>; 2],
+        at: u64,
+    },
+    Adapter {
+        /// Stop a strict run on this occurrence. All occurrences remain observable.
+        strict: bool,
+        observation: AdapterObservation,
+        addr: u32,
+        at: u64,
+    },
+    Cycle {
+        seq: u32,
+        target: TargetId,
+        kind: CycleKind,
+        addr: u32,
+        data: u32,
+        status: CycleStatus,
+        request: u64,
+        grant: u64,
+        effect: u64,
+        end: u64,
+    },
+    HostInput {
+        port: u8,
+        payload: [u8; 16],
+        at: u64,
+        order: u8,
+    },
+    VideoObservation {
+        hacks: u16,
+        dma_source_hazard: bool,
+        copy_cd4_clear: bool,
+        at: u64,
+    },
+    /// An enabled hardware hypothesis fired on the reporting master/seat.
+    HardwareHypothesis {
+        id: HackId,
+        at: u64,
+    },
+    NgcdResponse {
+        at: u64,
+        packet: [u8; 10],
+    },
+    NgcdSector {
+        at: u64,
+        lba: u32,
+    },
+    NgcdCommunication {
+        at: u64,
+    },
+    NgcdCdda {
+        at: u64,
+        lba: u32,
+        pair: u16,
+        sample: [i16; 2],
+    },
+    NgcdDmaRejected {
+        at: u64,
+        addresses: [u32; 2],
+        fill: [u16; 2],
+        count: u32,
+        program: [u16; 9],
+    },
+    NgcdProtectionSubstitution {
+        at: u64,
+        reason: NgcdProtectionReason,
+        disc: [u8; 32],
+        lba: u32,
+        request: u8,
+    },
+    NgcdProtectionEvidenceUnavailable {
+        at: u64,
+        layer: NgcdProtectionLayer,
+        disc: [u8; 32],
+        lba: u32,
+        query: u8,
+    },
+    Seen {
+        line: LineId,
+        level: u8,
+        edge_id: u64,
+        at: u64,
+    },
+    Input {
+        kind: InputKind,
+        at: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceId {
+    Master(MasterId),
+    Device(TargetId),
+    Stage(LineId),
+    Host,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    Sample,
+    Change,
+    Start,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Apply {
+    pub source: SourceId,
+    pub class: Class,
+    pub at: Time,
+    pub order: u8,
+    pub addr: u32,
+    pub written: u32,
+    pub sampled: u32,
+    pub status: CycleStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flow<R> {
+    Continue,
+    Stop(R),
+}
+
+/// One physical bus reservation made by a grant. A bridge can publish
+/// two reservations with the same grant and different ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reservation {
+    pub master: MasterId,
+    pub seq: u32,
+    pub grant: Time,
+    pub end: Option<Time>,
+}
+
+/// Independently reconstructable expansion audio sources, before final mixing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioStem {
+    McdPcm,
+    McdCdda,
+}
+
+pub trait Observer {
+    type Reason;
+    const ENABLED: bool;
+    /// Subscribe to `Before`, `After` and `AddressError` MD CPU probes. Observers that
+    /// only match instructions can omit these independent occurrence buckets.
+    const BUS_PROBES: bool = true;
+    const MD_EVENTS: bool = false;
+    const RULE_EVENTS: bool = false;
+    const MD_BYTES: bool = Self::MD_EVENTS;
+    fn wants_pc_registers(&self, _master: u8, _pc: u32) -> bool {
+        false
+    }
+    fn md_registers(&mut self, _: Option<observe::RegisterSample>) {}
+    /// Fold transient matches in semantic order. Return the exclusive retained
+    /// horizon, and supply all event stops tied there. A shorter horizon
+    /// without a stop requests another batch in the same host command.
+    fn md_finish(
+        &mut self,
+        _from: Time,
+        until: Time,
+        _stop: impl FnMut(u16, Time, u64, u16, Self::Reason),
+    ) -> Time {
+        until
+    }
+
+    /// Held source level at an exact domain edge. Rewindable observers roll
+    /// back these callbacks with the rest of their speculative output.
+    fn audio_stem(&mut self, _stem: AudioStem, _at: Time, _level: [i16; 2]) {}
+    fn md_fact(&self, _: observe::ObservationFact) {}
+    /// Match a future handler already announced before this command.
+    fn md_announced_handler(&self, _: &observe::ObservationFact) {}
+    fn md_instruction(&self, _: u8, _: observe::InstructionStart) {}
+    fn md_bytes(&self, _: u8, _: u32, _: &[u8]) {}
+    fn event(&mut self, master: MasterId, event: &Event);
+    fn apply(&mut self, resource: ResourceId, event: &Apply);
+    fn reserve(&mut self, _resource: ResourceId, _reservation: &Reservation) {}
+    fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusTie {
+    Table(u16),
+    HolderThenRank,
+    Rank,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteTie {
+    Rank,
+    Table(u16),
+}
+
+/// Same-instant tie configuration (ADR-0002 §8), as a view over the
+/// composition's own fixed-size tables.
+#[derive(Clone, Copy, Debug)]
+pub struct TiePolicy<'a> {
+    pub rank: &'a [u8],
+    pub bus: &'a [BusTie],
+    pub bus_order: &'a [u8],
+    pub write: &'a [WriteTie],
+    pub domain_phase: &'a [u64],
+    pub clock_phase: &'a [u32],
+    pub crossing_delay: &'a [u8],
+}
+
+pub trait Arbiter {
+    fn earliest(&self, req: &CycleReq) -> Time;
+    fn wins(&self, a: &CycleReq, b: &CycleReq, tie: &TiePolicy<'_>) -> bool;
+    fn commit(&mut self, req: &CycleReq, grant: Time, ready: Option<Time>) -> Option<Time>;
+    fn hold(&mut self, by: MasterId, from: Time);
+    fn release(&mut self, by: MasterId, at: Time);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Response {
+    Timed { effect: Time, ready: Time },
+    Open,
+}
+
+pub trait Target {
+    fn respond(&self, req: &CycleReq, grant: Time) -> Response;
+    fn sample(&self, req: &CycleReq, effect: Time) -> (u32, CycleStatus);
+    fn change(&mut self, req: &CycleReq, effect: Time, out: &mut dyn LineSink);
+}
+
+pub trait LineSink {
+    fn drive(&mut self, line: LineId, level: u8, at: Time);
+}
+
+pub trait Device: Target {
+    fn advance(&mut self, to: Time, out: &mut dyn LineSink);
+    fn next_output_change(&self) -> Time;
+}

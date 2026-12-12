@@ -1,0 +1,63 @@
+; SPDX-License-Identifier: MPL-2.0
+; Bank zero, cartridge $3000..$30ff. One DAC sample per loop, with a
+; channel-1 pitch and PSG tone update every 32 samples.
+        org 0
+        di
+        ld sp,$1ff0
+        xor a
+        ld b,9
+bank:   ld ($6000),a
+        djnz bank
+        ld hl,patch
+setup:  ld a,(hl)
+        inc hl
+        cp $ff
+        jr z,stream
+        ld c,(hl)
+        inc hl
+        call ym
+        jr setup
+stream: ld hl,$b000
+sample: ld a,(hl)
+        ld c,a
+        ld a,$2a
+        call ym
+        ld a,l
+        and 31
+        jr nz,next
+        ld a,$a4
+        ld c,$22
+        call ym
+        ld a,$a0
+        ld c,(hl)
+        call ym
+        ld a,(hl)
+        and 15
+        or $80
+        ld ($7f11),a
+        ld a,$12
+        ld ($7f11),a
+        ld a,$94
+        ld ($7f11),a
+next:   inc l
+        jr nz,sample
+        ld a,($b000)       ; first cartridge sample after a whole page played
+        ld ($1000),a
+        jr sample
+
+; Poll busy before selecting the next address. Allow strobe rearm
+; between the address and data writes.
+ym:     push af
+waitym: ld a,($4000)
+        and $80
+        jr nz,waitym
+        pop af
+        ld ($4000),a
+        nop
+        nop
+        nop
+        nop
+        ld a,c
+        ld ($4001),a
+        ret
+patch:  db $30,1,$40,8,$50,$1f,$80,15,$b0,7,$b4,$c0,$28,$10,$2b,$80,$ff

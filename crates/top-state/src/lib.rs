@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Typed snapshots, positional state, page write barriers and cut hashes (ADR-0003).
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+extern crate self as top_state;
+pub use top_state_derive::Pod;
+
+mod codec;
+mod memory;
+mod snapshot;
+mod xxh64;
+
+pub use codec::{FieldDef, Get, Pod, Put};
+pub use memory::{MemBlock, MemClass, MemId, PAGE};
+pub use snapshot::{
+    BlockHash, Cursor, DeltaSink, Form, HashCache, HashTree, Lineage, MachineIdentity,
+    POSITIONAL_MAGIC, PageImportError, Pending, ScalarDigest, Scratch, Slot, StateHash, Synced,
+    ack, decode, decode_checked, delta, encode, hash, hash_slot, load, positional_checkpoint,
+    positional_delta, positional_epoch, save, size_bound,
+};
+pub use xxh64::{Xxh64, xxh64};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StateError {
+    Truncated,
+    Envelope,
+    Identity,
+    IncompatibleOption(&'static str),
+    Layout,
+    InvalidScalar,
+    Provisional,
+}
+
+pub type ChunkId = [u8; 4];
+
+pub trait Stateful {
+    type Scalars: Pod;
+    type Config;
+
+    const CHUNK: ChunkId;
+    const VERSION: u16;
+
+    fn config(&self) -> &Self::Config;
+    fn save_scalars(&self, out: &mut Self::Scalars);
+    /// Assigns validated scalars and invalidates derived data.
+    fn load_scalars(&mut self, src: &Self::Scalars);
+
+    /// # Errors
+    /// Rejects scalar combinations that the configuration cannot execute.
+    fn validate(scalars: &Self::Scalars, config: &Self::Config) -> Result<(), StateError>;
+
+    /// Visits all blocks in stable (path, key) order.
+    fn blocks<F: FnMut(&MemBlock)>(&self, f: F);
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F);
+
+    /// Validate the Positional wire bytes of a block after framing checks.
+    ///
+    /// # Errors
+    /// Rejects invalid contents before any blocks or scalars are restored.
+    fn validate_block_wire(
+        &self,
+        _id: MemId,
+        _wire: &[u8],
+        _scalars: &Self::Scalars,
+        _cut: top_time::Time,
+    ) -> Result<(), StateError> {
+        Ok(())
+    }
+
+    /// Writes this layout's instance descriptors in path order. Compositions
+    /// override this together with `scalar_instances`.
+    fn describe_instances<W: Put>(w: &mut W) {
+        describe_instance::<Self, W>([0; 4], w);
+    }
+
+    /// Includes configuration-selected scalar blocks in the Positional schema.
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        Self::describe_instances(w);
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        Self::Scalars::WIRE_LEN
+    }
+
+    fn put_positional<W: Put>(&self, scalars: &Self::Scalars, w: &mut W) {
+        scalars.put(w);
+    }
+
+    /// # Errors
+    /// Rejects invalid or truncated Positional scalars.
+    fn get_positional<R: Get>(
+        &self,
+        scalars: &mut Self::Scalars,
+        r: &mut R,
+    ) -> Result<(), StateError> {
+        scalars.get(r)
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], ChunkId, u64)>(scalars: &Self::Scalars, mut f: F) {
+        f(
+            [0; 4],
+            Self::CHUNK,
+            scalar_hash([0; 4], Self::CHUNK, scalars),
+        );
+    }
+}
+
+pub fn describe_instance<S: Stateful + ?Sized, W: Put>(path: [u8; 4], w: &mut W) {
+    w.put(&path);
+    w.put(&S::CHUNK);
+    S::VERSION.put(w);
+    S::Scalars::describe(w);
+}
+
+#[must_use]
+pub fn scalar_hash<P: Pod>(path: [u8; 4], chunk: ChunkId, scalars: &P) -> u64 {
+    let mut h = xxh64::Xxh64::new(0);
+    h.put(&path);
+    h.put(&chunk);
+    scalars.put(&mut h);
+    h.finish()
+}
+
+fn zeros(w: &mut impl Put, mut count: usize) {
+    let zero = [0; 64];
+    while count != 0 {
+        let len = count.min(zero.len());
+        w.put(&zero[..len]);
+        count -= len;
+    }
+}
+pub use snapshot::file;

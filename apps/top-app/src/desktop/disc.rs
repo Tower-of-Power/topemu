@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::{Desktop, Dialog};
+use crate::{
+    launch::Staged,
+    pairing::{self, Pair},
+};
+use sha2::{Digest, Sha256};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+};
+use top_content::Source;
+use top_runtime::{input::InputProvider, mdcd::MdCdMedia};
+use top_ui::game_list::{DiscBadge, DiscChoice, GameId};
+
+pub(super) const UNAVAILABLE: &str = "Rewind, run-ahead and debugger unavailable.";
+
+pub(super) struct Attachment {
+    pub cue: PathBuf,
+    pub explicit: bool,
+    pub media: Arc<MdCdMedia>,
+}
+
+pub(super) struct Mounted {
+    pub reading: top_ui::shell::DiscReading,
+    pub slot_dir: String,
+    pub warnings: bool,
+}
+
+impl Mounted {
+    pub fn badge(&self) -> DiscBadge {
+        DiscBadge {
+            label: if self.warnings { "CD !" } else { "CD" },
+            detail: self.reading.detail.clone(),
+        }
+    }
+
+    pub fn new(cd: &Attachment, id: top_session::MountedMedia, key: &str) -> Self {
+        let hex = |bytes| format!("{:x}", sha2::digest::Output::<Sha256>::from(bytes));
+        let bios = hex(id.bios.sha256);
+        let fingerprint = hex(id.fingerprint);
+        let profile = id.profile.unwrap_or("strict");
+        let name = cd.cue.file_name().unwrap_or_default().to_string_lossy();
+        let (slot, _) =
+            crate::bios::slot_label(top_runtime::firmware::Slot::for_cd(id.bios.region));
+        let short = format!("CD {name} · {slot} {}", &bios[..8]);
+        let mut detail = format!(
+            "{}\nDisc {fingerprint}\n{slot} · {:?} · {bios}\n{profile}",
+            cd.cue.display(),
+            id.bios.status
+        );
+        if cd.media.manifest.provenance.files.iter().any(|file| {
+            file.audio
+                .is_some_and(|a| a.trim != top_content::TrimRecord::NotApplicable)
+        }) {
+            detail.push_str("\nMP3 cross-platform normalization is unqualified.");
+        }
+        if !cd.media.manifest.provenance.source_status.is_empty() {
+            detail.push('\n');
+            detail.push_str(cd.media.manifest.provenance.source_status);
+        }
+        for warning in &cd.media.manifest.provenance.warnings {
+            detail.push('\n');
+            detail.push_str(warning);
+        }
+        Self {
+            reading: top_ui::shell::DiscReading {
+                ngcd: false,
+                tray: None,
+                titles: Vec::new(),
+                short,
+                detail,
+            },
+            warnings: !cd.media.manifest.provenance.warnings.is_empty(),
+            slot_dir: slot_directory(id, key, profile),
+        }
+    }
+}
+
+fn slot_directory(id: top_session::MountedMedia, key: &str, profile: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(key);
+    digest.update(id.machine_fingerprint);
+    digest.update(id.fingerprint);
+    digest.update(id.media_digest);
+    digest.update(id.bios.sha256);
+    digest.update([id.bios.region as u8]);
+    digest.update(profile);
+    format!("cd-{:x}", digest.finalize())
+}
+
+pub(super) type Choice = (Source, io::Result<Option<PathBuf>>);
+
+pub(super) struct Import {
+    staged: Staged,
+    pub cue: PathBuf,
+    explicit: bool,
+    _cancel: CancelOnDrop,
+    result: mpsc::Receiver<io::Result<MdCdMedia>>,
+    progress: Arc<AtomicU64>,
+}
+
+impl Import {
+    pub fn label(&self) -> String {
+        let progress = self.progress.load(Ordering::Relaxed);
+        let completed = progress & u64::from(u32::MAX);
+        let total = progress >> 32;
+        let name = self.cue.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(percent) = (completed * 100).checked_div(total) {
+            format!("{name} · {percent}%")
+        } else {
+            name.into_owned()
+        }
+    }
+}
+
+// A superseded or cancelled launch cannot publish its result.
+struct CancelOnDrop(Arc<AtomicBool>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl<I: InputProvider + Clone + 'static> Desktop<I> {
+    pub(super) fn choose_disc(
+        &mut self,
+        id: Option<GameId>,
+        choice: DiscChoice,
+        window: &top_platform_sdl::Window,
+    ) -> io::Result<()> {
+        let source = match id {
+            Some(id) => self.library.source_of(id),
+            None => self.game.as_ref().map(|g| &g.source),
+        };
+        let Some(source) = source.filter(|s| s.member.is_none()).cloned() else {
+            return Ok(());
+        };
+        match choice {
+            DiscChoice::File => {
+                let sender = self.disc_picker.0.clone();
+                top_platform_sdl::choose_disc(window, move |result| {
+                    let _ = sender.send((source, result));
+                })
+            }
+            DiscChoice::Auto | DiscChoice::Off => {
+                self.set_disc_choice(&source, (choice == DiscChoice::Off).then_some("off"))?;
+                if id.is_none() {
+                    self.open_source(&source)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn set_disc_choice(
+        &mut self,
+        source: &Source,
+        choice: Option<&str>,
+    ) -> io::Result<()> {
+        let (bytes, _) = source.read(top_content::CartridgeKind::MegaDrive)?;
+        let key = crate::game_key(&bytes);
+        let previous = self.config.settings.game_options.get(&key).cloned();
+        let options = self
+            .config
+            .settings
+            .game_options
+            .entry(key.clone())
+            .or_default();
+        if let Some(value) = choice {
+            options.insert(pairing::OPTION.into(), value.into());
+            options.insert(
+                pairing::PREFIX.into(),
+                crate::game_key(&bytes[..bytes.len().min(top_content::HEAD)]),
+            );
+        } else {
+            options.remove(pairing::OPTION);
+            options.remove(pairing::PREFIX);
+        }
+        if let Err(error) = self.config.save() {
+            if let Some(previous) = previous {
+                self.config.settings.game_options.insert(key, previous);
+            } else {
+                self.config.settings.game_options.remove(&key);
+            }
+            return Err(error);
+        }
+        self.disc_reports.remove(source);
+        self.library
+            .update_cartridge(source, &bytes, &self.config.settings);
+        self.library_scan_finished();
+        self.invalidate_library_details();
+        self.publish_library();
+        Ok(())
+    }
+
+    pub(super) fn attach_choice(&mut self, source: &Source, cue: &Path) -> io::Result<()> {
+        let cue = pairing::portable_cue(&source.path, cue)?;
+        let value = cue
+            .to_str()
+            .ok_or_else(|| io::Error::other("This CUE path cannot be saved as text."))?;
+        self.set_disc_choice(source, Some(value))?;
+        self.open_source(source)
+    }
+
+    pub(super) fn start_pairing(&mut self, staged: Staged) -> io::Result<()> {
+        self.disc_reports.remove(&staged.source);
+        let Some(md) = staged.md() else {
+            return self.switch(staged, None, None);
+        };
+        if staged.family == top_content::Family::S32x || staged.source.member.is_some() {
+            return self.switch(staged, None, None);
+        }
+        let path = &staged.source.path;
+        let pair = Pair::resolve(
+            path,
+            pairing::saved(&self.config.settings, &staged.key),
+            || {
+                staged.discovery.as_ref().map_or_else(
+                    || top_runtime::companion_cue(path),
+                    |discovery| discovery.cd.clone().map_err(io::Error::other),
+                )
+            },
+        );
+        let (cue, explicit) = match pair {
+            Pair::Candidate { cue, explicit } => (cue, explicit),
+            Pair::Error(message) => return self.failed_disc(staged, false, message),
+            Pair::Off | Pair::None => return self.switch(staged, None, None),
+        };
+        let settings = md.settings.clone();
+        let bios = md.firmware.cd_path(&settings);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let file = cue.clone();
+        let (send, result) = mpsc::channel();
+        let trace = staged.trace.clone();
+        let progress = Arc::new(AtomicU64::new(0));
+        let reported = progress.clone();
+        let streaming = top_content::StreamOptions {
+            cache_dir: Some(
+                self.folders
+                    .path(top_ui::settings::DataFolder::Root, &self.config.settings)
+                    .join("disc-identities"),
+            ),
+            ..top_content::StreamOptions::default()
+        };
+        let worker = thread::Builder::new()
+            .name("companion disc import".into())
+            .spawn(move || {
+                let _import = trace.step("msu_disc_import");
+                let cancelled = || stop.load(Ordering::Relaxed);
+                let report = |done, total| {
+                    reported.store(u64::from(total) << 32 | u64::from(done), Ordering::Relaxed);
+                };
+                let options =
+                    top_content::ImportOptions::cancelling(&cancelled).with_progress(&report);
+                let media = bios.and_then(|bios| {
+                    MdCdMedia::import(&settings, &file, &bios, &options, &streaming)
+                });
+                let _ = send.send(media);
+            });
+        if let Err(error) = worker {
+            return self.failed_disc(staged, explicit, error.to_string());
+        }
+        self.import = Some(Import {
+            staged,
+            cue,
+            explicit,
+            _cancel: CancelOnDrop(cancelled),
+            result,
+            progress,
+        });
+        Ok(())
+    }
+
+    pub(super) fn disc_error(&mut self, staged: &Staged, message: &str) {
+        self.disc_reports.insert(
+            staged.source.clone(),
+            DiscBadge {
+                label: "CD !",
+                detail: message.into(),
+            },
+        );
+        self.publish_library();
+    }
+
+    pub(super) fn disc_refusal(&mut self, staged: &Staged, message: String) {
+        self.dialog = Some(Dialog::plain(
+            &format!("Could not attach CD to {}", staged.source.title()),
+            vec![message],
+        ));
+    }
+
+    fn failed_disc(&mut self, staged: Staged, explicit: bool, message: String) -> io::Result<()> {
+        self.disc_error(&staged, &message);
+        if explicit {
+            self.disc_refusal(&staged, message);
+            Ok(())
+        } else {
+            self.switch(staged, None, Some(message))
+        }
+    }
+
+    pub(super) fn poll_disc(&mut self) -> bool {
+        if let Ok((source, selection)) = self.disc_picker.1.try_recv() {
+            if let Err(e) =
+                selection.and_then(|path| path.map_or(Ok(()), |p| self.attach_choice(&source, &p)))
+            {
+                self.report(e);
+            }
+            return true;
+        }
+        let Some(import) = &self.import else {
+            return false;
+        };
+        let result = match import.result.try_recv() {
+            Ok(media) => media,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(io::Error::other("Disc import worker stopped."))
+            }
+        };
+        let import = self.import.take().unwrap();
+        let result = match result {
+            Ok(media) => self.switch(
+                import.staged,
+                Some(Attachment {
+                    cue: import.cue,
+                    explicit: import.explicit,
+                    media: Arc::new(media),
+                }),
+                None,
+            ),
+            Err(error) => self.failed_disc(
+                import.staged,
+                import.explicit,
+                format!(
+                    "{}: {error}",
+                    import.cue.file_name().unwrap_or_default().to_string_lossy()
+                ),
+            ),
+        };
+        if let Err(e) = result {
+            self.report(e);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    #[test]
+    fn catalog_metadata_does_not_move_disc_slots() {
+        let mut id = top_session::MountedMedia {
+            machine_fingerprint: [1; 16],
+            fingerprint: [2; 32],
+            media_digest: [3; 32],
+            no_disc: false,
+            bios: top_core::CdBiosIdentity {
+                region: top_core::CdRegion::Usa,
+                model: top_core::CdModel::Model1,
+                status: top_core::CdBiosStatus::Candidate,
+                sha256: [4; 32],
+            },
+            profile: Some("profile"),
+        };
+        let original = slot_directory(id, "cartridge", "profile");
+        id.bios.model = top_core::CdModel::Model2;
+        id.bios.status = top_core::CdBiosStatus::Verified;
+        assert_eq!(slot_directory(id, "cartridge", "profile"), original);
+        id.bios.sha256[0] ^= 1;
+        assert_ne!(slot_directory(id, "cartridge", "profile"), original);
+    }
+}

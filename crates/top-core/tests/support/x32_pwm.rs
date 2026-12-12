@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+
+const END: u64 = 80_003;
+const PERIOD: u64 = 400 * 7;
+
+#[derive(Default)]
+struct Audio(Vec<[i16; 2]>);
+impl top_bus::av::AudioSink for Audio {
+    fn push(&mut self, pcm: top_bus::av::PcmBatch<'_>) {
+        assert_eq!(pcm.first, self.0.len() as u64);
+        self.0.extend_from_slice(pcm.frames);
+    }
+}
+
+pub(super) fn writers(id: u64, md: bool) -> System<S32x> {
+    writers_profile::<true>(id, md)
+}
+pub(super) fn writers_profile<const GRID: bool>(
+    id: u64,
+    md: bool,
+) -> System<S32xProfile<false, GRID>> {
+    let mut m = Vec::new();
+    let mut sh = vec![(0, 0x4000, 1), (0, 0x4030, 0x100)];
+    for n in 1..=4 {
+        for (off, value) in [(0x34, n * 30), (0x36, n * 60)] {
+            if md {
+                let addr = 0x00a1_5100 + off;
+                let width = u16::try_from(value).unwrap();
+                if n == 3 {
+                    store(&mut m, addr, width >> 8, false);
+                    store(&mut m, addr + 1, width & 255, false);
+                } else {
+                    store(&mut m, addr, width, true);
+                }
+            } else {
+                sh.push((0, 0x4000 + off, value));
+            }
+        }
+    }
+    if md {
+        store(&mut m, 0x00a1_5132, 401, true);
+        store(&mut m, 0x00a1_5130, 5, true);
+    } else {
+        sh.extend([(0, 0x4032, 401), (0, 0x4030, 0x105)]);
+    }
+    emit(&mut m, &[0x4e72, 0x2700]);
+    sh.push((200, 0x401c, 0));
+    interrupt_machine_md_profile::<GRID>(
+        id,
+        [
+            irq_writer(&sh),
+            irq_writer(&[(0, 0x4000, 1), (250, 0x401c, 0)]),
+        ],
+        false,
+        m,
+    )
+}
+
+fn dma_writer() -> Box<[u8]> {
+    let mut code = vec![0, 0, 0, 8, 6, 3, 0xf0, 0];
+    let mut pool = Vec::new();
+    for (addr, value, long) in [
+        (0x4000, 1, false),
+        (0x4032, 401, false),
+        (0x4034, 9, false),
+        (0x4036, 10, false),
+        (0xffff_ff90, 0x0600_1000, true),
+        (0xffff_ff94, 0x2000_4034, true),
+        (0xffff_ff98, 3, true),
+        (0xffff_ff9c, 0x18e1, true),
+        (0xffff_ffb0, 1, true),
+        (0x4030, 0x185, false),
+    ] {
+        for (reg, literal) in [(1, addr), (0, value)] {
+            pool.push((code.len(), literal));
+            emit(&mut code, &[0xd000 | reg << 8]);
+        }
+        emit(&mut code, &[if long { 0x2102 } else { 0x2101 }]);
+    }
+    emit(&mut code, &[0xaffe, 0x0009]);
+    if code.len() % 4 != 0 {
+        emit(&mut code, &[9]);
+    }
+    for (pc, lit) in pool {
+        code[pc + 1] = u8::try_from((code.len() - ((pc + 4) & !3)) / 4).unwrap();
+        code.extend(u32::to_be_bytes(lit));
+    }
+    code.into()
+}
+
+fn dma(id: u64) -> System<S32x> {
+    let mut system = interrupt_machine(id, [dma_writer(), irq_writer(&[(0, 0x4000, 1)])], false);
+    // Numbered big-endian stereo pairs in the master payload.
+    system.machine.sys.blocks_mut(|block| {
+        if block.id().path == *b"X32 " && block.id().key == 1 {
+            assert!(block.write(0x1000, &[0, 30, 0, 60, 0, 60, 0, 120, 0, 90, 0, 180]));
+        }
+    });
+    system
+}
+
+fn capture<X: Exec>(sys: &mut System<S32x>, exec: &mut X, at: u64, out: &mut Audio)
+where
+    X::Obs: crate::Rewind,
+{
+    let time = Time::md(at);
+    assert!(
+        matches!(sys.run_serial_with_sinks(exec,time,&mut sys.slot(),&mut (),out),
+        crate::RunOutcome::Reached(t) if t==time)
+    );
+}
+
+fn check_pcm(pulses: &[(u64, [Option<u16>; 2])], whole: &Audio) {
+    let mut silent = interrupt_machine(9, [irq_writer(&[]), irq_writer(&[])], false);
+    let mut md = Audio::default();
+    capture(&mut silent, &mut Play, END, &mut md);
+    // The independently checked top-audio level-stream converter is used here
+    // to check board event delivery, normalization and final mixer summation.
+    let mut reconstruction = top_audio::PwmReconstruction::new(0);
+    // Keep an ordinary zero stream before the first actual FIFO edge. Its
+    // future timer deadline must not be installed as though enabled at zero.
+    reconstruction.configure(0, 400, [0; 2], None, false);
+    let mut edges = pulses.iter().peekable();
+    for (i, (frame, base)) in whole.0.iter().zip(md.0).enumerate() {
+        let at = i as u64 * 3 * 53_693_175 / 48_000;
+        while edges.peek().is_some_and(|p| p.0 <= at) {
+            let (edge, widths) = edges.next().unwrap();
+            reconstruction.frame(
+                *edge,
+                400,
+                widths.map(|w| i16::try_from(w.unwrap() + 1).unwrap()),
+                false,
+            );
+        }
+        let expansion = reconstruction.sample(at, false);
+        for ch in 0..2 {
+            let expected = (i64::from(base[ch]) + i64::from(expansion[ch]))
+                .clamp(i64::from(i16::MIN), i64::from(i16::MAX));
+            assert_eq!(i64::from(frame[ch]), expected, "PCM frame {i}");
+        }
+    }
+}
+
+fn check_irq(
+    system: &System<S32x>,
+    cut: u64,
+    pulses: &[(u64, [Option<u16>; 2])],
+    clears: &[(u8, u64)],
+    edges: &[u64],
+) {
+    let last = pulses.iter().rev().find(|p| p.0 < cut).map(|p| p.0);
+    let levels = [MasterSlot::MasterSh2, MasterSlot::SlaveSh2].map(|cpu| {
+        let cleared = clears
+            .iter()
+            .filter(|(id, t)| *id == cpu as u8 && *t < cut)
+            .map(|x| x.1)
+            .max();
+        if last.is_some() && last > cleared {
+            6
+        } else {
+            0
+        }
+    });
+    assert_eq!(
+        system.machine.sys.map.irq.levels(),
+        levels,
+        "encoder at {cut}"
+    );
+    // All cuts used for receiver checks are beyond the next SH clock.
+    if !edges.iter().any(|e| *e < cut && cut - *e <= 7) {
+        let receiver = [MasterSlot::MasterSh2, MasterSlot::SlaveSh2].map(|cpu| {
+            let cleared = clears
+                .iter()
+                .filter(|(id, t)| *id == cpu as u8 && *t < cut)
+                .map(|(_, t)| *t)
+                .max();
+            if last.is_some() && (cleared.is_none() || last >= cleared) {
+                6
+            } else {
+                0
+            }
+        });
+        assert_eq!(
+            system.machine.sys.x.pair.irq_levels(),
+            receiver,
+            "IRL at {cut}"
+        );
+    }
+}
+
+fn check(make: impl Fn(u64) -> System<S32x>, expected: &[[u16; 2]], dreq: bool) {
+    let mut fast = make(1);
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Fast);
+    let mut whole = Audio::default();
+    capture(&mut fast, &mut trace, END, &mut whole);
+    let pulses = &trace.obs.pulses;
+    assert!(pulses.len() > expected.len());
+    for (i, (at, widths)) in pulses.iter().enumerate() {
+        assert_eq!(*at, pulses[0].0 + PERIOD * i as u64);
+        assert_eq!(*widths, expected[i.min(expected.len() - 1)].map(Some));
+    }
+    let edges: Vec<_> = pulses
+        .iter()
+        .map(|p| p.0)
+        .chain(trace.obs.applies.iter().map(|(_, a)| a.at.edge))
+        .chain(trace.obs.adapter.iter().map(|e| e.3))
+        .collect();
+    let clears: Vec<_> = trace
+        .obs
+        .cycles
+        .iter()
+        .filter_map(|(cpu, event)| match event {
+            Event::Cycle {
+                addr: 0x401c,
+                effect,
+                ..
+            } => Some((*cpu, *effect)),
+            _ => None,
+        })
+        .collect();
+    if !dreq {
+        assert_eq!(clears.len(), 2);
+    }
+    let mut cuts: Vec<_> = pulses
+        .iter()
+        .take(6)
+        .map(|p| p.0 + 89)
+        .chain(clears.iter().flat_map(|&(_, t)| [t - 9, t + 11]))
+        .collect();
+    cuts.extend(trace.obs.cycles.iter().filter_map(|(_, e)| match e {
+        Event::Cycle {
+            addr: 0x2000_4034,
+            grant,
+            effect,
+            ..
+        } if effect - grant == 42 => Some(grant + 27),
+        _ => None,
+    }));
+    cuts.extend([pulses[0].0 - 23, pulses[0].0 + 10]);
+    cuts.retain(|t| !edges.contains(t));
+    cuts.push(END);
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut play = make(2);
+    let mut exact = make(3);
+    let mut one = Inspect::trace(Trace::default(), TableKind::Exact);
+    one.steps = NonZeroU32::MIN;
+    let (mut pa, mut ea) = (Audio::default(), Audio::default());
+    let mut slot = play.slot();
+    for cut in cuts {
+        capture(&mut play, &mut Play, cut, &mut pa);
+        capture(&mut exact, &mut one, cut, &mut ea);
+        assert_eq!(hash(&mut play), hash(&mut exact), "cut {cut}");
+        assert_eq!(pa.0, ea.0);
+        check_irq(&play, cut, pulses, &clears, &edges);
+        play.save(&mut slot).unwrap();
+        play.load(&mut slot).unwrap();
+    }
+    assert_eq!(hash(&mut fast), hash(&mut play));
+    assert_eq!(whole.0, pa.0);
+    check_pcm(pulses, &whole);
+    assert_eq!(pulses, &one.obs.pulses);
+    assert_eq!(trace.obs.adapter, one.obs.adapter);
+    assert_eq!(trace.obs.applies, one.obs.applies);
+    let pins = trace
+        .obs
+        .dreq_transitions(MasterSlot::MasterDmac, top_bus::DreqChannel::Dreq1);
+    let expected_pins: Vec<_> = pulses
+        .iter()
+        .filter(|_| dreq)
+        .flat_map(|p| [(p.0 + 7, true), (p.0 + 14, false)])
+        .filter(|p| p.0 < END)
+        .collect();
+    assert_eq!(pins, expected_pins);
+}
+
+#[test]
+fn live_pwm_numbered_stereo_overflow_and_hold() {
+    for md in [true, false] {
+        check(
+            |id| writers(id, md),
+            &[[59, 119], [89, 179], [119, 239]],
+            false,
+        );
+    }
+}
+#[test]
+fn live_pwm_channel_one_stereo() {
+    check(dma, &[[8, 9], [29, 59], [59, 119], [89, 179]], true);
+}
+
+// Single-source (ares), reference 603. A real synthetic SH-2 writes the offset-binary
+// centre once, then sleeps. Empty FIFOs hold it without emitting a carrier.
+#[test]
+fn synthetic_sh2_midpoint_underrun_is_silent_after_dc_settles() {
+    let sleepy = |writes: &[(usize, u32, u32)]| {
+        let mut code = irq_writer(writes);
+        let end = code
+            .windows(4)
+            .position(|w| w == [0xaf, 0xfe, 0, 9])
+            .unwrap();
+        code[end..end + 2].copy_from_slice(&0x001bu16.to_be_bytes());
+        code
+    };
+    let mut md = Vec::new();
+    emit(&mut md, &[0x4e72, 0x2700]);
+    let mut sys = interrupt_machine_md(
+        1,
+        [
+            sleepy(&[(0, 0x4032, 1047), (0, 0x4038, 524), (0, 0x4030, 5)]),
+            sleepy(&[]),
+        ],
+        false,
+        md,
+    );
+    sys.set_audio_mix(top_audio::MdAudioMix {
+        fm_percent: 0,
+        psg_percent: 0,
+        ..top_audio::MdAudioMix::VA3
+    });
+    let mut out = Audio::default();
+    let end = 20_100 * 1046 * 7;
+    let mut at = 0;
+    while at < end {
+        at = (at + 2_000_003).min(end);
+        capture(&mut sys, &mut Play, at, &mut out);
+    }
+    assert_eq!(sys.machine.sys.x.pwm.occupancy(), [0; 2]);
+    assert_eq!(sys.inspect_32x().pwm.held, [524; 2]);
+    assert!(out.0.iter().take(1000).any(|s| s[0] != 0));
+    assert!(out.0.iter().rev().take(100).all(|s| *s == [0; 2]));
+}

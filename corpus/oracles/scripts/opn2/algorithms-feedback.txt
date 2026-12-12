@@ -1,0 +1,3165 @@
+# spec: docs/specs/md/ym2612.md#operator-output-and-algorithm-routing
+id algorithms-feedback
+chip opn2
+mode both
+snap 24
+reset
+# alg 0 only O1 fb 0
+write 0 0xB0
+run 1
+write 1 0x00
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 0 only O2 fb 0
+write 0 0xB0
+run 1
+write 1 0x00
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x00
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 0 only O3 fb 0
+write 0 0xB0
+run 1
+write 1 0x00
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x00
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 0 only O4 fb 0
+write 0 0xB0
+run 1
+write 1 0x00
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 1 only O1 fb 0
+write 0 0xB0
+run 1
+write 1 0x01
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 1 only O2 fb 0
+write 0 0xB0
+run 1
+write 1 0x01
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x00
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 1 only O3 fb 0
+write 0 0xB0
+run 1
+write 1 0x01
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x00
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 1 only O4 fb 0
+write 0 0xB0
+run 1
+write 1 0x01
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 2 only O1 fb 0
+write 0 0xB0
+run 1
+write 1 0x02
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 2 only O2 fb 0
+write 0 0xB0
+run 1
+write 1 0x02
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x00
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 2 only O3 fb 0
+write 0 0xB0
+run 1
+write 1 0x02
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x00
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 2 only O4 fb 0
+write 0 0xB0
+run 1
+write 1 0x02
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 3 only O1 fb 0
+write 0 0xB0
+run 1
+write 1 0x03
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 3 only O2 fb 0
+write 0 0xB0
+run 1
+write 1 0x03
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x00
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 3 only O3 fb 0
+write 0 0xB0
+run 1
+write 1 0x03
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x00
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 3 only O4 fb 0
+write 0 0xB0
+run 1
+write 1 0x03
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 4 only O1 fb 0
+write 0 0xB0
+run 1
+write 1 0x04
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 4 only O2 fb 0
+write 0 0xB0
+run 1
+write 1 0x04
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x00
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 4 only O3 fb 0
+write 0 0xB0
+run 1
+write 1 0x04
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x00
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 4 only O4 fb 0
+write 0 0xB0
+run 1
+write 1 0x04
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 5 only O1 fb 0
+write 0 0xB0
+run 1
+write 1 0x05
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 5 only O2 fb 0
+write 0 0xB0
+run 1
+write 1 0x05
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x00
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 5 only O3 fb 0
+write 0 0xB0
+run 1
+write 1 0x05
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x00
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 5 only O4 fb 0
+write 0 0xB0
+run 1
+write 1 0x05
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 6 only O1 fb 0
+write 0 0xB0
+run 1
+write 1 0x06
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 6 only O2 fb 0
+write 0 0xB0
+run 1
+write 1 0x06
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x00
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 6 only O3 fb 0
+write 0 0xB0
+run 1
+write 1 0x06
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x00
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 6 only O4 fb 0
+write 0 0xB0
+run 1
+write 1 0x06
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 7 only O1 fb 0
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 7 only O2 fb 0
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x00
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 7 only O3 fb 0
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x00
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 7 only O4 fb 0
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x7F
+run 16
+write 0 0x80
+run 1
+write 1 0x0F
+run 16
+write 0 0x38
+run 1
+write 1 0x01
+run 16
+write 0 0x58
+run 1
+write 1 0x1F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x88
+run 1
+write 1 0x0F
+run 16
+write 0 0x34
+run 1
+write 1 0x01
+run 16
+write 0 0x54
+run 1
+write 1 0x1F
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x84
+run 1
+write 1 0x0F
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0xF0
+run 16
+run 480
+reset
+# alg 7 only O1 feedback 0
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x22
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+reset
+# alg 7 only O1 feedback 1
+write 0 0xB0
+run 1
+write 1 0x0F
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x22
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+reset
+# alg 7 only O1 feedback 2
+write 0 0xB0
+run 1
+write 1 0x17
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x22
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+reset
+# alg 7 only O1 feedback 3
+write 0 0xB0
+run 1
+write 1 0x1F
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x22
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+reset
+# alg 7 only O1 feedback 4
+write 0 0xB0
+run 1
+write 1 0x27
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x22
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+reset
+# alg 7 only O1 feedback 5
+write 0 0xB0
+run 1
+write 1 0x2F
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x22
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+reset
+# alg 7 only O1 feedback 6
+write 0 0xB0
+run 1
+write 1 0x37
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x22
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+reset
+# alg 7 only O1 feedback 7
+write 0 0xB0
+run 1
+write 1 0x3F
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x22
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x44
+run 1
+write 1 0x7F
+run 16
+write 0 0x48
+run 1
+write 1 0x7F
+run 16
+write 0 0x4C
+run 1
+write 1 0x7F
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480

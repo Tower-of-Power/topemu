@@ -1,0 +1,719 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Absolute clock-domain edges and exact ordering (ADR-0002 §2).
+#![no_std]
+#![forbid(unsafe_code)]
+
+use core::{cmp::Ordering, num::NonZeroU32};
+
+/// One MD tick is 1/(3 × MCLK).
+pub const MCLK_TICKS: u32 = 3;
+pub const M68000_TICKS: u32 = 21;
+pub const SH2_TICKS: u32 = 7;
+pub const Z80_TICKS: u32 = 45;
+
+/// Board-local Md grid for PAL SC-3000 (ADR-0015, A-SG).
+pub struct PalScClock;
+
+impl PalScClock {
+    pub const VIDEO_HZ: u64 = 10_738_635;
+    pub const CPU_PSG_HZ: u64 = 3_580_000;
+    const GCD_HZ: u64 = 5;
+
+    pub const TICKS_PER_SECOND: u64 = Self::VIDEO_HZ / Self::GCD_HZ * Self::CPU_PSG_HZ;
+    pub const VIDEO_PERIOD: NonZeroU32 = NonZeroU32::new(716_000).unwrap();
+    pub const CPU_PSG_PERIOD: NonZeroU32 = NonZeroU32::new(2_147_727).unwrap();
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DomainId {
+    #[default]
+    Md = 0,
+    Cd = 1,
+    Drive = 2,
+    Ngcd = 3,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Time {
+    pub domain: DomainId,
+    pub edge: u64,
+}
+
+impl Time {
+    #[must_use]
+    pub const fn ngcd(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Ngcd,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn drive(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Drive,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn md(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Md,
+            edge,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Epoch {
+    ref_origin: u64,
+    edge_origin: u64,
+    num: u64,
+    den: u64,
+    phase: u64,
+}
+
+impl Epoch {
+    /// CD ratio of the ADR's NTSC example, with zero reset phase.
+    pub const NTSC_CD: Self = Self {
+        ref_origin: 0,
+        edge_origin: 0,
+        num: 567,
+        den: 176,
+        phase: 0,
+    };
+
+    /// Builds a validated epoch (ADR-0002 §2.3): `num/den` is reduced, both
+    /// are below 2^31, and `phase < num`.
+    #[must_use]
+    pub const fn new(
+        ref_origin: u64,
+        edge_origin: u64,
+        num: u64,
+        den: u64,
+        phase: u64,
+    ) -> Option<Self> {
+        if num == 0
+            || den == 0
+            || num >= (1 << 31)
+            || den >= (1 << 31)
+            || phase >= num
+            || gcd(num, den) != 1
+        {
+            return None;
+        }
+        Some(Self {
+            ref_origin,
+            edge_origin,
+            num,
+            den,
+            phase,
+        })
+    }
+
+    /// MD tick at which this epoch starts.
+    #[must_use]
+    pub const fn ref_origin(self) -> u64 {
+        self.ref_origin
+    }
+
+    /// Edge of the foreign domain at which this epoch starts.
+    #[must_use]
+    pub const fn edge_origin(self) -> u64 {
+        self.edge_origin
+    }
+
+    /// Ticks per foreign edge, as the reduced fraction `num / den`.
+    #[must_use]
+    pub const fn ratio(self) -> (u64, u64) {
+        (self.num, self.den)
+    }
+
+    /// Offset of `edge_origin` in units of 1/den tick.
+    #[must_use]
+    pub const fn phase(self) -> u64 {
+        self.phase
+    }
+
+    /// First MD tick at or after a live foreign-domain edge.
+    #[must_use]
+    pub fn md_ceiling(self, edge: u64) -> u64 {
+        let (num, den) = self.rational(edge);
+        u64::try_from(num.div_ceil(den)).unwrap_or(u64::MAX)
+    }
+
+    /// Advances the origin by whole coincidence periods (ADR-0002 §2.4).
+    /// Every comparison of live timestamps is unchanged.
+    #[must_use]
+    pub fn rebased(self, periods: u64) -> Option<Self> {
+        Some(Self {
+            ref_origin: self
+                .ref_origin
+                .checked_add(self.num.checked_mul(periods)?)?,
+            edge_origin: self
+                .edge_origin
+                .checked_add(self.den.checked_mul(periods)?)?,
+            ..self
+        })
+    }
+}
+
+/// Independent drive-domain clock specified by the Mega CD composition.
+/// An edge is one cycle at 16.9344 MHz. Epoch origins and phase are
+/// expressed on the same MD reference grid as the gate-array oscillator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriveClock(pub Epoch);
+
+impl DriveClock {
+    pub const SAMPLE_EDGES: u64 = 384;
+    pub const SECTOR_EDGES: u64 = 588 * Self::SAMPLE_EDGES;
+    pub const DOUBLE_SPEED_SECTOR_EDGES: u64 = Self::SECTOR_EDGES / 2;
+
+    #[must_use]
+    pub const fn nominal(pal: bool, phase: u64) -> Option<Self> {
+        let (num, den) = if pal {
+            (1_662_607, 176_400)
+        } else {
+            (46_875, 4_928)
+        };
+        match Epoch::new(0, 0, num, den, phase) {
+            Some(epoch) => Some(Self(epoch)),
+            None => None,
+        }
+    }
+
+    /// Compare a drive event to a live CPU or gate-array timestamp.
+    #[must_use]
+    pub fn compare(self, edge: u64, clocks: DomainTimebase, at: Time) -> Ordering {
+        let (d, dd) = self.0.rational(edge);
+        let (a, ad) = clocks.rational(at);
+        (d * ad).cmp(&(a * dd))
+    }
+
+    /// First MD tick at or after a live drive edge.
+    #[must_use]
+    pub fn md_ceiling(self, edge: u64) -> u64 {
+        self.0.md_ceiling(edge)
+    }
+
+    /// First drive edge on or after a live MD or gate-array edge.
+    #[must_use]
+    pub fn align_up(self, clocks: DomainTimebase, at: Time) -> u64 {
+        let (at, den) = clocks.rational(at);
+        let (origin, drive_den) = self.0.rational(self.0.edge_origin);
+        let delta = (at * drive_den).saturating_sub(origin * den);
+        let edges = delta.div_ceil(u128::from(self.0.num) * den);
+        self.0
+            .edge_origin
+            .saturating_add(u64::try_from(edges).unwrap_or(u64::MAX))
+    }
+}
+
+impl Epoch {
+    fn rational(self, edge: u64) -> (u128, u128) {
+        let delta = edge
+            .checked_sub(self.edge_origin)
+            .expect("edge behind its epoch origin");
+        let den = u128::from(self.den);
+        (
+            u128::from(self.ref_origin) * den
+                + u128::from(delta) * u128::from(self.num)
+                + u128::from(self.phase),
+            den,
+        )
+    }
+}
+
+const fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ratio {
+    p: u16,
+    q: u16,
+}
+
+impl Ratio {
+    pub const IDENTITY: Self = Self { p: 1, q: 1 };
+
+    #[must_use]
+    pub const fn new(p: u16, q: u16) -> Option<Self> {
+        if p == 0 || q == 0 {
+            None
+        } else {
+            Some(Self { p, q })
+        }
+    }
+
+    #[must_use]
+    pub const fn parts(self) -> (u16, u16) {
+        (self.p, self.q)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockDef {
+    pub domain: DomainId,
+    pub period: NonZeroU32,
+    pub phase: u32,
+    pub cost: Ratio,
+}
+
+/// Clock edges are absolute. Alignment beyond the representable edge range
+/// saturates at `u64::MAX`, the terminal bound for a run.
+///
+/// A timestamp behind its domain's epoch origin is not live (ADR-0002 §2.4).
+/// Comparing one is a checked bug: implementations may panic. A composition
+/// rejects such a timestamp when it validates a loaded state.
+pub trait Timebase {
+    fn cmp(&self, a: Time, b: Time) -> Ordering;
+    fn align_up(&self, clock: &ClockDef, at: Time) -> u64;
+    fn align_after(&self, clock: &ClockDef, at: Time) -> u64;
+    fn to_ref_floor(&self, t: Time) -> u64;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DomainTimebase {
+    cd: Epoch,
+    drive: Option<DriveClock>,
+}
+
+impl DomainTimebase {
+    #[must_use]
+    pub const fn new(cd: Epoch) -> Self {
+        Self { cd, drive: None }
+    }
+
+    #[must_use]
+    pub const fn with_drive(cd: Epoch, drive: DriveClock) -> Self {
+        Self {
+            cd,
+            drive: Some(drive),
+        }
+    }
+
+    #[must_use]
+    pub const fn cd_epoch(self) -> Epoch {
+        self.cd
+    }
+
+    /// Whether `t` is at or after its domain's epoch origin. A loaded state
+    /// is validated with this before any timestamp in it is compared.
+    #[must_use]
+    pub const fn is_live(self, t: Time) -> bool {
+        match t.domain {
+            DomainId::Md => true,
+            DomainId::Ngcd => false,
+            DomainId::Cd => t.edge >= self.cd.edge_origin,
+            DomainId::Drive => matches!(self.drive, Some(d) if t.edge >= d.0.edge_origin),
+        }
+    }
+
+    fn rational(self, t: Time) -> (u128, u128) {
+        match t.domain {
+            DomainId::Md => (t.edge.into(), 1),
+            DomainId::Ngcd => unreachable!("NGCD time on the Sega grid"),
+            DomainId::Cd => self.cd.rational(t.edge),
+            DomainId::Drive => self.drive.expect("live drive domain").0.rational(t.edge),
+        }
+    }
+
+    fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
+        assert!(self.is_live(at), "timestamp outside the Sega grid");
+        assert!(
+            clock.domain != DomainId::Ngcd
+                && (clock.domain != DomainId::Drive || self.drive.is_some()),
+            "clock outside the Sega grid"
+        );
+        if clock.domain == at.domain {
+            return align_local(clock, at.edge, strict);
+        }
+        let period = u128::from(clock.period.get());
+        let phase = u128::from(clock.phase);
+        let (num, den) = match clock.domain {
+            DomainId::Md => self.rational(at),
+            DomainId::Ngcd => unreachable!("NGCD clock on the Sega grid"),
+            DomainId::Cd | DomainId::Drive => {
+                let epoch = if clock.domain == DomainId::Cd {
+                    self.cd
+                } else {
+                    self.drive.expect("live drive domain").0
+                };
+                let (at_num, at_den) = self.rational(at);
+                let den = u128::from(epoch.den);
+                let target = at_num * den;
+                let origin =
+                    (u128::from(epoch.ref_origin) * den + u128::from(epoch.phase)) * at_den;
+                if target < origin {
+                    return align_local(clock, epoch.edge_origin, false);
+                }
+                let num = u128::from(epoch.num) * at_den;
+                (u128::from(epoch.edge_origin) * num + (target - origin), num)
+            }
+        };
+        if num < phase * den {
+            return u64::from(clock.phase);
+        }
+        let delta = num - phase * den;
+        let stride = period * den;
+        let periods = if strict {
+            delta / stride + 1
+        } else {
+            delta.div_ceil(stride)
+        };
+        u64::try_from(phase + periods * period).unwrap_or(u64::MAX)
+    }
+}
+
+/// Single-domain grid for the Neo Geo CD board (ADR-0016).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NgcdTimebase;
+
+impl NgcdTimebase {
+    pub const TICKS_PER_SECOND: u64 = 7_105_392_000;
+    pub const MASTER: u64 = 294;
+    pub const M68000: NonZeroU32 = NonZeroU32::new(588).unwrap();
+    pub const Z80: NonZeroU32 = NonZeroU32::new(1_764).unwrap();
+    pub const YM: u64 = 882;
+    pub const DOT: u64 = 1_176;
+    pub const LINE: u64 = 384 * Self::DOT;
+    pub const FIELD: u64 = 264 * Self::LINE;
+    pub const FIELD_RATE: (u32, u32) = (125_875, 2_112);
+    pub const IDLE_COMM: u64 = Self::TICKS_PER_SECOND / 64;
+    pub const CDDA_PAIR: u64 = Self::TICKS_PER_SECOND / 44_100;
+    pub const CDDA_SECTOR: u64 = 588 * Self::CDDA_PAIR;
+    pub const DATA_SECTOR: u64 = Self::CDDA_SECTOR;
+    pub const CDZ_DATA_SECTOR: u64 = Self::DATA_SECTOR / 2;
+    pub const OUTPUT_PAIR: u64 = Self::TICKS_PER_SECOND / 48_000;
+
+    #[must_use]
+    pub const fn is_live(self, t: Time) -> bool {
+        matches!(t.domain, DomainId::Ngcd)
+    }
+
+    fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
+        assert!(
+            self.is_live(at) && clock.domain == DomainId::Ngcd,
+            "timestamp or clock outside the NGCD grid"
+        );
+        align_local(clock, at.edge, strict)
+    }
+}
+
+impl Timebase for NgcdTimebase {
+    fn cmp(&self, a: Time, b: Time) -> Ordering {
+        assert!(
+            self.is_live(a) && self.is_live(b),
+            "timestamp outside the NGCD grid"
+        );
+        a.edge.cmp(&b.edge)
+    }
+
+    fn align_up(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, false)
+    }
+
+    fn align_after(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, true)
+    }
+
+    fn to_ref_floor(&self, t: Time) -> u64 {
+        assert!(self.is_live(t), "timestamp outside the NGCD grid");
+        t.edge
+    }
+}
+
+fn align_local(clock: &ClockDef, edge: u64, strict: bool) -> u64 {
+    let phase = u64::from(clock.phase);
+    let period = u64::from(clock.period.get());
+    let Some(delta) = edge.checked_sub(phase) else {
+        return phase;
+    };
+    let periods = if strict {
+        (delta / period).saturating_add(1)
+    } else {
+        delta.div_ceil(period)
+    };
+    phase.saturating_add(periods.saturating_mul(period))
+}
+
+/// Scales an offset by the cycle's already charged length (ADR-0002 §9).
+/// A nominal duration of zero has no cycle offsets.
+#[must_use]
+pub fn scale(offset: u16, charged: u32, nominal: u16) -> Option<u32> {
+    if nominal == 0 || offset > nominal {
+        return None;
+    }
+    let scaled = u64::from(offset) * u64::from(charged) / u64::from(nominal);
+    u32::try_from(scaled.max(1)).ok()
+}
+
+impl DomainTimebase {
+    #[cold]
+    fn cmp_across(&self, a: Time, b: Time) -> Ordering {
+        let (a, ad) = self.rational(a);
+        let (b, bd) = self.rational(b);
+        (a * bd).cmp(&(b * ad))
+    }
+}
+
+impl Timebase for DomainTimebase {
+    // Two instants of one domain are the common case, on every line sample.
+    #[inline]
+    fn cmp(&self, a: Time, b: Time) -> Ordering {
+        assert!(
+            self.is_live(a) && self.is_live(b),
+            "timestamp outside the Sega grid"
+        );
+        if a.domain == b.domain {
+            return a.edge.cmp(&b.edge);
+        }
+        self.cmp_across(a, b)
+    }
+
+    fn align_up(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, false)
+    }
+
+    fn align_after(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, true)
+    }
+
+    fn to_ref_floor(&self, t: Time) -> u64 {
+        assert!(self.is_live(t), "timestamp outside the Sega grid");
+        let (num, den) = self.rational(t);
+        u64::try_from(num / den).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pal_sc_grid_divides_both_nominal_oscillators_exactly() {
+        assert_eq!(gcd(PalScClock::VIDEO_HZ, PalScClock::CPU_PSG_HZ), 5);
+        for (hz, period) in [
+            (10_738_635, PalScClock::VIDEO_PERIOD),
+            (3_580_000, PalScClock::CPU_PSG_PERIOD),
+        ] {
+            assert_eq!(hz * u64::from(period.get()), PalScClock::TICKS_PER_SECOND);
+            let clock = ClockDef {
+                domain: DomainId::Md,
+                period,
+                phase: 0,
+                cost: Ratio::IDENTITY,
+            };
+            let at = Time::md(PalScClock::TICKS_PER_SECOND * 3);
+            let timebase = DomainTimebase::new(Epoch::NTSC_CD);
+            assert_eq!(timebase.align_up(&clock, at), at.edge);
+            assert_eq!(
+                timebase.align_after(&clock, at),
+                at.edge + u64::from(period.get())
+            );
+        }
+    }
+
+    #[test]
+    fn drive_coincidences_on_both_boards_survive_independent_rebases() {
+        for (pal, cd) in [
+            (false, Epoch::NTSC_CD),
+            (true, Epoch::new(0, 0, 4_987_821, 1_562_500, 0).unwrap()),
+        ] {
+            let nominal = DriveClock::nominal(pal, 0).unwrap();
+            let d = 5292 * 1_000_000;
+            let c = 15625 * 1_000_000;
+            for k in [0, 2] {
+                let drive = DriveClock(nominal.0.rebased(k).unwrap());
+                let tb = DomainTimebase::new(cd.rebased(k).unwrap());
+                for (offset, order, ceil) in [
+                    (0, Ordering::Greater, d),
+                    (1, Ordering::Equal, d),
+                    (2, Ordering::Less, d + 1),
+                ] {
+                    let at = Time {
+                        domain: DomainId::Cd,
+                        edge: c - 1 + offset,
+                    };
+                    assert_eq!(drive.compare(d, tb, at), order);
+                    assert_eq!(drive.align_up(tb, at), ceil);
+                }
+            }
+            let phased = DriveClock::nominal(pal, 1).unwrap();
+            assert_eq!(
+                phased.compare(0, DomainTimebase::new(cd), Time::md(0)),
+                Ordering::Greater
+            );
+        }
+    }
+
+    #[test]
+    fn cd_sub_edge_is_not_simultaneous_with_md_tick() {
+        let timebase = DomainTimebase::new(Epoch::NTSC_CD);
+        let sub = Time {
+            domain: DomainId::Cd,
+            edge: 4,
+        };
+        let main = ClockDef {
+            domain: DomainId::Md,
+            phase: 12,
+            period: NonZeroU32::new(M68000_TICKS).unwrap(),
+            cost: Ratio::IDENTITY,
+        };
+        assert_eq!(timebase.to_ref_floor(sub), 12);
+        assert_eq!(timebase.cmp(Time::md(12), sub), Ordering::Less);
+        assert_eq!(timebase.align_up(&main, sub), 33);
+        assert_eq!(timebase.align_after(&main, Time::md(12)), 33);
+    }
+
+    #[test]
+    fn cd_clock_aligns_to_md_time_without_flooring() {
+        let timebase = DomainTimebase::new(Epoch::NTSC_CD);
+        // The sub-68000 clock: four CD edges, so one clock is 567/44 ticks.
+        let sub = ClockDef {
+            domain: DomainId::Cd,
+            phase: 0,
+            period: NonZeroU32::new(4).unwrap(),
+            cost: Ratio::IDENTITY,
+        };
+        // CD edge 4 is at 12 + 39/44 ticks: after tick 12, before tick 13.
+        assert_eq!(timebase.align_up(&sub, Time::md(12)), 4);
+        assert_eq!(timebase.align_up(&sub, Time::md(13)), 8);
+        // Tick 567 is CD edge 176 exactly, a coincidence.
+        assert_eq!(timebase.align_up(&sub, Time::md(567)), 176);
+        assert_eq!(timebase.align_after(&sub, Time::md(567)), 180);
+        assert_eq!(timebase.align_up(&sub, Time::md(0)), 0);
+        assert_eq!(timebase.align_after(&sub, Time::md(0)), 4);
+    }
+
+    #[test]
+    fn sub_tick_phase_orders_and_aligns_exactly() {
+        // CD edge 0 sits 100/176 tick after MD tick 0.
+        let epoch = Epoch::new(0, 0, 567, 176, 100).unwrap();
+        let timebase = DomainTimebase::new(epoch);
+        let cd = |edge| Time {
+            domain: DomainId::Cd,
+            edge,
+        };
+        assert_eq!(timebase.cmp(Time::md(0), cd(0)), Ordering::Less);
+        assert_eq!(timebase.cmp(Time::md(1), cd(0)), Ordering::Greater);
+        assert_eq!(timebase.to_ref_floor(cd(0)), 0);
+        let md = ClockDef {
+            domain: DomainId::Md,
+            phase: 0,
+            period: NonZeroU32::new(1).unwrap(),
+            cost: Ratio::IDENTITY,
+        };
+        assert_eq!(timebase.align_up(&md, cd(0)), 1);
+        let one_edge = ClockDef {
+            domain: DomainId::Cd,
+            ..md
+        };
+        // Tick 0 is before CD edge 0; tick 1 is after it and before edge 1.
+        assert_eq!(timebase.align_up(&one_edge, Time::md(0)), 0);
+        assert_eq!(timebase.align_up(&one_edge, Time::md(1)), 1);
+    }
+
+    #[test]
+    fn epoch_rejects_unreduced_wide_or_out_of_phase_ratios() {
+        assert!(Epoch::new(0, 0, 567, 176, 0).is_some());
+        assert!(Epoch::new(0, 0, 1134, 352, 0).is_none());
+        assert!(Epoch::new(0, 0, 567, 176, 567).is_none());
+        assert!(Epoch::new(0, 0, 1 << 31, 1, 0).is_none());
+        assert!(Epoch::new(0, 0, 0, 1, 0).is_none());
+    }
+
+    #[test]
+    fn a_rebased_epoch_marks_earlier_edges_as_not_live() {
+        let timebase = DomainTimebase::new(Epoch::NTSC_CD.rebased(1).unwrap());
+        let cd = |edge| Time {
+            domain: DomainId::Cd,
+            edge,
+        };
+        assert!(!timebase.is_live(cd(175)));
+        assert!(timebase.is_live(cd(176)));
+        assert!(timebase.is_live(Time::md(0)));
+    }
+
+    #[test]
+    fn coincidence_survives_rebase() {
+        let cd = Time {
+            domain: DomainId::Cd,
+            edge: 352,
+        };
+        let md = Time::md(1134);
+        for epoch in [Epoch::NTSC_CD, Epoch::NTSC_CD.rebased(1).unwrap()] {
+            assert_eq!(DomainTimebase::new(epoch).cmp(md, cd), Ordering::Equal);
+        }
+    }
+}
+
+#[cfg(test)]
+mod ngcd_tests {
+    extern crate std;
+    use super::*;
+    use std::panic::catch_unwind;
+
+    #[test]
+    fn exact_grid_and_alignment() {
+        let grid = NgcdTimebase;
+        let clock = ClockDef {
+            domain: DomainId::Ngcd,
+            period: NgcdTimebase::M68000,
+            phase: 0,
+            cost: Ratio::IDENTITY,
+        };
+        assert_eq!(
+            NgcdTimebase::MASTER * 24_168_000,
+            NgcdTimebase::TICKS_PER_SECOND
+        );
+        assert_eq!(NgcdTimebase::LINE, 451_584);
+        assert_eq!(NgcdTimebase::FIELD, 119_218_176);
+        assert_eq!(NgcdTimebase::IDLE_COMM, 111_021_750);
+        assert_eq!(NgcdTimebase::DATA_SECTOR, 94_738_560);
+        assert_eq!(NgcdTimebase::CDZ_DATA_SECTOR, 47_369_280);
+        assert_eq!(NgcdTimebase::CDDA_PAIR, 161_120);
+        assert_eq!(NgcdTimebase::OUTPUT_PAIR, 148_029);
+        assert_eq!(grid.align_up(&clock, Time::ngcd(587)), 588);
+        assert_eq!(grid.align_up(&clock, Time::ngcd(588)), 588);
+        assert_eq!(grid.align_after(&clock, Time::ngcd(588)), 1176);
+        assert_eq!(grid.align_up(&clock, Time::ngcd(u64::MAX)), u64::MAX);
+        assert_eq!(grid.to_ref_floor(Time::ngcd(589)), 589);
+    }
+
+    #[test]
+    fn both_grids_reject_foreign_instants_before_equal_edge_comparison() {
+        let sega = DomainTimebase::new(Epoch::NTSC_CD);
+        let grid = NgcdTimebase;
+        let ngcd = Time::ngcd(0);
+        let md = Time::md(0);
+        assert!(!sega.is_live(ngcd));
+        assert!(!grid.is_live(md));
+        for (a, b) in [(md, ngcd), (ngcd, md)] {
+            assert!(catch_unwind(|| sega.cmp(a, b)).is_err());
+            assert!(catch_unwind(|| grid.cmp(a, b)).is_err());
+        }
+        assert!(catch_unwind(|| sega.cmp(ngcd, ngcd)).is_err());
+        assert!(catch_unwind(|| grid.cmp(md, md)).is_err());
+        let ngcd_clock = ClockDef {
+            domain: DomainId::Ngcd,
+            period: NgcdTimebase::M68000,
+            phase: 0,
+            cost: Ratio::IDENTITY,
+        };
+        let md_clock = ClockDef {
+            domain: DomainId::Md,
+            ..ngcd_clock
+        };
+        assert!(catch_unwind(|| sega.align_up(&md_clock, ngcd)).is_err());
+        assert!(catch_unwind(|| sega.align_after(&ngcd_clock, md)).is_err());
+        assert!(catch_unwind(|| grid.align_up(&ngcd_clock, md)).is_err());
+        assert!(catch_unwind(|| grid.align_after(&md_clock, ngcd)).is_err());
+    }
+}

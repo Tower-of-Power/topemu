@@ -1,0 +1,92 @@
+# spec: docs/specs/md/ym2612.md#accumulator-and-dac-multiplexer
+id dac-pcm
+chip opn2
+mode both
+snap 1
+reset
+write 2 0xB6
+run 1
+write 3 0xC0
+run 16
+write 0 0x2B
+run 1
+write 1 0x80
+run 16
+# dac 00
+write 0 0x2C
+run 1
+write 1 0x00
+run 16
+write 0 0x2A
+run 1
+write 1 0x00
+run 16
+run 48
+# dac 7F
+write 0 0x2C
+run 1
+write 1 0x00
+run 16
+write 0 0x2A
+run 1
+write 1 0x7F
+run 16
+run 48
+# dac 80
+write 0 0x2C
+run 1
+write 1 0x00
+run 16
+write 0 0x2A
+run 1
+write 1 0x80
+run 16
+run 48
+# dac FF
+write 0 0x2C
+run 1
+write 1 0x00
+run 16
+write 0 0x2A
+run 1
+write 1 0xFF
+run 16
+run 48
+# bit 0 set, code 0x80
+write 0 0x2A
+run 1
+write 1 0x80
+run 16
+write 0 0x2C
+run 1
+write 1 0x08
+run 16
+run 48
+# pan off
+write 2 0xB6
+run 1
+write 3 0x00
+run 16
+write 0 0x2A
+run 1
+write 1 0xFF
+run 16
+run 48
+# left only
+write 2 0xB6
+run 1
+write 3 0x80
+run 16
+run 48
+# right only
+write 2 0xB6
+run 1
+write 3 0x40
+run 16
+run 48
+# PCM substitution off
+write 0 0x2B
+run 1
+write 1 0x00
+run 16
+run 48

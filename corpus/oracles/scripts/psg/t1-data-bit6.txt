@@ -1,0 +1,37 @@
+# spec: docs/specs/md/psg.md#registers-and-write-protocol
+# test: T1 tone data bit 6 ignored; attenuation and noise data bytes ignore bits 6-4 / 6-3
+id t1-data-bit6
+chip psg
+reset
+run 32
+# tone 0: latch low nibble 0, data 0x40 (only bit 6) -> period 0
+write 0x80
+run 8
+write 0x40
+run 8
+# data 0x7F (bit 6 plus 0x3F) -> period 0x3F0
+write 0x7F
+run 8
+# data 0x3F -> same period 0x3F0
+write 0x3F
+run 8
+# tone 1 and tone 2: latch nibble F then data 0x55 / 0x6A
+write 0xAF
+run 8
+write 0x55
+run 8
+write 0xCF
+run 8
+write 0x6A
+run 8
+# attenuation data byte with bits 6-4 set: tone 0 attenuation <- 0x7A low nibble
+write 0x9F
+run 8
+write 0x7A
+run 8
+# noise control data byte 0x7D -> low three bits 5 (white, rate 1)
+write 0xE0
+run 8
+write 0x7D
+run 8
+run 64

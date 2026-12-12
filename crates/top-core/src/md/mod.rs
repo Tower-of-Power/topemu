@@ -1,0 +1,574 @@
+// SPDX-License-Identifier: MPL-2.0
+mod adapter;
+#[cfg(any(test, feature = "md-bench"))]
+pub(super) mod benchmark;
+#[path = "../mcd/adapter.rs"]
+mod cd_adapter;
+pub(crate) use adapter::AdapterWindow;
+mod board;
+mod chips;
+pub(crate) use chips::ticks_per_second;
+mod debugger;
+pub use debugger::PeekError;
+mod decode;
+
+pub(crate) const VDP_FAULT_SOURCE: top_bus::SourceId =
+    top_bus::SourceId::Device(decode::Target::VdpData as u16);
+mod effects;
+mod guest;
+mod machine;
+mod pbc;
+pub use machine::{
+    FieldInterval, HackId, MdFileTools, MdLoadError, MdMachine, MdMemoryRegion, MdOptions,
+    MdOutput, MdScalars, RamImport, RamImportError, RenderError, SvpClockMultiplier,
+    VideoHackFirings, VideoHacks, VideoObservations, cartridge_ticks_per_ms,
+};
+pub use pbc::{PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia};
+mod scheduler;
+
+#[cfg(any(test, feature = "md-bench"))]
+use alloc::boxed::Box;
+use core::num::NonZeroU32;
+#[cfg(any(test, feature = "md-bench"))]
+use core::num::NonZeroU64;
+
+use top_bus::{EdgeRule, Filter, Receiver, Receiving};
+use top_m68000::{M68000, Registers};
+#[cfg(any(test, feature = "md-bench"))]
+use top_state::{MachineIdentity, Synced};
+use top_state::{MemBlock, Pod, Put, StateError, Stateful, xxh64};
+use top_time::{ClockDef, DomainId, DomainTimebase, Epoch, M68000_TICKS, Ratio, Time, Z80_TICKS};
+use top_z80::{Silicon, Z80, Z80Config};
+
+use crate::exec::{Composition, Execution, SubmitError, System, TableKind};
+use crate::{MasterSlot, Resource, ResourceTable};
+
+use board::BoardState;
+pub use board::{Board, Refresh};
+
+/// Scalar image of the plain Mega Drive composition.
+#[cfg(test)]
+type LegacyScalars = board::IslandScalars<2>;
+pub use scheduler::{DeviceEdges, DeviceView, Occupancy, OpenWait};
+
+const MAIN: u8 = MasterSlot::M68000 as u8;
+const SOUND: u8 = MasterSlot::Z80 as u8;
+const MAIN_CLOCK: ClockDef = clock(M68000_TICKS);
+const SOUND_CLOCK: ClockDef = clock(Z80_TICKS);
+const TIMEBASE: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
+
+const fn clock(period: u32) -> ClockDef {
+    ClockDef {
+        domain: DomainId::Md,
+        period: NonZeroU32::new(period).expect("nonzero CPU clock"),
+        phase: 0, // placeholder, U-0059
+        cost: Ratio::IDENTITY,
+    }
+}
+
+const MAIN_CONFIG: top_m68000::Config = top_m68000::Config {
+    master: MAIN,
+    clock: MAIN_CLOCK,
+};
+const SOUND_CONFIG: Z80Config = Z80Config {
+    master: SOUND,
+    domain: DomainId::Md,
+    period: SOUND_CLOCK.period,
+    silicon: Silicon::Nmos,
+    private_ram_halt: true,
+};
+
+const fn pbc_sound_config() -> Z80Config {
+    Z80Config {
+        private_ram_halt: false,
+        ..SOUND_CONFIG
+    }
+}
+
+const fn pbc_entry_registers() -> top_z80::Registers {
+    top_z80::Registers {
+        hl: 0xe001,
+        sp: 0xdfff,
+        r: 0x04,
+        pc: 0,
+        ..top_z80::Registers::power_on()
+    }
+}
+
+const RESETS: [Receiver; 2] = [
+    Receiver {
+        clock: MAIN_CLOCK,
+        filter: Filter::Stages(1),
+        edge_rule: EdgeRule::Into(1),
+    },
+    Receiver {
+        clock: SOUND_CLOCK,
+        filter: Filter::Stages(1),
+        edge_rule: EdgeRule::Into(1),
+    },
+];
+const BUSREQ: Receiver = Receiver {
+    clock: SOUND_CLOCK,
+    filter: Filter::Direct,
+    edge_rule: EdgeRule::None,
+};
+
+const _: () = {
+    assert!(Receiving::<1>::supports(RESETS[0].filter));
+    assert!(Receiving::<1>::supports(RESETS[1].filter));
+    assert!(Receiving::<0>::supports(BUSREQ.filter));
+};
+
+impl Resource {
+    const MD_BUSES: [Self; 2] = [Self::Main, Self::Sound];
+    const MD: [Self; 6] = [
+        Self::Main,
+        Self::Sound,
+        Self::Bridge,
+        Self::Board,
+        Self::Vdp,
+        Self::Global,
+    ];
+
+    // The local decoder uses a separate six-bit resource mask.
+    const fn bit(self) -> u8 {
+        debug_assert!((self as usize) < Self::MD.len());
+        1 << self as u8
+    }
+}
+
+const MD_RESOURCES: usize = Resource::MD.len();
+
+#[cfg(any(test, feature = "md-bench"))]
+const FAST: ResourceTable = ResourceTable {
+    touchers: &[3, 3, 3, 3, 3, 0],
+    influencers: [1 << SOUND, 1 << MAIN, 0, 0, 0, 0, 0, 0],
+    global: false,
+    x32_cart_trace: false,
+    audit: false,
+    describe: effects::fingerprint,
+};
+#[cfg(any(test, feature = "md-bench"))]
+const EXACT: ResourceTable = ResourceTable::exact::<2, MD_RESOURCES>(effects::fingerprint);
+
+// Audit uses the exact schedule and the uncollapsed table declarations.
+#[cfg(any(test, feature = "md-bench"))]
+const BARE_AUDIT: ResourceTable = ResourceTable {
+    global: true,
+    audit: true,
+    ..FAST
+};
+
+#[cfg(test)]
+const _: () = assert!(FAST.closed(2) && EXACT.closed(2) && BARE_AUDIT.closed(2));
+
+const MACHINE_FAST: ResourceTable = ResourceTable {
+    touchers: &[7, 3, 3, 3, 3, 0],
+    influencers: [6, 5, 3, 0, 0, 0, 0, 0],
+    global: false,
+    x32_cart_trace: false,
+    audit: false,
+    describe: effects::fingerprint,
+};
+const MACHINE_EXACT: ResourceTable = ResourceTable::exact::<3, MD_RESOURCES>(effects::fingerprint);
+const MACHINE_AUDIT: ResourceTable = ResourceTable {
+    global: true,
+    audit: true,
+    ..MACHINE_FAST
+};
+const _: () = {
+    let cpus = (1 << MAIN) | (1 << SOUND);
+    let required = [
+        (Resource::Main, cpus | (1 << chips::DMA)),
+        (Resource::Sound, cpus),
+        (Resource::Bridge, cpus),
+        (Resource::Board, cpus),
+        (Resource::Vdp, cpus),
+    ];
+    assert!(MACHINE_FAST.closed(3) && MACHINE_FAST.covers(&required));
+    assert!(MACHINE_EXACT.closed(3) && MACHINE_EXACT.covers(&required));
+    assert!(MACHINE_AUDIT.closed(3) && MACHINE_AUDIT.covers(&required));
+};
+
+pub(crate) const HOST_CAPACITY: u16 = board::HOST_CAPACITY;
+
+pub(crate) fn route_requirements() -> Result<[u8; Resource::COUNT], StateError> {
+    effects::requirements().map_err(|_| StateError::InvalidScalar)
+}
+
+/// Plain Mega Drive composition.
+pub struct Md;
+
+impl Composition for Md {
+    type Machine = MdMachine;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        match kind {
+            TableKind::Fast => &MACHINE_FAST,
+            TableKind::Exact => &MACHINE_EXACT,
+            TableKind::Audit => &MACHINE_AUDIT,
+        }
+    }
+
+    fn master_rank(machine: &Self::Machine, master: u8) -> u8 {
+        rank(master, machine.island.board.config.reverse_priority)
+    }
+
+    fn scalar_seed(machine: &Self::Machine) -> MdScalars {
+        machine.seed()
+    }
+
+    fn device_can_stop(_machine: &Self::Machine) -> bool {
+        true
+    }
+
+    fn run<X: crate::Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64) {
+        if exec.exact() && machine.video_hacks_at().used(HackId::SvpClockMultiplier) {
+            exec.stop_device(
+                from,
+                RenderError::DisabledHacks(
+                    VideoHacks::STRICT.with(HackId::SvpClockMultiplier, true),
+                ),
+            );
+            return;
+        }
+        machine.chips.observation = 0;
+        if machine.island.board.pbc {
+            scheduler::Runtime::<_, _, 3, true>::new_profile(
+                &mut machine.island,
+                &mut machine.chips,
+                exec,
+                from,
+            )
+            .run();
+        } else {
+            machine.island.run(&mut machine.chips, exec, from);
+        }
+        if let Some((at, error)) = machine.device_error() {
+            exec.stop_device(at, error);
+        }
+    }
+}
+
+const fn rank(master: u8, reverse: bool) -> u8 {
+    if reverse { u8::MAX - master } else { master }
+}
+
+/// Observation `application_order`. This is [`rank`], not the reversed loop index.
+#[must_use]
+pub const fn application_rank(master: u8, reverse_priority: bool) -> u8 {
+    rank(master, reverse_priority)
+}
+
+pub(crate) use machine::ShCartOpen;
+
+/// Routing hooks for additional islands. No expansion is present in plain MD.
+pub trait MdExt {
+    #[doc(hidden)]
+    fn post_crossing(&mut self, _req: top_bus::CycleReq) -> Option<top_bus::Access> {
+        None
+    }
+
+    fn reset_pin(&mut self, _at: Time, _asserted: bool) {}
+}
+
+impl MdExt for () {}
+
+/// The CPUs and board inputs, decode and arbitration for the Mega Drive domain.
+pub struct MdIsland<const N: usize = 2> {
+    main: M68000,
+    sound: Z80,
+    board: BoardState<N>,
+    scheduling: scheduler::Scheduling<N>,
+}
+
+impl<const N: usize> MdIsland<N> {
+    fn validate_profile(
+        scalars: &board::IslandScalars<N>,
+        config: &Board,
+        pbc: bool,
+    ) -> Result<(), StateError> {
+        M68000::validate(&scalars.main, &MAIN_CONFIG)?;
+        Z80::validate(
+            &scalars.sound,
+            &if pbc {
+                pbc_sound_config()
+            } else {
+                SOUND_CONFIG
+            },
+        )?;
+        scalars.board.validate(config)?;
+        scalars.board.validate_profile(pbc)?;
+        if pbc && !scalars.main.in_reset() {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "md-bench"))]
+    fn power_on(
+        board: Board,
+        cartridge: Box<[u8]>,
+        tmss_rom: Box<[u8]>,
+        instance: NonZeroU64,
+        receivers: &[Receiver; N],
+    ) -> Result<Synced<Self>, StateError> {
+        board.validate(&tmss_rom)?;
+        // The extra master in this fixture is dormant and has no grant
+        // path. The full machine validates its DMA route at power-on.
+        effects::validate(None).map_err(|_| StateError::InvalidScalar)?;
+        let mut identity = [0; 16];
+        identity[..8].copy_from_slice(&xxh64(0, &cartridge).to_le_bytes());
+        identity[8..].copy_from_slice(&board.fingerprint(&tmss_rom).to_le_bytes());
+        let machine = Self {
+            main: M68000::power_on(MAIN_CONFIG, initial_main(), 0),
+            sound: Z80::power_on(SOUND_CONFIG, 0),
+            board: BoardState::new(board, cartridge, tmss_rom, receivers),
+            scheduling: scheduler::Scheduling::default(),
+        };
+        Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: identity,
+                behaviour_epoch: 3,
+                tables: 1,
+                continuations: &continuation_identity(),
+                host_event_capacity: board::HOST_CAPACITY,
+            },
+        )
+    }
+
+    fn run<E: scheduler::Devices<N>, X: crate::Exec>(
+        &mut self,
+        ext: &mut E,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+    ) {
+        scheduler::Runtime::new(self, ext, exec, from).run();
+    }
+}
+
+impl System<Md> {
+    #[must_use]
+    pub fn work_ram(&self) -> &[u8] {
+        self.machine.sys.island.board.work.bytes()
+    }
+
+    #[must_use]
+    pub fn sound_ram(&self) -> &[u8] {
+        self.machine.sys.island.board.sound.bytes()
+    }
+
+    #[must_use]
+    pub fn main_registers(&self) -> Registers {
+        self.machine.sys.island.main.registers()
+    }
+
+    #[cfg(feature = "m68000-fold-coverage")]
+    #[must_use]
+    pub fn main_folded_starts(&self) -> u64 {
+        self.machine.sys.island.main.folded_starts()
+    }
+
+    #[cfg(feature = "m68000-fold-coverage")]
+    #[must_use]
+    pub fn main_completion_coverage(&self) -> top_m68000::CompletionCoverage {
+        self.machine.sys.island.main.completion_coverage()
+    }
+
+    #[must_use]
+    pub fn sound_registers(&self) -> top_z80::Registers {
+        self.machine.sys.island.sound.state().regs
+    }
+
+    /// Queued soft-reset assert edges in host-queue order (time-ordered,
+    /// stable for equal times), mirroring the board host queue. Read-only:
+    /// a session rebuilding its reset mirror after a load calls this.
+    pub fn queued_reset_edges(&self) -> impl Iterator<Item = Time> + '_ {
+        self.machine
+            .sys
+            .island
+            .board
+            .state
+            .host
+            .iter()
+            .take_while(|event| event.at != u64::MAX)
+            .filter(|event| event.input.is_none() && event.asserted)
+            .map(|event| Time::md(event.at))
+    }
+
+    /// Queue the two edges of a soft reset together.
+    ///
+    /// # Errors
+    /// Refuses a past or invalid time or a queue without room for both edges.
+    pub fn submit_soft_reset(&mut self, at: Time) -> Result<(), SubmitError> {
+        // MC68000UM §5.5: hold for 132 CPU clocks to cover a RESET instruction.
+        const PULSE: u64 = 132 * M68000_TICKS as u64;
+        let release = at.edge.checked_add(PULSE).ok_or(SubmitError::Invalid)?;
+        if at.domain != DomainId::Md || release == u64::MAX {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < self.cut().edge {
+            return Err(SubmitError::Past);
+        }
+        let queue = &mut self.machine.sys.island.board.state;
+        if queue.host[queue.host.len() - 2].at != u64::MAX {
+            return Err(SubmitError::Full);
+        }
+        queue.queue_reset(at.edge, true)?;
+        queue.queue_reset(release, false)?;
+        self.debug_admissions = self.debug_admissions.wrapping_add(2);
+        Ok(())
+    }
+
+    /// Submits a front-panel reset pin change as a host event at `at`
+    /// (ADR-0002 §3.6, ADR-0003 §10). Events at one instant apply in the
+    /// order they were accepted.
+    ///
+    /// # Errors
+    /// Refuses an event before the current cut, a time that is not an
+    /// instant of this machine, and a full queue. Nothing changes then.
+    pub fn submit_reset(&mut self, at: Time, asserted: bool) -> Result<(), SubmitError> {
+        if at.domain != DomainId::Md {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < self.machine.cut().edge {
+            return Err(SubmitError::Past);
+        }
+        self.machine
+            .sys
+            .island
+            .board
+            .state
+            .queue_reset(at.edge, asserted)?;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+}
+
+pub(crate) fn continuation_identity() -> [u64; 2] {
+    [
+        continuation_digest(
+            top_m68000::ENTRIES
+                .iter()
+                .map(|entry| (entry.id, entry.continuation)),
+        ),
+        continuation_digest(
+            top_z80::ENTRIES
+                .iter()
+                .map(|entry| (entry.id, entry.continuation)),
+        ),
+    ]
+}
+
+fn continuation_digest(entries: impl Iterator<Item = (u16, u64)>) -> u64 {
+    entries.fold(0, |seed, (id, contract)| {
+        xxh64(xxh64(seed, &id.to_le_bytes()), &contract.to_le_bytes())
+    })
+}
+
+pub(crate) const fn initial_main() -> Registers {
+    Registers {
+        d: [0; 8],
+        a: [0; 7],
+        usp: 0,
+        ssp: 0,
+        sr: 0x2700,
+        au: 0,
+        ird: 0,
+        irc: 0,
+    }
+}
+
+impl<const N: usize> Stateful for MdIsland<N> {
+    type Scalars = board::IslandScalars<N>;
+    type Config = Board;
+
+    const CHUNK: [u8; 4] = *b"MD  ";
+    const VERSION: u16 = 4;
+
+    fn config(&self) -> &Board {
+        &self.board.config
+    }
+
+    fn save_scalars(&self, out: &mut board::IslandScalars<N>) {
+        self.main.save_scalars(&mut out.main);
+        self.sound.save_scalars(&mut out.sound);
+        out.board = self.board.state;
+        out.board.settle_latches(
+            [
+                top_bus::Master::now(&self.main),
+                top_bus::Master::now(&self.sound),
+            ],
+            [out.board.mode[0], out.board.mode[1]],
+        );
+    }
+
+    fn load_scalars(&mut self, src: &board::IslandScalars<N>) {
+        self.main.load_scalars(&src.main);
+        self.sound.load_scalars(&src.sound);
+        self.board.state = src.board;
+        self.board.grant_classes = [None; N];
+        self.scheduling = scheduler::Scheduling::default();
+        self.board.schedule_dirty = u8::MAX >> (8 - N);
+    }
+
+    fn validate(scalars: &board::IslandScalars<N>, config: &Board) -> Result<(), StateError> {
+        Self::validate_profile(scalars, config, false)
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        if !self.board.pbc {
+            f(&self.board.work);
+        }
+        f(&self.board.sound);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        if !self.board.pbc {
+            f(&mut self.board.work);
+        }
+        f(&mut self.board.sound);
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        w.put(&[0; 4]);
+        w.put(&Self::CHUNK);
+        Self::VERSION.put(w);
+        board::Scalars::<N>::describe(w);
+        top_state::describe_instance::<M68000, _>([0, 0, 0, 1], w);
+        top_state::describe_instance::<Z80, _>([0, 0, 0, 2], w);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &board::IslandScalars<N>, mut f: F) {
+        f(
+            [0; 4],
+            Self::CHUNK,
+            top_state::scalar_hash([0; 4], Self::CHUNK, &s.board),
+        );
+        let m = [0, 0, 0, 1];
+        let z = [0, 0, 0, 2];
+        f(
+            m,
+            M68000::CHUNK,
+            top_state::scalar_hash(m, M68000::CHUNK, &s.main),
+        );
+        f(
+            z,
+            Z80::CHUNK,
+            top_state::scalar_hash(z, Z80::CHUNK, &s.sound),
+        );
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/support/scheduler.rs"]
+mod tests;
+
+/// Project-authored 68000 boot firmware, assembled for the 2 KiB TMSS overlay.
+pub const OPEN_TMSS_ROM: &[u8; 2048] = include_bytes!(concat!(env!("OUT_DIR"), "/md-tmss.bin"));
+
+#[cfg(test)]
+#[path = "../../tests/support/tmss.rs"]
+mod tmss_tests;

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "md-bench"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+top-runtime = { path = "../../crates/top-runtime", default-features = false }
+top-gfx = { path = "../../crates/top-gfx" }
+top-probe = { path = "../../crates/top-probe" }
+top-core = { path = "../../crates/top-core", features = ["md-bench"] }
+top-state = { path = "../../crates/top-state" }
+top-host-api = { path = "../../crates/top-host-api" }
+top-session = { path = "../../crates/top-session", features = ["md-bench"] }
+
+[lints]
+workspace = true

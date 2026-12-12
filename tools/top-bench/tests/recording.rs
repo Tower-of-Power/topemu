@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MPL-2.0
+use top_runtime::performance::recording::{Frame, Recorder, Row, Sample};
+
+#[test]
+fn recording_round_trips_through_linux_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Performance/synthetic-123.topperf.jsonl");
+    let recorder = Recorder::start(
+        path.clone(),
+        || serde_json::json!({"title": "synthetic", "rom_sha256": "0".repeat(64)}),
+    )
+    .unwrap();
+    for i in 0..20_u32 {
+        recorder.sink.push(Row::Frame(Frame {
+            host_ns: u64::from(i) * 16_000_000,
+            interval_ms: Some(if i == 10 { 90. } else { 16. }),
+            emulation_ms: Some(3.),
+            drawable_wait_ms: Some(8.),
+            upload_encode_ms: 2.,
+            submit_present_ms: 1.,
+            audio_fill_samples: if i == 11 { 0 } else { 500 },
+            underrun_events: u64::from(i == 11 || i == 13),
+            speed_percent: 100.,
+            ..Frame::default()
+        }));
+    }
+    recorder.sink.push(Row::Sample(Sample {
+        host_ns: 0,
+        field: 0,
+        wall_ms: vec![1., 2.],
+        work: vec![12, 34],
+    }));
+    assert_eq!(recorder.finish().unwrap(), path);
+    let rows: Vec<Row> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(matches!(rows[0], Row::Header { version: 1, .. }));
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(row, Row::Frame(_)))
+            .count(),
+        20
+    );
+    assert!(matches!(rows.last().unwrap(), Row::End { dropped_rows: 0 }));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_top-perf"))
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("20 presented frames, 1 sampled fields"),
+        "{text}"
+    );
+    assert!(
+        text.contains("interval_ms: p50=16.000 p95=16.000 p99=90.000 max=90.000"),
+        "{text}"
+    );
+    assert!(text.contains("sample.stage[1].work: p50=34.000"));
+    let worst = text.split("10 worst frames").nth(1).unwrap();
+    assert!(worst.lines().nth(1).unwrap().starts_with("frame 10:"));
+    let cluster = text.split("Underrun cluster frames 11..13").nth(1).unwrap();
+    assert!(
+        cluster.contains("frame 8:"),
+        "includes three preceding frames"
+    );
+    assert!(cluster.contains("\"drawable_wait_ms\":8.0"));
+    assert!(cluster.contains("\"underrun_events\":1"));
+}
+
+#[test]
+fn cli_rejects_malformed_or_unsupported_recordings() {
+    for data in [
+        "",
+        "{\"type\":\"header\",\"version\":2,\"metadata\":{}}\n",
+        "bad\n",
+    ] {
+        let mut out = Vec::new();
+        assert!(top_runtime::performance::recording::summarize(data.as_bytes(), &mut out).is_err());
+    }
+}
+
+#[test]
+fn sample_slowdown_normalizes_each_stages_work() {
+    let mut recording = Vec::new();
+    let mut write =
+        |row| top_runtime::performance::recording::write_row(&mut recording, &row).unwrap();
+    write(Row::Header {
+        version: 1,
+        metadata: serde_json::json!({}),
+    });
+    for (field, wall, work) in [
+        (1, vec![1., 2., 9.], vec![10, 100, 0]),
+        (2, vec![2., 4., 9.], vec![20, 200, 0]),
+        (3, vec![3., 6., 9.], vec![10, 100, 0]),
+        (4, vec![0.], vec![0]),
+    ] {
+        write(Row::Sample(Sample {
+            host_ns: field * 1000,
+            field,
+            wall_ms: wall,
+            work,
+        }));
+    }
+    write(Row::End { dropped_rows: 0 });
+    let mut out = Vec::new();
+    top_runtime::performance::recording::summarize(recording.as_slice(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("1 1000 3.000 1.000x"), "{text}");
+    assert!(text.contains("2 2000 6.000 1.000x"), "{text}");
+    assert!(text.contains("3 3000 9.000 3.000x"), "{text}");
+    assert!(text.contains("4 4000 0.000 n/a"), "{text}");
+}

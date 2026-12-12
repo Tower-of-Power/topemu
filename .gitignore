@@ -1,0 +1,38 @@
+# Build output
+/target/
+/build/
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+
+# Never commit game data
+*.bin
+*.md.rom
+*.gen
+*.smd
+*.32x
+*.iso
+*.cue
+*.chd
+*.img
+*.sub
+*.ccd
+*.zip
+*.7z
+*.srm
+*.state
+corpus/files/
+bios/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Python bytecode
+__pycache__/
+*.pyc

@@ -1,0 +1,3 @@
+# The two routines assembled in debug_tests::journey.
+m68k 100 main
+z80 0000 sound

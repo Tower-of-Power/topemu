@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-0709 — Neo Geo CD DMA arbitration, cycle cost and completion edge
+
+- **Question** — When does the DMA own the 68000 bus, when are stores visible, and which edge sets decoder flags or raises a board IRQ?
+- **Why it matters** — A wrong DMA cost/ordering can appear to work in menu boot yet fail sustained streaming, raster and state continuity.
+- **What the references say** — Sanyo ENN3411B documents bus request, grant, grant acknowledge and DMA cycle active pins (official for LC8953). Geolith runs transfers inside the start write and sets a decoder transfer-end flag without a 68000 IRQ. MAME has per-mode idle placeholders and no functional idle charge, and suppresses a separate completion interrupt in its decoder transfer handler. NeoCD updates the busy flag without setting Geolith's transfer-end flag. The [LC8953 wiki](https://wiki.neogeodev.org/index.php/LC8953) mentions a completion IRQ without a named-board trace. These are single-source per reference. The pinned source locations are in the [system specification](../specs/ngcd/system.md#evidence-index).
+- **How it could be settled** — Trace BR, BG, BGACK, AS, UDS, LDS and DTACK, decoder pins and IPL around one-word and sector-length transfers on each controller family. Include a concurrent VBlank and a decoder completion.
+- **Current implementation choice** — Use Geolith synchronous visibility, writes before decoder completion, and then clear busy. ADR-0016 cost revision 1 reserves the 68000 bus for four clocks per modeled access after the atomic start. [HACK-0023](../hacks/HACK-0023-ngcd-atomic-dma.md) gates this provisional timing and records the hardware measurement issue.

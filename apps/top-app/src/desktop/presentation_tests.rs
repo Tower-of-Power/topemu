@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MPL-2.0
+#[test]
+fn screenshot_action_saves_the_native_md_pixels() {
+    let scratch = Scratch::new("desktop-native-screenshot");
+    let mut cart = synthetic_cartridge();
+    let mut pc = 0x200;
+    for (address, value) in [
+        (0xc0_0004_u32, 0x8104_u16), // Mode 5, display off
+        (0xc0_0004, 0x8c81),        // H40
+        (0xc0_0004, 0xc002),        // CRAM write, palette entry 1
+        (0xc0_0004, 0x0000),
+        (0xc0_0000, 0x000e),        // Red
+        (0xc0_0004, 0x8701),        // Use palette entry 1 as backdrop
+        (0xc0_0004, 0x8144),        // Display on
+    ] {
+        cart[pc..pc + 2].copy_from_slice(&0x33fc_u16.to_be_bytes()); // move.w #imm,abs.l
+        cart[pc + 2..pc + 4].copy_from_slice(&value.to_be_bytes());
+        cart[pc + 4..pc + 8].copy_from_slice(&address.to_be_bytes());
+        pc += 8;
+    }
+    cart[pc..pc + 2].copy_from_slice(&[0x60, 0xfe]); // bra.s *
+    let path = write(&scratch.0, "backdrop.bin", &cart);
+    let mut app = desktop(&scratch.0.join("config"));
+    app.open(&path).unwrap();
+    command(&mut game(&mut app).core, Command::Pause);
+    for _ in 0..3 {
+        command(&mut game(&mut app).core, Command::RunField);
+        assert!(app.refresh_game().0);
+    }
+
+    let size = [640, 480];
+    let ui = top_ui::UiBridge::default().run(
+        top_ui::UiInput {
+            time: 0.,
+            size,
+            scale: 1.,
+            focused: true,
+        },
+        vec![],
+        |_| {},
+    );
+    app.presenter.draw(size, None, ui, Vsync::Off, None, None).unwrap();
+    let f12 = [true, false].map(|pressed| top_ui::UiEvent::Key {
+        key: top_ui::Key::F12,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: top_ui::Modifiers::NONE,
+    });
+    let (_, commands) = pass(&mut app, f12.into());
+    assert_eq!(commands, [ShellCommand::Screenshot]);
+    app.game_command(commands[0]).unwrap();
+
+    let saved = fs::File::open(app.screenshot_file.as_ref().unwrap()).unwrap();
+    let mut reader = png::Decoder::new(io::BufReader::new(saved)).read_info().unwrap();
+    let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    let picture = app.presenter.picture.as_ref().unwrap();
+    let source = picture.as_frame();
+    assert_eq!(source.format, top_host_api::PixelFormat::Xrgb8888);
+    let geometry = picture.gun_geometry.unwrap();
+    assert_eq!([info.width, info.height], geometry.beam.map(u32::from));
+    assert_eq!([info.width, info.height], [320, 224]);
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert!(reader.info().pixel_dims.is_none());
+
+    let [left, top, width, height] = geometry.active;
+    assert_eq!(height, info.height);
+    let dots_per_pixel = width / info.width;
+    assert_eq!(width, dots_per_pixel * info.width);
+    let mut expected = Vec::new();
+    for y in top..top + height {
+        for x in 0..info.width {
+            let offset = (y * source.pitch + (left + x * dots_per_pixel) * 4) as usize;
+            let [_, r, g, b] =
+                u32::from_ne_bytes(source.pixels[offset..offset + 4].try_into().unwrap()).to_be_bytes();
+            expected.extend([r, g, b]);
+        }
+    }
+    assert!(expected.as_chunks::<3>().0.iter().any(|&[r, g, b]| r > g && r > b));
+    assert_eq!(rgb, expected);
+    app.close().unwrap();
+}
+
+#[test]
+fn opening_a_game_restores_its_saved_shader_and_accepts_changes() {
+    let scratch = Scratch::new("desktop-saved-shader");
+    let cart = counter(b'S');
+    let rom = write(&scratch.0, "test.bin", &cart);
+    let root = scratch.0.join("config");
+    let change = |value: Option<&str>| SettingsChange {
+        game: Some(game_key(&cart)),
+        key: SHADER_KEY.into(),
+        value: value.map(str::to_owned),
+        apply: ApplySetting::Stored,
+    };
+    {
+        let mut app = desktop(&root);
+        app.config
+            .settings
+            .options
+            .insert(SHADER_KEY.into(), "scanlines".into());
+        app.apply(change(Some("scale4x"))).unwrap();
+        app.config.save().unwrap();
+    }
+
+    let mut app = desktop(&root);
+    app.open(&rom).unwrap();
+    assert_eq!(app.shader, Some("scale4x"));
+    assert!(!app.laid_out);
+    app.apply(change(Some("off"))).unwrap();
+    assert_eq!(app.shader, None);
+    app.apply(change(None)).unwrap();
+    assert_eq!(app.shader, Some("scanlines"));
+    app.close().unwrap();
+}
+
+#[test]
+fn dither_settings_are_per_system_and_game_and_never_reach_the_core() {
+    use crate::shading::{DITHER_32X, DITHER_MD, DITHER_SMS};
+    use top_gfx::dither::Mode;
+    let scratch = Scratch::new("desktop-dither");
+    let cart = counter(b'D');
+    let rom = write(&scratch.0, "test.bin", &cart);
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config
+        .settings
+        .options
+        .insert(DITHER_MD.into(), "blend".into());
+    app.config
+        .settings
+        .options
+        .insert(DITHER_SMS.into(), "smart".into());
+    app.config
+        .settings
+        .options
+        .insert(DITHER_32X.into(), "off".into());
+    let change = |value: Option<&str>| SettingsChange {
+        game: Some(game_key(&cart)),
+        key: DITHER_MD.into(),
+        value: value.map(str::to_owned),
+        apply: ApplySetting::Stored,
+    };
+    app.open(&rom).unwrap();
+    assert_eq!(app.presenter.dither, Mode::Blend);
+    app.apply(change(Some("smart"))).unwrap();
+    assert_eq!(app.presenter.dither, Mode::Smart);
+    app.config.save().unwrap();
+    app.apply(change(None)).unwrap();
+    assert_eq!(app.presenter.dither, Mode::Blend);
+    assert_eq!(
+        crate::shading::dither_chosen(
+            &app.config.settings,
+            None,
+            Some(top_content::Family::MasterSystem)
+        ),
+        Mode::Smart
+    );
+    assert_eq!(
+        crate::shading::dither_chosen(&app.config.settings, None, Some(top_content::Family::S32x)),
+        Mode::Off
+    );
+    app.close().unwrap();
+}

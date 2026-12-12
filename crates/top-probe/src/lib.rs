@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Shipping debugger observer and rule subscriptions.
+#![no_std]
+#![deny(clippy::float_arithmetic)]
+
+extern crate alloc;
+pub mod expression;
+pub mod listing;
+pub mod rules;
+pub mod symbols;
+
+use alloc::vec::Vec;
+use top_core::{Apply, Event, Flow, Inspect, MasterSlot, Observer, ProbeEvent, Rewind, RuleMatch};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MdDebugReason {
+    Breakpoint,
+    ConditionalPc(Option<expression::Diagnostic<expression::Unavailable>>),
+    Event(&'static str),
+    InstructionStep,
+}
+
+/// The plain MD instruction rules. Session-assigned IDs identify each rule.
+/// A step stays armed across intervening stops and horizons until the session
+/// clears it after receiving its completion.
+#[derive(Default)]
+pub struct Mux {
+    breakpoints: [Vec<(u64, u32)>; 2],
+    step: Option<(u64, MasterSlot)>,
+}
+
+/// Configure the shipping MD observer and invalidate history for replaced rules.
+pub trait MdRules {
+    /// Installs or replaces a breakpoint on the 68000 or Z80.
+    /// Returns false for a master outside this composition's CPU rules.
+    fn break_on_pc(&mut self, rule_id: u64, master: MasterSlot, pc: u32) -> bool;
+
+    /// Arms a step on an MD CPU, replacing any previous step.
+    /// Returns false for a master outside this composition's CPU rules.
+    fn step_instruction(&mut self, rule_id: u64, master: MasterSlot) -> bool;
+
+    /// Remove every subscription and pending match for this ID.
+    fn clear_rule(&mut self, rule_id: u64);
+}
+
+impl MdRules for Inspect<Mux> {
+    fn break_on_pc(&mut self, rule_id: u64, master: MasterSlot, pc: u32) -> bool {
+        if !matches!(master, MasterSlot::M68000 | MasterSlot::Z80) {
+            return false;
+        }
+        self.clear_rule(rule_id);
+        let rules = &mut self.obs.breakpoints[master as usize];
+        let index = rules.partition_point(|&(_, address)| address <= pc);
+        rules.insert(index, (rule_id, pc));
+        true
+    }
+
+    fn step_instruction(&mut self, rule_id: u64, master: MasterSlot) -> bool {
+        if !matches!(master, MasterSlot::M68000 | MasterSlot::Z80) {
+            return false;
+        }
+        if let Some((previous, _)) = self.obs.step {
+            self.clear_rule(previous);
+        }
+        self.clear_rule(rule_id);
+        self.obs.step = Some((rule_id, master));
+        true
+    }
+
+    fn clear_rule(&mut self, rule_id: u64) {
+        for rules in &mut self.obs.breakpoints {
+            rules.retain(|rule| rule.0 != rule_id);
+        }
+        if self.obs.step.is_some_and(|rule| rule.0 == rule_id) {
+            self.obs.step = None;
+        }
+        self.invalidate_rule(rule_id);
+    }
+}
+
+impl Observer for Mux {
+    type Reason = Vec<RuleMatch<MdDebugReason>>;
+    const ENABLED: bool = true;
+    const BUS_PROBES: bool = false;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        let matches: Vec<_> = match *event {
+            ProbeEvent::Insn { master, pc, .. } => {
+                let Some(rules) = self.breakpoints.get(usize::from(master)) else {
+                    return Flow::Continue;
+                };
+                // Symbols and host rules name MD bus addresses. A 68000
+                // program can have a sign-extended PC; Z80 PCs fit unchanged.
+                let pc = pc & 0x00ff_ffff;
+                // Keep the common miss outside the armed range independent of its size.
+                if rules.first().is_none_or(|&(_, first)| pc < first) {
+                    return Flow::Continue;
+                }
+                let index = rules.partition_point(|&(_, address)| address < pc);
+                let mut matching = rules[index..]
+                    .iter()
+                    .take_while(|&&(_, address)| address == pc);
+                let Some(&(rule_id, _)) = matching.next() else {
+                    return Flow::Continue;
+                };
+                let mut matches = alloc::vec![RuleMatch {
+                    rule_id,
+                    reason: MdDebugReason::Breakpoint,
+                }];
+                matches.extend(matching.map(|&(rule_id, _)| RuleMatch {
+                    rule_id,
+                    reason: MdDebugReason::Breakpoint,
+                }));
+                matches
+            }
+            ProbeEvent::InsnEnd { master, .. } | ProbeEvent::HandlerEntry { master, .. } => self
+                .step
+                .filter(|&(_, slot)| slot as u8 == master)
+                .map(|(rule_id, _)| {
+                    alloc::vec![RuleMatch {
+                        rule_id,
+                        reason: MdDebugReason::InstructionStep
+                    }]
+                })
+                .unwrap_or_default(),
+            _ => return Flow::Continue,
+        };
+        if matches.is_empty() {
+            Flow::Continue
+        } else {
+            Flow::Stop(matches)
+        }
+    }
+}
+
+impl Rewind for Mux {
+    type Mark = ();
+
+    fn mark(&mut self) {}
+    fn rewind(&mut self, (): &()) {}
+}
+
+/// Z80 watch addresses are the 16-bit bus address for memory and the
+/// decoded low byte for port instructions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Z80Access {
+    pub port: bool,
+    pub address: u16,
+    pub bus_address: u16,
+    pub kind: top_core::CycleKind,
+    pub value: Option<u8>,
+}
+
+impl Z80Access {
+    #[must_use]
+    pub fn from_event(event: ProbeEvent) -> Option<Self> {
+        use top_core::CycleKind::{Fetch, IoRead, IoWrite, Read, Write};
+        let (addr, kind, value) = match event {
+            ProbeEvent::Before { addr, kind, .. } => (addr, kind, None),
+            ProbeEvent::After {
+                addr, kind, data, ..
+            } => (addr, kind, Some(data.to_le_bytes()[0])),
+            _ => return None,
+        };
+        let port = matches!(kind, IoRead | IoWrite);
+        if !matches!(kind, Fetch | Read | Write | IoRead | IoWrite) {
+            return None;
+        }
+        let [lo, hi, ..] = addr.to_le_bytes();
+        Some(Self {
+            port,
+            address: u16::from_le_bytes([lo, if port { 0 } else { hi }]),
+            bus_address: u16::from_le_bytes([lo, hi]),
+            kind,
+            value,
+        })
+    }
+}
+
+#[cfg(test)]
+mod z80_access_tests {
+    use super::*;
+    use top_core::CycleKind;
+
+    #[test]
+    fn port_watch_matches_the_low_byte_but_fetch_uses_full_address() {
+        let io = Z80Access::from_event(ProbeEvent::After {
+            master: 0,
+            addr: 0x7abf,
+            kind: CycleKind::IoRead,
+            data: 0x134,
+            at: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            (io.port, io.address, io.bus_address, io.value),
+            (true, 0xbf, 0x7abf, Some(0x34))
+        );
+        let fetch = Z80Access::from_event(ProbeEvent::Before {
+            master: 0,
+            addr: 0x7abf,
+            kind: CycleKind::Fetch,
+            at: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            (fetch.port, fetch.address, fetch.kind, fetch.value),
+            (false, 0x7abf, CycleKind::Fetch, None)
+        );
+    }
+}

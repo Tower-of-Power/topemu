@@ -1,0 +1,55 @@
+{
+  "revision": "6a8e42d55a1ae7287326b256a20704336f53e4e0",
+  "date": "2026-12-04",
+  "rustc": "1.98.1 (48a229cea 2026-09-01)",
+  "source": "Ryzen 5 PRO 4650GE, x86_64-unknown-linux-gnu, CPU 5, repository release Play (fat LTO, one codegen unit), median of nine user-mode retired instruction counts",
+  "workloads": {
+    "both-uncached": {
+      "unit": "external cycle",
+      "cost": {
+        "unwired": 2700.01,
+        "wired": 2734.67
+      },
+      "grants": 400000,
+      "retired": 400000
+    },
+    "uncached-asleep": {
+      "unit": "external cycle",
+      "cost": {
+        "unwired": 996.01,
+        "wired": 996.01
+      },
+      "grants": 389190,
+      "retired": 389190
+    },
+    "uncached-cached": {
+      "unit": "external cycle",
+      "cost": {
+        "unwired": 3340.71,
+        "wired": 4251.6
+      },
+      "grants": 389190,
+      "retired": 4655857
+    },
+    "both-cached": {
+      "unit": "guest instruction",
+      "cost": {
+        "unwired": 217.75,
+        "wired": 256.43
+      },
+      "grants": 0,
+      "retired": 8533334,
+      "revision": "3de85aca71e7dfc140b59402b08b78dc038ba881"
+    },
+    "cached-asleep": {
+      "unit": "guest instruction",
+      "cost": {
+        "unwired": 213.88,
+        "wired": 213.88
+      },
+      "grants": 0,
+      "retired": 4266667,
+      "revision": "3de85aca71e7dfc140b59402b08b78dc038ba881"
+    }
+  }
+}

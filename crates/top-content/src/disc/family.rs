@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Family evidence from track one of an admitted disc (ADR-0016).
+use super::{DiscError, ErrorKind, ResidentDisc};
+use top_core::{
+    Frame, SectorKind,
+    iso9660::{BLOCK, Block, DataTrack, Error as ProbeError, Extent, basename, primary_volume},
+};
+const SEGA: &[u8] = b"SEGADISCSYSTEM";
+const ANCILLARY: [(&[u8], usize); 3] = [(b"ABS.TXT", 739), (b"BIB.TXT", 776), (b"CPY.TXT", 702)];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscFamily {
+    Sega,
+    NeoGeoCd,
+}
+
+/// Media evidence only. The selected firmware still determines bootability.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscIdentification {
+    Identified(DiscFamily),
+    /// Both Sega and Neo Geo CD signatures are present.
+    Ambiguous {
+        candidates: [DiscFamily; 2],
+    },
+    Unidentified,
+    AudioOnly,
+    Empty,
+}
+
+impl DiscIdentification {
+    /// An explicit family can use the same admitted disc even when auto cannot
+    /// decide. Preserve the original identification for host diagnostics.
+    #[must_use]
+    pub const fn select(self, explicit: Option<DiscFamily>) -> Option<DiscFamily> {
+        match (explicit, self) {
+            (Some(family), _) | (None, Self::Identified(family)) => Some(family),
+            (None, _) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IsoDiagnostic {
+    InvalidVolume,
+    MissingIpl,
+    InvalidIpl,
+    MissingRootFile(&'static str),
+    MissingVolumeReference(&'static str),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct DiscEvidence {
+    pub identification: DiscIdentification,
+    pub diagnostics: Vec<IsoDiagnostic>,
+}
+
+/// Probe only normalized data track 1 program sectors, relative to INDEX 01.
+/// A malformed ISO signature is recorded as a diagnostic so that an admitted
+/// data disc can still be explicitly mounted in a guest player.
+///
+/// # Errors
+/// Reports an unsupported track layout or a host failure reading admitted media.
+pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscError> {
+    let Some(disc) = disc else {
+        return Ok(no_data(DiscIdentification::Empty));
+    };
+    let tracks = &disc.manifest().tracks;
+    let track = tracks
+        .first()
+        .ok_or_else(|| DiscError::new(ErrorKind::InvalidTimeline, "missing track one"))?;
+    check_layout(tracks.iter().skip(1).any(|track| track.data))?;
+    if !track.data {
+        return Ok(no_data(DiscIdentification::AudioOnly));
+    }
+    identify_blocks(track.program, |lba| {
+        let at = track.index_one + lba;
+        let mut frame = Frame::default();
+        disc.toc()
+            .read_normalized(at, &mut frame)
+            .map_err(|error| read_error(&error))?;
+        mode1_payload(at, &frame)
+    })
+}
+
+pub(super) fn check_layout(data_after_one: bool) -> Result<(), DiscError> {
+    if data_after_one {
+        return Err(DiscError::new(
+            ErrorKind::UnsupportedLayout,
+            "data after track one",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
+    DiscEvidence {
+        identification,
+        diagnostics: Vec::new(),
+    }
+}
+
+pub(super) fn read_error(error: &top_core::MediaFault) -> DiscError {
+    DiscError::new(
+        ErrorKind::Io,
+        format!("{} frame {}: {}", error.path, error.frame, error.reason),
+    )
+}
+
+pub(super) fn mode1_payload(at: u32, frame: &Frame) -> Result<Block, DiscError> {
+    if frame.kind != SectorKind::Mode1 {
+        return Err(DiscError::new(
+            ErrorKind::UnsupportedLayout,
+            format!("expected a Mode 1 sector at frame {at}"),
+        ));
+    }
+    Ok(frame.raw[16..2064].try_into().unwrap())
+}
+
+pub(super) fn identify_blocks(
+    blocks: u32,
+    mut read: impl FnMut(u32) -> Result<Block, DiscError>,
+) -> Result<DiscEvidence, DiscError> {
+    let mut diagnostics = Vec::new();
+    let mut data = DataTrack::new(blocks, &mut read);
+    let sega = data
+        .block(0)
+        .map_err(|error| match error {
+            ProbeError::Malformed => {
+                DiscError::new(ErrorKind::InvalidTimeline, "missing Mode 1 program block")
+            }
+            ProbeError::Read(error) => error,
+        })?
+        .starts_with(SEGA);
+    let ngcd = match probe_iso(&mut data, &mut diagnostics) {
+        // ADR-0016: only a valid IPL is family evidence. A malformed one stays
+        // a diagnostic, and the player can still launch the disc explicitly.
+        Ok(ipl) => matches!(ipl, Ipl::Valid),
+        Err(ProbeError::Malformed) => {
+            diagnostics.push(IsoDiagnostic::InvalidVolume);
+            false
+        }
+        Err(ProbeError::Read(error)) => return Err(error),
+    };
+    let identification = match (sega, ngcd) {
+        (true, true) => DiscIdentification::Ambiguous {
+            candidates: [DiscFamily::Sega, DiscFamily::NeoGeoCd],
+        },
+        (true, false) => DiscIdentification::Identified(DiscFamily::Sega),
+        (false, true) => DiscIdentification::Identified(DiscFamily::NeoGeoCd),
+        (false, false) => DiscIdentification::Unidentified,
+    };
+    Ok(DiscEvidence {
+        identification,
+        diagnostics,
+    })
+}
+
+type Probe<T> = Result<T, ProbeError<DiscError>>;
+
+/// What the ISO 9660 root says about IPL.TXT.
+enum Ipl {
+    Absent,
+    Malformed,
+    Valid,
+}
+
+fn probe_iso(
+    track: &mut DataTrack<'_, DiscError>,
+    diagnostics: &mut Vec<IsoDiagnostic>,
+) -> Probe<Ipl> {
+    let Some(volume) = primary_volume(track)? else {
+        return Ok(Ipl::Absent);
+    };
+    let mut ipl = None;
+    let mut present = [false; 3];
+    volume.visit_root_files(track, |name, extent| {
+        if name.eq_ignore_ascii_case(b"IPL.TXT") && ipl.is_none() {
+            ipl = Some(extent);
+        }
+        for ((name_expected, _), found) in ANCILLARY.iter().zip(&mut present) {
+            *found |= name.eq_ignore_ascii_case(name_expected);
+        }
+    })?;
+    for ((name, offset), present) in ANCILLARY.into_iter().zip(present) {
+        let name_str = std::str::from_utf8(name).unwrap();
+        if !present {
+            diagnostics.push(IsoDiagnostic::MissingRootFile(name_str));
+        }
+        let reference = volume.descriptor[offset..offset + 37].trim_ascii_end();
+        if !basename(reference).eq_ignore_ascii_case(name) {
+            diagnostics.push(IsoDiagnostic::MissingVolumeReference(name_str));
+        }
+    }
+    let Some(ipl) = ipl else {
+        diagnostics.push(IsoDiagnostic::MissingIpl);
+        return Ok(Ipl::Absent);
+    };
+    if valid_ipl(track, ipl)? {
+        Ok(Ipl::Valid)
+    } else {
+        diagnostics.push(IsoDiagnostic::InvalidIpl);
+        Ok(Ipl::Malformed)
+    }
+}
+
+fn valid_ipl(track: &mut DataTrack<'_, DiscError>, extent: Extent) -> Probe<bool> {
+    let mut any = false;
+    let mut ended = false;
+    let mut line = Vec::with_capacity(32);
+    for i in 0..extent.blocks() {
+        let block = track.block(extent.start + i)?;
+        for &byte in &block[..(extent.bytes - i * BLOCK).min(BLOCK) as usize] {
+            match byte {
+                0 | 0x1a if ended => {}
+                _ if ended => return Ok(false),
+                0x1a if line.is_empty() => ended = true,
+                b'\n' => {
+                    let record = line.strip_suffix(b"\r").unwrap_or(&line);
+                    if !record.is_empty() {
+                        if !valid_record(record) {
+                            return Ok(false);
+                        }
+                        any = true;
+                    }
+                    line.clear();
+                }
+                _ if line.len() < 32 => line.push(byte),
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(any && ended)
+}
+
+fn valid_record(record: &[u8]) -> bool {
+    let mut fields = record.split(|&byte| byte == b',');
+    let (Some(file), Some(bank), Some(offset), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return false;
+    };
+    let Some((stem, ext)) = split_byte(file, b'.') else {
+        return false;
+    };
+    (1..=8).contains(&stem.len())
+        && ext.len() == 3
+        && stem
+            .iter()
+            .chain(ext)
+            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        // Retail discs write the bank with one or two decimal digits ("0" or "00").
+        && (1..=2).contains(&bank.len())
+        && bank.iter().all(u8::is_ascii_digit)
+        && bank.iter().fold(0u8, |value, &digit| value * 10 + (digit - b'0')) <= 3
+        && (1..=8).contains(&offset.len())
+        && offset.iter().all(u8::is_ascii_hexdigit)
+}
+
+fn split_byte(bytes: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
+    let end = bytes.iter().position(|&byte| byte == separator)?;
+    Some((&bytes[..end], &bytes[end + 1..]))
+}

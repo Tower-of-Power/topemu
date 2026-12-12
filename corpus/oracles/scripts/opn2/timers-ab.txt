@@ -1,0 +1,73 @@
+# spec: docs/specs/md/ym2612.md#channel-3-mode-and-timers
+id timers-ab
+chip opn2
+mode both
+snap 24
+reset
+# Timer A = 1020, period 4 frames
+write 0 0x24
+run 1
+write 1 0xFF
+run 16
+write 0 0x25
+run 1
+write 1 0x00
+run 16
+write 0 0x27
+run 1
+write 1 0x05
+run 16
+run 960
+# preload edit to 1023 becomes visible at reload
+write 0 0x25
+run 1
+write 1 0x03
+run 16
+run 480
+# clear A, keep it running
+write 0 0x27
+run 1
+write 1 0x15
+run 16
+run 48
+write 0 0x27
+run 1
+write 1 0x05
+run 16
+run 240
+# stop A, Timer B = 255, period 16 frames
+write 0 0x26
+run 1
+write 1 0xFF
+run 16
+write 0 0x27
+run 1
+write 1 0x00
+run 16
+run 8
+write 0 0x27
+run 1
+write 1 0x0A
+run 16
+run 1920
+# Timer B = 250
+write 0 0x26
+run 1
+write 1 0xFA
+run 16
+write 0 0x27
+run 1
+write 1 0x00
+run 16
+run 8
+write 0 0x27
+run 1
+write 1 0x0A
+run 16
+run 4800
+# simultaneous clear and a running B
+write 0 0x27
+run 1
+write 1 0x2A
+run 16
+run 48

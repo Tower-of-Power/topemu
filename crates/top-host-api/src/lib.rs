@@ -1,0 +1,490 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Host-facing session contract (ADR-0006 §1.2).
+#![no_std]
+#![deny(clippy::float_arithmetic)]
+
+extern crate alloc;
+
+use alloc::{string::String, vec::Vec};
+
+mod av;
+mod debug;
+pub mod guest;
+pub mod keyboard;
+pub mod observe;
+
+pub use av::*;
+pub use debug::*;
+pub use top_bus::av::{Level, RumbleMotor};
+pub use top_time::{DomainId, Time};
+
+/// Registered SVP clock enhancement, shared by session and host settings.
+pub const SVP_CLOCK_KEY: &str = "HACK-0021";
+pub const X32_FAST_CARTRIDGE_ROM_KEY: &str = "HACK-0027";
+
+pub const ENHANCED_PSG_KEY: &str = "sms_enhanced_psg";
+pub const ENHANCED_PSG_LABEL: &str = "Enhanced PSG (Enhancement)";
+pub const ENHANCED_PSG_HELP: &str = "Give two tone channels synth voices and a short echo. This sound is not hardware-accurate. Applies at the next game start.";
+pub const ENHANCED_PSG_COLD_BOOT: &str = "Switch Enhanced PSG off and restart the game.";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EnhancedPsgOverride {
+    #[default]
+    Game,
+    On,
+    Off,
+}
+
+impl EnhancedPsgOverride {
+    pub const OPTIONS: [(Self, &'static str, &'static str); 3] = [
+        (Self::Game, "game", "Use game setting"),
+        (Self::On, "on", "On for all games"),
+        (Self::Off, "off", "Off for all games"),
+    ];
+
+    #[must_use]
+    pub fn from_key(key: Option<&str>) -> Self {
+        Self::OPTIONS
+            .iter()
+            .find_map(|&(choice, id, _)| (Some(id) == key).then_some(choice))
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub const fn resolve(self, game: bool) -> bool {
+        match self {
+            Self::Game => game,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+}
+
+pub trait CoreSession {
+    fn info(&self) -> &CoreInfo;
+    fn caps(&self) -> &SessionCaps;
+    fn av_info(&self) -> AvInfo;
+    fn options(&mut self) -> &mut dyn OptionSet;
+    fn ports(&mut self) -> &mut dyn PortSet;
+    fn media(&mut self) -> Option<&mut dyn MediaControl>;
+    fn memory(&self) -> &dyn MemoryMap;
+    /// Level effects at the current cut, each one the session has, in a
+    /// stable order (ADR-0006 §1.7). They are a function of machine state
+    /// (ADR-0003 §10). The host reads them after every run it keeps and
+    /// after every load, and asserts them on its devices.
+    /// Returns None when the composition cannot report levels.
+    fn levels(&self) -> Option<&[Level]>;
+    /// # Errors
+    /// Returns an error if the event is refused. A refused event changes
+    /// nothing and is never dropped in silence (ADR-0003 §10).
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError>;
+    /// Runs to the next frame cut, or to an earlier stop. This is the only
+    /// call that advances emulated time: a run that stopped is resumed by
+    /// the next call (ADR-0005 §2.1, rule 3).
+    ///
+    /// The session assigns `out.video` on every call and never reads what
+    /// the caller left there. A software frame borrows session storage
+    /// until the next call into the session (ADR-0005 §5.1), so the
+    /// session stays borrowed for `'frame`. The sinks belong to the host.
+    /// They have their own lifetime, and each batch is theirs only for
+    /// the duration of the callback.
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome;
+    /// # Errors
+    /// Returns an error if the requested context or destination is unavailable.
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError>;
+    /// # Errors
+    /// Returns an error for an invalid, incompatible or unsupported state.
+    /// If `caps().preserves_state_on_load_failure` is true, a refused load
+    /// leaves the live state intact. Otherwise the session driver must save
+    /// the live state before attempting the load and restore it on refusal
+    /// (frontend plan §8.1, Q19).
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError>;
+    fn release_state(&mut self, token: StateToken);
+    /// The same as pushing `HostEventKind::Reset` with no timestamp,
+    /// including its answer: a session that cannot perform `kind` returns
+    /// `Unsupported` and changes nothing.
+    ///
+    /// # Errors
+    /// Returns the refusal `push_event` would return for the same event.
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError>;
+    fn integrity(&self) -> IntegrityReport;
+    /// Guest diagnostics found since the last call (`guest`). They describe
+    /// the running program, never change emulation, and each kind is
+    /// reported at most once per session. The host takes them after runs.
+    fn take_guest_diagnostics(&mut self) -> Vec<guest::GuestDiagnostic> {
+        Vec::new()
+    }
+    fn probe(&mut self) -> Option<&mut dyn Probe>;
+    fn layers(&mut self) -> Option<&mut dyn LayerTap>;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CoreInfo {
+    pub name: String,
+    pub version: String,
+    pub build_id: String,
+    pub systems: Vec<String>,
+    pub content_types: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent capabilities.
+pub struct SessionCaps {
+    pub probe: bool,
+    pub layers: bool,
+    pub timestamped_input: bool,
+    pub managed_states: bool,
+    pub determinism_claim: bool,
+    /// A refused `CoreSession::load_state` leaves the live state intact.
+    pub preserves_state_on_load_failure: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RunControl {
+    /// Delivery requests only. Native synthesis proceeds with or without them.
+    pub video: bool,
+    pub audio: bool,
+    pub audio_never_needed: bool,
+    pub phase: ExecutionPhase,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExecutionPhase {
+    Retained,
+    Replay,
+    Speculative,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RunOutcome {
+    FrameDone,
+    Stopped(StopReason),
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StateContext {
+    File = 0,
+    SameInstance = 1,
+    SameBinary = 2,
+    Netplay = 3,
+    SameInstanceManaged = 4,
+}
+
+/// Only managed states need release. Ordinary states live in the host buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StateToken {
+    Unmanaged,
+    Managed([u8; 16]),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StateSource<'a> {
+    Bytes(&'a [u8]),
+    Managed([u8; 16]),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StateError {
+    /// A user load was denied by the integrity gate.
+    Refused,
+    Unsupported,
+    Invalid,
+    Incompatible,
+    IncompatibleOption(&'static str),
+    BufferTooSmall,
+}
+
+pub trait StateSink {
+    /// May be called more than once for one image. The bytes are in order.
+    ///
+    /// # Errors
+    /// Returns an error if the destination cannot hold the image.
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StateError>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResetKind {
+    Soft,
+    PowerOn,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HostEvent {
+    /// If omitted, the session stamps the event at the frame cut.
+    pub at: Option<Time>,
+    pub kind: HostEventKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EventError {
+    /// The timestamp is before the current cut.
+    Past,
+    /// The queue has no place left.
+    Full,
+    Unsupported,
+    /// The integrity gate refused it.
+    Refused,
+}
+
+/// One complete light-gun sample; offscreen samples cannot stimulate the beam.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GunInput {
+    pub x: u16,
+    pub y: u16,
+    pub offscreen: bool,
+    pub buttons: u8,
+}
+impl Default for GunInput {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            offscreen: true,
+            buttons: 0,
+        }
+    }
+}
+
+/// Geometry of an active beam inside a resolved software picture. All source
+/// rectangles use the picture's pixel grid, before host scaling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GunGeometry {
+    pub source: [u32; 2],
+    /// x, y, width, height within the source picture.
+    pub active: [u32; 4],
+    pub beam: [u16; 2],
+}
+
+/// Relative motion and held buttons, with button 1 in bit 0.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TrackballInput {
+    pub delta: [i16; 2],
+    pub buttons: u8,
+}
+
+/// Default host pad for a multitap socket. Team Players reserve the first
+/// two logical pads for the two physical ports. EA uses both ports together.
+#[must_use]
+pub const fn multitap_pad(port: u8, socket: u8, ea: bool) -> u8 {
+    if ea {
+        socket
+    } else if socket == 0 {
+        port
+    } else {
+        1 + port * 3 + socket
+    }
+}
+
+/// Host events are the only way in for outside input (ADR-0003 §10).
+/// `CoreSession::reset` and the `MediaControl` setters push the same
+/// events, stamped at the current cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum HostEventKind {
+    /// The whole state of one pad. Bit `n` of `buttons` is libretro's
+    /// `RETRO_DEVICE_ID_JOYPAD` id `n`, as in its joypad bitmask. The
+    /// session maps those ids to the machine's buttons.
+    Pad {
+        port: u32,
+        buttons: u16,
+    },
+    /// An encoded device-to-host PS/2 scan byte.
+    Ps2Byte {
+        port: u32,
+        byte: u8,
+    },
+    /// Mega Anser Ten Key Pad matrix in wire byte order.
+    TenKey {
+        port: u32,
+        rows: [u8; 10],
+    },
+    /// One pad plugged into a multitap socket (0..4).
+    TapPad {
+        /// True for the two-plug EA adapter.
+        ea: bool,
+        port: u32,
+        socket: u8,
+        buttons: u16,
+    },
+    /// Absolute active-beam coordinates. Button bits are the attached gun's
+    /// wire order (Menacer Start/C/A/B, Justifier Start/trigger).
+    Gun {
+        port: u32,
+        secondary: bool,
+        input: GunInput,
+    },
+    /// Relative mouse motion: +X right, +Y up. Buttons: left/right/middle/Start.
+    Mouse {
+        port: u32,
+        dx: i32,
+        dy: i32,
+        buttons: u8,
+    },
+    /// Saturn adapter key position (io.md), with one make or break per event.
+    SaturnKey {
+        port: u32,
+        code: u8,
+        down: bool,
+    },
+    /// Complete XBAND Set 2 make or break sequence, padded with zero bytes.
+    XbandKey {
+        port: u32,
+        scan: [u8; 8],
+    },
+    /// LED levels: Caps Lock / Num Lock / Scroll Lock in bits 2 / 1 / 0.
+    SaturnLeds {
+        port: u32,
+        locks: u8,
+    },
+    /// Absolute paddle knob position and fire button.
+    Paddle {
+        port: u32,
+        position: u8,
+        fire: bool,
+    },
+    Trackball {
+        port: u32,
+        input: TrackballInput,
+    },
+    /// SC-3000 levels at the current cut. The seven matrix rows use bits
+    /// 0–7 for port A and 8–11 for port B. RESET drives a separate input.
+    ScKeyboard {
+        rows: [u16; 7],
+        reset: bool,
+    },
+    Reset(ResetKind),
+    DiscEjected(bool),
+    DiscIndex(u32),
+    Option {
+        key: String,
+        value: String,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OptionCategory {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OptionValue {
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OptionDef {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    pub category: Option<String>,
+    pub values: Vec<OptionValue>,
+    pub default: String,
+    pub takes_effect_on_load: bool,
+    pub enhancement: Option<EnhancementClass>,
+}
+
+impl OptionDef {
+    #[must_use]
+    pub const fn allowed_in_integrity_mode(&self) -> bool {
+        matches!(
+            self.enhancement,
+            Some(EnhancementClass::Configuration | EnhancementClass::FinalPresentation)
+        )
+    }
+}
+
+pub trait OptionSet {
+    /// An option may be visible only under a particular parent choice.
+    fn visible_when(&self, _key: &str) -> Option<(&str, &str)> {
+        None
+    }
+    /// Values initialized by an explicit transition in the edited layer.
+    fn dependent_edits(&self, _key: &str, _from: &str, _to: &str) -> Vec<(&str, String)> {
+        Vec::new()
+    }
+    fn categories(&self) -> &[OptionCategory];
+    fn schema(&self) -> &[OptionDef];
+    fn value(&self, key: &str) -> Option<&str>;
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PortDevice {
+    /// A libretro device id, subclass bits included.
+    pub id: u32,
+    pub label: String,
+}
+
+pub trait PortSet {
+    /// Safe Saturn keyboard admission capacity at the current cut, including queued events.
+    fn keyboard_capacity(&self, _port: u32) -> usize {
+        0
+    }
+
+    fn devices(&self, port: u32) -> &[PortDevice];
+    fn device(&self, port: u32) -> Option<u32>;
+    /// # Errors
+    /// Returns an error for an unknown port or unsupported device.
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError>;
+}
+
+pub trait MediaControl {
+    fn ejected(&self) -> bool;
+    fn image_count(&self) -> u32;
+    fn image_index(&self) -> u32;
+    /// # Errors
+    /// Returns an error if eject or insertion is refused.
+    fn set_ejected(&mut self, ejected: bool) -> Result<(), ControlError>;
+    /// # Errors
+    /// Returns an error if selection is refused or the index is invalid.
+    fn set_image_index(&mut self, index: u32) -> Result<(), ControlError>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlError {
+    Unsupported,
+    Invalid,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MemoryDescriptor {
+    pub space: AddressSpace,
+    pub start: u64,
+    pub len: u64,
+    pub read_only: bool,
+    pub big_endian: bool,
+}
+
+pub trait MemoryMap {
+    fn descriptors(&self) -> &[MemoryDescriptor];
+    /// View valid while the session is borrowed.
+    fn view(&self, region: usize) -> Option<&[u8]>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EnhancementClass {
+    Content,
+    Configuration,
+    MachineAltering,
+    FinalPresentation,
+    InformedPresentation,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IntegrityReport {
+    pub options: Vec<(String, String)>,
+    /// Registered hacks enabled for this session, whether or not they fired.
+    pub hacks: Vec<String>,
+    pub enhancements: Vec<EnhancementClass>,
+}

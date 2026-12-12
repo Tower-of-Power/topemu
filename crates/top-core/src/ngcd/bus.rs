@@ -1,0 +1,420 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Two independent CPU buses, shared board effects ordered by the scheduler.
+use super::{
+    Grid, MAIN, NgcdMachine, PALETTE_HYPOTHESIS, SOUND, VRAM_HYPOTHESIS,
+    board::{Controls, Memory},
+    dma::{self, Dma, Start},
+    later,
+};
+use crate::{
+    ArbiterId, Exec, Execution, Resource,
+    profile::{Hooks, Stage},
+};
+use top_bus::{
+    Access, Apply, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, HackId,
+    ProbeEvent, RecordPhase, Reservation, SampleAt, Size, SourceId, Timing, Transaction,
+};
+
+pub(super) fn cycle_timing(req: &CycleReq) -> (Timing, u32) {
+    let (period, clocks) = if req.master == MAIN {
+        let base = if req.kind == CycleKind::Pin { 0 } else { 4 };
+        (Grid::M68000, base + u32::from(req.extra_clocks))
+    } else {
+        // Z80 data-timed M1 and IACK cycles supply the byte before the
+        // final-T input sample. Other accesses strobe at the cycle end.
+        let base = match req.kind {
+            CycleKind::Fetch | CycleKind::IoRead | CycleKind::IoWrite => 4,
+            CycleKind::Iack => 6,
+            _ => 3,
+        };
+        (Grid::Z80, base + u32::from(req.extra_clocks))
+    };
+    let period = u64::from(period.get());
+    let grant = req.request.edge;
+    let end = later(grant, period * u64::from(clocks));
+    let timing = if end == u64::MAX {
+        Timing {
+            grant,
+            sample: if req.master == SOUND {
+                SampleAt::Open
+            } else {
+                SampleAt::None
+            },
+            effect: None,
+            end: None,
+        }
+    } else {
+        let sample = if req.master == SOUND {
+            SampleAt::At(end - period)
+        } else {
+            SampleAt::None
+        };
+        let effect =
+            if req.master == SOUND && matches!(req.kind, CycleKind::Fetch | CycleKind::Iack) {
+                end - 2 * period
+            } else {
+                end
+            };
+        Timing {
+            grant,
+            sample,
+            effect: Some(effect),
+            end: Some(end),
+        }
+    };
+    (timing, clocks)
+}
+
+const fn resource(master: u8) -> u16 {
+    if master == MAIN {
+        Resource::Main as u16
+    } else {
+        Resource::Sound as u16
+    }
+}
+
+impl NgcdMachine {
+    pub(super) fn effect<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        master: u8,
+        at: u64,
+    ) -> Option<CycleReq> {
+        let index = usize::from(master);
+        let record = &self.controls.records[index];
+        if record.pending_effect() != Some(at) {
+            return None;
+        }
+        let req = *record.req();
+        let hooks = exec.exec.hooks();
+        if master == MAIN
+            && let Some((id, bit)) = self.video_hypothesis(req, at)
+        {
+            if self.stop_without_hypothesis(exec, at, id) {
+                return None;
+            }
+            self.controls.video_hacks_fired |= bit;
+            if X::OBSERVED {
+                exec.event(MAIN, &Event::HardwareHypothesis { id, at });
+            }
+        }
+        if master == MAIN && Dma::is_start(&req) {
+            let _scope = hooks.scope(Stage::NgcdDma);
+            let start = Dma::prepare(&self.controls, self.memory.video.bank());
+            if matches!(start, Start::Transfer(_))
+                && self.stop_without_hypothesis(exec, at, dma::HYPOTHESIS)
+            {
+                return None;
+            }
+            debug_assert_eq!(record.timing().end, Some(at));
+            let event = start.commit(&mut self.memory, &mut self.controls, at);
+            if X::OBSERVED
+                && let Some(event) = event
+            {
+                exec.event(MAIN, &event);
+            }
+        }
+        let (data, status) = if master == MAIN {
+            let _scope = hooks.scope(match req.addr & 0xff_ffff {
+                0x3c_0000..=0x3c_000f | 0x40_0000..=0x7f_ffff => Stage::LspcTiming,
+                0xe0_0000..=0xef_ffff => Stage::NgcdDma,
+                _ => Stage::BusDecode,
+            });
+            let was_enabled = self.controls.irq.decoder_enabled();
+            let polling = self.config.options.speed == super::CdSpeed::Max
+                && !req.kind.is_write()
+                && !self.controls.decoder.irq_enabled()
+                && !self.controls.decoder.ready_for_sector();
+            let result = self.memory.main_bus(
+                &mut self.controls,
+                self.config.profile,
+                &req,
+                at,
+                self.audio.mixer.cdda(),
+            );
+            if !was_enabled && self.controls.irq.decoder_enabled() {
+                self.decoder_reopened(at);
+            } else if polling && self.controls.decoder.ready_for_sector() {
+                self.polling_acknowledged(at);
+            }
+            result
+        } else {
+            let _scope = hooks.scope(match (req.kind, req.addr.to_le_bytes()[0]) {
+                (CycleKind::IoRead | CycleKind::IoWrite, 4..=7) => Stage::Ym2610,
+                _ => Stage::BusDecode,
+            });
+            self.memory
+                .sound_bus(&mut self.controls, &mut self.audio.chip, &req)
+        };
+        let record = &mut self.controls.records[index];
+        record.mark_sample_taken();
+        assert!(record.apply_effect(data, status));
+        exec.apply(
+            resource(master),
+            &Apply {
+                source: SourceId::Master(master),
+                class: if req.kind.is_write() {
+                    Class::Change
+                } else {
+                    Class::Sample
+                },
+                at: exec.time(at),
+                order: master,
+                addr: req.addr,
+                written: req.data,
+                sampled: data,
+                status,
+            },
+        );
+        if exec.stopping() {
+            exec.probe(&ProbeEvent::After {
+                master,
+                addr: req.addr,
+                kind: req.kind,
+                data,
+                at,
+            });
+        }
+        Some(req)
+    }
+
+    fn stop_without_hypothesis<X: Exec>(
+        &self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        id: HackId,
+    ) -> bool {
+        if self.hypotheses.used(id) {
+            return false;
+        }
+        exec.stop_device(
+            at,
+            top_vdp::RenderError::DisabledHacks(crate::VideoHacks::STRICT.with(id, true)),
+        );
+        true
+    }
+
+    fn video_hypothesis(&self, req: CycleReq, at: u64) -> Option<(HackId, u8)> {
+        let addr = req.addr as usize & 0xff_ffff;
+        let write = req.kind.is_write();
+        let word = req.size == Size::Word;
+        if req.kind == CycleKind::Pin || req.kind == CycleKind::Iack {
+            return None;
+        }
+        if (0x40_0000..=0x7f_ffff).contains(&addr) && !word && write {
+            return Some((PALETTE_HYPOTHESIS, 2));
+        }
+        if !(0x3c_0000..=0x3c_000e).contains(&addr) || addr & 1 != 0 || !word && !write {
+            return None;
+        }
+        let [lo, hi, ..] = req.data.to_le_bytes();
+        let value = u16::from_be_bytes([if word { hi } else { lo }, lo]);
+        self.memory
+            .video
+            .needs_immediate_vram(addr & 15, write, value, at)
+            .then_some((VRAM_HYPOTHESIS, 1))
+    }
+}
+
+pub(super) struct Port<'a, 'e, X: Exec> {
+    exec: &'a mut Execution<'e, X>,
+    until: u64,
+    master: u8,
+    controls: &'a mut Controls,
+    memory: &'a mut Memory,
+}
+
+impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
+    pub(super) const fn new(
+        exec: &'a mut Execution<'e, X>,
+        until: u64,
+        master: u8,
+        controls: &'a mut Controls,
+        memory: &'a mut Memory,
+    ) -> Self {
+        Self {
+            exec,
+            until,
+            master,
+            controls,
+            memory,
+        }
+    }
+
+    fn private_access(&mut self, req: &CycleReq) -> Option<u32> {
+        let _scope = self.exec.exec.hooks().scope(Stage::BusDecode);
+        match (self.master, req.kind) {
+            (MAIN, CycleKind::Pin | CycleKind::Iack) => None,
+            (MAIN, _) => self.memory.main_memory(self.controls, req),
+            (SOUND, CycleKind::Fetch | CycleKind::Read | CycleKind::Write) => {
+                Some(u32::from(self.memory.sound_ram(req)))
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<X: Exec> Bus for Port<'_, '_, X> {
+    const OBSERVED: bool = X::OBSERVED;
+    const COUNT_STEPS: bool = X::COUNTED;
+
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        debug_assert_eq!(req.master, self.master);
+        debug_assert!(req.request.edge < self.until);
+        let index = usize::from(self.master);
+        debug_assert_eq!(self.controls.records[index].phase(), RecordPhase::Idle);
+        if self.master == MAIN && self.controls.dma.release.is_some() && req.kind != CycleKind::Pin
+        {
+            self.controls.records[index] = Transaction::posted(*req);
+            return Access::Posted;
+        }
+        let (timing, clocks) = cycle_timing(req);
+        // Keep a receipt for ties and cuts. M1 can return its data with
+        // the final-T sample still owed. Ordinary Z80 cycles sample first.
+        if super::batched::<X>()
+            && let (Some(effect), Some(end)) = (timing.effect, timing.end)
+            && effect < self.until
+            && (self.master == MAIN || req.kind == CycleKind::Fetch)
+            && let Some(data) = self.private_access(req)
+        {
+            return Access::Done(Cycle {
+                grant: timing.grant,
+                sample: timing.sample,
+                effect,
+                end,
+                data,
+                status: CycleStatus::Ok,
+            });
+        }
+        let record = &mut self.controls.records[index];
+        *record = Transaction::posted(*req);
+        if super::batched::<X>() && timing.end.is_none() {
+            // Terminal overflow leaves an open receipt with no retry edge.
+            self.until = timing.grant;
+        }
+        let resource = resource(self.master);
+        assert!(record.grant(resource, timing, clocks));
+        self.exec.reserve(
+            resource,
+            &Reservation {
+                master: self.master,
+                seq: req.seq,
+                grant: self.exec.time(timing.grant),
+                end: timing.end.map(|edge| self.exec.time(edge)),
+            },
+        );
+        self.exec.count(|c| {
+            let master = &mut c.masters[usize::from(self.master)];
+            master.cycles += 1;
+            master.grants += 1;
+            let arbiter = if req.master == MAIN {
+                ArbiterId::Main
+            } else {
+                ArbiterId::Sound
+            };
+            c.buses[arbiter as usize].grants += 1;
+        });
+        Access::Granted(timing)
+    }
+
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        let index = usize::from(master);
+        let record = &self.controls.records[index];
+        debug_assert!(record.granted(master, seq));
+        let req = *record.req();
+        // An earlier device edge or cut can leave a private grant open.
+        // Finish it here only after any earlier sample and strictly before
+        // the new bound. Shared effects always return to step_devices.
+        if super::batched::<X>()
+            && record
+                .pending_effect()
+                .is_some_and(|effect| effect < self.until)
+            && let Some(data) = self.private_access(&req)
+        {
+            let record = &mut self.controls.records[index];
+            record.mark_sample_taken();
+            assert!(record.apply_effect(data, CycleStatus::Ok));
+        }
+        let record = &mut self.controls.records[index];
+        let Some(cycle) = record.retire() else {
+            return Finish::Pending;
+        };
+        debug_assert!(cycle.effect < self.until);
+        self.exec.event(
+            master,
+            &Event::Cycle {
+                seq,
+                target: resource(master),
+                kind: req.kind,
+                addr: req.addr,
+                data: cycle.data,
+                status: cycle.status,
+                request: req.request.edge,
+                grant: cycle.grant,
+                effect: cycle.effect,
+                end: cycle.end,
+            },
+        );
+        Finish::Done(cycle)
+    }
+
+    fn abandon(&mut self, _master: u8, at: u64) -> u64 {
+        // Asynchronous board and sound resets cancel the whole receipt
+        // before either CPU runs. CPU-initiated Pin cycles are bus strobes.
+        self.controls.records[usize::from(self.master)]
+            .abandon()
+            .unwrap_or(at)
+            .max(at)
+    }
+
+    fn dismiss(&mut self, _master: u8, _at: u64) {}
+
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.controls.records[usize::from(master)].granted(master, seq)
+    }
+
+    fn until(&self) -> u64 {
+        self.until.min(self.exec.target)
+    }
+
+    fn charge(&mut self, nominal: u16) -> u32 {
+        u32::from(nominal.max(1))
+    }
+
+    fn step(&mut self) {
+        self.exec
+            .count(|c| c.masters[usize::from(self.master)].steps += 1);
+    }
+
+    fn interrupt_at(&mut self, accepted: Option<u64>) {
+        self.exec.irq_at[usize::from(self.master)] = accepted.map(|at| self.exec.time(at));
+    }
+
+    fn committed(&mut self, at: u64) {
+        self.exec.last_commit[usize::from(self.master)] = at;
+    }
+
+    fn boundary_horizon(&self) -> u64 {
+        self.exec.target
+    }
+
+    fn retain_boundary(&mut self, master: u8, at: u64, handler_pc: Option<u32>) {
+        let index = usize::from(master) * 2 + usize::from(handler_pc.is_some());
+        self.exec.boundaries[index] = Some(crate::exec::Boundary::with_time(
+            master,
+            self.exec.time(at),
+            handler_pc,
+            self.exec.irq_at[usize::from(master)],
+        ));
+    }
+
+    fn probe(&mut self, event: &ProbeEvent) {
+        if !self.exec.stopping() || !matches!(event, ProbeEvent::After { .. }) {
+            self.exec.probe(event);
+        }
+    }
+
+    fn probe_boundary(&mut self, event: &ProbeEvent, commit: u64) {
+        self.exec.probe_committed(event, Some(commit));
+    }
+}

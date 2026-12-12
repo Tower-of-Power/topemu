@@ -1,0 +1,1577 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Host controls are sampled together at the start of a field.
+use std::collections::{BTreeMap, BTreeSet};
+
+mod profiles;
+pub use profiles::{Profile, ProfileBindings};
+
+use serde::{Deserialize, Serialize};
+use top_host_api::{EventError, HostEvent, HostEventKind, Time};
+pub use top_host_api::{GunInput, TrackballInput, keyboard::saturn_code};
+
+/// Joypad bit positions in the host contract. The MD session maps Y/B/A
+/// to A/B/C, L/X/R to X/Y/Z, and Select to Mode.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum Button {
+    B,
+    Y,
+    Select,
+    Start,
+    Up,
+    Down,
+    Left,
+    Right,
+    A,
+    X,
+    L,
+    R,
+}
+
+const BUTTONS: [Button; 12] = [
+    Button::B,
+    Button::Y,
+    Button::Select,
+    Button::Start,
+    Button::Up,
+    Button::Down,
+    Button::Left,
+    Button::Right,
+    Button::A,
+    Button::X,
+    Button::L,
+    Button::R,
+];
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub enum Control {
+    /// Physical key usage on USB HID keyboard page 0x07.
+    Key(u16),
+    /// Logical controller slot and physical `RetroPad` position.
+    Gamepad(u8, Button),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub enum Port {
+    One,
+    Two,
+}
+
+/// The desktop's independent controller maps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    MegaDrive,
+    MasterSystem,
+    GameGear,
+    NeoGeoCd,
+}
+
+impl Layout {
+    pub const ALL: [Self; 4] = [
+        Self::MegaDrive,
+        Self::MasterSystem,
+        Self::GameGear,
+        Self::NeoGeoCd,
+    ];
+
+    #[must_use]
+    pub const fn ports(self) -> usize {
+        match self {
+            Self::GameGear => 1,
+            _ => 2,
+        }
+    }
+
+    pub(crate) const fn config_keys(self) -> (&'static str, &'static str) {
+        match self {
+            Self::MegaDrive => ("bindings", "game_bindings"),
+            Self::MasterSystem => ("sms_bindings", "game_sms_bindings"),
+            Self::GameGear => ("gg_bindings", "game_gg_bindings"),
+            Self::NeoGeoCd => ("ngcd_bindings", "game_ngcd_bindings"),
+        }
+    }
+
+    #[must_use]
+    pub fn defaults(self) -> Vec<Binding> {
+        if self == Self::MegaDrive {
+            return default_bindings();
+        }
+        if self == Self::NeoGeoCd {
+            return default_ngcd_bindings();
+        }
+        let mut bindings = vec![Binding::new(
+            Control::Gamepad(0, Button::Start),
+            Port::One,
+            Button::Start,
+        )];
+        bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
+        if self == Self::MasterSystem {
+            bindings.push(Binding::new(
+                Control::Gamepad(0, Button::Select),
+                Port::One,
+                Button::Select,
+            ));
+            bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
+        }
+        let buttons = [
+            Button::Up,
+            Button::Down,
+            Button::Left,
+            Button::Right,
+            Button::B,
+            Button::A,
+        ];
+        for (slot, port, keys) in [
+            (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16]),
+            (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10]),
+        ]
+        .into_iter()
+        .take(self.ports())
+        {
+            for (button, key) in buttons.into_iter().zip(keys) {
+                bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+                bindings.push(Binding::new(Control::Key(key), port, button));
+            }
+        }
+        bindings
+    }
+}
+
+/// Keep the running cartridge's Game Gear bindings on A, and add the
+/// second controller and keyboard defaults for B. A's overrides take priority.
+#[must_use]
+pub fn linked_gg_bindings(mut a: Vec<Binding>) -> Vec<Binding> {
+    a.retain(|binding| binding.port == Port::One);
+    let b = Layout::MasterSystem
+        .defaults()
+        .into_iter()
+        .filter(|binding| binding.port == Port::Two)
+        .chain([
+            Binding::new(Control::Gamepad(1, Button::Start), Port::Two, Button::Start),
+            Binding::new(Control::Key(0x18), Port::Two, Button::Start), // U
+        ]);
+    for binding in b {
+        if !a.iter().any(|first| first.control == binding.control) {
+            a.push(binding);
+        }
+    }
+    a
+}
+
+pub(crate) fn default_sms_bindings() -> Vec<Binding> {
+    Layout::MasterSystem.defaults()
+}
+
+pub(crate) fn default_gg_bindings() -> Vec<Binding> {
+    Layout::GameGear.defaults()
+}
+
+pub(crate) fn default_ngcd_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::A,
+        Button::B,
+        Button::Y,
+        Button::X,
+        Button::Start,
+        Button::Select,
+    ];
+    // Put the primary Neo Geo button on the south face button of a modern pad.
+    let mut pad = buttons;
+    pad.swap(4, 5);
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (
+            0,
+            Port::One,
+            [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16, 0x07, 0x09, 0x28, 0x15],
+        ),
+        (
+            1,
+            Port::Two,
+            [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10, 0x36, 0x37, 0x18, 0x1c],
+        ),
+    ] {
+        for ((button, key), control) in buttons.into_iter().zip(keys).zip(pad) {
+            bindings.push(Binding::new(Control::Gamepad(slot, control), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+    }
+    bindings
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Binding {
+    pub control: Control,
+    pub port: Port,
+    pub button: Button,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl Binding {
+    #[must_use]
+    pub fn new(control: Control, port: Port, button: Button) -> Self {
+        Self {
+            control,
+            port,
+            button,
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+/// Port 1 keys from frontend plan section 6: arrows, A S D for the pad's
+/// A B C, Q W E for X Y Z, Enter for Start. The pad letters sit at
+/// `RetroPad` positions Y B A and L X R (plan 3.1). USB HID keyboard usages.
+pub const DEFAULT_KEYS: [(u16, Button); 11] = [
+    (0x52, Button::Up),
+    (0x51, Button::Down),
+    (0x50, Button::Left),
+    (0x4F, Button::Right),
+    (0x04, Button::Y),
+    (0x16, Button::B),
+    (0x07, Button::A),
+    (0x14, Button::L),
+    (0x1A, Button::X),
+    (0x08, Button::R),
+    (0x28, Button::Start),
+];
+
+/// Each gamepad slot drives its port position for position, and port 1
+/// also takes [`DEFAULT_KEYS`].
+#[must_use]
+pub fn default_bindings() -> Vec<Binding> {
+    [(0, Port::One), (1, Port::Two)]
+        .into_iter()
+        .flat_map(|(slot, port)| {
+            BUTTONS.map(|button| Binding::new(Control::Gamepad(slot, button), port, button))
+        })
+        .chain(DEFAULT_KEYS.map(|(key, button)| Binding::new(Control::Key(key), Port::One, button)))
+        .collect()
+}
+
+impl Control {
+    /// A keyboard key and a controller button fill separate slots of a row.
+    #[must_use]
+    pub const fn is_key(self) -> bool {
+        matches!(self, Self::Key(_))
+    }
+}
+
+/// What [`assign`] changed besides the target row.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Assigned {
+    /// Rows that no longer answer to the control, because it moved here.
+    pub displaced: Vec<(Port, Button)>,
+    /// What the target row answered to before, of the same kind.
+    pub replaced: Vec<Control>,
+}
+
+/// Bind `control` to `button` on `port`, as a binding page does. The row
+/// keeps one control of each kind, so a key replaces the row's keys and a
+/// controller button its controller buttons. A control drives one row: it
+/// leaves any other row it drove, which [`Assigned::displaced`] names so
+/// the page can say so. Bindings this build could not read are not in the
+/// list and are not touched. A binding the row already has stays as it
+/// is, in place and with any fields this build does not know, and so does
+/// each further record of it on that row (F10b, reference 342 review).
+pub fn assign(
+    bindings: &mut Vec<Binding>,
+    control: Control,
+    port: Port,
+    button: Button,
+) -> Assigned {
+    let mut assigned = Assigned::default();
+    let mut kept = false;
+    bindings.retain(|binding| {
+        let row = binding.port == port && binding.button == button;
+        if binding.control == control {
+            // Every record the row already has for the control stays, with
+            // its own fields: rebinding to it changes nothing.
+            if row {
+                kept = true;
+                return true;
+            }
+            assigned.displaced.push((binding.port, binding.button));
+            return false;
+        }
+        if row && binding.control.is_key() == control.is_key() {
+            assigned.replaced.push(binding.control);
+            return false;
+        }
+        true
+    });
+    if !kept {
+        bindings.push(Binding::new(control, port, button));
+    }
+    assigned
+}
+
+/// Remove every control from one row, as a binding page's Delete does.
+/// Returns what the row answered to.
+pub fn clear_row(bindings: &mut Vec<Binding>, port: Port, button: Button) -> Vec<Control> {
+    let mut cleared = Vec::new();
+    bindings.retain(|binding| {
+        let row = binding.port == port && binding.button == button;
+        if row {
+            cleared.push(binding.control);
+        }
+        !row
+    });
+    cleared
+}
+
+/// One game's replacement for one pad row: the controls that press
+/// `button` on `port` while that game runs, in place of the global row's
+/// (Q95). An empty list leaves the row unbound for the game.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RowOverride {
+    pub port: Port,
+    pub button: Button,
+    pub controls: Vec<Control>,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl RowOverride {
+    #[must_use]
+    pub fn new(port: Port, button: Button, controls: Vec<Control>) -> Self {
+        Self {
+            port,
+            button,
+            controls,
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+/// The controls of one row, in a stable order for comparison.
+fn row_controls(bindings: &[Binding], port: Port, button: Button) -> Vec<Control> {
+    let mut controls: Vec<_> = bindings
+        .iter()
+        .filter(|b| b.port == port && b.button == button)
+        .map(|b| b.control)
+        .collect();
+    controls.sort_unstable();
+    controls.dedup();
+    controls
+}
+
+/// The bindings a game runs with: the global rows, each replaced by the
+/// game's override where it has one.
+#[must_use]
+pub fn effective(global: &[Binding], overrides: &[RowOverride]) -> Vec<Binding> {
+    let overridden = |port, button| {
+        overrides
+            .iter()
+            .any(|row| row.port == port && row.button == button)
+    };
+    global
+        .iter()
+        .filter(|b| !overridden(b.port, b.button))
+        .cloned()
+        .chain(overrides.iter().flat_map(|row| {
+            row.controls
+                .iter()
+                .map(|&control| Binding::new(control, row.port, row.button))
+        }))
+        .collect()
+}
+
+/// The overrides that turn `global` into `wanted`, given the game's
+/// `previous` ones. A file may store several records for one row, each
+/// with fields this build does not know; the row's controls are all of
+/// theirs (see [`effective`]).
+///
+/// - A row this edit left as it was keeps every record it has, exactly as
+///   stored and where it was stored, even where the global row has since
+///   come to match it: the game stays pinned to it until the row is
+///   edited, set to Use global or the game is reset.
+/// - A row the edit changed is overridden where it differs from the global
+///   row. Each of its records keeps the controls it still has, with its
+///   own fields and place; new controls join the row's first record. A
+///   record left with no control goes, unless the whole row is now
+///   unbound, which its first record then says.
+/// - New rows follow the stored ones, in button order.
+///
+/// So an edit that changes nothing gives back exactly what is stored, and
+/// one that changes a row touches no record of another row (reference 342 review).
+#[must_use]
+pub fn overrides_for(
+    global: &[Binding],
+    wanted: &[Binding],
+    previous: &[RowOverride],
+) -> Vec<RowOverride> {
+    // Each record with its place: its index in `previous`, or after them.
+    let mut rows: Vec<(usize, RowOverride)> = Vec::new();
+    for port in [Port::One, Port::Two] {
+        for button in BUTTONS {
+            let controls = row_controls(wanted, port, button);
+            let stored: Vec<(usize, &RowOverride)> = previous
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.port == port && row.button == button)
+                .collect();
+            if !stored.is_empty() {
+                let mut had: Vec<Control> = stored
+                    .iter()
+                    .flat_map(|(_, row)| row.controls.iter().copied())
+                    .collect();
+                had.sort_unstable();
+                had.dedup();
+                if had == controls {
+                    rows.extend(stored.iter().map(|&(at, row)| (at, row.clone())));
+                    continue;
+                }
+            }
+            if controls == row_controls(global, port, button) {
+                continue;
+            }
+            let mut edited: Vec<(usize, RowOverride)> = stored
+                .iter()
+                .map(|&(at, row)| {
+                    let mut row = row.clone();
+                    row.controls.retain(|control| controls.contains(control));
+                    (at, row)
+                })
+                .collect();
+            if edited.is_empty() {
+                edited.push((usize::MAX, RowOverride::new(port, button, Vec::new())));
+            }
+            let added: Vec<Control> = controls
+                .iter()
+                .copied()
+                .filter(|control| !edited.iter().any(|(_, row)| row.controls.contains(control)))
+                .collect();
+            edited[0].1.controls.extend(added);
+            if controls.is_empty() {
+                edited.truncate(1);
+            } else {
+                edited.retain(|(_, row)| !row.controls.is_empty());
+            }
+            rows.extend(edited);
+        }
+    }
+    // Stored records keep their stored order; new rows follow, in the
+    // button order they were made in (a stable sort).
+    rows.sort_by_key(|(at, _)| *at);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// Return one port's rows to [`default_bindings`], keeping the other
+/// port's. A default control that the other port uses leaves it. A
+/// binding that already is a default stays as stored, with any fields
+/// this build does not know.
+pub fn reset_port(bindings: &mut Vec<Binding>, port: Port) {
+    reset_layout_rows(bindings, Layout::MegaDrive, port, |_| true);
+}
+
+pub fn reset_layout_rows(
+    bindings: &mut Vec<Binding>,
+    layout: Layout,
+    port: Port,
+    in_section: impl Fn(Button) -> bool,
+) {
+    let defaults: Vec<_> = layout
+        .defaults()
+        .into_iter()
+        .filter(|binding| binding.port == port && in_section(binding.button))
+        .collect();
+    let is_default = |binding: &Binding| {
+        defaults.iter().any(|d| {
+            (d.control, d.port, d.button) == (binding.control, binding.port, binding.button)
+        })
+    };
+    bindings.retain(|binding| {
+        if binding.port == port && in_section(binding.button) {
+            is_default(binding)
+        } else {
+            !defaults.iter().any(|d| d.control == binding.control)
+        }
+    });
+    for default in defaults {
+        if !bindings.iter().any(|b| {
+            (b.control, b.port, b.button) == (default.control, default.port, default.button)
+        }) {
+            bindings.push(default);
+        }
+    }
+}
+
+/// A USB HID keyboard usage override for one SC contact. `contact` is
+/// the row nibble followed by the bit nibble, or 0x70 for RESET.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScKeyBinding {
+    pub contact: u8,
+    pub usage: u16,
+}
+
+impl ScKeyBinding {
+    #[must_use]
+    pub fn control(self) -> Option<Control> {
+        (self.usage != 0 && !sc_reserved_usage(self.usage)).then_some(Control::Key(self.usage))
+    }
+}
+
+const SC_RESET: u8 = 0x70;
+
+// HID usages, in PPI bit order. Zero marks an unwired position.
+const SC_KEYS: [[u16; 12]; 7] = [
+    [
+        0x1e, 0x14, 0x04, 0x1d, 0x2b, 0x36, 0x0e, 0x0c, 0x25, 0, 0, 0,
+    ],
+    [
+        0x1f, 0x1a, 0x16, 0x1b, 0x2c, 0x37, 0x0f, 0x12, 0x26, 0, 0, 0,
+    ],
+    [
+        0x20, 0x08, 0x07, 0x06, 0x4a, 0x38, 0x33, 0x13, 0x27, 0, 0, 0,
+    ],
+    [
+        0x21, 0x15, 0x09, 0x19, 0x2a, 0x55, 0x34, 0x35, 0x2d, 0, 0, 0,
+    ],
+    [0x22, 0x17, 0x0a, 0x05, 0, 0x51, 0x30, 0x2f, 0x2e, 0, 0, 0],
+    [0x23, 0x1c, 0x0b, 0x11, 0, 0x50, 0x28, 0, 0x31, 0, 0, 0x4d],
+    [
+        0x24, 0x18, 0x0d, 0x10, 0, 0x4f, 0x52, 0, 0x4b, 0x4e, 0x49, 0xe1,
+    ],
+];
+
+/// Keep host Escape, function keys, system keys and Ctrl/Alt/GUI modifiers.
+#[must_use]
+pub const fn sc_reserved_usage(usage: u16) -> bool {
+    matches!(usage, 0x29 | 0x3a..=0x48 | 0x65..=0x66 | 0x68..=0x73
+        | 0x74..=0x84 | 0x9a..=0xa4 | 0xe0 | 0xe2..=0xe4 | 0xe6..=u16::MAX)
+}
+
+fn sc_level(pressed: &BTreeSet<Control>, profiles: &ProfileBindings) -> HostEventKind {
+    let held = |contact, usage| {
+        if let Some(control) = profiles
+            .devices
+            .get(&(0, Profile::ScKeyboard))
+            .and_then(|rows| rows.get(&u16::from(contact)))
+        {
+            return control.is_some_and(|control| pressed.contains(&control));
+        }
+        usage != 0
+            && (pressed.contains(&Control::Key(usage))
+                || (usage == 0xe1 && pressed.contains(&Control::Key(0xe5))))
+    };
+    let rows = core::array::from_fn(|row| {
+        (0u8..).zip(SC_KEYS[row]).fold(0, |mask, (bit, usage)| {
+            let contact = u8::try_from(row).expect("seven rows") * 16 + bit;
+            mask | (u16::from(usage != 0 && held(contact, usage)) << bit)
+        })
+    });
+    HostEventKind::ScKeyboard {
+        rows,
+        reset: held(SC_RESET, 0x4c),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ControlChange {
+    pub control: Control,
+    pub pressed: bool,
+}
+
+/// Nonblocking core-thread view of the input device. A platform event pump
+/// can queue changes for this view without moving its device to the core thread.
+pub trait InputProvider: Send {
+    /// A complete pointer sample from the same host pump as the pad sample.
+    fn gun(&mut self) -> Option<top_host_api::GunInput> {
+        None
+    }
+    /// Publish the desktop's transformed pointer for the next field.
+    /// `None` cancels pointer input (focus, menus or device changes); a
+    /// buffered provider must discard pending presses and release held buttons.
+    fn set_gun(&self, _input: Option<top_host_api::GunInput>) {}
+    /// Captured physical keyboard transitions in host order, including short taps.
+    /// Admit at most `capacity` transitions; retain the rest until later fields.
+    fn keyboard(&mut self, _capacity: usize, _change: &mut dyn FnMut(ControlChange)) {}
+    /// Drop buffered typing while paused; synchronize currently held keys on resume.
+    fn set_suspended(&self, _suspended: bool) {
+        self.clear_gun_pulses();
+    }
+    fn mouse(&mut self) -> TrackballInput {
+        TrackballInput::default()
+    }
+    fn set_mouse(&self, _input: Option<TrackballInput>) {}
+    fn trackball(&mut self) -> TrackballInput {
+        TrackballInput::default()
+    }
+    fn set_trackball(&self, _input: Option<TrackballInput>) {}
+    /// Discard buffered gun edges when the emulated timeline changes.
+    fn clear_gun_pulses(&self) {}
+    fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange));
+
+    /// Sample the capture mode and its keys from the same host pump.
+    fn poll_with_sc_capture(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
+        self.poll(field, change);
+        false
+    }
+
+    /// Drop host keyboard capture when its session closes.
+    fn release_sc_capture(&self) {}
+}
+
+#[derive(Clone, Default)]
+pub struct ScriptedInput {
+    changes: BTreeMap<u64, Vec<ControlChange>>,
+}
+
+impl ScriptedInput {
+    pub fn push(&mut self, field: u64, change: ControlChange) {
+        self.changes.entry(field).or_default().push(change);
+    }
+}
+
+impl InputProvider for ScriptedInput {
+    fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
+        if let Some(changes) = self.changes.remove(&field) {
+            changes.into_iter().for_each(change);
+        }
+    }
+}
+
+pub struct Input {
+    provider: Box<dyn InputProvider>,
+    bindings: Vec<Binding>,
+    pressed: BTreeSet<Control>,
+    last_field: Option<u64>,
+    layout: Layout,
+    profiles: ProfileBindings,
+    active_pads: Option<([Option<Profile>; 2], Vec<Binding>)>,
+    board: InputBoard,
+    pbc: bool,
+    previous_devices: [Option<u32>; 2],
+    linked_game_gears: bool,
+    keyboard_capacity: usize,
+    adapter_keys: BTreeMap<(usize, u16), u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputBoard {
+    Standard,
+    Sg,
+    Sc,
+}
+
+impl Input {
+    #[must_use]
+    pub fn new(provider: impl InputProvider + 'static, bindings: Vec<Binding>) -> Self {
+        Self::for_layout(provider, bindings, Layout::MegaDrive)
+    }
+
+    #[must_use]
+    pub fn for_layout(
+        provider: impl InputProvider + 'static,
+        bindings: Vec<Binding>,
+        layout: Layout,
+    ) -> Self {
+        Self {
+            provider: Box::new(provider),
+            bindings,
+            pressed: BTreeSet::new(),
+            last_field: None,
+            layout,
+            profiles: ProfileBindings::default(),
+            active_pads: None,
+            board: InputBoard::Standard,
+            pbc: false,
+            previous_devices: [None; 2],
+            linked_game_gears: false,
+            keyboard_capacity: 16,
+            adapter_keys: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn configure(&mut self, bindings: Vec<Binding>, profiles: ProfileBindings) {
+        self.bindings = bindings;
+        self.profiles = profiles;
+        self.active_pads = None;
+    }
+
+    pub fn set_profiles(&mut self, profiles: ProfileBindings) {
+        self.profiles = profiles;
+        self.active_pads = None;
+    }
+
+    pub fn set_discrete_board(&mut self, discrete: bool) {
+        if self.board != InputBoard::Sc {
+            self.board = if discrete {
+                InputBoard::Sg
+            } else {
+                InputBoard::Standard
+            };
+        }
+    }
+
+    /// Enable frame-boundary matrix sampling for an SC-3000 session.
+    #[must_use]
+    pub fn with_sc_keyboard(mut self, bindings: Vec<ScKeyBinding>) -> Self {
+        self.board = InputBoard::Sc;
+        for binding in bindings {
+            self.profiles
+                .devices
+                .entry((0, Profile::ScKeyboard))
+                .or_default()
+                .insert(u16::from(binding.contact), binding.control());
+        }
+
+        self
+    }
+
+    /// Latch a second independent Game Gear pad on port 1.
+    #[must_use]
+    pub fn with_linked_game_gears(mut self) -> Self {
+        self.linked_game_gears = true;
+        self
+    }
+
+    /// Sample the converter's independent Pause transitions in poll order.
+    #[must_use]
+    pub fn with_power_base_converter(mut self) -> Self {
+        self.pbc = true;
+        self
+    }
+
+    /// Takes effect at the next field's sample. Held controls stay held.
+    pub(crate) fn set_bindings(&mut self, bindings: Vec<Binding>) {
+        self.bindings = bindings;
+        self.active_pads = None;
+    }
+
+    pub(crate) fn clear_gun_pulses(&self) {
+        self.provider.clear_gun_pulses();
+    }
+
+    pub(crate) fn set_suspended(&self, suspended: bool) {
+        self.provider.set_suspended(suspended);
+    }
+
+    pub(crate) fn set_keyboard_capacity(&mut self, capacity: usize) {
+        self.keyboard_capacity = capacity;
+    }
+
+    pub(crate) fn loaded(&mut self) {
+        self.clear_gun_pulses();
+        self.adapter_keys.clear();
+        self.last_field = None;
+    }
+
+    pub(crate) fn observe_devices(&mut self, devices: [Option<u32>; 2]) {
+        self.adapter_keys
+            .retain(|&(port, _), _| self.previous_devices[port] == devices[port]);
+        self.previous_devices = devices;
+    }
+
+    #[allow(clippy::too_many_lines)] // Keep the frame sample and its event ordering together.
+    pub(crate) fn latch(
+        &mut self,
+        field: u64,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        if self.last_field == Some(field) {
+            return Ok(());
+        }
+        self.last_field = Some(field);
+        self.observe_devices(devices);
+        let pad = |port: usize, buttons| HostEvent {
+            at: Some(cut),
+            kind: HostEventKind::Pad {
+                port: [0, 1][port],
+                buttons,
+            },
+        };
+        let profiles = devices.map(|device| {
+            if self.pbc && device.is_none() {
+                Some(Profile::SmsPad)
+            } else {
+                Profile::attached(self.layout, device, self.board != InputBoard::Standard)
+            }
+        });
+        if self
+            .active_pads
+            .as_ref()
+            .is_some_and(|(previous, _)| *previous != profiles)
+        {
+            self.active_pads = None;
+        }
+        let (_, bindings) = self.active_pads.get_or_insert_with(|| {
+            (
+                profiles,
+                self.profiles.active_pads(&self.bindings, profiles),
+            )
+        });
+        let masks = |pressed: &BTreeSet<Control>, capture| pad_masks(bindings, pressed, capture);
+        if self.board == InputBoard::Sc {
+            let capture = self.provider.poll_with_sc_capture(field, &mut |change| {
+                apply_change(&mut self.pressed, change);
+            });
+            let kind = if capture {
+                sc_level(&self.pressed, &self.profiles)
+            } else {
+                HostEventKind::ScKeyboard {
+                    rows: [0; 7],
+                    reset: false,
+                }
+            };
+            push(HostEvent {
+                at: Some(cut),
+                kind,
+            })?;
+            return masks(&self.pressed, capture)
+                .into_iter()
+                .enumerate()
+                .try_for_each(|(port, buttons)| push(pad(port, buttons)));
+        }
+        if self.layout == Layout::MegaDrive && !self.pbc {
+            let mut keys = Vec::new();
+            self.provider
+                .keyboard(self.keyboard_capacity, &mut |change| keys.push(change));
+            for change in keys {
+                let Control::Key(usage) = change.control else {
+                    continue;
+                };
+                for (port, profile) in profiles.into_iter().enumerate() {
+                    let Some(profile) = profile.filter(|profile| profile.is_md_keyboard()) else {
+                        continue;
+                    };
+                    let key = (port, usage);
+                    let code = if change.pressed {
+                        self.profiles
+                            .keyboard_code(port, profile, usage)
+                            .inspect(|&code| {
+                                self.adapter_keys.insert(key, code);
+                            })
+                    } else {
+                        self.adapter_keys
+                            .remove(&key)
+                            .or_else(|| self.profiles.keyboard_code(port, profile, usage))
+                    };
+                    if let Some(code) = code {
+                        let port = [0, 1][port];
+                        let send = |kind| {
+                            push(HostEvent {
+                                at: Some(cut),
+                                kind,
+                            })
+                        };
+                        if profile == Profile::XbandKeyboard {
+                            top_host_api::keyboard::send_xband_key(
+                                port,
+                                code,
+                                change.pressed,
+                                send,
+                            )?;
+                        } else {
+                            top_host_api::keyboard::send_key(
+                                port,
+                                profile == Profile::Ps2Keyboard,
+                                code,
+                                change.pressed,
+                                send,
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+
+        let ports = if self.linked_game_gears {
+            2
+        } else {
+            self.layout.ports()
+        };
+        let ordered = self.pbc || self.layout != Layout::MegaDrive;
+        let mut levels = if ordered {
+            masks(&self.pressed, false)
+        } else {
+            [0; 2]
+        };
+        let mut sent = [false; 2];
+        let mut result = Ok(());
+        self.provider.poll(field, &mut |change| {
+            apply_change(&mut self.pressed, change);
+            if ordered {
+                let next = masks(&self.pressed, false);
+                for port in 0..ports {
+                    if next[port] != levels[port] {
+                        result = result.and_then(|()| push(pad(port, next[port])));
+                        sent[port] = true;
+                    }
+                }
+                levels = next;
+            }
+        });
+        result?;
+        for (port, buttons) in masks(&self.pressed, false)
+            .into_iter()
+            .take(ports)
+            .enumerate()
+        {
+            if !sent[port] {
+                push(pad(port, buttons))?;
+            }
+        }
+        if self.layout == Layout::MegaDrive && !self.pbc {
+            for (port, device) in [0, 1].into_iter().zip(devices) {
+                if matches!(
+                    device,
+                    Some(top_session::MD_TEAM_PLAYER | top_session::MD_EA_TAP)
+                ) {
+                    let ea = device == Some(top_session::MD_EA_TAP);
+                    for socket in 0..4 {
+                        let slot = top_host_api::multitap_pad(
+                            u8::try_from(port).expect("two ports"),
+                            socket,
+                            ea,
+                        );
+                        let map = self.profiles.devices.get(&(
+                            port as usize,
+                            if ea {
+                                Profile::EaTap
+                            } else {
+                                Profile::TeamPlayer
+                            },
+                        ));
+                        let mut buttons = 0;
+                        for button in BUTTONS {
+                            let action = 16 * u16::from(socket) + button as u16;
+                            let control = map
+                                .and_then(|rows| rows.get(&action))
+                                .copied()
+                                .unwrap_or(Some(Control::Gamepad(slot, button)));
+                            if control.is_some_and(|c| self.pressed.contains(&c)) {
+                                buttons |= 1 << (button as u16);
+                            }
+                        }
+                        push(HostEvent {
+                            at: Some(cut),
+                            kind: HostEventKind::TapPad {
+                                ea,
+                                port,
+                                socket,
+                                buttons,
+                            },
+                        })?;
+                    }
+                }
+            }
+            for (port, device) in [0, 1].into_iter().zip(devices) {
+                if device == Some(top_session::MD_TEN_KEY) {
+                    let mut rows = [0; 10];
+                    for &(bit, _, usage, _) in top_host_api::keyboard::TEN_KEYS {
+                        let map = self.profiles.devices.get(&(port as usize, Profile::TenKey));
+                        let control = map
+                            .and_then(|m| m.get(&bit))
+                            .copied()
+                            .unwrap_or(Some(Control::Key(usage)));
+                        if control.is_some_and(|c| self.pressed.contains(&c)) {
+                            rows[usize::from(bit / 8)] |= 1 << (bit % 8);
+                        }
+                    }
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::TenKey { port, rows },
+                    })?;
+                }
+            }
+            let mouse = self.provider.mouse();
+            for (port, device) in [0, 1].into_iter().zip(devices) {
+                if matches!(
+                    device,
+                    Some(top_session::MD_SEGA_MOUSE | top_session::MD_MEGA_MOUSE)
+                ) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Mouse {
+                            port,
+                            dx: i32::from(mouse.delta[0]),
+                            dy: -i32::from(mouse.delta[1]),
+                            buttons: self.profiles.pointer(
+                                port as usize,
+                                profiles[port as usize],
+                                mouse.buttons,
+                                &self.pressed,
+                            ),
+                        },
+                    })?;
+                }
+            }
+        }
+        if self.layout == Layout::MegaDrive
+            && !self.pbc
+            && let Some(mut input) = self.provider.gun()
+        {
+            input.buttons = self
+                .profiles
+                .pointer(1, profiles[1], input.buttons, &self.pressed);
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Gun {
+                    port: 1,
+                    secondary: false,
+                    input,
+                },
+            })?;
+            // Until a second pointer exists the chained Justifier is offscreen.
+            // The one-gun session refuses secondary samples; do not send one.
+        }
+        if self.layout == Layout::MasterSystem {
+            let input = self.provider.gun().unwrap_or_default();
+            let trackball = self.provider.trackball();
+            for (port, device) in [0, 1].into_iter().zip(devices) {
+                let kind = match device {
+                    Some(top_session::SMS_PHASER | top_session::SMS_PADDLE) => HostEventKind::Gun {
+                        port,
+                        secondary: false,
+                        input: GunInput {
+                            buttons: self.profiles.pointer(
+                                port as usize,
+                                profiles[port as usize],
+                                input.buttons,
+                                &self.pressed,
+                            ),
+                            ..input
+                        },
+                    },
+                    Some(top_session::SMS_SPORTS_PAD) => HostEventKind::Trackball {
+                        port,
+                        input: TrackballInput {
+                            buttons: self.profiles.pointer(
+                                port as usize,
+                                profiles[port as usize],
+                                trackball.buttons,
+                                &self.pressed,
+                            ),
+                            ..trackball
+                        },
+                    },
+                    _ => continue,
+                };
+                push(HostEvent {
+                    at: Some(cut),
+                    kind,
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn apply_change(pressed: &mut BTreeSet<Control>, change: ControlChange) {
+    if change.pressed {
+        pressed.insert(change.control);
+    } else {
+        pressed.remove(&change.control);
+    }
+}
+
+fn pad_masks(bindings: &[Binding], pressed: &BTreeSet<Control>, capture: bool) -> [u16; 2] {
+    let mut masks = [0; 2];
+    for binding in bindings {
+        if !(capture && binding.control.is_key()) && pressed.contains(&binding.control) {
+            masks[binding.port as usize] |= 1 << binding.button as u8;
+        }
+    }
+    masks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // Keep the host, explicit edges and replay in lockstep.
+    fn sc_desktop_samples_replay_as_ordered_physical_edges() {
+        use top_host_api::{CoreSession, ExecutionPhase, StateContext, StateSource};
+        use top_session::{ScContact, SmsBoard, SmsSettings};
+        use top_test_pattern::sc::{self, RESET, STEPS};
+
+        struct DesktopKeys {
+            script: ScriptedInput,
+        }
+        impl InputProvider for DesktopKeys {
+            fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
+                self.script.poll(field, change);
+            }
+
+            fn poll_with_sc_capture(
+                &mut self,
+                field: u64,
+                change: &mut dyn FnMut(ControlChange),
+            ) -> bool {
+                self.poll(field, change);
+                field < 4
+            }
+        }
+
+        let mut script = ScriptedInput::default();
+        for (field, step) in STEPS.iter().enumerate() {
+            for (control, pressed) in [
+                (Control::Key(0x04), step.a),
+                (Control::Key(0x62), step.s), // Keypad 0 is rebound to SC S below.
+                (Control::Key(0xe5), step.shift),
+                (Control::Key(0x4c), step.reset),
+                (Control::Gamepad(1, Button::Left), step.p2_left),
+                (Control::Key(0x3a), true), // Even a configured F1 stays reserved.
+            ] {
+                script.push(field as u64, ControlChange { control, pressed });
+            }
+        }
+        // This press/release pair never crosses a field boundary.
+        for pressed in [true, false] {
+            script.push(
+                1,
+                ControlChange {
+                    control: Control::Key(0x04),
+                    pressed,
+                },
+            );
+        }
+        let layout = Layout::MasterSystem;
+        let mut input = Input::for_layout(DesktopKeys { script }, layout.defaults(), layout)
+            .with_sc_keyboard(Vec::new());
+        let mut profiles = ProfileBindings::default();
+        profiles.devices.insert(
+            (0, Profile::ScKeyboard),
+            BTreeMap::from([(0x12, Some(Control::Key(0x62))), (0x6a, None)]),
+        );
+        input.set_profiles(profiles);
+        let make = || {
+            SmsSettings::new(SmsBoard::Sc3000Ntsc)
+                .load(sc::probe(), None, None, std::num::NonZeroU64::MIN)
+                .unwrap()
+        };
+        let (mut desktop, mut explicit, mut replay) = (make(), make(), make());
+        for (field, step) in STEPS.iter().enumerate() {
+            let cut = desktop.cut();
+            assert_eq!(cut.edge, field as u64 * SmsBoard::Sc3000Ntsc.field_ticks());
+            input
+                .latch(field as u64, cut, [Some(1); 2], |event| {
+                    desktop.push_event(event)
+                })
+                .unwrap();
+            for &(id, pressed) in step.edges {
+                if id == RESET {
+                    explicit.submit_sc_reset(cut, pressed).unwrap();
+                } else {
+                    explicit
+                        .submit_sc_contact(cut, ScContact::from_id(id).unwrap(), pressed)
+                        .unwrap();
+                }
+            }
+            for (port, buttons) in [(0, 0), (1, u16::from(step.p2_left) << Button::Left as u8)] {
+                explicit
+                    .push_event(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Pad { port, buttons },
+                    })
+                    .unwrap();
+            }
+            let queued = sc::snapshot(&mut desktop);
+            assert!(
+                queued == sc::snapshot(&mut explicit),
+                "queued edge mismatch at field {field}"
+            );
+            replay
+                .load_state(StateContext::Netplay, StateSource::Bytes(&queued))
+                .unwrap();
+            for (session, phase) in [
+                (&mut desktop, ExecutionPhase::Retained),
+                (&mut explicit, ExecutionPhase::Retained),
+                (&mut replay, ExecutionPhase::Replay),
+            ] {
+                sc::frame(session, phase);
+                assert_eq!(&session.work_ram()[..9], &step.bytes);
+            }
+            assert!(
+                sc::snapshot(&mut desktop) == sc::snapshot(&mut replay),
+                "replay state mismatch at field {field}"
+            );
+        }
+    }
+
+    const KEY_A: Control = Control::Key(0x04);
+    const SPACE: Control = Control::Key(0x2c);
+
+    fn row(bindings: &[Binding], port: Port, button: Button) -> Vec<Control> {
+        bindings
+            .iter()
+            .filter(|b| b.port == port && b.button == button)
+            .map(|b| b.control)
+            .collect()
+    }
+
+    /// The reference 342 review's case: a game stores Up before Start. Rebinding
+    /// Start to the key it already has gives back the stored rows in their
+    /// stored order, so nothing is written. A new row follows them.
+    #[test]
+    fn overrides_keep_their_stored_order() {
+        let global = default_bindings();
+        let pad = |button| Control::Gamepad(0, button);
+        let stored = vec![
+            RowOverride::new(
+                Port::One,
+                Button::Up,
+                vec![pad(Button::Up), Control::Key(0x1a)],
+            ),
+            RowOverride::new(Port::One, Button::Start, vec![pad(Button::Start), SPACE]),
+        ];
+        let mut wanted = effective(&global, &stored);
+        assign(&mut wanted, SPACE, Port::One, Button::Start);
+        assert_eq!(overrides_for(&global, &wanted, &stored), stored);
+
+        assign(&mut wanted, KEY_A, Port::One, Button::Select);
+        let rows = overrides_for(&global, &wanted, &stored);
+        let order: Vec<_> = rows.iter().map(|row| row.button).collect();
+        assert_eq!(
+            order,
+            [Button::Up, Button::Start, Button::Y, Button::Select]
+        );
+    }
+
+    /// A row stored as several records (reference 342 review). Editing another
+    /// row keeps them all, in place. Editing that row keeps each record's
+    /// own fields with the controls it still has, adds a new control to
+    /// the first, and drops a record left with none.
+    #[test]
+    fn a_row_stored_as_several_records_keeps_each_one() {
+        let global = default_bindings();
+        let pad = Control::Gamepad(0, Button::Up);
+        let field = |name: &str| toml::Table::from_iter([(name.to_owned(), true.into())]);
+        let mut key = RowOverride::new(Port::One, Button::Up, vec![Control::Key(26)]);
+        key.extra = field("note");
+        let start = RowOverride::new(Port::One, Button::Start, vec![SPACE]);
+        let mut stick = RowOverride::new(Port::One, Button::Up, vec![pad]);
+        stick.extra = field("calibration");
+        let stored = vec![key.clone(), start, stick.clone()];
+
+        let mut wanted = effective(&global, &stored);
+        assign(&mut wanted, Control::Key(0x11), Port::One, Button::Start);
+        let rows = overrides_for(&global, &wanted, &stored);
+        assert_eq!(rows.len(), 3);
+        assert_eq!((&rows[0], &rows[2]), (&key, &stick));
+        assert_eq!(rows[1].controls, [Control::Key(0x11)]);
+
+        // Up's key becomes S: the key record keeps its note, the stick
+        // record stays as stored.
+        let mut wanted = effective(&global, &stored);
+        assign(&mut wanted, Control::Key(0x16), Port::One, Button::Up);
+        let rows = overrides_for(&global, &wanted, &stored);
+        let up: Vec<_> = rows.iter().filter(|r| r.button == Button::Up).collect();
+        assert_eq!(up.len(), 2, "{rows:?}");
+        assert_eq!(up[0].extra, key.extra);
+        assert_eq!(up[0].controls, [Control::Key(0x16)]);
+        assert_eq!(up[1], &stick);
+        // S leaves port 1's B row, which follows as a new override.
+        assert_eq!(rows.last().unwrap().button, Button::B);
+    }
+
+    #[test]
+    fn assign_replaces_the_rows_control_of_the_same_kind() {
+        let mut bindings = default_bindings();
+        let pad = Control::Gamepad(0, Button::Start);
+        assert_eq!(
+            row(&bindings, Port::One, Button::Start),
+            [pad, Control::Key(0x28)]
+        );
+        let assigned = assign(&mut bindings, SPACE, Port::One, Button::Start);
+        assert_eq!(assigned.displaced, []);
+        assert_eq!(assigned.replaced, [Control::Key(0x28)]);
+        // The controller button stays: a key fills only the keyboard slot.
+        assert_eq!(row(&bindings, Port::One, Button::Start), [pad, SPACE]);
+        assert_eq!(bindings.len(), default_bindings().len());
+    }
+
+    #[test]
+    fn assign_moves_a_control_from_the_row_that_had_it() {
+        let mut bindings = default_bindings();
+        // A is pad button A's key (RetroPad Y) on port 1 by default.
+        let assigned = assign(&mut bindings, KEY_A, Port::Two, Button::Start);
+        assert_eq!(assigned.displaced, [(Port::One, Button::Y)]);
+        assert_eq!(assigned.replaced, []);
+        assert_eq!(
+            row(&bindings, Port::One, Button::Y),
+            [Control::Gamepad(0, Button::Y)]
+        );
+        assert_eq!(
+            row(&bindings, Port::Two, Button::Start),
+            [Control::Gamepad(1, Button::Start), KEY_A]
+        );
+        // Binding a row to the control it already has changes nothing.
+        let before = bindings.clone();
+        let again = assign(&mut bindings, KEY_A, Port::Two, Button::Start);
+        assert_eq!(again, Assigned::default());
+        assert_eq!(
+            row(&bindings, Port::Two, Button::Start),
+            row(&before, Port::Two, Button::Start)
+        );
+    }
+
+    /// The reference 342 review's case: rebinding a key to the row it already
+    /// drives changes nothing, so the binding keeps the fields this build
+    /// does not know and its place in the list (F10b).
+    #[test]
+    fn a_no_op_rebind_keeps_unknown_fields() {
+        let mut bindings = default_bindings();
+        let start = bindings
+            .iter()
+            .position(|b| b.control == Control::Key(0x28))
+            .unwrap();
+        bindings[start]
+            .extra
+            .insert("future".into(), toml::Value::from("kept"));
+        let before = bindings.clone();
+        let assigned = assign(&mut bindings, Control::Key(0x28), Port::One, Button::Start);
+        assert_eq!(assigned, Assigned::default());
+        assert_eq!(bindings, before);
+        // Resetting a port leaves its default bindings as stored too.
+        reset_port(&mut bindings, Port::One);
+        assert_eq!(bindings, before);
+    }
+
+    /// The reference 342 review's case: a game's override that the global row comes
+    /// to match is still the game's, so an edit of another row keeps it
+    /// and the next global edit does not reach it.
+    #[test]
+    fn an_override_matching_the_global_row_stays_pinned() {
+        let mut global = default_bindings();
+        let mut start = RowOverride::new(Port::One, Button::Start, vec![SPACE]);
+        start
+            .extra
+            .insert("future".into(), toml::Value::from("kept"));
+        let stored = vec![start.clone()];
+        // The global Start row becomes Space only, like the game's.
+        clear_row(&mut global, Port::One, Button::Start);
+        assign(&mut global, SPACE, Port::One, Button::Start);
+        let mut game = effective(&global, &stored);
+        assign(&mut game, KEY_A, Port::One, Button::Up);
+        // A leaves port 1's A row (Y), so three rows: Y, Start and Up.
+        let rows = overrides_for(&global, &game, &stored);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(rows.contains(&start));
+        // A later global edit does not reach the pinned row.
+        assign(&mut global, Control::Key(0x28), Port::One, Button::Start);
+        assert_eq!(
+            row(&effective(&global, &rows), Port::One, Button::Start),
+            [SPACE]
+        );
+        // Editing that row keeps its unknown fields with the new controls.
+        let mut game = effective(&global, &rows);
+        assign(&mut game, Control::Key(0x16), Port::One, Button::Start);
+        let edited = overrides_for(&global, &game, &rows);
+        let start = edited.iter().find(|r| r.button == Button::Start).unwrap();
+        assert_eq!(start.extra["future"].as_str(), Some("kept"));
+        assert_eq!(start.controls, [Control::Key(0x16)]);
+    }
+
+    #[test]
+    fn reset_port_restores_one_port_and_frees_its_defaults() {
+        let mut bindings = default_bindings();
+        assign(&mut bindings, KEY_A, Port::Two, Button::Start);
+        assign(&mut bindings, SPACE, Port::One, Button::Up);
+        reset_port(&mut bindings, Port::One);
+        // Port 1 is back to its defaults, and A left port 2 to return there.
+        let mut expected = default_bindings();
+        expected.retain(|b| b.port == Port::One);
+        for binding in &expected {
+            assert!(bindings.contains(binding), "{binding:?}");
+        }
+        assert_eq!(
+            row(&bindings, Port::Two, Button::Start),
+            [Control::Gamepad(1, Button::Start)]
+        );
+        assert!(!bindings.iter().any(|b| b.control == SPACE));
+        reset_port(&mut bindings, Port::Two);
+        let sorted = |list: Vec<Binding>| {
+            let mut list: Vec<_> = list
+                .into_iter()
+                .map(|b| (b.control, b.port as u8, b.button))
+                .collect();
+            list.sort();
+            list
+        };
+        assert_eq!(sorted(bindings), sorted(default_bindings()));
+    }
+
+    #[test]
+    fn new_bindings_apply_from_the_next_sample() {
+        let mut provider = ScriptedInput::default();
+        provider.push(
+            0,
+            ControlChange {
+                control: KEY_A,
+                pressed: true,
+            },
+        );
+        let mut input = Input::new(provider, default_bindings());
+        let sample = |input: &mut Input, field| {
+            let mut pads = Vec::new();
+            input
+                .latch(field, Time::md(field), [None; 2], |event| {
+                    if let HostEventKind::Pad { port, buttons } = event.kind {
+                        pads.push((port, buttons));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            pads
+        };
+        assert_eq!(sample(&mut input, 0), [(0, 1 << Button::Y as u8), (1, 0)]);
+        let mut bindings = default_bindings();
+        assign(&mut bindings, KEY_A, Port::Two, Button::Start);
+        input.set_bindings(bindings);
+        // Still held, now driving the other port's Start.
+        assert_eq!(
+            sample(&mut input, 1),
+            [(0, 0), (1, 1 << Button::Start as u8)]
+        );
+    }
+
+    #[test]
+    fn a_game_override_replaces_its_row_and_inherits_the_rest() {
+        let global = default_bindings();
+        let overrides = vec![RowOverride {
+            port: Port::One,
+            button: Button::Start,
+            controls: vec![SPACE],
+            extra: toml::Table::new(),
+        }];
+        let game = effective(&global, &overrides);
+        assert_eq!(row(&game, Port::One, Button::Start), [SPACE]);
+        // Other rows are the global ones, and a later global edit reaches them.
+        assert_eq!(
+            row(&game, Port::One, Button::Y),
+            row(&global, Port::One, Button::Y)
+        );
+        let mut edited = global.clone();
+        assign(&mut edited, Control::Key(0x1d), Port::One, Button::Y);
+        let game = effective(&edited, &overrides);
+        assert!(row(&game, Port::One, Button::Y).contains(&Control::Key(0x1d)));
+        // No override, no change.
+        assert_eq!(effective(&global, &[]), global);
+    }
+
+    #[test]
+    fn a_game_edit_becomes_overrides_of_the_rows_it_changed() {
+        let global = default_bindings();
+        let mut game = effective(&global, &[]);
+        // A for port 2 Start: two rows change, port 1 A loses its key.
+        assign(&mut game, KEY_A, Port::Two, Button::Start);
+        let rows = overrides_for(&global, &game, &[]);
+        let changed: Vec<_> = rows.iter().map(|r| (r.port, r.button)).collect();
+        assert_eq!(
+            changed,
+            [(Port::One, Button::Y), (Port::Two, Button::Start)]
+        );
+        let mut resolved = effective(&global, &rows);
+        resolved.sort_by_key(|b| (b.port, b.button, b.control));
+        game.sort_by_key(|b| (b.port, b.button, b.control));
+        assert_eq!(resolved, game);
+        // "Use global" on one row drops its override; the other stays.
+        let one: Vec<_> = rows
+            .iter()
+            .filter(|r| (r.port, r.button) != (Port::One, Button::Y))
+            .cloned()
+            .collect();
+        assert_eq!(
+            row(&effective(&global, &one), Port::One, Button::Y),
+            row(&global, Port::One, Button::Y)
+        );
+        // Editing back to the global row removes the override.
+        let mut back = effective(&global, &rows);
+        assign(
+            &mut back,
+            Control::Gamepad(1, Button::Start),
+            Port::Two,
+            Button::Start,
+        );
+        clear_row(&mut back, Port::Two, Button::Start);
+        assign(
+            &mut back,
+            Control::Gamepad(1, Button::Start),
+            Port::Two,
+            Button::Start,
+        );
+        assign(&mut back, KEY_A, Port::One, Button::Y);
+        assert_eq!(overrides_for(&global, &back, &rows), []);
+        // A cleared row is an empty override.
+        let mut cleared = effective(&global, &[]);
+        assert_eq!(
+            clear_row(&mut cleared, Port::One, Button::Start),
+            [Control::Gamepad(0, Button::Start), Control::Key(0x28)]
+        );
+        let rows = overrides_for(&global, &cleared, &[]);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].controls.is_empty());
+        assert_eq!(
+            row(&effective(&global, &rows), Port::One, Button::Start),
+            []
+        );
+    }
+}
+
+#[cfg(test)]
+mod gun_tests {
+    use super::*;
+    struct Pointer(top_host_api::GunInput);
+    impl InputProvider for Pointer {
+        fn poll(&mut self, _: u64, _: &mut dyn FnMut(ControlChange)) {}
+        fn gun(&mut self) -> Option<top_host_api::GunInput> {
+            Some(self.0)
+        }
+    }
+    #[test]
+    fn pointer_is_latched_once_with_pads_and_resampled_after_restore() {
+        let aim = top_host_api::GunInput {
+            x: 126,
+            y: 10,
+            offscreen: false,
+            buttons: 2,
+        };
+        let mut input = Input::new(Pointer(aim), default_bindings());
+        let mut events = Vec::new();
+        for field in [7, 7] {
+            input
+                .latch(field, Time::md(900), [None; 2], |ev| {
+                    events.push(ev);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[2],
+            HostEvent {
+                at: Some(Time::md(900)),
+                kind: HostEventKind::Gun {
+                    port: 1,
+                    secondary: false,
+                    input: aim
+                }
+            }
+        );
+        input.loaded();
+        input
+            .latch(7, Time::md(100), [None; 2], |ev| {
+                events.push(ev);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(events.len(), 6);
+        assert_eq!(events[5].at, Some(Time::md(100)));
+    }
+}
+
+#[cfg(test)]
+#[path = "input/peripheral_tests.rs"]
+mod peripheral_tests;

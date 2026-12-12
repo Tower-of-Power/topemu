@@ -1,0 +1,609 @@
+// SPDX-License-Identifier: MPL-2.0
+use egui::{
+    Align2, Color32, FocusDirection, Id, Key, Modifiers, Rect, Response, Role, ScrollArea, Sense,
+    Stroke, StrokeKind, Ui, WidgetInfo, pos2,
+    text::{LayoutJob, TextFormat, TextWrapping},
+    vec2,
+};
+
+use crate::design::{self, DARK, radius, size, space, text};
+
+pub(super) const OPEN_WIDTH: f32 = 272.;
+pub(super) const RAIL_WIDTH: f32 = 48.;
+// Leave 480 points for the collection and honor the common rail breakpoint.
+pub(super) const OPEN_AT: f32 = 760.;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum System {
+    #[default]
+    All,
+    S32x,
+    GameGear,
+    MasterSystem,
+    MegaCd,
+    MegaDrive,
+    Sc3000,
+    Sg1000,
+    NeoGeoCd,
+    Unidentified,
+}
+
+pub struct SystemInfo {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub short: &'static str,
+    pub color: Color32,
+    pub mark: &'static str,
+}
+
+const fn info(
+    key: &'static str,
+    label: &'static str,
+    short: &'static str,
+    color: Color32,
+    mark: &'static str,
+) -> SystemInfo {
+    SystemInfo {
+        key,
+        label,
+        short,
+        color,
+        mark,
+    }
+}
+
+impl System {
+    pub const ROWS: [Self; 10] = [
+        Self::All,
+        Self::S32x,
+        Self::GameGear,
+        Self::MasterSystem,
+        Self::MegaCd,
+        Self::MegaDrive,
+        Self::Sc3000,
+        Self::Sg1000,
+        Self::NeoGeoCd,
+        Self::Unidentified,
+    ];
+
+    #[must_use]
+    pub const fn info(self) -> SystemInfo {
+        let [md, mcd, s32x, sms, gg, sg] = DARK.system;
+        match self {
+            Self::All => info("all", "All Games", "All Games", DARK.text, ""),
+            Self::S32x => info("sega.32x", "Sega - 32X", "32X", s32x, "32X"),
+            Self::GameGear => info("sega.gg", "Sega - Game Gear", "Game Gear", gg, "GG"),
+            Self::MasterSystem => info(
+                "sega.sms",
+                "Sega - Master System - Mark III",
+                "Master System",
+                sms,
+                "SMS",
+            ),
+            Self::MegaCd => info(
+                "sega.mcd",
+                "Sega - Mega CD & Sega CD",
+                "Mega-CD",
+                mcd,
+                "MCD",
+            ),
+            Self::MegaDrive => info(
+                "sega.md",
+                "Sega - Mega Drive - Genesis",
+                "Mega Drive",
+                md,
+                "MD",
+            ),
+            Self::Sc3000 => info("sega.sc3000", "Sega - SC-3000", "SC-3000", sg, "SC"),
+            Self::Sg1000 => info("sega.sg1000", "Sega - SG-1000", "SG-1000", sg, "SG"),
+            Self::NeoGeoCd => info(
+                "snk.ngcd",
+                "SNK - Neo Geo CD",
+                "Neo Geo CD",
+                Color32::from_rgb(206, 164, 238),
+                "NGCD",
+            ),
+            Self::Unidentified => info("unidentified", "Unidentified", "Unidentified", sg, "?"),
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ROWS.into_iter().find(|row| row.info().key == key)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Counts {
+    pub present: [usize; System::ROWS.len()],
+    pub matching: [usize; System::ROWS.len()],
+}
+
+impl Counts {
+    pub fn rows(&self) -> impl Iterator<Item = System> + '_ {
+        System::ROWS
+            .into_iter()
+            .filter(|&s| s == System::All || self.present[s as usize] != 0)
+    }
+
+    pub fn step(&self, system: System, forward: bool) -> System {
+        let mut rows = self.rows();
+        if forward {
+            rows.find(|&row| row == system);
+            rows.next().unwrap_or(system)
+        } else {
+            rows.take_while(|&row| row != system)
+                .last()
+                .unwrap_or(system)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Drawer {
+    #[default]
+    Closed,
+    Opening,
+    Open,
+}
+
+#[derive(Default)]
+pub(super) struct Sidebar {
+    pub drawer: Drawer,
+    fold_focus: bool,
+    was_focused: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Toggle,
+    Select(System),
+    Collection,
+}
+
+impl Sidebar {
+    pub fn drawer_is_open(&self) -> bool {
+        self.drawer != Drawer::Closed
+    }
+
+    pub fn row_id(id: Id, system: System) -> Id {
+        id.with(system.info().key)
+    }
+
+    pub fn focused(ui: &Ui, id: Id, system: System) -> bool {
+        ui.memory(|m| m.has_focus(id.with("fold")) || m.has_focus(Self::row_id(id, system)))
+    }
+
+    pub fn draw(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        counts: &Counts,
+        system: System,
+        rail: bool,
+    ) -> Option<Action> {
+        let (selected, mut action) = self.navigate(ui, id, counts, system);
+        let fold = id.with("fold");
+        let area = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(area, 0, DARK.surface);
+        ui.painter()
+            .vline(area.right() - 0.5, area.y_range(), design::hairline());
+        let y = area.top() + space::LG + size::CONTROL / 2.;
+        let x = if rail {
+            area.center().x - 0.5
+        } else {
+            area.right() - space::LG - size::CONTROL / 2.
+        };
+        if !rail {
+            ui.painter().text(
+                pos2(area.left() + space::XL, y),
+                Align2::LEFT_CENTER,
+                "Systems",
+                text::semibold(text::SM),
+                DARK.muted,
+            );
+        }
+        let rect = Rect::from_center_size(pos2(x, y), vec2(size::CONTROL, size::CONTROL));
+        let fold_label = if rail {
+            "Open systems sidebar"
+        } else {
+            "Collapse systems sidebar"
+        };
+        let fold_response = control(ui, rect, fold, self.fold_focus, fold_label, None);
+        draw_fold(ui, &fold_response, rail);
+        if fold_response.clicked() {
+            action = Some(Action::Toggle);
+        }
+        if fold_response.has_focus() {
+            self.fold_focus = true;
+        }
+
+        ui.add_space(2. * space::LG + size::CONTROL);
+        let scroll = ScrollArea::vertical()
+            .id_salt(id)
+            .auto_shrink([false, false]);
+        scroll.show(ui, |ui| {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                n.set_role(Role::List);
+                n.set_label("Systems");
+                n.set_size_of_set(counts.rows().count());
+            });
+            ui.spacing_mut().item_spacing.y = space::XXS;
+            for row in counts.rows() {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+                let rect = rect.shrink2(vec2(if rail { 6. } else { space::SM }, 0.));
+                let count = counts.matching[row as usize];
+                let label = format!(
+                    "{}, {count} {}",
+                    row.info().label,
+                    if count == 1 { "game" } else { "games" }
+                );
+                let response = control(
+                    ui,
+                    rect,
+                    Self::row_id(id, row),
+                    row == selected && !self.fold_focus,
+                    &label,
+                    Some(row == selected),
+                );
+                draw_row(ui, &response, row, count, row == selected, rail);
+                if response.gained_focus() {
+                    self.fold_focus = false;
+                    response.scroll_to_me(None);
+                }
+                if response.clicked() || (response.has_focus() && row != selected) {
+                    self.fold_focus = false;
+                    action = Some(Action::Select(row));
+                }
+                if row == System::All && counts.rows().nth(1).is_some() {
+                    let y = ui.cursor().top() + space::XS;
+                    ui.painter().hline(
+                        area.x_range()
+                            .shrink(if rail { space::SM } else { space::LG }),
+                        y,
+                        design::hairline(),
+                    );
+                    ui.add_space(space::MD + space::XS - space::XXS);
+                }
+            }
+        });
+        let focused_row = match &action {
+            Some(Action::Select(row)) => *row,
+            _ => selected,
+        };
+        self.was_focused = Self::focused(ui, id, focused_row);
+        action
+    }
+
+    fn navigate(
+        &mut self,
+        ui: &Ui,
+        id: Id,
+        counts: &Counts,
+        system: System,
+    ) -> (System, Option<Action>) {
+        let focused = Self::focused(ui, id, system);
+        // egui surrenders focus at the start of a pass carrying Escape.
+        let escape = ui.input(|input| input.key_pressed(Key::Escape));
+        let has_keyboard = ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+            && (focused || (escape && self.was_focused));
+        if !has_keyboard {
+            self.fold_focus = false;
+        }
+        let mut selected = system;
+        let mut action = None;
+        let fold = id.with("fold");
+        if has_keyboard {
+            let at_fold = ui.memory(|m| m.has_focus(fold));
+            let take = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
+            let tab = self.drawer_is_open()
+                && ui.input_mut(|input| {
+                    input.consume_key(Modifiers::SHIFT, Key::Tab)
+                        || input.consume_key(Modifiers::NONE, Key::Tab)
+                });
+            let enter = !at_fold && take(Key::Enter);
+            let right = take(Key::ArrowRight);
+            let escape = take(Key::Escape);
+            let mut target = None;
+            if enter || right || escape {
+                action = Some(Action::Collection);
+            } else if take(Key::ArrowUp) {
+                if system == System::All || at_fold {
+                    target = Some(fold);
+                } else {
+                    selected = counts.step(system, false);
+                    target = Some(Self::row_id(id, selected));
+                }
+            } else if take(Key::ArrowDown) {
+                selected = if at_fold {
+                    System::All
+                } else {
+                    counts.step(system, true)
+                };
+                target = Some(Self::row_id(id, selected));
+            } else if take(Key::Home) {
+                selected = System::All;
+                target = Some(Self::row_id(id, selected));
+            } else if take(Key::End) {
+                selected = counts.rows().last().unwrap_or_default();
+                target = Some(Self::row_id(id, selected));
+            }
+            if let Some(target) = target.or_else(|| {
+                tab.then(|| {
+                    if at_fold {
+                        fold
+                    } else {
+                        Self::row_id(id, selected)
+                    }
+                })
+            }) {
+                self.fold_focus = target == fold;
+                ui.memory_mut(|m| {
+                    m.move_focus(FocusDirection::None);
+                    m.request_focus(target);
+                });
+                if selected != system {
+                    action = Some(Action::Select(selected));
+                }
+            }
+        }
+        (selected, action)
+    }
+
+    pub fn enter(&mut self, ui: &Ui, id: Id, system: System) {
+        self.fold_focus = false;
+        ui.memory_mut(|m| {
+            m.move_focus(FocusDirection::None);
+            m.request_focus(Self::row_id(id, system));
+        });
+    }
+}
+
+fn control(
+    ui: &Ui,
+    rect: Rect,
+    id: Id,
+    tab: bool,
+    label: &str,
+    selected: Option<bool>,
+) -> Response {
+    let access_focus =
+        ui.input(|input| input.has_accesskit_action_request(id, egui::accesskit::Action::Focus));
+    let sense = if tab || access_focus || ui.memory(|m| m.has_focus(id)) {
+        Sense::click()
+    } else {
+        Sense::CLICK
+    };
+    let response = ui.interact(rect, id, sense);
+    response.widget_info(|| match selected {
+        Some(selected) => WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, label),
+        None => WidgetInfo::labeled(Role::Button, ui.is_enabled(), label),
+    });
+    if response.clicked() || access_focus {
+        response.request_focus();
+    }
+    response.on_hover_text(label)
+}
+
+fn draw_fold(ui: &Ui, response: &Response, rail: bool) {
+    let rect = response.rect;
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        radius::MD,
+        if response.hovered() {
+            DARK.hover
+        } else {
+            DARK.raised
+        },
+        Stroke::new(1., DARK.border),
+        StrokeKind::Inside,
+    );
+    let direction = if rail { 1. } else { -1. };
+    for x in [-1., 5.] {
+        let tip = rect.center() + vec2(x * direction, 0.);
+        painter.line(
+            vec![
+                tip - vec2(4. * direction, 4.5),
+                tip,
+                tip - vec2(4. * direction, -4.5),
+            ],
+            Stroke::new(1.5, DARK.text),
+        );
+    }
+    if response.has_focus() {
+        design::focus_ring_at(ui, rect, radius::MD);
+    }
+}
+
+fn rail_mark_colors(system: System, dimmed: bool) -> (Color32, Color32, Color32) {
+    let color = system.info().color;
+    let edge = if dimmed {
+        DARK.surface.lerp_to_gamma(color, 0.45)
+    } else {
+        color
+    };
+    let fill = DARK.surface.lerp_to_gamma(edge, 0.5);
+    let ink = if dimmed { DARK.muted } else { DARK.strong };
+    (edge, fill, ink)
+}
+
+fn draw_row(
+    ui: &Ui,
+    response: &Response,
+    system: System,
+    count: usize,
+    selected: bool,
+    rail: bool,
+) {
+    let rect = response.rect;
+    let painter = ui.painter();
+    let fill = if selected {
+        DARK.accent_subtle
+    } else if response.hovered() {
+        DARK.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect_filled(rect, radius::MD, fill);
+    let ink = match (selected, count) {
+        (_, 0) => DARK.muted,
+        (true, _) => DARK.accent_text,
+        (false, _) => DARK.text,
+    };
+    let meta = system.info();
+    let color = if count == 0 {
+        DARK.surface.lerp_to_gamma(meta.color, 0.45)
+    } else {
+        meta.color
+    };
+    let at = if rail {
+        rect.center()
+    } else {
+        rect.left_center() + vec2(space::LG + 4., 0.)
+    };
+    if system == System::All {
+        for (x, y) in [(-5., -5.), (1., -5.), (-5., 1.), (1., 1.)] {
+            painter.rect_filled(Rect::from_min_size(at + vec2(x, y), vec2(4., 4.)), 1, ink);
+        }
+    } else if rail {
+        let badge = Rect::from_center_size(at, vec2(30., 18.));
+        let (edge, fill, ink) = rail_mark_colors(system, count == 0);
+        painter.rect(
+            badge,
+            radius::SM,
+            fill,
+            Stroke::new(1., edge),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            at,
+            Align2::CENTER_CENTER,
+            meta.mark,
+            text::semibold(text::XS),
+            ink,
+        );
+    } else {
+        painter.circle_filled(at, 4., color);
+    }
+    if !rail {
+        let number = painter.text(
+            rect.right_center() - vec2(space::LG, 0.),
+            Align2::RIGHT_CENTER,
+            count.to_string(),
+            text::regular(text::SM),
+            DARK.muted,
+        );
+        let left = at.x + 4. + space::LG;
+        let mut job = LayoutJob::default();
+        let font = if system == System::All {
+            text::semibold(text::BASE)
+        } else {
+            text::regular(text::BASE)
+        };
+        let console = if let Some((vendor, console)) = meta.label.split_once(" - ") {
+            job.append(
+                &format!("{vendor} - "),
+                0.,
+                TextFormat::simple(font.clone(), DARK.muted),
+            );
+            console
+        } else {
+            meta.label
+        };
+        job.append(console, 0., TextFormat::simple(font, ink));
+        job.wrap = TextWrapping::truncate_at_width((number.left() - space::MD - left).max(0.));
+        let galley = painter.layout_job(job);
+        painter.galley(pos2(left, at.y - galley.size().y / 2.), galley, ink);
+    }
+    if response.has_focus() {
+        design::focus_ring_at(ui, rect, radius::MD);
+    }
+}
+
+pub(super) fn pad_hints(ui: &Ui, bar: Rect, systems: bool) {
+    let hints: &[(&str, &str)] = if systems {
+        &[
+            ("Up Down", "System"),
+            ("LB RB", "Areas"),
+            ("A", "To the games"),
+        ]
+    } else {
+        &[("Left", "Systems"), ("LB RB", "Areas"), ("A", "Play")]
+    };
+    draw_hints(ui, bar, hints);
+}
+
+pub(super) fn draw_hints(ui: &Ui, bar: Rect, hints: &[(&str, &str)]) {
+    let painter = ui.painter().with_clip_rect(bar.intersect(ui.clip_rect()));
+    painter.rect_filled(bar, 0, DARK.panel);
+    painter.hline(bar.x_range(), bar.top(), design::hairline());
+    let mut x = bar.right() - space::LG;
+    for &(button, action) in hints {
+        let words = painter.layout_no_wrap(action.to_owned(), text::regular(text::SM), DARK.text);
+        let key = painter.layout_no_wrap(button.to_owned(), text::semibold(text::XS), DARK.strong);
+        let width = (key.size().x + 10.).max(20.);
+        let left = x - words.size().x - space::SM - width;
+        if left < bar.left() {
+            break;
+        }
+        let cap = Rect::from_min_size(pos2(left, bar.center().y - 10.), vec2(width, 20.));
+        painter.rect(
+            cap,
+            radius::FULL,
+            DARK.raised,
+            Stroke::new(1., DARK.border_strong),
+            StrokeKind::Inside,
+        );
+        painter.galley(cap.center() - key.size() / 2., key, DARK.strong);
+        painter.galley(
+            pos2(x - words.size().x, bar.center().y - words.size().y / 2.),
+            words,
+            DARK.text,
+        );
+        x = left - space::XL;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn rail_marks_meet_aa_in_both_states() {
+        for system in System::ROWS.into_iter().skip(1) {
+            for dimmed in [false, true] {
+                let (_, fill, ink) = rail_mark_colors(system, dimmed);
+                assert!(
+                    crate::theme::contrast(ink, fill) >= 4.5,
+                    "{system:?}, dimmed={dimmed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn catalogue_keys_are_unique_and_systems_are_in_label_order() {
+        let entries = System::ROWS.map(System::info);
+        assert_eq!(entries[0].label, "All Games");
+        assert_eq!(entries.last().unwrap().label, "Unidentified");
+        assert!(
+            entries[1..entries.len() - 1]
+                .windows(2)
+                .all(|pair| pair[0].label.to_ascii_lowercase() < pair[1].label.to_ascii_lowercase())
+        );
+        assert_eq!(
+            entries
+                .iter()
+                .map(|row| row.key)
+                .collect::<HashSet<_>>()
+                .len(),
+            entries.len()
+        );
+        for system in System::ROWS {
+            assert_eq!(System::from_key(system.info().key), Some(system));
+        }
+    }
+}

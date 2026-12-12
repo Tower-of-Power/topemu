@@ -1,0 +1,114 @@
+# spec: docs/specs/md/psg.md#tone-channels
+# test: T2 period 0 timing on all tones, live changes into and out of period 0 at four phases,
+# and rate-3 noise driven by tone 2 at period 0
+id t2-period-zero
+chip psg
+reset
+run 32
+write 0x90
+run 8
+write 0xB0
+run 8
+write 0xD0
+run 8
+# all three tones period 0 (reset value), loud
+run 256
+# tone 0: 0 -> 0x3FF -> 0 with slip 0
+write 0x8F
+run 8
+write 0x3F
+run 8
+run 300
+write 0x80
+run 8
+write 0x00
+run 8
+run 128
+# tone 0: 0 -> 0x3FF -> 0 with slip 1
+run 1
+write 0x8F
+run 8
+write 0x3F
+run 8
+run 300
+write 0x80
+run 8
+write 0x00
+run 8
+run 128
+# tone 0: 0 -> 0x3FF -> 0 with slip 2
+run 2
+write 0x8F
+run 8
+write 0x3F
+run 8
+run 300
+write 0x80
+run 8
+write 0x00
+run 8
+run 128
+# tone 0: 0 -> 0x3FF -> 0 with slip 3
+run 3
+write 0x8F
+run 8
+write 0x3F
+run 8
+run 300
+write 0x80
+run 8
+write 0x00
+run 8
+run 128
+# tone 1: 2 -> 0 -> 1 with slip 0
+write 0xA2
+run 8
+run 96
+write 0xA0
+run 8
+run 96
+write 0xA1
+run 8
+run 96
+# tone 1: 2 -> 0 -> 1 with slip 1
+run 1
+write 0xA2
+run 8
+run 96
+write 0xA0
+run 8
+run 96
+write 0xA1
+run 8
+run 96
+# tone 1: 2 -> 0 -> 1 with slip 2
+run 2
+write 0xA2
+run 8
+run 96
+write 0xA0
+run 8
+run 96
+write 0xA1
+run 8
+run 96
+# tone 1: 2 -> 0 -> 1 with slip 3
+run 3
+write 0xA2
+run 8
+run 96
+write 0xA0
+run 8
+run 96
+write 0xA1
+run 8
+run 96
+# noise: rate 3 periodic and white with tone 2 at period 0
+write 0xF0
+run 8
+write 0xE3
+run 8
+run 1024
+write 0xE7
+run 8
+run 2048

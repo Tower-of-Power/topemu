@@ -1,0 +1,2401 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Starting a file. Everything that can refuse it, from reading the file to
+//! importing its save, is checked here before the running game is touched,
+//! so a refusal leaves that game running as it was (Q93).
+use std::{
+    fmt::Write as _,
+    fs,
+    io::{self, Read},
+    num::NonZeroU64,
+    path::Path,
+};
+
+use top_content::{Family, FamilyError, FamilyProvenance, FamilyResolution, Source};
+use top_host_api::OptionSet;
+use top_runtime::{
+    Clock, Runtime, RuntimeOptions,
+    config::Config,
+    content::{
+        CARTRIDGE_SYSTEM, CartridgeLaunch, LinkedBootError, PBC_LABEL, cartridge_system,
+        family_key, family_label, seat_label,
+    },
+};
+use top_session::{
+    DebugSession, Format, MdSettings, PbcLaunch, Provenance, SmsBatterySave, SmsBoard,
+    SmsBoardChoice, SmsSaveKey, SmsSession, SmsSettings, describe_board, short_board,
+};
+use top_ui::shell::BoardSource;
+
+use crate::{
+    GameRuntime, game_key,
+    load_error::{self, Problem},
+    native, settings,
+};
+
+pub(crate) mod ngcd;
+pub(crate) mod xband;
+
+/// A file that did not start: why, and the game's key once it is known,
+/// so its settings can offer a cartridge board.
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub source: Box<Source>,
+    pub key: Option<String>,
+    pub choose_system: bool,
+    pub disc_choice: Option<Box<ngcd::Choice>>,
+    pub problem: Problem,
+}
+
+impl Refusal {
+    fn new(source: &Source, key: Option<String>, problem: Problem) -> Self {
+        Self {
+            source: Box::new(source.clone()),
+            key,
+            choose_system: false,
+            disc_choice: None,
+            problem,
+        }
+    }
+}
+
+pub(crate) struct BoardStatus {
+    pub short: String,
+    pub full: String,
+    pub source: BoardSource,
+    pub sms_profile: Option<top_session::SmsBoard>,
+}
+
+pub(crate) const fn board_source(provenance: Provenance) -> BoardSource {
+    match provenance {
+        Provenance::PlainLinear => BoardSource::Linear,
+        Provenance::HeaderDefault(_) => BoardSource::Header,
+        Provenance::Unverified(_) => BoardSource::Unverified,
+        Provenance::SaveDisabled => BoardSource::SaveDisabled,
+        Provenance::Exception => BoardSource::Exception,
+        Provenance::Revision => BoardSource::Revision,
+        Provenance::Explicit => BoardSource::Explicit,
+    }
+}
+
+/// Filesystem companion lookup captured by the cartridge loading worker.
+pub(crate) struct Discovery {
+    pub mdplus: Option<std::path::PathBuf>,
+    pub cd: Result<Option<std::path::PathBuf>, String>,
+}
+
+/// Shared no-disc preflight, used by desktop and headless.
+pub(crate) fn no_disc_media(
+    config: Option<&Config>,
+    default_bios: Option<&Path>,
+    explicit_bios: Option<&Path>,
+    region: Option<top_session::CdRegion>,
+    strict: bool,
+) -> io::Result<top_runtime::mdcd::NoDiscMedia> {
+    let mut settings =
+        config.map_or_else(MdSettings::default, |config| crate::settings(config, ""));
+    if let Some(region) = region {
+        settings.set_cd_region(region);
+    }
+    settings
+        .cd_region()
+        .ok_or_else(|| io::Error::other("The selected machine region has no Mega CD BIOS slot."))?;
+    let path = match explicit_bios {
+        Some(path) => path.to_owned(),
+        None => crate::bios::MdFirmware::resolve(config, Path::new(""), default_bios, &settings)
+            .cd_path(&settings)?,
+    };
+    top_runtime::mdcd::NoDiscMedia::prepare(&settings, &path, strict)
+}
+
+pub(crate) fn stage_no_disc(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    region: Option<top_session::CdRegion>,
+    resolved_bios: Option<&Path>,
+) -> io::Result<Staged> {
+    let media = no_disc_media(
+        Some(config),
+        Some(&folders.default_bios()),
+        resolved_bios,
+        region,
+        false,
+    )
+    .map_err(|error| {
+        io::Error::other(if error.to_string().contains("Settings → BIOS") {
+            error.to_string()
+        } else {
+            format!("{error} Choose a Mega CD BIOS in Settings → BIOS.")
+        })
+    })?;
+    let key = format!(
+        "mega-cd-{}",
+        top_runtime::mdcd::cd_region_key(media.region())
+    );
+    let files = crate::folders::GameFiles {
+        save: folders
+            .path(top_ui::settings::DataFolder::Saves, config)
+            .join(media.region().bram_filename()),
+        slots: std::array::from_fn(|i| {
+            folders
+                .path(top_ui::settings::DataFolder::States, config)
+                .join(format!("{key}-nodisc.slot{}.state", i + 1))
+        }),
+        notice: None,
+    };
+    top_runtime::mdcd::NoDiscMedia::check_bram(&files.save).map_err(|error| {
+        io::Error::other(format!(
+            "Mega CD backup RAM at {} could not be loaded: {error}",
+            files.save.display()
+        ))
+    })?;
+    Ok(Staged {
+        trace: crate::load_trace::Trace::start(),
+        discovery: None,
+        mdplus_off: None,
+        mdplus: None,
+        patch_title: None,
+        source: Source::file(Path::new("Mega CD")),
+        key,
+        files,
+        board: BoardStatus {
+            short: "Mega CD".into(),
+            full: media.status(),
+            source: BoardSource::Explicit,
+            sms_profile: None,
+        },
+        svp_cartridge_boot: false,
+        family: Family::MegaDrive,
+        launch: Launch::MegaCd(Box::new(media)),
+        save_enabled: false,
+        bytes: Vec::new(),
+    })
+}
+
+pub(crate) fn disc_launch_path(path: &Path) -> bool {
+    if path.extension().is_some_and(|ext| {
+        ["cue", "iso", "chd", "m3u"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    }) {
+        return true;
+    }
+    if !path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+    {
+        return false;
+    }
+    let Some(cue) = top_runtime::companion_cue(path).ok().flatten() else {
+        return false;
+    };
+    // Data-track CUEs are game discs, even with an MD header at $100.
+    if let Ok(text) = fs::read_to_string(cue) {
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            if words
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("TRACK"))
+            {
+                let _ = words.next();
+                if words
+                    .next()
+                    .is_some_and(|w| w.to_ascii_uppercase().starts_with("MODE"))
+                {
+                    return true;
+                }
+                break;
+            }
+        }
+    }
+    let mut prefix = Vec::new();
+    let read = fs::File::open(path)
+        .and_then(|file| file.take(512).read_to_end(&mut prefix))
+        .is_ok();
+    read && ([0, 0x10]
+        .iter()
+        .any(|&offset| prefix.get(offset..offset + 14) == Some(b"SEGADISCSYSTEM"))
+        || prefix.get(0x100..0x104) != Some(b"SEGA"))
+}
+
+fn stage_disc_boot(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    prepared: Option<top_content::ResidentDisc>,
+    trace: &crate::load_trace::Trace,
+) -> io::Result<Staged> {
+    let mut staged = stage_no_disc(config, folders, None, None)?;
+    let Launch::MegaCd(media) = staged.launch else {
+        unreachable!()
+    };
+    let media = media.with_prepared_discs(
+        &source.path,
+        &top_content::ImportOptions::new(),
+        &ngcd::stream_options(folders, config),
+        prepared,
+    )?;
+    staged.trace = trace.clone();
+    let session = media.session(None)?;
+    let id = session.mounted_media();
+    staged.key = format!(
+        "mega-cd-{:032x}",
+        u128::from_be_bytes(id.machine_fingerprint)
+    );
+    staged.files.slots = std::array::from_fn(|i| {
+        folders
+            .path(top_ui::settings::DataFolder::States, config)
+            .join(format!("{}.slot{}.state", staged.key, i + 1))
+    });
+    staged.source = source.clone();
+    staged.board.full = media.status();
+    staged.launch = Launch::MegaCd(Box::new(media));
+    Ok(staged)
+}
+
+/// A file checked and ready to start.
+pub(crate) struct Staged {
+    pub trace: crate::load_trace::Trace,
+    pub discovery: Option<Discovery>,
+    pub mdplus_off: Option<String>,
+    pub mdplus: Option<(
+        std::sync::Arc<top_runtime::megasd::MegaSdMedia>,
+        top_session::MegaSdFirmware,
+    )>,
+    pub patch_title: Option<String>,
+    pub source: Source,
+    pub key: String,
+    pub files: crate::folders::GameFiles,
+    pub board: BoardStatus,
+    pub svp_cartridge_boot: bool,
+    pub family: Family,
+    launch: Launch,
+    save_enabled: bool,
+    bytes: Vec<u8>,
+}
+
+enum Launch {
+    MegaCd(Box<top_runtime::mdcd::NoDiscMedia>),
+    Ngcd(Box<ngcd::Media>),
+    Md(Box<MdLaunch>),
+    Sms(SmsLaunch),
+    Linked(Box<LinkedLaunch>),
+    Pbc(Box<PbcStart>),
+}
+
+struct LinkedLaunch {
+    seats: [top_session::GgPairBoard<'static>; 2],
+    saves: std::path::PathBuf,
+}
+
+pub(crate) struct GgInsert {
+    pub source: Source,
+    pub patch: Option<(String, std::sync::Arc<Vec<u8>>)>,
+}
+
+impl GgInsert {
+    pub fn title(&self) -> String {
+        self.patch
+            .as_ref()
+            .map_or_else(|| self.source.title(), |(title, _)| title.clone())
+    }
+}
+
+impl LinkedLaunch {
+    fn clone(&self) -> Self {
+        Self {
+            seats: self.seats.each_ref().map(|seat| top_session::GgPairBoard {
+                payload: seat.payload.clone(),
+                wiring: seat.wiring,
+                save: None,
+                bios: seat.bios.clone(),
+                enhanced_psg: seat.enhanced_psg,
+            }),
+            saves: self.saves.clone(),
+        }
+    }
+
+    fn boot(self) -> io::Result<top_runtime::LinkedGgSession> {
+        top_runtime::content::boot_gg_pair(self.seats, &self.saves)
+    }
+}
+
+pub(crate) struct MdLaunch {
+    bram_dir: std::path::PathBuf,
+    pub firmware: crate::bios::MdFirmware,
+    pub settings: top_session::MdSettings,
+    pub symbols: Sidecars,
+    xband: Option<xband::Game>,
+}
+
+#[derive(Default)]
+pub(crate) struct Sidecars {
+    symbols: top_session::Symbols,
+    pub diagnostics: Vec<String>,
+}
+
+impl Sidecars {
+    pub fn discover(rom: &Path) -> Self {
+        let mut imports = Self::default();
+        for ext in ["sym", "map", "elf"] {
+            let path = rom.with_extension(ext);
+            if !matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
+                imports.load(&path);
+            }
+        }
+        imports
+    }
+
+    pub fn load(&mut self, path: &Path) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let read = || {
+            if !fs::metadata(path)?.is_file() {
+                return Err(io::Error::other("expected a regular file"));
+            }
+            fs::read(path)
+        };
+        let result = read().map_err(|e| format!("{name}: {e}")).and_then(|data| {
+            if path.extension().is_some_and(|ext| ext == "elf") {
+                self.symbols.add_elf(&name, &data)
+            } else {
+                let text =
+                    std::str::from_utf8(&data).map_err(|_| format!("{name}: invalid UTF-8"))?;
+                self.symbols.add_map(&name, text)?;
+                Ok(Vec::new())
+            }
+        });
+        match result {
+            Ok(warnings) => self.diagnostics.extend(warnings),
+            Err(reason) => self
+                .diagnostics
+                .push(format!("symbols not loaded: {reason}")),
+        }
+    }
+
+    pub fn symbols(&self) -> &top_session::Symbols {
+        &self.symbols
+    }
+
+    pub fn install(self, session: &mut top_session::DebugSession) {
+        *session.symbols() = self.symbols;
+    }
+}
+
+struct SmsLaunch {
+    settings: SmsSettings,
+    bios: Option<top_session::SmsBios>,
+    save: Option<(SmsSaveKey, usize)>,
+}
+
+pub(crate) fn system_choice<'a>(config: &'a Config, key: &str) -> Option<&'a str> {
+    config
+        .game_options
+        .get(key)?
+        .get(CARTRIDGE_SYSTEM)
+        .map(String::as_str)
+}
+
+pub(crate) fn resolve(
+    source: &Source,
+    bytes: &[u8],
+    config: &Config,
+    key: &str,
+) -> Result<CartridgeLaunch, FamilyError> {
+    cartridge_system(
+        source.game_path(),
+        bytes,
+        bytes.len() as u64,
+        system_choice(config, key),
+    )
+}
+
+pub(crate) fn pbc_option<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
+    config
+        .game_options
+        .get(key)
+        .and_then(|options| options.get(name))
+        .or_else(|| config.options.get(name))
+        .map(String::as_str)
+}
+
+#[derive(Clone)]
+pub(crate) struct PbcStart {
+    launch: PbcLaunch,
+    settings: MdSettings,
+    board: SmsBoardChoice,
+}
+
+impl PbcStart {
+    pub(crate) fn new(config: &Config, key: &str) -> io::Result<Self> {
+        if crate::pairing::saved(config, key).is_some_and(|choice| choice != "off") {
+            return Err(io::Error::other(
+                "Detach the CD before using the Power Base Converter.",
+            ));
+        }
+        let option = |name| pbc_option(config, key, name);
+        Ok(Self {
+            launch: PbcLaunch::resolve(
+                option(PbcLaunch::HOST),
+                option(PbcLaunch::SLOT),
+                option(PbcLaunch::PAD),
+            )
+            .map_err(io::Error::other)?,
+            settings: settings(config, key),
+            board: sms_board_choice(config, key),
+        })
+    }
+
+    pub(crate) fn load(&self, bytes: Vec<u8>, save: Option<&[u8]>) -> io::Result<DebugSession> {
+        let mut session = self
+            .launch
+            .load(
+                &self.settings,
+                bytes.into_boxed_slice(),
+                self.board,
+                NonZeroU64::MIN,
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        if let Some(save) = save {
+            session
+                .import_save(save)
+                .map_err(|_| io::Error::other("The battery save does not fit this cartridge."))?;
+        }
+        Ok(session)
+    }
+
+    pub(crate) fn status(&self) -> String {
+        let region = if self.settings.value("md_region") == Some("pal") {
+            "PAL"
+        } else {
+            "NTSC"
+        };
+        let slot = self.launch.slot_label();
+        format!(
+            "{PBC_LABEL} ({}, {region}, {slot}). {}.",
+            self.launch.host_label(),
+            PbcLaunch::PICTURE_TIMING
+        )
+    }
+
+    pub(crate) fn card(&self) -> bool {
+        self.launch.is_card()
+    }
+}
+
+pub(crate) fn read(source: &Source) -> io::Result<(Vec<u8>, Source)> {
+    source.read_library_payload()
+}
+
+fn enhanced_psg(config: &Config, key: &str) -> bool {
+    use top_host_api::{ENHANCED_PSG_KEY, EnhancedPsgOverride};
+
+    let global =
+        EnhancedPsgOverride::from_key(config.options.get(ENHANCED_PSG_KEY).map(String::as_str));
+    let game = config
+        .game_options
+        .get(key)
+        .and_then(|options| options.get(ENHANCED_PSG_KEY))
+        .is_some_and(|value| value == "on");
+    global.resolve(game)
+}
+
+pub(crate) fn sms_settings(
+    family: Family,
+    config: &Config,
+    key: &str,
+    payload: &[u8],
+) -> SmsSettings {
+    let board = match family {
+        Family::MasterSystem => SmsBoard::for_sms_cartridge_with_tv(
+            payload,
+            system_choice(config, key),
+            settings(config, key).value("md_region") == Some("pal"),
+        ),
+        Family::GameGear => SmsBoard::GameGear3155378Ntsc,
+        Family::Sg1000 | Family::Sc3000 => {
+            SmsBoard::for_sg_cartridge(family == Family::Sc3000, system_choice(config, key))
+        }
+        Family::MegaDrive | Family::S32x | Family::NeoGeoCd => {
+            unreachable!("only Z80 cartridge systems")
+        }
+    };
+    let option = |name| {
+        config
+            .game_options
+            .get(key)
+            .and_then(|options| options.get(name))
+            .or_else(|| config.options.get(name))
+            .map(String::as_str)
+    };
+    let mut settings = SmsSettings::new(board)
+        .with_enhanced_psg(!board.is_discrete_ti() && enhanced_psg(config, key))
+        .with_overscan(option(top_session::SMS_APERTURE_KEY) == Some("overscan"))
+        .with_swap_eyes(option(top_session::SMS_SWAP_EYES_KEY) == Some("on"))
+        .with_glasses(option(top_session::SMS_GLASSES_KEY) == Some("on"))
+        .with_3d(option(top_session::SMS_3D_KEY).unwrap_or(top_session::SMS_3D_DEFAULT))
+        .with_anaglyph_colour(option(top_session::SMS_ANAGLYPH_COLOUR_KEY).unwrap_or("colour"))
+        .with_cartridge_board(sms_board_choice(config, key));
+    for (port, name) in (0..).zip(top_session::SMS_PORT_KEYS) {
+        if let Some(device) = option(name) {
+            settings = settings.with_device(port, device);
+        }
+    }
+    settings
+}
+
+pub(crate) fn sms_board_choice(config: &Config, key: &str) -> SmsBoardChoice {
+    config
+        .game_boards
+        .get(key)
+        .map_or_else(SmsBoardChoice::default, |value| {
+            SmsBoardChoice::from_key(value)
+        })
+}
+
+pub(crate) fn load_sms(
+    settings: SmsSettings,
+    bytes: Vec<u8>,
+    battery: Option<SmsBatterySave<'_>>,
+    bios: Option<top_session::SmsBios>,
+) -> io::Result<SmsSession> {
+    settings
+        .load_with_firmware(
+            bytes.into_boxed_slice(),
+            None,
+            battery,
+            bios,
+            NonZeroU64::MIN,
+        )
+        .map_err(|_| io::Error::other("Could not start this cartridge."))
+}
+
+fn read_save(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn system_status(resolution: FamilyResolution) -> BoardStatus {
+    let short = family_label(resolution.family);
+    if resolution.conflicting_hints && resolution.provenance == FamilyProvenance::Explicit {
+        return BoardStatus {
+            short: short.into(),
+            full: format!(
+                "You chose {short}, but this file looks like it is for another system. Choose Auto if it does not start."
+            ),
+            source: BoardSource::Explicit,
+            sms_profile: None,
+        };
+    }
+    let (source, evidence) = match resolution.provenance {
+        FamilyProvenance::Explicit => (BoardSource::Explicit, "You chose this system."),
+        FamilyProvenance::Header => (BoardSource::Header, "Identified by the cartridge header."),
+        FamilyProvenance::Extension => (BoardSource::Header, "Identified by the file extension."),
+        FamilyProvenance::BoardProfile => (
+            BoardSource::Exception,
+            "Identified by the cartridge board profile.",
+        ),
+        FamilyProvenance::Vectors => (
+            BoardSource::Header,
+            "Identified from the start of the program.",
+        ),
+        FamilyProvenance::Declaration => (BoardSource::Explicit, "Set by the launcher."),
+    };
+    BoardStatus {
+        short: short.into(),
+        full: format!("{short}. {evidence}"),
+        sms_profile: None,
+        source,
+    }
+}
+
+/// Check `rom` all the way to a built session with its save on disk. To
+/// reopen the running game, write that game's save first: this reads the
+/// save that the new start will use.
+#[cfg(test)]
+pub(crate) fn stage(config: &Config, root: &Path, rom: &Path) -> Result<Staged, Refusal> {
+    stage_game(
+        config,
+        &crate::folders::Folders::legacy(root.to_owned()),
+        &Source::file(rom),
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn stage_game(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    fallback: Option<(&str, &crate::folders::GameFiles)>,
+) -> Result<Staged, Refusal> {
+    stage_game_traced(
+        config,
+        folders,
+        source,
+        fallback,
+        &crate::load_trace::Trace::default(),
+    )
+}
+
+pub(crate) fn stage_game_traced(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    fallback: Option<(&str, &crate::folders::GameFiles)>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    if source.member.is_none() && disc_launch_path(source.game_path()) {
+        return stage_disc(config, folders, source, trace);
+    }
+    let read_span = trace.step("file_read_unpack");
+    let (bytes, source) = read(source).map_err(|error| Refusal {
+        source: Box::new(source.clone()),
+        key: None,
+        choose_system: false,
+        disc_choice: None,
+        problem: load_error::unreadable(&error),
+    })?;
+    drop(read_span);
+    let mut staged = stage_bytes_traced(config, folders, source, bytes, fallback, trace)?;
+    staged.trace = trace.clone();
+    Ok(staged)
+}
+
+fn stage_disc(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    use top_content::{DiscFamily, DiscIdentification};
+    // Legacy Sega playlists and direct BIN opens keep their existing entry points.
+    if !ngcd::disc_extension(&source.path) {
+        return stage_selected_disc(config, folders, source, None, DiscFamily::Sega, trace);
+    }
+    let refuse = |error: String| Refusal {
+        source: Box::new(source.clone()),
+        key: None,
+        choose_system: false,
+        disc_choice: None,
+        problem: Problem::new(error, "Disc import"),
+    };
+    let path = fs::canonicalize(&source.path).map_err(|error| refuse(error.to_string()))?;
+    let probe = ngcd::probe(
+        &path,
+        &top_content::ImportOptions::new(),
+        &ngcd::stream_options(folders, config),
+    )
+    .map_err(|error| refuse(error.to_string()))?;
+    let family = probe.evidence.identification.select(None);
+    let choice = ngcd::Choice { path, probe };
+    if let Some(family) = family {
+        return stage_selected_disc(config, folders, source, Some(choice), family, trace);
+    }
+    let summary = match choice.probe.evidence.identification {
+        DiscIdentification::Ambiguous { .. } => {
+            "This disc contains both Sega and Neo Geo CD boot signatures."
+        }
+        DiscIdentification::AudioOnly => "This audio disc has no console boot signature.",
+        _ => "This disc has no recognized console boot signature.",
+    };
+    let detail = ngcd::disc_details(&choice.probe.evidence);
+    Err(Refusal {
+        source: Box::new(source.clone()),
+        key: None,
+        choose_system: false,
+        disc_choice: Some(Box::new(choice)),
+        problem: Problem::new(summary, detail),
+    })
+}
+
+pub(crate) fn stage_selected_disc(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    imported: Option<ngcd::Choice>,
+    family: top_content::DiscFamily,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    match family {
+        top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::Sega => {
+            let prepared = imported.map(|choice| choice.probe.disc);
+            stage_disc_boot(config, folders, source, prepared, trace).map_err(|error| Refusal {
+                source: Box::new(source.clone()),
+                key: None,
+                choose_system: false,
+                disc_choice: None,
+                problem: Problem::new(error.to_string(), "Mega CD disc boot preflight"),
+            })
+        }
+    }
+}
+
+fn report_conflicting_hints(resolution: FamilyResolution) {
+    if resolution.conflicting_hints && resolution.provenance == FamilyProvenance::Header {
+        crate::diagnostic_log::stderr!(
+            "top: Auto selected {} from the matching extension and header. Both Mega Drive and TMR SEGA headers were found.",
+            family_label(resolution.family),
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn stage_bytes(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: Source,
+    bytes: Vec<u8>,
+    fallback: Option<(&str, &crate::folders::GameFiles)>,
+) -> Result<Staged, Refusal> {
+    stage_bytes_traced(
+        config,
+        folders,
+        source,
+        bytes,
+        fallback,
+        &crate::load_trace::Trace::default(),
+    )
+}
+
+pub(crate) fn stage_bytes_traced(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: Source,
+    bytes: Vec<u8>,
+    fallback: Option<(&str, &crate::folders::GameFiles)>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    let rom = &source.path;
+    let refuse = |key: Option<&String>, problem| Refusal::new(&source, key.cloned(), problem);
+    let span = trace.step("sha256");
+    let key = game_key(&bytes);
+    drop(span);
+    let span = trace.step("system_resolution");
+    let resolution = resolve(&source, &bytes, config, &key).map_err(|error| Refusal {
+        choose_system: matches!(
+            error,
+            FamilyError::Ambiguous { .. }
+                | FamilyError::Foreign(top_content::Foreign::NotCartridge)
+        ),
+        ..refuse(Some(&key), load_error::family_problem(error))
+    })?;
+    drop(span);
+    let span = trace.step("settings_and_save_paths");
+    if resolution.pbc {
+        return stage_pbc(config, folders, source, key, bytes);
+    }
+    let resolution = resolution.payload;
+    report_conflicting_hints(resolution);
+    if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {
+        return stage_sms(config, folders, source, key, bytes, resolution, true);
+    }
+    let settings = crate::family_settings(config, &key, resolution.family);
+    // A running fallback can still flush to the legacy save during hold().
+    // Retry its migration only after that runtime releases the files.
+    let files = match fallback {
+        Some((running, files)) if running == key => files.clone(),
+        _ => folders
+            .game(config, &key, Some(&source.title()))
+            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?,
+    };
+    drop(span);
+    let span = trace.step("board_profile");
+    // The loader's own selection, so the board shown is the one in use.
+    let mut board = md_board_status(&settings, &bytes, &files.save)
+        .map_err(|problem| refuse(Some(&key), problem))?;
+    if resolution.provenance == FamilyProvenance::Explicit {
+        let system = system_status(resolution);
+        board.full.push(' ');
+        board.full.push_str(&system.full);
+    }
+    drop(span);
+    let span = trace.step("sram_read");
+    let save_enabled = board.source != BoardSource::SaveDisabled;
+    let on_disk = save_enabled
+        .then(|| read_save(&files.save))
+        .transpose()
+        .map_err(|error| refuse(Some(&key), load_error::from_start(&error, &files.save)))?
+        .flatten();
+    drop(span);
+    let span = trace.step("firmware_scan");
+    // The same build the runtime makes, so its refusal arrives now.
+    let firmware = crate::bios::MdFirmware::resolve(
+        Some(config),
+        rom,
+        Some(&folders.default_bios()),
+        &settings,
+    );
+    drop(span);
+    let span = trace.step("core_preflight");
+    let svp_cartridge_boot = if resolution.family == Family::S32x {
+        preflight_mars(&settings, &bytes, &firmware, on_disk.as_deref())
+            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
+        board.short = "32X".into();
+        board.full = "32X cartridge adapter".into();
+        false
+    } else {
+        native(&settings, &bytes, &firmware, on_disk.as_deref())
+            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, &files.save)))?
+            .using_svp_cartridge_boot()
+    };
+    drop(span);
+    let span = trace.step("symbol_sidecars");
+    let symbols = Sidecars::discover(rom);
+    drop(span);
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board,
+        svp_cartridge_boot,
+        family: resolution.family,
+        launch: Launch::Md(Box::new(MdLaunch {
+            firmware,
+            bram_dir: folders.path(top_ui::settings::DataFolder::Saves, config),
+            settings,
+            symbols,
+            xband: None,
+        })),
+        save_enabled,
+        bytes,
+    })
+}
+
+fn md_board_status(
+    settings: &MdSettings,
+    bytes: &[u8],
+    save: &Path,
+) -> Result<BoardStatus, Problem> {
+    settings
+        .board_in_use(bytes, Format::Auto)
+        .map(|board| BoardStatus {
+            short: short_board(&board),
+            full: describe_board(&board),
+            source: board_source(board.provenance),
+            sms_profile: None,
+        })
+        .map_err(|error| load_error::refused(error, save))
+}
+
+// Keep the full adapter machine out of the scan/open caller's stack frame.
+fn preflight_mars(
+    settings: &MdSettings,
+    bytes: &[u8],
+    firmware: &crate::bios::MdFirmware,
+    save: Option<&[u8]>,
+) -> io::Result<()> {
+    mars_session(settings, bytes, firmware, save).map(drop)
+}
+
+pub(crate) fn mars_session(
+    settings: &MdSettings,
+    bytes: &[u8],
+    firmware: &crate::bios::MdFirmware,
+    save: Option<&[u8]>,
+) -> io::Result<top_session::NativeSession<top_session::S32x>> {
+    let bios = top_runtime::firmware::mars_bios(&firmware.mars)?;
+    settings
+        .load_s32x(
+            bytes,
+            Format::Auto,
+            firmware.tmss(settings)?,
+            bios,
+            NonZeroU64::MIN,
+            save,
+        )
+        .map_err(|e| io::Error::other(format!("32X cartridge launch failed: {e:?}")))
+}
+
+fn stage_pbc(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+) -> Result<Staged, Refusal> {
+    let refuse = |error: &io::Error, path: &Path| Refusal {
+        source: Box::new(source.clone()),
+        key: Some(key.clone()),
+        choose_system: false,
+        disc_choice: None,
+        problem: Problem::new(error.to_string(), path.display().to_string()),
+    };
+    let pbc = PbcStart::new(config, &key).map_err(|error| refuse(&error, &source.path))?;
+    let session = pbc
+        .load(bytes.clone(), None)
+        .map_err(|error| refuse(&error, &source.path))?;
+    let stem = format!("pbc-{key}");
+    let save_name = session.battery_save_filename();
+    let save_enabled = save_name.is_some();
+    let files = crate::folders::GameFiles {
+        save: folders
+            .path(top_ui::settings::DataFolder::Saves, config)
+            .join(save_name.unwrap_or_else(|| format!("{stem}.srm"))),
+        slots: std::array::from_fn(|i| {
+            folders
+                .path(top_ui::settings::DataFolder::States, config)
+                .join(format!("{stem}.slot{}.state", i + 1))
+        }),
+        notice: None,
+    };
+    if let Some(battery) = session.battery_ram() {
+        let disk = read_save(&files.save).map_err(|error| refuse(&error, &files.save))?;
+        if let Some(disk) = disk.filter(|disk| disk.len() != battery.bytes.len()) {
+            return Err(Refusal {
+                problem: load_error::battery_size(&files.save, disk.len(), battery.bytes.len()),
+                ..refuse(&io::Error::other("Battery save size mismatch"), &files.save)
+            });
+        }
+    }
+    folders
+        .game(config, &key, Some(&source.title()))
+        .map_err(|error| refuse(&error, &source.path))?;
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        board: BoardStatus {
+            short: PBC_LABEL.into(),
+            full: pbc.status(),
+            source: BoardSource::Converter,
+            sms_profile: None,
+        },
+        source,
+        key,
+        files,
+        svp_cartridge_boot: false,
+        family: Family::MegaDrive,
+        launch: Launch::Pbc(Box::new(pbc)),
+        save_enabled,
+        bytes,
+    })
+}
+
+fn stage_sms(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: FamilyResolution,
+    standalone: bool,
+) -> Result<Staged, Refusal> {
+    let refuse = |problem| Refusal {
+        source: Box::new(source.clone()),
+        key: Some(key.clone()),
+        choose_system: false,
+        disc_choice: None,
+        problem,
+    };
+    let rom = &source.path;
+    let sms = sms_settings(resolution.family, config, &key, &bytes);
+    let bios = crate::bios::sms_firmware(sms.board(), config, Some(&folders.default_bios()))
+        .map_err(|error| {
+            refuse(Problem::new(
+                format!("Could not load the BIOS file. {error}"),
+                error.to_string(),
+            ))
+        })?;
+    let session = load_sms(sms.clone(), bytes.clone(), None, bios.clone())
+        .map_err(|error| refuse(load_error::from_start(&error, rom)))?;
+    let family = resolution.family;
+    let stem = format!("{}-{key}", family_key(family));
+    let save_name = session.battery_save_filename();
+    let save_enabled = save_name.is_some();
+    let board_warning = config
+        .game_boards
+        .get(&key)
+        .filter(|value| SmsBoardChoice::parse_key(value).is_none())
+        .map(|value| format!("Unknown cartridge board {value:?}. Using Auto."));
+    let bios_warning = bios
+        .as_ref()
+        .filter(|bios| bios.revision().is_none())
+        .map(top_session::SmsBios::notice);
+    let notice = match (board_warning, bios_warning) {
+        (Some(board), Some(bios)) => Some(format!("{board} {bios}")),
+        (board, bios) => board.or(bios),
+    };
+    let files = crate::folders::GameFiles {
+        save: folders
+            .path(top_ui::settings::DataFolder::Saves, config)
+            .join(save_name.unwrap_or_else(|| format!("{stem}.srm"))),
+        slots: std::array::from_fn(|i| {
+            folders
+                .path(top_ui::settings::DataFolder::States, config)
+                .join(format!("{stem}.slot{}.state", i + 1))
+        }),
+        notice,
+    };
+    let save = session
+        .battery_ram()
+        .map(|battery| (battery.key, session.persisted_save().len()));
+    if let Some((_, expected)) = save.filter(|_| standalone) {
+        let disk = read_save(&files.save)
+            .map_err(|error| refuse(load_error::from_start(&error, &files.save)))?;
+        if let Some(disk) = disk.filter(|disk| disk.len() != expected) {
+            return Err(refuse(load_error::battery_size(
+                &files.save,
+                disk.len(),
+                expected,
+            )));
+        }
+    }
+    // Reserve the shared preferences name after the cartridge and save checks.
+    folders
+        .game(config, &key, Some(&source.title()))
+        .map_err(|error| refuse(load_error::from_start(&error, rom)))?;
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board: {
+            let mut board = system_status(resolution);
+            board.sms_profile = Some(sms.board());
+            if let Some(identity) = session.session_identity().discrete
+                && let Some(notice) = sms.discrete_cartridge_notice(identity.payload)
+            {
+                board.full.push(' ');
+                board.full.push_str(&notice);
+            }
+            board
+        },
+        family,
+        svp_cartridge_boot: false,
+        launch: Launch::Sms(SmsLaunch {
+            settings: sms,
+            bios,
+            save,
+        }),
+        save_enabled,
+        bytes,
+    })
+}
+
+fn stage_gg_seat(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    insert: &GgInsert,
+    seat: top_session::GgSeat,
+) -> Result<Staged, Refusal> {
+    let (bytes, source) = match &insert.patch {
+        Some((_, bytes)) => (bytes.as_ref().clone(), insert.source.clone()),
+        None => read(&insert.source).map_err(|error| {
+            seat_refusal(
+                seat,
+                Refusal {
+                    source: Box::new(insert.source.clone()),
+                    key: None,
+                    choose_system: false,
+                    disc_choice: None,
+                    problem: load_error::unreadable(&error),
+                },
+            )
+        })?,
+    };
+    let key = game_key(&bytes);
+    let resolve_error = |problem| {
+        seat_refusal(
+            seat,
+            Refusal {
+                source: Box::new(source.clone()),
+                key: Some(key.clone()),
+                choose_system: false,
+                disc_choice: None,
+                problem,
+            },
+        )
+    };
+    let launch = resolve(&source, &bytes, config, &key)
+        .map_err(|error| resolve_error(load_error::family_problem(error)))?;
+    if launch.pbc || launch.payload.family != Family::GameGear {
+        return Err(resolve_error(Problem::new(
+            "Choose a native Game Gear cartridge.",
+            format!(
+                "The cartridge resolves to {}.",
+                family_label(launch.payload.family)
+            ),
+        )));
+    }
+    let mut staged = stage_sms(config, folders, source, key, bytes, launch.payload, false)
+        .map_err(|refusal| seat_refusal(seat, refusal))?;
+    staged.patch_title = insert.patch.as_ref().map(|(title, _)| title.clone());
+    Ok(staged)
+}
+
+fn seat_refusal(seat: top_session::GgSeat, mut refusal: Refusal) -> Refusal {
+    refusal.problem.summary = format!(
+        "{} could not start. {}",
+        seat_label(seat),
+        refusal.problem.summary
+    );
+    refusal
+}
+
+/// Resolve both inserts and check the actual battery slots before holding the
+/// running game. The core thread repeats the reads after any pending writes.
+pub(crate) fn stage_gg_pair(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    a: &GgInsert,
+    b: Option<&Source>,
+) -> Result<Staged, Refusal> {
+    use top_session::GgSeat;
+    let mut a = stage_gg_seat(config, folders, a, GgSeat::A)?;
+    let b = b
+        .map(|source| {
+            stage_gg_seat(
+                config,
+                folders,
+                &GgInsert {
+                    source: source.clone(),
+                    patch: None,
+                },
+                GgSeat::B,
+            )
+        })
+        .transpose()?;
+    let linked = LinkedLaunch {
+        seats: [a.gg_board(), b.as_ref().unwrap_or(&a).gg_board()],
+        saves: folders.path(top_ui::settings::DataFolder::Saves, config),
+    };
+    let pair = linked
+        .clone()
+        .boot()
+        .map_err(|error| a.link_refusal(&error))?;
+    let mut stem = String::from("gg-link-");
+    for byte in pair.content_hash() {
+        write!(stem, "{byte:02x}").expect("writing to a string");
+    }
+    a.files.slots = std::array::from_fn(|i| {
+        folders
+            .path(top_ui::settings::DataFolder::States, config)
+            .join(format!("{stem}.slot{}.state", i + 1))
+    });
+    if a.patch_title.is_none() {
+        a.bytes.clear();
+    }
+    a.save_enabled = false;
+    a.launch = Launch::Linked(Box::new(linked));
+    Ok(a)
+}
+
+fn diagnostic_sms_bios(bios: &top_session::SmsBios) -> crate::diagnostic_log::Firmware {
+    crate::diagnostic_log::Firmware::sha256(
+        bios.revision().unwrap_or("Unrecognized Sega 8-bit BIOS"),
+        &bios.sha256(),
+    )
+}
+
+impl Staged {
+    pub fn diagnostic_media(
+        &self,
+        attached: Option<&top_runtime::mdcd::MdCdMedia>,
+    ) -> crate::diagnostic_log::Media {
+        use crate::diagnostic_log::{Disc, Firmware, Media};
+        use top_host_api::OptionSet as _;
+
+        let mut info = Media {
+            system: family_label(self.family),
+            ..Media::default()
+        };
+        match &self.launch {
+            Launch::Md(md) => {
+                info.region = md.settings.cd_region().map(|region| format!("{region:?}"));
+                if md.settings.value(top_session::TMSS_KEY) == Some("on") {
+                    info.firmware.push(
+                        md.firmware
+                            .tmss
+                            .as_ref()
+                            .map_or_else(crate::bios::diagnostic_open_tmss, |path| {
+                                Firmware::File("TMSS boot ROM", path.clone())
+                            }),
+                    );
+                }
+                if self.family == Family::S32x {
+                    for (name, image) in [
+                        "32X 68000 BIOS",
+                        "32X master SH-2 BIOS",
+                        "32X slave SH-2 BIOS",
+                    ]
+                    .into_iter()
+                    .zip(&md.firmware.mars)
+                    {
+                        if let Some(path) = image {
+                            info.firmware.push(Firmware::File(name, path.clone()));
+                        }
+                    }
+                }
+                if self.board.short.contains("SVP")
+                    && let Some(path) = &md.firmware.svp
+                {
+                    info.firmware
+                        .push(Firmware::File("SVP internal ROM", path.clone()));
+                }
+                if let Some(attached) = attached {
+                    info.system = "Mega Drive + Mega CD";
+                    info.firmware.push(Firmware::sha256(
+                        &attached.bios_name,
+                        &attached.bios_identity().sha256,
+                    ));
+                    info.discs.push(Disc::from_toc(attached.toc()));
+                }
+                if let Some((media, firmware)) = &self.mdplus {
+                    info.discs.push(Disc::from_toc(media.pack.toc()));
+                    info.firmware.push(Firmware::Known(
+                        format!("MegaSD {firmware:?}"),
+                        "Emulated firmware selection".into(),
+                    ));
+                }
+            }
+            Launch::MegaCd(media) => {
+                info.system = "Mega CD";
+                info.is_disc_boot = true;
+                info.region = Some(format!("{:?}", media.region()));
+                info.firmware
+                    .push(Firmware::sha256(&media.name, &media.bios_identity().sha256));
+                info.discs
+                    .extend(media.diagnostic_discs().iter().map(Disc::from_toc));
+            }
+            Launch::Ngcd(media) => return media.diagnostic_media(),
+            Launch::Sms(sms) => {
+                info.region = Some(sms.settings.board().label().into());
+                info.firmware
+                    .extend(sms.bios.iter().map(diagnostic_sms_bios));
+            }
+            Launch::Linked(linked) => {
+                info.region = Some("Game Gear link".into());
+                info.firmware.extend(
+                    linked
+                        .seats
+                        .iter()
+                        .filter_map(|s| s.bios.as_ref())
+                        .map(diagnostic_sms_bios),
+                );
+            }
+            Launch::Pbc(pbc) => {
+                info.system = top_content::PBC_LABEL;
+                info.region = pbc.settings.cd_region().map(|region| format!("{region:?}"));
+            }
+        }
+        info
+    }
+
+    pub fn ngcd_titles(&self) -> Option<&[String]> {
+        if let Launch::Ngcd(media) = &self.launch {
+            Some(&media.titles)
+        } else {
+            None
+        }
+    }
+
+    pub fn no_disc(&self) -> Option<&top_runtime::mdcd::NoDiscMedia> {
+        self.mega_cd().filter(|media| !media.has_discs())
+    }
+
+    pub fn mega_cd(&self) -> Option<&top_runtime::mdcd::NoDiscMedia> {
+        if let Launch::MegaCd(media) = &self.launch {
+            Some(media)
+        } else {
+            None
+        }
+    }
+
+    /// Resolve filesystem companions on the loading worker too. Imported media
+    /// still goes through its existing validation and cancellation path.
+    pub fn discover(&mut self) {
+        if self.mega_cd().is_some()
+            || self.ngcd_titles().is_some()
+            || self.family != Family::MegaDrive
+            || self.is_pbc()
+            || self.is_xband()
+            || self.source.member.is_some()
+        {
+            return;
+        }
+        let path = &self.source.path;
+        let cd = top_runtime::companion_cue(path).map_err(|error| error.to_string());
+        let mdplus = cd
+            .as_ref()
+            .ok()
+            .and_then(|cue| cue.as_ref())
+            .filter(|cue| top_runtime::megasd::audio_only_candidate(cue))
+            .cloned();
+        self.discovery = Some(Discovery { mdplus, cd });
+    }
+
+    /// SHA-1 of the primary cartridge bytes the session starts with.
+    pub fn rom_sha1(&self) -> String {
+        let bytes = match &self.launch {
+            Launch::Linked(linked) => &*linked.seats[0].payload,
+            _ => self.bytes.as_slice(),
+        };
+        crate::games_index::rom_sha1(bytes)
+    }
+
+    /// Keep a patched cartridge available to Tools while the session is running.
+    pub fn take_patch_bytes(&mut self) -> Option<std::sync::Arc<Vec<u8>>> {
+        self.patch_title
+            .as_ref()
+            .map(|_| std::sync::Arc::new(std::mem::take(&mut self.bytes)))
+    }
+
+    pub fn is_linked(&self) -> bool {
+        matches!(self.launch, Launch::Linked(_))
+    }
+
+    fn gg_board(&self) -> top_session::GgPairBoard<'static> {
+        let Launch::Sms(sms) = &self.launch else {
+            unreachable!("resolved GG seat")
+        };
+        top_session::GgPairBoard {
+            payload: self.bytes.clone().into_boxed_slice(),
+            wiring: Some(sms.settings.cartridge_board(self.bytes.len() as u64).board),
+            save: None,
+            bios: sms.bios.clone(),
+            enhanced_psg: sms.settings.enhanced_psg(),
+        }
+    }
+
+    pub fn is_pbc(&self) -> bool {
+        matches!(self.launch, Launch::Pbc(_))
+    }
+
+    pub fn md(&self) -> Option<&MdLaunch> {
+        match &self.launch {
+            Launch::Md(md) => Some(md),
+            Launch::MegaCd(_)
+            | Launch::Ngcd(_)
+            | Launch::Sms(_)
+            | Launch::Pbc(_)
+            | Launch::Linked(_) => None,
+        }
+    }
+
+    pub fn enhanced_psg(&self) -> Option<bool> {
+        match &self.launch {
+            Launch::MegaCd(_)
+            | Launch::Ngcd(_)
+            | Launch::Md(_)
+            | Launch::Pbc(_)
+            | Launch::Linked(_) => None,
+            Launch::Sms(sms) => {
+                (!sms.settings.board().is_discrete_ti()).then(|| sms.settings.enhanced_psg())
+            }
+        }
+    }
+
+    /// Start the runtime, paused. The session is built again on the core
+    /// thread from the save the runtime reads. The file can change after
+    /// `stage` read it, so this can still refuse: the caller keeps the
+    /// running game until it has the new one (reference 341).
+    pub(crate) fn spawn(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+    ) -> Result<GameRuntime, Refusal> {
+        self.spawn_with_media(clock, options, None)
+    }
+
+    pub fn spawn_with_media(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        media: Option<std::sync::Arc<top_runtime::mdcd::MdCdMedia>>,
+    ) -> Result<GameRuntime, Refusal> {
+        let save_path = self.save_enabled.then(|| self.files.save.clone());
+        if let Some(path) = &save_path {
+            fs::create_dir_all(path.parent().expect("save has a folder"))
+                .map_err(|error| self.refusal(&error))?;
+        }
+        if let Launch::MegaCd(media) = &self.launch {
+            return self.spawn_no_disc(clock, options, media.as_ref().clone());
+        }
+        if let Launch::Ngcd(media) = &self.launch {
+            let directory = self.files.save.parent().expect("memory card folder");
+            return media
+                .spawn(clock, directory, options)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Linked(linked) = &self.launch {
+            fs::create_dir_all(&linked.saves).map_err(|error| self.refusal(&error))?;
+            let owned = linked.as_ref().clone();
+            return Runtime::spawn_with(clock, None, options, move |_| owned.boot())
+                .map(GameRuntime::new)
+                .map_err(|error| self.link_refusal(&error));
+        }
+        let bytes = self.bytes.clone();
+        if let Launch::Sms(sms) = &self.launch {
+            let settings = sms.settings.clone();
+            let battery = sms.save;
+            let bios = sms.bios.clone();
+            return Runtime::spawn_with(clock, save_path, options, move |save| {
+                let battery = if let Some(((key, expected), bytes)) = battery.zip(save) {
+                    if bytes.len() != expected {
+                        return Err(io::Error::other(
+                            "The battery save does not fit this cartridge.",
+                        ));
+                    }
+                    Some(SmsBatterySave { key, bytes })
+                } else {
+                    None
+                };
+                load_sms(settings, bytes, battery, bios)
+            })
+            .map(GameRuntime::new)
+            .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Pbc(pbc) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "Detach the CD before using the Power Base Converter.",
+                )));
+            }
+            let pbc = pbc.clone();
+            return Runtime::spawn_with(clock, save_path, options, move |save| {
+                pbc.load(bytes, save)
+            })
+            .map(GameRuntime::new)
+            .map_err(|error| self.refusal(&error));
+        }
+        let md = self.md().expect("staged Mega Drive");
+        if let Some(game) = &md.xband {
+            return self.spawn_xband(clock, options, game);
+        }
+        let settings = md.settings.clone();
+        let firmware = md.firmware.clone();
+        if self.family == Family::S32x {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other("32X CD is unavailable.")));
+            }
+            return Runtime::spawn_with(clock, save_path, options, move |save| {
+                mars_session(&settings, &bytes, &firmware, save)
+            })
+            .map(GameRuntime::new)
+            .map_err(|error| self.refusal(&error));
+        }
+        if let Some((media, identity)) = &self.mdplus {
+            return self.spawn_megasd(clock, options, save_path, bytes, media.clone(), *identity);
+        }
+        if let Some(media) = media {
+            return self.spawn_cd(clock, options, save_path, bytes, media);
+        }
+        let symbols = md.symbols.symbols.clone();
+        Runtime::spawn_with(clock, save_path, options, move |save| {
+            let mut session = native(&settings, &bytes, &firmware, save)?;
+            *session.symbols() = symbols;
+            Ok(session)
+        })
+        .map(GameRuntime::new)
+        .map_err(|error| self.refusal(&error))
+    }
+
+    fn spawn_cd(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        save_path: Option<std::path::PathBuf>,
+        bytes: Vec<u8>,
+        media: std::sync::Arc<top_runtime::mdcd::MdCdMedia>,
+    ) -> Result<GameRuntime, Refusal> {
+        let md = self.md().expect("staged Mega Drive");
+        let settings = md.settings.clone();
+        let firmware = md.firmware.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let bram_path = md.bram_dir.join(media.region().bram_filename());
+        fs::create_dir_all(bram_path.parent().expect("BRAM folder"))
+            .map_err(|error| self.refusal(&error))?;
+        let runtime = Runtime::spawn_with_bram(
+            clock,
+            save_path,
+            Some(bram_path),
+            options,
+            move |save, bram| {
+                let mut session = media.session(top_runtime::mdcd::CartridgeLaunch {
+                    settings: &settings,
+                    rom: &bytes,
+                    format: Format::Auto,
+                    tmss: firmware.tmss(&settings)?,
+                    svp_path: firmware.svp.as_deref(),
+                    save,
+                    instance: std::num::NonZeroU64::MIN,
+                })?;
+                if let Some(bram) = bram {
+                    session
+                        .load_initial_cd_bram(bram)
+                        .map_err(|e| io::Error::other(format!("Invalid backup RAM: {e:?}")))?;
+                }
+                let _ = send.send(session.mounted_media());
+                Ok(session)
+            },
+        )
+        .map_err(|error| self.refusal(&error))?;
+        let mut game = GameRuntime::new(runtime);
+        game.media = Some(receive.recv().map_err(|error| {
+            self.refusal(&io::Error::other(format!(
+                "Disc session did not report its mounted identity: {error}"
+            )))
+        })?);
+        Ok(game)
+    }
+
+    fn spawn_no_disc(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        media: top_runtime::mdcd::NoDiscMedia,
+    ) -> Result<GameRuntime, Refusal> {
+        fs::create_dir_all(self.files.save.parent().expect("BRAM folder"))
+            .map_err(|e| self.refusal(&e))?;
+        Runtime::spawn_with_bram(
+            clock,
+            None,
+            Some(self.files.save.clone()),
+            options,
+            move |_, bram| media.session(bram),
+        )
+        .map(GameRuntime::new)
+        .map_err(|e| self.refusal(&e))
+    }
+
+    fn spawn_megasd(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        save_path: Option<std::path::PathBuf>,
+        bytes: Vec<u8>,
+        media: std::sync::Arc<top_runtime::megasd::MegaSdMedia>,
+        identity: top_session::MegaSdFirmware,
+    ) -> Result<GameRuntime, Refusal> {
+        let md = self.md().expect("staged MegaSD cartridge");
+        let settings = md.settings.clone();
+        let firmware = md.firmware.clone();
+        let symbols = md.symbols.symbols.clone();
+        Runtime::spawn_with(clock, save_path, options, move |save| {
+            let session = media
+                .session(
+                    top_runtime::mdcd::CartridgeLaunch {
+                        settings: &settings,
+                        rom: &bytes,
+                        format: Format::Auto,
+                        tmss: firmware.tmss(&settings)?,
+                        svp_path: None,
+                        save,
+                        instance: std::num::NonZeroU64::MIN,
+                    },
+                    identity,
+                )
+                .map_err(|error| io::Error::other(load_error::Refused(error)))?;
+            crate::diagnostic_log::stderr!("top: {}", top_runtime::megasd::HACK);
+            let mut session = session;
+            *session.symbols() = symbols;
+            Ok(session)
+        })
+        .map(GameRuntime::new)
+        .map_err(|error| self.refusal(&error))
+    }
+
+    fn link_refusal(&self, error: &io::Error) -> Refusal {
+        let problem = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<LinkedBootError>())
+            .map_or_else(
+                || Problem::new("Could not start the linked Game Gears.", error.to_string()),
+                |error| Problem::new(error.to_string(), error.detail()),
+            );
+        Refusal {
+            source: Box::new(self.source.clone()),
+            key: Some(self.key.clone()),
+            choose_system: false,
+            disc_choice: None,
+            problem,
+        }
+    }
+
+    pub(crate) fn refusal(&self, error: &io::Error) -> Refusal {
+        Refusal {
+            source: Box::new(self.source.clone()),
+            key: Some(self.key.clone()),
+            choose_system: false,
+            disc_choice: None,
+            problem: load_error::from_start(error, &self.files.save),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../crates/top-probe/tests/support/elf.rs"]
+mod elf_fixture;
+
+#[cfg(test)]
+#[path = "../tests/support/s32x.rs"]
+pub(crate) mod mars_fixture;
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::load_error::tests::synthetic_cartridge;
+    use std::path::PathBuf;
+    use top_runtime::{Command, MonotonicClock, Reply};
+
+    pub(crate) struct Scratch(pub PathBuf);
+
+    impl Scratch {
+        pub(crate) fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("top-app-launch-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A cartridge whose header declares 8 KiB of SRAM on the odd lane.
+    pub(crate) fn with_sram(mut cart: Vec<u8>, title: u8) -> Vec<u8> {
+        cart[0x150] = title;
+        cart[0x1b0..0x1bc].copy_from_slice(&[
+            b'R', b'A', 0xf8, 0x20, 0x00, 0x20, 0x00, 0x01, 0x00, 0x20, 0x3f, 0xff,
+        ]);
+        cart
+    }
+
+    pub(crate) fn command(game: &mut GameRuntime, command: Command) -> Reply {
+        let tag = game.send(command).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut events = Vec::new();
+        loop {
+            game.drain(&mut events);
+            for event in events.drain(..) {
+                if let top_runtime::Event::Command { tag: t, result } = event
+                    && t == tag
+                {
+                    return result.unwrap();
+                }
+            }
+            assert!(std::time::Instant::now() < deadline, "no reply");
+            std::thread::yield_now();
+        }
+    }
+
+    pub(crate) fn state(game: &mut GameRuntime) -> Vec<u8> {
+        let Reply::State(bytes) = command(
+            game,
+            Command::Save {
+                label: "test".into(),
+            },
+        ) else {
+            panic!("no state");
+        };
+        bytes
+    }
+
+    #[test]
+    fn library_launches_32x_with_configured_firmware() {
+        let scratch = Scratch::new("mars-library");
+        mars_fixture::install(&scratch.0);
+        let path = scratch.0.join("fixture.32x");
+        fs::rename(scratch.0.join("fixture.md"), &path).unwrap();
+        let scan = crate::library::scan(
+            std::slice::from_ref(&scratch.0),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        let game = scan.games.iter().find(|g| g.source.path == path).unwrap();
+        assert_eq!(game.family, Some(Family::S32x));
+        let mut config = Config::default();
+        config.bios.insert(
+            "folder".into(),
+            toml::Value::String(scratch.0.display().to_string()),
+        );
+        let bios = crate::bios::Settings::new(&config, scratch.0.clone());
+        for key in ["32x_68000", "32x_master", "32x_slave"] {
+            let row = bios.page.rows.iter().find(|row| row.key == key).unwrap();
+            assert!(row.status.contains("Test image"), "{}", row.status);
+        }
+        let staged = stage(&config, &scratch.0, &game.source.path).unwrap();
+        assert_eq!(staged.board.short, "32X");
+        let running = staged
+            .spawn(MonotonicClock::default(), RuntimeOptions::default())
+            .unwrap();
+        running.runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn sg_sc_launch_and_basic_choices_follow_the_payload_across_reopen() {
+        use std::io::Write as _;
+        use top_core::cartridge::sms::{Board, SgWiring};
+        use top_runtime::config::ConfigFile;
+
+        let scratch = Scratch::new("sg-sc-payload");
+        let folders = crate::folders::Folders::legacy(scratch.0.join("data"));
+        let prefs = scratch.0.join("config.toml");
+        let mut config = ConfigFile::open(prefs.clone()).unwrap();
+        let mut bytes = vec![0; 0x8000];
+        bytes[0] = 0x76; // HALT
+        let key = game_key(&bytes);
+        let mut sc = Source::file(scratch.0.join("keyboard.sc"));
+        for (ext, family, board) in [
+            ("sg", Family::Sg1000, SmsBoard::Sg1000Ntsc),
+            ("sg1000", Family::Sg1000, SmsBoard::Sg1000Ntsc),
+            ("sc", Family::Sc3000, SmsBoard::Sc3000Ntsc),
+            ("sc3000", Family::Sc3000, SmsBoard::Sc3000Ntsc),
+        ] {
+            let path = sc.path.with_extension(ext);
+            fs::write(&path, &bytes).unwrap();
+            let staged = stage_game(&config.settings, &folders, &Source::file(path), None).unwrap();
+            assert_eq!(staged.family, family);
+            assert_eq!(staged.key, key);
+            assert_eq!(staged.board.sms_profile, Some(board));
+            assert!(!staged.save_enabled);
+        }
+        let archive = Source::file(scratch.0.join("pack.zip"));
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive.path).unwrap());
+        zip.start_file(
+            "folder/Keyboard.sc",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(&bytes).unwrap();
+        zip.finish().unwrap();
+        let renamed = sc.path.with_file_name("renamed.sc");
+        fs::rename(&sc.path, &renamed).unwrap();
+        sc.path = renamed;
+        config
+            .settings
+            .game_options
+            .entry(key.clone())
+            .or_default()
+            .insert(
+                top_runtime::content::CARTRIDGE_SYSTEM.into(),
+                SmsBoard::Sc3000Pal.key().into(),
+            );
+        for (choice, wiring) in [
+            ("sc-basic-ii-a", SgWiring::BasicIIA),
+            ("sc-basic-ii-b", SgWiring::BasicIIB),
+            ("sc-basic-iii-a", SgWiring::BasicIIIA),
+            ("sc-basic-iii-b", SgWiring::BasicIIIB),
+        ] {
+            config
+                .settings
+                .game_boards
+                .insert(key.clone(), choice.into());
+            config.save().unwrap();
+            let reopened = ConfigFile::open(prefs.clone()).unwrap();
+            for source in [&sc, &archive] {
+                let staged = stage_game(&reopened.settings, &folders, source, None).unwrap();
+                assert_eq!(staged.key, key);
+                assert!(staged.board.full.contains(Board::sg(wiring).label()));
+                assert!(staged.board.full.contains("You chose this board."));
+                assert_eq!(staged.board.sms_profile, Some(SmsBoard::Sc3000Pal));
+                assert!(!staged.save_enabled);
+                assert!(!staged.files.save.exists());
+            }
+        }
+        config.settings.game_boards.remove(&key);
+        config.save().unwrap();
+        let reopened = ConfigFile::open(prefs).unwrap();
+        let staged = stage_game(&reopened.settings, &folders, &archive, None).unwrap();
+        assert!(staged.board.full.contains("SG/SC linear"));
+        assert!(
+            staged
+                .board
+                .full
+                .contains("ROM addressable through 32768 of 32768 bytes.")
+        );
+    }
+
+    #[test]
+    fn sidecar_errors_allow_boot_and_report_the_file() {
+        let scratch = Scratch::new("symbol-errors");
+        let cart = scratch.0.join("game.bin");
+        fs::write(&cart, synthetic_cartridge()).unwrap();
+        let boot = || {
+            let staged = stage(&Config::default(), &scratch.0, &cart).unwrap();
+            let running = staged
+                .spawn(MonotonicClock::default(), RuntimeOptions::default())
+                .unwrap();
+            running.runtime.shutdown().unwrap();
+            staged
+        };
+        assert!(boot().md().unwrap().symbols.diagnostics.is_empty());
+        for ext in ["sym", "map", "elf"] {
+            let path = cart.with_extension(ext);
+            let check = || {
+                let staged = boot();
+                let messages = &staged.md().unwrap().symbols.diagnostics;
+                assert_eq!(messages.len(), 1);
+                assert!(
+                    messages[0].starts_with(&format!("symbols not loaded: game.{ext}:")),
+                    "{messages:?}"
+                );
+            };
+            for data in [b"unknown dialect".as_slice(), b"m68k 100", &[0xff]] {
+                fs::write(&path, data).unwrap();
+                check();
+            }
+            fs::remove_file(&path).unwrap();
+            fs::create_dir(&path).unwrap();
+            check();
+            fs::remove_dir(&path).unwrap();
+        }
+    }
+
+    #[test]
+    fn sidecar_maps_and_elf_merge_in_the_running_session() {
+        let scratch = Scratch::new("symbol-merge");
+        let cart = scratch.0.join("game.bin");
+        fs::write(&cart, synthetic_cartridge()).unwrap();
+        fs::write(cart.with_extension("sym"), "m68k 200 first").unwrap();
+        fs::write(cart.with_extension("map"), "m68k 200 alias\nm68k 208 entry").unwrap();
+        fs::write(
+            cart.with_extension("elf"),
+            super::elf_fixture::executable(true),
+        )
+        .unwrap();
+        let staged = stage(&Config::default(), &scratch.0, &cart).unwrap();
+        assert!(staged.md().unwrap().symbols.diagnostics[0].contains("conflicts with game.map:2"));
+        let mut game = staged
+            .spawn(MonotonicClock::default(), RuntimeOptions::default())
+            .unwrap();
+        let Reply::EventSymbols(symbols) = command(&mut game, Command::CaptureEvents(Some(1)))
+        else {
+            panic!("missing symbols")
+        };
+        let (cpu, address) = symbols.lookup("alias").unwrap();
+        assert_eq!(address, 0x200);
+        assert_eq!(symbols.resolve(cpu, address), Some(("first", 0)));
+        assert_eq!(symbols.lookup("entry"), Some((cpu, 0x208)));
+        assert_eq!(symbols.lookup("inner"), Some((cpu, 0x204)));
+        game.runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn bios_svp_cartridge_uses_an_override_then_the_sidecar_then_cartridge_boot() {
+        let scratch = Scratch::new("svp-optional");
+        let cart = scratch.0.join("game.bin");
+        let mut rom = synthetic_cartridge();
+        rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+        fs::write(&cart, &rom).unwrap();
+        let mut config = Config::default();
+
+        let staged = stage(&config, &scratch.0, &cart).unwrap();
+        assert_eq!(staged.board.source, BoardSource::Header);
+        assert!(staged.svp_cartridge_boot);
+        let _runtime = staged
+            .spawn(MonotonicClock::default(), RuntimeOptions::default())
+            .unwrap();
+
+        let irom = cart.with_file_name("svp.bin");
+        fs::write(&irom, [0; 2048]).unwrap();
+        assert!(
+            !stage(&config, &scratch.0, &cart)
+                .unwrap()
+                .svp_cartridge_boot
+        );
+        fs::write(irom, []).unwrap();
+        assert!(stage(&config, &scratch.0, &cart).is_err());
+
+        let picked = scratch.0.join("override.irom");
+        fs::write(&picked, [1; 2048]).unwrap();
+        config
+            .bios
+            .insert("svp".into(), picked.to_str().unwrap().into());
+        let staged = stage(&config, &scratch.0, &cart).unwrap();
+        assert!(!staged.svp_cartridge_boot);
+        assert_eq!(
+            staged.md().unwrap().firmware.svp.as_deref(),
+            Some(picked.as_path())
+        );
+    }
+
+    #[test]
+    fn sms_settings_swap_eyes_inherits_and_preserves_existing_options() {
+        let mut config = Config::default();
+        config
+            .options
+            .insert(top_session::SMS_GLASSES_KEY.into(), "on".into());
+        config
+            .options
+            .insert(top_session::SMS_3D_KEY.into(), "left".into());
+        config.options.insert(
+            top_session::SMS_ANAGLYPH_COLOUR_KEY.into(),
+            "half-colour".into(),
+        );
+        let resolve = |config: &Config| sms_settings(Family::MasterSystem, config, "cart", &[]);
+        let old = resolve(&config);
+        assert_eq!(old.value(top_session::SMS_SWAP_EYES_KEY), Some("off"));
+        assert_eq!(old.value(top_session::SMS_3D_KEY), Some("left"));
+        assert_eq!(old.value(top_session::SMS_GLASSES_KEY), Some("on"));
+        assert_eq!(
+            old.value(top_session::SMS_ANAGLYPH_COLOUR_KEY),
+            Some("half-colour")
+        );
+        config
+            .options
+            .insert(top_session::SMS_SWAP_EYES_KEY.into(), "on".into());
+        assert_eq!(
+            resolve(&config).value(top_session::SMS_SWAP_EYES_KEY),
+            Some("on")
+        );
+        config
+            .game_options
+            .entry("cart".into())
+            .or_default()
+            .insert(top_session::SMS_SWAP_EYES_KEY.into(), "off".into());
+        assert_eq!(
+            resolve(&config).value(top_session::SMS_SWAP_EYES_KEY),
+            Some("off")
+        );
+        config
+            .game_options
+            .get_mut("cart")
+            .unwrap()
+            .remove(top_session::SMS_SWAP_EYES_KEY);
+        assert_eq!(
+            resolve(&config).value(top_session::SMS_SWAP_EYES_KEY),
+            Some("on")
+        );
+    }
+
+    #[test]
+    fn sms_pal_profile_selection_reuses_the_md_video_standard() {
+        let mut bytes = vec![0; 0x2000];
+        bytes[0x1ff0..0x1ff8].copy_from_slice(b"TMR SEGA");
+        bytes[0x1fff] = 0x4a;
+        let mut config = Config::default();
+        let select = |config: &Config, family| sms_settings(family, config, "cart", &bytes).board();
+        assert_eq!(
+            select(&config, Family::MasterSystem),
+            SmsBoard::Sms2ExportNtsc
+        );
+
+        config.options.insert("md_region".into(), "pal".into());
+        assert_eq!(
+            select(&config, Family::MasterSystem),
+            SmsBoard::Sms2ExportPal
+        );
+        assert_eq!(
+            select(&config, Family::GameGear),
+            SmsBoard::GameGear3155378Ntsc
+        );
+        config
+            .game_options
+            .entry("cart".into())
+            .or_default()
+            .insert("md_region".into(), "ntsc".into());
+        assert_eq!(
+            select(&config, Family::MasterSystem),
+            SmsBoard::Sms2ExportNtsc
+        );
+        for board in [SmsBoard::Sms1ExportPal, SmsBoard::Sms2ExportPal] {
+            config
+                .game_options
+                .entry("cart".into())
+                .or_default()
+                .insert(CARTRIDGE_SYSTEM.into(), board.key().into());
+            assert_eq!(select(&config, Family::MasterSystem), board);
+        }
+    }
+
+    #[test]
+    fn enhanced_psg_override_keeps_the_saved_payload_choice() {
+        use top_host_api::ENHANCED_PSG_KEY;
+
+        let mut config = Config::default();
+        let key = crate::game_key(b"game");
+        let other = crate::game_key(b"another game");
+        assert!(!enhanced_psg(&config, &key));
+        config
+            .game_options
+            .entry(key.clone())
+            .or_default()
+            .insert(ENHANCED_PSG_KEY.into(), "on".into());
+        for (global, first, second) in [
+            ("game", true, false),
+            ("off", false, false),
+            ("on", true, true),
+            ("game", true, false),
+        ] {
+            config
+                .options
+                .insert(ENHANCED_PSG_KEY.into(), global.into());
+            assert_eq!(enhanced_psg(&config, &key), first);
+            assert_eq!(enhanced_psg(&config, &other), second);
+            assert_eq!(config.game_options[&key][ENHANCED_PSG_KEY], "on");
+        }
+    }
+
+    #[test]
+    fn sms_board_override_uses_full_payload_key_and_distinct_save_file() {
+        let scratch = Scratch::new("sms-board");
+        let cart = scratch.0.join("game.sms");
+        let bytes = vec![0; 0x8000];
+        fs::write(&cart, &bytes).unwrap();
+        let folders = crate::folders::Folders::legacy(scratch.0.join("data"));
+        let source = Source::file(&cart);
+        let mut config = Config::default();
+
+        let auto = stage_game(&config, &folders, &source, None).unwrap();
+        assert!(!auto.save_enabled);
+
+        config
+            .game_boards
+            .insert(game_key(&bytes), "sms-codemasters-sram".into());
+        let forced = stage_game(&config, &folders, &source, None).unwrap();
+        assert!(forced.save_enabled);
+        assert!(
+            forced
+                .files
+                .save
+                .ends_with(format!("sms-{}-codemasters-8k.srm", forced.key))
+        );
+
+        let mut changed = bytes;
+        changed.push(0x5a);
+        fs::write(cart, changed).unwrap();
+        let other_payload = stage_game(&config, &folders, &source, None).unwrap();
+        assert!(!other_payload.save_enabled);
+    }
+
+    #[test]
+    fn archive_rom_uses_the_loose_game_identity_and_only_archive_sidecars() {
+        use std::io::Write as _;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let dir = Scratch::new("archive-identity");
+        let root = dir.0.join("data");
+        let loose = dir.0.join("Loose.md");
+        let archive_dir = dir.0.join("library");
+        fs::create_dir(&archive_dir).unwrap();
+        let archive = archive_dir.join("Collection.zip");
+        let mut rom = synthetic_cartridge();
+        rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+        fs::write(&loose, &rom).unwrap();
+        let mut writer = ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, bytes) in [
+            ("folder/Member.md", rom.as_slice()),
+            ("folder/Member.sym", b"unreadable symbol map".as_slice()),
+            ("folder/svp.bin", &[0; 2048]),
+        ] {
+            writer
+                .start_file(
+                    name,
+                    SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+                )
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        // These are beside the loose ROM or named for a member. Only
+        // Collection.sym and svp.bin beside Collection.zip may be used.
+        fs::write(dir.0.join("svp.bin"), [0; 2048]).unwrap();
+        fs::write(archive_dir.join("Member.sym"), b"unreadable symbol map").unwrap();
+
+        let config = Config::default();
+        let folders = crate::folders::Folders::legacy(root);
+        let plain = stage_game(&config, &folders, &Source::file(&loose), None).unwrap();
+        let packed = stage_game(&config, &folders, &Source::file(&archive), None).unwrap();
+        assert_eq!(packed.source.game_path(), Path::new("Member.md"));
+        assert_eq!(packed.key, game_key(&rom));
+        assert_eq!(packed.key, plain.key);
+        assert_eq!(packed.files.save, plain.files.save);
+        assert_eq!(packed.files.slots, plain.files.slots);
+        assert!(packed.svp_cartridge_boot);
+        assert!(!plain.svp_cartridge_boot);
+        assert!(packed.md().unwrap().symbols.diagnostics.is_empty());
+
+        let symbols = archive.with_extension("sym");
+        fs::write(&symbols, "bad format").unwrap();
+        fs::write(archive_dir.join("svp.bin"), [0; 2048]).unwrap();
+        let packed = stage_game(&config, &folders, &packed.source, None).unwrap();
+        assert_eq!(
+            packed.md().unwrap().symbols.diagnostics,
+            ["symbols not loaded: Collection.sym:1: unknown CPU"]
+        );
+        assert!(!packed.svp_cartridge_boot);
+    }
+
+    #[test]
+    fn disabled_saves_leave_an_existing_save_for_a_future_override() {
+        let scratch = Scratch::new("disabled-save");
+        let cart = scratch.0.join("game.bin");
+        let mut rom = synthetic_cartridge();
+        rom[0x1b0..0x1b2].copy_from_slice(b"FL");
+        fs::write(&cart, &rom).unwrap();
+        let mut config = Config::default();
+        let root = scratch.0.join("config");
+        let key = game_key(&rom);
+        let data = root.join("games").join(&key);
+        fs::create_dir_all(&data).unwrap();
+        let save = data.join("save.ram");
+        let save_bytes = [0x9a; 128];
+        fs::write(&save, save_bytes).unwrap();
+
+        let staged = stage(&config, &root, &cart).unwrap();
+        assert_eq!(staged.board.source, BoardSource::SaveDisabled);
+        let running = staged
+            .spawn(MonotonicClock::default(), RuntimeOptions::default())
+            .unwrap();
+        running.runtime.shutdown().unwrap();
+        assert_eq!(fs::read(&save).unwrap(), save_bytes);
+
+        config.game_boards.insert(key, "eeprom-sega-x24c01".into());
+        let staged = stage(&config, &root, &cart).unwrap();
+        assert_eq!(staged.board.source, BoardSource::Explicit);
+        assert_eq!(staged.board.short, "EEPROM");
+    }
+
+    /// The review's case (reference 341): a second cartridge with valid SRAM
+    /// metadata and a one-byte save. Its refusal must come before the
+    /// running game is touched, and leave that game as it was.
+    #[test]
+    fn a_refused_save_leaves_the_running_game_alone() {
+        let scratch = Scratch::new("save");
+        let root = scratch.0.join("config");
+        let config = Config::default();
+        let first = scratch.0.join("first.bin");
+        fs::write(&first, with_sram(synthetic_cartridge(), b'A')).unwrap();
+        let second = scratch.0.join("second.bin");
+        let second_rom = with_sram(synthetic_cartridge(), b'B');
+        fs::write(&second, &second_rom).unwrap();
+        let second_save = root.join("games").join(game_key(&second_rom));
+        fs::create_dir_all(&second_save).unwrap();
+        fs::write(second_save.join("save.ram"), [0]).unwrap();
+
+        let running = stage(&config, &root, &first).unwrap();
+        let mut game = running
+            .spawn(MonotonicClock::default(), RuntimeOptions::default())
+            .unwrap();
+        // A whole field, so the state has a settled cut to save.
+        command(&mut game, Command::RunField);
+        let before = state(&mut game);
+        let cut = game.runtime.status().cut;
+        let refusal = stage(&config, &root, &second)
+            .err()
+            .expect("a one-byte save is refused");
+        assert_eq!(refusal.problem.detail, "MdLoadError::Cartridge(SaveLength)");
+        assert_eq!(refusal.key, Some(game_key(&second_rom)));
+        // The first game still answers, in the same state.
+        assert_eq!(state(&mut game), before);
+        assert_eq!(game.runtime.status().cut, cut);
+        game.runtime.shutdown().unwrap();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod no_disc_tests {
+    use super::*;
+
+    pub(crate) fn stand_in() -> Vec<u8> {
+        let mut bytes = vec![0; top_core::CD_BIOS_LEN];
+        bytes[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+        bytes[0x70..0x72].copy_from_slice(&[0xff, 0xff]);
+        bytes[0x200..0x202].copy_from_slice(&[0x60, 0xfe]);
+        bytes
+    }
+
+    pub(crate) fn writing_stand_in() -> Vec<u8> {
+        let mut bytes = stand_in();
+        let mut words = Vec::new();
+        let mut write = |address: u32, value| {
+            words.extend([
+                0x33fc,
+                value,
+                u16::try_from(address >> 16).unwrap(),
+                u16::try_from(address & 0xffff).unwrap(),
+            ]);
+        };
+        for (address, value) in [
+            (0x02_0000, 7),
+            (0x02_0002, 0xfff0),
+            (0x02_0004, 0),
+            (0x02_0006, 0x80),
+        ] {
+            write(address, value);
+        }
+        // Authored Sub: MOVE.B #$5A,$FE0001; STOP #$2700.
+        for (index, word) in [0x13fc, 0x5a, 0x00fe, 1, 0x4e72, 0x2700]
+            .into_iter()
+            .enumerate()
+        {
+            write(0x02_0080 + 2 * u32::try_from(index).unwrap(), word);
+        }
+        words.extend([0x13fc, 1, 0x00a1, 0x2001, 0x60fe]); // Release Sub reset and bus request.
+        for (dst, word) in bytes[0x200..].as_chunks_mut::<2>().0.iter_mut().zip(words) {
+            dst.copy_from_slice(&word.to_be_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn disc_boot_refusals_keep_bios_bram_import_and_playlist_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let disc = dir.path().join("Game.cue");
+        let mut data = [0; 2048];
+        data[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        fs::write(dir.path().join("Game.bin"), data).unwrap();
+        fs::write(
+            &disc,
+            "FILE \"Game.bin\" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        let source = Source::file(&disc);
+        let mut config = Config::default();
+        let refusal = stage_game(&config, &folders, &source, None).err().unwrap();
+        assert!(refusal.problem.summary.contains("Settings → BIOS"));
+        let bios = dir.path().join("authored.bin");
+        crate::bios::set_path(&mut config, "mega_cd_usa", bios.to_str());
+        let refusal = stage_game(&config, &folders, &source, None).err().unwrap();
+        assert!(refusal.problem.summary.contains("Settings → BIOS"));
+        fs::write(&bios, stand_in()).unwrap();
+        let staged = stage_no_disc(&config, &folders, None, None).unwrap();
+        fs::create_dir_all(staged.files.save.parent().unwrap()).unwrap();
+        fs::write(&staged.files.save, [0; 7]).unwrap();
+        let refusal = stage_game(&config, &folders, &source, None).err().unwrap();
+        assert!(refusal.problem.summary.contains("backup RAM"));
+        assert!(!refusal.problem.summary.contains("Settings → BIOS"));
+        fs::remove_file(&staged.files.save).unwrap();
+        fs::write(&disc, "not a CUE").unwrap();
+        let refusal = stage_game(&config, &folders, &source, None).err().unwrap();
+        assert_eq!(refusal.problem.detail, "Disc import");
+        assert!(!refusal.problem.summary.contains("Settings → BIOS"));
+        let playlist = dir.path().join("Game.m3u");
+        fs::write(&playlist, "Game.cue\nGame.cue\n").unwrap();
+        let refusal = stage_game(&config, &folders, &Source::file(&playlist), None)
+            .err()
+            .unwrap();
+        assert!(
+            refusal
+                .problem
+                .summary
+                .contains("Duplicate disc playlist member")
+        );
+    }
+
+    #[test]
+    fn no_disc_preflight_status_region_names_and_wrong_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let bios = dir.path().join("authored.bin");
+        fs::write(&bios, stand_in()).unwrap();
+        let mut config = Config::default();
+        assert!(
+            no_disc_media(Some(&config), None, None, None, false)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("Choose Mega CD BIOS")
+        );
+        crate::bios::set_path(&mut config, crate::bios::FOLDER, dir.path().to_str());
+        assert_eq!(
+            no_disc_media(Some(&config), None, None, None, false)
+                .err()
+                .unwrap()
+                .to_string(),
+            "Choose Mega CD BIOS · USA in Settings → BIOS."
+        );
+        for (region, name) in [
+            (top_session::CdRegion::Usa, "usa"),
+            (top_session::CdRegion::Europe, "europe"),
+            (top_session::CdRegion::Japan, "japan"),
+        ] {
+            crate::bios::set_path(
+                &mut config,
+                top_runtime::firmware::Slot::for_cd(region).key(),
+                bios.to_str(),
+            );
+            let staged = stage_no_disc(&config, &folders, Some(region), None).unwrap();
+            assert_eq!(
+                staged.files.save,
+                dir.path().join(format!("Saves/mega-cd-{name}.brm"))
+            );
+            assert_eq!(
+                staged.files.slots[0],
+                dir.path()
+                    .join(format!("States/mega-cd-{name}-nodisc.slot1.state"))
+            );
+            let media = staged.no_disc().unwrap();
+            assert_eq!(media.region(), region);
+            assert!(media.status().contains("No disc · Unrecognized BIOS"));
+            assert!(
+                media
+                    .launch_line()
+                    .contains("Unknown, Candidate) profile=mcd-cd-boot-nonstrict-v12")
+            );
+            assert!(!staged.files.save.exists());
+        }
+        fs::create_dir(dir.path().join("Saves")).unwrap();
+        let bram = dir.path().join("Saves/mega-cd-usa.brm");
+        fs::write(&bram, [0; 7]).unwrap();
+        let error = stage_no_disc(&config, &folders, None, None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("is 7 bytes") && error.contains("8,192 bytes"));
+        assert_eq!(fs::read(bram).unwrap(), [0; 7]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn raw_bin_disc_routing_preserves_a_cartridge_with_an_msu_companion() {
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path().join("Game.bin");
+    fs::write(
+        bin.with_extension("cue"),
+        "FILE \"Game.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    let mut bytes = vec![0; 2352];
+    bytes[0x100..0x104].copy_from_slice(b"SEGA");
+    fs::write(&bin, &bytes).unwrap();
+    assert!(!disc_launch_path(&bin));
+    bytes[0x100..0x104].fill(0);
+    fs::write(&bin, &bytes).unwrap();
+    assert!(disc_launch_path(&bin));
+    assert!(disc_launch_path(&bin.with_extension("cue")));
+}
+
+#[cfg(test)]
+#[test]
+fn data_track_bins_route_to_disc_boot_despite_the_md_header() {
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path().join("Game.bin");
+    for (size, offset, mode) in [(2048, 0, "MODE1/2048"), (2352, 0x10, "MODE1/2352")] {
+        let mut bytes = vec![0; size];
+        bytes[offset..offset + 14].copy_from_slice(b"SEGADISCSYSTEM");
+        bytes[0x100..0x10f].copy_from_slice(b"SEGA MEGA DRIVE");
+        fs::write(&bin, &bytes).unwrap();
+        fs::write(
+            bin.with_extension("cue"),
+            format!("FILE \"Game.bin\" BINARY\n TRACK 01 {mode}\n INDEX 01 00:00:00\n"),
+        )
+        .unwrap();
+        assert!(disc_launch_path(&bin));
+        bytes[offset..offset + 14].fill(0);
+        fs::write(&bin, &bytes).unwrap();
+        assert!(disc_launch_path(&bin)); // CUE type alone settles it.
+    }
+}

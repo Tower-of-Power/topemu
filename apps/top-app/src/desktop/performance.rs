@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
+use top_content::Family;
+use top_runtime::{
+    Status,
+    performance::{Hooks, LiveFrame, Measurement, Stage, measure},
+};
+use top_ui::shell::performance::{PanelData, Row};
+
+#[derive(Clone, Copy)]
+enum System {
+    MegaDrive,
+    MegaCd,
+    Mars,
+    Sega8,
+    Pbc,
+    Ngcd,
+}
+
+impl System {
+    fn for_game(game: &super::Running) -> Self {
+        if game.is_pbc() {
+            Self::Pbc
+        } else {
+            match game.family {
+                Family::MegaDrive if game.cd.is_some() => Self::MegaCd,
+                Family::MegaDrive => Self::MegaDrive,
+                Family::S32x => Self::Mars,
+                Family::NeoGeoCd => Self::Ngcd,
+                Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
+                    Self::Sega8
+                }
+            }
+        }
+    }
+
+    fn includes(self, stage: Stage) -> bool {
+        use Stage::{
+            BusDecode, CdDrive, CdStamp, Fm, Idle, LspcRender, LspcTiming, M68000, MdContext,
+            MdMaterialize, MdTail, Mix, NgcdDma, NgcdMix, NgcdOutput, Panel, Presentation, Psg,
+            Recovery, Scheduler, Sub68000, Svp, Ui, Vdp, Video, XChip, XDevices, XDriver, XPair,
+            XPrefix, XScan, Ym2610, Z80,
+        };
+        match stage {
+            Presentation | Scheduler | Idle | Z80 => true,
+            M68000 => matches!(
+                self,
+                Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Ngcd
+            ),
+            Video | Vdp | Psg | Mix => !matches!(self, Self::Ngcd),
+            Fm | Svp => matches!(self, Self::MegaDrive | Self::MegaCd | Self::Mars),
+            MdContext | MdTail | MdMaterialize => {
+                matches!(
+                    self,
+                    Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Pbc
+                )
+            }
+            XPrefix | XScan | XDriver | XPair | XChip | XDevices => matches!(self, Self::Mars),
+            CdDrive => matches!(self, Self::MegaCd | Self::Ngcd),
+            Sub68000 | CdStamp => matches!(self, Self::MegaCd),
+            LspcRender | LspcTiming | Ym2610 | NgcdDma | NgcdMix | Recovery | NgcdOutput
+            | BusDecode => matches!(self, Self::Ngcd),
+            Ui | Panel => false,
+        }
+    }
+
+    fn label(self, stage: Stage) -> &'static str {
+        match stage {
+            Stage::Presentation => "Frame overhead",
+            Stage::Scheduler if matches!(self, Self::Ngcd) => "Scheduler loop",
+            _ => stage.label(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    samples: VecDeque<(Measurement, Duration)>,
+    fields: VecDeque<(Option<Duration>, Duration)>,
+    paints: VecDeque<Measurement>,
+    presentations: VecDeque<top_gfx::PresentTiming>,
+    pending_conversion: Duration,
+    instructions: Option<u64>,
+}
+
+fn push<T>(queue: &mut VecDeque<T>, value: T, limit: usize) {
+    if queue.len() == limit {
+        queue.pop_front();
+    }
+    queue.push_back(value);
+}
+
+fn mean_available(values: impl Iterator<Item = Duration>) -> Option<f32> {
+    let (sum, count) = values.fold((Duration::ZERO, 0_u16), |(sum, count), value| {
+        (sum + value, count + 1)
+    });
+    (count != 0).then(|| sum.as_secs_f32() * 1000. / f32::from(count))
+}
+
+impl History {
+    pub fn field(&mut self, field: LiveFrame) {
+        push(&mut self.fields, (field.interval, field.idle), 60);
+        if let Some(sample) = field.stages {
+            push(&mut self.samples, (sample, field.idle), 8);
+        } else {
+            self.instructions = field.plain_instructions;
+        }
+    }
+    pub fn converted(&mut self, elapsed: Duration) {
+        self.pending_conversion += elapsed;
+    }
+    pub fn presented(&mut self, mut timing: top_gfx::PresentTiming) {
+        timing.encode += std::mem::take(&mut self.pending_conversion);
+        push(&mut self.presentations, timing, 60);
+    }
+    pub fn painted(&mut self, paint: Measurement) {
+        push(&mut self.paints, paint, 60);
+    }
+
+    pub(super) fn view_for_game(&self, game: &super::Running, status: &Status) -> PanelData {
+        let mut data = self.view(
+            System::for_game(game),
+            status,
+            super::presentation::content_period(status.content_rate),
+        );
+        let (fill, underruns) = game.core.runtime.audio_snapshot();
+        data.audio = (fill, status.audio.target, underruns);
+        data
+    }
+
+    fn view(&self, system: System, status: &Status, budget: Duration) -> PanelData {
+        let mean = |sum: Duration, n: usize| {
+            sum.as_secs_f32() * 1000. / f32::from(u16::try_from(n.max(1)).unwrap())
+        };
+        let mut rows: Vec<_> = Stage::ALL
+            .into_iter()
+            .filter(|stage| system.includes(*stage))
+            .filter(|stage| {
+                !matches!(
+                    stage,
+                    Stage::XPrefix | Stage::XScan | Stage::MdContext | Stage::Svp
+                ) || self
+                    .samples
+                    .iter()
+                    .any(|(m, _)| m.work[*stage as usize] != 0)
+            })
+            .map(|stage| {
+                let i = stage as usize;
+                let mut ms = mean(
+                    self.samples.iter().map(|(m, _)| m.wall[i]).sum(),
+                    self.samples.len(),
+                );
+                if stage == Stage::Idle {
+                    ms += mean(
+                        self.samples.iter().map(|(_, idle)| *idle).sum(),
+                        self.samples.len(),
+                    );
+                }
+                Row {
+                    name: system.label(stage),
+                    ms,
+                    unit: stage.unit(),
+                    work: self.samples.iter().map(|(m, _)| m.work[i]).sum::<u64>()
+                        / self.samples.len().max(1) as u64,
+                    idle: stage == Stage::Idle,
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| a.idle.cmp(&b.idle).then_with(|| b.ms.total_cmp(&a.ms)));
+        let measured_ms = rows.iter().map(|row| row.ms).sum::<f32>();
+        PanelData {
+            presenter_rows: vec![
+                (
+                    "Drawable acquire / setup",
+                    mean_available(self.presentations.iter().filter_map(|t| t.drawable)),
+                ),
+                (
+                    "Upload / encode",
+                    Some(mean(
+                        self.presentations.iter().map(|t| t.encode).sum(),
+                        self.presentations.len(),
+                    )),
+                ),
+                (
+                    "Submit / present (incl. vsync)",
+                    Some(mean(
+                        self.presentations.iter().map(|t| t.submit).sum(),
+                        self.presentations.len(),
+                    )),
+                ),
+                (
+                    "UI (overlaps Upload / encode)",
+                    Some(mean(
+                        self.paints.iter().map(|m| m.wall[Stage::Ui as usize]).sum(),
+                        self.paints.len(),
+                    )),
+                ),
+                (
+                    "Performance panel",
+                    Some(mean(
+                        self.paints
+                            .iter()
+                            .map(|m| m.wall[Stage::Panel as usize])
+                            .sum(),
+                        self.paints.len(),
+                    )),
+                ),
+            ],
+            recording_seconds: None,
+            can_record: true,
+            rows,
+            frame_ms: self
+                .fields
+                .iter()
+                .filter_map(|v| v.0.map(|t| t.as_secs_f32() * 1000.))
+                .collect(),
+            fields: self.samples.len(),
+            budget_ms: budget.as_secs_f32() * 1000.,
+            measured_ms,
+            speed: status.speed,
+            audio: (
+                status.audio.fill,
+                status.audio.target,
+                status.audio.underruns,
+            ),
+            host_instructions: self.instructions,
+        }
+    }
+}
+
+use super::Desktop;
+use std::io;
+use top_runtime::{
+    Clock, Command,
+    performance::recording::{Frame, Recorder, Row as RecordRow},
+};
+
+impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
+    pub(super) fn performance_panel(
+        &self,
+        fullscreen: bool,
+        status: Option<&top_runtime::Status>,
+        record_toggle: std::rc::Rc<std::cell::Cell<bool>>,
+    ) -> impl FnMut(&mut top_ui::Ui) + use<I> {
+        let hooks = self.presenter.profiling;
+        let data = self
+            .performance
+            .as_ref()
+            .filter(|_| !fullscreen)
+            .zip(status.zip(self.game.as_ref()))
+            .map(|(history, (status, game))| {
+                let _scope = hooks.map(|h| h.scope(Stage::Panel));
+                let mut data = history.view_for_game(game, status);
+                data.recording_seconds = self.recording.as_ref().map(|r| r.elapsed().as_secs_f64());
+                data
+            });
+        move |ui| {
+            if let Some(data) = &data {
+                let _scope = hooks.map(|h| h.scope(Stage::Panel));
+                if data.show(ui) {
+                    record_toggle.set(true);
+                }
+            }
+        }
+    }
+
+    pub(super) fn measure_paint<T>(&mut self, paint: impl FnOnce(&mut Self) -> T) -> T {
+        self.paint_started = self.recording.as_ref().map(|_| Instant::now());
+        if self.performance.is_none() {
+            return paint(self);
+        }
+        let (result, sample) = measure(false, Stage::Ui, |hooks| {
+            self.presenter.profiling = Some(hooks);
+            let result = paint(self);
+            self.presenter.profiling = None;
+            result
+        });
+        if let Some(perf) = &mut self.performance {
+            perf.painted(sample);
+        }
+        result
+    }
+
+    pub(super) fn pacing_sleep(&mut self, synced: bool, wait: impl FnOnce(Duration)) {
+        let start = self.recording.as_ref().map(|_| std::time::Instant::now());
+        wait(Duration::from_millis(if synced { 1 } else { 4 }));
+        if let Some(start) = start {
+            self.frontend_sleep += start.elapsed();
+        }
+    }
+
+    pub(super) fn stop_recording(&mut self) {
+        if let Some(recording) = &self.recording {
+            recording.stop();
+            if let Some(game) = &mut self.game {
+                let _ = game.core.send(Command::RecordPerformance(None));
+                let _ = game
+                    .core
+                    .send(Command::Performance(self.shell.library.view.performance));
+            }
+        }
+    }
+
+    pub(super) fn poll_recording(&mut self) -> bool {
+        if let Some(result) = self.recording.as_ref().and_then(Recorder::poll) {
+            self.stop_recording();
+            self.recording = None;
+            match result {
+                Ok(path) => {
+                    self.notify(
+                        format!("Performance recording saved to {}", path.display()),
+                        30.,
+                    );
+                    // The existing notice action reveals any saved artifact.
+                    self.screenshot_file = Some(path);
+                }
+                Err(error) => self.report(format!("Could not save performance recording: {error}")),
+            }
+            return true;
+        }
+        false
+    }
+
+    #[allow(clippy::cast_precision_loss)] // Display refresh metadata.
+    pub(super) fn toggle_recording(&mut self, window: &top_platform_sdl::Window) -> io::Result<()> {
+        if self.recording.is_some() {
+            self.stop_recording();
+            return Ok(());
+        }
+        let backend = if self.gl_active() {
+            "OpenGL"
+        } else {
+            self.presenter.backend.renderer_name().unwrap_or("SDL")
+        }
+        .to_owned();
+        let Some(game) = &mut self.game else {
+            return Ok(());
+        };
+        let status = game.core.runtime.status();
+        let system = System::for_game(game);
+        let system_id = if matches!(system, System::Pbc) {
+            "md-pbc"
+        } else {
+            match (game.family, game.cd.is_some()) {
+                (Family::MegaDrive, true) => "mcd",
+                (Family::S32x, true) => "32xcd",
+                (Family::S32x, false) => "32x",
+                (Family::MegaDrive, false) => "md",
+                (Family::MasterSystem, _) => "sms",
+                (Family::GameGear, _) => "gg",
+                (Family::Sg1000, _) => "sg1000",
+                (Family::Sc3000, _) => "sc3000",
+                (Family::NeoGeoCd, _) => "ngcd",
+            }
+        };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let path = self
+            .folders
+            .performance_path(&self.config.settings, &game.title, stamp);
+        let refresh = top_platform_sdl::display_refresh(window)
+            .map(|r| r.numerator as f64 / r.denominator.get() as f64);
+        let mut metadata = serde_json::json!({
+            "app_version": env!("TOP_APP_VERSION"),
+            "git_commit": env!("TOP_GIT_COMMIT"),
+            "build_profile": env!("TOP_BUILD_PROFILE"),
+            "os": std::env::consts::OS,
+            "logical_cores": std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
+            "display_refresh_hz": refresh,
+            "window_pixels": window.size_in_pixels(),
+            "fullscreen": top_platform_sdl::is_fullscreen(window),
+            "video_backend": backend,
+            "pacing": format!("{:?}", status.pacing),
+            "vsync": status.pacing == top_runtime::PacingMode::Vsync,
+            "audio_device_rate": status.audio.device_rate,
+            "audio_target_samples": status.audio.target,
+            "audio_capacity_samples": status.audio.capacity,
+            "audio_dynamic_threshold": self.audio_config.dynamic_threshold,
+            "audio_dynamic_hold_ms": self.audio_config.hold.as_millis(),
+            "audio_available": game.audio_owner.is_some(),
+            "audio_device_buffer_samples": game.audio_owner.as_ref().and_then(top_platform_sdl::SdlAudio::buffer_samples),
+            "title": game.title,
+            "rom_sha256": game.key,
+            "system": system_id,
+            "stage_names": Stage::ALL.map(|s| system.label(s)).as_slice(),
+            "sample_period_fields": top_runtime::performance::SAMPLE_PERIOD,
+            "stage_timing": "sparse_adjacent_boundaries",
+            "host_clock": "runtime monotonic origin; frame timestamp after present returns",
+            "timing_semantics": "CPU wall time, concurrent core/presenter lanes. Metal drawable includes encoder setup; SDL submit may block for vsync. No GPU timestamps."
+        });
+        self.recording_underruns = game.core.runtime.audio_snapshot().1;
+        let recorder = Recorder::start(path, move || {
+            metadata["os_version"] = serde_json::Value::String(os_version());
+            metadata["cpu_model"] = serde_json::Value::String(cpu_model());
+            metadata
+        })?;
+        game.core
+            .send(Command::RecordPerformance(Some(recorder.sink.clone())))?;
+        self.last_present = None;
+        self.frontend_sleep = Duration::ZERO;
+        self.recording_conversion = Duration::ZERO;
+        self.recording = Some(recorder);
+        Ok(())
+    }
+
+    pub(super) fn record_presented(&mut self) {
+        let field = self.presenter.field_timing.take();
+        let timing = self.presenter.timing;
+        if let Some(perf) = &mut self.performance {
+            perf.presented(timing);
+        }
+        let Some(recorder) = &self.recording else {
+            return;
+        };
+        let Some(game) = &self.game else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let interval_ms = self
+            .last_present
+            .replace(now)
+            .map(|prev| (now - prev).as_secs_f64() * 1000.);
+        let (fill, underruns) = game.core.runtime.audio_snapshot();
+        let events = underruns.saturating_sub(self.recording_underruns);
+        self.recording_underruns = underruns;
+        let status = game.core.runtime.status();
+        let elapsed = self.paint_started.map(|t| t.elapsed()).unwrap_or_default();
+        // An unavailable drawable probe may have blocked before returning
+        // NULL. Its unknown duration remains in this unattributed frontend
+        // residual; drawable_wait_ms stays null rather than claiming a known
+        // wait. This residual must not be interpreted as UI-only CPU work.
+        let frontend = elapsed
+            .saturating_sub(timing.encode + timing.submit + timing.drawable.unwrap_or_default());
+        recorder.sink.push(RecordRow::Frame(Frame {
+            host_ns: u64::try_from(self.clock.now().as_nanos()).unwrap_or(u64::MAX),
+            interval_ms,
+            emulation_ms: field.map(|f| f.emulation.as_secs_f64() * 1000.),
+            core_idle_ms: field.map(|f| f.idle.as_secs_f64() * 1000.),
+            drawable_wait_ms: timing.drawable.map(|d| d.as_secs_f64() * 1000.),
+            upload_encode_ms: (timing.encode + std::mem::take(&mut self.recording_conversion))
+                .as_secs_f64()
+                * 1000.,
+            submit_present_ms: timing.submit.as_secs_f64() * 1000.,
+            frontend_ms: frontend.as_secs_f64() * 1000.,
+            frontend_sleep_ms: std::mem::take(&mut self.frontend_sleep).as_secs_f64() * 1000.,
+            audio_fill_samples: fill,
+            underrun_events: events,
+            speed_percent: status.speed * 100.,
+            audio_band: Some(status.audio.band),
+            pacing: Some(status.pacing),
+            missed_deadlines: Some(status.missed_deadlines),
+            timer_slips: Some(status.slips),
+            fast_forward: status.fast_forward.is_some(),
+            rewind: status.rewinding,
+        }));
+    }
+}
+
+fn command(program: &str, args: &[&str]) -> String {
+    std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map_or_else(
+            || "unknown".into(),
+            |o| String::from_utf8_lossy(&o.stdout).trim().to_owned(),
+        )
+}
+pub(super) fn os_version() -> String {
+    if cfg!(target_os = "macos") {
+        command("sw_vers", &["-productVersion"])
+    } else if cfg!(target_os = "windows") {
+        command("cmd", &["/C", "ver"])
+    } else {
+        command("uname", &["-sr"])
+    }
+}
+pub(super) fn cpu_model() -> String {
+    if cfg!(target_os = "macos") {
+        command("sysctl", &["-n", "machdep.cpu.brand_string"])
+    } else if cfg!(target_os = "windows") {
+        std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "unknown".into())
+    } else {
+        std::fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|s| {
+                s.lines().find_map(|line| {
+                    line.strip_prefix("model name")
+                        .and_then(|s| s.split_once(':'))
+                        .map(|(_, v)| v.trim().to_owned())
+                })
+            })
+            .unwrap_or_else(|| "unknown".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::float_cmp)] // Exact synthetic duration.
+    fn missing_drawables_are_excluded_from_the_mean() {
+        let mut history = History::default();
+        let view = || (Status::default(), Duration::from_millis(16));
+        assert!(
+            history
+                .view(System::MegaDrive, &view().0, view().1)
+                .presenter_rows[0]
+                .1
+                .is_none()
+        );
+        history.presented(top_gfx::PresentTiming::default());
+        assert!(
+            history
+                .view(System::MegaDrive, &view().0, view().1)
+                .presenter_rows[0]
+                .1
+                .is_none()
+        );
+        history.presented(top_gfx::PresentTiming {
+            drawable: Some(Duration::from_millis(10)),
+            ..top_gfx::PresentTiming::default()
+        });
+        assert_eq!(
+            history
+                .view(System::MegaDrive, &view().0, view().1)
+                .presenter_rows[0]
+                .1,
+            Some(10.)
+        );
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // These synthetic millisecond values are exactly representable.
+    fn component_partition_does_not_add_concurrent_presenter_wait() {
+        let mut history = History::default();
+        let mut sample = Measurement::default();
+        sample.wall[Stage::M68000 as usize] = Duration::from_millis(4);
+        sample.wall[Stage::Presentation as usize] = Duration::from_millis(2);
+        history.field(LiveFrame {
+            interval: Some(Duration::from_millis(16)),
+            idle: Duration::from_millis(10),
+            emulation: Duration::from_millis(6),
+            stages: Some(sample),
+            plain_instructions: None,
+        });
+        let mut paint = Measurement::default();
+        paint.wall[Stage::Presentation as usize] = Duration::from_millis(12);
+        paint.wall[Stage::Idle as usize] = Duration::from_millis(10);
+        history.painted(paint);
+        history.presented(top_gfx::PresentTiming {
+            drawable: Some(Duration::from_millis(10)),
+            encode: Duration::from_millis(2),
+            submit: Duration::from_millis(1),
+        });
+        let view = history.view(
+            System::MegaDrive,
+            &Status::default(),
+            Duration::from_millis(16),
+        );
+        assert_eq!(view.measured_ms, 16.);
+        assert_eq!(
+            view.rows
+                .iter()
+                .find(|r| r.name == "Frame overhead")
+                .unwrap()
+                .ms,
+            2.
+        );
+        assert_eq!(
+            view.rows
+                .iter()
+                .filter(|r| r.idle)
+                .map(|r| r.ms)
+                .sum::<f32>(),
+            10.
+        );
+        assert_eq!(
+            view.rows
+                .iter()
+                .map(|r| r.ms / view.measured_ms)
+                .sum::<f32>(),
+            1.
+        );
+        assert_eq!(view.presenter_rows[0].1, Some(10.));
+    }
+
+    #[test]
+    fn rows_follow_the_running_hardware() {
+        for (system, present, absent) in [
+            (System::MegaDrive, Stage::Fm, Stage::Sub68000),
+            (System::MegaCd, Stage::Sub68000, Stage::XChip),
+            (System::MegaCd, Stage::CdDrive, Stage::LspcRender),
+            (System::MegaCd, Stage::CdStamp, Stage::NgcdDma),
+            (System::Mars, Stage::XChip, Stage::LspcRender),
+            (System::Mars, Stage::XDevices, Stage::CdDrive),
+            (System::Sega8, Stage::Psg, Stage::M68000),
+            (System::Pbc, Stage::Vdp, Stage::Fm),
+            (System::Ngcd, Stage::BusDecode, Stage::Vdp),
+        ] {
+            let view = History::default().view(system, &Status::default(), Duration::ZERO);
+            assert!(view.rows.iter().any(|r| r.name == present.label()));
+            assert!(!view.rows.iter().any(|r| r.name == absent.label()));
+        }
+    }
+}

@@ -1,0 +1,85 @@
+# Hacks are debt with an owner
+
+We are not purists. When a title or a homebrew needs behaviour we cannot yet
+derive from evidence, we may implement a hack. A hack is a signal that our
+model of the hardware has a hole, so each one is tracked until it disappears.
+
+## Rules
+
+1. **Registered.** Every hack has an id (`HACK-0001`) and a ledger file
+   `docs/hacks/HACK-0001-<slug>.md`, and in code it is gated by a `HackId`
+   enum value. No unregistered special cases (no `if crc == …` scattered in a
+   chip).
+2. **Visible.** The runtime logs when a hack fires; the UI shows the hacks
+   active for the running game; the MCP tools report them; netplay and movies
+   record them.
+3. **Scoped.** Prefer a hack that models a plausible hardware mechanism
+   (wrong but general) over a per-title patch. When it must be per-title, key it
+   by content hash, not file name.
+4. **Disable-able.** Every hack can be turned off, so we can always reproduce
+   the failure it hides.
+5. **Paired with an issue.** Each hack has a `tech-debt:hack` issue that
+   describes the symptom, the hypothesis, what evidence would settle it, and
+   which test ROM or measurement would replace it.
+
+## Ledger entry template
+
+```markdown
+# HACK-NNNN — <short name>
+
+- Status: active | replaced-by-model | removed
+- Affects: <titles / homebrew, with content hashes>
+- Component: <chip/area>
+- Symptom without the hack:
+- What the hack does:
+- Hypothesis about the real hardware behaviour:
+- Evidence that would settle it: (test ROM idea, measurement, document)
+- References: (other emulators that do the same thing, forum threads)
+- Issue: #<n>
+```
+
+Each registry entry declares a boolean `default`. Enable hypotheses needed
+to finish a field by default. Strict mode disables all hypotheses and
+reports the IDs required at the first affected dot before advancing it.
+
+## VDP reference 364 hypothesis boundary
+
+[HACK-0011](../hacks/HACK-0011-md-vdp-debug-unresolved-bits.md) registers
+the normal-play omission of unresolved debug-register-0 bits, with
+raw state retained and strict stops. Its activation records the omission; hardware effects remain unresolved. The plane-size aliases adopted by
+the reference 364 spec amendment are instead cited `single-source` behaviour, which
+`CLEAN-ROOM.md` permits with tagged tests; no plane-size hypothesis is needed
+for that documented Mode-5 / 64 KiB subset.
+
+## MegaSD MD+ hypothesis boundary
+
+[HACK-0020](../hacks/HACK-0020-megasd-command-model.md) registers the explicit
+MD+ device's 384 master-cycle command latency and unresolved reset/error
+policies. Its saved diagnostic status reports activation; disabling the model
+refuses profile construction. P3 extends the same entry with explicit onset, loop, volume/fade, hold and 80%
+linear mixer policies; none are claimed as hardware measurements.
+
+## Optional SVP enhancement
+
+[HACK-0021](../hacks/HACK-0021-svp-clock-multiplier.md) registers the Play-only
+**SVP clock multiplier**: 1× (hardware, default/off), 1.5×, 2×, 3× and 4×.
+It deliberately accelerates only SSP1601 clocks. ROM/DRAM wait states are
+counted in SSP clocks and therefore scale with the multiplier: a 5-clock ROM
+fetch takes approximately 9 MD master ticks at 4× instead of 35. The MD master
+timeline and arbitration against MD reservations are unchanged. Strict hardware
+mode forces 1×; Global Exact and integrity mode refuse an accelerated machine. Every
+non-default value is bound to the machine and File identities.
+
+## XBAND disconnected modem
+
+[HACK-0022](../hacks/HACK-0022-xband-offline-modem.md) provides the two status
+bits exercised by the USA XBAND offline boot and dialing checks. A composed
+cartridge binds the policy into its state identity.
+
+## Optional 32X cartridge ROM enhancement
+
+[HACK-0027](../hacks/HACK-0027-x32-fast-cartridge-rom.md) registers
+**Fast cartridge ROM access (homebrew)** for cartridge 32X Play. It is
+per game and off by default. Global Exact and integrity-mode entry refuse
+the enhanced machine. The active option is visible in the status bar and
+bound to state and replay identity.

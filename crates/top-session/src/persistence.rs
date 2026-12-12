@@ -1,0 +1,560 @@
+// SPDX-License-Identifier: MPL-2.0
+use alloc::{format, vec::Vec};
+use top_core::{Md, MdCd};
+use top_state::PAGE;
+
+use crate::NativeSession;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SavePage {
+    pub offset: usize,
+    pub bytes: Vec<u8>,
+}
+
+/// An immutable batch for the I/O worker. Only one batch is outstanding per battery slot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SaveWrite {
+    id: u64,
+    pages: Vec<SavePage>,
+    backup: bool,
+}
+
+impl SaveWrite {
+    /// Preserve a differing regional file before publishing this restored image.
+    #[must_use]
+    pub const fn backup_before_write(&self) -> bool {
+        self.backup
+    }
+
+    #[must_use]
+    pub fn pages(&self) -> &[SavePage] {
+        &self.pages
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> u64 {
+        self.id
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WriteAck {
+    Complete,
+    /// Includes partial writes. The next offer compares the entire image again.
+    Incomplete,
+}
+
+pub(crate) struct SaveRam {
+    pub(crate) persisted: Vec<u8>,
+    pub(crate) confirmed: Vec<u8>,
+    pending: Option<SaveWrite>,
+    next_id: u64,
+    create_on_confirmation: bool,
+    create_pending: bool,
+    backup: bool,
+}
+
+impl SaveRam {
+    pub(crate) fn new(initial: &[u8]) -> Self {
+        Self {
+            persisted: initial.to_vec(),
+            confirmed: initial.to_vec(),
+            pending: None,
+            next_id: 0,
+            create_on_confirmation: false,
+            create_pending: false,
+            backup: false,
+        }
+    }
+
+    pub(crate) fn confirm(&mut self, image: &[u8]) {
+        self.confirmed.copy_from_slice(image);
+        self.create_pending |= self.create_on_confirmation;
+        self.create_on_confirmation = false;
+    }
+
+    pub(crate) fn offer(&mut self) -> Option<&SaveWrite> {
+        if self.pending.is_none() {
+            let pages: Vec<_> = self
+                .confirmed
+                .chunks(PAGE)
+                .zip(self.persisted.chunks(PAGE))
+                .enumerate()
+                .filter(|(_, (a, b))| self.create_pending || a != b)
+                .map(|(i, (bytes, _))| SavePage {
+                    offset: i * PAGE,
+                    bytes: bytes.to_vec(),
+                })
+                .collect();
+            if pages.is_empty() {
+                self.backup = false;
+                return None;
+            }
+            self.pending = Some(SaveWrite {
+                id: self.next_id,
+                pages,
+                backup: core::mem::take(&mut self.backup),
+            });
+            self.next_id = self.next_id.wrapping_add(1);
+        }
+        self.pending.as_ref()
+    }
+
+    pub(crate) fn acknowledge(&mut self, id: u64, ack: WriteAck) -> bool {
+        let Some(write) = self.pending.take_if(|write| write.id == id) else {
+            return false;
+        };
+        if ack == WriteAck::Incomplete {
+            self.backup |= write.backup;
+        }
+        if ack == WriteAck::Complete {
+            self.create_pending = false;
+            for page in write.pages {
+                self.persisted[page.offset..page.offset + page.bytes.len()]
+                    .copy_from_slice(&page.bytes);
+            }
+        }
+        true
+    }
+}
+
+/// Independent persistent stores in a Mega CD composition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveStoreId {
+    Cartridge,
+    CdBram,
+}
+
+impl crate::system::MdCdStaging {
+    pub(crate) fn confirm_cd_bram(&mut self, system: &top_core::System<MdCd>) {
+        let generation = system.cd_bram_generation();
+        if self.bram_missing && generation != self.bram_generation {
+            self.bram.create_pending = true;
+            self.bram_missing = false;
+        }
+        self.bram_generation = generation;
+        self.bram.confirm(system.export_cd_bram());
+    }
+    pub(crate) fn restore_cd_bram(&mut self, system: &top_core::System<MdCd>) {
+        let image = system.export_cd_bram();
+        if self.bram_missing && image.iter().any(|&byte| byte != 0) {
+            self.bram.create_pending = true;
+            self.bram_missing = false;
+        }
+        self.bram_generation = system.cd_bram_generation();
+        self.bram.backup = true;
+        self.bram.confirm(image);
+    }
+}
+
+impl NativeSession<MdCd> {
+    #[must_use]
+    pub fn persisted_save_store(&self, store: SaveStoreId) -> &[u8] {
+        match store {
+            SaveStoreId::Cartridge => self.persisted_save(),
+            SaveStoreId::CdBram => &self.staging.bram.persisted,
+        }
+    }
+
+    pub fn save_store_write(&mut self, store: SaveStoreId) -> Option<&SaveWrite> {
+        match store {
+            SaveStoreId::Cartridge => self.save_write(),
+            SaveStoreId::CdBram => self.staging.bram.offer(),
+        }
+    }
+
+    pub fn acknowledge_save_store(&mut self, store: SaveStoreId, id: u64, ack: WriteAck) -> bool {
+        match store {
+            SaveStoreId::Cartridge => self.acknowledge_save(id, ack),
+            SaveStoreId::CdBram => self.staging.bram.acknowledge(id, ack),
+        }
+    }
+
+    #[must_use]
+    pub fn export_cd_bram(&self) -> &[u8] {
+        self.system.export_cd_bram()
+    }
+
+    /// Install an already persisted regional image before the first run.
+    /// # Errors
+    /// Refuses a wrong length or a session that has left the power-on cut.
+    pub fn load_initial_cd_bram(&mut self, bytes: &[u8]) -> Result<(), top_host_api::StateError> {
+        if self.next_index != 0 || self.cut() != top_core::Time::md(0) {
+            return Err(top_host_api::StateError::Refused);
+        }
+        self.system
+            .import_cd_bram(bytes)
+            .map_err(|_| top_host_api::StateError::Invalid)?;
+        self.staging.bram = SaveRam::new(bytes);
+        self.staging.bram_generation = self.system.cd_bram_generation();
+        self.staging.bram_missing = false;
+        Ok(())
+    }
+
+    /// Import the whole store at a cut; an outside write for the integrity gate.
+    /// # Errors
+    /// Refuses integrity mode or a length other than 8,192 bytes without changing the store.
+    pub fn import_cd_bram(&mut self, bytes: &[u8]) -> Result<(), top_host_api::DebugError> {
+        self.admit_debug().map_err(|_| {
+            top_host_api::DebugError::IntegrityOption(
+                "Backup RAM import is unavailable in integrity mode.",
+            )
+        })?;
+        self.system
+            .import_cd_bram(bytes)
+            .map_err(|_| top_host_api::DebugError::InvalidTarget)?;
+        self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        self.staging.bram.create_on_confirmation = true;
+        self.staging.confirm_cd_bram(&self.system);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn persisted_save(&self) -> &[u8] {
+        &self.staging.saves.persisted
+    }
+
+    pub fn save_write(&mut self) -> Option<&SaveWrite> {
+        self.staging.saves.offer()
+    }
+
+    pub fn acknowledge_save(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.staging.saves.acknowledge(id, ack)
+    }
+
+    /// Replace the cartridge's persistent image, whole.
+    /// # Errors
+    /// Refuses an image whose length is not the save device's.
+    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), top_core::cartridge::CartError> {
+        self.system.import_save(bytes)?;
+        if self.next_index != 0 {
+            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn admit_debug(&self) -> Result<(), top_host_api::DebugError> {
+        self.integrity_gate
+            .check()
+            .map_err(|_| top_host_api::DebugError::Refused)
+    }
+
+    /// # Errors
+    /// Refuses integrity mode with an accelerated SVP clock.
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled
+            && self
+                .system
+                .video_hacks()
+                .used(top_core::HackId::SvpClockMultiplier)
+        {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "SVP clock multiplier requires a new load at 1× (hardware).",
+            ));
+        }
+        self.integrity_gate.forced = enabled;
+        self.system.set_audio_mix(if enabled {
+            top_core::MdAudioMix::VA3
+        } else {
+            self.settings.audio_mix()
+        });
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.integrity_gate.forced
+    }
+
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.integrity_gate.outside_writes
+    }
+}
+
+impl NativeSession<Md> {
+    /// Last acknowledged cartridge image. At construction the configured
+    /// system supplies the initial baseline (including any imported save).
+    #[must_use]
+    pub fn persisted_save(&self) -> &[u8] {
+        &self.staging.saves.persisted
+    }
+
+    /// Live bytes for the game fitted to XBAND, independent of the modem save.
+    #[must_use]
+    pub fn xband_game_save(&self) -> Option<&[u8]> {
+        self.system.xband_game_save()
+    }
+
+    /// # Errors
+    /// Refuses a missing game battery device or the wrong byte count.
+    pub fn import_xband_game_save(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(), top_core::cartridge::CartError> {
+        self.system.import_xband_game_save(bytes)?;
+        if self.next_index != 0 {
+            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    /// Last acknowledged game image, or the game's initial battery image.
+    #[must_use]
+    pub fn persisted_xband_game_save(&self) -> Option<&[u8]> {
+        Some(&self.staging.xband_game_saves.as_ref()?.persisted)
+    }
+
+    /// Offer confirmed game bytes to the worker for the game's own save file.
+    pub fn xband_game_save_write(&mut self) -> Option<&SaveWrite> {
+        self.staging.xband_game_saves.as_mut()?.offer()
+    }
+
+    /// Acknowledge a write to the game's save independently of the modem save.
+    pub fn acknowledge_xband_game_save(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.staging
+            .xband_game_saves
+            .as_mut()
+            .is_some_and(|save| save.acknowledge(id, ack))
+    }
+
+    /// Filename shared by a PBC cartridge and its native SMS battery RAM.
+    #[must_use]
+    pub fn battery_save_filename(&self) -> Option<alloc::string::String> {
+        Some(crate::SmsSession::battery_filename(self.battery_ram()?.key))
+    }
+
+    /// Clone the offer to hand it to a worker while the session keeps running.
+    pub fn save_write(&mut self) -> Option<&SaveWrite> {
+        self.staging.saves.offer()
+    }
+
+    /// Returns false for a stale acknowledgement. Completion always applies
+    /// the offered bytes, even if a newer field has since been confirmed.
+    pub fn acknowledge_save(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.staging.saves.acknowledge(id, ack)
+    }
+}
+
+impl crate::SmsSession {
+    /// Stable filename for this system, complete payload SHA-256 and SRAM geometry.
+    #[must_use]
+    pub fn battery_save_filename(&self) -> Option<alloc::string::String> {
+        Some(Self::battery_filename(self.battery_ram()?.key))
+    }
+
+    fn battery_filename(key: crate::SmsSaveKey) -> alloc::string::String {
+        use core::fmt::Write;
+        use top_core::cartridge::sms::{SramGeometry, System};
+        let mut stem = alloc::string::String::from(match key.system {
+            System::MasterSystem => "sms-",
+            System::GameGear => "gg-",
+            System::Sg1000 => "sg-",
+            System::Sc3000 => "sc-",
+        });
+        for byte in key.sha256 {
+            let _ = write!(stem, "{byte:02x}");
+        }
+        match key.geometry {
+            SramGeometry::Sega(size) => {
+                let _ = write!(stem, "-sega-{}k.srm", size as u8);
+            }
+            SramGeometry::Codemasters => stem.push_str("-codemasters-8k.srm"),
+            SramGeometry::Sg(wiring) => {
+                let (start, bytes, aperture) = wiring.ram();
+                let _ = write!(stem, "-{start:04x}-{aperture:x}-{bytes:x}.srm");
+            }
+        }
+        stem
+    }
+
+    #[must_use]
+    pub fn persisted_save(&self) -> &[u8] {
+        &self.staging.saves.persisted
+    }
+
+    pub fn save_write(&mut self) -> Option<&SaveWrite> {
+        self.staging.saves.offer()
+    }
+
+    pub fn acknowledge_save(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.staging.saves.acknowledge(id, ack)
+    }
+}
+
+use alloc::string::String;
+use core::num::NonZeroU64;
+use top_core::{System, sms::GgPair};
+
+use crate::{GgLinkOptions, GgPairBoard, GgPairSession, GgSeat};
+
+pub(crate) struct PairSaves([SaveRam; 2]);
+
+impl PairSaves {
+    pub(crate) fn new(system: &System<GgPair>, create_b: bool) -> Self {
+        let mut saves = GgSeat::ALL.map(|seat| SaveRam::new(pair_bytes(system, seat)));
+        saves[GgSeat::B as usize].create_on_confirmation = create_b;
+        Self(saves)
+    }
+
+    pub(crate) fn confirm(&mut self, system: &System<GgPair>) {
+        for seat in GgSeat::ALL {
+            self.0[seat as usize].confirm(pair_bytes(system, seat));
+        }
+    }
+}
+
+fn pair_bytes(system: &System<GgPair>, seat: GgSeat) -> &[u8] {
+    system.gg_battery_save(seat).map_or(&[], |save| save.bytes)
+}
+
+fn pair_filename(key: crate::SmsSaveKey, seat: GgSeat) -> String {
+    let name = crate::SmsSession::battery_filename(key);
+    match seat {
+        GgSeat::A => name,
+        GgSeat::B => format!("{}-link-b.srm", name.strip_suffix(".srm").unwrap_or(&name)),
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GgPairBootError<E> {
+    Machine(top_core::StateError),
+    Read {
+        seat: GgSeat,
+        filename: String,
+        error: E,
+    },
+    Save {
+        seat: GgSeat,
+        filename: String,
+        error: top_core::StateError,
+    },
+}
+
+impl GgPairSession {
+    /// Boot with the host's read-only battery store. B inherits its own cart's
+    /// standalone image only when the derived slot is absent.
+    ///
+    /// # Errors
+    /// Refuses incompatible boards, unreadable store entries or invalid save lengths.
+    pub fn boot<E>(
+        [a, b]: [GgPairBoard<'_>; 2],
+        options: GgLinkOptions,
+        instance: NonZeroU64,
+        mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>, E>,
+    ) -> Result<Self, GgPairBootError<E>> {
+        // Explicit initial images can also be supplied by a fixture or a host
+        // with preloaded storage. They take the place of reading that seat.
+        let supplied = [a.save.is_some(), b.save.is_some()];
+        let mut system =
+            System::gg_pair_boot([a, b], options, instance).map_err(GgPairBootError::Machine)?;
+        let keys = GgSeat::ALL.map(|seat| system.gg_battery_save(seat).map(|save| save.key));
+        let mut create_b = false;
+        for seat in GgSeat::ALL {
+            let i = seat as usize;
+            let Some(key) = keys[i].filter(|_| !supplied[i]) else {
+                continue;
+            };
+            let name = pair_filename(key, seat);
+            let mut load = |name: &str| {
+                read(name).map_err(|error| GgPairBootError::Read {
+                    seat,
+                    filename: name.into(),
+                    error,
+                })
+            };
+            let data = load(&name)?;
+            let (filename, seed) = if seat == GgSeat::B && data.is_none() {
+                create_b = true;
+                let normal = pair_filename(key, GgSeat::A);
+                let seed = if keys[0] == Some(key) {
+                    Some(pair_bytes(&system, GgSeat::A).to_vec())
+                } else {
+                    load(&normal)?
+                };
+                (normal, seed)
+            } else {
+                (name, data)
+            };
+            if let Some(seed) = seed {
+                system
+                    .gg_import_initial_save(seat, &seed)
+                    .map_err(|error| GgPairBootError::Save {
+                        seat,
+                        filename,
+                        error,
+                    })?;
+            }
+        }
+        Ok(Self::with_pair_system(system, create_b))
+    }
+
+    /// Stable filename for a seat's writable slot.
+    #[must_use]
+    pub fn battery_save_filename(&self, seat: GgSeat) -> Option<String> {
+        Some(pair_filename(self.system.gg_battery_save(seat)?.key, seat))
+    }
+
+    /// Last acknowledged image for this slot, or its initial in-memory seed.
+    #[must_use]
+    pub fn persisted_save(&self, seat: GgSeat) -> &[u8] {
+        &self.saves.0[seat as usize].persisted
+    }
+
+    pub fn save_write(&mut self, seat: GgSeat) -> Option<&SaveWrite> {
+        self.saves.0[seat as usize].offer()
+    }
+
+    pub fn acknowledge_save(&mut self, seat: GgSeat, id: u64, ack: WriteAck) -> bool {
+        self.saves.0[seat as usize].acknowledge(id, ack)
+    }
+
+    /// Confirm both battery images at the most recently completed retained
+    /// or replayed cut. A rollback host calls this after accepting a replay.
+    pub fn confirm_battery(&mut self) -> bool {
+        if self.presentation.confirmable_cut.take() != Some(self.cut()) {
+            return false;
+        }
+        self.saves.confirm(&self.system);
+        true
+    }
+}
+impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    #[must_use]
+    pub fn persisted_save(&self) -> &[u8] {
+        &self.staging.saves.persisted
+    }
+
+    pub fn save_write(&mut self) -> Option<&SaveWrite> {
+        self.staging.saves.offer()
+    }
+
+    pub fn acknowledge_save(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.staging.saves.acknowledge(id, ack)
+    }
+
+    /// Replace the cartridge's persistent image, whole.
+    /// # Errors
+    /// Refuses an image whose length is not the save device's.
+    pub fn import_save(&mut self, bytes: &[u8]) -> Result<(), top_core::cartridge::CartError> {
+        self.system.import_save(bytes)?;
+        if self.next_index != 0 {
+            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.integrity_gate.forced
+    }
+
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.integrity_gate.outside_writes
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/cd_bram.rs"]
+mod cd_bram_tests;

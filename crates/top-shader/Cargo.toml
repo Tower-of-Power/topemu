@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-shader"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+librashader = { version = "=0.12.1", default-features = false, features = ["runtime-gl", "presets", "preprocess"] }
+
+# The link-free macOS check on Linux has no Apple compiler for BLAKE3's
+# NEON implementation. Native builds use librashader's normal features.
+[features]
+portable-hash = ["dep:blake3"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+blake3 = { version = "1", features = ["pure"], optional = true }
+
+[lints]
+workspace = true

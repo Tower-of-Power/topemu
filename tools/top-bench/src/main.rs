@@ -1,0 +1,489 @@
+// SPDX-License-Identifier: MPL-2.0
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    hint::black_box,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
+use top_core::{Board, MdOptions, System, cartridge::Format};
+use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, VideoOut};
+use top_runtime::performance::{self, Stage};
+use top_session::DebugSession;
+
+#[path = "../../../crates/top-core/tests/support/mod.rs"]
+mod fixture;
+
+const USAGE: &str = "top-bench [idle|dual|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]";
+struct Options {
+    workload: String,
+    warmup: u32,
+    fields: u32,
+    json: Option<PathBuf>,
+    baseline: Option<PathBuf>,
+    threshold: f64,
+    wall_only: bool,
+    exhaustive: bool,
+}
+impl Options {
+    fn parse() -> Result<Self, String> {
+        let mut result = Self {
+            workload: "dual".into(),
+            warmup: 120,
+            fields: 6,
+            json: None,
+            baseline: None,
+            threshold: 3.0,
+            wall_only: false,
+            exhaustive: false,
+        };
+        let mut args = env::args().skip(1).peekable();
+        if args.peek().is_some_and(|s| !s.starts_with('-')) {
+            result.workload = args.next().unwrap();
+        }
+        while let Some(key) = args.next() {
+            if key == "--wall-only" {
+                result.wall_only = true;
+                continue;
+            }
+            if key == "--exhaustive" {
+                result.exhaustive = true;
+                continue;
+            }
+            let value = args.next().ok_or(USAGE)?;
+            match key.as_str() {
+                "--warmup" => result.warmup = value.parse().map_err(|_| USAGE)?,
+                "--fields" => result.fields = value.parse().map_err(|_| USAGE)?,
+                "--json" => result.json = Some(value.into()),
+                "--compare" => result.baseline = Some(value.into()),
+                "--threshold" => result.threshold = value.parse().map_err(|_| USAGE)?,
+                _ => return Err(USAGE.into()),
+            }
+        }
+        if result.warmup == 0
+            || result.fields == 0
+            || !result.threshold.is_finite()
+            || result.threshold < 0.
+        {
+            return Err(USAGE.into());
+        }
+        Ok(result)
+    }
+}
+
+fn cartridge(workload: &str) -> Result<Vec<u8>, String> {
+    if matches!(workload, "dual" | "idle") {
+        let mut rom = fixture::header();
+        if workload == "dual" {
+            fixture::sound_boot(&mut rom, &[0x21, 0, 0x10, 0x34, 0x18, 0xfd]);
+            fixture::emit(&mut rom, &[0x5279, 0x00ff, 0, 0x60f8]);
+        } else {
+            fixture::emit(&mut rom, &[0x4e72, 0x2700, 0x4e71]);
+        }
+        return Ok(rom);
+    }
+    if workload.len() != 40 || !workload.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(USAGE.into());
+    }
+    let dir = env::var_os("TOP_BENCH_CORPUS")
+        .ok_or("set TOP_BENCH_CORPUS to a directory of SHA1.bin files")?;
+    let hash = workload.to_ascii_lowercase();
+    let rom = fs::read(Path::new(&dir).join(format!("{hash}.bin"))).map_err(|e| e.to_string())?;
+    if format!("{:x}", Sha1::digest(&rom)) != hash {
+        return Err("corpus SHA-1 mismatch".into());
+    }
+    Ok(rom)
+}
+
+#[cfg(target_os = "linux")]
+fn pin() -> Result<Option<usize>, String> {
+    let status = fs::read_to_string("/proc/thread-self/status").map_err(|e| e.to_string())?;
+    let cpu: usize = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .and_then(|list| list.trim().split([',', '-']).next())
+        .and_then(|first| first.parse().ok())
+        .ok_or("cannot read CPU affinity")?;
+    let result = std::process::Command::new("taskset")
+        .args(["-pc", &cpu.to_string(), &std::process::id().to_string()])
+        .output()
+        .map_err(|e| format!("taskset: {e}"))?;
+    if !result.status.success() {
+        return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+    }
+    Ok(Some(cpu))
+}
+
+struct Sink;
+impl top_host_api::AudioSink for Sink {
+    fn push(&mut self, pcm: top_host_api::PcmBatch<'_>) {
+        black_box(pcm.frames);
+    }
+}
+impl top_host_api::EffectSink for Sink {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+fn field(session: &mut DebugSession) -> Result<u32, String> {
+    let control = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Sink,
+        effects: &mut Sink,
+    };
+    if let RunOutcome::Stopped(reason) = session.run_frame(control, &mut out) {
+        return Err(format!("machine stopped at {:?}", reason.cut));
+    }
+    let VideoOut::Software(frame) = out.video else {
+        return Err("missing software field".into());
+    };
+    black_box(frame.pixels);
+    Ok(frame.width)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Report {
+    version: u8,
+    target: String,
+    cpu: Option<usize>,
+    sha1: String,
+    firmware_sha1: Option<String>,
+    warmup: u32,
+    fields: u32,
+    ticks: u64,
+    hz: u64,
+    width: u32,
+    vdp_columns: u8,
+    state: u64,
+    plain_instructions_per_second: Option<u64>,
+    plain_ms_per_field: f64,
+    #[serde(default)]
+    profiled_ms_per_field: Option<f64>,
+    stages: BTreeMap<String, Row>,
+}
+#[derive(Serialize, Deserialize)]
+struct Row {
+    instructions_per_second: Option<u64>,
+    host_instructions: Option<u64>,
+    work: u64,
+    milliseconds_per_field: f64,
+    budget: Option<u64>,
+}
+
+fn compare(old: &Report, now: &Report, threshold: f64) -> Result<(), String> {
+    if (
+        old.version,
+        &old.target,
+        old.cpu,
+        &old.sha1,
+        &old.firmware_sha1,
+        old.warmup,
+        old.fields,
+        old.ticks,
+        old.hz,
+        old.state,
+    ) != (
+        now.version,
+        &now.target,
+        now.cpu,
+        &now.sha1,
+        &now.firmware_sha1,
+        now.warmup,
+        now.fields,
+        now.ticks,
+        now.hz,
+        now.state,
+    ) || old.stages.keys().ne(now.stages.keys())
+    {
+        return Err("incompatible baseline, workload or final state".into());
+    }
+    let mut failures = Vec::new();
+    for (name, row) in &now.stages {
+        let baseline = &old.stages[name];
+        let base = baseline
+            .instructions_per_second
+            .ok_or("baseline lacks retired instructions")?;
+        let actual = row
+            .instructions_per_second
+            .ok_or("run lacks retired instructions")?;
+        #[allow(clippy::cast_precision_loss)]
+        let regressed = actual as f64 > base as f64 * (1. + threshold / 100.);
+        if regressed || baseline.budget.is_some_and(|limit| actual > limit) {
+            failures.push(format!(
+                "{name}: {actual} (baseline {base}, threshold {threshold}%, budget {:?})",
+                baseline.budget
+            ));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+fn load(workload: &str) -> Result<(DebugSession, String, Option<String>), String> {
+    let rom = cartridge(workload)?;
+    let sha1 = format!("{:x}", Sha1::digest(&rom));
+    let mut firmware_sha1 = None;
+    let system = if matches!(workload, "idle" | "dual") {
+        fixture::machine(Board::EARLY_NTSC, &rom, 1)
+    } else {
+        let firmware = env::var_os("TOP_BENCH_SVP_IROM")
+            .map(fs::read)
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        if !firmware.is_empty() {
+            firmware_sha1 = Some(format!("{:x}", Sha1::digest(&firmware)));
+        }
+        System::load_image(
+            Board::EARLY_NTSC,
+            &rom,
+            Format::Auto,
+            Box::new([]),
+            &firmware,
+            MdOptions::default(),
+            NonZeroU64::MIN,
+        )
+        .map_err(|e| format!("cartridge: {e:?}"))?
+    };
+    Ok((DebugSession::new(system), sha1, firmware_sha1))
+}
+
+fn run_fields(s: &mut DebugSession, fields: u32) -> Result<u32, String> {
+    let mut width = 0;
+    for _ in 0..fields {
+        width = field(s)?;
+    }
+    Ok::<_, String>(width)
+}
+
+fn stage_table(
+    sample: &performance::Measurement,
+    fields: u32,
+    per_second: impl Fn(u64) -> u64,
+) -> BTreeMap<String, Row> {
+    let mut stages = BTreeMap::new();
+    println!(
+        "{:<24} {:>18} {:>13} {:>10}",
+        "Stage", "host instr/emu s", "work/window", "ms/field"
+    );
+    for stage in Stage::ALL {
+        // These are 32X-only sampled stages, absent from this MD row.
+        if matches!(stage, Stage::XPrefix | Stage::XScan) {
+            continue;
+        }
+        let i = stage as usize;
+        let rate = sample.instructions.map(|n| per_second(n[i]));
+        let ms = sample.wall[i].as_secs_f64() * 1000. / f64::from(fields);
+        println!(
+            "{:<24} {:>18} {:>13} {:>10.3}",
+            stage.label(),
+            rate.map_or_else(|| "unavailable".into(), |n| n.to_string()),
+            sample.work[i],
+            ms
+        );
+        stages.insert(
+            stage.label().into(),
+            Row {
+                instructions_per_second: rate,
+                host_instructions: sample.instructions.map(|n| n[i]),
+                milliseconds_per_field: ms,
+                work: sample.work[i],
+                budget: None,
+            },
+        );
+    }
+    stages
+}
+
+fn run() -> Result<(), String> {
+    let opts = Options::parse()?;
+    #[cfg(target_os = "linux")]
+    let cpu = pin()?;
+    #[cfg(not(target_os = "linux"))]
+    let cpu = None;
+    let (mut session, sha1, firmware_sha1) = load(&opts.workload)?;
+    run_fields(&mut session, opts.warmup)?;
+    let saved = session
+        .save_slot("benchmark start")
+        .map_err(|e| format!("save start: {e:?}"))?;
+    let start = session.cut().edge;
+    let hz = session.ticks_per_second().get();
+    let (width, control) = performance::measure(!opts.wall_only, Stage::Presentation, |_| {
+        run_fields(&mut session, opts.fields)
+    });
+    let width = width?;
+    let state = session.state_hash().map_err(|e| format!("{e:?}"))?;
+    let digests = session.digests();
+    let mut capture = |instructions| {
+        session
+            .load_slot(&saved)
+            .map_err(|e| format!("restore start: {e:?}"))?;
+        let start = std::time::Instant::now();
+        let run = |hooks| {
+            session.set_profiling(Some(hooks));
+            let result = run_fields(&mut session, opts.fields);
+            session.set_profiling(None);
+            result
+        };
+        let (measured_width, sample) = if instructions || opts.exhaustive {
+            performance::measure(instructions, Stage::Presentation, run)
+        } else {
+            performance::measure_sampled(Stage::Presentation, run)
+        };
+        let elapsed = start.elapsed();
+        if measured_width? != width
+            || session.digests() != digests
+            || session.state_hash().map_err(|e| format!("{e:?}"))? != state
+        {
+            return Err("profiled replay diverged from plain Play".to_owned());
+        }
+        Ok((sample, elapsed))
+    };
+    let counted = if opts.wall_only {
+        None
+    } else {
+        Some(capture(true)?.0)
+    };
+    let (timing, elapsed) = capture(false)?;
+    let profiled_ms_per_field = elapsed.as_secs_f64() * 1000. / f64::from(opts.fields);
+    if counted
+        .as_ref()
+        .is_some_and(|sample| sample.work != timing.work)
+    {
+        return Err("work changed across identical replays".into());
+    }
+    let mut sample = timing;
+    sample.instructions = counted.and_then(|sample| sample.instructions);
+    let ticks = session.cut().edge - start;
+    let per_second =
+        |count: u64| u64::try_from(u128::from(count) * u128::from(hz) / u128::from(ticks)).unwrap();
+    let plain_instructions_per_second = control
+        .instructions
+        .map(|n| per_second(n[Stage::Presentation as usize]));
+    let plain_ms_per_field =
+        control.wall[Stage::Presentation as usize].as_secs_f64() * 1000. / f64::from(opts.fields);
+    println!(
+        "Plain Play  {} host instr/emu s · {plain_ms_per_field:.3} ms/field",
+        plain_instructions_per_second.map_or_else(|| "unavailable".into(), |n| n.to_string())
+    );
+    println!("Profiled Play (wall hooks)  {profiled_ms_per_field:.3} ms/field");
+    let stages = stage_table(&sample, opts.fields, per_second);
+    let report = Report {
+        version: 1,
+        target: format!("{}-{}", env::consts::ARCH, env::consts::OS),
+        cpu,
+        sha1,
+        firmware_sha1,
+        warmup: opts.warmup,
+        fields: opts.fields,
+        ticks,
+        hz,
+        width,
+        vdp_columns: session.video_columns(),
+        state,
+        plain_instructions_per_second,
+        plain_ms_per_field,
+        profiled_ms_per_field: Some(profiled_ms_per_field),
+        stages,
+    };
+    println!(
+        "{} fields after {} warm-up · H{} · {} resolved pixels · SHA-1 {}",
+        report.fields, report.warmup, report.vdp_columns, report.width, report.sha1
+    );
+    save_and_compare(&report, &opts)
+}
+
+fn save_and_compare(report: &Report, opts: &Options) -> Result<(), String> {
+    let comparison = opts
+        .baseline
+        .as_ref()
+        .map(|path| -> Result<(), String> {
+            let old = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            compare(&old, report, opts.threshold)
+        })
+        .transpose();
+    if let Some(path) = &opts.json {
+        fs::write(
+            path,
+            serde_json::to_vec_pretty(report).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    comparison.map(|_| ())
+}
+fn main() -> std::process::ExitCode {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn profiling_preserves_every_field_and_counts_replayable_work() {
+        let rom = cartridge("dual").unwrap();
+        let create = || DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+        let mut plain = create();
+        let mut traced = create();
+        let mut replay = create();
+        let mut exhaustive = create();
+        for _ in 0..3 {
+            field(&mut plain).unwrap();
+            let measure_field = |s: &mut DebugSession| {
+                performance::measure_sampled(Stage::Presentation, |h| {
+                    s.set_profiling(Some(h));
+                    field(s).unwrap();
+                    s.set_profiling(None);
+                })
+                .1
+            };
+            let data = measure_field(&mut traced);
+            assert_eq!(data.work, measure_field(&mut replay).work);
+            let ((), exact) = performance::measure(false, Stage::Presentation, |hooks| {
+                exhaustive.set_profiling(Some(hooks));
+                field(&mut exhaustive).unwrap();
+                exhaustive.set_profiling(None);
+            });
+            assert_eq!(data.work, exact.work);
+            assert_eq!(exhaustive.digests(), traced.digests());
+            assert_eq!(
+                exhaustive.state_hash().unwrap(),
+                traced.state_hash().unwrap()
+            );
+            for stage in [
+                Stage::M68000,
+                Stage::Z80,
+                Stage::Video,
+                Stage::Vdp,
+                Stage::Mix,
+                Stage::Fm,
+                Stage::Psg,
+                Stage::Scheduler,
+            ] {
+                assert!(data.work[stage as usize] > 0, "{stage:?}");
+                assert!(
+                    data.wall[stage as usize] > std::time::Duration::ZERO,
+                    "{stage:?}"
+                );
+            }
+            assert!(plain.digests().is_some());
+            assert_eq!(plain.digests(), traced.digests());
+            assert_eq!(plain.surface_digest(), traced.surface_digest());
+            assert_eq!(plain.cut(), traced.cut());
+            assert_eq!(plain.state_hash().unwrap(), traced.state_hash().unwrap());
+        }
+    }
+}

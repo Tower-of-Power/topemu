@@ -1,0 +1,5 @@
+# DIVU result aliases and mirror change architectural state (S-SH2 / U-0536).
+behaviour_rev 9
+Instruction 1 Next db414af5565b7ef8 Expand the same opcode flags and interlocks from precomputed forms.
+Transfer 7 Next 1c031c6d1e6c0029 Refresh stale source digest; master.rs is unchanged from main and its continuation layout is unchanged.
+Dma 3 Next 38167d841ff0bda8 Refresh stale source digest; dma.rs is unchanged from main and its continuation layout is unchanged.

@@ -1,0 +1,43 @@
+# Source https://github.com/nukeykt/Nuked-OPN2
+# Commit 335747d78cb0abbc3b55b004e62dad9763140115
+# Licence LGPL-2.1-or-later
+# Compiler gcc (GCC) 16.2.1 20260810
+# Flags -O2 -std=c11 -Wall -Wno-unused-parameter
+# No extra -D. Linked without -lm. Sources unmodified.
+# Chip-type word: ym2612=1, ym3438 readmode=2, ym3438-restricted=0.
+# Read OPN2_ReadTestPin after OPN2_Clock (3de-spec, 2026-11-30); test-registers regenerated.
+cb886c07945fa679babe16639b42a3a96a0080503711d5247e768dbc2528c427  algorithms-feedback.ym2612.tpot
+c3da2f07650c2de5d8bcb5a97b216ec5d85af34074045b9a1ec5b83a4e60c9db  algorithms-feedback.ym3438.tpot
+fc24c1c64aca32a89c11815f896a8589de46c501a298e7f08e80a5308c78809c  busy-flag.ym2612.tpot
+78ff65fb80e29af11d1bfd940f537f3a1fb9623a8a04dd7adaa5053c9db15a5c  busy-flag.ym3438.tpot
+3ee3490cd14dcbe132c2e52a681272840b6f67074576a358e5f01573935e1d8c  ch3-csm-timers.ym2612.tpot
+6a7affb802768a8b17b20390e4e4f51333cab0282dacdf0560891bf12a6198ad  ch3-csm-timers.ym3438.tpot
+b875f8f3bc12056eaf792050caef5cd6a59c30d5d465d0a5d9779ab999efc88f  clock-slot-schedule.ym2612.tpot
+ef016d40e541ae1e3f1a8f1a9e3be7cdd0ec2406324759c09eee4ebb1adb9f8e  clock-slot-schedule.ym3438.tpot
+1ce162db1400ece2ed3326a767ca9341e9b2923cbdf031dc5d0a9c23d733f637  dac-pcm.ym2612.tpot
+6a585aca03b31b51998f84e461aebec3f5a58d1798f5dacca53281c44c0a5615  dac-pcm.ym3438.tpot
+93fc9bc02bbf81d28a0b741ea1086c9f7beaa511656ec973d19872f3c7811f60  dac-test-pan.ym2612.tpot
+1466eff5a5b65779dace509b86e31cc21f5b37f8f76715de16f33518970f4ef0  dac-test-pan.ym3438.tpot
+d3b27e79c96381eb8bdb2e633f0bab9a3d87811cc8c00a55e37a806a931e965e  envelope-adsr.ym2612.tpot
+1fa55783535ad5c2ab0c977d2613b593e9dc116c35901666c82b39d61512d5f9  envelope-adsr.ym3438.tpot
+bf905c103e43eccb952595e45d42980e4ad7498ae702cec372dfffaa82916f0e  ladder-output.ym2612.tpot
+de1fead1eb041ffe8a1d739425930ba5091e64955a71457985bce46e05b2f074  ladder-output.ym3438.tpot
+196041744d3e8507c145546ea69e0f33f271ca1a6cdae8906319d2d85e90daf7  lfo-pm-am.ym2612.tpot
+444c1387589328c4d5d1afb949de61c5b93309e1ee49db2b3b589c9010b8bf96  lfo-pm-am.ym3438.tpot
+a2774372f01516c814b9ae6ba2151dc6804793cc793f6f3acebc3c407e48c9d3  phase-detune-mul.ym2612.tpot
+ed1d0143ffeb72d429fa708896d76c8111ab7c4da4fd8c52438101d4b1884298  phase-detune-mul.ym3438.tpot
+44c4363fc1977e31fc667ca24b1965f2d016f25600f845bf32d6525128eb08c2  reset-defaults.ym2612.tpot
+f26893d96563cf3ac1171fc096a2385e3cb5ee44ca55575e615ff1ae22b45d48  reset-defaults.ym3438.tpot
+0988e1f4740291fa99416a3f870d57697f6bc84537d21ec61705a5f3985cfc4a  ssg-eg-modes.ym2612.tpot
+5349d5806736fd2fbd176ff47f5d62dfa3335e8752b92fc2981f244f2869e364  ssg-eg-modes.ym3438.tpot
+fcd4c33ec2aa8463fc86c84fddbe518825b99fbb4b2da01546fe1bda944bd1b6  ssg-enable-latch.ym2612.tpot
+c62e6d8ef6c75bb023074dee69bad68f0ac8fc58e76b751b4a0362baba91b508  ssg-enable-latch.ym3438.tpot
+8880b0b5db4fa5cf0d8a265c99aa4cf60c98d99d533dc212e9339ee05a54bc9e  status-read-ports.ym2612.tpot
+e7877b2a0b5806e7f2ad80b08943efefbf5b5a35a4a4cf71b854b0c7c9761ec3  status-read-ports.ym3438.tpot
+ccaa38081c34d41ea611fe4fc08f9c8e645a3c31a993be47c899cf1effb84163  status-read-restricted.ym3438-restricted.tpot
+8f9a1895b734b153e228d21ebf409d887783e257deb9f3c909703de02b6c5ca4  test-registers.ym2612.tpot
+af2dcf570babe263e891164b23f8a8296e3b23d2649f9607974e85ee8bdffae8  test-registers.ym3438.tpot
+95c84fb73abe477fa7844b9da826bb0cd9ffc7139229eb8770452f0c05d157be  timers-ab.ym2612.tpot
+1d89484c8bc14ee5ff0f62459ff27b13a541b76989f697d4acea36afa5eb4bc4  timers-ab.ym3438.tpot
+7a138bf72cd2592c6c1f7ca231072953f91b3da49301bb6fe5b244dfafe0e55a  write-protocol.ym2612.tpot
+bf494a09fd49e0e8234812a30bda2a7922026030d7cc46586853bef694dea34e  write-protocol.ym3438.tpot

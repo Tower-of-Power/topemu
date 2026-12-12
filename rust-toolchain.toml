@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

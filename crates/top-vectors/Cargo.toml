@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-vectors"
+default-run = "top-vectors"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Single-instruction vector loaders and resumability rig for Tower of Power."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.10", default-features = false }
+top-time = { path = "../top-time" }
+top-state = { path = "../top-state" }
+top-bus = { path = "../top-bus" }
+top-m68000 = { path = "../top-m68000" }
+top-z80 = { path = "../top-z80" }
+top-psg = { path = "../top-psg" }
+
+[dev-dependencies]
+top-opn2 = { path = "../top-opn2" }
+top-ym2413 = { path = "../top-ym2413" }
+
+[lints]
+workspace = true

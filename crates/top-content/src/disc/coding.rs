@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Mode 1 framing, position subcode and the canonical fingerprint.
+//!
+//! EDC and the two Reed–Solomon parity words follow ECMA-130: the EDC is the
+//! reflected CRC over sync through user data, and each P/Q word uses the
+//! GF(2^8) polynomial 0x11d. Q-channel CRC is ECMA-130 CRC-16 polynomial
+//! 0x1021, initial zero, MSB first, then complemented.
+
+use sha2::{Digest, Sha256};
+use top_core::{CdSector, CdToc};
+
+use super::error::{DiscError, ErrorKind};
+use super::model::BuiltTrack;
+
+pub(crate) const SECTOR: usize = 2352;
+pub(crate) const PAYLOAD: usize = 2048;
+const SYNC: [u8; 12] = [
+    0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00,
+];
+
+fn twice(x: u8) -> u8 {
+    let shifted = u16::from(x) << 1;
+    let mixed = if x & 0x80 == 0 {
+        shifted
+    } else {
+        shifted ^ 0x11d
+    };
+    // The polynomial's high bit cancels the overflow out of a byte.
+    u8::try_from(mixed).unwrap_or_default()
+}
+
+fn div_three(key: u8) -> u8 {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<[u8; 256]> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut out = [0u8; 256];
+        for byte in 0..=255u8 {
+            let index = usize::from(byte ^ twice(byte));
+            out[index] = byte;
+        }
+        out
+    });
+    table[usize::from(key)]
+}
+
+fn parity(bytes: impl IntoIterator<Item = u8>) -> (u8, u8) {
+    let (mut sum, mut weighted) = (0u8, 0u8);
+    for byte in bytes {
+        sum ^= byte;
+        weighted = twice(weighted) ^ byte;
+    }
+    let a = div_three(sum ^ twice(twice(weighted)));
+    (a, sum ^ a)
+}
+
+/// EDC over `data`, little-endian on the wire.
+pub(crate) fn edc(data: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            if crc & 1 == 0 {
+                crc >>= 1;
+            } else {
+                crc = (crc >> 1) ^ 0xd801_8001;
+            }
+        }
+    }
+    crc
+}
+
+fn ecc(sector: &mut [u8; SECTOR]) {
+    for lane in 0..2 {
+        for col in 0..43 {
+            let start = 12 + lane + 2 * col;
+            let (a, b) = parity(
+                (0..)
+                    .map(|i| start + i * 86)
+                    .take_while(|offset| *offset < 2076)
+                    .map(|offset| sector[offset]),
+            );
+            sector[2076 + 2 * col + lane] = a;
+            sector[2162 + 2 * col + lane] = b;
+        }
+        for row in 0..26 {
+            let (a, b) = parity((0..43).map(|i| {
+                let word = (44 * i + 43 * row) % 1118;
+                sector[12 + lane + 2 * word]
+            }));
+            sector[2248 + 2 * row + lane] = a;
+            sector[2300 + 2 * row + lane] = b;
+        }
+    }
+}
+
+pub(crate) fn bcd(n: u32) -> Result<u8, DiscError> {
+    if n > 99 {
+        return Err(DiscError::new(
+            ErrorKind::ArithmeticOverflow,
+            format!("BCD field {n} does not fit in two digits"),
+        ));
+    }
+    let value = (n / 10) * 16 + (n % 10);
+    u8::try_from(value).map_err(|_| {
+        DiscError::new(
+            ErrorKind::ArithmeticOverflow,
+            format!("BCD field {n} exceeded one byte"),
+        )
+    })
+}
+
+fn put_msf(out: &mut [u8], frames: u32) -> Result<(), DiscError> {
+    out[0] = bcd(frames / 4500)?;
+    out[1] = bcd((frames / 75) % 60)?;
+    out[2] = bcd(frames % 75)?;
+    Ok(())
+}
+
+/// CRC-16, polynomial 0x1021, initial zero, MSB first, then complemented.
+pub(crate) fn crc16(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &byte in data {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            if crc & 0x8000 == 0 {
+                crc <<= 1;
+            } else {
+                crc = (crc << 1) ^ 0x1021;
+            }
+        }
+    }
+    !crc
+}
+
+pub(crate) fn cook_mode1(payload: &[u8], absolute: u32) -> Result<[u8; SECTOR], DiscError> {
+    if payload.len() != PAYLOAD {
+        return Err(DiscError::new(
+            ErrorKind::InvalidTimeline,
+            format!(
+                "cooked sector at absolute {absolute} had {} payload bytes",
+                payload.len()
+            ),
+        ));
+    }
+    let mut sector = [0u8; SECTOR];
+    sector[..12].copy_from_slice(&SYNC);
+    put_msf(&mut sector[12..15], absolute)?;
+    sector[15] = 1;
+    sector[16..16 + PAYLOAD].copy_from_slice(payload);
+    seal_mode1(&mut sector);
+    Ok(sector)
+}
+
+pub(crate) fn virtual_data(absolute: u32) -> Result<[u8; SECTOR], DiscError> {
+    cook_mode1(&[0u8; PAYLOAD], absolute)
+}
+
+pub(crate) fn virtual_audio() -> [u8; SECTOR] {
+    [0u8; SECTOR]
+}
+
+fn seal_mode1(sector: &mut [u8; SECTOR]) {
+    let crc = edc(&sector[..2064]);
+    sector[2064..2068].copy_from_slice(&crc.to_le_bytes());
+    ecc(sector);
+}
+
+pub(crate) fn header_anomaly(
+    raw: &[u8; SECTOR],
+    absolute: u32,
+) -> Result<Option<String>, DiscError> {
+    let mut reasons = Vec::new();
+    if raw[..12] != SYNC {
+        reasons.push("sync");
+    }
+    let mut expect = [0u8; 3];
+    put_msf(&mut expect, absolute)?;
+    if raw[12..15] != expect {
+        reasons.push("address");
+    }
+    if raw[15] != 1 {
+        reasons.push("mode");
+    }
+    let stored_edc = u32::from_le_bytes([raw[2064], raw[2065], raw[2066], raw[2067]]);
+    if stored_edc != edc(&raw[..2064]) {
+        reasons.push("edc");
+    }
+    let mut rebuilt = *raw;
+    ecc(&mut rebuilt);
+    if rebuilt[2076..] != raw[2076..] {
+        reasons.push("ecc");
+    }
+    if reasons.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(format!(
+            "MODE1/2352 absolute {absolute} kept anomalous {}",
+            reasons.join("+")
+        )))
+    }
+}
+
+struct Position {
+    pause: bool,
+    index: u8,
+    relative: u32,
+}
+
+fn position(track: &BuiltTrack, absolute: u32) -> Result<Position, DiscError> {
+    if absolute < track.index_one {
+        return Ok(Position {
+            pause: true,
+            index: 0,
+            relative: track.index_one - absolute,
+        });
+    }
+    let post = track.index_one.checked_add(track.program).ok_or_else(|| {
+        DiscError::new(
+            ErrorKind::ArithmeticOverflow,
+            format!("track {} program end overflowed", track.number),
+        )
+    })?;
+    if absolute < post {
+        return Ok(Position {
+            pause: false,
+            index: program_index(track, absolute),
+            relative: absolute - track.index_one,
+        });
+    }
+    Ok(Position {
+        pause: true,
+        index: last_index(track),
+        relative: absolute - track.index_one,
+    })
+}
+
+fn program_index(track: &BuiltTrack, absolute: u32) -> u8 {
+    let mut index = 1u8;
+    for point in &track.indices {
+        if point.number >= 1 && point.absolute <= absolute {
+            index = point.number;
+        }
+    }
+    index
+}
+
+fn last_index(track: &BuiltTrack) -> u8 {
+    track
+        .indices
+        .iter()
+        .map(|point| point.number)
+        .filter(|number| *number >= 1)
+        .max()
+        .unwrap_or(1)
+}
+
+pub(crate) fn write_subcode(
+    sectors: &mut [CdSector],
+    tracks: &[BuiltTrack],
+) -> Result<(), DiscError> {
+    for (offset, sector) in sectors.iter_mut().enumerate() {
+        let absolute = u32::try_from(offset).map_err(|_| {
+            DiscError::new(ErrorKind::ArithmeticOverflow, "sector index exceeded u32")
+        })?;
+        sector.subcode = subcode(tracks, absolute)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn subcode(tracks: &[BuiltTrack], absolute: u32) -> Result<[u8; 96], DiscError> {
+    let track = track_at(tracks, absolute)?;
+    let pos = position(track, absolute)?;
+    let q = q_bytes(
+        track.control,
+        track.number,
+        pos.index,
+        pos.relative,
+        absolute,
+    )?;
+    Ok(pack_subcode(pos.pause, &q))
+}
+
+fn track_at(tracks: &[BuiltTrack], absolute: u32) -> Result<&BuiltTrack, DiscError> {
+    let index = tracks.partition_point(|track| track.start <= absolute);
+    tracks.get(index.wrapping_sub(1)).ok_or_else(|| {
+        DiscError::new(
+            ErrorKind::InvalidTimeline,
+            format!("absolute {absolute} is outside every track"),
+        )
+    })
+}
+
+fn q_bytes(
+    control: u8,
+    track: u8,
+    index: u8,
+    relative: u32,
+    absolute: u32,
+) -> Result<[u8; 12], DiscError> {
+    let mut q = [0u8; 12];
+    q[0] = (control << 4) | 1;
+    q[1] = bcd(u32::from(track))?;
+    q[2] = bcd(u32::from(index))?;
+    put_msf(&mut q[3..6], relative)?;
+    put_msf(&mut q[7..10], absolute)?;
+    let crc = crc16(&q[..10]);
+    q[10] = high_byte(crc);
+    q[11] = low_byte(crc);
+    Ok(q)
+}
+
+fn high_byte(value: u16) -> u8 {
+    u8::try_from(value >> 8).unwrap_or_default()
+}
+
+fn low_byte(value: u16) -> u8 {
+    u8::try_from(value & 0xff).unwrap_or_default()
+}
+
+fn pack_subcode(pause: bool, q: &[u8; 12]) -> [u8; 96] {
+    let mut out = [0u8; 96];
+    let p = u8::from(pause) << 7;
+    for i in 0..96 {
+        let qbit = (q[i / 8] >> (7 - (i % 8))) & 1;
+        out[i] = p | (qbit << 6);
+    }
+    out
+}
+
+pub(crate) fn fingerprint(
+    tracks: &[BuiltTrack],
+    sectors: &[CdSector],
+    lead_out: u32,
+) -> Result<[u8; 32], DiscError> {
+    let mut hash = fingerprint_prefix(tracks, lead_out)?;
+    let mut cursor = 0usize;
+    for track in tracks {
+        let kind = u8::from(track.data);
+        let len = usize::try_from(track.sectors()).map_err(|_| {
+            DiscError::new(ErrorKind::ArithmeticOverflow, "track length exceeded usize")
+        })?;
+        for _ in 0..len {
+            let sector = sectors.get(cursor).ok_or_else(|| {
+                DiscError::new(ErrorKind::InvalidTimeline, "fingerprint ran out of sectors")
+            })?;
+            hash.update([kind]);
+            hash.update(sector.raw);
+            hash.update(sector.subcode);
+            cursor += 1;
+        }
+    }
+    if cursor != sectors.len() {
+        return Err(DiscError::new(
+            ErrorKind::InvalidTimeline,
+            "fingerprint sector count did not match the timeline",
+        ));
+    }
+    Ok(hash.finalize().into())
+}
+
+pub(crate) fn fingerprint_prefix(
+    tracks: &[BuiltTrack],
+    lead_out: u32,
+) -> Result<Sha256, DiscError> {
+    let mut hash = Sha256::new();
+    hash.update(b"TOP-CD-CANON\0");
+    hash.update(1u32.to_le_bytes());
+    hash.update(0u32.to_le_bytes());
+    hash.update(lead_out.to_le_bytes());
+    hash.update(u32_len(tracks.len())?.to_le_bytes());
+    for track in tracks {
+        hash.update([track.number]);
+        hash.update([track.control]);
+        hash.update(track.start.to_le_bytes());
+        hash.update(track.index_one.to_le_bytes());
+        hash.update(u32_len(track.indices.len())?.to_le_bytes());
+        for point in &track.indices {
+            hash.update([point.number]);
+            hash.update(point.absolute.to_le_bytes());
+        }
+    }
+    hash.update(lead_out.to_le_bytes());
+    Ok(hash)
+}
+
+fn u32_len(len: usize) -> Result<u32, DiscError> {
+    u32::try_from(len).map_err(|_| {
+        DiscError::new(
+            ErrorKind::ArithmeticOverflow,
+            "a counted length did not fit in u32",
+        )
+    })
+}
+
+pub(crate) fn toc_from(
+    tracks: &[BuiltTrack],
+    sectors: Vec<CdSector>,
+    lead_out: u32,
+    fingerprint: [u8; 32],
+) -> Result<CdToc, DiscError> {
+    let cd_tracks = tracks
+        .iter()
+        .map(|track| top_core::CdTrack {
+            start: track.start,
+            index_one: track.index_one,
+            data: track.data,
+        })
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    let toc = CdToc::new(cd_tracks, lead_out).ok_or_else(|| {
+        DiscError::new(
+            ErrorKind::InvalidTimeline,
+            "CdToc rejected the assembled timeline",
+        )
+    })?;
+    Ok(toc
+        .with_sectors(sectors.into_boxed_slice())
+        .ok_or_else(|| {
+            DiscError::new(
+                ErrorKind::InvalidTimeline,
+                "sector count did not match the lead-out",
+            )
+        })?
+        .with_fingerprint(fingerprint))
+}

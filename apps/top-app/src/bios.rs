@@ -1,0 +1,692 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The desktop's global BIOS settings and the paths used at the next start.
+use std::{
+    fs, io,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender},
+};
+
+use top_host_api::OptionSet;
+use top_platform_sdl::{Window, choose_firmware, choose_folder};
+use top_runtime::{
+    config::{Config, ConfigFile},
+    firmware::{Dump, Folder, Slot},
+};
+use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
+use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
+
+use crate::launch::ngcd;
+
+pub(crate) const FOLDER: &str = "folder";
+const OPEN_BOOT: &str = "Built-in open boot ROM";
+
+fn builtin_tmss(config: &Config) -> bool {
+    config
+        .bios
+        .get(Slot::Tmss.key())
+        .and_then(|v| v.get("builtin"))
+        .and_then(toml::Value::as_bool)
+        == Some(true)
+}
+
+pub(crate) fn path<'a>(config: &'a Config, key: &str) -> Option<&'a Path> {
+    config
+        .bios
+        .get(key)?
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(Path::new)
+}
+
+pub(crate) fn set_path(config: &mut Config, key: &str, value: Option<&str>) {
+    if let Some(value) = value {
+        config.bios.insert(key.to_owned(), value.into());
+    } else {
+        config.bios.remove(key);
+    }
+}
+
+const SMS_BIOS_BOARDS: [SmsBoard; 4] = [
+    SmsBoard::Sms1ExportNtsc,
+    SmsBoard::Sms2ExportNtsc,
+    SmsBoard::SmsJapanNtsc,
+    SmsBoard::GameGear3155378Ntsc,
+];
+
+fn read_sms_bios(board: SmsBoard, path: &Path) -> io::Result<SmsBios> {
+    let read = || {
+        let file = fs::File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::other("Choose a regular BIOS file."));
+        }
+        let mut bytes = Vec::new();
+        file.take(board.bios_capacity() as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        SmsBios::new(board, bytes.into_boxed_slice())
+            .map_err(|_| io::Error::other("The BIOS file size does not fit this board profile."))
+    };
+    read().map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+}
+
+pub(crate) fn sms_firmware(
+    board: SmsBoard,
+    config: &Config,
+    default_folder: Option<&Path>,
+) -> io::Result<Option<SmsBios>> {
+    let Some(name) = board.bios_filename() else {
+        return Ok(None);
+    };
+    if config.bios.get(name).and_then(toml::Value::as_bool) == Some(false) {
+        return Ok(None);
+    }
+    if let Some(selected) = path(config, name) {
+        return read_sms_bios(board, selected).map(Some);
+    }
+    let Some(folder) = path(config, FOLDER).or(default_folder) else {
+        return Ok(None);
+    };
+    match read_sms_bios(board, &folder.join(name)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
+}
+
+/// Firmware for one launch. Both the preflight and the runtime use these paths.
+#[derive(Clone, Default)]
+pub(crate) struct MdFirmware {
+    pub tmss: Option<PathBuf>,
+    pub svp: Option<PathBuf>,
+    cd: Option<PathBuf>,
+    pub mars: [Option<PathBuf>; 3],
+}
+
+impl MdFirmware {
+    pub(crate) fn resolve(
+        config: Option<&Config>,
+        cart: &Path,
+        default_folder: Option<&Path>,
+        settings: &MdSettings,
+    ) -> Self {
+        let folder = config
+            .and_then(|config| path(config, FOLDER))
+            .or(default_folder)
+            .and_then(|dir| Folder::scan(dir).ok())
+            .unwrap_or_default();
+        let resolve = |slot: Slot| {
+            folder.resolve(
+                slot,
+                config.and_then(|config| path(config, slot.key())),
+                Some(cart),
+            )
+        };
+        Self {
+            tmss: if config.is_some_and(builtin_tmss) {
+                None
+            } else {
+                resolve(Slot::Tmss)
+            },
+            svp: resolve(Slot::Svp),
+            mars: [Slot::Mars68k, Slot::MarsMaster, Slot::MarsSlave].map(resolve),
+            cd: settings
+                .cd_region()
+                .and_then(|region| resolve(Slot::for_cd(region))),
+        }
+    }
+
+    pub(crate) fn cd_path(&self, settings: &MdSettings) -> io::Result<PathBuf> {
+        let region = settings.cd_region().ok_or_else(|| {
+            io::Error::other("The selected machine region has no Mega CD BIOS slot.")
+        })?;
+        self.cd.clone().ok_or_else(|| {
+            io::Error::other(format!(
+                "Choose {} in Settings → BIOS.",
+                slot_label(Slot::for_cd(region)).0
+            ))
+        })
+    }
+
+    pub(crate) fn tmss(&self, settings: &MdSettings) -> io::Result<Box<[u8]>> {
+        if settings.value(TMSS_KEY) != Some("on") {
+            return Ok(Box::new([]));
+        }
+        let Some(path) = &self.tmss else {
+            return Ok(Box::default());
+        };
+        Slot::Tmss
+            .read(path)
+            .map(Vec::into_boxed_slice)
+            .map_err(|error| {
+                io::Error::other(TmssError {
+                    path: path.clone(),
+                    error,
+                })
+            })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct TmssError {
+    pub path: PathBuf,
+    pub error: io::Error,
+}
+
+impl std::fmt::Display for TmssError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The selected TMSS boot ROM could not be loaded. Choose a 2,048-byte file or use the built-in ROM in Settings → BIOS."
+        )
+    }
+}
+
+impl std::error::Error for TmssError {}
+
+#[derive(Clone, Copy)]
+enum Picker {
+    Folder,
+    Slot(Slot),
+    Sms(SmsBoard),
+    Ngcd(ngcd::Slot),
+}
+
+type Choice = (Picker, io::Result<Option<PathBuf>>);
+
+struct NgcdStatus {
+    options: [Option<String>; 3],
+    status: ngcd::ProfileStatus,
+}
+
+pub(crate) struct Settings {
+    pub page: BiosPage,
+    default_folder: PathBuf,
+    ngcd_status: Option<NgcdStatus>,
+    send: Sender<Choice>,
+    receive: Receiver<Choice>,
+    pending: Option<Picker>,
+}
+
+impl Settings {
+    pub fn new(config: &Config, default_folder: PathBuf) -> Self {
+        let (send, receive) = mpsc::channel();
+        let page = snapshot(config, &default_folder);
+        Self {
+            page,
+            default_folder,
+            ngcd_status: None,
+            send,
+            receive,
+            pending: None,
+        }
+    }
+
+    pub fn refresh(&mut self, config: &Config, default_folder: PathBuf) {
+        self.default_folder = default_folder;
+        self.ngcd_status = None;
+        self.page = snapshot(config, &self.default_folder);
+    }
+
+    pub fn ngcd_status(&mut self, config: &Config, game: &str) -> &ngcd::ProfileStatus {
+        let options = ngcd::profile_options(config, game);
+        if self
+            .ngcd_status
+            .as_ref()
+            .is_none_or(|status| status.options != options)
+        {
+            let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
+            self.ngcd_status = Some(NgcdStatus {
+                options,
+                status: ngcd::profile_status(config, game, directory),
+            });
+        }
+        &self
+            .ngcd_status
+            .as_ref()
+            .expect("resolved profile status")
+            .status
+    }
+
+    pub fn edit(&mut self, edit: BiosEdit, config: &mut ConfigFile) -> io::Result<()> {
+        match edit {
+            BiosEdit::BrowseFolder => self.pending = Some(Picker::Folder),
+            BiosEdit::ClearFolder => self.store(config, FOLDER, None)?,
+            BiosEdit::UseBuiltinTmss => {
+                let choice = toml::Table::from_iter([("builtin".into(), true.into())]);
+                self.store(config, Slot::Tmss.key(), Some(choice.into()))?;
+            }
+            BiosEdit::Rescan => {
+                self.ngcd_status = None;
+                self.page = snapshot(&config.settings, &self.default_folder);
+            }
+            BiosEdit::BrowseFile(key) => {
+                self.pending = slot(key)
+                    .map(Picker::Slot)
+                    .or_else(|| {
+                        SMS_BIOS_BOARDS
+                            .into_iter()
+                            .find(|board| board.bios_filename() == Some(key))
+                            .map(Picker::Sms)
+                    })
+                    .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd));
+            }
+            BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
+            BiosEdit::UseFolder(key) => self.store(config, key, None)?,
+            BiosEdit::ChooseCandidate(key, path) => {
+                if let Some(slot) = slot(key) {
+                    self.choose(config, Picker::Slot(slot), &path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn show_picker(&mut self, window: &Window) -> io::Result<()> {
+        let Some(picker) = self.pending.take() else {
+            return Ok(());
+        };
+        let send = self.send.clone();
+        let finished = move |result| {
+            let _ = send.send((picker, result));
+        };
+        match picker {
+            Picker::Folder => choose_folder(window, finished),
+            Picker::Slot(_) | Picker::Sms(_) | Picker::Ngcd(_) => {
+                choose_firmware(window, finished)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn poll(&mut self, config: &mut ConfigFile) -> io::Result<bool> {
+        let Ok((picker, choice)) = self.receive.try_recv() else {
+            return Ok(false);
+        };
+        if let Some(path) = choice? {
+            self.choose(config, picker, &path)?;
+        }
+        Ok(true)
+    }
+
+    fn choose(&mut self, config: &mut ConfigFile, picker: Picker, path: &Path) -> io::Result<()> {
+        let key = match picker {
+            Picker::Folder => FOLDER,
+            Picker::Slot(slot) => slot.key(),
+            Picker::Sms(board) => board.bios_filename().expect("SMS firmware slot"),
+            Picker::Ngcd(slot) => slot.key(),
+        };
+        let result = match picker {
+            Picker::Folder => fs::read_dir(path).map(|_| ()),
+            Picker::Slot(slot) => slot
+                .inspect(path)
+                .and_then(|dump| dump.check_cd_supported()),
+            Picker::Sms(board) => read_sms_bios(board, path).map(|_| ()),
+            Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
+        };
+        let value = result.and_then(|()| {
+            path.to_str()
+                .ok_or_else(|| io::Error::other("This path cannot be saved as text."))
+        });
+        match value {
+            Ok(value) => self.store(config, key, Some(value.into())),
+            Err(error) => {
+                self.page.note = Some(format!("Could not use {}. {error}", path.display()));
+                Ok(())
+            }
+        }
+    }
+
+    fn store(
+        &mut self,
+        config: &mut ConfigFile,
+        key: &str,
+        value: Option<toml::Value>,
+    ) -> io::Result<()> {
+        let previous = config.settings.bios.clone();
+        if let Some(value) = value {
+            config.settings.bios.insert(key.to_owned(), value);
+        } else {
+            config.settings.bios.remove(key);
+        }
+        let saved = config.save_preserving_defaults();
+        if saved.is_err() {
+            config.settings.bios = previous;
+        } else if key == FOLDER || ngcd::Slot::from_key(key).is_some() {
+            self.ngcd_status = None;
+            self.page = snapshot(&config.settings, &self.default_folder);
+        } else if let Some(board) = SMS_BIOS_BOARDS
+            .into_iter()
+            .find(|board| board.bios_filename() == Some(key))
+        {
+            if let Some(row) = self.page.rows.iter_mut().find(|row| row.key == key) {
+                *row = sms_row(board, &config.settings, &self.default_folder);
+            }
+        } else {
+            let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
+            self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
+        }
+        saved
+    }
+}
+
+fn slot(key: &str) -> Option<Slot> {
+    Slot::ALL.into_iter().find(|slot| slot.key() == key)
+}
+
+pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
+    match slot {
+        Slot::Tmss => (
+            "Mega Drive TMSS boot ROM",
+            "Used when TMSS firmware is enabled.",
+        ),
+        Slot::Mars68k => ("32X 68000 BIOS", "Needed to run 32X games."),
+        Slot::MarsMaster => ("32X Master SH-2", "Needed to run 32X games."),
+        Slot::MarsSlave => ("32X Slave SH-2", "Needed to run 32X games."),
+        Slot::CdUsa => ("Mega CD BIOS · USA", "Needed to run USA Mega CD games."),
+        Slot::CdEurope => (
+            "Mega CD BIOS · Europe",
+            "Needed to run European Mega CD games.",
+        ),
+        Slot::CdJapan => (
+            "Mega CD BIOS · Japan",
+            "Needed to run Japanese Mega CD games.",
+        ),
+        Slot::Svp => ("SVP internal ROM", "Virtua Racing can run without it."),
+    }
+}
+
+fn name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn file_label(dump: &Dump) -> String {
+    format!("{} · {} bytes", name(&dump.path), dump.size)
+}
+
+#[cfg(test)]
+fn page(config: &Config, default_folder: &Path) -> BiosPage {
+    snapshot(config, default_folder)
+}
+
+fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
+    let mut page = page_with_sms_rows(
+        config,
+        default_folder,
+        SMS_BIOS_BOARDS
+            .into_iter()
+            .map(|board| sms_row(board, config, default_folder)),
+    );
+    let directory = path(config, FOLDER).unwrap_or(default_folder);
+    page.rows
+        .extend(ngcd::Inventory::scan(directory).rows(config));
+    page
+}
+
+#[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
+fn page_with_sms_rows(
+    config: &Config,
+    default_folder: &Path,
+    sms_rows: impl IntoIterator<Item = BiosRow>,
+) -> BiosPage {
+    let dir = path(config, FOLDER).unwrap_or(default_folder);
+    let (folder, folder_error) = match Folder::scan(dir) {
+        Ok(folder) => (folder, None),
+        Err(error) => (
+            Folder::default(),
+            Some(format!("Could not scan the BIOS folder. {error}")),
+        ),
+    };
+    let mut rows: Vec<_> = Slot::ALL
+        .into_iter()
+        .map(|slot| {
+            let (label, detail) = slot_label(slot);
+            let key = slot.key();
+            let mut row = BiosRow {
+                key,
+                label,
+                status: format!("Missing · {detail}"),
+                detail: detail.into(),
+                overridden: config.bios.contains_key(key),
+                warning: false,
+                alternative_boot: None,
+                candidates: Vec::new(),
+            };
+            if slot == Slot::Tmss && builtin_tmss(config) {
+                row.status = OPEN_BOOT.into();
+                return row;
+            }
+            let picked = path(config, key);
+            let inspected = picked.map(|path| slot.inspect(path));
+            let dump = match &inspected {
+                Some(Ok(dump)) => Some(dump),
+                Some(Err(error)) => {
+                    let file = picked.map_or_else(String::new, name);
+                    row.status = format!("Unavailable · {file} · {error}");
+                    row.warning = true;
+                    None
+                }
+                None => folder.detected(slot),
+            };
+            if let Some(dump) = dump {
+                if let Err(error) = dump.check_cd_supported() {
+                    row.status = format!("Unavailable · {} · {error}", name(&dump.path));
+                    row.warning = true;
+                } else {
+                    let identity = dump
+                        .revision()
+                        .map_or_else(|| "Unknown dump".into(), |rev| format!("Verified: {rev}"));
+                    row.status = format!("{} · {identity}", file_label(dump));
+                    row.detail = format!("{detail} {}", dump.path.display());
+                    row.warning = dump.revision().is_none();
+                }
+            }
+            row.candidates = folder
+                .candidates(slot)
+                .filter(|candidate| dump.is_none_or(|current| candidate.path != current.path))
+                .map(|dump| {
+                    (
+                        dump.path.clone(),
+                        dump.revision().map_or_else(
+                            || file_label(dump),
+                            |revision| format!("{} · {revision}", file_label(dump)),
+                        ),
+                    )
+                })
+                .collect();
+            if inspected.is_none() {
+                if slot == Slot::Tmss && dump.is_none() {
+                    row.status = OPEN_BOOT.into();
+                } else if dump.is_none() && !row.candidates.is_empty() {
+                    row.status = if folder
+                        .candidates(slot)
+                        .any(|dump| dump.revision().is_some())
+                    {
+                        "Choose a BIOS"
+                    } else {
+                        "Choose a candidate · Unknown dump"
+                    }
+                    .into();
+                    row.warning = true;
+                }
+            }
+            if slot == Slot::Tmss && (picked.is_some() || dump.is_some()) {
+                row.alternative_boot = Some(AlternativeBoot::BuiltinTmss);
+            }
+            row
+        })
+        .collect();
+    rows.extend(sms_rows);
+    BiosPage {
+        folder: dir.display().to_string(),
+        folder_overridden: path(config, FOLDER).is_some(),
+        note: folder_error,
+        rows,
+    }
+}
+
+fn sms_row(board: SmsBoard, config: &Config, default_folder: &Path) -> BiosRow {
+    let key = board.bios_filename().expect("SMS firmware slot");
+    let (status, warning, supplied) = match sms_firmware(board, config, Some(default_folder)) {
+        Ok(Some(bios)) => (bios.notice(), bios.revision().is_none(), true),
+        Ok(None) => ("Direct cartridge boot".into(), false, false),
+        Err(error) => (format!("Unavailable · {error}"), true, true),
+    };
+    BiosRow {
+        key,
+        label: board.label(),
+        status,
+        detail: format!("Optional BIOS. Folder filename {key}"),
+        overridden: config.bios.contains_key(key),
+        warning,
+        alternative_boot: supplied.then_some(AlternativeBoot::Direct),
+        candidates: Vec::new(),
+    }
+}
+
+pub(crate) fn diagnostic_open_tmss() -> crate::diagnostic_log::Firmware {
+    use sha2::{Digest, Sha256};
+    crate::diagnostic_log::Firmware::sha256(
+        "Built-in open TMSS boot ROM",
+        &Sha256::digest(top_runtime::content::OPEN_TMSS_ROM).into(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{launch, load_error::tests::synthetic_cartridge};
+
+    #[test]
+    fn sms_bios_lookup_prefers_the_explicit_file_and_names_it_on_failure() {
+        let scratch = launch::tests::Scratch::new("sms-bios");
+        let board = SmsBoard::Sms1ExportNtsc;
+        let slot = board.bios_filename().unwrap();
+        fs::write(scratch.0.join(slot), [0; 8192]).unwrap();
+        let mut config = Config::default();
+        assert!(
+            sms_firmware(board, &config, Some(&scratch.0))
+                .unwrap()
+                .is_some()
+        );
+        let missing = scratch.0.join("missing-firmware.bin");
+        set_path(&mut config, slot, missing.to_str());
+        let error = sms_firmware(board, &config, Some(&scratch.0))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("missing-firmware.bin"));
+        config.bios.insert(slot.into(), false.into());
+        assert!(
+            sms_firmware(board, &config, Some(&scratch.0))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn bios_config_round_trip_changes_only_the_edited_entry() {
+        let scratch = launch::tests::Scratch::new("bios-config");
+        let file = scratch.0.join("config.toml");
+        let source = r"# Keep the file as written.
+bindings = []
+future = true
+
+[bios]
+folder = 'old-folder' # chosen by the player
+future_rom = { path = 'future', mode = 3 }
+svp = 'existing.irom'
+
+[options]
+md_tmss = 'on'
+";
+        fs::write(&file, source).unwrap();
+        let mut config = ConfigFile::open(file.clone()).unwrap();
+        let mut settings = Settings::new(&config.settings, scratch.0.join("BIOS"));
+        settings
+            .choose(&mut config, Picker::Folder, &scratch.0)
+            .unwrap();
+        let changed = fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            changed,
+            source.replace("'old-folder'", &format!("\"{}\"", scratch.0.display()))
+        );
+        let config = ConfigFile::open(file.clone()).unwrap();
+        assert_eq!(path(&config.settings, FOLDER), Some(scratch.0.as_path()));
+        assert_eq!(
+            path(&config.settings, Slot::Svp.key()),
+            Some(Path::new("existing.irom"))
+        );
+        drop(config);
+        let mut config = ConfigFile::open(file.clone()).unwrap();
+        settings
+            .edit(BiosEdit::UseFolder(Slot::Svp.key()), &mut config)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            changed.replace("svp = 'existing.irom'\n", "")
+        );
+    }
+
+    #[test]
+    fn bios_tmss_defaults_to_open_firmware_and_accepts_an_override() {
+        let scratch = launch::tests::Scratch::new("bios-tmss");
+        let cart = scratch.0.join("game.md");
+        fs::write(&cart, synthetic_cartridge()).unwrap();
+        let mut config = Config::default();
+        assert!(launch::stage(&config, &scratch.0, &cart).is_ok());
+        config.options.insert(TMSS_KEY.into(), "on".into());
+        assert_eq!(
+            page(&config, &scratch.0.join("BIOS")).rows[0].status,
+            OPEN_BOOT
+        );
+        assert!(launch::stage(&config, &scratch.0, &cart).is_ok());
+
+        config
+            .bios
+            .insert(FOLDER.into(), scratch.0.to_str().unwrap().into());
+        let tmss = scratch.0.join("custom.bin");
+        fs::write(&tmss, [0; 2048]).unwrap();
+        let model = page(&config, &scratch.0.join("BIOS"));
+        assert_eq!(model.rows[0].status, OPEN_BOOT);
+        assert_eq!(model.rows[0].candidates.len(), 1);
+        assert!(launch::stage(&config, &scratch.0, &cart).is_ok());
+        config
+            .bios
+            .insert(Slot::Tmss.key().into(), tmss.to_str().unwrap().into());
+        let model = page(&config, &scratch.0.join("BIOS"));
+        assert!(
+            model.rows[0]
+                .status
+                .contains("custom.bin · 2048 bytes · Unknown dump")
+        );
+        assert!(launch::stage(&config, &scratch.0, &cart).is_ok());
+        fs::remove_file(tmss).unwrap();
+        assert!(
+            page(&config, &scratch.0.join("BIOS")).rows[0]
+                .status
+                .starts_with("Unavailable")
+        );
+        assert!(launch::stage(&config, &scratch.0, &cart).is_err());
+        let mut file = ConfigFile::open(scratch.0.join("config.toml")).unwrap();
+        file.settings = config;
+        let mut picker = Settings::new(&file.settings, scratch.0.join("BIOS"));
+        assert!(matches!(
+            picker.page.rows[0].alternative_boot,
+            Some(AlternativeBoot::BuiltinTmss)
+        ));
+        picker.edit(BiosEdit::UseBuiltinTmss, &mut file).unwrap();
+        assert_eq!(picker.page.rows[0].status, OPEN_BOOT);
+        picker.edit(BiosEdit::ClearFolder, &mut file).unwrap();
+        assert_eq!(
+            picker.page.folder,
+            scratch.0.join("BIOS").display().to_string()
+        );
+        assert!(!picker.page.folder_overridden);
+        assert_eq!(picker.page.rows[0].status, OPEN_BOOT);
+        let saved = ConfigFile::open(scratch.0.join("config.toml")).unwrap();
+        assert!(builtin_tmss(&saved.settings));
+        assert!(launch::stage(&saved.settings, &scratch.0, &cart).is_ok());
+    }
+}

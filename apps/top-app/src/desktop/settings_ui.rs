@@ -1,0 +1,673 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{fmt::Write as _, io, path::PathBuf, time::Duration};
+use top_content::{Family, FamilyProvenance, HEAD};
+use top_host_api::OptionSet;
+use top_runtime::{
+    Clock, Command,
+    content::{CARTRIDGE_SYSTEM, CARTRIDGE_SYSTEM_PREFIX, CARTRIDGE_SYSTEMS},
+    input,
+};
+use top_session::{AUTO_BOARD, BOARD_CHOICES, Format, describe_board};
+use top_ui::{
+    settings::{
+        ApplySetting, CartridgeCoprocessor, CartridgePage, CartridgeSystemPage, SettingsChange,
+        SettingsEdit, SettingsWindow,
+    },
+    shell::ShellCommand,
+};
+
+use super::{Desktop, Running, playback};
+use crate::{launch, load_error, settings, shading::SHADER_KEY};
+
+fn cartridge_board(
+    page: &mut CartridgePage,
+    family: Family,
+    config: &top_runtime::config::Config,
+    key: &str,
+    bytes: &[u8],
+) {
+    if matches!(family, Family::MegaDrive | Family::S32x) {
+        let settings = settings(config, key);
+        page.choices = BOARD_CHOICES
+            .iter()
+            .map(|choice| (choice.key.to_owned(), choice.label.to_owned()))
+            .collect();
+        settings
+            .cartridge_board()
+            .key
+            .clone_into(&mut page.selected);
+        (page.in_use, page.problem) = match settings.board_in_use(bytes, Format::Auto) {
+            Ok(board) => {
+                page.coprocessor = (board.mapper == top_session::CartMapper::Svp)
+                    .then_some(CartridgeCoprocessor::Svp);
+                (
+                    format!(
+                        "{} — {}.",
+                        launch::board_source(board.provenance).label(),
+                        describe_board(&board).trim_end_matches('.')
+                    ),
+                    false,
+                )
+            }
+            Err(error) => (load_error::board_problem(error), true),
+        };
+    } else {
+        use top_session::SmsBoardChoice;
+        let settings = launch::sms_settings(family, config, key, bytes);
+        let system = settings.board().cartridge_system();
+        let choice = launch::sms_board_choice(config, key).for_system(system);
+        let selection = settings.cartridge_board(bytes.len() as u64);
+        page.sms_family = true;
+        page.supports_enhanced_psg = !settings.board().is_discrete_ti();
+        page.choices = SmsBoardChoice::OPTIONS
+            .iter()
+            .filter(|&&(_, _, choice)| choice.for_system(system) == choice)
+            .map(|&(key, label, _)| (key.into(), label.into()))
+            .collect();
+        page.selected = choice.key().into();
+        let source = if selection.inferred() {
+            "Inferred from the cartridge size."
+        } else {
+            "You chose this board."
+        };
+        page.in_use = settings
+            .discrete_cartridge_notice({
+                use sha2::{Digest, Sha256};
+                top_session::SmsPayloadIdentity {
+                    sha256: Sha256::digest(bytes).into(),
+                    bytes: bytes.len() as u64,
+                }
+            })
+            .unwrap_or_else(|| format!("{}. {source}", selection.board.label()));
+    }
+}
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    pub(super) fn set_master_volume(&mut self, volume: top_runtime::MasterVolume) {
+        self.config.settings.master_volume = volume;
+        if let Some(game) = &self.game {
+            game.core.runtime.set_master_volume(volume);
+        }
+        self.defer_config_save();
+        self.notify(
+            format!(
+                "Volume {}%{}",
+                volume.percent(),
+                if volume.muted { " (muted)" } else { "" }
+            ),
+            2.0,
+        );
+    }
+
+    pub(super) fn defer_config_save(&mut self) {
+        self.config_save_after = Some(self.clock.now() + Duration::from_millis(500));
+    }
+
+    pub(super) fn poll_config_save(&mut self, now: Duration) -> bool {
+        match self.config.poll_save() {
+            Ok(false) => return false,
+            Err(error) => {
+                self.report(error);
+                return true;
+            }
+            Ok(true) => {}
+        }
+        if self
+            .config_save_after
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.config_save_after = None;
+            if let Err(error) = self.config.save_async() {
+                self.report(error);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn save_config(&mut self) {
+        if let Err(error) = self.config.save() {
+            self.report(error);
+        }
+    }
+    /// Apply what the settings window asked for on its last pass. Returns
+    /// whether to show the folder picker.
+    pub(super) fn settings_edits(&mut self, edits: Vec<SettingsEdit>) -> bool {
+        let drawn = self.config.settings.content_paths.clone();
+        let mut browse = false;
+        for edit in edits {
+            browse |= self.settings_edit(edit, &drawn);
+        }
+        browse
+    }
+    pub(super) fn settings_edit(&mut self, edit: SettingsEdit, drawn: &[PathBuf]) -> bool {
+        match edit {
+            SettingsEdit::BrowseLocation(location) => self.pick_location = Some(location),
+            SettingsEdit::ResetLocation(location) => self.change_location(location, None),
+            SettingsEdit::Folder(edit) => return self.folder_edit(edit, drawn),
+            SettingsEdit::Bios(edit) => {
+                self.diagnostic(format_args!("BIOS preference changed"));
+                if let Err(error) = self.bios.edit(edit, &mut self.config) {
+                    self.report(error);
+                }
+            }
+            SettingsEdit::Binding(edit) => {
+                self.diagnostic(format_args!("Controller bindings changed"));
+                self.binding_edit(edit);
+            }
+            SettingsEdit::Hotkey { index, shortcut } => self.hotkey_edit(index, shortcut),
+            SettingsEdit::MasterVolume(percent) => {
+                self.set_master_volume(top_runtime::MasterVolume::new(
+                    percent,
+                    self.config.settings.master_volume.muted,
+                ));
+            }
+            SettingsEdit::SaveDiagnosticLogs(enabled) => self.set_diagnostic_logs(enabled),
+            SettingsEdit::AudioMuted(muted) => {
+                self.set_master_volume(top_runtime::MasterVolume::new(
+                    self.config.settings.master_volume.percent(),
+                    muted,
+                ));
+            }
+            SettingsEdit::ChangeXbandGame => self.change_xband_game(),
+            SettingsEdit::RewindEnabled(enabled) => {
+                self.playback_edit(playback::REWIND_ENABLED, enabled.to_string());
+            }
+            SettingsEdit::RewindSeconds(seconds) => {
+                self.playback_edit(playback::REWIND_SECONDS, seconds.to_string());
+            }
+            SettingsEdit::FastForwardSpeed(cap) => {
+                self.playback_edit(
+                    playback::FAST_FORWARD_SPEED,
+                    cap.map_or_else(|| "unlimited".into(), |cap| cap.to_string()),
+                );
+            }
+            SettingsEdit::CartridgeSystem { game, choice } => {
+                if let Err(error) = self.set_cartridge_system(&game, choice) {
+                    self.report(error);
+                }
+            }
+            SettingsEdit::MdPlus { game, action } => match action.as_str() {
+                "choose" => self.browse_mdplus(&game),
+                "off" | "ask" => {
+                    if let Err(e) =
+                        self.save_mdplus_choice(&game, (action == "off").then_some("off"))
+                    {
+                        self.report(e);
+                    }
+                }
+                "1.03" | "1.04" => {
+                    if let Err(error) =
+                        self.save_mdplus_option(&game, super::mdplus::FIRMWARE, Some(&action))
+                    {
+                        self.report(error);
+                    }
+                }
+                _ => {}
+            },
+            SettingsEdit::CartridgeBoard { game, choice } => {
+                if choice == AUTO_BOARD {
+                    self.config.settings.game_boards.remove(&game);
+                } else {
+                    self.config.settings.game_boards.insert(game, choice);
+                }
+                self.invalidate_library_details();
+                self.save_config();
+            }
+        }
+        false
+    }
+    pub(super) fn set_cartridge_system(&mut self, game: &str, choice: String) -> io::Result<()> {
+        let Some(source) = self.known.get(game).cloned() else {
+            return Ok(());
+        };
+        let (bytes, _) = launch::read(&source)?;
+        if crate::game_key(&bytes) != game {
+            return Err(io::Error::other(
+                "The cartridge file changed. Open it again.",
+            ));
+        }
+        let previous = self.config.settings.game_options.get(game).cloned();
+        let options = self
+            .config
+            .settings
+            .game_options
+            .entry(game.into())
+            .or_default();
+        if choice == "auto" {
+            options.remove(CARTRIDGE_SYSTEM);
+            options.remove(CARTRIDGE_SYSTEM_PREFIX);
+        } else {
+            options.insert(CARTRIDGE_SYSTEM.into(), choice);
+            options.insert(
+                CARTRIDGE_SYSTEM_PREFIX.into(),
+                crate::game_key(&bytes[..bytes.len().min(HEAD)]),
+            );
+        }
+        if options.is_empty() {
+            self.config.settings.game_options.remove(game);
+        }
+        if let Err(error) = self.config.save() {
+            if let Some(previous) = previous {
+                self.config
+                    .settings
+                    .game_options
+                    .insert(game.into(), previous);
+            } else {
+                self.config.settings.game_options.remove(game);
+            }
+            return Err(error);
+        }
+        self.library
+            .update_cartridge(&source, &bytes, &self.config.settings);
+        self.library_scan_finished();
+        self.invalidate_library_details();
+        self.publish_library();
+        Ok(())
+    }
+
+    /// The Cartridge page for the game whose settings are open, rebuilt
+    /// when the game or its choice changes.
+    pub(super) fn refresh_cartridge_page(&mut self) {
+        let Some(key) = self.settings_window.game().map(str::to_owned) else {
+            self.cartridge_page = None;
+            return;
+        };
+        if launch::ngcd::game_key(&key) {
+            self.cartridge_page = None;
+            return;
+        }
+        if self.refresh_xband_cartridge_page(&key) {
+            return;
+        }
+        self.refresh_single_cartridge_page(key);
+    }
+
+    fn refresh_single_cartridge_page(&mut self, key: String) {
+        let config = &self.config.settings;
+        let system = launch::system_choice(config, &key);
+        let mdplus = super::mdplus::option(config, &key, super::mdplus::OPTION);
+        let mdplus_firmware =
+            super::mdplus::option(config, &key, super::mdplus::FIRMWARE).unwrap_or("1.04");
+        let launch_options = cartridge_launch_options(config, &key, system);
+        let revision = cartridge_revision(
+            config,
+            &key,
+            system,
+            mdplus,
+            mdplus_firmware,
+            &launch_options,
+        );
+        if self
+            .cartridge_page
+            .as_ref()
+            .is_some_and(|(k, c, ..)| *k == key && *c == revision)
+        {
+            return;
+        }
+        let Some(path) = self.known.get(&key) else {
+            self.cartridge_page = None;
+            return;
+        };
+        let mut page = launch_page(config, &key, launch_options);
+        let mut family = None;
+        self.cartridge_sms_board = None;
+        if path.member.is_none() && launch::disc_launch_path(&path.path) {
+            page.in_use = "Mega CD".into();
+            self.cartridge_page = Some((key, revision, page, Some(Family::MegaDrive)));
+            return;
+        }
+        match launch::read(path) {
+            Err(error) => {
+                page.in_use = load_error::unreadable(&error).summary;
+                page.problem = true;
+            }
+            Ok((bytes, source)) => match launch::resolve(&source, &bytes, config, &key) {
+                Ok(launch) => {
+                    let resolution = launch.payload;
+                    if matches!(
+                        resolution.family,
+                        Family::MasterSystem | Family::GameGear | Family::Sc3000 | Family::Sg1000
+                    ) && !launch.pbc
+                    {
+                        self.cartridge_sms_board = Some(
+                            launch::sms_settings(resolution.family, config, &key, &bytes).board(),
+                        );
+                    }
+                    family = Some(if launch.pbc {
+                        Family::MegaDrive
+                    } else {
+                        resolution.family
+                    });
+                    if resolution.family == Family::MegaDrive && !launch.pbc {
+                        page.mdplus = Some(mdplus_reading(mdplus, mdplus_firmware));
+                    }
+                    let pbc = launch.pbc.then(|| launch::PbcStart::new(config, &key));
+                    if resolution.family != Family::MegaDrive || system.is_some() {
+                        page.system = Some(CartridgeSystemPage {
+                            choices: &CARTRIDGE_SYSTEMS,
+                            selected: system.unwrap_or("auto").into(),
+                            status: match &pbc {
+                                Some(Ok(pbc)) => pbc.status(),
+                                Some(Err(error)) => error.to_string(),
+                                None => launch::system_status(resolution).full,
+                            },
+                            problem: match &pbc {
+                                Some(pbc) => pbc.is_err(),
+                                None => {
+                                    resolution.conflicting_hints
+                                        && resolution.provenance == FamilyProvenance::Explicit
+                                }
+                            },
+                        });
+                    }
+                    if pbc
+                        .as_ref()
+                        .is_none_or(|pbc| pbc.as_ref().is_ok_and(|pbc| !pbc.card()))
+                    {
+                        cartridge_board(&mut page, resolution.family, config, &key, &bytes);
+                    }
+                }
+                Err(error) => {
+                    page.system = Some(CartridgeSystemPage {
+                        choices: &CARTRIDGE_SYSTEMS,
+                        selected: system.unwrap_or("auto").into(),
+                        status: load_error::family_problem(error).summary,
+                        problem: true,
+                    });
+                }
+            },
+        }
+        self.cartridge_page = Some((key, revision, page, family));
+    }
+
+    fn refresh_xband_cartridge_page(&mut self, key: &str) -> bool {
+        let Some(game) = self.game.as_ref().filter(|game| game.key == key) else {
+            return false;
+        };
+        let Some(pair) = &game.xband else {
+            return false;
+        };
+        let page = CartridgePage {
+            xband: Some((game.source.title(), pair.game.title())),
+            ..CartridgePage::default()
+        };
+        self.cartridge_page = Some((key.to_owned(), String::new(), page, Some(Family::MegaDrive)));
+        true
+    }
+
+    pub(super) fn apply(&mut self, change: SettingsChange) -> io::Result<()> {
+        self.diagnostic(format_args!(
+            "Setting changed for {}: {} = {:?} ({:?})",
+            if change.game.is_some() {
+                "a game"
+            } else {
+                "all games"
+            },
+            change.key,
+            change.value,
+            change.apply,
+        ));
+        let cd_region_changed =
+            change.game.is_none() && matches!(change.key.as_str(), "md_region" | "md_board");
+        let options = if let Some(key) = change.game {
+            self.config.settings.game_options.entry(key).or_default()
+        } else {
+            &mut self.config.settings.options
+        };
+        let shader = matches!(
+            change.key.as_str(),
+            SHADER_KEY
+                | crate::shading::DITHER_MD
+                | crate::shading::DITHER_SMS
+                | crate::shading::DITHER_32X
+                | crate::shading::DITHER_GG
+        );
+        let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
+        let desktop_only = change.key == super::guest::GUEST_DIAGNOSTICS_KEY;
+        let turns_off = desktop_only && change.value.as_deref() == Some("off");
+        let sms_aperture = change.key == top_session::SMS_APERTURE_KEY;
+        let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
+        let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
+        let sms_3d = matches!(
+            change.key.as_str(),
+            top_session::SMS_3D_KEY
+                | top_session::SMS_GLASSES_KEY
+                | top_session::SMS_SWAP_EYES_KEY
+                | top_session::SMS_ANAGLYPH_COLOUR_KEY
+        );
+        if let Some(value) = change.value {
+            options.insert(change.key, value);
+        } else {
+            options.remove(&change.key);
+        }
+        if cd_region_changed {
+            self.publish_library();
+        }
+        if shader {
+            // The desktop draws it; the session has no such option.
+            self.refresh_shader();
+            return Ok(());
+        }
+        if desktop_only {
+            if turns_off && self.shell.guest_diagnostic().is_some() {
+                self.shell.clear_guest_diagnostic();
+                self.guest.waiting.clear();
+                self.guest_closed();
+            }
+            return Ok(());
+        }
+        if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
+            && let Some(game) = &mut self.game
+            && (!ngcd_run_ahead || game.ngcd)
+            && (!game.ngcd || ngcd_run_ahead)
+            && (!sms_aperture
+                || matches!(
+                    game.family,
+                    Family::MasterSystem | Family::Sg1000 | Family::Sc3000
+                ) && !game.is_pbc())
+            && (!(sms_3d || sms_port) || game.family == Family::MasterSystem && !game.is_pbc())
+            && (!md_port
+                || matches!(game.family, Family::MegaDrive | Family::S32x) && !game.is_pbc())
+        {
+            game.core.send(Command::Input(event))?;
+            game.refresh = true;
+        }
+        Ok(())
+    }
+}
+
+fn mdplus_reading(pack: Option<&str>, firmware: &str) -> (String, String) {
+    let pack = match pack {
+        Some("off") => "MD+ music is off.",
+        Some(path) => path,
+        None => "Ask when a pack is found.",
+    };
+    (pack.into(), firmware.into())
+}
+
+fn launch_page(
+    config: &top_runtime::config::Config,
+    key: &str,
+    launch_options: Vec<top_host_api::OptionDef>,
+) -> CartridgePage {
+    CartridgePage {
+        launch_options: launch_options
+            .into_iter()
+            .map(|option| {
+                let value = launch::pbc_option(config, key, &option.key).map(str::to_owned);
+                (option, value)
+            })
+            .collect(),
+        ..CartridgePage::default()
+    }
+}
+
+fn cartridge_revision(
+    config: &top_runtime::config::Config,
+    key: &str,
+    system: Option<&str>,
+    mdplus: Option<&str>,
+    mdplus_firmware: &str,
+    options: &[top_host_api::OptionDef],
+) -> String {
+    let choice = config
+        .game_boards
+        .get(key)
+        .map_or(AUTO_BOARD, String::as_str);
+    let mut revision = format!(
+        "{}:{choice}:{mdplus:?}:{mdplus_firmware}",
+        system.unwrap_or("auto")
+    );
+    for option in options {
+        let _ = write!(
+            revision,
+            ":{:?}",
+            launch::pbc_option(config, key, &option.key)
+        );
+    }
+    revision
+}
+
+fn cartridge_launch_options(
+    config: &top_runtime::config::Config,
+    key: &str,
+    system: Option<&str>,
+) -> Vec<top_host_api::OptionDef> {
+    if system != Some(top_content::PBC_KEY) {
+        return Vec::new();
+    }
+    settings(config, key)
+        .schema()
+        .iter()
+        .filter(|option| option.key == "md_region")
+        .cloned()
+        .chain(top_session::PbcLaunch::options())
+        .collect()
+}
+
+pub(super) fn open_settings(
+    settings: &mut SettingsWindow,
+    output: &top_ui::shell::ShellOutput,
+    game: Option<&Running>,
+) {
+    let Some(opener) = output.settings_opener.as_ref() else {
+        return;
+    };
+    if output.commands.contains(&ShellCommand::OpenControls) {
+        settings.open_controls(opener);
+    } else if output.commands.contains(&ShellCommand::OpenBios) {
+        settings.open_bios(opener);
+    } else if output.commands.contains(&ShellCommand::OpenGameSettings) {
+        if let Some(game) = game.filter(|game| !game.no_disc) {
+            if game.xband.is_some() {
+                settings.open_cartridge(opener, game.key.clone(), game.title.clone());
+            } else {
+                settings.open_game(opener, game.key.clone(), game.title.clone());
+            }
+        }
+    } else if !output
+        .commands
+        .iter()
+        .any(|command| matches!(command, ShellCommand::OpenLibraryGameSettings(_)))
+    {
+        settings.open_global(opener);
+    }
+}
+
+#[cfg(test)]
+mod wide_board_tests {
+    use super::*;
+
+    #[test] // single-source compatibility selection, owner policy.
+    fn automatic_wide_ssf_chip_is_unverified() {
+        use std::io::{Seek, SeekFrom, Write};
+        let cache = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache");
+        let mut fixture = tempfile::NamedTempFile::new_in(cache).unwrap();
+        fixture.as_file().set_len(0x208_0000).unwrap();
+        fixture.seek(SeekFrom::Start(0x100)).unwrap();
+        fixture.write_all(b"SEGA MEGA DRIVE ").unwrap();
+        let bytes = std::fs::read(fixture.path()).unwrap();
+        let config = top_runtime::config::Config::default();
+        let mut page = CartridgePage::default();
+        cartridge_board(&mut page, Family::MegaDrive, &config, "wide-auto", &bytes);
+        assert_eq!(page.selected, AUTO_BOARD);
+        assert!(!page.problem);
+        assert!(page.in_use.starts_with("Unverified — Wide SSF mapper"));
+        let board = top_session::select_board(&bytes, Format::Raw, false, None).unwrap();
+        assert_eq!(top_session::short_board(&board), "Wide SSF (unverified)");
+        assert_eq!(
+            launch::board_source(board.provenance),
+            top_ui::shell::BoardSource::Unverified
+        );
+    }
+
+    #[test] // single-source compatibility profile; 32 MiB is only an automatic threshold.
+    fn explicit_wide_ssf_accepts_small_aligned_and_partial_images() {
+        let mut config = top_runtime::config::Config::default();
+        config
+            .game_boards
+            .insert("wide-small".into(), "ssf-wide8".into());
+        for len in [1, 0x8_0000, 0x8_0001] {
+            let mut bytes = vec![0; len];
+            if len >= 0x110 {
+                bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+            }
+            let mut page = CartridgePage::default();
+            cartridge_board(&mut page, Family::MegaDrive, &config, "wide-small", &bytes);
+            assert!(!page.problem, "{}", page.in_use);
+            assert_eq!(page.selected, "ssf-wide8");
+            assert!(!page.in_use.contains("more than 32 MiB"));
+            assert!(page.in_use.contains("Not verified on hardware"));
+        }
+    }
+
+    #[test] // single-source compatibility profile, not hardware verified.
+    fn wide_ssf_menu_and_chip_show_unverified_profile() {
+        let mut bytes = vec![0; 0x8_0000];
+        bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        let mut config = top_runtime::config::Config::default();
+        config
+            .game_boards
+            .insert("wide-test".into(), "ssf-wide8".into());
+        let mut page = CartridgePage::default();
+        cartridge_board(&mut page, Family::MegaDrive, &config, "wide-test", &bytes);
+        assert!(
+            page.choices
+                .iter()
+                .any(|(key, label)| key == "ssf-wide8" && label.contains("unverified"))
+        );
+        assert_eq!(page.selected, "ssf-wide8");
+        assert!(!page.problem);
+        assert!(page.in_use.ends_with("Not verified on hardware."));
+        assert!(!page.in_use.ends_with(".."));
+        let board = top_session::select_board(
+            &bytes,
+            Format::Raw,
+            false,
+            top_session::board_choice("ssf-wide8")
+                .unwrap()
+                .board(&bytes, Format::Raw, false)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(top_session::short_board(&board), "Wide SSF (unverified)");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn svp_setting_follows_the_selected_cartridge_board() {
+    let mut rom = crate::load_error::tests::synthetic_cartridge();
+    let config = top_runtime::config::Config::default();
+    let mut page = CartridgePage::default();
+    cartridge_board(&mut page, Family::MegaDrive, &config, "cart", &rom);
+    assert_eq!(page.coprocessor, None);
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    cartridge_board(&mut page, Family::MegaDrive, &config, "cart", &rom);
+    assert_eq!(page.coprocessor, Some(CartridgeCoprocessor::Svp));
+    let mut config = config;
+    config.game_boards.insert("cart".into(), "rom".into());
+    cartridge_board(&mut page, Family::MegaDrive, &config, "cart", &rom);
+    assert_eq!(page.coprocessor, None);
+}

@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MPL-2.0
+# Upstream v6.4.0, dereferenced commit. The font licence covers both faces.
+[[font]]
+file = "IBMPlexSans-Regular.ttf"
+license = "OFL-1.1"
+url = "https://raw.githubusercontent.com/IBM/plex/383c681f015ed2626e919ec4e3cca16ccc204e9d/IBM-Plex-Sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf"
+sha256 = "975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5"
+
+[[font]]
+file = "IBMPlexMono-Regular.ttf"
+license = "OFL-1.1"
+url = "https://raw.githubusercontent.com/IBM/plex/383c681f015ed2626e919ec4e3cca16ccc204e9d/IBM-Plex-Mono/fonts/complete/ttf/IBMPlexMono-Regular.ttf"
+sha256 = "fe11304a5fe956d5744e9b6a246cc83d90425245e75a62230044966ca96a7f50"
+
+# Subset of Bootstrap Icons 1.11.3 for shell commands and media types.
+# Includes stop-fill (U+F592) for the running session's Stop button, and the
+# four status marks of a dialog: check-circle-fill (U+F26A),
+# exclamation-triangle-fill (U+F33A), info-circle-fill (U+F430) and
+# x-octagon-fill (U+F626). The marks were copied glyph by glyph from the
+# release file into the existing subset, whose other outlines are unchanged.
+[[font]]
+file = "BootstrapIcons.ttf"
+license = "MIT"
+url = "https://raw.githubusercontent.com/twbs/icons/v1.11.3/font/fonts/bootstrap-icons.woff2"
+sha256 = "5b8e4388742874dcff2092070e4c632ca117d678e6d75b68d69ec10b966af163"
+
+# The emphasis weight of the design tokens (frontend.md, "Design tokens"):
+# titles, row names and button text. egui has no synthetic bold.
+[[font]]
+file = "IBMPlexSans-SemiBold.ttf"
+license = "OFL-1.1"
+url = "https://raw.githubusercontent.com/IBM/plex/383c681f015ed2626e919ec4e3cca16ccc204e9d/IBM-Plex-Sans/fonts/complete/ttf/IBMPlexSans-SemiBold.ttf"
+sha256 = "a20caf8286023a6a7a85e40b1d2a4ae9fc3e3b1f9eda8f4c542dd4986af67bb1"
+
+# The fallback of every text face for Japanese: kana and the JIS X 0208
+# kanji (levels 1 and 2), 2.4 MB, unmodified (frontend.md, Q65). The
+# unhinted build: the hinted one is larger and egui does not hint.
+[[font]]
+file = "IBMPlexSansJP-Regular.ttf"
+license = "OFL-1.1"
+url = "https://raw.githubusercontent.com/IBM/plex/383c681f015ed2626e919ec4e3cca16ccc204e9d/IBM-Plex-Sans-JP/fonts/complete/ttf/unhinted/IBMPlexSansJP-Regular.ttf"
+sha256 = "3c1f099b5ee00958212492bd3c468f86838bb266fb054b8312dfb318ace6fda5"

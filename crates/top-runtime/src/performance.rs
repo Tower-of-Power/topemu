@@ -1,0 +1,562 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Calling-thread accounting. Suspend the parent at child entry and resume
+//! it at exit. No counter, clock, TLS, or allocation is touched by plain Play.
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
+pub use top_session::profile::{Callbacks, Hooks, Stage};
+
+pub mod recording;
+
+pub const STAGES: usize = Stage::ALL.len();
+
+#[derive(Clone, Debug)]
+pub struct Measurement {
+    pub wall: [Duration; STAGES],
+    pub work: [u64; STAGES],
+    pub instructions: Option<[u64; STAGES]>,
+}
+
+impl Default for Measurement {
+    fn default() -> Self {
+        Self {
+            wall: [Duration::ZERO; STAGES],
+            work: [0; STAGES],
+            instructions: None,
+        }
+    }
+}
+
+struct Meter {
+    totals: Measurement,
+    stack: Vec<Stage>,
+    start: Instant,
+    sampling: Option<Sampling>,
+    #[cfg(target_os = "linux")]
+    counters: [Option<perf_event::Counter>; STAGES],
+}
+
+impl Meter {
+    fn new(instructions: bool) -> Self {
+        Self {
+            totals: Measurement {
+                instructions: (cfg!(target_os = "linux") && instructions).then_some([0; STAGES]),
+                ..Measurement::default()
+            },
+            stack: Vec::with_capacity(8),
+            start: Instant::now(),
+            sampling: None,
+            #[cfg(target_os = "linux")]
+            counters: std::array::from_fn(|_| None),
+        }
+    }
+
+    // Only the active leaf's event runs. Read the PMU once per component
+    // after disabling it: the kernel's live enabled/running timestamps can
+    // straddle a context switch. Never scale a multiplexed count.
+    #[cfg(target_os = "linux")]
+    fn enable(&mut self, stage: Stage) -> std::io::Result<()> {
+        let slot = &mut self.counters[stage as usize];
+        if slot.is_none() {
+            let mut builder = perf_event::Builder::new().observe_self();
+            builder.pinned(true);
+            *slot = Some(builder.build()?);
+        }
+        slot.as_mut().unwrap().enable()
+    }
+
+    fn stop_segment(&mut self) {
+        if let Some(&stage) = self.stack.last() {
+            #[cfg(target_os = "linux")]
+            if self.totals.instructions.is_some()
+                && self.counters[stage as usize]
+                    .as_mut()
+                    .is_some_and(|c| c.disable().is_err())
+            {
+                self.totals.instructions = None;
+                self.counters = std::array::from_fn(|_| None);
+            }
+            self.totals.wall[stage as usize] += self.start.elapsed();
+        }
+    }
+
+    fn start_segment(&mut self) {
+        self.start = Instant::now();
+        #[cfg(target_os = "linux")]
+        if self.totals.instructions.is_some() && self.enable(*self.stack.last().unwrap()).is_err() {
+            self.totals.instructions = None;
+        }
+    }
+
+    fn finish(mut self) -> Measurement {
+        if let Some(sampling) = self.sampling.take() {
+            let core = std::mem::take(&mut self.totals.wall[Stage::Scheduler as usize]);
+            for (total, sampled) in self.totals.wall.iter_mut().zip(sampling.partition(core)) {
+                *total += sampled;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut totals = self.totals;
+            if let Some(mut counts) = totals.instructions {
+                for (i, counter) in self.counters.into_iter().enumerate() {
+                    if let Some(mut counter) = counter {
+                        let Ok(v) = counter.read_count_and_time() else {
+                            totals.instructions = None;
+                            return totals;
+                        };
+                        if v.time_running == 0 || v.time_running != v.time_enabled {
+                            totals.instructions = None;
+                            return totals;
+                        }
+                        counts[i] = v.count;
+                    }
+                }
+                totals.instructions = Some(counts);
+            }
+            totals
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.totals
+    }
+
+    fn enter(&mut self, stage: Stage) {
+        self.stop_segment();
+        self.stack.push(stage);
+        self.start_segment();
+    }
+
+    fn exit(&mut self, stage: Stage) {
+        self.stop_segment();
+        debug_assert_eq!(self.stack.last(), Some(&stage));
+        self.stack.pop();
+        if !self.stack.is_empty() {
+            self.start_segment();
+        }
+    }
+}
+
+// Host-side storage for occasional adjacent leaf boundaries. Core hooks count
+// every segment and work unit directly, without invoking a callback each time.
+struct Sampling {
+    pending: Option<Instant>,
+    segments: [u64; STAGES],
+    samples: [u64; STAGES],
+    wall: [Duration; STAGES],
+}
+
+impl Sampling {
+    fn new() -> Self {
+        Self {
+            pending: None,
+            segments: [0; STAGES],
+            samples: [0; STAGES],
+            wall: [Duration::ZERO; STAGES],
+        }
+    }
+
+    fn boundary(&mut self, previous: Stage, sample_next: bool) {
+        if let Some(start) = self.pending.take() {
+            self.wall[previous as usize] += start.elapsed();
+            self.samples[previous as usize] += 1;
+        }
+        if sample_next {
+            self.pending = Some(Instant::now());
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn partition(self, elapsed: Duration) -> [Duration; STAGES] {
+        let weights: [f64; STAGES] = std::array::from_fn(|i| {
+            if self.samples[i] == 0 {
+                0.
+            } else {
+                self.wall[i].as_secs_f64() * self.segments[i] as f64 / self.samples[i] as f64
+            }
+        });
+        let sum: f64 = weights.iter().sum();
+        std::array::from_fn(|i| {
+            if sum > 0. {
+                elapsed.mul_f64(weights[i] / sum)
+            } else if i == Stage::Scheduler as usize {
+                elapsed
+            } else {
+                Duration::ZERO
+            }
+        })
+    }
+}
+
+thread_local! {
+    static METER: RefCell<Option<Meter>> = const { RefCell::new(None) };
+}
+
+const CALLBACKS: Callbacks = Callbacks {
+    inclusive_regions: false,
+    sampling: None,
+    enter: |s| METER.with_borrow_mut(|m| m.as_mut().unwrap().enter(s)),
+    exit: |s| METER.with_borrow_mut(|m| m.as_mut().unwrap().exit(s)),
+    work: |s, n| METER.with_borrow_mut(|m| m.as_mut().unwrap().totals.work[s as usize] += n),
+};
+
+const SAMPLED_CALLBACKS: Callbacks = Callbacks {
+    sampling: Some(top_session::profile::SampleCallbacks {
+        boundary: |stage, next| {
+            METER.with_borrow_mut(|m| {
+                m.as_mut()
+                    .unwrap()
+                    .sampling
+                    .as_mut()
+                    .unwrap()
+                    .boundary(stage, next);
+            });
+        },
+        totals: |stage, segments, work| {
+            METER.with_borrow_mut(|m| {
+                let m = m.as_mut().unwrap();
+                m.sampling.as_mut().unwrap().segments[stage as usize] += segments;
+                m.totals.work[stage as usize] += work;
+            });
+        },
+    }),
+    ..CALLBACKS
+};
+
+/// Estimate exclusive stages from sparse adjacent boundary pairs, retaining
+/// every deterministic work counter. The estimates partition the measured
+/// interval; no PMU is opened. Use `measure` for exhaustive offline profiling.
+///
+/// # Panics
+/// Captures on a single thread cannot overlap.
+pub fn measure_sampled<T>(root: Stage, run: impl FnOnce(Callbacks) -> T) -> (T, Measurement) {
+    capture(false, true, root, run)
+}
+
+/// Capture one synchronous interval on this thread. Count only user mode.
+///
+/// # Panics
+/// Captures on a single thread cannot overlap.
+/// Linux returns absent counts if the PMU is denied, lost, or multiplexed.
+pub fn measure<T>(
+    instructions: bool,
+    root: Stage,
+    run: impl FnOnce(Callbacks) -> T,
+) -> (T, Measurement) {
+    capture(instructions, false, root, run)
+}
+
+fn capture<T>(
+    instructions: bool,
+    sampled: bool,
+    root: Stage,
+    run: impl FnOnce(Callbacks) -> T,
+) -> (T, Measurement) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            METER.take();
+        }
+    }
+    METER.with_borrow_mut(|m| {
+        assert!(m.is_none(), "nested capture");
+        let mut meter = Meter::new(instructions);
+        meter.sampling = sampled.then(Sampling::new);
+        *m = Some(meter);
+    });
+    let _reset = Reset;
+    let hooks = if sampled {
+        SAMPLED_CALLBACKS
+    } else {
+        CALLBACKS
+    };
+    let scope = hooks.scope(root);
+    let value = run(hooks);
+    drop(scope);
+    (value, METER.take().unwrap().finish())
+}
+
+/// Live Play instruments one whole field per window. Other fields provide
+/// uninstrumented thread totals and the actual paced frame interval.
+pub const SAMPLE_PERIOD: u64 = 30;
+
+#[derive(Clone, Debug)]
+pub struct LiveFrame {
+    pub interval: Option<Duration>,
+    pub idle: Duration,
+    pub emulation: Duration,
+    pub stages: Option<Measurement>,
+    pub plain_instructions: Option<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Live {
+    pub previous: Option<Instant>,
+    pub idle: Duration,
+    pub index: u64,
+}
+
+/// Timing attached to the exact mailbox picture, never a coalesced event.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldTiming {
+    pub emulation: Duration,
+    pub idle: Duration,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampled_weights_partition_the_whole_interval() {
+        let mut sampler = Sampling::new();
+        sampler.segments[Stage::M68000 as usize] = 100;
+        sampler.samples[Stage::M68000 as usize] = 10;
+        sampler.wall[Stage::M68000 as usize] = Duration::from_micros(20);
+        sampler.segments[Stage::Scheduler as usize] = 200;
+        sampler.samples[Stage::Scheduler as usize] = 20;
+        sampler.wall[Stage::Scheduler as usize] = Duration::from_micros(80);
+        let wall = sampler.partition(Duration::from_millis(10));
+        assert_eq!(wall[Stage::M68000 as usize], Duration::from_millis(2));
+        assert_eq!(wall[Stage::Scheduler as usize], Duration::from_millis(8));
+        assert_eq!(wall.iter().sum::<Duration>(), Duration::from_millis(10));
+    }
+
+    #[test]
+    fn sampled_host_only_interval_is_not_lost() {
+        let start = Instant::now();
+        let ((), data) = measure_sampled(Stage::Ui, |_| {
+            std::hint::black_box(1234);
+        });
+        let wall: Duration = data.wall.iter().sum();
+        assert!(wall > Duration::ZERO);
+        assert!(wall <= start.elapsed());
+        assert_eq!(wall, data.wall[Stage::Ui as usize]);
+        assert!(data.instructions.is_none());
+    }
+
+    #[test]
+    fn sampled_stages_after_the_scheduler_keep_their_wall_time() {
+        let render = Stage::LspcRender as usize;
+        let output = Stage::NgcdOutput as usize;
+        let mut sampler = Sampling::new();
+        sampler.segments[render] = 128;
+        sampler.samples[render] = 1;
+        sampler.wall[render] = Duration::from_micros(20);
+        let mut meter = Meter::new(false);
+        meter.sampling = Some(sampler);
+        meter.totals.wall[Stage::Scheduler as usize] = Duration::from_millis(3);
+        meter.totals.wall[output] = Duration::from_millis(1);
+        let data = meter.finish();
+        assert_eq!(data.wall[render], Duration::from_millis(3));
+        assert_eq!(data.wall[output], Duration::from_millis(1));
+    }
+
+    #[test]
+    fn capture_resets_after_unwinding() {
+        let result = std::panic::catch_unwind(|| {
+            measure_sampled(Stage::Presentation, |_| panic!("test"));
+        });
+        assert!(result.is_err());
+        let ((), data) = measure_sampled(Stage::Presentation, |hooks| {
+            hooks.work(Stage::M68000, 42);
+        });
+        assert_eq!(data.work[Stage::M68000 as usize], 42);
+    }
+}
+
+#[cfg(test)]
+mod play_tests {
+    use super::*;
+    use crate::RuntimeSession;
+    use std::num::NonZeroU64;
+    use top_host_api::{
+        AudioSink, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,
+        RunOutcome, VideoOut,
+    };
+
+    struct Discard;
+    impl AudioSink for Discard {
+        fn push(&mut self, _: PcmBatch<'_>) {}
+    }
+    impl EffectSink for Discard {
+        fn stage(&mut self, _: Effect) {}
+    }
+
+    fn program(words: &[u16]) -> Vec<u8> {
+        let mut bytes = vec![0; 0x200];
+        bytes[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+        bytes.extend(words.iter().flat_map(|word| word.to_be_bytes()));
+        bytes
+    }
+
+    fn check_sampled_fields<S: RuntimeSession>(make_session: impl Fn() -> S, expected: &[Stage]) {
+        let run =
+            |session: &mut dyn RuntimeSession, journal: &mut top_session::EffectJournal, field| {
+                assert_eq!(
+                    session.run_field(
+                        journal,
+                        field,
+                        RunControl {
+                            video: true,
+                            audio: true,
+                            audio_never_needed: false,
+                            phase: ExecutionPhase::Retained,
+                        },
+                        &mut FrameOutputs {
+                            video: VideoOut::None,
+                            audio: &mut Discard,
+                            effects: &mut Discard,
+                        },
+                    ),
+                    RunOutcome::FrameDone,
+                );
+                session.frame_digests()
+            };
+
+        let mut plain = make_session();
+        let mut sampled = make_session();
+        let mut plain_journal = top_session::EffectJournal::default();
+        let mut sample_journal = top_session::EffectJournal::default();
+        let mut wall = [Duration::ZERO; STAGES];
+        let mut main_instructions = 0;
+        let mut complete_fields = 0;
+        for field in 0..3 {
+            let plain_digests = run(&mut plain, &mut plain_journal, field);
+            let (sampled_digests, data) = measure_sampled(Stage::Presentation, |hooks| {
+                sampled.set_profiling(Some(hooks));
+                let digests = run(&mut sampled, &mut sample_journal, field);
+                sampled.set_profiling(None);
+                digests
+            });
+            assert_eq!(sampled_digests, plain_digests);
+            complete_fields += u32::from(plain_digests.is_some());
+            main_instructions += data.work[Stage::M68000 as usize];
+            for (sum, elapsed) in wall.iter_mut().zip(data.wall) {
+                *sum += elapsed;
+            }
+        }
+        let total: Duration = wall.iter().sum();
+        assert!(wall[Stage::Presentation as usize] < total.mul_f64(0.9));
+        assert!(main_instructions > 0);
+        assert!(complete_fields > 0);
+        for &stage in expected {
+            assert!(wall[stage as usize] > Duration::ZERO, "{}", stage.label());
+        }
+    }
+
+    #[test]
+    fn sampled_cooperative_32x_play_attributes_component_time() {
+        let mut cartridge = Vec::new();
+        // Install a RAM routine that enables the adapter and releases both SH-2s.
+        for (i, word) in [0x33fc, 1, 0xa1, 0x5100, 0x33fc, 3, 0xa1, 0x5100, 0x60fe]
+            .into_iter()
+            .enumerate()
+        {
+            cartridge.extend([0x33fc, word, 0xff, u16::try_from(i * 2).unwrap()]);
+        }
+        cartridge.extend([0x4ef9, 0xff, 0]);
+        let mut master = Box::new([0; 2048]);
+        let mut slave = Box::new([0; 1024]);
+        // Reset vectors followed by a looping SH-2 BRA and its NOP delay slot.
+        let sh = [0, 0, 0, 8, 6, 3, 0xf0, 0, 0xaf, 0xfe, 0, 9];
+        master[..sh.len()].copy_from_slice(&sh);
+        slave[..sh.len()].copy_from_slice(&sh);
+        let session = || {
+            top_session::MdSettings::default()
+                .load_s32x(
+                    &program(&cartridge),
+                    top_session::Format::Raw,
+                    Box::default(),
+                    top_core::S32xFirmware {
+                        overlay: Box::new([0; 256]),
+                        master: master.clone(),
+                        slave: slave.clone(),
+                    },
+                    NonZeroU64::MIN,
+                    None,
+                )
+                .unwrap()
+        };
+        check_sampled_fields(
+            session,
+            &[
+                Stage::M68000,
+                Stage::Video,
+                Stage::Vdp,
+                Stage::Mix,
+                Stage::XDriver,
+                Stage::XPair,
+                Stage::XChip,
+                Stage::XDevices,
+                Stage::MdTail,
+            ],
+        );
+    }
+
+    #[test]
+    fn sampled_line_slice_mega_cd_play_attributes_component_time() {
+        use top_core::{
+            Board, CdBios, CdBiosStatus, CdModel, CdRegion, Mode2Config, System, WordRamProfile,
+        };
+        let mut main = vec![
+            // Request the Sub bus, then wait for the reset / bus handshake.
+            0x13fc, 2, 0xa1, 0x2001, 0x0839, 1, 0xa1, 0x2001, 0x67f6,
+            // Install the Sub reset vectors in program RAM.
+            0x23fc, 7, 0xfff0, 2, 0, 0x23fc, 0, 0x80, 2, 4,
+        ];
+        for (i, word) in [
+            0x33fc, 4, 0xff, 0x8036, // Enable CDD communication.
+            0x33fc, 0x0400, 0xff, 0x805e, // Stamp image base.
+            0x33fc, 8, 0xff, 0x8062, // Eight dots, one line.
+            0x33fc, 1, 0xff, 0x8064, 0x33fc, 0x0c00, 0xff, 0x8066, // Start the stamp job.
+            0x60fe,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            main.extend([0x33fc, word, 2, 0x80 + u16::try_from(i * 2).unwrap()]);
+        }
+        // Give Sub Word RAM, release reset and bus request, then loop on Main.
+        main.extend([0x13fc, 2, 0xa1, 0x2003, 0x13fc, 1, 0xa1, 0x2001, 0x60fe]);
+        let mut bytes = program(&main);
+        bytes.resize(top_core::CD_BIOS_LEN, 0);
+        bytes[0x70..0x72].copy_from_slice(&[0xff, 0xff]);
+        let session = || {
+            top_session::NativeSession::new_no_disc(
+                System::power_on_mode2(
+                    Mode2Config {
+                        board: Board::EARLY_NTSC,
+                        options: top_core::MdOptions::default(),
+                        bios: CdBios::new(
+                            bytes.clone().into_boxed_slice(),
+                            CdRegion::Usa,
+                            CdModel::Model1,
+                            CdBiosStatus::Candidate,
+                        )
+                        .unwrap(),
+                        phase: 0,
+                        drive_phase: 0,
+                        strict: false,
+                        word: WordRamProfile::default(),
+                    },
+                    Box::default(),
+                    NonZeroU64::MIN,
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        check_sampled_fields(
+            session,
+            &[
+                Stage::M68000,
+                Stage::Sub68000,
+                Stage::Video,
+                Stage::Mix,
+                Stage::CdDrive,
+                Stage::CdStamp,
+            ],
+        );
+    }
+}

@@ -1,0 +1,1758 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Architecture and hack-registry lint for Tower of Power.
+
+Checks workspace dependencies, state invariants and the hack registry.
+See docs/process/HACKS.md. Standard library only.
+
+Crate rules (data-driven, see ALLOWED_WORKSPACE_DEPS / CORE_LAYER below):
+  * Chip crates depend only on top-time, top-state, top-bus and never on
+    each other. Dev-dependencies and build-dependencies count exactly
+    like normal dependencies (ADR-0004 section 11: a chip crate cannot
+    carry a JSON dependency even as a dev-dependency).
+  * Everything up to and including top-core is in CORE_LAYER: it must be
+    `#![no_std]` + `#![forbid(unsafe_code)]` and may not depend on any
+    std-only (external, non-workspace) crate. Verified-no_std external
+    crates may be added to ALLOWED_EXTERNAL_DEPS explicitly.
+  * The pure frontend crates use no_std, deny float arithmetic, and may
+    not resolve a std feature or an unapproved non-workspace dependency.
+    The check covers what links into them: it stops at a proc-macro and
+    skips a build-only edge, because both run on the build host. Features
+    are Cargo's union over the whole workspace, on purpose: a member that
+    turns std on in a package the pure layer links fails the lint, even
+    though `cargo build -p` on the pure crate would leave it off.
+    Only explicitly allowed crates can opt out of the workspace unsafe lint.
+  * top-enhance cannot name a mutable system: it must not depend on
+    top-core (directly or transitively).
+  * top-libretro, top-cli and top-mcp do not depend on top-runtime
+    (directly or transitively).
+  * top-state-derive is a proc-macro crate outside CORE_LAYER; only it
+    may depend on syn / quote / proc-macro2 (ADR-0003 sections 12, 17).
+  * top-vectors is a std crate outside CORE_LAYER that may depend on the
+    chip crates (ADR-0004 section 11). tools/tablegen is a host tool in
+    the workspace that depends on no top-* crate (ADR-0004 section 5.2).
+    The SH-2 stage-reference crate and the SH-2 fold (top-sh7604) must
+    not depend on each other (ADR-0004 sections 6.3, 17).
+
+Manifest feature rules (ADR-0003 section 17, ADR-0004 section 12):
+  * The `bench-nostamp` feature may be enabled only by a benchmark
+    manifest (a manifest under a benches/ or benchmarks/ directory).
+  * The hooks-removed configuration may be enabled by no shipped
+    manifest (crates/ or tools/).
+
+Core-layer source rules (ADR-0003 section 17, ADR-0004 sections 8-10, 17).
+These are conservative textual checks over comment/string-stripped
+source, not an AST analysis; each names the ADR rule it approximates:
+  * No `dyn` outside DYN_ALLOWLIST; no `f32`/`f64`; no `*mut u8` and no
+    `as_mut_ptr` (a MemBlock never lends out its storage).
+  * Island state is owned. Reject interior mutability, atomics, mutable
+    statics, thread-local storage and unsafe escape hatches (ADR-0012).
+  * No hook call (`.probe(..)` or a `ProbeEvent` construction) outside an
+    `OBSERVED` / `ENABLED` guard.
+  * In chip crates: no wildcard arm in an action `match`, and no
+    assignment to `upc` outside the engine.
+  * `Inspect` instantiated outside test crates only with `Mux`.
+
+State and selector rules (ADR-0007 sections 9 and 12.2):
+  * Resolve scalar types through workspace declarations and reject Default
+    on the bound state graph, plus struct updates in power_on.
+  * Exhaustive selector dispatches and classified Act arms. Reject
+    comparison traits, selector comparisons, aliases and raw dispatch.
+    Generated selector definitions are indexed, and their bodies and
+    test-only items are outside the selector checks.
+
+Lock files (ADR-0003 sections 6.1-6.3, 17): once a chip crate or
+tools/tablegen exists, schema.lock, actions.lock and continuations.lock
+must be present at the repository root. Whether a rebuild leaves them
+unchanged needs the generator and is not checked here.
+
+Shipped dependencies (frontend plan section 2.6, ADR-0014 sections 2-3).
+The graph is what Cargo resolves from the committed lock file, for each
+target of tools/check-targets.txt, with default and with all features,
+over normal and build dependencies:
+  * No banned package anywhere in it, whatever brings it in.
+  * Every package's licence expression is satisfied from the code
+    allowlist. A package with no expression fails.
+  * Every third-party package is in NOTICE's inventory, with the locked
+    version and the licence expression.
+  * `top-ui` and the crates that depend on it declare rust-version 1.95.
+  * Host-only `top-content` and `top-run` use the archive MSRV of 1.93.
+    No other workspace crate declares more than 1.85.
+  * The fonts under crates/top-ui are exactly those of fonts/manifest.toml,
+    each with a licence from the font allowlist and a matching SHA-256.
+  * `PaintCallback` is not named in `top-ui` or `top-devtools`.
+
+Hack-registry rule:
+  * Every `id` in docs/hacks/REGISTRY.toml has exactly one
+    docs/hacks/HACK-NNNN-*.md file, and every such file (except
+    TEMPLATE.md) is registered. An empty registry passes.
+
+Rules whose target code does not exist yet pass vacuously: a rule scans
+only the crates and files that are present. tools/tests/ holds fixture
+tests (failing and passing trees) for every rule.
+
+Usage: python3 tools/arch_lint.py [--root <repo-root>]
+Exit code 0 = pass, 1 = violations found.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+from bisect import bisect_left
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+# --------------------------------------------------------------------------
+# Data-driven rule tables. Extend these when a crate is created; do not
+# special-case code below.
+# --------------------------------------------------------------------------
+
+FOUNDATION = {"top-time", "top-state", "top-bus"}
+
+CHIP_CRATES = {
+    "top-cart", "top-m68000", "top-z80", "top-sh7604", "top-vdp", "top-opn2", "top-opnb", "top-ym2413",
+    "top-sn76489", "top-psg", "top-io", "top-rf5c164", "top-lc8951", "top-cdd",
+    "top-mcd-asic", "top-32x-vdp", "top-pwm", "top-svp",
+}
+
+# Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
+CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-audio", "top-core"}
+
+# Frontend plan §1.4. The resolved package/licence gate of §2.6 is F7.
+PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern"}
+# The locked runtime closure of the core's image hashing dependencies.
+PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
+    "elf", "gimli",  # F13 (frontend Q45): byte-slice readers, default features off.
+    "sha1", "sha2", "digest", "crypto-common", "block-buffer", "generic-array",
+    "typenum", "cfg-if", "cpufeatures", "libc",
+}
+UNSAFE_ALLOWLIST = {
+    "top-libretro", "top-libretro-host", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
+}
+DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app"}
+SDL_PACKAGES = {"sdl3", "sdl3-sys"}
+# Bindings without Cargo's package.links declaration.
+SYSTEM_BINDINGS = SDL_PACKAGES | {
+    "ash", "gl", "glow", "metal", "objc2-metal", "windows", "windows-sys",
+}
+
+# The SH-2 fold (ADR-0004 section 6) and its independent stage reference
+# (section 6.3) must not depend on each other.
+FOLD_CRATE = "top-sh7604"
+STAGE_REFERENCE_CRATES = {"top-sh2-reference"}
+
+# The proc-macro derive crate of ADR-0003 section 12: outside CORE_LAYER,
+# and the only crate that may use the proc-macro support crates.
+DERIVE_CRATE = "top-state-derive"
+DERIVE_ALLOWED_EXTERNAL = {"syn", "quote", "proc-macro2"}
+
+# Edges a crate may have as a dev-dependency only. A backend's conformance
+# test draws the painter's page through the real painter (frontend plan F8a
+# and F8b, ADR-0006 section 3.4). The same edge as a normal or a build
+# dependency still fails: a backend that ships never links the UI.
+TEST_ONLY_WORKSPACE_DEPS: dict[str, set[str]] = {
+    "top-ui": {"top-core", "top-session", "top-test-pattern"},
+    "top-gfx-sdl": {"top-ui"},
+    "top-libretro-host": {"top-content", "top-core", "top-session"},
+    "top-gfx-gl": {"top-ui"},
+    "top-runtime": {"top-core", "top-test-pattern"},
+    "top-platform-sdl": {"top-host-api", "top-test-pattern"},
+}
+
+# Allowed workspace (top-*) dependencies per crate. A crate under crates/
+# (or a tool crate under tools/) that is not listed here fails the lint
+# until it is registered.
+ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
+    "top-time": set(),
+    "top-host-api": {"top-time", "top-bus"},
+    "top-test-pattern": {"top-host-api"},
+    "top-state": {"top-time", DERIVE_CRATE},
+    "top-bus": {"top-time", "top-state"},
+    "top-vectors": FOUNDATION | CHIP_CRATES,
+    "top-audio": set(FOUNDATION),
+    "top-core": FOUNDATION | CHIP_CRATES | {"top-audio"},
+    # Proc-macro crate (ADR-0003 section 12): build-time only, no
+    # workspace dependencies, outside CORE_LAYER.
+    DERIVE_CRATE: set(),
+    # Single-step vector rig (ADR-0004 section 11): std, outside
+    # CORE_LAYER, drives the chip crates through the foundation traits.
+    "top-vectors": FOUNDATION | CHIP_CRATES,
+    # SH-2 stage-level reference (ADR-0004 section 6.3): outside
+    # CORE_LAYER; foundation only, never the fold (see also
+    # FORBIDDEN_TRANSITIVE).
+    "top-sh2-reference": set(FOUNDATION),
+    # Lockstep harness (ADR-0004 section 6.3): a std test crate outside
+    # CORE_LAYER, the only crate that may name both the fold and its stage
+    # reference.
+    "top-sh2-lockstep": FOUNDATION | {FOLD_CRATE} | STAGE_REFERENCE_CRATES,
+    # Host-side table generator (ADR-0004 section 5.2): in the workspace
+    # under tools/tablegen, outside CORE_LAYER, no top-* dependencies.
+    "tablegen": set(),
+    "md-bench": {"top-core", "top-host-api", "top-probe", "top-session", "top-state",
+                 "top-runtime", "top-gfx"},
+    "join-bench": set(),
+    "top-bench": {"top-core", "top-runtime", "top-session", "top-host-api"},
+    "top-run": {"top-content", "top-core", "top-session", "top-runtime"},  # shared audio options and firmware lookup
+    "compat-sweep": {"top-core", "top-session"},
+    "top-tablegen": set(),
+    # Pure-logic session/media layer (ADR-0001 layer 2).
+    "top-media": FOUNDATION | {"top-core"},
+    "top-probe": FOUNDATION | {"top-core"},
+    "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api"},
+    "top-libretro-abi": set(),
+    "top-libretro-host": {"top-libretro-abi", "top-host-api"},
+    "top-gfx": {"top-host-api"},
+    "top-gfx-sdl": {"top-gfx"},
+    "top-gfx-gl": {"top-gfx", "top-shader"},
+    "top-shader": set(),
+    "top-platform-sdl": {"top-gfx", "top-gfx-sdl", "top-runtime", "top-ui"},
+    "top-content": {"top-cart"},
+    "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
+                "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl"},
+    # Presentation-only enhancements: never a mutable system (no top-core).
+    "top-enhance": FOUNDATION | {"top-probe"},
+    # Runtime and above.
+    "top-runtime": FOUNDATION | {
+        "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
+    },
+    "top-ui": {"top-host-api", "top-gfx"},
+    "top-ffi": FOUNDATION | {
+        "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-runtime",
+    },
+    # Front-ends sit on the session layer, never on top-runtime.
+    "top-libretro": FOUNDATION | {
+        "top-cart", "top-host-api", "top-libretro-abi", "top-core", "top-media", "top-probe", "top-session", "top-enhance", "top-gfx",
+    },
+    "top-cli": FOUNDATION | {
+        "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+    },
+    "top-mcp": FOUNDATION | {
+        "top-core", "top-media", "top-probe", "top-session", "top-enhance",
+    },
+}
+for _chip in CHIP_CRATES:
+    ALLOWED_WORKSPACE_DEPS[_chip] = set(FOUNDATION)
+
+# External (crates.io) dependencies verified as no_std and therefore allowed
+# in CORE_LAYER crates. RustCrypto sha1 and sha2 0.10 declare #![no_std].
+# Default std features are disabled for SHA-1 profile lookup and SHA-256
+# cartridge/firmware identity at construction.
+ALLOWED_EXTERNAL_DEPS = {"sha1", "sha2"}
+
+# (crate, forbidden workspace dependency) pairs, checked transitively.
+FORBIDDEN_TRANSITIVE: list[tuple[str, str, str]] = [
+    ("top-core", "top-probe", "the core is independent of subscription policy"),
+    ("top-enhance", "top-core", "top-enhance cannot name a mutable system"),
+    ("top-libretro", "top-runtime", "front-ends use the session layer"),
+    ("top-cli", "top-runtime", "front-ends use the session layer"),
+    ("top-mcp", "top-runtime", "front-ends use the session layer"),
+    ("top-sh2-reference", FOLD_CRATE,
+     "the stage reference is independent of the fold (ADR-0004 section 6.3)"),
+    (FOLD_CRATE, "top-sh2-reference",
+     "the fold must not depend on its stage reference (ADR-0004 section 6.3)"),
+]
+
+# `dyn` trait objects allowed in CORE_LAYER crates, with the reason each
+# is on the list (ADR-0004 section 8). Everything else is banned there.
+DYN_ALLOWLIST: dict[str, str] = {
+    "LineSink": "Target::change / Device::advance, once per line transition",
+    "AudioSink": "audio sink, called a few times per frame",
+    "EffectSink": "effect sink, called a few times per frame",
+    "FrameSink": "frame sink, called a few times per frame",
+    "VideoSink": "frame sink, called a few times per frame",
+}
+
+# Checked-in generator lock files at the repository root (ADR-0003
+# sections 6.1, 6.2, 6.3). Required once code exists that generates them.
+LOCK_FILES = ("schema.lock", "actions.lock", "continuations.lock")
+
+# Directories whose manifests count as "the benchmark's" for the
+# bench-nostamp rule (ADR-0003 sections 11, 17).
+BENCH_MANIFEST_DIRS = {"benches", "benchmarks"}
+
+FLOAT_RE = re.compile(r"\b(?:f32|f64)\b")
+DYN_RE = re.compile(r"\bdyn\s+([A-Za-z_][\w]*(?:::[\w]+)*)")
+MEM_PTR_RE = re.compile(r"\*mut\s+u8\b|\bas_mut_ptr\b")
+# A hook call is a `.probe(..)` method call or the construction of a
+# `ProbeEvent` variant. Declaring, importing or naming the type (or
+# matching on it, a line with `=>`) is not a call.
+HOOK_CALL_RE = re.compile(r"\.probe\s*\(|\btap\.(?:fetch|native|state)\s*\(|\bProbeEvent::\w+")
+GUARD_RE = re.compile(r"\b(?:OBSERVED|ENABLED)\b")
+UPC_ASSIGN_RE = re.compile(r"(?:\bupc|\.upc)\s*(?:<<|>>|[+\-*/%])?=(?!=)")
+INSPECT_RE = re.compile(r"\bInspect\s*<\s*([A-Za-z_][\w:]*)")
+ACTION_SCRUTINEE_RE = re.compile(r"\b(?:act|action|Act|Action)\b")
+
+HACK_ID_RE = re.compile(r"^HACK-\d{4}$")
+HACK_FILE_RE = re.compile(r"^(HACK-\d{4})-.+\.md$")
+
+
+def load_toml(path: Path) -> dict:
+    with path.open("rb") as fh:
+        return tomllib.load(fh)
+
+
+def without_dev_dependencies(manifest: dict) -> dict:
+    """The manifest as a build that ships sees it: no dev-dependencies."""
+    shipped = {key: value for key, value in manifest.items() if key != "dev-dependencies"}
+    shipped["target"] = {
+        cfg: {key: value for key, value in tables.items() if key != "dev-dependencies"}
+        for cfg, tables in (manifest.get("target") or {}).items() if isinstance(tables, dict)
+    }
+    return shipped
+
+
+def dependency_names(manifest: dict, workspace_deps: dict) -> tuple[set[str], set[str]]:
+    """Return (workspace crate names, external crate names) for a manifest.
+
+    Normal, dev and build dependencies (including target-specific ones)
+    all count: ADR-0004 section 11 relies on dev-dependencies counting,
+    so a chip crate cannot hide a dependency in a dev-dependency.
+    """
+    workspace: set[str] = set()
+    external: set[str] = set()
+    sections: list[dict] = []
+    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+        if isinstance(manifest.get(key), dict):
+            sections.append(manifest[key])
+    for target in (manifest.get("target") or {}).values():
+        if isinstance(target, dict):
+            for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                if isinstance(target.get(key), dict):
+                    sections.append(target[key])
+    for section in sections:
+        for name, spec in section.items():
+            package = name
+            is_workspace = False
+            if isinstance(spec, dict):
+                package = spec.get("package", name)
+                is_workspace = bool(spec.get("workspace"))
+            if is_workspace:
+                package = name
+                resolved = workspace_deps.get(name)
+                if isinstance(resolved, dict):
+                    package = resolved.get("package", name)
+            if package.startswith("top-"):
+                workspace.add(package)
+            else:
+                external.add(package)
+    return workspace, external
+
+
+def enabled_features(manifest: dict) -> set[str]:
+    """Feature names a manifest enables on its dependencies or itself."""
+    enabled: set[str] = set()
+    sections: list[dict] = []
+    for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+        if isinstance(manifest.get(key), dict):
+            sections.append(manifest[key])
+    for target in (manifest.get("target") or {}).values():
+        if isinstance(target, dict):
+            for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                if isinstance(target.get(key), dict):
+                    sections.append(target[key])
+    for section in sections:
+        for spec in section.values():
+            if isinstance(spec, dict) and isinstance(spec.get("features"), list):
+                enabled.update(str(f) for f in spec["features"])
+    features = manifest.get("features")
+    if isinstance(features, dict):
+        for key, value in features.items():
+            if isinstance(value, list):
+                # A feature enables the names in its value; naming the
+                # feature itself only defines it.
+                enabled.update(str(f) for f in value if str(f) != key)
+            elif isinstance(value, str):
+                enabled.add(value)
+    return enabled
+
+
+def find_crates(root: Path) -> list[Path]:
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return []
+    manifests = sorted(crates_dir.rglob("Cargo.toml"))
+    # Skip manifests nested inside another crate's non-src directories only
+    # if needed; the planned layout is crates/<name>/ and crates/chips/<name>/.
+    return manifests
+
+
+def find_app_manifests(root: Path) -> list[Path]:
+    return sorted((root / "apps").rglob("Cargo.toml"))
+
+
+def find_tool_manifests(root: Path) -> list[Path]:
+    tools_dir = root / "tools"
+    if not tools_dir.is_dir():
+        return []
+    return sorted(tools_dir.rglob("Cargo.toml"))
+
+
+def all_manifests(root: Path) -> list[Path]:
+    manifests = find_crates(root) + find_tool_manifests(root) + find_app_manifests(root)
+    if (root / "Cargo.toml").is_file():
+        manifests.append(root / "Cargo.toml")
+    return sorted(set(manifests))
+
+
+def crate_dirs(root: Path) -> dict[str, Path]:
+    """Map package name (or directory name) to crate directory."""
+    result: dict[str, Path] = {}
+    for manifest_path in find_crates(root) + find_tool_manifests(root) + find_app_manifests(root):
+        name = manifest_path.parent.name
+        try:
+            manifest = load_toml(manifest_path)
+            name = (manifest.get("package") or {}).get("name") or name
+        except Exception:  # noqa: BLE001 - a broken manifest is reported elsewhere
+            pass
+        result.setdefault(str(name), manifest_path.parent)
+    return result
+
+
+def strip_noncode(text: str) -> str:
+    """Blank out comments and string/char literals, keeping line numbers."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    state = "code"  # code | line | block | string | raw | char
+    raw_hashes = 0
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if state == "code":
+            if ch == "/" and nxt == "/":
+                state = "line"
+                out.append("  ")
+                i += 2
+            elif ch == "/" and nxt == "*":
+                state = "block"
+                out.append("  ")
+                i += 2
+            elif ch == "r" and nxt in ('"', "#"):
+                # Raw string: r"..." or r#"..."#
+                j = i + 1
+                hashes = 0
+                while j < n and text[j] == "#":
+                    hashes += 1
+                    j += 1
+                if j < n and text[j] == '"':
+                    state = "raw"
+                    raw_hashes = hashes
+                    out.append(" " * (j - i + 1))
+                    i = j + 1
+                else:
+                    out.append(ch)
+                    i += 1
+            elif ch == '"':
+                state = "string"
+                out.append(" ")
+                i += 1
+            elif ch == "'" and nxt and (nxt.isalpha() or nxt == "_"):
+                # Lifetime ('a) or char literal ('x'): only treat a quote
+                # followed by one char and a closing quote as a literal.
+                if i + 2 < n and text[i + 2] == "'":
+                    state = "code"
+                    out.append("   ")
+                    i += 3
+                else:
+                    out.append(ch)
+                    i += 1
+            else:
+                out.append(ch)
+                i += 1
+        elif state == "line":
+            out.append("\n" if ch == "\n" else " ")
+            if ch == "\n":
+                state = "code"
+            i += 1
+        elif state == "block":
+            if ch == "*" and nxt == "/":
+                out.append("  ")
+                i += 2
+                state = "code"
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+        elif state == "string":
+            if ch == "\\" and nxt:
+                out.append("  ")
+                i += 2
+            elif ch == '"':
+                out.append(" ")
+                i += 1
+                state = "code"
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+        elif state == "raw":
+            closer = '"' + "#" * raw_hashes
+            if text.startswith(closer, i):
+                out.append(" " * len(closer))
+                i += len(closer)
+                state = "code"
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+    return "".join(out)
+
+
+def rs_files(crate_dir: Path) -> list[Path]:
+    src = crate_dir / "src"
+    if not src.is_dir():
+        return []
+    return sorted(src.rglob("*.rs"))
+
+
+def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
+    workspace_manifest = load_toml(root / "Cargo.toml") if (root / "Cargo.toml").is_file() else {}
+    workspace_deps = (workspace_manifest.get("workspace") or {}).get("dependencies") or {}
+
+    graph: dict[str, set[str]] = {}
+    for manifest_path in find_crates(root) + find_tool_manifests(root) + find_app_manifests(root):
+        manifest = load_toml(manifest_path)
+        package = (manifest.get("package") or {}).get("name")
+        if not package:
+            errors.append(f"{manifest_path}: missing [package] name")
+            continue
+        rel = manifest_path.relative_to(root)
+        if package not in ALLOWED_WORKSPACE_DEPS:
+            errors.append(
+                f"{rel}: crate '{package}' is not registered in "
+                "tools/arch_lint.py ALLOWED_WORKSPACE_DEPS; add it with its "
+                "allowed edges before adding the crate"
+            )
+            continue
+        workspace, external = dependency_names(manifest, workspace_deps)
+        graph[package] = workspace
+
+        allowed = ALLOWED_WORKSPACE_DEPS[package]
+        test_only = TEST_ONLY_WORKSPACE_DEPS.get(package, set())
+        if test_only:
+            shipped_edges = dependency_names(without_dev_dependencies(manifest), workspace_deps)[0]
+            allowed = allowed | (test_only - shipped_edges)
+        # The libretro host identifies 32X system-directory firmware with the desktop catalog.
+        firmware_catalog = {"top-content"} if package == "top-libretro" else set()
+        for dep in sorted(workspace - allowed - firmware_catalog):
+            errors.append(
+                f"{rel}: '{package}' may not depend on '{dep}' "
+                f"(allowed: {sorted(allowed) or 'none'})"
+            )
+        if package in CHIP_CRATES:
+            for dep in sorted(workspace & CHIP_CRATES):
+                errors.append(
+                    f"{rel}: chip crate '{package}' may not depend on chip "
+                    f"crate '{dep}' (chips depend only on top-time/top-state/top-bus)"
+                )
+        if package in CORE_LAYER:
+            for dep in sorted(external - ALLOWED_EXTERNAL_DEPS):
+                errors.append(
+                    f"{rel}: core-layer crate '{package}' may not depend on "
+                    f"external crate '{dep}' (std-only or unverified; add a "
+                    "verified no_std crate to ALLOWED_EXTERNAL_DEPS first)"
+                )
+            lib_rs = manifest_path.parent / "src" / "lib.rs"
+            if not lib_rs.is_file():
+                errors.append(f"{rel}: core-layer crate '{package}' has no src/lib.rs")
+            else:
+                text = lib_rs.read_text(encoding="utf-8")
+                if "#![no_std]" not in text:
+                    errors.append(f"{lib_rs.relative_to(root)}: '{package}' must declare #![no_std]")
+                if "#![forbid(unsafe_code)]" not in text:
+                    errors.append(
+                        f"{lib_rs.relative_to(root)}: '{package}' must declare "
+                        "#![forbid(unsafe_code)]"
+                    )
+        # Only the derive crate may use the proc-macro support crates
+        # (ADR-0003 sections 12, 16, 17); they run at build time only.
+        for dep in sorted(external & DERIVE_ALLOWED_EXTERNAL):
+            if package != DERIVE_CRATE:
+                errors.append(
+                    f"{rel}: '{package}' may not depend on '{dep}'; only "
+                    f"'{DERIVE_CRATE}' may (ADR-0003 section 12)"
+                )
+        if package == DERIVE_CRATE:
+            lib = manifest.get("lib") or {}
+            if lib.get("proc-macro") is not True:
+                errors.append(
+                    f"{rel}: '{DERIVE_CRATE}' must set [lib] proc-macro = true "
+                    "(ADR-0003 section 12)"
+                )
+
+    # Transitive forbidden edges.
+    def closure(start: str) -> set[str]:
+        seen: set[str] = set()
+        stack = list(graph.get(start, set()))
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            stack.extend(graph.get(node, set()))
+        return seen
+
+    below_session = CORE_LAYER | PURE_FRONTEND | {"top-media"}
+    for crate in sorted(below_session & graph.keys()):
+        for dep in sorted(closure(crate)):
+            if dep in {"top-libretro-abi", "top-runtime"} or dep.startswith("top-gfx"):
+                errors.append(f"'{crate}' must not depend on '{dep}' below the frontend boundary")
+
+    for crate, forbidden, why in FORBIDDEN_TRANSITIVE:
+        if crate in graph and forbidden in closure(crate):
+            errors.append(f"'{crate}' must not depend on '{forbidden}' (transitively): {why}")
+    return graph
+
+
+def check_frontend_sources(root: Path, errors: list[str]) -> None:
+    """Check the pure-layer crate attributes and workspace unsafe lint."""
+    workspace_lints = load_toml(root / "Cargo.toml").get("workspace", {}).get("lints", {})
+    workspace_unsafe = workspace_lints.get("rust", {}).get("unsafe_code")
+    if workspace_unsafe != "forbid":
+        errors.append("Cargo.toml: workspace must forbid unsafe_code")
+
+    for package, directory in sorted(crate_dirs(root).items()):
+        path = directory / "Cargo.toml"
+        manifest = load_toml(path)
+        # Standalone tools (e.g. join-bench) have their own Cargo workspace.
+        if "workspace" in manifest:
+            continue
+        if manifest.get("lints", {}).get("workspace") is not True:
+            if package not in UNSAFE_ALLOWLIST:
+                errors.append(f"{path.relative_to(root)}: '{package}' must inherit workspace lints")
+            else:
+                lib = directory / "src/lib.rs"
+                if not lib.is_file() or "#![deny(unsafe_code)]" not in _stripped_lines(lib):
+                    errors.append(f"'{package}' must declare #![deny(unsafe_code)] at its crate root")
+
+        if package not in PURE_FRONTEND:
+            continue
+        lib = directory / "src/lib.rs"
+        lines = _stripped_lines(lib) if lib.is_file() else []
+        if "#![no_std]" not in lines:
+            errors.append(f"'{package}' must declare #![no_std]")
+        if "#![deny(clippy::float_arithmetic)]" not in lines:
+            errors.append(f"'{package}' must deny clippy::float_arithmetic")
+        for source in rs_files(directory):
+            code = strip_noncode(source.read_text(encoding="utf-8"))
+            if re.search(r"\bextern\s+crate\s+(?:r#)?std\b", code):
+                errors.append(f"{source.relative_to(root)}: '{package}' may not import std")
+
+
+BANNED_PACKAGES = {"wgpu", "egui-wgpu", "egui_glow", "eframe", "egui-winit", "winit",
+                   "epaint_default_fonts"}
+CODE_LICENSES = {"MIT", "Apache-2.0", "Zlib", "BSD-2-Clause", "BSD-3-Clause",
+                 "MPL-2.0", "Unicode-3.0", "ISC", "BSL-1.0", "bzip2-1.0.6", "MIT-0"}
+# Cargo's declaration omits these terms on source linked by the build script.
+NATIVE_CODE_LICENSES = {
+    "glslang-sys": "LicenseRef-NVIDIA-glslang-preprocessor AND "
+                   "(GPL-3.0-or-later WITH Bison-exception-2.2)",
+}
+CODE_LICENSE_EXCEPTIONS = {
+    # Q83: NVIDIA preprocessor terms and the generated parser's Bison exception.
+    ("glslang-sys", "0.8.1+275822a", "MIT OR Apache-2.0",
+     "LicenseRef-NVIDIA-glslang-preprocessor AND "
+     "(GPL-3.0-or-later WITH Bison-exception-2.2)"),
+}
+FONT_LICENSES = {"OFL-1.1", "MIT", "Apache-2.0", "Zlib", "BSD-2-Clause", "BSD-3-Clause",
+                 "CC0-1.0"}
+
+
+def license_allowed(expression: str, allowed: set[str], *, or_later: bool = False) -> bool:
+    """Parse the Cargo SPDX subset, including its legacy slash spelling of OR."""
+    tokens = iter(re.findall(r"[\w.+-]+|[^\s]", expression or ""))
+    token = next(tokens, None)
+
+    def advance():
+        nonlocal token
+        old, token = token, next(tokens, None)
+        return old
+
+    def atom():
+        if token == "(":
+            advance()
+            result = disjunction()
+            if advance() != ")":
+                raise ValueError
+            return result
+        if not token or token in {"AND", "OR", "WITH"} or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+-]*", token):
+            raise ValueError
+        identifier = advance()
+        permitted = (identifier.removesuffix("+") if or_later else identifier) in allowed
+        if token == "WITH":
+            # The allowlists contain no SPDX exceptions.
+            advance()
+            if not token or token in {"AND", "OR", "WITH"} or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+-]*", token):
+                raise ValueError
+            advance()
+            return False
+        return permitted
+
+    def conjunction():
+        result = atom()
+        while token == "AND":
+            advance()
+            result = atom() and result
+        return result
+
+    def disjunction():
+        result = conjunction()
+        while token in {"OR", "/"}:
+            advance()
+            result = conjunction() or result
+        return result
+
+    try:
+        return disjunction() and token is None
+    except ValueError:
+        return False
+
+
+def code_license_allowed(name: str, version: str, expression: str) -> bool:
+    # Mozilla trust anchors bundled by ureq/rustls are a dataset. The
+    # CDLA permits redistribution with its terms, reproduced in NOTICE.
+    if name == "webpki-roots" and expression == "CDLA-Permissive-2.0":
+        return True
+    native = NATIVE_CODE_LICENSES.get(name)
+    if native is not None:
+        return (name, version, expression, native) in CODE_LICENSE_EXCEPTIONS
+    return license_allowed(expression, CODE_LICENSES, or_later=True)
+
+
+def check_shipped_graph(root: Path, target: str, features: list[str],
+                        shipped: set[tuple[str, str, str]] | None = None) -> list[str]:
+    """Check one resolution. `shipped` collects its third-party packages."""
+    result = subprocess.run(["cargo", "metadata", "--locked", "--format-version", "1",
+                             "--filter-platform", target, *features],
+                            cwd=root, capture_output=True, text=True)
+    if result.returncode:
+        return [result.stderr.strip()]
+    meta = json.loads(result.stdout)
+    packages = {p["id"]: p for p in meta["packages"]}
+    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+    members = set(meta["workspace_members"])
+
+    def closure(roots):
+        pending, seen = list(roots), set()
+        while pending:
+            key = pending.pop()
+            if key not in seen:
+                seen.add(key)
+                pending.extend(d["pkg"] for d in nodes[key]["deps"]
+                               if any(k["kind"] in (None, "build") for k in d["dep_kinds"]))
+        return seen
+
+    errors = []
+    for key in sorted(closure(members)):
+        pkg = packages[key]
+        name = pkg["name"]
+        if name in BANNED_PACKAGES:
+            errors.append(f"banned resolved package: {name}")
+        if not pkg["license"]:
+            errors.append(f"{name}: missing code licence")
+        elif not code_license_allowed(name, pkg["version"], pkg["license"]):
+            native = NATIVE_CODE_LICENSES.get(name)
+            suffix = f" with unaudited native terms ({pkg['version']})" if native else ""
+            errors.append(f"{name}: disallowed code licence {pkg['license']}{suffix}")
+        if shipped is not None and key not in members:
+            licence = pkg["license"] or ""
+            if licence.endswith("+") and licence[:-1] in CODE_LICENSES:
+                # The inventory records the base licence we select for this grant.
+                licence = licence[:-1]
+            shipped.add((name, pkg["version"], licence))
+    ui = {key for key in members if packages[key]["name"] == "top-ui"}
+    if ui and "unicode-properties" not in {packages[k]["name"] for k in closure(ui)}:
+        errors.append("top-ui: pinned graph must include unicode-properties")
+    for key in members:
+        version = packages[key]["rust_version"]
+        if ui & closure([key]):
+            if version != "1.95":
+                errors.append(f"{packages[key]['name']}: UI closure requires rust-version 1.95")
+        elif packages[key]["name"] in {"top-content", "top-run"}:
+            if version != "1.93":
+                errors.append(f"{packages[key]['name']}: archive loading requires rust-version 1.93")
+        elif version and [int(part) for part in version.split(".")] > [1, 85, 0]:
+            errors.append(f"{packages[key]['name']}: outside UI closure rust-version exceeds 1.85")
+    return errors
+
+
+def check_notice(root: Path, shipped: set[tuple[str, str, str]], errors: list[str]) -> None:
+    """NOTICE names every shipped third-party package at its locked version."""
+    notice = root / "NOTICE"
+    text = notice.read_text(encoding="utf-8") if notice.is_file() else ""
+    listed = set(re.findall(r"^(\S+) (\S+)  \|  (.+)$", text, re.MULTILINE))
+    for name, version, licence in sorted(shipped - listed):
+        errors.append(f"NOTICE: inventory lacks '{name} {version}  |  {licence}'")
+
+
+def check_shipped_dependencies(root: Path, errors: list[str]) -> None:
+    shipped: set[tuple[str, str, str]] = set()
+    for target in (root / "tools/check-targets.txt").read_text().splitlines():
+        # Default is the shipping profile. Exercise the optional feature union
+        # as well so opt-in builds cannot introduce a prohibited transitive edge.
+        for flags in ([], ["--all-features"]):
+            errors.extend(f"{target} {flags or 'default'}: {e}"
+                          for e in check_shipped_graph(root, target, flags, shipped))
+    check_notice(root, shipped, errors)
+    check_fonts(root, errors)
+    check_paint_callbacks(root, errors)
+
+
+def check_fonts(root: Path, errors: list[str]) -> None:
+    ui_dir = root / "crates/top-ui"
+    fonts = ui_dir / "fonts"
+    entries = load_toml(fonts / "manifest.toml")["font"]
+    listed = {fonts / entry["file"] for entry in entries}
+    actual = {p for p in ui_dir.rglob("*")
+              if p.suffix.lower() in {".ttf", ".otf", ".ttc", ".woff", ".woff2"}}
+    if listed != actual:
+        errors.append("embedded font inventory differs from manifest")
+    for entry in entries:
+        name = entry["file"]
+        if not license_allowed(entry["license"], FONT_LICENSES):
+            errors.append(f"{name}: disallowed font licence {entry['license']}")
+        path = fonts / name
+        if path in actual and hashlib.sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
+            errors.append(f"{name}: font SHA-256 mismatch")
+
+
+def check_paint_callbacks(root: Path, errors: list[str]) -> None:
+    for crate in ("top-ui", "top-devtools"):
+        for path in (root / "crates" / crate / "src").rglob("*.rs"):
+            if re.search(r"\bPaintCallback\b", strip_noncode(path.read_text())):
+                errors.append(f"{path.relative_to(root)}: paint callbacks are forbidden")
+
+
+def check_frontend_resolve(root: Path, errors: list[str]) -> None:
+    """Check Cargo identities and feature unification across platform edges."""
+    try:
+        result = subprocess.run(
+            ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"],
+            cwd=root, check=True, capture_output=True, text=True,
+        )
+        metadata = json.loads(result.stdout)
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        detail = getattr(error, "stderr", None) or str(error)
+        errors.append(f"cargo metadata failed: {detail.strip()}")
+        return
+
+    packages = {pkg["id"]: pkg for pkg in metadata["packages"]}
+    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
+    members = set(metadata["workspace_members"])
+
+    zip_windows_bindings = {
+        dep["pkg"]
+        for key, package in packages.items() if package["name"] == "zip"
+        for dep in nodes[key]["deps"] if packages[dep["pkg"]]["name"] == "windows-sys"
+    }
+    for member in sorted(members):
+        name = packages[member]["name"]
+        # Workspace members check their own dependencies. External wrappers
+        # have no local manifest policy, so attribute their bindings to the
+        # workspace crate that brought them in.
+        seen = set()
+        direct = {dep["pkg"] for dep in nodes[member]["deps"]}
+        todo = list(direct)
+        while todo:
+            dep_id = todo.pop()
+            if dep_id in seen:
+                continue
+            seen.add(dep_id)
+            target = packages[dep_id]
+            binding = target["name"]
+            if binding in SDL_PACKAGES:
+                if name not in {"top-gfx-sdl", "top-platform-sdl"}:
+                    errors.append(f"'{name}' may not link SDL through '{binding}' (ADR-0014 §2)")
+            # wasm-bindgen-shared uses links to require one protocol
+            # version in the graph. It does not link a native library.
+            elif (target["links"] and binding != "wasm-bindgen-shared") or binding in SYSTEM_BINDINGS:
+                # zip's filesystem extractor uses Windows bindings. Zstandard's
+                # Rust backend supplies the symbols without building native code.
+                archive_binding = name in {"top-content", "top-run"} and (
+                    dep_id in zip_windows_bindings and dep_id not in direct
+                    or (binding == "zstd-sys" and dep_id not in direct
+                        and "rust-backend" in nodes[dep_id]["features"])
+                )
+                # The runtime's Mega Net HTTPS transport uses the same
+                # rustls backend as the desktop app. Permit its crypto
+                # implementation transitively.
+                meganet_tls_binding = name == "top-runtime" and dep_id not in direct and (
+                    binding in {"aws-lc-rs", "aws-lc-sys"}
+                )
+                if not (archive_binding or meganet_tls_binding
+                        or name in DEVICE_CRATES or name.startswith("top-gfx-")):
+                    errors.append(f"'{name}' may not depend on system binding '{binding}'")
+            if dep_id not in members:
+                todo.extend(dep["pkg"] for dep in nodes[dep_id]["deps"])
+
+        if name not in PURE_FRONTEND:
+            continue
+        seen.clear()
+        todo = [member]
+        while todo:
+            dep_id = todo.pop()
+            if dep_id in seen:
+                continue
+            seen.add(dep_id)
+            dep_name = packages[dep_id]["name"]
+            features = set(nodes[dep_id]["features"])
+            # Frontend Q31: at this pin libc/std only suppresses Unix link
+            # directives. ZIP's BSD-platform nix dependency enables extra_traits
+            # (Eq, Hash and PartialEq implementations with no std requirement).
+            libc_no_std = (dep_name == "libc" and packages[dep_id]["version"] == "0.2.191"
+                           and features <= {"default", "std", "extra_traits"})
+            if "std" in features and not libc_no_std:
+                errors.append(f"'{name}' resolves '{dep_name}' with the std feature")
+            if dep_id not in members and dep_name not in PURE_FRONTEND_EXTERNAL_ALLOWLIST:
+                errors.append(f"'{name}' may not resolve external dependency '{dep_name}'")
+            # A proc-macro and a build script run on the build host. What
+            # they depend on does not link into the pure crate.
+            if any("proc-macro" in target["kind"] for target in packages[dep_id]["targets"]):
+                continue
+            todo.extend(dep["pkg"] for dep in nodes[dep_id]["deps"]
+                        if {kind["kind"] for kind in dep["dep_kinds"]} != {"build"})
+
+
+def check_features(root: Path, errors: list[str]) -> None:
+    """bench-nostamp only in a benchmark manifest; hooks-removed nowhere."""
+    for manifest_path in all_manifests(root):
+        try:
+            manifest = load_toml(manifest_path)
+        except Exception as exc:  # noqa: BLE001 - report and continue
+            errors.append(f"{manifest_path.relative_to(root)}: cannot parse TOML: {exc}")
+            continue
+        enabled = enabled_features(manifest)
+        rel = manifest_path.relative_to(root)
+        is_bench = any(part in BENCH_MANIFEST_DIRS for part in manifest_path.parts)
+        if "bench-nostamp" in enabled and not is_bench:
+            errors.append(
+                f"{rel}: feature 'bench-nostamp' may be enabled only by a "
+                "benchmark manifest (ADR-0003 sections 11, 17)"
+            )
+        if "hooks-removed" in enabled:
+            errors.append(
+                f"{rel}: the hooks-removed configuration may be enabled by "
+                "no shipped manifest (ADR-0004 section 12)"
+            )
+
+
+def check_locks(root: Path, errors: list[str]) -> None:
+    """Lock files must exist once generator-produced tables exist.
+
+    Presence only: whether a rebuild leaves a lock unchanged needs
+    tools/tablegen to run, which a static lint cannot do (ADR-0003
+    sections 6.1-6.3, 17).
+    """
+    dirs = crate_dirs(root)
+    has_chip = any(name in CHIP_CRATES for name in dirs)
+    has_tablegen = any(name in ("tablegen", "top-tablegen") for name in dirs)
+    if not (has_chip or has_tablegen):
+        return
+    for name in LOCK_FILES:
+        if not (root / name).is_file():
+            errors.append(
+                f"{name}: missing checked-in lock file (ADR-0003 sections "
+                "6.1-6.3, 17); create it with the first generated tables"
+            )
+
+
+def _stripped_lines(path: Path) -> list[str]:
+    text = path.read_text(encoding="utf-8")
+    return strip_noncode(text).splitlines()
+
+
+def check_core_source_rules(root: Path, errors: list[str]) -> None:
+    """Float, dyn allowlist and MemBlock-pointer rules in CORE_LAYER."""
+    for package, crate_dir in sorted(crate_dirs(root).items()):
+        if package not in CORE_LAYER:
+            continue
+        for path in rs_files(crate_dir):
+            rel = path.relative_to(root)
+            for lineno, line in enumerate(_stripped_lines(path), start=1):
+                if FLOAT_RE.search(line):
+                    errors.append(
+                        f"{rel}:{lineno}: no f32/f64 in core-layer crate "
+                        f"'{package}' (ADR-0004 sections 10, 17)"
+                    )
+                for match in DYN_RE.finditer(line):
+                    trait = match.group(1).split("::")[-1]
+                    if trait not in DYN_ALLOWLIST:
+                        errors.append(
+                            f"{rel}:{lineno}: 'dyn {trait}' is not on the "
+                            "core-layer allowlist in tools/arch_lint.py "
+                            "DYN_ALLOWLIST (ADR-0004 section 8)"
+                        )
+                if MEM_PTR_RE.search(line):
+                    errors.append(
+                        f"{rel}:{lineno}: no '*mut u8' / 'as_mut_ptr' in "
+                        f"core-layer crate '{package}'; a MemBlock never "
+                        "lends out its storage (ADR-0003 sections 2.5, 17)"
+                    )
+
+
+def check_hook_guards(root: Path, errors: list[str]) -> None:
+    """Hook calls only inside an OBSERVED / ENABLED guard (ADR-0004 s.9).
+
+    Textual approximation: a call counts as guarded when it sits on a
+    line mentioning OBSERVED/ENABLED or inside a brace block opened by
+    an `if` whose condition mentions one of them. This is not an AST
+    check; unguarded shapes it cannot see remain a review item.
+    """
+    for package, crate_dir in sorted(crate_dirs(root).items()):
+        if package not in CORE_LAYER:
+            continue
+        for path in rs_files(crate_dir):
+            rel = path.relative_to(root)
+            depth = 0
+            stack: list[tuple[int, bool]] = []  # (depth the block returns to, guarded)
+            for lineno, line in enumerate(_stripped_lines(path), start=1):
+                while stack and depth <= stack[-1][0]:
+                    stack.pop()
+                guarded = any(g for _, g in stack) or bool(GUARD_RE.search(line))
+                if HOOK_CALL_RE.search(line) and "=>" not in line and not guarded:
+                    errors.append(
+                        f"{rel}:{lineno}: hook call outside an OBSERVED / "
+                        "ENABLED guard in core-layer crate "
+                        f"'{package}' (ADR-0004 section 9)"
+                    )
+                opens_guard = (
+                    bool(re.search(r"\bif\b", line)) and bool(GUARD_RE.search(line))
+                )
+                opens = line.count("{") - line.count("}")
+                if "{" in line:
+                    stack.append((depth, opens_guard and "{" in line))
+                depth += opens
+
+
+# ADR-0007 §§9, 12.2. Parse delimiters and the Rust forms named in the
+# rules; leave macro expansion and expression typing to rustc.
+RUST_TOKEN = re.compile(
+    r"[A-Za-z_]\w*|[0-9]\w*|::|=>|->|\.\.=|\.\.|==|!=|<=|>=|&&|\|\||\S"
+)
+DELIMITERS = {"(": ")", "[": "]", "{": "}"}
+MARK = re.compile(r"(?m)^\s*// tablegen: (selector|data)[ \t]*$")
+COMPARISON_TRAITS = {"PartialEq", "Eq", "PartialOrd", "Ord", "Hash"}
+COMPARISON_CALLS = {"eq", "ne", "cmp", "partial_cmp", "contains"}
+COMPARISON_OPERATORS = {"==", "!=", "<", "<=", ">", ">="}
+GENERATED_SELECTORS = {"top-m68000": {"tables.rs"}, "top-z80": {"tables.rs"}}
+PRIMITIVE_TYPES = {
+    "bool", "char", "str", "usize", "isize", "u8", "u16", "u32", "u64",
+    "u128", "i8", "i16", "i32", "i64", "i128", "f32", "f64",
+}
+PATTERN_KEYWORDS = {"ref", "mut", "true", "false"}
+
+
+class RustText:
+    """A delimiter index over stripped Rust source with stable source offsets."""
+
+    def __init__(self, source: str):
+        self.source = source
+        self.tokens = list(RUST_TOKEN.finditer(source))
+        self.words = [token[0] for token in self.tokens]
+        self.offsets = [token.start() for token in self.tokens]
+        self.ends = {}
+        self.starts = {}
+        stack = []
+        for i, word in enumerate(self.words):
+            if word in DELIMITERS:
+                stack.append(i)
+            elif stack and word == DELIMITERS[self.words[stack[-1]]]:
+                start = stack.pop()
+                self.ends[start] = i
+                self.starts[i] = start
+
+    def text(self, start, end):
+        if start >= end:
+            return ""
+        return self.source[self.tokens[start].start():self.tokens[end - 1].end()]
+
+    def top(self, start, end):
+        while start < end:
+            yield start
+            start = self.ends.get(start, start) + 1
+
+    def find(self, start, end, words):
+        return next((i for i in self.top(start, end) if self.words[i] in words), end)
+
+    def matches(self):
+        for i, word in enumerate(self.words):
+            if word != "match":
+                continue
+            for brace in self.top(i + 1, len(self.words)):
+                if self.words[brace] in {";", "=>", "}"}:
+                    break
+                if self.words[brace] != "{":
+                    continue
+                end = self.ends.get(brace, brace)
+                if self.words[end + 1:end + 2] == ["{"]:
+                    continue  # a block scrutinee, followed by the match body
+                yield i, brace, end
+                break
+
+    def arms(self, brace, end):
+        start = brace + 1
+        while start < end:
+            arrow = self.find(start, end, {"=>"})
+            if arrow == end:
+                return
+            pattern = start
+            while self.words[pattern:pattern + 2] == ["#", "["]:
+                pattern = self.ends[pattern + 1] + 1
+            guard = self.find(pattern, arrow, {"if"})
+            body = arrow + 1
+            if self.words[body:body + 1] == ["{"]:
+                start = self.ends[body] + 1
+            else:
+                start = self.find(body, end, {","}) + 1
+            if self.words[start:start + 1] == [","]:
+                start += 1
+            yield pattern, guard, arrow, min(start, end)
+
+
+def production_source(source):
+    """Blank direct #[cfg(test)] items, preserving diagnostic locations."""
+    code = strip_noncode(source)
+    rust = RustText(code)
+    spans = []
+    if re.search(r"#!\[\s*cfg\s*\(\s*test\s*\)\s*\]", code):
+        return "".join("\n" if ch == "\n" else " " for ch in source)
+    for attr in re.finditer(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]", code):
+        start = next((i for i, tok in enumerate(rust.tokens)
+                      if tok.start() >= attr.end()), len(rust.words))
+        while rust.words[start:start + 2] == ["#", "["]:
+            start = rust.ends[start + 1] + 1
+        stop = rust.find(start, len(rust.words), {"{", ";"})
+        if stop < len(rust.words):
+            end = rust.tokens[rust.ends.get(stop, stop)].end()
+            spans.append((attr.start(), end))
+    chars = list(source)
+    for start, end in spans:
+        chars[start:end] = ["\n" if ch == "\n" else " " for ch in source[start:end]]
+    return "".join(chars)
+
+
+# Names in a definition/use are read with paths intact. Import trees and
+# aliases keep resolution crate-scoped even when two crates share a name.
+TYPE_DECL = re.compile(
+    r"\b(?P<kind>struct|enum|type)\s+(?P<name>\w+)"
+    r"\s*(?:<[^{};=]*>)?\s*(?P<start>[({=;])"
+)
+IDENT_PATH = r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*"
+TRAIT_IMPL = re.compile(
+    rf"\bimpl\s*(?:<[^{{}};]*?>\s*)?(?P<trait>{IDENT_PATH})"
+    rf"(?:\s*<[^{{}};]*?>)?\s+for\s+(?P<target>{IDENT_PATH})"
+)
+
+
+def path_parts(path):
+    return tuple(re.split(r"\s*::\s*", path.strip()))
+
+
+def imported_name(file, path):
+    names = path_parts(path)
+    return file.imports.get(names[0], (names[0],)) + names[1:]
+
+
+def import_paths(rust, start, end, prefix=()):
+    """Flatten brace imports without treating a variant as a type alias."""
+    while start < end:
+        stop = rust.find(start, end, {","})
+        brace = rust.find(start, stop, {"{"})
+        words = rust.words[start:brace]
+        if brace < stop:
+            yield from import_paths(rust, brace + 1, rust.ends[brace],
+                                    prefix + tuple(w for w in words if w != "::"))
+        elif words:
+            rename = words.index("as") if "as" in words else len(words)
+            path = prefix + tuple(w for w in words[:rename] if w != "::")
+            if path[-1] == "self":
+                path = path[:-1]
+            if path:
+                yield path, words[rename + 1] if rename < len(words) else path[-1]
+        start = stop + 1
+
+
+def imports(rust):
+    for i, word in enumerate(rust.words):
+        if word == "use":
+            yield from import_paths(rust, i + 1, rust.find(i + 1, len(rust.words), {";"}))
+
+
+class RustFile:
+    def __init__(self, package, path, crate):
+        self.package = package
+        self.path = path
+        rel = path.relative_to(crate / "src")
+        self.generated = rel.as_posix() in GENERATED_SELECTORS.get(package, ())
+        self.source = production_source(path.read_text(encoding="utf-8"))
+        self.code = strip_noncode(self.source)
+        self.rust = RustText(self.code)
+        self.imports = dict((name, path) for path, name in imports(self.rust) if name != "*")
+        self.types = {}
+        self.impls = list(TRAIT_IMPL.finditer(self.code))
+        for decl in TYPE_DECL.finditer(self.code):
+            # Associated types are contracts, not workspace type aliases.
+            if decl["name"] == "Scalars" and decl["kind"] == "type":
+                continue
+            pos = decl.start()
+            i = bisect_left(self.rust.offsets, pos) - 1
+            words = self.rust.words
+            if i in self.rust.starts and words[i] == ")":
+                opener = self.rust.starts[i]
+                if words[opener - 1] == "pub":
+                    i = opener - 1
+            if words[i] == "pub":
+                i -= 1
+            while i >= 1 and words[i] == "]" and i in self.rust.starts:
+                opener = self.rust.starts[i]
+                if words[opener - 1] != "#":
+                    break
+                i = opener - 2
+            start = self.rust.tokens[i].end() if i >= 0 else 0
+            derives = {trait for group in re.findall(r"derive\s*\(([^)]*)\)", self.code[start:pos])
+                       for trait in re.findall(r"\b\w+\b", group)}
+            markers = list(MARK.finditer(self.source, start, pos))
+            mark = markers[-1][1] if markers else None
+            self.types[decl["name"]] = (decl, derives, mark)
+
+    def report(self, errors, root, offset, message):
+        line = self.code.count("\n", 0, offset) + 1
+        errors.append(f"{self.path.relative_to(root)}:{line}: {message}")
+
+
+def rust_files(root, packages):
+    return [RustFile(package, file, crate)
+            for package, crate in sorted(crate_dirs(root).items()) if package in packages
+            for file in rs_files(crate)]
+
+
+# The existing VDP integration test counts paths in an opt-in feature build.
+# These two statements are the instrumentation's only ownership exceptions.
+VDP_SPAN_COVERAGE = "crates/top-vdp/src/span_coverage.rs"
+VDP_SPAN_MODULE = '#[cfg(feature = "span-coverage")]\npub mod span_coverage;'
+VDP_SPAN_COUNTER = (
+    "use core::cell::Cell;",
+    "std::thread_local!(static HITS: Cell<Hits> = Cell::default());",
+)
+
+ISLAND_ESCAPE_RULES = (
+    (r"\b(?:UnsafeCell|SyncUnsafeCell|RefCell|OnceCell|LazyCell|OnceLock|LazyLock|"
+     r"Mutex|RwLock|Once|Condvar|mpsc)\b", "interior mutability"),
+    # A qualified cell::Cell can use a renamed or globbed standard root.
+    # An unqualified Cell can be the VDP's pixel type.
+    (r"\bcell\s*::\s*Cell\b", "interior mutability"),
+    (r"\bAtomic\w+\b|\batomic\s*::", "atomic state"),
+    (r"\bstatic\s+mut\b", "mutable static"),
+    (r"\bthread_local\b", "thread-local state"),
+    (r"\bunsafe\b|\*\s*(?:mut\b|const\b(?!\s*\{))", "unsafe escape"),
+)
+
+
+def island_escapes(code):
+    escapes = [(m.start(), rule) for pattern, rule in ISLAND_ESCAPE_RULES
+               for m in re.finditer(pattern, code)]
+    if not re.search(r"\b(?:cell|atomic)\b", code):
+        return escapes
+    rust = RustText(code)
+    for i, word in enumerate(rust.words):
+        if word != "use":
+            continue
+        end = rust.find(i + 1, len(rust.words), {";"})
+        for imported, _ in import_paths(rust, i + 1, end):
+            if (imported[-1:] == ("cell",)
+                    or imported[-2:] in (("cell", "Cell"), ("cell", "*"))):
+                escapes.append((rust.tokens[i].start(), "interior mutability"))
+            if imported[-1:] == ("atomic",):
+                escapes.append((rust.tokens[i].start(), "atomic state"))
+    return escapes
+
+
+def check_island_ownership(root: Path, errors: list[str], target_dir: Path | None = None) -> None:
+    """Check core source, quoted derive tokens and available generated schema source.
+
+    rustc's forbid(unsafe_code) and each island's Send assertion check the
+    compiled type graph separately.
+    """
+    sources = []
+    for package, crate in sorted(crate_dirs(root).items()):
+        if package in CORE_LAYER or package == DERIVE_CRATE:
+            sources.extend(rs_files(crate))
+    if (root / "crates/top-state/Cargo.toml").is_file():
+        cargo_out = target_dir if target_dir is not None else root / "target"
+        for pattern in ("*/build/top-state-*/out/schemas.rs",
+                        "*/*/build/top-state-*/out/schemas.rs"):
+            sources.extend(sorted(cargo_out.glob(pattern)))
+    for path in sources:
+        rel = path.relative_to(root) if path.is_relative_to(root) else path
+        code = strip_noncode(production_source(path.read_text(encoding="utf-8")))
+        lib = root / "crates/top-vdp/src/lib.rs"
+        if (rel.as_posix() == VDP_SPAN_COVERAGE
+                and lib.is_file()
+                and VDP_SPAN_MODULE in lib.read_text(encoding="utf-8")):
+            for statement in VDP_SPAN_COUNTER:
+                code = code.replace("\n" + statement + "\n", "\n\n", 1)
+        lines = {(code.count("\n", 0, offset) + 1, rule)
+                 for offset, rule in island_escapes(code)}
+        for line, rule in sorted(lines):
+            errors.append(f"{rel}:{line}: {rule} violates island ownership (ADR-0012)")
+
+
+def type_parts(text, separator=","):
+    """Split field types at outer separators, respecting generics and tuples."""
+    rust = RustText(text)
+    depth = 0
+    start = 0
+    for i in rust.top(0, len(rust.words)):
+        word = rust.words[i]
+        if word == "<":
+            depth += 1
+        elif word == ">":
+            depth -= 1
+        elif word == separator and depth == 0:
+            yield rust.text(start, i)
+            start = i + 1
+    if start < len(rust.words):
+        yield rust.text(start, len(rust.words))
+
+
+def field_types(file, decl):
+    rust = file.rust
+    start = next(i for i, token in enumerate(rust.tokens) if token.start() == decl.end() - 1)
+    brace = rust.words[start]
+    if brace == ";":
+        return
+    end = rust.ends.get(start, start)
+    body = rust.text(start + 1, end)
+    if decl["kind"] == "enum":
+        for variant in type_parts(body):
+            fields = re.search(r"\b\w+\s*([({])(.*)[)}]\s*$", variant, re.S)
+            if fields:
+                yield from fields_of(fields[2], fields[1] == "{")
+    else:
+        yield from fields_of(body, brace == "{")
+
+
+def fields_of(body, named):
+    for field in type_parts(body):
+        field = re.sub(r"^(?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?", "", field)
+        yield re.sub(r"^\w+\s*:\s*", "", field) if named else field
+
+
+def check_scalar_defaults(root, errors):
+    files = rust_files(root, CORE_LAYER)
+    index = {}
+    for file in files:
+        for name in file.types:
+            index.setdefault((file.package, name), []).append(file)
+    crates = {file.package.replace("-", "_"): file.package for file in files}
+    seen = set()
+    aliases = set()
+
+    def bind(context, text, report, offset, bound=True):
+        text = text.strip()
+        if text.startswith("[") and text.endswith("]"):
+            bind(context, next(type_parts(text[1:-1], ";"), ""), report, offset, bound)
+            return
+        if text.startswith("(") and text.endswith(")"):
+            for field in type_parts(text[1:-1]):
+                bind(context, field, report, offset, bound)
+            return
+        parsed = re.fullmatch(rf"({IDENT_PATH})(?:\s*<(.*)>)?", text, re.S)
+        if not parsed:
+            report.report(errors, root, offset, f"unresolved scalar field type {text!r} (C6)")
+            return
+        path = imported_name(context, parsed[1])
+        name = path[-1]
+        package = crates.get(path[0], context.package)
+        candidates = index.get((package, name), [])
+        if len(path) > 1:
+            module = path[-2]
+            exact = [file for file in candidates if module == file.path.stem
+                     or (file.path.stem == "mod" and module == file.path.parent.name)]
+            if exact:
+                candidates = exact
+        elif context in candidates:
+            candidates = [context]
+        if name in PRIMITIVE_TYPES or (name == "Option" and not candidates):
+            if name == "Option" and parsed[2]:
+                bind(context, parsed[2], report, offset, False)
+            return
+        if len(candidates) != 1:
+            report.report(errors, root, offset, f"unresolved scalar field type {text!r} (C6)")
+            return
+        file = candidates[0]
+        decl, derives, _ = file.types[name]
+        key = (file.path, name)
+        if decl["kind"] == "type":
+            if key in aliases:
+                report.report(errors, root, offset, f"cyclic scalar type alias {name} (C6)")
+                return
+            aliases.add(key)
+            rust = file.rust
+            start = bisect_left(rust.offsets, decl.end())
+            end = rust.find(start, len(rust.words), {";"})
+            bind(file, rust.text(start, end), report, offset, bound)
+            aliases.remove(key)
+            return
+        if package in FOUNDATION:
+            # A contract leaf and its instantiated parameters are exempt.
+            return
+        if not bound or key in seen:
+            return
+        seen.add(key)
+        if "Default" in derives:
+            file.report(errors, root, decl.start(), f"bound scalar type {name} derives Default (C6)")
+        for other in files:
+            if other.package != package:
+                continue
+            for impl in other.impls:
+                if (imported_name(other, impl["trait"])[-1] == "Default"
+                        and imported_name(other, impl["target"])[-1] == name):
+                    other.report(errors, root, impl.start(),
+                                 f"bound scalar type {name} implements Default (C6)")
+        for child in field_types(file, decl):
+            bind(file, child, file, decl.start())
+
+    for file in files:
+        for impl in file.impls:
+            if imported_name(file, impl["trait"])[-1] != "Stateful":
+                continue
+            brace = file.code.find("{", impl.end())
+            if brace != -1:
+                rust = file.rust
+                start = next(i for i, token in enumerate(rust.tokens) if token.start() == brace)
+                end = rust.ends[start]
+                for i in rust.top(start + 1, end):
+                    if rust.words[i:i + 3] == ["type", "Scalars", "="]:
+                        stop = rust.find(i + 3, end, {";"})
+                        bind(file, rust.text(i + 3, stop), file, brace)
+        rust = file.rust
+        for i, word in enumerate(rust.words):
+            if word != "power_on" or rust.words[i - 1] != "fn":
+                continue
+            brace = rust.find(i + 1, len(rust.words), {"{", ";"})
+            for j in range(brace + 1, rust.ends.get(brace, brace)):
+                if (rust.words[j] == ".." and rust.words[j - 1] in {"{", ","}
+                        and rust.words[j + 1] not in {"}", ",", "=>", "="}):
+                    file.report(errors, root, rust.tokens[j].start(),
+                                "struct update base in power_on (C6)")
+
+
+def variants_in(file, decl):
+    start = decl.end()
+    brace = next(i for i, token in enumerate(file.rust.tokens) if token.start() == start - 1)
+    return {m[1] for field in type_parts(file.rust.text(brace + 1, file.rust.ends[brace]))
+            if (m := re.search(r"^(?:\s*#\[[^\]]*\]\s*)*(\w+)", field))}
+
+
+def irrefutable_pattern(words):
+    """Recognize bindings, wildcard and destructuring made only of those."""
+    return all(word in {"_", "ref", "mut", "@", "&", "(", ")", ",", "..", "|"}
+               or (re.fullmatch(r"[a-z_]\w*", word) and word not in PATTERN_KEYWORDS)
+               for word in words)
+
+
+def check_action_matches(root, errors):
+    """Enforce the textual selector rules (ADR-0007 §12.2)."""
+    files = rust_files(root, CHIP_CRATES)
+    for package in sorted(CHIP_CRATES):
+        chip = [file for file in files if file.package == package]
+        enums = {name: (file, decl, derives, mark)
+                 for file in chip for name, (decl, derives, mark) in file.types.items()
+                 if decl["kind"] == "enum"}
+        selectors = {name: variants_in(file, decl)
+                     for name, (file, decl, _, mark) in enums.items()
+                     if file.generated or mark == "selector"}
+        constants = {name for file in chip for name in re.findall(
+            r"\b(?:const|static)\s+(\w+)\s*:\s*(?:\w+::)*(?:[ui](?:8|16|32|64|128|size))\b",
+            file.code)}
+        selector_fields = {name for file in chip if not file.generated for name, ty in re.findall(
+            rf"\b(\w+)\s*:\s*({IDENT_PATH})", file.code)
+            if path_parts(ty)[-1] in selectors}
+        for file in chip:
+            if file.generated:
+                continue
+            check_selectors(file, root, errors, selectors, enums, constants, selector_fields)
+
+
+def check_selectors(file, root, errors, selectors, enums, constants, selector_fields):
+    rust = file.rust
+    words = rust.words
+    local_typed_names = {name for name, ty in re.findall(
+        rf"\b(\w+)\s*:\s*({IDENT_PATH})", file.code)
+        if path_parts(ty)[-1] in selectors}
+
+    def report(i, message):
+        file.report(errors, root, rust.tokens[i].start(), f"{message} (D2)")
+
+    def named(text, self_type=None):
+        for ty, variant in re.findall(r"\b(\w+)\s*::\s*(\w+)", text):
+            name = self_type if ty == "Self" else ty
+            if variant in selectors.get(name, ()):
+                yield name, variant
+
+    for name, (decl, derives, _) in file.types.items():
+        if name in selectors and derives & COMPARISON_TRAITS:
+            file.report(errors, root, decl.start(), f"selector {name} derives a comparison trait (D2)")
+        if decl["kind"] == "type":
+            target = re.match(IDENT_PATH, file.code[decl.end():].lstrip())
+            if target and imported_name(file, target[0])[-1] in selectors:
+                file.report(errors, root, decl.start(), "type alias of a selector (D2)")
+    for impl in file.impls:
+        if (imported_name(file, impl["trait"])[-1] in COMPARISON_TRAITS
+                and imported_name(file, impl["target"])[-1] in selectors):
+            file.report(errors, root, impl.start(), "selector implements a comparison trait (D2)")
+    for path, name in imports(rust):
+        if path[-2:] == ("mem", "discriminant"):
+            file.report(errors, root, 0, "mem::discriminant on the chip path (D2)")
+        if (path[-1] in selectors and name != path[-1]
+                or len(path) > 1 and path[-2] in selectors):
+            file.report(errors, root, 0, f"selector variant import or renamed import {name} (D2)")
+
+    inherent = []
+    for i, word in enumerate(words):
+        if word == "impl" and words[i + 1:i + 2] and words[i + 1] in selectors:
+            brace = rust.find(i + 2, len(words), {"{", ";"})
+            if brace in rust.ends and "for" not in words[i + 2:brace]:
+                inherent.append((brace, rust.ends[brace], words[i + 1]))
+
+    def self_type(i):
+        return next((ty for start, end, ty in inherent if start < i < end), None)
+
+    def raw_call(part):
+        return bool(re.search(r"\.\s*raw\s*\(|\b\w+\s*::\s*raw\s*\(", part))
+
+    for i, brace, end in rust.matches():
+        arms = list(rust.arms(brace, end))
+        pats = [(start, guard, arrow, stop, set(named(rust.text(start, guard), self_type(i))))
+                for start, guard, arrow, stop in arms]
+        selected = {ty for _, _, _, _, names in pats for ty, _ in names}
+        act = "Act" in selected or (
+            not selectors and ACTION_SCRUTINEE_RE.fullmatch(rust.text(i + 1, brace)))
+        def has_catchall(start, guard):
+            while words[start] == "(" and rust.ends.get(start) == guard - 1:
+                start, guard = start + 1, guard - 1
+            while start < guard:
+                choice = rust.find(start, guard, {"|"})
+                if irrefutable_pattern(words[start:choice]):
+                    return True
+                start = choice + 1
+            return False
+
+        if pats and all(has_catchall(start, guard) for start, guard, *_ in pats):
+            report(i, "match with no refutable arm")
+        if raw_call(rust.text(i + 1, brace)):
+            report(i, "match on a raw selector")
+        if len(selected) > 1 or (selected and any(
+                words[start] == "(" and rust.find(start + 1, rust.ends[start], {","}) < rust.ends[start]
+                for start, _, _, _, _ in pats)):
+            report(i, "tuple or multiple selectors in one dispatch")
+        if (selected or act) and any(has_catchall(start, guard)
+                                     for start, guard, *_ in pats):
+            report(i, "wildcard or binding arm in a selector match")
+        for ty in selected:
+            covered = {variant for _, guard, arrow, _, names in pats if guard == arrow
+                       for name, variant in names if name == ty}
+            missing = selectors[ty] - covered
+            if missing:
+                report(i, f"selector {ty} dispatch omits {', '.join(sorted(missing))}")
+        if act:
+            for _, _, arrow, stop, _ in pats:
+                if any(word[:1].isdigit() or word in constants for word in words[arrow + 1:stop]):
+                    report(arrow, "numeric literal or constant in an Act arm")
+                unknown = {ty for ty in words[arrow + 1:stop]
+                           if ty in enums and ty not in selectors and enums[ty][3] != "data"}
+                if unknown:
+                    report(arrow, f"unclassified enums in Act arm: {', '.join(sorted(unknown))}")
+
+    stop = {";", ",", "{", "}", "=>", "->", "&&", "||", "=", "if", "return", "let"}
+    operators = stop | COMPARISON_OPERATORS | {"as", "+", "-", "/", "%", "^", "|"}
+    def left_operand(i):
+        start = i
+        while start:
+            prev = start - 1
+            if words[prev] in operators | {"(", "[", "}"}:
+                break
+            start = rust.starts.get(prev, prev)
+        return rust.text(start, i)
+
+    def right_operand(i):
+        end = rust.find(i, len(words), operators | {")", "]"})
+        return rust.text(i, end)
+
+    for i, word in enumerate(words):
+        if word == "matches" and words[i + 1:i + 2] == ["!"] and i + 2 in rust.ends:
+            end = rust.ends[i + 2]
+            comma = rust.find(i + 3, end, {","})
+            if any(named(rust.text(comma + 1, end), self_type(i))):
+                report(i, "matches! supplies a catch-all for a selector")
+            if raw_call(rust.text(i + 3, comma)):
+                report(i, "match on a raw selector")
+        if word == "let":
+            equal = rust.find(i + 1, len(words), {"=", ";", "{"})
+            if equal < len(words) and words[equal] == "=" and list(
+                    named(rust.text(i + 1, equal), self_type(i))):
+                following = rust.find(equal + 1, len(words), {"else", ";", "{"})
+                if words[i - 1] in {"if", "while"} or words[following:following + 1] == ["else"]:
+                    report(i, "conditional pattern supplies a catch-all for a selector")
+        if (word == "discriminant" and i >= 2 and words[i - 1] == "::"
+                and (words[i - 2] == "mem"
+                     or file.imports.get(words[i - 2], ())[-1:] == ("mem",))):
+            report(i, "mem::discriminant on the chip path")
+        if word == "as":
+            lhs = left_operand(i)
+            field = re.search(r"(\.\s*)?(\w+)\s*\)*\s*$", lhs)
+            typed = selector_fields if field and field[1] else local_typed_names
+            if any(named(lhs, self_type(i))) or (
+                    field and field[2] in typed
+                    and re.match(r"\s*(?:[ui]\d+|[ui]size)\b", right_operand(i + 1))):
+                report(i, "cast of a selector")
+        elif word in COMPARISON_OPERATORS:
+            lhs, rhs = left_operand(i), right_operand(i + 1)
+            if any(named(lhs, self_type(i))) or any(named(rhs, self_type(i))):
+                report(i, "comparison against a named selector variant")
+            if raw_call(lhs) != raw_call(rhs):
+                other = rhs if raw_call(lhs) else lhs
+                if (re.fullmatch(rf"\s*(?:[0-9]\w*|{IDENT_PATH})\s*", other)
+                        and (other.strip()[:1].isdigit()
+                             or path_parts(other)[-1] in constants
+                             or re.fullmatch(r"[A-Z][A-Z_0-9]*", path_parts(other)[-1]))):
+                    report(i, "comparison of a raw selector with a literal or constant")
+        elif word in COMPARISON_CALLS and words[i + 1:i + 2] == ["("]:
+            end = rust.ends[i + 1]
+            lhs = left_operand(i) if words[i - 1:i] == ["."] else ""
+            rhs = rust.text(i + 2, end)
+            if any(named(lhs, self_type(i))) or any(named(rhs, self_type(i))):
+                report(i, "comparison against a named selector variant")
+
+
+def check_upc_assignments(root: Path, errors: list[str]) -> None:
+    """No assignment to `upc` outside the engine (ADR-0004 s.5.1, 17)."""
+    for package, crate_dir in sorted(crate_dirs(root).items()):
+        if package not in CHIP_CRATES:
+            continue
+        for path in rs_files(crate_dir):
+            if "engine" in path.parts or path.stem.startswith("engine"):
+                continue
+            rel = path.relative_to(root)
+            for lineno, line in enumerate(_stripped_lines(path), start=1):
+                if UPC_ASSIGN_RE.search(line):
+                    errors.append(
+                        f"{rel}:{lineno}: assignment to 'upc' outside the "
+                        f"engine in chip crate '{package}'; actions return "
+                        "a Cond and never assign upc (ADR-0004 section 5.1)"
+                    )
+
+
+def check_inspect_mux(root: Path, errors: list[str]) -> None:
+    """Inspect outside test crates only with Mux (ADR-0004 s.8, 17)."""
+    for package, crate_dir in sorted(crate_dirs(root).items()):
+        if package.endswith("-tests") or "tests" in crate_dir.parts:
+            continue
+        for path in rs_files(crate_dir):
+            rel = path.relative_to(root)
+            for lineno, line in enumerate(_stripped_lines(path), start=1):
+                for match in INSPECT_RE.finditer(line):
+                    observer = match.group(1).split("::")[-1]
+                    if len(observer) == 1:
+                        continue  # a generic parameter, not an instantiation
+                    if "struct Inspect" in line:
+                        continue  # the definition site, not an instantiation
+                    if observer == "Breakpoints" and rel == Path("crates/top-session/src/mars_debug.rs"):
+                        continue  # The bounded SH-2 debugger stop/replay observer.
+                    if observer != "Mux":
+                        errors.append(
+                            f"{rel}:{lineno}: 'Inspect<{observer}>' outside "
+                            "a test crate; shipped code instantiates "
+                            "Inspect only with Mux (ADR-0004 section 8)"
+                        )
+
+
+def check_hacks(root: Path, errors: list[str]) -> None:
+    registry_path = root / "docs" / "hacks" / "REGISTRY.toml"
+    hacks_dir = root / "docs" / "hacks"
+    if not registry_path.is_file():
+        errors.append("docs/hacks/REGISTRY.toml: missing hack registry")
+        return
+    data = load_toml(registry_path)
+    entries = data.get("hacks") or []
+    if not isinstance(entries, list):
+        errors.append("docs/hacks/REGISTRY.toml: 'hacks' must be a list of [[hacks]] tables")
+        return
+
+    registered: dict[str, dict] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or "id" not in entry:
+            errors.append(f"docs/hacks/REGISTRY.toml: entry without an 'id': {entry!r}")
+            continue
+        hack_id = str(entry["id"])
+        if not isinstance(entry.get("default"), bool):
+            errors.append(f"{hack_id}: default must be a TOML boolean")
+        if not HACK_ID_RE.match(hack_id):
+            errors.append(f"docs/hacks/REGISTRY.toml: invalid hack id '{hack_id}' (want HACK-NNNN)")
+        if hack_id in registered:
+            errors.append(f"docs/hacks/REGISTRY.toml: duplicate hack id '{hack_id}'")
+        registered[hack_id] = entry
+
+    files: dict[str, list[str]] = {}
+    if hacks_dir.is_dir():
+        for path in sorted(hacks_dir.glob("HACK-*.md")):
+            match = HACK_FILE_RE.match(path.name)
+            if not match:
+                errors.append(f"docs/hacks/{path.name}: name must be HACK-NNNN-<slug>.md")
+                continue
+            files.setdefault(match.group(1), []).append(path.name)
+
+    for hack_id in sorted(registered):
+        matches = files.get(hack_id, [])
+        if not matches:
+            errors.append(f"{hack_id}: registered but no docs/hacks/{hack_id}-*.md file")
+        elif len(matches) > 1:
+            errors.append(f"{hack_id}: multiple ledger files {matches}; keep exactly one")
+    for hack_id, names in sorted(files.items()):
+        if hack_id not in registered:
+            errors.append(
+                f"docs/hacks/{names[0]}: ledger file exists but {hack_id} is not "
+                "in docs/hacks/REGISTRY.toml"
+            )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--target-dir", type=Path,
+                        help="Cargo output directory if outside the repository")
+    args = parser.parse_args()
+    root = args.root.resolve()
+
+    errors: list[str] = []
+    graph = check_crates(root, errors)
+    if (root / "Cargo.toml").is_file():
+        check_frontend_sources(root, errors)
+        check_frontend_resolve(root, errors)
+        check_shipped_dependencies(root, errors)
+    check_features(root, errors)
+    check_locks(root, errors)
+    check_core_source_rules(root, errors)
+    check_island_ownership(root, errors, args.target_dir)
+    check_hook_guards(root, errors)
+    check_scalar_defaults(root, errors)
+    check_action_matches(root, errors)
+    check_upc_assignments(root, errors)
+    check_inspect_mux(root, errors)
+    check_hacks(root, errors)
+
+    if errors:
+        print("arch-lint: FAIL")
+        for error in errors:
+            print(f"  - {error}")
+        return 1
+    crates = ", ".join(sorted(graph)) or "none"
+    print(f"arch-lint: OK (crates checked: {crates}; hack registry consistent)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

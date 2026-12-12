@@ -1,0 +1,969 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Fixture tests for tools/arch_lint.py (standard library only).
+
+Each ADR-0003 / ADR-0004 rule gets a failing and a passing fixture tree
+built in a temporary directory. Run with:
+    python3 -m unittest discover -s tools/tests -v
+"""
+
+import contextlib
+import importlib.util
+import io
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_SPEC = importlib.util.spec_from_file_location(
+    "arch_lint", Path(__file__).resolve().parent.parent / "arch_lint.py"
+)
+arch_lint = importlib.util.module_from_spec(_SPEC)
+sys.modules["arch_lint"] = arch_lint
+_SPEC.loader.exec_module(arch_lint)
+
+
+def write(root: Path, rel: str, content: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+def manifest(name: str, extra: str = "") -> str:
+    return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n{extra}'
+
+
+CORE_LIB = "#![no_std]\n#![forbid(unsafe_code)]\n"
+
+
+class FixtureCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def errors_of(self, check) -> list[str]:
+        errors: list[str] = []
+        check(self.root, errors)
+        return errors
+
+    def add_crate(self, name: str, extra_manifest: str = "", files: dict | None = None) -> None:
+        write(self.root, f"crates/{name}/Cargo.toml", manifest(name, extra_manifest))
+        write(self.root, f"crates/{name}/src/lib.rs", CORE_LIB)
+        for rel, content in (files or {}).items():
+            write(self.root, f"crates/{name}/src/{rel}", content)
+
+
+class HackDefaultTests(FixtureCase):
+    def test_registry_requires_a_boolean_default(self) -> None:
+        write(self.root, "docs/hacks/HACK-0001-fixture.md", "fixture")
+        for field, valid in [("default = true", True), ("default = false", True),
+                             ("", False), ('default = "true"', False), ("default = 1", False)]:
+            with self.subTest(field=field):
+                write(self.root, "docs/hacks/REGISTRY.toml", '[[hacks]]\nid = "HACK-0001"\n' + field)
+                self.assertEqual(not self.errors_of(arch_lint.check_hacks), valid)
+
+
+class IslandOwnershipTests(FixtureCase):
+    def test_island_escapes_in_core_and_chips(self) -> None:
+        cases = [
+            ("use core::cell::{Cell as Hidden};", "interior mutability"),
+            ("type Flag = core :: cell :: Cell<bool>;", "interior mutability"),
+            ("use core::{cell as hidden};", "interior mutability"),
+            ("use core::cell::*;", "interior mutability"),
+            ("use core::cell::RefCell;", "interior mutability"),
+            ("use core as c; type Flag = c::cell::Cell<bool>;", "interior mutability"),
+            ("use core::*; use cell::{Cell as Hidden};", "interior mutability"),
+            ("use core as c; use c::cell as hidden;", "interior mutability"),
+            ("use std::sync::{Once, Condvar, mpsc};", "interior mutability"),
+            ("use core::cell::SyncUnsafeCell;", "interior mutability"),
+            ("use core::sync::{atomic as hidden};", "atomic state"),
+            ("use core::sync::atomic::AtomicBool;", "atomic state"),
+            ("fn settle() { core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst); }",
+             "atomic state"),
+            ("static\nmut SHARED: u8 = 0;", "mutable static"),
+            ("std::thread_local!(static SHARED: u8 = 0);", "thread-local state"),
+            ("use std::thread_local as hidden;", "thread-local state"),
+            ("unsafe impl Send for Island {}", "unsafe escape"),
+            ("type Alias = *\nmut Island;", "unsafe escape"),
+            ("type Alias = *const Island;", "unsafe escape"),
+        ]
+        for crate in ("top-core", "top-sh7604"):
+            for source, expected in cases:
+                with self.subTest(crate=crate, source=source):
+                    self.add_crate(crate, files={"island.rs": source})
+                    errors = self.errors_of(arch_lint.check_island_ownership)
+                    self.assertTrue(any(expected in error and crate in error for error in errors))
+
+    def test_owned_state_and_test_only_helpers(self) -> None:
+        self.add_crate("top-vdp", files={"render.rs": """
+            use core::cell::BorrowError;
+            struct Cell(u16);
+            struct Raster { cells: [Cell; 64] }
+            static LUT: [u8; 2] = [1, 2];
+            fn product(atomic: u8) -> u8 { atomic * const { 2 } }
+            const DESCRIPTION: &str = "use a RefCell";
+            // An unsafe escape would bypass the owner.
+            #[cfg(test)]
+            mod tests {
+                std::thread_local!(static HITS: core::cell::Cell<u64> = core::cell::Cell::new(0));
+            }
+        """})
+        self.assertEqual(self.errors_of(arch_lint.check_island_ownership), [])
+
+    def test_generated_ownership_paths(self) -> None:
+        self.add_crate("top-state-derive", "[lib]\nproc-macro = true\n",
+                       files={"emit.rs": "quote! { static mut SHARED: u8 = 0; }"})
+        self.add_crate("top-state")
+        write(self.root, "target/debug/build/top-state-fixture/out/schemas.rs",
+              "static mut TABLE: u8 = 0;")
+        errors = self.errors_of(arch_lint.check_island_ownership)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(any("emit.rs" in error for error in errors))
+        self.assertTrue(any("schemas.rs" in error for error in errors))
+
+    def test_span_coverage_exception_is_narrow(self) -> None:
+        self.add_crate("top-vdp", files={"span_coverage.rs": """
+use core::cell::Cell;
+std::thread_local!(static HITS: Cell<Hits> = Cell::default());
+        """})
+        lib = self.root / "crates/top-vdp/src/lib.rs"
+        self.assertTrue(self.errors_of(arch_lint.check_island_ownership))
+        lib.write_text(CORE_LIB + arch_lint.VDP_SPAN_MODULE)
+        self.assertEqual(self.errors_of(arch_lint.check_island_ownership), [])
+        path = self.root / arch_lint.VDP_SPAN_COVERAGE
+        path.write_text(path.read_text() + "\nstatic mut STATE: u8 = 0;\n")
+        errors = self.errors_of(arch_lint.check_island_ownership)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("mutable static", errors[0])
+
+    def test_span_coverage_exception_covers_one_file_and_one_counter(self) -> None:
+        counter = "\n".join(arch_lint.VDP_SPAN_COUNTER) + "\n"
+        self.add_crate("top-vdp", files={"span_coverage.rs": "\n" + counter,
+                                         "render.rs": "\n" + counter})
+        lib = self.root / "crates/top-vdp/src/lib.rs"
+        lib.write_text(CORE_LIB + arch_lint.VDP_SPAN_MODULE)
+        errors = self.errors_of(arch_lint.check_island_ownership)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all("render.rs" in error for error in errors))
+        (self.root / "crates/top-vdp/src/render.rs").write_text("")
+        path = self.root / arch_lint.VDP_SPAN_COVERAGE
+        path.write_text(path.read_text() + arch_lint.VDP_SPAN_COUNTER[1] + "\n")
+        errors = self.errors_of(arch_lint.check_island_ownership)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("thread-local state", errors[0])
+
+    def test_main_runs_the_ownership_check(self) -> None:
+        self.add_crate("top-core", files={"island.rs": "static mut SHARED: u8 = 0;"})
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["arch_lint.py", "--root", str(self.root)]), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(arch_lint.main(), 1)
+        self.assertIn("island.rs:1: mutable static violates island ownership", out.getvalue())
+
+
+class FrontendRulesTests(FixtureCase):
+    LINTS = "[lints]\nworkspace = true\n"
+
+    def workspace(self, members: list[str], exclude: list[str] | None = None) -> None:
+        write(self.root, "Cargo.toml",
+              f'[workspace]\nresolver = "3"\nmembers = {members!r}\n'
+              f'exclude = {(exclude or [])!r}\n'
+              '[workspace.lints.rust]\nunsafe_code = "forbid"\n')
+
+    def lock(self) -> None:
+        subprocess.run(["cargo", "generate-lockfile", "--offline"],
+                       cwd=self.root, check=True, capture_output=True)
+
+    def test_font_and_code_license_policies(self) -> None:
+        for expression, code, font in [
+            ("OFL-1.1", False, True),
+            ("ISC", True, False),
+            ("BSL-1.0", True, False),
+            ("LicenseRef-Ubuntu-Font-Licence-1.0", False, False),
+            ("(MIT OR Apache-2.0) AND Unicode-3.0", True, False),
+            ("MIT AND (OFL-1.1 OR Zlib)", True, True),
+            ("MIT AND (Zlib OR GPL-3.0-only", False, False),
+            ("MIT OR AND", False, False),
+            ("MIT/Apache-2.0", True, True),
+        ]:
+            with self.subTest(expression=expression):
+                self.assertEqual(arch_lint.license_allowed(expression, arch_lint.CODE_LICENSES), code)
+                self.assertEqual(arch_lint.license_allowed(expression, arch_lint.FONT_LICENSES), font)
+
+    def test_shipped_graph_path_fixtures(self) -> None:
+        self.workspace(["app"], ["wrapper", "leaf"])
+        write(self.root, "app/Cargo.toml", manifest(
+            "app", 'license = "MIT"\n[build-dependencies]\nwrapper = {path="../wrapper"}'))
+        for directory in ("app", "wrapper", "leaf"):
+            write(self.root, directory + "/src/lib.rs", "")
+        for name, license, expected in [
+            ("leaf", "(MIT OR Apache-2.0) AND Unicode-3.0", []),
+            ("leaf", "MPL-2.0+", []),
+            ("leaf", "GPL-2.0+", ["leaf: disallowed code licence GPL-2.0+"]),
+            ("leaf", "GPL-3.0-only", ["leaf: disallowed code licence GPL-3.0-only"]),
+            ("leaf", None, ["leaf: missing code licence"]),
+            ("leaf", "MIT AND OFL-1.1", ["leaf: disallowed code licence MIT AND OFL-1.1"]),
+            ("winit", "MIT", ["banned resolved package: winit"]),
+            ("epaint_default_fonts", "MIT", ["banned resolved package: epaint_default_fonts"]),
+        ]:
+            with self.subTest(name=name, license=license):
+                write(self.root, "wrapper/Cargo.toml", manifest("wrapper",
+                      'license = "MIT"\n[dependencies]\n'
+                      f'alias = {{ package = "{name}", path = "../leaf" }}'))
+                write(self.root, "leaf/Cargo.toml", manifest(name, f'license = "{license}"' if license else ""))
+                self.lock()
+                shipped: set = set()
+                self.assertEqual(arch_lint.check_shipped_graph(
+                    self.root, "x86_64-unknown-linux-gnu", ["--offline"], shipped), expected)
+                if license == "MPL-2.0+":
+                    self.assertIn(("leaf", "0.1.0", "MPL-2.0"), shipped)
+
+    def test_native_licence_exception_is_package_and_version_specific(self) -> None:
+        package = "glslang-sys"
+        version = "0.8.1+275822a"
+        declared = "MIT OR Apache-2.0"
+        native = arch_lint.NATIVE_CODE_LICENSES[package]
+        self.assertTrue(arch_lint.code_license_allowed(package, version, declared))
+        for name, release, expression in [
+            (package, "0.8.1+abcdef0", declared),
+            (package, version, "Apache-2.0"),
+            (package, version, "GPL-3.0-or-later"),
+            ("other-sys", version, f"({declared}) AND {native}"),
+        ]:
+            with self.subTest(name=name, release=release, expression=expression):
+                self.assertFalse(arch_lint.code_license_allowed(name, release, expression))
+
+    def test_rust_version_follows_the_ui_closure(self) -> None:
+        self.workspace(["top-ui", "panel", "core"])
+        for directory in ("top-ui", "panel", "core"):
+            write(self.root, directory + "/src/lib.rs", "")
+        write(self.root, "top-ui/Cargo.toml", manifest(
+            "top-ui", 'license = "MIT"\nrust-version = "1.95"\n'
+            '[dependencies]\nunicode-properties = {path="../unicode-properties"}'))
+        write(self.root, "unicode-properties/Cargo.toml", manifest("unicode-properties", 'license = "MIT"'))
+        write(self.root, "unicode-properties/src/lib.rs", "")
+        for panel, core, expected in [
+            ("1.95", "1.85.0", []),
+            ("1.95", None, []),
+            ("1.85", "1.85", ["panel: UI closure requires rust-version 1.95"]),
+            (None, "1.85", ["panel: UI closure requires rust-version 1.95"]),
+            ("1.95", "1.86", ["core: outside UI closure rust-version exceeds 1.85"]),
+            ("1.95", "1.85.1", ["core: outside UI closure rust-version exceeds 1.85"]),
+        ]:
+            with self.subTest(panel=panel, core=core):
+                version = lambda v: f'rust-version = "{v}"\n' if v else ""
+                write(self.root, "panel/Cargo.toml", manifest(
+                    "panel", 'license = "MIT"\n' + version(panel)
+                    + '[dependencies]\ntop-ui = {path="../top-ui"}'))
+                write(self.root, "core/Cargo.toml", manifest("core", 'license = "MIT"\n' + version(core)))
+                self.lock()
+                self.assertEqual(arch_lint.check_shipped_graph(
+                    self.root, "x86_64-unknown-linux-gnu", ["--offline"]), expected)
+
+    def test_notice_inventory_covers_the_shipped_graph(self) -> None:
+        self.workspace(["app"], ["leaf"])
+        write(self.root, "app/Cargo.toml", manifest(
+            "app", 'license = "MIT"\n[dependencies]\nleaf = {path="../leaf"}'))
+        write(self.root, "leaf/Cargo.toml", manifest("leaf", 'license = "MIT OR Apache-2.0"'))
+        for directory in ("app", "leaf"):
+            write(self.root, directory + "/src/lib.rs", "")
+        self.lock()
+        shipped: set = set()
+        self.assertEqual(arch_lint.check_shipped_graph(
+            self.root, "x86_64-unknown-linux-gnu", ["--offline"], shipped), [])
+        # The workspace's own crates are not third-party notices.
+        self.assertEqual(shipped, {("leaf", "0.1.0", "MIT OR Apache-2.0")})
+        missing = ["NOTICE: inventory lacks 'leaf 0.1.0  |  MIT OR Apache-2.0'"]
+        self.assertEqual(self.errors_of(lambda r, e: arch_lint.check_notice(r, shipped, e)), missing)
+        for inventory, expected in [
+            ("leaf 0.1.0  |  MIT OR Apache-2.0\n", []),
+            ("other 1.0.0  |  MIT\nleaf 0.1.0  |  MIT OR Apache-2.0\n", []),
+            ("leaf 0.0.9  |  MIT OR Apache-2.0\n", missing),
+            ("leaf 0.1.0  |  MIT\n", missing),
+        ]:
+            with self.subTest(inventory=inventory):
+                write(self.root, "NOTICE", "Rust package inventory\n\n" + inventory)
+                self.assertEqual(
+                    self.errors_of(lambda r, e: arch_lint.check_notice(r, shipped, e)), expected)
+
+    def test_embedded_fonts_match_their_manifest(self) -> None:
+        import hashlib
+        data = b"synthetic font bytes"
+
+        def entry(file="A.ttf", license="OFL-1.1", digest=hashlib.sha256(data).hexdigest()) -> str:
+            return f'[[font]]\nfile = "{file}"\nlicense = "{license}"\nsha256 = "{digest}"\n'
+
+        fonts = self.root / "crates/top-ui/fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "A.ttf").write_bytes(data)
+        for manifest_text, extra, expected in [
+            (entry(), None, []),
+            (entry(digest="0" * 64), None, ["A.ttf: font SHA-256 mismatch"]),
+            (entry(license="LicenseRef-Ubuntu-Font-Licence-1.0"), None,
+             ["A.ttf: disallowed font licence LicenseRef-Ubuntu-Font-Licence-1.0"]),
+            (entry(), "src/Stray.otf", ["embedded font inventory differs from manifest"]),
+            (entry() + entry(file="Gone.ttf"), None, ["embedded font inventory differs from manifest"]),
+        ]:
+            with self.subTest(manifest=manifest_text, extra=extra):
+                write(self.root, "crates/top-ui/fonts/manifest.toml", manifest_text)
+                stray = self.root / "crates/top-ui" / extra if extra else None
+                if stray:
+                    stray.parent.mkdir(parents=True, exist_ok=True)
+                    stray.write_bytes(data)
+                self.assertEqual(self.errors_of(arch_lint.check_fonts), expected)
+                if stray:
+                    stray.unlink()
+
+    def test_paint_callbacks_are_banned_from_the_ui(self) -> None:
+        write(self.root, "crates/top-ui/src/lib.rs",
+              '// A PaintCallback in a comment or a "PaintCallback" string is not code.\n')
+        write(self.root, "crates/top-gfx/src/lib.rs", "use egui::PaintCallback;\n")
+        self.assertEqual(self.errors_of(arch_lint.check_paint_callbacks), [])
+        write(self.root, "crates/top-devtools/src/vram.rs", "use egui::epaint::PaintCallback;\n")
+        self.assertEqual(self.errors_of(arch_lint.check_paint_callbacks),
+                         ["crates/top-devtools/src/vram.rs: paint callbacks are forbidden"])
+
+    def test_pure_frontend_requires_no_std_and_float_lint(self) -> None:
+        self.workspace(["crates/top-host-api"])
+        self.add_crate("top-host-api", self.LINTS)
+        path = self.root / "crates/top-host-api/src/lib.rs"
+        for source, expected in [
+            (CORE_LIB, "must deny clippy::float_arithmetic"),
+            ("#![deny(clippy::float_arithmetic)]\n", "must declare #![no_std]"),
+            (CORE_LIB + "#![deny(clippy::float_arithmetic)]\nextern crate std as host;\n",
+             "may not import std"),
+            (CORE_LIB + "#![deny(clippy::float_arithmetic)]\n", None),
+        ]:
+            with self.subTest(expected=expected):
+                path.write_text(source)
+                errors = self.errors_of(arch_lint.check_frontend_sources)
+                if expected:
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn(expected, errors[0])
+                else:
+                    self.assertEqual(errors, [])
+
+    def test_only_allowlisted_crates_can_drop_workspace_lints(self) -> None:
+        self.workspace(["crates/top-libretro", "apps/top-app"])
+        self.add_crate("top-libretro")
+        write(self.root, "tools/join-bench/Cargo.toml", manifest("join-bench", "[workspace]\n"))
+        app = "apps/top-app/Cargo.toml"
+        write(self.root, app, manifest("top-app"))
+        errors = self.errors_of(arch_lint.check_frontend_sources)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("must inherit workspace lints", errors[0])
+        self.assertIn("must declare #![deny(unsafe_code)]", errors[1])
+        write(self.root, "crates/top-libretro/src/lib.rs", "#![deny(unsafe_code)]\n")
+        write(self.root, app, manifest("top-app", self.LINTS))
+        self.assertEqual(self.errors_of(arch_lint.check_frontend_sources), [])
+
+    def test_workspace_must_forbid_unsafe(self) -> None:
+        write(self.root, "Cargo.toml", '[workspace.lints.rust]\nunsafe_code = "allow"\n')
+        self.assertIn("workspace must forbid unsafe_code",
+                      self.errors_of(arch_lint.check_frontend_sources)[0])
+        self.workspace([])
+        self.assertEqual(self.errors_of(arch_lint.check_frontend_sources), [])
+
+    def test_direction_for_frontend_crates(self) -> None:
+        for package, dep in [
+            ("top-host-api", "top-time"),
+            ("top-host-api", "top-core"),
+            ("top-probe", "top-gfx"),
+            ("top-session", "top-libretro-abi"),
+            ("top-session", "top-runtime"),
+            ("top-core", "top-probe"),
+            ("top-libretro", "top-runtime"),
+            ("top-ui", "top-gfx"),
+            ("top-ui", "top-gfx-gl"),
+        ]:
+            with self.subTest(package=package, dep=dep):
+                self.add_crate(package, f'[dependencies]\nrenamed = {{ package = "{dep}", path = "../{dep}" }}\n')
+                errors = self.errors_of(arch_lint.check_crates)
+                if (package, dep) in {("top-host-api", "top-time"), ("top-ui", "top-gfx")}:
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertTrue(any(f"'{package}'" in error and f"'{dep}'" in error
+                                        for error in errors))
+                (self.root / f"crates/{package}/Cargo.toml").unlink()
+
+    def test_a_backend_may_reach_the_painter_from_its_tests_only(self) -> None:
+        ui = 'top-ui = { path = "../top-ui" }\n'
+        for package in ("top-gfx-sdl", "top-gfx-gl"):
+            for section, allowed in [
+                ("[dev-dependencies]\n", True),
+                ("[target.'cfg(unix)'.dev-dependencies]\n", True),
+                ("[dependencies]\n", False),
+                ("[build-dependencies]\n", False),
+                ("[target.'cfg(unix)'.dependencies]\n", False),
+                # The shipped edge fails even beside a test-only one.
+                ("[dependencies]\n" + ui + "[dev-dependencies]\n", False),
+            ]:
+                with self.subTest(package=package, section=section):
+                    self.add_crate(package, section + ui)
+                    errors = self.errors_of(arch_lint.check_crates)
+                    self.assertEqual(not errors, allowed, errors)
+                    if not allowed:
+                        self.assertIn(f"'{package}' may not depend on 'top-ui'", errors[0])
+                    (self.root / f"crates/{package}/Cargo.toml").unlink()
+        # No other crate has the exemption.
+        self.add_crate("top-gfx", "[dev-dependencies]\n" + ui)
+        self.assertIn("'top-gfx' may not depend on 'top-ui'",
+                      self.errors_of(arch_lint.check_crates)[0])
+
+    def test_direction_holds_through_an_edge_the_table_allows(self) -> None:
+        # The table refuses these edges today. If a later change allowed
+        # the middle one, the transitive rules must still fail.
+        for package, middle, dep, expected in [
+            ("top-session", "top-media", "top-gfx",
+             "'top-session' must not depend on 'top-gfx' below the frontend boundary"),
+            ("top-core", "top-audio", "top-probe",
+             "'top-core' must not depend on 'top-probe' (transitively)"),
+        ]:
+            with self.subTest(package=package):
+                allowed = arch_lint.ALLOWED_WORKSPACE_DEPS[middle] | {dep}
+                self.add_crate(package, f'[dependencies]\n{middle} = {{ path = "../{middle}" }}\n')
+                self.add_crate(middle, f'[dependencies]\n{dep} = {{ path = "../{dep}" }}\n')
+                self.add_crate(dep)
+                with mock.patch.dict(arch_lint.ALLOWED_WORKSPACE_DEPS, {middle: allowed}):
+                    errors = self.errors_of(arch_lint.check_crates)
+                self.assertTrue(any(error.startswith(expected) for error in errors), errors)
+                for name in (package, middle, dep):
+                    (self.root / f"crates/{name}/Cargo.toml").unlink()
+
+    def test_resolved_transitive_dependency_and_default_std_feature(self) -> None:
+        self.workspace(["crates/top-host-api", "crates/top-time"], ["external"])
+        self.add_crate("top-host-api", '[dependencies]\ntop-time = { path = "../top-time" }')
+        self.add_crate("top-time")
+        write(self.root, "external/Cargo.toml",
+              manifest("renamed-leaf", '[features]\ndefault = ["std"]\nstd = []\n'))
+        write(self.root, "external/src/lib.rs", CORE_LIB)
+        self.lock()
+        self.assertEqual(self.errors_of(arch_lint.check_frontend_resolve), [])
+        for default in ("true", "false"):
+            with self.subTest(default=default):
+                self.add_crate("top-time", '[dependencies]\nother = { package = "renamed-leaf", '
+                               f'path = "../../external", default-features = {default} }}')
+                self.lock()
+                errors = self.errors_of(arch_lint.check_frontend_resolve)
+                self.assertIn("'top-host-api' may not resolve external dependency 'renamed-leaf'",
+                              errors)
+                with mock.patch.object(arch_lint, "PURE_FRONTEND_EXTERNAL_ALLOWLIST", {"renamed-leaf"}):
+                    errors = self.errors_of(arch_lint.check_frontend_resolve)
+                expected = ["'top-host-api' resolves 'renamed-leaf' with the std feature"]
+                self.assertEqual(errors, expected if default == "true" else [])
+
+    def test_libc_std_exception_is_pinned_to_the_reviewed_build(self) -> None:
+        self.workspace(["crates/top-probe"], ["external"])
+        write(self.root, "external/src/lib.rs", CORE_LIB)
+        # The last row is an allowlisted package other than libc at the same pin.
+        for name, version, features, permitted in [
+            ("libc", "0.2.191", '"std"', True),
+            ("libc", "0.2.192", '"std"', False),
+            ("libc", "0.2.191", '"std", "extra_traits"', True),
+            ("libc", "0.2.191", '"std", "align"', False),
+            ("cfg-if", "0.2.191", '"std"', False),
+        ]:
+            with self.subTest(name=name, version=version, features=features):
+                self.add_crate("top-probe", '[dependencies]\n'
+                               f'libc = {{ path = "../../external", package = "{name}" }}')
+                cargo = manifest(name, f'[features]\ndefault = [{features}]\nstd = []\nextra_traits = []\nalign = []')
+                write(self.root, "external/Cargo.toml", cargo.replace('version = "0.1.0"',
+                                                                       f'version = "{version}"'))
+                self.lock()
+                expected = [] if permitted else [f"'top-probe' resolves '{name}' with the std feature"]
+                self.assertEqual(self.errors_of(arch_lint.check_frontend_resolve), expected)
+
+    def test_pure_closure_stops_at_host_only_edges(self) -> None:
+        self.workspace(["crates/top-host-api"], ["external", "derive"])
+        write(self.root, "external/Cargo.toml",
+              manifest("std-leaf", '[features]\ndefault = ["std"]\nstd = []\n'))
+        write(self.root, "external/src/lib.rs", CORE_LIB)
+        write(self.root, "derive/Cargo.toml", manifest(
+            "derive", '[lib]\nproc-macro = true\n[dependencies]\nstd-leaf = { path = "../external" }'))
+        write(self.root, "derive/src/lib.rs", "")
+        leaf = "std-leaf = { path = \"../../external\" }"
+        for section, expected in [
+            ("[build-dependencies]\n" + leaf, []),
+            ('[dependencies]\nderive = { path = "../../derive" }',
+             ["'top-host-api' may not resolve external dependency 'derive'"]),
+            ("[dependencies]\n" + leaf,
+             ["'top-host-api' resolves 'std-leaf' with the std feature",
+              "'top-host-api' may not resolve external dependency 'std-leaf'"]),
+        ]:
+            with self.subTest(section=section):
+                self.add_crate("top-host-api", section)
+                self.lock()
+                self.assertEqual(self.errors_of(arch_lint.check_frontend_resolve), expected)
+
+    def test_only_binding_crates_may_name_system_bindings(self) -> None:
+        write(self.root, "external/Cargo.toml", manifest("native", 'links = "native"\n'))
+        write(self.root, "external/src/lib.rs", CORE_LIB)
+        write(self.root, "external/build.rs", "fn main() {}")
+        write(self.root, "wrapper/Cargo.toml",
+              manifest("wrapper", '[dependencies]\nnative = { path = "../external" }'))
+        write(self.root, "wrapper/src/lib.rs", CORE_LIB)
+        for package in ("top-runtime", "top-gfx-gl"):
+            with self.subTest(package=package):
+                self.workspace([f"crates/{package}"], ["external", "wrapper"])
+                self.add_crate(package, '[dependencies]\nwrapper = { path = "../../wrapper" }')
+                self.lock()
+                errors = self.errors_of(arch_lint.check_frontend_resolve)
+                self.assertEqual(errors, ["'top-runtime' may not depend on system binding 'native'"]
+                                 if package == "top-runtime" else [])
+
+    def test_sdl_linking_only_in_the_two_crates_named_by_adr_0014(self) -> None:
+        write(self.root, "external/Cargo.toml", manifest("sdl3"))
+        write(self.root, "external/src/lib.rs", CORE_LIB)
+        for package in ("top-platform-sdl", "top-gfx-sdl", "top-app"):
+            with self.subTest(package=package):
+                directory = "apps" if package == "top-app" else "crates"
+                member = f"{directory}/{package}"
+                self.workspace([member], ["external"])
+                write(self.root, f"{member}/Cargo.toml", manifest(
+                    package, '[dependencies]\nsdl3 = { path = "../../external" }'))
+                write(self.root, f"{member}/src/lib.rs", CORE_LIB)
+                self.lock()
+                errors = self.errors_of(arch_lint.check_frontend_resolve)
+                self.assertEqual(errors, ["'top-app' may not link SDL through 'sdl3' (ADR-0014 §2)"]
+                                 if package == "top-app" else [])
+
+
+class CrateRegistrationTests(FixtureCase):
+    def test_top_vectors_may_depend_on_chip_crates(self) -> None:
+        self.add_crate(
+            "top-vectors",
+            '[dependencies]\ntop-m68000 = { path = "../top-m68000" }\n',
+        )
+        self.add_crate("top-m68000")
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+
+    def test_top_vectors_may_not_depend_on_top_core(self) -> None:
+        self.add_crate(
+            "top-vectors",
+            '[dependencies]\ntop-core = { path = "../top-core" }\n',
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_crates))
+
+    def test_tablegen_depends_on_no_top_crate(self) -> None:
+        write(self.root, "tools/tablegen/Cargo.toml", manifest("tablegen"))
+        write(self.root, "tools/tablegen/src/main.rs", "fn main() {}\n")
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        write(
+            self.root,
+            "tools/tablegen/Cargo.toml",
+            manifest("tablegen", '[dependencies]\ntop-time = { path = "../../crates/top-time" }\n'),
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_crates))
+
+    def test_unregistered_crate_fails(self) -> None:
+        self.add_crate("top-surprise")
+        self.assertTrue(self.errors_of(arch_lint.check_crates))
+
+    def test_derive_crate_requires_proc_macro(self) -> None:
+        self.add_crate("top-state-derive", "[lib]\nproc-macro = true\n")
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        write(self.root, "crates/top-state-derive/Cargo.toml", manifest("top-state-derive"))
+        self.assertTrue(self.errors_of(arch_lint.check_crates))
+
+    def test_only_derive_crate_may_use_syn(self) -> None:
+        self.add_crate(
+            "top-state-derive",
+            '[lib]\nproc-macro = true\n\n[dependencies]\nsyn = "2"\n',
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        self.add_crate("top-probe", '[dependencies]\nsyn = "2"\n')
+        self.assertTrue(self.errors_of(arch_lint.check_crates))
+
+    def test_top_state_may_depend_on_derive(self) -> None:
+        write(
+            self.root,
+            "crates/top-state/Cargo.toml",
+            manifest("top-state", '[dependencies]\ntop-state-derive = { path = "../top-state-derive" }\n'),
+        )
+        write(self.root, "crates/top-state/src/lib.rs", CORE_LIB)
+        self.add_crate("top-state-derive", "[lib]\nproc-macro = true\n")
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+
+    def test_stage_reference_and_fold_do_not_depend_on_each_other(self) -> None:
+        self.add_crate("top-sh2-reference")
+        self.add_crate("top-sh7604")
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        write(
+            self.root,
+            "crates/top-sh2-reference/Cargo.toml",
+            manifest("top-sh2-reference", '[dependencies]\ntop-sh7604 = { path = "../top-sh7604" }\n'),
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_crates))
+        write(self.root, "crates/top-sh2-reference/Cargo.toml", manifest("top-sh2-reference"))
+        write(
+            self.root,
+            "crates/top-sh7604/Cargo.toml",
+            manifest("top-sh7604", '[dependencies]\ntop-sh2-reference = { path = "../top-sh2-reference" }\n'),
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_crates))
+
+    def test_chip_dev_dependencies_count(self) -> None:
+        # ADR-0004 section 11: a JSON dev-dependency in a chip crate fails.
+        self.add_crate("top-m68000", '[dev-dependencies]\nserde_json = "1"\n')
+        self.assertTrue(self.errors_of(arch_lint.check_crates))
+        write(
+            self.root,
+            "crates/top-m68000/Cargo.toml",
+            manifest("top-m68000", '[dev-dependencies]\ntop-time = { path = "../top-time" }\n'),
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        write(
+            self.root,
+            "crates/top-m68000/Cargo.toml",
+            manifest("top-m68000", '[dev-dependencies]\ntop-z80 = { path = "../top-z80" }\n'),
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_crates))
+
+
+class FeatureRuleTests(FixtureCase):
+    def test_bench_nostamp_only_in_benchmark_manifest(self) -> None:
+        self.add_crate(
+            "top-state",
+            '[dependencies]\ntop-time = { path = "../top-time", features = ["bench-nostamp"] }\n',
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_features))
+        write(
+            self.root,
+            "benches/bench/Cargo.toml",
+            manifest("bench", '[dependencies]\ntop-state = { path = "../../crates/top-state", features = ["bench-nostamp"] }\n'),
+        )
+        write(
+            self.root,
+            "crates/top-state/Cargo.toml",
+            manifest("top-state", '[dependencies]\ntop-time = { path = "../top-time" }\n'),
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_features), [])
+
+    def test_hooks_removed_enabled_nowhere(self) -> None:
+        self.add_crate(
+            "top-core",
+            '[dependencies]\ntop-bus = { path = "../top-bus", features = ["hooks-removed"] }\n',
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_features))
+        write(self.root, "crates/top-core/Cargo.toml", manifest("top-core"))
+        self.assertEqual(self.errors_of(arch_lint.check_features), [])
+
+
+class LockFileTests(FixtureCase):
+    def test_locks_required_once_a_chip_crate_exists(self) -> None:
+        self.add_crate("top-m68000")
+        self.assertTrue(self.errors_of(arch_lint.check_locks))
+        for name in arch_lint.LOCK_FILES:
+            write(self.root, name, "# lock\n")
+        self.assertEqual(self.errors_of(arch_lint.check_locks), [])
+
+    def test_locks_vacuous_without_chip_or_tablegen(self) -> None:
+        self.add_crate("top-time")
+        self.assertEqual(self.errors_of(arch_lint.check_locks), [])
+
+
+class CoreSourceRuleTests(FixtureCase):
+    def test_float_rejected_in_core_layer(self) -> None:
+        self.add_crate("top-time", files={"calc.rs": "pub fn f(x: f32) -> f64 { 0.0 }\n"})
+        self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
+        write(self.root, "crates/top-time/src/calc.rs", "// f32 in a comment is fine\npub fn f(x: u32) -> u64 { 0 }\n")
+        self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
+
+    def test_float_allowed_above_core_layer(self) -> None:
+        self.add_crate("top-probe", files={"calc.rs": "pub fn f(x: f32) {}\n"})
+        self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
+
+    def test_dyn_allowlist(self) -> None:
+        self.add_crate("top-bus", files={"sink.rs": "pub fn f(s: &mut dyn LineSink) {}\n"})
+        self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
+        write(self.root, "crates/top-bus/src/sink.rs", "pub fn f(s: &mut dyn Bus) {}\n")
+        self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
+
+    def test_memblock_pointer_rejected(self) -> None:
+        self.add_crate("top-state", files={"mem.rs": "pub fn f(p: *mut u8) {}\n"})
+        self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
+        write(self.root, "crates/top-state/src/mem.rs", "pub fn f(b: &[u8]) -> &[u8] { b }\n")
+        self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
+        write(self.root, "crates/top-state/src/mem.rs", "pub fn f() { let _ = v.as_mut_ptr(); }\n")
+        self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
+
+
+class HookGuardTests(FixtureCase):
+    def test_unguarded_probe_rejected_guarded_accepted(self) -> None:
+        self.add_crate(
+            "top-m68000",
+            files={"engine.rs": "fn run(b: &mut B) { b.probe(ev); }\n"},
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_hook_guards))
+        write(
+            self.root,
+            "crates/top-m68000/src/engine.rs",
+            "fn run(b: &mut B) {\n    if B::OBSERVED {\n        b.probe(ev);\n    }\n}\n",
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+
+    def test_layer_fetch_requires_enabled_guard(self):
+        self.add_crate("top-vdp", files={"video.rs": "fn run() { tap.fetch(f, bytes); }"})
+        self.assertTrue(self.errors_of(arch_lint.check_hook_guards))
+        write(self.root, "crates/top-vdp/src/video.rs",
+              "fn run() { if T::ENABLED { tap.fetch(f, bytes); } }")
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+
+    def test_probe_event_construction_needs_guard(self) -> None:
+        self.add_crate(
+            "top-core",
+            files={"sys.rs": "fn f() { let _e = ProbeEvent::Insn { at: 0 }; }\n"},
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_hook_guards))
+        write(
+            self.root,
+            "crates/top-core/src/sys.rs",
+            "fn f() { if X::Obs::ENABLED { let _e = ProbeEvent::Insn { at: 0 }; } }\n",
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+
+
+    def test_probe_api_declarations_are_not_calls(self) -> None:
+        self.add_crate(
+            "top-bus",
+            files={
+                "probe.rs": (
+                    "use crate::Edge;\n"
+                    "pub enum ProbeEvent { Insn { at: u64 } }\n"
+                    "pub trait Bus { fn probe(&mut self, e: ProbeEvent); }\n"
+                    "fn at(e: &ProbeEvent) -> u64 {\n"
+                    "    match e {\n"
+                    "        ProbeEvent::Insn { at } => *at,\n"
+                    "    }\n"
+                    "}\n"
+                )
+            },
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+
+class ActionMatchTests(FixtureCase):
+    def test_wildcard_in_action_match_rejected(self) -> None:
+        self.add_crate(
+            "top-m68000",
+            files={"actions.rs": "fn run(act: Act) -> Cond {\n    match act {\n        Act::A => Cond::Next,\n        _ => Cond::Stay,\n    }\n}\n"},
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_action_matches))
+        write(
+            self.root,
+            "crates/top-m68000/src/actions.rs",
+            "fn run(act: Act) -> Cond {\n    match act {\n        Act::A => Cond::Next,\n        Act::B => Cond::Stay,\n    }\n}\n",
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_action_matches), [])
+
+    def test_wildcard_in_non_action_match_allowed(self) -> None:
+        self.add_crate(
+            "top-m68000",
+            files={"decode.rs": "fn f(x: u8) -> u8 {\n    match x {\n        0 => 1,\n        _ => 2,\n    }\n}\n"},
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_action_matches), [])
+
+
+class ScalarDefaultsTests(FixtureCase):
+    def test_bound_defaults_and_struct_update(self):
+        cases = [
+            ("#[derive(Default)] struct State { register: u8 }", "derives Default"),
+            ("struct State { register: u8 } impl Default for State {}", "implements Default"),
+            ("struct State { register: Register } #[derive(Default)] struct Register(u8);",
+             "derives Default"),
+            ("struct State { register: Register } struct Register(u8); "
+             "impl core::default::Default for Register {}", "implements Default"),
+            ("struct State([(u8, Alias); 4]); type Alias = Register; "
+             "#[derive(Default)] struct Register(u8);", "derives Default"),
+            ("struct State { register: Unknown }", "unresolved scalar field type"),
+            ("struct State { register: u8 } fn power_on() -> State { State { ..seed() } }",
+             "struct update base"),
+        ]
+        for source, reason in cases:
+            with self.subTest(reason=reason, source=source):
+                self.add_crate("top-z80", files={
+                    "state.rs": source + "\nimpl Stateful for Z80 { type Scalars = State; }",
+                })
+                self.assertTrue(any(reason in error for error in
+                                    self.errors_of(arch_lint.check_scalar_defaults)))
+                self.add_crate("top-z80", files={
+                    "state.rs": "struct State { register: u8 } "
+                    "impl Stateful for Z80 { type Scalars = State; } "
+                    "fn power_on() -> State { State { register: 0 } }",
+                })
+                self.assertEqual(self.errors_of(arch_lint.check_scalar_defaults), [])
+
+    def test_only_optional_or_contract_positions_are_exempt(self):
+        self.add_crate("top-bus", files={"sample.rs": """
+            #[derive(Default)] pub struct Value(u8);
+            #[derive(Default)] pub struct Sampled<I>(I);
+        """})
+        source = """
+            use top_bus::{Sampled as Sample, Value};
+            type MaybeLatch = Option<Latch>;
+            #[derive(Default)] struct Latch(u8);
+            #[derive(Default)] struct Inputs(u8);
+            struct State { bus: Value, latch: MaybeLatch, input: Sample<Inputs> }
+            impl top_state::Stateful for Cpu { type Scalars = State; }
+        """
+        self.add_crate("top-z80", files={"state.rs": source})
+        self.assertEqual(self.errors_of(arch_lint.check_scalar_defaults), [])
+        for name in ("Latch", "Inputs"):
+            with self.subTest(name=name):
+                self.add_crate("top-z80", files={
+                    "state.rs": source.replace("bus: Value", f"bus: {name}"),
+                })
+                self.assertTrue(any(f"{name} derives Default" in error for error in
+                                    self.errors_of(arch_lint.check_scalar_defaults)))
+
+    def test_resolves_nested_aliases_across_modules(self):
+        self.add_crate("top-core", files={
+            "state.rs": """
+                use crate::register::{File as RegFile};
+                type Image = (u8, [[RegFile; 2]; 3]);
+                struct State { regs: Image }
+                impl Stateful for Board { type Scalars = State; }
+            """,
+            "register.rs": "pub struct File { flags: Flags } "
+                           "#[derive(Default)] struct Flags(u8);",
+        })
+        self.assertTrue(any("Flags derives Default" in error for error in
+                            self.errors_of(arch_lint.check_scalar_defaults)))
+
+
+class SelectorTests(FixtureCase):
+    PHASE = "// tablegen: selector\nenum Phase { Read, Write }\n"
+    SECOND = "// tablegen: selector\nenum Kind { One, Two }\n"
+    DATA = "// tablegen: data\nenum Size { Byte, Word }\n"
+    EXHAUSTIVE = "match phase { Phase::Read => true, Phase::Write => false }"
+
+    def lint(self, body, prefix=""):
+        self.add_crate("top-z80", files={
+            "tables.rs": "#[derive(Eq)] enum Act { First, Second }",
+            "execution.rs": self.PHASE + self.SECOND + self.DATA + prefix + "\n" + body,
+            "ignored.rs": "#![cfg(test)]\nfn test() { match x { _ => () } }",
+        })
+        return self.errors_of(arch_lint.check_action_matches)
+
+    def test_dispatch_patterns_and_shape(self):
+        cases = [
+            ("match phase { Phase::Read => true, _ => false }", "wildcard or binding"),
+            ("match phase { Phase::Read => true, rest => false }", "wildcard or binding"),
+            ("match phase { Phase::Read | _ if ready => true, "
+             "Phase::Read | Phase::Write => false }", "wildcard or binding"),
+            ("match phase { Phase::Read => true }", "dispatch omits Write"),
+            ("match phase { Phase::Read if ready => true, Phase::Write => false }",
+             "dispatch omits Read"),
+            ("match step { s => s }", "no refutable arm"),
+            ("match step { k if writes(k) => true, k => false }", "no refutable arm"),
+            ("match (phase, kind) { (Phase::Read, Kind::One) => true, _ => false }",
+             "tuple or multiple selectors"),
+            ("match (phase, reg) { (Phase::Read, 0) => true, _ => false }",
+             "tuple or multiple selectors"),
+            ("matches!(phase, Phase::Read)", "matches! supplies a catch-all"),
+            ("matches!{phase, Phase::Read}", "matches! supplies a catch-all"),
+            ("matches!(phase.raw(), 0)", "match on a raw selector"),
+            ("if let Phase::Read = phase { true } else { false }", "conditional pattern"),
+            ("while let Phase::Read = phase { poll(); }", "conditional pattern"),
+            ("let Phase::Read = phase else { return; };", "conditional pattern"),
+            ("match phase.raw() { 0 => true, _ => false }", "match on a raw selector"),
+        ]
+        for body, reason in cases:
+            with self.subTest(body=body):
+                self.assertTrue(any(reason in error for error in self.lint(body)))
+                self.assertEqual(self.lint(self.EXHAUSTIVE), [])
+
+    def test_nested_dispatch_checks_inner_match_independently(self):
+        bad = "match phase { Phase::Read => match kind { Kind::One => true, _ => false }, " \
+              "Phase::Write => false }"
+        self.assertTrue(any("Kind dispatch omits Two" in error for error in self.lint(bad)))
+        good = bad.replace("_ => false", "Kind::Two => false")
+        self.assertEqual(self.lint(good), [])
+
+    def test_comparisons_and_casts(self):
+        for body in (
+            "if phase == Phase::Read { read() } else { write() }",
+            "Phase::Read != phase", "phase < Phase::Read", "phase <= Phase::Read",
+            "phase > Phase::Read", "phase >= Phase::Read",
+            "[Phase::Read].contains(&phase)", "phase.eq(&Phase::Read)",
+            "phase.ne(&Phase::Read)", "phase.cmp(&Phase::Read)",
+            "PartialOrd::partial_cmp(&phase, &Phase::Read)",
+            "core::mem::discriminant(&phase)", "Phase::Read as u8",
+            "fn f(uop: Uop) -> usize { uop.kind as usize }",
+            "fn f(phase: Phase) -> usize { phase as usize }",
+            "kind.raw() == 3", "LIMIT != kind.raw()",
+        ):
+            with self.subTest(body=body):
+                self.assertTrue(self.lint(body, "struct Uop { kind: Kind }"), body)
+        for body in (
+            "reg == 7", "size == Size::Byte", "a.raw() == b.raw()",
+            "match reg { 0 => 0, _ => 1 }", "match size { Size::Byte => 0, _ => 1 }",
+            "fn f<T: Bus>(v: T) -> Option<Phase> { Some(Phase::Read) }",
+            "#[cfg(test)] fn test() { assert!(matches!(phase, Phase::Read)); }",
+            "#[cfg(test)] #[allow(dead_code)] mod tests { fn f() { match x { _ => () } } }",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.lint(body), [])
+
+    def test_declarations_and_action_arms(self):
+        for prefix, body, reason in (
+            ("use crate::Phase::*;", self.EXHAUSTIVE, "selector variant import"),
+            ("use crate::{Phase as Route};", self.EXHAUSTIVE, "renamed import"),
+            ("use Phase::Read;", self.EXHAUSTIVE, "selector variant import"),
+            ("type Route = crate::Phase;", self.EXHAUSTIVE, "type alias"),
+            ("enum Unmarked { Next }", "match act { Act::First => Unmarked::Next, "
+             "Act::Second => Phase::Write }", "unclassified enum"),
+            ("", "match act { Act::First => step(1), Act::Second => step(2) }", "numeric literal"),
+            ("const STEP: u8 = 1;", "match act { Act::First => step(STEP), "
+             "Act::Second => step(Phase::Write) }", "numeric literal"),
+            ("impl core::cmp::PartialEq for Phase {}", self.EXHAUSTIVE, "implements"),
+            ("// tablegen: selector\n#[derive(Clone, PartialEq)] enum Extra { A }",
+             self.EXHAUSTIVE, "derives"),
+        ):
+            with self.subTest(reason=reason, prefix=prefix):
+                self.assertTrue(any(reason in error for error in self.lint(body, prefix)))
+        self.assertEqual(self.lint(
+            "match act { Act::First => step(Phase::Read, Size::Byte), "
+            "Act::Second => step(Phase::Write, Size::Word) }"
+        ), [])
+
+
+class UpcTests(FixtureCase):
+    def test_upc_assignment_outside_engine_rejected(self) -> None:
+        self.add_crate(
+            "top-z80",
+            files={"actions.rs": "fn f(st: &mut St) { st.upc = 3; }\n"},
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_upc_assignments))
+        write(self.root, "crates/top-z80/src/actions.rs", "fn f(st: &St) -> bool { st.upc == 3 }\n")
+        self.assertEqual(self.errors_of(arch_lint.check_upc_assignments), [])
+
+    def test_upc_assignment_inside_engine_allowed(self) -> None:
+        self.add_crate(
+            "top-z80",
+            files={"engine.rs": "fn f(st: &mut St) { st.upc = 3; }\n"},
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_upc_assignments), [])
+
+
+class InspectMuxTests(FixtureCase):
+    def test_inspect_with_other_observer_rejected_in_shipped_code(self) -> None:
+        self.add_crate(
+            "top-session",
+            files={"run.rs": "fn f(s: &mut System<Inspect<Tracer>>) {}\n"},
+        )
+        self.assertTrue(self.errors_of(arch_lint.check_inspect_mux))
+        write(self.root, "crates/top-session/src/run.rs", "fn f(s: &mut System<Inspect<Mux>>) {}\n")
+        self.assertEqual(self.errors_of(arch_lint.check_inspect_mux), [])
+
+    def test_inspect_with_other_observer_allowed_in_test_crate(self) -> None:
+        write(self.root, "crates/top-core-tests/Cargo.toml", manifest("top-core-tests"))
+        write(self.root, "crates/top-core-tests/src/lib.rs", "fn f(s: &mut System<Inspect<Tracer>>) {}\n")
+        self.assertEqual(self.errors_of(arch_lint.check_inspect_mux), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

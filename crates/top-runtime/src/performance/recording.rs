@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Frontend performance recording. No game data or filesystem paths in rows.
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, OpenOptions},
+    io::{self, BufRead, BufReader, BufWriter, Write},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{
+            AtomicBool, AtomicU64, AtomicUsize,
+            Ordering::{Relaxed, SeqCst},
+        },
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const LIMIT: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Frame {
+    pub host_ns: u64,
+    pub interval_ms: Option<f64>,
+    /// Absent on a UI-only redraw or a rewind picture (no forward field).
+    pub emulation_ms: Option<f64>,
+    pub core_idle_ms: Option<f64>,
+    pub drawable_wait_ms: Option<f64>,
+    pub upload_encode_ms: f64,
+    /// Includes driver / vsync blocking that SDL cannot further separate.
+    pub submit_present_ms: f64,
+    pub frontend_ms: f64,
+    pub frontend_sleep_ms: f64,
+    pub audio_fill_samples: usize,
+    pub underrun_events: u64,
+    pub speed_percent: f64,
+    pub audio_band: Option<crate::AudioBand>,
+    pub pacing: Option<crate::PacingMode>,
+    pub missed_deadlines: Option<u64>,
+    pub timer_slips: Option<u64>,
+    pub fast_forward: bool,
+    pub rewind: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sample {
+    pub host_ns: u64,
+    pub field: u64,
+    pub wall_ms: Vec<f64>,
+    pub work: Vec<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Row {
+    Header {
+        version: u32,
+        metadata: serde_json::Value,
+    },
+    Frame(Frame),
+    Sample(Sample),
+    End {
+        dropped_rows: u64,
+    },
+}
+
+#[derive(Debug)]
+struct Shared {
+    enabled: AtomicBool,
+    dropped: AtomicU64,
+    sending: AtomicUsize,
+    started: Instant,
+    limit: Duration,
+}
+
+#[derive(Clone, Debug)]
+pub struct Sink {
+    tx: mpsc::SyncSender<Row>,
+    shared: Arc<Shared>,
+}
+impl Sink {
+    /// Nonblocking, bounded, and allocation-free for frame rows. Saturation is
+    /// explicit in the footer; it never stalls emulation or presentation.
+    pub fn push(&self, row: Row) {
+        self.shared.sending.fetch_add(1, SeqCst);
+        if self.active() && self.tx.try_send(row).is_err() {
+            self.shared.dropped.fetch_add(1, Relaxed);
+        }
+        self.shared.sending.fetch_sub(1, SeqCst);
+    }
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.shared.enabled.load(SeqCst) && self.shared.started.elapsed() < self.shared.limit
+    }
+}
+
+pub struct Recorder {
+    pub sink: Sink,
+    done: mpsc::Receiver<io::Result<PathBuf>>,
+}
+impl Recorder {
+    /// Folder creation, metadata probing and all writes run on the worker.
+    ///
+    /// # Errors
+    /// Returns errors starting the worker. File errors arrive through `poll`.
+    pub fn start(
+        path: PathBuf,
+        metadata: impl FnOnce() -> serde_json::Value + Send + 'static,
+    ) -> io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let (done, completed) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            enabled: AtomicBool::new(true),
+            dropped: AtomicU64::new(0),
+            sending: AtomicUsize::new(0),
+            started: Instant::now(),
+            limit: LIMIT,
+        });
+        let state = shared.clone();
+        thread::Builder::new()
+            .name("performance writer".into())
+            .spawn(move || {
+                let result = (|| {
+                    fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+                    let file = OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)?;
+                    let mut out = BufWriter::with_capacity(256 * 1024, file);
+                    write_row(
+                        &mut out,
+                        &Row::Header {
+                            version: 1,
+                            metadata: metadata(),
+                        },
+                    )?;
+                    loop {
+                        match rx.recv_timeout(Duration::from_millis(20)) {
+                            Ok(row) => write_row(&mut out, &row)?,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        }
+                        if !state.enabled.load(SeqCst) || state.started.elapsed() >= state.limit {
+                            state.enabled.store(false, SeqCst);
+                            while state.sending.load(SeqCst) != 0 {
+                                thread::yield_now();
+                            }
+                            for row in rx.try_iter() {
+                                write_row(&mut out, &row)?;
+                            }
+                            break;
+                        }
+                    }
+                    write_row(
+                        &mut out,
+                        &Row::End {
+                            dropped_rows: state.dropped.load(Relaxed),
+                        },
+                    )?;
+                    out.flush()?;
+                    out.get_ref().sync_all()?;
+                    Ok(path)
+                })();
+                state.enabled.store(false, SeqCst);
+                let _ = done.send(result);
+            })?;
+        Ok(Self {
+            sink: Sink { tx, shared },
+            done: completed,
+        })
+    }
+    /// Wait only at application shutdown, after stopping the runtime.
+    /// # Errors
+    /// Returns writer errors or a failure to finish within five seconds.
+    pub fn finish(self) -> io::Result<PathBuf> {
+        self.stop();
+        self.done
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?
+    }
+    pub fn stop(&self) {
+        self.sink.shared.enabled.store(false, SeqCst);
+    }
+    #[must_use]
+    pub fn elapsed(&self) -> Duration {
+        self.sink.shared.started.elapsed().min(LIMIT)
+    }
+    #[must_use]
+    pub fn poll(&self) -> Option<io::Result<PathBuf>> {
+        match self.done.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err(io::Error::other("performance writer stopped")))
+            }
+        }
+    }
+}
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// # Errors
+/// Returns serialization or output errors.
+pub fn write_row(out: &mut impl Write, row: &Row) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, row)?;
+    out.write_all(b"\n")
+}
+
+/// Print distributions and the evidence surrounding long frames / underruns.
+///
+/// # Errors
+/// Rejects invalid recordings, unsupported versions, or input/output errors.
+pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
+    let mut frames = Vec::new();
+    let mut samples = Vec::new();
+    let mut ended = false;
+    let mut header = false;
+    for (line, text) in BufReader::new(input).lines().enumerate() {
+        let row: Row = serde_json::from_str(&text?)
+            .map_err(|e| io::Error::other(format!("line {}: {e}", line + 1)))?;
+        if line == 0 {
+            match row {
+                Row::Header {
+                    version: 1,
+                    metadata,
+                } => {
+                    header = true;
+                    writeln!(out, "Tower of Power performance v1\n{metadata}")?;
+                    continue;
+                }
+                _ => return Err(io::Error::other("missing or unsupported header")),
+            }
+        }
+        if ended {
+            return Err(io::Error::other("row after end"));
+        }
+        match row {
+            Row::Frame(frame) => frames.push(frame),
+            Row::Sample(sample) => samples.push(sample),
+            Row::End { dropped_rows } => {
+                ended = true;
+                writeln!(out, "Dropped rows: {dropped_rows}")?;
+            }
+            Row::Header { .. } => return Err(io::Error::other("duplicate header")),
+        }
+    }
+    if !header {
+        return Err(io::Error::other("missing header"));
+    }
+    if !ended {
+        writeln!(out, "Incomplete recording: no end row")?;
+    }
+    writeln!(
+        out,
+        "{} presented frames, {} sampled fields",
+        frames.len(),
+        samples.len()
+    )?;
+    distributions(&frames, &samples, out)?;
+    sample_costs(&samples, out)?;
+    incidents(&frames, out)
+}
+
+fn distributions(frames: &[Frame], samples: &[Sample], out: &mut impl Write) -> io::Result<()> {
+    let mut columns = std::collections::BTreeMap::<String, Vec<f64>>::new();
+    for frame in frames {
+        if let serde_json::Value::Object(fields) = serde_json::to_value(frame)? {
+            for (name, value) in fields {
+                if let Some(value) = value.as_f64() {
+                    columns.entry(name).or_default().push(value);
+                }
+            }
+        }
+    }
+    for sample in samples {
+        for (i, value) in sample.wall_ms.iter().copied().enumerate() {
+            columns
+                .entry(format!("sample.stage[{i}].ms"))
+                .or_default()
+                .push(value);
+        }
+        for (i, value) in sample.work.iter().copied().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            columns
+                .entry(format!("sample.stage[{i}].work"))
+                .or_default()
+                .push(value as f64);
+        }
+    }
+    for (name, mut values) in columns {
+        values.retain(|v| v.is_finite());
+        values.sort_by(f64::total_cmp);
+        if values.is_empty() {
+            continue;
+        }
+        let quantile =
+            |percent: usize| values[(values.len() * percent).div_ceil(100).saturating_sub(1)];
+        writeln!(
+            out,
+            "{name}: p50={:.3} p95={:.3} p99={:.3} max={:.3}",
+            quantile(50),
+            quantile(95),
+            quantile(99),
+            values[values.len() - 1]
+        )?;
+    }
+    Ok(())
+}
+
+/// Compare each stage with its own median cost per deterministic work unit.
+/// Summing work * median stage cost avoids adding unlike work units together.
+#[allow(clippy::cast_precision_loss)]
+fn sample_costs(samples: &[Sample], out: &mut impl Write) -> io::Result<()> {
+    let stages = samples.iter().map(|s| s.work.len()).max().unwrap_or(0);
+    let medians: Vec<_> = (0..stages)
+        .map(|i| {
+            let mut costs: Vec<_> = samples
+                .iter()
+                .filter_map(|s| {
+                    let wall = *s.wall_ms.get(i)?;
+                    let work = *s.work.get(i)?;
+                    (work > 0 && wall.is_finite() && wall > 0.).then_some(wall / work as f64)
+                })
+                .collect();
+            costs.sort_by(f64::total_cmp);
+            costs.get(costs.len().saturating_sub(1) / 2).copied()
+        })
+        .collect();
+    writeln!(
+        out,
+        "Sample costs (wall / expected wall at median stage cost per work unit):"
+    )?;
+    writeln!(out, "field host_ns wall_ms work_normalized_slowdown")?;
+    for sample in samples {
+        let mut wall = 0.;
+        let mut expected = 0.;
+        for (i, median) in medians.iter().enumerate() {
+            if let (Some(median), Some(&work), Some(&ms)) =
+                (median, sample.work.get(i), sample.wall_ms.get(i))
+                && work > 0
+                && ms.is_finite()
+                && ms >= 0.
+            {
+                wall += ms;
+                expected += work as f64 * median;
+            }
+        }
+        let ratio = if expected > 0. {
+            format!("{:.3}x", wall / expected)
+        } else {
+            "n/a".into()
+        };
+        writeln!(out, "{} {} {wall:.3} {ratio}", sample.field, sample.host_ns)?;
+    }
+    Ok(())
+}
+
+fn incidents(frames: &[Frame], out: &mut impl Write) -> io::Result<()> {
+    let mut worst: Vec<_> = frames.iter().enumerate().collect();
+    worst.sort_by(|(_, a), (_, b)| {
+        b.interval_ms
+            .unwrap_or(0.)
+            .total_cmp(&a.interval_ms.unwrap_or(0.))
+    });
+    writeln!(out, "10 worst frames (by presentation interval):")?;
+    for (i, frame) in worst.into_iter().take(10) {
+        writeln!(out, "frame {i}: {}", serde_json::to_string(frame)?)?;
+    }
+    let events: Vec<_> = frames
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.underrun_events > 0)
+        .map(|(i, _)| i)
+        .collect();
+    let mut at = 0;
+    while at < events.len() {
+        let start = events[at];
+        let mut end = start;
+        at += 1;
+        while at < events.len()
+            && frames[events[at]]
+                .host_ns
+                .saturating_sub(frames[end].host_ns)
+                <= 250_000_000
+        {
+            end = events[at];
+            at += 1;
+        }
+        writeln!(out, "Underrun cluster frames {start}..{end} (250 ms gap):")?;
+        for (i, frame) in frames
+            .iter()
+            .enumerate()
+            .take(end + 1)
+            .skip(start.saturating_sub(3))
+        {
+            writeln!(out, "frame {i}: {}", serde_json::to_string(frame)?)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_channel_never_blocks_and_counts_loss() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let sink = Sink {
+            tx,
+            shared: Arc::new(Shared {
+                enabled: AtomicBool::new(true),
+                dropped: AtomicU64::new(0),
+                sending: AtomicUsize::new(0),
+                started: Instant::now(),
+                limit: LIMIT,
+            }),
+        };
+        sink.push(Row::Frame(Frame::default()));
+        sink.push(Row::Frame(Frame::default()));
+        assert_eq!(sink.shared.dropped.load(Relaxed), 1);
+        assert!(matches!(rx.try_recv().unwrap(), Row::Frame(_)));
+        sink.shared.enabled.store(false, SeqCst);
+        sink.push(Row::Frame(Frame::default()));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn limit_disables_producer_without_gui_polling() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let sink = Sink {
+            tx,
+            shared: Arc::new(Shared {
+                enabled: AtomicBool::new(true),
+                dropped: AtomicU64::new(0),
+                sending: AtomicUsize::new(0),
+                started: Instant::now(),
+                limit: Duration::ZERO,
+            }),
+        };
+        assert!(!sink.active());
+        sink.push(Row::Frame(Frame::default()));
+        assert!(rx.try_recv().is_err());
+    }
+}

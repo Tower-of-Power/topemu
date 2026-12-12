@@ -1,0 +1,665 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Demand-only cartridge interpreter.
+//! The board owns the continuation alongside the two independent clocks.
+#![allow(clippy::cast_possible_truncation)]
+use super::{Action, CycleKind, Operand, Sh7604, Size, cache};
+use crate::decode::{decode, system_transfer};
+use crate::isa::{Load, branch, register_only, store};
+use top_state::{pod_enum, pod_struct};
+
+const TICK: u64 = top_time::SH2_TICKS as u64;
+
+/// Admission is separate from the effect. In particular a retry never
+/// samples a word, and a paid word is never admitted a second time.
+pub enum Admission {
+    Word(u8),
+    RetryMd,
+    RetryBoth,
+    PaletteEntry,
+    Denied,
+}
+
+pub trait PlayPort {
+    const OBSERVED: bool;
+    fn instruction(&mut self, pc: u32, at: u64);
+    fn retired(&mut self, at: u64);
+    fn interrupt(&mut self, at: u64) -> u8;
+    fn acknowledge_reset(&mut self);
+    fn requests(&self) -> [bool; 2];
+    fn release_pwm(&mut self);
+    fn admit(&mut self, op: Operand, at: u64, entered: bool, retry: bool, dma: bool) -> Admission;
+    fn external_fill_tail(&self, _address: u32) -> u8 {
+        12
+    }
+    fn effect(&mut self, op: Operand, at: u64, dma: bool) -> u32;
+    fn sdram(&mut self, op: Operand) -> u32;
+    fn capture(&self, base: u32) -> [u32; 4];
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    ResetPc,
+    ResetSp,
+    Issue,
+    Fetch,
+    Execute,
+    PushSr,
+    PushPc,
+    Vector,
+    Dma,
+    Read,
+    Write,
+    Memory,
+    Boot,
+}
+pod_enum!(Phase:u8{ResetPc=0,ResetSp=1,Issue=2,Fetch=3,Execute=4,PushSr=5,PushPc=6,Vector=7,Dma=8,Read=9,Write=10,Memory=11,Boot=12});
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Beat {
+    #[default]
+    Start,
+    Admit,
+    Palette,
+    Effect,
+    Filled,
+    Waiting,
+}
+pod_enum!(Beat:u8{Start=0,Admit=1,Palette=2,Effect=3,Filled=4,Waiting=5});
+
+#[derive(Clone, Copy, Default)]
+pub struct PlayState {
+    phase: Phase,
+    resume: Phase,
+    beat: Beat,
+    op: Option<Operand>,
+    value: u32,
+    index: u8,
+    fill: Option<u8>,
+    line: [u32; 4],
+    owed: u8,
+    peer: u8,
+    // Keep the 50-clock phase across cuts and forced syncs. At an SH
+    // endpoint the MD already waits at the outer target, so expiry can
+    // only reload the counter. Only the peer can need a handoff here.
+    md: u8,
+    dma: u8,
+    unit: u8,
+    irq: bool,
+    held: bool,
+    // Next internal source after a suspended interrupt frame. Zero for external entry.
+    service: u8,
+}
+pod_struct!(PlayState {
+    1=>phase:Phase,2=>resume:Phase,3=>beat:Beat,4=>op:Option<Operand>,5=>value:u32,
+    6=>index:u8,7=>fill:Option<u8>,8=>line:[u32;4],9=>owed:u8,10=>peer:u8,11=>md:u8,
+    12=>dma:u8,13=>unit:u8,14=>irq:bool,15=>held:bool,16=>service:u8,
+});
+
+impl PlayState {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.service <= 4
+            && self.peer <= 10
+            && self.md <= 50
+            && self.owed <= 12
+            && self.dma <= 2
+            && self.unit < 8
+            && self.fill.is_none_or(|way| way < 4)
+            && self.index <= 8
+            && (self.fill.is_some() || self.index == 0 || self.split_word())
+            && (self.phase != Phase::Memory
+                || matches!(
+                    self.resume,
+                    Phase::Execute
+                        | Phase::Read
+                        | Phase::Write
+                        | Phase::ResetSp
+                        | Phase::Boot
+                        | Phase::PushPc
+                        | Phase::Vector
+                        | Phase::Issue
+                ))
+            && (self.phase == Phase::Memory || self.beat == Beat::Start)
+            && (self.phase == Phase::Memory) == self.op.is_some()
+            && self.resume != Phase::Memory
+            && (self.beat != Beat::Filled || self.fill.is_some())
+            && (self.index < 8 || self.beat == Beat::Filled)
+            && (!matches!(self.phase, Phase::Read | Phase::Write) || self.dma < 2)
+    }
+    #[must_use]
+    pub fn offer_at_cut(&self) -> bool {
+        self.owed != 0 && self.owed >= self.peer
+    }
+    #[must_use]
+    pub fn split_word(&self) -> bool {
+        self.op.is_some_and(|op| op.size == Size::Long) && self.index == 1
+    }
+    fn begin(&mut self, op: Operand, resume: Phase) {
+        self.op = Some(op);
+        self.phase = Phase::Memory;
+        self.resume = resume;
+        self.beat = Beat::Start;
+        self.value = 0;
+        self.index = 0;
+        self.fill = None;
+    }
+}
+
+fn read(address: u32, size: Size) -> Operand {
+    Operand {
+        address,
+        size,
+        kind: CycleKind::Read,
+        data: 0,
+    }
+}
+
+impl Sh7604 {
+    // Paid clocks can cross a public cut. Deliver the entire step once,
+    // before sampling its effect. No periodic offer inside a multi-clock step.
+    #[inline]
+    fn play_charge(&mut self, p: &mut PlayState, n: u8, until: u64) -> bool {
+        self.s.now += u64::from(n) * TICK;
+        if self.s.now >= until {
+            p.owed = n;
+            return true;
+        }
+        self.endpoint(p, n)
+    }
+    #[inline]
+    fn endpoint(&mut self, p: &mut PlayState, n: u8) -> bool {
+        self.s.peripherals.play_step(n);
+        let offer = p.peer <= n;
+        p.peer = if offer { 10 } else { p.peer - n };
+        p.md = if p.md <= n { 50 } else { p.md - n };
+        offer
+    }
+
+    fn play_exception(&mut self, p: &mut PlayState, level: u8, vector: u8, pc: u32) {
+        let s = &mut self.s;
+        s.stack_sr = s.regs.sr;
+        s.stack_pc = pc;
+        s.slot = None;
+        s.vector = vector;
+        if level != 0 {
+            s.regs.sr = (s.regs.sr & !0xf0) | (u32::from(level) << 4);
+            s.last_interrupt = Some(s.now);
+        }
+        p.phase = Phase::PushSr;
+    }
+
+    /// Returns at a peer offer or the enclosing exclusive cut.
+    #[allow(clippy::too_many_lines)]
+    #[inline(never)]
+    pub fn play_turn<P: PlayPort>(
+        &mut self,
+        p: &mut PlayState,
+        port: &mut P,
+        start: u64,
+        until: u64,
+        released: bool,
+    ) -> u64 {
+        if !released {
+            if !p.held {
+                self.reset(false);
+                self.s.peripherals.dma = crate::dma::Dma::POWER;
+                *p = PlayState {
+                    held: true,
+                    ..PlayState::default()
+                };
+            }
+            self.s.now = until.div_ceil(TICK) * TICK;
+            return until;
+        }
+        p.held = false;
+        if self.s.now >= until {
+            return until;
+        }
+        if p.owed != 0 {
+            let n = core::mem::take(&mut p.owed);
+            if self.endpoint(p, n) && self.s.now > start {
+                return self.s.now;
+            }
+        }
+        loop {
+            let s = &mut self.s;
+            match p.phase {
+                Phase::Issue | Phase::Fetch | Phase::Execute => {
+                    // Stay in one dispatch for a resident instruction. A
+                    // suspended fetch or operand rejoins at its unpaid phase.
+                    if p.phase == Phase::Issue {
+                        let level = port.interrupt(s.now);
+                        p.irq = level != 0;
+                        if level != 0
+                            && s.slot.is_none()
+                            && !s.irq_defer
+                            && (level == 14 || level > ((s.regs.sr >> 4) & 15) as u8)
+                        {
+                            if level == 14 {
+                                port.acknowledge_reset();
+                            }
+                            self.play_exception(p, level, 64 + level / 2, self.s.regs.pc);
+
+                            continue;
+                        }
+                        p.phase = Phase::Fetch;
+                        if self.play_charge(p, 1, until) {
+                            break;
+                        }
+                    }
+                    let s = &mut self.s;
+                    if p.phase == Phase::Fetch {
+                        let pc = s.regs.pc;
+                        if P::OBSERVED {
+                            port.instruction(pc, s.now);
+                        }
+                        s.operand = 0;
+                        if pc >> 29 == 0
+                            && s.cache.ccr & 1 != 0
+                            && let Some(way) = s.cache.play_hit(pc)
+                        {
+                            s.word =
+                                cache::get(&self.data, cache::index(way, pc), Size::Word) as u16;
+                            p.phase = Phase::Execute;
+                        } else {
+                            p.begin(
+                                Operand {
+                                    kind: CycleKind::Fetch,
+                                    ..read(pc, Size::Word)
+                                },
+                                Phase::Execute,
+                            );
+                            continue;
+                        }
+                    }
+                    let op = decode(s.word);
+                    let pc = s.regs.pc;
+                    if register_only(op) {
+                        s.regs.register_effect(op, s.word);
+                        s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
+                    } else if s.slot.is_none() && branch(op) {
+                        (s.regs.pc, s.slot, _) = s.regs.branch_flow(op, s.word, false);
+                    } else if let Some(load) = Load::decode(op) {
+                        let value = if s.operand == 0 {
+                            let base = s.slot.map_or(pc.wrapping_add(4), |v| v.wrapping_add(2));
+                            let operand = load.address(&s.regs, s.word, base);
+                            load.postincrement(&mut s.regs, s.word, operand.address);
+                            let addr = operand.address;
+                            if addr >> 29 == 0
+                                && s.cache.ccr & 1 != 0
+                                && let Some(way) = s.cache.play_hit(addr)
+                            {
+                                cache::get(&self.data, cache::index(way, addr), operand.size)
+                            } else {
+                                p.begin(operand, Phase::Execute);
+                                continue;
+                            }
+                        } else {
+                            s.values[0]
+                        };
+                        load.writeback(&mut s.regs, s.word, value);
+                        s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
+                    } else if store(op) {
+                        if s.operand == 0 {
+                            p.begin(s.regs.store_operand(op, s.word), Phase::Execute);
+                            continue;
+                        }
+                        s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
+                    } else {
+                        match s.regs.execute_decoded(
+                            op,
+                            s.word,
+                            s.slot,
+                            s.operand,
+                            s.values,
+                            self.config.isa,
+                        ) {
+                            Action::Access(operand) => {
+                                p.begin(operand, Phase::Execute);
+                                continue;
+                            }
+                            Action::Retire { slot_target, .. } => s.slot = slot_target,
+                            Action::Exception { vector, saved_pc } => {
+                                self.play_exception(p, 0, vector, saved_pc);
+                                continue;
+                            }
+                            Action::Sleep => {
+                                if !p.irq {
+                                    s.regs.pc = pc;
+                                }
+                                s.slot = None;
+                            }
+                        }
+                    }
+                    s.irq_defer = system_transfer(op);
+                    s.retired = s.retired.wrapping_add(1);
+                    if P::OBSERVED {
+                        port.retired(s.now);
+                    }
+                    if !s.peripherals.dma.play_enabled() && !s.peripherals.play_interrupts_enabled()
+                    {
+                        port.release_pwm();
+                        p.phase = Phase::Issue;
+                        continue;
+                    }
+                    p.dma = 0;
+                    p.phase = Phase::Dma;
+                    if s.slot.is_none() {
+                        self.play_service(p);
+                    }
+                }
+                Phase::Dma => {
+                    if s.peripherals.dma.play_enabled()
+                        && let Some(i) = s.peripherals.dma.play_select(p.dma, port.requests())
+                    {
+                        p.dma = i;
+                        p.unit = 0;
+                        p.phase = Phase::Read;
+                    } else {
+                        port.release_pwm();
+                        p.phase = Phase::Issue;
+                    }
+                }
+                Phase::Read | Phase::Write => {
+                    let op = s.peripherals.dma.play_operand(p.dma, p.unit, p.value);
+                    p.begin(
+                        op,
+                        if p.phase == Phase::Read {
+                            Phase::Write
+                        } else {
+                            Phase::Read
+                        },
+                    );
+                }
+                Phase::ResetPc => p.begin(read(0, Size::Long), Phase::ResetSp),
+                Phase::ResetSp => p.begin(read(4, Size::Long), Phase::Boot),
+                Phase::Boot => unreachable!(),
+                Phase::PushSr | Phase::PushPc => {
+                    let sr = p.phase == Phase::PushSr;
+                    s.regs.r[15] = s.regs.r[15].wrapping_sub(4);
+                    p.begin(
+                        Operand {
+                            address: s.regs.r[15],
+                            size: Size::Long,
+                            kind: CycleKind::Write,
+                            data: if sr { s.stack_sr } else { s.stack_pc },
+                        },
+                        if sr { Phase::PushPc } else { Phase::Vector },
+                    );
+                }
+                Phase::Vector => p.begin(
+                    read(s.regs.vbr.wrapping_add(4 * u32::from(s.vector)), Size::Long),
+                    Phase::Issue,
+                ),
+                Phase::Memory => {
+                    if self.play_memory(p, port, until) && (self.s.now > start || p.owed != 0) {
+                        break;
+                    }
+                }
+            }
+        }
+        self.s.now.min(until)
+    }
+}
+
+impl Sh7604 {
+    // Each accepted source raises the mask before the next source is
+    // tested. Completing a frame resumes this scan, then the one DMAC pass.
+    #[inline]
+    fn play_service(&mut self, p: &mut PlayState) {
+        let mask = (self.s.regs.sr >> 4) as u8 & 15;
+        if let Some((level, vector, next)) = self.s.peripherals.play_irq(mask, p.service) {
+            p.service = next;
+            self.play_exception(p, level, vector, self.s.regs.pc);
+        } else {
+            p.service = 0;
+            p.phase = Phase::Dma;
+        }
+    }
+
+    fn finish_play_access(&mut self, p: &mut PlayState, value: u32) {
+        let s = &mut self.s;
+        let op = p.op.take().expect("active access");
+        p.phase = p.resume;
+        p.index = 0;
+        p.fill = None;
+        p.beat = Beat::Start;
+        match p.phase {
+            Phase::Execute if op.kind == CycleKind::Fetch => s.word = value as u16,
+            Phase::Execute => {
+                s.values[usize::from(s.operand)] = value;
+                s.operand += 1;
+            }
+            Phase::Read | Phase::Write => {
+                p.value = value;
+                p.unit += 1;
+                if s.peripherals.dma.play_complete(p.dma, p.unit) {
+                    p.dma += 1;
+                    p.unit = 0;
+                    p.phase = Phase::Dma;
+                }
+            }
+            Phase::ResetSp => s.regs.pc = value,
+            Phase::Boot => {
+                s.regs.r[15] = value;
+                p.phase = Phase::Issue;
+            }
+            Phase::Issue => {
+                s.regs.pc = value;
+                if p.service != 0 {
+                    self.play_service(p);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn play_memory(&mut self, p: &mut PlayState, port: &mut impl PlayPort, until: u64) -> bool {
+        let op = p.op.expect("active access");
+        let addr = op.address;
+        let write = op.kind.is_write();
+        let dma = matches!(p.resume, Phase::Read | Phase::Write);
+        let physical = addr & 0x1fff_ffff & !(op.size as u32 - 1);
+        if p.beat == Beat::Start {
+            let c = &mut self.s.cache;
+            let value = if dma {
+                None
+            } else {
+                match addr >> 29 {
+                    0 if c.ccr & 1 != 0 && op.kind != CycleKind::RmwRead => {
+                        if let Some(way) = c.play_hit(addr) {
+                            let index = cache::index(way, addr);
+                            if write {
+                                cache::put(
+                                    &mut self.dirty_code,
+                                    &mut self.data,
+                                    index,
+                                    op.size,
+                                    op.data,
+                                );
+                                None
+                            } else {
+                                Some(cache::get(&self.data, index, op.size))
+                            }
+                        } else {
+                            if !write && c.ccr & if addr == self.s.regs.pc { 2 } else { 4 } == 0 {
+                                p.fill = Some(c.play_victim(addr) as u8);
+                            }
+                            None
+                        }
+                    }
+                    2 => {
+                        if write {
+                            c.purge(addr, false);
+                        }
+                        Some(0)
+                    }
+                    3 => Some(c.play_array(addr, write.then_some(op.data))),
+                    6 => {
+                        let index = addr as usize & 4095;
+                        if write {
+                            cache::put(
+                                &mut self.dirty_code,
+                                &mut self.data,
+                                index,
+                                op.size,
+                                op.data,
+                            );
+                        }
+                        Some(cache::get(&self.data, index, op.size))
+                    }
+                    7 if addr == 0xffff_fe92 => {
+                        if write {
+                            c.play_configure(op.data as u8);
+                        }
+                        Some(u32::from(c.ccr))
+                    }
+                    7 => Some(self.s.peripherals.play_access(addr, write, op.data)),
+                    4 | 5 => Some(0),
+                    _ => None,
+                }
+            };
+            if let Some(value) = value {
+                self.finish_play_access(p, value);
+                return false;
+            }
+            if physical.wrapping_sub(0x0600_0000) <= 0x4_0000 - op.size as u32 {
+                if p.fill.is_some() {
+                    p.line = port.capture(physical & !15);
+                    p.beat = Beat::Filled;
+                    return self.play_charge(p, 12, until);
+                }
+                let value = port.sdram(Operand {
+                    address: physical,
+                    ..op
+                });
+                self.finish_play_access(p, value);
+                return false;
+            }
+            p.beat = Beat::Admit;
+        }
+        if p.beat == Beat::Filled {
+            let way = usize::from(p.fill.expect("victim"));
+            let base = cache::index(way, addr & !15);
+            for (i, v) in p.line.into_iter().enumerate() {
+                cache::put(
+                    &mut self.dirty_code,
+                    &mut self.data,
+                    base + 4 * i,
+                    Size::Long,
+                    v,
+                );
+            }
+            self.s.cache.play_fill(addr, way);
+            let value = cache::get(&self.data, cache::index(way, addr), op.size);
+            self.finish_play_access(p, value);
+            return false;
+        }
+        let offset = u32::from(p.index) * 2;
+        let word = if p.fill.is_some() {
+            read((physical & !15) + offset, Size::Word)
+        } else if op.size == Size::Long {
+            Operand {
+                address: physical + offset,
+                size: Size::Word,
+                data: if p.index == 0 {
+                    op.data >> 16
+                } else {
+                    op.data & 65535
+                },
+                ..op
+            }
+        } else {
+            Operand {
+                address: physical,
+                ..op
+            }
+        };
+        let comm = !dma && (0x4020..=0x402f).contains(&word.address);
+        let mut denied = false;
+        if p.beat != Beat::Effect {
+            match port.admit(
+                word,
+                self.s.now,
+                matches!(p.beat, Beat::Palette | Beat::Waiting),
+                p.beat == Beat::Waiting,
+                dma,
+            ) {
+                Admission::RetryBoth => {
+                    p.beat = Beat::Waiting;
+                    p.peer = 0;
+                    p.md = 0;
+                    return self.play_charge(p, 1, until);
+                }
+                Admission::RetryMd => {
+                    p.md = 0;
+                    return self.play_charge(p, 1, until);
+                }
+                Admission::PaletteEntry => {
+                    p.beat = Beat::Palette;
+                    return self.play_charge(p, 1, until);
+                }
+                Admission::Word(n) => {
+                    p.beat = Beat::Effect;
+                    if comm && write {
+                        p.peer = 0;
+                        p.md = 0;
+                    }
+                    if n != 0 {
+                        return self.play_charge(p, n, until);
+                    }
+                }
+                Admission::Denied => denied = true,
+            }
+        }
+        let v = if denied {
+            0
+        } else {
+            port.effect(word, self.s.now, dma)
+        };
+        if p.fill.is_some() {
+            let lane = &mut p.line[usize::from(p.index / 2)];
+            *lane = (*lane << 16) | (v & 65535);
+        } else {
+            p.value = (p.value << 16) | v;
+        }
+        p.index += 1;
+        p.beat = Beat::Admit;
+        if p.fill.is_some() && p.index == 8 {
+            p.beat = Beat::Filled;
+            let tail = port.external_fill_tail(word.address);
+            return tail != 0 && self.play_charge(p, tail, until);
+        }
+        if p.fill.is_none() && (op.size != Size::Long || p.index == 2) {
+            self.finish_play_access(p, p.value);
+        }
+        if comm && !write {
+            p.peer = 10;
+            p.md = 50;
+            return true;
+        }
+        false
+    }
+}
+
+impl PlayState {
+    #[must_use]
+    pub fn matches_cpu(&self, cpu: &super::Scalars, cut: u64) -> bool {
+        self.valid()
+            && cpu.now >= cut
+            && cpu.now <= cut.saturating_add(12 * TICK)
+            && cpu.now % TICK == 0
+            && (self.owed != 0 || cpu.now < cut.saturating_add(TICK))
+            && (self.phase != Phase::Memory || self.resume != Phase::Execute || cpu.operand < 2)
+            && (!matches!(self.resume, Phase::Read | Phase::Write)
+                || self.phase != Phase::Memory
+                || self.dma < 2)
+            && self.phase != Phase::Boot
+    }
+}
+
+#[cfg(test)]
+#[path = "play_tests.rs"]
+mod tests;

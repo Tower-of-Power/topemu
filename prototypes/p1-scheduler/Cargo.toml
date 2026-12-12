@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "p1-scheduler"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+publish = false
+description = "Throwaway P1 scheduler prototype for ADR-0002. Not an emulator and not a hardware model."
+
+# Own workspace so this crate never joins a future root workspace.
+[workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[[bin]]
+name = "p1-bench"
+path = "src/bin/p1-bench.rs"

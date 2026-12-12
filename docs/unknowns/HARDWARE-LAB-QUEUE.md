@@ -1,0 +1,259 @@
+# Hardware lab queue
+
+Measurements that need a real console (or a logic analyser / pin fixture on real hardware),
+grouped by system. Each item links its unknowns file, which holds the full question, citations
+and test design. Preferred instrument is the ROADMAP E1.7 self-measuring ROM (results in save
+RAM; Mega CD backup RAM on `mcd`/`32xcd`) so homebrew owners can return `hw-measured` data
+without a lab visit. Corpus media is referenced by hash only; no ROM/BIOS/disc image is stored here.
+
+Excluded on purpose (settle by document/dump, no console measurement scheduled):
+- [U-0038 BCR/WCR/MCR values written by the 32X boot ROM](U-0038-sh2-bootrom-bsc-programming.md) — all 32X wait costs inherit from it.
+- [U-0047 Whether SH7095 and SH7604 differ in any programmer-visible way](U-0047-sh2-7095-vs-7604-stepping.md) — one architecture is assumed throughout.
+- [U-0060 Undiagnosed divergence: Golden Axe III [MD-007]](U-0060-unclassified-md-007.md) — single title, no subsystem hypothesis yet.
+- [U-0061 Undiagnosed divergence: Lotus Turbo Challenge [MD-072]](U-0061-unclassified-md-072.md) — single title, no subsystem hypothesis yet.
+- [U-0063 Undiagnosed divergence: Judge Dredd [MD-098]](U-0063-unclassified-md-098.md) — single title, no subsystem hypothesis yet.
+- [U-0064 Undiagnosed divergence: Dragon Ball: Final Bout (unlicensed) [MD-099]](U-0064-unclassified-md-099.md) — single title, no subsystem hypothesis yet.
+- [U-0065 Undiagnosed divergence: Mortal Kombat Arcade Edition [MD-100]](U-0065-unclassified-md-100.md) — console-verified divergence, subsystem unknown.
+- [U-0066 Undiagnosed divergence: Road Rash 3 [MD-115]](U-0066-unclassified-md-115.md) — single title, no subsystem hypothesis yet.
+- [U-0067 Undiagnosed divergence: Decap Attack [MD-116]](U-0067-unclassified-md-116.md) — single title, no subsystem hypothesis yet.
+- [U-0068 Undiagnosed divergence: Radical Rex (Mega CD, ares build) [CD-003]](U-0068-unclassified-cd-003.md) — single title, no subsystem hypothesis yet.
+- [U-0069 Undiagnosed divergence: Chuck Rock (Mega CD) [CD-009]](U-0069-unclassified-cd-009.md) — single title, no subsystem hypothesis yet.
+- [U-0070 Undiagnosed divergence: Mortal Kombat (Sega CD) [CD-010]](U-0070-unclassified-cd-010.md) — single title, no subsystem hypothesis yet.
+- [U-0071 Undiagnosed divergence: Popful Mail (US, Mega CD) [CD-014]](U-0071-unclassified-cd-014.md) — single title, no subsystem hypothesis yet.
+- [U-0072 Undiagnosed divergence: After Armageddon Gaiden [CD-015]](U-0072-unclassified-cd-015.md) — single title, no subsystem hypothesis yet.
+- [U-0073 Undiagnosed divergence: Sonic CD 0.02 prototype [CD-036]](U-0073-unclassified-cd-036.md) — single title, no subsystem hypothesis yet.
+- [U-0076 Undiagnosed divergence: Ecco the Dolphin CinePak demo (32X) [32X-037]](U-0076-unclassified-x32-037.md) — single title, no subsystem hypothesis yet.
+- [U-0077 Undiagnosed divergence: Kolibri (32X) [32X-042]](U-0077-unclassified-x32-042.md) — single title, no subsystem hypothesis yet.
+- [U-0078 Undiagnosed divergence: FIFA Soccer 96 (32X) [32X-043]](U-0078-unclassified-x32-043.md) — single title, no subsystem hypothesis yet.
+- [U-0079 Undiagnosed divergence: Virtua Fighter (32X) [32X-045]](U-0079-unclassified-x32-045.md) — single title, no subsystem hypothesis yet.
+- [U-0080 Undiagnosed divergence: T-MEK (32X) [32X-057]](U-0080-unclassified-x32-057.md) — single title, no subsystem hypothesis yet.
+- [U-0081 Undiagnosed divergence: Fahrenheit (32X CD) [32XCD-009]](U-0081-unclassified-x32cd-009.md) — single title, no subsystem hypothesis yet.
+- [U-0106 Video DAC output levels and shadow/highlight gain](U-0106-md-vdp-shadow-highlight-gain.md) — `TmEE`'s 17-tap mV table and Plutiedev's ramp are archived in `docs/specs/md/vdp.md` (2026-12-04, `hw-measured`, coarse independent cross-check at 0.1 V; Q46 / M-F1 unblocked). Fine-resolution scope cross-check across R/G/B on an identified MD1 and integrated ASIC (recording board VA, die rev, probe node and load, loaded and unloaded) batches with [U-0334](U-0334-x32-mux-colour-levels.md) and [U-0004](U-0004-md-integrated-asic-revision-differences.md). Save RAM cannot see the DAC.
+- [U-0122 Tick grid versus ÷7 and ÷15 half-periods](U-0122-all-tick-half-period-div7-div15.md) — close it from each CPU spec's sample offsets. A logic analyser only if a spec needs a point the tick cannot represent.
+
+## Mega Drive (`md`)
+
+- [U-0001 — VDP status transitions with display disabled](U-0001-md-vdp-display-disabled-status.md) (MD VDP status; impact high — boot-critical poll loops on MD and 32X)
+- [U-0002 — Complete VDP access-slot schedule for every mode and edge case](U-0002-md-vdp-slot-schedule-all-modes.md) (MD VDP slots; impact high — every mid-line raster effect depends on it)
+- [U-0003 — VDP debug register $C0001C behaviour on every VDP revision](U-0003-md-vdp-debug-register-per-revision.md) (MD VDP debug register; impact medium — Overdrive 2-class effects fail per-revision)
+- [U-0004 — Behavioural differences between integrated MD ASICs](U-0004-md-integrated-asic-revision-differences.md) (MD ASIC revisions; impact high — homebrew must run on every board revision)
+- [U-0005 — Exact bus-arbiter waits: Z80 bank access, refresh stealing, VDP DMA interplay](U-0005-md-bus-arbiter-waits-refresh-dma.md) (MD bus arbiter; impact high — all 68K/Z80/VDP timing derives from it)
+- [U-0006 — Z80 banked 68K access while VDP DMA holds the bus](U-0006-md-z80-banked-access-during-vdp-dma.md) (Z80 / VDP DMA; impact medium — sound drivers racing DMA are a homebrew staple)
+- [U-0007 — Analog audio path per board: filters, mix ratios, output stages](U-0007-md-analog-audio-per-board.md) (Board audio path; impact high — VISION requires selectable per-board audio)
+- [U-0008 — YM2612 vs YM3438 digital-domain differences as prose](U-0008-md-ym2612-vs-ym3438-digital-differences.md) (YM2612 / YM3438; impact medium — chip-variant selection must be more than a filter)
+- [U-0009 — Register-level FM/PSG timing truth beyond linear response](U-0009-md-fm-psg-register-timing-truth.md) (YM2612 / PSG registers; impact medium — MDFourier only proves linear response)
+- [U-0010 — Power-on contents of RAM, VSRAM, HSCROLL and sprite table](U-0010-md-power-on-undefined-state.md) (Power-on state; impact high — uninitialised reads are a top homebrew bug class)
+- [U-0011 — TMSS behaviour per revision, including the 315-5402 question](U-0011-md-tmss-per-revision-lockout.md) (TMSS; impact medium — boot path differs per board)
+- [U-0012 — Revision fingerprint behaviours: TAS, VSRAM size, Z80 open bus, VRAM mapping](U-0012-md-board-revision-fingerprint-behaviours.md) (Board revision behaviours; impact medium — one ROM should fingerprint the revision)
+- [U-0013 — Peripheral protocol timing tolerances (pads, multitaps, mouse)](U-0013-md-peripheral-protocol-timing.md) (Controller peripherals; impact high — homebrew input code breaks emulators here)
+- [U-0014 — Menacer / Justifier H/V latch timing and position readback](U-0014-md-light-gun-latch-timing.md) (Light guns; impact medium — latch timing unmeasured; capture Justifier vectors V3, V7 and V11 on an original gun)
+- [U-0015 — Whether MD timing behaviour scales identically at PAL and NTSC rates](U-0015-md-pal-ntsc-timing-equivalence.md) (Region timing; impact medium — PAL-only timing sensitivity is proven)
+- [U-0016 — SVP halt register $A15006 semantics](U-0016-md-svp-halt-register-a15006.md) (SVP (SSP1601); impact medium — SVP is in M2 scope (official library))
+- [U-0190 — SSP1601 ISA edge cases](U-0190-md-svp-isa-edge-cases.md) (SVP (SSP1601 core); impact medium — single-instruction probe runner on an SVP cartridge, needs SVP hardware)
+- [U-0191 — SSP1601 flag and condition truth tables](U-0191-md-svp-flag-condition-truth-tables.md) (SVP (SSP1601 core); impact medium — shares the U-0190 probe runner; read back AH and AL)
+- [U-0192 — SVP external-port pin matrix and PM cursor rules](U-0192-md-svp-ext-port-matrix-pm-cursor.md) (SVP gate array; impact medium — ST5/ST6 × EXT0–3 × direction matrix, PMC sequences)
+- [U-0193 — SVP host decode, byte lanes, cell windows and mailbox](U-0193-md-svp-host-decode-mailbox.md) (SVP gate array, 68000 side; impact medium — logic analyser on /AS, /LWR, /UWR, /DTACK, A1–A23, D0–D15)
+- [U-0194 — SVP clock ratio, phase and shared-memory arbitration](U-0194-md-svp-clock-shared-access.md) (SVP clocking; impact low/medium — VCLK, SVP clock node, ROM/DRAM strobes, PAL and NTSC)
+- [U-0195 — SVP VDP-DMA source pipeline](U-0195-md-svp-dma-source-pipeline.md) (SVP DMA source; impact medium — unique-word sources, VRAM sentinels, beat capture)
+- [U-0196 — SVP reset state, interrupts and $A15008](U-0196-md-svp-reset-interrupts.md) (SVP reset/interrupts; impact low/medium — distinct IRAM handlers, INT/SS pin capture, cold vs warm reset)
+- [U-0017 — Real logic of unlicensed cartridge protection and mapper devices](U-0017-md-unlicensed-protection-hardware-truth.md) (Cartridge protection devices; impact medium — emulator responses are modelled stand-ins)
+- [U-0018 — Generic rules for large-ROM banking and save-device fallback detection](U-0018-md-large-rom-banking-save-fallback.md) (Cartridge mappers / save; impact medium — no artificial ROM size limit is a VISION requirement)
+- [U-0062 — Undiagnosed divergence: Shadow of the Beast [MD-097]](U-0062-unclassified-md-097.md) (Unclassified (known-bugs MD-097); impact medium — console-verified divergence, subsystem unknown)
+- [U-0085 — Autovectored /VPA IACK length](U-0085-md-68k-vpa-iack-eclock-bounds.md) (MC68000 E-clock / IACK; impact high — also run on the Mega CD sub-CPU)
+- [U-0086 — RESET instruction peripheral effect on MD1](U-0086-md-68k-reset-instruction-peripherals.md) (MC68000 RESET; impact medium — MD1 VA0/VA3/VA6 and one MD2)
+- [U-0087 — /AS during an address error](U-0087-md-68k-as-during-address-error.md) (MC68000 pins; impact low — logic analyser on NMOS and CMOS, not a cartridge ROM)
+- [U-0088 — Address-error fault frame contents](U-0088-md-68k-address-error-fault-state.md) (MC68000 address error; impact medium — save-RAM dump from the handler; corpus diff first)
+- [U-0089 — Status-refill queue word](U-0089-md-68k-status-refill-queue-word.md) (MC68000 prefetch; impact medium — self-modifying ROM after the Moira/MAME diff)
+- [U-0090 — MOVEM.L extra read](U-0090-md-68k-movem-l-extra-read.md) (MC68000 MOVEM; impact medium — also the Mega CD sub-CPU)
+- [U-0091 — Group-1 sample edges](U-0091-md-68k-group1-sample-edges.md) (MC68000 interrupts; impact medium — H-int during multiply/shift. The /BERR half is not a stock Mega Drive)
+- [U-0092 — Address-error clock boundary](U-0092-md-68k-address-error-clock-boundary.md) (MC68000 address error; impact medium — 54 versus the manual's 50)
+- [U-0093 — Predecrement commit on a fault](U-0093-md-68k-predecrement-commit-on-fault.md) (MC68000 predecrement; impact medium — same handler ROM as U-0088, mode 100 only)
+- [U-0094 — Z80 die inside later ASICs and unlisted MD2 alternates](U-0094-md-z80-silicon-variant-per-board.md) (Z80 silicon; impact medium — package photo of FJ3002 / FQ8007 and of the printed `Z08400044PSC` digit; open the MD2 service manual before treating TMPZ84C00 or μPD9033 as fitted; flag probes only on a board whose part is not a Z08400 or Z84C00)
+- [U-0095 — Z80 open-bus byte](U-0095-md-z80-open-bus-exact-byte.md) (Z80 open bus; impact medium — test E-7, per board)
+- [U-0096 — VDP register masking the Z80 interrupt](U-0096-md-z80-int-masked-by-vdp.md) (Z80 interrupt; impact low — E-3 with register 1 toggled)
+- [U-0097 — BUSREQ misuse on hardware](U-0097-md-busreq-misuse-on-hardware.md) (Z80 bus request; impact low — abuse ROM; do not emulate corruption from the bulletin text)
+- [U-0098 — Z80 power-on registers beyond AF/SP](U-0098-md-z80-power-on-registers.md) (Z80 power-on; impact low — socketed-CPU fixture, not a cartridge ROM)
+- [U-0099 — Z80 VINT pulse length](U-0099-md-z80-vint-pulse-duration.md) (Z80 interrupt; impact medium — E-3, ideally with a logic-analyser capture of the pin)
+- [U-0100 — NTSC V30 picture](U-0100-md-vdp-ntsc-v30-picture.md) (MD VDP; impact medium — HV-counter period in save RAM, picture and sync by capture)
+- [U-0101 — CRAM/VSRAM DMA-fill source](U-0101-md-vdp-cram-vsram-fill-source.md) (MD VDP DMA; impact medium — Nemesis FIFO ROM)
+- [U-0102 — FIFO pop delay and DMA preload](U-0102-md-vdp-fifo-and-dma-startup-delay.md) (MD VDP FIFO; impact high — same FIFO ROM)
+- [U-0103 — Level-4 acknowledge versus a pending vertical interrupt](U-0103-md-vdp-level4-ack-clears-vint.md) (MD VDP interrupts; impact medium)
+- [U-0104 — Register $17 bit 7 flag](U-0104-md-vdp-dma-source-high-flag.md) (MD VDP DMA; impact medium — heartbeat in save RAM; the sequence can crash the console)
+- [U-0105 — Illegal plane-size alias](U-0105-md-vdp-illegal-plane-size.md) (MD VDP planes; impact low)
+- [U-0107 — Register $00 bit 0 in Mode 5](U-0107-md-vdp-reg00-bit0-mode5.md) (MD VDP registers; impact low)
+- [U-0108 — Register $0C interlace code 10](U-0108-md-vdp-interlace-code-10.md) (MD VDP interlace; impact low — same step-count ROM as U-0115)
+- [U-0109 — Sprite cache, odd byte write, 64 KiB](U-0109-md-vdp-sprite-cache-odd-byte-64k.md) (MD VDP sprite cache; impact low)
+- [U-0110 — H32 sprite mask](U-0110-md-vdp-h32-sprite-mask.md) (MD VDP sprites; impact medium — Nemesis sprite ROM in H32)
+- [U-0111 — Read-code DMA and copy to CRAM/VSRAM](U-0111-md-vdp-dma-read-and-nontarget-copy.md) (MD VDP DMA; impact low — heartbeat; outcome is unstable in the notes)
+- [U-0112 — Control-write window during VRAM prefetch](U-0112-md-vdp-prefetch-control-and-window.md) (MD VDP command port; impact medium — Nemesis FIFO ROM)
+- [U-0113 — Column −1 VSRAM, early boards and H32](U-0113-md-vdp-column-minus-one-vsram.md) (MD VDP VSRAM; impact medium — per board, H40 and H32)
+- [U-0114 — Sixth refresh on an inactive line](U-0114-md-vdp-inactive-line-sixth-refresh.md) (MD VDP refresh; impact medium — display-off and deep vertical blank, separately)
+- [U-0300 — VRAM copy with CD4 clear](U-0300-md-vdp-copy-cd4-clear.md) (MD VDP DMA; impact medium — save-RAM sentinels around a `100001` copy, MD1 and a late ASIC)
+- [U-0301 — H32 mid-burst external slot](U-0301-md-vdp-h32-burst-external-slot.md) (MD VDP slots; impact medium — H32 CRAM-dot capture, X = 265 or 267)
+- [U-0302 — Phase-3 / line-buffer overlap](U-0302-md-vdp-phase3-linebuffer-overlap.md) (MD VDP sprites; impact low — die-model read first, then a capture with sprites at X = 300–319 on consecutive lines)
+- [U-0303 — Console confirmation of the VDP-Q die-model results](U-0303-md-vdp-die-model-console-confirmation.md) (MD VDP; impact medium — one self-measuring pass per row: first-blank-line FIFO sweep, window cases, sprite flips, interlace-2 Y, NTSC V30 sync scope)
+- [U-0304 — H32 picture position](U-0304-md-vdp-h32-picture-position.md) (MD VDP; impact medium — H32 capture against HSYNC with X = 0 / 255 markers, or a dot in the slot at `0x015`: 3 px (die) or 1 px (Exodus) before the picture)
+- [U-0115 — PAL interlace field length](U-0115-md-vdp-pal-interlace-field-length.md) (MD VDP vertical timing; impact medium — PAL console, mode 1 and mode 2)
+- [U-0116 — CD4 beyond destination select](U-0116-md-vdp-cd4-beyond-destination.md) (MD VDP command word; impact low — Nemesis FIFO ROM)
+- [U-0117 — Pixel-cap SOVR](U-0117-md-vdp-pixel-cap-sovr.md) (MD VDP sprites; impact low — Nemesis sprite ROM)
+- [U-0118 — Fast H32 line length](U-0118-md-vdp-fast-h32-line-length.md) (MD VDP horizontal timing; impact medium — $0C = $80, 2736 versus 2795)
+- [U-0119 — Horizontal-interrupt reload boundary](U-0119-md-vdp-hint-reload-boundary.md) (MD VDP horizontal interrupt; impact medium — sweep $0A)
+- [U-0125 — Z80 bank partial sequences](U-0125-md-z80-bank-partial-sequence.md) (Z80 bank register; impact medium — test E-1, 4 writes and 10 as well as 9)
+- [U-0128 — Sprite index of 80 or more](U-0128-md-vdp-sprite-index-beyond-79.md) (MD VDP sprites; impact low — repeatability check across power cycles)
+- [U-0129 — Phase-1 sprite scan start](U-0129-md-vdp-phase1-scan-start.md) (MD VDP sprites; impact medium — Nemesis sprite ROM rewrite in the scan hole)
+
+- [U-0130 — PSG reset latch and reset domains](U-0130-md-psg-reset-latch-and-coupling.md) (impact medium — capture reset nets, first data byte and initial sound)
+- [U-0131 — PSG-port reads and bus lockup](U-0131-md-psg-read-deadlock.md) (impact medium — capture completion and bus drive on each CPU)
+- [U-0132 — PSG live period compare and rate-3 phase](U-0132-md-psg-counter-compare-semantics.md) (impact medium — sweep mid-cycle periods, noise reset phase and rate-3 selection)
+- [U-0133 — PSG debug clock selection and volume override](U-0133-md-psg-test-register-clock-bit.md) (impact medium — measure clock-switch transients and selected DAC amplitude)
+- [U-0134 — Headphone, AV and speaker output calibration](U-0134-md-board-headphone-vs-av-gain.md) (impact medium — capture matched loaded AV, headphone and speaker outputs)
+- [U-0135 — Integrated PSG write timing and lane decode](U-0135-md-psg-write-stall-integrated.md) (impact medium — probe byte lanes, DTACK, arbiter waits and write-to-audio delay)
+- [U-0136 — Integrated PSG attenuation DAC transfer](U-0136-md-psg-dac-transfer.md) (impact medium — sweep DAC codes, loading and multi-channel summation)
+- [U-0290 — Discrete SN76489 vs SN76489A noise output stage and divider](U-0290-psg-sn76489-vs-sn76489a-noise-output-stage.md) (discrete parts on a bench clock, not a console; impact low — align noise output after `$E4` writes on an SN76489N and SN76489AN, time tones on any SN76489N)
+- [U-0140 — Undriven lane residue and decay](U-0140-md-lane-residue-decay.md) (MD open bus; impact medium — save-RAM words from a swept idle, expansion, denied Z80, I/O tail and VDP status, on a recorded VA5, VA6 and one TMSS board)
+- [U-0141 — Per-ASIC decode and /DTACK edge](U-0141-md-asic-decode-dtack-edges.md) (MD arbiter; impact medium — logic analyser on /AS, /UDS, /LDS and /DTACK across the I/O page, the TMSS page and one cart read; external watchdog required)
+- [U-0142 — Nomad, CDX and Teradrive bus edges](U-0142-md-nomad-cdx-teradrive-bus-edges.md) (compact and hybrid boards; impact medium — same cartridge on Nomad, CDX and a tower; Teradrive switch under a logic analyser)
+- [U-0150 — YM `/IC` width and first valid frame](U-0150-md-ym2612-external-reset-timing.md) (YM2612 reset; impact medium — one discrete YM2612 board and one FC1004 board, pulse width swept against status and pins)
+- [U-0151 — PCM aperture inside the channel-6 cell](U-0151-md-ym2612-pcm-aperture.md) (YM2612 PCM; impact medium — `$2A` and `$2B` swept separately against a pin capture)
+- [U-0152 — Load-edge CSM, Part II latch, TL injection](U-0152-md-ym2612-csm-and-part2-latch.md) (YM2612 CSM; impact medium — slow Timer A, manual-key overlap at `0x3FF`, TL with the manual key already high)
+- [U-0153 — Stock-board IRQ pin continuity](U-0153-md-ym2612-irq-pin-wiring.md) (YM2612 IRQ pin; impact low — continuity on one discrete board and one FC1004 board; the pin equation is not in question)
+- [U-0160 — Retail 315-5779 latch](U-0160-md-retail-315-5779-latch.md) (Cartridge mapper; impact high — odd, even and word writes, then both reset classes)
+- [U-0161 — SRAM/FRAM aperture and lanes](U-0161-md-sram-fram-aperture-lanes.md) (Save RAM; impact medium — complementary lane writes and a power cycle)
+- [U-0162 — EEPROM part and reset](U-0162-md-eeprom-part-and-reset.md) (Serial EEPROM; impact medium — package marking, SDA/SCL trace, reset during a page)
+- [U-0163 — EverDrive model map](U-0163-md-everdrive-model-firmware-map.md) (Flash cart; impact medium — one RAM-resident test per named PCB and OS)
+- [U-0164 — Lock-on residue and J-Cart lanes](U-0164-md-lockon-residue-jcart-lanes.md) (Lock-on / J-Cart; impact medium — empty slot, even-byte TH, cheat-cart maps)
+- [U-0165 — Realtec and unlicensed PCBs](U-0165-md-unlicensed-realtec-pcb.md) (Unlicensed mappers; impact medium — tag `$7E000` against the last 8 KiB)
+- [U-0166 — SMD lane order](U-0166-md-smd-lane-order-copier-variants.md) (Copier format; impact medium — patterned round-trip, no image stored)
+- [U-0167 — Flash-cart command matrix](U-0167-md-flash-cart-command-matrix.md) (Flash carts; impact medium — guest-visible timestamps per board)
+- [U-0168 — Pier Solar SPI and protection](U-0168-md-pier-solar-spi-protection.md) (Pier Solar; impact medium — pin trace from power-up, no ROM stored)
+- [U-0169 — Paprium retail commands](U-0169-md-paprium-retail-commands.md) (Paprium; impact medium — retail trace kept separate from the public replacement)
+- [U-0170 — I/O revision and bus matrix](U-0170-md-io-revision-bus-matrix.md) (I/O chip registers; impact medium — register-lane ROM per board, cold boot vs reset, with and without Mega CD/32X)
+- [U-0171 — UART framing, buffering and receiver timing](U-0171-md-io-uart-framing-receiver-timing.md) (I/O chip UART; impact medium — TL→TR loop plus an external logic analyser or microcontroller UART)
+- [U-0172 — Keyboard latency, queue and variants](U-0172-md-io-keyboard-timing-variants.md) (Keyboards; impact low — real adapter on a logic analyser)
+- [U-0173 — External pending with IE2 clear](U-0173-md-vdp-ext-pending-without-ie2.md) (MD VDP interrupts; impact medium — self-measuring ROM, TH driven as output, no gun needed)
+- [U-0260 — Microwire 93Cxx on MD](U-0260-md-microwire-93cxx-on-md.md) (Cartridge serial EEPROM; impact low — save-chip package marking and pin trace on candidate boards)
+- [U-0261 — Non-power-of-two image tail](U-0261-md-nonpow2-image-tail.md) (ROM loader; impact low — patterned 3 MiB flash image, banked reads above twice the size)
+- [U-0240 — Z80 normal reset during an in-flight write](U-0240-z80-reset-during-write.md) (Z80 reset; impact medium — a `testroms/` cartridge can sweep a long `$A11200` pulse against a Z80 RAM write and store the sentinel in TOPR SRAM; a 1–2 T pulse and the M1T2 window need a pin fixture on Z80 `/RESET`, not `$A11200`)
+- [U-0340 — Standalone TMSS boot ROM byte identity across ASICs and regions](U-0340-md-tmss-boot-rom-revisions-per-asic.md) (TMSS boot ROM; impact medium — RAM-resident hasher switches `$A14101` bit 0 to 0, hashes `$000000–$0007FF` and checks mirroring across `$000800–$003FFF` per named ASIC/region, stores hashes only in save RAM; MAME 16 KiB dump relation can be checked offline by owner)
+- [U-0341 — TMSS `$A14101` and `$A14000` retention across `/VRES` and 68000 `RESET` per ASIC](U-0341-md-tmss-soft-reset-retention-per-asic.md) (TMSS / reset domains; impact medium — self-measuring ROM checks boot skip and VDP unlock survival after front-panel/B27 `/VRES` and after a RAM-resident 68000 `RESET` instruction on each TMSS ASIC; batches with U-0011 and U-0086)
+- [U-0600 — XBAND reset and TMSS](U-0600-md-xband-reset-tmss.md) — Capture the header and high-ROM entry on a TMSS unit in each switch position, with and without a top cartridge.
+- [U-0601 — XBAND offline register reads](U-0601-md-xband-asic-modem.md) — On the same board, identify the modem part and trace the low data strobe and IRQ while the OS polls $3BC1BD with the phone unplugged.
+- [U-0602 — VDP fill disable and retarget](U-0602-md-vdp-fill-disable-and-retarget.md) — Clear M1 during an active VRAM fill, select CRAM, and capture the CPU data-port acknowledge and DMA status on an NTSC console.
+
+## Mega CD (`mcd`)
+
+- [U-0019 — CDD protocol: full command set, status codes, status-report timing](U-0019-mcd-cdd-protocol-status-timing.md) (CDD (MiCom) protocol; impact high — every Mega CD disc interaction uses it)
+- [U-0020 — CD seek and access latency per drive mechanism](U-0020-mcd-seek-latency-per-mechanism.md) (CD seek / access latency; impact high — titles freeze or skip scenes on wrong values)
+- [U-0021 — Mega CD gate-array internals: Word RAM arbitration, ASIC cycle cost, timers](U-0021-mcd-gate-array-wordram-asic-timing.md) (Gate array / Word RAM / ASIC; impact high — Mode 1 and ASIC homebrew hit exactly this)
+- [U-0022 — RF5C164 internals versus the RF5C68A datasheet](U-0022-mcd-rf5c164-vs-rf5c68a-internals.md) (RF5C164 PCM; impact medium — PCM glitches trace to loop and width edges)
+- [U-0023 — Sub-CPU cycle stealing and main/sub interrupt latency on Mega CD](U-0023-mcd-subcpu-contention-interrupt-latency.md) (Sub-CPU contention / IRQ latency; impact high — streaming and FMV budgets depend on it)
+- [U-0024 — Gate-array refresh interval and the Japanese BIOS timing race](U-0024-mcd-refresh-interval-japan-bios-race.md) (Gate-array refresh / BIOS timing; impact medium — boot reliability per BIOS revision)
+- [U-0025 — Which oscillator clocks CD-DA samples and the disc sector rate](U-0025-mcd-cdda-clock-domain.md) (CD-DA / sector clocks; impact medium — scheduler needs a third clock domain decision)
+- [U-0121 — Mega CD oscillator frequency and the sub-CPU divider](U-0121-mcd-oscillator-and-subcpu-divider.md) (Mega CD clock; impact high — frequency counter on the crystal, plus a sub-CPU versus HV ratio in backup RAM)
+- [U-0210 — CDC decoder pipeline, reset state and selector width per silicon/board](U-0210-mcd-cdc-pipeline-reset-revision.md) (LC8951-class CDC; impact medium — E1.7 probe logs HEAD/STAT/PT/DECI per block across decoder-mode transitions and resets)
+- [U-0211 — CDC host-byte handshake, transfer prefetch and DMA arbitration per destination](U-0211-mcd-cdc-byte-handshake-dma-arbitration.md) (CDC transfer path; impact high — logic analyser on DRQ/HRD/RAM strobes per destination, plus stopwatch probe)
+- [U-0212 — CD-DA fader, de-emphasis and analog path per board](U-0212-mcd-cdda-control-path-per-board.md) (CD-DA control path; impact medium — line-out capture of fader/DEF sweeps, EFDT polling, per board)
+- [U-0213 — Subcode buffer publication, SAOR and IRQ6 phase](U-0213-mcd-subcode-publication-timing.md) (subcode buffer; impact low — walking-bit subcode disc, snapshots at IRQ6 and stopwatch offsets)
+- [U-0220 — Reset fanout and RES0 ready time](U-0220-mcd-reset-fanout-and-res0-ready.md) (impact high — sentinel sweep across cold, MD reset, SRES, the forced init and RES0; time the ready bit; capture `/DTACK` if reset hits a stalled Sub write)
+- [U-0221 — Stopwatch lanes and timer odd byte](U-0221-mcd-stopwatch-and-timer-byte-phase.md) (impact medium — byte and word clears, then even versus odd timer reloads against IRQ3; compare the divider with 384 Sub clocks)
+- [U-0222 — H-INT byte writes and the `$70` high word](U-0222-mcd-hint-vector-bytes-and-high-word.md) (impact medium — byte writes fit a test ROM; the high word needs a socketed boot ROM or a chip-select capture)
+- [U-0223 — Backup high byte and cartridge decode](U-0223-mcd-backup-ram-high-lane-and-cart.md) (impact medium — even-address read of internal backup on MCD1 and MCD2; ID mirror, absent cart, and power-on write-enable)
+- [U-0224 — Communication collision window](U-0224-mcd-comm-collision-window.md) (impact medium — simultaneous flag and mailbox reader/writer; separate a mixed word from the two cycles of a longword; Mega CD case of U-0120)
+- [U-0230 — PCM bus timing, retention and reset](U-0230-mcd-pcm-bus-retention-reset.md) (RF5C164 PCM; impact medium — capture DTACK, both bus bytes and the eight pointers around bulletin #2 spacing, CTRL bit 7 off, and reset)
+- [U-0231 — PCM mix shift, limiter rails and the sign figure](U-0231-mcd-pcm-mix-limiter-sign.md) (RF5C164 PCM; impact medium — capture the DAC serial stream for `$01`/`$81` at ENV=31, PAN=`$01`, and for sums past both rails)
+- [U-0232 — PCM versus CD-DA gain per board](U-0232-mcd-pcm-board-gain.md) (PCM / CD-DA analogue path; impact medium — record isolated and summed sweeps at each jack with board, fader and load written down)
+- [U-0233 — Graphics register latches and degenerate jobs](U-0233-mcd-graphics-register-latches.md) (Gate-array stamp graphics; impact medium — timestamp V, GRON, IRQ1 and TVBA reads for H/V including 0 and a second start)
+- [U-0234 — Stamp sampling and the unnamed delta methods](U-0234-mcd-stamp-sampling-edges.md) (Gate-array stamp graphics; impact medium — CRC an asymmetric stamp through all eight flip/rotation codes, entries 1–3 and priority 3)
+## 32X (`32x`, incl. SH-2 on-chip questions)
+
+- [U-0026 — SH-2 load-use stall: which operands trigger it](U-0026-sh2-load-use-stall-operands.md) (SH-2 pipeline; impact high — every tight SH-2 loop is timed by this rule)
+- [U-0027 — Whether RTE's delay slot stalls ID like other delayed branches](U-0027-sh2-rte-delay-slot-id-stall.md) (SH-2 pipeline; impact low — single instruction in interrupt exits)
+- [U-0028 — Interrupt acceptance inside a delay slot](U-0028-sh2-interrupt-acceptance-in-delay-slot.md) (SH-2 interrupts; taken slot settled by H §4.6.1, no lab item. Residual is U-0183)
+- [U-0029 — IRL odd-level auto-vector pairing in the printed tables](U-0029-sh2-irl-odd-level-vector-pairing.md) (SH-2 interrupts (IRL); impact low — 32X uses only even levels 14/12/10/8/6)
+- [U-0030 — Meaning of IRL pin encoding 1111](U-0030-sh2-irl-1111-encoding.md) (SH-2 interrupts (IRL); impact low — idle-state decode only)
+- [U-0031 — Whether the 32X wires SH-2 external-vector mode](U-0031-sh2-32x-external-vector-mode.md) (SH-2 interrupts (IRL); impact low — no known 32X software uses it)
+- [U-0032 — Mechanism of external/on-chip vector mix-up and double acknowledge](U-0032-sh2-vector-mixup-double-acknowledge.md) (32X interrupt encoder; impact high — every 32X interrupt handler is written around it)
+- [U-0033 — Data returned by reads of associative-purge space](U-0033-sh2-associative-purge-read-data.md) (SH-2 cache; impact medium — strict-mode lint must know the value class)
+- [U-0034 — Whether associative purge clears the line's LRU bits](U-0034-sh2-associative-purge-lru-effect.md) (SH-2 cache; impact low — affects only eviction order after purge)
+- [U-0035 — SH-2 address partitions A31-A29 = 100/101 and undocumented mirrors](U-0035-sh2-address-partitions-100-101-mirrors.md) (SH-2 cache / address map; impact medium — address decode must not alias by accident)
+- [U-0036 — Direct data-array access while cache is disabled (CE=0)](U-0036-sh2-data-array-access-ce0.md) (SH-2 cache; settled by H §8.4.8, no lab item for the basic RAM behaviour)
+- [U-0037 — First bus address of an SH-2 cache miss vs the 32X SDRAM burst](U-0037-sh2-sdram-miss-first-address.md) (SH-2 cache / 32X SDRAM; impact high — bus observers and timing both see the order)
+- [U-0039 — Whether BSC reset defaults add waits before boot-ROM programming](U-0039-sh2-bsc-reset-defaults-waits.md) (SH-2 BSC; impact medium — boot-window timing only)
+- [U-0040 — SH-2 FRT on 32X: FTI net, mandated init register, and whether FRC ticks](U-0040-sh2-frt-on-32x-init-and-clock.md) (SH-2 FRT on 32X; impact high — ROADMAP E1.7 timing uses the SH-2 timer)
+- [U-0041 — Whether SH-2 WDT overflow reaches the 32X reset tree](U-0041-sh2-wdt-overflow-reset-wiring.md) (SH-2 WDT on 32X; impact low — software is forbidden to rely on it)
+- [U-0042 — UBC availability and use on the 32X](U-0042-sh2-ubc-on-32x.md) (SH-2 UBC on 32X; impact low — present on die, unused by known software)
+- [U-0043 — SH-2 bus sharing mode and master/slave handover cost on 32X](U-0043-sh2-bus-sharing-handover-cost.md) (SH-2 bus sharing; impact high — the core contention model for all 32X rendering)
+- [U-0044 — Manual-reset vs power-on-reset behaviour on a 32X board with NMI tied high](U-0044-sh2-manual-reset-on-32x-board.md) (SH-2 reset on 32X; impact low — no known program depends on it)
+- [U-0045 — MACH/MACL read spacing and MAC operand bus read order](U-0045-sh2-mac-spacing-and-read-order.md) (SH-2 MAC / multiplier; impact medium — DSP-style inner loops in 32X renderers)
+- [U-0046 — DIVU 6-cycle intermediate bit pattern and latency vectors](U-0046-sh2-divu-intermediate-and-timing-vectors.md) (SH-2 DIVU; impact medium — OVFIE handlers can read the partials)
+- [U-0048 — IRL noise-filter timing](U-0048-sh2-irl-noise-filter-timing.md) (SH-2 interrupts (IRL); impact low — sub-instruction interrupt edges only)
+- [U-0049 — Exact 32X bus contention: dual-SH-2, 68K, ROM RV=1, SDRAM budgets](U-0049-x32-bus-contention-exact-cycles.md) (32X bus contention; impact high — no emulator is a trustworthy 32X timing oracle today)
+- [U-0050 — Framebuffer access while FEN/PEN is busy: stall, reject, or accept](U-0050-x32-framebuffer-access-fen-pen.md) (32X framebuffer / FEN-PEN; impact high — renderer correctness during line fill)
+- [U-0051 — MD-to-32X pixel-switch delay, H32 centring, and layer mixing](U-0051-x32-pixel-switch-delay-h32-mixing.md) (32X/MD video mixing; impact high — visible seam on every 32X title)
+- [U-0052 — 32X mask-ROM cartridge-header acceptance (module name at $3C0)](U-0052-x32-cartridge-header-mars-check.md) (32X boot header; impact high — it is a boot gate for homebrew)
+- [U-0053 — 68K-to-Z80 bus request behaviour with the 32X attached](U-0053-x32-z80-busreq-through-32x.md) (Z80 bus with 32X attached; impact medium — 32X titles still use Z80 sound drivers)
+- [U-0054 — 32X PWM exact timing: FIFO, timer interval, over-cycle widths](U-0054-x32-pwm-exact-timing.md) (32X PWM audio; impact high — PWM streaming is the 32X homebrew audio path)
+- [U-0055 — 32X VDP internals: framebuffer timing, line fill, DMA contention, autofill](U-0055-x32-vdp-internals-framebuffer-timing.md) (32X VDP / framebuffer; impact high — frame pacing for every 32X renderer). For FS, request a sentinel page on either side of VBLK and while bitmap blank, and correlate the FS readback and first visible sentinel with the write strobe. Repeat with a pending draw write. For scanout, sweep line starts across $FFFF with identifiable words on both ends of the page.
+- [U-0056 — 32X DREQ FIFO/DMAC failure conditions](U-0056-x32-dreq-fifo-dmac-failure-conditions.md) (SH-2 DMA / DREQ FIFO; impact high — CD-to-SH-2 streaming stands on this path)
+- [U-0057 — SH-2 SCI master/slave cross-connection on 32X (conflicting sources)](U-0057-x32-sci-master-slave-link.md) (SH-2 SCI on 32X; impact medium — Mars Check SCI startup variant needs it)
+- [U-0180 — SH-2 fetch-ahead distance](U-0180-sh2-fetch-ahead-distance.md) (SH-2 fetch queue; impact medium — redirect part: self-measuring fetch-overrun ROM. Purge the cache, run each branch class at 16k+12 and 16k+10, and read the address array for line 16k+16, which decides RTE and confirms C4 (sh7604.md § Test plan). Stalled-slot part: peer overwrites a future opcode at swept offsets while the other CPU is inside a stretched slot; record the first stale opcode)
+- [U-0181 — Bus order of discarded SH-2 fetches](U-0181-sh2-discarded-fetch-bus-order.md) (SH-2 fetch / external bus; impact medium — same ROM: tag readback shows the discarded fetch filled its line, FRT timing against a hitting control shows the CPU waited for the fill before the target. A logic-analyser capture is still needed for exception redirects and exact pin order)
+- [U-0182 — MAC.W saturation and MACH bit 0](U-0182-sh2-macw-saturation-mach-lsb.md) (SH-2 MAC; impact medium — self-measuring ROM: even MACH, MACL at H'7FFFFFFF, S set, MAC.W of +1, read both halves. Repeat from H'80000000)
+- [U-0183 — Untaken BT/S and BF/S slot checks](U-0183-sh2-untaken-bts-bfs-slot-checks.md) (SH-2 delay slots; impact medium — branch and undefined opcode in the successor, HINT swept across both values of T, log vector and saved PC)
+- [U-0184 — DIVU rounding and remainder sign](U-0184-sh2-divu-rounding-and-remainder-sign.md) (SH-2 DIVU; impact medium — self-measuring ROM reads DVDNTH and DVDNTL after 39 cycles for every sign combination. INT_MIN/−1 is the overflow path, not this measurement)
+- [U-0185 — FRT register access cost and timer-drive phase](U-0185-sh2-frt-access-phase.md) (SH-2 FRT; impact low — self-measuring ROM: FRC read deltas in a cached loop and the time of 1,000 FRC reads and TIER writes, swept against a 1-clock pad. A CKIO/WAIT capture gives the phase directly)
+- [U-0186 — Overrun fetches of an illegal-instruction exception](U-0186-sh2-illegal-instruction-overrun.md) (SH-2 fetch; impact low — same fetch-overrun ROM: undefined opcode at 16k+12, purge, take the exception, read the address array for line 16k+16; repeat for slot-illegal under BRA and BT/S)
+- [U-0200 — What SH-2 $4006 bits 15/14 report](U-0200-x32-sh2-dreq-status-bits.md) (32X SH-2 DREQ control; impact medium — drive the DREQ FIFO and the frame-buffer write queue separately and see which moves the bits)
+- [U-0201 — 32X decode, register masks and RV-hole reads](U-0201-x32-system-decode-masks-holes.md) (32X decode; impact medium — walking-bit readback ROM, shares the RV-hole probe with U-0049)
+  - Capture MD /DTACK and byte strobes on pre-ADEN COMM writes. Compare distinct sentinel values across ADEN with RES held low. Sample REN at the earliest MD reads after cold power-on, button reset and software RES, aligned to reset pins. Record board and interface ASIC revision. Resolves HACK-0018 and HACK-0019 (reference 555).
+- [U-0202 — 32X interrupt latch/expiry and H Count counter](U-0202-x32-irq-latch-hint-counter.md) (32X interrupts; impact high — per-CPU FRT-timestamped handler log, IRL pins if a fixture exists)
+- [U-0203 — DREQ length decrement edge and 68S abort](U-0203-x32-dreq-count-edge-abort.md) (32X DREQ; impact medium — batch with U-0056 on one DREQ probe ROM)
+- [U-0204 — PWM mono mechanism/status, bit 4, byte latch](U-0204-x32-pwm-mono-status-byte-latch.md) (32X PWM; impact medium — batch with U-0054; pin capture for routing)
+- [U-0205 — 32X reset-domain retention](U-0205-x32-reset-domain-retention.md) (32X reset; impact medium — sentinel dump after each reset event, record 5818 vs 5818A)
+- [U-0206 — Z80 writes into 32X windows and post-PSG phantom access](U-0206-x32-z80-writes-adapter-windows.md) (Z80 with 32X; impact medium — Z80 probe with 68000 heartbeat; repeat on several consoles)
+- [U-0262 — Cartridge save from the 32X side](U-0262-md-32x-side-save-access.md) (Cartridge save via 32X; impact medium — SH-2 save-window probe in each RV state, 68000 observer log)
+- [U-0270 — 32X VDP register latch point after HBlank](U-0270-x32-vdp-register-latch-point.md) (32X VDP register latch; impact medium — sweep a mode/PRI/SFT write across 608 and 668 master clocks after HBlank start and record which line first shows it, per region and per register)
+- [U-0320 — SH-2 ROM beat spanning VRES assertion](U-0320-x32-vres-straddling-rom-cycle.md) (32X cartridge / VRES; impact medium — reset-pulse sweep against /CS and the SH read strobe from an SDRAM-resident probe; batch with U-0205)
+- [U-0322 — 68000 RESET instruction at the adapter](U-0322-x32-m68k-reset-instruction-pin.md) (32X cartridge adapter; impact medium — execute RESET from work RAM with both SH-2s logging COMM, interrupt and retention sentinels; capture reset pins and cartridge strobes on early and corrected boards, with a button reset as control)
+- [U-0323 — Refresh waits on the 32X high cartridge windows](U-0323-x32-high-window-refresh.md) (32X cartridge adapter; impact medium — sweep high-window reads from work RAM against refresh, with native reads and both CM settings, capturing /CS and DTACK; batch with U-0005)
+- [U-0324 — SH pair-bus occupancy](U-0324-x32-cartridge-grant-occupancy.md) — First check SH7604 §7 bus release during WAIT against the U-0043 MD5/PSHR mapping. E1.7: hold RV=1 on the 68000, have the slave read uncached cart and count uncached SDRAM iterations on the master against FRT. Compare with a no-read control, swap roles, then repeat under MD cart contention with RV=0.
+- [U-0330 — SH7604 WDT pulse overlap, self-reset clock and RES during a pulse](U-0330-sh2-wdt-overflow-pulse-overlap.md) (SH-2 WDT; impact low — logic analyser on WDTOVF against CKIO: re-arm inside a pulse, assert RES inside a pulse; E1.7 ROM alone can time WTCSR/WTCNT reads after an overflow against the FRT)
+- [U-0760 — SH interval and watchdog overflow acknowledgement](U-0760-sh2-timer-overflow-acknowledgement.md) (32X, both SHs). Compare keyed zero writes with and without a prior status read, including stopped and running interval timers.
+- [U-0331 — SH7604 external SCI sleep wake](U-0331-sh2-external-sci-sleep-wake.md) (SH-2 SCI; measure CKIO, SCK and first exception bus select)
+- [U-0332 — Cartridge handover edge](U-0332-x32-cartridge-handover-edge.md) (32X cartridge arbitration; capture both CPU clocks, WAIT/CS1/RD, MD /AS and /DTACK, and cartridge /CE, /OE and address markers. Sweep request phase and use isolated reads to calibrate strobes. Check whether the cartridge beat starts at a coincident release edge or a clock later, then swap roles and repeat with a Z80 bank read. Batch with U-0049 and U-0324)
+- [U-0333 — MD transparency at the mux](U-0333-x32-md-transparency-signal.md) (MD + 32X video mux; impact high — sweep register 7 across all four palettes with matched black and nonblack tile/backdrop colours over contrasting 32X video. Capture YS, OYS, RGB and HSYNC, including display disable and S/H. Batch with U-0051. Use the same edge markers for MD H40→H32→H40 transitions, PAL height mismatch and interlace. Compare against fixed-mode controls on the same board pair)
+- [U-0334 — Relative MD/32X colour levels](U-0334-x32-mux-colour-levels.md) (analogue video switch; impact medium — measure stable MD and 32X RGB bars at IC12 inputs and output at a recorded termination. Sweep 32 direct and indexed levels per channel plus eight MD levels per gain. Batch with U-0106 and record both board revisions)
+- [U-0335 — Screen shift in direct and RLE modes](U-0335-x32-direct-rle-screen-shift.md) (32X VDP bitmap decoder; impact medium — capture matched SFT-off/on frames with marked edge pixels, one- and four-pixel first runs, and identical rows at ordinary and FF-ending word offsets. Use packed mode to calibrate a one-dot shift)
+- [U-0336 — Cache-through write tag match and LRU](U-0336-sh2-cache-through-write-lru.md) (SH-2 cache; impact low — E1.7 cache ROM: fill two lines of one set, store or TAS through the cache-through alias of the older one, read LRU through the address array; control: TAS on the cacheable address, which reference 325 predicts moves the line to most recent. Batch with U-0034)
+- [U-0074 — Undiagnosed divergence: Yet Another Tilemap and Super Scaler Demo [32X-002]](U-0074-unclassified-x32-002.md) (Unclassified (known-bugs 32X-002); impact medium — console-verified divergence, subsystem unknown)
+- [U-0075 — Undiagnosed divergence: Golden Axe 32X Edition v0.9 [32X-003]](U-0075-unclassified-x32-003.md) (Unclassified (known-bugs 32X-003); impact medium — console-verified divergence, subsystem unknown)
+## 32X CD (`32xcd`)
+
+- [U-0058 — 32X + Mega CD interaction, regional boot, and CD streaming behaviour](U-0058-x32cd-combined-interaction-regional-boot.md) (32X CD combined system; impact high — 32X CD is the project's defining configuration)
+
+## Mega LD (`mld`)
+
+- [U-0860 — Sub bus decode](U-0860-mld-decode.md) (Mega LD; impact high — trace both strobes and DTACK across aliases)
+- [U-0861 — Player link and polling](U-0861-mld-link.md) (Mega LD; impact high — correlate player packets with status reads and IRQs)
+- [U-0862 — Disc recognition](U-0862-mld-recognition.md) (Mega LD; impact high — compare status and sector requests across disc types)
+- [U-0863 — Gate reset and revisions](U-0863-mld-reset.md) (Mega LD; impact high — probe the handshake and held image after each reset)
+- [U-0864 — Seek dwell and search](U-0864-mld-seek.md) (Mega LD; impact high — time busy, first sector, visible field and sound)
+- [U-0865 — Video and digital addresses](U-0865-mld-address.md) (Mega LD; impact high — compare chapter, Q and picture markers at boundaries)
+- [U-0866 — Stop precedence](U-0866-mld-stops.md) (Mega LD; impact high — compare coincident VBI and programmed stops)
+- [U-0867 — Genlock and parity](U-0867-mld-genlock.md) (Mega LD; impact high — measure sync drift and field choice during lock changes)
+- [U-0868 — Video key and faders](U-0868-mld-key.md) (Mega LD; impact medium — sweep faders over equal-colour patches and black transitions)
+- [U-0869 — Disc audio transfer](U-0869-mld-audio.md) (Mega LD; impact medium — measure isolated tones, mute ramps and summed levels)
+
+[U-0870](U-0870-mld-media.md) requires independent decodes of the same capture, so no console measurement is queued.
+
+## All compositions
+
+- [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
+- [U-0120 — Effect edge per bus and target](U-0120-all-bus-effect-edge.md) (Bus cycle effect edge; impact high — one writer/observer pair per bus)
+- [U-0123 — Reset between grant and effect](U-0123-all-reset-between-grant-and-effect.md) (Bus cycle / reset; impact medium — per bus)
+- [U-0124 — Same-instant dual-port write winner](U-0124-all-same-instant-write-winner.md) (Dual-port write order; impact medium — per shared memory)
+- [U-0599 — SH pair TAS bus lock](U-0599-32x-sh-pair-tas-bus-lock.md) (SH↔SH TAS atomicity; impact medium — run `testroms/x32/peer` cases 4–6 on a real 32X)
+
+Suggested order once hardware exists: E1.7 template first, then the `32x` contention /
+framebuffer pair, the `mcd` seek + Word RAM pair, and the `md` VDP-slot + arbiter pair;
+low-impact and pin-fixture items batch onto shared probe ROMs where the `U-` file says so.

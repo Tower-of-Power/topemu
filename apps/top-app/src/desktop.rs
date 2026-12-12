@@ -1,0 +1,1010 @@
+// SPDX-License-Identifier: MPL-2.0
+mod bram;
+#[cfg(all(test, unix))]
+mod config_edits;
+mod controls;
+mod data_folders;
+mod diagnostics;
+mod disc;
+mod events;
+mod fonts;
+mod game_runtime;
+mod game_switch;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod gl;
+mod guest;
+mod gun;
+mod hack_browser;
+mod input_profiles;
+mod input_profiles_pads;
+mod layout;
+mod library_data;
+mod library_details;
+mod library_media;
+#[cfg(test)]
+mod library_scan_tests;
+mod library_view;
+mod loading;
+mod mdplus;
+mod performance;
+mod playback;
+mod presentation;
+mod screenshots;
+mod settings_ui;
+mod shutdown;
+mod slots;
+mod vdp;
+mod xband;
+
+#[cfg(test)]
+use std::path::Path;
+
+use std::{
+    collections::HashMap,
+    io,
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender},
+    time::{Duration, Instant},
+};
+
+use top_gfx::{GfxBackend, Vsync};
+use top_gfx_sdl::SdlBackend;
+use top_host_api::{Ratio, StopReason};
+use top_platform_sdl::{
+    AudioSubsystem, SdlAudio, SdlInput, SdlPlatform, Window, choose_rom, create_canvas,
+    create_window, is_fullscreen, recover_renderer, ui_input,
+};
+use top_runtime::{
+    AudioConfig, Clock, MonotonicClock,
+    config::ConfigFile,
+    input::{self, Control},
+};
+use top_ui::{
+    UiBridge, UiFrame,
+    debugger::{self, Debugger, View, ViewRequest},
+    game_list::{GameId, LibraryView},
+    settings::{CartridgePage, DataFolder, SettingsChange, SettingsWindow},
+    shell::{SLOT_COUNT, Shell, ShellCommand, SlotNumber},
+};
+
+use crate::{
+    folders::Folders,
+    launch,
+    library::{self, Scanner},
+    presenter::Presenter,
+    shading::DesktopOptions,
+};
+
+use self::data_folders::config_directory;
+pub(crate) use self::guest::{GUEST_DIAGNOSTICS_KEY, card as guest_card, option as guest_option};
+
+type FileChoice = io::Result<Option<PathBuf>>;
+type VdpExportChoice = (top_ui::vdp::Export, FileChoice);
+type LocationChoice = (DataFolder, FileChoice);
+type FolderChoice = io::Result<Vec<PathBuf>>;
+
+/// A dialog that waits for the player: warnings, or why a game did not start.
+struct Dialog {
+    title: String,
+    lines: Vec<String>,
+    detail: Option<String>,
+    /// The refused game and the choice that can help it start.
+    cartridge_action: Option<(String, String, CartridgeChoice)>,
+}
+
+#[derive(Clone, Copy)]
+enum CartridgeChoice {
+    Board,
+    System,
+    Bios,
+}
+
+impl CartridgeChoice {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Board => "Choose a cartridge board…",
+            Self::System => "Choose a cartridge system…",
+            Self::Bios => "Open BIOS settings",
+        }
+    }
+}
+
+impl Dialog {
+    fn plain(title: &str, lines: Vec<String>) -> Self {
+        Self {
+            title: title.into(),
+            lines,
+            detail: None,
+            cartridge_action: None,
+        }
+    }
+}
+
+/// Write a line to stderr, best effort: neither the desktop's way out nor a
+/// shader build may unwind because stderr is closed or full (review of reference 337).
+pub(crate) fn say(message: &str) {
+    crate::diagnostic_log::console(format_args!("top: {message}"));
+}
+
+pub(crate) fn run(initial: Option<PathBuf>) -> io::Result<()> {
+    crate::diagnostic_log::runtime_console();
+    let legacy = config_directory()?;
+    let (folders, config, mut warnings) = crate::folders::startup(legacy)?;
+    warnings.extend(config.warnings().iter().map(ToString::to_string));
+    let (hotkeys, unreadable) = library::load_hotkeys(&config.settings.hotkeys);
+    warnings.extend(unreadable);
+
+    let sdl = top_platform_sdl::init()?;
+    let video = sdl.video().map_err(io::Error::other)?;
+    // The window as without shaders: SDL's `opengl` renderer makes it an
+    // OpenGL window where it can, and a preset needs nothing more (Q88).
+    let window = create_window(&video, env!("TOP_APP_VERSION"), [1152, 720], false)?;
+    #[cfg(target_os = "linux")]
+    let accessibility = top_platform_sdl::AtSpi::default();
+    #[cfg(not(target_os = "linux"))]
+    let accessibility = top_platform_sdl::NoAccessibility;
+    let mut platform = SdlPlatform::new(&sdl, accessibility)?;
+    let mut backend = SdlBackend::default();
+    backend.attach_window(create_canvas(&window, None)?);
+    let mut app = Desktop::new(
+        config,
+        folders,
+        backend,
+        sdl.audio().map_err(|error| error.to_string()),
+        platform.input_provider(),
+    );
+    let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
+        std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
+    app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
+    app.library.set_wake(std::sync::Arc::clone(&waker));
+    app.frame_wake = Some(waker);
+    app.shell.hotkeys = hotkeys;
+    app.bridge.set_font_fallbacks(fonts::system_cjk());
+    if let Some(path) = initial
+        && let Err(error) = app.request_open(&path)
+    {
+        app.report(error);
+    }
+    if !warnings.is_empty() {
+        if let Some(dialog) = &mut app.dialog {
+            dialog.lines.extend(warnings);
+        } else {
+            app.dialog = Some(Dialog::plain("Desktop data", warnings));
+        }
+    }
+
+    // One way out, for returns, errors and panics alike (`shutdown`).
+    let leave = shutdown::shut_down(&mut app, |app| {
+        let result = event_loop(&window, app, &mut platform);
+        if let Err(error) = &result {
+            app.diagnostic(format_args!("Desktop event loop failed: {error}"));
+        }
+        result
+    });
+    // Shutdown flushed the configuration; dropping closes its I/O worker.
+    drop(app);
+    match leave {
+        shutdown::Leave::Return(result) => result,
+        shutdown::Leave::Resume(panic) => std::panic::resume_unwind(panic),
+        shutdown::Leave::Exit { code, messages } => shutdown::leave_now(code, &messages),
+    }
+}
+
+impl shutdown::Shutdown for Desktop {
+    fn close(&mut self) -> io::Result<()> {
+        // Flush any debounced edits and wait for older snapshots before writing
+        // the final one.
+        let config = self.config.save();
+        let close = Desktop::close(self);
+        self.library_data.finish_hashes();
+        let recording = self
+            .recording
+            .take()
+            .map_or(Ok(()), |r| r.finish().map(|_| ()));
+        config.and(close).and(recording)
+    }
+    fn settle_builds(&mut self, limit: Duration) -> bool {
+        self.finish_shader_builds(limit)
+    }
+    fn release_window(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            self.gl = None;
+        }
+        self.presenter.backend.retire_surface();
+    }
+}
+
+#[allow(clippy::too_many_lines)] // Keep each main-loop pump, UI pass and present in order.
+fn event_loop(
+    window: &Window,
+    app: &mut Desktop,
+    platform: &mut SdlPlatform<impl top_platform_sdl::AccessibilityAdapter>,
+) -> io::Result<()> {
+    let mut redraw = Instant::now();
+    let mut previous_input = None;
+    let mut previous_mouse_capture = false;
+    let mut dirty = false;
+    let mut ui_events = Vec::new();
+    loop {
+        let captures_keys = app.ui_owns_input();
+        platform.set_pad_navigation(app.pad_drives_ui() && app.sc_capture() != Some(true));
+        platform.set_md_keyboard(app.md_keyboard());
+        platform.set_sc_capture(app.sc_capture() == Some(true));
+        platform.set_mouse_enabled(
+            window,
+            app.md_mouse() && !captures_keys && window.has_input_focus(),
+        );
+        platform.set_mouse_start(app.mega_mouse_start_available());
+        if let Some(capture) = app.mouse_capture_request
+            && (!capture || !captures_keys)
+        {
+            app.mouse_capture_request = None;
+            platform.set_mouse_capture(window, capture);
+        }
+        let pump_span = app.load_trace.repeated("event_pump");
+        let batch = platform.pump(
+            window,
+            &app.bridge,
+            app.game.as_ref().map(|game| &game.core.runtime),
+            captures_keys,
+        );
+        drop(pump_span);
+        // Pump, including the runtime drain, precedes every skip, resize,
+        // paused repaint and drawable frame. The core counts any wait for it.
+        debug_assert_eq!(
+            app.game
+                .as_ref()
+                .map_or(0, |game| game.core.runtime.events().stalls()),
+            0,
+            "the core waited for an undrained event queue"
+        );
+        dirty |= previous_mouse_capture != batch.mouse_captured;
+        previous_mouse_capture = batch.mouse_captured;
+        app.shell
+            .set_mouse_capture(app.md_mouse().then_some(batch.mouse_captured));
+        if batch.quit {
+            break;
+        }
+        if batch.sc_capture_exited {
+            app.set_sc_capture(false);
+            if !captures_keys {
+                app.shell.show_sc_input_menu();
+            }
+            dirty = true;
+        }
+        dirty |= app.take_capture(&batch.pressed);
+        dirty |= !batch.ui.is_empty()
+            || !batch.runtime.is_empty()
+            || !batch.errors.is_empty()
+            || !batch.render.is_empty();
+        ui_events.extend(batch.ui);
+        for error in batch.errors {
+            app.report(error);
+        }
+        for event in batch.runtime {
+            app.event(event);
+        }
+        for event in batch.render {
+            if app.gl_active() {
+                // SDL's renderer events; the window has no canvas now.
+                continue;
+            }
+            app.set_refresh(None)?;
+            let _resize = app.load_trace.step("window_renderer_recovery");
+            let recovered = recover_renderer(window, &mut app.presenter.backend, event, None);
+            app.diagnostic(format_args!("SDL renderer event {event:?}: {recovered:?}"));
+            recovered?;
+        }
+        let files = batch.dropped_files;
+        dirty |= app.poll_choices();
+        if let Some(path) = files.first() {
+            match app.request_open(path) {
+                Ok(()) => {
+                    // The new runtime did not exist during this iteration's pump.
+                    redraw = Instant::now();
+                    ui_events.clear();
+                    continue;
+                }
+                Err(error) => app.report(error),
+            }
+            dirty = true;
+        }
+        let input = ui_input(window, app.clock.now().as_secs_f64());
+        let fullscreen = is_fullscreen(window);
+        let drawable = !input.size.contains(&0) && !window.is_minimized();
+        if let Err(error) = app.poll_playback(input.focused && drawable) {
+            app.report(error);
+        }
+        let (changed, ticket) = app.refresh_game();
+        app.sync_presenter(window);
+        app.select_pacing(window, drawable)?;
+        let (synced, awaiting_field) = app.vsync_state();
+        let identity = (input.size, input.scale, input.focused, fullscreen);
+        dirty |= previous_input.replace(identity) != Some(identity) || changed;
+        if drawable && (ticket.is_some() || !awaiting_field && (dirty || Instant::now() >= redraw))
+        {
+            dirty = false;
+            let (output, settings, recovered) = app.measure_paint(|app| {
+                let layout_span = app.presenter.load_trace.repeated("ui_layout");
+                let (mut frame, output, settings) =
+                    app.layout(input, fullscreen, std::mem::take(&mut ui_events));
+                drop(layout_span);
+                app.laid_out = true;
+                redraw = Instant::now()
+                    .checked_add(frame.repaint_after)
+                    .unwrap_or_else(|| Instant::now() + Duration::from_secs(60));
+                app.apply_frame(platform, window, &mut frame);
+                let vsync = if synced { Vsync::On } else { Vsync::Off };
+                let recovered =
+                    app.draw(window, input.size, output.video_rect, frame, vsync, ticket)?;
+                Ok::<_, io::Error>((output, settings, recovered))
+            })?;
+            let needs_redraw = recovered
+                || !output.commands.is_empty()
+                || output.debug_command.is_some()
+                || !settings.is_empty()
+                || app.settings_window.has_edits();
+            if app.handle(output, settings, window) {
+                break;
+            }
+            let media_changed = app.poll_library_media();
+            if needs_redraw || media_changed {
+                redraw = Instant::now();
+            }
+        }
+        // The synchronized swap already waited. Wait on SDL events instead of
+        // sleeping blindly so OS input and newly posted frames wake at once.
+        if !synced || ticket.is_none() {
+            app.pacing_sleep(synced, |timeout| platform.wait_event(timeout));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::struct_excessive_bools)] // Independent launch, refresh and capture flags.
+struct Running {
+    diagnostic_run: crate::diagnostic_log::Run,
+    diagnostic_media: crate::diagnostic_log::Media,
+    diagnostic_sha1: Option<String>,
+    no_disc: bool,
+    linked: bool,
+    patched: Option<std::sync::Arc<Vec<u8>>>,
+    enhanced_psg: Option<bool>,
+    family: top_content::Family,
+    ngcd: bool,
+    sc_capture: bool,
+    source: top_content::Source,
+    cd: Option<disc::Mounted>,
+    mdplus: Option<mdplus::Mounted>,
+    xband: Option<crate::launch::xband::Mounted>,
+    palette_notice_seen: bool,
+    id: GameId,
+    key: String,
+    title: String,
+    files: crate::folders::GameFiles,
+    core: crate::GameRuntime,
+    audio_owner: Option<SdlAudio>,
+    load_trace: crate::load_trace::Trace,
+    load_wait: Option<crate::load_trace::Span>,
+    slots: [Option<slots::Slot>; SLOT_COUNT],
+    pending: HashMap<u64, Pending>,
+    stop: Option<StopReason>,
+    view: View,
+    fired_hacks: u32,
+    reader: Option<Receiver<View>>,
+    request: Option<ViewRequest>,
+    palette_capture: bool,
+    event_feed: Option<events::Reader>,
+    refresh: bool,
+    display_rate: Option<Ratio>,
+    board: launch::BoardStatus,
+    playback: playback::Buttons,
+    last_port_two_device: Option<u32>,
+    /// The launched ROM's hash and sidecar labels for the diagnostic prompt.
+    guest_rom: Option<guest::GuestRom>,
+}
+impl Running {
+    fn input_layout(&self) -> top_runtime::input::Layout {
+        if self.ngcd {
+            top_runtime::input::Layout::NeoGeoCd
+        } else {
+            controls::input_layout(self.family)
+        }
+    }
+
+    fn is_pbc(&self) -> bool {
+        self.board.source == top_ui::shell::BoardSource::Converter
+    }
+}
+
+enum Pending {
+    ExportBram(PathBuf),
+    Events,
+    Palette(bool),
+    Save(SlotNumber),
+    Load(SlotNumber),
+    Debug(debugger::Command),
+}
+
+struct Desktop<I = SdlInput> {
+    database_online: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hack_browser: Option<hack_browser::Browser>,
+    game: Option<Running>,
+    performance: Option<performance::History>,
+    recording: Option<top_runtime::performance::recording::Recorder>,
+    last_present: Option<Instant>,
+    recording_underruns: u64,
+    paint_started: Option<Instant>,
+    frontend_sleep: Duration,
+    recording_conversion: Duration,
+    launch_id: u64,
+    presenter: Presenter<SdlBackend>,
+    bridge: UiBridge,
+    shell: Shell,
+    mouse_capture_request: Option<bool>,
+    debugger: Debugger,
+    show_debugger: bool,
+    vdp_viewers: top_ui::vdp::Viewers,
+    events: top_ui::events::Viewer,
+    settings_window: SettingsWindow,
+    controls_layout: input::Layout,
+    input_profile: Option<input::Profile>,
+    input_profile_port: usize,
+    /// The settings window's schema: the session's and the desktop's rows.
+    options: DesktopOptions,
+    /// The preset in effect (Q88).
+    shader: Option<&'static str>,
+    /// A preset turned off, and why, until it is chosen again or the shell's
+    /// Turn the shader back on (Q88).
+    shader_off: Option<(&'static str, String)>,
+    /// Whether the UI has made its first pass, which makes the font atlas.
+    laid_out: bool,
+    /// The `gl` presenter, which has the window while a preset is in effect.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    gl: Option<gl::GlScreen>,
+    /// Preset builds on helper threads, while SDL keeps the window: the one
+    /// in effect and any superseded, until each worker ends.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    builds: gl::Builds<gl::Built>,
+    config: ConfigFile,
+    config_save_after: Option<Duration>,
+    bios: crate::bios::Settings,
+    saved_view: LibraryView,
+    folders: Folders,
+    location_choice: (Sender<LocationChoice>, Receiver<LocationChoice>),
+    pick_location: Option<DataFolder>,
+    library: Scanner,
+    library_settings: Option<library_view::PendingSettings>,
+    library_data: library_data::LibraryData,
+    frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    loading: Option<loading::Load>,
+    load_trace: crate::load_trace::Trace,
+    picker_trace: Option<crate::load_trace::Trace>,
+    picker_span: Option<crate::load_trace::Span>,
+    audio_output: Option<top_platform_sdl::SdlAudioOutput>,
+    import: Option<disc::Import>,
+    mdplus_failure: Option<mdplus::Failure>,
+    mdplus_prompt: Option<mdplus::Prompt>,
+    mdplus_import: Option<mdplus::Import>,
+    mdplus_picker: (Sender<mdplus::Choice>, Receiver<mdplus::Choice>),
+    mdplus_browse: Option<mdplus::Pick>,
+    report_logs: diagnostics::ReportLogs,
+    disc_reports: HashMap<top_content::Source, top_ui::game_list::DiscBadge>,
+    disc_picker: (Sender<disc::Choice>, Receiver<disc::Choice>),
+    /// The Game list page's answer to the last edit.
+    folder_note: Option<String>,
+    folder_chooser: Sender<FolderChoice>,
+    folders_chosen: Receiver<FolderChoice>,
+    /// Each game key opened in this session, and its file, so a game's
+    /// Cartridge page can read its header.
+    known: HashMap<String, top_content::Source>,
+    disc_prompt: Option<(
+        top_content::Source,
+        launch::ngcd::Choice,
+        crate::load_error::Problem,
+    )>,
+    /// The Cartridge page of the game whose settings are open, and the
+    /// choice it was built for.
+    cartridge_sms_board: Option<top_session::SmsBoard>,
+    cartridge_page: Option<(String, String, CartridgePage, Option<top_content::Family>)>,
+    chooser: Sender<FileChoice>,
+    chosen: Receiver<FileChoice>,
+    dialog: Option<Dialog>,
+    link_prompt: Option<crate::launch::GgInsert>,
+    link_picker: Option<(crate::launch::GgInsert, Receiver<FileChoice>)>,
+    xband_prompt: Option<xband::Prompt>,
+    xband_file_picker: Option<Receiver<FileChoice>>,
+    recent_xband: HashMap<GameId, top_content::Source>,
+    notice: Option<(String, f64)>,
+    screenshot_file: Option<PathBuf>,
+    vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
+    bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
+    integer_scaling: bool,
+    audio: Result<AudioSubsystem, String>,
+    audio_config: AudioConfig,
+    rewind_controller: Option<Control>,
+    input: I,
+    gun_presses: gun::PointerState,
+    clock: MonotonicClock,
+    /// Guest diagnostics waiting behind the open one, and whether opening
+    /// the first paused the game (frontend.md, "Guest diagnostics").
+    guest: guest::Queue,
+}
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    #[allow(clippy::too_many_lines)] // Assemble the desktop shell and its host-owned services.
+    fn new(
+        mut config: ConfigFile,
+        folders: Folders,
+        backend: SdlBackend,
+        audio: Result<AudioSubsystem, String>,
+        input: I,
+    ) -> Self {
+        input_profiles::migrate(&mut config.settings);
+        let (chooser, chosen) = mpsc::channel();
+        let (folder_chooser, folders_chosen) = mpsc::channel();
+        let mut shell = Shell::default();
+        let saved_view = library_view::load(&config.settings);
+        shell.library.view = saved_view;
+        let rewind_controller = config
+            .settings
+            .options
+            .get(playback::REWIND_CONTROLLER)
+            .and_then(|value| serde_json::from_str(value).ok())
+            .filter(|control| matches!(control, Control::Gamepad(..)));
+        let mut app = Self {
+            database_online: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                config
+                    .settings
+                    .library_view
+                    .get("online_database")
+                    .and_then(toml::Value::as_bool)
+                    .unwrap_or(true),
+            )),
+            hack_browser: None,
+            game: None,
+            launch_id: 0,
+            performance: None,
+            recording: None,
+            last_present: None,
+            recording_underruns: 0,
+            paint_started: None,
+            frontend_sleep: Duration::ZERO,
+            recording_conversion: Duration::ZERO,
+            presenter: Presenter::new(backend),
+            bridge: UiBridge::default(),
+            shell,
+            mouse_capture_request: None,
+            saved_view,
+            debugger: Debugger::default(),
+            show_debugger: false,
+            vdp_viewers: top_ui::vdp::Viewers::default(),
+            events: top_ui::events::Viewer::default(),
+            settings_window: SettingsWindow::default(),
+            controls_layout: input::Layout::default(),
+            input_profile: None,
+            input_profile_port: 0,
+            options: DesktopOptions::default(),
+            shader: None,
+            shader_off: None,
+            laid_out: false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            gl: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            builds: gl::Builds::default(),
+            bios: crate::bios::Settings::new(&config.settings, folders.default_bios()),
+            config,
+            config_save_after: None,
+            folders,
+            pick_location: None,
+            location_choice: mpsc::channel(),
+            library: Scanner::default(),
+            library_settings: None,
+            library_data: library_data::LibraryData::default(),
+            frame_wake: None,
+            loading: None,
+            load_trace: crate::load_trace::Trace::default(),
+            picker_trace: None,
+            picker_span: None,
+            audio_output: None,
+            import: None,
+            report_logs: diagnostics::ReportLogs::default(),
+            disc_reports: HashMap::new(),
+            mdplus_failure: None,
+            mdplus_prompt: None,
+            mdplus_import: None,
+            mdplus_picker: mpsc::channel(),
+            mdplus_browse: None,
+            disc_picker: mpsc::channel(),
+            folder_note: None,
+            folder_chooser,
+            folders_chosen,
+            known: HashMap::new(),
+            disc_prompt: None,
+            cartridge_sms_board: None,
+            cartridge_page: None,
+            chooser,
+            chosen,
+            dialog: None,
+            link_prompt: None,
+            link_picker: None,
+            xband_prompt: None,
+            xband_file_picker: None,
+            recent_xband: HashMap::new(),
+            notice: None,
+            screenshot_file: None,
+            vdp_exports: mpsc::channel(),
+            bram_choices: mpsc::channel(),
+            integer_scaling: false,
+            audio,
+            audio_config: AudioConfig::default(),
+            rewind_controller,
+            input,
+            gun_presses: gun::PointerState::default(),
+            clock: MonotonicClock::default(),
+            guest: guest::Queue::default(),
+        };
+        app.load_report_logs();
+        app.restore_library();
+        app
+    }
+    /// Take what the file and folder pickers returned, and incremental library results.
+    /// Returns whether anything changed.
+    fn poll_choices(&mut self) -> bool {
+        let mut changed = self.poll_config_save(self.clock.now());
+        changed |= self.poll_load();
+        while let Ok((id, export, choice)) = self.bram_choices.1.try_recv() {
+            if let Err(error) = choice
+                .and_then(|path| path.map_or(Ok(()), |path| self.bram_choice(id, export, path)))
+            {
+                self.report(error);
+            }
+            changed = true;
+        }
+        while let Ok((export, choice)) = self.vdp_exports.1.try_recv() {
+            if let Err(error) = choice
+                .and_then(|path| path.map_or(Ok(()), |path| vdp::write_export(&export, &path)))
+            {
+                self.report(error);
+            }
+            changed = true;
+        }
+        if let Ok(choice) = self.chosen.try_recv() {
+            if let Err(error) = self.game_picker_choice(choice) {
+                self.report(error);
+            }
+            changed = true;
+        }
+        if let Ok((location, choice)) = self.location_choice.1.try_recv() {
+            match choice {
+                Ok(Some(path)) => self.change_location(location, Some(path)),
+                Ok(None) => (),
+                Err(error) => self.report(error),
+            }
+            changed = true;
+        }
+        if let Ok(choice) = self.folders_chosen.try_recv() {
+            match choice {
+                Ok(folders) => self.add_folders(folders),
+                Err(error) => self.report(error),
+            }
+            changed = true;
+        }
+        match self.bios.poll(&mut self.config) {
+            Ok(updated) => changed |= updated,
+            Err(error) => {
+                self.report(error);
+                changed = true;
+            }
+        }
+        if let Some((_, receiver)) = &self.link_picker {
+            match receiver.try_recv() {
+                Ok(choice) => {
+                    let (a, _) = self.link_picker.take().unwrap();
+                    if let Err(error) = self.finish_link_picker(&a, choice) {
+                        self.report(error);
+                    }
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.link_picker = None;
+                    self.notify(
+                        "The cartridge picker for Game Gear B closed unexpectedly.".into(),
+                        5.,
+                    );
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => (),
+            }
+        }
+        changed |= self.poll_disc();
+        changed |= self.poll_mdplus();
+        changed |= self.poll_xband_file();
+        changed |= self.poll_hacks();
+        changed |= self.poll_library_data();
+        changed |= self.poll_library_details();
+        changed |= self.poll_library_media();
+        let update = self.library.poll_updates();
+        if update.rows {
+            self.publish_library();
+        }
+        if update.finished {
+            self.library_scan_finished();
+            self.invalidate_library_details();
+            self.refresh_xband_picker();
+        }
+        if update.changed {
+            self.publish_library_status();
+            changed = true;
+        }
+        if let Some(error) = update.error {
+            self.report(error);
+        }
+        changed |= self.poll_library_settings();
+        changed
+    }
+    fn apply_frame(
+        &mut self,
+        platform: &mut SdlPlatform<impl top_platform_sdl::AccessibilityAdapter>,
+        window: &Window,
+        frame: &mut UiFrame,
+    ) {
+        if let Err(error) = platform.apply_frame(window, frame) {
+            self.report(error);
+        }
+        for url in &frame.open_urls {
+            if let Err(error) = top_platform_sdl::open_url(&url.url) {
+                self.report(error);
+            }
+        }
+    }
+    fn report(&mut self, error: impl std::fmt::Display) {
+        use std::io::Write as _;
+        let message = error.to_string();
+        let _ = writeln!(io::stderr().lock(), "top: {message}");
+        self.notify(message, 6.);
+    }
+
+    fn about(&mut self) {
+        let mut lines = vec![env!("TOP_APP_VERSION").to_owned()];
+        if let Some(cd) = self.game.as_ref().and_then(|game| game.cd.as_ref()) {
+            lines.extend([cd.reading.detail.clone(), disc::UNAVAILABLE.into()]);
+        }
+        self.dialog = Some(Dialog::plain("About Tower of Power", lines));
+    }
+
+    fn notify(&mut self, message: String, seconds: f64) {
+        self.diagnostic(format_args!("Notice: {message}"));
+        self.show_notice(message, seconds);
+    }
+
+    fn show_notice(&mut self, message: String, seconds: f64) {
+        self.screenshot_file = None;
+        self.notice = Some((message, self.clock.now().as_secs_f64() + seconds));
+    }
+    fn handle(
+        &mut self,
+        output: top_ui::shell::ShellOutput,
+        settings: Vec<SettingsChange>,
+        window: &Window,
+    ) -> bool {
+        for command in output.commands {
+            if command == ShellCommand::Quit {
+                return true;
+            }
+            if let Err(error) = self.command(command, window) {
+                self.report(error);
+            }
+        }
+        let shell = if self.ui_owns_input() {
+            self.shell.release_playback_keys();
+            playback::Holds::default()
+        } else {
+            playback::Holds {
+                rewind: output.rewind_held,
+                fast_forward: output.fast_forward_held,
+            }
+        };
+        if let Some(game) = &mut self.game
+            && let Err(error) = game.playback.update(
+                |buttons| buttons.shell = shell,
+                |command| game.core.send(command),
+            )
+        {
+            self.report(error);
+        }
+        if let Some(command) = output.debug_command
+            && let Err(error) = self.debug(command)
+        {
+            self.report(error);
+        }
+        if !settings.is_empty() {
+            for change in settings {
+                if let Err(error) = self.apply(change) {
+                    self.report(error);
+                }
+            }
+            if let Err(error) = self.config.save() {
+                self.report(error);
+            }
+        }
+        for action in self.vdp_viewers.take_actions() {
+            if let Err(error) = self.vdp_action(action, window) {
+                self.report(error);
+            }
+        }
+        let edits = self.settings_window.take_edits();
+        if self.settings_edits(edits) {
+            self.browse_folders(window);
+        }
+        if let Err(error) = self.bios.show_picker(window) {
+            self.report(error);
+        }
+        if let Some(source) = self.mdplus_browse.take() {
+            let sender = self.mdplus_picker.0.clone();
+            if let Err(error) = top_platform_sdl::choose_cue(window, move |result| {
+                let _ = sender.send((source, result));
+            }) {
+                self.report(error);
+            }
+        }
+        if let Some(location) = self.pick_location.take() {
+            let sender = self.location_choice.0.clone();
+            top_platform_sdl::choose_folder(window, move |choice| {
+                let _ = sender.send((location, choice));
+            });
+        }
+        false
+    }
+
+    fn offer_link(&mut self, id: Option<top_ui::game_list::GameId>) {
+        use crate::launch::GgInsert;
+
+        self.link_prompt = match id {
+            Some(id) => {
+                if let Some(source) = self.library.source_of(id) {
+                    Some(GgInsert {
+                        source: source.clone(),
+                        patch: None,
+                    })
+                } else {
+                    self.notify("Could not find that game in the library.".into(), 5.);
+                    None
+                }
+            }
+            None => self
+                .game
+                .as_ref()
+                .filter(|game| game.family == top_content::Family::GameGear && !game.linked)
+                .map(|game| GgInsert {
+                    source: game.source.clone(),
+                    patch: game
+                        .patched
+                        .clone()
+                        .map(|bytes| (game.title.clone(), bytes)),
+                }),
+        };
+    }
+
+    fn link_same_cartridge(&mut self) -> io::Result<()> {
+        if let Some(a) = self.link_prompt.take() {
+            self.link_cartridges(&a, None)?;
+        }
+        Ok(())
+    }
+
+    fn finish_link_picker(
+        &mut self,
+        a: &crate::launch::GgInsert,
+        choice: FileChoice,
+    ) -> io::Result<()> {
+        match choice {
+            Ok(Some(b)) => self.link_cartridges(a, Some(&top_content::Source::file(&b))),
+            Ok(None) => Ok(()),
+            Err(error) => {
+                self.dialog = Some(Dialog::plain(
+                    "Link two Game Gears",
+                    vec![format!(
+                        "Could not choose a cartridge for Game Gear B. {error}"
+                    )],
+                ));
+                Ok(())
+            }
+        }
+    }
+
+    fn command(&mut self, command: ShellCommand, window: &Window) -> io::Result<()> {
+        match command {
+            ShellCommand::VolumeUp | ShellCommand::VolumeDown => {
+                self.set_master_volume(
+                    self.config
+                        .settings
+                        .master_volume
+                        .step(command == ShellCommand::VolumeUp),
+                );
+            }
+            ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
+            ShellCommand::FindHacks(id) => self.find_hacks(id)?,
+            ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
+            ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
+            ShellCommand::Launch(id) => self.launch(id)?,
+            ShellCommand::RemoveFromRecents(id) => self.remove_xband_recent(id),
+            ShellCommand::LinkGameGears(id) => self.offer_link(id),
+            ShellCommand::GgSameCartridge => self.link_same_cartridge()?,
+            ShellCommand::GgCancelLink => self.link_prompt = None,
+            ShellCommand::XbandPicker(answer) => self.finish_xband_picker(answer, window)?,
+            ShellCommand::GgChooseCartridge => {
+                if let Some(a) = self.link_prompt.take() {
+                    let (send, receive) = mpsc::channel();
+                    choose_rom(window, move |choice| {
+                        let _ = send.send(choice);
+                    })?;
+                    self.link_picker = Some((a, receive));
+                }
+            }
+            ShellCommand::AddLibraryFolder => self.browse_folders(window),
+            ShellCommand::RefreshLibrary => self.refresh_library(),
+            ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
+            ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
+            ShellCommand::OpenNeoGeoCd => self.request_ngcd(None)?,
+            ShellCommand::OpenGame => {
+                self.begin_game_picker();
+                let sender = self.chooser.clone();
+                if let Err(error) = choose_rom(window, move |choice| {
+                    let _ = sender.send(choice);
+                }) {
+                    self.game_picker_choice(Err(error))?;
+                }
+            }
+            ShellCommand::ToggleFullscreen => top_platform_sdl::toggle_fullscreen(window)?,
+            ShellCommand::CloseGame => self.close()?,
+            ShellCommand::MouseCapture(captured) => {
+                self.mouse_capture_request = Some(captured);
+            }
+            ShellCommand::ScKeyboardCapture(enabled) => {
+                self.set_sc_capture(enabled);
+            }
+            ShellCommand::OpenEvents => self.events.open = !self.events.open,
+            ShellCommand::OpenVdpViewer(viewer) => {
+                self.vdp_viewers.open(viewer);
+                if let Some(game) = &mut self.game {
+                    game.refresh = true;
+                }
+            }
+            ShellCommand::OpenDebugger => {
+                if self.game.as_ref().is_some_and(|game| game.linked) {
+                    return Ok(());
+                }
+                self.show_debugger = !self.show_debugger;
+                if let Some(game) = &mut self.game {
+                    self.debugger
+                        .set_running(!game.core.runtime.status().paused);
+                    game.refresh = true;
+                }
+            }
+            ShellCommand::SetIntegerScaling(enabled) => self.integer_scaling = enabled,
+            ShellCommand::RetryShader => self.shader_off = None,
+            ShellCommand::About => self.about(),
+            ShellCommand::TogglePerformanceRecording => self.toggle_recording(window)?,
+            ShellCommand::RevealScreenshot => self.reveal_screenshot()?,
+            ShellCommand::DismissGuestNotice => self.guest_closed(),
+            ShellCommand::OpenSettings
+            | ShellCommand::OpenGameSettings
+            | ShellCommand::OpenLibraryGameSettings(_)
+            | ShellCommand::OpenControls
+            | ShellCommand::OpenBios
+            | ShellCommand::SelectSlot(_)
+            | ShellCommand::Quit => {}
+            _ => self.game_command(command)?,
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+fn title(path: &Path) -> String {
+    top_content::Source::file(path).title()
+}
+
+#[cfg(test)]
+mod tests;

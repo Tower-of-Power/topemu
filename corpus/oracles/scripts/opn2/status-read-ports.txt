@@ -1,0 +1,32 @@
+# spec: docs/specs/md/ym2612.md#host-ports-and-register-map
+id status-read-ports
+chip opn2
+mode both
+snap 24
+reset
+write 0 0x24
+run 1
+write 1 0xFF
+run 16
+write 0 0x25
+run 1
+write 1 0x03
+run 16
+write 0 0x27
+run 1
+write 1 0x05
+run 16
+run 80
+read 0
+read 1
+read 2
+read 3
+pin off
+run 299999
+pin on
+read 1
+read 2
+read 3
+run 1
+read 1
+read 0

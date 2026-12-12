@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering, fence},
+    mpsc,
+};
+use top_gfx::{FramePacket, Mailbox, MailboxPacket, OwnedFrame};
+use top_host_api::{FrameRef, Parity};
+
+use top_session::{SealedField, Surface};
+
+pub(crate) enum Picture {
+    Frame(FramePacket),
+    Native(Arc<SealedField>, u32),
+}
+
+struct Delivery {
+    picture: Picture,
+    ticket: Option<u64>,
+    timing: Option<crate::performance::FieldTiming>,
+}
+
+impl MailboxPacket for Delivery {
+    fn is_duplicate(&self) -> bool {
+        self.ticket.is_none() && matches!(self.picture, Picture::Frame(FramePacket::Duplicate))
+    }
+}
+
+/// The shell's single-consumer end of the frame mailbox. A linked Game
+/// Gear frame travels intact as one software picture so both presenter
+/// crops always show the same field.
+pub struct FrameReceiver {
+    mailbox: Arc<Mailbox<Delivery>>,
+    woken: Arc<AtomicBool>,
+    buffers: mpsc::SyncSender<OwnedFrame>,
+    codes: mpsc::SyncSender<Arc<SealedField>>,
+    surface: Option<Surface>,
+    pixels: Option<OwnedFrame>,
+    pub timing: Option<crate::performance::FieldTiming>,
+}
+
+impl FrameReceiver {
+    /// Returns the newest packet. Older software packets are recycled.
+    pub fn take(&mut self) -> Option<FramePacket> {
+        self.take_for_present().map(|(frame, _)| frame)
+    }
+
+    /// Take a packet and its presentation ticket, if the core is paced by
+    /// the presenter. A ticket must be acknowledged even for a duplicate.
+    pub fn take_for_present(&mut self) -> Option<(FramePacket, Option<u64>)> {
+        self.woken.store(false, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        let Delivery {
+            picture,
+            ticket,
+            timing,
+        } = self.mailbox.take(|packet| match packet.picture {
+            Picture::Frame(FramePacket::Software(frame)) => {
+                let _ = self.buffers.try_send(frame);
+            }
+            Picture::Native(field, _) => {
+                let _ = self.codes.try_send(field);
+            }
+            Picture::Frame(_) => {}
+        })?;
+        self.timing = timing;
+        let frame = match picture {
+            Picture::Frame(frame) => frame,
+            Picture::Native(field, lines) => {
+                let frame = field.resolve(self.surface.get_or_insert_with(Surface::md));
+                let mut pixels = refill(self.pixels.take(), frame);
+                pixels.gun_geometry = field.gun_geometry();
+                pixels.palette = field.palette_pixels();
+                set_lines(&mut pixels, lines);
+                let _ = self.codes.try_send(field);
+                FramePacket::Software(pixels)
+            }
+        };
+        Some((frame, ticket))
+    }
+
+    /// Return a picture after the presenter has finished using its bytes.
+    pub fn recycle(&mut self, frame: OwnedFrame) {
+        if self.surface.is_some() {
+            self.pixels = Some(frame);
+        } else {
+            let _ = self.buffers.try_send(frame);
+        }
+    }
+
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.mailbox.dropped()
+    }
+}
+
+pub(crate) struct FrameSender {
+    pub duplicated: u64,
+    pub timing: Option<crate::performance::FieldTiming>,
+    mailbox: Arc<Mailbox<Delivery>>,
+    woken: Arc<AtomicBool>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    returned: mpsc::Receiver<OwnedFrame>,
+    spare: Option<OwnedFrame>,
+    codes: mpsc::Receiver<Arc<SealedField>>,
+    spare_codes: Option<Arc<SealedField>>,
+}
+
+#[cfg(test)]
+pub(crate) fn frames() -> (FrameSender, FrameReceiver) {
+    frames_with_wake(None)
+}
+
+pub(crate) fn frames_with_wake(
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+) -> (FrameSender, FrameReceiver) {
+    let mailbox = Arc::new(Mailbox::default());
+    let woken = Arc::new(AtomicBool::new(false));
+    let (buffers, returned) = mpsc::sync_channel(2);
+    let (send_codes, codes) = mpsc::sync_channel(2);
+    (
+        FrameSender {
+            duplicated: 0,
+            timing: None,
+            mailbox: Arc::clone(&mailbox),
+            woken: Arc::clone(&woken),
+            wake,
+            returned,
+            spare: None,
+            codes,
+            spare_codes: None,
+        },
+        FrameReceiver {
+            timing: None,
+            mailbox,
+            woken,
+            buffers,
+            codes: send_codes,
+            surface: None,
+            pixels: None,
+        },
+    )
+}
+
+impl FrameSender {
+    pub(crate) fn copy(&mut self, frame: FrameRef<'_>) -> OwnedFrame {
+        refill(
+            self.spare.take().or_else(|| self.returned.try_recv().ok()),
+            frame,
+        )
+    }
+
+    pub(crate) fn spare_codes(&mut self) -> Option<Arc<SealedField>> {
+        self.spare_codes
+            .take()
+            .into_iter()
+            .chain(self.codes.try_iter())
+            .find(|p| Arc::strong_count(p) == 1)
+    }
+
+    pub(crate) fn post(
+        &mut self,
+        mut packet: Picture,
+        active_lines: Option<u32>,
+        ticket: Option<u64>,
+    ) {
+        if let (Picture::Frame(FramePacket::Software(frame)), Some(lines)) =
+            (&mut packet, active_lines)
+        {
+            set_lines(frame, lines);
+        }
+        if matches!(packet, Picture::Frame(FramePacket::Duplicate)) {
+            self.duplicated += 1;
+        }
+        let delivery = Delivery {
+            picture: packet,
+            ticket,
+            timing: self.timing.take(),
+        };
+        let displaced = self.mailbox.post(delivery);
+        fence(Ordering::SeqCst);
+        if !self.woken.swap(true, Ordering::SeqCst)
+            && let Some(wake) = &self.wake
+        {
+            wake();
+        }
+        match displaced.map(|p| p.picture) {
+            Some(Picture::Frame(FramePacket::Software(frame))) => self.spare = Some(frame),
+            Some(Picture::Native(field, _)) => self.spare_codes = Some(field),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn discard_pending(&mut self) {
+        drop(self.mailbox.take(drop));
+    }
+
+    pub(crate) fn dropped(&self) -> u64 {
+        self.mailbox.dropped()
+    }
+}
+
+fn refill(buffer: Option<OwnedFrame>, frame: FrameRef<'_>) -> OwnedFrame {
+    if let Some(mut buffer) = buffer {
+        buffer.refill(frame);
+        buffer
+    } else {
+        frame.into()
+    }
+}
+
+fn set_lines(frame: &mut OwnedFrame, lines: u32) {
+    let interlaced = frame
+        .as_frame()
+        .field
+        .is_some_and(|field| field.parity != Parity::Progressive);
+    frame.set_integer_lines(if interlaced { lines * 2 } else { lines });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_host_api::{PixelFormat, Ratio};
+
+    #[test]
+    fn returns_consumer_buffers_and_reuses_allocation_on_a_geometry_change() {
+        let (mut video, mut receiver) = frames();
+        let original = FrameRef {
+            pixels: &[9; 32],
+            pitch: 16,
+            height: 2,
+            width: 4,
+            format: PixelFormat::Xrgb8888,
+            aspect: Ratio {
+                numerator: 2,
+                denominator: std::num::NonZeroU64::MIN,
+            },
+            field: None,
+        };
+        let buffer = video.copy(original);
+        let allocation = buffer.as_frame().pixels.as_ptr();
+        video.post(Picture::Frame(FramePacket::Software(buffer)), None, None);
+        let Some(FramePacket::Software(shown)) = receiver.take() else {
+            panic!("missing packet");
+        };
+        receiver.recycle(shown);
+        let smaller = FrameRef {
+            pixels: &[5; 8],
+            pitch: 4,
+            width: 2,
+            format: PixelFormat::Rgb565,
+            ..original
+        };
+        let reused = video.copy(smaller);
+        assert_eq!(allocation, reused.as_frame().pixels.as_ptr());
+        assert_eq!(reused.as_frame(), smaller);
+    }
+
+    #[test]
+    fn mailbox_timing_follows_the_selected_picture() {
+        use std::time::Duration;
+        let (mut video, mut receiver) = frames();
+        for (ticket, ms) in [(1, 3), (2, 9)] {
+            video.timing = Some(crate::performance::FieldTiming {
+                emulation: Duration::from_millis(ms),
+                idle: Duration::from_millis(10),
+            });
+            video.post(Picture::Frame(FramePacket::Duplicate), None, Some(ticket));
+        }
+        assert!(matches!(receiver.take_for_present(), Some((_, Some(2)))));
+        assert_eq!(
+            receiver.timing.take().unwrap().emulation,
+            Duration::from_millis(9)
+        );
+        video.post(Picture::Frame(FramePacket::Duplicate), None, Some(3));
+        assert!(receiver.take_for_present().is_some());
+        assert!(receiver.timing.is_none(), "never reuse prior field timing");
+    }
+
+    #[test]
+    fn a_ticketed_duplicate_replaces_a_pending_picture() {
+        // At a switch to vsync an untaken timer picture can still be
+        // pending. Coalescing the ticket away would park the core.
+        let (mut video, mut receiver) = frames();
+        let buffer = video.copy(FrameRef {
+            pixels: &[1; 16],
+            pitch: 16,
+            height: 1,
+            width: 4,
+            format: PixelFormat::Xrgb8888,
+            aspect: Ratio {
+                numerator: 1,
+                denominator: std::num::NonZeroU64::MIN,
+            },
+            field: None,
+        });
+        video.post(Picture::Frame(FramePacket::Software(buffer)), None, None);
+        video.post(Picture::Frame(FramePacket::Duplicate), None, Some(7));
+        let Some((FramePacket::Duplicate, Some(7))) = receiver.take_for_present() else {
+            panic!("the ticket was coalesced away");
+        };
+        assert!(receiver.take_for_present().is_none());
+    }
+
+    #[test]
+    fn frame_waker_coalesces_until_consumer_takes_and_rearms() {
+        use std::sync::atomic::AtomicUsize;
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&wakes);
+        let (mut video, mut receiver) = frames_with_wake(Some(Arc::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        })));
+        video.post(Picture::Frame(FramePacket::Duplicate), None, None);
+        video.post(Picture::Frame(FramePacket::Duplicate), None, None);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+
+        assert!(receiver.take_for_present().is_some());
+        video.post(Picture::Frame(FramePacket::Duplicate), None, None);
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+    }
+}

@@ -1,0 +1,7 @@
+# spec: docs/specs/md/ym2612.md#clock-and-slot-schedule
+id clock-slot-schedule
+chip opn2
+mode both
+snap 1
+reset
+run 72

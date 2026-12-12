@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: MPL-2.0
+#[test]
+fn database_browser_golden_and_verified_ips_boot() {
+    let scratch = Scratch::new("hack-browser");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    app.folder_edit(FolderEdit::OnlineDatabase(false), &[]);
+    let base = synthetic_cartridge();
+    let result = crate::games_index::tests::fixture(&root.join("Cache/games"), &base);
+    let source = write(&scratch.0, "Color Quest.bin", &base);
+    app.open(&source).unwrap();
+    app.find_hacks(None).unwrap();
+    wait_for("cached hacks", || {
+        app.poll_hacks();
+        app.hack_browser.as_ref().unwrap().ready()
+    });
+    wait_for("fixture screenshot", || {
+        app.poll_hacks();
+        !app.hack_browser.as_ref().unwrap().view.pictures.is_empty()
+    });
+    let mut presenter = Presenter::new(top_gfx::reference::Reference::default());
+    let size = [1152, 720];
+    let mut hashes = Vec::new();
+    for (index, name) in [(0, "hack-browser-compatible.png"), (1, "hack-browser.png")] {
+        if index == 1 {
+            app.hack_browser.as_mut().unwrap().select_incompatible();
+        }
+        for i in 0..4 {
+            let frame = app.bridge.run(
+                top_ui::UiInput {
+                    time: f64::from(i + 4 * index) * 0.1,
+                    size,
+                    scale: 1.,
+                    focused: true,
+                },
+                Vec::new(),
+                |ui| {
+                    app.hack_browser.as_mut().unwrap().show(ui);
+                },
+            );
+            presenter
+                .draw(size, None, frame, Vsync::Off, None, None)
+                .unwrap();
+        }
+        let png = presenter.screenshot_png().unwrap();
+        if let Some(dir) = std::env::var_os("TOP_UI_DUMP") {
+            fs::write(PathBuf::from(dir).join(name), &png).unwrap();
+        }
+        hashes.push(crate::game_key(&png));
+    }
+    assert_eq!(
+        hashes,
+        [
+            crate::game_key(include_bytes!("../../tests/hack-browser-compatible.png")),
+            crate::game_key(include_bytes!("../../tests/hack-browser.png"))
+        ]
+    );
+    app.hack_browser.as_ref().unwrap().request_play();
+    wait_for("patched game", || {
+        app.poll_hacks();
+        app.game.as_ref().unwrap().key == game_key(&result)
+    });
+    barrier(&mut app);
+    assert_eq!(game(&mut app).title, "Arcade colors");
+    assert_eq!(game(&mut app).patched.as_deref(), Some(&result));
+    assert_eq!(fs::read(source).unwrap(), base);
+    app.close().unwrap();
+}
+
+/// Optional local check against the published games pilot. Reads the owner's file in place.
+#[test]
+#[ignore = "requires TOP_HACK_BASE and access to the games database"]
+fn online_hack_pilot() {
+    let source = PathBuf::from(std::env::var_os("TOP_HACK_BASE").expect("set TOP_HACK_BASE"));
+    let scratch = Scratch::new("online-pilot");
+    let mut app = desktop(&scratch.0);
+    app.folder_edit(FolderEdit::OnlineDatabase(true), &[]);
+    app.open(&source).unwrap();
+    let before = game(&mut app).id;
+    app.find_hacks(None).unwrap();
+    wait_for("pilot lookup", || {
+        app.poll_hacks();
+        app.hack_browser.as_ref().unwrap().ready()
+    });
+    wait_for("pilot screenshots", || {
+        app.poll_hacks();
+        app.hack_browser.as_ref().unwrap().view.pictures.len() == 2
+    });
+    let pictures = &app.hack_browser.as_ref().unwrap().view.pictures;
+    assert!(
+        pictures
+            .iter()
+            .all(|p| matches!(p, top_ui::hacks::Picture::Image { .. }))
+    );
+    let cache = crate::games_index::Cache::new(
+        scratch.0.join("Cache/games"),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+    let clean = "a5aad1d108046d9388e33247610dafb4c6516e0b";
+    let family = crate::games_index::lookup(&cache, "md", clean).unwrap();
+    assert!(
+        family
+            .iter()
+            .any(|h| h.name == "Street Fighter II Remastered" && h.base.sha1 != clean)
+    );
+    app.hack_browser.as_ref().unwrap().request_play();
+    wait_for("pilot boot", || {
+        app.poll_hacks();
+        game(&mut app).id != before
+    });
+    barrier(&mut app);
+    let game = game(&mut app);
+    assert_eq!(
+        crate::games_index::tests::hash(game.patched.as_ref().unwrap()),
+        "a91d435642f708eaac5fc597e945c936193d29b1"
+    );
+    assert_eq!(game.title, "Street Fighter II Remastered");
+    app.close().unwrap();
+}
+
+#[test]
+fn library_hack_opens_at_the_chosen_entry_after_browser_sorting() {
+    let scratch = Scratch::new("library-hack-selection");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    app.folder_edit(FolderEdit::OnlineDatabase(false), &[]);
+    let base = synthetic_cartridge();
+    crate::games_index::tests::fixture(&root.join("Cache/games"), &base);
+    let roms = scratch.0.join("roms");
+    fs::create_dir(&roms).unwrap();
+    write(&roms, "Color Quest.md", &base);
+    app.config.settings.add_content_path(roms);
+    rescan(&mut app);
+    let id = app.library.listed()[0].0;
+    let mut alternate = None;
+    wait_for("the library's alternate hack", || {
+        app.poll_choices();
+        alternate = app.shell.library.database_game(id).and_then(|game| {
+            game.hacks.iter().position(|hack| hack.id == "alternate")
+        });
+        alternate.is_some()
+    });
+    app.find_library_hack(id, alternate.unwrap()).unwrap();
+    wait_for("the selected hack", || {
+        app.poll_hacks();
+        app.hack_browser.as_ref().unwrap().ready()
+    });
+    // The browser puts the exact dump first, then the alternate dump.
+    assert_eq!(app.hack_browser.as_ref().unwrap().view.selected, 1);
+}

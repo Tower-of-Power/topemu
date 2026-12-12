@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+--- a/crates/top-core/src/x32/map.rs
++++ b/crates/top-core/src/x32/map.rs
+@@ -74,7 +74,7 @@
+         match address {
+             0x70..=0x73 => self.h_vector[(address & 3) as usize] = byte,
+             0xa1_5101 => {
+-                self.aden = byte & 1 != 0;
++                // Mutant: miss the delivered ADEN change.
+                 self.released = byte & 2 != 0;
+             }
+             0xa1_5105 => self.bank = byte & 3,

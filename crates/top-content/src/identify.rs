@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+use top_cart::{identify as cartridge, sms};
+
+pub use cartridge::{
+    CartridgeLaunch, DeclaredSystem, Family, FamilyCandidates, FamilyChoice, FamilyError,
+    FamilyProvenance, FamilyResolution, Foreign, HEAD, PBC_KEY, PBC_LABEL,
+};
+
+/// Conventional cartridge extensions used when selecting archive members.
+/// Loose files remain content-identified, including extensionless homebrew.
+pub const ROM_EXTENSIONS: &[&str] = &[
+    "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
+    "sc", "sc3000",
+];
+
+#[must_use]
+pub fn has_rom_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ROM_EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+fn file_name(path: &Path) -> cartridge::FileName<'_> {
+    cartridge::FileName {
+        base: path.file_name().and_then(|name| name.to_str()),
+        extension: path.extension().and_then(|extension| extension.to_str()),
+    }
+}
+
+/// Check whether a file can be a Mega Drive cartridge, before board selection.
+///
+/// # Errors
+/// Returns the identified reason when the file is not a Mega Drive cartridge.
+pub fn identify(path: &Path, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]>, Foreign> {
+    cartridge::identify(file_name(path), head, len)
+}
+
+/// Read cartridge hints from the ordinary prefix or a complete hash candidate.
+///
+/// # Errors
+/// Returns identification errors encountered while collecting hints.
+pub fn identify_family(
+    path: Option<&Path>,
+    head: &[u8],
+    len: u64,
+    declared: Option<DeclaredSystem>,
+) -> Result<FamilyCandidates, FamilyError> {
+    cartridge::identify_family(path.map(file_name).unwrap_or_default(), head, len, declared)
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SmsImageFormat {
+    #[default]
+    Raw,
+    /// The caller explicitly declares a 512-byte copier header.
+    Copier512,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SmsPayloadError {
+    ShortCopierHeader,
+    Length,
+}
+
+/// Extract an explicitly described SMS/GG payload and hash every payload byte.
+///
+/// # Errors
+/// Returns an error for a short declared header or an unrepresentable length.
+pub fn sms_payload(
+    bytes: &[u8],
+    format: SmsImageFormat,
+) -> Result<(&[u8], sms::PayloadIdentity), SmsPayloadError> {
+    let payload = match format {
+        SmsImageFormat::Raw => bytes,
+        SmsImageFormat::Copier512 => bytes.get(512..).ok_or(SmsPayloadError::ShortCopierHeader)?,
+    };
+    Ok((
+        payload,
+        sms::PayloadIdentity {
+            bytes: u64::try_from(payload.len()).map_err(|_| SmsPayloadError::Length)?,
+            sha256: Sha256::digest(payload).into(),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sms_image(region: u8) -> Vec<u8> {
+        let mut image = vec![0; 0x8000];
+        image[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+        image[0x7fff] = (region << 4) | 0x0c;
+        image
+    }
+
+    #[test]
+    fn pbc_selection_keeps_the_sms_family_and_refuses_foreign_payloads() {
+        let resolve = |payload: &[u8], pbc| {
+            identify_family(None, payload, payload.len() as u64, None)?
+                .resolve_launch(FamilyChoice::Auto, pbc)
+        };
+        let sms = sms_image(4);
+        let auto = resolve(&sms, false).unwrap();
+        assert_eq!(auto.payload.family, Family::MasterSystem);
+        assert!(!auto.pbc);
+        for payload in [&sms[..], &[0x76, 0x00]] {
+            let launch = resolve(payload, true).unwrap();
+            assert!(launch.pbc);
+            assert_eq!(launch.payload.family, Family::MasterSystem);
+            assert_eq!(launch.payload.provenance, FamilyProvenance::Explicit);
+        }
+        let mut md = sms.clone();
+        md[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        assert_eq!(
+            resolve(&md, true),
+            Err(FamilyError::Foreign(Foreign::OtherSystem("Mega Drive")))
+        );
+        assert_eq!(
+            resolve(&sms_image(6), true),
+            Err(FamilyError::Foreign(Foreign::OtherSystem("Game Gear")))
+        );
+        md[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+        assert_eq!(resolve(&md, true), Err(FamilyError::Foreign(Foreign::S32x)));
+    }
+
+    #[test]
+    fn headerless_sg_sc_use_extension_declaration_or_anonymous_retry() {
+        let image = vec![0; 0x8000];
+        let len = image.len() as u64;
+        let anonymous = identify_family(None, &image, len, None).unwrap();
+        assert_eq!(
+            anonymous.resolve(FamilyChoice::Auto),
+            Err(FamilyError::Foreign(Foreign::NotCartridge))
+        );
+        for (names, family) in [
+            (["boot.SG", "boot.sg1000"], Family::Sg1000),
+            (["boot.SC", "boot.sc3000"], Family::Sc3000),
+        ] {
+            for path in names.map(Path::new) {
+                assert!(has_rom_extension(path));
+                assert_eq!(
+                    identify(path, &image, len),
+                    Err(Foreign::OtherSystem(family.label()))
+                );
+                let candidates = identify_family(Some(path), &image, len, None).unwrap();
+                assert_eq!(
+                    candidates.resolve(FamilyChoice::Auto).unwrap().family,
+                    family
+                );
+                let gg = sms_image(6);
+                let candidates = identify_family(Some(path), &gg, len, None).unwrap();
+                assert_eq!(
+                    candidates.resolve(FamilyChoice::Auto),
+                    Err(FamilyError::Ambiguous {
+                        first: family,
+                        second: Family::GameGear,
+                    })
+                );
+                assert!(
+                    candidates
+                        .resolve(FamilyChoice::Explicit(family))
+                        .unwrap()
+                        .conflicting_hints
+                );
+            }
+            assert_eq!(
+                anonymous
+                    .resolve(FamilyChoice::Explicit(family))
+                    .unwrap()
+                    .family,
+                family
+            );
+            let declared =
+                identify_family(None, &image, len, Some(DeclaredSystem::Supported(family)))
+                    .unwrap();
+            assert_eq!(
+                declared.resolve(FamilyChoice::Auto).unwrap().provenance,
+                FamilyProvenance::Declaration
+            );
+        }
+    }
+
+    #[test]
+    fn family_conflicts_are_typed_and_explicit_choice_reports_them() {
+        let mut image = sms_image(7);
+        let probe =
+            |path, data: &[u8]| identify_family(path, data, data.len() as u64, None).unwrap();
+        let sms = Family::MasterSystem;
+        let gg = Family::GameGear;
+        let md = Family::MegaDrive;
+        let auto = FamilyChoice::Auto;
+
+        let from_sms_extension = probe(Some(Path::new("boot.SmS")), &image);
+        assert_eq!(
+            from_sms_extension.resolve(auto),
+            Err(FamilyError::Ambiguous {
+                first: sms,
+                second: gg
+            })
+        );
+        image[0x7fff] = 0x4c;
+        assert_eq!(
+            probe(Some(Path::new("boot.gg")), &image).resolve(auto),
+            Err(FamilyError::Ambiguous {
+                first: gg,
+                second: sms,
+            })
+        );
+        image[0x100..0x104].copy_from_slice(b"SEGA");
+        for path in [None, Some(Path::new("boot.bin"))] {
+            let candidate = probe(path, &image);
+            assert_eq!(
+                candidate.resolve(auto),
+                Err(FamilyError::Ambiguous {
+                    first: md,
+                    second: sms
+                })
+            );
+            assert_eq!(
+                candidate.resolve(FamilyChoice::Explicit(sms)),
+                Ok(FamilyResolution {
+                    family: sms,
+                    provenance: FamilyProvenance::Explicit,
+                    conflicting_hints: true,
+                })
+            );
+        }
+        assert_eq!(
+            from_sms_extension
+                .resolve(FamilyChoice::Explicit(gg))
+                .unwrap()
+                .family,
+            gg
+        );
+    }
+
+    #[test]
+    fn weak_vectors_yield_to_an_eight_bit_extension_or_header() {
+        let mut image = vec![0; 0x8000];
+        image[..4].copy_from_slice(&0xff_fe00_u32.to_be_bytes());
+        image[4..8].copy_from_slice(&0x0200_u32.to_be_bytes());
+        let probe = |path, data: &[u8]| {
+            identify_family(Some(Path::new(path)), data, data.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto)
+                .unwrap()
+        };
+        assert_eq!(probe("boot.bin", &image).family, Family::MegaDrive);
+        assert_eq!(probe("boot.sms", &image).family, Family::MasterSystem);
+        assert_eq!(probe("boot.gg", &image).family, Family::GameGear);
+        image[0x7ff0..].copy_from_slice(&sms_image(5)[0x7ff0..]);
+        assert_eq!(
+            probe("boot.bin", &image),
+            FamilyResolution {
+                family: Family::GameGear,
+                provenance: FamilyProvenance::Header,
+                conflicting_hints: false,
+            }
+        );
+    }
+
+    #[test]
+    fn matching_extension_and_header_resolve_dual_signatures() {
+        for (region, name, family) in [
+            (4, "boot.sms", Family::MasterSystem),
+            (6, "boot.gg", Family::GameGear),
+            (4, "boot.md", Family::MegaDrive),
+            (4, "boot.GeN", Family::MegaDrive),
+            (6, "boot.smd", Family::MegaDrive),
+        ] {
+            let mut image = sms_image(region);
+            image[..4].copy_from_slice(&0xff_fe00_u32.to_be_bytes());
+            image[4..8].copy_from_slice(&0x0200_u32.to_be_bytes());
+            for signature in [b"SEGA".as_slice(), b" SEGA", b"  SEGA"] {
+                image[0x100..0x110].fill(0);
+                image[0x100..0x100 + signature.len()].copy_from_slice(signature);
+                let candidate =
+                    identify_family(Some(Path::new(name)), &image, image.len() as u64, None)
+                        .unwrap();
+                assert!(candidate.md_header);
+                assert!(candidate.md_vectors);
+                assert_eq!(
+                    candidate.resolve(FamilyChoice::Auto),
+                    Ok(FamilyResolution {
+                        family,
+                        provenance: FamilyProvenance::Header,
+                        conflicting_hints: true,
+                    })
+                );
+                let override_family = if family == Family::MegaDrive {
+                    Family::from(sms::Header::parse(&image).unwrap().system().unwrap())
+                } else {
+                    Family::MegaDrive
+                };
+                assert_eq!(
+                    candidate.resolve(FamilyChoice::Explicit(override_family)),
+                    Ok(FamilyResolution {
+                        family: override_family,
+                        provenance: FamilyProvenance::Explicit,
+                        conflicting_hints: true,
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn leading_space_md_header_competes_with_eight_bit_headers() {
+        for region in 3..=7 {
+            let mut image = sms_image(region);
+            image[0x100..0x105].copy_from_slice(b" SEGA");
+            let family = Family::from(sms::Header::parse(&image).unwrap().system().unwrap());
+            for path in [None, Some(Path::new("boot.bin"))] {
+                let candidate = identify_family(path, &image, image.len() as u64, None).unwrap();
+                assert!(candidate.md_header);
+                assert_eq!(
+                    candidate.resolve(FamilyChoice::Auto),
+                    Err(FamilyError::Ambiguous {
+                        first: Family::MegaDrive,
+                        second: family,
+                    })
+                );
+                assert!(
+                    candidate
+                        .resolve(FamilyChoice::Explicit(family))
+                        .unwrap()
+                        .conflicting_hints
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unclassified_tmr_header_is_a_hint_with_a_matching_md_extension() {
+        let mut image = sms_image(0);
+        image[0x100..0x104].copy_from_slice(b"SEGA");
+        for (name, conflicting_hints) in [("boot.md", true), ("boot.bin", false)] {
+            assert_eq!(
+                identify_family(Some(Path::new(name)), &image, image.len() as u64, None)
+                    .unwrap()
+                    .resolve(FamilyChoice::Auto),
+                Ok(FamilyResolution {
+                    family: Family::MegaDrive,
+                    provenance: FamilyProvenance::Header,
+                    conflicting_hints,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn md_extensions_are_conflicting_family_hints() {
+        for name in ["boot.md", "boot.GeN"] {
+            for region in [4, 6] {
+                let image = sms_image(region);
+                let family = Family::from(sms::Header::parse(&image).unwrap().system().unwrap());
+                let candidate =
+                    identify_family(Some(Path::new(name)), &image, image.len() as u64, None)
+                        .unwrap();
+                assert_eq!(candidate.extension, Some(Family::MegaDrive));
+                assert_eq!(
+                    candidate.resolve(FamilyChoice::Auto),
+                    Err(FamilyError::Ambiguous {
+                        first: Family::MegaDrive,
+                        second: family,
+                    })
+                );
+                let selected = candidate.resolve(FamilyChoice::Explicit(family)).unwrap();
+                assert_eq!(selected.provenance, FamilyProvenance::Explicit);
+                assert!(selected.conflicting_hints);
+            }
+        }
+    }
+
+    #[test]
+    fn non_identifying_eight_bit_header_needs_override_despite_vectors() {
+        for region in (0..=15).filter(|region| !(3..=7).contains(region)) {
+            let mut image = sms_image(region);
+            image[..4].copy_from_slice(&0xff_fe00_u32.to_be_bytes());
+            image[4..8].copy_from_slice(&0x0200_u32.to_be_bytes());
+            for path in [
+                None,
+                Some(Path::new("boot.bin")),
+                Some(Path::new("boot.md")),
+                Some(Path::new("boot.gen")),
+            ] {
+                let candidate = identify_family(path, &image, image.len() as u64, None).unwrap();
+                assert!(candidate.md_vectors);
+                assert!(candidate.sega_header.is_some());
+                assert_eq!(
+                    candidate.resolve(FamilyChoice::Auto),
+                    Err(FamilyError::Foreign(Foreign::NotCartridge))
+                );
+                for family in [Family::MegaDrive, Family::MasterSystem, Family::GameGear] {
+                    assert_eq!(
+                        candidate
+                            .resolve(FamilyChoice::Explicit(family))
+                            .unwrap()
+                            .family,
+                        family
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn md_only_family_results_keep_legacy_validation_and_provenance() {
+        let mut image = vec![0; 0x8000];
+        image[..4].copy_from_slice(&0xff_fe00_u32.to_be_bytes());
+        image[4..8].copy_from_slice(&0x0200_u32.to_be_bytes());
+        for signature in [b"".as_slice(), b"SEGA", b" SEGA", b"  SEGA"] {
+            image[0x100..0x110].fill(0);
+            image[0x100..0x100 + signature.len()].copy_from_slice(signature);
+            for name in ["boot", "boot.bin", "boot.md", "boot.gen"] {
+                let path = Path::new(name);
+                assert!(identify(path, &image, image.len() as u64).is_ok());
+                assert_eq!(
+                    identify_family(Some(path), &image, image.len() as u64, None)
+                        .unwrap()
+                        .resolve(FamilyChoice::Auto),
+                    Ok(FamilyResolution {
+                        family: Family::MegaDrive,
+                        provenance: if signature.is_empty() {
+                            FamilyProvenance::Vectors
+                        } else {
+                            FamilyProvenance::Header
+                        },
+                        conflicting_hints: false,
+                    })
+                );
+            }
+        }
+        // Preserve the legacy rejection of text containing a space signature.
+        let mut text = vec![b' '; 0x8000];
+        text[0x100..0x105].copy_from_slice(b" SEGA");
+        for name in ["boot.bin", "boot.md", "boot.gen"] {
+            let path = Path::new(name);
+            assert_eq!(
+                identify(path, &text, text.len() as u64),
+                Err(Foreign::NotCartridge)
+            );
+            assert_eq!(
+                identify_family(Some(path), &text, text.len() as u64, None)
+                    .unwrap()
+                    .resolve(FamilyChoice::Auto),
+                Err(FamilyError::Foreign(Foreign::NotCartridge))
+            );
+        }
+        // A filename alone must not bypass the existing MD validation.
+        image.fill(0);
+        for name in ["boot.md", "boot.gen"] {
+            assert!(
+                identify_family(Some(Path::new(name)), &image, image.len() as u64, None)
+                    .unwrap()
+                    .resolve(FamilyChoice::Auto)
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn full_digest_covers_tail_and_unreachable_rom() {
+        let mut image = vec![0; 16 * 1024 + 512];
+        image[16 * 1024..].fill(0x6a);
+        let (raw, id) = sms_payload(&image, SmsImageFormat::Raw).unwrap();
+        assert_eq!(raw, image);
+        assert_eq!(id.bytes, 16 * 1024 + 512);
+        assert_eq!(id.sha256, <[u8; 32]>::from(Sha256::digest(&image)));
+        let mut container = vec![0x29; 512];
+        container.extend(&image);
+        assert_eq!(
+            sms_payload(&container, SmsImageFormat::Copier512),
+            Ok((raw, id))
+        );
+        assert_eq!(
+            sms_payload(&image[..511], SmsImageFormat::Copier512),
+            Err(SmsPayloadError::ShortCopierHeader)
+        );
+        assert_ne!(sms_payload(&container, SmsImageFormat::Raw).unwrap().1, id);
+
+        let mut oversized = vec![0; 5 * 1024 * 1024 + 1];
+        let before = sms_payload(&oversized, SmsImageFormat::Raw).unwrap().1;
+        *oversized.last_mut().unwrap() = 0xb1;
+        let (after, id) = sms_payload(&oversized, SmsImageFormat::Raw).unwrap();
+        assert_eq!(after, oversized);
+        assert_eq!(id.bytes, 5 * 1024 * 1024 + 1);
+        assert_ne!(id.sha256, before.sha256);
+    }
+}

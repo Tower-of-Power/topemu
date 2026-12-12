@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MPL-2.0
+[workspace]
+resolver = "3"
+members = [
+    "crates/top-time",
+    "crates/top-audio",
+    "crates/top-state",
+    "crates/top-state-derive",
+    "crates/top-bus",
+    "crates/top-cart",
+    "crates/top-content",
+    "crates/top-core",
+    "crates/top-probe",
+    "crates/top-host-api",
+    "crates/top-session",
+    "crates/top-runtime",
+    "crates/top-gfx",
+    "crates/top-gfx-gl",
+    "crates/top-shader",
+    "crates/top-gfx-sdl",
+    "crates/top-platform-sdl",
+    "crates/top-ui",
+    "crates/top-libretro-abi",
+    "crates/top-libretro",
+    "crates/top-libretro-host",
+    "crates/top-test-pattern",
+    "crates/top-io",
+    "crates/top-m68000",
+    "crates/top-vdp",
+    "crates/top-lspc",
+    "crates/top-psg",
+    "crates/top-vectors",
+    "crates/top-z80",
+    "crates/top-opn2",
+    "crates/top-opnb",
+    "crates/top-ym2413",
+    "crates/top-svp",
+    "crates/top-sh7604",
+    "crates/top-sh2-reference",
+    "crates/top-sh2-lockstep",
+    "apps/top-app",
+    "tools/tablegen",
+    "tools/md-bench",
+    "tools/top-bench",
+    "tools/top-run",
+    "tools/compat-sweep",
+]
+# Crates are created only when their first code lands (Fable review §5);
+# `tools/arch_lint.py` already knows the full planned layout.
+
+# The machine is many small functions across a dozen crates, called once
+# per bus cycle and per dot. Without whole-program inlining the full
+# machine runs 9% to 11% more host cycles (review R3j).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[workspace.package]
+version = "0.0.26-dev"
+edition = "2024"
+license = "MPL-2.0"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+warnings = "deny"
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

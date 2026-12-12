@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::time::Duration;
+use top_platform_sdl::key_label;
+use top_runtime::{AudioConfig, input};
+use top_ui::{
+    notice::{self, Answer, Message},
+    settings::{DataFolder, SettingsChange, SettingsModel, SettingsWindow},
+    shell::{BoardReading, Notice, RunningGame, SLOT_COUNT, ShellCommand, ShellModel},
+};
+
+use super::{
+    CartridgeChoice, Desktop, Dialog, Running, playback, settings_ui::open_settings, slots,
+};
+use crate::{library, presenter::shell_status};
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    #[allow(clippy::too_many_lines)] // Assemble panels, viewers and game input in one UI pass.
+    pub(super) fn layout(
+        &mut self,
+        input: top_ui::UiInput,
+        fullscreen: bool,
+        events: Vec<top_ui::UiEvent>,
+    ) -> (
+        top_ui::UiFrame,
+        top_ui::shell::ShellOutput,
+        Vec<SettingsChange>,
+    ) {
+        let (mut output, mut changes) = Default::default();
+        self.shell.set_sc_capture(self.sc_capture());
+        self.shell.set_md_keyboard(self.md_keyboard());
+        self.refresh_cartridge_page();
+        let settings_family = self
+            .settings_window
+            .game()
+            .and_then(|key| self.game_family(key));
+        if self.settings_window.is_open()
+            && self
+                .settings_window
+                .game()
+                .is_none_or(crate::launch::ngcd::game_key)
+        {
+            self.options.set_ngcd_status(self.bios.ngcd_status(
+                &self.config.settings,
+                self.settings_window.game().unwrap_or_default(),
+            ));
+        }
+        let controls = self.controls_page();
+        let hotkeys = self.hotkey_rows();
+        let locations =
+            DataFolder::ALL.map(|which| (which, self.folders.path(which, &self.config.settings)));
+        let mut folders = library::folders_page(
+            &self.config.settings.content_paths,
+            &self.library.folders,
+            self.library.scanning(),
+            self.folder_note.clone(),
+        );
+        folders.offline = !self
+            .database_online
+            .load(std::sync::atomic::Ordering::Acquire);
+        folders.pictures = top_ui::settings::LibraryPictures {
+            download: super::library_media::download_enabled(&self.config.settings),
+            limit: super::library_media::budget(&self.config.settings),
+            bytes: self.library_data.media.bytes,
+            full: self.library_data.media.full,
+        };
+        let status = self.game.as_ref().map(|game| game.core.runtime.status());
+        if let Some(cd) = self.game.as_mut().and_then(|game| game.cd.as_mut()) {
+            cd.reading.tray = status
+                .and_then(|status| status.cd_tray)
+                .map(top_runtime::CdTrayStatus::state);
+        }
+        if let Some(status) = status {
+            self.vdp_viewers.set_status(
+                status.debug_modified,
+                status.paused,
+                status.slot_ready || status.cut.edge == 0,
+            );
+        }
+        let record_toggle = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut panel = self.performance_panel(fullscreen, status.as_ref(), record_toggle.clone());
+        let slots = self.game.as_ref().map_or([None; SLOT_COUNT], |game| {
+            std::array::from_fn(|index| game.slots[index].as_ref().map(slots::Slot::view))
+        });
+        let hacks: Vec<_> =
+            top_session::fired_video_hack_titles(status.map_or(0, |s| s.fired_video_hacks))
+                .collect();
+        let notice = self.notice.as_ref().map(|(message, until)| Notice {
+            reveal_screenshot: self.screenshot_file.is_some(),
+            message,
+            until: *until,
+        });
+        let backend = if self.gl_active() {
+            "OpenGL"
+        } else {
+            self.presenter.backend.renderer_name().unwrap_or("SDL")
+        };
+        let mut status_model = status_bar(
+            self.game.as_ref(),
+            status.as_ref(),
+            backend,
+            self.audio_config,
+            &hacks,
+            self.shader_off
+                .as_ref()
+                .filter(|(preset, _)| self.shader == Some(*preset))
+                .map(|(_, reason)| reason.as_str()),
+        );
+        let board = self.game.as_ref().map(|game| BoardReading {
+            short: &game.board.short,
+            full: &game.board.full,
+            source: game.board.source,
+        });
+        status_model.mars_view = self
+            .game
+            .as_ref()
+            .filter(|g| g.family == top_content::Family::S32x)
+            .map(|_| self.presenter.mars_view);
+        status_model.events_open = self.events.open;
+        status_model.can_link_gg = self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.family == top_content::Family::GameGear && !game.linked);
+        status_model.linked_gg =
+            self.game
+                .as_ref()
+                .filter(|game| game.linked)
+                .map(|_| top_ui::shell::GgPresentation {
+                    view: self.presenter.gg_view,
+                    audio_b: status.and_then(|status| status.gg_audio_focus)
+                        == Some(top_session::GgSeat::B),
+                });
+        status_model.board = board.as_ref();
+        status_model.recording_seconds = self.recording.as_ref().map(|r| r.elapsed().as_secs_f64());
+        let model = ShellModel {
+            debug_modified: status.is_some_and(|s| s.debug_modified),
+            game: self
+                .game
+                .as_ref()
+                .zip(status)
+                .map(|(game, status)| RunningGame {
+                    id: game.id,
+                    paused: status.paused,
+                    slot_ready: status.slot_ready,
+                    slots: &slots,
+                    video: self.presenter.game_video(),
+                }),
+            status: status_model,
+            integer_scaling: self.integer_scaling,
+            fullscreen,
+            notice,
+        };
+        self.vdp_viewers.set_capture_ready(
+            self.presenter
+                .picture
+                .as_ref()
+                .is_some_and(|p| p.palette.is_some()),
+        );
+        let run_ahead = self
+            .game
+            .as_ref()
+            .and_then(|game| self.config.settings.game_options.get(&game.key))
+            .and_then(|options| options.get("run_ahead"))
+            .or_else(|| self.config.settings.options.get("run_ahead"))
+            .and_then(|value| value.parse::<u8>().ok())
+            .unwrap_or_default();
+        self.vdp_viewers.set_run_ahead_depth(run_ahead);
+        let mut gun = super::gun::Presentation::new(self, input.focused);
+        let config = &self.config.settings;
+        let controller = self
+            .rewind_controller
+            .map(|control| library::control_label(control, &key_label));
+        let mut pointer_down = false;
+        let mut disc_answer = None;
+        let mut mdplus_answer = None;
+        let mut mdplus_failure_answer = None;
+        let frame = self.bridge.run(input, events, |ui| {
+            if status_model.recording_seconds.is_some() {
+                ui.request_repaint_after(Duration::from_secs(1));
+            }
+            let workspace = self
+                .game
+                .as_ref()
+                .filter(|_| self.show_debugger)
+                .map(|game| (&mut self.debugger, &game.view as &dyn top_host_api::Probe));
+            pointer_down = ui.input(|input| input.pointer.primary_down());
+            output = self
+                .shell
+                .show_with_panels(ui, model, workspace, Some(&mut panel));
+            self.vdp_viewers.pick_picture(
+                ui,
+                output.video_rect,
+                self.presenter
+                    .picture
+                    .as_ref()
+                    .and_then(|p| p.palette.as_deref()),
+                input.focused
+                    && !self.settings_window.is_open()
+                    && self.dialog.is_none()
+                    && self.xband_prompt.is_none()
+                    && self.mdplus_prompt.is_none()
+                    && self.mdplus_import.is_none(),
+            );
+            self.vdp_viewers.show(ui);
+            if self
+                .hack_browser
+                .as_mut()
+                .is_some_and(|browser| browser.show(ui))
+            {
+                self.hack_browser = None;
+            }
+            if self.events.open
+                && let Some(game) = &self.game
+                && !game.is_pbc()
+            {
+                let packet = game
+                    .event_feed
+                    .as_ref()
+                    .and_then(super::events::Reader::latest)
+                    .filter(|p| {
+                        status.and_then(|s| s.event_version).is_some_and(
+                            |(epoch, generation, _)| {
+                                (epoch, generation) == (p.header.epoch, p.header.generation)
+                            },
+                        )
+                    });
+                if let Some(rule) = self.events.show(
+                    ui,
+                    packet.as_deref(),
+                    super::events::unavailable(game, status.is_some_and(|s| s.integrity)),
+                ) {
+                    output.debug_command = Some(top_ui::debugger::Command::SetRule(rule));
+                }
+            }
+            open_settings(&mut self.settings_window, &output, self.game.as_ref());
+            changes = self.settings_window.show(
+                ui,
+                &SettingsModel {
+                    save_diagnostic_logs: Some(config.save_diagnostic_logs),
+                    enhanced_psg_running: self.game.as_ref().and_then(|game| game.enhanced_psg),
+                    master_volume: Some(top_ui::settings::MasterVolumePage {
+                        percent: config.master_volume.percent(),
+                        muted: config.master_volume.muted,
+                        readout: config.master_volume.readout(),
+                    }),
+                    options: if self
+                        .settings_window
+                        .game()
+                        .is_some_and(crate::launch::ngcd::game_key)
+                    {
+                        self.options.for_ngcd()
+                    } else {
+                        self.options.for_family(settings_family)
+                    },
+                    global: &config.options,
+                    per_game: &config.game_options,
+                    running_game: self.game.as_ref().map(|game| game.key.as_str()),
+                    integrity_mode: status.is_some_and(|status| status.integrity),
+                    library: Some(&folders),
+                    bios: Some(&self.bios.page),
+                    folders: Some(&locations),
+                    controls: Some(&controls),
+                    hotkeys: Some(&hotkeys),
+                    cartridge: self.cartridge_page.as_ref().map(|(_, _, page, _)| page),
+                    playback: Some(playback::page(
+                        playback::config(config),
+                        status.as_ref(),
+                        controller.as_deref(),
+                    )),
+                },
+            );
+            if let Some(import) = &self.import
+                && notice::importing(ui, &import.label())
+            {
+                self.import = None;
+            }
+            if let Some((source, _, problem)) = &self.disc_prompt {
+                let lines = [problem.summary.clone()];
+                disc_answer = match notice::ask(
+                    ui,
+                    &Message {
+                        title: &format!("Choose a system for {}", source.title()),
+                        lines: &lines,
+                        detail: (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
+                        action: Some("Neo Geo CD"),
+                        secondary: Some("Mega CD"),
+                        dismiss: Some("Cancel"),
+                    },
+                ) {
+                    Answer::Open => None,
+                    Answer::Done => Some(None),
+                    Answer::Action(_) => Some(Some(top_content::DiscFamily::NeoGeoCd)),
+                    Answer::Secondary(_) => Some(Some(top_content::DiscFamily::Sega)),
+                };
+            }
+            show_dialog(ui, &mut self.dialog, &mut self.settings_window);
+            if self.mdplus_import.as_ref().is_some_and(|import| {
+                notice::preparing(ui, "Preparing MD+ music", &import.cue.display().to_string())
+            }) {
+                self.mdplus_import = None;
+            }
+            if let Some(prompt) = &self.mdplus_prompt
+                && let Some(answer) = notice::mdplus_pairing(
+                    ui,
+                    &prompt.staged.source.title(),
+                    &prompt.cue.file_name().unwrap_or_default().to_string_lossy(),
+                )
+            {
+                mdplus_answer = Some(answer);
+            }
+            if let Some(a) = &self.link_prompt
+                && let Some(command) = notice::link_game_gears(ui, &a.title())
+            {
+                output.commands.push(command);
+            }
+            if self.xband_file_picker.is_none()
+                && let Some(prompt) = &mut self.xband_prompt
+                && let Some(answer) = prompt.show(ui)
+            {
+                output.commands.push(ShellCommand::XbandPicker(answer));
+            }
+            if let Some(failure) = &self.mdplus_failure {
+                mdplus_failure_answer = match notice::ask(
+                    ui,
+                    &Message {
+                        title: &failure.title,
+                        lines: &failure.lines,
+                        detail: Some(&failure.detail),
+                        action: Some("Play without MD+ music"),
+                        secondary: Some("Choose a different pack…"),
+                        dismiss: Some("Cancel"),
+                    },
+                ) {
+                    Answer::Open => None,
+                    Answer::Done => Some(notice::MdPlusAnswer::Cancel),
+                    Answer::Action(_) => Some(notice::MdPlusAnswer::No),
+                    Answer::Secondary(_) => Some(notice::MdPlusAnswer::Choose),
+                };
+            }
+            gun.sample(
+                ui,
+                output.video_rect,
+                output.game_rect,
+                &self.input,
+                !self.settings_window.is_open()
+                    && self.dialog.is_none()
+                    && self.xband_prompt.is_none()
+                    && self.mdplus_prompt.is_none()
+                    && self.mdplus_import.is_none(),
+                self.shell.justifier_reload_down(ui),
+            );
+        });
+        self.presenter.preview = self.presenter.picture.as_ref().and_then(|p| {
+            self.vdp_viewers
+                .preview_frame(p.as_frame(), p.palette.as_deref())
+        });
+        self.gun_presses = gun.presses;
+        self.presenter.crosshair = gun.crosshair;
+        if let Some(answer) = mdplus_answer
+            && let Err(error) = self.answer_mdplus(answer)
+        {
+            self.report(error);
+        }
+        if let Some(answer) = disc_answer {
+            let prompt = self.disc_prompt.take();
+            if let Some(((source, choice, _), family)) = prompt.zip(answer)
+                && let Err(error) = self.request_ngcd(Some((source, choice, family)))
+            {
+                self.report(error);
+            }
+        }
+        if let Some(answer) = mdplus_failure_answer
+            && let Err(error) = self.answer_mdplus_failure(answer)
+        {
+            self.report(error);
+        }
+        self.presenter.shot_marker = gun.marker;
+        if record_toggle.get() {
+            output
+                .commands
+                .push(ShellCommand::TogglePerformanceRecording);
+        }
+        if let Some(opener) = output.settings_opener.as_ref() {
+            if let Some(id) = output.commands.iter().find_map(|command| match command {
+                ShellCommand::OpenLibraryGameSettings(id) => Some(*id),
+                _ => None,
+            }) {
+                self.open_library_settings(id, opener);
+            } else {
+                self.library_settings = None;
+            }
+        }
+        if !pointer_down {
+            self.save_library_view();
+        }
+        (frame, output, changes)
+    }
+}
+
+/// The status bar's readings: the runtime's, the board in use, a muted
+/// audio device, and why a preset was turned off.
+fn status_bar<'a>(
+    game: Option<&'a Running>,
+    status: Option<&top_runtime::Status>,
+    backend: &'a str,
+    audio: AudioConfig,
+    hacks: &'a [(&'a str, &'a str)],
+    shader_off: Option<&'a str>,
+) -> top_ui::shell::ShellStatus<'a> {
+    let mut model = status.map_or_else(top_ui::shell::ShellStatus::default, |status| {
+        let mut status = shell_status(status, audio, backend, hacks);
+        status.loose_cartridge = game.is_some_and(|game| {
+            game.core.runtime.status().video_accuracy_label.is_none()
+                && game.family == top_content::Family::MegaDrive
+                && !game.no_disc
+                && game.core.runtime.status().cd_tray.is_none()
+                && game.source.member.is_none()
+                && game.patched.is_none()
+        });
+        status.no_disc = game.is_some_and(|game| game.no_disc);
+        status.sms_vdp = game.is_some_and(|game| {
+            matches!(
+                game.family,
+                top_content::Family::MasterSystem | top_content::Family::GameGear
+            )
+        });
+        status.cd = game.and_then(|g| g.cd.as_ref()).map(|cd| &cd.reading);
+        status.mdplus = game
+            .and_then(|g| g.mdplus.as_ref())
+            .map(|m| (&m.reading, m.warning));
+        if game.is_some_and(|game| game.audio_owner.is_none())
+            && let Some(audio) = &mut status.audio
+        {
+            audio.muted = true;
+            audio.band = top_ui::shell::AudioBand::Muted;
+        }
+        status
+    });
+    model.shader_off = shader_off;
+    model
+}
+
+/// The waiting dialog can open the refused game's Cartridge page (Q94).
+fn show_dialog(ui: &top_ui::Ui, dialog: &mut Option<Dialog>, settings: &mut SettingsWindow) {
+    let Some(shown) = dialog.as_ref() else {
+        return;
+    };
+    let answer = notice::ask(
+        ui,
+        &Message {
+            title: &shown.title,
+            lines: &shown.lines,
+            detail: shown.detail.as_deref(),
+            secondary: None,
+            dismiss: None,
+            action: shown
+                .cartridge_action
+                .as_ref()
+                .map(|(_, _, choice)| choice.label()),
+        },
+    );
+    match answer {
+        Answer::Open | Answer::Secondary(_) => {}
+        Answer::Done => *dialog = None,
+        Answer::Action(opener) => {
+            if let Some((key, title, choice)) =
+                dialog.take().and_then(|dialog| dialog.cartridge_action)
+            {
+                match choice {
+                    CartridgeChoice::Board => settings.open_cartridge(&opener, key, title),
+                    CartridgeChoice::System => settings.open_cartridge_system(&opener, key, title),
+                    CartridgeChoice::Bios => settings.open_bios(&opener),
+                }
+            }
+        }
+    }
+}

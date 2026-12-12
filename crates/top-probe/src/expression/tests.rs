@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use alloc::{
+    format,
+    string::{String, ToString},
+};
+use top_core::observe::{
+    CLAIM_RASTER_LINE, Cause, Detail, KIND_LINE_START, ObservationFact, SOURCE_VDP,
+};
+
+// Independent printer for the generated grammar. Canonical decimal leaves
+// and full parenthesization preserve the structure of the parsed tree.
+fn canonical(expr: &Expression, i: usize) -> String {
+    match expr.nodes[i].op {
+        Op::Constant(n) => n.to_string(),
+        Op::Binary(op, lhs, rhs) => {
+            let symbol = match op {
+                Binary::Sub => "-",
+                Binary::Mul => "*",
+                Binary::Xor => "^",
+                Binary::Lt => "<",
+                Binary::LogicalOr => "||",
+                _ => panic!("unexpected generated operator {op:?}"),
+            };
+            format!(
+                "({} {symbol} {})",
+                canonical(expr, usize::from(lhs)),
+                canonical(expr, usize::from(rhs))
+            )
+        }
+        op => panic!("unexpected generated operand {op:?}"),
+    }
+}
+
+#[test]
+fn seeded_expression_trees_round_trip_through_source() {
+    fn next(state: &mut u32) -> u32 {
+        *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        *state
+    }
+    fn generate(seed: &mut u32, depth: u8) -> (String, i64) {
+        let choice = next(seed);
+        if depth == 0 || choice % 7 < 2 {
+            let n = next(seed);
+            return (
+                match choice % 3 {
+                    0 => format!("0b{n:b}"),
+                    1 => format!("${n:x}"),
+                    _ => n.to_string(),
+                },
+                i64::from(n),
+            );
+        }
+        let (left, a) = generate(seed, depth - 1);
+        let (right, b) = generate(seed, depth - 1);
+        let (op, value) = match choice % 7 {
+            2 => ("-", a.wrapping_sub(b)),
+            3 => ("*", a.wrapping_mul(b)),
+            4 => ("^", a ^ b),
+            5 => ("<", i64::from(a < b)),
+            _ => ("||", i64::from(a != 0 || b != 0)),
+        };
+        (format!("({left} {op} {right})"), value)
+    }
+    let fact = ObservationFact::new(
+        CLAIM_RASTER_LINE,
+        KIND_LINE_START,
+        SOURCE_VDP,
+        SOURCE_VDP,
+        top_core::Time::md(0),
+        Cause::Device,
+        Detail::Unavailable,
+    );
+    let ctx = Context::Event {
+        fact: &fact,
+        field: None,
+        operands: EventOperands::default(),
+    };
+    let mut seed = 0xc0_ffee;
+    for _ in 0..1500 {
+        let (text, expected) = generate(&mut seed, 5);
+        let parsed = Expression::compile(&text).unwrap();
+        assert_eq!(parsed.evaluate(&ctx), Ok(expected), "{text}");
+        let rendered = canonical(&parsed, parsed.nodes.len() - 1);
+        let reparsed = Expression::compile(&rendered).unwrap();
+        assert_eq!(canonical(&reparsed, reparsed.nodes.len() - 1), rendered);
+        assert_eq!(reparsed.evaluate(&ctx), Ok(expected));
+        let broken = format!("{text} +");
+        assert_eq!(
+            Expression::compile(&broken).unwrap_err().offset,
+            broken.len()
+        );
+    }
+}

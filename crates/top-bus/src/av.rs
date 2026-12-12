@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native video-source observations (ADR-0005 §§3, 7).
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+/// Read the source ID in bits 24–27 before interpreting bit 19. MD uses
+/// [`Self::MD_TRANSPARENT`] and the 32X VDP uses [`Self::MARS_THROUGH`].
+pub struct PixelCode(pub u32);
+
+impl PixelCode {
+    /// The source is blank. Driven black can have all colour bits clear.
+    pub const SOURCE_BLANK: u32 = 1 << 18;
+    /// MD colour-index transparency presented to the 32X mux (YS).
+    pub const MD_TRANSPARENT: u32 = 1 << 19;
+    /// Through bit of the decoded 32X colour.
+    pub const MARS_THROUGH: u32 = 1 << 19;
+    /// Line-latched 32X screen priority.
+    pub const MARS_PRIORITY: u32 = 1 << 20;
+
+    /// MD Mode 4 DAC select in the source colour code. The RGB222 components
+    /// occupy the low two bits of each MD CRAM component field.
+    pub const MD_MODE4: u32 = 1 << 12;
+
+    /// Family source selectors. TI carries a palette index in bits 3–0.
+    pub const TI_OUTPUT_MASK: u32 = 3 << 21;
+    pub const TI_COMPOSITE: u32 = 1 << 21;
+    pub const TI_COMPONENT: u32 = 2 << 21;
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Layer {
+    PlaneA,
+    PlaneB,
+    Window,
+    Sprite(u8),
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Fetch {
+    pub layer: Layer,
+    pub line: u16,
+    pub slot: u16,
+    pub x: i16,
+    /// Logical pattern byte address, including the selected bank.
+    pub pattern: u32,
+    pub row: u8,
+    pub attributes: u16,
+    pub masked: bool,
+}
+
+pub trait LayerSink {
+    const ENABLED: bool;
+    /// Beginning of a source line, a palette commit, or a control-register change.
+    fn state(&mut self, _at: Position, _regs: &[u8; 24], _cram: &[u8]) {}
+    /// A pixel the layer compositor must copy from the canonical source.
+    fn native(&mut self, _at: Position, _code: PixelCode) {}
+
+    /// Pattern words in low-byte-first order as seen by the fetch, borrowed for this call.
+    fn fetch(&mut self, fetch: Fetch, bytes: &[u8]);
+}
+impl LayerSink for () {
+    const ENABLED: bool = false;
+    fn fetch(&mut self, _: Fetch, _: &[u8]) {}
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Parity {
+    Progressive,
+    Even,
+    Odd,
+}
+
+/// The native MD source emits the entire raster, including borders and blanking.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Aperture {
+    FullRaster,
+}
+
+/// The MD source has no output mux and its select track is empty.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FieldInfo {
+    pub index: u64,
+    pub complete: bool,
+    pub aperture: Aperture,
+    pub standard: VideoStandard,
+    pub start: u64,
+    pub end: u64,
+    pub parity: Parity,
+    pub aligned: bool,
+    /// Presentation metadata for an interval that opens inside a scanline.
+    /// This does not participate in VID2.
+    pub start_cut: Option<FieldCut>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FieldCut {
+    pub raster: u16,
+    /// Reference ticks from the start of the aperture row to the cut.
+    pub offset: u32,
+    pub line_ticks: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Span {
+    pub raster: u16,
+    /// Absolute MD reference tick of the first pixel in the batch.
+    pub start: u64,
+    pub period: u32,
+}
+
+/// Borrowed line segments. Split calls at a common period are contiguous in
+/// time and belong to one canonical span in the consumer.
+pub trait FrameSink {
+    /// Optional debugger attribution, parallel to the following colour span.
+    fn wants_palette(&self) -> bool {
+        false
+    }
+    fn palette_span(&mut self, _codes: &[PixelCode]) {}
+    fn span(&mut self, span: Span, codes: &[PixelCode]);
+}
+
+/// Raster coordinates at which an observation becomes visible.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Position {
+    pub line: u16,
+    pub h: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum SourceId {
+    MegaDrive = 0,
+    MasterSystem = 1,
+    GameGear = 2,
+    MarsVdp = 3,
+    DiscreteTiVdp = 4,
+    ScIoBus = 5,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VideoStandard {
+    Ntsc,
+    Pal,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SourceLine {
+    pub raster: u16,
+    pub origin: u64,
+    pub first_span: u32,
+    pub span_count: u32,
+}
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SourceSpan {
+    pub start: u32,
+    pub period: u32,
+    pub count: u16,
+    pub first: u32,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SelRun {
+    pub raster: u16,
+    pub start: u32,
+    pub len: u32,
+    pub pass: SourceId,
+}
+
+/// Borrowed until the session reuses the buffers for its next interval.
+pub struct Field<'a> {
+    pub info: FieldInfo,
+    pub source: SourceId,
+    pub lines: &'a [SourceLine],
+    pub spans: &'a [SourceSpan],
+    pub codes: &'a [PixelCode],
+    pub select: &'a [SelRun],
+}
+
+/// Position in the session's video arenas at a canonical debugger cut.
+#[derive(Clone, Copy)]
+pub struct FieldPrefix {
+    lines: usize,
+    spans: usize,
+    codes: usize,
+    complete: bool,
+}
+
+/// Session-lent arenas. A short arena marks the entire interval incomplete.
+/// Appending across a debugger stop coalesces the same spans as a single run.
+pub struct FieldWriter<'a> {
+    lines: &'a mut [SourceLine],
+    spans: &'a mut [SourceSpan],
+    codes: &'a mut [PixelCode],
+    nl: usize,
+    ns: usize,
+    nc: usize,
+    complete: bool,
+}
+impl<'a> FieldWriter<'a> {
+    pub fn new(
+        lines: &'a mut [SourceLine],
+        spans: &'a mut [SourceSpan],
+        codes: &'a mut [PixelCode],
+    ) -> Self {
+        Self {
+            lines,
+            spans,
+            codes,
+            nl: 0,
+            ns: 0,
+            nc: 0,
+            complete: true,
+        }
+    }
+    #[must_use]
+    pub const fn prefix(&self) -> FieldPrefix {
+        FieldPrefix {
+            lines: self.nl,
+            spans: self.ns,
+            codes: self.nc,
+            complete: self.complete,
+        }
+    }
+
+    /// Reopen the same arenas at the saved end of their retained prefix.
+    pub fn resume(&mut self, prefix: FieldPrefix) {
+        self.nl = prefix.lines.min(self.lines.len());
+        self.ns = prefix.spans.min(self.spans.len());
+        self.nc = prefix.codes.min(self.codes.len());
+        self.complete = prefix.complete
+            && (self.nl, self.ns, self.nc) == (prefix.lines, prefix.spans, prefix.codes);
+    }
+
+    #[must_use]
+    pub fn finish(self, info: FieldInfo) -> Field<'a> {
+        Field {
+            info: FieldInfo {
+                complete: info.complete && self.complete,
+                ..info
+            },
+            source: SourceId::MegaDrive,
+            lines: &self.lines[..self.nl],
+            spans: &self.spans[..self.ns],
+            codes: &self.codes[..self.nc],
+            select: &[],
+        }
+    }
+    fn append(&mut self, s: Span, c: &[PixelCode]) -> Option<()> {
+        let n = u16::try_from(c.len()).ok()?;
+        let end = self.nc.checked_add(c.len())?;
+        let dst = self.codes.get_mut(self.nc..end)?;
+        let same_line = self.nl > 0 && self.lines[self.nl - 1].raster == s.raster;
+        let origin = if same_line {
+            self.lines[self.nl - 1].origin
+        } else {
+            s.start
+        };
+        let start = u32::try_from(s.start.checked_sub(origin)?).ok()?;
+        let merge = self.spans[..self.ns]
+            .last()
+            .filter(|p| {
+                same_line
+                    && p.period == s.period
+                    && u64::from(p.start) + u64::from(p.count) * u64::from(p.period)
+                        == u64::from(start)
+            })
+            .and_then(|p| p.count.checked_add(n));
+        if let Some(total) = merge {
+            self.spans[self.ns - 1].count = total;
+        } else {
+            let new = SourceSpan {
+                start,
+                period: s.period,
+                count: n,
+                first: u32::try_from(self.nc).ok()?,
+            };
+            let span = self.spans.get_mut(self.ns)?;
+            if !same_line {
+                *self.lines.get_mut(self.nl)? = SourceLine {
+                    raster: s.raster,
+                    origin,
+                    first_span: u32::try_from(self.ns).ok()?,
+                    span_count: 0,
+                };
+                self.nl += 1;
+            }
+            *span = new;
+            self.ns += 1;
+            self.lines[self.nl - 1].span_count += 1;
+        }
+        dst.copy_from_slice(c);
+        self.nc = end;
+        Some(())
+    }
+}
+impl FrameSink for FieldWriter<'_> {
+    fn span(&mut self, s: Span, c: &[PixelCode]) {
+        if self.complete && !c.is_empty() {
+            self.complete = self.append(s, c).is_some();
+        }
+    }
+}
+
+/// Frames on the power-on anchored 48 kHz grid (ADR-0005 §4).
+pub struct PcmBatch<'a> {
+    pub first: u64,
+    pub rate: u32,
+    pub frames: &'a [[i16; 2]],
+}
+
+pub trait AudioSink {
+    fn push(&mut self, batch: PcmBatch<'_>);
+}
+
+impl AudioSink for () {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+
+impl FrameSink for () {
+    fn span(&mut self, _: Span, _: &[PixelCode]) {}
+}
+
+impl Field<'_> {
+    /// ADR-0005 §6, VID2. A partial field has no canonical digest.
+    #[must_use]
+    pub fn digest(&self) -> Option<u64> {
+        use top_state::{Pod, Put, Xxh64};
+
+        if !self.info.complete {
+            return None;
+        }
+        let mut h = Xxh64::new(0);
+        h.put(b"VID2");
+        let parity: u8 = match self.info.parity {
+            Parity::Progressive => 0,
+            Parity::Even => 1,
+            Parity::Odd => 2,
+        };
+        parity.put(&mut h);
+        self.info.aligned.put(&mut h);
+        u32::try_from(self.lines.len()).ok()?.put(&mut h);
+        for line in self.lines {
+            (self.source as u8).put(&mut h);
+            line.raster.put(&mut h);
+            line.span_count.put(&mut h);
+            let first = line.first_span as usize;
+            let end = first.checked_add(line.span_count as usize)?;
+            for span in self.spans.get(first..end)? {
+                let first = span.first as usize;
+                let codes = self
+                    .codes
+                    .get(first..first.checked_add(usize::from(span.count))?)?;
+                let mut bytes = [0; 256];
+                bytes[..4].copy_from_slice(&span.start.to_be_bytes());
+                bytes[4..8].copy_from_slice(&span.period.to_be_bytes());
+                bytes[8..12].copy_from_slice(&u32::from(span.count).to_be_bytes());
+                let (head, rest) = codes.split_at(codes.len().min(61));
+                for (dst, code) in bytes[12..].chunks_exact_mut(4).zip(head) {
+                    dst.copy_from_slice(&code.0.to_be_bytes());
+                }
+                h.put(&bytes[..12 + head.len() * 4]);
+                for chunk in rest.chunks(64) {
+                    for (dst, code) in bytes.chunks_exact_mut(4).zip(chunk) {
+                        dst.copy_from_slice(&code.0.to_be_bytes());
+                    }
+                    h.put(&bytes[..chunk.len() * 4]);
+                }
+            }
+        }
+        u32::try_from(self.select.len()).ok()?.put(&mut h);
+        for run in self.select {
+            run.raster.put(&mut h);
+            run.start.put(&mut h);
+            run.len.put(&mut h);
+            (run.pass as u8).put(&mut h);
+        }
+        Some(h.finish())
+    }
+}
+
+/// ADR-0005 §6, AUD1. Supply the contiguous PCM interval with its first
+/// power-on grid index. The field's completeness is a session decision.
+#[must_use]
+pub fn audio_digest(first: u64, frames: &[[i16; 2]]) -> Option<u64> {
+    use top_state::{Pod, Put, Xxh64};
+
+    let mut h = Xxh64::new(0);
+    h.put(b"AUD1");
+    first.put(&mut h);
+    u32::try_from(frames.len()).ok()?.put(&mut h);
+    for frame in frames {
+        frame.put(&mut h);
+    }
+    Some(h.finish())
+}
+
+/// A value the host holds and asserts again after every load and every
+/// rollback burst (ADR-0006 §1.7). Rumble and LED values match libretro.
+/// A speaker level is an instantaneous observation at the current cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Level {
+    /// Game Gear's unmasked mono PSG level, in thousandths of one
+    /// channel's full-scale amplitude.
+    GameGearSpeaker {
+        milli: i32,
+    },
+    Rumble {
+        port: u32,
+        motor: RumbleMotor,
+        strength: u16,
+    },
+    Led {
+        index: u32,
+        on: bool,
+    },
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RumbleMotor {
+    Strong = 0,
+    Weak = 1,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SourceId;
+
+    #[test]
+    fn native_video_source_ids_are_stable_in_recordings() {
+        assert_eq!(
+            [
+                SourceId::MegaDrive,
+                SourceId::MasterSystem,
+                SourceId::GameGear,
+                SourceId::MarsVdp,
+            ]
+            .map(|source| source as u8),
+            [0, 1, 2, 3]
+        );
+    }
+}

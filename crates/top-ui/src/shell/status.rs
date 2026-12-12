@@ -1,0 +1,555 @@
+// SPDX-License-Identifier: MPL-2.0
+use egui::Ui;
+
+use super::{ShellModel, SlotNumber};
+use crate::design;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpeedBand {
+    Full,
+    Slow,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SpeedReading {
+    /// Emulated seconds per host second, as measured by the runtime.
+    pub ratio: f64,
+    /// The band of the measured speed against the configured threshold.
+    /// This can differ from the current playback band during hysteresis.
+    pub band: SpeedBand,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioBand {
+    Dynamic,
+    PitchChanging,
+    Recovering,
+    SpeedingUp,
+    Muted,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AudioState {
+    pub band: AudioBand,
+    /// Playback may be silent during pause or priming in any band.
+    pub muted: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent indicators can appear together.
+pub struct ShellStatus<'a> {
+    pub loose_cartridge: bool,
+    pub no_disc: bool,
+    pub can_link_gg: bool,
+    pub mars_view: Option<top_host_api::S32xView>,
+    pub linked_gg: Option<super::GgPresentation>,
+    pub sms_vdp: bool,
+    pub cd: Option<&'a DiscReading>,
+    pub mdplus: Option<(&'a DiscReading, bool)>,
+    pub speed: Option<SpeedReading>,
+    pub recording_seconds: Option<f64>,
+    pub video_backend: Option<&'a str>,
+    pub video_fallback: bool,
+    pub audio: Option<AudioState>,
+    /// Consecutive save-RAM failures, cleared by a successful write.
+    pub save_failures: u64,
+    pub integrity: bool,
+    pub events_open: bool,
+    pub audio_enhanced: bool,
+    /// Older field boundaries the running session can restore.
+    pub rewind_fields: usize,
+    pub rewind_seconds: Option<f64>,
+    pub rewind_memory_limited: bool,
+    pub rewinding: bool,
+    /// Outer option is active, inner option is the configured cap.
+    pub fast_forward: Option<Option<u32>>,
+    /// The current answer from the session's debugger probe.
+    pub debugger_armed: bool,
+    /// IDs and registry titles of hacks reached since the game started or reset.
+    pub fired_hacks: &'a [(&'a str, &'a str)],
+    /// The cartridge board the game runs on (Q94).
+    pub board: Option<&'a BoardReading<'a>>,
+    /// Why the chosen shader preset was turned off, if it was. View has
+    /// the command that turns it back on (Q88).
+    pub shader_off: Option<&'a str>,
+}
+
+impl ShellStatus<'_> {
+    pub(super) fn rewind_supported(&self) -> bool {
+        self.cd.is_none_or(|disc| disc.ngcd)
+    }
+}
+
+#[derive(Debug)]
+pub struct DiscReading {
+    pub ngcd: bool,
+    pub tray: Option<(bool, u32, u32)>,
+    pub titles: Vec<String>,
+    pub short: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BoardReading<'a> {
+    /// A few words for the chip: "SRAM", "SSF + EEPROM".
+    pub short: &'a str,
+    /// The whole board, for the chip's description.
+    pub full: &'a str,
+    pub source: BoardSource,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoardSource {
+    Linear,
+    Header,
+    Unverified,
+    SaveDisabled,
+    Exception,
+    Revision,
+    Explicit,
+    Converter,
+}
+
+impl BoardSource {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Plain linear",
+            Self::Header => "Inferred from header",
+            Self::Unverified => "Unverified",
+            Self::SaveDisabled => "Saves disabled",
+            Self::Exception => "Known exception",
+            Self::Revision => "Verified revision",
+            Self::Explicit | Self::Converter => "Explicit",
+        }
+    }
+
+    const fn description(self) -> &'static str {
+        match self {
+            Self::Linear => "plain linear board",
+            Self::Header => "inferred from the cartridge's header",
+            Self::Unverified => "unverified board, using the ordinary header rules",
+            Self::SaveDisabled => "save hardware unknown — saves disabled",
+            Self::Exception => "matched a known board exception",
+            Self::Revision => "matched a verified board revision",
+            Self::Explicit | Self::Converter => "chosen in this game's settings",
+        }
+    }
+
+    const fn tone(self) -> Tone {
+        match self {
+            Self::Explicit | Self::Converter => Tone::Primary,
+            Self::SaveDisabled | Self::Unverified => Tone::Warning,
+            _ => Tone::Quiet,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Tone {
+    /// A healthy reading: present, but not asking for attention.
+    Quiet,
+    /// A state the user chose, such as a pause or integrity mode.
+    Primary,
+    Warning,
+    Error,
+}
+
+impl Tone {
+    const fn design(self) -> design::Tone {
+        match self {
+            Self::Quiet => design::Tone::Neutral,
+            Self::Primary => design::Tone::Accent,
+            Self::Warning => design::Tone::Warning,
+            Self::Error => design::Tone::Danger,
+        }
+    }
+}
+
+/// The chips, in section 6's order, each a function of the model alone.
+pub(super) fn chips(model: ShellModel<'_>, slot: SlotNumber, scan: Option<&str>) -> Vec<Chip> {
+    let status = model.status;
+    let mut out: Vec<_> = scan.map(scan_chip).into_iter().collect();
+    {
+        let out = &mut out;
+        media_chips(out, &status);
+        if scan.is_none() || model.game.is_some() {
+            speed(out, model);
+        }
+        playback(out, model);
+        if let Some(backend) = status.video_backend {
+            if status.video_fallback {
+                chip(
+                    out,
+                    format!("Video {backend} (fallback)"),
+                    format!("The preferred video backend failed. Drawing with {backend}."),
+                    Tone::Warning,
+                );
+            } else {
+                chip(
+                    out,
+                    format!("Video {backend}"),
+                    format!("Drawing with {backend}."),
+                    Tone::Quiet,
+                );
+            }
+        }
+        if let Some(audio) = status.audio {
+            self::audio(out, audio, status.rewinding);
+        }
+        if status.save_failures > 0 {
+            let count = status.save_failures;
+            let (label, said) = if count == 1 {
+                (
+                    "Save RAM: 1 failed write".to_owned(),
+                    "The last write of save RAM failed. It will be retried.".to_owned(),
+                )
+            } else {
+                (
+                    format!("Save RAM: {count} failed writes"),
+                    format!("The last {count} writes of save RAM failed. They will be retried."),
+                )
+            };
+            chip(out, label, said, Tone::Error);
+        }
+        if let Some(reason) = status.shader_off {
+            chip(
+                out,
+                "Shader off",
+                format!("{reason} View, Turn the shader back on, tries it again."),
+                Tone::Warning,
+            );
+        }
+        if status.audio_enhanced {
+            chip(
+                out,
+                "Audio mix",
+                "An alternate mix profile or source mute is active.",
+                Tone::Primary,
+            );
+        }
+        if status.integrity {
+            chip(
+                out,
+                "Integrity mode",
+                "Loads, rewind and hack changes are refused.",
+                Tone::Primary,
+            );
+        }
+        debug_status(out, model);
+        hacks(out, status.fired_hacks);
+        if model.game.is_some() {
+            chip(
+                out,
+                format!("Slot {}", slot.get()),
+                "The selected save slot.",
+                Tone::Quiet,
+            );
+        }
+        if let Some(board) = status.board.filter(|_| model.game.is_some()) {
+            chip(
+                out,
+                if board.source == BoardSource::Converter {
+                    board.short.to_owned()
+                } else {
+                    format!("Board {} · {}", board.short, board.source.label())
+                },
+                if board.source == BoardSource::Converter {
+                    board.full.to_owned()
+                } else {
+                    format!(
+                        "Cartridge board: {}, {}.",
+                        board.full,
+                        board.source.description()
+                    )
+                },
+                board.source.tone(),
+            );
+        }
+    }
+    out
+}
+
+fn debug_status(out: &mut Vec<Chip>, model: ShellModel<'_>) {
+    if model.debug_modified {
+        chip(
+            out,
+            "Debug-modified",
+            "External debug edits have changed this session.",
+            Tone::Warning,
+        );
+    }
+    if model.status.debugger_armed {
+        chip(
+            out,
+            "DBG",
+            "The debugger is armed: a breakpoint or a step can stop the game.",
+            Tone::Warning,
+        );
+    }
+}
+
+fn playback(out: &mut Vec<Chip>, model: ShellModel<'_>) {
+    let status = model.status;
+    if let Some(seconds) = status.rewind_seconds {
+        let verb = if status.rewinding {
+            "Rewinding"
+        } else {
+            "Rewind"
+        };
+        let limited = status.rewind_memory_limited;
+        chip(
+            out,
+            format!(
+                "{verb} {seconds:.1} s{}",
+                if limited { " · RAM limit" } else { "" }
+            ),
+            if limited {
+                "The rewind RAM budget has shortened the available history."
+            } else {
+                "Rewind time remaining."
+            },
+            if limited { Tone::Warning } else { Tone::Quiet },
+        );
+    }
+    if let Some(cap) = status.fast_forward
+        && !status.rewinding
+        && model.game.is_some_and(|game| !game.paused)
+    {
+        chip(
+            out,
+            cap.map_or_else(
+                || {
+                    status.speed.filter(|speed| speed.ratio > 0.0).map_or_else(
+                        || "FF Unlimited".into(),
+                        |speed| format!("FF ×{:.1}", speed.ratio),
+                    )
+                },
+                |cap| format!("FF ×{cap}"),
+            ),
+            "Fast-forward is on.",
+            Tone::Primary,
+        );
+    }
+}
+
+fn hacks(out: &mut Vec<Chip>, fired: &[(&str, &str)]) {
+    if fired.is_empty() {
+        return;
+    }
+    let names = fired
+        .iter()
+        .map(|(id, title)| format!("{id} {title}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    chip(
+        out,
+        if fired.len() == 1 { "Hack" } else { "Hacks" },
+        format!(
+            "The emulator used approximations for behavior that still needs to be measured on real hardware. {names}."
+        ),
+        Tone::Quiet,
+    );
+}
+
+fn speed(out: &mut Vec<Chip>, model: ShellModel<'_>) {
+    match (model.game, model.status.speed) {
+        (None, _) => chip(out, "Ready", "No game is running.", Tone::Quiet),
+        (Some(game), _) if game.paused => {
+            chip(out, "Paused", "The game is paused.", Tone::Primary);
+        }
+        _ if model.status.rewinding => {}
+        (_, Some(SpeedReading { ratio, band })) => {
+            let percent = format!("{:.0} %", ratio * 100.);
+            let (tone, said) = match band {
+                SpeedBand::Full => (Tone::Quiet, "full speed"),
+                SpeedBand::Slow => (Tone::Warning, "below full speed"),
+            };
+            chip(
+                out,
+                format!("Speed {percent}"),
+                format!("Running at {percent}, {said}."),
+                tone,
+            );
+        }
+        _ => chip(out, "Speed …", "Measuring the speed.", Tone::Quiet),
+    }
+}
+
+fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool) {
+    let (label, said, tone) = match (audio.band, audio.muted) {
+        (AudioBand::Muted, _) => ("Audio muted", "Audio playback is off.", Tone::Error),
+        (_, true) if rewinding => ("Audio muted", "Audio is silent during rewind.", Tone::Quiet),
+        (_, true) => (
+            "Audio muted",
+            "Audio is silent while paused or starting.",
+            Tone::Quiet,
+        ),
+        (AudioBand::PitchChanging, false) => (
+            "Audio slowed",
+            "Audio is slowed to match, so it sounds lower.",
+            Tone::Warning,
+        ),
+        (AudioBand::Recovering, false) => (
+            "Audio recovering",
+            "Game speed is back in range. Audio is settling.",
+            Tone::Quiet,
+        ),
+        (AudioBand::SpeedingUp, false) => (
+            "Audio sped up",
+            "Audio runs faster with the game, so it sounds higher.",
+            Tone::Quiet,
+        ),
+        (AudioBand::Dynamic, false) => ("Audio on", "Audio is playing.", Tone::Quiet),
+    };
+    chip(out, label, said, tone);
+}
+
+pub(super) struct Chip {
+    label: String,
+    description: String,
+    tone: Tone,
+}
+
+/// Mounted disc and MD+ pack chips; MD+ warnings use the warning tone.
+fn media_chips(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
+    if let Some(disc) = status.cd {
+        let label = match disc.tray {
+            Some((true, _, _)) => "Tray open".into(),
+            Some((false, count, index)) if count == index => "No disc".into(),
+            Some((false, count, index)) if count > 1 => format!("Disc {}", index + 1),
+            _ => disc.short.clone(),
+        };
+        chip(out, label, &disc.detail, Tone::Primary);
+    }
+    if let Some((reading, warning)) = status.mdplus {
+        let tone = if warning {
+            Tone::Warning
+        } else {
+            Tone::Primary
+        };
+        chip(out, &reading.short, &reading.detail, tone);
+    }
+}
+
+fn scan_chip(scan: &str) -> Chip {
+    Chip {
+        label: scan.into(),
+        description: scan.into(),
+        tone: Tone::Primary,
+    }
+}
+
+fn chip(out: &mut Vec<Chip>, label: impl Into<String>, description: impl Into<String>, tone: Tone) {
+    out.push(Chip {
+        label: label.into(),
+        description: description.into(),
+        tone,
+    });
+}
+
+/// The chips broken into lines that fit in `width`, and the bar's height
+/// with the panel's margins. A chip that does not fit starts another line
+/// rather than going off the edge, where a degraded mode would be hidden
+/// (section 6). A panel sizes itself from the previous pass, and
+/// `horizontal_wrapped` does not wrap a framed chip, so the shell lays the
+/// lines out here and gives the panel their height in the same pass.
+#[allow(clippy::cast_precision_loss)]
+pub(super) fn lines(
+    ui: &Ui,
+    chips: Vec<Chip>,
+    width: f32,
+    panel: egui::Margin,
+) -> (Vec<Vec<Placed>>, f32) {
+    let spacing = ui.spacing().item_spacing;
+    let width = width - panel.sum().x;
+    let mut lines: Vec<Vec<Placed>> = Vec::new();
+    let (mut used, mut tallest) = (0_f32, 0_f32);
+    for chip in chips {
+        // Laid out here, once: the same galley is painted below.
+        let laid = design::Chip::new(&chip.label, chip.tone.design()).layout(ui.painter());
+        let size = laid.size();
+        let placed = Placed { chip, laid };
+        tallest = tallest.max(size.y);
+        match lines.last_mut() {
+            Some(line) if used + spacing.x + size.x <= width => {
+                used += spacing.x + size.x;
+                line.push(placed);
+            }
+            _ => {
+                used = size.x;
+                lines.push(vec![placed]);
+            }
+        }
+    }
+    let count = lines.len().max(1) as f32;
+    let height = count * tallest + (count - 1.) * spacing.y + panel.sum().y;
+    (lines, height)
+}
+
+/// A chip with its text laid out for the line it was placed on.
+pub(super) struct Placed {
+    chip: Chip,
+    laid: design::LaidChip,
+}
+
+pub(super) fn show(ui: &mut Ui, lines: Vec<Vec<Placed>>) {
+    for line in lines {
+        ui.horizontal(|ui| {
+            for Placed { chip, laid } in line {
+                let label = laid.show(ui, &chip.label);
+                ui.ctx().accesskit_node_builder(label.id, |node| {
+                    node.set_description(chip.description);
+                });
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod mdplus_tests {
+    use super::*;
+    #[test]
+    fn closed_empty_tray_overrides_the_original_disc_title() {
+        let disc = DiscReading {
+            ngcd: false,
+            tray: Some((false, 2, 2)),
+            titles: vec!["Game".into()],
+            short: "Game".into(),
+            detail: "Set".into(),
+        };
+        let mut result = Vec::new();
+        media_chips(
+            &mut result,
+            &ShellStatus {
+                cd: Some(&disc),
+                ..ShellStatus::default()
+            },
+        );
+        assert_eq!(result[0].label, "No disc");
+    }
+
+    #[test]
+    fn mdplus_chip_uses_warning_tone_and_preserves_the_plain_reason() {
+        let reading = DiscReading {
+            ngcd: false,
+            tray: None,
+            titles: Vec::new(),
+            short: "MD+ · MegaSD 1.04".into(),
+            detail: "track.wav is missing.".into(),
+        };
+        for warning in [false, true] {
+            let model = ShellModel {
+                status: ShellStatus {
+                    mdplus: Some((&reading, warning)),
+                    ..ShellStatus::default()
+                },
+                ..ShellModel::default()
+            };
+            let chip = chips(model, SlotNumber::default(), None).remove(0);
+            assert_eq!(chip.label, reading.short);
+            assert_eq!(chip.description, reading.detail);
+            assert_eq!(matches!(chip.tone, Tone::Warning), warning);
+        }
+    }
+}

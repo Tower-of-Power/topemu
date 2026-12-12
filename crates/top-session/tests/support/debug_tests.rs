@@ -1,0 +1,1026 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::{fixture, *};
+use crate::{DebugSession, M68K, M68K_SPACE, VDP, Z80, Z80_SPACE};
+use top_host_api::{DebugError, Rule, RuleSelector, StepUnit};
+
+fn journey() -> Vec<u8> {
+    let mut rom = fixture::header();
+    fixture::emit(&mut rom, &[0x7001, 0x7202]);
+    fixture::sound_boot(&mut rom, &[0x3c, 0x06, 0x52, 0x18, 0xfe]);
+    fixture::emit(&mut rom, &[0x60fe]);
+    rom
+}
+
+fn frame(session: &mut DebugSession, audio: &mut Sink) -> RunOutcome {
+    session.run_frame(
+        RUN,
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio,
+            effects: &mut Effects,
+        },
+    )
+}
+fn next_stop(session: &mut DebugSession, audio: &mut Sink) -> StopReason {
+    let RunOutcome::Stopped(reason) = frame(session, audio) else {
+        panic!("expected debugger stop")
+    };
+    reason
+}
+fn hash(md: &mut System<Md>) -> top_core::StateHash {
+    let (mut scratch, mut cache) = md.hash_tools();
+    md.state_hash(&mut scratch, &mut cache).unwrap()
+}
+
+#[test]
+fn debugger_stop_after_the_cut_preserves_the_last_active_row() {
+    for (mode, warmup, width, tail_start) in [(0x8c00, 1, 342, 289), (0x8c81, 3, 1710, 1417)] {
+        let mut rom = fixture::header();
+        fixture::write(&mut rom, 0xc0_0004, 0x8144, true);
+        fixture::write(&mut rom, 0xc0_0004, mode, true);
+        fixture::emit(&mut rom, &[0x60fe]);
+        let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+        debug
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: APERTURE_KEY.into(),
+                    value: "aperture".into(),
+                },
+            })
+            .unwrap();
+        debug.set_dac_profile(SYNTHETIC);
+        debug.defer_video(None);
+        let mut audio = Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        for _ in 0..warmup {
+            assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+        }
+        // The H40 row below is one colour, so it cannot place the tail by
+        // itself. Bind the opening cut to the head of a captured aligned field.
+        if let Some(complete) = debug.field().filter(|field| field.info.aligned) {
+            let cut = complete.info.start_cut.unwrap();
+            let [first, next, .., last] = complete.lines else {
+                panic!("mode {mode:#06x} has no wrapped raster");
+            };
+            let head = complete.info.end.edge - last.origin.edge;
+            let tail = next.origin.edge - first.origin.edge;
+            assert_eq!(last.raster, cut.raster, "mode {mode:#06x}");
+            assert_eq!(u64::from(cut.offset), head, "mode {mode:#06x}");
+            assert_eq!(u64::from(cut.line_ticks), head + tail, "mode {mode:#06x}");
+        } else {
+            assert_eq!(warmup, 1, "mode {mode:#06x} needs an aligned field");
+        }
+        let previous = debug.sealed_video().unwrap();
+        let mut direct = Surface::md();
+        let row = |frame: top_host_api::FrameRef<'_>| {
+            let pitch = frame.pitch as usize;
+            frame.pixels[(27 + 223) * pitch..][..pitch].to_vec()
+        };
+        let mut expected = row(previous.resolve(&mut direct));
+        assert_eq!(expected.len(), width * 4);
+        let colour = 0x0011_2233_u32.to_ne_bytes();
+        assert_eq!(&expected[width * 2..][..4], &colour, "mode {mode:#06x}");
+        // The first H32 picture has only the head of raster 223.
+        let tail = &mut expected[tail_start * 4..][..4];
+        assert_eq!(tail, if warmup == 1 { &[0; 4] } else { &colour });
+
+        let cut = debug.cut();
+        debug.step(StepUnit::Instruction { master: M68K }).unwrap();
+        let stop = next_stop(&mut debug, &mut audio);
+        assert!(stop.cut.edge > cut.edge && !stop.field_finalized);
+        let partial = debug.field().unwrap();
+        assert_eq!(partial.info.start, cut);
+        assert!(!partial.info.aligned && !partial.info.complete);
+        assert_eq!(partial.lines.len(), 1);
+        assert_eq!(partial.lines[0].raster, 223);
+        assert_eq!(partial.lines[0].origin, cut);
+        if warmup == 1 {
+            let dots = usize::from(partial.spans[0].count);
+            for pixel in expected[tail_start * 4..][..dots * 4].chunks_exact_mut(4) {
+                pixel.copy_from_slice(&colour);
+            }
+        }
+
+        let paused = debug.sealed_video().unwrap();
+        assert!(
+            row(paused.resolve(&mut Surface::md())) == expected,
+            "sealed row 223 moved in mode {mode:#06x}",
+        );
+        direct.resolve(&partial, SYNTHETIC);
+        assert!(
+            row(direct.frame(&partial.info)) == expected,
+            "direct row 223 moved in mode {mode:#06x}",
+        );
+    }
+}
+
+#[test]
+fn label_break_and_step_on_both_cpus_retains_every_cut_and_field() {
+    let rom = journey();
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    let mut play = fixture::machine(Board::EARLY_NTSC, &rom, 2);
+    let mut reference = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 3));
+    let mut anchor = play.slot();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let mut expected = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    debug
+        .symbols()
+        .add_map("journey.sym", include_str!("journey.sym"))
+        .unwrap();
+    let mut target = None;
+    for (name, master, space, start, bytes, next) in [
+        (
+            "main",
+            M68K,
+            M68K_SPACE,
+            0x100,
+            &[0x70, 1][..],
+            &[0x72, 2][..],
+        ),
+        ("sound", Z80, Z80_SPACE, 0, &[0x3c][..], &[0x06, 0x52][..]),
+    ] {
+        let bp = debug.break_at_label(name).unwrap();
+        for stepping in [false, true] {
+            let id = if stepping {
+                debug.step(StepUnit::Instruction { master }).unwrap()
+            } else {
+                bp
+            };
+            let stop = next_stop(&mut debug, &mut audio);
+            assert_eq!(stop.field_target, *target.get_or_insert(stop.field_target));
+            assert!(!stop.field_finalized && !stop.step_pending);
+            assert_eq!(stop.stops.len(), 1);
+            let hit = &stop.stops[0];
+            assert_eq!((hit.source, hit.rule_id), (master, id));
+            let offset = if stepping {
+                u32::try_from(bytes.len()).unwrap()
+            } else {
+                0
+            };
+            let location = hit.location.as_ref().unwrap();
+            assert_eq!(location.pc, start + offset);
+            assert_eq!(location.bytes, if stepping { next } else { bytes });
+            assert_eq!(location.label, Some((name.into(), offset)));
+            let cut = debug.pause().unwrap();
+            let field = debug.field().unwrap();
+            assert_eq!(field.info.end, cut);
+            assert!(!field.info.complete);
+            let mut read = vec![0; location.bytes.len()];
+            debug.peek(space, location.pc.into(), &mut read).unwrap();
+            assert_eq!(read, location.bytes);
+            assert!(!debug.registers(master).unwrap().is_empty());
+            assert!(audio.frames.is_empty());
+            assert_eq!(
+                play.run_with_sinks(&mut Play, cut, &mut anchor, &mut (), &mut ()),
+                top_core::RunOutcome::Reached(cut)
+            );
+            assert_eq!(hash(&mut play), hash(&mut debug.system));
+        }
+        debug.clear_rule(bp).unwrap();
+    }
+    let field_step = debug.step(StepUnit::Field).unwrap();
+    let rule = debug
+        .set_rule(Rule {
+            source: VDP,
+            selector: RuleSelector::Field { index: 0 },
+        })
+        .unwrap();
+    let stop = next_stop(&mut debug, &mut audio);
+    assert!(stop.field_finalized && !stop.step_pending);
+    assert_eq!(stop.cut, target.unwrap());
+    assert!(stop.stops.iter().any(|s| s.rule_id == field_step));
+    assert!(stop.stops.iter().any(|s| s.rule_id == rule));
+    debug.clear_rule(rule).unwrap();
+    for index in 0..2 {
+        if index == 1 {
+            assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+        }
+        assert_eq!(frame(&mut reference, &mut expected), RunOutcome::FrameDone);
+        assert!(reference.digests().is_some());
+        assert_eq!(reference.digests(), debug.digests());
+        assert_eq!(audio.frames, expected.frames);
+        assert_eq!(hash(&mut reference.system), hash(&mut debug.system));
+    }
+}
+
+#[test]
+fn partial_peek_and_refused_commands_leave_the_caller_and_rules_intact() {
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    let mut bytes = [0x55; 2];
+    assert_eq!(
+        debug.peek(Z80_SPACE, 0x3fff, &mut bytes),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(bytes, [0x55; 2]);
+    let first = debug.step(StepUnit::Instruction { master: M68K }).unwrap();
+    assert_eq!(debug.step(StepUnit::Line), Err(DebugError::Unsupported));
+    for (source, pc) in [(M68K, 0x0100_0000), (Z80, 0x1_0000)] {
+        let selector = RuleSelector::Instruction { pc };
+        assert_eq!(
+            debug.set_rule(Rule { source, selector }),
+            Err(DebugError::InvalidTarget)
+        );
+    }
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    debug.pause_handle().unwrap().request();
+    let paused = next_stop(&mut debug, &mut audio);
+    assert!(paused.step_pending);
+    assert_eq!(paused.cut, Time::md(0));
+    assert_eq!(next_stop(&mut debug, &mut audio).stops[0].rule_id, first);
+    debug.integrity_gate.forced = true;
+    assert!(debug.probe().is_none());
+    assert_eq!(debug.step(StepUnit::Field), Err(DebugError::Refused));
+}
+
+#[test]
+fn a_field_rule_stops_at_the_end_of_its_own_field_only() {
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    let rule = debug
+        .set_rule(Rule {
+            source: VDP,
+            selector: RuleSelector::Field { index: 1 },
+        })
+        .unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+    let stop = next_stop(&mut debug, &mut audio);
+    assert!(stop.field_finalized && stop.cut == stop.field_target);
+    assert_eq!(stop.stops.len(), 1);
+    assert_eq!(stop.stops[0].rule_id, rule);
+    assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+}
+
+fn dual_loop() -> Vec<u8> {
+    let mut rom = fixture::header();
+    fixture::sound_boot(&mut rom, &[0x3c, 0x18, 0xfd]);
+    fixture::emit(&mut rom, &[0x7001, 0x60fc]);
+    rom
+}
+
+// Admit a pause after exactly one chunk. This lets the session exercise the
+// same interior cuts as stoppable.rs without a second public run entry.
+fn pause_at(debug: &mut DebugSession, edge: u64) {
+    let handle = debug.pause_handle().unwrap();
+    let mut sink = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let result = debug.run_frame_parts(
+        RUN,
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut sink,
+            effects: &mut Effects,
+        },
+        |_, _| {
+            handle.request();
+            Time::md(edge)
+        },
+    );
+    assert!(matches!(result,RunOutcome::Stopped(s) if s.cut==Time::md(edge) && s.stops.is_empty()));
+}
+
+#[derive(Default)]
+struct Image(Vec<u8>);
+impl StateSink for Image {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+#[test]
+fn forward_attachment_and_reloaded_cut_have_the_documented_retirements() {
+    for armed in [false, true] {
+        for reload in [false, true] {
+            let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &dual_loop(), 1));
+            if armed {
+                debug
+                    .set_rule(Rule {
+                        source: M68K,
+                        selector: RuleSelector::Instruction { pc: 0x00ab_cdef },
+                    })
+                    .unwrap();
+            }
+            assert_eq!(debug.location(M68K), Err(DebugError::Unavailable));
+            assert!(
+                debug
+                    .registers(M68K)
+                    .unwrap()
+                    .iter()
+                    .all(|r| r.name != "PC")
+            );
+            pause_at(&mut debug, 2185);
+            let owed = debug.location(M68K).unwrap();
+            let raw = debug
+                .registers(M68K)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.name == "PC")
+                .unwrap()
+                .value;
+            assert_ne!(u64::from(owed.pc), raw);
+
+            if reload {
+                let mut image = Image::default();
+                debug
+                    .save_state(StateContext::SameBinary, &mut image)
+                    .unwrap();
+                debug
+                    .load_state(StateContext::SameBinary, StateSource::Bytes(&image.0))
+                    .unwrap();
+            }
+            assert_eq!(
+                u64::from(debug.location(M68K).unwrap().pc),
+                if reload { raw } else { owed.pc.into() }
+            );
+            let id = debug.step(StepUnit::Instruction { master: M68K }).unwrap();
+            let reason = next_stop(
+                &mut debug,
+                &mut Sink {
+                    first: 0,
+                    frames: Vec::new(),
+                },
+            );
+            assert_eq!(reason.stops[0].rule_id, id);
+            assert_eq!(reason.cut, Time::md(if reload { 2395 } else { 2226 }));
+        }
+    }
+}
+
+#[test]
+fn pending_pc_admits_new_ids_and_a_load_reopens_the_site() {
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &dual_loop(), 1));
+    let rule = Rule {
+        source: M68K,
+        selector: RuleSelector::Instruction { pc: 0x11a },
+    };
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let first = debug.set_rule(rule.clone()).unwrap();
+    let second = debug.set_rule(rule.clone()).unwrap();
+    let held = next_stop(&mut debug, &mut audio);
+    assert_eq!(
+        held.stops.iter().map(|s| s.rule_id).collect::<Vec<_>>(),
+        [first, second]
+    );
+    assert!(held.stops.iter().all(|s| s.pending));
+    let third = debug.set_rule(rule).unwrap();
+    let added = next_stop(&mut debug, &mut audio);
+    assert_eq!(held.cut, added.cut);
+    assert_eq!(added.stops.len(), 1);
+    assert_eq!(added.stops[0].rule_id, third);
+    debug.clear_rule(second).unwrap();
+    let mut file = Image::default();
+    debug.save_state(StateContext::File, &mut file).unwrap();
+    debug
+        .load_state(StateContext::File, StateSource::Bytes(&file.0))
+        .unwrap();
+    let reopened = next_stop(&mut debug, &mut audio);
+    assert_eq!(reopened.cut, held.cut);
+    assert_eq!(
+        reopened.stops.iter().map(|s| s.rule_id).collect::<Vec<_>>(),
+        [first, third]
+    );
+    debug.reset(ResetKind::Soft).unwrap();
+    assert_eq!(next_stop(&mut debug, &mut audio).cut, held.cut);
+}
+
+#[test]
+fn a_field_step_interrupted_at_a_palette_change_seals_one_retained_field() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xc0_0004, 0x8144, true);
+    for color in [0x000e, 0x00e0] {
+        fixture::write(&mut rom, 0xc0_0004, 0xc000, true);
+        fixture::write(&mut rom, 0xc0_0004, 0, true);
+        fixture::write(&mut rom, 0xc0_0000, color, true);
+    }
+    fixture::emit(&mut rom, &[0x60fe]);
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    let mut baseline = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 2));
+    let bp = debug
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: 0x130 },
+        })
+        .unwrap();
+    let id = debug.step(StepUnit::Field).unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let stopped = next_stop(&mut debug, &mut audio);
+    assert!(stopped.step_pending && !stopped.field_finalized);
+    assert_eq!(stopped.stops[0].rule_id, bp);
+    let sealed = next_stop(&mut debug, &mut audio);
+    assert_eq!(sealed.stops[0].rule_id, id);
+    assert!(sealed.field_finalized && !sealed.step_pending);
+    let mut expected = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(frame(&mut baseline, &mut expected), RunOutcome::FrameDone);
+    let captured = debug.field().unwrap();
+    let direct = baseline.field().unwrap();
+    assert_eq!(captured.info, direct.info);
+    assert_eq!(captured.lines, direct.lines);
+    assert_eq!(captured.spans, direct.spans);
+    assert_eq!(captured.codes, direct.codes);
+    assert_eq!(audio.frames, expected.frames);
+    assert_eq!(debug.digests(), baseline.digests());
+}
+
+#[test]
+fn strict_vdp_fault_preserves_the_field_and_names_the_missing_hack() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xc0_0004, 0x8104, true);
+    fixture::write(&mut rom, 0xc0_001c, 0x01c0, true);
+    fixture::emit(&mut rom, &[0x60fe]);
+    let machine = System::load_image(
+        Board::EARLY_NTSC,
+        &rom,
+        Format::Raw,
+        Box::new([]),
+        &[],
+        MdOptions {
+            strict_video: true,
+            ..Default::default()
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut debug = DebugSession::new(machine);
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let fault = next_stop(&mut debug, &mut audio);
+    let err = &fault.device_errors[0];
+    assert_eq!((err.source, err.code), (VDP, 1));
+    assert_eq!(err.diagnostics, [Diagnostic::Value((1 << 8) | (1 << 3))]);
+    let prefix = debug.field().unwrap().codes.to_vec();
+    debug.step(StepUnit::Field).unwrap();
+    let repeated = next_stop(&mut debug, &mut audio);
+    assert!(repeated.step_pending && !repeated.field_finalized);
+    assert_eq!(repeated.device_errors, fault.device_errors);
+    assert_eq!(repeated.cut, fault.cut);
+    assert_eq!(repeated.field_target, fault.field_target);
+    assert_eq!(debug.field().unwrap().codes, prefix);
+    assert!(audio.frames.is_empty());
+}
+
+#[test]
+fn shared_edge_keeps_both_address_register_changes() {
+    let mut rom = fixture::header();
+    fixture::emit(
+        &mut rom,
+        &[
+            0x207c, 0x00ff, 0x0100, 0x203c, 0x00ff, 0x0101, 0x2040, 0x1220, 0x60fe,
+        ],
+    );
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    debug
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: 0x10e },
+        })
+        .unwrap();
+    let stop = next_stop(
+        &mut debug,
+        &mut Sink {
+            first: 0,
+            frames: Vec::new(),
+        },
+    );
+    let hit = &stop.stops[0];
+    assert_eq!(stop.cut.edge, hit.at.edge + 1);
+    let changes = &hit.activity.as_ref().unwrap().address_registers;
+    assert_eq!(
+        changes
+            .iter()
+            .map(|r| (r.name, r.before, r.after))
+            .collect::<Vec<_>>(),
+        [
+            ("A0", 0x00ff_0100, 0x00ff_0101),
+            ("A0", 0x00ff_0101, 0x00ff_0100)
+        ]
+    );
+}
+
+#[test]
+fn irq_step_reports_acceptance_and_handler_on_both_cpus() {
+    for master in [M68K, Z80] {
+        let mut rom = fixture::header();
+        let handler = if master == M68K {
+            rom[0x78..0x7c].copy_from_slice(&0x112_u32.to_be_bytes());
+            fixture::write(&mut rom, 0xc0_0004, 0x8164, true);
+            fixture::emit(
+                &mut rom,
+                &[0x46fc, 0x2000, 0x4e72, 0x2000, 0x60fe, 0x7042, 0x4e73],
+            );
+            0x112
+        } else {
+            let mut sound = [0; 0x3b];
+            sound[..6].copy_from_slice(&[0x3e, 0x10, 0xed, 0x56, 0xfb, 0x76]);
+            sound[0x38..].copy_from_slice(&[0x3c, 0xed, 0x4d]);
+            fixture::sound_boot(&mut rom, &sound);
+            fixture::emit(&mut rom, &[0x60fe]);
+            0x38
+        };
+        let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+        pause_at(&mut debug, 1_000_000);
+        let id = debug.step(StepUnit::Instruction { master }).unwrap();
+        let mut audio = Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        let mut result = frame(&mut debug, &mut audio);
+        if result == RunOutcome::FrameDone {
+            result = frame(&mut debug, &mut audio);
+        }
+        let RunOutcome::Stopped(stop) = result else {
+            panic!("missing IRQ stop")
+        };
+        let hit = &stop.stops[0];
+        assert_eq!(hit.rule_id, id);
+        assert!(
+            matches!(hit.detail,top_host_api::StopDetail::HandlerEntry{pc,accepted_at:Some(at)} if pc==handler && at.edge<hit.at.edge)
+        );
+        assert_eq!(hit.location.as_ref().unwrap().pc, handler);
+    }
+}
+
+#[test]
+fn file_load_inside_a_field_omits_only_the_incomplete_digest() {
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    pause_at(&mut debug, 1_000_000);
+    let mut image = Image::default();
+    debug.save_state(StateContext::File, &mut image).unwrap();
+    // The load starts a new history: the armed step and the retained view go.
+    debug.step(StepUnit::Instruction { master: M68K }).unwrap();
+    assert!(debug.field().is_some());
+    debug
+        .load_state(StateContext::File, StateSource::Bytes(&image.0))
+        .unwrap();
+    assert!(debug.field().is_none());
+    let mut audio = Sink {
+        first: debug.system.audio_position(),
+        frames: Vec::new(),
+    };
+    assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+    assert!(!debug.field().unwrap().info.complete);
+    assert!(debug.digests().is_none());
+    assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+    assert!(debug.field().unwrap().info.complete);
+    assert!(debug.digests().is_some());
+}
+
+#[test]
+fn z80_store_step_reports_the_shared_edge_and_main_long_push_is_visible() {
+    let mut rom = fixture::header();
+    fixture::emit(&mut rom, &[0x203c, 0x1234, 0x5678, 0xb040, 0x2f00, 0x7207]);
+    fixture::sound_boot(&mut rom, &[0x3e, 0x5a, 0x32, 0, 0x10, 0x00, 0x18, 0xfe]);
+    fixture::emit(&mut rom, &[0x60fe]);
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    let bp = debug
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: 0x10a },
+        })
+        .unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(next_stop(&mut debug, &mut audio).stops[0].rule_id, bp);
+    let mut pushed = [0; 4];
+    debug.peek(M68K_SPACE, 0x00ff_ffec, &mut pushed).unwrap();
+    assert_eq!(pushed, 0x1234_5678u32.to_be_bytes());
+    for pc in [2, 5] {
+        let id = debug.step(StepUnit::Instruction { master: Z80 }).unwrap();
+        let stop = next_stop(&mut debug, &mut audio);
+        assert_eq!(stop.stops[0].rule_id, id);
+        assert_eq!(stop.stops[0].location.as_ref().unwrap().pc, pc);
+        if pc == 5 {
+            assert_eq!(stop.cut.edge, stop.stops[0].at.edge + 1);
+            let access = stop.stops[0].activity.as_ref().unwrap().access.unwrap();
+            assert_eq!(access.address, 5);
+        }
+        let mut stored = [0];
+        debug.peek(Z80_SPACE, 0x1000, &mut stored).unwrap();
+        assert_eq!(stored, [if pc == 5 { 0x5a } else { 0 }]);
+    }
+}
+
+#[test]
+fn simultaneous_cpu_breaks_preserve_rank_and_both_rule_ids() {
+    let mut rom = fixture::header();
+    fixture::sound_boot(&mut rom, &[0x3c, 0x32, 0, 0x10, 0x18, 0xfa]);
+    let main = u32::try_from(rom.len()).unwrap() + 2; // BRA after MOVEQ.
+    fixture::emit(&mut rom, &[0x7001, 0x60fc]);
+    for reverse_priority in [false, true] {
+        let board = Board {
+            reverse_priority,
+            ..Board::EARLY_NTSC
+        };
+        let mut debug = DebugSession::new(fixture::machine(board, &rom, 1));
+        let mut play = fixture::machine(board, &rom, 2);
+        let mut anchor = play.slot();
+        let bp = Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: main },
+        };
+        let first = debug.set_rule(bp.clone()).unwrap();
+        let sound = debug
+            .set_rule(Rule {
+                source: Z80,
+                selector: RuleSelector::Instruction { pc: 4 },
+            })
+            .unwrap();
+        let second = debug.set_rule(bp).unwrap();
+        let mut audio = Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        loop {
+            let stop = next_stop(&mut debug, &mut audio);
+            assert!(stop.cut.edge < 300_000);
+            if stop.stops.len() == 3 {
+                let ids = stop.stops.iter().map(|s| s.rule_id).collect::<Vec<_>>();
+                assert_eq!(
+                    ids,
+                    if reverse_priority {
+                        [sound, first, second]
+                    } else {
+                        [first, second, sound]
+                    }
+                );
+                assert!(
+                    stop.stops
+                        .iter()
+                        .all(|s| !s.pending && s.at.edge + 1 == stop.cut.edge)
+                );
+                assert_eq!(
+                    play.run_with_sinks(&mut Play, stop.cut, &mut anchor, &mut (), &mut ()),
+                    top_core::RunOutcome::Reached(stop.cut)
+                );
+                assert_eq!(hash(&mut play), hash(&mut debug.system));
+                assert!(next_stop(&mut debug, &mut audio).cut.edge > stop.cut.edge);
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn label_break_uses_the_24_bit_address_pins() {
+    // Execute a routine in work RAM via a sign-extended 68000 address.
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0x00ff_0000, 0x7003, true);
+    fixture::write(&mut rom, 0x00ff_0002, 0x60fe, true);
+    fixture::emit(&mut rom, &[0x4ef9, 0xffff, 0x0000]);
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    debug
+        .symbols()
+        .add_map("work.sym", "m68k ff0000 work")
+        .unwrap();
+    debug.break_at_label("work").unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    debug.integrity_gate.forced = true;
+    let refused = next_stop(&mut debug, &mut audio);
+    assert_eq!(refused.cut, Time::md(0));
+    debug.integrity_gate.forced = false;
+    let hit = next_stop(&mut debug, &mut audio).stops.remove(0);
+    let at = hit.location.unwrap();
+    assert_eq!(at.pc, 0xff_0000);
+    assert_eq!(at.bytes, [0x70, 3]);
+    assert!(at.complete);
+}
+
+#[test]
+fn a_listing_goes_on_through_data_and_ends_where_storage_does() {
+    let mut rom = fixture::header();
+    // MOVEQ #1,D0 / a line-F word, which is no instruction / BRA.S to the MOVEQ
+    fixture::emit(&mut rom, &[0x7001, 0xffff, 0x60fa]);
+    rom.resize(0x200, 0);
+    let end = u32::try_from(rom.len()).unwrap();
+    fixture::emit(&mut rom, &[0x7202, 0x23fc]);
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    debug
+        .symbols()
+        .add_map("data.sym", "m68k 100 main")
+        .unwrap();
+    assert!(!debug.armed());
+    let rows = debug.listing(M68K, 0x100, 3).unwrap();
+    let texts: Vec<_> = rows.iter().map(|r| (r.pc, r.text.as_str())).collect();
+    assert_eq!(
+        texts,
+        [
+            (0x100, "MOVEQ #1,D0"),
+            (0x102, "DC.W $FFFF"),
+            (0x104, "BRA.B $000100")
+        ]
+    );
+    assert_eq!(rows[1].bytes, [0xff, 0xff]);
+    assert_eq!(rows[1].label, Some(("main".into(), 2)));
+    assert_eq!(rows[2].target, Some(("main".into(), 0)));
+    assert_eq!(rows[0].target, None);
+    // The last word starts a MOVE.L whose operands lie beyond the image.
+    // That is the end of what can be read, and no data row.
+    let rows = debug.listing(M68K, end, 8).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].pc, rows[0].text.as_str()), (end, "MOVEQ #2,D1"));
+    let id = debug.step(StepUnit::Field).unwrap();
+    assert!(debug.armed());
+    debug.clear_rule(id).unwrap();
+    assert!(!debug.armed());
+}
+
+#[test]
+fn rewind_discards_the_partial_field_and_armed_step_but_keeps_rules() {
+    let mut debug = DebugSession::new(load(&idle(), false, 1));
+    assert!(debug.enable_rewind(1024 * 1024));
+    debug.capture_rewind().unwrap().unwrap();
+    let id = debug
+        .set_rule(Rule {
+            source: VDP,
+            selector: RuleSelector::Field { index: 0 },
+        })
+        .unwrap();
+    debug.step(StepUnit::Field).unwrap();
+    pause_at(&mut debug, 500);
+    assert!(debug.staging.debug.step_pending());
+    assert!(debug.capture_rewind().unwrap().is_none());
+    assert_eq!(debug.rewind_available(), 1);
+    debug.rewind(1).unwrap();
+    assert!(!debug.staging.debug.step_pending());
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let stop = next_stop(&mut debug, &mut audio);
+    assert!(stop.field_finalized);
+    assert!(stop.stops.iter().any(|stop| stop.rule_id == id));
+    assert!(debug.digests().is_some());
+}
+
+#[test]
+fn vdp_probe_is_side_effect_free_at_a_running_cut() {
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    frame(
+        &mut debug,
+        &mut Sink {
+            first: 0,
+            frames: Vec::new(),
+        },
+    );
+    let mut before = Image::default();
+    debug
+        .save_state(StateContext::SameBinary, &mut before)
+        .unwrap();
+    for _ in 0..4 {
+        let v = debug.probe().unwrap().vdp().unwrap();
+        assert_eq!(
+            (v.vram.len(), v.cram.len(), v.vsram.len()),
+            (65536, 128, 80)
+        );
+        assert_eq!(v.sat_cache.len(), 80);
+    }
+    let mut after = Image::default();
+    debug
+        .save_state(StateContext::SameBinary, &mut after)
+        .unwrap();
+    assert_eq!(
+        before.0, after.0,
+        "every serialized device and memory block must stay identical"
+    );
+    assert!(!debug.armed());
+}
+
+#[test]
+fn palette_edits_wait_for_a_field_boundary_and_locks_override_game_writes() {
+    use crate::PaletteEdit;
+    let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    session.set_dac_profile(SYNTHETIC);
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    session
+        .step(StepUnit::Instruction { master: M68K })
+        .unwrap();
+    let stop = next_stop(&mut session, &mut audio);
+    assert!(!stop.field_finalized);
+    let before = session.vdp().unwrap().cram[2..4].to_vec();
+    session
+        .edit_palette(PaletteEdit::Set {
+            index: 1,
+            word: 0xe24,
+            locked: true,
+        })
+        .unwrap();
+    assert_eq!(&session.vdp().unwrap().cram[2..4], &before);
+    assert_eq!(frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(&session.vdp().unwrap().cram[2..4], &0xe24_u16.to_be_bytes());
+    assert_eq!(session.vdp_palette_locks()[1], Some(0xe24));
+    // Synthetic game overwrite through the same dirty-stamped storage barrier.
+    session.system.debug_set_cram(1, 0x444);
+    assert_eq!(frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(&session.vdp().unwrap().cram[2..4], &0xe24_u16.to_be_bytes());
+    assert!(session.outside_writes() > 0);
+    assert!(
+        session
+            .integrity()
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    );
+    session.edit_palette(PaletteEdit::ResetLocks).unwrap();
+    assert_eq!(session.vdp_palette_locks(), [None; 64]);
+    assert_eq!(&session.vdp().unwrap().cram[2..4], &0xe24_u16.to_be_bytes());
+    session.system.debug_set_cram(1, 0x444);
+    assert_eq!(frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(&session.vdp().unwrap().cram[2..4], &0x444_u16.to_be_bytes());
+    session.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        session.edit_palette(PaletteEdit::Set {
+            index: 1,
+            word: 0,
+            locked: false
+        }),
+        Err(DebugError::Refused)
+    );
+}
+
+#[test]
+fn palette_live_changes_coalesce_to_one_write_per_entry_at_a_field_boundary() {
+    use crate::PaletteEdit;
+    let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    let before = session.vdp().unwrap().cram[2..4].to_vec();
+    for word in [0x222, 0x444, 0x666] {
+        session
+            .edit_palette(PaletteEdit::Set {
+                index: 1,
+                word,
+                locked: false,
+            })
+            .unwrap();
+    }
+    assert_eq!(&session.vdp().unwrap().cram[2..4], &before);
+    assert_eq!(
+        session
+            .staging
+            .debug
+            .apply_pending_palette(&mut session.system),
+        1
+    );
+    assert_eq!(&session.vdp().unwrap().cram[2..4], &0x666_u16.to_be_bytes());
+    assert_eq!(
+        session
+            .staging
+            .debug
+            .apply_pending_palette(&mut session.system),
+        0
+    );
+    session
+        .edit_palette(PaletteEdit::Set {
+            index: 1,
+            word: 0x888,
+            locked: true,
+        })
+        .unwrap();
+    assert_eq!(
+        session
+            .staging
+            .debug
+            .apply_pending_palette(&mut session.system),
+        1
+    );
+    assert_eq!(
+        session.staging.debug.apply_palette(&mut session.system),
+        0,
+        "field-end lock enforcement must not duplicate the live write"
+    );
+    session.system.debug_set_cram(1, 0x222);
+    assert_eq!(session.staging.debug.apply_palette(&mut session.system), 1);
+    assert_eq!(&session.vdp().unwrap().cram[2..4], &0x888_u16.to_be_bytes());
+    // Revert is another live value and unlocks the entry.
+    let original = u16::from_be_bytes(before.try_into().unwrap()) & 0xeee;
+    session
+        .edit_palette(PaletteEdit::Set {
+            index: 1,
+            word: original,
+            locked: false,
+        })
+        .unwrap();
+    assert_eq!(
+        session
+            .staging
+            .debug
+            .apply_pending_palette(&mut session.system),
+        1
+    );
+    assert_eq!(&session.vdp().unwrap().cram[2..4], &original.to_be_bytes());
+    assert_eq!(session.vdp_palette_locks()[1], None);
+}
+
+#[test]
+fn palette_capture_is_opt_in_matches_presented_raster_and_preserves_state_and_digests() {
+    for mode in [0x8c00, 0x8c81, 0x8c06, 0x8c87] {
+        let mut rom = fixture::header();
+        fixture::write(&mut rom, 0xc0_0004, 0x8144, true);
+        fixture::write(&mut rom, 0xc0_0004, mode, true);
+        fixture::write(&mut rom, 0xc0_0004, 0x8721, true);
+        fixture::emit(&mut rom, &[0x60fe]);
+        let mut plain = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+        let mut captured = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+        assert!(plain.palette.is_none());
+        assert!(plain.palette_pixels().is_none());
+        let before = hash(&mut captured.system);
+        captured.capture_palette_pixels(true).unwrap();
+        assert_eq!(hash(&mut captured.system), before);
+        captured.defer_video(None);
+        plain.defer_video(None);
+        let mut a = Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        let mut b = Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        for _ in 0..3 {
+            assert_eq!(frame(&mut plain, &mut a), RunOutcome::FrameDone);
+            assert_eq!(frame(&mut captured, &mut b), RunOutcome::FrameDone);
+            assert_eq!(plain.digests(), captured.digests());
+            assert_eq!(hash(&mut plain.system), hash(&mut captured.system));
+            assert!(plain.palette.is_none());
+            assert_eq!(plain.staging.output.palette_capture_capacity(), 0);
+            let pixels = captured.palette_pixels().unwrap();
+            let packet = captured.sealed_video().unwrap();
+            let mut surface = Surface::md();
+            let image = packet.resolve(&mut surface);
+            assert_eq!([pixels.width, pixels.height], [image.width, image.height]);
+            assert_eq!(pixels.field, *image.field.unwrap());
+            assert_eq!(packet.palette_pixels().unwrap().dots, pixels.dots);
+            assert!(pixels.dots.iter().any(|dot| dot & (512 | 63) == 512 | 0x21));
+        }
+        // A provisional instruction-stop replay must discard its attribution,
+        // just as it discards speculative colour codes, before retaining output.
+        assert_eq!(frame(&mut plain, &mut a), RunOutcome::FrameDone);
+        captured
+            .step(StepUnit::Instruction { master: M68K })
+            .unwrap();
+        let stop = next_stop(&mut captured, &mut b);
+        assert!(!stop.field_finalized);
+        assert!(captured.sealed_video().unwrap().palette_pixels().is_none());
+        captured.step(StepUnit::Field).unwrap();
+        assert!(next_stop(&mut captured, &mut b).field_finalized);
+        assert_eq!(plain.digests(), captured.digests());
+        assert_eq!(hash(&mut plain.system), hash(&mut captured.system));
+        assert_eq!(
+            captured.palette_pixels().unwrap().field,
+            captured.field().unwrap().info
+        );
+        captured
+            .edit_palette(crate::PaletteEdit::Set {
+                index: 33,
+                word: 0xeee,
+                locked: false,
+            })
+            .unwrap();
+        assert_eq!(frame(&mut captured, &mut b), RunOutcome::FrameDone);
+        assert!(
+            captured
+                .field()
+                .unwrap()
+                .codes
+                .iter()
+                .any(|code| code.0 & 0x0fff == 0xeee)
+        );
+        let before = hash(&mut captured.system);
+        captured.capture_palette_pixels(false).unwrap();
+        assert!(captured.palette.is_none());
+        assert_eq!(captured.staging.output.palette_capture_capacity(), 0);
+        assert_eq!(hash(&mut captured.system), before);
+    }
+}

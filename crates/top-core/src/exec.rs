@@ -1,0 +1,2711 @@
+// SPDX-License-Identifier: MPL-2.0
+use alloc::vec::Vec;
+use core::num::NonZeroU32;
+
+use top_bus::{
+    Apply, Class, CycleReq, CycleStatus, Event, Flow, Observer, ProbeEvent, Reservation,
+};
+use top_state::{Cursor, HashCache, Pending, Put, Scratch, Slot, StateError, Stateful, Synced};
+use top_time::{DomainId, DomainTimebase, Time, Timebase};
+
+use crate::x32cd::ids::{self, CD_SLOTS, LocalMaster};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TableKind {
+    Fast,
+    Exact,
+    Audit,
+}
+
+/// Resource IDs are also the IDs used in application streams.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Resource {
+    Main,
+    Sound,
+    Bridge,
+    Board,
+    Vdp,
+    Global,
+    PairBus,
+    Sdram,
+    Cartridge,
+    CartridgeSave,
+    AdapterControl,
+    Comm,
+    Dreq,
+    AdapterLines,
+    X32VdpRegisters,
+    X32Cram,
+    X32DrawPage,
+    X32DisplayPage,
+    Pwm,
+    MasterSh2Private,
+    SlaveSh2Private,
+    CdPrgRam,
+    CdWordRam,
+    CdSubBus,
+}
+
+impl Resource {
+    pub(crate) const COUNT: usize = Self::SlaveSh2Private as usize + 1;
+}
+
+pub(crate) const MAX_MASTERS: usize = u8::BITS as usize;
+
+const fn master_mask(masters: usize) -> u8 {
+    u8::MAX >> (MAX_MASTERS - masters)
+}
+
+/// Static touch and influence sets for a composition (ADR-0002 §3).
+/// Rows are indexed by stable resource and master IDs. Resources beyond the
+/// supplied rows are absent from this composition.
+pub struct ResourceTable {
+    pub(crate) touchers: &'static [u8],
+    pub(crate) influencers: [u8; MAX_MASTERS],
+    pub(crate) global: bool,
+    pub(crate) x32_cart_trace: bool,
+    pub(crate) audit: bool,
+    /// Incorporates the composition's local decode and scheduling rules.
+    pub(crate) describe: fn(u64) -> u64,
+}
+
+impl ResourceTable {
+    /// Build the Global Exact table for the composition's resource prefix.
+    /// `describe` incorporates the local decode and scheduling rules into
+    /// the fingerprint, even when the dependency rows are collapsed.
+    ///
+    /// # Panics
+    /// The master count must fit in a mask and the table must include Global.
+    #[must_use]
+    pub const fn exact<const M: usize, const R: usize>(describe: fn(u64) -> u64) -> Self {
+        assert!(M > 0 && M <= MAX_MASTERS);
+        assert!(R > Resource::Global as usize && R <= Resource::CdSubBus as usize + 1);
+        Self {
+            touchers: &const { [master_mask(M); R] },
+            influencers: [master_mask(M); MAX_MASTERS],
+            global: true,
+            x32_cart_trace: false,
+            audit: false,
+            describe,
+        }
+    }
+
+    #[must_use]
+    pub const fn touchers(&self, resource: Resource) -> u8 {
+        let i = resource as usize;
+        if i < self.touchers.len() {
+            self.touchers[i]
+        } else {
+            0
+        }
+    }
+
+    #[must_use]
+    pub fn influencers(&self, master: u8) -> u8 {
+        self.influencers
+            .get(usize::from(master))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Stable identifier of the declared masks and execution policy.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        let seed = top_state::xxh64(0, self.touchers);
+        let seed = top_state::xxh64(seed, &self.influencers);
+        (self.describe)(top_state::xxh64(
+            seed,
+            &[u8::from(self.global), u8::from(self.audit)],
+        ))
+    }
+
+    /// Check that every toucher is installed and that a master's bound
+    /// includes every other toucher of each resource it touches.
+    #[must_use]
+    pub const fn closed(&self, masters: usize) -> bool {
+        if masters == 0
+            || masters > MAX_MASTERS
+            || self.touchers.len() > Resource::CdSubBus as usize + 1
+        {
+            return false;
+        }
+        let present = master_mask(masters);
+        let mut master = 0;
+        while master < MAX_MASTERS {
+            if self.influencers[master] & !present != 0 {
+                return false;
+            }
+            master += 1;
+        }
+        let exact = self.global && !self.audit;
+        if exact && self.touchers(Resource::Global) != present {
+            return false;
+        }
+        let mut resource = 0;
+        while resource < self.touchers.len() {
+            let touchers = self.touchers[resource];
+            if touchers & !present != 0 || (exact && touchers != present) {
+                return false;
+            }
+            let mut master = 0;
+            while master < masters {
+                let own = 1 << master;
+                if touchers & own != 0 && touchers & !own & !self.influencers[master] != 0 {
+                    return false;
+                }
+                master += 1;
+            }
+            resource += 1;
+        }
+        true
+    }
+
+    /// Check independent route and device declarations against the table.
+    /// Include each arbiter on a route as its own requirement.
+    #[must_use]
+    pub const fn covers(&self, requirements: &[(Resource, u8)]) -> bool {
+        let mut i = 0;
+        while i < requirements.len() {
+            let (resource, required) = requirements[i];
+            if required & !self.touchers(resource) != 0 {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
+/// Global master IDs for the Mega Drive and cartridge 32X compositions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum MasterSlot {
+    M68000 = 0,
+    Z80 = 1,
+    MdVdpDma = 2,
+    MasterSh2 = 3,
+    SlaveSh2 = 4,
+    MasterDmac = 5,
+    SlaveDmac = 6,
+}
+
+impl MasterSlot {
+    #[must_use]
+    pub const fn default_rank(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Counter slots for independent arbiters. The first two match the MD buses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum ArbiterId {
+    Main,
+    Sound,
+    Pair,
+    Cartridge,
+    GgSeatA,
+    GgSeatB,
+}
+
+impl ArbiterId {
+    const COUNT: usize = Self::GgSeatB as usize + 1;
+}
+
+/// A statically assembled machine and its resource tables.
+pub trait Composition: 'static {
+    type Machine: Stateful;
+    /// Development serial oracle uses the same one-step policy on every entry.
+    #[doc(hidden)]
+    const SINGLE_STEP: bool = false;
+    #[doc(hidden)]
+    const REFERENCE_DOMAIN: DomainId = DomainId::Md;
+    fn table(kind: TableKind) -> &'static ResourceTable;
+    #[doc(hidden)]
+    fn master_rank(_machine: &Self::Machine, master: u8) -> u8 {
+        master
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    fn device_can_stop(_machine: &Self::Machine) -> bool {
+        false
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    fn device_stop_source() -> top_bus::SourceId {
+        crate::md::VDP_FAULT_SOURCE
+    }
+
+    /// Local reference bounds for a domain-qualified exclusive interval.
+    #[doc(hidden)]
+    fn reference_bounds(_machine: &Self::Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        (from.domain == Self::REFERENCE_DOMAIN
+            && target.domain == Self::REFERENCE_DOMAIN
+            && from.edge <= target.edge)
+            .then_some((from.edge, target.edge))
+    }
+
+    #[doc(hidden)]
+    fn run_interval<X: Exec>(
+        machine: &mut Self::Machine,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        _target: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        Self::run(machine, exec, from);
+        Ok(())
+    }
+
+    fn scalar_seed(machine: &Self::Machine) -> <Self::Machine as Stateful>::Scalars;
+
+    #[doc(hidden)]
+    fn run<X: Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64);
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SchedulerPath {
+    StartTouchers,
+    InlinePeerCheck,
+    InactiveInfluencers,
+    RunningSource,
+    GeneralSource,
+    MainEntry,
+    SoundEntry,
+    DeviceEntry,
+    SettledInterrupt,
+    GeneralInterrupt,
+    X32MWindow,
+    X32XWindow,
+    X32PeerBound,
+    X32MPost,
+    X32XPost,
+    X32InitiatorBlocked,
+    X32CartWait,
+    X32CartGrant,
+    X32MEffect,
+    X32XEffect,
+    X32MResume,
+    X32XResume,
+    X32BoardAdvance,
+    X32LocalGrant,
+    X32CartOpen,
+    X32LiveCartGrant,
+    X32OwnerGrant,
+    X32OwnerReceipt,
+    X32OwnerWindow,
+    X32LiveCartReady,
+    X32LiveCartEnd,
+    X32Equality,
+    X32TargetCut,
+    X32PlayWindow,
+    X32PairBatch,
+    X32PairInline,
+    X32PairDma,
+    X32PairWake,
+    X32PairWatchdog,
+    X32PairDormant,
+    X32PairSerial,
+    X32PairContend,
+    X32PairRetain,
+    X32PairGrant,
+    X32PairReceipt,
+    X32PairPost,
+    X32PairWrite,
+    X32PairRead,
+    X32PairIo,
+    X32PairOpen,
+    X32BootRead,
+    X32AdapterPeer,
+    X32AdapterWindow,
+    X32CommMdGrant,
+    X32CommShGrant,
+    X32CommMdEffect,
+    X32CommShEffect,
+    X32CommDisjoint,
+    X32CommOverlap,
+    X32ExternalInput,
+    EarlyEffect,
+}
+
+pub trait Exec {
+    /// A lifetime-independent calendar policy identity. Borrowed/custom
+    /// policies conservatively decline retention unless they supply one.
+    fn calendar_policy_id(&self) -> Option<core::any::TypeId> {
+        None
+    }
+    fn wants_pc_registers(&self, _master: u8, _pc: u32) -> bool {
+        false
+    }
+    fn hooks(&self) -> impl crate::profile::Hooks + use<Self> {}
+    fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.hooks()
+    }
+    fn md_hooks(
+        &self,
+        _: impl FnOnce() -> top_bus::observe::Cause,
+    ) -> impl crate::profile::Hooks + '_ {
+        self.hooks()
+    }
+    type Obs: Observer;
+    const OBSERVED: bool = Self::Obs::ENABLED;
+    const STEPPED: bool;
+    const COUNTED: bool = false;
+    #[cfg(feature = "x32-bench")]
+    const STRUCTURAL: bool = false;
+    #[cfg(feature = "x32-bench")]
+    fn structural(&self, _: crate::structural::Record) {}
+    #[cfg(feature = "serial-measurement")]
+    const MEASURE: bool = false;
+    #[cfg(feature = "serial-measurement")]
+    fn measurement(&mut self, _: crate::measurement::Measurement) {}
+    #[cfg(feature = "serial-measurement")]
+    fn measurement_frame(&mut self, _: crate::measurement::FrameBoundary) {}
+    #[cfg(feature = "serial-measurement")]
+    fn cd_measurement(&mut self, _: Time, _: crate::measurement::CdWork) {}
+    /// Optional per-phase debugger output for an exact, single-edge MD pass.
+    #[doc(hidden)]
+    fn md_activity(&mut self) -> Option<&mut [MasterActivity; 2]> {
+        None
+    }
+    fn counters(&mut self) -> Option<&mut Counters> {
+        None
+    }
+    #[cfg(test)]
+    #[allow(private_interfaces)]
+    fn path_hit(&self, _: SchedulerPath) {}
+    fn observer(&mut self) -> Option<&mut Self::Obs>;
+    fn table_kind(&self) -> TableKind;
+    fn steps(&self) -> NonZeroU32;
+    fn stopping(&self) -> bool;
+    fn resumed(&self, event: &ProbeEvent) -> bool;
+    #[doc(hidden)]
+    fn resume_set(&self) -> Option<&ResumeSet> {
+        None
+    }
+}
+
+/// Keep the caller's observation and recovery policy while the development
+/// board fixes its CPU budget. Shipping Play keeps its own monomorphization.
+pub(crate) struct SingleStep<'a, X>(pub(crate) &'a mut X);
+
+impl<'a, X: Exec> Exec for SingleStep<'a, X> {
+    type Obs = X::Obs;
+    const OBSERVED: bool = X::OBSERVED;
+    const STEPPED: bool = true;
+    const COUNTED: bool = X::COUNTED;
+
+    fn steps(&self) -> NonZeroU32 {
+        NonZeroU32::MIN
+    }
+    fn table_kind(&self) -> TableKind {
+        match self.0.table_kind() {
+            TableKind::Fast => TableKind::Exact,
+            kind => kind,
+        }
+    }
+    fn calendar_policy_id(&self) -> Option<core::any::TypeId> {
+        self.0.calendar_policy_id()
+    }
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.0.wants_pc_registers(master, pc)
+    }
+    fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
+        self.0.hooks()
+    }
+    fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.0.md_device_hooks()
+    }
+    fn md_hooks(
+        &self,
+        cause: impl FnOnce() -> top_bus::observe::Cause,
+    ) -> impl crate::profile::Hooks + '_ {
+        self.0.md_hooks(cause)
+    }
+    fn md_activity(&mut self) -> Option<&mut [MasterActivity; 2]> {
+        self.0.md_activity()
+    }
+    fn counters(&mut self) -> Option<&mut Counters> {
+        self.0.counters()
+    }
+    fn observer(&mut self) -> Option<&mut X::Obs> {
+        self.0.observer()
+    }
+    fn stopping(&self) -> bool {
+        self.0.stopping()
+    }
+    fn resumed(&self, event: &ProbeEvent) -> bool {
+        self.0.resumed(event)
+    }
+    fn resume_set(&self) -> Option<&ResumeSet> {
+        self.0.resume_set()
+    }
+    #[cfg(test)]
+    fn path_hit(&self, path: SchedulerPath) {
+        self.0.path_hit(path);
+    }
+    #[cfg(feature = "x32-bench")]
+    const STRUCTURAL: bool = X::STRUCTURAL;
+    #[cfg(feature = "x32-bench")]
+    fn structural(&self, record: crate::structural::Record) {
+        self.0.structural(record);
+    }
+    #[cfg(feature = "serial-measurement")]
+    const MEASURE: bool = X::MEASURE;
+    #[cfg(feature = "serial-measurement")]
+    fn measurement(&mut self, value: crate::measurement::Measurement) {
+        self.0.measurement(value);
+    }
+    #[cfg(feature = "serial-measurement")]
+    fn measurement_frame(&mut self, value: crate::measurement::FrameBoundary) {
+        self.0.measurement_frame(value);
+    }
+    #[cfg(feature = "serial-measurement")]
+    fn cd_measurement(&mut self, at: Time, work: crate::measurement::CdWork) {
+        self.0.cd_measurement(at, work);
+    }
+}
+
+/// Observer journals must follow the machine when a pass is discarded.
+pub trait Rewind {
+    type Mark;
+    fn mark(&mut self) -> Self::Mark;
+    fn rewind(&mut self, to: &Self::Mark);
+}
+
+pub struct Silent;
+
+impl Rewind for Silent {
+    type Mark = ();
+
+    fn mark(&mut self) {}
+    fn rewind(&mut self, (): &()) {}
+}
+
+impl Observer for Silent {
+    type Reason = core::convert::Infallible;
+    const ENABLED: bool = false;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn apply(&mut self, _: u16, _: &Apply) {}
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+}
+
+/// Fast execution with no observer or instruction-step budget.
+pub struct Play;
+
+const PLAY_STEPS: NonZeroU32 = NonZeroU32::MAX;
+
+impl Exec for Play {
+    fn calendar_policy_id(&self) -> Option<core::any::TypeId> {
+        Some(core::any::TypeId::of::<Self>())
+    }
+    type Obs = Silent;
+    const STEPPED: bool = false;
+    fn observer(&mut self) -> Option<&mut Silent> {
+        None
+    }
+    fn table_kind(&self) -> TableKind {
+        TableKind::Fast
+    }
+    fn steps(&self) -> NonZeroU32 {
+        PLAY_STEPS
+    }
+    fn stopping(&self) -> bool {
+        false
+    }
+    fn resumed(&self, _: &ProbeEvent) -> bool {
+        false
+    }
+}
+
+pub struct ProfiledPlay<H = crate::profile::Callbacks>(pub H);
+
+impl<H: crate::profile::Hooks> Exec for ProfiledPlay<H> {
+    fn calendar_policy_id(&self) -> Option<core::any::TypeId> {
+        // Host profiling hooks do not change the pure device queries.
+        Some(core::any::TypeId::of::<ProfiledPlay<()>>())
+    }
+    fn hooks(&self) -> impl crate::profile::Hooks + use<H> {
+        self.0
+    }
+    type Obs = Silent;
+    const STEPPED: bool = false;
+    fn observer(&mut self) -> Option<&mut Silent> {
+        None
+    }
+    fn table_kind(&self) -> TableKind {
+        TableKind::Fast
+    }
+    fn steps(&self) -> NonZeroU32 {
+        PLAY_STEPS
+    }
+    fn stopping(&self) -> bool {
+        false
+    }
+    fn resumed(&self, _: &ProbeEvent) -> bool {
+        false
+    }
+}
+
+/// Deterministic instrumentation for the runs made by one `Inspect`.
+/// Counters accumulate across cuts and are outside the machine image.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Counters {
+    pub masters: [MasterCounters; MAX_MASTERS],
+    pub buses: [BusCounters; ArbiterId::COUNT],
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MasterCounters {
+    pub steps: u64,
+    pub cycles: u64,
+    pub grants: u64,
+    pub refusals: u64,
+    pub posts: u64,
+    pub offers: u64,
+    pub inline_completions: u64,
+    /// Own effects resolved at or after the bound in the granting or result call.
+    pub lookahead: u64,
+    pub scheduler_entries: u64,
+    pub internal_clocks: u64,
+    pub stops: [u64; 8],
+}
+
+/// How one master invocation ended, in ADR-0002 §10 precedence order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum StopCause {
+    Target,
+    Bound,
+    PostedBusy,
+    PostedTie,
+    EffectWait,
+    OpenWait,
+    Dormant,
+    StepLimit,
+}
+
+impl MasterCounters {
+    #[must_use]
+    pub const fn stops_for(&self, cause: StopCause) -> u64 {
+        self.stops[cause as usize]
+    }
+}
+
+impl MasterCounters {
+    const EMPTY: Self = Self {
+        steps: 0,
+        cycles: 0,
+        grants: 0,
+        refusals: 0,
+        posts: 0,
+        offers: 0,
+        inline_completions: 0,
+        lookahead: 0,
+        scheduler_entries: 0,
+        internal_clocks: 0,
+        stops: [0; 8],
+    };
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BusCounters {
+    pub grants: u64,
+    pub waits: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DebugHistory {
+    pub(crate) instance: u64,
+    pub(crate) epoch: u64,
+    pub(crate) cut: Time,
+    pub(crate) admissions: u64,
+}
+
+pub struct Inspect<O: Observer> {
+    pub obs: O,
+    pub table: TableKind,
+    pub steps: NonZeroU32,
+    /// Set when the observer can request stops. Discovery and replay use
+    /// an anchor, so the machine returned is always an exclusive cut.
+    pub stopping: bool,
+    pub resume: ResumeSet,
+    pub counters: Counters,
+    pub(crate) future: Vec<Hit<O::Reason>>,
+    pub(crate) history: Option<DebugHistory>,
+}
+
+impl<O: Observer> Inspect<O> {
+    /// Lend the current rules and stop history to another static observer for
+    /// one run. A capture can join the existing rules without a second matcher.
+    pub fn with_observer<'a, P: Observer<Reason = O::Reason>, R>(
+        &'a mut self,
+        adapt: impl FnOnce(&'a mut O) -> P,
+        run: impl FnOnce(&mut Inspect<P>) -> R,
+    ) -> R {
+        let mut wrapped = Inspect {
+            obs: adapt(&mut self.obs),
+            table: self.table,
+            steps: self.steps,
+            stopping: self.stopping,
+            resume: core::mem::take(&mut self.resume),
+            counters: core::mem::take(&mut self.counters),
+            future: core::mem::take(&mut self.future),
+            history: self.history,
+        };
+        let result = run(&mut wrapped);
+        self.resume = wrapped.resume;
+        self.counters = wrapped.counters;
+        self.future = wrapped.future;
+        self.history = wrapped.history;
+        result
+    }
+
+    #[must_use]
+    pub const fn trace(obs: O, table: TableKind) -> Self {
+        Self {
+            obs,
+            table,
+            steps: NonZeroU32::MAX,
+            stopping: false,
+            resume: ResumeSet::new(),
+            future: Vec::new(),
+            history: None,
+            counters: Counters {
+                masters: [MasterCounters::EMPTY; MAX_MASTERS],
+                buses: [BusCounters {
+                    grants: 0,
+                    waits: 0,
+                }; ArbiterId::COUNT],
+            },
+        }
+    }
+}
+
+struct CaptureHooks<'a, O, C>(&'a O, C);
+trait CaptureCause: Copy {
+    fn cause(self) -> top_bus::observe::Cause;
+}
+impl CaptureCause for () {
+    fn cause(self) -> top_bus::observe::Cause {
+        top_bus::observe::Cause::Device
+    }
+}
+impl CaptureCause for top_bus::observe::Cause {
+    fn cause(self) -> Self {
+        self
+    }
+}
+impl<O, C: Copy> Copy for CaptureHooks<'_, O, C> {}
+impl<O, C: Copy> Clone for CaptureHooks<'_, O, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O, C> {
+    type Guard = ();
+    const OBSERVED: bool = O::ENABLED && O::MD_EVENTS;
+    fn scope(self, _: crate::profile::Stage) {}
+    fn cause(self) -> top_bus::observe::Cause {
+        self.1.cause()
+    }
+    fn fact(self, fact: top_bus::observe::ObservationFact) {
+        self.0.md_fact(fact);
+    }
+}
+
+impl<O: Observer> Exec for Inspect<O> {
+    fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        CaptureHooks(&self.obs, ())
+    }
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.obs.wants_pc_registers(master, pc)
+    }
+    fn md_hooks(
+        &self,
+        cause: impl FnOnce() -> top_bus::observe::Cause,
+    ) -> impl crate::profile::Hooks + '_ {
+        CaptureHooks(
+            &self.obs,
+            if Self::OBSERVED && O::MD_EVENTS {
+                cause()
+            } else {
+                top_bus::observe::Cause::Device
+            },
+        )
+    }
+    type Obs = O;
+    const STEPPED: bool = true;
+    const COUNTED: bool = true;
+    fn counters(&mut self) -> Option<&mut Counters> {
+        Some(&mut self.counters)
+    }
+    fn observer(&mut self) -> Option<&mut O> {
+        Some(&mut self.obs)
+    }
+    fn table_kind(&self) -> TableKind {
+        self.table
+    }
+    fn steps(&self) -> NonZeroU32 {
+        self.steps
+    }
+    fn stopping(&self) -> bool {
+        self.stopping
+    }
+    fn resumed(&self, event: &ProbeEvent) -> bool {
+        self.resume
+            .events
+            .iter()
+            .any(|key| key.site == StopSite::Probe(*event))
+    }
+
+    fn resume_set(&self) -> Option<&ResumeSet> {
+        Some(&self.resume)
+    }
+}
+
+/// Fast table and unlimited CPU steps, selected once at the armed entry.
+/// Keep the observer, counters and resume set of the lent Inspect command.
+pub(crate) struct FastInspect<'a, O: Observer>(pub(crate) &'a mut Inspect<O>);
+impl<O: Observer> Exec for FastInspect<'_, O> {
+    fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.0.md_device_hooks()
+    }
+    type Obs = O;
+    const STEPPED: bool = false;
+    const COUNTED: bool = true;
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.0.obs.wants_pc_registers(master, pc)
+    }
+    fn md_hooks(
+        &self,
+        cause: impl FnOnce() -> top_bus::observe::Cause,
+    ) -> impl crate::profile::Hooks + '_ {
+        self.0.md_hooks(cause)
+    }
+    fn counters(&mut self) -> Option<&mut Counters> {
+        self.0.counters()
+    }
+    fn observer(&mut self) -> Option<&mut O> {
+        Some(&mut self.0.obs)
+    }
+    fn table_kind(&self) -> TableKind {
+        TableKind::Fast
+    }
+    fn steps(&self) -> NonZeroU32 {
+        NonZeroU32::MAX
+    }
+    fn stopping(&self) -> bool {
+        true
+    }
+    fn resumed(&self, event: &ProbeEvent) -> bool {
+        self.0.resumed(event)
+    }
+    fn resume_set(&self) -> Option<&ResumeSet> {
+        Some(&self.0.resume)
+    }
+}
+
+#[derive(Default)]
+pub struct ResumeSet {
+    events: Vec<ResumeKey>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ResumeKey {
+    site: StopSite,
+    at: Time,
+    occurrence: u64,
+    rule_id: u64,
+}
+
+impl ResumeSet {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { events: Vec::new() }
+    }
+
+    /// Installs the current stop report, keeping waivers for pending
+    /// occurrences at the same cut across zero-length stops.
+    pub fn replace<R>(&mut self, stops: &[StopRequest<R>]) {
+        let mut pending = stops.iter().filter(|stop| stop.pending).peekable();
+        if let Some(first) = pending.peek() {
+            self.events.retain(|key| key.at == first.at);
+        }
+        // A zero-length stop can add a rule at the same occurrence. Keys
+        // installed by the earlier report still belong to that occurrence.
+        for stop in pending {
+            let key = ResumeKey {
+                site: stop.site,
+                at: stop.at,
+                occurrence: stop.occurrence,
+                rule_id: stop.rule_id,
+            };
+            if !self.events.contains(&key) {
+                self.events.push(key);
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.events.clear();
+    }
+
+    pub(crate) fn remove_rule(&mut self, rule_id: u64) {
+        self.events.retain(|key| key.rule_id != rule_id);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RuleMatch<R> {
+    pub rule_id: u64,
+    pub reason: R,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopSite {
+    Observed {
+        kind: u16,
+    },
+    Probe(ProbeEvent),
+    BusGrant(Reservation),
+    Application {
+        resource: top_bus::ResourceId,
+        event: Apply,
+    },
+    LineStart {
+        raster: u8,
+    },
+    HandlerEntry {
+        master: u8,
+        pc: u32,
+        accepted_at: Option<Time>,
+    },
+    FieldEnd,
+}
+
+/// Activity already visible at the strict successor of a CPU probe edge.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MasterActivity {
+    pub access: Option<IssuedAccess>,
+    pub address_registers: Vec<RegisterChange>,
+    pub exception_vector: Option<u8>,
+    pub interrupt_accepted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IssuedAccess {
+    pub address: u32,
+    pub kind: top_bus::CycleKind,
+    pub pending: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressRegister {
+    Main(u8),
+    UserSp,
+    SupervisorSp,
+    SoundSp,
+    Bc,
+    De,
+    Hl,
+    Ix,
+    Iy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegisterChange {
+    pub register: AddressRegister,
+    pub before: u32,
+    pub after: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StopRequest<R> {
+    pub site: StopSite,
+    pub source: top_bus::SourceId,
+    pub at: Time,
+    pub occurrence: u64,
+    pub rule_id: u64,
+    pub reason: R,
+    pub pending: bool,
+    pub activity: Option<MasterActivity>,
+}
+
+impl<O: Observer> Inspect<O> {
+    /// Forget resume keys and deferred matches for a removed or replaced rule.
+    pub fn invalidate_rule<R>(&mut self, rule_id: u64)
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>>,
+    {
+        self.resume.remove_rule(rule_id);
+        for hit in &mut self.future {
+            hit.reason.retain(|matched| matched.rule_id != rule_id);
+        }
+        self.future.retain(|hit| !hit.reason.is_empty());
+    }
+
+    /// Discard outstanding debug history after replacing rules or changing
+    /// the accepted event history outside this execution policy.
+    pub fn invalidate_history(&mut self) {
+        self.resume.clear();
+        self.future.clear();
+        self.history = None;
+    }
+}
+
+/// The first storage access exposing an incomplete resource declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AuditError {
+    pub at: Time,
+    pub storage: Storage,
+    pub master: u8,
+    pub missing: AuditDeclaration,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AuditDeclaration {
+    Toucher,
+    Influencer(u8),
+    Witness(Resource),
+    ForeignAccess,
+    OpenStorage,
+    InvalidReservation,
+    Drive,
+    DecodeInput,
+    Deadline,
+    StartFrontier { pass: u64, floor: u64 },
+    ChangeFloor { input: u8, pass: u64, floor: u64 },
+    SemanticDeadline { pass: u64, floor: u64 },
+}
+
+/// Storage-level application streams start at 0x100 in Audit mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub enum Storage {
+    Cartridge = 0x100,
+    TmssRom,
+    WorkRam,
+    SoundRam,
+    Bank,
+    BusControl,
+    BoardLatches,
+    VdpPort,
+    Residue,
+    X32Cartridge,
+    X32CartridgeSave,
+    X32AdapterControl,
+    X32Comm,
+    X32Dreq,
+    X32AdapterLines,
+    X32Sdram,
+    X32VdpRegisters,
+    X32Cram,
+    X32DrawPage,
+    X32DisplayPage,
+    X32Pwm,
+    X32Sh2Io,
+    X32OpenBus,
+    X32BootRom,
+    CdPrgRam,
+    CdRegisters,
+    CdWordRam,
+    CdWaveRam,
+}
+
+impl Storage {
+    pub(crate) const fn resource(self) -> Resource {
+        match self {
+            Self::Cartridge | Self::TmssRom | Self::WorkRam | Self::Residue => Resource::Main,
+            Self::SoundRam => Resource::Sound,
+            Self::VdpPort => Resource::Vdp,
+            Self::Bank | Self::BusControl | Self::BoardLatches => Resource::Board,
+            Self::CdWaveRam => Resource::CdSubBus,
+            Self::CdWordRam => Resource::CdWordRam,
+            Self::CdPrgRam => Resource::CdPrgRam,
+            Self::X32Cartridge => Resource::Cartridge,
+            Self::X32CartridgeSave => Resource::CartridgeSave,
+            Self::CdRegisters | Self::X32AdapterControl => Resource::AdapterControl,
+            Self::X32Comm => Resource::Comm,
+            Self::X32Dreq => Resource::Dreq,
+            Self::X32AdapterLines => Resource::AdapterLines,
+            Self::X32Sdram => Resource::Sdram,
+            Self::X32VdpRegisters => Resource::X32VdpRegisters,
+            Self::X32Cram => Resource::X32Cram,
+            Self::X32DrawPage => Resource::X32DrawPage,
+            Self::X32DisplayPage => Resource::X32DisplayPage,
+            Self::X32Pwm => Resource::Pwm,
+            Self::X32Sh2Io | Self::X32BootRom | Self::X32OpenBus => Resource::PairBus,
+        }
+    }
+}
+
+/// A fallible composition's reason for stopping before an exclusive edge.
+#[derive(Debug, Eq, PartialEq)]
+pub enum RunFault {
+    UnknownHardware(&'static str),
+    Media(crate::MediaFault),
+}
+impl RunFault {
+    pub(crate) fn outcome<R>(self, cut: Time) -> RunOutcome<R> {
+        match self {
+            Self::UnknownHardware(evidence) => RunOutcome::UnknownHardware { cut, evidence },
+            Self::Media(fault) => RunOutcome::MediaFault { cut, fault },
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RunOutcome<R> {
+    Reached(Time),
+    Stopped {
+        cut: Time,
+        stops: Vec<StopRequest<R>>,
+    },
+    DeviceStopped {
+        cut: Time,
+        errors: Vec<(top_bus::SourceId, top_vdp::RenderError)>,
+        stops: Vec<StopRequest<R>>,
+    },
+    UnknownHardware {
+        cut: Time,
+        evidence: &'static str,
+    },
+    MediaFault {
+        cut: Time,
+        fault: crate::MediaFault,
+    },
+    InvalidTarget,
+    InvalidPolicy,
+    AuditError(AuditError),
+    StateError(StateError),
+}
+
+/// Why the host-event queue refused an event (ADR-0003 §10). A refused
+/// event changes nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubmitError {
+    /// The event is stamped before the cut the machine stands at.
+    Past,
+    /// Every place is taken. A run to a target after the earliest pending
+    /// event makes room.
+    Full,
+    /// The time is not an instant of this machine: another domain's, or
+    /// the terminal edge, which no run reaches.
+    Invalid,
+}
+
+pub(crate) type Reason<X> = <<X as Exec>::Obs as Observer>::Reason;
+
+pub(crate) struct Hit<R> {
+    pub(crate) site: StopSite,
+    pub(crate) source: top_bus::SourceId,
+    pub(crate) at: Time,
+    pub(crate) cut: u64,
+    pub(crate) occurrence: u64,
+    pub(crate) reason: R,
+    pub(crate) pending: bool,
+}
+
+/// A commit may announce a boundary beyond the command's horizon. Keep
+/// both kinds per master: Z80 interrupt entry can announce them together.
+pub(crate) type Boundaries = [Option<Boundary>; MAX_MASTERS * 2];
+
+#[derive(Clone, Copy)]
+pub(crate) struct Boundary {
+    pub(crate) at: Time,
+    master: u8,
+    occurrence: u64,
+    handler: Option<(u32, Option<Time>)>,
+}
+
+impl Boundary {
+    pub(crate) fn new(
+        master: u8,
+        edge: u64,
+        handler_pc: Option<u32>,
+        accepted_at: Option<Time>,
+    ) -> Self {
+        Self::with_time(master, Time::md(edge), handler_pc, accepted_at)
+    }
+
+    pub(crate) fn with_time(
+        master: u8,
+        at: Time,
+        handler_pc: Option<u32>,
+        accepted_at: Option<Time>,
+    ) -> Self {
+        Self {
+            master,
+            at,
+            occurrence: 0,
+            handler: handler_pc.map(|pc| (pc, accepted_at)),
+        }
+    }
+
+    pub(crate) fn handler_fact(self) -> Option<top_bus::observe::ObservationFact> {
+        let (pc, accepted_at) = self.handler?;
+        Some(top_bus::observe::ObservationFact::handler(
+            top_bus::observe::cpu_source(self.master)?,
+            self.at,
+            pc,
+            accepted_at,
+        ))
+    }
+
+    pub(crate) fn event(self) -> ProbeEvent {
+        let master = self.master;
+        let at = self.at.edge;
+        match self.handler {
+            Some((pc, _)) => ProbeEvent::HandlerEntry { master, pc, at },
+            None => ProbeEvent::InsnEnd { master, at },
+        }
+    }
+
+    pub(crate) fn hit<R>(self, reason: R) -> Hit<R> {
+        let site = if let Some((pc, accepted_at)) = self.handler {
+            StopSite::HandlerEntry {
+                master: self.master,
+                pc,
+                accepted_at,
+            }
+        } else {
+            StopSite::Probe(self.event())
+        };
+        Hit {
+            site,
+            source: top_bus::SourceId::Master(self.master),
+            at: self.at,
+            cut: self.at.edge,
+            occurrence: self.occurrence,
+            reason,
+            pending: self.handler.is_some(),
+        }
+    }
+}
+
+/// An observer without a stop matcher never enters the armed collector.
+type Filter<R> = fn(&mut R, StopSite, Time, u64, &ResumeSet) -> bool;
+
+#[doc(hidden)]
+pub struct Execution<'a, X: Exec> {
+    pub(crate) domain: DomainId,
+    pub(crate) exec: &'a mut X,
+    pub(crate) target: u64,
+    pub(crate) table: &'static ResourceTable,
+    pub(crate) pass: Pass,
+    pub(crate) stop_at: u64,
+    pub(crate) requests: Vec<Hit<Reason<X>>>,
+    pub(crate) boundaries: Boundaries,
+    pub(crate) audit_error: Option<AuditError>,
+    pub(crate) device_stop: Option<(u64, top_vdp::RenderError)>,
+    pub(crate) frontier_at_target: bool,
+    pub(crate) through: Option<u64>,
+    pub(crate) last_commit: [u64; MAX_MASTERS],
+    filter: Option<Filter<Reason<X>>>,
+    // Each kind's ordinal is local to the master and exact edge. Different
+    // kinds already have distinct event identities.
+    ordinals: [[(u64, u64); 7]; MAX_MASTERS],
+    pub(crate) from: u64,
+    pub(crate) irq_at: [Option<Time>; MAX_MASTERS],
+    cd: Option<&'a mut CdObservations>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pass {
+    Run,
+    Armed,
+    // Retains forward announcements without lowering an island window.
+    Scan,
+    Ties,
+    Retain,
+    #[cfg(test)]
+    Legacy,
+}
+
+impl<'a, X: Exec> Execution<'a, X> {
+    pub(crate) fn new(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self {
+        Self::new_reference(exec, Time::md(target), table)
+    }
+
+    pub(crate) fn new_reference(
+        exec: &'a mut X,
+        target: Time,
+        table: &'static ResourceTable,
+    ) -> Self {
+        Self {
+            domain: target.domain,
+            exec,
+            target: target.edge,
+            table,
+            pass: Pass::Run,
+            stop_at: target.edge,
+            requests: Vec::new(),
+            boundaries: [None; MAX_MASTERS * 2],
+            audit_error: None,
+            device_stop: None,
+            frontier_at_target: false,
+            through: None,
+            filter: None,
+            last_commit: [u64::MAX; MAX_MASTERS],
+            ordinals: [[(u64::MAX, 0); 7]; MAX_MASTERS],
+            from: 0,
+            irq_at: [None; MAX_MASTERS],
+            cd: None,
+        }
+    }
+
+    #[allow(dead_code)] // Installed by the combined driver in a later cut.
+    pub(crate) fn with_cd(mut self, cd: &'a mut CdObservations) -> Self {
+        self.cd = Some(cd);
+        self
+    }
+
+    pub(crate) const fn cd_events(&mut self) -> CdEvents<'_, 'a, X> {
+        CdEvents(self)
+    }
+
+    pub(crate) const fn time(&self, edge: u64) -> Time {
+        Time {
+            domain: self.domain,
+            edge,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(exec: &'a mut X, target: u64, table: &'static ResourceTable) -> Self {
+        Self::new(exec, target, table)
+    }
+
+    pub(crate) fn with_matches<R>(&mut self)
+    where
+        X::Obs: Observer<Reason = Vec<RuleMatch<R>>>,
+    {
+        self.filter = Some(|matches, site, at, occurrence, resume| {
+            matches.retain(|rule| {
+                !resume.events.contains(&ResumeKey {
+                    site,
+                    at,
+                    occurrence,
+                    rule_id: rule.rule_id,
+                })
+            });
+            !matches.is_empty()
+        });
+    }
+}
+
+#[cfg(feature = "x32-bench")]
+pub(crate) struct QueryHook<'a, 'b, X: Exec> {
+    exec: &'a Execution<'b, X>,
+    instance: u8,
+}
+#[cfg(feature = "x32-bench")]
+impl<X: Exec> Copy for QueryHook<'_, '_, X> {}
+#[cfg(feature = "x32-bench")]
+impl<X: Exec> Clone for QueryHook<'_, '_, X> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+#[cfg(feature = "x32-bench")]
+impl<X: Exec> top_bus::diagnostic::Queries for QueryHook<'_, '_, X> {
+    fn answer(self, name: &'static str, answer: [u64; 4]) {
+        #[cfg(feature = "x32-bench")]
+        if X::STRUCTURAL {
+            self.exec
+                .structural(crate::structural::Record::InstanceQuery(
+                    name,
+                    self.instance,
+                    answer,
+                ));
+        }
+        let _ = (self.exec, self.instance, name, answer);
+    }
+}
+
+impl<X: Exec> Execution<'_, X> {
+    #[cfg(feature = "x32-bench")]
+    pub(crate) fn query_hook(&self, instance: u8) -> QueryHook<'_, '_, X> {
+        QueryHook {
+            exec: self,
+            instance,
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn path_hit(&self, path: SchedulerPath) {
+        self.exec.path_hit(path);
+    }
+
+    pub(crate) fn md_window(&mut self, from: u64, limit: u64, run: impl FnOnce(&mut Self, u64)) {
+        let target = self.target;
+        self.target = limit.min(target);
+        run(self, from);
+        #[cfg(test)]
+        if self.pass == Pass::Legacy && self.device_stop.is_none() {
+            self.target = target.min(self.stop_at.saturating_add(1));
+            return;
+        }
+        self.target = if let Some((at, _)) = self.device_stop {
+            at
+        } else {
+            target
+        };
+    }
+
+    pub(crate) fn verify_cut(&mut self, edge: u64) {
+        if X::OBSERVED && self.pass == Pass::Armed {
+            self.through = self.through.max(Some(edge));
+        }
+    }
+
+    pub(crate) fn check_frontier(&mut self, edge: u64) {
+        if X::OBSERVED && matches!(self.pass, Pass::Armed | Pass::Scan | Pass::Retain) {
+            self.frontier_at_target = edge == self.target;
+        }
+    }
+
+    pub(crate) fn checking_ties(&self) -> bool {
+        X::OBSERVED && matches!(self.pass, Pass::Ties | Pass::Scan)
+    }
+
+    pub(crate) fn serial_cart_stream(&self) -> bool {
+        X::OBSERVED && self.table.x32_cart_trace
+    }
+
+    pub(crate) fn stop_device(&mut self, at: u64, error: top_vdp::RenderError) {
+        self.stop_at = self.stop_at.min(at);
+        self.device_stop = Some((at, error));
+    }
+
+    #[cfg(feature = "x32-bench")]
+    pub(crate) fn structural(&self, record: crate::structural::Record) {
+        if X::STRUCTURAL && self.pass == Pass::Run {
+            self.exec.structural(record);
+        }
+    }
+
+    /// Use the collapsed table for an inspected pass or a serial oracle.
+    pub(crate) fn exact(&self) -> bool {
+        X::STEPPED && self.table.global
+    }
+
+    pub(crate) fn stopping(&self) -> bool {
+        X::OBSERVED && self.exec.stopping()
+    }
+
+    pub(crate) fn steps(&self) -> u32 {
+        if X::STEPPED {
+            self.exec.steps().get()
+        } else {
+            u32::MAX
+        }
+    }
+
+    #[cfg(feature = "serial-measurement")]
+    pub(crate) fn measure(&mut self, edge: u64, mark: crate::measurement::Mark) {
+        // Only ordinary runs publish: a debugger pass can be discarded.
+        if X::MEASURE && self.pass == Pass::Run {
+            self.exec
+                .measurement(crate::measurement::Measurement { edge, mark });
+        }
+    }
+
+    pub(crate) fn count(&mut self, update: impl FnOnce(&mut Counters)) {
+        if X::COUNTED
+            && let Some(counters) = self.exec.counters()
+        {
+            update(counters);
+        }
+    }
+
+    pub(crate) fn audit(&self) -> bool {
+        X::STEPPED && self.table.audit
+    }
+
+    pub(crate) fn audit_access(
+        &mut self,
+        storage: Storage,
+        master: u8,
+        edge: u64,
+        missing: AuditDeclaration,
+    ) {
+        if self.audit() && self.audit_error.is_none() {
+            self.audit_error = Some(AuditError {
+                at: self.time(edge),
+                storage,
+                master,
+                missing,
+            });
+        }
+    }
+
+    pub(crate) fn storage(
+        &mut self,
+        storage: Storage,
+        req: &CycleReq,
+        class: Class,
+        edge: u64,
+        peers: u8,
+        (sampled, status): (u32, CycleStatus),
+    ) {
+        let at = self.time(edge);
+        if self.audit_error.is_none() {
+            let missing = if self.table.touchers(storage.resource()) & (1 << req.master) == 0 {
+                Some(AuditDeclaration::Toucher)
+            } else {
+                let missing = peers & !(self.table.influencers(req.master) | (1 << req.master));
+                (missing != 0).then(|| {
+                    AuditDeclaration::Influencer(missing.trailing_zeros().to_le_bytes()[0])
+                })
+            };
+            self.audit_error = missing.map(|missing| AuditError {
+                at,
+                storage,
+                master: req.master,
+                missing,
+            });
+        }
+        self.apply(
+            storage as u16,
+            &Apply {
+                source: top_bus::SourceId::Master(req.master),
+                class,
+                at,
+                order: req.master,
+                addr: req.addr,
+                written: req.data,
+                sampled,
+                status,
+            },
+        );
+    }
+
+    pub(crate) fn event(&mut self, master: u8, event: &Event) {
+        if X::OBSERVED
+            && let Some(obs) = self.exec.observer()
+        {
+            obs.event(master, event);
+        }
+    }
+
+    pub(crate) fn apply(&mut self, resource: u16, event: &Apply) {
+        if X::OBSERVED
+            && let Some(obs) = self.exec.observer()
+        {
+            obs.apply(resource, event);
+        }
+    }
+
+    pub(crate) fn reserve(&mut self, resource: u16, reservation: &Reservation) {
+        if X::OBSERVED
+            && let Some(obs) = self.exec.observer()
+        {
+            obs.reserve(resource, reservation);
+        }
+    }
+
+    pub(crate) fn probe(&mut self, event: &ProbeEvent) {
+        self.probe_committed(event, None);
+    }
+
+    #[allow(clippy::inline_always)] // Specialize the miss path at each CPU probe site.
+    #[inline(always)]
+    pub(crate) fn probe_committed(&mut self, event: &ProbeEvent, commit: Option<u64>) {
+        if X::OBSERVED {
+            let collecting = self.filter.is_some();
+            #[cfg(test)]
+            let collecting = collecting || self.pass == Pass::Legacy;
+            if !collecting {
+                let resumed = self.exec.resumed(event);
+                if let Some(obs) = self.exec.observer() {
+                    obs.probe(event, resumed);
+                }
+                return;
+            }
+
+            let (master, at, occurrence, pending, accepted_at) = self.probe_identity(event);
+            let site = || probe_site(*event, master, accepted_at);
+            // Only phases from the retained prefix may announce a future
+            // boundary. A later boundary of this kind proves that the
+            // previous one has become eligible.
+            if commit.is_some_and(|edge| edge < at.edge)
+                && matches!(self.pass, Pass::Armed | Pass::Scan | Pass::Retain)
+            {
+                let handler = match *event {
+                    ProbeEvent::HandlerEntry { pc, .. } => Some((pc, accepted_at)),
+                    _ => None,
+                };
+                let kind = usize::from(handler.is_some());
+                self.boundaries[usize::from(master) * 2 + kind] = Some(Boundary {
+                    at,
+                    master,
+                    occurrence,
+                    handler,
+                });
+            }
+            // An SH-2 fetch receipt and EX can share an edge. A PC breakpoint
+            // requests the exclusive cut before both, even when replay must
+            // take the receipt again to reach this instruction.
+            let sh_instruction = matches!(event, ProbeEvent::Insn { .. })
+                && (master == MasterSlot::MasterSh2 as u8 || master == MasterSlot::SlaveSh2 as u8);
+            let shared = !sh_instruction && self.last_commit[usize::from(master)] == at.edge;
+            let pending = pending && !shared;
+            let resumed = pending
+                && self.exec.resume_set().is_some_and(|set| {
+                    set.events.iter().any(|key| {
+                        key.at == at && key.occurrence == occurrence && key.site == site()
+                    })
+                });
+            let Some(obs) = self.exec.observer() else {
+                return;
+            };
+            let Flow::Stop(reason) = obs.probe(event, resumed) else {
+                return;
+            };
+            let post =
+                shared || matches!(event, ProbeEvent::After { .. } | ProbeEvent::Accept { .. });
+            let cut = at
+                .edge
+                .saturating_add(u64::from(post))
+                .max(commit.map_or(0, |edge| edge.saturating_add(1)));
+            self.collect_hit(
+                Hit {
+                    site: site(),
+                    source: top_bus::SourceId::Master(master),
+                    at,
+                    cut,
+                    occurrence,
+                    reason,
+                    pending: pending && cut == at.edge,
+                },
+                resumed,
+            );
+        }
+    }
+
+    fn collect_hit(&mut self, mut hit: Hit<Reason<X>>, resumed: bool) {
+        if hit.cut < self.from
+            || (resumed
+                && self
+                    .filter
+                    .zip(self.exec.resume_set())
+                    .is_some_and(|(filter, set)| {
+                        !filter(&mut hit.reason, hit.site, hit.at, hit.occurrence, set)
+                    }))
+        {
+            return;
+        }
+        if self.pass == Pass::Armed && hit.cut <= self.stop_at {
+            self.stop_at = hit.cut;
+            self.target = hit.cut;
+            if hit.pending && !matches!(hit.site, StopSite::HandlerEntry { .. }) {
+                // Both CPUs can write continuation scalars before they observe the lowered bound.
+                self.verify_cut(hit.cut);
+            }
+        }
+        #[cfg(test)]
+        if self.pass == Pass::Legacy && hit.cut <= self.stop_at {
+            self.stop_at = hit.cut;
+            self.target = self.target.min(hit.cut.saturating_add(1));
+        }
+        self.requests.push(hit);
+    }
+
+    #[allow(clippy::inline_always)] // Each call site has a statically known probe kind.
+    #[inline(always)]
+    fn probe_identity(&mut self, event: &ProbeEvent) -> (u8, Time, u64, bool, Option<Time>) {
+        let (master, edge, kind, pending) = probe_fields(*event);
+        let at = self.time(edge);
+        let i = usize::from(master);
+        let accepted_at = acceptance(*event, at, &mut self.irq_at[i]);
+        let ordinal = next_ordinal(&mut self.ordinals[i][kind], edge);
+        (master, at, ordinal, pending, accepted_at)
+    }
+}
+
+#[inline]
+fn probe_fields(event: ProbeEvent) -> (u8, u64, usize, bool) {
+    match event {
+        ProbeEvent::InsnEnd { master, at } => (master, at, 0, false),
+        ProbeEvent::Accept { master, at, .. } => (master, at, 1, false),
+        ProbeEvent::Insn { master, at, .. } => (master, at, 2, true),
+        ProbeEvent::Before { master, at, .. } => (master, at, 3, true),
+        ProbeEvent::AddressError { attempted, .. } => {
+            (attempted.master, attempted.request.edge, 4, true)
+        }
+        ProbeEvent::After { master, at, .. } => (master, at, 5, false),
+        ProbeEvent::HandlerEntry { master, at, .. } => (master, at, 6, true),
+    }
+}
+
+#[inline]
+fn acceptance(event: ProbeEvent, at: Time, irq: &mut Option<Time>) -> Option<Time> {
+    match event {
+        ProbeEvent::Accept { kind, .. } => {
+            match kind {
+                top_bus::InputKind::Interrupt => *irq = Some(at),
+                top_bus::InputKind::Reset => *irq = None,
+                _ => {}
+            }
+            None
+        }
+        ProbeEvent::HandlerEntry { .. } => irq.take(),
+        _ => None,
+    }
+}
+
+#[inline]
+fn next_ordinal(cursor: &mut (u64, u64), edge: u64) -> u64 {
+    if cursor.0 != edge {
+        *cursor = (edge, 0);
+    }
+    let ordinal = cursor.1;
+    cursor.1 += 1;
+    ordinal
+}
+
+fn probe_site(event: ProbeEvent, master: u8, accepted_at: Option<Time>) -> StopSite {
+    match event {
+        ProbeEvent::HandlerEntry { pc, .. } => StopSite::HandlerEntry {
+            master,
+            pc,
+            accepted_at,
+        },
+        _ => StopSite::Probe(event),
+    }
+}
+
+/// The combined pass lends this bank alongside the existing MX execution.
+/// It is observer scratch and is never part of a standalone or combined save.
+pub(crate) struct CdObservations {
+    timebase: DomainTimebase,
+    table: &'static ResourceTable,
+    reverse: bool,
+    masters: [CdMasterHistory; CD_SLOTS],
+}
+
+struct CdMasterHistory {
+    counters: MasterCounters,
+    last_commit: Option<u64>,
+    irq_at: Option<Time>,
+    ordinals: [(u64, u64); 7],
+    boundaries: [Option<Boundary>; 2],
+}
+
+impl CdObservations {
+    #[allow(dead_code)] // Installed by the combined driver in a later cut.
+    pub(crate) const fn new(timebase: DomainTimebase, kind: TableKind, reverse: bool) -> Self {
+        Self {
+            timebase,
+            table: ids::tables(kind).1,
+            reverse,
+            masters: [const {
+                CdMasterHistory {
+                    counters: MasterCounters::EMPTY,
+                    last_commit: None,
+                    irq_at: None,
+                    ordinals: [(u64::MAX, 0); 7],
+                    boundaries: [None; 2],
+                }
+            }; CD_SLOTS],
+        }
+    }
+}
+
+/// The CD observation boundary. Requests and transactions stay in the MC
+/// namespace until an observer, counter bank or stop collector consumes them.
+pub(crate) struct CdEvents<'b, 'a, X: Exec>(&'b mut Execution<'a, X>);
+
+impl<X: Exec> CdEvents<'_, '_, X> {
+    pub(crate) fn observed(&self) -> bool {
+        X::OBSERVED || (X::STEPPED && self.0.cd.as_ref().is_some_and(|cd| cd.table.audit))
+    }
+
+    pub(crate) fn event(&mut self, slot: u8, event: &Event) {
+        let master = if self.0.cd.is_some() {
+            LocalMaster::Mc(slot).combined().id()
+        } else {
+            slot
+        };
+        self.0.event(master, event);
+    }
+
+    pub(crate) fn grant(&mut self, resource: Resource, grant: Reservation) {
+        // Standalone CD reports the grant in its existing Cycle event.
+        if X::OBSERVED && self.0.cd.is_some() {
+            self.0.reserve(resource as u16, &ids::cd_reservation(grant));
+        }
+    }
+
+    pub(crate) fn count(&mut self, slot: u8, update: impl FnOnce(&mut MasterCounters)) {
+        if X::COUNTED {
+            let local = LocalMaster::Mc(slot);
+            if let Some((cd, index)) = self.0.cd.as_mut().zip(local.cd_index()) {
+                update(&mut cd.masters[index].counters);
+            } else {
+                self.0.count(|c| update(&mut c.masters[usize::from(slot)]));
+            }
+        }
+    }
+
+    pub(crate) fn device_beat(&mut self, slot: u8) {
+        if X::COUNTED && self.0.cd.is_some() {
+            self.count(slot, |c| c.cycles += 1);
+        }
+    }
+
+    pub(crate) fn apply(&mut self, storage: Storage, effect: &Apply) {
+        let mut effect = *effect;
+        if let Some(cd) = self.0.cd.as_mut() {
+            if let top_bus::SourceId::Master(slot) = effect.source {
+                let local = LocalMaster::Mc(slot);
+                if let Some(index) = local.cd_index() {
+                    cd.masters[index].last_commit = Some(effect.at.edge);
+                }
+                if X::STEPPED
+                    && cd.table.audit
+                    && cd.table.touchers(storage.resource()) & (1 << slot) == 0
+                    && self.0.audit_error.is_none()
+                {
+                    self.0.audit_error = Some(AuditError {
+                        at: effect.at,
+                        storage,
+                        master: local.combined().id(),
+                        missing: AuditDeclaration::Toucher,
+                    });
+                }
+            }
+            effect = ids::cd_application(effect, cd.reverse);
+        }
+        self.0.apply(storage as u16, &effect);
+    }
+
+    pub(crate) fn probe(&mut self, event: &ProbeEvent, commit: Option<u64>) {
+        if !X::OBSERVED {
+            return;
+        }
+        let Some(cd) = self.0.cd.as_mut() else {
+            // Standalone Sub has always supplied an unqualified probe.
+            self.0.probe(event);
+            return;
+        };
+        let (slot, edge, kind, pending) = probe_fields(*event);
+        let local = LocalMaster::Mc(slot);
+        let Some(index) = local.cd_index() else {
+            self.0.probe_committed(event, commit);
+            return;
+        };
+        let master = local.combined();
+        let event = ids::cd_probe(*event, master);
+        let at = Time {
+            domain: master.domain(),
+            edge,
+        };
+        let history = &mut cd.masters[index];
+        let accepted_at = acceptance(event, at, &mut history.irq_at);
+        let occurrence = next_ordinal(&mut history.ordinals[kind], edge);
+        let site = probe_site(event, master.id(), accepted_at);
+        if commit.is_some_and(|c| c < edge)
+            && matches!(self.0.pass, Pass::Armed | Pass::Scan | Pass::Retain)
+        {
+            let handler = match event {
+                ProbeEvent::HandlerEntry { pc, .. } => Some((pc, accepted_at)),
+                _ => None,
+            };
+            history.boundaries[usize::from(handler.is_some())] = Some(Boundary {
+                at,
+                master: master.id(),
+                occurrence,
+                handler,
+            });
+        }
+        let shared = history.last_commit == Some(edge);
+        let pending = pending && !shared && commit.is_none_or(|c| c < edge);
+        let resumed = pending
+            && self.0.exec.resume_set().is_some_and(|set| {
+                set.events
+                    .iter()
+                    .any(|key| key.at == at && key.occurrence == occurrence && key.site == site)
+            });
+        let Some(obs) = self.0.exec.observer() else {
+            return;
+        };
+        let Flow::Stop(reason) = obs.probe(&event, resumed) else {
+            return;
+        };
+        let post = shared || matches!(event, ProbeEvent::After { .. } | ProbeEvent::Accept { .. });
+        let project = |at, post| {
+            if post {
+                cd.timebase.align_after(&crate::mcd::MD, at)
+            } else {
+                cd.timebase.align_up(&crate::mcd::MD, at)
+            }
+        };
+        let cut =
+            project(at, post).max(commit.map_or(0, |edge| project(Time { edge, ..at }, true)));
+        // Preserve the native instant in the occurrence. The existing
+        // collector uses the MD ceiling to bound the shared window.
+        self.0.collect_hit(
+            Hit {
+                site,
+                source: master.source(),
+                at,
+                cut,
+                occurrence,
+                reason,
+                pending,
+            },
+            resumed,
+        );
+    }
+}
+
+/// Receipts belong to the accepted prefix, independent of observer attachment.
+pub(crate) struct BoundaryHistory {
+    pub(crate) epoch: u64,
+    pub(crate) boundaries: Boundaries,
+    pub(crate) irq_at: [Option<Time>; MAX_MASTERS],
+}
+
+impl BoundaryHistory {
+    const fn new(epoch: u64) -> Self {
+        Self {
+            epoch,
+            boundaries: [None; MAX_MASTERS * 2],
+            irq_at: [None; MAX_MASTERS],
+        }
+    }
+
+    pub(crate) fn retain(
+        &mut self,
+        announced: &Boundaries,
+        irq_at: [Option<Time>; MAX_MASTERS],
+        cut: Time,
+    ) {
+        for (old, new) in self.boundaries.iter_mut().zip(announced) {
+            *old = new.or(*old).filter(|b| b.at.edge > cut.edge);
+        }
+        self.irq_at = irq_at;
+    }
+}
+
+pub struct System<C: Composition> {
+    pub(crate) receipts: BoundaryHistory,
+    pub(crate) machine: Synced<C::Machine>,
+    pub(crate) debug_epoch: u64,
+    pub(crate) debug_admissions: u64,
+}
+
+impl<C: Composition> System<C> {
+    pub(crate) const fn new(machine: Synced<C::Machine>) -> Self {
+        Self {
+            machine,
+            debug_epoch: 0,
+            debug_admissions: 0,
+            receipts: BoundaryHistory::new(0),
+        }
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.machine.cut()
+    }
+
+    /// Compatibility epoch of this machine’s saved state.
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.machine.behaviour_epoch()
+    }
+
+    pub(crate) fn validate_receipts(&mut self) {
+        if self.receipts.epoch != self.debug_epoch {
+            self.receipts = BoundaryHistory::new(self.debug_epoch);
+        }
+    }
+
+    /// Advance to an exclusive target with the session's recovery workspace.
+    ///
+    /// # Panics
+    /// A composition reporting a strict stop must support recovery and replay
+    /// its committed prefix without a second, earlier stop.
+    pub fn run_until<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<C::Machine>,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        if C::SINGLE_STEP {
+            self.run_until_policy(&mut SingleStep(exec), target, recovery)
+        } else {
+            self.run_until_policy(exec, target, recovery)
+        }
+    }
+
+    fn run_until_policy<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<C::Machine>,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let from = self.cut();
+        let Some((md_from, md_target)) = C::reference_bounds(&self.machine.sys, from, target)
+        else {
+            return RunOutcome::InvalidTarget;
+        };
+        if exec.stopping() {
+            return RunOutcome::InvalidPolicy;
+        }
+        if let Err(error) = self
+            .machine
+            .canonical()
+            .and_then(|()| recovery.check(&self.machine))
+        {
+            return RunOutcome::StateError(error);
+        }
+        if target == from {
+            return RunOutcome::Reached(target);
+        }
+
+        let table = C::table(if X::STEPPED {
+            exec.table_kind()
+        } else {
+            TableKind::Fast
+        });
+        let recover = C::device_can_stop(&self.machine.sys) || (X::STEPPED && table.audit);
+        if recover && let Err(error) = self.save_recovery(exec, recovery) {
+            return RunOutcome::StateError(error);
+        }
+        let mark = recover.then(|| RunMark::take(exec));
+        self.validate_receipts();
+        let mut run = Execution::new_reference(
+            exec,
+            Time {
+                domain: C::REFERENCE_DOMAIN,
+                edge: md_target,
+            },
+            table,
+        );
+        run.irq_at = self.receipts.irq_at;
+        self.machine.begin_provisional();
+        if let Err((cut, fault)) = C::run_interval(&mut self.machine.sys, &mut run, md_from, target)
+        {
+            let mark = mark
+                .as_ref()
+                .expect("a fallible composition saves recovery");
+            return match self.retain_fault_prefix(
+                &mut run,
+                recovery,
+                mark,
+                (from, md_from),
+                (cut, fault),
+            ) {
+                Ok((cut, fault)) => fault.outcome(cut),
+                Err(error) => RunOutcome::StateError(error),
+            };
+        }
+        if let Some(error) = run.audit_error {
+            if let Some(mark) = &mark {
+                mark.restore(run.exec);
+                if let Err(error) = top_state::load(&mut self.machine, recovery) {
+                    return RunOutcome::StateError(error);
+                }
+            }
+            return RunOutcome::AuditError(error);
+        }
+        if let Some((edge, error)) = run.device_stop {
+            return self.retain_device_stop(
+                &mut run,
+                recovery,
+                mark.as_ref(),
+                (from, md_from),
+                (edge, error),
+            );
+        }
+        self.receipts
+            .retain(&run.boundaries, run.irq_at, run.time(md_target));
+        self.machine.set_cut(target);
+        RunOutcome::Reached(target)
+    }
+
+    fn retain_device_stop<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        recovery: &mut Slot<C::Machine>,
+        mark: Option<&RunMark<<X::Obs as Rewind>::Mark>>,
+        (from, md_from): (Time, u64),
+        (edge, mut error): (u64, top_vdp::RenderError),
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let mut cut = run.time(edge);
+        if let Some(mark) = mark {
+            loop {
+                mark.restore(run.exec);
+                if let Err(error) = top_state::load(&mut self.machine, recovery) {
+                    return RunOutcome::StateError(error);
+                }
+                self.machine.begin_provisional();
+                let mut retained = Execution::new_reference(run.exec, cut, run.table);
+                retained.irq_at = self.receipts.irq_at;
+                if let Err(fault) =
+                    C::run_interval(&mut self.machine.sys, &mut retained, md_from, cut)
+                {
+                    return match self.retain_fault_prefix(
+                        run,
+                        recovery,
+                        mark,
+                        (from, md_from),
+                        fault,
+                    ) {
+                        Ok((cut, fault)) => fault.outcome(cut),
+                        Err(error) => RunOutcome::StateError(error),
+                    };
+                }
+                if let Some(error) = retained.audit_error {
+                    mark.restore(retained.exec);
+                    return match top_state::load(&mut self.machine, recovery) {
+                        Ok(()) => RunOutcome::AuditError(error),
+                        Err(error) => RunOutcome::StateError(error),
+                    };
+                }
+                if let Some((earlier, earlier_err)) = retained.device_stop
+                    && earlier < cut.edge
+                {
+                    cut = run.time(earlier);
+                    error = earlier_err;
+                    continue;
+                }
+                self.receipts.retain(
+                    &retained.boundaries,
+                    retained.irq_at,
+                    retained.time(retained.target),
+                );
+                break;
+            }
+        }
+        self.machine.set_cut(cut);
+        RunOutcome::DeviceStopped {
+            cut,
+            errors: alloc::vec![(C::device_stop_source(), error)],
+            stops: Vec::new(),
+        }
+    }
+
+    fn save_recovery(
+        &mut self,
+        exec: &impl Exec,
+        recovery: &mut Slot<C::Machine>,
+    ) -> Result<(), StateError> {
+        use crate::profile::{Hooks, Stage};
+        let _scope = matches!(C::REFERENCE_DOMAIN, DomainId::Ngcd)
+            .then(|| exec.hooks().scope(Stage::Recovery));
+        self.save(recovery)
+    }
+
+    pub(crate) fn retain_fault_prefix<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        recovery: &mut Slot<C::Machine>,
+        mark: &RunMark<<X::Obs as Rewind>::Mark>,
+        (from, md_from): (Time, u64),
+        mut stop: (Time, RunFault),
+    ) -> Result<(Time, RunFault), StateError>
+    where
+        X::Obs: Rewind,
+    {
+        loop {
+            mark.restore(run.exec);
+            top_state::load(&mut self.machine, recovery)?;
+            let Some((_, end)) = C::reference_bounds(&self.machine.sys, from, stop.0) else {
+                self.machine.set_cut(from);
+                return Ok((from, stop.1));
+            };
+            let end_time = run.time(end);
+            let mut retained = Execution::new_reference(run.exec, end_time, run.table);
+            retained.irq_at = self.receipts.irq_at;
+            self.machine.begin_provisional();
+            match C::run_interval(&mut self.machine.sys, &mut retained, md_from, stop.0) {
+                Ok(()) if retained.device_stop.is_none() => {
+                    self.receipts
+                        .retain(&retained.boundaries, retained.irq_at, end_time);
+                    self.machine.set_cut(stop.0);
+                    return Ok(stop);
+                }
+                Ok(()) => {
+                    mark.restore(run.exec);
+                    top_state::load(&mut self.machine, recovery)?;
+                    self.machine.set_cut(from);
+                    return Ok((from, stop.1));
+                }
+                Err(earlier) => {
+                    // A host device can disappear after earlier successful reads,
+                    // and a mid-line Play replay can diverge from the uncut slice
+                    // and hit an earlier fault. Shrink to the strictly earlier
+                    // cut; if replay cannot make forward progress without
+                    // re-triggering at or after `stop.0`, leave the machine at
+                    // the recovered start (`from`) rather than panicking.
+                    let strictly_earlier =
+                        C::reference_bounds(&self.machine.sys, earlier.0, stop.0).is_some()
+                            && C::reference_bounds(&self.machine.sys, stop.0, earlier.0).is_none();
+                    if strictly_earlier {
+                        stop = earlier;
+                        continue;
+                    }
+                    mark.restore(run.exec);
+                    top_state::load(&mut self.machine, recovery)?;
+                    self.machine.set_cut(from);
+                    return Ok((from, earlier.1));
+                }
+            }
+        }
+    }
+
+    // The serial fixture still exercises the pre-ADR 0013 crossing path.
+    #[cfg(test)]
+    pub(crate) fn legacy_stop<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<C::Machine>,
+    ) -> Time
+    where
+        X::Obs: Rewind,
+    {
+        let from = self.cut();
+        self.save(recovery).unwrap();
+        let table = C::table(exec.table_kind());
+        let mark = RunMark::take(exec);
+        let mut run = Execution::new(exec, target.edge, table);
+        run.pass = Pass::Legacy;
+        C::run(&mut self.machine.sys, &mut run, from.edge);
+        let cut = Time::md(run.stop_at);
+        self.load(recovery).unwrap();
+        mark.restore(run.exec);
+        let mut retained = Execution::new(run.exec, cut.edge, table);
+        C::run(&mut self.machine.sys, &mut retained, from.edge);
+        self.machine.set_cut(cut);
+        cut
+    }
+
+    /// # Errors
+    /// Propagates errors from the snapshot codec.
+    pub fn save(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
+        top_state::save(&mut self.machine, slot)
+    }
+
+    /// # Errors
+    /// Rejects snapshots with a different identity or invalid state.
+    pub fn load(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
+        top_state::load(&mut self.machine, slot)?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Rejects an incompatible hash scratch layout.
+    pub fn state_hash(
+        &mut self,
+        scratch: &mut Scratch<C::Machine>,
+        cache: &mut HashCache,
+    ) -> Result<top_state::StateHash, StateError> {
+        top_state::hash(&mut self.machine, cache, scratch)
+    }
+
+    #[must_use]
+    pub fn slot(&self) -> Slot<C::Machine> {
+        Slot::new(&self.machine, C::scalar_seed(&self.machine.sys))
+    }
+
+    #[must_use]
+    pub fn hash_tools(&self) -> (Scratch<C::Machine>, HashCache) {
+        let mut scratch = self.state_scratch();
+        let cache = HashCache::new(&self.machine, &mut scratch);
+        (scratch, cache)
+    }
+
+    /// Encode a Positional keyframe and return the mark for subsequent deltas.
+    ///
+    /// # Errors
+    /// Refuses a short output or a provisional cut.
+    pub fn positional_checkpoint(
+        &mut self,
+        out: &mut [u8],
+        scratch: &mut Scratch<C::Machine>,
+    ) -> Result<Pending, StateError> {
+        top_state::positional_checkpoint(&mut self.machine, out, scratch)
+    }
+
+    /// Offer the F2 dirty pages and scalars as replacement ranges in a
+    /// Positional image. The mark is acknowledged just like a typed delta.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut.
+    pub fn positional_delta(
+        &mut self,
+        cursor: &Cursor,
+        out: &mut impl Put,
+        scratch: &mut Scratch<C::Machine>,
+    ) -> Result<Pending, StateError> {
+        top_state::positional_delta(&mut self.machine, cursor, out, scratch)
+    }
+
+    /// Reusable scalar workspace for this configuration's state operations.
+    #[must_use]
+    pub fn state_scratch(&self) -> Scratch<C::Machine> {
+        Scratch::new(C::scalar_seed(&self.machine.sys))
+    }
+}
+
+pub(crate) struct RunMark<M> {
+    observer: Option<M>,
+    counters: Option<Counters>,
+}
+
+impl<M> RunMark<M> {
+    pub(crate) fn take<X: Exec>(exec: &mut X) -> Self
+    where
+        X::Obs: Rewind<Mark = M>,
+    {
+        Self {
+            observer: exec.observer().map(Rewind::mark),
+            counters: exec.counters().map(|counters| counters.clone()),
+        }
+    }
+
+    pub(crate) fn restore<X: Exec>(&self, exec: &mut X)
+    where
+        X::Obs: Rewind<Mark = M>,
+    {
+        if let (Some(saved), Some(observer)) = (&self.observer, exec.observer()) {
+            observer.rewind(saved);
+        }
+        if let (Some(saved), Some(counters)) = (&self.counters, exec.counters()) {
+            counters.clone_from(saved);
+        }
+    }
+}
+
+pub(crate) fn match_announced<O, R>(
+    exec: &mut Inspect<O>,
+    boundaries: &Boundaries,
+    target: u64,
+    entry: &RunMark<O::Mark>,
+) -> Vec<Hit<Vec<RuleMatch<R>>>>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+{
+    // The commit already published this probe in an earlier command.
+    // Match it against the current rules without publishing it again.
+    let mut announced = Vec::new();
+    if O::ENABLED {
+        let mut evaluated = false;
+        for b in boundaries.iter().flatten().filter(|b| b.at.edge <= target) {
+            evaluated = true;
+            if let Flow::Stop(reason) = exec.obs.probe(&b.event(), false)
+                && !reason.is_empty()
+            {
+                announced.push(b.hit(reason));
+            }
+        }
+        if evaluated {
+            entry.restore(exec);
+        }
+    }
+    announced
+}
+
+pub(crate) fn take_ties<R>(hits: &mut Vec<Hit<R>>, cut: u64, ties: &mut Vec<Hit<R>>) {
+    // All the entries still held came from phases in the retained prefix.
+    // In particular a retirement can announce its edge ahead of the cut.
+    let mut i = 0;
+    while i < hits.len() {
+        if hits[i].cut <= cut {
+            let hit = hits.swap_remove(i);
+            if hit.cut == cut {
+                ties.push(hit);
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+pub(crate) fn flatten<R>(
+    hits: Vec<Hit<Vec<RuleMatch<R>>>>,
+    activity: impl Fn(&Hit<Vec<RuleMatch<R>>>) -> Option<crate::MasterActivity>,
+) -> Vec<StopRequest<R>> {
+    hits.into_iter()
+        .flat_map(|hit| {
+            let activity = activity(&hit);
+            hit.reason.into_iter().map(move |matching| StopRequest {
+                site: hit.site,
+                source: hit.source,
+                at: hit.at,
+                occurrence: hit.occurrence,
+                rule_id: matching.rule_id,
+                reason: matching.reason,
+                pending: hit.pending,
+                activity: activity.clone(),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn site_order(site: StopSite) -> u8 {
+    match site {
+        StopSite::Observed { .. }
+        | StopSite::Probe(ProbeEvent::After { .. })
+        | StopSite::Application { .. } => 0,
+        StopSite::Probe(ProbeEvent::InsnEnd { .. }) => 1,
+        StopSite::Probe(ProbeEvent::Accept { .. }) => 2,
+        StopSite::HandlerEntry { .. } => 3,
+        StopSite::Probe(ProbeEvent::Insn { .. }) => 4,
+        StopSite::Probe(_) | StopSite::BusGrant(_) => 5,
+        StopSite::LineStart { .. } => 6,
+        StopSite::FieldEnd => 7,
+    }
+}
+
+pub(crate) fn device_errors(
+    error: top_vdp::RenderError,
+) -> Vec<(top_bus::SourceId, top_vdp::RenderError)> {
+    alloc::vec![(crate::md::VDP_FAULT_SOURCE, error)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct CdTrace {
+        events: Vec<(u8, Event)>,
+        grants: Vec<Reservation>,
+        applications: Vec<(u16, Apply)>,
+    }
+
+    impl Observer for CdTrace {
+        type Reason = ProbeEvent;
+        const ENABLED: bool = true;
+
+        fn event(&mut self, master: u8, event: &Event) {
+            self.events.push((master, *event));
+        }
+
+        fn apply(&mut self, storage: u16, effect: &Apply) {
+            self.applications.push((storage, *effect));
+        }
+
+        fn reserve(&mut self, _: u16, grant: &Reservation) {
+            self.grants.push(*grant);
+        }
+
+        fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+            Flow::Stop(*event)
+        }
+    }
+
+    fn cd(edge: u64) -> Time {
+        Time {
+            domain: DomainId::Cd,
+            edge,
+        }
+    }
+
+    #[test]
+    fn simultaneous_local_slot_three_uses_separate_history() {
+        let kind = TableKind::Exact;
+        let mut inspect = Inspect::trace(CdTrace::default(), kind);
+        let mut bank =
+            CdObservations::new(DomainTimebase::new(top_time::Epoch::NTSC_CD), kind, true);
+        let mut exec = Execution::new(&mut inspect, 700, ids::tables(kind).0).with_cd(&mut bank);
+        exec.pass = Pass::Scan;
+        exec.filter = Some(|_, _, _, _, _| true);
+
+        // These are the same instant even though the two edge numbers differ.
+        let sh = ProbeEvent::Insn {
+            master: 3,
+            at: 567,
+            pc: 0x200,
+        };
+        let sub = ProbeEvent::Insn {
+            master: 3,
+            at: 176,
+            pc: 0x100,
+        };
+        exec.last_commit[3] = 567;
+        exec.count(|c| c.masters[3].steps += 1);
+        exec.probe(&sh);
+        let mut events = exec.cd_events();
+        events.count(3, |c| c.steps += 2);
+        events.probe(&sub, None);
+        events.probe(&sub, None);
+
+        let hits = &exec.requests;
+        assert_eq!(hits.len(), 3);
+        assert!(hits.iter().all(|hit| hit.cut == 567 && hit.pending));
+        assert_eq!(
+            (hits[0].source, hits[0].at, hits[0].occurrence),
+            (top_bus::SourceId::Master(3), Time::md(567), 0)
+        );
+        assert_eq!(
+            (hits[1].source, hits[1].at, hits[1].occurrence),
+            (top_bus::SourceId::Master(7), cd(176), 0)
+        );
+        assert_eq!(hits[2].occurrence, 1);
+        assert_eq!(exec.exec.counters.masters[3].steps, 1);
+        assert_eq!(exec.cd.as_ref().unwrap().masters[0].counters.steps, 2);
+
+        let mut events = exec.cd_events();
+        events.probe(
+            &ProbeEvent::Accept {
+                master: 3,
+                at: 180,
+                kind: top_bus::InputKind::Interrupt,
+            },
+            None,
+        );
+        events.probe(&ProbeEvent::InsnEnd { master: 3, at: 184 }, Some(180));
+        events.probe(
+            &ProbeEvent::HandlerEntry {
+                master: 3,
+                at: 184,
+                pc: 0x400,
+            },
+            Some(180),
+        );
+        let history = &exec.cd.as_ref().unwrap().masters[0];
+        let [Some(end), Some(handler)] = history.boundaries else {
+            panic!("both boundary kinds must survive");
+        };
+        assert_eq!((end.master, end.at, end.handler), (7, cd(184), None));
+        assert_eq!(
+            (handler.master, handler.at, handler.handler),
+            (7, cd(184), Some((0x400, Some(cd(180)))))
+        );
+        assert_eq!(history.irq_at, None);
+        assert_eq!(exec.irq_at[3], None);
+        assert!(exec.boundaries[6..8].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn cd_observer_translates_grants_effects_and_attempted_requests() {
+        const MISSING: ResourceTable = ResourceTable {
+            touchers: &[0; Resource::CdSubBus as usize + 1],
+            ..*ids::tables(TableKind::Audit).1
+        };
+        let kind = TableKind::Audit;
+        let mut inspect = Inspect::trace(CdTrace::default(), kind);
+        let mut bank =
+            CdObservations::new(DomainTimebase::new(top_time::Epoch::NTSC_CD), kind, true);
+        let mut exec = Execution::new(&mut inspect, 100, ids::tables(kind).0).with_cd(&mut bank);
+        let attempted = CycleReq {
+            master: 3,
+            addr: 0x80001,
+            request: cd(4),
+            ..CycleReq::default()
+        };
+        let effect = Apply {
+            source: top_bus::SourceId::Master(3),
+            class: Class::Change,
+            at: cd(4),
+            order: 252,
+            addr: 0x80000,
+            written: 0xabcd,
+            sampled: 0,
+            status: CycleStatus::Ok,
+        };
+        let grant = Reservation {
+            master: 3,
+            seq: 10,
+            grant: cd(0),
+            end: Some(cd(4)),
+        };
+        let event = Event::Input {
+            kind: top_bus::InputKind::Wake,
+            at: 4,
+        };
+        let mut events = exec.cd_events();
+        events.event(3, &event);
+        events.grant(Resource::CdSubBus, grant);
+        events.apply(Storage::CdWordRam, &effect);
+        events.probe(
+            &ProbeEvent::AddressError {
+                attempted,
+                clocks: 4,
+            },
+            None,
+        );
+
+        assert_eq!(exec.exec.obs.events, [(7, event)]);
+        assert_eq!(exec.exec.obs.grants, [Reservation { master: 7, ..grant }]);
+        assert_eq!(
+            exec.exec.obs.applications,
+            [(
+                Storage::CdWordRam as u16,
+                Apply {
+                    source: top_bus::SourceId::Master(7),
+                    order: 248,
+                    ..effect
+                }
+            )]
+        );
+        assert_eq!(
+            exec.requests[0].site,
+            StopSite::Probe(ProbeEvent::AddressError {
+                attempted: CycleReq {
+                    master: 7,
+                    ..attempted
+                },
+                clocks: 4,
+            })
+        );
+        assert_eq!(exec.requests[0].at, cd(4));
+        assert_eq!(exec.requests[0].cut, 13);
+        assert!(!exec.requests[0].pending); // The earlier application committed at this edge.
+        assert_eq!(exec.last_commit[3], u64::MAX);
+        assert_eq!(exec.audit_error, None);
+
+        // Removing the local bit reports an audit fault under the combined ID.
+        exec.cd.as_mut().unwrap().table = &MISSING;
+        exec.cd_events().apply(Storage::CdWordRam, &effect);
+        assert_eq!(
+            exec.audit_error,
+            Some(AuditError {
+                at: cd(4),
+                storage: Storage::CdWordRam,
+                master: 7,
+                missing: AuditDeclaration::Toucher,
+            })
+        );
+    }
+
+    #[test]
+    fn md_table_fingerprints_are_stable() {
+        for (kind, expected) in [
+            (TableKind::Fast, 0x0d9f_3183_c3f4_ab3f),
+            (TableKind::Exact, 0x7eb0_aa0c_b9b6_23fa),
+            (TableKind::Audit, 0xb3b3_52d1_33fb_4256),
+        ] {
+            assert_eq!(crate::Md::table(kind).fingerprint(), expected);
+        }
+    }
+
+    #[test]
+    fn x32_master_ids_and_audit_streams_use_the_declared_resources() {
+        assert_eq!(
+            [
+                MasterSlot::MasterSh2,
+                MasterSlot::SlaveSh2,
+                MasterSlot::MasterDmac,
+                MasterSlot::SlaveDmac,
+            ]
+            .map(MasterSlot::default_rank),
+            [3, 4, 5, 6]
+        );
+        assert_eq!(Storage::Residue as u16, 0x108);
+        assert_eq!(Storage::Cartridge.resource(), Resource::Main);
+        for (i, (storage, resource)) in [
+            (Storage::X32Cartridge, Resource::Cartridge),
+            (Storage::X32CartridgeSave, Resource::CartridgeSave),
+            (Storage::X32AdapterControl, Resource::AdapterControl),
+            (Storage::X32Comm, Resource::Comm),
+            (Storage::X32Dreq, Resource::Dreq),
+            (Storage::X32AdapterLines, Resource::AdapterLines),
+            (Storage::X32Sdram, Resource::Sdram),
+            (Storage::X32VdpRegisters, Resource::X32VdpRegisters),
+            (Storage::X32Cram, Resource::X32Cram),
+            (Storage::X32DrawPage, Resource::X32DrawPage),
+            (Storage::X32DisplayPage, Resource::X32DisplayPage),
+            (Storage::X32Pwm, Resource::Pwm),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(usize::from(storage as u16), 0x109 + i);
+            assert_eq!(storage.resource(), resource);
+        }
+    }
+
+    #[test]
+    fn tables_cover_seven_masters_and_two_arbiter_levels() {
+        const EXACT: ResourceTable = ResourceTable::exact::<7, { Resource::COUNT }>(|seed| seed);
+        const PAIR: u8 = (1 << MasterSlot::MasterSh2 as u8)
+            | (1 << MasterSlot::SlaveSh2 as u8)
+            | (1 << MasterSlot::MasterDmac as u8)
+            | (1 << MasterSlot::SlaveDmac as u8);
+        const CART: u8 = PAIR | 0b0000_0111;
+        const REQUIREMENTS: [(Resource, u8); 4] = [
+            (Resource::Main, 0b0000_0111),
+            (Resource::PairBus, PAIR),
+            (Resource::Cartridge, CART),
+            (Resource::Dreq, PAIR | 1),
+        ];
+        const DECLARED: [u8; Resource::COUNT] = {
+            let mut rows = [0; Resource::COUNT];
+            let mut i = 0;
+            while i < REQUIREMENTS.len() {
+                let (resource, required) = REQUIREMENTS[i];
+                rows[resource as usize] = required;
+                i += 1;
+            }
+            rows
+        };
+        const FAST: ResourceTable = ResourceTable {
+            touchers: &DECLARED,
+            influencers: [CART; MAX_MASTERS],
+            global: false,
+            ..EXACT
+        };
+        const fn omit(resource: Resource, master: u8) -> [u8; Resource::COUNT] {
+            let mut rows = DECLARED;
+            rows[resource as usize] &= !(1 << master);
+            rows
+        }
+
+        assert!(EXACT.closed(7) && EXACT.covers(&REQUIREMENTS));
+        assert!(FAST.closed(7) && FAST.covers(&REQUIREMENTS));
+
+        for touchers in [
+            &const { omit(Resource::PairBus, MasterSlot::MasterSh2 as u8) },
+            &const { omit(Resource::Cartridge, MasterSlot::MasterSh2 as u8) },
+            &const { omit(Resource::Dreq, MasterSlot::MasterDmac as u8) },
+        ] {
+            let missing = ResourceTable { touchers, ..FAST };
+            assert!(missing.closed(7));
+            assert!(!missing.covers(&REQUIREMENTS));
+        }
+        let mut missing_influencer = FAST;
+        missing_influencer.influencers[3] &= !(1 << 5);
+        assert!(!missing_influencer.closed(7));
+        // Master 7 is not installed, and no touch set names it.
+        let mut absent_influencer = FAST;
+        absent_influencer.influencers[0] |= 1 << 7;
+        assert!(!absent_influencer.closed(7));
+        assert!(!FAST.closed(6));
+        assert!(!FAST.closed(9));
+
+        let mut counters = Counters::default();
+        for (i, counter) in counters.masters.iter_mut().take(7).enumerate() {
+            counter.steps = i as u64 + 1;
+        }
+        counters.buses[ArbiterId::Pair as usize].grants = 1;
+        counters.buses[ArbiterId::Cartridge as usize].waits = 1;
+        assert_eq!(counters.masters.map(|m| m.steps), [1, 2, 3, 4, 5, 6, 7, 0]);
+        assert_eq!(counters.buses.map(|b| b.grants), [0, 0, 1, 0, 0, 0]);
+        assert_eq!(counters.buses.map(|b| b.waits), [0, 0, 0, 1, 0, 0]);
+    }
+}

@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Debugger command and stop data projected at the session boundary (ADR-0013 §6).
+
+use alloc::{string::String, vec::Vec};
+use core::ops::RangeInclusive;
+
+use crate::{Field, FieldInfo, SourceId, Time};
+
+pub type RuleId = u64;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct AddressSpace(pub u32);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Rule {
+    pub source: SourceId,
+    pub selector: RuleSelector,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RuleSelector {
+    Conditional {
+        trigger: RuleTrigger,
+        options: RuleOptions,
+    },
+    Instruction {
+        pc: u32,
+    },
+    Access {
+        space: AccessSpace,
+        addresses: RangeInclusive<u64>,
+        kind: AccessKind,
+        lanes: u8,
+        phase: AccessPhase,
+        value: Option<u64>,
+        status: Option<u32>,
+    },
+    Field {
+        index: u64,
+    },
+}
+
+/// Event sources use observation-schema IDs. `ANY_EVENT_SOURCE` matches both CPUs
+/// and device emitters. Plain PC rules retain the original CPU source IDs.
+pub const ANY_EVENT_SOURCE: SourceId = SourceId(u32::MAX);
+
+pub use top_bus::observe::{RuleAction, RuleHit, RuleHitCategory, RuleStatus, RuleTrigger};
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RuleOptions {
+    pub condition: Option<String>,
+    pub action: RuleAction,
+    /// Act on every Nth true match. None acts on every match.
+    pub every: Option<core::num::NonZeroU32>,
+    pub once: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessSpace {
+    Architectural(AddressSpace),
+    Bus(u32),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessKind {
+    Read,
+    Write,
+    Execute,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccessPhase {
+    Pre,
+    Post,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StepUnit {
+    Instruction { master: SourceId },
+    Line,
+    Field,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StopReason {
+    pub cut: Time,
+    pub stops: Vec<DebugStop>,
+    pub device_errors: Vec<DeviceFault>,
+    pub step_pending: bool,
+    pub field_target: Time,
+    pub field_finalized: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DebugStop {
+    pub source: SourceId,
+    pub at: Time,
+    pub occurrence: u64,
+    pub rule_id: RuleId,
+    pub pending: bool,
+    pub detail: StopDetail,
+    pub location: Option<Location>,
+    pub activity: Option<CpuActivity>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Location {
+    pub pc: u32,
+    pub bytes: Vec<u8>,
+    /// False when the storage view ends before a complete instruction.
+    pub complete: bool,
+    pub label: Option<(String, u32)>,
+}
+/// One row of a listing: an instruction, or bytes that decode as none.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ListingLine {
+    pub pc: u32,
+    pub bytes: Vec<u8>,
+    pub label: Option<(String, u32)>,
+    /// Mnemonic and operands. A relative operand shows its target address.
+    pub text: String,
+    /// The label at or below a relative operand's target, and the offset.
+    pub target: Option<(String, u32)>,
+}
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CpuActivity {
+    pub access: Option<CpuAccess>,
+    pub address_registers: Vec<RegisterChange>,
+    pub exception_vector: Option<u8>,
+    pub interrupt_accepted: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CpuAccess {
+    pub address: u32,
+    pub kind: top_bus::CycleKind,
+    pub pending: bool,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegisterChange {
+    pub name: &'static str,
+    pub before: u32,
+    pub after: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StopDetail {
+    Event {
+        kind: u16,
+        claim: &'static str,
+    },
+    Instruction {
+        pc: u32,
+    },
+    Access {
+        space: AccessSpace,
+        address: u64,
+        kind: AccessKind,
+        lanes: u8,
+        phase: AccessPhase,
+        value: Option<u64>,
+        status: Option<u32>,
+    },
+    Line {
+        raster: u16,
+    },
+    HandlerEntry {
+        pc: u32,
+        accepted_at: Option<Time>,
+    },
+    FieldEnd,
+    Step(StepUnit),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeviceFault {
+    pub source: SourceId,
+    pub code: u32,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Diagnostic {
+    /// A host media failure, outside guest state.
+    Media {
+        frame: u32,
+        container: alloc::string::String,
+        path: alloc::string::String,
+        reason: alloc::string::String,
+    },
+    /// Evidence ledger entry for an unresolved hardware operation.
+    Evidence(&'static str),
+    Address(u64),
+    Value(u64),
+    Time(Time),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Register {
+    pub name: &'static str,
+    pub value: u64,
+    pub bits: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WriterOrigin {
+    Instruction { pc: u32 },
+    Dma { beat: u64 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AppliedWrite {
+    pub origin: WriterOrigin,
+    pub source: SourceId,
+    pub lanes: u8,
+    pub value: u64,
+    pub at: Time,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LastWriter {
+    Covered {
+        from: Time,
+        through: Time,
+        write: AppliedWrite,
+    },
+    UnknownBeforeCoverage {
+        from: Time,
+        through: Time,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugError {
+    InvalidCondition { offset: usize },
+    Unsupported,
+    UnknownRule,
+    Unavailable,
+    Refused,
+    IntegrityRequiresColdBoot,
+    IntegrityOption(&'static str),
+    InvalidTarget,
+    QueueFull,
+}
+
+/// An instruction-steppable source and its logical memory view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DebugCpu {
+    pub source: SourceId,
+    pub name: &'static str,
+    pub address_digits: usize,
+    pub space: AddressSpace,
+    pub ram_start: u32,
+}
+
+/// Operations are admitted between runs. Refused mutations leave the cut
+/// and rules untouched.
+///
+/// Nothing here advances emulated time. `CoreSession::run_frame` is the
+/// only call that does, so the picture, the sound and the effects of a
+/// debug run leave through the same `FrameOutputs` as any other run. To
+/// continue is to call `run_frame` again. To step is to arm a step and
+/// call `run_frame`. A stop arrives as `RunOutcome::Stopped`.
+/// Borrowed physical VDP storage at the current cut. VRAM and cached SAT words
+/// use low-byte-first lanes; CRAM/VSRAM use big-endian words. No ports are read.
+#[derive(Clone, Copy)]
+pub struct VdpDebug<'a> {
+    pub vram: &'a [u8],
+    pub cram: &'a [u8],
+    pub vsram: &'a [u8],
+    pub registers: [u8; 24],
+    pub sat_cache: &'a [[u8; 4]; 80],
+    pub raster: [u16; 2],
+    pub sprite_line: u16,
+    pub sprite_selected: &'a [u8],
+    pub sprite_masked: bool,
+    /// Sticky core status: bit 6 overflow, bit 5 collision.
+    pub sprite_flags: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SmsVdpRevision {
+    Sms1,
+    Sms2,
+    GameGear,
+}
+
+/// Native CRAM packs RGB222 in one byte or RGB444 in two little-endian bytes.
+#[derive(Clone, Copy)]
+pub struct SmsVdpDebug<'a> {
+    pub revision: SmsVdpRevision,
+    pub vram: &'a [u8],
+    pub cram: &'a [u8],
+    pub registers: [u8; 11],
+    pub raster: [u16; 2],
+    pub height: u16,
+    pub status: u8,
+    pub irq: bool,
+    pub address: u16,
+    pub read_buffer: u8,
+    pub second_command_byte: bool,
+    pub h_latch: u8,
+    pub colour_latch: u8,
+    pub sprite_line: Option<u16>,
+    pub sprite_selected: [Option<u8>; 8],
+}
+
+/// Exact Mode 5 palette attribution for one presented, completed field.
+/// Zero means no palette winner (blanking or a bus-driven CRAM dot).
+#[derive(Clone, Debug)]
+pub struct PalettePixels {
+    pub width: u32,
+    pub height: u32,
+    pub field: FieldInfo,
+    /// Packed dots: index in bits 0–5, gain in 6–7, backdrop in 8, valid in 9.
+    pub dots: Vec<u16>,
+}
+impl PalettePixels {
+    #[must_use]
+    pub fn at(&self, x: u32, y: u32) -> Option<PalettePixel> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        PalettePixel::decode(*self.dots.get((y * self.width + x) as usize)?)
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PalettePixel {
+    pub index: u8,
+    pub gain: u8,
+    pub backdrop: bool,
+}
+impl PalettePixel {
+    #[must_use]
+    pub fn decode(dot: u16) -> Option<Self> {
+        (dot & 512 != 0).then_some(Self {
+            index: (dot & 63) as u8,
+            gain: ((dot >> 6) & 3) as u8,
+            backdrop: dot & 256 != 0,
+        })
+    }
+}
+
+pub trait Probe {
+    /// Side-effect-free capture of the last completed displayed field.
+    fn palette_pixels(&self) -> Option<&PalettePixels> {
+        None
+    }
+    /// Session palette locks, separate from emulated state and savestates.
+    fn vdp_palette_locks(&self) -> [Option<u16>; 64] {
+        [None; 64]
+    }
+
+    /// Direct storage inspection, without FIFO, latch, DMA or status effects.
+    fn vdp(&self) -> Option<VdpDebug<'_>> {
+        None
+    }
+
+    /// Native Master System / Game Gear VDP storage at the current cut.
+    fn sms_vdp(&self) -> Option<SmsVdpDebug<'_>> {
+        None
+    }
+
+    /// Length of a physical debugger memory view in bytes, when supported.
+    fn memory_len(&self, _space: AddressSpace) -> Option<u64> {
+        None
+    }
+
+    /// The distinct I/O address space of a CPU with port instructions.
+    fn io_space(&self, _master: SourceId) -> Option<AddressSpace> {
+        None
+    }
+
+    fn cpus(&self) -> &[DebugCpu] {
+        &[]
+    }
+    /// # Errors
+    /// Unavailable until an instruction address is known.
+    fn location(&self, _master: SourceId) -> Result<Location, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Decode consecutive rows from a side-effect-free snapshot. An
+    /// encoding that is no instruction is a data row, so a listing goes on
+    /// through data. It ends early only where the storage cannot be read.
+    /// # Errors
+    /// Returned when the source or its storage is unavailable.
+    fn listing(
+        &self,
+        _master: SourceId,
+        _pc: u32,
+        _rows: usize,
+    ) -> Result<Vec<ListingLine>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// A rule or a step is armed, so the next run takes the armed entry
+    /// (ADR-0013, cost when armed). The `DBG` chip shows this answer.
+    fn armed(&self) -> bool {
+        false
+    }
+    /// # Errors
+    /// Unknown or ambiguous label, or a refused rule.
+    fn break_at_label(&mut self, _name: &str) -> Result<RuleId, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn rule_status(&self, _id: RuleId) -> Option<RuleStatus> {
+        None
+    }
+    /// Most recent 128 retained rule actions and diagnostics.
+    fn rule_hits(&self) -> Vec<RuleHit> {
+        Vec::new()
+    }
+    fn rules(&self) -> Vec<(RuleId, Rule)> {
+        Vec::new()
+    }
+
+    fn sources(&self) -> &[(SourceId, &'static str)] {
+        &[]
+    }
+    fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        &[]
+    }
+
+    fn field(&self) -> Option<Field<'_>> {
+        None
+    }
+
+    fn field_info(&self) -> Option<crate::FieldInfo> {
+        self.field().map(|field| field.info)
+    }
+
+    /// # Errors
+    /// Returns an error if the rule is unsupported or refused.
+    fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError>;
+    /// Replace a rule atomically and return its fresh ID and hit history.
+    /// # Errors
+    /// Invalid or refused replacements leave the old rule armed.
+    fn replace_rule(&mut self, _id: RuleId, _rule: Rule) -> Result<RuleId, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// # Errors
+    /// Returns an error for an unknown rule or refused operation.
+    fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError>;
+    /// Arms one step and returns its rule id. The runs that follow report
+    /// its completion as a `DebugStop` with that id. While `run_frame`
+    /// returns `FrameDone`, or a stop with `step_pending` set, the step
+    /// is still armed. `clear_rule` cancels it.
+    ///
+    /// # Errors
+    /// Returns an error for an unsupported or refused step.
+    fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError>;
+    /// # Errors
+    /// Returns an error if pause is refused.
+    fn pause(&mut self) -> Result<Time, DebugError>;
+    /// Copies `out.len()` bytes from `address` with no side effect. A
+    /// refused peek leaves `out` untouched.
+    ///
+    /// # Errors
+    /// Returns an error for unavailable or destructive-only views.
+    fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError>;
+    /// # Errors
+    /// Returns an error if the master or view is unavailable.
+    fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError>;
+    /// # Errors
+    /// Returns an error if the query or view is unavailable.
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError>;
+    /// # Errors
+    /// Returns an error if admission fails or the write is unsupported.
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError>;
+}

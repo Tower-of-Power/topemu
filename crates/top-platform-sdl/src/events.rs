@@ -1,0 +1,850 @@
+// SPDX-License-Identifier: MPL-2.0
+#![allow(unsafe_code)]
+use std::{
+    collections::HashSet,
+    ffi::{CStr, CString},
+    io,
+    path::PathBuf,
+};
+use top_runtime::input::InputProvider as _;
+
+use sdl3::{
+    EventPump, GamepadSubsystem, Sdl, VideoSubsystem,
+    event::{Event, WindowEvent},
+    keyboard::{Keycode, Mod, Scancode},
+    mouse::{MouseButton, MouseUtil},
+    video::Window,
+};
+use sdl3_sys::everything::{
+    SDL_EVENT_RENDER_DEVICE_LOST, SDL_EVENT_RENDER_DEVICE_RESET, SDL_EVENT_RENDER_TARGETS_RESET,
+    SDL_Event, SDL_EventType, SDL_GetClipboardText, SDL_GetPrimarySelectionText, SDL_PollEvent,
+    SDL_SetClipboardText, SDL_WaitEventTimeout, SDL_free,
+};
+use top_runtime::{Event as RuntimeEvent, Runtime, input::Control};
+use top_ui::{
+    CursorIcon, Key, Modifiers, PointerButton, ScrollUnit, UiBridge, UiEvent, UiFrame,
+    accesskit::Rect,
+};
+
+use crate::{
+    AccessibilityAdapter, SdlInput,
+    controls::{CaptureKey, Controls},
+    ime::Ime,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderEvent {
+    TargetsReset,
+    DeviceReset,
+    DeviceLost,
+}
+
+/// Input and notifications for one main-loop iteration.
+#[derive(Default)]
+pub struct PumpEvents {
+    pub ui: Vec<UiEvent>,
+    pub runtime: Vec<RuntimeEvent>,
+    pub render: Vec<RenderEvent>,
+    pub dropped_files: Vec<PathBuf>,
+    /// Keys and controller buttons pressed in this pump, in order, whether
+    /// or not the UI captured the keyboard. Repeats are left out. A binding
+    /// page captures from here: SDL's key codes are USB HID usages.
+    pub pressed: Vec<Control>,
+    pub sc_capture_exited: bool,
+    pub mouse_captured: bool,
+    pub quit: bool,
+    pub errors: Vec<io::Error>,
+}
+
+#[derive(Clone, Copy)]
+struct KeyTransition {
+    keycode: Option<Keycode>,
+    scancode: Option<Scancode>,
+    keymod: Mod,
+    repeat: bool,
+    pressed: bool,
+}
+
+#[derive(Default)]
+struct MouseStart {
+    enabled: bool,
+    held: bool,
+}
+
+/// Owns the sole SDL event pump, plus state associated with the shell's window.
+pub struct SdlPlatform<A> {
+    // The Rust binding's main-thread token also keeps the event subsystem alive.
+    _pump: EventPump,
+    mouse: MouseUtil,
+    gamepads: GamepadSubsystem,
+    controls: Controls,
+    ime: Ime,
+    modifiers: Modifiers,
+    shortcuts: HashSet<Scancode>,
+    /// The pad drives the UI's focus instead of the game (Q97).
+    pad_navigation: bool,
+    mouse_enabled: bool,
+    mouse_captured: bool,
+    mouse_buttons: u8,
+    mouse_start: MouseStart,
+    mouse_remainder: [f32; 2],
+    accessibility: A,
+}
+
+impl<A: AccessibilityAdapter> SdlPlatform<A> {
+    /// # Errors
+    /// Returns an error if SDL cannot initialize events or gamepads, or if
+    /// another event pump already exists.
+    pub fn new(sdl: &Sdl, accessibility: A) -> io::Result<Self> {
+        Ok(Self {
+            _pump: sdl.event_pump().map_err(io::Error::other)?,
+            mouse: sdl.mouse(),
+            gamepads: sdl.gamepad().map_err(io::Error::other)?,
+            controls: Controls::default(),
+            ime: Ime::default(),
+            modifiers: Modifiers::default(),
+            shortcuts: HashSet::new(),
+            pad_navigation: false,
+            mouse_enabled: false,
+            mouse_captured: false,
+            mouse_buttons: 0,
+            mouse_start: MouseStart::default(),
+            mouse_remainder: [0.; 2],
+            accessibility,
+        })
+    }
+
+    /// While on, controller buttons move the UI's focus and activate
+    /// controls (see [`pad_navigation`]) and do not reach the game. The
+    /// shell turns it on with no game, or with a dialog over the game.
+    pub fn set_pad_navigation(&mut self, on: bool) {
+        if on && !self.pad_navigation {
+            self.controls.release_pads();
+        }
+        self.pad_navigation = on;
+    }
+
+    /// Request SC capture whenever the UI does not own the keyboard.
+    pub fn set_sc_capture(&mut self, on: bool) {
+        self.controls.set_sc_capture(on);
+    }
+
+    pub fn set_md_keyboard(&mut self, on: bool) {
+        self.controls.set_md_keyboard(on);
+    }
+
+    pub fn set_mouse_enabled(&mut self, window: &Window, enabled: bool) {
+        self.mouse_enabled = enabled;
+        if !enabled && self.mouse_captured {
+            self.capture_mouse(window, false);
+        }
+    }
+
+    /// The desktop enables Return only for an unbound Mega Mouse Start.
+    pub fn set_mouse_start(&mut self, enabled: bool) {
+        self.mouse_start.enabled = enabled;
+    }
+
+    pub fn set_mouse_capture(&mut self, window: &Window, captured: bool) {
+        self.capture_mouse(window, captured && self.mouse_enabled);
+    }
+
+    fn capture_mouse(&mut self, window: &Window, capture: bool) {
+        self.mouse_captured = capture;
+        self.mouse_buttons = 0;
+        self.mouse_start.held = false;
+        self.mouse_remainder = [0.; 2];
+        self.mouse.set_relative_mouse_mode(window, capture);
+        self.controls.provider().set_mouse(None);
+    }
+
+    /// The provider that the runtime polls at field boundaries.
+    pub fn input_provider(&self) -> SdlInput {
+        self.controls.provider()
+    }
+
+    /// Wait up to `timeout` for an OS or user wake event without removing it
+    /// from SDL's queue, so the next [`Self::pump`] drains it immediately.
+    pub fn wait_event(&mut self, timeout: std::time::Duration) {
+        let ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: called on the SDL main thread with the event pump token
+        // held; passing null checks for event readiness without consuming it.
+        let _ = unsafe { SDL_WaitEventTimeout(std::ptr::null_mut(), ms) };
+    }
+
+    /// Poll every main-loop iteration, including while paused or occluded.
+    /// Always pass the active runtime. This drains the bounded
+    /// outbound queue independently of UI drawing.
+    /// While a UI field or menu captures keys, gamepads keep their bindings.
+    pub fn pump(
+        &mut self,
+        window: &Window,
+        bridge: &UiBridge,
+        runtime: Option<&Runtime>,
+        ui_captures_keyboard: bool,
+    ) -> PumpEvents {
+        let mut batch = PumpEvents::default();
+        self.controls.set_ui_captures_keyboard(ui_captures_keyboard);
+        let mut raw = SDL_Event::default();
+        // SAFETY: called with the main-thread event token held. Poll fills the
+        // tagged union, whose data pointers are live through conversion.
+        while unsafe { SDL_PollEvent(&raw mut raw) } {
+            let render = unsafe {
+                match SDL_EventType(raw.r#type) {
+                    SDL_EVENT_RENDER_TARGETS_RESET => Some(RenderEvent::TargetsReset),
+                    SDL_EVENT_RENDER_DEVICE_RESET => Some(RenderEvent::DeviceReset),
+                    SDL_EVENT_RENDER_DEVICE_LOST => Some(RenderEvent::DeviceLost),
+                    _ => None,
+                }
+            };
+            if let Some(render) = render {
+                // The pinned Rust wrapper drops the render window ID and has
+                // no variant for DEVICE_LOST. Read SDL_RenderEvent directly.
+                if unsafe { raw.render.windowID.0 } == window.id() {
+                    batch.render.push(render);
+                }
+            } else {
+                let event = unsafe { Event::from_ll(raw) };
+                if event.get_window_id().is_none_or(|id| id == window.id()) {
+                    self.translate(event, window, ui_captures_keyboard, &mut batch);
+                }
+            }
+        }
+        self.controls.publish();
+        batch.mouse_captured = self.mouse_captured;
+        self.accessibility
+            .drain_actions(&mut |action| batch.ui.push(UiEvent::Accessibility(action)));
+        bridge.set_accessibility_enabled(self.accessibility.is_active());
+        let (x, y) = window.position();
+        let (width, height) = window.size_in_pixels();
+        let (x, y) = (f64::from(x), f64::from(y));
+        self.accessibility.window_state(
+            Rect {
+                x0: x,
+                y0: y,
+                x1: x + f64::from(width),
+                y1: y + f64::from(height),
+            },
+            window.has_input_focus(),
+        );
+        if let Some(runtime) = runtime {
+            runtime.events().drain_frame(&mut batch.runtime);
+        }
+        batch
+    }
+
+    /// Apply the bridge's device requests. Meshes and textures remain available
+    /// for the painter.
+    ///
+    /// # Errors
+    /// Returns SDL clipboard or text-input errors.
+    pub fn apply_frame(&mut self, window: &Window, frame: &mut UiFrame) -> io::Result<()> {
+        let visible = frame.cursor_icon != CursorIcon::None || !window.has_mouse_focus();
+        if self.mouse.is_cursor_showing() != visible {
+            self.mouse.show_cursor(visible);
+        }
+        if let Some(update) = frame.accessibility.take() {
+            self.accessibility.update(update);
+        }
+        let text = self.ime.apply(window, frame.text_input);
+        let clipboard = frame
+            .clipboard
+            .take()
+            .map_or(Ok(()), |text| set_clipboard(window.subsystem(), &text));
+        let image = frame.clipboard_image.take().map_or(Ok(()), |image| {
+            set_clipboard_image(window.subsystem(), &image)
+        });
+        text.and(clipboard).and(image)
+    }
+
+    #[allow(clippy::too_many_lines)] // One dispatch table for the relevant SDL events.
+    fn translate(&mut self, event: Event, window: &Window, captures: bool, batch: &mut PumpEvents) {
+        use Event::{
+            GamepadAdded, GamepadButtonDown, GamepadButtonUp, GamepadRemoved, KeyDown, KeyUp,
+            MouseButtonDown, MouseButtonUp, MouseMotion, MouseWheel, TextEditing, TextInput,
+        };
+        let mut pixels = window.pixel_density();
+        if !pixels.is_finite() || pixels <= 0. {
+            pixels = 1.;
+        }
+        let pressed = matches!(
+            event,
+            KeyDown { .. } | MouseButtonDown { .. } | GamepadButtonDown { .. }
+        );
+        match event {
+            Event::Quit { .. }
+            | Event::Window {
+                win_event: WindowEvent::CloseRequested,
+                ..
+            } => batch.quit = true,
+            Event::Window {
+                win_event: WindowEvent::MouseLeave,
+                ..
+            } => batch.ui.push(UiEvent::PointerGone),
+            Event::Window {
+                win_event: WindowEvent::FocusLost,
+                ..
+            } => {
+                batch.sc_capture_exited = self.controls.focus_lost();
+                self.capture_mouse(window, false);
+                self.shortcuts.clear();
+                self.set_modifiers(Modifiers::default(), &mut batch.ui);
+            }
+            KeyDown {
+                keycode,
+                scancode,
+                keymod,
+                repeat,
+                ..
+            }
+            | KeyUp {
+                keycode,
+                scancode,
+                keymod,
+                repeat,
+                ..
+            } => {
+                self.key(
+                    window,
+                    KeyTransition {
+                        keycode,
+                        scancode,
+                        keymod,
+                        repeat,
+                        pressed,
+                    },
+                    captures,
+                    batch,
+                );
+            }
+            TextEditing {
+                text,
+                start,
+                length,
+                ..
+            } if !self.controls.sc_capture() => {
+                let active_range_chars = usize::try_from(start)
+                    .ok()
+                    .zip(usize::try_from(length).ok())
+                    .map(|(start, length)| start..start + length)
+                    .filter(|range| range.end <= text.chars().count());
+                batch.ui.push(if text.is_empty() {
+                    UiEvent::Cancel
+                } else {
+                    UiEvent::Preedit {
+                        text,
+                        active_range_chars,
+                    }
+                });
+            }
+            TextInput { text, .. } if !self.controls.sc_capture() => {
+                batch.ui.push(UiEvent::Commit(text));
+            }
+            MouseMotion {
+                x, y, xrel, yrel, ..
+            } => {
+                if self.mouse_captured {
+                    let delta = relative_motion(&mut self.mouse_remainder, [xrel, yrel]);
+                    self.controls
+                        .provider()
+                        .set_mouse(Some(top_runtime::input::TrackballInput {
+                            delta,
+                            buttons: self.mouse_buttons,
+                        }));
+                    return;
+                }
+                batch
+                    .ui
+                    .push(UiEvent::PointerMoved([x * pixels, y * pixels]));
+                batch.ui.push(UiEvent::MouseMoved([xrel, yrel]));
+            }
+            MouseButtonDown {
+                mouse_btn, x, y, ..
+            }
+            | MouseButtonUp {
+                mouse_btn, x, y, ..
+            } => {
+                if self.mouse_captured {
+                    let bit = match mouse_btn {
+                        MouseButton::Left => 1,
+                        MouseButton::Right => 2,
+                        MouseButton::Middle => 4,
+                        _ => 0,
+                    };
+                    if pressed {
+                        self.mouse_buttons |= bit;
+                    } else {
+                        self.mouse_buttons &= !bit;
+                    }
+                    self.controls
+                        .provider()
+                        .set_mouse(Some(top_runtime::input::TrackballInput {
+                            delta: [0; 2],
+                            buttons: self.mouse_buttons,
+                        }));
+                    return;
+                }
+                if let Some(button) = pointer_button(mouse_btn) {
+                    batch.ui.push(UiEvent::PointerButton {
+                        pos: [x * pixels, y * pixels],
+                        button,
+                        pressed,
+                        modifiers: self.modifiers,
+                    });
+                    if pressed
+                        && mouse_btn == MouseButton::Middle
+                        && matches!(window.subsystem().current_video_driver(), "x11" | "wayland")
+                    {
+                        match primary_selection(window.subsystem()) {
+                            Ok(text) if !text.is_empty() => batch.ui.push(UiEvent::Paste(text)),
+                            Ok(_) => {}
+                            Err(error) => batch.errors.push(error),
+                        }
+                    }
+                }
+            }
+            // SDL reports `Flipped` when the system's natural scrolling has
+            // already inverted x and y. Keep them, as other applications do.
+            MouseWheel { x, y, .. } if !self.mouse_captured => batch.ui.push(UiEvent::Scroll {
+                delta: [x, y],
+                unit: ScrollUnit::Line,
+                modifiers: self.modifiers,
+            }),
+            Event::DropFile { filename, .. } => batch.dropped_files.push(filename.into()),
+            GamepadAdded { which, .. } => {
+                if let Err(error) = self.controls.add_pad(which, &self.gamepads) {
+                    batch.errors.push(io::Error::other(error));
+                }
+            }
+            GamepadRemoved { which, .. } => self.controls.remove_pad(which),
+            GamepadButtonDown { which, button, .. } | GamepadButtonUp { which, button, .. } => {
+                let control = if self.pad_navigation {
+                    if let Some((key, modifiers)) = pad_navigation(button) {
+                        batch.ui.push(UiEvent::PadKey {
+                            key,
+                            pressed,
+                            modifiers,
+                        });
+                    }
+                    self.controls.pad_control(which, button)
+                } else {
+                    self.controls.pad_button(which, button, pressed)
+                };
+                if let Some(control) = control.filter(|_| pressed) {
+                    batch.pressed.push(control);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_key(&mut self, window: &Window, transition: KeyTransition) -> bool {
+        let KeyTransition {
+            scancode,
+            keymod,
+            repeat,
+            pressed,
+            ..
+        } = transition;
+        if scancode == Some(Scancode::M)
+            && keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD)
+            && keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD)
+            && self.mouse_enabled
+        {
+            if pressed && !repeat {
+                self.capture_mouse(window, !self.mouse_captured);
+            }
+            return true;
+        }
+        if self.mouse_captured
+            && self.mouse_start.enabled
+            && !self.controls.sc_capture()
+            && scancode == Some(Scancode::Return)
+            && claims_mouse_start(
+                pressed,
+                self.controls.held(Control::Key(0x28)),
+                self.mouse_start.held,
+            )
+        {
+            self.mouse_start.held = pressed;
+            if pressed {
+                self.mouse_buttons |= 8;
+            } else {
+                self.mouse_buttons &= !8;
+            }
+            self.controls
+                .provider()
+                .set_mouse(Some(top_runtime::input::TrackballInput {
+                    delta: [0; 2],
+                    buttons: self.mouse_buttons,
+                }));
+            return true;
+        }
+        false
+    }
+
+    fn key(
+        &mut self,
+        window: &Window,
+        transition: KeyTransition,
+        captures: bool,
+        batch: &mut PumpEvents,
+    ) {
+        if self.mouse_key(window, transition) {
+            return;
+        }
+        let KeyTransition {
+            keycode,
+            scancode,
+            keymod,
+            repeat,
+            pressed,
+        } = transition;
+        self.set_modifiers(modifiers(keymod), &mut batch.ui);
+        let key = keycode.and_then(ui_key);
+        match scancode.map_or(CaptureKey::Host, |scan| {
+            self.controls.capture_key(scan, keymod, pressed, repeat)
+        }) {
+            CaptureKey::Exit => {
+                batch.sc_capture_exited = true;
+                if !captures {
+                    return;
+                }
+            }
+            CaptureKey::Keyboard => return,
+            CaptureKey::Matrix if pressed => return,
+            _ => {}
+        }
+        let consumed = match (key, scancode, pressed) {
+            (_, Some(scan), false) => self.shortcuts.remove(&scan),
+            (Some(key), scan, true) if !repeat && self.is_shortcut(key) => {
+                if let Some(scan) = scan {
+                    self.shortcuts.insert(scan);
+                }
+                let gesture = match key {
+                    Key::C | Key::Copy => Ok(UiEvent::Copy),
+                    Key::X | Key::Cut => Ok(UiEvent::Cut),
+                    _ => clipboard(window.subsystem()).map(UiEvent::Paste),
+                };
+                match gesture {
+                    Ok(event) => batch.ui.push(event),
+                    Err(error) => batch.errors.push(error),
+                }
+                true
+            }
+            (_, Some(scan), true) => self.shortcuts.contains(&scan),
+            (Some(Key::Copy | Key::Cut | Key::Paste), None, _) => true,
+            _ => false,
+        };
+        if !consumed {
+            if !repeat && let Some(scan) = scancode {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let control = Control::Key(scan as u16);
+                let host_only = captures
+                    || batch.sc_capture_exited
+                    || self.controls.sc_capture()
+                    || (pressed
+                        && keycode == Some(Keycode::Escape)
+                        && crate::is_fullscreen(window));
+                if !host_only {
+                    self.controls.set(control, pressed);
+                }
+                if pressed {
+                    batch.pressed.push(control);
+                }
+            }
+            let physical_key = scancode.and_then(physical_key);
+            if let Some(key) = key.or(physical_key) {
+                batch.ui.push(UiEvent::Key {
+                    key,
+                    physical_key,
+                    pressed,
+                    repeat,
+                    modifiers: self.modifiers,
+                });
+            }
+        }
+    }
+
+    fn set_modifiers(&mut self, next: Modifiers, events: &mut Vec<UiEvent>) {
+        if next != self.modifiers {
+            self.modifiers = next;
+            events.push(UiEvent::ModifiersChanged(next));
+        }
+    }
+
+    fn is_shortcut(&self, key: Key) -> bool {
+        matches!(key, Key::Copy | Key::Cut | Key::Paste)
+            || (self.modifiers.command
+                && !self.modifiers.alt
+                && !self.modifiers.shift
+                && matches!(key, Key::C | Key::X | Key::V))
+    }
+}
+
+fn modifiers(keys: Mod) -> Modifiers {
+    let mac = cfg!(target_os = "macos");
+    top_ui::host_modifiers(
+        Modifiers {
+            alt: keys.intersects(Mod::LALTMOD | Mod::RALTMOD),
+            ctrl: keys.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD),
+            shift: keys.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD),
+            mac_cmd: mac && keys.intersects(Mod::LGUIMOD | Mod::RGUIMOD),
+            command: false,
+        },
+        mac,
+    )
+}
+
+fn ui_key(key: Keycode) -> Option<Key> {
+    Some(match key {
+        Keycode::KpEnter => Key::Enter,
+        Keycode::KpPlus => Key::Plus,
+        Keycode::KpMinus => Key::Minus,
+        Keycode::KpDivide => Key::Slash,
+        Keycode::KpPeriod => Key::Period,
+        Keycode::KpComma => Key::Comma,
+        Keycode::KpEquals => Key::Equals,
+        Keycode::Kp0 => Key::Num0,
+        Keycode::Kp1 => Key::Num1,
+        Keycode::Kp2 => Key::Num2,
+        Keycode::Kp3 => Key::Num3,
+        Keycode::Kp4 => Key::Num4,
+        Keycode::Kp5 => Key::Num5,
+        Keycode::Kp6 => Key::Num6,
+        Keycode::Kp7 => Key::Num7,
+        Keycode::Kp8 => Key::Num8,
+        Keycode::Kp9 => Key::Num9,
+        _ => return key_name(&key.name()),
+    })
+}
+
+/// The key a controller button types while the pad drives the UI: the
+/// D-pad moves, South activates, East goes back, and the shoulders move
+/// between controls as Shift+Tab and Tab do.
+#[must_use]
+pub fn pad_navigation(button: sdl3::gamepad::Button) -> Option<(Key, Modifiers)> {
+    use sdl3::gamepad::Button as Pad;
+    Some(match button {
+        Pad::DPadUp => (Key::ArrowUp, Modifiers::NONE),
+        Pad::DPadDown => (Key::ArrowDown, Modifiers::NONE),
+        Pad::DPadLeft => (Key::ArrowLeft, Modifiers::NONE),
+        Pad::DPadRight => (Key::ArrowRight, Modifiers::NONE),
+        Pad::South => (Key::Enter, Modifiers::NONE),
+        Pad::East => (Key::Escape, Modifiers::NONE),
+        Pad::North => {
+            let mut command = Modifiers::COMMAND;
+            command.mac_cmd = cfg!(target_os = "macos");
+            command.ctrl = !command.mac_cmd;
+            (Key::I, command)
+        }
+        Pad::LeftShoulder => (Key::Tab, Modifiers::SHIFT),
+        Pad::RightShoulder => (Key::Tab, Modifiers::NONE),
+        _ => return None,
+    })
+}
+
+/// The name of the key at this USB HID usage under the current layout,
+/// as the key's label reads, or SDL's layout-independent name.
+#[must_use]
+pub fn key_label(usage: u16) -> String {
+    let Some(scan) = Scancode::from_i32(i32::from(usage)) else {
+        return format!("Key {usage:#04x}");
+    };
+    match Keycode::from_scancode(scan, Mod::NOMOD, true).map(Keycode::name) {
+        Some(name) if !name.is_empty() => name,
+        _ if !scan.name().is_empty() => scan.name().to_owned(),
+        _ => format!("Key {usage:#04x}"),
+    }
+}
+
+/// The egui key this usage types under the current layout, which is how
+/// the shell's hotkeys are matched.
+#[must_use]
+pub fn ui_key_for_usage(usage: u16) -> Option<Key> {
+    let scan = Scancode::from_i32(i32::from(usage))?;
+    Keycode::from_scancode(scan, Mod::NOMOD, true)
+        .and_then(ui_key)
+        .or_else(|| physical_key(scan))
+}
+
+fn physical_key(scan: Scancode) -> Option<Key> {
+    key_name(scan.name())
+}
+
+fn key_name(name: &str) -> Option<Key> {
+    Key::from_name(match name {
+        "_" => "Minus",
+        "Page Up" => "PageUp",
+        "Page Down" => "PageDown",
+        name => name,
+    })
+}
+
+fn pointer_button(button: MouseButton) -> Option<PointerButton> {
+    Some(match button {
+        MouseButton::Left => PointerButton::Primary,
+        MouseButton::Right => PointerButton::Secondary,
+        MouseButton::Middle => PointerButton::Middle,
+        MouseButton::X1 => PointerButton::Extra1,
+        MouseButton::X2 => PointerButton::Extra2,
+        MouseButton::Unknown => return None,
+    })
+}
+
+/// Write text to the clipboard on the SDL video thread.
+///
+/// # Errors
+/// Returns an error for embedded NUL or if SDL cannot set the clipboard.
+pub fn set_clipboard(_video: &VideoSubsystem, text: &str) -> io::Result<()> {
+    let text = CString::new(text)?;
+    // SAFETY: the video handle is confined to the video thread, and SDL
+    // copies the NUL-terminated string before returning.
+    super::sdl_ok(unsafe { SDL_SetClipboardText(text.as_ptr()) })
+}
+
+/// Offer an egui image as PNG through SDL's native clipboard.
+/// # Errors
+/// Returns PNG encoding or SDL clipboard errors.
+pub fn set_clipboard_image(_video: &VideoSubsystem, image: &top_ui::ColorImage) -> io::Result<()> {
+    use sdl3_sys::clipboard::{SDL_ClearClipboardData, SDL_SetClipboardData};
+    use std::ffi::{c_char, c_void};
+    unsafe extern "C" fn data(
+        user: *mut c_void,
+        _: *const c_char,
+        size: *mut usize,
+    ) -> *const c_void {
+        // SAFETY: SDL uses the live Box until it invokes cleanup. The returned
+        // immutable PNG remains allocated across all requests.
+        unsafe {
+            let bytes = &*user.cast::<Vec<u8>>();
+            *size = bytes.len();
+            bytes.as_ptr().cast()
+        }
+    }
+    unsafe extern "C" fn cleanup(user: *mut c_void) {
+        // SAFETY: SDL relinquishes this Box exactly once on clipboard replacement.
+        unsafe {
+            drop(Box::from_raw(user.cast::<Vec<u8>>()));
+        }
+    }
+    let bytes = Box::new(top_ui::vdp::png(image)?);
+    // SAFETY: a live video token and valid arguments ensure SDL takes ownership
+    // before any backend failure. SDL copies the MIME list; the callbacks own
+    // the PNG until replacement or video shutdown.
+    let result = super::sdl_ok(unsafe {
+        SDL_SetClipboardData(
+            Some(data),
+            Some(cleanup),
+            Box::into_raw(bytes).cast(),
+            [c"image/png".as_ptr()].as_ptr(),
+            1,
+        )
+    });
+    if result.is_err() {
+        // SAFETY: release any callback retained by a failing backend.
+        unsafe {
+            SDL_ClearClipboardData();
+        }
+    }
+    result
+}
+
+/// Read text from the clipboard on the SDL video thread.
+///
+/// # Errors
+/// Returns an error if SDL cannot read the clipboard.
+pub fn clipboard(video: &VideoSubsystem) -> io::Result<String> {
+    read_clipboard(video, SDL_GetClipboardText)
+}
+
+fn primary_selection(video: &VideoSubsystem) -> io::Result<String> {
+    read_clipboard(video, SDL_GetPrimarySelectionText)
+}
+
+fn read_clipboard(
+    _video: &VideoSubsystem,
+    get: unsafe extern "C" fn() -> *mut std::ffi::c_char,
+) -> io::Result<String> {
+    // SAFETY: the video handle is confined to the video thread. Both
+    // getters return null on failure or an owned NUL-terminated SDL
+    // allocation that must be freed by SDL_free.
+    unsafe {
+        let raw = get();
+        if raw.is_null() {
+            return Err(super::sdl_error());
+        }
+        let text = CStr::from_ptr(raw).to_string_lossy().into_owned();
+        SDL_free(raw.cast());
+        Ok(text)
+    }
+}
+
+/// Preserve subpixel motion across SDL pumps; emit only whole relative counts.
+fn relative_motion(remainder: &mut [f32; 2], delta: [f32; 2]) -> [i16; 2] {
+    core::array::from_fn(|axis| {
+        let value = remainder[axis] + delta[axis];
+        if !value.is_finite() {
+            remainder[axis] = 0.;
+            return 0;
+        }
+        let whole = value
+            .trunc()
+            .clamp(f32::from(i16::MIN), f32::from(i16::MAX));
+        remainder[axis] = value - whole;
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            whole as i16
+        }
+    })
+}
+
+fn claims_mouse_start(pressed: bool, pad_held: bool, owned: bool) -> bool {
+    (pressed && !pad_held) || owned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdl3::gamepad::Button as Pad;
+
+    #[test]
+    fn return_release_keeps_its_press_owner_and_relative_motion_keeps_fractions() {
+        assert!(!claims_mouse_start(false, true, false));
+        assert!(!claims_mouse_start(true, true, false));
+        assert!(claims_mouse_start(true, false, false));
+        assert!(claims_mouse_start(false, false, true));
+        let mut remainder = [0.; 2];
+        for _ in 0..3 {
+            assert_eq!(relative_motion(&mut remainder, [0.25, -0.25]), [0, 0]);
+        }
+        assert_eq!(relative_motion(&mut remainder, [0.25, -0.25]), [1, -1]);
+        assert!(
+            remainder
+                .into_iter()
+                .all(|value| value.abs() < f32::EPSILON)
+        );
+    }
+
+    #[test]
+    fn the_pad_moves_and_activates_like_the_keyboard() {
+        let none = Modifiers::NONE;
+        assert_eq!(pad_navigation(Pad::DPadDown), Some((Key::ArrowDown, none)));
+        assert_eq!(pad_navigation(Pad::South), Some((Key::Enter, none)));
+        assert_eq!(pad_navigation(Pad::East), Some((Key::Escape, none)));
+        assert_eq!(
+            pad_navigation(Pad::LeftShoulder),
+            Some((Key::Tab, Modifiers::SHIFT))
+        );
+        assert_eq!(pad_navigation(Pad::RightShoulder), Some((Key::Tab, none)));
+        assert_eq!(pad_navigation(Pad::Start), None);
+    }
+    #[test]
+    fn volume_key_aliases_reach_the_shell() {
+        assert_eq!(ui_key(Keycode::Equals), Some(Key::Equals));
+        assert_eq!(ui_key(Keycode::Plus), Some(Key::Plus));
+        assert_eq!(ui_key(Keycode::KpPlus), Some(Key::Plus));
+        assert_eq!(ui_key(Keycode::KpMinus), Some(Key::Minus));
+        assert_eq!(key_name("_"), Some(Key::Minus));
+    }
+}

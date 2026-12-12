@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-content"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.93"
+description = "Host-side cartridge identification, archive loading, and disc import."
+
+[dependencies]
+chd = { version = "=0.4.0", default-features = false, features = ["std", "want_subcode", "want_raw_data_sector", "verify_block_crc"] }
+crc32fast = "1"
+sha1 = { version = "0.10.7", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+# mp3-gapless-v1. Scalar only: no default features and no opt-simd*.
+symphonia = { version = "=0.6.1", default-features = false, features = ["wav", "pcm", "flac", "mp3"] }
+top-cart = { path = "../top-cart", features = ["identify"] }
+top-core = { path = "../top-core" }
+# ZipIterable preserves duplicate member names and uses bounded metadata memory.
+# The zstd-rs feature selects the Rust backend for both archive crates.
+zip = { version = "=9.9.0", default-features = false, features = ["bzip2", "deflate-flate2-zlib-rs", "deflate64", "legacy-zip", "lzma", "ppmd", "xz", "zstd-rs"] }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["brotli", "bzip2", "deflate", "lz4", "ppmd", "zstd"] }
+
+[dev-dependencies]
+sha2 = { version = "0.10", default-features = false }
+tempfile = "3"
+top-core = { path = "../top-core" }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
+
+[lints]
+workspace = true

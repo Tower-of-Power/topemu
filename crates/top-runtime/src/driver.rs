@@ -1,0 +1,1939 @@
+// SPDX-License-Identifier: MPL-2.0
+use crate::video::Picture;
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+use top_gfx::FramePacket;
+use top_host_api::{
+    DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, Level,
+    Probe, RunControl, RunOutcome, StateError, VideoOut,
+};
+use top_session::{EffectJournal, GgSeat, GuardError, PauseHandle, WriteAck};
+
+use crate::{
+    AudioConfig, AudioDevice, Clock, Command, CommandError, Discontinuity, Event, FastForwardSpeed,
+    Message, PacingMode, PlaybackConfig, Reply, RuntimeSession, Status,
+    audio::{Audio, PcmQueue},
+    io_worker::{self, SaveWorker},
+    pacing::{Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer},
+    rewind_worker::RewindWorker,
+    video::FrameSender,
+};
+
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+
+pub(crate) struct Endpoints {
+    pub(crate) input: Option<crate::input::Input>,
+    pub(crate) inbox: mpsc::Receiver<Message>,
+    pub(crate) outbox: crate::events::EventSender,
+    pub(crate) video: FrameSender,
+    pub(crate) status: Arc<Mutex<Status>>,
+    pub(crate) playback: PlaybackConfig,
+    /// Configured Mega Net server; see [`crate::meganet::server_address`].
+    pub(crate) meganet_server: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AuxiliarySave {
+    CdBram,
+    XbandGame,
+}
+
+pub(crate) enum SavePath {
+    Regular(PathBuf),
+    NgcdCard(PathBuf),
+}
+
+pub(crate) fn start<S: RuntimeSession + 'static>(
+    clock: &dyn Clock,
+    (path, auxiliary): (Option<SavePath>, Option<(PathBuf, AuxiliarySave)>),
+    create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<S>,
+    endpoints: Endpoints,
+    device: Box<dyn AudioDevice>,
+    audio_config: AudioConfig,
+    ready: &mpsc::SyncSender<io::Result<(Option<PauseHandle>, crate::audio::AudioMonitor)>>,
+) -> io::Result<()> {
+    let auxiliary = auxiliary
+        .map(|(path, store)| {
+            let (worker, bytes) = SaveWorker::start(path.clone())?;
+            if matches!(store, AuxiliarySave::CdBram)
+                && let Some(bytes) = &bytes
+                && bytes.len() != top_core::CD_BRAM_LEN
+            {
+                let _ = worker.close();
+                return Err(io::Error::other(format!(
+                    "{} is {} bytes; Mega CD backup RAM must be 8,192 bytes.",
+                    path.display(),
+                    bytes.len()
+                )));
+            }
+            Ok(((worker, store), bytes))
+        })
+        .transpose();
+    let auxiliary = match auxiliary {
+        Ok(auxiliary) => auxiliary,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return Ok(());
+        }
+    };
+    let (auxiliary, initial) =
+        auxiliary.map_or((None, None), |(worker, bytes)| (Some(worker), bytes));
+    let save = path
+        .map(|path| match path {
+            SavePath::Regular(path) => SaveWorker::start(path),
+            SavePath::NgcdCard(path) => SaveWorker::start_profile_card(path),
+        })
+        .transpose();
+    let (mut driver, pause) = match setup(
+        clock,
+        save,
+        |save| create(save, initial.as_deref()),
+        endpoints,
+        device,
+        audio_config,
+    ) {
+        Ok(started) => started,
+        Err(error) => {
+            if let Some((worker, _)) = auxiliary {
+                let _ = worker.close();
+            }
+            let _ = ready.send(Err(error));
+            return Ok(());
+        }
+    };
+    if let Some((worker, store)) = auxiliary {
+        let mut save = SaveRam::new(GgSeat::A, worker);
+        save.auxiliary = Some(store);
+        driver.saves.push(save);
+    }
+    let run = if ready.send(Ok((pause, driver.audio.monitor()))).is_ok() {
+        driver.drive()
+    } else {
+        Ok(())
+    };
+    run.and(driver.close_saves(false))
+}
+
+fn setup_meganet(
+    session: &mut dyn RuntimeSession,
+    server: Option<&str>,
+) -> Option<crate::meganet::Modem> {
+    session
+        .presenter_session()
+        .is_some_and(|native| native.has_meganet())
+        .then(|| {
+            let server = crate::meganet::server_address(server);
+            eprintln!("top: meganet: modem attached, dialling goes to {server}");
+            crate::diagnostic_log("Mega Net: modem attached");
+            crate::meganet::Modem::new(server)
+        })
+}
+
+fn setup<S: RuntimeSession + 'static>(
+    clock: &dyn Clock,
+    save: io::Result<Option<(SaveWorker, Option<Vec<u8>>)>>,
+    create: impl FnOnce(Option<&[u8]>) -> io::Result<S>,
+    endpoints: Endpoints,
+    device: Box<dyn AudioDevice>,
+    audio_config: AudioConfig,
+) -> io::Result<(Driver<'_>, Option<PauseHandle>)> {
+    let (worker, initial) = save?.map_or((None, None), |(worker, bytes)| (Some(worker), bytes));
+    let mut session = match create(initial.as_deref()) {
+        Ok(session) => session,
+        Err(error) => {
+            if let Some(worker) = worker {
+                let _ = worker.close();
+            }
+            return Err(error);
+        }
+    };
+    let mut saves: Vec<_> = worker
+        .into_iter()
+        .map(|worker| SaveRam::new(GgSeat::A, worker))
+        .collect();
+    for seat in GgSeat::ALL {
+        if let Some(path) = session.linked_save_path(seat) {
+            match SaveWorker::start_writing(path.to_owned()) {
+                Ok(worker) => saves.push(SaveRam::new(seat, worker)),
+                Err(error) => {
+                    for save in saves {
+                        let _ = save.worker.close();
+                    }
+                    return Err(error);
+                }
+            }
+        }
+    }
+    let pause = session.pause_handle();
+    let cut = session.cut();
+    let content_rate = session.core().av_info().fps;
+    let field_period = Duration::from_nanos(
+        (u128::from(content_rate.denominator.get()) * 1_000_000_000)
+            .checked_div(u128::from(content_rate.numerator))
+            .and_then(|ns| u64::try_from(ns).ok())
+            .unwrap_or(u64::MAX),
+    );
+    let pacer = Pacer::new(clock.now(), cut.edge, session.ticks_per_second());
+    let mut audio = Audio::new(device, audio_config, session.audio_family());
+    audio.discontinuity(true);
+    let rewind = if session.rewind_session().is_some() {
+        match RewindWorker::start() {
+            Ok(rewind) => Some(rewind),
+            Err(error) => {
+                for save in saves {
+                    let _ = save.worker.close();
+                }
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let behaviour_epoch = session.diagnostic_epoch();
+    let video_accuracy_label = session.video_accuracy_label();
+    let meganet = setup_meganet(&mut session, endpoints.meganet_server.as_deref());
+    let mut driver = Driver {
+        clock,
+        performance: None,
+        recording: None,
+        io: endpoints,
+        session: Box::new(session),
+        saves,
+        rewind,
+        status: Status {
+            video_accuracy_label,
+            behaviour_epoch,
+            cut,
+            paused: true,
+            content_rate: Some(content_rate),
+            audio: audio.status(),
+            ..Status::default()
+        },
+        pacer,
+        vsync: VsyncPacer::default(),
+        refresh: None,
+        ticket: 0,
+        field_period,
+        anchored: Duration::ZERO,
+        speed: SpeedMeter::default(),
+        audio,
+        pcm: PcmQueue::default(),
+        stepping: None,
+        effects: EffectJournal::default(),
+        field: 0,
+        levels: Vec::new(),
+        meganet,
+    };
+    if let Some(input) = &driver.io.input {
+        input.set_suspended(true);
+    }
+    driver.configure_rewind();
+    driver.debug_status();
+    driver.publish_status();
+    Ok((driver, pause))
+}
+
+struct Driver<'a> {
+    recording: Option<crate::performance::recording::Sink>,
+    performance: Option<crate::performance::Live>,
+    clock: &'a dyn Clock,
+    io: Endpoints,
+    session: Box<dyn RuntimeSession>,
+    saves: Vec<SaveRam>,
+    rewind: Option<RewindWorker>,
+    status: Status,
+    pacer: Pacer,
+    vsync: VsyncPacer,
+    refresh: Option<top_host_api::Ratio>,
+    ticket: u64,
+    field_period: Duration,
+    anchored: Duration,
+    speed: SpeedMeter,
+    audio: Audio,
+    pcm: PcmQueue,
+    stepping: Option<top_host_api::RuleId>,
+    effects: EffectJournal,
+    field: u64,
+    levels: Vec<Level>,
+    /// Host modem behind a Mega Net cartridge's UART.
+    meganet: Option<crate::meganet::Modem>,
+}
+
+impl Driver<'_> {
+    fn drive(&mut self) -> io::Result<()> {
+        #[cfg(target_os = "macos")]
+        let mut activity = None;
+        loop {
+            if self.admit_commands() {
+                #[cfg(target_os = "macos")]
+                drop(activity.take());
+                self.audio.discontinuity(true);
+                // Quitting selects the current cut, even during a rewind hold.
+                return self.close_saves(true);
+            }
+            let now = self.clock.now();
+            self.audio.poll(now);
+            let retry = self.poll_save(now)?;
+            let wait = self
+                .status
+                .deadline
+                .or(self.vsync.ready_at)
+                .filter(|due| *due > now);
+            let waiting = self
+                .performance
+                .as_ref()
+                .filter(|_| !self.status.paused)
+                .map(|_| std::time::Instant::now());
+            let parked = if self.status.rewinding {
+                self.status.rewind_fields == 0
+            } else {
+                self.status.paused || self.vsync.awaiting_present()
+            };
+            #[cfg(target_os = "macos")]
+            if (!self.status.paused && !self.status.rewinding) || (self.status.rewinding && !parked)
+            {
+                activity.get_or_insert_with(crate::macos_activity::GameActivity::begin);
+            } else {
+                activity = None;
+            }
+            if let Some(due) = wait.or(retry.filter(|_| parked)) {
+                self.clock
+                    .wait_until(retry.map_or(due, |retry| due.min(retry)));
+            } else if parked {
+                thread::park();
+            } else if self.status.rewinding {
+                self.rewind_tick(now);
+                continue;
+            } else {
+                self.run(false);
+                continue;
+            }
+            if let (Some(start), Some(live)) = (waiting, &mut self.performance) {
+                live.idle += start.elapsed();
+            }
+        }
+    }
+
+    fn poll_save(&mut self, now: Duration) -> io::Result<Option<Duration>> {
+        if self.status.rewinding {
+            return Ok(None);
+        }
+        for save in &mut self.saves {
+            save.poll(now, &mut *self.session, &self.io.outbox)?;
+        }
+        self.publish_save_notice();
+        self.publish_save_failures();
+        Ok(self.saves.iter().filter_map(|save| save.retry_at).min())
+    }
+
+    fn publish_save_failures(&mut self) {
+        let failures = self
+            .saves
+            .iter()
+            .map(|save| save.failures)
+            .max()
+            .unwrap_or_default();
+        if self.status.save_failures != failures {
+            self.status.save_failures = failures;
+            self.publish_status();
+        }
+    }
+
+    fn publish_save_notice(&mut self) {
+        if let Some(effect) = self.session.take_save_notice() {
+            self.io.outbox.send(Event::Effect(effect));
+        }
+    }
+
+    fn settle_save(&mut self) {
+        for save in self.saves.iter_mut().filter(|save| save.pending) {
+            let result = save.wait_pending(&mut *self.session);
+            save.report(result, self.clock.now(), &self.io.outbox);
+        }
+        self.publish_save_notice();
+        self.publish_save_failures();
+    }
+
+    fn commit_saves(&mut self) -> io::Result<()> {
+        let mut result = Ok(());
+        for save in &mut self.saves {
+            result = result.and(save.commit(&mut *self.session));
+        }
+        self.publish_save_notice();
+        result
+    }
+
+    fn close_saves(&mut self, commit: bool) -> io::Result<()> {
+        let mut result = Ok(());
+        for mut save in self.saves.drain(..) {
+            let closed = if commit {
+                save.finish(&mut *self.session)
+            } else {
+                let pending = save.wait_pending(&mut *self.session);
+                pending.and(save.worker.close())
+            };
+            result = result.and(closed);
+        }
+        self.publish_save_notice();
+        result
+    }
+
+    fn admit_commands(&mut self) -> bool {
+        loop {
+            match self.io.inbox.try_recv() {
+                Ok(Message::Command(tag, command)) => {
+                    let result = self.command(command);
+                    self.debug_status();
+                    self.publish_status();
+                    let damaged =
+                        matches!(result, Err(CommandError::Load(GuardError::Restore { .. })));
+                    self.emit(Event::Command { tag, result });
+                    if damaged {
+                        // Only an already offered write can be acknowledged on a damaged session.
+                        let _ = self.close_saves(false);
+                        return true;
+                    }
+                }
+                Ok(Message::SetVsync(refresh)) => {
+                    if self.refresh != refresh {
+                        self.refresh = refresh;
+                        self.anchor(Discontinuity::PacingChanged);
+                        self.publish_status();
+                    }
+                }
+                Ok(Message::Presented(ticket, feedback)) => {
+                    self.vsync.presented(ticket, feedback, self.field_period);
+                }
+                Ok(Message::ReadEvents(reply)) => {
+                    let packet = self
+                        .session
+                        .presenter_session()
+                        .and_then(top_session::DebugSession::read_observation);
+                    let _ = reply.send(packet);
+                }
+                Ok(Message::Inspect(read)) => {
+                    let core = self.session.core();
+                    let integrity = core.integrity();
+                    read(core.probe().map(|probe| &*probe), integrity);
+                }
+                Ok(Message::CommitSave(reply)) => {
+                    let result = if self.status.rewinding && !self.saves.is_empty() {
+                        Err(io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "rewind is active",
+                        ))
+                    } else {
+                        self.commit_saves()
+                    };
+                    let _ = reply.send(result);
+                }
+                Ok(Message::Hold(reply)) => {
+                    // Read in command order: what the commands before the
+                    // hold left, not what the host last saw in the status.
+                    let running = !self.status.paused;
+                    if running || self.status.rewinding {
+                        self.pause();
+                        self.publish_status();
+                    }
+                    let result = self.commit_saves();
+                    if result.is_err() && running {
+                        self.resume();
+                        self.publish_status();
+                    }
+                    let _ = reply.send(result.map(|()| running));
+                }
+                Ok(Message::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => return true,
+                Err(mpsc::TryRecvError::Empty) => return false,
+            }
+        }
+    }
+
+    fn record_performance(&mut self, sink: Option<crate::performance::recording::Sink>) {
+        self.recording = sink;
+        if self.recording.is_some() && self.performance.is_none() {
+            self.performance = Some(crate::performance::Live::default());
+        }
+    }
+
+    fn palette(&mut self, edit: top_session::PaletteEdit) -> Result<(), CommandError> {
+        self.set_rewinding(false);
+        self.session.edit_palette(edit).map_err(CommandError::Debug)
+    }
+
+    fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
+        self.session
+            .presenter_session()
+            .ok_or(CommandError::Debug(DebugError::Unsupported))?
+            .capture_palette_pixels(enable)
+            .map_err(CommandError::Debug)
+    }
+
+    fn set_integrity(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.set_rewinding(false);
+        self.session
+            .set_integrity_mode(enabled)
+            .map_err(CommandError::Debug)?;
+        if enabled {
+            self.stepping = None;
+        }
+        self.configure_rewind();
+        Ok(())
+    }
+
+    fn capture_events(&mut self, id: Option<u64>) -> Result<Reply, CommandError> {
+        use top_host_api::observe::{CapturePlan, CategoryMask, JOURNAL_BYTES};
+        let native = self
+            .session
+            .presenter_session()
+            .ok_or(CommandError::Debug(DebugError::Unsupported))?;
+        if let Some(id) = id {
+            if native.integrity_mode() {
+                return Err(CommandError::Debug(DebugError::Refused));
+            }
+            native
+                .attach_observation_with(
+                    id,
+                    CapturePlan {
+                        categories: CategoryMask::ALL,
+                        ..CapturePlan::DEFAULT
+                    },
+                    JOURNAL_BYTES,
+                )
+                .map_err(|_| CommandError::Debug(DebugError::Unavailable))?;
+            self.status.event_version = Some((0, 0, 0));
+            return Ok(Reply::EventSymbols(Arc::new(native.symbols().clone())));
+        }
+        native.detach_observation();
+        self.status.event_version = None;
+        Ok(Reply::Done)
+    }
+
+    fn cd_bram(&mut self, image: Option<&[u8]>) -> Result<Reply, CommandError> {
+        if let Some(bytes) = image {
+            self.session
+                .import_cd_bram(bytes)
+                .map_err(CommandError::Debug)?;
+            Ok(Reply::Done)
+        } else {
+            self.session
+                .export_cd_bram()
+                .map(|bytes| Reply::State(bytes.to_vec()))
+                .ok_or(CommandError::State(StateError::Unsupported))
+        }
+    }
+
+    fn update_input(&mut self, update: impl FnOnce(&mut crate::input::Input)) {
+        if let Some(input) = &mut self.io.input {
+            update(input);
+        }
+    }
+
+    fn command(&mut self, command: Command) -> Result<Reply, CommandError> {
+        match command {
+            Command::CaptureEvents(id) => return self.capture_events(id),
+            Command::NativeCapture => {
+                return Ok(Reply::NativeCapture(
+                    self.session.native_capture().map(|f| Box::new(f.into())),
+                ));
+            }
+            Command::Palette(edit) => self.palette(edit)?,
+            Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
+            Command::Performance(open) => {
+                self.performance = (open || self.recording.is_some()).then(Default::default);
+            }
+            Command::RecordPerformance(sink) => self.record_performance(sink),
+            Command::Pause => return self.pause_command(false),
+            Command::UserPause => return self.pause_command(true),
+            Command::NoticePause => return self.notice_pause(),
+            Command::Resume => self.resume(),
+            Command::SetBindings(bindings) => {
+                self.update_input(|input| input.set_bindings(bindings));
+            }
+            Command::ConfigureInput(bindings, profiles) => {
+                self.update_input(|input| input.configure(bindings, profiles));
+            }
+            Command::FastForward(enabled) => {
+                self.set_fast_forward(enabled.then_some(self.io.playback.fast_forward_speed));
+            }
+            Command::SetMasterVolume(volume) => self.audio.set_volume(volume),
+            Command::SetPlayback(playback) => self.set_playback(playback),
+            Command::RewindHold(enabled) => self.rewind_hold(enabled)?,
+            Command::Input(event) => self.input(event)?,
+            Command::ExportCdBram => return self.cd_bram(None),
+            Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
+            Command::Save { label } => {
+                return self
+                    .session
+                    .save_user(&label)
+                    .map(Reply::State)
+                    .map_err(CommandError::State);
+            }
+            Command::Load(bytes) => {
+                self.session.load_user(&bytes).map_err(CommandError::Load)?;
+                self.settle_save();
+                self.status.rewinding = false;
+                self.loaded(Discontinuity::Load);
+                self.capture_rewind();
+            }
+            Command::UndoLoad => {
+                self.session.undo_user_load().map_err(CommandError::State)?;
+                self.settle_save();
+                self.status.rewinding = false;
+                self.loaded(Discontinuity::Load);
+                self.capture_rewind();
+            }
+            Command::Rewind { fields } => {
+                self.restore_rewind(fields).map_err(CommandError::State)?;
+                self.settle_save();
+                self.anchor(Discontinuity::Rewind);
+            }
+            Command::RunField => {
+                if !self.status.paused || self.status.rewinding {
+                    return Err(CommandError::MustBePaused);
+                }
+                self.run(true);
+            }
+            Command::SetIntegrityMode(enabled) => self.set_integrity(enabled)?,
+            Command::BreakAtLabel(label) => {
+                return self
+                    .probe()?
+                    .break_at_label(&label)
+                    .map(Reply::Rule)
+                    .map_err(CommandError::Debug);
+            }
+            Command::SetRule(rule) => {
+                return self
+                    .probe()?
+                    .set_rule(rule)
+                    .map(Reply::Rule)
+                    .map_err(CommandError::Debug);
+            }
+            Command::ReplaceRule(id, rule) => {
+                return self
+                    .probe()?
+                    .replace_rule(id, rule)
+                    .map(Reply::Rule)
+                    .map_err(CommandError::Debug);
+            }
+            Command::ClearRule(id) => {
+                self.probe()?.clear_rule(id).map_err(CommandError::Debug)?;
+                if self.stepping == Some(id) {
+                    self.stepping = None;
+                }
+            }
+            Command::Step(unit) => {
+                let id = self.probe()?.step(unit).map_err(CommandError::Debug)?;
+                self.stepping = Some(id);
+                self.resume();
+                return Ok(Reply::Rule(id));
+            }
+        }
+        Ok(Reply::Done)
+    }
+
+    fn input(&mut self, event: HostEvent) -> Result<(), CommandError> {
+        let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
+            if top_session::PAD_KEYS.contains(&key.as_str()) || top_session::SMS_PORT_KEYS.contains(&key.as_str()));
+        let reset = matches!(event.kind, HostEventKind::Reset(_))
+            && event.at.is_none_or(|at| at == self.session.cut());
+        self.session
+            .core()
+            .push_event(event)
+            .map_err(CommandError::Input)?;
+        if port_change && let Some(input) = &mut self.io.input {
+            let ports = self.session.core().ports();
+            input.observe_devices([ports.device(0), ports.device(1)]);
+        }
+        if reset {
+            if let Some(input) = &self.io.input {
+                input.clear_gun_pulses();
+            }
+            self.set_rewinding(false);
+            self.rewind_status();
+        }
+        Ok(())
+    }
+
+    fn set_playback(&mut self, playback: PlaybackConfig) {
+        let old = std::mem::replace(&mut self.io.playback, playback);
+        if playback.rewind_enabled != old.rewind_enabled
+            || playback.rewind_seconds != old.rewind_seconds
+        {
+            self.configure_rewind();
+        }
+        self.set_fast_forward(
+            self.status
+                .fast_forward
+                .map(|_| playback.fast_forward_speed),
+        );
+    }
+
+    fn set_fast_forward(&mut self, speed: Option<FastForwardSpeed>) {
+        if self.status.fast_forward != speed {
+            self.status.fast_forward = speed;
+            self.anchor(Discontinuity::PacingChanged);
+        }
+    }
+
+    fn probe(&mut self) -> Result<&mut dyn Probe, CommandError> {
+        self.session
+            .core()
+            .probe()
+            .ok_or(CommandError::Debug(DebugError::Unsupported))
+    }
+
+    fn pause_command(&mut self, user: bool) -> Result<Reply, CommandError> {
+        // A boundary without a picture (load/undo) must not advance.
+        // A resumed partial debugger field still needs to finish for UserPause.
+        if user
+            && !self.status.paused
+            && !self.status.rewinding
+            && self
+                .session
+                .presenter_session()
+                .is_some_and(|s| !s.at_field_boundary())
+        {
+            self.run(true);
+        }
+        let cut = match self.session.core().probe() {
+            Some(probe) => probe.pause().map_err(CommandError::Debug)?,
+            None => self.session.cut(),
+        };
+        self.pause_playback(user && !self.status.rewinding);
+        Ok(Reply::Paused(cut))
+    }
+
+    /// Commands run in order, so this reads the state the player's earlier
+    /// pause or resume left, and says whether this command made the pause.
+    fn notice_pause(&mut self) -> Result<Reply, CommandError> {
+        let running = !self.status.paused;
+        self.pause_command(true)?;
+        Ok(Reply::NoticePaused(running))
+    }
+
+    fn pause(&mut self) {
+        self.pause_playback(false);
+    }
+
+    fn pause_playback(&mut self, drain: bool) {
+        self.status.rewinding = false;
+        self.status.paused = true;
+        if let Some(input) = &self.io.input {
+            input.set_suspended(true);
+        }
+        self.vsync = VsyncPacer::default();
+        if drain {
+            self.audio.pause_after_pending();
+        } else {
+            self.audio.discontinuity(true);
+        }
+        self.report_audio();
+        self.status.deadline = None;
+        self.status.speed = 0.0;
+    }
+
+    fn resume(&mut self) {
+        self.status.rewinding = false;
+        self.status.paused = false;
+        if let Some(input) = &self.io.input {
+            input.set_suspended(false);
+        }
+        self.anchor(Discontinuity::Resume);
+    }
+
+    fn loaded(&mut self, reason: Discontinuity) {
+        self.timeline_changed();
+        self.anchor(reason);
+    }
+
+    fn timeline_changed(&mut self) {
+        self.stepping = None;
+        self.status.digests = None;
+        if let Some(input) = &mut self.io.input {
+            input.loaded();
+        }
+        self.effects.discard();
+        let Some(levels) = self.session.core().levels().map(<[_]>::to_vec) else {
+            return;
+        };
+        self.emit(Event::Levels(levels.clone()));
+        self.levels = levels;
+    }
+
+    fn anchor(&mut self, reason: Discontinuity) {
+        let now = self.clock.now();
+        let cut = self.session.cut();
+        let fast_forward = self.status.fast_forward;
+        let multiplier = fast_forward.and_then(FastForwardSpeed::multiplier);
+        self.pacer = Pacer::new(now, cut.edge, self.session.ticks_per_second())
+            .with_multiplier(multiplier.unwrap_or(1));
+        self.vsync = VsyncPacer::default();
+        self.anchored = now;
+        self.status.pacing = match (
+            self.status.rewinding,
+            fast_forward,
+            multiplier,
+            self.refresh,
+        ) {
+            (false, Some(_), None, _) => PacingMode::Unpaced,
+            (false, None, _, Some(_)) => PacingMode::Vsync,
+            _ => PacingMode::Timer,
+        };
+        if let Some(live) = &mut self.performance {
+            *live = crate::performance::Live::default();
+        }
+        self.speed.reset(now, cut.edge);
+        self.status.cut = cut;
+        self.status.deadline = None;
+        self.status.speed = 0.0;
+        let suspended = self.status.paused || self.stepping.is_some() || self.status.rewinding;
+        if !matches!(reason, Discontinuity::Resume | Discontinuity::PacingChanged)
+            || !self.audio.resume_after_user_pause(suspended)
+        {
+            self.audio.discontinuity(suspended);
+        }
+        self.report_audio();
+        self.emit(Event::Discontinuity(reason));
+    }
+
+    fn latch_input(&mut self) {
+        if let Some(input) = &mut self.io.input {
+            let cut = self.session.cut();
+            let devices = [
+                self.session.port_one_device(),
+                self.session.port_two_device(),
+            ];
+            let capacity = [0, 1]
+                .into_iter()
+                .zip(devices)
+                .filter(|(_, device)| device.is_some_and(top_session::md_keyboard_device))
+                .map(|(port, _)| self.session.core().ports().keyboard_capacity(port))
+                .min()
+                .unwrap_or(0)
+                .min(1);
+            input.set_keyboard_capacity(capacity);
+            if let Err(error) = input.latch(self.field, cut, devices, |event| {
+                self.session.core().push_event(event)
+            }) {
+                self.emit(Event::InputFailed(error));
+            }
+        }
+    }
+
+    fn run(&mut self, single: bool) {
+        self.io.video.timing = None;
+        let started =
+            (!single && self.status.pacing == PacingMode::Vsync).then(|| self.clock.now());
+        self.latch_input();
+        let (outcome, packet) = if self.performance.is_some() {
+            self.measured_frame()
+        } else {
+            self.run_frame()
+        };
+        self.status.digests = self.session.frame_digests();
+        self.debug_status();
+        let ticket = started
+            .filter(|_| matches!(outcome, RunOutcome::FrameDone))
+            .map(|start| {
+                self.ticket = self.ticket.wrapping_add(1);
+                self.vsync.posted(self.ticket, start);
+                self.ticket
+            });
+        match packet {
+            Delivery::Packet(packet) => {
+                self.io
+                    .video
+                    .post(packet, self.session.active_lines(), ticket);
+            }
+            Delivery::Unsupported => {
+                self.status.cut = self.session.cut();
+                self.pause();
+                self.publish_status();
+                self.emit(Event::HardwareFrameUnsupported);
+                return;
+            }
+            Delivery::None => {
+                if ticket.is_some() {
+                    self.io
+                        .video
+                        .post(Picture::Frame(FramePacket::Duplicate), None, ticket);
+                }
+            }
+        }
+        self.capture_rewind();
+        self.report_levels();
+        for diagnostic in self.session.core().take_guest_diagnostics() {
+            self.emit(Event::GuestDiagnostic(diagnostic));
+        }
+        self.status.cut = self.session.cut();
+        self.status.dropped_frames = self.io.video.dropped();
+        self.status.duplicated_frames = self.io.video.duplicated;
+        if let RunOutcome::Stopped(reason) = outcome {
+            if !reason.step_pending {
+                self.stepping = None;
+            }
+            let user_pause = reason.field_finalized
+                && reason.stops.is_empty()
+                && reason.device_errors.is_empty()
+                && !reason.step_pending;
+            if user_pause {
+                let speed = self.audio_speed();
+                self.audio.submit(speed, &self.pcm);
+            }
+            self.pause_playback(user_pause);
+            self.publish_status();
+            self.emit(Event::Stopped(reason));
+        } else if single {
+            if self.status.audio.band == crate::AudioBand::Muted {
+                self.audio.discontinuity(false);
+            }
+            self.audio.poll(self.clock.now());
+            self.audio.submit(None, &self.pcm);
+            self.report_audio();
+        } else {
+            let now = self.clock.now();
+            let pacing_changed = self.pace(now);
+            self.audio.poll(now);
+            if self.stepping.is_none() {
+                let speed = self.audio_speed();
+                self.audio
+                    .observe_speed(now, speed, self.status.fast_forward.is_some());
+                if !pacing_changed {
+                    self.audio.submit(speed, &self.pcm);
+                }
+            }
+            self.report_audio();
+            self.publish_status();
+        }
+    }
+
+    fn audio_speed(&self) -> Option<f64> {
+        let max = self
+            .status
+            .fast_forward
+            .and_then(FastForwardSpeed::multiplier)
+            .map_or(f64::INFINITY, f64::from);
+        (self.status.speed > 0.0).then_some(self.status.speed.min(max))
+    }
+
+    fn measured_frame(&mut self) -> (RunOutcome, Delivery) {
+        use crate::performance::{LiveFrame, SAMPLE_PERIOD, Stage, measure, measure_sampled};
+        let now = std::time::Instant::now();
+        let live = self.performance.as_mut().unwrap();
+        let interval = live
+            .previous
+            .replace(now)
+            .map(|prev| now.duration_since(prev));
+        let idle = std::mem::take(&mut live.idle);
+        let sample = live.index % SAMPLE_PERIOD == 0;
+        live.index = live.index.wrapping_add(1);
+        let instructions = self.recording.is_none();
+        let run = |hooks| {
+            if sample {
+                self.session.set_profiling(Some(hooks));
+            }
+            let result = self.run_frame();
+            if sample {
+                self.session.set_profiling(None);
+            }
+            result
+        };
+        let (result, meter) = if sample {
+            measure_sampled(Stage::Presentation, run)
+        } else {
+            measure(instructions, Stage::Presentation, run)
+        };
+        let plain_instructions = meter.instructions.map(|n| n[Stage::Presentation as usize]);
+        let emulation = now.elapsed();
+        self.io.video.timing = Some(crate::performance::FieldTiming { emulation, idle });
+        if sample && let Some(sink) = &self.recording {
+            sink.push(crate::performance::recording::Row::Sample(
+                crate::performance::recording::Sample {
+                    host_ns: u64::try_from(self.clock.now().as_nanos()).unwrap_or(u64::MAX),
+                    field: self.field,
+                    wall_ms: meter.wall.iter().map(|t| t.as_secs_f64() * 1000.).collect(),
+                    work: meter.work.to_vec(),
+                },
+            ));
+        }
+        self.emit(Event::Performance(Box::new(LiveFrame {
+            interval,
+            idle,
+            emulation,
+            stages: sample.then_some(meter),
+            plain_instructions,
+        })));
+        result
+    }
+
+    fn run_frame(&mut self) -> (RunOutcome, Delivery) {
+        self.pcm.clear();
+        if let Some(native) = self.session.presenter_session() {
+            native.defer_video(self.io.video.spare_codes());
+        }
+        let mut output = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut self.pcm,
+            effects: &mut Effects(&self.io.outbox),
+        };
+        let outcome = self
+            .session
+            .run_field(&mut self.effects, self.field, RETAIN, &mut output);
+        let mut finished = false;
+        if matches!(outcome, RunOutcome::FrameDone)
+            || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized)
+        {
+            self.field = self.field.wrapping_add(1);
+            finished = true;
+        }
+        let mut packet = match output.video {
+            VideoOut::Software(frame) => Delivery::Packet(Picture::Frame(FramePacket::Software(
+                self.io.video.copy(frame),
+            ))),
+            VideoOut::Duplicate => Delivery::Packet(Picture::Frame(FramePacket::Duplicate)),
+            VideoOut::None => self
+                .session
+                .presenter_session()
+                .and_then(|native| {
+                    native
+                        .predicted_video()
+                        .or_else(|| {
+                            native
+                                .sealed_video()
+                                .map(|field| (field, native.active_video_lines()))
+                        })
+                        .map(|(field, lines)| Picture::Native(field, u32::from(lines)))
+                })
+                .map_or(Delivery::None, Delivery::Packet),
+            VideoOut::Hardware(_) => Delivery::Unsupported,
+        };
+        if let Delivery::Packet(Picture::Frame(FramePacket::Software(frame))) = &mut packet {
+            frame.gun_geometry = self.session.software_gun_geometry();
+        }
+        // The modem exchanges with the guest's UART at the field boundary.
+        if finished
+            && let (Some(modem), Some(native)) =
+                (&mut self.meganet, self.session.presenter_session())
+        {
+            modem.pump(|rx, carrier, tx| native.meganet_exchange(rx, carrier, tx));
+            if let Some(reason) = modem.take_dial_failure() {
+                self.emit(Event::MegaNetDialFailed(reason));
+            }
+        }
+        (outcome, packet)
+    }
+
+    fn capture_rewind(&mut self) {
+        let Some(worker) = &mut self.rewind else {
+            return;
+        };
+        let Some(native) = self.session.rewind_session() else {
+            return;
+        };
+        if let Some(result) = worker.poll() {
+            native.accept_rewind(result);
+        }
+        let capture = native.capture_rewind();
+        match capture {
+            Ok(Some(capture)) => worker.offer(capture),
+            Ok(None) => {}
+            Err(error) => self.emit(Event::RewindCaptureFailed(error)),
+        }
+        self.rewind_status();
+    }
+
+    fn configure_rewind(&mut self) {
+        let Some(native) = self.session.rewind_session() else {
+            return;
+        };
+        if self.io.playback.rewind_enabled && !native.integrity_mode() {
+            let rate = self
+                .status
+                .content_rate
+                .expect("initialized content cadence");
+            let seconds = self
+                .io
+                .playback
+                .rewind_seconds
+                .clamp(1, PlaybackConfig::MAX_REWIND_SECONDS);
+            let fields = u128::from(seconds) * u128::from(rate.numerator)
+                / u128::from(rate.denominator.get());
+            let fields = usize::try_from(fields).unwrap_or(usize::MAX).max(1);
+            if !native.configure_rewind(PlaybackConfig::REWIND_BYTES, fields) {
+                self.status.rewind_memory_limited = true;
+                return;
+            }
+            self.capture_rewind();
+        } else {
+            native.disable_rewind();
+            self.set_rewinding(false);
+            self.rewind_status();
+        }
+    }
+
+    fn rewind_status(&mut self) {
+        if let Some(native) = self.session.rewind_session() {
+            self.status.rewind_fields = native.rewind_available();
+            let (cuts, bytes, limited) = native.rewind_storage();
+            self.status.rewind_storage = (cuts, bytes);
+            self.status.rewind_memory_limited = limited;
+        }
+    }
+
+    fn rewind_hold(&mut self, enabled: bool) -> Result<(), CommandError> {
+        if enabled {
+            let native = self
+                .session
+                .rewind_session()
+                .ok_or(CommandError::State(StateError::Unsupported))?;
+            if native.integrity_mode() {
+                return Err(CommandError::State(StateError::Refused));
+            }
+            if !self.io.playback.rewind_enabled {
+                return Ok(());
+            }
+            // An offered write owns its full image. Finish it before the
+            // first restore so the worker stays idle throughout the hold.
+            self.settle_save();
+        }
+        self.set_rewinding(enabled);
+        Ok(())
+    }
+
+    fn set_rewinding(&mut self, enabled: bool) {
+        if self.status.rewinding != enabled {
+            self.status.rewinding = enabled;
+            if let Some(input) = &self.io.input {
+                input.set_suspended(enabled || self.status.paused);
+            }
+            self.anchor(Discontinuity::Rewind);
+        }
+    }
+
+    fn restore_rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        let native = self
+            .session
+            .rewind_session()
+            .ok_or(StateError::Unsupported)?;
+        native.rewind(fields)?;
+        let packet = self.session.presenter_session().and_then(|native| {
+            native
+                .sealed_video()
+                .map(|field| Picture::Native(field, u32::from(native.active_video_lines())))
+        });
+        let packet = packet.or_else(|| {
+            self.session
+                .restored_picture()
+                .map(|frame| Picture::Frame(FramePacket::Software(self.io.video.copy(frame))))
+        });
+        if let Some(packet) = packet {
+            self.io.video.timing = None;
+            self.io.video.post(packet, None, None);
+        } else {
+            self.io.video.discard_pending();
+        }
+        self.timeline_changed();
+        self.status.cut = self.session.cut();
+        self.status.dropped_frames = self.io.video.dropped();
+        self.status.duplicated_frames = self.io.video.duplicated;
+        self.rewind_status();
+        Ok(())
+    }
+
+    fn rewind_tick(&mut self, now: Duration) {
+        if self.status.rewind_fields == 0 {
+            return;
+        }
+        if let Err(error) = self.restore_rewind(1) {
+            self.set_rewinding(false);
+            self.emit(Event::RewindCaptureFailed(error));
+        } else {
+            let due = self
+                .status
+                .deadline
+                .unwrap_or(now)
+                .saturating_add(self.field_period);
+            self.status.deadline = Some(if due > now {
+                due
+            } else {
+                now.saturating_add(self.field_period)
+            });
+        }
+        self.debug_status();
+        self.publish_status();
+    }
+
+    fn report_levels(&mut self) {
+        let Some(levels) = self.session.core().levels() else {
+            return;
+        };
+        if self.levels != levels {
+            self.levels.clear();
+            self.levels.extend_from_slice(levels);
+            self.emit(Event::Levels(self.levels.clone()));
+        }
+    }
+
+    /// Returns whether the pacing mode changed and invalidated queued audio.
+    fn pace(&mut self, now: Duration) -> bool {
+        let edge = self.status.cut.edge;
+        self.status.speed = self
+            .speed
+            .sample(now, edge, self.session.ticks_per_second());
+        self.status.deadline = None;
+        if self.status.pacing == PacingMode::Vsync
+            && now.saturating_sub(self.anchored) >= Duration::from_secs(1)
+            && self.status.speed > VSYNC_SPEED_LIMIT
+        {
+            // The swap is not blocking (vsync forced off by the driver, or a
+            // compositor that never throttles). The shell follows
+            // `status.pacing` and presents unsynchronized from now on.
+            self.refresh = None;
+            self.anchor(Discontinuity::PacingChanged);
+            return true;
+        }
+        if self.status.pacing == PacingMode::Timer {
+            let (due, slip) = self.pacer.after_run(now, edge);
+            self.status.deadline = Some(due);
+            self.status.missed_deadlines += u64::from(now > due || slip.is_some());
+            if let Some(late) = slip {
+                self.status.slips += 1;
+                // The deadline anchor moved, but the PCM is still contiguous.
+                self.emit(Event::Discontinuity(Discontinuity::Slip { late }));
+            }
+        }
+        false
+    }
+
+    fn report_audio(&mut self) {
+        let previous = self.status.audio;
+        let audio = self.audio.status();
+        self.status.audio = audio;
+        if previous.band != audio.band
+            || previous.primed != audio.primed
+            || previous.underruns != audio.underruns
+        {
+            self.emit(Event::Audio(audio));
+        }
+    }
+
+    fn debug_status(&mut self) {
+        let (integrity, debug_modified) = self.session.debugger_status();
+        let fired_video_hacks = self.session.fired_hypotheses();
+        let audio_enhanced = self
+            .session
+            .presenter_session()
+            .is_some_and(|session| session.audio_enhanced());
+        self.status.debug_modified = debug_modified;
+        self.status.integrity = integrity;
+        self.status.audio_enhanced = audio_enhanced;
+        self.status.fired_video_hacks = fired_video_hacks;
+        self.status.debugger_armed = self
+            .session
+            .core()
+            .probe()
+            .is_some_and(|probe| probe.armed());
+    }
+
+    fn publish_status(&mut self) {
+        if self.status.event_version.is_some() {
+            self.status.event_version = self
+                .session
+                .presenter_session()
+                .and_then(|s| s.observation())
+                .filter(|v| v.active)
+                .map(|v| (v.epoch, v.generation, v.revision));
+        }
+        let status = Status {
+            cd_tray: self.session.cd_tray(),
+            port_one_device: self.session.port_one_device(),
+            port_two_device: self.session.port_two_device(),
+            slot_ready: self.session.slot_ready(),
+            gg_audio_focus: self.session.gg_audio_focus(),
+            ..self.status
+        };
+        *self
+            .io
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
+    }
+
+    fn emit(&self, event: Event) {
+        self.io.outbox.send(event);
+    }
+}
+
+enum Delivery {
+    None,
+    Packet(Picture),
+    Unsupported,
+}
+
+const RETAIN: RunControl = RunControl {
+    video: true,
+    audio: true,
+    audio_never_needed: false,
+    phase: ExecutionPhase::Retained,
+};
+
+struct Effects<'a>(&'a crate::events::EventSender);
+
+impl EffectSink for Effects<'_> {
+    fn stage(&mut self, effect: Effect) {
+        self.0.send(Event::Effect(effect));
+    }
+}
+
+struct SaveRam {
+    auxiliary: Option<AuxiliarySave>,
+    seat: GgSeat,
+    worker: SaveWorker,
+    pending: bool,
+    retry_at: Option<Duration>,
+    failures: u64,
+}
+
+impl SaveRam {
+    fn new(seat: GgSeat, worker: SaveWorker) -> Self {
+        Self {
+            auxiliary: None,
+            seat,
+            worker,
+            pending: false,
+            retry_at: None,
+            failures: 0,
+        }
+    }
+
+    fn poll(
+        &mut self,
+        now: Duration,
+        session: &mut dyn RuntimeSession,
+        events: &crate::events::EventSender,
+    ) -> io::Result<()> {
+        if self.pending {
+            match self.worker.replies.try_recv() {
+                Ok(reply) => {
+                    self.pending = false;
+                    self.report(self.acknowledge(session, reply), now, events);
+                }
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Err(error) => return Err(io_worker::worker_gone(error)),
+            }
+        }
+        if self.retry_at.is_none_or(|retry| now >= retry) {
+            self.retry_at = None;
+            self.offer(session)?;
+        }
+        Ok(())
+    }
+
+    fn report(
+        &mut self,
+        result: io::Result<()>,
+        now: Duration,
+        events: &crate::events::EventSender,
+    ) {
+        if let Err(error) = result {
+            events.send(Event::SaveFailed(error));
+            self.retry_at =
+                Some(now.saturating_add(RETRY_DELAY * (1_u32 << self.failures.min(6)).min(60_u32)));
+            self.failures = self.failures.saturating_add(1);
+        } else {
+            self.failures = 0;
+        }
+    }
+
+    fn offer(&mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
+        let image = match self.auxiliary {
+            Some(AuxiliarySave::CdBram) => session.cd_bram_write(),
+            Some(AuxiliarySave::XbandGame) => session
+                .xband_game_write()
+                .map(|(id, bytes)| (id, bytes, false)),
+            None => session
+                .save_ram_write_at(self.seat)
+                .map(|(id, bytes)| (id, bytes, false)),
+        };
+        if let Some((id, bytes, backup)) = image {
+            if backup {
+                self.worker.write_bram((id, bytes), true)?;
+            } else {
+                self.worker.write((id, bytes))?;
+            }
+            self.pending = true;
+        }
+        Ok(())
+    }
+
+    fn acknowledge(
+        &self,
+        session: &mut dyn RuntimeSession,
+        (id, result): io_worker::Reply,
+    ) -> io::Result<()> {
+        let ack = if result.is_ok() {
+            WriteAck::Complete
+        } else {
+            WriteAck::Incomplete
+        };
+        match self.auxiliary {
+            Some(AuxiliarySave::CdBram) => session.acknowledge_cd_bram(id, ack),
+            Some(AuxiliarySave::XbandGame) => session.acknowledge_xband_game(id, ack),
+            None => session.acknowledge_save_ram_at(self.seat, id, ack),
+        }
+        if result.as_ref().is_err_and(io_worker::card_conflict) {
+            session.detach_save_card();
+            return Ok(());
+        }
+        result
+    }
+
+    fn wait_pending(&mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
+        if self.pending {
+            self.pending = false;
+            self.acknowledge(
+                session,
+                self.worker.replies.recv().map_err(io_worker::worker_gone)?,
+            )
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Write what is dirty now and wait for it.
+    fn commit(&mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
+        // A failed outstanding write leaves the dirty pages eligible for
+        // this attempt. Wait for it before forming the image.
+        let _ = self.wait_pending(session);
+        let result = self
+            .offer(session)
+            .and_then(|()| self.wait_pending(session));
+        if result.is_ok() {
+            self.failures = 0;
+            self.retry_at = None;
+        }
+        result
+    }
+
+    fn finish(mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
+        let result = self.commit(session);
+        result.and(self.worker.close())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        io_worker::replace_with,
+        tests::{Scratch, VirtualClock},
+    };
+    use std::{fs, io::Write};
+    use top_host_api::{CoreSession, Time};
+
+    struct SaveFixture {
+        core: top_test_pattern::TestPatternSession,
+        pending: bool,
+        id: u64,
+        acknowledgements: Vec<WriteAck>,
+    }
+
+    impl RuntimeSession for SaveFixture {
+        fn core(&mut self) -> &mut dyn CoreSession {
+            &mut self.core
+        }
+        fn cut(&self) -> Time {
+            Time::md(0)
+        }
+        fn ticks_per_second(&self) -> std::num::NonZeroU64 {
+            std::num::NonZeroU64::MIN
+        }
+        fn save_ram_write(&mut self) -> Option<io_worker::Image> {
+            self.pending.then_some((self.id, b"new image".to_vec()))
+        }
+        fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+            assert_eq!(id, self.id);
+            self.acknowledgements.push(ack);
+            self.pending = ack == WriteAck::Incomplete;
+            self.id += 1;
+        }
+    }
+
+    fn positional_bytes(core: &mut dyn CoreSession) -> Vec<u8> {
+        use top_host_api::{StateContext, StateError, StateSink};
+
+        #[derive(Default)]
+        struct Bytes(Vec<u8>);
+        impl StateSink for Bytes {
+            fn write(&mut self, data: &[u8]) -> Result<(), StateError> {
+                self.0.extend_from_slice(data);
+                Ok(())
+            }
+        }
+
+        let mut bytes = Bytes::default();
+        core.save_state(StateContext::SameInstance, &mut bytes)
+            .unwrap();
+        bytes.0
+    }
+
+    #[test]
+    fn session_digests_are_independent_of_vsync_feedback() {
+        let run = |sync: bool| {
+            let clock = VirtualClock::default();
+            let (commands, inbox) = mpsc::channel();
+            let (outbox, _events) = crate::events::channel();
+            let (video, mut frames) = crate::video::frames();
+            let (mut driver, _) = setup(
+                &clock,
+                Ok(None),
+                |initial| Ok(crate::tests::native(initial)),
+                Endpoints {
+                    input: None,
+                    inbox,
+                    outbox,
+                    video,
+                    status: Arc::default(),
+                    playback: PlaybackConfig::default(),
+                    meganet_server: None,
+                },
+                Box::<crate::NullAudioDevice>::default(),
+                AudioConfig::default(),
+            )
+            .unwrap();
+            let refresh = top_host_api::Ratio {
+                numerator: 60_000,
+                denominator: std::num::NonZeroU64::new(1_001).unwrap(),
+            };
+            commands
+                .send(Message::SetVsync(sync.then_some(refresh)))
+                .unwrap();
+            assert!(!driver.admit_commands());
+            driver.command(Command::Resume).unwrap();
+            (1..=12)
+                .map(|field| {
+                    driver.run(false);
+                    let (_, ticket) = frames.take_for_present().unwrap();
+                    if let Some(ticket) = ticket {
+                        clock.wait_until(Duration::from_nanos(field * 1_001_000_000_000 / 60_000));
+                        commands
+                            .send(Message::Presented(
+                                ticket,
+                                top_gfx::PresentFeedback::default(),
+                            ))
+                            .unwrap();
+                        assert!(!driver.admit_commands());
+                    } else {
+                        clock.wait_until(driver.status.deadline.unwrap());
+                    }
+                    (driver.status.cut, driver.status.digests.unwrap())
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(run(false), run(true));
+    }
+
+    #[test]
+    fn rewind_reanchors_and_replaces_the_audio_epoch() {
+        use sha1::{Digest, Sha1};
+
+        // Hold one pad button across the rewind. Re-latching it must be
+        // byte-neutral when the restored machine already has the same value.
+        let mut input = crate::input::ScriptedInput::default();
+        input.push(
+            0,
+            crate::input::ControlChange {
+                control: crate::input::Control::Key(0x04),
+                pressed: true,
+            },
+        );
+
+        let clock = VirtualClock::default();
+        let (_commands, inbox) = mpsc::channel();
+        let (outbox, events) = crate::events::channel();
+        let (video, mut frames) = crate::video::frames();
+        let (mut driver, _pause) = setup(
+            &clock,
+            Ok(None),
+            |initial| Ok(crate::tests::native(initial)),
+            Endpoints {
+                input: Some(crate::input::Input::new(
+                    input,
+                    crate::input::default_bindings(),
+                )),
+                inbox,
+                outbox,
+                video,
+                status: Arc::default(),
+                playback: PlaybackConfig::default(),
+                meganet_server: None,
+            },
+            Box::<crate::NullAudioDevice>::default(),
+            AudioConfig::default(),
+        )
+        .unwrap();
+
+        driver.command(Command::Resume).unwrap();
+        let run = |driver: &mut Driver<'_>| {
+            if let Some(due) = driver.status.deadline {
+                clock.wait_until(due);
+            }
+            driver.run(false);
+            driver
+                .session
+                .presenter_session()
+                .unwrap()
+                .digests()
+                .unwrap()
+        };
+        let expected: Vec<_> = (0..8)
+            .map(|_| {
+                let digest = run(&mut driver);
+                (digest, positional_bytes(driver.session.core()))
+            })
+            .collect();
+        assert_eq!(driver.status.rewind_fields, 8);
+        assert!(driver.status.audio.primed);
+        assert!(driver.status.audio.fill > 0);
+
+        clock.advance(Duration::from_secs(3));
+        driver.command(Command::RewindHold(true)).unwrap();
+        assert!(driver.status.rewinding);
+        assert_eq!(driver.status.audio.band, crate::AudioBand::Muted);
+        for field in (1..=6).rev() {
+            let now = clock.now();
+            driver.rewind_tick(now);
+            let due = driver.status.deadline.unwrap();
+            assert_eq!(due.checked_sub(now), Some(driver.field_period));
+            assert_eq!(driver.status.audio.fill, 0);
+            let Some(FramePacket::Software(frame)) = frames.take() else {
+                panic!("rewind picture was not published");
+            };
+            assert_eq!(frame.as_frame().field.unwrap().index, field);
+            clock.wait_until(due);
+        }
+        driver.command(Command::RewindHold(false)).unwrap();
+        assert!(!driver.status.rewinding);
+        assert!(!driver.status.paused);
+        // Compare the entire machine encoding at the cut, then its A/V
+        // digests as the original input is replayed.
+        assert_eq!(
+            Sha1::digest(positional_bytes(driver.session.core())),
+            Sha1::digest(&expected[1].1),
+        );
+        let anchor = clock.now();
+        assert_eq!(driver.status.rewind_fields, 2);
+        assert_eq!(driver.status.deadline, None);
+        assert_eq!(driver.status.audio.fill, 0);
+        assert!(!driver.status.audio.primed);
+        assert!(
+            events
+                .try_iter()
+                .any(|e| matches!(e, Event::Discontinuity(Discontinuity::Rewind)))
+        );
+
+        for (index, (digest, bytes)) in expected[2..].iter().enumerate() {
+            assert_eq!(run(&mut driver), *digest);
+            assert_eq!(positional_bytes(driver.session.core()), *bytes);
+            if index == 0 {
+                let due = driver.status.deadline.unwrap();
+                assert!(
+                    due > anchor && due.checked_sub(anchor).unwrap() < Duration::from_millis(17)
+                );
+                assert!(!driver.status.audio.primed);
+            }
+        }
+        assert!(driver.status.audio.primed);
+    }
+
+    #[test]
+    fn load_rewind_reset_pause_and_resume_clear_provider_gun_pulses() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Pulses(Arc<AtomicUsize>);
+        impl crate::input::InputProvider for Pulses {
+            fn poll(&mut self, _: u64, _: &mut dyn FnMut(crate::input::ControlChange)) {}
+            fn clear_gun_pulses(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let clock = VirtualClock::default();
+        let (_commands, inbox) = mpsc::channel();
+        let (outbox, _events) = crate::events::channel();
+        let (video, _frames) = crate::video::frames();
+        let (mut driver, _) = setup(
+            &clock,
+            Ok(None),
+            |initial| Ok(crate::tests::native(initial)),
+            Endpoints {
+                input: None,
+                inbox,
+                outbox,
+                video,
+                status: Arc::default(),
+                playback: PlaybackConfig::default(),
+                meganet_server: None,
+            },
+            Box::<crate::NullAudioDevice>::default(),
+            AudioConfig::default(),
+        )
+        .unwrap();
+        let clears = Arc::new(AtomicUsize::new(0));
+        driver.io.input = Some(crate::input::Input::new(Pulses(clears.clone()), vec![]));
+        driver.command(Command::RunField).unwrap();
+        let Reply::State(slot) = driver
+            .command(Command::Save {
+                label: "gun".into(),
+            })
+            .unwrap()
+        else {
+            panic!("missing slot");
+        };
+        driver.command(Command::RunField).unwrap();
+        driver.command(Command::Load(slot)).unwrap();
+        assert_eq!(clears.load(Ordering::SeqCst), 1);
+        driver.command(Command::RunField).unwrap();
+        driver.command(Command::RunField).unwrap();
+        driver.command(Command::Rewind { fields: 1 }).unwrap();
+        assert_eq!(clears.load(Ordering::SeqCst), 2);
+        driver
+            .command(Command::Input(HostEvent {
+                at: None,
+                kind: HostEventKind::Reset(top_host_api::ResetKind::Soft),
+            }))
+            .unwrap();
+        assert_eq!(clears.load(Ordering::SeqCst), 3);
+        driver.command(Command::Resume).unwrap();
+        assert_eq!(clears.load(Ordering::SeqCst), 4);
+        driver.command(Command::Pause).unwrap();
+        assert_eq!(clears.load(Ordering::SeqCst), 5);
+        driver.command(Command::Resume).unwrap();
+        assert_eq!(clears.load(Ordering::SeqCst), 6);
+    }
+
+    #[test]
+    fn rewind_history_clears_on_load_reset_and_integrity_changes() {
+        let clock = VirtualClock::default();
+        let (_commands, inbox) = mpsc::channel();
+        let (outbox, _events) = crate::events::channel();
+        let (video, _frames) = crate::video::frames();
+        let (mut driver, _) = setup(
+            &clock,
+            Ok(None),
+            |initial| Ok(crate::tests::native(initial)),
+            Endpoints {
+                input: None,
+                inbox,
+                outbox,
+                video,
+                status: Arc::default(),
+                playback: PlaybackConfig::default(),
+                meganet_server: None,
+            },
+            Box::<crate::NullAudioDevice>::default(),
+            AudioConfig::default(),
+        )
+        .unwrap();
+        driver.command(Command::RunField).unwrap();
+        let Reply::State(slot) = driver
+            .command(Command::Save {
+                label: "first".into(),
+            })
+            .unwrap()
+        else {
+            panic!("slot save did not return bytes")
+        };
+        driver.command(Command::RunField).unwrap();
+        assert_eq!(driver.status.rewind_fields, 2);
+        driver.command(Command::Load(slot)).unwrap();
+        assert_eq!(driver.status.rewind_fields, 0);
+
+        driver.command(Command::RunField).unwrap();
+        assert_eq!(driver.status.rewind_fields, 1);
+        driver
+            .command(Command::Input(top_host_api::HostEvent {
+                at: None,
+                kind: top_host_api::HostEventKind::Reset(top_host_api::ResetKind::Soft),
+            }))
+            .unwrap();
+        assert_eq!(driver.status.rewind_fields, 0);
+        driver.command(Command::RunField).unwrap();
+        assert_eq!(driver.status.rewind_fields, 0);
+        driver.command(Command::RunField).unwrap();
+        assert_eq!(driver.status.rewind_fields, 1);
+
+        driver.command(Command::SetIntegrityMode(true)).unwrap();
+        assert_eq!(driver.status.rewind_fields, 0);
+        for request in [Command::RewindHold(true), Command::Rewind { fields: 1 }] {
+            assert!(matches!(
+                driver.command(request),
+                Err(CommandError::State(StateError::Refused))
+            ));
+        }
+        driver.command(Command::FastForward(true)).unwrap();
+        assert_eq!(
+            driver.status.fast_forward,
+            Some(crate::FastForwardSpeed::Unlimited)
+        );
+        driver.command(Command::SetIntegrityMode(false)).unwrap();
+        assert_eq!(driver.status.rewind_fields, 0);
+        driver.command(Command::RunField).unwrap();
+        assert_eq!(driver.status.rewind_fields, 1);
+    }
+
+    #[test]
+    fn entering_rewind_immediately_publishes_a_pending_save_failure() {
+        let scratch = Scratch::new();
+        let save = SaveWorker::start_with(scratch.0.join("save.srm"), |_, _| {
+            Err(io::Error::other("injected write failure"))
+        })
+        .unwrap();
+        let clock = VirtualClock::default();
+        let (commands, inbox) = mpsc::channel();
+        let (outbox, events) = crate::events::channel();
+        let (video, _frames) = crate::video::frames();
+        let status = Arc::default();
+        let (mut driver, _pause) = setup(
+            &clock,
+            Ok(Some(save)),
+            |initial| Ok(crate::tests::native(initial)),
+            Endpoints {
+                input: None,
+                inbox,
+                outbox,
+                video,
+                status: Arc::clone(&status),
+                playback: PlaybackConfig::default(),
+                meganet_server: None,
+            },
+            Box::<crate::NullAudioDevice>::default(),
+            AudioConfig::default(),
+        )
+        .unwrap();
+
+        driver.command(Command::RunField).unwrap();
+        driver.poll_save(clock.now()).unwrap();
+        assert!(driver.saves[0].pending);
+        assert_eq!(status.lock().unwrap().save_failures, 0);
+
+        commands
+            .send(Message::Command(0, Command::RewindHold(true)))
+            .unwrap();
+        assert!(!driver.admit_commands());
+        let snapshot = *status.lock().unwrap();
+        assert!(snapshot.rewinding);
+        assert_eq!(snapshot.save_failures, 1);
+        assert!(
+            std::iter::from_fn(|| events.try_recv().ok())
+                .any(|event| matches!(event, Event::SaveFailed(_)))
+        );
+        driver.close_saves(false).unwrap();
+    }
+
+    #[test]
+    fn consecutive_failures_back_off_to_one_minute_then_success_resets_the_delay() {
+        let scratch = Scratch::new();
+        let mut attempt = 0;
+        let (worker, _) = SaveWorker::start_with(scratch.0.join("save.srm"), move |_, _| {
+            attempt += 1;
+            if attempt == 9 {
+                Ok(())
+            } else {
+                Err(io::Error::other("injected"))
+            }
+        })
+        .unwrap();
+        let clock = VirtualClock::default();
+        let mut session = SaveFixture {
+            core: top_test_pattern::TestPatternSession::new(),
+            pending: true,
+            id: 0,
+            acknowledgements: Vec::new(),
+        };
+        let (events, _inbox) = crate::events::channel();
+        let mut save = SaveRam::new(GgSeat::A, worker);
+        for delay in [1, 2, 4, 8, 16, 32, 60, 60, 0, 1] {
+            save.poll(clock.now(), &mut session, &events).unwrap();
+            assert!(save.pending);
+            while save.pending {
+                thread::park();
+                save.poll(clock.now(), &mut session, &events).unwrap();
+            }
+            if delay == 0 {
+                assert_eq!(save.failures, 0);
+                assert_eq!(save.retry_at, None);
+                session.pending = true;
+            } else {
+                let delay = Duration::from_secs(delay);
+                assert_eq!(save.retry_at, Some(clock.now() + delay));
+                clock.advance(delay);
+            }
+        }
+        save.worker.close().unwrap();
+    }
+
+    #[test]
+    fn failed_partial_file_write_preserves_old_file_and_retries_on_virtual_deadline() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("save.srm");
+        fs::write(&path, b"old image").unwrap();
+        let mut first = true;
+        let (worker, initial) = SaveWorker::start_with(path.clone(), move |path, data| {
+            replace_with(path, |file| {
+                if std::mem::take(&mut first) {
+                    file.write_all(&data[..3])?;
+                    return Err(io::Error::other("injected partial write"));
+                }
+                file.write_all(data)
+            })
+        })
+        .unwrap();
+        assert_eq!(initial.as_deref(), Some(b"old image".as_slice()));
+
+        let clock = VirtualClock::default();
+        let mut session = SaveFixture {
+            core: top_test_pattern::TestPatternSession::new(),
+            pending: true,
+            id: 0,
+            acknowledgements: Vec::new(),
+        };
+        let (events, inbox) = crate::events::channel();
+        let mut save = SaveRam::new(GgSeat::A, worker);
+        save.poll(clock.now(), &mut session, &events).unwrap();
+        while save.pending {
+            thread::park();
+            save.poll(clock.now(), &mut session, &events).unwrap();
+        }
+        assert!(matches!(inbox.try_recv(), Ok(Event::SaveFailed(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"old image");
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+        assert_eq!(session.acknowledgements, [WriteAck::Incomplete]);
+        assert_eq!(save.failures, 1);
+
+        clock.advance(RETRY_DELAY.saturating_sub(Duration::from_nanos(1)));
+        save.poll(clock.now(), &mut session, &events).unwrap();
+        assert!(!save.pending);
+        clock.advance(Duration::from_nanos(1));
+        save.poll(clock.now(), &mut session, &events).unwrap();
+        assert!(save.pending);
+        while save.pending {
+            thread::park();
+            save.poll(clock.now(), &mut session, &events).unwrap();
+        }
+        assert_eq!(save.failures, 0);
+        save.worker.close().unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"new image");
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+        assert_eq!(
+            session.acknowledgements,
+            [WriteAck::Incomplete, WriteAck::Complete]
+        );
+    }
+}
+
+#[cfg(test)]
+mod pause_tests;

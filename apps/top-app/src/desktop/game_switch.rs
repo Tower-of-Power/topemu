@@ -1,0 +1,553 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{collections::HashMap, io, path::Path, sync::mpsc, time::Duration};
+use top_content::Source;
+use top_platform_sdl::SdlAudio;
+use top_runtime::{
+    Command, RuntimeOptions,
+    input::{self, Input},
+};
+use top_ui::{
+    debugger::{Debugger, View},
+    game_list::GameId,
+    shell::SlotNumber,
+};
+
+use super::{CartridgeChoice, Desktop, Dialog, Running, performance, playback, say, slots};
+use crate::{
+    launch,
+    load_error::{self, Problem},
+};
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// Say why a file did not start, in a dialog that waits for the player.
+    fn refuse(&mut self, source: &Source, key: Option<String>, problem: Problem) {
+        self.load_trace.finish("refused");
+        let name = source.title();
+        say(&format!(
+            "{}: {} ({})",
+            source.path.display(),
+            problem.summary,
+            problem.detail
+        ));
+        let action = if problem.choose_board {
+            key.map(|key| (key, source.title(), CartridgeChoice::Board))
+        } else {
+            None
+        };
+        self.dialog = Some(Dialog {
+            title: format!("\u{201c}{name}\u{201d} did not start"),
+            lines: vec![problem.summary],
+            detail: Some(problem.detail),
+            cartridge_action: action,
+        });
+    }
+
+    pub(super) fn stage(&self, source: &Source) -> Result<launch::Staged, launch::Refusal> {
+        let fallback = self
+            .game
+            .as_ref()
+            .filter(|game| game.files.notice.is_some())
+            .map(|game| (game.key.as_str(), &game.files));
+        launch::stage_game_traced(
+            &self.config.settings,
+            &self.folders,
+            source,
+            fallback,
+            &self.load_trace,
+        )
+    }
+
+    /// Start a file. A file this build does not run, a cartridge the
+    /// loader refuses, or a running game whose save cannot be written
+    /// leaves the running game running and untouched, and explains itself
+    /// in a dialog (Q93). Everything that can refuse the file is checked
+    /// first. The running game then pauses and writes its save, so a
+    /// failed write keeps it. It stops only once its replacement has
+    /// started.
+    #[cfg(test)]
+    pub(super) fn open(&mut self, rom: &Path) -> io::Result<()> {
+        self.open_source(&Source::file(rom))
+    }
+
+    pub(super) fn open_source(&mut self, source: &Source) -> io::Result<()> {
+        self.begin_launch();
+        self.load_trace = crate::load_trace::Trace::start();
+        let staged = self.stage(source);
+        self.finish_open(staged)
+    }
+
+    pub(super) fn finish_open(
+        &mut self,
+        staged: Result<launch::Staged, launch::Refusal>,
+    ) -> io::Result<()> {
+        let naming = self.load_trace.step("preference_naming");
+        if let Err(error) = self.folders.name_preferences(&mut self.config) {
+            self.report(error);
+        }
+        drop(naming);
+        let staged = match staged {
+            Ok(staged) => staged,
+            Err(refusal) => {
+                self.refused(refusal);
+                return Ok(());
+            }
+        };
+        self.cartridge_page = None;
+        self.known.insert(staged.key.clone(), staged.source.clone());
+        if staged.xband().is_some() {
+            return self.switch(staged, None, None);
+        }
+        if staged.is_xband() {
+            self.open_xband_picker(staged.source, &staged.key, None);
+            return Ok(());
+        }
+        self.start_mdplus_pairing(staged)
+    }
+
+    pub(super) fn link_cartridges(
+        &mut self,
+        a: &launch::GgInsert,
+        b: Option<&Source>,
+    ) -> io::Result<()> {
+        self.begin_launch();
+        self.load_trace = crate::load_trace::Trace::start();
+        match launch::stage_gg_pair(&self.config.settings, &self.folders, a, b) {
+            Ok(mut staged) => {
+                staged.trace = self.load_trace.clone();
+                if let Err(error) = self.folders.name_preferences(&mut self.config) {
+                    self.report(error);
+                }
+                self.known.insert(staged.key.clone(), staged.source.clone());
+                self.switch(staged, None, None)
+            }
+            Err(refusal) => {
+                self.refused(refusal);
+                Ok(())
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // Keep hold, runtime startup and publication transactional.
+    pub(super) fn switch(
+        &mut self,
+        mut staged: launch::Staged,
+        mut attachment: Option<super::disc::Attachment>,
+        mut notice: Option<String>,
+    ) -> io::Result<()> {
+        self.loading = None;
+        let resume = match self.hold() {
+            Ok(resume) => resume,
+            Err(error) => {
+                let save = self.game.as_ref().map(|game| game.files.save.clone());
+                self.refuse(
+                    &staged.source,
+                    None,
+                    load_error::save_kept(&error, save.as_deref().unwrap_or(Path::new(""))),
+                );
+                return Ok(());
+            }
+        };
+        // spawn reads the flushed save, even on a same-cartridge restart.
+        let diagnostic_run = crate::diagnostic_log::Run::new();
+        let (core, audio) = loop {
+            let (options, audio) = self.start_options(&staged);
+            let startup_span = staged.trace.step("runtime_startup");
+            let result = if let Some(cd) = &attachment {
+                staged.spawn_with_media(self.clock.clone(), options, Some(cd.media.clone()))
+            } else {
+                staged.spawn(self.clock.clone(), options)
+            };
+            drop(startup_span);
+            // Keep the previous session held until the replacement accepts
+            // all launch commands, including Resume.
+            let result = result.and_then(|mut core| {
+                if self.shell.library.view.performance {
+                    core.send(Command::Performance(true))
+                        .map_err(|e| staged.refusal(&e))?;
+                }
+                core.send(Command::Resume).map_err(|e| staged.refusal(&e))?;
+                Ok(core)
+            });
+            match result {
+                Ok(core) => break (core, audio),
+                Err(refusal) => {
+                    if let Some(cd) = attachment.take() {
+                        let message = format!("{}: {}", cd.cue.display(), refusal.problem.detail);
+                        self.disc_error(&staged, &message);
+                        if !cd.explicit {
+                            notice = Some(message);
+                            continue;
+                        }
+                        self.release(resume);
+                        self.disc_refusal(&staged, message);
+                    } else {
+                        self.release(resume);
+                        self.refused(refusal);
+                    }
+                    return Ok(());
+                }
+            }
+        };
+        self.input.set_gun(None);
+        // The held game has nothing left to write, so this cannot lose
+        // progress; an error here is its thread failing, and the new game
+        // starts regardless.
+        let close_span = staged.trace.step("close_previous_runtime_and_stream");
+        let closed = self.close();
+        drop(close_span);
+        if let Some(message) = staged.files.notice.clone() {
+            self.dialog = Some(Dialog::plain("Game data", vec![message]));
+        }
+        self.launch_id += 1;
+        let diagnostic_media =
+            staged.diagnostic_media(attachment.as_ref().map(|cd| cd.media.as_ref()));
+        let diagnostic_sha1 = (self.config.settings.save_diagnostic_logs
+            && !diagnostic_media.is_disc_boot)
+            .then(|| staged.rom_sha1());
+        let (cd, mdplus, xband) = self.mounted_media(attachment, core.media, &staged);
+        let running = Running {
+            diagnostic_run,
+            diagnostic_media,
+            diagnostic_sha1,
+            no_disc: staged.no_disc().is_some()
+                || staged.ngcd_titles().is_some_and(<[String]>::is_empty),
+            ngcd: staged.ngcd_titles().is_some(),
+            guest_rom: super::guest::rom(&staged),
+            mdplus,
+            xband,
+            linked: staged.is_linked(),
+            enhanced_psg: staged.enhanced_psg(),
+            family: staged.family,
+            sc_capture: false,
+            cd,
+            palette_notice_seen: false,
+            last_port_two_device: None,
+            id: GameId(self.launch_id),
+            patched: staged.take_patch_bytes(),
+            title: staged.patch_title.unwrap_or_else(|| staged.source.title()),
+            source: staged.source,
+            key: staged.key,
+            files: staged.files,
+            core,
+            audio_owner: audio,
+            load_trace: staged.trace.clone(),
+            load_wait: staged.trace.step("first_frame_wait"),
+            slots: std::array::from_fn(|_| None),
+            pending: HashMap::new(),
+            stop: None,
+            view: View::default(),
+            fired_hacks: 0,
+            reader: None,
+            request: None,
+            palette_capture: false,
+            event_feed: None,
+            refresh: true,
+            display_rate: None,
+            board: staged.board,
+            playback: playback::Buttons::default(),
+        };
+        self.install_game(running, staged.svp_cartridge_boot);
+        if let Some(reason) = notice {
+            self.notify(format!("CD not attached. {reason}"), 9.);
+        }
+        closed
+    }
+
+    fn mounted_media(
+        &mut self,
+        attachment: Option<super::disc::Attachment>,
+        identity: Option<top_session::MountedMedia>,
+        staged: &launch::Staged,
+    ) -> (
+        Option<super::disc::Mounted>,
+        Option<super::mdplus::Mounted>,
+        Option<launch::xband::Mounted>,
+    ) {
+        let xband = staged.xband().cloned();
+        if let Some(pair) = &xband {
+            self.remember_xband(&staged.key, &staged.source, &pair.game);
+        }
+        let cd = attachment.zip(identity).map(|(cd, identity)| {
+            let mounted = super::disc::Mounted::new(&cd, identity, &staged.key);
+            self.disc_reports
+                .insert(staged.source.clone(), mounted.badge());
+            mounted
+        });
+        let cd = cd.or_else(|| {
+            staged.mega_cd().map(|media| super::disc::Mounted {
+                reading: top_ui::shell::DiscReading {
+                    ngcd: false,
+                    tray: None,
+                    titles: media.disc_titles().to_vec(),
+                    short: media.short_status(),
+                    detail: media.status(),
+                },
+                slot_dir: String::new(),
+                warnings: false,
+            })
+        });
+        let cd = cd.or_else(|| {
+            staged.ngcd_titles().map(|titles| super::disc::Mounted {
+                reading: top_ui::shell::DiscReading {
+                    ngcd: true,
+                    tray: None,
+                    titles: titles.to_vec(),
+                    short: staged.board.short.clone(),
+                    detail: staged.board.full.clone(),
+                },
+                slot_dir: String::new(),
+                warnings: false,
+            })
+        });
+        self.publish_launch(staged, cd.is_some());
+        let mdplus = staged
+            .mdplus
+            .as_ref()
+            .map(|(media, firmware)| super::mdplus::Mounted::new(media, *firmware))
+            .or_else(|| {
+                staged
+                    .mdplus_off
+                    .as_deref()
+                    .map(super::mdplus::Mounted::off)
+            });
+        (cd, mdplus, xband)
+    }
+
+    fn publish_launch(&mut self, staged: &launch::Staged, has_disc: bool) {
+        if !has_disc && let Some(md) = staged.md() {
+            self.debugger
+                .symbol_diagnostics
+                .clone_from(&md.symbols.diagnostics);
+        }
+        self.publish_library();
+    }
+
+    fn start_options(&mut self, staged: &launch::Staged) -> (RuntimeOptions, Option<SdlAudio>) {
+        let _options = staged.trace.step("input_and_runtime_options");
+        let mut audio_config = self.audio_config;
+        audio_config.output = self.config.settings.master_volume;
+        let layout = super::controls::input_layout(staged.family);
+        let mut input = Input::for_layout(
+            self.input.clone(),
+            crate::library::launch_bindings(
+                self.binding_layer(layout, Some(&staged.key)),
+                staged.is_linked(),
+            ),
+            layout,
+        );
+        input.set_profiles(super::input_profiles::bindings(
+            &self.config.settings,
+            &staged.key,
+        ));
+        input.set_discrete_board(matches!(
+            staged.family,
+            top_content::Family::Sc3000 | top_content::Family::Sg1000
+        ));
+        if staged.family == top_content::Family::Sc3000 {
+            input = input.with_sc_keyboard(Vec::new());
+        }
+        if staged.is_linked() {
+            input = input.with_linked_game_gears();
+        }
+        if staged.is_pbc() {
+            input = input.with_power_base_converter();
+        }
+        let mut options = RuntimeOptions {
+            input: Some(input),
+            audio: audio_config,
+            playback: playback::config(&self.config.settings),
+            meganet_server: self
+                .config
+                .settings
+                .options
+                .get(top_runtime::meganet::SERVER_OPTION)
+                .cloned(),
+            frame_wake: self.frame_wake.clone(),
+            ..RuntimeOptions::default()
+        };
+        if self.audio_output.is_none() {
+            let _open = staged.trace.step("audio_device_open");
+            match self.audio.clone().and_then(|audio| {
+                top_platform_sdl::SdlAudioOutput::open(audio).map_err(|error| error.to_string())
+            }) {
+                Ok(output) => self.audio_output = Some(output),
+                Err(error) => self.report(format!("Audio device unavailable: {error}")),
+            }
+        }
+        let stream_span = staged.trace.step("audio_stream_setup_on_retained_device");
+        let audio = match self
+            .audio_output
+            .as_ref()
+            .map(top_platform_sdl::SdlAudioOutput::stream)
+        {
+            Some(Ok((owner, device))) => {
+                options.audio_device = Box::new(device);
+                Some(owner)
+            }
+            Some(Err(error)) => {
+                self.audio_output = None;
+                self.report(format!("Audio stream unavailable: {error}"));
+                None
+            }
+            None => None,
+        };
+        drop(stream_span);
+        (options, audio)
+    }
+
+    fn install_game(&mut self, mut running: Running, svp_cartridge_boot: bool) {
+        self.presenter.load_trace = running.load_trace.clone();
+        let slots_span = running.load_trace.step("savestate_slots");
+        for number in 1..=10 {
+            let slot = SlotNumber::new(number).expect("ten slots");
+            match slots::Slot::read(&running.slot_path(slot)) {
+                Ok(image) => running.slots[slot.index()] = image,
+                Err(error) => self.report(error),
+            }
+        }
+        drop(slots_span);
+        if self.shell.library.view.performance {
+            self.performance = Some(performance::History::default());
+        }
+        self.game = Some(running);
+        if self.config.settings.save_diagnostic_logs {
+            self.enable_diagnostic_log();
+            self.load_report_logs();
+            self.publish_library();
+        }
+        if svp_cartridge_boot {
+            self.notify(
+                "SVP internal ROM missing. Running without it. Choose the ROM in Settings → BIOS to use it at the next start.".into(),
+                6.,
+            );
+        }
+        self.refresh_shader();
+    }
+
+    /// Pause the running game and write its save, so stopping it later
+    /// loses nothing. Returns whether to resume it if the new file does
+    /// not start: whether it was running once the commands already sent
+    /// to it, such as the player's Pause, Resume or frame step, took
+    /// effect. A failed write leaves it as it was.
+    fn hold(&mut self) -> io::Result<bool> {
+        let _hold = self.load_trace.step("hold_and_flush_previous");
+        let Some(game) = &mut self.game else {
+            return Ok(false);
+        };
+        let reply = game.core.runtime.hold()?;
+        // The core may wait for room in the event queue before it reaches
+        // the hold, so keep draining while waiting.
+        let mut events = Vec::new();
+        let result = loop {
+            match reply.recv_timeout(Duration::from_millis(2)) {
+                Ok(result) => break result,
+                Err(mpsc::RecvTimeoutError::Timeout) => game.core.drain(&mut events),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "core thread disconnected",
+                    ));
+                }
+            }
+        };
+        // Replies to what the player asked before the hold, such as a slot
+        // save, belong to this game: take them while it still runs here.
+        game.core.drain(&mut events);
+        for event in events {
+            self.event(event);
+        }
+        result
+    }
+
+    /// Let a held game run again when it was running before.
+    fn release(&mut self, resume: bool) {
+        if resume
+            && let Some(game) = &mut self.game
+            && let Err(error) = game.core.send(Command::Resume)
+        {
+            self.report(error);
+        }
+    }
+
+    pub(super) fn refused(&mut self, mut refusal: launch::Refusal) {
+        self.load_trace.finish("refused");
+        if let Some(choice) = refusal.disc_choice.take() {
+            self.disc_prompt = Some((*refusal.source, *choice, refusal.problem));
+            return;
+        }
+        let bios = refusal.problem.firmware;
+        if let Some(key) = &refusal.key {
+            self.known
+                .insert(key.clone(), refusal.source.as_ref().clone());
+        }
+        self.cartridge_page = None;
+        let action = refusal
+            .key
+            .as_ref()
+            .filter(|_| refusal.choose_system)
+            .map(|key| (key.clone(), refusal.source.title(), CartridgeChoice::System));
+        self.refuse(&refusal.source, refusal.key, refusal.problem);
+        if bios && let Some(dialog) = &mut self.dialog {
+            dialog.cartridge_action = Some((String::new(), String::new(), CartridgeChoice::Bios));
+        }
+        if let Some(action) = action
+            && let Some(dialog) = &mut self.dialog
+        {
+            dialog.cartridge_action = Some(action);
+        }
+    }
+    pub(super) fn close(&mut self) -> io::Result<()> {
+        self.input.release_sc_capture();
+        if self.loading.is_some()
+            || self.import.is_some()
+            || self.mdplus_import.is_some()
+            || self.mdplus_prompt.is_some()
+        {
+            self.load_trace.finish("closed");
+        }
+        if let Some(game) = &mut self.game {
+            game.load_trace.finish("closed");
+        }
+        self.loading = None;
+        self.disc_prompt = None;
+        self.import = None;
+        self.mdplus_failure = None;
+        self.mdplus_prompt = None;
+        self.mdplus_import = None;
+        self.hack_browser = None;
+        self.stop_recording();
+        self.performance = None;
+        self.show_debugger = false;
+        self.vdp_viewers.close_all();
+        self.events = top_ui::events::Viewer::default();
+        self.debugger = Debugger::default();
+        self.presenter.picture = None;
+        self.presenter.mars_view = top_host_api::S32xView::default();
+        self.presenter.gg_view = top_ui::shell::GgView::SideBySide;
+        self.link_prompt = None;
+        self.link_picker = None;
+        self.xband_prompt = None;
+        self.xband_file_picker = None;
+        self.game.take().map_or(Ok(()), |mut game| {
+            let closed = if let Some(log) = game.core.diagnostic_log.take() {
+                let (mut status, closed) = game.core.runtime.shutdown_with_status();
+                status.dropped_frames = game.core.frames.dropped();
+                let outcome = if let Err(error) = &closed {
+                    log.detail(format_args!("Runtime shutdown failed: {error}"));
+                    "runtime stopped with an error"
+                } else {
+                    "closed"
+                };
+                if let Err(error) = game.diagnostic_run.finish(&status, outcome) {
+                    self.report(format!("Could not finish the diagnostic log: {error}"));
+                }
+                closed
+            } else {
+                game.core.runtime.shutdown()
+            };
+            self.library_data.check_saves();
+            self.invalidate_library_details();
+            closed
+        })
+    }
+}

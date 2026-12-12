@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Authored cartridge and firmware exercise the complete layer presentation path.
+use top_host_api::{
+    CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, S32xView, VideoOut,
+};
+
+#[path = "support/mars_cartridge.rs"]
+mod fixture;
+
+struct Discard;
+impl top_host_api::AudioSink for Discard {
+    fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
+}
+impl top_host_api::EffectSink for Discard {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+#[test]
+fn fast_cartridge_rom_binds_states_and_movies() {
+    use top_host_api::{EnhancementClass, StateContext, StateError, StateSource};
+    use top_session::X32_FAST_CARTRIDGE_ROM_KEY as KEY;
+
+    let open = |fast| {
+        let mut settings = top_session::MdSettings::default();
+        settings.add_s32x_hacks();
+        settings
+            .select(KEY, if fast { "on" } else { "off" })
+            .unwrap();
+        settings
+            .load_s32x(
+                &fixture::cartridge(),
+                top_session::Format::Raw,
+                Box::default(),
+                fixture::firmware(),
+                core::num::NonZeroU64::MIN,
+                None,
+            )
+            .unwrap()
+    };
+    let mut normal = open(false);
+    let mut enhanced = open(true);
+    assert_eq!(
+        top_session::fired_video_hack_titles(enhanced.reported_adapter_hacks())
+            .map(|(key, _)| key)
+            .collect::<Vec<_>>(),
+        [KEY]
+    );
+    assert!(enhanced.integrity().hacks.iter().any(|key| key == KEY));
+    assert!(
+        enhanced
+            .integrity()
+            .enhancements
+            .contains(&EnhancementClass::MachineAltering)
+    );
+    assert!(!normal.integrity().hacks.iter().any(|key| key == KEY));
+    for fast in [true, false] {
+        let (from, to) = if fast {
+            (&mut enhanced, &mut normal)
+        } else {
+            (&mut normal, &mut enhanced)
+        };
+        from.begin_port_movie().unwrap();
+        let movie = from.finish_port_movie().unwrap();
+        movie.restore_start(from).unwrap();
+        let before = to.state_hash().unwrap();
+        assert_eq!(movie.restore_start(to), Err(StateError::Incompatible));
+        assert_eq!(to.state_hash().unwrap(), before);
+    }
+
+    let advance = |session: &mut top_session::NativeSession<top_core::S32x>| {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Discard,
+            effects: &mut Discard,
+        };
+        assert!(matches!(
+            session.run_frame(
+                RunControl {
+                    video: true,
+                    audio: false,
+                    audio_never_needed: false,
+                    phase: ExecutionPhase::Retained,
+                },
+                &mut out
+            ),
+            RunOutcome::FrameDone
+        ));
+    };
+    advance(&mut enhanced);
+    let file = enhanced.save_slot("fast cartridge").unwrap();
+    assert_eq!(
+        normal.load_state(StateContext::File, StateSource::Bytes(&file)),
+        Err(StateError::Incompatible)
+    );
+    let mut restored = open(true);
+    restored.load_slot(&file).unwrap();
+    advance(&mut enhanced);
+    advance(&mut restored);
+    assert_eq!(
+        enhanced.state_hash().unwrap(),
+        restored.state_hash().unwrap()
+    );
+}
+
+#[test]
+fn fast_cartridge_rom_refuses_exact() {
+    use top_core::{HackId, Inspect, RenderError, Silent, TableKind, Time};
+    let mut exact = top_core::System::<top_core::S32x>::load_cartridge(
+        top_core::Board::EARLY_NTSC,
+        top_session::Image::load(&fixture::cartridge(), top_session::Format::Raw).unwrap(),
+        Box::default(),
+        top_core::MdOptions {
+            video_hacks: Some(
+                top_core::MdOptions::DEFAULT_HACKS.with(HackId::X32FastCartridgeRom, true),
+            ),
+            ..top_core::MdOptions::default()
+        },
+        fixture::firmware(),
+        core::num::NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut recovery = exact.slot();
+    assert!(matches!(
+        exact.run_until(&mut Inspect::trace(Silent, TableKind::Exact), Time::md(100), &mut recovery),
+        top_core::RunOutcome::DeviceStopped { cut, errors, .. }
+            if cut == Time::md(0) && errors.iter().any(|(_, error)|
+                matches!(error, RenderError::DisabledHacks(bits) if bits.used(HackId::X32FastCartridgeRom)))
+    ));
+}
+
+#[test]
+fn isolated_mars_pixels_survive_through_bits_and_side_by_side() {
+    for (view, priority) in [
+        S32xView::Mars,
+        S32xView::SideBySide,
+        S32xView::SideBySideComposite,
+    ]
+    .into_iter()
+    .flat_map(|view| [false, true].map(|priority| (view, priority)))
+    {
+        let mut session = top_session::MdSettings::default()
+            .load_s32x(
+                &if priority {
+                    fixture::cartridge()
+                } else {
+                    fixture::cartridge_with_priority(false)
+                },
+                top_session::Format::Raw,
+                Box::default(),
+                fixture::firmware(),
+                core::num::NonZeroU64::MIN,
+                None,
+            )
+            .unwrap();
+        session.set_video_view(view);
+        for _ in 0..2 {
+            let mut out = FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut Discard,
+                effects: &mut Discard,
+            };
+            assert!(matches!(
+                session.run_frame(
+                    RunControl {
+                        video: true,
+                        audio: false,
+                        audio_never_needed: false,
+                        phase: ExecutionPhase::Retained,
+                    },
+                    &mut out,
+                ),
+                RunOutcome::FrameDone
+            ));
+            let VideoOut::Software(frame) = out.video else {
+                panic!("expected a software frame");
+            };
+            let pane_width = frame.width as usize / view.panes();
+            let pane = usize::from(view.panes() >= 2);
+            let pixels = frame
+                .pixels
+                .chunks_exact(frame.pitch as usize)
+                .flat_map(|row| {
+                    row[pane * pane_width * 4..(pane + 1) * pane_width * 4]
+                        .chunks_exact(4)
+                        .map(|p| u32::from_ne_bytes(p.try_into().unwrap()))
+                });
+            let pixels: Vec<_> = pixels.collect();
+            assert!(pixels.contains(&0x00ff_0000), "opaque red in {view:?}");
+            assert!(pixels.contains(&0x0000_ff00), "through green in {view:?}");
+            if view == S32xView::SideBySideComposite {
+                let composite: Vec<_> = frame
+                    .pixels
+                    .chunks_exact(frame.pitch as usize)
+                    .flat_map(|row| row[2 * pane_width * 4..].chunks_exact(4))
+                    .map(|p| u32::from_ne_bytes(p.try_into().unwrap()))
+                    .collect();
+                // The unchanged mux selects opposite bit states as PRI changes.
+                let (selected, hidden) = if priority {
+                    (0x00ff_0000, 0x0000_ff00)
+                } else {
+                    (0x0000_ff00, 0x00ff_0000)
+                };
+                assert!(composite.contains(&selected));
+                assert!(!composite.contains(&hidden));
+            }
+        }
+    }
+}

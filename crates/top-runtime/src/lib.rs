@@ -1,0 +1,750 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native core-thread runtime with timer and vsync pacing and a software-frame mailbox.
+mod audio;
+mod clock;
+pub mod config;
+pub mod content;
+mod driver;
+mod events;
+pub use top_content::firmware;
+mod bram_backup;
+pub mod input;
+mod io_worker;
+#[cfg(target_os = "macos")]
+mod macos_activity;
+pub mod mdcd;
+pub mod meganet;
+pub mod megasd;
+mod observe;
+mod pacing;
+pub mod performance;
+mod rewind_worker;
+mod session;
+pub mod thread_priority;
+mod video;
+
+pub use audio::{
+    AudioBand, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput, AudioStatus,
+    MasterVolume, NullAudioDevice, StereoFrame,
+};
+pub use clock::{Clock, MonotonicClock};
+pub use events::EventReceiver;
+pub use io_worker::{atomic_replace, save_error_path};
+pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
+pub use observe::{PacketIdentity, SharedObservation};
+pub use pacing::vsync_interval;
+pub use session::{LinkedGgSession, RuntimeSession};
+pub use top_session::{
+    NGCD_PROTECTION_OPTION_KEY, NGCD_SPEED_OPTION_KEY, NgcdFirmwareClass, NgcdReplayIdentity,
+    NgcdSession, ResolvedNgcdSettings, ngcd_card_filename,
+};
+pub use video::FrameReceiver;
+
+use std::{
+    io,
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+use top_host_api::{
+    DebugError, Effect, EventError, HostEvent, Level, Rule, RuleId, StateError, StepUnit,
+    StopReason, Time,
+};
+use top_session::{GuardError, PauseHandle};
+
+#[derive(Debug)]
+pub enum Command {
+    NativeCapture,
+    Palette(top_session::PaletteEdit),
+    CapturePalettePixels(bool),
+    CaptureEvents(Option<u64>),
+    Performance(bool),
+    RecordPerformance(Option<performance::recording::Sink>),
+    /// Precise debugger pause at the next chunk cut.
+    Pause,
+    /// Player pause after finishing the current field.
+    UserPause,
+    /// The same pause for a notice over the game, taken at the next command
+    /// admission (at most one field later). The reply says whether this
+    /// command paused a running game, so the notice resumes only a pause it
+    /// made.
+    NoticePause,
+    Resume,
+    FastForward(bool),
+    SetPlayback(PlaybackConfig),
+    /// Change final device output gain, including audio already queued.
+    SetMasterVolume(MasterVolume),
+    RewindHold(bool),
+    Input(HostEvent),
+    Save {
+        label: String,
+    },
+    Load(Vec<u8>),
+    UndoLoad,
+    ImportCdBram(Vec<u8>),
+    ExportCdBram,
+    Rewind {
+        fields: usize,
+    },
+    SetRule(Rule),
+    ReplaceRule(RuleId, Rule),
+    ClearRule(RuleId),
+    Step(StepUnit),
+    BreakAtLabel(String),
+    SetIntegrityMode(bool),
+    /// Replace the bindings the input view samples, from the next field.
+    /// Without an input view this does nothing.
+    SetBindings(Vec<input::Binding>),
+    ConfigureInput(Vec<input::Binding>, input::ProfileBindings),
+    /// Run to the next field boundary or debugger stop while host-paused.
+    /// The reply follows frame publication and any stop notification.
+    RunField,
+}
+
+#[derive(Debug)]
+pub enum Reply {
+    NativeCapture(Option<Box<top_gfx::OwnedFrame>>),
+    EventSymbols(Arc<top_probe::symbols::Symbols>),
+    Done,
+    State(Vec<u8>),
+    Rule(RuleId),
+    /// The cut the pause was admitted at. Status may have moved on by the
+    /// time the reply is read.
+    Paused(Time),
+    /// Whether `NoticePause` found the game running and paused it.
+    NoticePaused(bool),
+}
+
+#[derive(Debug)]
+pub enum CommandError {
+    Input(EventError),
+    State(StateError),
+    Load(GuardError),
+    Debug(DebugError),
+    MustBePaused,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Discontinuity {
+    Resume,
+    Load,
+    Rewind,
+    PacingChanged,
+    Slip { late: Duration },
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Performance(Box<performance::LiveFrame>),
+    Command {
+        tag: u64,
+        result: Result<Reply, CommandError>,
+    },
+    Stopped(StopReason),
+    Discontinuity(Discontinuity),
+    Effect(Effect),
+    Levels(Vec<Level>),
+    SaveFailed(io::Error),
+    /// The Mega Net modem could not establish a call.
+    MegaNetDialFailed(String),
+    RewindCaptureFailed(StateError),
+    InputFailed(EventError),
+    /// A change in playback band, priming state or underrun count.
+    Audio(AudioStatus),
+    /// Hardware presentation requires a backend that owns the session's leases.
+    HardwareFrameUnsupported,
+    /// A known guest-software mistake that real hardware rejects. Each kind
+    /// arrives at most once per session; emulation is unaffected.
+    GuestDiagnostic(top_host_api::guest::GuestDiagnostic),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PacingMode {
+    #[default]
+    Timer,
+    Vsync,
+    Unpaced,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FastForwardSpeed {
+    Double,
+    Triple,
+    Quadruple,
+    Octuple,
+    #[default]
+    Unlimited,
+}
+
+impl FastForwardSpeed {
+    #[must_use]
+    pub const fn multiplier(self) -> Option<u32> {
+        match self {
+            Self::Double => Some(2),
+            Self::Triple => Some(3),
+            Self::Quadruple => Some(4),
+            Self::Octuple => Some(8),
+            Self::Unlimited => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaybackConfig {
+    pub rewind_enabled: bool,
+    pub rewind_seconds: u32,
+    pub fast_forward_speed: FastForwardSpeed,
+}
+
+impl PlaybackConfig {
+    /// Budget for stored machine state, picture buffers, and ring entries.
+    pub const REWIND_BYTES: usize = 512 * 1024 * 1024;
+    pub const MAX_REWIND_SECONDS: u32 = 120;
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self {
+            rewind_enabled: true,
+            rewind_seconds: 10,
+            fast_forward_speed: FastForwardSpeed::Unlimited,
+        }
+    }
+}
+
+/// Disc-boot media reading. Sets are bounded to 99 members.
+/// The member count is the no-disc index, matching `MediaControl`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CdTrayStatus {
+    pub open: bool,
+    pub image_count: u32,
+    pub image_index: u32,
+}
+impl CdTrayStatus {
+    #[must_use]
+    pub fn new(open: bool, count: u32, index: u32) -> Option<Self> {
+        (count <= 99 && index <= count).then_some(Self {
+            open,
+            image_count: count,
+            image_index: index,
+        })
+    }
+    #[must_use]
+    pub const fn state(self) -> (bool, u32, u32) {
+        (self.open, self.image_count, self.image_index)
+    }
+}
+
+// Independent readings of one moment, not states of one machine.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Status {
+    /// Disc-boot tray status: (open, image count, selected index); count means none.
+    pub cd_tray: Option<CdTrayStatus>,
+    pub video_accuracy_label: Option<&'static str>,
+    pub port_one_device: Option<u32>,
+    pub port_two_device: Option<u32>,
+    pub cut: Time,
+    pub paused: bool,
+    /// A user save can be encoded at `cut`. False at a stop inside a field,
+    /// where a save is refused, and before the first field completes.
+    pub slot_ready: bool,
+    pub digests: Option<top_session::FrameDigests>,
+    pub gg_audio_focus: Option<top_session::GgSeat>,
+    pub integrity: bool,
+    /// External/debug writes have been admitted in this session. Sticky across loads and rewind.
+    pub debug_modified: bool,
+    pub audio_enhanced: bool,
+    pub debugger_armed: bool,
+    /// Retained event epoch, capture generation and publication revision.
+    pub event_version: Option<(u64, u64, u64)>,
+    /// Registry bitset of hacks reached since the native game started or reset.
+    pub fired_video_hacks: u32,
+    /// Host deadline scheduled for the last completed run, when timer pacing is active.
+    pub deadline: Option<Duration>,
+    /// Content cadence reported by the running session.
+    pub content_rate: Option<top_host_api::Ratio>,
+    pub pacing: PacingMode,
+    /// Emulated seconds per host second, over the trailing host second.
+    pub speed: f64,
+    /// Timer-paced runs finishing after their deadline, including slips.
+    pub missed_deadlines: u64,
+    pub slips: u64,
+    pub dropped_frames: u64,
+    pub duplicated_frames: u64,
+    pub behaviour_epoch: Option<u32>,
+    /// Number of older field boundaries available to rewind to.
+    pub rewind_fields: usize,
+    pub rewinding: bool,
+    /// Number and bytes of retained cuts, including the keyframe prefix.
+    pub rewind_storage: (usize, usize),
+    pub rewind_memory_limited: bool,
+    pub fast_forward: Option<FastForwardSpeed>,
+    pub audio: AudioStatus,
+    /// Consecutive save-RAM failures, reset on a successful write. Each
+    /// failure produces a coalescible `Event::SaveFailed`. Retry delays
+    /// double from one second up to one minute.
+    pub save_failures: u64,
+}
+
+type Inspection =
+    Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, top_host_api::IntegrityReport) + Send>;
+
+pub type EventPacket = std::sync::Weak<top_host_api::observe::ObservationPacket>;
+
+enum Message {
+    Command(u64, Command),
+    Inspect(Inspection),
+    ReadEvents(mpsc::Sender<Option<EventPacket>>),
+    SetVsync(Option<top_host_api::Ratio>),
+    Presented(u64, top_gfx::PresentFeedback),
+    CommitSave(mpsc::Sender<io::Result<()>>),
+    Hold(mpsc::Sender<io::Result<bool>>),
+    Shutdown,
+}
+
+/// What a runtime attaches besides its session. The default polls no
+/// controls, plays into a 48 kHz [`NullAudioDevice`] and uses the default
+/// bands of [`AudioConfig`].
+pub struct RuntimeOptions {
+    /// Bound controls, polled before each field.
+    pub input: Option<input::Input>,
+    /// Started on the core thread. It must not wait for a playback callback.
+    pub audio_device: Box<dyn AudioDevice + Send>,
+    pub audio: AudioConfig,
+    pub playback: PlaybackConfig,
+    /// Mega Net gateway URL or TCP address from the configuration. The
+    /// `TOP_MEGANET_SERVER` environment variable overrides it; without
+    /// either the modem dials [`meganet::DEFAULT_SERVER`].
+    pub meganet_server: Option<String>,
+    /// Optional non-blocking callback invoked when a new frame lands in the
+    /// mailbox, coalesced until the consumer takes it.
+    pub frame_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Default for RuntimeOptions {
+    fn default() -> Self {
+        Self {
+            input: None,
+            audio_device: Box::new(NullAudioDevice::default()),
+            audio: AudioConfig::default(),
+            playback: PlaybackConfig::default(),
+            meganet_server: None,
+            frame_wake: None,
+        }
+    }
+}
+
+pub struct Runtime {
+    audio_monitor: AudioMonitor,
+    commands: mpsc::Sender<Message>,
+    events: EventReceiver,
+    status: Arc<Mutex<Status>>,
+    pause: Option<PauseHandle>,
+    core: Option<thread::JoinHandle<io::Result<()>>>,
+}
+
+impl Runtime {
+    /// Set device output gain immediately, without waiting for a core cut.
+    pub fn set_master_volume(&self, volume: MasterVolume) {
+        self.audio_monitor.set_volume(volume);
+    }
+
+    #[must_use]
+    pub fn audio_snapshot(&self) -> (usize, u64) {
+        self.audio_monitor.snapshot()
+    }
+
+    /// Start paused. The factory runs on the core thread and receives any
+    /// existing save-RAM file. Import those bytes before constructing a
+    /// native session so its persistence baseline starts at the on-disk image.
+    ///
+    /// # Errors
+    /// Returns errors starting either thread, reading save RAM or building the session.
+    pub fn spawn<S: RuntimeSession + 'static>(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<PathBuf>,
+        create: impl FnOnce(Option<&[u8]>) -> io::Result<S> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_with(clock, save_path, RuntimeOptions::default(), create)
+    }
+
+    /// Start paused with the given input provider, audio device and band
+    /// settings. See [`RuntimeOptions`].
+    ///
+    /// # Errors
+    /// Returns the same startup errors as [`Self::spawn`], and rejects
+    /// invalid audio settings.
+    pub fn spawn_with<S: RuntimeSession + 'static>(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<PathBuf>,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>) -> io::Result<S> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_with_auxiliary(
+            clock,
+            save_path.map(driver::SavePath::Regular),
+            None,
+            options,
+            move |save, _| create(save),
+        )
+    }
+
+    /// Start a CD composition with independent cartridge and regional BRAM stores.
+    /// Both initial images are read before the session is published.
+    /// # Errors
+    /// Reports save I/O, invalid BRAM lengths, or session construction errors.
+    pub fn spawn_with_bram<S: RuntimeSession + 'static>(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<PathBuf>,
+        bram_path: Option<PathBuf>,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<S> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        let auxiliary = bram_path.map(|path| (path, driver::AuxiliarySave::CdBram));
+        Self::spawn_with_auxiliary(
+            clock,
+            save_path.map(driver::SavePath::Regular),
+            auxiliary,
+            options,
+            create,
+        )
+    }
+
+    /// Start an XBAND composition with independent modem and game battery files.
+    ///
+    /// # Errors
+    /// Returns save I/O, audio configuration or session construction errors.
+    pub fn spawn_with_xband<S: RuntimeSession + 'static>(
+        clock: impl Clock + Send + 'static,
+        modem_path: PathBuf,
+        game_path: Option<PathBuf>,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<S> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        let auxiliary = game_path.map(|path| (path, driver::AuxiliarySave::XbandGame));
+        Self::spawn_with_auxiliary(
+            clock,
+            Some(driver::SavePath::Regular(modem_path)),
+            auxiliary,
+            options,
+            create,
+        )
+    }
+
+    /// Start a native Neo Geo CD session using the board/strap's shared card.
+    /// The factory receives the validated dense card bytes before boot.
+    ///
+    /// # Errors
+    /// Reports card I/O, invalid length, or a factory that booted another profile or card.
+    pub fn spawn_ngcd(
+        clock: impl Clock + Send + 'static,
+        save_dir: &std::path::Path,
+        profile: top_core::ngcd::Profile,
+        options: RuntimeOptions,
+        create: impl FnOnce(
+            Option<&[u8; top_core::ngcd::CARD_LEN]>,
+        ) -> io::Result<top_session::NgcdSession>
+        + Send
+        + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        use top_core::ngcd::CARD_LEN;
+        let path = save_dir.join(top_session::ngcd_card_filename(profile));
+        Self::spawn_with_auxiliary(
+            clock,
+            Some(driver::SavePath::NgcdCard(path)),
+            None,
+            options,
+            move |initial, _| {
+                let initial = initial
+                    .map(<&[u8; CARD_LEN]>::try_from)
+                    .transpose()
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                let session = create(initial)?;
+                if session.profile() != profile
+                    || session.initial_card() != initial.unwrap_or(&[0; CARD_LEN])
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Neo Geo CD factory booted a different profile or card",
+                    ));
+                }
+                Ok(session)
+            },
+        )
+    }
+
+    fn spawn_with_auxiliary<S: RuntimeSession + 'static>(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<driver::SavePath>,
+        auxiliary: Option<(PathBuf, driver::AuxiliarySave)>,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<S> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        let RuntimeOptions {
+            input,
+            audio_device,
+            audio,
+            playback,
+            meganet_server,
+            frame_wake,
+        } = options;
+        audio.validate()?;
+        let (commands, inbox) = mpsc::channel();
+        let (outbox, events) = events::channel();
+        let (starting, ready) = mpsc::sync_channel(0);
+        let (video, frames) = video::frames_with_wake(frame_wake);
+        let status = Arc::new(Mutex::new(Status::default()));
+        let endpoints = driver::Endpoints {
+            inbox,
+            input,
+            outbox,
+            video,
+            status: Arc::clone(&status),
+            playback,
+            meganet_server,
+        };
+        let core = thread::Builder::new()
+            .name("top-core".into())
+            .spawn(move || {
+                thread_priority::interactive();
+                driver::start(
+                    &clock,
+                    (save_path, auxiliary),
+                    create,
+                    endpoints,
+                    audio_device,
+                    audio,
+                    &starting,
+                )
+            })?;
+        let (pause, audio_monitor) = match ready.recv() {
+            Ok(Ok(pause)) => pause,
+            Ok(Err(error)) => {
+                let _ = core.join();
+                return Err(error);
+            }
+            Err(_) => {
+                return Err(match core.join() {
+                    Err(payload) => panicked(&*payload),
+                    Ok(_) => io::Error::other("core thread exited during startup"),
+                });
+            }
+        };
+        Ok((
+            Self {
+                audio_monitor,
+                commands,
+                events,
+                status,
+                pause,
+                core: Some(core),
+            },
+            frames,
+        ))
+    }
+
+    /// Enqueue a command and wake the core thread. The tag is echoed in its
+    /// reply. `UserPause` finishes the native field; the debugger's `Pause`
+    /// stops at the next chunk cut. The command queue then takes over.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn send(&self, tag: u64, command: Command) -> io::Result<()> {
+        if let Some(pause) = &self.pause {
+            match command {
+                Command::Pause => pause.request(),
+                // A notice waits for the next command admission instead, so
+                // its reply can tell a running game from a paused one.
+                Command::UserPause => pause.request_field_boundary(),
+                _ => {}
+            }
+        }
+        self.send_message(Message::Command(tag, command))
+    }
+
+    /// Switch between timer and presenter-driven pacing at a core boundary.
+    /// For synchronized pacing, consume frames with
+    /// [`FrameReceiver::take_for_present`] and acknowledge each ticket after
+    /// its swap. Return to timer pacing if the presenter becomes unavailable.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn set_vsync(&self, refresh: Option<top_host_api::Ratio>) -> io::Result<()> {
+        self.send_message(Message::SetVsync(refresh))
+    }
+
+    /// Acknowledge a successfully presented packet by its mailbox ticket.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn presented(&self, ticket: u64, feedback: top_gfx::PresentFeedback) -> io::Result<()> {
+        self.send_message(Message::Presented(ticket, feedback))
+    }
+
+    fn send_message(&self, message: Message) -> io::Result<()> {
+        self.commands
+            .send(message)
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "core thread disconnected"))?;
+        if let Some(core) = &self.core {
+            core.thread().unpark();
+        }
+        Ok(())
+    }
+
+    /// Poll the retained journal at a command boundary, including while paused.
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn read_events(&self) -> io::Result<mpsc::Receiver<Option<EventPacket>>> {
+        let (send, receive) = mpsc::channel();
+        self.send_message(Message::ReadEvents(send))?;
+        Ok(receive)
+    }
+
+    /// Schedule a read of the core at its next command boundary. The receiver
+    /// should be polled while draining runtime events, never waited on by the shell.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn inspect<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(Option<&dyn top_host_api::Probe>, top_host_api::IntegrityReport) -> T
+        + Send
+        + 'static,
+    ) -> io::Result<mpsc::Receiver<T>> {
+        let (sender, receiver) = mpsc::channel();
+        self.commands
+            .send(Message::Inspect(Box::new(move |probe, integrity| {
+                let _ = sender.send(read(probe, integrity));
+            })))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "core thread disconnected"))?;
+        if let Some(core) = &self.core {
+            core.thread().unpark();
+        }
+        Ok(receiver)
+    }
+
+    /// Write the save RAM the core has not written yet, at the core's next
+    /// command boundary, and report how that write went. Without a save
+    /// file the reply is `Ok`. After a failure the pages stay dirty, so a
+    /// later write retries them. With a save file and an active rewind hold,
+    /// the reply is `WouldBlock` until the player selects a timeline.
+    ///
+    /// A host about to stop this runtime pauses it first and commits: the
+    /// paused core changes nothing more, so [`Self::shutdown`] has no save
+    /// left to write, and a failure arrives while the game can still run.
+    /// Poll the receiver while draining events, as for [`Self::inspect`].
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn commit_save(&self) -> io::Result<mpsc::Receiver<io::Result<()>>> {
+        let (sender, receiver) = mpsc::channel();
+        self.send_message(Message::CommitSave(sender))?;
+        Ok(receiver)
+    }
+
+    /// Pause in command order, end any rewind hold at the selected cut,
+    /// and write the save RAM, so stopping this
+    /// runtime later loses nothing. The reply says whether the core was
+    /// running when it reached the hold: every command sent before it,
+    /// such as the player's own Pause, Resume or frame step, has taken
+    /// effect by then. Let the core run again only if it was running.
+    ///
+    /// A failed write is the reply's error, and the core is left as it was
+    /// before the hold, running or paused. The pages stay dirty, as for
+    /// [`Self::commit_save`]. Every event the core sent before the hold is
+    /// in [`Self::events`] once the reply arrives. Poll the receiver while
+    /// draining events.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn hold(&self) -> io::Result<mpsc::Receiver<io::Result<bool>>> {
+        let (sender, receiver) = mpsc::channel();
+        self.send_message(Message::Hold(sender))?;
+        Ok(receiver)
+    }
+
+    /// Drain on every shell pump, including while paused or skipping drawing.
+    /// Up to 64 events wait in FIFO order. Each new audio snapshot (speed
+    /// band, priming, underruns), pacing slip or save failure replaces the
+    /// previous undrained event of its kind at the tail. Read `status()`
+    /// for current values and counts. When all slots are occupied and no
+    /// report can be merged, the core waits for the shell to drain a slot.
+    /// Shutdown releases a waiting core and discards further notifications.
+    #[must_use]
+    pub const fn events(&self) -> &EventReceiver {
+        &self.events
+    }
+
+    #[must_use]
+    pub fn status(&self) -> Status {
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Stop the core, flush pending save RAM, and join both threads.
+    ///
+    /// # Errors
+    /// Returns a final save error or a core thread panic.
+    pub fn shutdown(mut self) -> io::Result<()> {
+        self.join()
+    }
+
+    /// Stop the runtime and return its final host counters even if shutdown fails.
+    pub fn shutdown_with_status(mut self) -> (Status, io::Result<()>) {
+        let result = self.join();
+        let mut status = self.status();
+        status.audio.underruns = self.audio_snapshot().1;
+        (status, result)
+    }
+
+    fn join(&mut self) -> io::Result<()> {
+        let Some(core) = self.core.take() else {
+            return Ok(());
+        };
+        let _ = self.commands.send(Message::Shutdown);
+        self.events.close();
+        core.thread().unpark();
+        core.join().map_err(|payload| panicked(&*payload))?
+    }
+}
+
+/// A core-thread panic as an error the host can show. The event channel
+/// disconnects when the thread dies, so the host learns of it from `events()`
+/// or `send`; `shutdown` then returns the panic message.
+fn panicked(payload: &(dyn std::any::Any + Send)) -> io::Error {
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("non-string payload");
+    io::Error::other(format!("core thread panicked: {message}"))
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
+}
+
+// A desktop can mirror the runtime's existing diagnostics to its current
+// session log. The mirror receives messages with dial strings and network
+// endpoints removed at the source.
+static DIAGNOSTIC_LOG: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+pub fn set_diagnostic_log_sink(sink: fn(&str)) {
+    let _ = DIAGNOSTIC_LOG.set(sink);
+}
+
+fn diagnostic_log(message: &str) {
+    if let Some(sink) = DIAGNOSTIC_LOG.get() {
+        sink(message);
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,768 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::fmt::Write as _;
+
+use egui::{Frame, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
+
+use super::{Model, Output, Sidebar, Tab, chevron};
+use crate::{
+    design::{self, Button, Chip, DARK, Tone, space, text},
+    game_list::{
+        CartridgeHashes, Compatibility, Game, GameListCommand, System, cover, disc_actions,
+        format_size, media,
+    },
+};
+
+pub(super) struct Panel<'a> {
+    pub state: &'a mut Sidebar,
+    pub id: Id,
+    pub sheet: bool,
+    pub controls: &'a mut Vec<Id>,
+}
+
+impl Panel<'_> {
+    fn sense(&self, ui: &Ui, id: Id, tab: bool) -> (Sense, bool) {
+        let accessible = ui
+            .input(|input| input.has_accesskit_action_request(id, egui::accesskit::Action::Focus));
+        let sense = if self.sheet || tab || accessible || ui.memory(|m| m.has_focus(id)) {
+            Sense::click()
+        } else {
+            Sense::CLICK
+        };
+        (sense, accessible)
+    }
+
+    fn register(&mut self, ui: &Ui, response: &Response, accessible: bool) {
+        if response.enabled() {
+            self.controls.push(response.id);
+        }
+        if response.clicked() || accessible {
+            response.request_focus();
+        }
+        crate::settings::keep_in_view(ui, response);
+    }
+
+    fn button(
+        &mut self,
+        ui: &mut Ui,
+        key: impl egui::AsIdSalt,
+        button: Button<'_>,
+        tab: bool,
+    ) -> Response {
+        let id = self.id.with(key);
+        let (sense, accessible) = self.sense(ui, id, tab);
+        let response = ui.add(button.interaction(id, sense));
+        self.register(ui, &response, accessible);
+        response
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui, model: &Model<'_>) -> Output {
+        let fold = self.header(ui, model);
+        let mut command = self.play_actions(ui, model);
+        let more = self.controls.pop_if(|id| *id == self.id.with("more"));
+        self.compatibility(ui, model);
+        self.pictures(ui, model);
+        let tab = self.tabs(ui);
+        ui.add_space(space::SM);
+        match tab {
+            Tab::Details => self.details(ui, model),
+            Tab::Hacks => command = command.or_else(|| self.hacks(ui, model)),
+            Tab::Cheats => cheats(ui, model),
+            Tab::Saves => self.saves(ui, model),
+        }
+        self.controls.extend(more);
+        self.controls.extend(fold.enabled().then_some(fold.id));
+        Output {
+            command,
+            fold: fold.clicked(),
+            collection: false,
+        }
+    }
+
+    fn header(&self, ui: &mut Ui, model: &Model<'_>) -> Response {
+        let game = model.game;
+        let width = ui.available_width();
+        let short = game.catalogue_system.info().short;
+        let (band, _) = ui.allocate_exact_size(vec2(width, 152.), Sense::hover());
+        let color = game.catalogue_system.info().color;
+        ui.painter().rect_filled(
+            band,
+            design::radius::MD,
+            DARK.surface.lerp_to_gamma(color, 0.21),
+        );
+        let art = Rect::from_center_size(band.center(), vec2(85., 120.));
+        ui.painter().add(design::shadow::POPUP.as_shape(art, 3));
+        media::paint_cover(ui.painter(), art, game, model.cover);
+        let id = self.id.with("fold");
+        let text = if self.sheet {
+            "Back"
+        } else {
+            "Fold game details"
+        };
+        let (sense, accessible) = self.sense(ui, id, false);
+        let rect = if self.sheet {
+            Rect::from_min_size(band.min + vec2(8., 8.), vec2(56., 30.))
+        } else {
+            Rect::from_min_size(band.right_top() + vec2(-38., 8.), vec2(30., 30.))
+        };
+        let response = ui.interact(rect, id, sense);
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, text));
+        if response.clicked() || accessible {
+            response.request_focus();
+        }
+        if self.sheet {
+            ui.painter()
+                .rect_filled(rect, design::radius::MD, DARK.raised);
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                design::text::semibold(design::text::SM),
+                DARK.text,
+            );
+            design::focus_ring(ui, &response);
+        } else {
+            chevron(ui, &response, true);
+        }
+        ui.add_space(space::SM);
+        ui.label(text::heading(&game.title));
+        ui.horizontal_wrapped(|ui| {
+            Chip::new(short, Tone::Neutral).small().show(ui);
+            if let Some(region) = &game.region {
+                for region in region.split(", ") {
+                    Chip::new(region, Tone::Neutral).small().show(ui);
+                }
+            }
+            if let Some(year) = game.details.year {
+                ui.label(text::help(year.to_string()));
+            }
+            if let Some(publisher) = &game.details.publisher {
+                ui.label(text::help(publisher));
+            }
+        });
+        response.on_hover_text(text)
+    }
+
+    fn play_actions(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
+        let mut command = None;
+        let game = model.game;
+        ui.horizontal(|ui| {
+            let play = ui
+                .add_enabled_ui(!game.details.missing, |ui| {
+                    let width = (ui.available_width() - 42. - ui.spacing().item_spacing.x).max(0.);
+                    self.button(ui, "play", Button::primary("Play").min_width(width), true)
+                })
+                .inner;
+            if play.clicked() {
+                command = Some(GameListCommand::Launch(game.id));
+            }
+            let more = self.button(ui, "more", Button::secondary("…").min_width(42.), false);
+            more.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "More game actions"));
+            if self.state.enter && !ui.is_sizing_pass() {
+                self.state.enter = false;
+                if play.enabled() {
+                    play.request_focus();
+                } else {
+                    more.request_focus();
+                }
+                ui.ctx().request_repaint();
+            }
+            if let Some(action) = more_menu(ui, &more, model) {
+                command = Some(action);
+            }
+        });
+        command
+    }
+
+    fn compatibility(&mut self, ui: &mut Ui, model: &Model<'_>) {
+        ui.add_space(space::SM);
+        let record = model.database.and_then(|db| db.compatibility.as_ref());
+        Frame::new()
+            .fill(DARK.raised)
+            .corner_radius(design::radius::MD)
+            .inner_margin(space::MD)
+            .show(ui, |ui| {
+                ui.label(text::label("Compatibility"));
+                if let Some(state) = model.state {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
+                    state.paint(ui.painter(), rect.left_center(), true);
+                    ui.label(state.says());
+                }
+                if let Some(record) = record {
+                    if let Some(note) = &record.note {
+                        ui.label(note);
+                    }
+                    if let Some(byline) = tested_by(record) {
+                        ui.label(text::help(byline));
+                    }
+                    if let Some(issues) = &record.issues {
+                        ui.horizontal_wrapped(|ui| {
+                            for label in issues {
+                                Chip::new(label, Tone::Warning).small().show(ui);
+                            }
+                        });
+                    }
+                }
+                let issue = record
+                    .and_then(|record| record.issue_url.as_deref())
+                    .filter(|url| games_issue(url));
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(url) = issue
+                        && self
+                            .button(
+                                ui,
+                                "view report",
+                                Button::secondary("View report").small(),
+                                false,
+                            )
+                            .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
+                    let report = ui
+                        .add_enabled_ui(issue.is_some() || model.hashes.is_some(), |ui| {
+                            self.button(
+                                ui,
+                                "report problem",
+                                Button::secondary("Report a problem").small(),
+                                false,
+                            )
+                        })
+                        .inner;
+                    let report = match (issue, model.report_log) {
+                        (None, Some(_)) => report.on_hover_text(
+                            "Open the new-game form and copy the suggested title. Attach the diagnostic log from the Logs folder.",
+                        ),
+                        (None, None) => report.on_hover_text(
+                            "Open the new-game form and copy the suggested issue title",
+                        ),
+                        (Some(_), Some(_)) => report.on_hover_text(
+                            "Open the issue and copy the diagnostic log note for your comment. Attach the file from the Logs folder.",
+                        ),
+                        (Some(_), None) => report,
+                    };
+                    if report.clicked() {
+                        if let Some(issue) = issue {
+                            if let Some(name) = model.report_log {
+                                ui.ctx().copy_text(diagnostic_log_line(name));
+                            }
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                                "{issue}#new_comment_field"
+                            )));
+                        } else if let Some(hashes) = model.hashes {
+                            ui.ctx().copy_text(report_title(model.game));
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(report_form(
+                                model.game,
+                                hashes,
+                                model.report_log,
+                            )));
+                        }
+                    }
+                });
+            });
+    }
+
+    fn pictures(&mut self, ui: &mut Ui, model: &Model<'_>) {
+        ui.add_space(space::SM);
+        ui.label(text::label("Pictures"));
+        ui.horizontal_wrapped(|ui| {
+            for index in 0..=model.pictures.len() {
+                let label = if index == 0 {
+                    "Cover"
+                } else {
+                    &model.pictures[index - 1].label
+                };
+                let id = self.id.with(("picture", index));
+                let (sense, accessible) = self.sense(ui, id, false);
+                let (_, rect) = ui.allocate_space(vec2(54., 38.));
+                let fill = DARK.raised;
+                ui.painter().rect_filled(rect, design::radius::SM, fill);
+                if index == 0 {
+                    if model.cover.is_none_or(|cover| cover.opacity < 1.) {
+                        cover::placeholder(
+                            ui.painter(),
+                            Rect::from_center_size(rect.center(), vec2(25., 34.)),
+                            model.game.catalogue_system.info().short,
+                            "",
+                        );
+                    }
+                    if let Some(cover) = model.cover {
+                        cover.paint(ui.painter(), rect.shrink(2.));
+                    }
+                } else if let Some(loaded) = model.pictures[index - 1].image {
+                    loaded.paint(ui.painter(), rect.shrink(2.));
+                }
+                let available = index == 0 || model.pictures[index - 1].image.is_some();
+                let response = if available {
+                    ui.interact(rect, id, sense)
+                } else {
+                    ui.add_enabled_ui(false, |ui| ui.interact(rect, id, Sense::hover()))
+                        .inner
+                }
+                .on_hover_text(label);
+                response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, available, label));
+                self.register(ui, &response, accessible && available);
+                design::focus_ring(ui, &response);
+                if self.state.picture_focus == Some(index) && !ui.is_sizing_pass() {
+                    self.state.picture_focus = None;
+                    response.request_focus();
+                }
+                if response.clicked() {
+                    self.state.viewer = Some(index);
+                    self.state.viewer_origin = index;
+                    self.state.enter_viewer = true;
+                }
+            }
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) -> Tab {
+        ui.add_space(space::MD);
+        let slot = self.id.with("tabs");
+        let selected = self.state.tab;
+        ui.horizontal_wrapped(|ui| {
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                node.set_role(egui::Role::TabList);
+                node.set_label("Game details sections");
+            });
+            for tab in Tab::ALL {
+                let active = tab == selected;
+                let id = if active { slot } else { slot.with(tab.label()) };
+                let (sense, accessible) = self.sense(ui, id, false);
+                let response = ui.add(
+                    Button::secondary(tab.label())
+                        .small()
+                        .interaction(id, if active { sense } else { Sense::CLICK }),
+                );
+                response.widget_info(|| WidgetInfo::labeled(egui::Role::Tab, true, tab.label()));
+                ui.ctx()
+                    .accesskit_node_builder(id, |node| node.set_selected(active));
+                if active {
+                    self.register(ui, &response, accessible);
+                    ui.painter().hline(
+                        response.rect.x_range().shrink(4.),
+                        response.rect.bottom(),
+                        egui::Stroke::new(1.5, DARK.accent_text),
+                    );
+                }
+                if response.clicked() {
+                    self.state.tab = tab;
+                    ui.memory_mut(|m| m.request_focus(slot));
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+        self.state.tab
+    }
+
+    fn details(&mut self, ui: &mut Ui, model: &Model<'_>) {
+        let game = model.game;
+        let size = game.size_bytes.map(format_size);
+        let crc = model.hashes.map(|hashes| format!("{:08X}", hashes.crc32));
+        let sha = game.sha1.map(|hash| hex(&hash));
+        let played = game
+            .last_played
+            .as_ref()
+            .map(|played| played.label.as_str());
+        let board = model.facts.and_then(|facts| facts.board.as_deref());
+        egui::Grid::new(self.id.with("details grid"))
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (name, value) in [
+                    ("Code", game.details.code.as_deref()),
+                    ("Size", size.as_deref()),
+                    ("Header name", game.details.header_name.as_deref()),
+                    ("File", game.details.file.as_deref()),
+                    ("CRC32", crc.as_deref()),
+                    ("SHA-1", sha.as_deref()),
+                    ("Board", board),
+                    ("Last played", played),
+                ] {
+                    ui.label(text::help(name));
+                    ui.add(egui::Label::new(value.unwrap_or("—")).truncate())
+                        .on_hover_text(value.unwrap_or("—"));
+                    ui.end_row();
+                }
+            });
+        if let Some(hashes) = model.hashes
+            && self
+                .button(
+                    ui,
+                    "copy hashes",
+                    Button::secondary("Copy hashes").small(),
+                    false,
+                )
+                .clicked()
+        {
+            ui.ctx().copy_text(hash_text(hashes));
+        }
+    }
+
+    fn hacks(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
+        let Some(database) = model.database.filter(|db| !db.hacks.is_empty()) else {
+            ui.label(text::help("No hacks listed."));
+            return None;
+        };
+        let mut order: Vec<_> = database.hacks.iter().enumerate().collect();
+        order.sort_by_key(|(_, hack)| (Some(hack.base_sha1) != model.game.sha1, &hack.name));
+        let mut action = None;
+        for (index, hack) in order {
+            let row = self.button(
+                ui,
+                ("hack", index),
+                Button::secondary(&hack.name).small(),
+                false,
+            );
+            if row.clicked() {
+                action = Some(GameListCommand::FindHack(model.game.id, index));
+            }
+            ui.label(text::help(if Some(hack.base_sha1) == model.game.sha1 {
+                "Made for your ROM"
+            } else {
+                "Needs another dump"
+            }));
+        }
+        action
+    }
+
+    fn saves(&mut self, ui: &mut Ui, model: &Model<'_>) {
+        let Some(facts) = model.facts else {
+            ui.label(text::help("Checking save files…"));
+            return;
+        };
+        ui.label(format!(
+            "Save RAM   {}",
+            facts.save_ram.as_deref().unwrap_or("—")
+        ));
+        ui.horizontal_wrapped(|ui| {
+            for (index, slot) in facts.slots.iter().enumerate() {
+                ui.vertical(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(52., 38.), Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, design::radius::SM, DARK.raised);
+                    if let Some(slot) = slot {
+                        let texture = self.state.texture(ui.ctx(), 100 + index, &slot.image);
+                        paint_picture(ui, texture, rect);
+                    }
+                    let label = ui.label(text::help(format!("Slot {}", index + 1)));
+                    if let Some(saved) = slot.as_ref().and_then(|slot| slot.saved.as_deref()) {
+                        label.on_hover_text(saved);
+                        ui.label(text::help(saved));
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListCommand> {
+    use egui::{Key, Popup};
+
+    let game = model.game;
+    let popup = Popup::menu(trigger);
+    let id = popup.get_id();
+    let was_open = Popup::is_id_open(ui.ctx(), id);
+    let result = popup
+        .style(design::menu_style)
+        .show(|ui| {
+            design::menu_body(ui, |ui| {
+                let focus_first = !ui.is_sizing_pass()
+                    && ui.memory(|memory| memory.focused().is_none_or(|focus| focus == trigger.id));
+                if focus_first && !game.details.missing {
+                    ui.memory_mut(|memory| memory.request_focus(ui.next_auto_id()));
+                }
+                let mut action = None;
+                if ui
+                    .add_enabled(!game.details.missing, egui::Button::new("Game settings"))
+                    .clicked()
+                {
+                    action = Some(GameListCommand::GameSettings(game.id));
+                }
+                if ui
+                    .add_enabled(!game.details.missing, egui::Button::new("Find hacks"))
+                    .clicked()
+                {
+                    action = Some(GameListCommand::FindHacks(game.id));
+                }
+                if game.supports_game_gear_link() && ui.button("Link two Game Gears").clicked() {
+                    action = Some(GameListCommand::LinkGameGears(game.id));
+                }
+                if game.supports_companion_disc()
+                    && let Some(choice) = disc_actions(ui, Some(game))
+                {
+                    action = Some(GameListCommand::Disc(game.id, choice));
+                }
+                let show = ui.add_enabled(
+                    game.details.file.is_some(),
+                    egui::Button::new("Show in folder"),
+                );
+                if focus_first && game.details.missing && show.enabled() {
+                    show.request_focus();
+                }
+                if show.clicked() {
+                    action = Some(GameListCommand::Reveal(game.id));
+                }
+                if let Some(hashes) = model.hashes
+                    && ui.button("Copy hashes").clicked()
+                {
+                    ui.ctx().copy_text(hash_text(hashes));
+                    trigger.request_focus();
+                    ui.close();
+                }
+                if action.is_some() {
+                    trigger.request_focus();
+                    ui.close();
+                }
+                action
+            })
+        })
+        .and_then(|response| response.inner);
+    if was_open
+        && !Popup::is_id_open(ui.ctx(), id)
+        && ui.input(|input| input.key_pressed(Key::Escape))
+    {
+        trigger.request_focus();
+    }
+    result
+}
+
+fn cheats(ui: &mut Ui, model: &Model<'_>) {
+    if let Some(record) = model.database.filter(|record| !record.cheats.is_empty()) {
+        for cheat in &record.cheats {
+            ui.label(&cheat.name);
+        }
+    } else {
+        ui.label(text::help("No cheats listed."));
+    }
+    ui.label(text::help("The emulator cannot apply cheats yet."));
+}
+
+pub(super) fn paint_picture(ui: &Ui, texture: &egui::TextureHandle, slot: Rect) {
+    let source = texture.size_vec2();
+    let scale = (slot.width() / source.x).min(slot.height() / source.y);
+    let rect = Rect::from_center_size(slot.center(), source * scale);
+    ui.painter().image(
+        texture.id(),
+        rect,
+        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+        egui::Color32::WHITE,
+    );
+}
+
+fn tested_by(record: &Compatibility) -> Option<String> {
+    let short = |build: &str| build.chars().take(7).collect::<String>();
+    let token = if record.tested_by.iter().any(|tester| tester == "human") {
+        let build = record
+            .human_build
+            .as_deref()
+            .map_or_else(String::new, |build| format!(" on build {}", short(build)));
+        let date = record
+            .updated_at
+            .as_deref()
+            .map_or_else(String::new, |date| format!(", {}", checked_date(date)));
+        format!("Checked by a person{build}{date}.")
+    } else if record.tested_by.iter().any(|tester| tester == "ai") || record.auto_build.is_some() {
+        let build = record
+            .auto_build
+            .as_deref()
+            .map_or_else(String::new, |build| format!(", on build {}", short(build)));
+        format!("Automatic check only{build}. Nobody has played it through yet.")
+    } else {
+        return record
+            .auto_stale
+            .then(|| "Automatic result from an older build.".into());
+    };
+    Some(if record.auto_stale {
+        format!("{token} Automatic result from an older build.")
+    } else {
+        token
+    })
+}
+
+fn checked_date(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let date = date.split('T').next().unwrap_or(date);
+    let mut parts = date.split('-');
+    if let (Some(year), Some(month), Some(day)) = (
+        parts.next(),
+        parts
+            .next()
+            .and_then(|month| month.parse::<usize>().ok())
+            .and_then(|month| MONTHS.get(month.checked_sub(1)?)),
+        parts.next().and_then(|day| day.parse::<u8>().ok()),
+    ) {
+        format!("{day} {month} {year}")
+    } else {
+        date.to_owned()
+    }
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    let mut formatted = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(formatted, "{byte:02x}");
+    }
+    formatted
+}
+
+fn hash_text(hashes: CartridgeHashes) -> String {
+    format!(
+        "CRC32: {:08X}\nMD5: {}\nSHA-1: {}",
+        hashes.crc32,
+        hex(&hashes.md5),
+        hex(&hashes.sha1)
+    )
+}
+
+fn query(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+fn games_issue(url: &str) -> bool {
+    url.strip_prefix("https://github.com/Tower-of-Power/games/issues/")
+        .is_some_and(|number| {
+            number.bytes().all(|byte| byte.is_ascii_digit())
+                && number.parse::<std::num::NonZeroU64>().is_ok()
+        })
+}
+
+fn report_system(system: System) -> (&'static str, &'static str) {
+    match system {
+        System::MegaDrive => ("GEN", "sys:gen"),
+        System::NeoGeoCd => ("NGCD", "sys:ngcd"),
+        System::MegaCd => ("MCD", "sys:mcd"),
+        System::S32x => ("32X", "sys:32x"),
+        System::MasterSystem => ("SMS", "sys:sms"),
+        System::GameGear => ("GG", "sys:gg"),
+        System::Sg1000 => ("SG1000", "sys:sg1000"),
+        // The games repository does not publish an SC-3000 label.
+        System::All | System::Sc3000 | System::Unidentified => ("SYS", ""),
+    }
+}
+
+fn report_title(game: &Game) -> String {
+    let (system, _) = report_system(game.catalogue_system);
+    let name = game.title.strip_suffix(" (World)").unwrap_or(&game.title);
+    let mut title = format!("[{system}] {name}");
+    if let Some(region) = game
+        .region
+        .as_deref()
+        .filter(|region| !region.eq_ignore_ascii_case("World"))
+    {
+        let suffix = format!(" ({region})");
+        if !name.ends_with(&suffix) {
+            title.push_str(&suffix);
+        }
+    }
+    title
+}
+
+fn diagnostic_log_line(name: &str) -> String {
+    format!("Diagnostic log: {name} (in the Logs folder)")
+}
+
+fn report_form(game: &Game, hashes: CartridgeHashes, log: Option<&str>) -> String {
+    let (_, system) = report_system(game.catalogue_system);
+    let size = game
+        .size_bytes
+        .map_or_else(|| "Unknown".into(), |size| size.to_string());
+    let mut identity = format!("{}\nFile size in bytes: {size}", hash_text(hashes));
+    if let Some(name) = log {
+        let _ = write!(identity, "\n\n{}", diagnostic_log_line(name));
+    }
+    let regions = game.region.as_deref().unwrap_or("Unknown");
+    // The form uses the reserved "title" query key as its No-Intro field ID.
+    // Copy the issue heading separately so it cannot populate that field.
+    format!(
+        "https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml&system={}&hashes={}&regions={}&build=Untested",
+        query(system),
+        query(&identity),
+        query(regions),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game_list::{CartridgeDetails, GameId};
+
+    #[test]
+    fn new_game_form_uses_live_field_ids_and_the_regional_issue_title_is_separate() {
+        let game = Game {
+            id: GameId(0),
+            title: "Synthetic & cart".into(),
+            catalogue_system: System::MegaDrive,
+            system: None,
+            region: Some("USA".into()),
+            size_bytes: Some(4096),
+            last_played: None,
+            sha1: None,
+            details: CartridgeDetails::default(),
+        };
+        let hashes = CartridgeHashes {
+            crc32: 0x1234_abcd,
+            md5: [0x12; 16],
+            sha1: [0x34; 20],
+        };
+        let form = report_form(&game, hashes, None);
+        let with_log = report_form(&game, hashes, Some("Synthetic & cart 123.log"));
+        assert!(with_log.contains(&query(
+            "Diagnostic log: Synthetic & cart 123.log (in the Logs folder)"
+        )));
+        assert!(!form.contains("Diagnostic%20log"));
+        assert!(form.contains("template=new-game.yml"));
+        assert_eq!(report_title(&game), "[GEN] Synthetic & cart (USA)");
+        assert!(form.contains("system=sys%3Agen"));
+        assert!(form.contains("regions=USA"));
+        assert!(!form.contains("&title="));
+        assert!(!form.contains("&body="));
+        assert!(form.contains("1234ABCD"));
+        assert!(form.contains(&"12".repeat(16)));
+        assert!(form.contains(&"34".repeat(20)));
+    }
+
+    #[test]
+    fn report_links_only_accept_numbered_games_issues() {
+        assert!(games_issue(
+            "https://github.com/Tower-of-Power/games/issues/1"
+        ));
+        for url in [
+            "https://github.com/Tower-of-Power/emulator/issues/1",
+            "https://example.com/Tower-of-Power/games/issues/1",
+            "https://github.com/Tower-of-Power/games/issues/1?next=123",
+            "https://github.com/Tower-of-Power/games/issues/1#elsewhere",
+        ] {
+            assert!(!games_issue(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn automatic_only_and_stale_results_are_explained() {
+        let mut record = Compatibility {
+            tested_by: vec!["ai".into()],
+            auto_build: Some("fec6b40123".into()),
+            auto_stale: true,
+            ..Compatibility::default()
+        };
+        assert_eq!(
+            tested_by(&record).unwrap(),
+            "Automatic check only, on build fec6b40. Nobody has played it through yet. Automatic result from an older build."
+        );
+        record.tested_by.push("human".into());
+        record.human_build = Some("9439b1600".into());
+        assert_eq!(
+            tested_by(&record).unwrap(),
+            "Checked by a person on build 9439b16. Automatic result from an older build."
+        );
+    }
+}

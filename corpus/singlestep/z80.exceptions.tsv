@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MPL-2.0
+# selector<TAB>reason
+# ZQ (2026-11-30): no selector for dd/fd 37/3f, for IN A,(n) when n=$FF,
+# or for e3 / dd e3 / fd e3. Those vectors match Z80 spec §3.3, §4 and §9.2.
+# An exception row is for a generator result that disagrees with hardware.
+refresh-memory	The M1 refresh address is observable on the pins but does not read sparse test RAM (Z80 spec §9.1 and T-1).
+null-pin-data	The corpus represents undriven pins with JSON null. Compare driven bytes and retain the undriven state in traces.
+simplified-memory-pulses	The pinned generator samples one active T for memory strobes. Normalize the comparison per Z80 spec §21 T-1 and retain the physical pin timing in the core.

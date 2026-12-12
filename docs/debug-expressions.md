@@ -1,0 +1,166 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# MD debugger expressions
+
+A watch returns a 64-bit integer or a positioned `Unavailable` diagnostic.
+A condition uses the same expression. Zero is false and any other integer is true.
+
+| Expression | Meaning |
+|---|---|
+| `line == 112 && value == $8F02` | Match the delivered port word on raw V-counter line 112. |
+| `source == 2 && address == $7F00 && value == $5A5A` | Match a Z80 port write by its logical address and chip-delivered word. |
+| `m68k.Z && s16(m68k.D0) < 0` | Test the zero flag and the signed low word of D0. |
+| `peek16be(m68k, m68k:score) > 999` | Read a big-endian score word at a linked 68000 symbol. |
+| `peek16le(z80, z80.HL) == $1234` | Read a little-endian word through the Z80 mapping. |
+
+## Syntax and arithmetic
+
+Use decimal (`112`), hexadecimal (`$8F02`, `0x8f02`) or binary (`0b1010`).
+The literal must fit in 64 bits. All arithmetic uses signed two's-complement
+64-bit integers. A literal with bit 63 set represents a negative number.
+Register values and successful peeks enter as zero-extended integers.
+
+```text
+expression = prefix { binary-operator prefix }
+prefix     = primary | ("+" | "-" | "~" | "!") prefix
+primary    = literal | field | register | qualified-symbol | "(" expression ")"
+           | cast "(" expression ")" | peek "(" space "," expression ")"
+cast       = "u8" | "u16" | "u32" | "s8" | "s16" | "s32"
+peek       = "peek8" | "peek16be" | "peek16le" | "peek32be" | "peek32le"
+space      = "m68k" | "z80"
+```
+
+The table orders operators from highest to lowest precedence. Binary operators
+at the same level group left. Prefix operators group right. ASCII whitespace
+may separate tokens.
+
+| Operators at one level | Result |
+|---|---|
+| `+x` `-x` `~x` `!x` | Identity, negation, bitwise inversion, logical negation |
+| `*` `/` `%` | Product, quotient, remainder |
+| `+` `-` | Sum, difference |
+| `<<` `>>` | Left shift, arithmetic right shift |
+| `<` `<=` `>` `>=` | Signed ordering |
+| `==` `!=` | Equality |
+| `&` | Bitwise AND |
+| `^` | Bitwise XOR |
+| `\|` | Bitwise OR |
+| `&&` | Logical AND |
+| `\|\|` | Logical OR |
+
+Arithmetic wraps modulo 2⁶⁴, including negation and the minimum integer divided
+by −1. Division truncates toward zero. The remainder has the dividend's sign.
+Division or remainder by zero returns `Unavailable(DivisionByZero)`.
+Shifts use the low six bits of the count, so `1 << 64` is 1 and `1 << -1`
+sets bit 63. Right shift copies the sign bit. Casts truncate first and then
+zero-extend (`u`) or sign-extend (`s`) back to 64 bits.
+
+Comparisons and logical operators produce 0 or 1. Operands evaluate left to
+right. The first unavailable operand propagates through every evaluated
+operator. `0 && expression` and `1 || expression` skip the right operand
+entirely, including its peek cost and errors.
+
+Here F means zero, T means nonzero and U means `Unavailable`. Each cell gives
+the results of AND and OR, in that order. An unavailable left operand ends
+evaluation immediately.
+
+| Left operand | Right F | Right T | Right U |
+|---|---|---|---|
+| F | F / F | F / T | F / U |
+| T | F / T | T / T | U / T |
+| U | U / U | U / U | U / U |
+
+## Conditional breakpoints and marks
+
+In the MD debugger, choose **Conditional rule**, select a CPU and PC or an
+event kind, and enter an optional expression. The host API also accepts a
+source and claim filter for events. For example, select VDP data writes, enter
+`line == 3 && value == $5A5A`, choose Stop and enable Once. To stop at a
+line boundary, select raster line starts and use `line == 112`.
+
+A true condition increments the match count. Every N applies the action on
+matches N, 2N, 3N and so on. Once disables the rule after its first action.
+Mark records the hit and continues. Stop records it and returns control.
+A false condition leaves the counters unchanged. An unavailable operand
+records a separate **Unavailable** hit with the diagnostic, source, tick,
+occurrence and expression byte offset. It disables that rule and lets
+execution continue. Re-arm starts fresh with a new rule ID.
+
+Both PC and event conditions use captured operands. A port write can use its
+issuing CPU's register sample and the word delivered to the chip. Line context
+becomes available at a captured raster anchor. An uncaptured register,
+historical memory view or anchor reports `Unavailable`. The 128-entry hit
+log and each rule's last result are available independently of viewer capture.
+Loads, user rewinds and resets start a fresh hit history for installed rules.
+Speculative execution does not evaluate them.
+
+## Names and observation time
+
+| Name | Value and availability |
+|---|---|
+| `source`, `kind`, `phase`, `target` | Event schema IDs. Target is the receiver, for example $0100 for the VDP on a CPU port write. |
+| `tick`, `field`, `line_tick` | Absolute MD tick, epoch-local field ID, and elapsed ticks since the selected line anchor. Each retains all 64 bits. |
+| `line` or `vdp.V`, `h` or `vdp.H`, `parity` | Raw V and H counters and odd-field bit. The line anchor supplies V and parity where applicable. H requires a sample at the event itself. |
+| `cpu`, `pc` | Source CPU ID (1 for 68000, 2 for Z80) and captured instruction-start address. A device event has neither. At a stop, these refer to the selected CPU and its debugger instruction location. |
+| `address`, `resolved_address` | CPU logical address and decoded route of an access. Device transitions can carry a causing beat without having an address of their own. |
+| `value`, `raw_value`, `lanes`, `status` | Chip-delivered port write, raw CPU write data, bus strobes (upper bit 1, lower bit 0), and captured access status. |
+| `destination_address` | VDP data write's pre-increment command address. |
+| `bank`, `instruction_bank` | Captured Z80 access bank at routing and bank at instruction start, respectively. |
+
+Event and phase IDs are listed in the observation schema.
+
+Qualify registers with a lowercase CPU or device prefix. Register names after
+the dot accept either case.
+
+- `m68k.D0`–`D7`, `m68k.A0`–`A7`, `m68k.PC`, `m68k.SR`.
+  A7 selects the active stack pointer. The individual SR bits are `X`, `N`,
+  `Z`, `V`, `C`, `S` and `T`, each qualified with `m68k.`.
+- `z80.AF`, `BC`, `DE`, `HL` and their component bytes support the
+  alternate set with a trailing apostrophe, as in `z80.AF'` or `z80.H'`.
+  Other names are `IX`, `IY`, `SP`, `PC`, `I`, `R`, `IFF1`, `IFF2` and `IM`,
+  each qualified with `z80.`.
+- `vdp.R0`–`vdp.R23` read a sampled register file. A captured raster sample
+  alone supplies R0, R1 and R12.
+
+A qualified register reads the source CPU's register sample at the event
+phase. Its PC can differ from the instruction-start field `pc`. Registers from
+a different CPU return `WrongCpu`. A known incompatible CPU or device selector
+rejects the register when the expression is compiled.
+
+Use `m68k:name` or `z80:name` for a symbol. Compilation resolves the name using
+the selected CPU's symbol table and freezes the address. Inside a peek's address
+expression, symbols belong to that peek's space. Unknown and ambiguous names
+produce compile errors.
+
+## Memory and limits
+
+A peek takes an explicit logical space and byte address. For words and longs,
+`be` reads the most significant byte first and `le` reads the least significant
+byte first. The whole range must fit in the space (24 bits for 68000, 16 bits
+for Z80). A read crossing its upper boundary is unavailable. The Z80 view
+includes the bank mapping at the sampled phase.
+
+Only fully driven storage bytes are eligible. Device ports, including VDP
+data/status, controller I/O and read-triggered cartridge windows, are refused.
+One refused, missing or partially driven byte makes the entire peek unavailable.
+A stopped watch uses the current cut. Event peeks require an ordered storage
+view for that phase and mapping. Missing historical operands report
+`NotCaptured`.
+
+Compilation accepts up to 4,096 source bytes, 128 expression nodes and 32
+levels of parser recursion or expression-tree depth. Evaluation visits each
+reached node once and can peek at most 32 bytes in total. The next peek that
+would exceed the budget fails before reading a byte. Syntax and evaluation
+diagnostics identify the offending token by its zero-based UTF-8 byte offset.
+
+## Event viewer
+
+Open **Debug → Event viewer** to capture Mega Drive events. The map uses master
+ticks since the captured line anchor. Rows without an anchor remain in the
+list. Choose a field or follow the latest one. The category checkboxes affect
+the map and list. The expression filters the list using the recorded operands.
+
+Click a mark or a list row to keep its details as the machine runs. The listing
+decodes the captured issuing bytes. A missing instruction or bank is labelled
+unavailable. Choose **Stop** or **Mark**, edit the prefilled condition and click
+**Create rule**. Closing the window ends capture. Installed rules keep their
+own lifetime.

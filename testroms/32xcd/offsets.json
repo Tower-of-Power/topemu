@@ -1,0 +1,35 @@
+{
+  "disc": {
+    "sector_bytes": 2352,
+    "user_bytes": 2048,
+    "user_offset": 16,
+    "sector_count": 16,
+    "ip": {"lba": 4, "cooked_offset": 8192, "raw_offset": 9424, "bytes": 2048},
+    "sp": {"lba": 5, "cooked_offset": 10240, "raw_offset": 11776, "bytes": 2048},
+    "sh": {"lba": 6, "cooked_offset": 12288, "raw_offset": 14128, "bytes": 4096},
+    "ip_parameters_offset": 768
+  },
+  "draw_page": {"parameters_offset": 24, "payload_offset": 56},
+  "cart": {
+    "bytes": 12288,
+    "header_offset": 960,
+    "reset_entry": 1024,
+    "main_offset": 2048,
+    "sp_offset": 3328,
+    "sh_offset": 8192
+  },
+  "sh": {
+    "sdram_destination": "0x06000000",
+    "bytes": 4096,
+    "master_entry": "0x06000800",
+    "slave_entry": "0x06000a00",
+    "master_vbr": "0x06000000",
+    "slave_vbr": "0x06000400"
+  },
+  "stream": {
+    "sp_offset": 256,
+    "main_expected_sum_offset": 2044,
+    "words": 32,
+    "checksum": "0x13e7a550"
+  }
+}

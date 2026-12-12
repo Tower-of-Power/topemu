@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use top_gfx::{Affinity, BackendCaps, PresentFeedback, Vsync};
+
+const FIELDS: u64 = 180;
+const EMULATE: Duration = Duration::from_millis(2);
+const COMPOSE: Duration = Duration::from_millis(1);
+const GPU: Duration = Duration::from_micros(500);
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+const CAPS: BackendCaps = BackendCaps {
+    affinity: Affinity::Main,
+    present: true,
+    ui: true,
+    shaders: false,
+    vsync: &[Vsync::Off, Vsync::On],
+    vrr: true,
+    tearing: false,
+    low_latency_swap: false,
+    gpu_sync: false,
+    timing: true,
+    hdr: false,
+};
+
+const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    Ratio {
+        numerator,
+        denominator: NonZeroU64::new(denominator).unwrap(),
+    }
+}
+
+fn nanos(time: Duration) -> u64 {
+    time.as_nanos().try_into().unwrap()
+}
+
+fn barrier(runtime: &Runtime) {
+    runtime
+        .inspect(|_, _| ())
+        .unwrap()
+        .recv_timeout(TIMEOUT)
+        .unwrap();
+}
+
+struct Display {
+    rate: Ratio,
+    vrr: bool,
+    blank: u64,
+    shown: u64,
+    repeated: u64,
+}
+
+impl Display {
+    fn at(&self, blank: u64) -> Duration {
+        let (blank, offset) = if self.vrr {
+            // A VRR-like refresh follows content, with alternating phase.
+            (blank - 1, 4_000_000 + (blank % 2) * 2_000_000)
+        } else {
+            (blank, 0)
+        };
+        Duration::from_nanos(
+            offset + blank * 1_000_000_000 * self.rate.denominator.get() / self.rate.numerator,
+        )
+    }
+
+    fn show(&mut self, frame: Option<&FramePacket>) {
+        if let Some(FramePacket::Software(_)) = frame {
+            self.shown += 1;
+        } else if self.shown != 0 {
+            self.repeated += 1;
+        }
+    }
+
+    fn timer_refreshes(
+        &mut self,
+        submitted: Duration,
+        until: Duration,
+        frames: &mut FrameReceiver,
+    ) {
+        while self.at(self.blank + 1) <= until {
+            self.blank += 1;
+            let frame = if self.at(self.blank) >= submitted {
+                frames.take()
+            } else {
+                None
+            };
+            self.show(frame.as_ref());
+        }
+    }
+
+    fn present(&mut self, submitted: Duration, interval: u64, frame: &FramePacket) -> Duration {
+        let target = self.blank + interval;
+        self.blank += 1;
+        while self.blank < target || self.at(self.blank) < submitted + GPU {
+            self.show(None);
+            self.blank += 1;
+        }
+        self.show(Some(frame));
+        self.at(self.blank)
+    }
+}
+
+fn begin(rig: &Rig, field: u64) {
+    assert_eq!(rig.entered.recv_timeout(TIMEOUT).unwrap(), field);
+}
+
+#[test]
+fn virtual_display_cadence_keeps_canonical_output_and_audio() {
+    let mut baseline_60 = None;
+    let mut baseline_50 = None;
+    for (fps, refresh, vrr, interval, repeats, drops) in [
+        (60, ratio(60, 1), false, Some(1), 0, 0),
+        (60, ratio(60_000, 1_001), false, Some(1), 0, 0),
+        (60, ratio(50, 1), false, None, 0, 30),
+        (50, ratio(75, 1), false, None, 90, 0),
+        (50, ratio(50, 1), false, Some(1), 0, 0),
+        (60, ratio(75, 1), false, None, 45, 0),
+        (60, ratio(120, 1), false, Some(2), FIELDS - 1, 0),
+        (60, ratio(144, 1), false, None, 252, 0),
+        (60, ratio(60, 1), true, None, 0, 0),
+    ] {
+        let mut rig = Rig::at_rate(RuntimeOptions::default(), false, fps);
+        let mut display = Display {
+            rate: refresh,
+            vrr,
+            blank: 0,
+            shown: 0,
+            repeated: 0,
+        };
+        let content = rig.runtime.status().content_rate.unwrap();
+        assert_eq!(content, ratio(fps, 1));
+        let selected = vsync_interval(CAPS, refresh, content, vrr).map(|n| u64::from(n.get()));
+        assert_eq!(selected, interval);
+        rig.runtime.set_vsync(interval.map(|_| refresh)).unwrap();
+        rig.command(Command::Resume);
+        begin(&rig, 0);
+        let mut expected_start = Duration::ZERO;
+
+        for field in 0..FIELDS {
+            let start = rig.clock.now();
+            assert_eq!(
+                start, expected_start,
+                "{fps} fps on {refresh:?}, field {field}"
+            );
+            rig.script.send(EMULATE).unwrap();
+            let submitted = start + EMULATE + COMPOSE;
+            if let Some(interval) = interval {
+                barrier(&rig.runtime);
+                assert!(rig.entered.try_recv().is_err(), "ran without a present");
+                let (frame, ticket) = rig.frames.take_for_present().unwrap();
+                let presented = display.present(submitted, interval, &frame);
+                let next_vblank = display.at(display.blank + interval);
+                rig.clock.wait_until(presented);
+                rig.runtime
+                    .presented(
+                        ticket.unwrap(),
+                        PresentFeedback {
+                            presented_ns: Some(nanos(presented)),
+                            next_vblank_ns: Some(nanos(next_vblank)),
+                            submitted_ns: Some(nanos(submitted)),
+                            gpu_ns: Some(nanos(GPU)),
+                        },
+                    )
+                    .unwrap();
+                expected_start = if field >= 15 {
+                    next_vblank
+                        .checked_sub(EMULATE + COMPOSE + GPU + Duration::from_millis(1))
+                        .unwrap()
+                } else {
+                    presented
+                };
+                begin(&rig, field + 1);
+            } else {
+                begin(&rig, field + 1);
+                expected_start = Duration::from_nanos((field + 1) * 1_000_000_000 / fps);
+                display.timer_refreshes(submitted, expected_start, &mut rig.frames);
+            }
+        }
+        let status = rig.runtime.status();
+        let speed = if let Some(interval) = interval {
+            f64::from(u32::try_from(refresh.numerator).unwrap())
+                / f64::from(u32::try_from(refresh.denominator.get() * interval * fps).unwrap())
+        } else {
+            1.0
+        };
+        assert!((status.speed - speed).abs() < 0.000_001, "{status:?}");
+        assert_eq!(status.audio.band, AudioBand::Dynamic);
+        assert!(status.audio.primed);
+        assert_eq!(status.audio.underruns, 0);
+        assert!(status.audio.fill > 0 && status.audio.fill < status.audio.capacity);
+        assert_eq!(status.slips, 0);
+        assert_eq!(display.repeated, repeats, "{fps} fps on {refresh:?}");
+        assert_eq!(rig.frames.dropped(), drops, "{fps} fps on {refresh:?}");
+        assert_eq!(display.shown, FIELDS - drops);
+        if let Some(interval) = interval {
+            assert_eq!(display.blank, FIELDS * interval);
+        }
+        let baseline = if fps == 50 {
+            &mut baseline_50
+        } else {
+            &mut baseline_60
+        };
+        let digests = rig.digests.lock().unwrap();
+        assert_eq!(digests.len(), usize::try_from(FIELDS).unwrap());
+        assert_eq!(baseline.get_or_insert_with(|| digests.clone()), &*digests);
+    }
+}
+
+#[test]
+fn synchronized_misses_repeat_video_and_degrade_device_audio() {
+    for (skip_every, speed) in [(24, 0.94..0.98), (1, 0.49..0.51)] {
+        let mut rig = Rig::new();
+        let refresh = ratio(60, 1);
+        let mut display = Display {
+            rate: refresh,
+            vrr: false,
+            blank: 0,
+            shown: 0,
+            repeated: 0,
+        };
+        rig.runtime.set_vsync(Some(refresh)).unwrap();
+        rig.command(Command::Resume);
+        begin(&rig, 0);
+        for field in 0..FIELDS {
+            let start = rig.clock.now();
+            let cost = if field % skip_every == 0 {
+                Duration::from_millis(18)
+            } else {
+                EMULATE
+            };
+            rig.script.send(cost).unwrap();
+            barrier(&rig.runtime);
+            let (frame, ticket) = rig.frames.take_for_present().unwrap();
+            let presented = display.present(start + cost + COMPOSE, 1, &frame);
+            rig.clock.wait_until(presented);
+            // An SDL-like backend paces on swap with no vblank timestamps.
+            rig.runtime
+                .presented(ticket.unwrap(), PresentFeedback::default())
+                .unwrap();
+            begin(&rig, field + 1);
+            assert_eq!(rig.clock.now(), presented);
+        }
+        let status = rig.runtime.status();
+        assert_eq!(status.audio.band, AudioBand::PitchChanging, "{status:?}");
+        assert!(status.audio.primed);
+        assert!(speed.contains(&status.speed), "{status:?}");
+        assert_eq!(display.shown, FIELDS);
+        assert_eq!(display.blank, FIELDS + FIELDS.div_ceil(skip_every));
+        assert_eq!(display.repeated, (FIELDS - 1) / skip_every);
+        assert_eq!(rig.frames.dropped(), 0);
+    }
+}
+
+#[test]
+fn a_late_present_enters_and_leaves_audio_recovery_at_both_device_rates() {
+    for (hz, device_rate) in [(60, 44_100), (60, 48_000), (120, 44_100), (120, 48_000)] {
+        let refresh = ratio(hz, 1);
+        let interval = hz / 60;
+        let mut rig = Rig::with(
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::new(device_rate.try_into().unwrap(), 0)),
+                ..RuntimeOptions::default()
+            },
+            false,
+        );
+        let mut display = Display {
+            rate: refresh,
+            vrr: false,
+            blank: 0,
+            shown: 0,
+            repeated: 0,
+        };
+        rig.runtime.set_vsync(Some(refresh)).unwrap();
+        rig.command(Command::Resume);
+        begin(&rig, 0);
+        let mut slowed = false;
+        let mut recovered_at_full_speed = false;
+        for field in 0..FIELDS {
+            let start = rig.clock.now();
+            let cost = if field == 75 {
+                Duration::from_millis(18)
+            } else {
+                EMULATE
+            };
+            rig.script.send(cost).unwrap();
+            barrier(&rig.runtime);
+            let status = rig.runtime.status();
+            if field < 75 {
+                assert_eq!(status.audio.band, AudioBand::Dynamic, "{status:?}");
+            }
+            slowed |= status.audio.band == AudioBand::PitchChanging;
+            recovered_at_full_speed |= status.audio.band == AudioBand::Recovering
+                && (99.5..100.5).contains(&(status.speed * 100.0));
+            let (frame, ticket) = rig.frames.take_for_present().unwrap();
+            rig.clock
+                .wait_until(display.present(start + cost + COMPOSE, interval, &frame));
+            rig.runtime
+                .presented(ticket.unwrap(), PresentFeedback::default())
+                .unwrap();
+            begin(&rig, field + 1);
+        }
+        let status = rig.runtime.status();
+        assert!(
+            slowed && recovered_at_full_speed,
+            "{hz} Hz / {device_rate} Hz"
+        );
+        assert_eq!(status.audio.band, AudioBand::Dynamic, "{status:?}");
+        assert!(status.audio.primed);
+        assert_eq!(status.audio.underruns, 0);
+    }
+}
+
+#[test]
+fn pacing_changes_flush_and_reprime_and_ignore_stale_swap_acknowledgements() {
+    let mut rig = Rig::new();
+    rig.command(Command::Resume);
+    for field in 0..6 {
+        rig.run(field, EMULATE);
+    }
+    begin(&rig, 6);
+    assert!(rig.runtime.status().audio.primed);
+
+    let refresh = ratio(60, 1);
+    rig.runtime.set_vsync(Some(refresh)).unwrap();
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 7);
+    let status = rig.runtime.status();
+    assert_eq!(status.pacing, PacingMode::Vsync);
+    assert_eq!(status.audio.fill, 0);
+    assert!(!status.audio.primed);
+    assert!(status.speed.abs() < f64::EPSILON);
+
+    let mut ticket = None;
+    for field in 7..13 {
+        rig.script.send(EMULATE).unwrap();
+        barrier(&rig.runtime);
+        let (_, new) = rig.frames.take_for_present().unwrap();
+        if let Some(old) = ticket {
+            rig.runtime
+                .presented(old, PresentFeedback::default())
+                .unwrap();
+            barrier(&rig.runtime);
+            assert!(rig.entered.try_recv().is_err());
+        }
+        ticket = new;
+        rig.clock.advance(Duration::from_millis(14));
+        rig.runtime
+            .presented(new.unwrap(), PresentFeedback::default())
+            .unwrap();
+        begin(&rig, field + 1);
+    }
+    assert!(rig.runtime.status().audio.primed);
+
+    // Turn vsync off with a ticket still pending. The timer must run again
+    // even if the outstanding swap never returns.
+    rig.script.send(EMULATE).unwrap();
+    barrier(&rig.runtime);
+    rig.runtime.set_vsync(None).unwrap();
+    begin(&rig, 14);
+    let status = rig.runtime.status();
+    assert_eq!(status.pacing, PacingMode::Timer);
+    assert_eq!(status.audio.fill, 0);
+    assert!(!status.audio.primed);
+    rig.script.send(EMULATE).unwrap();
+    for field in 15..20 {
+        rig.run(field, EMULATE);
+    }
+    begin(&rig, 20);
+    assert!(rig.runtime.status().audio.primed);
+    let mut events = Vec::new();
+    rig.runtime.events().drain_frame(&mut events);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Discontinuity(Discontinuity::PacingChanged)))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn selection_requires_real_present_capability_and_a_close_multiple() {
+    let content = ratio(60, 1);
+    for caps in [
+        BackendCaps {
+            present: false,
+            ..CAPS
+        },
+        BackendCaps {
+            vsync: &[Vsync::Off],
+            ..CAPS
+        },
+    ] {
+        assert_eq!(vsync_interval(caps, content, content, false), None);
+    }
+    // 0.2 % inclusive (Q84).
+    assert_eq!(
+        vsync_interval(CAPS, ratio(12_024, 100), content, false)
+            .unwrap()
+            .get(),
+        2
+    );
+    assert_eq!(
+        vsync_interval(CAPS, ratio(12_025, 100), content, false),
+        None
+    );
+    assert_eq!(
+        vsync_interval(CAPS, ratio(5_987, 100), content, false),
+        None
+    );
+    // Mega Drive fields: master clock over 3,420 ticks per line.
+    let ntsc = ratio(53_693_175, 3_420 * 262);
+    let pal = ratio(53_203_424, 3_420 * 313);
+    for display in [ratio(60, 1), ratio(60_000, 1_001)] {
+        assert_eq!(vsync_interval(CAPS, display, ntsc, false).unwrap().get(), 1);
+    }
+    assert_eq!(
+        vsync_interval(CAPS, ratio(120, 1), ntsc, false)
+            .unwrap()
+            .get(),
+        2
+    );
+    // 49.70 Hz on a 50 Hz panel is 0.6 % fast: beyond rate control.
+    assert_eq!(vsync_interval(CAPS, ratio(50, 1), pal, false), None);
+    assert_eq!(vsync_interval(CAPS, ratio(144, 1), content, false), None);
+    assert_eq!(vsync_interval(CAPS, ratio(0, 1), content, false), None);
+    assert_eq!(vsync_interval(CAPS, content, ratio(0, 1), false), None);
+}
+
+#[test]
+fn vblank_estimates_beyond_one_field_delay_nothing() {
+    let mut rig = Rig::new();
+    let refresh = ratio(60, 1);
+    let field = Duration::from_nanos(1_000_000_000 / 60);
+    rig.runtime.set_vsync(Some(refresh)).unwrap();
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    for n in 0..40 {
+        let start = rig.clock.now();
+        rig.script.send(EMULATE).unwrap();
+        barrier(&rig.runtime);
+        let (_, ticket) = rig.frames.take_for_present().unwrap();
+        let presented = start + field;
+        rig.clock.wait_until(presented);
+        // A buffering compositor reports a vblank one refresh too late
+        // on every other present, the rest one eighth too late.
+        let late = if n % 2 == 0 {
+            field
+        } else {
+            field / 8 + Duration::from_nanos(1)
+        };
+        rig.runtime
+            .presented(
+                ticket.unwrap(),
+                PresentFeedback {
+                    presented_ns: Some(nanos(presented)),
+                    next_vblank_ns: Some(nanos(presented + field + late)),
+                    submitted_ns: Some(nanos(start + EMULATE)),
+                    gpu_ns: None,
+                },
+            )
+            .unwrap();
+        begin(&rig, n + 1);
+        assert_eq!(rig.clock.now(), presented, "field {n}");
+    }
+    assert_eq!(rig.runtime.status().pacing, PacingMode::Vsync);
+}
+
+#[test]
+fn unblocked_swaps_fall_back_to_the_timer() {
+    let mut rig = Rig::new();
+    rig.runtime.set_vsync(Some(ratio(60, 1))).unwrap();
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    let mut field = 0;
+    // Swaps return at once: the core would run at 1 / (2 ms + 1 ms).
+    while rig.runtime.status().pacing == PacingMode::Vsync {
+        // Queue the barrier before the field ends: the field that falls
+        // back to the timer starts the next one without waiting for a present.
+        let done = rig.runtime.inspect(|_, _| ()).unwrap();
+        rig.script.send(EMULATE).unwrap();
+        done.recv_timeout(TIMEOUT).unwrap();
+        let (_, ticket) = rig.frames.take_for_present().unwrap();
+        rig.clock.advance(COMPOSE);
+        rig.runtime
+            .presented(ticket.unwrap(), PresentFeedback::default())
+            .unwrap();
+        field += 1;
+        begin(&rig, field);
+        assert!(field <= 340, "no fallback after {field} fields");
+    }
+    // A full window at 333 fields per second, then the timer.
+    assert!(field >= 333, "fell back after {field} fields");
+    let status = rig.runtime.status();
+    assert_eq!(status.pacing, PacingMode::Timer);
+    assert_eq!(status.audio.fill, 0);
+    rig.script.send(EMULATE).unwrap();
+    for n in field + 1..field + 120 {
+        rig.run(n, EMULATE);
+    }
+    begin(&rig, field + 120);
+    let status = rig.runtime.status();
+    assert_eq!(status.pacing, PacingMode::Timer);
+    assert!((status.speed - 1.0).abs() < 0.000_001, "{status:?}");
+}

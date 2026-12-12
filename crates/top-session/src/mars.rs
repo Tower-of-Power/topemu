@@ -1,0 +1,596 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Cartridge 32X field delivery.
+use alloc::{boxed::Box, vec};
+use core::num::NonZeroU64;
+pub use top_host_api::S32xView;
+
+use top_core::{InputEvent, PortId, System};
+use top_host_api::{
+    AvInfo, CoreInfo, CoreSession, EventError, Field, FrameOutputs, HostEvent, HostEventKind,
+    IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionSet, PcmBatch, PortSet, Probe,
+    Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    StateSource, StateToken, Time, VideoOut,
+};
+
+use crate::{
+    Capture, FrameDigests, MdSettings, NativeSession, SessionSystem, Surface,
+    md::{ASPECT, NoMemory, PCM_RATE, RASTER_ROWS, event_error, md_buttons, md_port},
+    project,
+    settings::{APERTURE_KEY, DAC_PROFILE_KEY},
+    system::stopped,
+};
+
+/// Feature-only controls for the host benchmark; never serialized.
+#[cfg(feature = "x32-bench")]
+#[derive(Default)]
+pub(crate) struct Benchmark {
+    #[cfg(feature = "x32-structural")]
+    pub counters: Option<top_core::structural::CountedPlay>,
+    pub skip_digest: bool,
+    pub exact: bool,
+    pub profile: Option<crate::profile::Callbacks>,
+}
+
+impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    /// Select diagnostic execution and output controls for the host benchmark.
+    ///
+    /// # Panics
+    /// Panics if `counted` is true without the `x32-structural` feature.
+    #[cfg(feature = "x32-bench")]
+    pub fn benchmark_configure(&mut self, counted: bool, digest: bool, exact: bool) {
+        #[cfg(not(feature = "x32-structural"))]
+        assert!(!counted, "build x32-counted for structural counters");
+        self.staging.benchmark = Benchmark {
+            #[cfg(feature = "x32-structural")]
+            counters: counted.then(Default::default),
+            skip_digest: !digest,
+            exact,
+            profile: None,
+        };
+    }
+
+    #[cfg(feature = "x32-bench")]
+    pub fn benchmark_profile(&mut self, hooks: Option<crate::profile::Callbacks>) {
+        self.staging.benchmark.profile = hooks;
+    }
+
+    #[cfg(feature = "x32-structural")]
+    #[must_use]
+    pub fn benchmark_counters(&self) -> Option<core::cell::Ref<'_, top_core::structural::Totals>> {
+        self.staging
+            .benchmark
+            .counters
+            .as_ref()
+            .map(|c| c.0.borrow())
+    }
+
+    #[cfg(feature = "x32-bench")]
+    #[must_use]
+    pub fn benchmark_retirements(&self) -> [u64; 2] {
+        self.system.benchmark_retirements()
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> &MdSettings {
+        &self.settings
+    }
+    #[must_use]
+    pub fn is_pal(&self) -> bool {
+        self.system.md_board().pal
+    }
+    #[must_use]
+    pub fn save_ram(&self) -> &[u8] {
+        self.system.export_save()
+    }
+
+    pub fn set_profiling(&mut self, hooks: Option<crate::profile::Callbacks>) {
+        self.staging.profiling = hooks;
+    }
+
+    /// The surface policy is independent of machine execution and digests.
+    pub fn set_dac_profile(&mut self, profile: crate::DacProfile) {
+        self.profile = profile;
+        self.surface.clear();
+        self.field_info = None;
+    }
+
+    pub(crate) fn configured_s32x(
+        mut system: System<top_core::S32xProfile<false, true, PEER>>,
+        mut settings: MdSettings,
+    ) -> Self {
+        settings.scope_svp(false);
+        system.set_audio_mix(settings.audio_mix());
+        let mut surface = Surface::md();
+        surface.release_pixels();
+        let (last, first) = system.video_field_rows(top_host_api::Parity::Progressive);
+        surface.set_md_raster_order(last, first);
+        let crop_active = settings.value(APERTURE_KEY) == Some("active");
+        if crop_active {
+            surface.set_active_area(Some(system.video_active_area()));
+        }
+        Self {
+            staging: Box::new(system.staging(())),
+            system,
+            capture: Capture::new(),
+            surface,
+            palette: None,
+            profile: settings.dac_profile(),
+            crop_active,
+            settings,
+            info: CoreInfo {
+                name: "Tower of Power".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["32x".into()],
+                content_types: vec![
+                    "bin".into(),
+                    "md".into(),
+                    "gen".into(),
+                    "smd".into(),
+                    "32x".into(),
+                ],
+            },
+            caps: SessionCaps {
+                probe: true,
+                layers: true,
+                timestamped_input: true,
+                determinism_claim: true,
+                preserves_state_on_load_failure: true,
+                ..SessionCaps::default()
+            },
+            integrity_gate: crate::IntegrityGate::default(),
+            next_index: 0,
+            field_info: None,
+            digests: None,
+            port_movie: None,
+        }
+    }
+
+    /// Active 320-dot adapter composite, independent of the presentation view.
+    pub fn native_composite(&mut self) -> Option<top_host_api::FrameRef<'_>> {
+        let info = self.field_info.as_ref()?;
+        if self.staging.native.info.as_ref() != Some(info)
+            && !self.staging.native.copy_native(
+                &self.staging.picture,
+                &mut self.surface,
+                self.system.video_active_area(),
+                info,
+            )
+        {
+            let field = self.capture.field()?;
+            self.staging.native.render_native(
+                &mut self.surface,
+                self.profile,
+                &field,
+                self.system.video_active_area(),
+                info,
+            );
+        }
+        Some(self.staging.native.frame(info))
+    }
+
+    #[must_use]
+    pub fn gun_geometry(&self) -> top_host_api::GunGeometry {
+        self.surface.gun_geometry(
+            &self.system.video_active_area(),
+            u16::from(self.video_columns()) * 8,
+        )
+    }
+
+    /// Last completed picture, including a picture recovered by rewind.
+    #[must_use]
+    pub fn picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.field_info
+            .as_ref()
+            .map(|info| self.staging.picture.frame(info))
+    }
+
+    #[must_use]
+    pub fn fired_boot_hacks(&self) -> u32 {
+        self.system.fired_boot_hacks()
+    }
+
+    #[must_use]
+    pub fn reported_adapter_hacks(&self) -> u32 {
+        self.system.reported_adapter_hacks()
+    }
+
+    pub fn set_video_view(&mut self, view: S32xView) {
+        self.staging.view = view;
+        if view == S32xView::Composite {
+            self.staging.layers = None;
+        }
+    }
+
+    #[must_use]
+    pub fn video_columns(&self) -> u8 {
+        self.system.video_columns()
+    }
+
+    #[must_use]
+    pub fn ticks_per_second(&self) -> NonZeroU64 {
+        const PAL: NonZeroU64 = NonZeroU64::new(53_203_424 * 3).unwrap();
+        const NTSC: NonZeroU64 = NonZeroU64::new(53_693_175 * 3).unwrap();
+        if self.system.md_board().pal {
+            PAL
+        } else {
+            NTSC
+        }
+    }
+
+    #[must_use]
+    pub fn pad_buttons(&self, port: PortId) -> Option<u16> {
+        self.system.pad_buttons(port)
+    }
+
+    /// # Errors
+    /// Returns the port or queue refusal for this sample.
+    pub fn sample_pad(&mut self, port: u32, buttons_mask: u16) -> Result<(), EventError> {
+        let port = md_port(port)?;
+        let buttons = md_buttons(buttons_mask);
+        if self.pad_buttons(port).is_none_or(|held| held == buttons) {
+            return Ok(());
+        }
+        self.system
+            .submit_input(self.system.cut(), port, InputEvent::Pad(buttons))
+            .map_err(event_error)
+    }
+
+    #[must_use]
+    pub fn active_video_lines(&self) -> u16 {
+        self.system.video_active_area().1
+    }
+}
+
+impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+    fn caps(&self) -> &SessionCaps {
+        &self.caps
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let lines = if self.system.md_board().pal { 313 } else { 262 };
+        AvInfo {
+            width: self.surface.width() * u32::try_from(self.staging.view.panes()).unwrap(),
+            height: self.surface.height(),
+            max_width: 3 * u32::from(crate::system::LINE_TICKS / 6),
+            max_height: u32::from(RASTER_ROWS) * 2,
+            aspect: Ratio {
+                numerator: ASPECT.numerator * self.staging.view.panes() as u64,
+                ..ASPECT
+            },
+            fps: Ratio {
+                numerator: self.ticks_per_second().get() / 3,
+                denominator: NonZeroU64::new(3420 * lines).unwrap(),
+            },
+            sample_rate: PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        &mut self.settings
+    }
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+    fn memory(&self) -> &dyn MemoryMap {
+        &NoMemory
+    }
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        let cut = self.system.cut();
+        let at = ev.at.filter(|at| *at != self.cut()).unwrap_or(cut);
+        if at.domain != cut.domain || at.edge == u64::MAX {
+            return Err(EventError::Unsupported);
+        }
+        if at.edge < cut.edge {
+            return Err(EventError::Past);
+        }
+        match ev.kind {
+            HostEventKind::Option { key, value } if key == "32x_video_view" && at == cut => {
+                self.set_video_view(S32xView::parse(&value).ok_or(EventError::Unsupported)?);
+                Ok(())
+            }
+            HostEventKind::Pad { port, buttons } if at == cut => self.sample_pad(port, buttons),
+            HostEventKind::Pad { port, buttons } => self
+                .system
+                .submit_input(at, md_port(port)?, InputEvent::Pad(md_buttons(buttons)))
+                .map_err(event_error),
+            kind if crate::md::is_port_input(&kind) => {
+                let Some((port, event)) = crate::md::peripheral_input(&kind, self)? else {
+                    return Ok(());
+                };
+                self.system
+                    .submit_input(at, port, event)
+                    .map_err(event_error)
+            }
+            HostEventKind::Gun {
+                port,
+                secondary,
+                input,
+            } => {
+                if port != 1
+                    || !matches!(
+                        self.system.accessory(PortId::Two),
+                        top_core::Accessory::Menacer | top_core::Accessory::Justifier
+                    )
+                {
+                    return Ok(());
+                }
+                self.system
+                    .submit_input(
+                        at,
+                        md_port(port)?,
+                        InputEvent::Gun {
+                            secondary,
+                            input: top_core::GunInput {
+                                x: input.x,
+                                y: input.y,
+                                offscreen: input.offscreen,
+                                buttons: input.buttons,
+                            },
+                        },
+                    )
+                    .map_err(event_error)
+            }
+            HostEventKind::Reset(ResetKind::Soft) => {
+                self.system.submit_soft_reset(at).map_err(event_error)
+            }
+            HostEventKind::Option { key, value }
+                if at == cut && crate::settings::PAD_KEYS.contains(&key.as_str()) =>
+            {
+                crate::settings::apply_port_option(
+                    self,
+                    crate::settings::md_port_choice(&key, &value),
+                )
+            }
+            HostEventKind::Option { key, value } if at == cut => {
+                if self
+                    .settings
+                    .definition(&key)
+                    .is_some_and(|option| !option.allowed_in_integrity_mode())
+                {
+                    self.integrity_gate.check()?;
+                }
+                self.settings.update_live(&key, &value)?;
+                if self.settings.is_audio_option(&key) {
+                    self.system.set_audio_mix(self.settings.audio_mix());
+                }
+                if key == APERTURE_KEY {
+                    self.crop_active = value == "active";
+                }
+                if key == DAC_PROFILE_KEY {
+                    let profile = self.settings.dac_profile();
+                    if self.profile.id != profile.id {
+                        self.set_dac_profile(profile);
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(EventError::Unsupported),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // Capture and projection share the field writer borrows.
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        out.video = VideoOut::None;
+        self.staging.native.info = None;
+        self.capture.view = None;
+        self.digests = None;
+        self.field_info = None;
+        let cut = self.cut();
+        let prefix = self.staging.prefix.take();
+        let Some(interval) = prefix
+            .map(|(interval, _, _)| interval)
+            .or_else(|| self.system.predict_field())
+        else {
+            return RunOutcome::Stopped(stopped(cut, cut));
+        };
+        let target = Time::md(interval.end);
+        let (mut video, pcm, projected) = self.capture.start(
+            self.system.audio_position(),
+            prefix.map(|(_, prefix, _)| prefix),
+            None,
+        );
+        if !ctl.video {
+            self.staging.layers = None;
+        }
+        let layers = (ctl.video && self.staging.view != S32xView::Composite)
+            .then(|| self.staging.layers.get_or_insert_with(Default::default));
+        let complete = if self.staging.debugger.armed() {
+            let (outcome, complete) = crate::x32_video::debug_field(
+                &mut self.system,
+                &mut self.staging.debugger,
+                interval,
+                self.next_index,
+                &mut self.staging.recovery,
+                &mut video,
+                pcm,
+                layers,
+            );
+            match outcome {
+                top_core::RunOutcome::Reached(at) if at == target => complete,
+                top_core::RunOutcome::Stopped { cut, stops } => {
+                    self.staging.prefix = Some((
+                        interval,
+                        video.prefix(),
+                        complete && prefix.is_none_or(|(_, _, c)| c),
+                    ));
+                    let reason = self.staging.debugger.stop(cut, target, stops);
+                    return RunOutcome::Stopped(reason);
+                }
+                top_core::RunOutcome::DeviceStopped { cut, errors, .. } => {
+                    return RunOutcome::Stopped(crate::md::device_stop(cut, target, errors));
+                }
+                _ => return RunOutcome::Stopped(stopped(self.system.cut(), target)),
+            }
+        } else {
+            macro_rules! field {
+                ($exec:expr) => {
+                    crate::x32_video::play_field(
+                        &mut self.system,
+                        $exec,
+                        Some(interval),
+                        self.next_index,
+                        &mut self.staging.recovery,
+                        &mut video,
+                        pcm,
+                        layers,
+                    )
+                };
+            }
+            let (outcome, complete) = if let Some(hooks) = self.staging.profiling {
+                crate::system::profiled_play!(hooks, |exec| field!(exec))
+            } else {
+                #[cfg(feature = "x32-bench")]
+                let result = {
+                    #[cfg(feature = "x32-structural")]
+                    let counters = self.staging.benchmark.counters.as_mut();
+                    #[cfg(not(feature = "x32-structural"))]
+                    let counters: Option<&mut top_core::Play> = None;
+                    if let Some(exec) = counters {
+                        field!(exec)
+                    } else if let Some(hooks) = self.staging.benchmark.profile {
+                        field!(&mut top_core::ProfiledPlay(hooks))
+                    } else if self.staging.benchmark.exact {
+                        field!(&mut top_core::Inspect::trace(
+                            top_core::Silent,
+                            top_core::TableKind::Exact
+                        ))
+                    } else {
+                        field!(&mut top_core::Play)
+                    }
+                };
+                #[cfg(not(feature = "x32-bench"))]
+                let result = field!(&mut top_core::Play);
+                result
+            };
+            match outcome {
+                top_core::RunOutcome::Reached(at) if at == target => complete,
+                top_core::RunOutcome::DeviceStopped { cut, errors, .. } => {
+                    return RunOutcome::Stopped(crate::md::device_stop(cut, target, errors));
+                }
+                _ => return RunOutcome::Stopped(stopped(self.system.cut(), target)),
+            }
+        };
+        pcm.complete &= self.system.audio_position() == pcm.first + pcm.frames.len() as u64;
+        let mut metadata = self.system.field_info(self.next_index, interval);
+        metadata.complete &= complete && prefix.is_none_or(|(_, _, c)| c);
+        let field = video.finish(metadata);
+        self.next_index = self.next_index.wrapping_add(1);
+        let mut info = project(&field, projected);
+        info.complete &= pcm.complete;
+        #[cfg(feature = "x32-bench")]
+        let digest = !self.staging.benchmark.skip_digest;
+        #[cfg(not(feature = "x32-bench"))]
+        let digest = true;
+        self.digests = digest
+            .then(|| {
+                field
+                    .digest()
+                    .zip(pcm.digest())
+                    .map(|(vid2, aud1)| FrameDigests { vid2, aud1 })
+            })
+            .flatten();
+        let view = (info, field.spans.len(), field.codes.len());
+        if ctl.video {
+            let (last, first) = self.system.video_field_rows(info.parity);
+            self.surface.set_md_raster_order(last, first);
+            self.surface
+                .set_active_area(self.crop_active.then(|| self.system.video_active_area()));
+            let field = Field {
+                info,
+                lines: projected,
+                spans: field.spans,
+                codes: field.codes,
+                select: &[],
+            };
+            let info = self.field_info.insert(info);
+            out.video = VideoOut::Software(
+                self.staging.picture.render(
+                    &mut self.surface,
+                    self.profile,
+                    &field,
+                    self.staging
+                        .layers
+                        .as_ref()
+                        .and_then(LayerTap::field)
+                        .as_ref(),
+                    self.staging.view,
+                    info,
+                    false,
+                ),
+            );
+        }
+        if ctl.audio && pcm.complete && !pcm.frames.is_empty() {
+            out.audio.push(PcmBatch {
+                first: pcm.first,
+                rate: PCM_RATE,
+                frames: &pcm.frames,
+            });
+        }
+        if ctl.phase == top_host_api::ExecutionPhase::Retained {
+            self.staging.saves.confirm(self.system.export_save());
+        }
+        self.capture.view = Some(view);
+        RunOutcome::FrameDone
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        self.save_bytes(ctx, sink)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        self.load_bytes(ctx, src)
+    }
+    fn release_state(&mut self, _: StateToken) {}
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        self.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(kind),
+        })
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        let hacks = self.system.video_hacks();
+        let mut report =
+            self.settings
+                .integrity(self.profile.id, hacks, false, self.integrity_gate.forced);
+        if self.outside_writes() != 0 || hacks.used(top_core::HackId::X32FastCartridgeRom) {
+            report
+                .enhancements
+                .push(top_host_api::EnhancementClass::MachineAltering);
+        }
+        report
+    }
+    fn take_guest_diagnostics(&mut self) -> alloc::vec::Vec<top_host_api::guest::GuestDiagnostic> {
+        self.system.take_guest_diagnostics()
+    }
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        self.integrity_gate.check().ok()?;
+        Some(self)
+    }
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        self.staging
+            .layers
+            .as_mut()
+            .map(|tap| tap as &mut dyn LayerTap)
+    }
+}

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+--- a/crates/top-core/src/x32/map.rs
++++ b/crates/top-core/src/x32/map.rs
+@@ -102,7 +102,7 @@
+         sh: Option<(usize, usize)>,
+         reverse: bool,
+     ) {
+-        for i in lanes {
++        for i in (lanes.start & !1)..((lanes.end + 1) & !1) {
+             if reverse || !sh.is_some_and(|(lo, hi)| (lo..hi).contains(&i)) {
+                 self.bytes[i] = md.bytes[i];
+             }

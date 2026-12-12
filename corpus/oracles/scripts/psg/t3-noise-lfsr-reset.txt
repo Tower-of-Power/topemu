@@ -1,0 +1,29 @@
+# spec: docs/specs/md/psg.md#noise-channel
+# test: T3 both write forms restart the LFSR, including while the output is high
+id t3-noise-lfsr-reset
+chip psg
+reset
+run 32
+write 0x9F
+run 8
+write 0xBF
+run 8
+write 0xDF
+run 8
+write 0xF0
+run 8
+write 0xE4
+run 8
+run 20000
+# latch form again
+write 0xE4
+run 8
+run 4000
+# data-byte form, selection still noise
+write 0x04
+run 8
+run 4000
+# periodic data byte
+write 0x00
+run 8
+run 8000

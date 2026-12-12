@@ -1,0 +1,47 @@
+# spec: docs/specs/md/psg.md#registers-and-write-protocol
+# test: T1 latch, data byte, ignored data bit 6, persisted selection
+id t1-register-protocol
+chip psg
+reset
+run 32
+# tone 0 latch nibble 5, data 0x55 (bit 6 set, bits 5-0 = 0x15)
+write 0x85
+run 8
+write 0x55
+run 8
+# attenuation 0 via data byte after a latch of 15
+write 0x9F
+run 8
+write 0x03
+run 8
+# tone 1 period
+write 0xA1
+run 8
+write 0x02
+run 8
+# tone 1 attenuation data byte
+write 0xB0
+run 8
+write 0x04
+run 8
+# tone 2
+write 0xC6
+run 8
+write 0x11
+run 8
+write 0xD8
+run 8
+# noise control latch then data byte
+write 0xE5
+run 8
+write 0x02
+run 8
+# noise attenuation
+write 0xF1
+run 8
+write 0x0E
+run 8
+# selection persists: another tone0 data byte, no new latch
+write 0x01
+run 8
+run 16

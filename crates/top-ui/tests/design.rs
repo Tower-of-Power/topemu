@@ -1,0 +1,1811 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The desktop's most visible surfaces, drawn once each through the bridge
+//! and the reference painter: the idle window, a running game, the settings
+//! window, a notice, and a sheet of every component. `TOP_UI_DUMP=<dir>`
+//! writes each as `design-<scene>.png`, for a person to look at what the
+//! design tokens (`top_ui::design`, frontend.md "Design tokens") come to
+//! on screen.
+use std::{collections::BTreeMap, num::NonZeroU64};
+
+use top_gfx::{
+    FrameParams, GfxBackend, PresentRequest, ReadTarget, SourceRef, SurfaceConfig, Vsync,
+    reference::Reference,
+};
+use top_host_api::{FrameRef, PixelFormat, Ratio};
+use top_session::MdSettings;
+use top_ui::{
+    Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
+    accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled, TreeId, TreeUpdate},
+    design::{self, Button, Chip, DARK, Toggle, Tone, ToolButton, space, text},
+    game_list::{CartridgeDetails, Game, GameId, LastPlayed, LibraryStatus},
+    notice::{Answer, Message, ask},
+    settings::{DataFolder, MasterVolumePage, PlaybackPage, SettingsModel, SettingsWindow},
+    shell::{
+        AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, RunningGame,
+        SLOT_COUNT, SavedSlot, Shell, ShellModel, ShellOutput, ShellStatus, SpeedBand,
+        SpeedReading,
+    },
+};
+
+/// 1000 × 560 points at 1.5 pixels per point.
+const SIZE: [u32; 2] = [1500, 840];
+const SCALE: f32 = 1.5;
+const EMPTY: [Option<SavedSlot<'_>>; SLOT_COUNT] = [None; SLOT_COUNT];
+
+#[derive(Default)]
+struct Gallery {
+    bridge: UiBridge,
+    painter: Painter,
+    backend: Reference,
+    shell: Shell,
+    tick: u32,
+    see: bool,
+    /// A window other than [`SIZE`], for a small or a narrow one.
+    window: Option<[u32; 2]>,
+}
+
+struct State {
+    tree: TreeUpdate,
+    output: ShellOutput,
+    pixels: Vec<u8>,
+    size: [u32; 2],
+}
+
+impl State {
+    fn find(&self, role: Role, name: &str) -> Option<(NodeId, &Node)> {
+        self.tree.nodes.iter().find_map(|(id, node)| {
+            (node.role() == role
+                && (node.label() == Some(name)
+                    || node.value() == Some(name)
+                    || self.tree.nodes.iter().any(|(id, label)| {
+                        node.labelled_by().contains(id)
+                            && (label.label() == Some(name) || label.value() == Some(name))
+                    })))
+            .then_some((*id, node))
+        })
+    }
+
+    fn node(&self, role: Role, name: &str) -> (NodeId, &Node) {
+        self.find(role, name)
+            .unwrap_or_else(|| panic!("missing {role:?} {name:?}"))
+    }
+
+    fn click(&self, role: Role, name: &str) -> UiEvent {
+        UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: self.node(role, name).0,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
+    }
+
+    fn dump(&self, scene: &str) {
+        assert!(!self.pixels.is_empty(), "{scene} was not rasterised");
+        let Some(dir) = std::env::var_os("TOP_UI_DUMP") else {
+            return;
+        };
+        let path = std::path::Path::new(&dir).join(format!("design-{scene}.png"));
+        let mut encoder = png::Encoder::new(
+            std::io::BufWriter::new(std::fs::File::create(path).unwrap()),
+            self.size[0],
+            self.size[1],
+        );
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&self.pixels).unwrap();
+    }
+}
+
+/// Colour bars, so the game view reads as a picture and not as a panel.
+fn picture() -> Vec<u8> {
+    const BARS: [u32; 8] = [
+        0x00c8_c8c8,
+        0x00c8_c832,
+        0x0032_c8c8,
+        0x0032_c832,
+        0x00c8_32c8,
+        0x00c8_3232,
+        0x0032_32c8,
+        0x0018_1818,
+    ];
+    let mut pixels = Vec::with_capacity(320 * 224 * 4);
+    for y in 0..224_u32 {
+        for x in 0..320_u32 {
+            let bar = BARS[(x / 40) as usize];
+            // The lower third is a ramp of the same bar, as a test card has.
+            let shade = if y >= 150 { 255 - (y - 150) * 3 } else { 255 };
+            let channel = |shift: u32| ((bar >> shift) & 0xff) * shade / 255;
+            let colour = channel(16) << 16 | channel(8) << 8 | channel(0);
+            pixels.extend_from_slice(&colour.to_ne_bytes());
+        }
+    }
+    pixels
+}
+
+impl Gallery {
+    /// Rasterise the next pass. Only a pass that is dumped, or whose pixels
+    /// are read, needs it: the reference painter is the slow part.
+    fn see(&mut self) -> &mut Self {
+        self.see = true;
+        self
+    }
+
+    fn frame(
+        &mut self,
+        model: ShellModel<'_>,
+        events: impl IntoIterator<Item = UiEvent>,
+        mut extra: impl FnMut(&mut egui::Ui, &ShellOutput),
+    ) -> State {
+        let mut output = ShellOutput::default();
+        let input = self.input();
+        let frame = self.bridge.run(input, events, |ui| {
+            output = self.shell.show(ui, model);
+            extra(ui, &output);
+        });
+        let picture = output.video_rect.map(|dst| {
+            let aspect = model.game.unwrap().video.unwrap().aspect;
+            (dst, aspect)
+        });
+        let (tree, pixels) = self.render(frame, picture);
+        State {
+            tree,
+            output,
+            pixels,
+            size: self.window.unwrap_or(SIZE),
+        }
+    }
+
+    /// A pass with no shell around it.
+    fn page(
+        &mut self,
+        events: impl IntoIterator<Item = UiEvent>,
+        draw: impl FnMut(&mut egui::Ui),
+    ) -> State {
+        let input = self.input();
+        let frame = self.bridge.run(input, events, draw);
+        let (tree, pixels) = self.render(frame, None);
+        State {
+            tree,
+            output: ShellOutput::default(),
+            pixels,
+            size: self.window.unwrap_or(SIZE),
+        }
+    }
+
+    fn input(&mut self) -> UiInput {
+        self.tick += 1;
+        UiInput {
+            size: self.window.unwrap_or(SIZE),
+            scale: SCALE,
+            time: f64::from(self.tick) / 60.,
+            focused: true,
+        }
+    }
+
+    fn render(
+        &mut self,
+        frame: top_ui::UiFrame,
+        picture: Option<(top_gfx::Rect, Ratio)>,
+    ) -> (TreeUpdate, Vec<u8>) {
+        let see = std::mem::take(&mut self.see);
+        if self.tick == 1 {
+            self.backend
+                .configure_surface(&SurfaceConfig {
+                    size: self.window.unwrap_or(SIZE),
+                })
+                .unwrap();
+        }
+        let mut target = self.backend.begin_frame().unwrap();
+        if let Some((dst, aspect)) = picture {
+            let pixels = self::picture();
+            let picture = FrameRef {
+                pixels: &pixels,
+                width: 320,
+                height: 224,
+                pitch: 320 * 4,
+                format: PixelFormat::Xrgb8888,
+                aspect,
+                field: None,
+            };
+            self.backend
+                .draw_source(
+                    &mut target,
+                    SourceRef::Software(picture),
+                    dst,
+                    None,
+                    &FrameParams::default(),
+                )
+                .unwrap();
+        }
+        self.painter
+            .paint(
+                &mut self.backend,
+                &mut target,
+                frame.pixels_per_point,
+                frame.textures,
+                if see { &frame.meshes } else { &[] },
+                |msg| panic!("{msg}"),
+            )
+            .unwrap();
+        self.backend
+            .end_frame(target, PresentRequest { vsync: Vsync::Off })
+            .unwrap();
+        let mut pixels = Vec::new();
+        if see {
+            let [width, height] = self.window.unwrap_or(SIZE);
+            pixels.resize((width * height * 4) as usize, 0);
+            self.backend
+                .read_back(ReadTarget::Composed, &mut pixels)
+                .unwrap();
+        }
+        (frame.accessibility.unwrap(), pixels)
+    }
+
+    /// The same model twice: panels and modals settle on their second pass.
+    fn settled(&mut self, model: ShellModel<'_>) -> State {
+        self.frame(model, [], |_, _| {});
+        self.see().frame(model, [], |_, _| {})
+    }
+}
+
+fn library() -> Vec<Game> {
+    [
+        (
+            "Alpine Rally '94",
+            "Mega Drive",
+            "Europe",
+            2_097_152,
+            Some("Dec 8"),
+        ),
+        (
+            // Kana and kanji: the bundled fallback draws them on any host.
+            "時計じかけの城 メガ",
+            "Mega Drive",
+            "Japan",
+            1_048_576,
+            Some("Dec 7"),
+        ),
+        ("Comet Courier", "32X", "USA", 3_145_728, Some("Dec 5")),
+        ("Deep Harbor", "Mega CD", "Japan", 612_368_384, None),
+        ("Gear Garden", "Game Gear", "World", 262_144, None),
+        (
+            "Harvest Hollow",
+            "Master System",
+            "Europe",
+            524_288,
+            Some("Nov 30"),
+        ),
+        ("Iron Lanterns", "Mega Drive", "USA", 4_194_304, None),
+        ("Lunar Postman", "Mega Drive", "Japan", 2_097_152, None),
+        ("Midnight Kart", "32X", "Europe", 3_145_728, None),
+        ("Paper Kingdom", "Master System", "Brazil", 524_288, None),
+        ("Quartz Runner", "Mega Drive", "World", 1_048_576, None),
+    ]
+    .into_iter()
+    .zip(0_u64..)
+    .map(|((title, system, region, size, played), id)| Game {
+        id: GameId(id),
+        title: title.into(),
+        details: CartridgeDetails {
+            publisher: Some("Homebrew".into()),
+            year: Some(1994),
+            ..CartridgeDetails::default()
+        },
+        sha1: None,
+        system: Some(system.into()),
+        catalogue_system: match system {
+            "32X" => top_ui::game_list::System::S32x,
+            "Mega-CD" | "Mega CD" | "Sega CD" => top_ui::game_list::System::MegaCd,
+            "Master System" => top_ui::game_list::System::MasterSystem,
+            "Game Gear" => top_ui::game_list::System::GameGear,
+            _ => top_ui::game_list::System::MegaDrive,
+        },
+        region: Some(region.into()),
+        size_bytes: Some(size),
+        last_played: played.map(|label| LastPlayed {
+            unix_seconds: 1_800_000_000 - i64::try_from(id).unwrap(),
+            label: label.into(),
+        }),
+    })
+    .collect()
+}
+
+fn gallery() -> Gallery {
+    let mut gallery = Gallery::default();
+    gallery.shell.library.set_games(library());
+    gallery.shell.library.set_status(LibraryStatus {
+        folders: 1,
+        scanning: false,
+    });
+    gallery
+}
+
+const BOARD: BoardReading<'_> = BoardReading {
+    short: "SRAM",
+    full: "Sega linear board with 8 KiB of battery-backed SRAM",
+    source: BoardSource::Header,
+};
+
+fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {
+    ShellModel {
+        game: Some(RunningGame {
+            id: GameId(1),
+            paused: false,
+            slot_ready: true,
+            video: Some(GameVideo {
+                aspect: Ratio {
+                    numerator: 4,
+                    denominator: NonZeroU64::new(3).unwrap(),
+                },
+                native_height: 224,
+            }),
+            slots,
+        }),
+        status: ShellStatus {
+            speed: Some(SpeedReading {
+                ratio: 1.,
+                band: SpeedBand::Full,
+            }),
+            video_backend: Some("OpenGL"),
+            audio: Some(AudioState {
+                band: AudioBand::Dynamic,
+                muted: false,
+            }),
+            rewind_fields: 600,
+            rewind_seconds: Some(10.),
+            board: Some(&BOARD),
+            ..ShellStatus::default()
+        },
+        ..ShellModel::default()
+    }
+}
+
+#[test]
+fn idle_window_lists_the_library() {
+    let mut gallery = gallery();
+    let state = gallery.settled(ShellModel::default());
+    state.node(Role::Toolbar, "Emulator commands");
+    state.node(Role::Button, "Start File");
+    state.node(Role::Label, "Ready");
+    // A row is a table row of the tokens, and the header matches it.
+    for name in ["Alpine Rally '94", "Title"] {
+        let bounds = state.node(Role::Button, name).1.bounds().unwrap();
+        assert!(
+            (bounds.height() - f64::from(design::size::ROW)).abs() < 0.5,
+            "{name}"
+        );
+    }
+    state.dump("idle");
+}
+
+#[test]
+fn running_game_shows_toolbar_and_status() {
+    let mut gallery = gallery();
+    let state = gallery.settled(running(&EMPTY));
+    assert!(state.output.video_rect.is_some());
+    for chip in ["Speed 100 %", "Video OpenGL", "Audio on", "Slot 1"] {
+        state.node(Role::Label, chip);
+    }
+    // A command that is unavailable says so to a screen reader as well.
+    assert!(state.node(Role::Button, "Load State").1.is_disabled());
+    state.dump("running");
+}
+
+#[test]
+fn settings_window_opens_from_the_toolbar() {
+    let mut gallery = gallery();
+    let mut window = SettingsWindow::default();
+    let options = MdSettings::default();
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let folders = [
+        (DataFolder::Root, "/home/player/Tower of Power".into()),
+        (
+            DataFolder::Saves,
+            "/home/player/Tower of Power/Saves".into(),
+        ),
+    ];
+    let volume = MasterVolumePage {
+        percent: 100,
+        muted: false,
+        readout: "100% (0 dB)".into(),
+    };
+    let model = SettingsModel {
+        options: &options,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode: false,
+        folders: Some(&folders),
+        library: None,
+        bios: None,
+        controls: None,
+        hotkeys: None,
+        cartridge: None,
+        playback: Some(PlaybackPage {
+            rewind_enabled: true,
+            rewind_seconds: 10,
+            maximum_seconds: 60,
+            estimated_mib: 96,
+            budget_mib: 256,
+            memory_limited: false,
+            fast_forward_speed: Some(4),
+            rewind_controller: None,
+        }),
+        master_volume: Some(volume),
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+    };
+    let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+        gallery.frame(ShellModel::default(), events, |ui, output| {
+            if let Some(opener) = &output.settings_opener {
+                window.open_global(opener);
+            }
+            let _ = window.show(ui, &model);
+        })
+    };
+    let idle = draw(&mut gallery, vec![]);
+    draw(
+        &mut gallery,
+        vec![idle.click(Role::Button, "Open settings")],
+    );
+    draw(&mut gallery, vec![]);
+    let open = draw(gallery.see(), vec![]);
+    open.node(Role::Dialog, "Settings");
+    open.node(Role::Button, "Done");
+    open.dump("settings");
+
+    // A schema page: rows of toggles and menus.
+    draw(&mut gallery, vec![open.click(Role::Button, "Audio")]);
+    draw(&mut gallery, vec![]);
+    let audio = draw(gallery.see(), vec![]);
+    audio.node(Role::CheckBox, "Mute");
+    audio.dump("settings-audio");
+}
+
+#[test]
+fn notice_leads_with_its_action() {
+    let mut gallery = gallery();
+    let lines = vec![
+        "This cartridge uses a save chip or save memory layout, which its header does not \
+         fully describe, and Tower of Power does not guess a board. Choose a cartridge board \
+         in this game's settings."
+            .to_owned(),
+    ];
+    let message = Message {
+        title: "\u{201c}Synthetic.md\u{201d} did not start",
+        lines: &lines,
+        detail: Some("MdLoadError::NeedsBoardProfile(SaveDeclaration)"),
+        action: Some("Choose a cartridge board…"),
+        secondary: None,
+        dismiss: None,
+    };
+    let mut answer = None;
+    let model = running(&EMPTY);
+    for _ in 0..2 {
+        gallery.frame(model, [], |ui, _| answer = Some(ask(ui, &message)));
+    }
+    let shown = gallery
+        .see()
+        .frame(model, [], |ui, _| answer = Some(ask(ui, &message)));
+    assert!(matches!(answer, Some(Answer::Open)));
+    shown.node(Role::Dialog, message.title);
+    assert_eq!(
+        shown.tree.focus,
+        shown.node(Role::Button, "Choose a cartridge board…").0
+    );
+    shown.node(Role::Button, "Done");
+    shown.dump("modal");
+}
+
+/// Every component on one page, in its states.
+#[derive(Default)]
+struct Sheet {
+    presses: Vec<&'static str>,
+    on: bool,
+    off: bool,
+}
+
+impl Sheet {
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            design::comfortable(ui);
+            ui.label(text::heading("Design tokens"));
+            ui.add_space(space::MD);
+            ui.columns(2, |columns| {
+                self.controls(&mut columns[0]);
+                Self::surfaces(&mut columns[1]);
+            });
+        });
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui) {
+        ui.label(text::label("Buttons"));
+        ui.horizontal(|ui| {
+            for button in [
+                Button::primary("Primary"),
+                Button::secondary("Secondary"),
+                Button::ghost("Ghost"),
+                Button::danger("Danger"),
+            ] {
+                if ui.add(button).clicked() {
+                    self.presses.push("button");
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_enabled(false, Button::primary("Unavailable"));
+            ui.add_enabled(false, Button::secondary("Unavailable too"));
+            let _ = ui.add(Button::secondary("Small").small());
+        });
+        design::divider(ui, space::MD);
+
+        ui.label(text::label("Toolbar commands"));
+        ui.horizontal(|ui| {
+            let dot = |ui: &egui::Ui, center, color| {
+                ui.painter().circle_filled(center, 8., color);
+            };
+            ToolButton::new("Command").show(ui, dot);
+            ToolButton::new("Switched on").selected(true).show(ui, dot);
+            ui.add_enabled_ui(false, |ui| ToolButton::new("Unavailable").show(ui, dot));
+        });
+        design::divider(ui, space::MD);
+
+        ui.label(text::label("Status chips"));
+        ui.horizontal(|ui| {
+            for (label, tone) in [
+                ("Speed 100 %", Tone::Neutral),
+                ("Paused", Tone::Accent),
+                ("Saved", Tone::Success),
+                ("Audio slowed", Tone::Warning),
+                ("Save RAM: 1 failed write", Tone::Danger),
+            ] {
+                Chip::new(label, tone).show(ui);
+            }
+        });
+        // The same, as tags inside a table row.
+        ui.horizontal(|ui| {
+            for label in ["Mega Drive", "32X", "JP", "US"] {
+                Chip::new(label, Tone::Neutral).small().show(ui);
+            }
+            Chip::new("Disc", Tone::Accent).small().show(ui);
+        });
+        design::divider(ui, space::MD);
+
+        ui.label(text::label("Settings rows"));
+        for (name, on, help) in [
+            ("Rewind", &mut self.on, "Applies immediately."),
+            ("Integer scaling", &mut self.off, "Updates video output."),
+        ] {
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(180., design::size::CONTROL),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(180.);
+                        ui.label(text::label(name));
+                    },
+                );
+                let caption = if *on { "On" } else { "Off" };
+                let toggle = ui.add(Toggle::new(on, caption));
+                ui.ctx()
+                    .accesskit_node_builder(toggle.id, |node| node.set_label(name));
+            });
+            ui.label(text::help(help));
+        }
+    }
+
+    fn surfaces(ui: &mut egui::Ui) {
+        ui.label(text::label("Type"));
+        ui.label(text::heading("Heading: a window or a dialog"));
+        ui.label(text::title("Title: a page or a section"));
+        ui.label(text::label("Label: the name of a row"));
+        ui.label("Body: what the row says, in a player's words.");
+        ui.label(text::help("Help: one quiet line under a control."));
+        design::divider(ui, space::MD);
+
+        ui.label(text::label("Card and toasts"));
+        design::card().show(ui, |ui| {
+            ui.label(text::label("時計じかけの城 メガ"));
+            ui.label(text::help("Mega Drive · Japan · 1.00 MiB"));
+        });
+        ui.add_space(space::SM);
+        ui.horizontal(|ui| {
+            design::toast(Tone::Neutral).show(ui, |ui| ui.label("Saved slot 3"));
+            design::toast(Tone::Warning).show(ui, |ui| ui.label("Shader turned off"));
+            design::toast(Tone::Danger).show(ui, |ui| ui.label("Save failed"));
+        });
+        design::divider(ui, space::MD);
+
+        ui.label(text::label("Palette"));
+        for row in [
+            [
+                ("sunken", DARK.sunken),
+                ("panel", DARK.panel),
+                ("surface", DARK.surface),
+                ("raised", DARK.raised),
+                ("hover", DARK.hover),
+                ("pressed", DARK.pressed),
+            ],
+            [
+                ("accent", DARK.accent),
+                ("accent text", DARK.accent_text),
+                ("danger", DARK.danger),
+                ("warning", DARK.warning_text),
+                ("success", DARK.success_text),
+                ("focus", DARK.focus),
+            ],
+        ] {
+            ui.horizontal(|ui| {
+                for (name, color) in row {
+                    ui.vertical(|ui| {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(64., 28.), egui::Sense::hover());
+                        ui.painter().rect(
+                            rect,
+                            design::radius::MD,
+                            color,
+                            design::hairline(),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.label(text::help(name));
+                    });
+                }
+            });
+        }
+    }
+}
+
+fn press(key: Key) -> [UiEvent; 2] {
+    [true, false].map(|pressed| UiEvent::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    })
+}
+
+/// How many pixels along a widget's edge are the focus ring's colour.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+fn ring_pixels(state: &State, role: Role, name: &str) -> usize {
+    let bounds = state.node(role, name).1.bounds().unwrap();
+    let scale = f64::from(SCALE);
+    let y = (f64::midpoint(bounds.y0, bounds.y1) * scale) as u32;
+    let focus = DARK.focus.to_array();
+    ((bounds.x0 * scale) as u32..(bounds.x0 * scale) as u32 + 4)
+        .filter(|x| {
+            let at = ((y * state.size[0] + x) * 4) as usize;
+            state.pixels[at..at + 3] == focus[..3]
+        })
+        .count()
+}
+
+#[test]
+fn components_keep_their_roles_and_their_keys() {
+    let mut gallery = Gallery::default();
+    let mut sheet = Sheet {
+        on: true,
+        ..Sheet::default()
+    };
+    gallery.page([], |ui| sheet.draw(ui));
+    let shown = gallery.see().page([], |ui| sheet.draw(ui));
+    shown.dump("components");
+    for name in ["Primary", "Secondary", "Ghost", "Danger", "Small"] {
+        assert!(!shown.node(Role::Button, name).1.is_disabled(), "{name}");
+    }
+    assert!(shown.node(Role::Button, "Unavailable").1.is_disabled());
+    for chip in ["Speed 100 %", "Paused", "Save RAM: 1 failed write"] {
+        shown.node(Role::Label, chip);
+    }
+    let toggled = |state: &State, name| state.node(Role::CheckBox, name).1.toggled();
+    assert_eq!(toggled(&shown, "Rewind"), Some(Toggled::True));
+    assert_eq!(toggled(&shown, "Integer scaling"), Some(Toggled::False));
+    assert_eq!(ring_pixels(&shown, Role::Button, "Primary"), 0);
+
+    // Tab reaches the first button and draws the ring on it; Enter presses
+    // it; a screen reader's click presses another.
+    gallery.page(press(Key::Tab), |ui| sheet.draw(ui));
+    let focused = gallery.see().page([], |ui| sheet.draw(ui));
+    assert_eq!(focused.tree.focus, focused.node(Role::Button, "Primary").0);
+    assert!(ring_pixels(&focused, Role::Button, "Primary") >= 2);
+    focused.dump("components-focus");
+    gallery.page(press(Key::Enter), |ui| sheet.draw(ui));
+    assert_eq!(sheet.presses, ["button"]);
+    gallery.page([focused.click(Role::Button, "Danger")], |ui| sheet.draw(ui));
+    assert_eq!(sheet.presses, ["button", "button"]);
+
+    // A switch is a check box to a screen reader and to the keyboard.
+    let flip = focused.click(Role::CheckBox, "Integer scaling");
+    gallery.page([flip], |ui| sheet.draw(ui));
+    assert!(sheet.off);
+    let flipped = gallery.page([], |ui| sheet.draw(ui));
+    assert_eq!(toggled(&flipped, "Integer scaling"), Some(Toggled::True));
+    let request = |action| {
+        UiEvent::Accessibility(ActionRequest {
+            action,
+            target_node: flipped.node(Role::CheckBox, "Rewind").0,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
+    };
+    gallery.page([request(Action::Focus)], |ui| sheet.draw(ui));
+    gallery.page(press(Key::Space), |ui| sheet.draw(ui));
+    assert!(!sheet.on);
+    let ringed = gallery.see().page([], |ui| sheet.draw(ui));
+    assert!(ring_pixels(&ringed, Role::CheckBox, "Rewind") >= 2);
+}
+
+#[test]
+fn first_run_asks_for_a_folder() {
+    let mut gallery = Gallery::default();
+    let state = gallery.settled(ShellModel::default());
+    state.node(Role::Button, "Add folder…");
+    state.dump("first-run");
+}
+
+#[test]
+fn menus_open_from_the_bar() {
+    let model = running(&EMPTY);
+    for (title, item, scene) in [
+        ("System", "Save slots…", "menu-system"),
+        ("View", "Fullscreen", "menu-view"),
+    ] {
+        let mut gallery = gallery();
+        let bar = gallery.frame(model, [], |_, _| {});
+        gallery.frame(model, [bar.click(Role::Button, title)], |_, _| {});
+        // A menu fades in over a few passes.
+        for _ in 0..10 {
+            gallery.frame(model, [], |_, _| {});
+        }
+        let open = gallery.see().frame(model, [], |_, _| {});
+        let (_, item) = open.node(Role::MenuItem, item);
+        let item = item.bounds().unwrap();
+        assert!(
+            item.height() >= f64::from(design::size::MENU_ITEM),
+            "{title}"
+        );
+        // A check box starts where the other items' text does.
+        open.dump(scene);
+        if title == "View" {
+            let (_, check) = open.node(Role::MenuItemCheckBox, "Toolbar");
+            let check = check.bounds().unwrap();
+            let inset = check.x0 - item.x0;
+            assert!((inset - f64::from(space::MD)).abs() < 0.5, "{inset}");
+            // The row is the target, not only the box and its word: a
+            // click at the row's right end switches the toolbar off.
+            assert!((check.x1 - item.x1).abs() < 0.5, "{check:?} {item:?}");
+            #[allow(clippy::cast_possible_truncation)]
+            let pos = [
+                (item.x1 - 4.) as f32 * SCALE,
+                f64::midpoint(check.y0, check.y1) as f32 * SCALE,
+            ];
+            let button = |pressed| UiEvent::PointerButton {
+                pos,
+                button: top_ui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            gallery.frame(model, [UiEvent::PointerMoved(pos), button(true)], |_, _| {});
+            gallery.frame(model, [button(false)], |_, _| {});
+            let closed = gallery.frame(model, [], |_, _| {});
+            assert!(closed.find(Role::Toolbar, "Emulator commands").is_none());
+        }
+    }
+}
+
+#[test]
+fn a_menu_scrolls_in_a_window_shorter_than_it() {
+    // 800 × 240 points: the System menu's items need more.
+    let mut gallery = Gallery {
+        window: Some([1200, 360]),
+        ..gallery()
+    };
+    let height = 240.;
+    let model = running(&EMPTY);
+    let bar = gallery.frame(model, [], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    for _ in 0..10 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let open = gallery.see().frame(model, [], |_, _| {});
+    let bounds = |state: &State, name| state.node(Role::MenuItem, name).1.bounds().unwrap();
+    assert!(bounds(&open, "Open game…").y1 <= height);
+    assert!(
+        bounds(&open, "Quit").y0 >= height,
+        "the test needs a menu that does not fit"
+    );
+    open.dump("menu-small-window");
+    // The last item takes the keyboard and comes into view.
+    let focus = UiEvent::Accessibility(ActionRequest {
+        action: Action::Focus,
+        target_node: open.node(Role::MenuItem, "Quit").0,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    gallery.frame(model, [focus], |_, _| {});
+    // The scroll is animated over a few passes.
+    for _ in 0..30 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let scrolled = gallery.see().frame(model, [], |_, _| {});
+    scrolled.dump("menu-small-window-end");
+    assert_eq!(scrolled.tree.focus, scrolled.node(Role::MenuItem, "Quit").0);
+    let quit = bounds(&scrolled, "Quit");
+    assert!(quit.y0 >= 0. && quit.y1 <= height, "{quit:?}");
+}
+
+#[test]
+fn a_dialog_wraps_its_buttons_in_a_narrow_window() {
+    use top_ui::notice::{MdPlusAnswer, mdplus_pairing};
+    // 400 points wide: the three buttons need about 455 in one row.
+    let mut gallery = Gallery {
+        window: Some([600, 600]),
+        ..Gallery::default()
+    };
+    let width = 400.;
+    let mut answer = None;
+    let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+        gallery.page(events, |ui| {
+            if let Some(chosen) = mdplus_pairing(ui, "Concert", "Concert.cue") {
+                answer = Some(chosen);
+            }
+        })
+    };
+    draw(&mut gallery, vec![]);
+    draw(&mut gallery, vec![]);
+    let shown = draw(gallery.see(), vec![]);
+    shown.dump("modal-narrow");
+    let names = [
+        "Play with MD+ music",
+        "Play without",
+        "Choose a different pack…",
+    ];
+    let bounds = |state: &State, name| state.node(Role::Button, name).1.bounds().unwrap();
+    for name in names {
+        let button = bounds(&shown, name);
+        assert!(button.x0 >= 0. && button.x1 <= width, "{name}: {button:?}");
+    }
+    // The primary button keeps the right end of the first line, and the
+    // one that did not fit is on a line of its own below.
+    assert!(bounds(&shown, "Play without").x1 <= bounds(&shown, names[0]).x0);
+    assert!(bounds(&shown, names[2]).y0 >= bounds(&shown, names[0]).y1);
+    // Tab follows the order the buttons were added in.
+    assert_eq!(shown.tree.focus, shown.node(Role::Button, names[0]).0);
+    for name in [names[1], names[2], names[0]] {
+        draw(&mut gallery, press(Key::Tab).to_vec());
+        let state = draw(&mut gallery, vec![]);
+        assert_eq!(state.tree.focus, state.node(Role::Button, name).0, "{name}");
+    }
+    // Down reaches the wrapped button from the row above it.
+    draw(&mut gallery, press(Key::ArrowDown).to_vec());
+    let below = draw(&mut gallery, vec![]);
+    assert_eq!(below.tree.focus, below.node(Role::Button, names[2]).0);
+    draw(&mut gallery, press(Key::Enter).to_vec());
+    assert_eq!(answer, Some(MdPlusAnswer::Choose));
+}
+
+#[test]
+fn a_chip_takes_the_focus_for_a_screen_reader_only() {
+    let supports_focus = |reader: bool| {
+        let mut gallery = Gallery::default();
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.ctx()
+                .options_mut(|options| options.screen_reader = reader);
+            egui::CentralPanel::default().show(ui, |ui| {
+                Chip::new("Audio slowed", Tone::Warning).show(ui);
+            });
+        };
+        gallery.page([], &mut draw);
+        let state = gallery.page([], &mut draw);
+        let (id, chip) = state.node(Role::Label, "Audio slowed");
+        let focusable = chip.supports_action(Action::Focus);
+        // And the request is honoured, as it is for egui's own label.
+        let focus = UiEvent::Accessibility(ActionRequest {
+            action: Action::Focus,
+            target_node: id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        });
+        gallery.page([focus], &mut draw);
+        let after = gallery.page([], &mut draw);
+        (focusable, after.tree.focus == id)
+    };
+    assert_eq!(supports_focus(true), (true, true));
+    assert_eq!(supports_focus(false), (false, false));
+}
+
+#[test]
+fn japanese_titles_have_glyphs_without_a_system_font() {
+    let ctx = egui::Context::default();
+    design::install(&ctx);
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        for font in [
+            text::regular(text::BASE),
+            text::semibold(text::BASE),
+            egui::FontId::monospace(text::BASE),
+        ] {
+            // Kana, level 1 and level 2 kanji of JIS X 0208, full-width forms.
+            for title in [
+                "メガドライブ",
+                "ぷよぷよ通",
+                "鋼鉄帝国",
+                "三國志",
+                "ＳＥＧＡ！",
+            ] {
+                assert!(
+                    ui.fonts_mut(|fonts| fonts.has_glyphs(&font, title)),
+                    "{title} in {font:?}"
+                );
+            }
+        }
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn guest_cards_lead_with_their_primary_button() {
+    use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
+    let mut gallery = gallery();
+    let model = running(&EMPTY);
+    let card = GuestCard {
+        title: "RV set while running from the $88xxxx window".into(),
+        body: "The code at $880200 set RV while the 68000 was running from the $88xxxx \
+               cartridge window. With RV set the adapter unmaps that window, so the next \
+               instruction is fetched from open bus. Copy the routine to work RAM and run \
+               it from there before setting RV."
+            .into(),
+        prompt: "Platform: Sega 32X cartridge, 68000 (Mega Drive) side.".into(),
+    };
+    gallery.frame(model, [], |_, _| {});
+    gallery.shell.show_guest_diagnostic(GameId(1), card.clone());
+    gallery.frame(model, [], |_, _| {});
+    let player = gallery.see().frame(model, [], |_, _| {});
+    assert!(player.node(Role::Dialog, PLAYER_TITLE).1.is_modal());
+    player.node(Role::Label, PLAYER_BODY);
+    // Close leads: the filled button at the row's right end, with the
+    // keyboard. The other button is one step to its left and next for Tab.
+    let focus = |state: &State, name: &str| {
+        assert_eq!(state.tree.focus, state.node(Role::Button, name).0, "{name}");
+    };
+    let left_of = |state: &State, a: &str, b: &str| {
+        let edge = |name| state.node(Role::Button, name).1.bounds().unwrap();
+        edge(a).x1 <= edge(b).x0
+    };
+    focus(&player, "Close");
+    assert!(left_of(&player, "I'm a developer", "Close"));
+    player.dump("guest-player");
+    // A pad's D-pad arrives as the arrow keys while a card is open.
+    let step = |gallery: &mut Gallery, key| {
+        gallery.frame(model, press(key), |_, _| {});
+        gallery.frame(model, [], |_, _| {})
+    };
+    focus(&step(&mut gallery, Key::ArrowLeft), "I'm a developer");
+    focus(&step(&mut gallery, Key::ArrowRight), "Close");
+    focus(&step(&mut gallery, Key::Tab), "I'm a developer");
+    focus(&step(&mut gallery, Key::Tab), "Close");
+
+    gallery.frame(
+        model,
+        [player.click(Role::Button, "I'm a developer")],
+        |_, _| {},
+    );
+    gallery.frame(model, [], |_, _| {});
+    let developer = gallery.see().frame(model, [], |_, _| {});
+    developer.node(Role::Dialog, &card.title);
+    developer.node(Role::Label, &card.body);
+    developer.node(Role::Label, PROMPT_OFFER);
+    // The same order on this card: the primary button, then to its left.
+    focus(&developer, "Copy prompt");
+    assert!(left_of(&developer, "Close", "Copy prompt"));
+    developer.dump("guest-developer");
+    focus(&step(&mut gallery, Key::ArrowLeft), "Close");
+    focus(&step(&mut gallery, Key::ArrowRight), "Copy prompt");
+    focus(&step(&mut gallery, Key::Tab), "Close");
+    focus(&step(&mut gallery, Key::Tab), "Copy prompt");
+
+    // Enter copies; the card stays and says so.
+    gallery.frame(model, press(Key::Enter), |_, _| {});
+    let copied = gallery.see().frame(model, [], |_, _| {});
+    copied.node(Role::Label, "Copied");
+    copied.dump("guest-copied");
+}
+
+#[test]
+fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
+    use top_host_api::{OptionCategory, OptionDef, OptionSet};
+    use top_ui::settings::{ApplySetting, CartridgeCoprocessor, CartridgePage};
+
+    struct Options([OptionDef; 1], [OptionCategory; 1]);
+    impl OptionSet for Options {
+        fn schema(&self) -> &[OptionDef] {
+            &self.0
+        }
+        fn categories(&self) -> &[OptionCategory] {
+            &self.1
+        }
+        fn value(&self, _: &str) -> Option<&str> {
+            Some("1")
+        }
+    }
+    let options = Options(
+        [top_session::svp_clock_option()],
+        [OptionCategory {
+            key: "hacks".into(),
+            label: "Hacks".into(),
+            description: "Hacks".into(),
+        }],
+    );
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    for (game, svp, locked) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let mut gallery = gallery();
+        let mut window = SettingsWindow::default();
+        let cartridge = CartridgePage {
+            coprocessor: svp.then_some(CartridgeCoprocessor::Svp),
+            ..CartridgePage::default()
+        };
+        let model = SettingsModel {
+            options: &options,
+            global: &global,
+            per_game: &per_game,
+            running_game: Some("vr"),
+            integrity_mode: locked,
+            cartridge: Some(&cartridge),
+            folders: None,
+            library: None,
+            bios: None,
+            controls: None,
+            hotkeys: None,
+            playback: None,
+            master_volume: None,
+            save_diagnostic_logs: None,
+            enhanced_psg_running: None,
+        };
+        let mut changes = Vec::new();
+        let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+            gallery.page(events, |ui| {
+                let opener = ui.button("Open");
+                if !window.is_open() {
+                    if game {
+                        window.open_game(&opener, "vr".into(), "Virtua Racing".into());
+                    } else {
+                        window.open_global(&opener);
+                    }
+                }
+                changes.extend(window.show(ui, &model));
+            })
+        };
+        draw(&mut gallery, vec![]);
+        let state = draw(&mut gallery, vec![]);
+        let control = state.find(Role::ComboBox, "SVP clock multiplier");
+        if !game || !svp {
+            assert!(control.is_none());
+            continue;
+        }
+        let (id, node) = control.unwrap();
+        assert_eq!(node.is_disabled(), locked);
+        draw(
+            &mut gallery,
+            vec![UiEvent::Accessibility(ActionRequest {
+                action: Action::Click,
+                target_node: id,
+                target_tree: TreeId::ROOT,
+                data: None,
+            })],
+        );
+        let menu = draw(&mut gallery, vec![]);
+        if locked {
+            assert!(menu.find(Role::Button, "4×").is_none());
+        } else {
+            let pick = menu.click(Role::Button, "4×");
+            draw(&mut gallery, vec![pick]);
+        }
+        assert_eq!(changes.len(), usize::from(!locked));
+        if let Some(change) = changes.first() {
+            assert_eq!(change.game.as_deref(), Some("vr"));
+            assert_eq!(change.key, top_session::SVP_CLOCK_KEY);
+            assert_eq!(change.value.as_deref(), Some("4"));
+            assert_eq!(change.apply, ApplySetting::NextStart);
+        }
+    }
+}
+
+#[test]
+fn library_systems_rail_and_drawer_use_the_real_shell() {
+    use top_ui::{Key, Modifiers};
+    let mut gallery = gallery();
+    gallery.shell.library.view.details_open = false;
+    let model = ShellModel::default();
+    let open = gallery.settled(model);
+    open.node(Role::Button, "Collapse systems sidebar");
+    open.dump("systems-open");
+    assert!(gallery.shell.library.view.systems_open);
+
+    let narrow = [1110, 960];
+    gallery.window = Some(narrow);
+    gallery
+        .backend
+        .configure_surface(&SurfaceConfig { size: narrow })
+        .unwrap();
+    let rail = gallery.settled(model);
+    rail.node(Role::Button, "Open systems sidebar");
+    let all = rail.node(Role::Button, "All Games, 11 games").0;
+    rail.node(Role::Button, "Sega - 32X, 2 games");
+    rail.dump("systems-rail");
+    assert!(gallery.shell.library.view.systems_open);
+
+    gallery.frame(
+        model,
+        [rail.click(Role::Button, "Open systems sidebar")],
+        |_, _| {},
+    );
+    let drawer = gallery.settled(model);
+    drawer.dump("systems-drawer");
+    let focused = drawer.tree.focus;
+    // The drawer gets a different stable ID from the underlying rail.
+    assert_ne!(focused, all);
+    let node = drawer
+        .tree
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == focused)
+        .unwrap();
+    assert_eq!(
+        node.1.label(),
+        Some("All Games, 11 games"),
+        "drawer focus role: {:?}",
+        node.1.role()
+    );
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        let tab = [true, false].map(|pressed| UiEvent::Key {
+            key: Key::Tab,
+            physical_key: Some(Key::Tab),
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+        gallery.frame(model, tab, |_, _| {});
+        let state = gallery.settled(model);
+        assert_eq!(state.tree.focus, focused);
+    }
+    gallery.frame(
+        model,
+        [true, false].map(|pressed| UiEvent::PadKey {
+            key: Key::Enter,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }),
+        |_, _| {},
+    );
+    let closed = gallery.settled(model);
+    assert_eq!(
+        closed.tree.focus,
+        closed.node(Role::Button, "Alpine Rally '94").0
+    );
+    assert!(gallery.shell.library.view.systems_open);
+    gallery.window = None;
+    gallery
+        .backend
+        .configure_surface(&SurfaceConfig { size: SIZE })
+        .unwrap();
+    gallery
+        .frame(model, [], |_, _| {})
+        .node(Role::Button, "Collapse systems sidebar");
+    let toggle = [true, false].map(|pressed| UiEvent::Key {
+        key: Key::B,
+        physical_key: Some(Key::B),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    });
+    gallery.frame(model, toggle, |_, _| {});
+    let folded = gallery.frame(model, [], |_, _| {});
+    folded.node(Role::Button, "Open systems sidebar");
+    assert!(!gallery.shell.library.view.systems_open);
+}
+
+#[test]
+fn library_zero_count_systems_dim_without_disappearing() {
+    use top_ui::{Key, Modifiers, game_list::System};
+
+    let mut gallery = gallery();
+    gallery.shell.library.view.details_open = false;
+    let model = ShellModel::default();
+    let open = gallery.settled(model);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let system_dot = |state: &State, label: &str| {
+        let bounds = state.node(Role::Button, label).1.bounds().unwrap();
+        let scale = f64::from(SCALE);
+        let x = ((bounds.x0 + f64::from(design::space::LG + 4.)) * scale).round() as usize;
+        let y = (f64::midpoint(bounds.y0, bounds.y1) * scale).round() as usize;
+        let i = (y * state.size[0] as usize + x) * 4;
+        <[u8; 4]>::try_from(&state.pixels[i..i + 4]).unwrap()
+    };
+    let color = System::S32x.info().color;
+    assert_eq!(system_dot(&open, "Sega - 32X, 2 games"), color.to_array());
+
+    let search = [true, false].map(|pressed| UiEvent::Key {
+        key: Key::F,
+        physical_key: Some(Key::F),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    });
+    gallery.frame(model, search, |_, _| {});
+    gallery.frame(model, [UiEvent::Text("Lunar".into())], |_, _| {});
+    let filtered = gallery.settled(model);
+    let zero = "Sega - 32X, 0 games";
+    let dimmed = design::DARK.surface.lerp_to_gamma(color, 0.45);
+    assert_eq!(system_dot(&filtered, zero), dimmed.to_array());
+    assert!(
+        filtered
+            .node(Role::Button, zero)
+            .1
+            .supports_action(Action::Click)
+    );
+}
+
+#[test]
+fn library_hints_follow_controller_focus_and_hide_for_pointer_input() {
+    use top_ui::{Key, Modifiers};
+
+    let mut gallery = gallery();
+    let model = ShellModel::default();
+    let open = gallery.settled(model);
+    let game = open.node(Role::Button, "Alpine Rally '94").0;
+    let focus = UiEvent::Accessibility(ActionRequest {
+        action: Action::Focus,
+        target_node: game,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    let count_caps = |state: &State| {
+        let width = state.size[0] as usize;
+        let edge = design::DARK.border_strong.to_array();
+        state
+            .pixels
+            .chunks_exact(width * 4)
+            .rev()
+            .take(85)
+            .flat_map(|row| row[width * 2..].as_chunks::<4>().0)
+            .filter(|pixel| **pixel == edge)
+            .count()
+    };
+    assert_eq!(count_caps(&open), 0);
+    gallery.frame(model, [focus], |_, _| {});
+    let pad = |key| {
+        [true, false].map(|pressed| UiEvent::PadKey {
+            key,
+            pressed,
+            modifiers: Modifiers::NONE,
+        })
+    };
+    gallery.frame(model, pad(Key::ArrowDown), |_, _| {});
+    let collection = gallery.settled(model);
+    assert_eq!(
+        collection.tree.focus,
+        collection.node(Role::Button, "Comet Courier").0
+    );
+    assert!(count_caps(&collection) > 0);
+
+    gallery.frame(model, pad(Key::ArrowLeft), |_, _| {});
+    let systems = gallery.settled(model);
+    assert_eq!(
+        systems.tree.focus,
+        systems.node(Role::Button, "All Games, 11 games").0
+    );
+    assert!(count_caps(&systems) > 0);
+    assert_ne!(count_caps(&collection), count_caps(&systems));
+
+    gallery.frame(model, [UiEvent::PointerMoved([500., 200.])], |_, _| {});
+    assert_eq!(count_caps(&gallery.settled(model)), 0);
+}
+
+#[test]
+fn library_modes_render_in_the_real_shell() {
+    use top_ui::{Key, Modifiers, game_list::ViewMode};
+
+    let mut gallery = gallery();
+    let mut games = library();
+    games[0].sha1 = Some([1; 20]);
+    games[1].sha1 = Some([2; 20]);
+    gallery.shell.library.set_games(games);
+    gallery.shell.library.set_database(
+        [
+            ([1; 20], database_game(top_ui::game_list::Compat::Perfect)),
+            ([2; 20], database_game(top_ui::game_list::Compat::Playable)),
+        ]
+        .into(),
+    );
+
+    let model = ShellModel::default();
+    let table = gallery.settled(model);
+    table.node(Role::RadioButton, "Table view");
+    table.node(Role::RadioButton, "Grid view");
+    table.dump("views-table");
+
+    let switch = |key| {
+        [true, false].map(|pressed| UiEvent::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        })
+    };
+    gallery.frame(model, switch(Key::Num3), |_, _| {});
+    assert_eq!(gallery.shell.library.view.mode, ViewMode::List);
+    let list = gallery.settled(model);
+    let row = list
+        .node(Role::Button, "Alpine Rally '94")
+        .1
+        .bounds()
+        .unwrap();
+    assert!((row.height() - 48.).abs() < 0.1);
+    list.node(Role::Button, "Sort: Title ↑");
+    list.dump("views-list");
+
+    let narrow = [600, 960];
+    gallery.window = Some(narrow);
+    gallery
+        .backend
+        .configure_surface(&SurfaceConfig { size: narrow })
+        .unwrap();
+    let list = gallery.settled(model);
+    list.node(Role::Button, "Open systems sidebar");
+    list.node(Role::Button, "Alpine Rally '94");
+    list.dump("views-list-narrow");
+}
+
+fn database_game(state: top_ui::game_list::Compat) -> top_ui::game_list::DatabaseGame {
+    top_ui::game_list::DatabaseGame {
+        compatibility: Some(top_ui::game_list::Compatibility {
+            state,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn library_grid_renders_aligned_tile_metadata_in_the_real_shell() {
+    use top_ui::game_list::{Compat, TileSize, ViewMode};
+
+    let mut gallery = gallery();
+    let mut games = library();
+    let short = "Alpine Rally '94";
+    let long = "Comet Courier: Deliveries Beyond the Ring and Through the Nebula";
+    let untested = "Deep Harbor";
+    for game in &mut games {
+        match game.title.as_str() {
+            "Alpine Rally '94" => game.sha1 = Some([1; 20]),
+            "Comet Courier" => {
+                game.title = long.into();
+                game.sha1 = Some([2; 20]);
+            }
+            "Deep Harbor" => game.sha1 = Some([3; 20]),
+            _ => {}
+        }
+    }
+    gallery.shell.library.set_games(games);
+    gallery.shell.library.set_database(
+        [
+            ([1; 20], database_game(Compat::Perfect)),
+            ([2; 20], database_game(Compat::Perfect)),
+        ]
+        .into(),
+    );
+    gallery.shell.library.view.mode = ViewMode::Grid;
+    let model = ShellModel::default();
+    let grid = gallery.settled(model);
+
+    let meter = Compat::Perfect.color().to_array();
+    let chip = design::DARK.tone(design::Tone::Neutral).1.to_array();
+    let band = |title, color, trailing| grid_tile_band(&grid, title, color, trailing);
+    for (color, trailing) in [(meter, true), (chip, false)] {
+        let short_band = band(short, color, trailing);
+        assert!(!short_band.is_empty());
+        assert_eq!(short_band, band(long, color, trailing));
+    }
+    let blank = band(untested, meter, true);
+    assert!(blank.is_empty());
+    assert!(band(untested, design::DARK.muted.to_array(), true).is_empty());
+    let right_tile = grid.node(Role::Button, untested).1.bounds().unwrap();
+    let refresh = grid
+        .node(Role::Button, "Refresh library")
+        .1
+        .bounds()
+        .unwrap();
+    // Tiles keep their size; spare width widens the gaps and then centres
+    // the row, so at most a small margin is left beside the last column.
+    let spare = refresh.x1 - right_tile.x1;
+    assert!(
+        (-2. ..(right_tile.x1 - right_tile.x0) / 4.).contains(&spare),
+        "grid left spare width on the right: tile x1={} vs refresh x1={}",
+        right_tile.x1,
+        refresh.x1,
+    );
+    grid.dump("grid-medium");
+
+    gallery.shell.library.view.tile = TileSize::Small;
+    gallery.settled(model).dump("grid-small");
+
+    let narrow = [600, 960];
+    gallery.window = Some(narrow);
+    gallery
+        .backend
+        .configure_surface(&SurfaceConfig { size: narrow })
+        .unwrap();
+    gallery.shell.library.view.tile = TileSize::Large;
+    let narrow = gallery.settled(model);
+    let first = narrow.node(Role::Button, short).1.bounds().unwrap();
+    let second = narrow.node(Role::Button, long).1.bounds().unwrap();
+    assert!((first.x0 - second.x0).abs() < 0.1);
+    assert!(first.y1 < second.y0);
+    narrow.dump("grid-narrow");
+}
+
+/// Find the pixel rows of a token in the chip or meter lane at the tile's foot.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn grid_tile_band(state: &State, game: &str, color: [u8; 4], trailing: bool) -> Vec<usize> {
+    let row = state.node(Role::Button, game).1.bounds().unwrap();
+    let scale = f64::from(SCALE);
+    let point = |n: f64| (n * scale).round() as usize;
+    let (left, right) = if trailing {
+        (row.x1 - 45., row.x1 - 4.)
+    } else {
+        (row.x0 + 8., row.x0 + 76.)
+    };
+    let width = state.size[0] as usize;
+    (point(row.y1 - 30.)..point(row.y1 - 4.))
+        .filter(|&y| {
+            let i = (y * width + point(left)) * 4;
+            let j = (y * width + point(right)) * 4;
+            state.pixels[i..j].as_chunks::<4>().0.contains(&color)
+        })
+        .collect()
+}
+
+#[test]
+fn library_database_badges_draw_in_all_three_views() {
+    use top_ui::game_list::{Compat, ViewMode};
+
+    let mut gallery = gallery();
+    gallery.shell.library.view.details_open = false;
+    let size = [1920, 960];
+    gallery.window = Some(size);
+    gallery
+        .backend
+        .configure_surface(&SurfaceConfig { size })
+        .unwrap();
+    let mut games = library();
+    let tested = games[0].title.clone();
+    let untested = games[2].title.clone();
+    games[0].sha1 = Some([1; 20]);
+    games[2].sha1 = Some([2; 20]);
+    games[4].sha1 = Some([3; 20]);
+    games[6].sha1 = Some([4; 20]);
+    gallery.shell.library.set_games(games);
+    gallery.shell.library.set_database(
+        [
+            ([1; 20], database_game(Compat::Perfect)),
+            ([3; 20], database_game(Compat::Playable)),
+            ([4; 20], database_game(Compat::Loads)),
+        ]
+        .into(),
+    );
+    let model = ShellModel::default();
+    for mode in [ViewMode::Table, ViewMode::List, ViewMode::Grid] {
+        gallery.shell.library.view.mode = mode;
+        let drawn = gallery.settled(model);
+        for (title, state) in [(&tested, "Perfect"), (&untested, "Untested")] {
+            assert!(
+                drawn
+                    .node(Role::Button, title)
+                    .1
+                    .description()
+                    .unwrap()
+                    .contains(&format!("Compatibility: {state}."))
+            );
+        }
+        let row = drawn.node(Role::Button, &tested).1.bounds().unwrap();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let y = |point: f64| (point * f64::from(SCALE)) as usize;
+        let stride = 4 * size[0] as usize;
+        let band = &drawn.pixels[y(row.y0) * stride..y(row.y1) * stride];
+        assert!(
+            band.as_chunks::<4>()
+                .0
+                .contains(&Compat::Perfect.color().to_array()),
+            "{mode:?}"
+        );
+        drawn.dump(&format!("library-database-{}", mode.key()));
+    }
+    let grid = gallery.settled(model);
+    gallery.frame(model, [grid.click(Role::Button, "Filters")], |_, _| {});
+    let menu = gallery.frame(model, [], |_, _| {});
+    gallery.frame(model, [menu.click(Role::CheckBox, "Perfect")], |_, _| {});
+    gallery.frame(model, press(Key::Escape), |_, _| {});
+    let active = gallery.settled(model);
+    active.node(Role::Button, "Remove Perfect filter");
+    active.dump("library-database-grid-filters");
+}
+
+#[test]
+fn library_game_sidebar_renders_dock_rail_and_sheet() {
+    use top_ui::game_list::{CartridgeHashes, Compat, SidebarData, SidebarFacts, ViewMode};
+
+    let mut gallery = gallery();
+    let mut games = library();
+    let game = &mut games[0];
+    game.sha1 = Some([9; 20]);
+    game.details.year = Some(1994);
+    game.details.publisher = Some("Northstar".into());
+    game.details.code = Some("MK-001".into());
+    game.details.header_name = Some("ALPINE RALLY 94".into());
+    game.details.file = Some("/Games/Mega Drive/Alpine Rally '94.md".into());
+    let id = game.id;
+    let title = game.title.clone();
+    gallery.shell.library.set_games(games);
+    gallery.shell.library.set_cartridge_hashes(
+        id,
+        CartridgeHashes {
+            crc32: 0x1234_abcd,
+            md5: [8; 16],
+            sha1: [9; 20],
+        },
+        true,
+    );
+    gallery.shell.library.set_sidebar_facts(
+        (id, SidebarData::Board),
+        std::sync::Arc::new(SidebarFacts {
+            board: Some("SRAM · From the cartridge header".into()),
+            ..SidebarFacts::default()
+        }),
+    );
+    let mut record = database_game(Compat::Playable);
+    let compat = record.compatibility.as_mut().unwrap();
+    compat.note = Some("A brief crackle during the opening logo.".into());
+    compat.issues = Some(vec!["Audio".into()]);
+    compat.tested_by = vec!["human".into()];
+    compat.human_build = Some("9439b1600".into());
+    compat.updated_at = Some("2026-12-07".into());
+    compat.issue_url = Some("https://github.com/Tower-of-Power/games/issues/1".into());
+    gallery
+        .shell
+        .library
+        .set_database([([9; 20], record)].into());
+    gallery.shell.library.view.mode = ViewMode::Grid;
+    let size = [2100, 1440];
+    gallery.window = Some(size);
+    let model = ShellModel::default();
+    let initial = gallery.frame(model, [], |_, _| {});
+    let mut focus = initial.click(Role::Button, &title);
+    if let UiEvent::Accessibility(request) = &mut focus {
+        request.action = Action::Focus;
+    }
+    gallery.frame(model, [focus], |_, _| {});
+    gallery.frame(
+        model,
+        [true, false].map(|pressed| UiEvent::PadKey {
+            key: Key::Tab,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }),
+        |_, _| {},
+    );
+    let dock = gallery.settled(model);
+    assert_eq!(dock.tree.focus, dock.node(Role::Button, "Play").0);
+    dock.node(Role::Button, "Report a problem");
+    dock.dump("game-sidebar-dock");
+
+    gallery.frame(
+        model,
+        [dock.click(Role::Button, "Fold game details")],
+        |_, _| {},
+    );
+    let rail = gallery.settled(model);
+    rail.node(Role::Button, "Open game details");
+    assert!(rail.find(Role::Button, "Play").is_none());
+    rail.dump("game-sidebar-rail");
+
+    let size = [1020, 1200];
+    gallery.window = Some(size);
+    gallery
+        .backend
+        .configure_surface(&SurfaceConfig { size })
+        .unwrap();
+    let narrow = gallery.frame(model, [], |_, _| {});
+    gallery.frame(
+        model,
+        [narrow.click(Role::Button, "Open game details")],
+        |_, _| {},
+    );
+    let sheet = gallery.settled(model);
+    assert_eq!(sheet.tree.focus, sheet.node(Role::Button, "Play").0);
+    sheet.node(Role::Button, "Back");
+    sheet.dump("game-sidebar-sheet");
+    assert!(!gallery.shell.library.view.details_open);
+}
+
+#[test]
+fn library_hosted_pictures_render_in_the_collection_sidebar_and_viewer() {
+    use std::sync::Arc;
+    use top_ui::game_list::{GameMedia, MediaFile, MediaSlot, ViewMode};
+
+    let mut gallery = gallery();
+    let mut games = library();
+    let title = games[0].title.clone();
+    games[0].sha1 = Some([9; 20]);
+    gallery.shell.library.set_games(games);
+    let mut record = database_game(top_ui::game_list::Compat::Playable);
+    let media = |name| MediaFile {
+        url: format!("https://example.invalid/{name}.png"),
+        sha256: None,
+    };
+    record.media.push(GameMedia {
+        front: Some(media("cover")),
+        title: Some(media("title")),
+        screenshots: vec![media("shot")],
+        ..GameMedia::default()
+    });
+    let shell = &mut gallery.shell;
+    shell.library.set_database([([9; 20], record)].into());
+    shell.library.view.mode = ViewMode::Grid;
+    gallery.window = Some([1980, 1440]);
+    let model = ShellModel::default();
+    let initial = gallery.frame(model, [], |_, _| {});
+    let mut focus = initial.click(Role::Button, &title);
+    if let UiEvent::Accessibility(request) = &mut focus {
+        request.action = Action::Focus;
+    }
+    gallery.frame(model, [focus], |_, _| {});
+    let requests = gallery.shell.library.media_plan().requests.clone();
+    assert!(requests.iter().any(|request| request.key.height != 0));
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.key.slot == MediaSlot::Title)
+    );
+    for request in requests {
+        let image = hosted_picture(request.key.slot);
+        assert!(
+            gallery
+                .shell
+                .library
+                .receive_picture(request.key, std::sync::Arc::new(image))
+        );
+    }
+    gallery.frame(model, [], |_, _| {});
+    gallery.tick += 12;
+    let dock = gallery.settled(model);
+    dock.node(Role::Button, "Title screen");
+    dock.dump("library-hosted-pictures");
+    gallery.frame(model, [dock.click(Role::Button, "Title screen")], |_, _| {});
+    render_hosted_viewer(&mut gallery, model);
+    gallery.frame(model, press(Key::Escape), |_, _| {});
+    gallery.shell.library.view.mode = ViewMode::List;
+    gallery.frame(model, [], |_, _| {});
+    let list_key = gallery
+        .shell
+        .library
+        .media_plan()
+        .requests
+        .iter()
+        .find(|request| request.key.height == 60)
+        .unwrap()
+        .key
+        .clone();
+    gallery.shell.library.receive_picture(
+        list_key,
+        Arc::new(egui::ColorImage::filled(
+            [42, 60],
+            egui::Color32::from_rgb(41, 161, 130),
+        )),
+    );
+    gallery.frame(model, [], |_, _| {});
+    gallery.tick += 12;
+    gallery.settled(model).dump("library-hosted-list");
+}
+
+const CORNERS: [[u8; 3]; 4] = [
+    [213, 71, 79],
+    [58, 184, 129],
+    [60, 109, 213],
+    [237, 191, 55],
+];
+
+fn render_hosted_viewer(gallery: &mut Gallery, model: ShellModel<'_>) {
+    use top_ui::game_list::MediaSlot;
+    let loading = gallery.frame(model, [], |_, _| {});
+    loading.node(Role::Label, "Loading…");
+    let native = gallery
+        .shell
+        .library
+        .media_plan()
+        .requests
+        .iter()
+        .find(|request| request.key.height == 0)
+        .unwrap()
+        .clone();
+    assert_eq!(native.key.slot, MediaSlot::Title);
+    gallery
+        .shell
+        .library
+        .picture_unavailable(&native.key, native.need.unwrap());
+    gallery
+        .frame(model, [], |_, _| {})
+        .node(Role::Label, "Picture unavailable");
+    let mut image = egui::ColorImage::filled([160, 112], egui::Color32::BLACK);
+    for (index, pixel) in image.pixels.iter_mut().enumerate() {
+        let quadrant = usize::from(index % 160 >= 80) + 2 * usize::from(index / 160 >= 56);
+        let [red, green, blue] = CORNERS[quadrant];
+        *pixel = egui::Color32::from_rgb(red, green, blue);
+    }
+    gallery
+        .shell
+        .library
+        .receive_picture(native.key, std::sync::Arc::new(image));
+    gallery.frame(model, [], |_, _| {});
+    gallery.tick += 12;
+    let viewer = gallery.settled(model);
+    viewer.node(Role::Button, "Close picture");
+    assert_viewer_corners(&viewer);
+    viewer.dump("library-hosted-picture-viewer");
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn assert_viewer_corners(viewer: &State) {
+    let bounds = viewer.node(Role::Image, "Title screen").1.bounds().unwrap();
+    let width = bounds.x1 - bounds.x0;
+    let height = bounds.y1 - bounds.y0;
+    let scale = f64::from(SCALE);
+    let factor = width * scale / 160.;
+    assert!((factor.round() - factor).abs() < 0.02);
+    assert!((height * scale / 112. - factor).abs() < 0.02);
+    assert!(bounds.x0 >= 0. && bounds.x1 * scale <= f64::from(viewer.size[0]));
+    assert!(bounds.y0 >= 0. && bounds.y1 * scale <= f64::from(viewer.size[1]));
+    for (quadrant, (x, y)) in [
+        (1. / 160., 1. / 112.),
+        (159. / 160., 1. / 112.),
+        (1. / 160., 111. / 112.),
+        (159. / 160., 111. / 112.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = ((bounds.x0 + x * width) * scale) as usize;
+        let y = ((bounds.y0 + y * height) * scale) as usize;
+        let pixel = 4 * (y * viewer.size[0] as usize + x);
+        assert_eq!(
+            &viewer.pixels[pixel..pixel + 3],
+            &CORNERS[quadrant],
+            "corner {quadrant}"
+        );
+    }
+}
+
+fn hosted_picture(slot: top_ui::game_list::MediaSlot) -> egui::ColorImage {
+    use top_ui::game_list::MediaSlot;
+    let (size, colour) = match slot {
+        MediaSlot::Front => ([66, 94], egui::Color32::from_rgb(41, 161, 130)),
+        MediaSlot::Title => ([160, 112], egui::Color32::from_rgb(181, 85, 104)),
+        MediaSlot::Screenshot(_) => ([160, 112], egui::Color32::from_rgb(70, 125, 196)),
+    };
+    let mut image = egui::ColorImage::filled(size, colour);
+    for (index, pixel) in image.pixels.iter_mut().enumerate() {
+        if (index / size[0] / 8 + index % size[0] / 8).is_multiple_of(2) {
+            *pixel = colour.gamma_multiply(0.65);
+        }
+    }
+    image
+}

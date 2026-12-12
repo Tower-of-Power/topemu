@@ -1,0 +1,949 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use core::sync::atomic::{AtomicU8, Ordering};
+use top_core::{
+    AddressRegister, Inspect, MasterSlot, Md, MdMachine, ProbeEvent, Slot, StopSite, System,
+    TableKind,
+};
+use top_host_api::{
+    AddressSpace, CpuAccess, CpuActivity, DebugCpu, DebugError, DebugStop, Field, LastWriter,
+    ListingLine, Location, Probe, Register, RegisterChange, Rule, RuleId, RuleSelector, SourceId,
+    StepUnit, StopDetail, StopReason, Time,
+};
+use top_probe::rules::{Admission, ConditionalRules as Book, RuleObserver, Subscription};
+use top_probe::{
+    MdRules, Mux,
+    listing::{self, Cpu},
+    symbols::Symbols,
+};
+
+/// Native debugger driver. Commands use the same machine and output owner as Play.
+pub type DebugSession = crate::NativeSession<Md>;
+pub const VDP: SourceId = SourceId(0);
+pub const M68K: SourceId = SourceId(1);
+pub const Z80: SourceId = SourceId(2);
+pub const M68K_SPACE: AddressSpace = AddressSpace(0);
+pub const Z80_SPACE: AddressSpace = AddressSpace(1);
+
+/// Asynchronous pause requests. The session returns the admitted cut through
+/// `run_frame`, then the driver controls when to continue.
+#[derive(Clone, Default)]
+pub struct PauseHandle(Arc<AtomicU8>);
+const DEBUG_PAUSE: u8 = 1;
+const FIELD_PAUSE: u8 = 2;
+
+impl PauseHandle {
+    /// Request a debugger pause at the next chunk boundary.
+    pub fn request(&self) {
+        self.update(DEBUG_PAUSE, true);
+    }
+
+    /// Request a player pause after completing the current field. Debugger
+    /// requests through [`Self::request`] retain their chunk-boundary behavior.
+    pub fn request_field_boundary(&self) {
+        self.update(FIELD_PAUSE, true);
+    }
+
+    fn update(&self, mask: u8, requested: bool) -> bool {
+        let mut current = self.0.load(Ordering::Acquire);
+        loop {
+            let next = if requested {
+                current | mask
+            } else {
+                current & !mask
+            };
+            match self
+                .0
+                .compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(previous) => return previous & mask != 0,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+/// Session-only palette override command. Live changes coalesce until the next
+/// field starts, or until a stopped partial field finishes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PaletteEdit {
+    Set { index: u8, word: u16, locked: bool },
+    ResetLocks,
+}
+
+pub(crate) struct DebugState {
+    palette_locks: [Option<u16>; 64],
+    palette_pending: [Option<u16>; 64],
+    exec: Inspect<Mux>,
+    ceiling: Option<Slot<MdMachine>>,
+    rules: BTreeMap<RuleId, Rule>,
+    pub(crate) conditional: Book,
+    step: Option<(RuleId, StepUnit)>,
+    next_id: u64,
+    symbols: Symbols,
+    pause: Option<PauseHandle>,
+}
+
+impl Default for DebugState {
+    fn default() -> Self {
+        let mut exec = Inspect::trace(Mux::default(), TableKind::Fast);
+        exec.stopping = true;
+        Self {
+            palette_locks: [None; 64],
+            palette_pending: [None; 64],
+            exec,
+            ceiling: None,
+            rules: BTreeMap::new(),
+            conditional: Book::default(),
+            step: None,
+            next_id: 1,
+            symbols: Symbols::default(),
+            pause: None,
+        }
+    }
+}
+
+impl DebugState {
+    /// Commit the latest live value per entry before drawing the next field.
+    /// Returns the number of CRAM writes performed at this boundary.
+    pub(crate) fn apply_pending_palette(&mut self, system: &mut System<Md>) -> usize {
+        let mut writes = 0;
+        for (index, word) in (0_u8..64).zip(&mut self.palette_pending) {
+            if let Some(word) = word.take() {
+                system.debug_set_cram(index, word);
+                writes += 1;
+            }
+        }
+        writes
+    }
+    pub(crate) fn apply_palette(&mut self, system: &mut System<Md>) -> usize {
+        let mut writes = 0;
+        for index in 0_u8..64 {
+            let i = usize::from(index);
+            let pending = self.palette_pending[i].take();
+            if let Some(word) = pending.or(self.palette_locks[i]) {
+                // A live edit applied at field start needs no duplicate lock
+                // write if the game has left that value alone during the field.
+                let unchanged = system.debug_vdp().cram[i * 2..i * 2 + 2] == word.to_be_bytes();
+                if pending.is_some() || !unchanged {
+                    system.debug_set_cram(index, word);
+                    writes += 1;
+                }
+            }
+        }
+        writes
+    }
+    fn allocate(&mut self) -> Result<u64, DebugError> {
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).ok_or(DebugError::QueueFull)?;
+        Ok(id)
+    }
+    pub(crate) fn has_conditional(&self) -> bool {
+        !self.conditional.is_empty()
+    }
+    pub(crate) fn reset_rules(&mut self) {
+        self.conditional.reset();
+    }
+    pub(crate) fn loaded(&mut self) {
+        self.exec.invalidate_history();
+        self.conditional.reset();
+        self.cancel_step();
+        self.take_pause();
+        self.take_field_pause();
+    }
+    fn cancel_step(&mut self) {
+        if let Some((id, _)) = self.step.take() {
+            self.exec.clear_rule(id);
+        }
+    }
+    fn detach(&mut self) {
+        self.cancel_step();
+        for id in core::mem::take(&mut self.rules).into_keys() {
+            self.exec.clear_rule(id);
+        }
+        self.conditional = Book::default();
+        self.take_pause();
+        self.take_field_pause();
+    }
+
+    pub(crate) fn armed(&self) -> bool {
+        self.step.is_some() || self.rules.len() > self.conditional.len() || self.conditional.armed()
+    }
+    pub(crate) fn chunked(&self) -> bool {
+        self.armed()
+            || self.pause.as_ref().is_some_and(|handle| {
+                Arc::strong_count(&handle.0) > 1 || handle.0.load(Ordering::Acquire) != 0
+            })
+    }
+    pub(crate) fn take_pause(&self) -> bool {
+        self.pause
+            .as_ref()
+            .is_some_and(|p| p.update(DEBUG_PAUSE, false))
+    }
+    pub(crate) fn take_field_pause(&self) -> bool {
+        self.pause
+            .as_ref()
+            .is_some_and(|p| p.update(FIELD_PAUSE, false))
+    }
+    pub(crate) fn field_pause_pending(&self) -> bool {
+        self.pause
+            .as_ref()
+            .is_some_and(|p| p.0.load(Ordering::Acquire) & FIELD_PAUSE != 0)
+    }
+    pub(crate) fn step_pending(&self) -> bool {
+        self.step.is_some()
+    }
+    pub(crate) fn finish_field(&mut self, index: u64, result: &mut StopReason) {
+        self.conditional.next_field();
+        let field_start = result.stops.len();
+        for (&id, rule) in &self.rules {
+            if rule.selector == (RuleSelector::Field { index }) {
+                result.stops.push(field_stop(id, result.cut));
+            }
+        }
+        if let Some((id, StepUnit::Field)) = self.step {
+            result.stops.push(field_stop(id, result.cut));
+            self.cancel_step();
+        }
+        result.stops[field_start..].sort_unstable_by_key(|s| s.rule_id);
+        result.step_pending = self.step_pending();
+        result.field_finalized = true;
+    }
+
+    #[allow(clippy::too_many_arguments)] // The run borrows the same machine and output in every policy.
+    pub(crate) fn run(
+        &mut self,
+        system: &mut System<Md>,
+        target: Time,
+        recovery: &mut Slot<MdMachine>,
+        output: &mut top_core::MdOutput,
+        mut journal: Option<&mut crate::Observation>,
+        video: &mut impl top_core::av::FrameSink,
+        audio: &mut impl top_core::av::AudioSink,
+    ) -> Result<(), StopReason> {
+        use top_core::RunOutcome as Core;
+        loop {
+            let armed = self.armed();
+            if !armed {
+                if let Some(journal) = journal.as_deref_mut() {
+                    let outcome = self.exec.with_observer(
+                        |rules| crate::observe::CaptureJournal(journal.into(), rules),
+                        |exec| {
+                            exec.stopping = false;
+                            system.run_with_output(exec, target, recovery, output, video, audio)
+                        },
+                    );
+                    return completed(outcome, system.cut(), target);
+                }
+                let outcome = system.run_with_output(
+                    &mut top_core::Play,
+                    target,
+                    recovery,
+                    output,
+                    video,
+                    audio,
+                );
+                return completed(outcome, system.cut(), target);
+            }
+            let entry = system.cut();
+            let ceiling = self.ceiling.get_or_insert_with(|| system.slot());
+            let advanced = !self.conditional.is_empty();
+            let outcome = if let Some(journal) = journal.as_deref_mut() {
+                if advanced {
+                    journal.seed_rules(&mut self.conditional);
+                }
+                self.exec.with_observer(
+                    |rules| crate::observe::CaptureJournal(journal.into(), rules),
+                    |exec| {
+                        if advanced {
+                            exec.with_observer(
+                                |base| RuleObserver::new(base, &mut self.conditional),
+                                |exec| {
+                                    system.run_stoppable(
+                                        exec, target, recovery, ceiling, video, audio,
+                                    )
+                                },
+                            )
+                        } else {
+                            system.run_stoppable(exec, target, recovery, ceiling, video, audio)
+                        }
+                    },
+                )
+            } else if advanced {
+                self.exec.with_observer(
+                    |base| RuleObserver::new(base, &mut self.conditional),
+                    |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+                )
+            } else {
+                system.run_stoppable(&mut self.exec, target, recovery, ceiling, video, audio)
+            };
+            let (mut stop, hits) = match outcome {
+                Core::Reached(t) if t == target => return Ok(()),
+                Core::Reached(t) if t.edge > entry.edge && t.edge < target.edge => continue,
+                Core::Stopped { cut, stops } => (crate::system::stopped(cut, target), stops),
+                Core::DeviceStopped { cut, errors, stops } => {
+                    (crate::md::device_stop(cut, target, errors), stops)
+                }
+                _ => return Err(crate::system::stopped(system.cut(), target)),
+            };
+            self.exec.resume.replace(&hits);
+            stop.stops.extend(
+                hits.into_iter()
+                    .filter_map(|hit| self.project_hit(system, hit)),
+            );
+            stop.step_pending = self.step_pending();
+            if !stop.stops.is_empty() || !stop.device_errors.is_empty() {
+                return Err(stop);
+            }
+            if system.cut() == target {
+                return Ok(());
+            }
+        }
+    }
+
+    fn project_hit(
+        &mut self,
+        system: &System<Md>,
+        hit: top_core::StopRequest<top_probe::MdDebugReason>,
+    ) -> Option<DebugStop> {
+        if let (StopSite::Observed { kind }, top_probe::MdDebugReason::Event(claim)) =
+            (hit.site, hit.reason)
+        {
+            let source = match hit.source {
+                top_core::SourceId::Master(id) => SourceId(u32::from(id) + 1),
+                top_core::SourceId::Device(id) => SourceId(u32::from(id)),
+                _ => unreachable!("MD event source"),
+            };
+            return Some(DebugStop {
+                source,
+                at: hit.at,
+                occurrence: hit.occurrence,
+                rule_id: hit.rule_id,
+                pending: false,
+                detail: StopDetail::Event { kind, claim },
+                location: None,
+                activity: None,
+            });
+        }
+        let (source, cpu, master) = match hit.source {
+            top_core::SourceId::Master(0) => (M68K, Cpu::M68k, MasterSlot::M68000),
+            top_core::SourceId::Master(1) => (Z80, Cpu::Z80, MasterSlot::Z80),
+            _ => unreachable!("MD CPU observer"),
+        };
+        if let top_probe::MdDebugReason::ConditionalPc(error) = hit.reason
+            && !self.conditional.apply(
+                hit.rule_id,
+                u16::try_from(source.0).expect("CPU source"),
+                hit.at,
+                hit.occurrence,
+                error,
+            )
+        {
+            return None;
+        }
+        let (detail, pc) = match hit.site {
+            StopSite::Probe(ProbeEvent::Insn { pc, .. }) => (
+                StopDetail::Instruction {
+                    pc: pc & 0x00ff_ffff,
+                },
+                pc,
+            ),
+            StopSite::Probe(ProbeEvent::InsnEnd { .. }) => (
+                StopDetail::Step(StepUnit::Instruction { master: source }),
+                if cpu == Cpu::M68k {
+                    system.main_debug_pc()
+                } else {
+                    u32::from(system.sound_registers().pc)
+                },
+            ),
+            StopSite::HandlerEntry {
+                pc, accepted_at, ..
+            } => (StopDetail::HandlerEntry { pc, accepted_at }, pc),
+            _ => unreachable!("MD instruction rule site"),
+        };
+        if self.step.is_some_and(|(id, _)| id == hit.rule_id) {
+            self.cancel_step();
+        }
+        Some(DebugStop {
+            source,
+            at: hit.at,
+            occurrence: hit.occurrence,
+            rule_id: hit.rule_id,
+            pending: hit.pending,
+            detail,
+            location: Some(self.location(system, cpu, master, pc)),
+            activity: hit.activity.map(|a| CpuActivity {
+                access: a.access.map(|x| CpuAccess {
+                    address: x.address,
+                    kind: x.kind,
+                    pending: x.pending,
+                }),
+                address_registers: a
+                    .address_registers
+                    .into_iter()
+                    .map(|r| RegisterChange {
+                        name: reg_name(r.register),
+                        before: r.before,
+                        after: r.after,
+                    })
+                    .collect(),
+                exception_vector: a.exception_vector,
+                interrupt_accepted: a.interrupt_accepted,
+            }),
+        })
+    }
+
+    fn location(&self, system: &System<Md>, cpu: Cpu, master: MasterSlot, pc: u32) -> Location {
+        let mask = if cpu == Cpu::M68k { 0xff_ffff } else { 0xffff };
+        let pc = pc & mask;
+        let mut bytes = Vec::new();
+        // A Z80 prefix train may wrap the PC. Stop once we have examined
+        // its whole address space. Doubling keeps the total decode work linear.
+        let limit = if cpu == Cpu::M68k { 16 } else { 65_536 };
+        let mut end = 16;
+        let complete = loop {
+            let from = u32::try_from(bytes.len()).unwrap();
+            bytes.extend(
+                (from..end).map_while(|offset| system.debug_byte(master, (pc + offset) & mask)),
+            );
+            if let Some(row) = listing::decode(cpu, pc, &bytes) {
+                let length = row.bytes.len();
+                bytes.truncate(length);
+                break true;
+            }
+            if bytes.len() < end as usize || end == limit {
+                break false;
+            }
+            end *= 2;
+        };
+        Location {
+            pc,
+            bytes,
+            complete,
+            label: self
+                .symbols
+                .resolve(cpu, pc)
+                .map(|(label, offset)| (label.into(), offset)),
+        }
+    }
+}
+
+fn completed<R>(
+    outcome: top_core::RunOutcome<R>,
+    cut: Time,
+    target: Time,
+) -> Result<(), StopReason> {
+    match outcome {
+        top_core::RunOutcome::Reached(t) if t == target => Ok(()),
+        top_core::RunOutcome::DeviceStopped { errors, .. } => {
+            Err(crate::md::device_stop(cut, target, errors))
+        }
+        _ => Err(crate::system::stopped(cut, target)),
+    }
+}
+const A: [&str; 8] = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"];
+fn reg_name(reg: AddressRegister) -> &'static str {
+    match reg {
+        AddressRegister::Main(i) => A[usize::from(i)],
+        AddressRegister::UserSp => "USP",
+        AddressRegister::SupervisorSp => "SSP",
+        AddressRegister::SoundSp => "SP",
+        AddressRegister::Bc => "BC",
+        AddressRegister::De => "DE",
+        AddressRegister::Hl => "HL",
+        AddressRegister::Ix => "IX",
+        AddressRegister::Iy => "IY",
+    }
+}
+fn field_stop(rule_id: RuleId, at: Time) -> DebugStop {
+    DebugStop {
+        source: VDP,
+        at,
+        occurrence: 0,
+        rule_id,
+        pending: false,
+        detail: StopDetail::FieldEnd,
+        location: None,
+        activity: None,
+    }
+}
+fn slot(source: SourceId) -> Result<MasterSlot, DebugError> {
+    match source {
+        M68K => Ok(MasterSlot::M68000),
+        Z80 => Ok(MasterSlot::Z80),
+        _ => Err(DebugError::Unsupported),
+    }
+}
+
+impl DebugSession {
+    /// Fixed-cut ADR-0013 benchmark entry. Uses the shipping command matcher
+    /// and ignores video/audio in exactly the same sinks as matched Play.
+    /// # Panics
+    /// A benchmark rule matched or the fixed target failed.
+    #[cfg(feature = "md-bench")]
+    pub fn bench_debug_interval(&mut self, target: Time) {
+        self.staging
+            .debug
+            .run(
+                &mut self.system,
+                target,
+                &mut self.staging.recovery,
+                &mut self.staging.output,
+                None,
+                &mut (),
+                &mut (),
+            )
+            .expect("benchmark rule missed");
+    }
+    /// Enable debug-only attribution between runs. No machine state changes.
+    /// # Errors
+    /// Refuses integrity mode.
+    pub fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), DebugError> {
+        if enable {
+            self.admit_debug()?;
+            self.palette
+                .get_or_insert_with(crate::palette::Capture::new);
+        } else {
+            self.palette = None;
+            self.staging.output.capture_palette(false);
+        }
+        Ok(())
+    }
+
+    /// Admit a debug edit on the owning thread. Locks and pending edits are
+    /// session metadata, never part of a machine state.
+    /// # Errors
+    /// Refuses integrity mode and an invalid CRAM index or colour word.
+    pub fn edit_palette(&mut self, edit: PaletteEdit) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        match edit {
+            PaletteEdit::ResetLocks => self.staging.debug.palette_locks.fill(None),
+            PaletteEdit::Set {
+                index,
+                word,
+                locked,
+            } => {
+                if index >= 64 || word & !0x0eee != 0 {
+                    return Err(DebugError::InvalidTarget);
+                }
+                self.integrity_gate.outside_writes =
+                    self.integrity_gate.outside_writes.wrapping_add(1);
+                let index = usize::from(index);
+                self.staging.debug.palette_pending[index] = Some(word);
+                self.staging.debug.palette_locks[index] = locked.then_some(word);
+            }
+        }
+        // The latest command wins until the field owner commits the entry.
+        // Never mutate CRAM on command admission, even at a paused field cut.
+        Ok(())
+    }
+
+    /// Detach before closing the gate so no refused rule can hold the machine stopped.
+    /// # Errors
+    /// An SVP clock enhancement requires a new load at hardware speed.
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled
+            && self
+                .system
+                .video_hacks()
+                .used(top_core::HackId::SvpClockMultiplier)
+        {
+            return Err(DebugError::IntegrityOption(
+                "SVP clock multiplier requires a new load at 1× (hardware).",
+            ));
+        }
+        if enabled {
+            self.palette = None;
+            self.staging.output.capture_palette(false);
+            self.detach_observation();
+            self.staging.debug.detach();
+            self.rebuild_reset_mirror();
+            self.staging.debug.palette_locks.fill(None);
+            self.staging.debug.palette_pending.fill(None);
+        }
+        self.integrity_gate.forced = enabled;
+        self.system.set_audio_mix(if enabled {
+            top_core::MdAudioMix::VA3
+        } else {
+            self.settings.audio_mix()
+        });
+        Ok(())
+    }
+
+    /// Author symbols shared by command replies and label breakpoints.
+    pub fn symbols(&mut self) -> &mut Symbols {
+        &mut self.staging.debug.symbols
+    }
+
+    /// # Errors
+    /// An unknown or ambiguous name, a closed integrity gate, or exhausted IDs.
+    pub fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        let (cpu, pc) = self
+            .staging
+            .debug
+            .symbols
+            .lookup(name)
+            .ok_or(DebugError::InvalidTarget)?;
+        self.set_rule(Rule {
+            source: if cpu == Cpu::M68k { M68K } else { Z80 },
+            selector: RuleSelector::Instruction { pc },
+        })
+    }
+
+    /// # Errors
+    /// Returns Refused if debugger control is gated.
+    pub fn pause_handle(&mut self) -> Result<PauseHandle, DebugError> {
+        self.admit_debug()?;
+        Ok(self
+            .staging
+            .debug
+            .pause
+            .get_or_insert_with(PauseHandle::default)
+            .clone())
+    }
+    fn install_rule(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        let state = &mut self.staging.debug;
+        if old.is_some_and(|id| !state.rules.contains_key(&id)) {
+            return Err(DebugError::UnknownRule);
+        }
+        let id = match rule.selector {
+            RuleSelector::Instruction { pc } => {
+                let master = slot(rule.source)?;
+                let max_pc = if master == MasterSlot::M68000 {
+                    0xff_ffff
+                } else {
+                    0xffff
+                };
+                if pc > max_pc {
+                    return Err(DebugError::InvalidTarget);
+                }
+                let id = state.allocate()?;
+                state.exec.break_on_pc(id, master, pc);
+                id
+            }
+            RuleSelector::Conditional {
+                trigger,
+                ref options,
+            } => {
+                if state.conditional.full()
+                    && old.is_none_or(|id| state.conditional.status(id).is_none())
+                {
+                    return Err(DebugError::QueueFull);
+                }
+                let source = if rule.source == top_host_api::ANY_EVENT_SOURCE {
+                    None
+                } else {
+                    Some(u16::try_from(rule.source.0).map_err(|_| DebugError::InvalidTarget)?)
+                };
+                let compiled = Subscription::compile(
+                    source,
+                    trigger,
+                    options.condition.as_deref(),
+                    options.action,
+                    options.every,
+                    options.once,
+                    &state.symbols,
+                )
+                .map_err(|err| match err {
+                    Admission::InvalidTarget => DebugError::InvalidTarget,
+                    Admission::InvalidCondition { offset } => {
+                        DebugError::InvalidCondition { offset }
+                    }
+                })?;
+                let id = state.allocate()?;
+                if let top_host_api::RuleTrigger::Pc(pc) = trigger {
+                    state.exec.break_on_pc(id, slot(rule.source)?, pc);
+                }
+                if let Some(old) = old {
+                    state.conditional.remove(old);
+                }
+                let installed = state.conditional.insert(id, compiled);
+                debug_assert!(installed);
+                id
+            }
+            RuleSelector::Field { .. } if rule.source == VDP => state.allocate()?,
+            _ => return Err(DebugError::Unsupported),
+        };
+        if let Some(old) = old {
+            state.rules.remove(&old);
+            state.conditional.remove(old);
+            state.exec.clear_rule(old);
+        }
+        state.rules.insert(id, rule);
+        self.rebuild_reset_mirror();
+        Ok(id)
+    }
+    fn admit_debug(&self) -> Result<(), DebugError> {
+        self.integrity_gate.check().map_err(|_| DebugError::Refused)
+    }
+}
+
+impl Probe for DebugSession {
+    fn palette_pixels(&self) -> Option<&top_host_api::PalettePixels> {
+        self.admit_debug().ok()?;
+        self.palette.as_ref()?.latest.as_deref()
+    }
+    fn vdp_palette_locks(&self) -> [Option<u16>; 64] {
+        self.staging.debug.palette_locks
+    }
+
+    fn vdp(&self) -> Option<top_host_api::VdpDebug<'_>> {
+        self.admit_debug().ok()?;
+        let v = self.system.debug_vdp();
+        Some(top_host_api::VdpDebug {
+            vram: v.vram,
+            cram: v.cram,
+            vsram: v.vsram,
+            registers: v.registers,
+            sat_cache: v.sat_cache,
+            raster: v.raster,
+            sprite_line: v.sprite_line,
+            sprite_selected: v.sprite_selected,
+            sprite_masked: v.sprite_masked,
+            sprite_flags: v.sprite_flags,
+        })
+    }
+
+    fn cpus(&self) -> &[DebugCpu] {
+        &[
+            DebugCpu {
+                source: M68K,
+                name: "68000",
+                address_digits: 6,
+                space: M68K_SPACE,
+                ram_start: 0x00ff_0000,
+            },
+            DebugCpu {
+                source: Z80,
+                name: "Z80",
+                address_digits: 4,
+                space: Z80_SPACE,
+                ram_start: 0,
+            },
+        ]
+    }
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        Self::break_at_label(self, name)
+    }
+    fn rules(&self) -> Vec<(RuleId, Rule)> {
+        self.staging
+            .debug
+            .rules
+            .iter()
+            .map(|(id, r)| (*id, r.clone()))
+            .collect()
+    }
+    fn location(&self, master: SourceId) -> Result<Location, DebugError> {
+        self.admit_debug()?;
+        let source = slot(master)?;
+        let pc = self
+            .system
+            .debug_location(source)
+            .ok_or(DebugError::Unavailable)?;
+        Ok(self.staging.debug.location(
+            &self.system,
+            if master == M68K { Cpu::M68k } else { Cpu::Z80 },
+            source,
+            pc,
+        ))
+    }
+    fn listing(
+        &self,
+        master: SourceId,
+        mut pc: u32,
+        rows: usize,
+    ) -> Result<Vec<ListingLine>, DebugError> {
+        self.admit_debug()?;
+        let source = slot(master)?;
+        let (cpu, mask) = if master == M68K {
+            (Cpu::M68k, 0x00ff_ffff)
+        } else {
+            (Cpu::Z80, 0xffff)
+        };
+        let symbols = &self.staging.debug.symbols;
+        let label = |pc| {
+            symbols
+                .resolve(cpu, pc)
+                .map(|(name, off)| (name.into(), off))
+        };
+        let mut lines = Vec::new();
+        for _ in 0..rows {
+            let location = self.staging.debug.location(&self.system, cpu, source, pc);
+            // Every 68000 word decodes, an unassigned one as `DC.W`, and so
+            // does every Z80 opcode. A failure means the storage ended, or
+            // a Z80 prefix train that never reaches an opcode.
+            let Some(row) = listing::decode(cpu, pc, &location.bytes) else {
+                break;
+            };
+            let (text, target) = (row.instruction, row.relative_target.and_then(label));
+            let bytes = location.bytes;
+            pc = location.pc;
+            let next = pc.wrapping_add(u32::try_from(bytes.len()).unwrap()) & mask;
+            lines.push(ListingLine {
+                pc,
+                bytes,
+                label: location.label,
+                text,
+                target,
+            });
+            pc = next;
+        }
+        Ok(lines)
+    }
+    fn rule_status(&self, id: RuleId) -> Option<top_host_api::RuleStatus> {
+        self.staging.debug.conditional.status(id)
+    }
+    fn rule_hits(&self) -> Vec<top_host_api::RuleHit> {
+        self.staging.debug.conditional.hits()
+    }
+    fn armed(&self) -> bool {
+        self.staging.debug.armed()
+    }
+
+    fn field(&self) -> Option<Field<'_>> {
+        self.admit_debug().ok()?;
+        self.capture.field()
+    }
+    fn sources(&self) -> &[(SourceId, &'static str)] {
+        &[(VDP, "VDP"), (M68K, "68000"), (Z80, "Z80")]
+    }
+    fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        &[(M68K_SPACE, "m68k"), (Z80_SPACE, "z80")]
+    }
+    fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        self.install_rule(rule, None)
+    }
+    fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+        self.install_rule(rule, Some(id))
+    }
+    fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let state = &mut self.staging.debug;
+        if state.step.is_some_and(|(step, _)| step == id) {
+            state.cancel_step();
+        } else if state.rules.remove(&id).is_some() {
+            state.conditional.remove(id);
+            state.exec.clear_rule(id);
+            self.rebuild_reset_mirror();
+        } else {
+            return Err(DebugError::UnknownRule);
+        }
+        Ok(())
+    }
+    fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        let master = match unit {
+            StepUnit::Instruction { master } => Some(slot(master)?),
+            StepUnit::Field => None,
+            StepUnit::Line => return Err(DebugError::Unsupported),
+        };
+        let state = &mut self.staging.debug;
+        let id = state.allocate()?;
+        state.cancel_step();
+        if let Some(master) = master {
+            state.exec.step_instruction(id, master);
+        }
+        state.step = Some((id, unit));
+        Ok(id)
+    }
+    fn pause(&mut self) -> Result<Time, DebugError> {
+        self.admit_debug()?;
+        // The session is between runs, so this is the cut a request made
+        // through a handle asked for. Left set, it would stop the next
+        // continue before it moved (frontend plan 8.1, Q52).
+        self.staging.debug.take_pause();
+        self.staging.debug.take_field_pause();
+        Ok(self.cut())
+    }
+    fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let master = match space {
+            M68K_SPACE => MasterSlot::M68000,
+            Z80_SPACE => MasterSlot::Z80,
+            _ => return Err(DebugError::Unsupported),
+        };
+        let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let bytes: Option<Vec<_>> = (0..out.len())
+            .map(|i| {
+                self.system
+                    .debug_byte(master, address.checked_add(u32::try_from(i).ok()?)?)
+            })
+            .collect();
+        out.copy_from_slice(&bytes.ok_or(DebugError::Unavailable)?);
+        Ok(())
+    }
+    fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
+        self.admit_debug()?;
+        let mut regs = Vec::new();
+        let mut add = |name, bits, value| regs.push(Register { name, bits, value });
+        match master {
+            M68K => {
+                let r = self.system.main_registers();
+                for (n, v) in ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"]
+                    .into_iter()
+                    .zip(r.d)
+                {
+                    add(n, 32, v.into());
+                }
+                for (n, v) in A.into_iter().zip(r.a) {
+                    add(n, 32, v.into());
+                }
+                for (n, v) in [
+                    ("USP", r.usp),
+                    ("SSP", r.ssp),
+                    ("A7", if r.sr & 0x2000 != 0 { r.ssp } else { r.usp }),
+                    ("AU", r.au),
+                ] {
+                    add(n, 32, v.into());
+                }
+                for (n, v) in [("SR", r.sr), ("IRD", r.ird), ("IRC", r.irc)] {
+                    add(n, 16, v.into());
+                }
+                if self.system.debug_location(MasterSlot::M68000).is_some() {
+                    add("PC", 24, self.system.main_debug_pc().into());
+                }
+            }
+            Z80 => return Ok(z80_registers(self.system.sound_registers())),
+            _ => return Err(DebugError::Unsupported),
+        }
+        Ok(regs)
+    }
+    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        Err(DebugError::Unsupported)
+    }
+}
+
+pub(crate) mod sms;
+
+fn z80_registers(r: top_core::Z80Registers) -> Vec<Register> {
+    let mut regs = Vec::new();
+    let mut add = |name, bits, value| regs.push(Register { name, bits, value });
+    for (n, v) in [("A", r.a), ("F", r.f), ("I", r.i), ("R", r.r), ("IM", r.im)] {
+        add(n, 8, v.into());
+    }
+    for (n, v) in [
+        ("BC", r.bc),
+        ("DE", r.de),
+        ("HL", r.hl),
+        ("IX", r.ix),
+        ("IY", r.iy),
+        ("PC", r.pc),
+        ("SP", r.sp),
+        ("WZ", r.wz),
+        ("AF'", r.af_alt),
+        ("BC'", r.bc_alt),
+        ("DE'", r.de_alt),
+        ("HL'", r.hl_alt),
+    ] {
+        add(n, 16, v.into());
+    }
+    add("IFF1", 1, r.iff1.into());
+    add("IFF2", 1, r.iff2.into());
+    regs
+}

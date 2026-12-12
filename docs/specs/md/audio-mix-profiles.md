@@ -1,0 +1,109 @@
+# Mega Drive board mix profiles
+
+This is the host schema's gain table. FM includes the DAC and stays at
+100%. PSG percentages are rounded to the nearest whole percent from the
+VA3 fundamental ratio divided by the recorded board's ratio. Each row
+describes one stereo output and specimen. The ratio is left-channel FM
+fundamental amplitude divided by the PSG fundamental amplitude near 1 kHz.
+The hardware recordings are measured. Confidence in using one specimen to
+represent its revision is `single-source` for every row. The [board mixer
+specification](psg.md) gives the generator, signal windows and VA3 fit.
+
+| Key | Profile | PSG % | FM/PSG | Recording in MDFourier 2020 archive | Confidence |
+|---|---|---:|---:|---|---|
+| model1_va3 | Model 1 VA3 (US headphones) | 100 | 1.181 | A-MD1UTVA3-M192.flac | single-source |
+| model1_va1 | Model 1 VA1 (Japan) | 99 | 1.195 | A-MD1JJVA1_M192.flac | single-source |
+| model1_va2 | Model 1 VA2 (US) | 91 | 1.300 | MJ-MD1UTVA2-LA.flac | single-source |
+| model1_va6_jp | Model 1 VA6 (Japan) | 94 | 1.252 | A-MD1JJVA6_M192.flac | single-source |
+| model1_va6_us | Model 1 VA6 (US, Japan-built) | 99 | 1.188 | A-MD1UJVA6-M192.flac | single-source |
+| model1_va65 | Model 1 VA6.5 (US) | 95 | 1.244 | MJ-MD1UJVA65-LA.flac | single-source |
+| model1_va7 | Model 1 VA7 (US) | 93 | 1.274 | MJ-MD1UJVA7-LA.flac | single-source |
+| model2_va0 | Model 2 VA0 | 79 | 1.488 | MJ-MD2UJVA0-LA.flac | single-source |
+| model2_va1 | Model 2 VA1 | 80 | 1.474 | MJ-MD2UTVA1-LA.flac | single-source |
+| model2_va18 | Model 2 VA1.8 | 88 | 1.349 | A-MD2UCVA18_M192.flac | single-source |
+| model2_va23 | Model 2 VA2.3 | 70 | 1.681 | MJ-MD2UHVA23-LA.flac | single-source |
+| model2_va3 | Model 2 VA3 | 79 | 1.494 | MJ-MD2UCVA3-LA.flac | single-source |
+| model2_va4 | Model 2 VA4 | 92 | 1.289 | MJ-MD2UCVA4-LA.flac | single-source |
+| nomad | Nomad (headphones) | 82 | 1.446 | A-NMUT_M192.flac | single-source |
+| xeye | JVC X'Eye (DIN) | 79 | 1.495 | SCD/JVC_XEye-DIN.flac | single-source |
+| cdx | Sega CDX (DIN) | 59 | 2.003 | SCD/Sega-CDX-DIN.flac | single-source |
+
+[Published recordings, 14 June 2020](https://junkerhq.net/MDFourier/files/MDFourier-Genesis-SegaCD-Recordings-14062020.zip)
+and [hardware and recording notes](https://junkerhq.net/MDFourier/mdfourier.html).
+Taiwan-built US VA6 units gave 1.184 and 1.273. A second Model 2 VA1.8
+recording gave 1.256. Model 3 VA1/VA2 recordings and the VA3 mono AV tap
+combine both panned patches and cannot supply a directly comparable
+single-patch stereo measurement.
+
+All presets apply relative levels only. Selectable chip ladder transfer, board-specific analogue filters and
+absolute DAC-to-jack calibration are future fields. Custom begins with the selected
+preset's gains. Source enables and gain choices are presentation settings.
+
+## Canonical MD output level
+
+**Adopted for new machines.** At unity source gain, one signed nine-bit
+channel step on a driven side contributes **316/15 PCM counts** in the
+passband on either side of the crossover. FM and DAC share the ladder
+discontinuity at the sign transition. Full scale is 32768 counts per side.
+This is the discrete YM2612 reference level for the MD portion of the
+mix. The preset rows above continue to set the relative PSG level.
+[Reference derivation and captures](ym2612.md#channel-level-in-canonical-pcm).
+
+| Decision | Adopted value | Confidence |
+|---|---|---|
+| DAC relative to a driven FM channel | Equal output for equal signed input code, including crossover and pan | `consensus`, [C7/C9 and reference comparison](ym2612.md#channel-level-in-canonical-pcm) |
+| MD output reference | 2528/15 PCM counts per averaged YM2612 pin unit, or 79/15 times the previous MD scale | `single-source (BlastEm)` for the slope, Tower engineering choice for integer projection |
+| PSG relative to FM | Preserve the VA3 fit and apply the selected preset percentage once | `hw-measured` for specimen ratios, `single-source` for the [model fit](psg.md#baseline-relative-level) |
+
+### Implementation and acceptance
+
+1. In `top-audio`, apply 2528/15 to the reconstructed mean pin level.
+   With the complete-frame areas from reference 649,
+   the divisor also includes 24 and the captured slot count. For the MD
+   PSG use 2,588,593/720,000 counts per filtered milli-level. Carry each
+   rational product in signed 64-bit arithmetic, truncate each source
+   toward zero once at its base conversion, then apply its existing integer
+   percentage. Retain the full slot count under source mutes. Sum the
+   stereo expansion inputs in their own units and saturate once per side.
+   The standalone SMS/GG PSG mixer shares today's constants and needs its
+   existing scale. Desktop master volume and the soft knee are downstream
+   of canonical PCM. MD-family desktop makeup is unity; standalone Sega
+   8-bit systems retain their existing 2× makeup. Remeasure desktop headroom separately at 100%.
+2. Bind the new canonical projection to emulation/output compatibility
+   (ADR-0005 §4). Preserve old File continuation with its old gain for
+   **both** the raw-slot and the reference 649 complete-frame formats. Give a new
+   File a way to retain the selected projection on subsequent saves, and
+   distinguish the two levels in movie/netplay compatibility. Source
+   percentage presets and host controls keep their existing semantics.
+3. Exercise normal register writes on a cold VA3 with all stems enabled,
+   PSG silent, both sides on and the other five FM channels at code zero.
+   Expect stationary canonical L = R after settling. For DAC bytes
+   `$00, $7F, $80, $81, $FF` the respective counts are
+   **−5034, 316, 505, 547, 5856**. Test both enable/write orders for
+   `$FF`, including a write while disabled followed by enable. At the
+   chip/mixer boundary compare FM and substituted DAC at matching codes,
+   including a panned-away side. Test FM code +255 and −256 through one
+   channel (5877 and −5034). Key on four in-phase additive carriers on
+   one channel to reach both clamps through normal registers. Check six
+   aligned channels at the extrema (±32737 before expansion).
+4. Hold one filtered PSG source at 1000 milli-levels and mute FM at the
+   stem controls. Expect 3595 counts at 100% and 1797 at 50%. Repeat the
+   published MDFourier 500 Hz and 1 kHz pair analysis, within 1% of the
+   model's original ratios 1.166 and 1.182. Exercise a non-100% board
+   preset and Custom separately. Drive MD plus expansion above and below
+   each rail and verify cancellation before the final clamp. Remeasure the
+   six-voice-plus-PSG headroom fixture, reporting peak, RMS and clipped
+   count at the canonical and desktop taps. The previous reference 649 peak of 8346
+   projects to about 43955 before saturation, so clipping is expected on
+   this deliberately loud stimulus.
+5. On NTSC and PAL compare complete 48 kHz stereo bytes in Play and Global
+   Exact, including arbitrary split points, a partial native frame through
+   save/load, old-format continuation, independent mutes and reset. The
+   DAC plateaus must have zero settled AC. Use the demo's seconds 1–2 as
+   a gain cross-check (about 249 counts AC standard deviation on the
+   reference 649 signal at the new level). Synthetic inputs supply the exact tests.
+
+The MACH v6 implementation retains the selected canonical projection as
+state, separately from these host source controls. Exact acceptance,
+legacy continuation, expansion overload and capture results are recorded
+in MD reference-gain validation.

@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Goldens captured at e9d22cce for Fast, Exact and Audit, in that order.
+//! Each tuple pins the table fingerprint, observation stream and full File bytes.
+use std::{convert::Infallible, fmt::Debug, num::NonZeroU64};
+
+use top_core::{
+    Apply, Board, CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, CdToc, Composition, Event,
+    Flow, Inspect, Md, MdCd, MdOptions, Mode1Config, Mode2Config, Observer, ProbeEvent,
+    Reservation, Rewind, RunOutcome, S32x, S32xFirmware, System, TableKind, Time, WordRamProfile,
+    cartridge::{Format, Image},
+};
+use top_state::xxh64;
+
+const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
+const KINDS: [TableKind; 3] = [TableKind::Fast, TableKind::Exact, TableKind::Audit];
+
+#[derive(Default)]
+struct Trace {
+    digest: u64,
+    instruction_sources: u8,
+}
+
+impl Trace {
+    fn record(&mut self, value: impl Debug) {
+        self.digest = xxh64(self.digest, format!("{value:?}").as_bytes());
+    }
+}
+
+impl Observer for Trace {
+    type Reason = Infallible;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, master: u8, event: &Event) {
+        self.record(("event", master, event));
+    }
+
+    fn apply(&mut self, resource: u16, event: &Apply) {
+        self.record(("apply", resource, event));
+    }
+
+    fn reserve(&mut self, resource: u16, reservation: &Reservation) {
+        self.record(("reserve", resource, reservation));
+    }
+
+    fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        if let ProbeEvent::Insn { master, .. } = *event {
+            self.instruction_sources |= 1 << master;
+        }
+        self.record(("probe", event, resumed));
+        Flow::Continue
+    }
+}
+
+impl Rewind for Trace {
+    type Mark = (u64, u8);
+
+    fn mark(&mut self) -> Self::Mark {
+        (self.digest, self.instruction_sources)
+    }
+
+    fn rewind(&mut self, &(digest, sources): &Self::Mark) {
+        self.digest = digest;
+        self.instruction_sources = sources;
+    }
+}
+
+fn program(len: usize, code: &[u8]) -> Vec<u8> {
+    let mut image = vec![0; len];
+    image[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+    image[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+    image[0x200..0x200 + code.len()].copy_from_slice(code);
+    image
+}
+
+fn cd_fixture(mode1: bool) -> System<MdCd> {
+    let board = Board::EARLY_NTSC;
+    let base = if mode1 { 0x0040_0000_u32 } else { 0 };
+    // Request the Sub bus, upload SSP/PC and a short loop, then release Sub.
+    let mut code = vec![0x13, 0xfc, 0, 2, 0, 0xa1, 0x20, 1];
+    for (offset, data) in [(0, 0x0007_fff0_u32), (4, 8), (8, 0x4e71_60fc)] {
+        code.extend([0x23, 0xfc]);
+        code.extend(data.to_be_bytes());
+        code.extend((base + 0x20000 + offset).to_be_bytes());
+    }
+    code.extend([0x13, 0xfc, 0, 1, 0, 0xa1, 0x20, 1, 0x60, 0xfe]);
+    let bios = CdBios::new(
+        program(CD_BIOS_LEN, if mode1 { &[] } else { &code }).into(),
+        CdRegion::Usa,
+        CdModel::Model1,
+        CdBiosStatus::Candidate,
+    )
+    .unwrap();
+    if mode1 {
+        System::load_mode1(
+            Mode1Config {
+                board,
+                options: MdOptions::default(),
+                bios,
+                toc: CdToc::default(),
+                phase: 0,
+                drive_phase: 0,
+                strict: false,
+                word: WordRamProfile::default(),
+            },
+            &program(0x400, &code),
+            Format::Raw,
+            Box::default(),
+            &[],
+            None,
+            INSTANCE,
+        )
+        .unwrap()
+    } else {
+        System::power_on_mode2(
+            Mode2Config {
+                board,
+                options: MdOptions::default(),
+                bios,
+                phase: 0,
+                drive_phase: 0,
+                strict: false,
+                word: WordRamProfile::default(),
+            },
+            Box::default(),
+            INSTANCE,
+        )
+        .unwrap()
+    }
+}
+
+fn run<C: Composition>(system: &mut System<C>, kind: TableKind, expected_sources: u8) -> u64 {
+    let mut trace = Inspect::trace(Trace::default(), kind);
+    let at = Time::md(8_000);
+    assert_eq!(
+        system.run_until(&mut trace, at, &mut system.slot()),
+        RunOutcome::Reached(at)
+    );
+    assert_eq!(trace.obs.instruction_sources, expected_sources);
+    trace.obs.digest
+}
+
+#[test]
+fn md_tables_files_and_probes() {
+    let md = KINDS.map(|kind| {
+        let mut system = System::<Md>::power_on(
+            Board::EARLY_NTSC,
+            program(0x400, &[0x60, 0xfe]).into(),
+            Box::default(),
+            INSTANCE,
+        )
+        .unwrap();
+        let trace = run(&mut system, kind, 1);
+        let mut tools = system.file_tools(0).unwrap();
+        let mut file = vec![0; tools.size_bound()];
+        let len = system.save_file(&mut file, &mut tools).unwrap();
+        (Md::table(kind).fingerprint(), trace, xxh64(0, &file[..len]))
+    });
+    assert_eq!(
+        md,
+        [
+            (
+                0x0d9f_3183_c3f4_ab3f,
+                0x6f77_fafb_4e63_b2e9,
+                0xbf13_d2bf_bb5f_6bde
+            ),
+            (
+                0x7eb0_aa0c_b9b6_23fa,
+                0x6f77_fafb_4e63_b2e9,
+                0xbf13_d2bf_bb5f_6bde
+            ),
+            (
+                0xb3b3_52d1_33fb_4256,
+                0x7987_93ab_5cd4_2a1c,
+                0xbf13_d2bf_bb5f_6bde
+            ),
+        ]
+    );
+}
+
+#[test]
+fn x32_tables_files_and_probes() {
+    let x = KINDS.map(|kind| {
+        let boot = [0, 0, 0, 8, 0x06, 0x03, 0xf0, 0, 0xaf, 0xfe, 0x00, 0x09];
+        let mut master = Box::new([0; 2048]);
+        let mut slave = Box::new([0; 1024]);
+        master[..boot.len()].copy_from_slice(&boot);
+        slave[..boot.len()].copy_from_slice(&boot);
+        let mut system = System::<S32x>::load_cartridge(
+            Board::EARLY_NTSC,
+            Image::from_raw(
+                program(0x400, &[0x33, 0xfc, 0, 3, 0, 0xa1, 0x51, 0, 0x60, 0xfe]).into(),
+            ),
+            Box::default(),
+            MdOptions::default(),
+            S32xFirmware {
+                overlay: Box::new([0; 256]),
+                master,
+                slave,
+            },
+            INSTANCE,
+        )
+        .unwrap();
+        let trace = run(&mut system, kind, 0b1_1001);
+        let mut tools = system.file_tools(0).unwrap();
+        let mut file = vec![0; tools.size_bound()];
+        let len = system.save_file(&mut file, &mut tools).unwrap();
+        (
+            S32x::table(kind).fingerprint(),
+            trace,
+            xxh64(0, &file[..len]),
+        )
+    });
+    assert_eq!(
+        x,
+        [
+            (
+                0x72f2_5029_e69a_66bf,
+                0x57d6_6d7b_63df_0028,
+                0xd2c6_11c0_d348_8e1b
+            ),
+            (
+                0x59bd_f495_5a2e_436a,
+                0x67c9_c8b5_004e_7b80,
+                0x9920_75fd_c5d0_a955
+            ),
+            (
+                0x205b_3351_ba5a_037b,
+                0xcb28_2f31_7b91_e8f4,
+                0x9920_75fd_c5d0_a955
+            ),
+        ]
+    );
+}
+
+#[test]
+fn mega_cd_tables_files_and_probes() {
+    let cd = [true, false].map(|mode1| {
+        KINDS.map(|kind| {
+            let mut system = cd_fixture(mode1);
+            let trace = run(&mut system, kind, 0b1001);
+            let mut tools = system.cd_file_tools().unwrap();
+            let mut file = vec![0; tools.size_bound()];
+            let len = system.save_cd_file(&mut file, &mut tools).unwrap();
+            (
+                MdCd::table(kind).fingerprint(),
+                trace,
+                xxh64(0, &file[..len]),
+            )
+        })
+    });
+    assert_eq!(
+        cd,
+        [
+            [
+                (
+                    0x0cb0_cf9e_db6a_1c68,
+                    0x0bf1_1b91_a36c_2490,
+                    0x61f1_e812_f92e_354f
+                ),
+                (
+                    0x84cb_618c_5e94_0aab,
+                    0x0bf1_1b91_a36c_2490,
+                    0x61f1_e812_f92e_354f
+                ),
+                (
+                    0xf2fe_bc01_9236_9782,
+                    0x8629_ae80_f358_94bb,
+                    0x61f1_e812_f92e_354f
+                ),
+            ],
+            [
+                (
+                    0x0cb0_cf9e_db6a_1c68,
+                    0xaba0_4f35_b6e9_329a,
+                    0xcc3d_a43f_f04f_c3da
+                ),
+                (
+                    0x84cb_618c_5e94_0aab,
+                    0xaba0_4f35_b6e9_329a,
+                    0xcc3d_a43f_f04f_c3da
+                ),
+                (
+                    0xf2fe_bc01_9236_9782,
+                    0xc578_c0a6_430d_4a85,
+                    0xcc3d_a43f_f04f_c3da
+                ),
+            ],
+        ]
+    );
+}

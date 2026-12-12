@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{fs, io, sync::mpsc, time::Instant};
+use top_host_api::{DebugError, EffectKind, MessageTarget, RunOutcome, StepUnit};
+use top_runtime::{Clock, Command, CommandError, Event, Reply, atomic_replace, input};
+use top_session::M68K;
+use top_ui::{
+    debugger::{self, View, ViewRequest},
+    shell::{SAVE_NEEDS_PICTURE, ShellCommand},
+};
+
+use super::{Desktop, Dialog, Pending, say, slots};
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    #[allow(clippy::too_many_lines)] // Synchronize frame, inspector and capture lifetimes in one pump.
+    pub(super) fn refresh_game(&mut self) -> (bool, Option<u64>) {
+        let recording_changed = self.poll_recording();
+        if self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.core.runtime.events().disconnected())
+        {
+            // The core thread ended on its own: a panic or a damaged restore.
+            self.diagnostic(format_args!("The emulation core stopped unexpectedly"));
+            let reason = match self.close() {
+                Err(error) => error.to_string(),
+                Ok(()) => "The emulation core stopped.".into(),
+            };
+            say(&reason);
+            self.dialog = Some(Dialog::plain("The game stopped", vec![reason]));
+            return (true, None);
+        }
+        let Some(game) = &mut self.game else {
+            return (recording_changed, None);
+        };
+        let status = game.core.runtime.status();
+        if game.core.diagnostic_log.is_some() {
+            game.diagnostic_run.sample(&status);
+        }
+        if !game.ngcd
+            && game.family == top_content::Family::MegaDrive
+            && !game.is_pbc()
+            && status.port_two_device.is_some()
+            && game.last_port_two_device != status.port_two_device
+        {
+            use top_host_api::OptionSet;
+            let configured = crate::settings(&self.config.settings, &game.key);
+            let expected = configured
+                .value("md_pad_2")
+                .and_then(|value| top_session::md_port_choice("md_pad_2", value))
+                .map(|(_, id)| if id == 772 { 516 } else { id });
+            game.last_port_two_device = status.port_two_device;
+            if status.port_two_device != expected {
+                self.notice = Some(("State restored a different controller; the attached device is used for this session.".into(), self.clock.now().as_secs_f64()+5.));
+            }
+        }
+        if status.integrity {
+            self.show_debugger = false;
+            if self.vdp_viewers.any_open() {
+                self.vdp_viewers.close_all();
+            }
+        }
+        let started = (self.performance.is_some() || self.recording.is_some()).then(Instant::now);
+        let (new_picture, ticket) = self.presenter.take(&mut game.core.frames);
+        if new_picture {
+            drop(game.load_wait.take());
+            if game.core.diagnostic_log.is_some()
+                && let Some(frame) = &self.presenter.picture
+            {
+                game.diagnostic_run.video_mode(frame.as_frame());
+            }
+        }
+        if new_picture && let Some(start) = started {
+            let elapsed = start.elapsed();
+            if self.recording.is_some() {
+                self.recording_conversion += elapsed;
+            }
+            if let Some(perf) = &mut self.performance {
+                perf.converted(elapsed);
+            }
+        }
+        let mut changed =
+            recording_changed || new_picture || game.fired_hacks != status.fired_video_hacks;
+        game.fired_hacks = status.fired_video_hacks;
+        changed |= super::events::refresh(game, self.events.open, &status);
+        if let Some(reader) = &game.reader {
+            match reader.try_recv() {
+                Ok(view) => {
+                    game.reader = None;
+                    game.view = view;
+                    if let Some(stop) = game.stop.take() {
+                        self.debugger
+                            .observe(&game.view, &RunOutcome::Stopped(stop));
+                    }
+                    self.debugger
+                        .set_running(!game.core.runtime.status().paused);
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => game.reader = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if new_picture || !status.paused {
+            self.vdp_viewers.clear_preview();
+            self.presenter.preview = None;
+        }
+        super::vdp::sync_capture(game, self.vdp_viewers.palette_open());
+        let viewers_open = self.vdp_viewers.any_open();
+        let request = match (self.show_debugger, viewers_open) {
+            (true, true) => Some(
+                self.debugger
+                    .view_request()
+                    .with_vdp(self.vdp_viewers.capture()),
+            ),
+            (true, false) => Some(self.debugger.view_request()),
+            (false, true) => Some(ViewRequest::vdp_only(self.vdp_viewers.capture())),
+            (false, false) => None,
+        };
+        if game.reader.is_none()
+            && (game.refresh
+                || ((self.show_debugger || viewers_open) && new_picture)
+                || request != game.request)
+        {
+            game.request.clone_from(&request);
+            game.reader = game
+                .core
+                .runtime
+                .inspect(move |probe, _| {
+                    request
+                        .zip(probe)
+                        .map_or_else(View::default, |(req, probe)| req.capture(probe))
+                })
+                .ok();
+            game.refresh = false;
+        }
+        (changed, ticket)
+    }
+
+    pub(super) fn event(&mut self, event: Event) {
+        if let Some(log) = self
+            .game
+            .as_ref()
+            .and_then(|game| game.core.diagnostic_log.as_ref())
+        {
+            log.event(&event);
+        }
+        match event {
+            Event::GuestDiagnostic(diagnostic) => self.guest_diagnostic(&diagnostic),
+            Event::Command {
+                tag,
+                result: Ok(Reply::NoticePaused(paused)),
+            } => self.guest_paused(tag, paused),
+            event => self.game_event(event),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // One dispatch keeps tagged session replies and host UI updates together.
+    fn game_event(&mut self, event: Event) {
+        let Some(game) = &mut self.game else { return };
+        match event {
+            Event::Performance(frame) => {
+                if let Some(perf) = &mut self.performance {
+                    perf.field(*frame);
+                }
+            }
+            Event::Command { tag, result } => {
+                let pending = game.pending.remove(&tag);
+                match (pending, result) {
+                    (_, Ok(Reply::EventSymbols(symbols))) if game.event_feed.is_some() => {
+                        self.events.symbols = Some(symbols);
+                    }
+                    (Some(Pending::Events), Err(error)) => {
+                        game.event_feed = None;
+                        if !game.core.runtime.status().integrity {
+                            self.events.open = false;
+                            self.report(format!("Event capture refused: {error:?}"));
+                        }
+                    }
+                    (Some(Pending::Palette(modified)), Ok(_)) => {
+                        game.refresh = true;
+                        if modified && !std::mem::replace(&mut game.palette_notice_seen, true) {
+                            let now = self.clock.now().as_secs_f64();
+                            if self.screenshot_file.is_none()
+                                && self.notice.as_ref().is_none_or(|(_, until)| *until <= now)
+                            {
+                                self.notice = Some(("Session debug-modified".into(), now + 4.));
+                            }
+                        }
+                    }
+                    (Some(Pending::Debug(action)), result) => {
+                        if self.events.open && matches!(action, debugger::Command::SetRule(_)) {
+                            self.events.rule_result = match &result {
+                                Ok(Reply::Rule(id)) => Some(format!("Created rule #{id}")),
+                                Err(CommandError::Debug(DebugError::InvalidCondition {
+                                    offset,
+                                })) => Some(format!("Invalid condition at byte {offset}")),
+                                Err(error) => Some(format!("Rule refused: {error:?}")),
+                                _ => None,
+                            };
+                        }
+                        let outcome = match result {
+                            // The cut the runtime admitted the pause at, not
+                            // the status read now, which may have moved on.
+                            Ok(Reply::Paused(cut)) => Ok(Some(cut)),
+                            Ok(_) => Ok(None),
+                            Err(CommandError::Debug(error)) => Err(error),
+                            Err(_) => Err(DebugError::Unsupported),
+                        };
+                        self.debugger.command_result(&game.view, &action, outcome);
+                        game.refresh = true;
+                    }
+                    (Some(Pending::ExportBram(path)), Ok(Reply::State(bytes))) => {
+                        match atomic_replace(&path, &bytes) {
+                            Ok(()) => self.notify("Exported backup RAM".into(), 2.),
+                            Err(error) => self.report(error),
+                        }
+                    }
+                    (Some(Pending::Save(slot)), Ok(Reply::State(bytes))) => {
+                        let path = game.slot_path(slot);
+                        match fs::create_dir_all(path.parent().expect("slot has a folder"))
+                            .and_then(|()| atomic_replace(&path, &bytes))
+                            .and_then(|()| slots::Slot::read(&path))
+                        {
+                            Ok(image) => {
+                                game.slots[slot.index()] = image;
+                                self.notify(format!("Saved slot {}", slot.get()), 2.);
+                            }
+                            Err(error) => self.report(error),
+                        }
+                    }
+                    (Some(Pending::Load(slot)), Ok(_)) => {
+                        self.notify(format!("Loaded slot {}", slot.get()), 2.);
+                    }
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::Incompatible,
+                        ))),
+                    ) if game.cd.is_some() => {
+                        let set = game.cd.as_ref().expect("CD session").reading.detail.clone();
+                        self.report(format!("Slot {} needs the same ordered disc set, BIOS and machine settings. This session: {set}", slot.get()));
+                    }
+                    // The cut moved between the check and the save.
+                    (
+                        Some(Pending::Save(_)),
+                        Err(CommandError::State(top_host_api::StateError::Invalid)),
+                    ) => self.notify(SAVE_NEEDS_PICTURE.into(), 6.),
+                    (Some(Pending::Save(slot)), Err(error)) => {
+                        self.report(format!("Slot {} was not saved: {error:?}", slot.get()));
+                    }
+                    (_, Err(error)) => self.report(format!("Command refused: {error:?}")),
+                    _ => {}
+                }
+            }
+            Event::Stopped(stop) => {
+                game.reader = None;
+                game.stop = Some(stop);
+                game.refresh = true;
+            }
+            Event::SaveFailed(error) => self.report(error),
+            Event::MegaNetDialFailed(detail) => {
+                use std::io::Write as _;
+                let message = format!("Mega Net could not connect to {detail}");
+                let _ = writeln!(io::stderr().lock(), "top: {message}");
+                self.show_notice(message, 6.);
+            }
+            Event::InputFailed(error) => self.report(format!("Input refused: {error:?}")),
+            Event::RewindCaptureFailed(error) => self.report(format!("Rewind failed: {error:?}")),
+            Event::HardwareFrameUnsupported => {
+                self.report("The presenter cannot draw the core's hardware frame.");
+            }
+            Event::Effect(effect) => {
+                let EffectKind::Message(message) = effect.kind;
+                if message.target != MessageTarget::Osd {
+                    say(&message.text);
+                }
+                if message.target != MessageTarget::Log {
+                    self.notify(message.text, f64::from(message.duration_ms) / 1000.);
+                }
+            }
+            _ => {}
+        }
+    }
+    #[allow(clippy::too_many_lines)] // Central mapping from shell commands to runtime inputs.
+    pub(super) fn game_command(&mut self, command: ShellCommand) -> io::Result<()> {
+        if matches!(command, ShellCommand::SaveSlot(_))
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| !game.core.runtime.status().slot_ready)
+        {
+            // The session would refuse it (`save_slot`); say why instead.
+            self.notify(SAVE_NEEDS_PICTURE.into(), 6.);
+            return Ok(());
+        }
+        let Some(game) = &mut self.game else {
+            return Ok(());
+        };
+        let (command, pending) = match command {
+            ShellCommand::Screenshot => return self.save_screenshot(),
+            ShellCommand::TogglePause if !game.core.runtime.status().paused => (
+                Command::UserPause,
+                Some(Pending::Debug(debugger::Command::Pause)),
+            ),
+            ShellCommand::TogglePause | ShellCommand::Continue => {
+                return self.debug(debugger::Command::Continue);
+            }
+            ShellCommand::AdvanceFrame
+                if game.cd.is_some() || game.linked || game.family == top_content::Family::S32x =>
+            {
+                (Command::RunField, None)
+            }
+            ShellCommand::AdvanceFrame => {
+                return self.debug(debugger::Command::Step(StepUnit::Field));
+            }
+            ShellCommand::StepInstruction => {
+                let default = match game.family {
+                    top_content::Family::S32x => top_session::SH_MASTER,
+                    top_content::Family::MegaDrive => M68K,
+                    _ => top_session::Z80,
+                };
+                let master = self.debugger.selected_cpu(&game.view).unwrap_or(default);
+                return self.debug(debugger::Command::Step(StepUnit::Instruction { master }));
+            }
+            ShellCommand::SaveSlot(slot) => (
+                Command::Save {
+                    label: format!("Slot {}", slot.get()),
+                },
+                Some(Pending::Save(slot)),
+            ),
+            ShellCommand::LoadSlot(slot) => (
+                Command::Load(fs::read(game.slot_path(slot))?),
+                Some(Pending::Load(slot)),
+            ),
+            ShellCommand::MarsView(view) => {
+                return self.set_mars_view(view);
+            }
+            ShellCommand::GgView(view) => {
+                if game.linked {
+                    self.presenter.gg_view = view;
+                    game.refresh = true;
+                }
+                return Ok(());
+            }
+            ShellCommand::GgAudioFocus { seat_b } => {
+                if !game.linked {
+                    return Ok(());
+                }
+                (
+                    Command::Input(top_host_api::HostEvent {
+                        at: None,
+                        kind: top_host_api::HostEventKind::Option {
+                            key: top_session::GG_AUDIO_FOCUS_KEY.into(),
+                            value: if seat_b { "b" } else { "a" }.into(),
+                        },
+                    }),
+                    None,
+                )
+            }
+            ShellCommand::CdTray(open) => (
+                Command::Input(top_host_api::HostEvent {
+                    at: None,
+                    kind: top_host_api::HostEventKind::DiscEjected(open),
+                }),
+                None,
+            ),
+            ShellCommand::CdDisc(index) => (
+                Command::Input(top_host_api::HostEvent {
+                    at: None,
+                    kind: top_host_api::HostEventKind::DiscIndex(index),
+                }),
+                None,
+            ),
+            ShellCommand::Reset => (
+                Command::Input(top_host_api::HostEvent {
+                    at: None,
+                    kind: top_host_api::HostEventKind::Reset(top_host_api::ResetKind::Soft),
+                }),
+                None,
+            ),
+            ShellCommand::RewindField => (Command::Rewind { fields: 1 }, None),
+            ShellCommand::ToggleFastForward => {
+                return game.playback.update(
+                    |buttons| buttons.fast_forward_latched = !buttons.fast_forward_latched,
+                    |command| game.core.send(command),
+                );
+            }
+            ShellCommand::SetIntegrityMode(enabled) => {
+                game.refresh = true;
+                (Command::SetIntegrityMode(enabled), None)
+            }
+            _ => return Ok(()),
+        };
+        let tag = game.core.send(command)?;
+        if let Some(pending) = pending {
+            game.pending.insert(tag, pending);
+        }
+        Ok(())
+    }
+
+    fn set_mars_view(&mut self, view: top_host_api::S32xView) -> io::Result<()> {
+        if let Some(game) = self
+            .game
+            .as_mut()
+            .filter(|g| g.family == top_content::Family::S32x)
+        {
+            game.core.send(Command::Input(top_host_api::HostEvent {
+                at: None,
+                kind: top_host_api::HostEventKind::Option {
+                    key: "32x_video_view".into(),
+                    value: view.key().into(),
+                },
+            }))?;
+            self.presenter.mars_view = view;
+        }
+        Ok(())
+    }
+
+    pub(super) fn debug(&mut self, action: debugger::Command) -> io::Result<()> {
+        if matches!(
+            action,
+            debugger::Command::Continue | debugger::Command::Step(_) | debugger::Command::Pause
+        ) {
+            // A pause or resume by hand is the player's, never the notice's.
+            self.guest_pause_taken();
+        }
+        if matches!(
+            action,
+            debugger::Command::Continue | debugger::Command::Step(_)
+        ) {
+            self.vdp_viewers.clear_preview();
+            self.presenter.preview = None;
+        }
+        let Some(game) = &mut self.game else {
+            return Ok(());
+        };
+        let command = match &action {
+            debugger::Command::BreakAtLabel(label) => Command::BreakAtLabel(label.clone()),
+            debugger::Command::SetRule(rule) => Command::SetRule(rule.clone()),
+            debugger::Command::ReplaceRule(id, rule) => Command::ReplaceRule(*id, rule.clone()),
+            debugger::Command::Clear(id) => Command::ClearRule(*id),
+            debugger::Command::Continue => Command::Resume,
+            debugger::Command::Pause => Command::Pause,
+            debugger::Command::Step(unit) => Command::Step(*unit),
+        };
+        let tag = game.core.send(command)?;
+        game.pending.insert(tag, Pending::Debug(action));
+        Ok(())
+    }
+}

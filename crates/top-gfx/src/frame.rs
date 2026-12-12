@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: MPL-2.0
+use crossbeam_queue::ArrayQueue;
+use std::sync::atomic::{AtomicU64, Ordering};
+use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio};
+
+#[derive(Debug)]
+pub struct OwnedFrame {
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    pitch: u32,
+    format: PixelFormat,
+    aspect: Ratio,
+    field: Option<FieldInfo>,
+    integer_lines: u32,
+    pub palette: Option<std::sync::Arc<top_host_api::PalettePixels>>,
+    pub gun_geometry: Option<top_host_api::GunGeometry>,
+}
+impl From<FrameRef<'_>> for OwnedFrame {
+    fn from(f: FrameRef<'_>) -> Self {
+        Self {
+            pixels: f.pixels.to_vec(),
+            width: f.width,
+            height: f.height,
+            pitch: f.pitch,
+            format: f.format,
+            aspect: f.aspect,
+            field: f.field.copied(),
+            integer_lines: f.height,
+            gun_geometry: None,
+            palette: None,
+        }
+    }
+}
+impl OwnedFrame {
+    /// Copy a new frame into the existing allocation and replace its metadata.
+    pub fn refill(&mut self, frame: FrameRef<'_>) {
+        self.pixels.clear();
+        self.pixels.extend_from_slice(frame.pixels);
+        self.width = frame.width;
+        self.height = frame.height;
+        self.pitch = frame.pitch;
+        self.format = frame.format;
+        self.aspect = frame.aspect;
+        self.field = frame.field.copied();
+        self.integer_lines = frame.height;
+        self.gun_geometry = None;
+        self.palette = None;
+    }
+
+    /// Source line count for integer scaling. The producer may override the
+    /// surface height when the picture occupies only part of the raster.
+    #[must_use]
+    pub const fn integer_lines(&self) -> u32 {
+        self.integer_lines
+    }
+
+    pub const fn set_integer_lines(&mut self, lines: u32) {
+        self.integer_lines = lines;
+    }
+
+    #[must_use]
+    pub fn as_frame(&self) -> FrameRef<'_> {
+        FrameRef {
+            pixels: &self.pixels,
+            width: self.width,
+            height: self.height,
+            pitch: self.pitch,
+            format: self.format,
+            aspect: self.aspect,
+            field: self.field.as_ref(),
+        }
+    }
+}
+#[derive(Debug)]
+pub struct HwLease(pub u64);
+#[derive(Debug)]
+pub enum FramePacket {
+    Software(OwnedFrame),
+    Duplicate,
+    Hardware(HwLease),
+}
+
+/// The two-slot, newest-wins hand-off of ADR-0006 §2.5, for **one**
+/// producer and **one** consumer. Neither side waits for the other. A
+/// producer may reclaim an evicted packet immediately, even when the
+/// presenter is idle or still holds its last frame.
+///
+/// Every packet posted leaves exactly once: from `take`, through `take`'s
+/// reclamation hook, or as the return value of `post`. A hardware lease is
+/// therefore never lost. `dropped` counts the last two.
+pub struct Mailbox<T = FramePacket> {
+    pending: ArrayQueue<T>,
+    dropped: AtomicU64,
+}
+impl<T> Default for Mailbox<T> {
+    fn default() -> Self {
+        Self {
+            pending: ArrayQueue::new(2),
+            dropped: AtomicU64::default(),
+        }
+    }
+}
+/// Packets which refer to the previous picture can coalesce in the mailbox.
+pub trait MailboxPacket {
+    fn is_duplicate(&self) -> bool;
+}
+
+impl MailboxPacket for FramePacket {
+    fn is_duplicate(&self) -> bool {
+        matches!(self, Self::Duplicate)
+    }
+}
+
+impl<T: MailboxPacket> Mailbox<T> {
+    /// Returns any displaced packet so the caller can release a hardware
+    /// lease or reuse a buffer. A `Duplicate` posted while a packet is
+    /// pending comes straight back: the pending picture already shows it.
+    #[must_use]
+    pub fn post(&self, packet: T) -> Option<T> {
+        // Within a producer's frame stream a duplicate means "show that
+        // image again". An outstanding image already satisfies it.
+        let displaced = if packet.is_duplicate() && !self.pending.is_empty() {
+            Some(packet)
+        } else {
+            self.pending.force_push(packet)
+        };
+        if displaced.is_some() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        displaced
+    }
+
+    /// Take the newest pending frame; return an overtaken packet through
+    /// the reclamation hook. At most two pops even under continuous posting.
+    #[must_use]
+    pub fn take(&self, mut reclaim: impl FnMut(T)) -> Option<T> {
+        let first = self.pending.pop()?;
+        let Some(next) = self.pending.pop() else {
+            return Some(first);
+        };
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        if next.is_duplicate() {
+            reclaim(next);
+            Some(first)
+        } else {
+            reclaim(first);
+            Some(next)
+        }
+    }
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn idle_consumer_never_holds_up_publishing() {
+        let mailbox = Mailbox::default();
+        drop(mailbox.post(FramePacket::Hardware(HwLease(0))));
+        let front = mailbox.take(drop);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for id in 1..=10000 {
+                    drop(mailbox.post(FramePacket::Hardware(HwLease(id))));
+                }
+            });
+        });
+        assert!(matches!(front, Some(FramePacket::Hardware(HwLease(0)))));
+        drop(mailbox.post(FramePacket::Duplicate));
+        assert_eq!(mailbox.dropped(), 9999);
+        assert!(matches!(
+            mailbox.take(drop),
+            Some(FramePacket::Hardware(HwLease(10000)))
+        ));
+        assert_eq!(mailbox.dropped(), 10000);
+        assert!(mailbox.take(drop).is_none());
+    }
+    fn lease(packet: &FramePacket) -> Option<u64> {
+        match packet {
+            FramePacket::Hardware(HwLease(id)) => Some(*id),
+            _ => None,
+        }
+    }
+    #[test]
+    fn duplicates_never_displace_a_picture() {
+        let mailbox = Mailbox::default();
+        let mut reclaimed = Vec::new();
+        // Alone, a duplicate is delivered: show the last picture again.
+        assert!(mailbox.post(FramePacket::Duplicate).is_none());
+        assert!(matches!(
+            mailbox.take(|p| reclaimed.push(p)),
+            Some(FramePacket::Duplicate)
+        ));
+        // Behind a pending picture it is dropped, and the picture stays.
+        assert!(mailbox.post(FramePacket::Hardware(HwLease(1))).is_none());
+        assert!(matches!(
+            mailbox.post(FramePacket::Duplicate),
+            Some(FramePacket::Duplicate)
+        ));
+        assert_eq!(
+            mailbox.take(|p| reclaimed.push(p)).as_ref().and_then(lease),
+            Some(1)
+        );
+        // A picture posted after a pending duplicate overtakes it.
+        assert!(mailbox.post(FramePacket::Duplicate).is_none());
+        assert!(mailbox.post(FramePacket::Hardware(HwLease(2))).is_none());
+        assert_eq!(
+            mailbox.take(|p| reclaimed.push(p)).as_ref().and_then(lease),
+            Some(2)
+        );
+        assert!(matches!(reclaimed[..], [FramePacket::Duplicate]));
+        assert_eq!(mailbox.dropped(), 2);
+    }
+    /// A consumer takes while the producer posts. Pictures arrive in rising
+    /// order and end with the newest, and each lease leaves the mailbox
+    /// exactly once, whichever of the three ways it leaves.
+    #[test]
+    fn concurrent_take_sees_rising_frames_and_every_lease_once() {
+        use std::sync::atomic::AtomicBool;
+        const LAST: u64 = 20_000;
+        let mailbox = Mailbox::default();
+        let done = AtomicBool::new(false);
+        let mut taken = Vec::new();
+        let mut reclaimed = Vec::new();
+        let displaced = std::thread::scope(|s| {
+            let producer = s.spawn(|| {
+                let mut displaced = Vec::new();
+                for id in 1..=LAST {
+                    displaced.extend(mailbox.post(FramePacket::Hardware(HwLease(id))));
+                    if id % 3 == 0 {
+                        displaced.extend(mailbox.post(FramePacket::Duplicate));
+                    }
+                }
+                done.store(true, Ordering::Release);
+                displaced
+            });
+            loop {
+                // Read the flag first: an empty mailbox seen after it is final.
+                let finished = done.load(Ordering::Acquire);
+                match mailbox.take(|p| reclaimed.push(p)) {
+                    Some(packet) => taken.push(packet),
+                    None if finished => break,
+                    None => std::hint::spin_loop(),
+                }
+            }
+            producer.join().unwrap()
+        });
+        let shown: Vec<u64> = taken.iter().filter_map(lease).collect();
+        assert!(shown.is_sorted_by(|a, b| a < b));
+        assert_eq!(shown.last(), Some(&LAST));
+        let mut all: Vec<u64> = taken
+            .iter()
+            .chain(&reclaimed)
+            .chain(&displaced)
+            .filter_map(lease)
+            .collect();
+        all.sort_unstable();
+        assert!(all.into_iter().eq(1..=LAST));
+        assert_eq!(
+            mailbox.dropped(),
+            (reclaimed.len() + displaced.len()) as u64
+        );
+    }
+}

@@ -1,0 +1,631 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{io, path::PathBuf, sync::mpsc, thread};
+
+use toml::Value;
+use top_runtime::{Command, config::Config, input};
+use top_ui::game_list::{
+    Column, Game, GameId, LibraryStatus, LibraryView, Sort, System, TileSize, ViewMode,
+};
+
+use super::Desktop;
+use crate::library::ListedDisc;
+
+pub(super) fn load(config: &Config) -> LibraryView {
+    let table = &config.library_view;
+    let mut view = LibraryView::default();
+    if let Some(mode) = table.get("mode").and_then(Value::as_str) {
+        view.mode = ViewMode::from_key(mode);
+    }
+    if let Some(tile) = table.get("tile").and_then(Value::as_str) {
+        view.tile = TileSize::from_key(tile);
+    }
+    if let Some(toolbar) = table.get("toolbar").and_then(Value::as_bool) {
+        view.toolbar = toolbar;
+    }
+    if let Some(open) = table.get("systems_open").and_then(Value::as_bool) {
+        view.systems_open = open;
+    }
+    if let Some(open) = table.get("details_open").and_then(Value::as_bool) {
+        view.details_open = open;
+    }
+    if let Some(width) = table
+        .get("details_width")
+        .and_then(Value::as_integer)
+        .and_then(|width| u16::try_from(width).ok())
+        .filter(|width| LibraryView::DETAILS_WIDTH_RANGE.contains(width))
+    {
+        view.details_width = width;
+    }
+    if let Some(system) = table
+        .get("system")
+        .and_then(Value::as_str)
+        .and_then(System::from_key)
+    {
+        view.system = system;
+    }
+    view.performance = table
+        .get("performance")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    for column in Column::ALL {
+        let style = &mut view.columns[column as usize];
+        let key = column.key();
+        let property = |suffix| {
+            table.get(&format!("{key}_{suffix}")).or_else(|| {
+                (column == Column::System)
+                    .then(|| table.get(&format!("type_{suffix}")))
+                    .flatten()
+            })
+        };
+        if let Some(width) = property("width")
+            .and_then(Value::as_integer)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|w| LibraryView::WIDTH_RANGE.contains(w))
+        {
+            style.width = width;
+        }
+        if let Some(visible) = property("visible").and_then(Value::as_bool) {
+            style.visible = visible;
+        }
+    }
+    if !view.columns.iter().any(|c| c.visible) {
+        view.columns[Column::Title as usize].visible = true;
+    }
+    for (key, sort) in [
+        ("sort", &mut view.all_sort),
+        ("recent_sort", &mut view.recent_sort),
+    ] {
+        if let Some(text) = table.get(key).and_then(Value::as_str) {
+            let descending = text.strip_prefix('-');
+            let key = descending.unwrap_or(text);
+            let key = if key == "type" {
+                Column::System.key()
+            } else {
+                key
+            };
+            if let Some(column) = Column::ALL.into_iter().find(|c| c.key() == key) {
+                *sort = Sort {
+                    column,
+                    descending: descending.is_some(),
+                };
+            }
+        }
+    }
+    view
+}
+
+/// Change only the edited properties, so a newer shell's columns and values survive.
+pub(super) fn store(config: &mut Config, old: LibraryView, view: LibraryView) {
+    let table = &mut config.library_view;
+    if old.mode != view.mode {
+        table.insert("mode".into(), view.mode.key().into());
+    }
+    if old.tile != view.tile {
+        table.insert("tile".into(), view.tile.key().into());
+    }
+    if old.systems_open != view.systems_open {
+        table.insert("systems_open".into(), view.systems_open.into());
+    }
+    if old.details_open != view.details_open {
+        table.insert("details_open".into(), view.details_open.into());
+    }
+    if old.details_width != view.details_width {
+        table.insert("details_width".into(), i64::from(view.details_width).into());
+    }
+    if old.system != view.system {
+        table.insert("system".into(), view.system.info().key.into());
+    }
+    if old.performance != view.performance {
+        table.insert("performance".into(), view.performance.into());
+    }
+    for (legacy, current) in [
+        ("type_width", "system_width"),
+        ("type_visible", "system_visible"),
+    ] {
+        if let Some(value) = table.remove(legacy) {
+            table.entry(current.to_owned()).or_insert(value);
+        }
+    }
+    if old.toolbar != view.toolbar {
+        table.insert("toolbar".into(), view.toolbar.into());
+    }
+    for column in Column::ALL {
+        let key = column.key();
+        let before = old.columns[column as usize];
+        let after = view.columns[column as usize];
+        if before.width != after.width {
+            table.insert(format!("{key}_width"), i64::from(after.width).into());
+        }
+        if before.visible != after.visible {
+            table.insert(format!("{key}_visible"), after.visible.into());
+        }
+    }
+    for (key, before, after) in [
+        ("sort", old.all_sort, view.all_sort),
+        ("recent_sort", old.recent_sort, view.recent_sort),
+    ] {
+        let legacy = matches!(
+            table.get(key).and_then(Value::as_str),
+            Some("type" | "-type")
+        );
+        if before != after || legacy {
+            let sign = if after.descending { "-" } else { "" };
+            table.insert(key.into(), format!("{sign}{}", after.column.key()).into());
+        }
+    }
+}
+
+fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
+    use top_content::Family;
+    match (family, pbc) {
+        (_, true) | (Some(Family::MasterSystem), false) => System::MasterSystem,
+        (Some(Family::MegaDrive), false) => System::MegaDrive,
+        (Some(Family::S32x), false) => System::S32x,
+        (Some(Family::GameGear), false) => System::GameGear,
+        (Some(Family::Sg1000), false) => System::Sg1000,
+        (Some(Family::Sc3000), false) => System::Sc3000,
+        (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
+        (None, false) => System::Unidentified,
+    }
+}
+
+pub(super) struct PendingSettings {
+    opener: top_ui::Response,
+    id: GameId,
+    result: mpsc::Receiver<io::Result<(String, top_content::Source)>>,
+}
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    pub(super) fn library_cache_path(&self) -> PathBuf {
+        self.folders
+            .path(top_ui::settings::DataFolder::Root, &self.config.settings)
+            .join("Cache/library.json")
+    }
+
+    pub(super) fn restore_library(&mut self) {
+        self.library = crate::library::Scanner::load(
+            self.library_cache_path(),
+            &self.config.settings.content_paths,
+        );
+        let uncovered: Vec<_> = self
+            .config
+            .settings
+            .content_paths
+            .iter()
+            .filter(|root| !self.library.covered(root))
+            .cloned()
+            .collect();
+        self.library_scan_finished();
+        self.publish_library();
+        if !uncovered.is_empty() {
+            self.scan_folders(uncovered);
+        }
+    }
+
+    pub(super) fn scan(&mut self) {
+        self.scan_folders(self.config.settings.content_paths.clone());
+    }
+
+    pub(super) fn scan_folders(&mut self, folders: Vec<PathBuf>) {
+        if let Err(error) = self.library.enqueue(
+            folders,
+            crate::pairing::Overrides::from_config(&self.config.settings),
+            crate::pairing::Overrides::indexed(
+                &self.config.settings,
+                top_runtime::content::CARTRIDGE_SYSTEM,
+                top_runtime::content::CARTRIDGE_SYSTEM_PREFIX,
+            ),
+        ) {
+            self.report(error);
+        }
+        self.publish_library_status();
+    }
+
+    pub(super) fn refresh_library(&mut self) {
+        if !self.library.scanning() {
+            self.disc_reports.clear();
+            if let Some(game) = &self.game
+                && let Some(cd) = &game.cd
+            {
+                self.disc_reports.insert(game.source.clone(), cd.badge());
+            }
+            self.folder_note = None;
+            self.scan();
+            self.publish_library();
+        }
+    }
+
+    pub(super) fn publish_library(&mut self) {
+        let mut report_names = std::collections::HashMap::new();
+        let logging = self.config.settings.save_diagnostic_logs;
+        let current_log = self.game.as_ref().and_then(super::Running::report_log);
+        let mut recent: std::collections::BTreeMap<_, _> =
+            super::xband::recent(&self.config.settings).collect();
+        let mut games: Vec<_> = self
+            .library
+            .listed()
+            .into_iter()
+            .map(|(id, game)| {
+                if logging
+                    && let Some(name) = self.report_logs.filename(id, &game.source, current_log)
+                {
+                    report_names.insert(id, name);
+                }
+                Game {
+                    id,
+                    title: game.source.title(),
+                    details: {
+                        let mut details = game.details.clone();
+                        details.file = Some(game.source.path.display().to_string());
+                        if let Some(badge) = self.disc_reports.get(&game.source) {
+                            details.disc = Some(badge.clone());
+                        }
+                        details
+                    },
+                    sha1: self.library_data.local(id).map(|local| local.hashes.sha1),
+                    system: match &game.disc {
+                        Some(ListedDisc::MegaCd) => Some("Mega CD".into()),
+                        Some(ListedDisc::NeoGeoCd) => Some(crate::launch::ngcd::NAME.into()),
+                        _ if game.pbc => Some(top_content::PBC_LABEL.into()),
+                        _ => game
+                            .family
+                            .map(|family| top_runtime::content::family_label(family).into()),
+                    },
+                    catalogue_system: match &game.disc {
+                        Some(ListedDisc::MegaCd) => System::MegaCd,
+                        Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
+                        _ => catalogue_system(game.family, game.pbc),
+                    },
+                    size_bytes: Some(game.size),
+                    region: game.region.clone(),
+                    last_played: recent.remove(&game.source),
+                }
+            })
+            .collect();
+        self.recent_xband.clear();
+        for (source, played) in recent {
+            let id = self.library.id_for(&source);
+            if logging && let Some(name) = self.report_logs.filename(id, &source, current_log) {
+                report_names.insert(id, name);
+            }
+            let missing = !self
+                .library
+                .saved_path_exists(&source.path)
+                .unwrap_or_else(|| source.path.is_file());
+            let title = source.title();
+            games.push(Game {
+                id,
+                title: if missing {
+                    format!("{title} (file missing)")
+                } else {
+                    title
+                },
+                details: top_ui::game_list::CartridgeDetails {
+                    xband: true,
+                    file: Some(source.path.display().to_string()),
+                    recent_only: true,
+                    missing,
+                    ..Default::default()
+                },
+                sha1: None,
+                system: Some("Mega Drive".into()),
+                catalogue_system: top_ui::game_list::System::MegaDrive,
+                size_bytes: None,
+                region: None,
+                last_played: Some(played),
+            });
+            self.recent_xband.insert(id, source);
+        }
+        self.shell.library.set_report_logs(report_names);
+        self.shell.library.set_games(games);
+        for (id, _) in self.library.listed() {
+            if let Some(local) = self.library_data.local(id) {
+                self.shell
+                    .library
+                    .set_cartridge_hashes(id, local.hashes, local.has_saves);
+            }
+        }
+        self.publish_library_status();
+    }
+
+    pub(super) fn publish_library_status(&mut self) {
+        self.shell.library.set_scan_progress(self.library.status());
+        self.shell.library.set_status(LibraryStatus {
+            folders: self.config.settings.content_paths.len(),
+            scanning: self.library.scanning(),
+        });
+    }
+    pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
+        self.library_settings = None;
+        let Some(game) = self.library.game_of(id) else {
+            return;
+        };
+        let source = game.source.clone();
+        let disc = game.disc;
+        if disc == Some(ListedDisc::Ambiguous) {
+            self.report("Play this disc to choose its system, then open Game Settings.");
+            return;
+        }
+        if let Some(key) = self
+            .game
+            .as_ref()
+            .filter(|game| game.source == source)
+            .map(|game| game.key.clone())
+            .or_else(|| {
+                if self.library.uses_saved_row(&source.path) {
+                    return None;
+                }
+                self.library_data
+                    .local(id)
+                    .map(|game| game.save_key.to_string())
+            })
+        {
+            self.show_library_settings(opener, key, source);
+            return;
+        }
+        let folders = self.folders.clone();
+        let config = self.config.settings.clone();
+        let wake = self.frame_wake.clone();
+        let (send, result) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("library game settings".into())
+            .spawn(move || {
+                let settings = match disc {
+                    Some(ListedDisc::MegaCd) => crate::launch::stage_game_traced(
+                        &config,
+                        &folders,
+                        &source,
+                        None,
+                        &crate::load_trace::Trace::default(),
+                    )
+                    .map(|staged| (staged.key, staged.source))
+                    .map_err(|refusal| io::Error::other(refusal.problem.summary)),
+                    Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::probe(
+                        &source.path,
+                        &top_content::ImportOptions::new(),
+                        &crate::launch::ngcd::stream_options(&folders, &config),
+                    )
+                    .map(|probe| (probe.key(), source))
+                    .map_err(io::Error::other),
+                    Some(ListedDisc::Ambiguous) => unreachable!("checked before spawning"),
+                    None => crate::launch::read(&source)
+                        .map(|(bytes, source)| (crate::game_key(&bytes), source)),
+                };
+                if send.send(settings).is_ok()
+                    && let Some(wake) = wake
+                {
+                    wake();
+                }
+            });
+        match worker {
+            Ok(_) => {
+                self.library_settings = Some(PendingSettings {
+                    opener: opener.clone(),
+                    id,
+                    result,
+                });
+            }
+            Err(error) => self.report(error),
+        }
+    }
+
+    pub(super) fn poll_library_settings(&mut self) -> bool {
+        let Some(pending) = &self.library_settings else {
+            return false;
+        };
+        let result = match pending.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other(
+                "Game settings worker stopped unexpectedly.",
+            )),
+        };
+        let pending = self.library_settings.take().unwrap();
+        match result {
+            Ok((key, source)) if self.library.source_of(pending.id) == Some(&source) => {
+                self.show_library_settings(&pending.opener, key, source);
+            }
+            Ok(_) => {}
+            Err(error) => self.report(error),
+        }
+        true
+    }
+
+    fn show_library_settings(
+        &mut self,
+        opener: &top_ui::Response,
+        key: String,
+        source: top_content::Source,
+    ) {
+        self.settings_window
+            .open_game(opener, key.clone(), source.title());
+        self.known.insert(key, source);
+    }
+
+    pub(super) fn save_library_view(&mut self) {
+        let view = self.shell.library.view;
+        if view != self.saved_view {
+            if self.saved_view.performance != view.performance
+                && let Some(game) = &mut self.game
+            {
+                self.performance = view.performance.then(Default::default);
+                if let Err(error) = game.core.send(Command::Performance(view.performance)) {
+                    self.report(error);
+                }
+            }
+            let before = self.saved_view;
+            store(&mut self.config.settings, before, view);
+            self.saved_view = view;
+            if view
+                == (LibraryView {
+                    system: view.system,
+                    details_width: view.details_width,
+                    ..before
+                })
+            {
+                self.defer_config_save();
+            } else {
+                self.save_config();
+            }
+        }
+    }
+    /// Start the game the player selected, including its archive
+    /// member when listed. Ignore an ID that disappeared during a rescan.
+    pub(super) fn launch(&mut self, id: GameId) -> io::Result<()> {
+        match self
+            .library
+            .source_of(id)
+            .or_else(|| self.recent_xband.get(&id))
+            .cloned()
+        {
+            Some(source) if !self.recent_xband.contains_key(&id) || source.path.is_file() => {
+                self.request_open_source(&source)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch::tests::Scratch;
+    use top_runtime::config::ConfigFile;
+
+    /// The library lists a Power Base Converter cartridge under this label;
+    /// its cover and badge are the Master System's.
+    #[test]
+    fn a_pbc_listing_draws_as_master_system() {
+        let mark = top_ui::game_list::cover::system_mark;
+        assert_eq!(mark(top_content::PBC_LABEL), mark("Master System"));
+    }
+
+    #[test]
+    fn library_family_and_pbc_assign_catalogue_systems() {
+        use top_content::Family;
+        for (family, system) in [
+            (Family::MegaDrive, System::MegaDrive),
+            (Family::MasterSystem, System::MasterSystem),
+            (Family::GameGear, System::GameGear),
+            (Family::S32x, System::S32x),
+            (Family::Sg1000, System::Sg1000),
+            (Family::Sc3000, System::Sc3000),
+        ] {
+            assert_eq!(catalogue_system(Some(family), false), system);
+        }
+        assert_eq!(
+            catalogue_system(Some(Family::MegaDrive), true),
+            System::MasterSystem
+        );
+        assert_eq!(catalogue_system(None, false), System::Unidentified);
+    }
+
+    #[test]
+    fn old_type_preferences_migrate_to_system() {
+        let root = Scratch::new("library-view-migration");
+        let path = root.0.join("config.toml");
+        std::fs::write(
+            &path,
+            "[library_view]\ntype_width = 77\ntype_visible = false\nsort = '-type'\nrecent_sort = 'type'\n",
+        )
+        .unwrap();
+        let mut file = ConfigFile::open(path.clone()).unwrap();
+        let view = load(&file.settings);
+        assert_eq!(view.columns[Column::System as usize].width, 77);
+        assert!(!view.columns[Column::System as usize].visible);
+        assert_eq!(
+            view.all_sort,
+            Sort {
+                column: Column::System,
+                descending: true
+            }
+        );
+        assert_eq!(
+            view.recent_sort,
+            Sort {
+                column: Column::System,
+                descending: false
+            }
+        );
+        assert!(!view.columns[Column::HeaderName as usize].visible);
+        assert!(view.systems_open);
+        assert_eq!(view.system, System::All);
+        let mut edited = view;
+        edited.toggle(Column::HeaderName);
+        store(&mut file.settings, view, edited);
+        file.save().unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("type"));
+        let reopened = ConfigFile::open(path).unwrap();
+        let table = &reopened.settings.library_view;
+        assert_eq!(table["sort"].as_str(), Some("-system"));
+        assert_eq!(table["recent_sort"].as_str(), Some("system"));
+        assert_eq!(load(&reopened.settings), edited);
+    }
+
+    #[test]
+    fn library_mode_falls_back_to_table_for_unavailable_modes() {
+        let mut config = Config::default();
+        for key in ["table", "future-view"] {
+            config.library_view.insert("mode".into(), key.into());
+            assert_eq!(load(&config).mode, ViewMode::Table);
+        }
+    }
+
+    #[test]
+    fn library_grid_preferences_round_trip() {
+        let root = Scratch::new("library-grid-view");
+        let path = root.0.join("config.toml");
+        let mut file = ConfigFile::open(path.clone()).unwrap();
+        let initial = load(&file.settings);
+        assert_eq!(initial.tile, TileSize::Medium);
+        let grid = LibraryView {
+            mode: ViewMode::Grid,
+            tile: TileSize::Large,
+            ..initial
+        };
+        store(&mut file.settings, initial, grid);
+        file.save().unwrap();
+        let reopened = ConfigFile::open(path).unwrap();
+        assert_eq!(load(&reopened.settings), grid);
+    }
+
+    #[test]
+    fn library_preferences_survive_reopening_the_file() {
+        let root = Scratch::new("library-view");
+        let path = root.0.join("config.toml");
+        let source = "# library\nfuture = 7\n[library_view]\nother = ['future'] # keep\n";
+        std::fs::write(&path, source).unwrap();
+        let mut file = ConfigFile::open(path.clone()).unwrap();
+        let old = load(&file.settings);
+        assert_eq!(old.mode, ViewMode::Table);
+        let mut view = old;
+        view.mode = ViewMode::List;
+        view.toggle(Column::Publisher);
+        view.toolbar = false;
+        view.systems_open = false;
+        view.system = System::GameGear;
+        view.performance = true;
+        view.columns[Column::Code as usize].width = 210;
+        view.all_sort = Sort {
+            column: Column::Publisher,
+            descending: true,
+        };
+        store(&mut file.settings, old, view);
+        file.save().unwrap();
+        drop(file);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("other = ['future'] # keep"));
+        assert!(written.contains("future = 7"));
+        assert!(written.contains("sega.gg"));
+        assert_eq!(
+            ConfigFile::open(path.clone())
+                .unwrap()
+                .settings
+                .library_view["mode"]
+                .as_str(),
+            Some("list")
+        );
+        assert_eq!(load(&ConfigFile::open(path).unwrap().settings), view);
+    }
+}

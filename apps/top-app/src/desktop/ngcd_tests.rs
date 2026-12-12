@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::library::ListedDisc;
+use std::sync::atomic::AtomicBool;
+use top_content::DiscFamily;
+
+#[path = "../../../../testroms/ngcd/boot_volume.rs"]
+mod boot_volume;
+
+#[test]
+fn library_and_open_share_disc_evidence_and_explicit_retry() {
+    let scratch = Scratch::new("ngcd-disc-evidence");
+    let mut sectors = boot_volume::boot_volume();
+    let ngcd = write(&scratch.0, "One.iso", sectors.as_flattened());
+    sectors[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+    let dual = write(&scratch.0, "Both.iso", sectors.as_flattened());
+    sectors[boot_volume::IPL].fill(0);
+    let sega = write(&scratch.0, "Sega.iso", sectors.as_flattened());
+    let scan =
+        crate::library::scan(std::slice::from_ref(&scratch.0), &AtomicBool::new(false)).unwrap();
+    assert_eq!(scan.games.len(), 3);
+    assert!(
+        scan.games
+            .iter()
+            .any(|row| row.source.path == sega && row.disc == Some(ListedDisc::MegaCd))
+    );
+    let listed = scan
+        .games
+        .iter()
+        .find(|row| row.source.path == ngcd)
+        .unwrap();
+    assert_eq!(listed.disc, Some(ListedDisc::NeoGeoCd));
+    assert!(
+        scan.games
+            .iter()
+            .any(|row| row.source.path == dual && row.disc == Some(ListedDisc::Ambiguous))
+    );
+
+    let mut app = desktop(&scratch.0.join("config"));
+    let refusal = app.stage(&top_content::Source::file(&ngcd)).err().unwrap();
+    assert!(
+        refusal
+            .key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("ngcd-disc-"))
+    );
+    assert!(refusal.problem.summary.contains("TOP-SP1"));
+    let refusal = app.stage(&top_content::Source::file(&sega)).err().unwrap();
+    assert!(!refusal.problem.firmware);
+    assert!(refusal.problem.summary.contains("Mega CD"));
+    app.open(&dual).unwrap();
+    let (source, imported, problem) = app.disc_prompt.take().unwrap();
+    assert!(problem.summary.contains("both Sega and Neo Geo CD"));
+    app.request_ngcd(Some((source, imported, DiscFamily::NeoGeoCd)))
+        .unwrap();
+    wait_for("explicitly selected disc", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    assert!(app.disc_prompt.is_none());
+    assert!(app.dialog.as_ref().unwrap().lines[0].contains("TOP-SP1"));
+}
+
+fn render_ngcd_ui(
+    app: &mut Desktop,
+    time: &mut f64,
+    events: Vec<top_ui::UiEvent>,
+    picture: Option<&str>,
+) -> top_ui::accesskit::TreeUpdate {
+    let size = [1152, 720];
+    let (mut frame, _, _) = app.layout(
+        top_ui::UiInput {
+            time: *time,
+            size,
+            scale: 1.,
+            focused: true,
+        },
+        false,
+        events,
+    );
+    *time += 0.1;
+    let tree = frame.accessibility.take().unwrap();
+    frame.textures.clear();
+    if let Some((name, dir)) = picture
+        .zip(std::env::var_os("TOP_NGCD_UI_DUMP").or_else(|| std::env::var_os("TOP_UI_DUMP")))
+    {
+        let mut reference = Presenter::new(top_gfx::reference::Reference::default());
+        app.bridge.reset_device(&mut reference.painter);
+        let (frame, _, _) = app.layout(
+            top_ui::UiInput {
+                time: *time,
+                size,
+                scale: 1.,
+                focused: true,
+            },
+            false,
+            Vec::new(),
+        );
+        *time += 0.1;
+        reference
+            .draw(size, None, frame, Vsync::Off, None, None)
+            .unwrap();
+        fs::write(
+            PathBuf::from(dir).join(name),
+            reference.screenshot_png().unwrap(),
+        )
+        .unwrap();
+    }
+    tree
+}
+
+#[test]
+fn ngcd_settings_and_firmware_refusal_render_offscreen() {
+    let root = Scratch::new("ngcd-settings");
+    let mut app = desktop(&root.0);
+    let mut time = 0.;
+    let tree = render_ngcd_ui(&mut app, &mut time, Vec::new(), None::<&str>);
+    render_ngcd_ui(&mut app, &mut time, sms_ui_click(&tree, "Settings"), None);
+    let tree = render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
+    render_ngcd_ui(
+        &mut app,
+        &mut time,
+        sms_ui_click(&tree, "Open settings…"),
+        None,
+    );
+    let tree = render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
+    render_ngcd_ui(&mut app, &mut time, sms_ui_click(&tree, "Neo Geo CD"), None);
+    let tree = render_ngcd_ui(
+        &mut app,
+        &mut time,
+        Vec::new(),
+        Some("neo-geo-cd-settings.png"),
+    );
+    for label in [
+        "Console model",
+        "BIOS",
+        "Region",
+        "Run-ahead",
+        "CD speed",
+        "Copy protection",
+        "Open BIOS settings",
+    ] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label().or(node.value()) == Some(label)),
+            "{label}"
+        );
+    }
+
+    let mut app = desktop(&root.0);
+    let mut sectors = boot_volume::boot_volume();
+    sectors[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+    let dual = write(&root.0, "Both.iso", sectors.as_flattened());
+    app.open(&dual).unwrap();
+    render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
+    let tree = render_ngcd_ui(
+        &mut app,
+        &mut time,
+        Vec::new(),
+        Some("neo-geo-cd-choose-system.png"),
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Neo Geo CD"))
+    );
+
+    let mut app = desktop(&root.0);
+    app.request_ngcd(None).unwrap();
+    wait_for("missing player firmware", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    assert!(app.game.is_none());
+    render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
+    let tree = render_ngcd_ui(
+        &mut app,
+        &mut time,
+        Vec::new(),
+        Some("neo-geo-cd-missing-bios.png"),
+    );
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Open BIOS settings"))
+    );
+}
+
+#[test]
+fn private_ngcd_desktop_smoke() {
+    let Some(disc) = std::env::var_os("TOP_NGCD_SMOKE_DISC").map(PathBuf::from) else {
+        return;
+    };
+    let bios = std::env::var("TOP_NGCD_SMOKE_BIOS").unwrap();
+    let smoke_dir = std::env::var_os("TOP_NGCD_SMOKE_DIR")
+        .map(PathBuf::from)
+        .unwrap();
+    let root = Scratch::new("ngcd-smoke");
+    let mut app = desktop_with_input(&root.0, smoke_pad());
+    app.config
+        .settings
+        .bios
+        .insert("folder".into(), bios.into());
+    app.config
+        .settings
+        .options
+        .insert("ngcd_model".into(), "front".into());
+    app.config
+        .settings
+        .options
+        .insert("rewind_enabled".into(), "false".into());
+    app.config
+        .settings
+        .content_paths
+        .push(disc.parent().unwrap().into());
+    app.config.settings.bios.insert(
+        "ngcd-zoom".into(),
+        root.0
+            .join("missing/000-lo.lo")
+            .display()
+            .to_string()
+            .into(),
+    );
+    let refusal = app.stage(&top_content::Source::file(&disc)).err().unwrap();
+    assert!(refusal.problem.summary.contains("000-lo.lo"));
+    app.config.settings.bios.remove("ngcd-zoom");
+    app.request_ngcd(None).unwrap();
+    wait_for("empty Neo Geo CD player", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    let player = app.game.as_mut().expect("empty player");
+    assert!(player.ngcd && player.no_disc);
+    let card = player.files.save.clone();
+    command(&mut player.core, Command::UserPause);
+    command(&mut player.core, Command::RunField);
+    assert_eq!(player.core.runtime.status().cd_tray.unwrap().image_count, 0);
+    app.close().unwrap();
+    app.scan();
+    wait_for("Neo Geo CD library scan", || {
+        app.poll_choices();
+        !app.library.scanning()
+    });
+    app.shell.library.view.system = top_ui::game_list::System::NeoGeoCd;
+    let (id, row) = app
+        .library
+        .listed()
+        .into_iter()
+        .find(|(_, row)| row.source.path == disc)
+        .unwrap();
+    assert!(matches!(row.disc, Some(ListedDisc::NeoGeoCd)));
+    pass_smoke(&mut app);
+    assert!(app.shell.library.visible_games().contains(&id));
+    app.launch(id).unwrap();
+    wait_for("Neo Geo CD launch", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    assert!(
+        app.game.as_ref().is_some_and(|game| game.ngcd),
+        "{:?}",
+        app.dialog.as_ref().map(|d| &d.lines)
+    );
+    assert_eq!(app.game.as_ref().unwrap().files.save, card);
+    command(&mut app.game.as_mut().unwrap().core, Command::UserPause);
+    let field_ticks = top_core::ngcd::NgcdTimebase::FIELD;
+    for target in [1340, 2080, 2550, 2800, 2880, 3000] {
+        let running = app.game.as_mut().unwrap();
+        let current = running.core.runtime.status().cut.edge / field_ticks;
+        for _ in current..target {
+            command(&mut running.core, Command::RunField);
+        }
+        let status = running.core.runtime.status();
+        assert_eq!(status.cut.edge / field_ticks, target);
+        eprintln!("NGCD smoke: field {target}, digests {:?}", status.digests);
+        assert!(status.slot_ready && status.digests.is_some());
+        app.refresh_game();
+        fs::write(
+            smoke_dir.join(format!("field-{target}.png")),
+            app.presenter.capture_png().unwrap(),
+        )
+        .unwrap();
+    }
+    let running = app.game.as_mut().unwrap();
+    let state_bytes = state(&mut running.core);
+    command(&mut running.core, Command::RunField);
+    command(&mut running.core, Command::Load(state_bytes));
+    assert_eq!(running.core.runtime.status().cut.edge / field_ticks, 3000);
+    assert!(running.files.save.with_extension("srm.lock").exists());
+    app.close().unwrap();
+}
+
+fn smoke_pad() -> input::ScriptedInput {
+    let start = input::Control::Gamepad(0, input::Button::Start);
+    let fire = input::Control::Gamepad(0, input::Button::B);
+    let left = input::Control::Gamepad(0, input::Button::Left);
+    let mut pad = input::ScriptedInput::default();
+    for (field, control, pressed) in [
+        (550, start, true),
+        (556, start, false),
+        (850, start, true),
+        (856, start, false),
+        (1800, start, true),
+        (1806, start, false),
+        (2050, start, true),
+        (2056, start, false),
+        (2200, fire, true),
+        (2206, fire, false),
+        (2320, fire, true),
+        (2326, fire, false),
+        (2440, fire, true),
+        (2446, fire, false),
+        (2560, fire, true),
+        (2566, fire, false),
+        (2680, fire, true),
+        (2686, fire, false),
+        (2810, left, true),
+        (2840, left, false),
+        (2850, fire, true),
+        (2856, fire, false),
+        (2940, fire, true),
+        (2946, fire, false),
+    ] {
+        pad.push(field, input::ControlChange { control, pressed });
+    }
+    pad
+}
+
+fn pass_smoke<I: input::InputProvider + Clone + 'static>(app: &mut Desktop<I>) {
+    let (mut frame, _, _) = app.layout(
+        top_ui::UiInput {
+            size: [1152, 720],
+            scale: 1.,
+            time: 0.,
+            focused: true,
+        },
+        false,
+        Vec::new(),
+    );
+    frame.textures.clear();
+}

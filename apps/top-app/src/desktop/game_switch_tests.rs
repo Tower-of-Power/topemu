@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: MPL-2.0
+/// Pause the running game at a field boundary, where a state can be
+/// saved, and return its state and cut.
+fn settle(app: &mut Desktop) -> (Vec<u8>, top_host_api::Time) {
+    let core = &mut game(app).core;
+    command(core, Command::Pause);
+    command(core, Command::RunField);
+    (state(core), core.runtime.status().cut)
+}
+
+fn assert_kept(app: &mut Desktop, id: GameId, before: &(Vec<u8>, top_host_api::Time)) {
+    let core = &mut game(app).core;
+    assert_eq!(state(core), before.0, "the running game's state");
+    assert_eq!(core.runtime.status().cut, before.1);
+    assert_eq!(game(app).id, id, "the same game, not a restart");
+}
+/// A refusal found as the new file is checked keeps the running game:
+/// not stopped first, not restarted.
+#[test]
+fn a_refused_file_leaves_the_running_game_in_the_player() {
+    let scratch = Scratch::new("desktop-refused");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second_rom = counter(b'B');
+    let second = write(&scratch.0, "second.bin", &second_rom);
+    let second_save = save_of(&root, &second_rom);
+    fs::create_dir_all(second_save.parent().unwrap()).unwrap();
+    fs::write(&second_save, [0]).unwrap();
+
+    app.open(&first).unwrap();
+    let id = game(&mut app).id;
+    let before = settle(&mut app);
+    app.open(&second).unwrap();
+    let dialog = app.dialog.take().expect("the refusal is shown");
+    assert_eq!(dialog.title, "“second” did not start");
+    assert_eq!(
+        dialog.detail.as_deref(),
+        Some("MdLoadError::Cartridge(SaveLength)")
+    );
+    assert_kept(&mut app, id, &before);
+    assert!(game(&mut app).core.runtime.status().paused);
+    app.close().unwrap();
+}
+
+/// A game that fails as its runtime starts, here because its folder
+/// cannot be made, leaves the running game running.
+#[cfg(unix)]
+#[test]
+fn a_game_that_cannot_start_leaves_the_running_game_running() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("desktop-spawn");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let first = write(&scratch.0, "first.bin", &counter(b'A'));
+    let second = write(&scratch.0, "second.bin", &counter(b'B'));
+    app.open(&first).unwrap();
+    let id = game(&mut app).id;
+    let games = root.join("games");
+    fs::set_permissions(&games, fs::Permissions::from_mode(0o555)).unwrap();
+    let blocked = fs::create_dir(games.join("probe")).is_err();
+    if blocked {
+        app.open(&second).unwrap();
+    }
+    fs::set_permissions(&games, fs::Permissions::from_mode(0o755)).unwrap();
+    // A superuser makes folders through the mode bits: nothing to test.
+    if blocked {
+        let dialog = app.dialog.take().expect("the failed start is shown");
+        assert!(dialog.detail.unwrap().contains("ermission denied"));
+        assert_eq!(game(&mut app).id, id);
+        wait_for("the game to run again", || {
+            !game(&mut app).core.runtime.status().paused
+        });
+    }
+    app.close().unwrap();
+}
+
+/// Astra's switch case: the running game's save folder is read-only,
+/// so its last change is not on disk. Opening another game must keep
+/// it, with the change, until the save can be written.
+#[cfg(unix)]
+#[test]
+fn a_save_that_cannot_be_written_keeps_the_game_it_belongs_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("desktop-unwritable");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let first_rom = counter(b'A');
+    let first = write(&scratch.0, "first.bin", &first_rom);
+    let second = write(&scratch.0, "second.bin", &counter(b'B'));
+    let save = save_of(&root, &first_rom);
+    let folder = save.parent().unwrap().to_owned();
+    fs::create_dir_all(&folder).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let writable = |writable: bool| {
+        let mode = if writable { 0o755 } else { 0o555 };
+        fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    app.open(&first).unwrap();
+    let id = game(&mut app).id;
+    // The game's own write fails: its change exists only in the game.
+    let mut failed = false;
+    wait_for("the game's save write", || {
+        let mut events = Vec::new();
+        game(&mut app).core.drain(&mut events);
+        failed |= events.iter().any(|e| matches!(e, Event::SaveFailed(_)));
+        failed || save.exists()
+    });
+    if !failed {
+        // A superuser writes through the mode bits: nothing to test.
+        writable(true);
+        app.close().unwrap();
+        return;
+    }
+    let before = settle(&mut app);
+    app.open(&second).unwrap();
+    let dialog = app.dialog.take().expect("the failed save is shown");
+    assert!(
+        dialog.lines[0].contains("still running"),
+        "{:?}",
+        dialog.lines
+    );
+    assert!(dialog.detail.unwrap().contains("ermission denied"));
+    assert_kept(&mut app, id, &before);
+    assert!(!save.exists());
+    // A game that was running is running again.
+    command(&mut game(&mut app).core, Command::Resume);
+    app.open(&second).unwrap();
+    assert!(app.dialog.take().is_some());
+    assert_eq!(game(&mut app).id, id);
+    wait_for("the game to run again", || {
+        !game(&mut app).core.runtime.status().paused
+    });
+
+    writable(true);
+    app.open(&second).unwrap();
+    assert!(app.dialog.is_none());
+    assert_ne!(game(&mut app).id, id, "the second game now runs");
+    assert_eq!(fs::read(&save).unwrap()[0], 1, "the change was saved");
+    app.close().unwrap();
+}
+
+/// Astra's reopen case: the save changes between the read that checks
+/// the file and the read the new start uses. A named pipe hands out a
+/// valid save first and a one-byte save second. The refusal must come
+/// while the running game can still run, and it runs on.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reopen_whose_save_changes_keeps_the_running_game() {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    const ENXIO: i32 = 6;
+    let scratch = Scratch::new("desktop-reopen");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let rom = counter(b'C');
+    let path = write(&scratch.0, "game.bin", &rom);
+    let save = save_of(&root, &rom);
+
+    app.open(&path).unwrap();
+    let id = game(&mut app).id;
+    // Its one change is written; it writes nothing more.
+    wait_for("the game's first save", || save.exists());
+    let valid = fs::read(&save).unwrap();
+    assert_eq!(valid.len(), 0x2000);
+    fs::remove_file(&save).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&save)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let pipe = save.clone();
+    let writer = thread::spawn(move || {
+        for payload in [valid, vec![0]] {
+            // Waits for the next reader.
+            let mut end = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+            io::Write::write_all(&mut end, &payload).unwrap();
+            drop(end);
+            // Let that reader see the end of the file before the next
+            // payload: no writer may open while it still reads.
+            loop {
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(O_NONBLOCK)
+                    .open(&pipe)
+                {
+                    Err(error) if error.raw_os_error() == Some(ENXIO) => break,
+                    Err(error) => panic!("{error}"),
+                    Ok(_) => thread::sleep(Duration::from_millis(1)),
+                }
+            }
+        }
+    });
+
+    app.open(&path).unwrap();
+    // Release the writer if a read it waits for never came.
+    let _ = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(&save);
+    writer.join().unwrap();
+    let dialog = app.dialog.take().expect("the changed save is refused");
+    assert_eq!(
+        dialog.detail.as_deref(),
+        Some("MdLoadError::Cartridge(SaveLength)")
+    );
+    assert_eq!(game(&mut app).id, id);
+    wait_for("the game to run again", || {
+        !game(&mut app).core.runtime.status().paused
+    });
+    fs::remove_file(&save).unwrap();
+    app.close().unwrap();
+}
+
+/// Astra's board case: an SRAM cartridge that never wrote its save is
+/// reopened on a board with no save. There is no file to hand over, so
+/// it starts; once the game has written one, the refusal names it and
+/// the game keeps running.
+#[test]
+fn a_new_board_is_checked_against_the_save_on_disk() {
+    let scratch = Scratch::new("desktop-board");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let quiet_rom = with_sram(synthetic_cartridge(), b'D');
+    let quiet = write(&scratch.0, "quiet.bin", &quiet_rom);
+    app.open(&quiet).unwrap();
+    let id = game(&mut app).id;
+    app.config
+        .settings
+        .game_boards
+        .insert(game_key(&quiet_rom), "rom".into());
+    app.open(&quiet).unwrap();
+    assert!(
+        app.dialog.is_none(),
+        "{:?}",
+        app.dialog.as_ref().map(|d| &d.lines)
+    );
+    assert_ne!(game(&mut app).id, id);
+    assert_eq!(game(&mut app).board.short, describe_short("rom"));
+    assert!(!save_of(&root, &quiet_rom).exists());
+
+    let busy_rom = counter(b'E');
+    let busy = write(&scratch.0, "busy.bin", &busy_rom);
+    let save = save_of(&root, &busy_rom);
+    app.open(&busy).unwrap();
+    let id = game(&mut app).id;
+    wait_for("the game's first save", || save.exists());
+    app.config
+        .settings
+        .game_boards
+        .insert(game_key(&busy_rom), "rom".into());
+    app.open(&busy).unwrap();
+    let dialog = app.dialog.take().expect("the save does not fit");
+    assert!(
+        dialog.lines[0].contains(&save.display().to_string()),
+        "{:?}",
+        dialog.lines
+    );
+    assert_eq!(game(&mut app).id, id);
+    wait_for("the game to run again", || {
+        !game(&mut app).core.runtime.status().paused
+    });
+    app.close().unwrap();
+}
+/// Hold the running game's core at a command boundary until the
+/// returned sender is dropped or sent to, as a busy core would be.
+fn block(app: &mut Desktop) -> mpsc::Sender<()> {
+    let (gate, wait) = mpsc::channel::<()>();
+    let _ = game(app).core.runtime.inspect(move |_, _| {
+        let _ = wait.recv();
+    });
+    gate
+}
+
+/// Let the core go once `open` is waiting on it, well after `open`
+/// has checked the new file.
+fn release_later(gate: mpsc::Sender<()>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        let _ = gate.send(());
+    })
+}
+/// Astra's case (reference 341): the player's Pause, Resume or frame step is
+/// still queued when a switch starts, and the new game cannot start.
+/// The running game is left as the player last asked, not as the
+/// status showed it before that command reached the core.
+#[cfg(unix)]
+#[test]
+fn a_failed_switch_keeps_the_players_last_command() {
+    use std::os::unix::fs::PermissionsExt;
+    for (asked, paused_first) in [
+        (ShellCommand::TogglePause, false),
+        (ShellCommand::TogglePause, true),
+        (ShellCommand::AdvanceFrame, true),
+    ] {
+        let scratch = Scratch::new("desktop-queued");
+        let root = scratch.0.join("config");
+        let mut app = desktop(&root);
+        let first = write(&scratch.0, "first.bin", &counter(b'A'));
+        let second = write(&scratch.0, "second.bin", &counter(b'B'));
+        app.open(&first).unwrap();
+        let id = game(&mut app).id;
+        if paused_first {
+            command(&mut game(&mut app).core, Command::Pause);
+        } else {
+            wait_for("the game to run", || {
+                !game(&mut app).core.runtime.status().paused
+            });
+        }
+        let cut = game(&mut app).core.runtime.status().cut;
+        let gate = block(&mut app);
+        app.game_command(asked).unwrap();
+        let games = root.join("games");
+        fs::set_permissions(&games, fs::Permissions::from_mode(0o555)).unwrap();
+        let blocked = fs::create_dir(games.join("probe")).is_err();
+        let releaser = release_later(gate);
+        app.open(&second).unwrap();
+        releaser.join().unwrap();
+        fs::set_permissions(&games, fs::Permissions::from_mode(0o755)).unwrap();
+        if !blocked {
+            // A superuser makes folders through the mode bits.
+            app.close().unwrap();
+            return;
+        }
+        assert!(app.dialog.take().is_some(), "{asked:?}: the failed start");
+        assert_eq!(game(&mut app).id, id);
+        barrier(&mut app);
+        let status = game(&mut app).core.runtime.status();
+        match (asked, paused_first) {
+            (ShellCommand::TogglePause, false) => {
+                assert!(status.paused, "the player's Pause holds");
+            }
+            (ShellCommand::TogglePause, true) => {
+                assert!(!status.paused, "the player's Resume holds");
+            }
+            _ => wait_for("the frame step to finish", || {
+                let status = game(&mut app).core.runtime.status();
+                status.paused && status.cut != cut
+            }),
+        }
+        app.close().unwrap();
+    }
+}
+fn describe_short(key: &str) -> String {
+    let settings = {
+        let mut settings = top_session::MdSettings::default();
+        assert!(settings.set_cartridge_board(key));
+        settings
+    };
+    let rom = synthetic_cartridge();
+    top_session::short_board(&settings.board_in_use(&rom, Format::Auto).unwrap())
+}

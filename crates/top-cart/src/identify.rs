@@ -1,0 +1,953 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Cartridge family identification from a byte prefix and optional host hints.
+
+use sha1::{Digest, Sha1};
+
+use crate::{Image, ImageError, sms};
+
+/// A file this build recognises and does not run, named by its contents
+/// (or, for a disc's text files, its extension).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Foreign {
+    Empty,
+    NotCartridge,
+    Firmware,
+    InvalidImage(ImageError),
+    Archive(&'static str),
+    MegaCdDisc,
+    /// A `.cue`, `.m3u` or `.chd`: a disc, or a description of one.
+    DiscFile(&'static str),
+    S32x,
+    /// Another console's image, positively identified by its header.
+    OtherSystem(&'static str),
+}
+
+/// Ordinary identification prefix, covering the Master System check at
+/// `$7ff0` and an SMD image's first `$4200` bytes. Known headerless boards
+/// require the entire image to verify their digest.
+pub const HEAD: usize = 0x8000;
+
+/// A candidate for the full-image board-table lookup. The erased header and
+/// length only limit I/O. They cannot establish a cartridge's identity.
+#[must_use]
+pub fn needs_board_digest(head: &[u8], len: u64) -> bool {
+    cfg!(feature = "board-exceptions")
+        && len == 0x8_0000
+        && head
+            .get(0x100..0x200)
+            .is_some_and(|h| h.iter().all(|&b| b == 0xff))
+}
+
+#[cfg(feature = "board-exceptions")]
+fn known_board(bytes: &[u8], len: u64) -> bool {
+    bytes.len() as u64 == len
+        && needs_board_digest(bytes, len)
+        && crate::profiles::headerless_xband(bytes)
+}
+
+#[cfg(not(feature = "board-exceptions"))]
+fn known_board(_: &[u8], _: u64) -> bool {
+    false
+}
+
+/// Optional filename hints from a host. Classification itself uses no paths or I/O.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileName<'a> {
+    pub base: Option<&'a str>,
+    pub extension: Option<&'a str>,
+}
+
+impl FileName<'_> {
+    fn has_extension(self, extension: &str) -> bool {
+        self.extension
+            .is_some_and(|hint| hint.eq_ignore_ascii_case(extension))
+    }
+}
+
+/// Legacy MD recognition distinguishes a known foreign format from bytes
+/// that simply lack MD evidence. The latter can still be an SMS/GG payload.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MdEvidenceError {
+    Foreign(Foreign),
+    Unclassified,
+    InvalidImage(ImageError),
+    EightBit,
+    Headerless(Family),
+}
+
+impl From<MdEvidenceError> for Foreign {
+    fn from(error: MdEvidenceError) -> Self {
+        match error {
+            MdEvidenceError::Foreign(reason) => reason,
+            MdEvidenceError::Unclassified => Self::NotCartridge,
+            MdEvidenceError::InvalidImage(error) => Self::InvalidImage(error),
+            MdEvidenceError::EightBit => Self::OtherSystem("Master System or Game Gear"),
+            MdEvidenceError::Headerless(family) => Self::OtherSystem(family.label()),
+        }
+    }
+}
+
+/// Check whether a file can be a Mega Drive cartridge, before board selection.
+/// Known headerless exceptions require all bytes. Other images use the prefix.
+/// The scanner also uses the returned header for display metadata.
+///
+/// # Errors
+/// Returns the identified reason when the file is not a Mega Drive cartridge.
+pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]>, Foreign> {
+    if known_board(head, len) {
+        return Ok(None);
+    }
+    identify_md(name, head, len).map_err(Foreign::from)
+}
+
+fn identify_md(
+    name: FileName<'_>,
+    head: &[u8],
+    len: u64,
+) -> Result<Option<[u8; 0x200]>, MdEvidenceError> {
+    let foreign = MdEvidenceError::Foreign;
+    let head = &head[..head.len().min(HEAD)];
+    if head.is_empty() {
+        return Err(foreign(Foreign::Empty));
+    }
+    let at = |offset: usize, tag: &[u8]| head.get(offset..offset + tag.len()) == Some(tag);
+    for (magic, kind) in [
+        (b"PK\x03\x04".as_slice(), "ZIP"),
+        (b"PK\x05\x06", "ZIP"),
+        (b"7z\xbc\xaf\x27\x1c", "7z"),
+        (b"\x1f\x8b", "gzip"),
+        (b"Rar!\x1a\x07", "RAR"),
+    ] {
+        if at(0, magic) {
+            return Err(foreign(Foreign::Archive(kind)));
+        }
+    }
+    if at(0, b"MComprHD") {
+        return Err(foreign(Foreign::DiscFile("CHD")));
+    }
+    // A 2048-byte-sector image starts with the system ID; a raw 2352-byte
+    // one has the 16-byte sync and header first.
+    if at(0, b"SEGADISCSYSTEM") || at(0x10, b"SEGADISCSYSTEM") {
+        return Err(foreign(Foreign::MegaCdDisc));
+    }
+    // Common non-cartridge formats found alongside games.
+    if [
+        b"\x89PNG\r\n\x1a\n".as_slice(),
+        b"\xff\xd8\xff",
+        b"GIF87a",
+        b"GIF89a",
+        b"II*\0",
+        b"MM\0*",
+        b"fLaC",
+        b"OggS\0",
+        b"ID3",
+        b"%PDF-",
+        b"\xca\xfe\xba\xbe", // Java class file.
+    ]
+    .iter()
+    .any(|magic| at(0, magic))
+        || (at(0, b"RIFF") && [b"WEBP", b"WAVE", b"AVI "].iter().any(|tag| at(8, *tag)))
+        || (at(0, b"BM") && at(6, &[0; 4]))
+        || is_iso_media(head, len)
+        || is_mpeg_audio(head, len)
+    {
+        return Err(foreign(Foreign::NotCartridge));
+    }
+    if is_text(head, len) {
+        return Err(foreign(if name.has_extension("cue") {
+            Foreign::DiscFile("cue")
+        } else if name.has_extension("m3u") {
+            Foreign::DiscFile("m3u")
+        } else {
+            Foreign::NotCartridge
+        }));
+    }
+    let raw = match Image::header_from_prefix(head, len) {
+        Ok(raw) => raw,
+        Err(error) => return Err(MdEvidenceError::InvalidImage(error)),
+    };
+    let normalized = raw.as_ref().map_or(head, |header| header.as_slice());
+    let system = normalized.get(0x100..0x110).unwrap_or_default();
+    if is_firmware(name, head, normalized, len) {
+        return Err(foreign(Foreign::Firmware));
+    }
+    if system.starts_with(b"SEGA 32X") {
+        return Err(foreign(Foreign::S32x));
+    }
+    if has_md_signature(system) {
+        return Ok(raw);
+    }
+    if at(0, b"NES\x1a") {
+        return Err(foreign(Foreign::OtherSystem("NES")));
+    }
+    if at(0x104, &[0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d]) {
+        return Err(foreign(Foreign::OtherSystem("Game Boy")));
+    }
+    if at(4, &[0x24, 0xff, 0xae, 0x51, 0x69, 0x9a]) {
+        return Err(foreign(Foreign::OtherSystem("Game Boy Advance")));
+    }
+    if let Some(family) = sg_family(name) {
+        return Err(MdEvidenceError::Headerless(family));
+    }
+    let has_vectors = has_68000_vectors(normalized, len);
+    let master_system_name = name.has_extension("sms") || name.has_extension("gg");
+    if [0x7ff0, 0x3ff0, 0x1ff0].iter().any(|&o| at(o, b"TMR SEGA"))
+        && (master_system_name || !has_vectors)
+    {
+        return Err(MdEvidenceError::EightBit);
+    }
+    if has_vectors {
+        Ok(raw)
+    } else {
+        Err(MdEvidenceError::Unclassified)
+    }
+}
+
+/// Supported content families. Cartridge probing only produces cartridge families.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Family {
+    S32x,
+    MegaDrive,
+    MasterSystem,
+    GameGear,
+    Sg1000,
+    Sc3000,
+    NeoGeoCd,
+}
+
+impl From<sms::System> for Family {
+    fn from(system: sms::System) -> Self {
+        match system {
+            sms::System::MasterSystem => Self::MasterSystem,
+            sms::System::GameGear => Self::GameGear,
+            sms::System::Sg1000 => Self::Sg1000,
+            sms::System::Sc3000 => Self::Sc3000,
+        }
+    }
+}
+
+impl Family {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::S32x => "32X",
+            Self::MegaDrive => "Mega Drive",
+            Self::MasterSystem => "Master System",
+            Self::GameGear => "Game Gear",
+            Self::Sg1000 => "SG-1000",
+            Self::Sc3000 => "SC-3000",
+            Self::NeoGeoCd => "Neo Geo CD",
+        }
+    }
+}
+
+fn sg_family(name: FileName<'_>) -> Option<Family> {
+    [
+        (["sg", "sg1000"], Family::Sg1000),
+        (["sc", "sc3000"], Family::Sc3000),
+    ]
+    .into_iter()
+    .find_map(|(extensions, family)| {
+        extensions
+            .into_iter()
+            .any(|ext| name.has_extension(ext))
+            .then_some(family)
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeclaredSystem {
+    Supported(Family),
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FamilyChoice {
+    #[default]
+    Auto,
+    Explicit(Family),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FamilyError {
+    Ambiguous { first: Family, second: Family },
+    Foreign(Foreign),
+}
+
+impl core::fmt::Display for FamilyError {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Ambiguous { first, second } => {
+                write!(
+                    out,
+                    "Choose a cartridge system ({} or {}).",
+                    first.label(),
+                    second.label()
+                )
+            }
+            Self::Foreign(reason) => write!(out, "Unidentified cartridge: {reason:?}"),
+        }
+    }
+}
+
+impl core::error::Error for FamilyError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FamilyProvenance {
+    BoardProfile,
+    Explicit,
+    Declaration,
+    Header,
+    Extension,
+    Vectors,
+}
+
+/// Evidence shared by scan, Open and callers with only a memory buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FamilyCandidates {
+    pub extension: Option<Family>,
+    pub sega_header: Option<sms::Header>,
+    pub md_header: bool,
+    pub md_vectors: bool,
+    pub declaration: Option<Family>,
+    known_md_board: bool,
+    md_error: Option<MdEvidenceError>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FamilyResolution {
+    pub family: Family,
+    pub provenance: FamilyProvenance,
+    pub conflicting_hints: bool,
+}
+
+/// The detected payload and the explicitly requested converter host.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartridgeLaunch {
+    pub payload: FamilyResolution,
+    pub pbc: bool,
+}
+
+pub const PBC_KEY: &str = "pbc";
+pub const PBC_LABEL: &str = "Mega Drive with Power Base Converter";
+
+impl FamilyCandidates {
+    /// The full image matches the headerless USA XBAND board profile.
+    #[must_use]
+    pub const fn is_xband(self) -> bool {
+        self.known_md_board
+    }
+
+    /// Select a host while retaining the SMS payload family for the converter.
+    ///
+    /// # Errors
+    /// Rejects identified foreign media, including MD and GG payloads for PBC.
+    pub fn resolve_launch(
+        self,
+        choice: FamilyChoice,
+        pbc: bool,
+    ) -> Result<CartridgeLaunch, FamilyError> {
+        let payload = if pbc {
+            if self.known_md_board {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem("Mega Drive")));
+            }
+            if self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x))
+                || self.extension == Some(Family::S32x)
+            {
+                return Err(FamilyError::Foreign(Foreign::S32x));
+            }
+            let payload = self.resolve(FamilyChoice::Explicit(Family::MasterSystem))?;
+            let foreign = if self.md_header || self.declaration == Some(Family::MegaDrive) {
+                Some("Mega Drive")
+            } else if self.extension == Some(Family::GameGear)
+                || self.declaration == Some(Family::GameGear)
+                || self.sega_header.and_then(sms::Header::system) == Some(sms::System::GameGear)
+            {
+                Some("Game Gear")
+            } else {
+                [self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .find(|family| matches!(family, Family::Sg1000 | Family::Sc3000))
+                    .map(Family::label)
+            };
+            if let Some(system) = foreign {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(system)));
+            }
+            payload
+        } else {
+            self.resolve(choice)?
+        };
+        Ok(CartridgeLaunch { payload, pbc })
+    }
+
+    fn resolve_adapter(
+        self,
+        choice: FamilyChoice,
+        adapter_header: bool,
+    ) -> Result<FamilyResolution, FamilyError> {
+        let sg = |family| matches!(family, Family::Sg1000 | Family::Sc3000);
+        let sg_hint = [self.extension, self.declaration]
+            .into_iter()
+            .flatten()
+            .find(|&family| sg(family));
+        match (choice, sg_hint) {
+            (FamilyChoice::Explicit(family), _) if sg(family) => Ok(FamilyResolution {
+                family,
+                provenance: FamilyProvenance::Explicit,
+                conflicting_hints: true,
+            }),
+            (FamilyChoice::Explicit(second), _) if second != Family::S32x => {
+                Err(FamilyError::Ambiguous {
+                    first: Family::S32x,
+                    second,
+                })
+            }
+            (FamilyChoice::Auto, Some(first)) => Err(FamilyError::Ambiguous {
+                first,
+                second: Family::S32x,
+            }),
+            _ => Ok(FamilyResolution {
+                family: Family::S32x,
+                provenance: if adapter_header {
+                    FamilyProvenance::Header
+                } else {
+                    FamilyProvenance::Extension
+                },
+                conflicting_hints: false,
+            }),
+        }
+    }
+
+    /// Resolve the collected hints or apply a supported pre-load override.
+    ///
+    /// # Errors
+    /// Returns typed disagreement or an unidentified/foreign cartridge.
+    pub fn resolve(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
+        let adapter_header = self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x));
+        if adapter_header
+            || !self.known_md_board
+                && self.extension == Some(Family::S32x)
+                && self.md_error.is_none()
+        {
+            return self.resolve_adapter(choice, adapter_header);
+        }
+        if let Some(MdEvidenceError::Foreign(reason)) = self.md_error {
+            return Err(FamilyError::Foreign(reason));
+        }
+        let eight_bit = self
+            .sega_header
+            .and_then(sms::Header::system)
+            .map(Family::from);
+        let disagreement = |first, second| FamilyError::Ambiguous { first, second };
+        let resolution = |family, provenance| FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: (family == Family::MegaDrive
+                && provenance == FamilyProvenance::Header
+                && self.extension == Some(family)
+                && self.sega_header.is_some())
+                || [
+                    self.extension,
+                    self.declaration,
+                    eight_bit,
+                    (self.md_header
+                        || self.known_md_board
+                        || self.md_vectors && eight_bit.is_none() && self.extension.is_none())
+                    .then_some(Family::MegaDrive),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|hint| hint != family),
+        };
+        if let FamilyChoice::Explicit(family) = choice {
+            return Ok(resolution(family, FamilyProvenance::Explicit));
+        }
+        if self.known_md_board {
+            if let Some(other) = self.declaration
+                && other != Family::MegaDrive
+            {
+                return Err(disagreement(other, Family::MegaDrive));
+            }
+            return Ok(resolution(
+                Family::MegaDrive,
+                FamilyProvenance::BoardProfile,
+            ));
+        }
+        let discrete = |family| matches!(family, Family::Sg1000 | Family::Sc3000);
+        if let Some(MdEvidenceError::InvalidImage(error)) = self.md_error
+            && (self.extension.is_some_and(discrete) || self.declaration.is_some_and(discrete))
+        {
+            return Err(FamilyError::Foreign(Foreign::InvalidImage(error)));
+        }
+        let md = self.md_header.then_some(Family::MegaDrive);
+        let header = match (self.extension, md, eight_bit) {
+            (Some(Family::MegaDrive), Some(md), _) => Some(md),
+            (Some(extension), _, Some(header)) if extension == header => Some(header),
+            (Some(extension), _, Some(header)) | (Some(extension), Some(header), None) => {
+                return Err(disagreement(extension, header));
+            }
+            (None, Some(md), Some(header)) => return Err(disagreement(md, header)),
+            _ => eight_bit.or(md),
+        };
+        let inferred = header
+            .map(|family| (family, FamilyProvenance::Header))
+            .or_else(|| {
+                // MD filenames remain subject to the existing loader's
+                // signature/vector validation; they are not enough alone.
+                self.extension
+                    .filter(|family| *family != Family::MegaDrive)
+                    .map(|family| (family, FamilyProvenance::Extension))
+            })
+            .or_else(|| {
+                // ADR-0015: even an unclassified Sega 8-bit header is
+                // competing evidence. Vectors cannot supply its system.
+                (self.md_vectors && self.sega_header.is_none())
+                    .then_some((Family::MegaDrive, FamilyProvenance::Vectors))
+            });
+        if let Some(declared) = self.declaration {
+            if let Some((inferred, _)) = inferred
+                && declared != inferred
+            {
+                return Err(disagreement(declared, inferred));
+            }
+            return Ok(resolution(declared, FamilyProvenance::Declaration));
+        }
+        inferred
+            .map(|(family, source)| resolution(family, source))
+            .ok_or(FamilyError::Foreign(match self.md_error {
+                Some(MdEvidenceError::InvalidImage(error)) => Foreign::InvalidImage(error),
+                _ => Foreign::NotCartridge,
+            }))
+    }
+}
+
+/// Read cartridge hints from the ordinary prefix or a complete hash candidate. A path is
+/// optional and a declaration can come from the caller's manifest.
+///
+/// # Errors
+/// Returns identification errors encountered while collecting hints.
+pub fn identify_family(
+    name: FileName<'_>,
+    head: &[u8],
+    len: u64,
+    declared: Option<DeclaredSystem>,
+) -> Result<FamilyCandidates, FamilyError> {
+    let declaration = declared.map(|DeclaredSystem::Supported(family)| family);
+    let extension = sg_family(name).or_else(|| {
+        name.extension.and_then(|ext| {
+            if ext.eq_ignore_ascii_case("32x") {
+                Some(Family::S32x)
+            } else if ext.eq_ignore_ascii_case("sms") {
+                Some(Family::MasterSystem)
+            } else if ext.eq_ignore_ascii_case("gg") {
+                Some(Family::GameGear)
+            } else if ["md", "gen", "smd"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+            {
+                Some(Family::MegaDrive)
+            } else {
+                None
+            }
+        })
+    });
+    let known_md_board = known_board(head, len);
+    let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
+    let head = &head[..head.len().min(count)];
+    let legacy = identify_md(name, head, len);
+    // Keep the existing MD recognition of verified copier formats. Sega
+    // 8-bit metadata is parsed only from the extracted payload itself.
+    let normalized = legacy
+        .as_ref()
+        .ok()
+        .and_then(Option::as_ref)
+        .map_or(head, <[u8; 0x200]>::as_slice);
+    let sega_header = sms::Header::parse(head);
+    let eight_bit = sega_header.and_then(sms::Header::system);
+    let md_header = normalized
+        .get(0x100..normalized.len().min(0x110))
+        .is_some_and(|field| {
+            field.starts_with(b"SEGA") || (legacy.is_ok() && has_md_signature(field))
+        });
+    let md_vectors = has_68000_vectors(normalized, len)
+        && (legacy.is_ok()
+            || matches!(extension, Some(Family::MasterSystem | Family::GameGear))
+            || eight_bit.is_some());
+    Ok(FamilyCandidates {
+        extension,
+        sega_header,
+        md_header,
+        md_vectors,
+        declaration,
+        known_md_board,
+        md_error: if known_md_board { None } else { legacy.err() },
+    })
+}
+
+fn has_md_signature(field: &[u8]) -> bool {
+    let start = field.iter().take_while(|&&byte| byte == b' ').count();
+    field[start..].starts_with(b"SEGA")
+}
+
+fn is_iso_media(head: &[u8], len: u64) -> bool {
+    if !matches!(
+        head.get(4..8),
+        Some(b"mdat" | b"moov" | b"wide" | b"free" | b"ftyp")
+    ) {
+        return false;
+    }
+    let Some(&size) = head.first_chunk() else {
+        return false;
+    };
+    match u32::from_be_bytes(size) {
+        0 => len >= 8, // The box extends to EOF.
+        1 => head
+            .get(8..)
+            .and_then(<[u8]>::first_chunk)
+            .is_some_and(|&size| (16..=len).contains(&u64::from_be_bytes(size))),
+        size => (8..=len).contains(&u64::from(size)),
+    }
+}
+
+fn is_mpeg_audio(head: &[u8], len: u64) -> bool {
+    let Some((stream, size)) = mpeg_audio_frame(head) else {
+        return false;
+    };
+    // A real stack pointer can start with the sync bits. Confirm that the
+    // frame fills the file or ends at a compatible next frame header.
+    size as u64 == len
+        || head
+            .get(size..)
+            .and_then(mpeg_audio_frame)
+            .is_some_and(|(next, _)| next == stream)
+}
+
+/// Stream fields and frame size for a header with a defined bitrate.
+/// See the [MPEG header layout](https://samples.ffmpeg.org/A-codecs/sf/mpeg_header.html)
+/// and [ITU-R BR.1352](https://www.itu.int/rec/R-REC-BR.1352).
+fn mpeg_audio_frame(head: &[u8]) -> Option<([u8; 2], usize)> {
+    let &[0xff, flags, format, mode] = head.first_chunk()? else {
+        return None;
+    };
+    if flags & 0xe0 != 0xe0 || mode & 3 == 2 {
+        return None;
+    }
+    let version = (flags >> 3) & 3;
+    let layer = (flags >> 1) & 3;
+    let divisor = match version {
+        3 => 1,
+        2 => 2,
+        0 => 4,
+        _ => return None,
+    };
+    let rates = match (version, layer) {
+        (3, 3) => [
+            32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448,
+        ],
+        (3, 2) => [
+            32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384,
+        ],
+        (3, 1) => [
+            32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+        ],
+        (_, 3) => [
+            32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256,
+        ],
+        (_, 1 | 2) => [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+        _ => return None,
+    };
+    let bitrate = rates.get(usize::from(format >> 4).checked_sub(1)?)? * 1000;
+    let sample_rate = [44_100, 48_000, 32_000].get(usize::from((format >> 2) & 3))? / divisor;
+    let padding = usize::from((format >> 1) & 1);
+    let size = match (version, layer) {
+        (_, 3) => 4 * (12 * bitrate / sample_rate + padding),
+        (0 | 2, 1) => 72 * bitrate / sample_rate + padding,
+        _ => 144 * bitrate / sample_rate + padding,
+    };
+    Some(([flags & 0x1e, format & 0x0c], size))
+}
+
+fn is_text(head: &[u8], len: u64) -> bool {
+    if is_utf16(head, len) {
+        return true;
+    }
+    let text = match core::str::from_utf8(head) {
+        Ok(text) => text,
+        Err(error) if error.error_len().is_none() && len > head.len() as u64 => {
+            core::str::from_utf8(&head[..error.valid_up_to()]).unwrap_or_default()
+        }
+        Err(_) => return false,
+    };
+    text.chars()
+        .all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+}
+
+/// BOM plus valid UTF-16 is sufficient to exclude a text resource, even with
+/// up to four stray controls/NULs in the prefix. Real headerless ROMs may use
+/// aliased reset vectors, so tighten text recognition instead of restricting
+/// their address high byte. The control limit avoids treating zero-filled
+/// binary data as text just because its stack pointer starts with a BOM.
+fn is_utf16(head: &[u8], len: u64) -> bool {
+    let decode = match head.get(..2) {
+        Some([0xff, 0xfe]) => u16::from_le_bytes,
+        Some([0xfe, 0xff]) => u16::from_be_bytes,
+        _ => return false,
+    };
+    let mut bytes = &head[2..];
+    if bytes.len() % 2 != 0 {
+        return false;
+    }
+    if len > head.len() as u64
+        && bytes
+            .last_chunk()
+            .is_some_and(|&word| (0xd800..=0xdbff).contains(&decode(word)))
+    {
+        bytes = &bytes[..bytes.len() - 2];
+    }
+    let mut controls = 0;
+    char::decode_utf16(bytes.chunks_exact(2).map(|word| decode([word[0], word[1]]))).all(|c| {
+        c.is_ok_and(|c| {
+            if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
+                controls += 1;
+            }
+            controls <= 4
+        })
+    })
+}
+
+fn is_firmware(name: FileName<'_>, head: &[u8], normalized: &[u8], len: u64) -> bool {
+    if len == 2048
+        && name
+            .base
+            .is_some_and(|name| name.eq_ignore_ascii_case("svp.bin"))
+    {
+        return true;
+    }
+    if matches!(len, 256 | 1024 | 2048) && head.len() as u64 == len {
+        // The small firmware images fit entirely within the scan prefix.
+        // Match the retail digests from the BIOS settings catalog.
+        let digest = alloc::format!("{:x}", Sha1::digest(head));
+        return matches!(
+            (len, digest.as_str()),
+            (256, "dbebd76a448447cb6e524ac3cb0fd19fc065d944")
+                | (1024, "4103668c1bbd66c5e24558e73d4f3f92061a109a")
+                | (
+                    2048,
+                    "3f50b76b0529db7f79c396b5e808cc0786ffc311"
+                        | "1e5b0b2441a4979b6966d942b20cc76c413b8c5e"
+                        | "0b951ea9c6094b3c34e4f0b64d031c75c237564f"
+                )
+        );
+    }
+    // A Mega CD BIOS exceeds the scan prefix. Its header can identify it
+    // without reading 128 KiB to compare a full-file digest.
+    len == 128 * 1024
+        && normalized.get(0x100..0x180).is_some_and(|header| {
+            [
+                b"MEGA-CD".as_slice(),
+                b"MEGA CD",
+                b"SEGA-CD",
+                b"SEGA CD",
+                b"CD-ROM SYSTEM",
+            ]
+            .iter()
+            .any(|tag| {
+                header
+                    .windows(tag.len())
+                    .any(|field| field.eq_ignore_ascii_case(tag))
+            })
+        })
+}
+
+/// Headerless images need a plausible reset pair and exception vector table.
+/// Sample vectors 2–31. Unused vectors may be zero, and up to two entries
+/// can hold other data without disqualifying the cartridge.
+fn has_68000_vectors(head: &[u8], len: u64) -> bool {
+    let Some(table) = head.get(..32 * 4) else {
+        return false;
+    };
+    let mut vectors = table
+        .chunks_exact(4)
+        .map(|word| u32::from_be_bytes([word[0], word[1], word[2], word[3]]) & 0x00ff_ffff);
+    let in_work_ram = |addr| (0x00e0_0000..=0x00ff_ffff).contains(&addr);
+    let in_image = |addr| u64::from(addr) + 2 <= len;
+    let sp = vectors.next().expect("stack vector");
+    let pc = vectors.next().expect("reset vector");
+    if sp % 2 != 0 || !in_work_ram(sp) || pc % 2 != 0 || pc < 8 || !in_image(pc) {
+        return false;
+    }
+    vectors
+        .filter(|&handler| {
+            handler == 0 || (handler % 2 == 0 && (in_image(handler) || in_work_ram(handler)))
+        })
+        .count()
+        >= 28
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn malformed_md_copier_hint_requires_explicit_discrete_choice() {
+        let mut image = vec![0; 0x8000];
+        image[8..11].copy_from_slice(&[0xaa, 0xbb, 0x06]);
+        let len = image.len() as u64;
+        for (extension, family) in [("sg", Family::Sg1000), ("sc", Family::Sc3000)] {
+            let named = identify_family(
+                FileName {
+                    extension: Some(extension),
+                    ..FileName::default()
+                },
+                &image,
+                len,
+                None,
+            )
+            .unwrap();
+            let anonymous = identify_family(FileName::default(), &image, len, None).unwrap();
+            let declared = identify_family(
+                FileName::default(),
+                &image,
+                len,
+                Some(DeclaredSystem::Supported(family)),
+            )
+            .unwrap();
+            assert!(matches!(
+                anonymous.md_error,
+                Some(MdEvidenceError::InvalidImage(_))
+            ));
+            for candidate in [named, declared] {
+                assert!(matches!(
+                    candidate.md_error,
+                    Some(MdEvidenceError::InvalidImage(_))
+                ));
+                assert!(matches!(
+                    candidate.resolve(FamilyChoice::Auto),
+                    Err(FamilyError::Foreign(Foreign::InvalidImage(_)))
+                ));
+            }
+            assert_eq!(
+                anonymous
+                    .resolve(FamilyChoice::Explicit(family))
+                    .unwrap()
+                    .family,
+                family,
+            );
+        }
+    }
+
+    #[test]
+    fn sg_and_sc_extensions_preserve_strong_md_evidence() {
+        let mut image = vec![0; 0x8000];
+        image[0x100..0x110].copy_from_slice(b" SEGA MEGA DRIVE");
+        let len = image.len() as u64;
+        for (extensions, family) in [
+            (["sg", "SG1000"], Family::Sg1000),
+            (["sc", "SC3000"], Family::Sc3000),
+        ] {
+            for extension in extensions {
+                let name = FileName {
+                    extension: Some(extension),
+                    ..FileName::default()
+                };
+                let candidates = identify_family(name, &image, len, None).unwrap();
+                assert!(candidates.md_header);
+                assert_eq!(
+                    candidates.resolve(FamilyChoice::Auto),
+                    Err(FamilyError::Ambiguous {
+                        first: family,
+                        second: Family::MegaDrive
+                    }),
+                );
+                let choice = candidates.resolve(FamilyChoice::Explicit(family)).unwrap();
+                assert_eq!(choice.family, family);
+                assert!(choice.conflicting_hints);
+            }
+        }
+    }
+
+    #[test]
+    fn sc_extension_can_retry_a_32x_header_conflict() {
+        let mut image = vec![0; 0x8000];
+        image[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+        let name = FileName {
+            extension: Some("sc"),
+            ..FileName::default()
+        };
+        let candidates = identify_family(name, &image, image.len() as u64, None).unwrap();
+        assert_eq!(
+            candidates.resolve(FamilyChoice::Auto),
+            Err(FamilyError::Ambiguous {
+                first: Family::Sc3000,
+                second: Family::S32x
+            })
+        );
+        let explicit = candidates
+            .resolve(FamilyChoice::Explicit(Family::Sc3000))
+            .unwrap();
+        assert_eq!(explicit.family, Family::Sc3000);
+        assert!(explicit.conflicting_hints);
+        let anonymous =
+            identify_family(FileName::default(), &image, image.len() as u64, None).unwrap();
+        assert_eq!(
+            anonymous.resolve(FamilyChoice::Auto).unwrap().family,
+            Family::S32x
+        );
+    }
+
+    #[test]
+    fn an_aliased_stack_pointer_matching_a_bom_does_not_make_binary_text() {
+        let mut cart = vec![0; 1024];
+        cart[..4].copy_from_slice(&0xfffe_2000_u32.to_be_bytes());
+        cart[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+        assert!(!is_utf16(&cart, cart.len() as u64));
+        assert!(identify(FileName::default(), &cart, cart.len() as u64).is_ok());
+    }
+
+    #[test]
+    fn utf16_endianness_controls_and_split_surrogates() {
+        let name = FileName {
+            extension: Some("bin"),
+            ..FileName::default()
+        };
+        for little in [true, false] {
+            let encode = if little {
+                u16::to_le_bytes
+            } else {
+                u16::to_be_bytes
+            };
+            let mut text = vec![0; HEAD + 2];
+            text[..2].copy_from_slice(&encode(0xfeff));
+            for (i, word) in text[2..].chunks_exact_mut(2).enumerate() {
+                word.copy_from_slice(&encode(if i % 2 == 0 {
+                    u16::from(b'/')
+                } else {
+                    u16::from(b' ')
+                }));
+            }
+            assert!(is_utf16(&text[..HEAD], text.len() as u64));
+            text[HEAD - 2..HEAD].copy_from_slice(&encode(0xd83d));
+            text[HEAD..HEAD + 2].copy_from_slice(&encode(0xde00));
+            assert!(is_utf16(&text[..HEAD], text.len() as u64));
+            assert!(is_utf16(&text, text.len() as u64));
+            assert!(
+                !is_utf16(&text[..HEAD], HEAD as u64),
+                "unpaired surrogate at EOF"
+            );
+            assert_eq!(
+                identify(name, &text, text.len() as u64),
+                Err(Foreign::NotCartridge)
+            );
+            text[0x300..0x302].copy_from_slice(&encode(0));
+            text[0x302..0x304].copy_from_slice(&encode(7));
+            assert!(is_utf16(&text[..HEAD], text.len() as u64));
+            assert_eq!(
+                identify(name, &text, text.len() as u64),
+                Err(Foreign::NotCartridge)
+            );
+            text[HEAD - 2..HEAD].copy_from_slice(&encode(0));
+            assert!(is_utf16(&text[..HEAD], HEAD as u64));
+        }
+    }
+}

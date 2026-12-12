@@ -1,0 +1,133 @@
+# spec: docs/specs/md/psg.md#reset
+# test: T5 writes while IC is asserted, at the assert edge, and on the release edge
+id t5-ic-writes
+chip psg
+reset
+run 32
+write 0x91
+run 8
+write 0xB3
+run 8
+write 0x85
+run 8
+write 0x12
+run 8
+run 32
+# latch byte during IC
+ic 1
+run 16
+write 0xD4
+run 16
+ic 0
+run 48
+# data byte during IC
+ic 1
+run 16
+write 0x2C
+run 16
+ic 0
+run 48
+# write in the same step as IC assert
+write 0x97
+ic 1
+run 24
+ic 0
+run 48
+# write in the same step as IC release
+ic 1
+run 24
+write 0xF6
+ic 0
+run 48
+# write on clock 0 after release
+ic 1
+run 24
+ic 0
+write 0x9C
+run 48
+# write on clock 1 after release
+ic 1
+run 24
+ic 0
+run 1
+write 0x9C
+run 48
+# write on clock 2 after release
+ic 1
+run 24
+ic 0
+run 2
+write 0x9C
+run 48
+# write on clock 3 after release
+ic 1
+run 24
+ic 0
+run 3
+write 0x9C
+run 48
+# write on clock 4 after release
+ic 1
+run 24
+ic 0
+run 4
+write 0x9C
+run 48
+# write on clock 5 after release
+ic 1
+run 24
+ic 0
+run 5
+write 0x9C
+run 48
+# write on clock 6 after release
+ic 1
+run 24
+ic 0
+run 6
+write 0x9C
+run 48
+# write on clock 7 after release
+ic 1
+run 24
+ic 0
+run 7
+write 0x9C
+run 48
+# write on clock 8 after release
+ic 1
+run 24
+ic 0
+run 8
+write 0x9C
+run 48
+# write on clock 9 after release
+ic 1
+run 24
+ic 0
+run 9
+write 0x9C
+run 48
+# write on clock 10 after release
+ic 1
+run 24
+ic 0
+run 10
+write 0x9C
+run 48
+# write on clock 11 after release
+ic 1
+run 24
+ic 0
+run 11
+write 0x9C
+run 48
+# two writes during one pulse; the later byte is the retained one
+ic 1
+run 8
+write 0xA5
+run 8
+write 0x3B
+run 8
+ic 0
+run 64

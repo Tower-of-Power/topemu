@@ -1,0 +1,18 @@
+schema 67e8b4f6800d2724
+state 5fa1f6fa530ddd6f
+samples 757b7000238e4e77
+capture 1 39fe240d484b5775
+capture 2 30f9bcf81da12607
+2688120 status 1f irq 0
+2708640 ports 1f 1f 3a 02 00
+2769540 ports 1f 1f 00 08 f5
+2770920 ports 1f 1f 00 08 0c
+2793780 ports 1f 1f 00 0a 33
+3428550 ports 1f 1f a5 48 1c
+3428640 ports 1f 1f b6 48 1e
+4657320 ports 1f 1f 83 c0 f4
+4667520 status 1f irq 1
+4667640 status 9f irq 1
+4667640 ports 9f 1f 9c c1 f5
+4667640 status 1f irq 0
+4936110 ports 1f 1f e9 d5 11

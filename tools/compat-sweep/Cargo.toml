@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "compat-sweep"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Headless Mega Drive, Master System and Game Gear compatibility sweep"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-host-api = { path = "../../crates/top-host-api" }
+top-cart = { path = "../../crates/top-cart", features = ["identify"] }
+top-core = { path = "../../crates/top-core" }
+top-session = { path = "../../crates/top-session" }
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = { version = "0.10", default-features = false }
+sha2 = { version = "0.10", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+perf-event = "0.4.9"
+
+[target.'cfg(any(unix, windows))'.dependencies]
+fs2 = "0.4"

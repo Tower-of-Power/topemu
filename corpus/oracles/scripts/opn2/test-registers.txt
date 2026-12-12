@@ -1,0 +1,69 @@
+# spec: docs/specs/md/ym2612.md#test-registers-and-pins
+id test-registers
+chip opn2
+mode both
+snap 1
+reset
+# TEST pin output: high on the row after slot 22 (counter reads 23), clocks 23, 47, 71, ...
+write 0 0x2C
+run 1
+write 1 0x80
+run 16
+run 72
+read 0
+# diagnostic read enable
+write 0 0x21
+run 1
+write 1 0x40
+run 16
+run 48
+read 0
+read 1
+# low byte select
+write 0 0x21
+run 1
+write 1 0xC0
+run 16
+run 24
+read 0
+# LFO fast clock, speed 7 enabled
+write 0 0x22
+run 1
+write 1 0x0F
+run 16
+write 0 0x21
+run 1
+write 1 0x02
+run 16
+run 96
+# timers stopped, fast clock still increments
+write 0 0x24
+run 1
+write 1 0x00
+run 16
+write 0 0x25
+run 1
+write 1 0x00
+run 16
+write 0 0x26
+run 1
+write 1 0x00
+run 16
+write 0 0x27
+run 1
+write 1 0x00
+run 16
+write 0 0x21
+run 1
+write 1 0x04
+run 16
+run 64
+# external TEST pin into the EG timer gate
+write 0 0x2C
+run 1
+write 1 0x40
+run 16
+testpin 1
+run 48
+testpin 0
+run 24

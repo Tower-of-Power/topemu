@@ -1,0 +1,277 @@
+# Tower of Power desktop app
+
+`cargo run -p top-app -- [ROM]` opens the desktop shell. Choose a cartridge
+from the library, use **System → Open game**, or drop a cartridge onto the
+window. Add library folders with the library's first-run button or
+**Settings → Game list**; they are saved as `content_paths` in `config.toml`.
+A cartridge whose header does not describe its board can be given one in
+that game's settings, under **Cartridge** (stored as `game_boards`).
+On Linux this file lives in `$XDG_CONFIG_HOME/tower-of-power` (or
+`~/.config/tower-of-power`). Windows uses `%APPDATA%\tower-of-power` and macOS
+uses `~/Library/Application Support/tower-of-power`. The app stores save RAM
+and ten state slots per cartridge in the same directory tree. For labelled
+breakpoints, put a matching `.sym` text map or linked `.elf` beside the ROM.
+
+On Linux the app looks up a system CJK face through `fc-match`. The desktop
+defaults to the measured Mega Drive Mode 5 DAC profile (`measured/1`).
+Settings → Video → DAC profile also offers all-black output (`placeholder/1`).
+
+## macOS app bundle
+
+Build and package on the Mac from the repository root. The script creates an
+ad hoc signed bundle and requires a new output path.
+For owner builds, follow the version bump in the
+merge policy.
+
+```sh
+cargo build --locked --release -p top-app --bin top
+tools/macos/bundle.sh "${CARGO_TARGET_DIR:-target}/release/top" "$HOME/Applications/Tower of Power.app" 0.0.22-dev
+```
+
+Quit the app first: the script replaces an existing bundle. The third
+argument is the version shown in Finder and the About box. The bundle
+identifier is `org.topemu.tower-of-power`.
+
+The bundled plist declares Apple's Games category (`public.app-category.games`)
+and enables Game Mode, including the legacy key for older macOS releases.
+Launch the bundle from Finder or with `open "$HOME/Applications/Tower of Power.app"`.
+Enter macOS fullscreen and look for the Game Mode banner or Game icon in the menu
+bar. In Activity Monitor, check that the process's Kind is Apple and that App Nap
+is off during play. In Instruments' System Trace, check the `top-core` thread's
+User Interactive QoS and look at which cores run it.
+[Game Mode on macOS](https://support.apple.com/en-ie/105118) ·
+[Launch Services categories](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/LaunchServicesKeys.html)
+
+If another app causes a slowdown, take a [Performance
+recording](../../docs/tools/performance-recordings.md) while reproducing it.
+Compare emulation time with the field budget, drawable/present time with core
+idle time, and audio fill with underruns. Repeat at a fixed 60 Hz and at the
+display's adaptive refresh setting if both are available.
+
+## Diagnosing slow game loading
+
+Set `TOP_LOAD_TRACE=1` before launching the desktop executable. Each stderr
+line has a load ID, step name, `duration_ms` (wall time in that step), and
+`elapsed_ms` (time since Open). The trace starts at **Open game**, including
+the file dialog, or at the direct library/drop/command-line request. It follows
+preparation, firmware/sidecars, save flushing, audio setup, runtime startup,
+slots, shader/context setup when needed, surface/drawable resize, texture
+upload, and the first successfully presented game frame. UI-only presents
+and failed presents do not finish it. If a shader is still building, the first
+plain frame is marked `first_game_presented_while_shader_builds`; tracing
+continues through shader adoption and the selected presenter's first frame
+(or the final SDL fallback if the shader fails). Repeated idle redraw steps
+are logged only once per load; loading-UI and game-frame draws are separate.
+Event-pump and layout calls are summarized at completion with their total
+`duration_ms`, worst `max_ms`, and `calls`, so a later slow pump is retained.
+
+When unset, the cached flag and empty trace checks perform no clock reads,
+trace allocations, formatting, locks, or output. These host timings never
+enter the deterministic core or saved state.
+
+With a build containing the trace installed on macOS, quit the running app,
+then run this in Terminal (the executable name comes from the app's plist):
+
+```sh
+top_app_bundle="$HOME/Applications/Tower of Power.app"
+TOP_LOAD_TRACE=1 "$top_app_bundle/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$top_app_bundle/Contents/Info.plist")"
+```
+
+The desktop retains its SDL output device across loads, binding a separate
+stream for each session so a failed replacement can preserve the old stream.
+`audio_device_open` appears for the initial open or a retry after failure;
+`audio_stream_setup_on_retained_device` measures each session's stream setup.
+The SDL renderer and OpenGL pipelines persist when the presenter/preset stays
+the same. Preset changes and device recovery still rebuild them. SDL source
+textures are reused until their size/format changes or the surface is retired.
+
+## Input settings
+
+Open **Global settings → Input → Configure device** to edit the host controls for a device. In **Game settings → Input**, choose a compatible device to override individual global bindings. A port assignment takes effect during play. The homebrew adapter group includes the Saturn keyboard and both direct PS/2 wirings. Enable **Keyboard Input → Capture keyboard** while playing to type, and use **Ctrl+Alt+Esc** to release capture.
+
+## Mouse light guns
+
+In **Settings → Input → Port 2**, choose a gamepad (the default),
+**Menacer**, **Justifier (1 gun)** or **Justifier (2 guns)**. A game's Input page can override the global choice during play.
+
+Aim with the mouse over the presented picture. Scaling and borders are included
+in the transform; moving outside the active picture is offscreen. Justifier reload uses R
+(trigger + offscreen). Reload is registered on the Hotkeys page (R by default;
+a free key starting with L for old configs where R belongs to Rewind). Conflicting assignments move the
+key between actions. The current shortcut is shown in Input. Menacer uses left click for trigger/A, right click for A, middle click
+for B, Enter for Start and C for C. Trigger and A share the Menacer's input bit
+([I/O spec](../../docs/specs/md/io.md#light-guns)). Justifier uses left click for
+trigger and Enter or right click for Start. These are the default bindings. Enter (Start) and C (Menacer C) yield to any hotkey
+assigned to that key. The
+device profile can assign keyboard or gamepad buttons to gun controls. With two Justifiers, the mouse
+drives gun 1 and gun 2 stays offscreen until a second pointer is supported.
+
+The system cursor is hidden over the game image. The crosshair defaults to on
+and can be disabled on the Input page; it never enters the emulated picture,
+savestate thumbnails or saved screenshots. Settings/dialogs release the gun's
+buttons and make its aim offscreen.
+
+The libretro core exposes Menacer and one/two-gun Justifier subclasses on port 2
+using `RETRO_DEVICE_LIGHTGUN`. The plain light-gun device selects Menacer. It
+samples absolute screen coordinates, offscreen/reload, trigger, Start and
+auxiliary buttons after `input_poll`; index 1 supplies the second Justifier.
+
+## Headless
+
+`top --headless --script s.json` uses SDL dummy drivers, a null audio
+consumer and the software reference presenter. Script paths are relative to
+the JSON file. `play` accepts pad bitmask changes with zero-based fields and
+ports. `continue` advances the given number of fields. `hit` fails if the
+named breakpoint does not fire within its field limit. `screenshot` writes
+an 800×600 PPM of the window, including UI. `{"op":"capture","path":"fight.png"}`
+writes a native PNG from the latest core picture, without UI, shaders or
+aspect correction. For MD it samples the active clock grid at the session’s
+native beam dimensions (for example 320×224); SMS/GG use the native picture.
+Capture before a video frame is available fails. The app emits one JSON transcript on stdout. `synthetic_dac` is an
+explicit option for test scripts.
+
+[The M-F1 script](tests/s.json) exercises the whole sequence and
+`tools/frontend-mf1.sh` assembles the cartridge from repository source,
+runs the executable and verifies the transcript, thumbnail and screenshot.
+
+## Neo Geo CD
+
+Add a folder with CUE, CHD or cooked ISO images to the library, then choose
+**SNK - Neo Geo CD** in the sidebar and press Enter to play. You can also use
+**Open**. Keep the files referenced by a CUE alongside its sheet. If the
+disc has both boot signatures or no recognized signature, choose the system
+in the launch dialog. An audio-only disc also needs a system choice.
+
+In **Settings → Neo Geo CD**, choose the console model, original or Universe
+BIOS, and region. Top loader selects the early CDM3 board. Universe BIOS CD
+3.3 supports all three choices, and 3.2 requires CDZ. Install the matching
+system ROM and `000-lo.lo` in **Settings → BIOS**. The app checks both files
+against its firmware catalogue. Model, BIOS and region take effect on the next
+launch. Select **System → Neo Geo CD (no disc)** to start the
+player without media. Game Settings can override the global profile for a disc.
+
+**First start with Universe BIOS on CDZ.** A fresh card defaults to **TOPLOAD**
+in the BIOS, even when the app is set to CDZ. If the player shows zero tracks
+with a disc inserted, use player 1 to set the model once per card.
+
+1. Wait for the CD player, then press **Select** (default keyboard **R**).
+2. Press **Down** to highlight **SYSTEM**, then **Right** to select **CDZ**.
+3. Press Neo Geo **C** (keyboard **D**) to save. Leave the disc inserted while
+   the player restarts. Press **Start** (keyboard **Enter**) to launch the game.
+
+Both players have independent Neo Geo CD bindings under **Input**. The
+memory card is shared by games on the same board and region. Keep its `.srm`,
+`.srm.lock` and `.srm.generation` files together in the Saves folder. Opening
+an old state with different card contents makes those contents private to the
+session. Reopen the console to return to the shared card.
+
+## Refreshing the game library
+
+The library opens with the last saved list and scans folders that have yet to
+complete their first scan. A missing or unreadable cache is rebuilt at startup.
+Use **Refresh** to find new or changed files in all configured folders. Adding
+a folder scans that folder, and removing one drops its games unless another
+configured folder contains them.
+
+The status bar shows the current file and its position across the folders in
+the scan. Games appear as they are identified, and the cache saves progress
+during the scan. After an app upgrade, the first Refresh checks unchanged files
+against the new build's classifier.
+
+## Mega CD disc boot and tray
+
+Open a CUE, cooked ISO or M3U playlist to start the regional BIOS with a disc
+inserted. CHD uses the same importer when available. A raw BIN needs its
+same-stem CUE. Numbered `(Disc N)` siblings form an ordered set; M3U entries
+use playlist order. Select the regional BIOS in Settings → BIOS first.
+
+System → Open tray / Close tray / Disc N controls the prepared set. Selecting
+a member or No disc requires an open tray. The set stays fixed for that
+session, and a state can restore any selected member of that same ordered set.
+MSU-MD keeps a one-member set and has no tray menu.
+
+Headless scripts use zero-based indices; `index` equal to the member count
+selects No disc. Events are admitted at the current cut:
+
+```json
+{"commands":[
+  {"op":"open_disc","disc":"Game.m3u","bios":"bios.bin"},
+  {"op":"play","fields":1},
+  {"op":"tray","open":true},
+  {"op":"insert","index":1},
+  {"op":"tray","open":false},
+  {"op":"play","fields":1},
+  {"op":"quit"}
+]}
+```
+
+## Companion discs
+
+For MSU-MD, put the loose cartridge and its same-stem CUE in one folder.
+The cartridge row shows **CD?** when the library finds a candidate. Select
+the regional Mega CD BIOS in **Settings → BIOS**. Launching the cartridge
+imports the soundtrack in the background. A failed automatic import starts
+the cartridge alone and shows the reason.
+
+Right-click the cartridge row or open **System → Companion disc** to choose
+a different CUE or turn pairing off. The selected CUE stays assigned to the cartridge
+until you select **Detect automatically** or **Off**. A failed explicit attachment keeps the
+current game running. Cartridge save RAM and settings follow the ROM across
+soundtracks. Each soundtrack and BIOS combination has its own state slots.
+**Help → About** shows the mounted identities and available profile.
+
+### Mega Drive debugger sidecars
+
+The desktop loads sibling `.sym` and `.map` files in that order, then the
+linked `.elf`. Archives use the archive filename as the stem. Both text
+extensions use the existing `m68k HEX label` or `z80 HEX label` format.
+Each import is independent. A bad sidecar leaves a diagnostic in the debugger
+and the game starts with all successful imports.
+
+At a shared address the debugger displays the first imported label. Aliases
+remain available by name. A duplicate CPU-qualified name in a text map rejects
+that entire map. A conflicting ELF address for a map name leaves the map binding
+in place and produces a warning. Ambiguous ELF names require a unique binding
+for breakpoint lookup.
+
+Closing the event viewer or enabling integrity mode detaches capture. The
+session keeps its bounded 8 MiB journal arena for reuse when capture resumes.
+Closing the game releases it.
+
+### 32X cartridges
+
+Open a `.32x` cartridge or an image with a normalized `SEGA 32X` header.
+In **Settings → BIOS**, select the 68000, Master SH-2 and Slave SH-2 images
+or point the BIOS folder at them. Launch verifies all three SHA-1 identities.
+
+**View → 32X video view** selects **Composite**, **Mega Drive only**,
+**32X only**, or **Side by side**. The checkerboard marks blank and
+through pixels on the isolated 32X layer. Select **Side by side + composite** for a third pane. View changes appear on the next rendered field. F6 cycles the four views and can be rebound in Hotkeys.
+
+Scripted `open` uses the same BIOS settings. To supply paths relative to
+the script, use the optional `adapter` object. Its optional `sram` path
+imports the existing battery image and receives confirmed writes.
+
+```json
+{"op":"open","rom":"cart.32x","adapter":{"m68k":"m.bin","master":"master.bin","slave":"slave.bin","sram":"cart.srm"}}
+```
+
+Use `{"op":"video_view","view":"md"}` before the next `play` or `frame_step`.
+The other values are `composite`, `32x`, `side_by_side` and
+`side_by_side_composite`. Ordinary `save`, `load` and `capture` operations
+use the active session.
+
+For a reproducible host-load comparison without corpus files or a GUI window:
+
+```sh
+TOP_LOAD_TRACE=1 cargo test --release -p top-app --bin top synthetic_folder_load_timing -- --ignored --nocapture
+```
+
+This diagnostic generates MD/SMS/32X fixtures, tiny synthetic 32X firmware, and
+an ordinary mixed directory with an unrelated data CUE, a sparse 80 MiB BIN,
+sparse 90/330 MiB ZIP-named dummy files and a nested directory. It compares
+clean and mixed folders, reports installation/first-frame/software-present
+wall times, and removes its fixtures. Audio is disabled and presentation is
+software-only; this does not measure physical CoreAudio or macOS GPU startup.
+Automatic companion matching checks only the ROM's direct `.cue` then `.CUE`
+paths; differently named packs require manual selection.

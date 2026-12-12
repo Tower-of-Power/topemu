@@ -1,0 +1,21 @@
+{
+  "commit": "08ce8ce80c6bee8972af204be63ac1b3831ca65b",
+  "rustc": "1.98.1",
+  "profile": "release",
+  "host_cpu": "AMD Ryzen 5 PRO 4650GE with Radeon Graphics",
+  "date": "2026-12-01",
+  "host_per_guest": {
+    "alu": 142.45,
+    "branch": 274.52,
+    "load": 203.49,
+    "store": 369.02,
+    "store-hit": 432.65,
+    "cache-off": 449.42,
+    "short-drain": 293.42
+  },
+  "entry_exit": {
+    "run_steps": 16,
+    "host_per_call": 315.24
+  },
+  "rebaseline_note": "Compact form decode and inline uncached fetch completion reduce cache-off from 587.98 to 449.42. All eight rows pass against the warm-run baseline. The ADR-0011 weighted mix falls from 228.70 to 220.46 host instructions per guest instruction."
+}

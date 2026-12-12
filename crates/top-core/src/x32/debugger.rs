@@ -1,0 +1,673 @@
+// SPDX-License-Identifier: MPL-2.0
+use alloc::vec::Vec;
+use top_bus::av::{AudioSink, FrameSink};
+use top_bus::{Observer, ProbeEvent, SourceId};
+use top_state::Slot;
+use top_time::{DomainId, Time};
+
+use crate::exec::{
+    Boundaries, DebugHistory, Execution, Hit, Pass, RunMark, device_errors, flatten,
+    match_announced, site_order, take_ties,
+};
+use crate::{Composition, Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System};
+
+type Profile<const L: bool, const GRID: bool, const PEER: bool> = super::S32xProfile<L, GRID, PEER>;
+
+type Matches<R> = Vec<RuleMatch<R>>;
+
+struct PassResult<R> {
+    cut: u64,
+    hits: Vec<Hit<Matches<R>>>,
+    boundaries: Boundaries,
+    fault: Option<(u64, top_vdp::RenderError)>,
+    provisional: bool,
+    check_equality: bool,
+    irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
+    audit_error: Option<crate::AuditError>,
+}
+
+pub use super::dreq::DreqView;
+pub use super::map::{AdapterView, EncoderView};
+pub use super::pwm::PwmView;
+pub use super::video::VdpView;
+
+#[derive(Default)]
+struct Publication {
+    md: Option<crate::MdOutput>,
+    audio: Vec<(u64, Vec<[i16; 2]>)>,
+}
+impl AudioSink for Publication {
+    fn push(&mut self, pcm: top_bus::av::PcmBatch<'_>) {
+        self.audio.push((pcm.first, pcm.frames.to_vec()));
+    }
+}
+/// Owned side-effect-free state at the current exclusive cut.
+pub struct S32xDebugView {
+    pub cut: Time,
+    pub main: top_m68000::Registers,
+    pub sound: top_z80::Registers,
+    /// Exclusive private cursors of the cooperative SH profile, in MD reference ticks.
+    pub sh_private_clocks: Option<[u64; 2]>,
+    pub sh: [top_sh7604::Scalars; 2],
+    pub adapter: AdapterView,
+    pub encoder: EncoderView,
+    pub vdp: VdpView,
+    pub pwm: PwmView,
+    pub dreq: DreqView,
+    pub comm: [u8; 16],
+    pub sh_transactions: [top_bus::Transaction; 4],
+    pub md_transaction: top_bus::Transaction,
+    pub sh_transaction: top_bus::Transaction,
+}
+impl<const LINK: bool, const GRID: bool, const PEER: bool>
+    System<super::S32xProfile<LINK, GRID, PEER>>
+{
+    #[must_use]
+    pub fn inspect_32x(&self) -> S32xDebugView {
+        let m = &self.machine.sys;
+        S32xDebugView {
+            cut: self.cut(),
+            main: m.m.board.main_registers(),
+            sound: m.m.board.sound_registers(),
+            sh: m.x.pair.inspect(),
+            sh_private_clocks: PEER.then_some(m.x.pair.turns.clocks),
+            adapter: m.map.inspect(),
+            encoder: m.map.irq.inspect(),
+            vdp: m.x.video.regs.inspect(),
+            pwm: m.x.pwm.inspect(
+                m.map
+                    .sh_read_high
+                    .filter(|_| super::pwm::Pwm::sh(m.pair_comm_cycle.req())),
+            ),
+            dreq: if m.x.cooperative.active {
+                m.x.cooperative.devices.inspect()
+            } else {
+                m.x.fifo.inspect()
+            },
+            comm: m.x.pair.comm.bytes,
+            sh_transactions: m.x.pair.debug_records(),
+            md_transaction: m.comm_cycle,
+            sh_transaction: m.pair_comm_cycle,
+        }
+    }
+    /// Copy a stable memory block, including caches, SDRAM and both pages.
+    #[must_use]
+    pub fn debug_memory(&self, id: top_state::MemId) -> Option<alloc::vec::Vec<u8>> {
+        use top_state::Stateful;
+        let mut bytes = None;
+        self.machine.sys.blocks(|b| {
+            if b.id() == id {
+                bytes = Some(b.bytes().to_vec());
+            }
+        });
+        bytes
+    }
+    /// Side-effect-free backing storage for an SH instruction or data listing.
+    #[must_use]
+    pub fn debug_sh_byte(&self, master: u8, address: u32) -> Option<u8> {
+        let chip = usize::from(master.checked_sub(3)?);
+        if chip >= 2 {
+            return None;
+        }
+        let sys = &self.machine.sys;
+        if let Some(byte) = sys.x.pair.cached_byte(chip, address) {
+            return Some(byte);
+        }
+        if let Some(offset) = super::pair::cart_offset(address, sys.x.pair.cartridge_slot) {
+            let req = top_bus::CycleReq {
+                master,
+                addr: address,
+                size: top_bus::Size::Byte,
+                kind: top_bus::CycleKind::Read,
+                ..Default::default()
+            };
+            return sys
+                .m
+                .board
+                .read_sh_cart(&req, offset, self.cut().edge)
+                .ok()
+                .map(|data| data.to_le_bytes()[0]);
+        }
+        sys.x.pair.storage_byte(chip, address)
+    }
+    pub fn run_stoppable<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<super::S32xMachine<LINK, GRID, PEER>>,
+        at_ceiling: &mut Slot<super::S32xMachine<LINK, GRID, PEER>>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.run_stoppable_video(
+            exec, target, recovery, at_ceiling, video, audio, None, &mut true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_stoppable_video<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<super::S32xMachine<LINK, GRID, PEER>>,
+        at_ceiling: &mut Slot<super::S32xMachine<LINK, GRID, PEER>>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+        layers: Option<(&mut dyn FrameSink, &mut dyn FrameSink)>,
+        complete: &mut bool,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        let from = self.cut();
+        if target.domain != DomainId::Md || target.edge < from.edge {
+            return RunOutcome::InvalidTarget;
+        }
+        if !exec.stopping {
+            return RunOutcome::InvalidPolicy;
+        }
+        if let Err(error) = self
+            .machine
+            .canonical()
+            .and_then(|()| recovery.check(&self.machine))
+            .and_then(|()| at_ceiling.check(&self.machine))
+        {
+            return RunOutcome::StateError(error);
+        }
+        if target == from {
+            return RunOutcome::Reached(from);
+        }
+        if let Err(error) = self.save(recovery) {
+            return RunOutcome::StateError(error);
+        }
+        if let Some(history) = exec.history {
+            if history.instance != self.machine.instance()
+                || history.epoch != self.debug_epoch
+                || history.cut != from
+            {
+                exec.invalidate_history();
+            } else if history.admissions != self.debug_admissions {
+                exec.resume.clear();
+            }
+        }
+        self.validate_receipts();
+        self.machine.sys.x.video.capture = Some(alloc::boxed::Box::new(
+            super::video::Capture::new(from.edge),
+        ));
+        self.machine
+            .sys
+            .m
+            .board
+            .begin_output(crate::MdOutput::default(), true);
+        let entry = RunMark::take(exec);
+        let mut publication = Publication::default();
+        let outcome = self.run_armed(exec, target, recovery, at_ceiling, &entry, &mut publication);
+        let outcome = match outcome {
+            RunOutcome::AuditError(_) | RunOutcome::StateError(_) => {
+                self.machine.begin_provisional();
+                entry.restore(exec);
+                match top_state::load(&mut self.machine, recovery) {
+                    Ok(()) => outcome,
+                    Err(error) => RunOutcome::StateError(error),
+                }
+            }
+            _ => outcome,
+        };
+        if matches!(
+            outcome,
+            RunOutcome::AuditError(_) | RunOutcome::StateError(_)
+        ) {
+            publication = Publication::default();
+        }
+        let md = if publication.md.is_some() {
+            for (first, frames) in &publication.audio {
+                audio.push(top_bus::av::PcmBatch {
+                    first: *first,
+                    rate: 48000,
+                    frames,
+                });
+            }
+            publication.md.take()
+        } else {
+            self.machine
+                .sys
+                .m
+                .board
+                .publish_output(&outcome, &mut (), audio)
+        };
+        let end = self.cut().edge;
+        self.machine.sys.x.video.capture_until(end);
+        if let Some((mars, md)) = self.machine.sys.x.video.capture.take().zip(md) {
+            *complete &= mars.compose(md, video, layers).is_none();
+        }
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Machine recovery and retained publication are separate borrowed workspaces.
+    fn run_armed<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<super::S32xMachine<LINK, GRID, PEER>>,
+        at_ceiling: &mut Slot<super::S32xMachine<LINK, GRID, PEER>>,
+        entry: &RunMark<O::Mark>,
+        publication: &mut Publication,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Matches<R>> + Rewind,
+    {
+        let from = self.cut().edge;
+        let mut announced = match_announced(exec, &self.receipts.boundaries, target.edge, entry);
+        let ceiling = exec
+            .future
+            .iter()
+            .chain(&announced)
+            .map(|hit| hit.cut)
+            .fold(target.edge, u64::min);
+        let mut discovery = self.probe_pass(exec, from, ceiling, Pass::Armed, self.receipts.irq_at);
+        if let Some(error) = discovery.audit_error {
+            return RunOutcome::AuditError(error);
+        }
+        let cut = Time::md(discovery.cut);
+        let mut ties = Vec::new();
+        if discovery.provisional {
+            take_ties(&mut discovery.hits, cut.edge, &mut ties);
+            entry.restore(exec);
+            if let Err(error) = top_state::load(&mut self.machine, recovery) {
+                return RunOutcome::StateError(error);
+            }
+            let retained =
+                self.probe_pass(exec, from, cut.edge, Pass::Retain, self.receipts.irq_at);
+            if let Some(error) = retained.audit_error {
+                return RunOutcome::AuditError(error);
+            }
+            discovery.hits = retained.hits;
+            discovery.boundaries = retained.boundaries;
+            discovery.irq_at = retained.irq_at;
+            discovery.check_equality = retained.check_equality;
+        }
+
+        self.machine.set_cut(cut);
+        if discovery.check_equality && cut.edge != u64::MAX {
+            if let Err(error) = self.save(at_ceiling) {
+                return RunOutcome::StateError(error);
+            }
+            let mark = RunMark::take(exec);
+            publication.md = self.machine.sys.m.board.publish_output(
+                &RunOutcome::<R>::Reached(cut),
+                &mut (),
+                publication,
+            );
+            let saved_mars = self.machine.sys.x.video.capture.take();
+
+            let mut instant =
+                self.probe_pass(exec, cut.edge, cut.edge + 1, Pass::Ties, discovery.irq_at);
+            mark.restore(exec);
+            if let Err(error) = top_state::load(&mut self.machine, at_ceiling) {
+                return RunOutcome::StateError(error);
+            }
+
+            self.machine.sys.x.video.capture = saved_mars;
+            if let Some(error) = instant.audit_error {
+                return RunOutcome::AuditError(error);
+            }
+            take_ties(&mut instant.hits, cut.edge, &mut ties);
+            if let Some(fault) = instant.fault.filter(|fault| fault.0 == cut.edge) {
+                discovery.fault = Some(fault);
+            }
+        }
+
+        // A future boundary is matched anew when another command can
+        // reach it. This also handles a rule armed after its commit.
+        discovery.hits.retain(|hit| match hit.site {
+            StopSite::Probe(ProbeEvent::InsnEnd { .. }) | StopSite::HandlerEntry { .. } => {
+                hit.cut <= cut.edge
+            }
+            _ => true,
+        });
+        exec.future.append(&mut discovery.hits);
+        take_ties(&mut exec.future, cut.edge, &mut ties);
+        take_ties(&mut announced, cut.edge, &mut ties);
+        exec.history = Some(DebugHistory {
+            instance: self.machine.instance(),
+            epoch: self.debug_epoch,
+            cut,
+            admissions: self.debug_admissions,
+        });
+        if cut.edge != from {
+            exec.resume.clear();
+        }
+        self.receipts
+            .retain(&discovery.boundaries, discovery.irq_at, cut);
+        let activity = if cut.edge > from
+            && ties.iter().any(|hit| {
+                hit.cut == cut.edge
+                    && hit.at.edge.checked_add(1) == Some(cut.edge)
+                    && matches!(hit.source, SourceId::Master(_))
+                    && !matches!(hit.site, StopSite::Observed { .. })
+            }) {
+            match self.edge_activity(from, cut, recovery, at_ceiling, publication) {
+                Ok(activity) => Some(activity),
+                Err(error) => return RunOutcome::StateError(error),
+            }
+        } else {
+            None
+        };
+        let stops = self.sort_stops(ties, cut, activity.as_ref());
+        if let Some((_, error)) = discovery.fault.filter(|fault| fault.0 == cut.edge) {
+            RunOutcome::DeviceStopped {
+                cut,
+                errors: device_errors(error),
+                stops,
+            }
+        } else if stops.is_empty() {
+            RunOutcome::Reached(cut)
+        } else {
+            RunOutcome::Stopped { cut, stops }
+        }
+    }
+
+    fn sort_stops<R>(
+        &self,
+        ties: Vec<Hit<Matches<R>>>,
+        cut: Time,
+        activity: Option<&[crate::MasterActivity; 7]>,
+    ) -> Vec<StopRequest<R>> {
+        let mut stops = flatten(ties, |hit| {
+            if hit.at.edge.checked_add(1) == Some(cut.edge)
+                && !matches!(hit.site, StopSite::Observed { .. })
+            {
+                if let SourceId::Master(id) = hit.source {
+                    return activity?.get(usize::from(id)).cloned();
+                }
+            }
+            None
+        });
+        stops.sort_by_key(|stop| {
+            let source = match stop.source {
+                SourceId::Master(id) => (
+                    0,
+                    u16::from(super::S32xProfile::<LINK, GRID, PEER>::master_rank(
+                        &self.machine.sys,
+                        id,
+                    )),
+                ),
+                SourceId::Device(id) => (1, id),
+                SourceId::Stage(id) => (2, id),
+                SourceId::Host => (3, 0),
+            };
+            (
+                source,
+                stop.at.edge,
+                site_order(stop.site),
+                stop.occurrence,
+                stop.rule_id,
+            )
+        });
+        stops.dedup_by(|a, b| {
+            (a.source, a.at, a.site, a.occurrence, a.rule_id)
+                == (b.source, b.at, b.site, b.occurrence, b.rule_id)
+        });
+        stops
+    }
+
+    fn probe_pass<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        from: u64,
+        target: u64,
+        pass: Pass,
+        irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
+    ) -> PassResult<R>
+    where
+        O: Observer<Reason = Matches<R>>,
+    {
+        if PEER {
+            return self.probe_pass_policy(
+                &mut crate::exec::SingleStep(exec),
+                from,
+                target,
+                pass,
+                irq_at,
+            );
+        }
+        if O::RULE_EVENTS
+            && exec.table == crate::TableKind::Fast
+            && exec.steps == core::num::NonZeroU32::MAX
+        {
+            return self.probe_pass_policy(
+                &mut crate::exec::FastInspect(exec),
+                from,
+                target,
+                pass,
+                irq_at,
+            );
+        }
+        self.probe_pass_policy(exec, from, target, pass, irq_at)
+    }
+
+    fn probe_pass_policy<X: crate::Exec, R>(
+        &mut self,
+        exec: &mut X,
+        from: u64,
+        target: u64,
+        pass: Pass,
+        irq_at: [Option<Time>; crate::exec::MAX_MASTERS],
+    ) -> PassResult<R>
+    where
+        X::Obs: Observer<Reason = Matches<R>>,
+    {
+        let mut run = Execution::new(
+            exec,
+            target,
+            super::S32xProfile::<LINK, GRID, PEER>::table(exec.table_kind()),
+        );
+        // Discovery cannot lower an island limit after its peer has passed it.
+        // Scan disposable state, then replay to the least semantic cut.
+        run.pass = if pass == Pass::Armed {
+            Pass::Scan
+        } else {
+            pass
+        };
+        run.from = from;
+        run.irq_at = irq_at;
+        run.with_matches();
+        if X::Obs::RULE_EVENTS
+            && matches!(pass, Pass::Armed | Pass::Retain)
+            && self.receipts.epoch == self.debug_epoch
+            && let Some(observer) = run.exec.observer()
+        {
+            for fact in self
+                .receipts
+                .boundaries
+                .iter()
+                .flatten()
+                .filter(|b| b.at.edge >= from)
+                .filter_map(|b| b.handler_fact())
+            {
+                observer.md_announced_handler(&fact);
+            }
+        }
+        self.machine.begin_provisional();
+        super::S32xProfile::<LINK, GRID, PEER>::run(&mut self.machine.sys, &mut run, from);
+        let original = run.stop_at;
+        let mut cut = run
+            .requests
+            .iter()
+            .map(|hit| hit.cut)
+            .filter(|&cut| cut <= original)
+            .min()
+            .unwrap_or(original);
+        if X::Obs::RULE_EVENTS && matches!(pass, Pass::Armed | Pass::Retain) {
+            let hits = &mut run.requests;
+            cut = cut.min(
+                run.exec
+                    .observer()
+                    .expect("rule observer")
+                    .md_finish(
+                        Time::md(from),
+                        Time::md(original),
+                        |source, at, occurrence, kind, reason| {
+                            hits.push(Hit {
+                                site: StopSite::Observed { kind },
+                                source: match source {
+                                    top_bus::observe::SOURCE_M68000 => SourceId::Master(0),
+                                    top_bus::observe::SOURCE_Z80 => SourceId::Master(1),
+                                    device => SourceId::Device(device),
+                                },
+                                at,
+                                occurrence,
+                                cut: at.edge + 1,
+                                reason,
+                                pending: false,
+                            });
+                        },
+                    )
+                    .edge,
+            );
+        }
+        PassResult {
+            cut,
+            hits: run.requests,
+            boundaries: run.boundaries,
+            fault: run.device_stop,
+            provisional: cut < original
+                || run.device_stop.is_some()
+                || run.through.is_some_and(|edge| edge >= cut),
+            check_equality: cut == original,
+            irq_at: run.irq_at,
+            audit_error: run.audit_error,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Edge {
+    md: [crate::MasterActivity; 2],
+    masters: [crate::MasterActivity; 7],
+}
+impl crate::Exec for Edge {
+    fn calendar_policy_id(&self) -> Option<core::any::TypeId> {
+        Some(core::any::TypeId::of::<Self>())
+    }
+    type Obs = Self;
+    const STEPPED: bool = true;
+    fn observer(&mut self) -> Option<&mut Self> {
+        Some(self)
+    }
+    fn table_kind(&self) -> crate::TableKind {
+        crate::TableKind::Exact
+    }
+    fn steps(&self) -> core::num::NonZeroU32 {
+        core::num::NonZeroU32::MIN
+    }
+    fn stopping(&self) -> bool {
+        false
+    }
+    fn resumed(&self, _: &ProbeEvent) -> bool {
+        false
+    }
+    fn md_activity(&mut self) -> Option<&mut [crate::MasterActivity; 2]> {
+        Some(&mut self.md)
+    }
+}
+impl Observer for Edge {
+    const ENABLED: bool = true;
+    type Reason = ();
+    fn event(&mut self, _: u8, _: &top_bus::Event) {}
+    fn apply(&mut self, _: u16, _: &top_bus::Apply) {}
+    fn probe(&mut self, event: &ProbeEvent, _: bool) -> top_bus::Flow<()> {
+        match *event {
+            ProbeEvent::Before {
+                master, addr, kind, ..
+            } => {
+                self.masters[usize::from(master)].access = Some(crate::IssuedAccess {
+                    address: addr,
+                    kind,
+                    pending: true,
+                });
+            }
+            ProbeEvent::After {
+                master, addr, kind, ..
+            } => {
+                self.masters[usize::from(master)].access = Some(crate::IssuedAccess {
+                    address: addr,
+                    kind,
+                    pending: false,
+                });
+            }
+            ProbeEvent::Accept {
+                master,
+                kind: top_bus::InputKind::Interrupt,
+                ..
+            } => self.masters[usize::from(master)].interrupt_accepted = true,
+            _ => (),
+        }
+        top_bus::Flow::Continue
+    }
+}
+impl<const LINK: bool, const GRID: bool, const PEER: bool>
+    System<super::S32xProfile<LINK, GRID, PEER>>
+{
+    fn edge_activity(
+        &mut self,
+        from: u64,
+        cut: Time,
+        entry: &mut Slot<super::S32xMachine<LINK, GRID, PEER>>,
+        saved: &mut Slot<super::S32xMachine<LINK, GRID, PEER>>,
+        publication: &mut Publication,
+    ) -> Result<[crate::MasterActivity; 7], top_state::StateError> {
+        self.save(saved)?;
+        if publication.md.is_none() {
+            publication.md = self.machine.sys.m.board.publish_output(
+                &RunOutcome::<()>::Reached(cut),
+                &mut (),
+                publication,
+            );
+        }
+        let mars = self.machine.sys.x.video.capture.take();
+        top_state::load(&mut self.machine, entry)?;
+        let edge = cut.edge - 1;
+        if from < edge {
+            self.machine.begin_provisional();
+            let mut play = crate::Play;
+            let table = Profile::<LINK, GRID, PEER>::table(crate::TableKind::Fast);
+            if PEER {
+                let mut stepped = crate::exec::SingleStep(&mut play);
+                Profile::<LINK, GRID, PEER>::run(
+                    &mut self.machine.sys,
+                    &mut Execution::new(&mut stepped, edge, table),
+                    from,
+                );
+            } else {
+                Profile::<LINK, GRID, PEER>::run(
+                    &mut self.machine.sys,
+                    &mut Execution::new(&mut play, edge, table),
+                    from,
+                );
+            }
+        }
+        let mut activity = Edge::default();
+        self.machine.begin_provisional();
+        Profile::<LINK, GRID, PEER>::run(
+            &mut self.machine.sys,
+            &mut Execution::new(
+                &mut activity,
+                cut.edge,
+                Profile::<LINK, GRID, PEER>::table(crate::TableKind::Exact),
+            ),
+            edge,
+        );
+        for (i, md) in activity.md.into_iter().enumerate() {
+            activity.masters[i].address_registers = md.address_registers;
+            activity.masters[i].exception_vector = md.exception_vector;
+            activity.masters[i].interrupt_accepted |= md.interrupt_accepted;
+        }
+        top_state::load(&mut self.machine, saved)?;
+        self.machine.sys.x.video.capture = mars;
+        Ok(activity.masters)
+    }
+}

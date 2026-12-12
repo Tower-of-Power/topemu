@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use std::{
+    fs,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "top-config-async-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn async_save_never_waits_for_io_and_quit_flushes_the_latest_snapshot() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    let source = "# preserved\nversion = 1\nfuture = 'kept'\n";
+    fs::write(&path, source).unwrap();
+    let mut config = ConfigFile::open(path.clone()).unwrap();
+    config.worker.take().unwrap().close().unwrap();
+    let (entered_tx, entered) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let writes = calls.clone();
+    let (worker, _) = SaveWorker::start_with(path.clone(), move |path, bytes| {
+        if writes.fetch_add(1, Ordering::Relaxed) == 0 {
+            entered_tx.send(()).unwrap();
+            // A broken synchronous save implementation fails instead of hanging.
+            released.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        crate::atomic_replace(path, bytes)
+    })
+    .unwrap();
+    config.worker = Some(worker);
+    config.settings.master_volume = crate::MasterVolume::new(175, false);
+    assert!(config.save_async().unwrap());
+    entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(
+        !config.poll_save().unwrap(),
+        "poll must return while I/O is blocked"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    config.settings.master_volume = crate::MasterVolume::new(195, true);
+    config
+        .settings
+        .options
+        .insert("md_region".into(), "eu".into());
+    assert!(
+        !config.save_async().unwrap(),
+        "only one snapshot may be in flight"
+    );
+    release.send(()).unwrap();
+    config.save().unwrap(); // The same final flush used by desktop shutdown.
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    let read = ConfigFile::open(path.clone()).unwrap();
+    assert_eq!(
+        read.settings.master_volume,
+        crate::MasterVolume::new(195, true)
+    );
+    assert_eq!(read.settings.options["md_region"], "eu");
+    assert!(
+        fs::read_to_string(path)
+            .unwrap()
+            .starts_with("# preserved\n")
+    );
+    assert_eq!(read.settings.extra["future"].as_str(), Some("kept"));
+}
+
+#[test]
+fn async_save_failures_leave_the_snapshot_dirty_and_retryable() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    let mut config = ConfigFile::open(path.clone()).unwrap();
+    config.worker.take().unwrap().close().unwrap();
+    let mut fail = true;
+    let (worker, _) = SaveWorker::start_with(path.clone(), move |path, bytes| {
+        if std::mem::take(&mut fail) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        crate::atomic_replace(path, bytes)
+    })
+    .unwrap();
+    config.worker = Some(worker);
+    config.settings.master_volume = crate::MasterVolume::new(85, false);
+    config.save_async().unwrap();
+    assert_eq!(
+        config.wait_save().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(config.saved.is_none());
+    assert!(config.poll_save().unwrap());
+    config.save().unwrap();
+    assert_eq!(
+        ConfigFile::open(path)
+            .unwrap()
+            .settings
+            .master_volume
+            .percent(),
+        85
+    );
+}
+
+#[test]
+fn async_save_also_writes_game_layers_on_the_io_thread() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    let key = "a".repeat(64);
+    fs::write(
+        &path,
+        format!("version = 1\n[game_options.{key}]\nmd_region = 'us'\n"),
+    )
+    .unwrap();
+    let mut config = ConfigFile::open_desktop(path.clone()).unwrap();
+    config.worker.take().unwrap().close().unwrap();
+    let frame_thread = std::thread::current().id();
+    let writes = Arc::new(AtomicUsize::new(0));
+    let count = writes.clone();
+    let (worker, _) = SaveWorker::start_with(path.clone(), move |path, bytes| {
+        assert_ne!(std::thread::current().id(), frame_thread);
+        count.fetch_add(1, Ordering::Relaxed);
+        crate::atomic_replace(path, bytes)
+    })
+    .unwrap();
+    config.worker = Some(worker);
+    config.settings.master_volume = crate::MasterVolume::new(120, false);
+    config.save_async().unwrap();
+    config.wait_save().unwrap();
+    assert_eq!(writes.load(Ordering::Relaxed), 2);
+    assert!(
+        scratch
+            .0
+            .join("Games")
+            .join(format!("{key}.toml"))
+            .is_file()
+    );
+    assert_eq!(
+        ConfigFile::open_desktop(path)
+            .unwrap()
+            .settings
+            .game_options[&key]["md_region"],
+        "us"
+    );
+}

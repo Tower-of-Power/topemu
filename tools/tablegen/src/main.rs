@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: MPL-2.0
+mod emit;
+mod graph;
+mod group0;
+mod locks;
+mod model;
+mod sh7604;
+mod validate;
+mod z80;
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+use model::{Description, Extract, Result, require};
+
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    serde_json::from_str(&read(path)?).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn previous(path: &Path, update: bool) -> Result<String> {
+    if update && !path.exists() {
+        Ok(String::new())
+    } else {
+        read(path)
+    }
+}
+
+fn write(path: &Path, code: &str) -> Result<()> {
+    fs::write(path, code).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+struct Output {
+    file: PathBuf,
+    generated: String,
+    actions: String,
+    continuations: String,
+    summary: String,
+}
+
+type Signatures = model::Map<std::collections::BTreeSet<String>>;
+
+fn list_actions(actions: &Signatures) {
+    println!("behaviour_rev 1");
+    for (name, conds) in actions {
+        println!(
+            "{name} 1 {}",
+            conds.iter().cloned().collect::<Vec<_>>().join(",")
+        );
+    }
+}
+
+fn generate(
+    root: &Path,
+    cpu: &str,
+    old_actions: &str,
+    old_cont: &str,
+    trusted_actions: Option<&str>,
+    list: bool,
+) -> Result<Option<Output>> {
+    let chip = root.join(format!("crates/top-{cpu}"));
+    let extract_file = root.join(format!("docs/specs/md/{cpu}.extract.json"));
+    let desc_file = chip.join("microprogram.json");
+    let output_file = chip.join("src/tables.rs");
+    let actions = if list {
+        None
+    } else {
+        Some(locks::parse_actions(&read(&chip.join("actions.txt"))?)?)
+    };
+    let behaviour_rev = actions.as_ref().map_or(1, |actions| actions.behaviour.rev);
+    let revs: BTreeMap<_, _> = actions
+        .iter()
+        .flat_map(|actions| &actions.arms)
+        .map(|(name, act)| (name.clone(), act.revision.rev))
+        .collect();
+    let (mut generated, nodes, paths, opcodes, signatures, entries) = if cpu == "z80" {
+        let desc = read_json(&desc_file)?;
+        let extract = read_json(&extract_file)?;
+        let prog = z80::validate(&desc, &extract, &revs, behaviour_rev)?;
+        let (generated, nodes) = z80::source(&prog)?;
+        let entries: Vec<_> = prog
+            .entries
+            .into_iter()
+            .map(|e| (e.id, e.name, e.continuation))
+            .collect();
+        (
+            generated,
+            nodes,
+            prog.paths,
+            prog.decode.len() * prog.decode[0].len(),
+            prog.actions,
+            entries,
+        )
+    } else {
+        let desc: Description = read_json(&desc_file)?;
+        let extract: Extract = read_json(&extract_file)?;
+        let prog = validate::validate(&desc, &extract, &revs, behaviour_rev)?;
+        let (generated, nodes) = emit::source(&prog)?;
+        let entries = prog
+            .entries
+            .into_iter()
+            .map(|e| (e.id, e.name, e.continuation))
+            .collect();
+        (
+            generated,
+            nodes,
+            prog.paths,
+            prog.decode.len(),
+            prog.actions,
+            entries,
+        )
+    };
+
+    let Some(actions) = actions else {
+        list_actions(&signatures);
+        return Ok(None);
+    };
+    let declarations = actions
+        .arms
+        .iter()
+        .map(|(name, act)| (name.clone(), (act.revision.rev, act.conds.clone())))
+        .collect();
+    validate::verify_actions(&signatures, &declarations)?;
+    // The revision already participates in every form digest (ADR-0007 D1).
+    generated.file_revision(behaviour_rev)?;
+    let continuations = locks::continuation_lock(
+        cpu,
+        entries
+            .iter()
+            .map(|(id, name, digest)| (*id, name.as_str(), *digest)),
+        old_cont,
+    )?;
+    generated.behaviour_item(|out| out.push_str(&continuations.dispatch));
+    let continuations = continuations.text;
+    let (generated, generated_behaviour) = generated.finish();
+    let behaviour = locks::behaviour_digest(&chip, &output_file, generated_behaviour)?;
+    let actions = locks::action_lock(
+        cpu,
+        &chip.join("src/actions.rs"),
+        &actions,
+        &behaviour,
+        old_actions,
+        trusted_actions,
+    )?;
+    let summary = format!(
+        "{cpu}: {opcodes} opcodes, {} forms/entries, {nodes} micro-ops, {paths} paths, {} actions",
+        entries.len(),
+        signatures.len()
+    );
+    Ok(Some(Output {
+        file: output_file,
+        generated,
+        actions,
+        continuations,
+        summary,
+    }))
+}
+
+fn run() -> Result<()> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (check, update, trusted) = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] => (false, false, None),
+        ["--check"] => (true, false, None),
+        ["--check", "--base-actions"] => {
+            let mut trusted = String::new();
+            std::io::stdin()
+                .read_to_string(&mut trusted)
+                .map_err(|error| format!("read trusted actions.lock from stdin: {error}"))?;
+            (true, false, Some(trusted))
+        }
+        ["--update-locks"] => (false, true, None),
+        ["--list-actions"] | ["--list-actions", "m68000"] => {
+            generate(&root, "m68000", "", "", None, true)?;
+            return Ok(());
+        }
+        ["--list-actions", "z80"] => {
+            generate(&root, "z80", "", "", None, true)?;
+            return Ok(());
+        }
+        _ => {
+            return Err(
+                "usage: tablegen [--check [--base-actions] | --update-locks | --list-actions [m68000|z80]]".into(),
+            );
+        }
+    };
+
+    let actions_file = root.join("actions.lock");
+    let cont_file = root.join("continuations.lock");
+    let old_actions = previous(&actions_file, update)?;
+    let old_cont = previous(&cont_file, update)?;
+    let (legacy, sh_actions) = sh7604::split(&old_actions);
+    let (m68k_actions, z80_actions) = locks::split_cpu_sections(legacy);
+    let (m68k_cont, z80_cont) = locks::split_cpu_sections(&old_cont);
+    let (base_m68k, base_z80) = trusted.as_deref().map_or((None, None), |lock| {
+        let (m68k, z80) = locks::split_cpu_sections(sh7604::split(lock).0);
+        (Some(m68k), Some(z80))
+    });
+    let outputs = [
+        generate(&root, "m68000", m68k_actions, m68k_cont, base_m68k, false)?
+            .expect("generation mode"),
+        generate(&root, "z80", z80_actions, z80_cont, base_z80, false)?.expect("generation mode"),
+    ];
+    let mut new_actions: String = outputs
+        .iter()
+        .map(|output| output.actions.as_str())
+        .collect();
+    let base = trusted
+        .as_deref()
+        .map(|lock| sh7604::split(lock).1)
+        .filter(|part| !part.is_empty());
+    new_actions += &sh7604::generate(&root, sh_actions, base, check)?;
+    let new_cont: String = outputs
+        .iter()
+        .map(|output| output.continuations.as_str())
+        .collect();
+
+    if update {
+        for (file, content) in [(actions_file, new_actions.as_str()), (cont_file, &new_cont)] {
+            write(&file, content)?;
+        }
+    } else {
+        require(new_actions == old_actions && new_cont == old_cont, || {
+            "check 6: lock drift; review the revision and layout changes before updating locks"
+                .into()
+        })?;
+    }
+    for output in outputs {
+        if check {
+            require(read(&output.file)? == output.generated, || {
+                format!(
+                    "check 7: {} differs from regenerated output",
+                    output.file.display()
+                )
+            })?;
+        } else {
+            write(&output.file, &output.generated)?;
+        }
+        println!("{}", output.summary);
+    }
+    Ok(())
+}
+
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("tablegen: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

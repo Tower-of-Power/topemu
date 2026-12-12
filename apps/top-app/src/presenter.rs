@@ -1,0 +1,1175 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::io;
+
+use top_gfx::{
+    FramePacket, FrameParams, FrameRef, GfxBackend, GfxError, OwnedFrame, PresentFeedback,
+    PresentRequest, ReadTarget, Rect, Rotation, ShaderChain, SourceRef, SurfaceConfig,
+    SurfaceEvent, Vsync,
+};
+use top_runtime::{AudioBand, AudioConfig, Clock, FrameReceiver, Status};
+use top_ui::{
+    Painter, UiFrame,
+    shell::{self, GameVideo, ShellStatus, SpeedBand, SpeedReading},
+};
+
+#[derive(Debug)]
+pub(crate) enum DrawError {
+    Surface(SurfaceEvent),
+    Graphics(GfxError),
+}
+
+impl From<DrawError> for io::Error {
+    fn from(error: DrawError) -> Self {
+        match error {
+            DrawError::Surface(event) => Self::other(format!("presenter surface: {event:?}")),
+            DrawError::Graphics(error) => Self::other(error),
+        }
+    }
+}
+
+use top_runtime::performance::{Callbacks, Hooks, Stage};
+
+#[derive(Clone, Copy)]
+pub(crate) struct ShotMarker {
+    pub point: Option<[f32; 2]>,
+    pub start: bool,
+    pub created: std::time::Instant,
+}
+
+impl ShotMarker {
+    fn primitive(self, clip: Rect, scale: f32) -> top_ui::ClippedPrimitive {
+        let age = self.created.elapsed().as_secs_f32() / 0.3;
+        if self.start {
+            top_ui::gun_start_marker(self.point, clip, scale, age)
+        } else {
+            top_ui::gun_shot_marker(self.point, clip, scale, age)
+        }
+    }
+}
+
+/// Select a half of the composite without copying its rows. The core's
+/// pitch still spans both seats and the renderer reads only the visible width.
+fn gg_view(mut frame: FrameRef<'_>, view: top_ui::shell::GgView) -> FrameRef<'_> {
+    use top_ui::shell::GgView;
+    if view == GgView::SideBySide
+        || [frame.width, frame.height] != [320, 144]
+        || frame.format != top_host_api::PixelFormat::Xrgb8888
+    {
+        return frame;
+    }
+    frame.width /= 2;
+    frame.aspect.numerator /= 2;
+    if view == GgView::BOnly {
+        frame.pixels = &frame.pixels[(frame.width * 4) as usize..];
+    }
+    frame
+}
+
+pub(crate) struct Presenter<B> {
+    pub load_trace: crate::load_trace::Trace,
+    pub defer_load_finish: bool,
+    pub profiling: Option<Callbacks>,
+    pub timing_enabled: bool,
+    pub timing: top_gfx::PresentTiming,
+    pub field_timing: Option<top_runtime::performance::FieldTiming>,
+
+    pub backend: B,
+    pub painter: Painter,
+    pub picture: Option<OwnedFrame>,
+    pub dither_geometry: Option<top_host_api::GunGeometry>,
+    pub dither_system: Option<top_content::Family>,
+    pub dither: top_gfx::dither::Mode,
+    pub mars_view: top_host_api::S32xView,
+    pub gg_view: top_ui::shell::GgView,
+    /// Presentation-only palette preview. Capture paths always redraw `picture`.
+    pub preview: Option<OwnedFrame>,
+    pub external_preview: bool,
+    pub crosshair: Option<([f32; 2], Rect)>,
+    pub shot_marker: Option<(ShotMarker, Rect)>,
+    #[cfg(test)]
+    clean_ui: Option<(Vec<top_ui::ClippedPrimitive>, f32, Option<Rect>)>,
+    size: [u32; 2],
+    pub shader: Option<Box<dyn ShaderChain>>,
+}
+
+impl<B: GfxBackend> Presenter<B> {
+    pub fn new(backend: B) -> Self {
+        top_runtime::thread_priority::interactive();
+        Self {
+            backend,
+            load_trace: crate::load_trace::Trace::default(),
+            defer_load_finish: false,
+            profiling: None,
+            timing_enabled: false,
+            timing: top_gfx::PresentTiming::default(),
+            field_timing: None,
+            painter: Painter::default(),
+            picture: None,
+            dither_geometry: None,
+            dither_system: None,
+            dither: top_gfx::dither::Mode::Off,
+            mars_view: top_host_api::S32xView::default(),
+            gg_view: top_ui::shell::GgView::default(),
+            preview: None,
+            external_preview: false,
+            crosshair: None,
+            shot_marker: None,
+            #[cfg(test)]
+            clean_ui: None,
+            size: [0; 2],
+            shader: None,
+        }
+    }
+
+    pub fn take(&mut self, frames: &mut FrameReceiver) -> (bool, Option<u64>) {
+        let packet = frames.take_for_present();
+        if packet.is_some() {
+            self.field_timing = frames.timing.take();
+        }
+        match packet {
+            Some((FramePacket::Software(frame), ticket)) => {
+                if let Some(previous) = self.picture.replace(frame) {
+                    frames.recycle(previous);
+                }
+                (true, ticket)
+            }
+            Some((_, ticket)) => (false, ticket),
+            None => (false, None),
+        }
+    }
+
+    pub fn game_video(&self) -> Option<GameVideo> {
+        self.picture.as_ref().map(|picture| GameVideo {
+            aspect: gg_view(picture.as_frame(), self.gg_view).aspect,
+            native_height: picture.integer_lines(),
+        })
+    }
+
+    fn dither_settings(&self, source: FrameRef<'_>) -> top_gfx::dither::Dither {
+        let mut settings = top_gfx::dither::Dither::displayed(
+            if self.preview.is_some() || self.external_preview {
+                top_gfx::dither::Mode::Off
+            } else {
+                self.dither
+            },
+            source.width,
+            self.dither_geometry
+                .or_else(|| self.picture.as_ref().and_then(|p| p.gun_geometry)),
+            (self.dither_system == Some(top_content::Family::S32x)).then_some(self.mars_view),
+        );
+        if [source.width, source.height] == [320, 144]
+            && self.gg_view == top_ui::shell::GgView::SideBySide
+        {
+            settings.panes = 2;
+        }
+        settings
+    }
+
+    /// Draw the picture, or `source` in its place, then the UI. The
+    /// desktop's `gl` presenter draws the SDL presenter's picture (Q88).
+    pub fn draw(
+        &mut self,
+        size: [u32; 2],
+        rect: Option<Rect>,
+        ui: UiFrame,
+        vsync: Vsync,
+        clock: Option<&dyn Clock>,
+        source: Option<FrameRef<'_>>,
+    ) -> Result<PresentFeedback, DrawError> {
+        self.backend.set_timing_enabled(self.timing_enabled);
+        let start = self.timing_enabled.then(std::time::Instant::now);
+        let picture = self.profiling.map(|h| h.scope(Stage::Presentation));
+        if size != self.size {
+            let _surface = self.load_trace.step("surface_resize_configure");
+            self.backend
+                .configure_surface(&SurfaceConfig { size })
+                .map_err(DrawError::Graphics)?;
+            self.size = size;
+        }
+        let game_frame = !self.external_preview
+            && self.preview.is_none()
+            && (source.is_some() || self.picture.is_some())
+            && rect.is_some();
+        let begin_span = self
+            .load_trace
+            .step_once(if game_frame && self.defer_load_finish {
+                "interim_video_begin_frame"
+            } else if game_frame {
+                "video_begin_frame"
+            } else {
+                "loading_ui_begin_frame"
+            });
+        let mut frame = self.backend.begin_frame().map_err(DrawError::Surface)?;
+        drop(begin_span);
+        let source = source.or_else(|| {
+            self.preview
+                .as_ref()
+                .or(self.picture.as_ref())
+                .map(OwnedFrame::as_frame)
+        });
+        if let Some((source, dst)) = source.zip(rect) {
+            let _source = self
+                .load_trace
+                .step_once(if game_frame && self.defer_load_finish {
+                    "interim_video_texture_upload_and_draw"
+                } else if game_frame {
+                    "video_texture_upload_and_draw"
+                } else {
+                    "preview_texture_upload_and_draw"
+                });
+            let source = gg_view(source, self.gg_view);
+            let dither = self.dither_settings(source);
+            self.backend
+                .draw_source(
+                    &mut frame,
+                    SourceRef::Software(source),
+                    dst,
+                    self.shader.as_deref_mut(),
+                    &FrameParams {
+                        rotation: Rotation::R0,
+                        dither,
+                    },
+                )
+                .map_err(DrawError::Graphics)?;
+        }
+        drop(picture);
+        #[cfg(test)]
+        {
+            self.clean_ui = (self.crosshair.is_some()
+                || self.shot_marker.is_some()
+                || self.preview.is_some()
+                || self.external_preview)
+                .then(|| (ui.meshes.clone(), ui.pixels_per_point, rect));
+        }
+        let encode = start.map(|t| t.elapsed()).unwrap_or_default();
+        let painter_start = self.timing_enabled.then(std::time::Instant::now);
+        let painter_span = self
+            .load_trace
+            .step_once(if game_frame && self.defer_load_finish {
+                "interim_ui_texture_upload_and_draw"
+            } else if game_frame {
+                "ui_texture_upload_and_draw"
+            } else {
+                "loading_ui_texture_upload_and_draw"
+            });
+        self.paint_ui(&mut frame, ui)?;
+        drop(painter_span);
+        let encode = encode
+            + painter_start
+                .map(|start| start.elapsed())
+                .unwrap_or_default();
+        self.present_frame(frame, vsync, clock, encode, game_frame)
+    }
+
+    fn present_frame(
+        &mut self,
+        frame: top_gfx::FrameCtx,
+        vsync: Vsync,
+        clock: Option<&dyn Clock>,
+        encode: std::time::Duration,
+        game_frame: bool,
+    ) -> Result<PresentFeedback, DrawError> {
+        let end = self.timing_enabled.then(std::time::Instant::now);
+        let submitted_ns = clock.and_then(|clock| clock.now().as_nanos().try_into().ok());
+        let _present = self.profiling.map(|h| {
+            h.scope(if vsync == Vsync::On {
+                Stage::Idle
+            } else {
+                Stage::Presentation
+            })
+        });
+        let present_span = self
+            .load_trace
+            .step_once(if game_frame && self.defer_load_finish {
+                "interim_present_submit_and_wait"
+            } else if game_frame {
+                "present_submit_and_wait"
+            } else {
+                "loading_ui_present"
+            });
+        let mut feedback = self
+            .backend
+            .end_frame(frame, PresentRequest { vsync })
+            .map_err(DrawError::Surface)?;
+        drop(present_span);
+        if game_frame {
+            self.load_trace.presented(self.defer_load_finish);
+        }
+        self.timing = self
+            .backend
+            .present_timing()
+            .unwrap_or(top_gfx::PresentTiming {
+                drawable: None,
+                encode: std::time::Duration::ZERO,
+                submit: end.map(|t| t.elapsed()).unwrap_or_default(),
+            });
+        self.timing.encode += encode;
+        feedback.submitted_ns = submitted_ns;
+        Ok(feedback)
+    }
+
+    fn paint_ui(&mut self, frame: &mut top_gfx::FrameCtx, ui: UiFrame) -> Result<(), DrawError> {
+        self.painter
+            .paint(
+                &mut self.backend,
+                frame,
+                ui.pixels_per_point,
+                ui.textures,
+                &ui.meshes,
+                |message| crate::diagnostic_log::stderr!("top: {message}"),
+            )
+            .map_err(DrawError::Graphics)?;
+        if let Some((point, clip)) = self.crosshair {
+            self.painter
+                .paint(
+                    &mut self.backend,
+                    frame,
+                    ui.pixels_per_point,
+                    top_ui::TexturesDelta::default(),
+                    &[top_ui::gun_crosshair(point, clip, ui.pixels_per_point)],
+                    |message| crate::diagnostic_log::stderr!("top: {message}"),
+                )
+                .map_err(DrawError::Graphics)?;
+        }
+        if let Some((marker, clip)) = self.shot_marker {
+            self.painter
+                .paint(
+                    &mut self.backend,
+                    frame,
+                    ui.pixels_per_point,
+                    top_ui::TexturesDelta::default(),
+                    &[marker.primitive(clip, ui.pixels_per_point)],
+                    |message| crate::diagnostic_log::stderr!("top: {message}"),
+                )
+                .map_err(DrawError::Graphics)?;
+        }
+        Ok(())
+    }
+
+    fn composed_rgb(&mut self) -> io::Result<Vec<u8>> {
+        let [width, height] = self.size;
+        let mut rgba = vec![0; width as usize * height as usize * 4];
+        self.backend
+            .read_back(ReadTarget::Composed, &mut rgba)
+            .map_err(io::Error::other)?;
+        let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
+        for pixel in rgba.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&pixel[..3]);
+        }
+        Ok(rgb)
+    }
+
+    /// Redraw the composed window without the presentation-only gun overlays.
+    /// A GL presenter borrows the SDL presenter's source picture here too.
+    #[cfg(test)]
+    pub fn clean_crosshair(&mut self, source: Option<FrameRef<'_>>) -> io::Result<()> {
+        let Some((meshes, scale, rect)) = &self.clean_ui else {
+            return Ok(());
+        };
+        let mut frame = self
+            .backend
+            .begin_frame()
+            .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        let source = source.or_else(|| self.picture.as_ref().map(OwnedFrame::as_frame));
+        if let Some((source, rect)) = source.zip(*rect) {
+            let dither = self.dither_settings(source);
+            self.backend
+                .draw_source(
+                    &mut frame,
+                    SourceRef::Software(source),
+                    rect,
+                    self.shader.as_deref_mut(),
+                    &FrameParams {
+                        rotation: Rotation::R0,
+                        dither,
+                    },
+                )
+                .map_err(io::Error::other)?;
+        }
+        self.painter
+            .paint(
+                &mut self.backend,
+                &mut frame,
+                *scale,
+                top_ui::TexturesDelta::default(),
+                meshes,
+                |_| {},
+            )
+            .map_err(io::Error::other)?;
+        self.backend
+            .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+            .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        Ok(())
+    }
+
+    /// Encode the latest core picture at its native size, without UI or shaders.
+    pub fn capture_png(&self) -> io::Result<Vec<u8>> {
+        let picture = self
+            .picture
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no core video frame to capture"))?;
+        Self::encode_picture(picture, self.gg_view)
+    }
+
+    pub(crate) fn encode_picture(
+        picture: &OwnedFrame,
+        view: top_ui::shell::GgView,
+    ) -> io::Result<Vec<u8>> {
+        let mut source = gg_view(picture.as_frame(), view);
+        let mut size = [source.width, source.height];
+        if let Some(geometry) = picture.gun_geometry {
+            // MD's mixed dot clocks can require a fine presentation grid.
+            // Sample its active rectangle at the session's native beam size.
+            let [x, y, width, height] = geometry.active;
+            let bytes_per_pixel = match source.format {
+                top_host_api::PixelFormat::Xrgb8888 => 4,
+                _ => 2,
+            };
+            let offset = y as usize * source.pitch as usize + x as usize * bytes_per_pixel;
+            source.pixels = &source.pixels[offset..];
+            source.width = width;
+            source.height = height;
+            size = geometry.beam.map(u32::from);
+        }
+        let mut backend = top_gfx::reference::Reference::default();
+        backend
+            .configure_surface(&SurfaceConfig { size })
+            .map_err(io::Error::other)?;
+        let mut frame = backend
+            .begin_frame()
+            .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        backend
+            .draw_source(
+                &mut frame,
+                SourceRef::Software(source),
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: size[0],
+                    height: size[1],
+                },
+                None,
+                &FrameParams {
+                    rotation: Rotation::R0,
+                    ..FrameParams::default()
+                },
+            )
+            .map_err(io::Error::other)?;
+        backend
+            .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+            .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        let mut rgba = vec![0; size[0] as usize * size[1] as usize * 4];
+        backend
+            .read_back(ReadTarget::Composed, &mut rgba)
+            .map_err(io::Error::other)?;
+        let rgb: Vec<u8> = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| p[..3].iter().copied())
+            .collect();
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, size[0], size[1]);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&rgb)?;
+        writer.finish()?;
+        Ok(bytes)
+    }
+
+    #[cfg(test)]
+    pub fn screenshot_png(&mut self) -> io::Result<Vec<u8>> {
+        let pixels = self.composed_rgb()?;
+        let [width, height] = self.size;
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&pixels)?;
+        writer.finish()?;
+        Ok(bytes)
+    }
+
+    pub fn screenshot(&mut self) -> io::Result<Vec<u8>> {
+        let rgb = self.composed_rgb()?;
+        let [width, height] = self.size;
+        let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
+        ppm.extend_from_slice(&rgb);
+        Ok(ppm)
+    }
+}
+
+#[allow(clippy::cast_precision_loss)] // A display reading rounded to tenths of a second.
+pub(crate) fn shell_status<'a>(
+    status: &Status,
+    audio: AudioConfig,
+    backend: &'a str,
+    fired_hacks: &'a [(&'a str, &'a str)],
+) -> ShellStatus<'a> {
+    let band = if status.speed >= audio.dynamic_threshold {
+        SpeedBand::Full
+    } else {
+        SpeedBand::Slow
+    };
+    ShellStatus {
+        mars_view: None,
+        sms_vdp: false,
+        loose_cartridge: false,
+        no_disc: false,
+        can_link_gg: false,
+        linked_gg: None,
+        cd: None,
+        mdplus: None,
+        recording_seconds: None,
+        speed: (!status.paused).then_some(SpeedReading {
+            ratio: status.speed,
+            band,
+        }),
+        video_backend: Some(backend),
+        video_fallback: false,
+        audio: Some(shell::AudioState {
+            band: match status.audio.band {
+                AudioBand::Dynamic | AudioBand::Muted => shell::AudioBand::Dynamic,
+                AudioBand::PitchChanging => shell::AudioBand::PitchChanging,
+                AudioBand::Recovering => shell::AudioBand::Recovering,
+                AudioBand::SpeedingUp => shell::AudioBand::SpeedingUp,
+            },
+            muted: status.paused || !status.audio.primed || status.audio.band == AudioBand::Muted,
+        }),
+        save_failures: status.save_failures,
+        integrity: status.integrity,
+        events_open: false,
+        audio_enhanced: status.audio_enhanced,
+        rewind_fields: status.rewind_fields,
+        rewind_seconds: status
+            .content_rate
+            .filter(|_| status.rewind_storage.0 > 0 || status.rewind_memory_limited)
+            .map(|rate| {
+                let fields = u32::try_from(status.rewind_fields).unwrap_or(u32::MAX);
+                f64::from(fields) * rate.denominator.get() as f64 / rate.numerator as f64
+            }),
+        rewind_memory_limited: status.rewind_memory_limited,
+        rewinding: status.rewinding,
+        fast_forward: status
+            .fast_forward
+            .map(top_runtime::FastForwardSpeed::multiplier),
+        debugger_armed: status.debugger_armed,
+        fired_hacks,
+        board: None,
+        shader_off: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_band_uses_configured_threshold_without_audio_hysteresis() {
+        let config = AudioConfig {
+            dynamic_threshold: 0.96,
+            ..AudioConfig::default()
+        };
+        for (speed, expected) in [
+            (0.96, SpeedBand::Full),
+            (0.82, SpeedBand::Slow),
+            (0.50, SpeedBand::Slow),
+        ] {
+            let model = shell_status(
+                &Status {
+                    speed,
+                    ..Status::default()
+                },
+                config,
+                "Reference",
+                &[],
+            );
+            assert_eq!(model.speed.unwrap().band, expected);
+            assert!(matches!(
+                model.audio.unwrap().band,
+                shell::AudioBand::Dynamic
+            ));
+        }
+    }
+
+    #[test]
+    fn slow_playback_is_audible_on_the_status_bar() {
+        let config = AudioConfig::default();
+        for speed in [0.80, 0.50] {
+            let status = Status {
+                speed,
+                audio: top_runtime::AudioStatus {
+                    band: AudioBand::PitchChanging,
+                    primed: true,
+                    ..top_runtime::AudioStatus::default()
+                },
+                ..Status::default()
+            };
+            let model = shell_status(&status, config, "Reference", &[]);
+            assert_eq!(model.speed.unwrap().band, SpeedBand::Slow);
+            let audio = model.audio.unwrap();
+            assert_eq!(audio.band, shell::AudioBand::PitchChanging);
+            assert!(!audio.muted);
+        }
+    }
+}
+
+#[cfg(test)]
+mod gun_overlay_tests {
+    use super::*;
+    use std::num::NonZeroU64;
+    use top_gfx::reference::Reference;
+
+    #[test]
+    fn crosshair_is_presented_but_clean_capture_matches_the_picture() {
+        let mut presenter = Presenter::new(Reference::default());
+        let pixels = vec![0x44; 64 * 64 * 4];
+        presenter.picture = Some(
+            FrameRef {
+                pixels: &pixels,
+                width: 64,
+                height: 64,
+                pitch: 256,
+                format: top_host_api::PixelFormat::Xrgb8888,
+                aspect: top_host_api::Ratio {
+                    numerator: 1,
+                    denominator: NonZeroU64::MIN,
+                },
+                field: None,
+            }
+            .into(),
+        );
+        let mut bridge = top_ui::UiBridge::default();
+        let input = top_ui::UiInput {
+            size: [64, 64],
+            scale: 1.,
+            time: 0.,
+            focused: true,
+        };
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        };
+        for _ in 0..2 {
+            let frame = bridge.run(input, [], |ui| {
+                ui.label("Test");
+            });
+            presenter
+                .draw([64, 64], Some(rect), frame, Vsync::Off, None, None)
+                .unwrap();
+        }
+        let baseline = presenter.screenshot_png().unwrap();
+        for (point, start) in [
+            (Some([40., 40.]), false),
+            (None, false),
+            (Some([40., 40.]), true),
+            (None, true),
+        ] {
+            // Marker alone must use clean capture even with crosshair off.
+            presenter.shot_marker = Some((
+                ShotMarker {
+                    point,
+                    start,
+                    created: std::time::Instant::now(),
+                },
+                rect,
+            ));
+            let frame = bridge.run(input, [], |ui| {
+                ui.label("Test");
+            });
+            presenter
+                .draw([64, 64], Some(rect), frame, Vsync::Off, None, None)
+                .unwrap();
+            assert_ne!(presenter.screenshot_png().unwrap(), baseline);
+            presenter.clean_crosshair(None).unwrap();
+            assert_eq!(presenter.screenshot_png().unwrap(), baseline);
+        }
+        presenter.shot_marker = None;
+        presenter.crosshair = Some(([40., 40.], rect));
+        let frame = bridge.run(input, [], |ui| {
+            ui.label("Test");
+        });
+        presenter
+            .draw([64, 64], Some(rect), frame, Vsync::Off, None, None)
+            .unwrap();
+        assert_ne!(presenter.screenshot_png().unwrap(), baseline);
+        presenter.clean_crosshair(None).unwrap();
+        assert_eq!(presenter.screenshot_png().unwrap(), baseline);
+        assert_eq!(
+            presenter.picture.as_ref().unwrap().as_frame().pixels,
+            &pixels
+        );
+    }
+}
+
+#[cfg(test)]
+mod palette_preview_tests {
+    use super::*;
+    use top_gfx::reference::Reference;
+    #[test]
+    fn screenshots_redraw_the_core_frame_for_local_and_borrowed_previews() {
+        for borrowed in [false, true] {
+            let mut presenter = Presenter::new(Reference::default());
+            let bytes = 0x0011_2244_u32.to_ne_bytes();
+            let core = FrameRef {
+                pixels: &bytes,
+                width: 1,
+                height: 1,
+                pitch: 4,
+                format: top_host_api::PixelFormat::Xrgb8888,
+                aspect: top_host_api::Ratio {
+                    numerator: 1,
+                    denominator: std::num::NonZeroU64::MIN,
+                },
+                field: None,
+            };
+            presenter.picture = Some(core.into());
+            let mut bridge = top_ui::UiBridge::default();
+            let input = top_ui::UiInput {
+                size: [64, 64],
+                scale: 1.,
+                time: 0.,
+                focused: true,
+            };
+            let rect = Some(Rect {
+                x: 0,
+                y: 0,
+                width: 64,
+                height: 64,
+            });
+            let ui = bridge.run(input, [], |_| {});
+            presenter
+                .draw(input.size, rect, ui, Vsync::Off, None, None)
+                .unwrap();
+            let baseline = presenter.screenshot_png().unwrap();
+            let preview_bytes = 0x00ff_8844_u32.to_ne_bytes();
+            let preview = FrameRef {
+                pixels: &preview_bytes,
+                ..core
+            };
+            if borrowed {
+                presenter.external_preview = true;
+            } else {
+                presenter.preview = Some(preview.into());
+            }
+            let ui = bridge.run(input, [], |_| {});
+            presenter
+                .draw(
+                    input.size,
+                    rect,
+                    ui,
+                    Vsync::Off,
+                    None,
+                    borrowed.then_some(preview),
+                )
+                .unwrap();
+            assert_ne!(presenter.screenshot_png().unwrap(), baseline);
+            presenter.clean_crosshair(borrowed.then_some(core)).unwrap();
+            assert_eq!(presenter.screenshot_png().unwrap(), baseline);
+            assert_eq!(
+                presenter.picture.as_ref().unwrap().as_frame().pixels,
+                &bytes
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod native_capture_tests {
+    use super::*;
+    use std::{io::Cursor, num::NonZeroU64};
+    use top_gfx::reference::Reference;
+    use top_host_api::{PixelFormat, Ratio};
+
+    #[test]
+    fn capture_resolves_md_fine_grid_to_native_beam_and_ignores_preview() {
+        let mut presenter = Presenter::new(Reference::default());
+        let pixels: Vec<u8> = (0..3)
+            .flat_map(|y| {
+                (0..1288).flat_map(move |x| {
+                    let word: u32 = if y == 1 && (4..1284).contains(&x) {
+                        0x00ff_0000
+                    } else {
+                        0x0000_00ff
+                    };
+                    word.to_ne_bytes()
+                })
+            })
+            .collect();
+        let mut picture: OwnedFrame = FrameRef {
+            pixels: &pixels,
+            width: 1288,
+            height: 3,
+            pitch: 1288 * 4,
+            format: PixelFormat::Xrgb8888,
+            aspect: Ratio {
+                numerator: 4,
+                denominator: NonZeroU64::new(3).unwrap(),
+            },
+            field: None,
+        }
+        .into();
+        presenter.preview = Some(picture.as_frame().into());
+        picture.gun_geometry = Some(top_host_api::GunGeometry {
+            source: [1288, 3],
+            active: [4, 1, 1280, 1],
+            beam: [320, 1],
+        });
+        presenter.picture = Some(picture);
+        let bytes = presenter.capture_png().unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut decoded).unwrap();
+        assert_eq!((info.width, info.height), (320, 1));
+        assert!(decoded.as_chunks::<3>().0.iter().all(|p| *p == [255, 0, 0]));
+    }
+
+    #[test]
+    fn capture_preserves_native_pixels_and_pitch_without_presentation() {
+        let mut presenter = Presenter::new(Reference::default());
+        assert!(presenter.capture_png().is_err());
+        for (format, words) in [
+            (
+                PixelFormat::Xrgb8888,
+                vec![
+                    0x00ff_0000_u32.to_ne_bytes().to_vec(),
+                    0x0000_ff00_u32.to_ne_bytes().to_vec(),
+                ],
+            ),
+            (
+                PixelFormat::Rgb565,
+                vec![
+                    0xf800_u16.to_ne_bytes().to_vec(),
+                    0x07e0_u16.to_ne_bytes().to_vec(),
+                ],
+            ),
+            (
+                PixelFormat::Rgb1555,
+                vec![
+                    0x7c00_u16.to_ne_bytes().to_vec(),
+                    0x03e0_u16.to_ne_bytes().to_vec(),
+                ],
+            ),
+        ] {
+            let pitch = words[0].len() + 4;
+            let mut pixels = Vec::new();
+            for word in words {
+                pixels.extend(word);
+                pixels.extend([0xff; 4]); // Padding must not become pixels.
+            }
+            presenter.picture = Some(
+                FrameRef {
+                    pixels: &pixels,
+                    width: 1,
+                    height: 2,
+                    pitch: u32::try_from(pitch).unwrap(),
+                    format,
+                    aspect: Ratio {
+                        numerator: 4,
+                        denominator: NonZeroU64::new(3).unwrap(),
+                    },
+                    field: None,
+                }
+                .into(),
+            );
+            let bytes = presenter.capture_png().unwrap();
+            let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+            let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut decoded).unwrap();
+            assert_eq!((info.width, info.height), (1, 2));
+            assert_eq!(&decoded[..info.buffer_size()], &[255, 0, 0, 0, 255, 0]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod load_trace_tests {
+    use super::*;
+    #[test]
+    fn trace_finishes_only_after_a_game_frame_is_successfully_presented() {
+        let trace = crate::load_trace::Trace::for_test();
+        let mut presenter = Presenter::new(top_gfx::reference::Reference::default());
+        presenter.load_trace = trace.clone();
+        let mut bridge = top_ui::UiBridge::default();
+        let input = top_ui::UiInput {
+            size: [32, 32],
+            scale: 1.,
+            time: 0.,
+            focused: true,
+        };
+        let ui = bridge.run(input, [], |_| {});
+        presenter
+            .draw([32, 32], None, ui, Vsync::Off, None, None)
+            .unwrap();
+        assert!(trace.step("still_waiting_after_ui_only_present").is_some());
+        let pixels = [0; 16];
+        let source = FrameRef {
+            pixels: &pixels,
+            width: 2,
+            height: 2,
+            pitch: 8,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator: 1,
+                denominator: std::num::NonZeroU64::MIN,
+            },
+            field: None,
+        };
+        let rect = Some(Rect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+        });
+        presenter.preview = Some(source.into());
+        let ui = bridge.run(input, [], |_| {});
+        presenter
+            .draw([32, 32], rect, ui, Vsync::Off, None, None)
+            .unwrap();
+        assert!(trace.step("still_waiting_after_preview").is_some());
+        presenter.preview = None;
+        let ui = bridge.run(input, [], |_| {});
+        assert!(
+            presenter
+                .draw([0, 0], rect, ui, Vsync::Off, None, Some(source))
+                .is_err()
+        );
+        assert!(trace.step("still_waiting_after_failed_present").is_some());
+        presenter.defer_load_finish = true;
+        let ui = bridge.run(input, [], |_| {});
+        presenter
+            .draw([32, 32], rect, ui, Vsync::Off, None, Some(source))
+            .unwrap();
+        assert!(trace.step("waiting_for_shader_adoption").is_some());
+        presenter.defer_load_finish = false;
+        let ui = bridge.run(input, [], |_| {});
+        presenter
+            .draw([32, 32], rect, ui, Vsync::Off, None, Some(source))
+            .unwrap();
+        assert!(trace.step("no_later_frame_work").is_none());
+    }
+}
+
+#[cfg(test)]
+mod dither_tests {
+    use super::*;
+    use top_gfx::dither::{Dither, Filter, Mode};
+    use top_gfx::reference::Reference;
+
+    fn pattern_color(x: u32, y: u32) -> u32 {
+        let white = if y < 64 {
+            x.is_multiple_of(2)
+        } else if y < 128 {
+            (x + y).is_multiple_of(2)
+        } else {
+            x >= 160 || x == y || x == 30 || y == 170 && (30..130).contains(&x)
+        };
+        if ((152..164).contains(&y) && (40..46).contains(&x))
+            || ((180..192).contains(&y) && (60..68).contains(&x))
+        {
+            if (x + y).is_multiple_of(2) {
+                0x00e0_d040_u32
+            } else {
+                0x0010_4080
+            }
+        } else if (144..200).contains(&y) && (32..80).contains(&x) {
+            0x0044_5566
+        } else if white {
+            0x00e0_d040
+        } else {
+            0x0010_4080
+        }
+    }
+
+    #[test]
+    fn dither_display_changes_while_canonical_capture_stays_identical() {
+        let width = 320;
+        let height = 224;
+        let pixels: Vec<_> = (0..height)
+            .flat_map(|y| (0..width).flat_map(move |x| pattern_color(x, y).to_ne_bytes()))
+            .collect();
+        let source = FrameRef {
+            pixels: &pixels,
+            width,
+            height,
+            pitch: width * 4,
+            format: top_gfx::PixelFormat::Xrgb8888,
+            aspect: top_gfx::Ratio {
+                numerator: 4,
+                denominator: std::num::NonZeroU64::new(3).unwrap(),
+            },
+            field: None,
+        };
+        let mut presenter = Presenter::new(Reference::default());
+        presenter.picture = Some(OwnedFrame::from(source));
+        let capture = presenter.capture_png().unwrap();
+        let dump = std::env::var_os("TOP_DITHER_DUMP").map(std::path::PathBuf::from);
+        if let Some(dir) = &dump {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut screenshots = Vec::new();
+        let mut bridge = top_ui::UiBridge::default();
+        for (name, mode) in [
+            ("off", Mode::Off),
+            ("blend", Mode::Blend),
+            ("smart", Mode::Smart),
+        ] {
+            presenter.dither = mode;
+            presenter
+                .draw(
+                    [width, height],
+                    Some(Rect {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    }),
+                    bridge.run(
+                        top_ui::UiInput {
+                            size: [width, height],
+                            scale: 1.,
+                            time: 0.,
+                            focused: true,
+                        },
+                        [],
+                        |_| {},
+                    ),
+                    Vsync::Off,
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(presenter.capture_png().unwrap(), capture);
+            let screenshot = presenter.screenshot_png().unwrap();
+            if let Some(dir) = &dump {
+                std::fs::write(dir.join(format!("synthetic-{name}.png")), &screenshot).unwrap();
+            }
+            screenshots.push(screenshot);
+        }
+        assert_eq!(screenshots[0], capture);
+        assert_ne!(screenshots[1], capture);
+        assert_ne!(screenshots[2], capture);
+        // The CPU helper does not mutate the source either.
+        let before = pixels.clone();
+        Filter::default()
+            .apply(
+                source,
+                Dither {
+                    mode: Mode::Smart,
+                    panes: 1,
+                    ..top_gfx::dither::Dither::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(pixels, before);
+    }
+}
+
+#[cfg(test)]
+mod dither_view_switch_tests {
+    use super::*;
+    use top_gfx::{
+        dither::{Dither, Filter, Mode},
+        reference::Reference,
+    };
+    use top_host_api::{GunGeometry, PixelFormat, Ratio, S32xView};
+
+    #[test]
+    fn switching_to_three_panes_keeps_the_old_frame_drawable() {
+        let geometry = GunGeometry {
+            source: [12, 8],
+            active: [0, 0, 12, 8],
+            beam: [12, 8],
+        };
+        let mut bridge = top_ui::UiBridge::default();
+        for mode in [Mode::Blend, Mode::Smart] {
+            for previous in [S32xView::Composite, S32xView::SideBySide] {
+                let mut presenter = Presenter::new(Reference::default());
+                presenter.dither_system = Some(top_content::Family::S32x);
+                presenter.dither = mode;
+                for panes in [u32::try_from(previous.panes()).unwrap(), 3] {
+                    let width = 12 * panes;
+                    let pixels: Vec<_> = (0..8)
+                        .flat_map(|y| {
+                            (0..width).flat_map(move |x| {
+                                (if (x + y) % 2 == 0 {
+                                    0x0020_3080_u32
+                                } else {
+                                    0x00a0_e020
+                                })
+                                .to_ne_bytes()
+                            })
+                        })
+                        .collect();
+                    let source = FrameRef {
+                        pixels: &pixels,
+                        width,
+                        height: 8,
+                        pitch: width * 4,
+                        format: PixelFormat::Xrgb8888,
+                        aspect: Ratio {
+                            numerator: 4,
+                            denominator: std::num::NonZeroU64::new(3).unwrap(),
+                        },
+                        field: None,
+                    };
+                    let mut picture = OwnedFrame::from(source);
+                    picture.gun_geometry = Some(geometry);
+                    presenter.picture = Some(picture);
+                    presenter.mars_view = S32xView::SideBySideComposite; // Requested before its frame arrives.
+                    let settings = presenter.dither_settings(source);
+                    assert_eq!(settings.panes, panes);
+                    let mut filter = Filter::default();
+                    let expected = filter
+                        .apply(source, settings.for_cpu(source.width, source.height))
+                        .unwrap();
+                    presenter
+                        .draw(
+                            [width, 8],
+                            Some(Rect {
+                                x: 0,
+                                y: 0,
+                                width,
+                                height: 8,
+                            }),
+                            bridge.run(
+                                top_ui::UiInput {
+                                    size: [width, 8],
+                                    scale: 1.,
+                                    time: 0.,
+                                    focused: true,
+                                },
+                                [],
+                                |_| {},
+                            ),
+                            Vsync::Off,
+                            None,
+                            None,
+                        )
+                        .unwrap();
+                    let expected_rgb: Vec<_> = expected
+                        .pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|p| {
+                            let [b, g, r, _] = u32::from_ne_bytes(*p).to_le_bytes();
+                            [r, g, b]
+                        })
+                        .collect();
+                    assert_eq!(presenter.composed_rgb().unwrap(), expected_rgb);
+                }
+                presenter.dither_geometry = Some(GunGeometry {
+                    source: [7, 8],
+                    ..geometry
+                });
+                let source = presenter.picture.as_ref().unwrap().as_frame();
+                assert_eq!(presenter.dither_settings(source), Dither::default());
+            }
+        }
+    }
+}

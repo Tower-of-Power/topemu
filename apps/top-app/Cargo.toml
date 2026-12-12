@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-app"
+version.workspace = true
+build = "../../build.rs"
+edition.workspace = true
+license.workspace = true
+rust-version = "1.95"
+
+[[bin]]
+name = "top"
+path = "src/main.rs"
+
+[dependencies]
+top-content = { path = "../../crates/top-content" }
+# Blocking HTTPS on the database worker avoids an async runtime in the desktop app.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha1 = { version = "0.10", default-features = false }
+md-5 = { version = "0.10", default-features = false }
+crc32fast = "1"
+png = "0.18"
+tempfile = "3"
+getrandom = "0.4"
+encoding_rs = "0.8"
+toml = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.10", default-features = false }
+unicode-normalization = "0.1"
+top-gfx = { path = "../../crates/top-gfx" }
+top-gfx-sdl = { path = "../../crates/top-gfx-sdl" }
+top-host-api = { path = "../../crates/top-host-api" }
+top-platform-sdl = { path = "../../crates/top-platform-sdl" }
+top-runtime = { path = "../../crates/top-runtime", features = ["meganet-gateway"] }
+top-session = { path = "../../crates/top-session" }
+top-ui = { path = "../../crates/top-ui" }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+top-gfx-gl = { path = "../../crates/top-gfx-gl" }
+
+[dev-dependencies]
+top-core = { path = "../../crates/top-core" }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
+zip = { version = "=9.9.0", default-features = false }
+
+[lints]
+workspace = true

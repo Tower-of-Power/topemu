@@ -1,0 +1,1174 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native Neo Geo CD composition (ADR-0016).
+mod audio;
+mod board;
+mod bus;
+mod debugger;
+mod decoder;
+mod dma;
+mod drive;
+mod firmware;
+mod irq;
+mod options;
+mod protection_catalogue;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    Composition, Exec, Execution, Frame, MediaFault, Resource, ResourceTable, Rewind, RunFault,
+    RunOutcome, SubmitError, System, TableKind,
+    profile::{Hooks, Stage},
+};
+use alloc::boxed::Box;
+use audio::{Audio, Capture};
+use board::{CARD, Controls, Memory, PCM};
+use core::num::NonZeroU64;
+use sha2::{Digest, Sha256};
+use top_bus::{
+    CycleReq, EdgeRule, Event, Filter, InputKind, Limit, Master, ProbeEvent, Received, Receiver,
+    RecordPhase, Size, Stop, Transaction,
+};
+use top_m68000::{Config, Inputs, M68000};
+use top_state::{MachineIdentity, Slot, StateError, Synced, pod_enum, pod_struct};
+use top_time::{ClockDef, DomainId, Ratio, Time, Timebase};
+use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
+
+use NgcdTimebase as Grid;
+pub use drive::{Disc, DiscAdmissionError};
+pub use firmware::{
+    Board, CARD_LEN, Firmware, FirmwareIdentity, FirmwareSize, Profile, Region, SYSTEM_ROM_LEN,
+    ZOOM_ROM_LEN,
+};
+pub use options::{
+    BootRecordOverlayRule, CdSpeed, DECODER_TIMING_REVISION, HARDCORE_PROTECTION_NOTICE,
+    NgcdBootError, NgcdFirmwareClass, NgcdOptions, PROTECTION_HACK, PROTECTION_RULES_VERSION,
+    PositionIndexRule, ProtectionEvidenceUnavailable, ProtectionMode, ProtectionRuleKey,
+    ProtectionRules, ProtectionStatus, ProtectionSubstitution, RecognitionRule, SPEED_ALLOWLIST,
+    SPEED_QUALIFICATION_LABEL, SpeedAllowlistRow, SpeedBudget, classify_firmware,
+    is_speed_available, is_speed_qualified, native_only_reason, qualified_speeds,
+    speed_allowlist_row,
+};
+pub use state::NgcdScalars;
+pub use top_lspc::{Beam, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface, WIDTH as VIDEO_WIDTH};
+
+pub use top_time::NgcdTimebase;
+
+const MAIN: u8 = 0;
+const SOUND: u8 = 1;
+const MAIN_CLOCK: ClockDef = ClockDef {
+    domain: DomainId::Ngcd,
+    period: Grid::M68000,
+    phase: 0,
+    cost: Ratio::IDENTITY,
+};
+const SOUND_CLOCK: ClockDef = ClockDef {
+    period: Grid::Z80,
+    ..MAIN_CLOCK
+};
+const MAIN_CPU: Config = Config {
+    master: MAIN,
+    clock: MAIN_CLOCK,
+};
+const SOUND_CPU: Z80Config = Z80Config {
+    master: SOUND,
+    domain: DomainId::Ngcd,
+    period: Grid::Z80,
+    silicon: Silicon::Nmos,
+    private_ram_halt: false,
+};
+const IPL: Receiver = Receiver {
+    clock: MAIN_CLOCK,
+    filter: Filter::Direct,
+    edge_rule: EdgeRule::Into(7),
+};
+const HOST_CAPACITY: usize = 32;
+const BEHAVIOUR_EPOCH: u32 = 11;
+const VRAM_HYPOTHESIS: top_bus::HackId = top_bus::HackId::NgcdImmediateVram;
+const PALETTE_HYPOTHESIS: top_bus::HackId = top_bus::HackId::NgcdPaletteByteLane;
+pub const DEFAULT_HYPOTHESES: crate::VideoHacks = video_hypotheses(3).with(dma::HYPOTHESIS, true);
+
+const fn video_hypotheses(bits: u8) -> crate::VideoHacks {
+    crate::VideoHacks::STRICT
+        .with(VRAM_HYPOTHESIS, bits & 1 != 0)
+        .with(PALETTE_HYPOTHESIS, bits & 2 != 0)
+}
+const HYPOTHESIS_SOURCE: top_bus::SourceId = top_bus::SourceId::Master(MAIN);
+
+static TABLE: ResourceTable =
+    ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, b"NGCD board, 68000 then Z80, LSPC1, OPNB1 and CD1")
+    });
+
+/// The static native Neo Geo CD composition.
+pub struct Ngcd;
+
+pub struct NgcdConfig {
+    profile: Profile,
+    discs: Box<[Disc]>,
+    cdz_boot_records: Box<[Option<options::CdzBootRecord>]>,
+    options: NgcdOptions,
+    rules_digest: [u8; 32],
+}
+
+pub struct NgcdMachine {
+    config: NgcdConfig,
+    main: M68000,
+    sound: Z80,
+    memory: Memory,
+    controls: Controls,
+    audio: Audio,
+    audio_sector: Option<(u8, u32, Frame)>,
+    hypotheses: crate::VideoHacks,
+    host: [Option<HostChange>; HOST_CAPACITY],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Input {
+    Reset,
+    TrayOpen(bool),
+    Eject,
+    Insert(u8),
+    /// Bits 0–7 are Up, Down, Left, Right, A, B, C, D (one means pressed).
+    Pad {
+        port: u8,
+        pressed: u8,
+    },
+    /// Bits 0–3 are P1 Start, P1 Select, P2 Start, P2 Select.
+    StartSelect(u8),
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(u8)]
+enum InputSource {
+    #[default]
+    Reset,
+    Tray,
+    Pad1,
+    Pad2,
+    StartSelect,
+    Eject,
+    Insert,
+}
+
+pod_enum!(InputSource: u8 { Reset = 0, Tray = 1, Pad1 = 2, Pad2 = 3, StartSelect = 4, Eject = 5, Insert = 6 });
+
+#[derive(Clone, Copy, Default)]
+struct HostChange {
+    at: u64,
+    source: InputSource,
+    data: u8,
+}
+
+pod_struct!(HostChange { 1 => at: u64, 2 => source: InputSource, 3 => data: u8 });
+
+impl HostChange {
+    const fn valid(self) -> bool {
+        self.at != u64::MAX
+            && match self.source {
+                InputSource::Reset | InputSource::Eject => self.data == 0,
+                InputSource::Tray => self.data <= 1,
+                InputSource::Pad1 | InputSource::Pad2 | InputSource::Insert => true,
+                InputSource::StartSelect => matches!(self.data, 0..=19 | 32..=35),
+            }
+    }
+}
+
+fn valid_media_queue(
+    mut open: bool,
+    count: usize,
+    events: impl Iterator<Item = HostChange>,
+) -> bool {
+    for event in events {
+        match event.source {
+            InputSource::Tray => open = event.data != 0,
+            InputSource::Eject if !open => return false,
+            InputSource::Insert if !open || usize::from(event.data) >= count => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+// Interval-local only. A restore, replay or new input submission always
+// starts with the deadlines derived from the retained machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Deadlines {
+    board: u64,
+    video: u64,
+    audio: u64,
+}
+
+impl Deadlines {
+    fn next(self) -> u64 {
+        self.board.min(self.video).min(self.audio)
+    }
+}
+
+const fn batched<X: Exec>() -> bool {
+    !X::OBSERVED && !X::COUNTED && !X::STEPPED
+}
+
+impl Composition for Ngcd {
+    type Machine = NgcdMachine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Ngcd;
+
+    fn table(_kind: TableKind) -> &'static ResourceTable {
+        &TABLE
+    }
+
+    fn scalar_seed(m: &NgcdMachine) -> NgcdScalars {
+        m.scalars()
+    }
+
+    fn device_can_stop(m: &NgcdMachine) -> bool {
+        !m.hypotheses.used(dma::HYPOTHESIS)
+            || !m.hypotheses.used(VRAM_HYPOTHESIS)
+            || !m.hypotheses.used(PALETTE_HYPOTHESIS)
+            || !m.config.discs.is_empty()
+    }
+
+    fn device_stop_source() -> top_bus::SourceId {
+        HYPOTHESIS_SOURCE
+    }
+
+    fn run<X: Exec>(m: &mut NgcdMachine, exec: &mut Execution<'_, X>, from: u64) {
+        Self::run_interval(m, exec, from, Time::ngcd(exec.target))
+            .expect("fallible NGCD runs use the interval entry point");
+    }
+
+    fn run_interval<X: Exec>(
+        m: &mut NgcdMachine,
+        exec: &mut Execution<'_, X>,
+        mut from: u64,
+        _target: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        let mut deadlines = m.deadlines(from);
+        while from < exec.target {
+            debug_assert_eq!(deadlines, m.deadlines(from));
+            let at = m.next_with(deadlines);
+            exec.check_frontier(at);
+            if at >= exec.target {
+                break;
+            }
+            exec.verify_cut(at);
+            m.step_devices(exec, at, &mut deadlines, |_, _| {})
+                .map_err(|fault| (Time::ngcd(at), RunFault::Media(fault)))?;
+            if exec.device_stop.is_some() {
+                break;
+            }
+            from = at + 1;
+        }
+        // A provisional debugger pass may have executed the stop tick;
+        // its replay will integrate only to the retained exclusive cut.
+        let cut = exec.stop_at.min(exec.target);
+        if exec.device_stop.is_none() && m.audio.mixer.at() <= cut {
+            let _scope = exec.exec.hooks().scope(Stage::NgcdMix);
+            m.audio.mixer.advance(cut);
+        }
+        Ok(())
+    }
+}
+
+impl NgcdMachine {
+    fn next(&self, from: u64) -> u64 {
+        self.next_with(self.deadlines(from))
+    }
+
+    fn next_with(&self, deadlines: Deadlines) -> u64 {
+        self.next_main()
+            .min(self.next_sound())
+            .min(self.next_event(deadlines))
+    }
+
+    fn next_event(&self, deadlines: Deadlines) -> u64 {
+        // Grants can change on either CPU entry. Always read them live.
+        let [main, sound] = &self.controls.records;
+        deadlines
+            .next()
+            .min(main.pending_effect().unwrap_or(u64::MAX))
+            .min(sound.pending_effect().unwrap_or(u64::MAX))
+    }
+
+    fn deadlines(&self, from: u64) -> Deadlines {
+        let c = &self.controls;
+        let board = c
+            .dma
+            .release
+            .unwrap_or(u64::MAX)
+            .min(self.next_audio_pair(from))
+            .min(c.next_comm)
+            .min(c.next_data)
+            .min(c.watchdog.unwrap_or(u64::MAX))
+            .min(self.host[0].map_or(u64::MAX, |event| event.at));
+        Deadlines {
+            board,
+            video: self.memory.video.next(from),
+            audio: self.audio.next(),
+        }
+    }
+
+    fn next_main(&self) -> u64 {
+        let c = &self.controls;
+        if c.records[0].phase() == RecordPhase::Posted {
+            c.dma.release.expect("parked 68000 has a DMA hold")
+        } else {
+            next_cpu(self.main.now(), &c.records[0])
+        }
+    }
+
+    fn next_sound(&self) -> u64 {
+        if !self.controls.sound.released
+            || self.controls.sound_requested() && self.sound.can_suspend_execution()
+        {
+            u64::MAX
+        } else {
+            next_cpu(self.sound.now(), &self.controls.records[1])
+        }
+    }
+
+    #[cfg(test)]
+    fn step_with<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        devices: impl FnOnce(&mut Controls, &Memory),
+    ) {
+        self.step_devices(exec, at, &mut self.deadlines(at), devices)
+            .unwrap();
+    }
+
+    fn sound_inputs(&self, at: u64) -> Z80Inputs {
+        Z80Inputs {
+            busreq: Received {
+                level: u8::from(self.controls.sound_requested()),
+                ..Received::default()
+            },
+            nmi: self.controls.sound.nmi(at),
+            int: Received {
+                level: u8::from(self.audio.chip.irq()),
+                ..Received::default()
+            },
+            ..Z80Inputs::default()
+        }
+    }
+
+    fn step_devices<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        deadlines: &mut Deadlines,
+        devices: impl FnOnce(&mut Controls, &Memory),
+    ) -> Result<(), MediaFault> {
+        let main_inputs = Inputs {
+            ipl: self.controls.ipl.sample(&Grid, &IPL, at),
+            ..Inputs::default()
+        };
+        let sound_inputs = self.sound_inputs(at);
+        let was_held = sound_inputs.busreq.level != 0;
+
+        let board_due = !batched::<X>() || at == deadlines.board;
+        if board_due {
+            self.apply_host(exec, at);
+            if self.controls.watchdog == Some(at) {
+                self.reset(exec, at);
+            }
+        }
+        let c = &mut self.controls;
+        let hooks = exec.exec.hooks();
+        if !batched::<X>() || at == deadlines.video {
+            self.memory.video_events(at, &mut c.irq, hooks);
+        }
+        devices(c, &self.memory);
+        if board_due {
+            self.service_drive(exec, at)?;
+            self.service_cdda(exec, at)?;
+        }
+        if board_due || at == deadlines.audio {
+            self.audio.service(at, self.memory.ram[PCM].bytes(), hooks);
+        }
+        if board_due {
+            self.release_dma_bus(at);
+        }
+        let data_before_strobe = self.controls.next_data;
+        let main = self.effect(exec, MAIN, at);
+        if exec.device_stop.is_some() {
+            return Ok(());
+        }
+        if let Some(req) = main
+            && let Some(packet) = self.drive_strobe(exec, req, at)?
+        {
+            if X::OBSERVED {
+                exec.event(MAIN, &Event::NgcdResponse { at, packet });
+            }
+            // A shorter period can already be due when the command commits.
+            self.service_drive(exec, at)?;
+        }
+        let sound_reset = main.is_some_and(sound_reset_strobe);
+        let mut sound_write = false;
+        if sound_reset {
+            self.reset_sound(exec, at);
+        } else {
+            sound_write = self
+                .effect(exec, SOUND, at)
+                .is_some_and(|req| req.kind.is_write());
+            if was_held && !self.controls.sound_requested() && self.sound.can_suspend_execution() {
+                self.sound
+                    .resume_suspended(Grid.align_up(&SOUND_CLOCK, Time::ngcd(at)));
+            }
+        }
+
+        let c = &mut self.controls;
+        let level = c.irq.level();
+        if level != c.ipl.level {
+            c.ipl.drive(&Grid, &IPL, level, Time::ngcd(at));
+        }
+        // Host/reset, drive and DMA events, board writes and a polling
+        // STAT3 read can change deadlines. Otherwise only refresh the device that
+        // ran. Z80 port writes can move the sound chip deadline. Writes
+        // to the mailbox and NMI-enable latch leave all deadlines intact.
+        if board_due
+            || main.is_some_and(|req| req.kind.is_write() || c.next_data != data_before_strobe)
+        {
+            *deadlines = self.deadlines(at + 1);
+        } else {
+            if at == deadlines.video {
+                deadlines.video = self.memory.video.next(at + 1);
+            }
+            if at == deadlines.audio || sound_write {
+                deadlines.audio = self.audio.next();
+            }
+        }
+        self.run_cpus(exec, at, *deadlines, main_inputs, sound_inputs, sound_reset);
+        Ok(())
+    }
+
+    fn run_cpus<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        deadlines: Deadlines,
+        main_inputs: Inputs,
+        sound_inputs: Z80Inputs,
+        sound_reset: bool,
+    ) {
+        // Preserve the single-edge schedule for observation and replay. In
+        // Play the CPUs have independent buses. Neither can affect the other
+        // until a strobe, and only the 68000 can reset or hold its peer.
+        // On a line transition only this tick sees the old input image.
+        let until = if batched::<X>() {
+            // A Z80 strobe cannot change the 68000's pins or private RAM.
+            // The main port yields before any shared access takes effect.
+            // Thus its next phase then bounds all Z80 work, including
+            // pending RAM cycles carried over from a previous interval.
+            deadlines.next().min(exec.target)
+        } else {
+            at + 1
+        };
+        let main_until = if main_inputs.ipl.level == self.controls.ipl.level {
+            until
+        } else {
+            at + 1
+        };
+        self.run_main(exec, at, main_inputs, main_until);
+        if !sound_reset {
+            let sound_until = if sound_inputs.busreq.level != 0
+                || self.controls.sound_requested()
+                || sound_inputs.nmi != self.controls.sound.nmi(at + 1)
+                || sound_inputs.int.level != u8::from(self.audio.chip.irq())
+            {
+                at + 1
+            } else {
+                // A fresh grant, or an earlier return by the main CPU,
+                // may have shortened the interval.
+                until.min(self.next_main())
+            };
+            self.run_sound(exec, at, sound_inputs, sound_until);
+        }
+    }
+
+    fn release_dma_bus(&mut self, at: u64) {
+        let dma = &mut self.controls.dma;
+        if dma.release == Some(at) {
+            dma.release = None;
+            let record = &mut self.controls.records[0];
+            if record.phase() == RecordPhase::Posted {
+                // The blocked request has spent no bus time. Reissue it
+                // at the release edge, without replaying the CPU's setup.
+                *record = Transaction::default();
+                let mut clocks = (at - self.main.now()) / u64::from(Grid::M68000.get());
+                while clocks != 0 {
+                    let chunk = u32::try_from(clocks).unwrap_or(u32::MAX);
+                    self.main.delay_execution(chunk);
+                    clocks -= u64::from(chunk);
+                }
+            }
+        }
+    }
+
+    fn apply_host<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        let count = self
+            .host
+            .iter()
+            .take_while(|entry| entry.is_some_and(|event| event.at == at))
+            .count();
+        for index in 0..count {
+            let event = self.host[index].take().expect("due host event");
+            match event.source {
+                InputSource::Reset => self.reset(exec, at),
+                InputSource::Tray => {
+                    let open = event.data != 0;
+                    if self.controls.open != open {
+                        self.change_lid(open, at);
+                    }
+                }
+                InputSource::Eject => {
+                    self.controls.drive.inserted = None;
+                    self.controls.drive.recognition_probed = false;
+                }
+                InputSource::Insert => {
+                    self.controls.drive.inserted = Some(event.data);
+                    self.controls.drive.recognition_probed = false;
+                }
+                InputSource::Pad1 => self.controls.pads[0] = event.data,
+                InputSource::Pad2 => self.controls.pads[1] = event.data,
+                InputSource::StartSelect => {
+                    let (mask, bits) = match event.data {
+                        16..=19 => (3, event.data & 3),
+                        32..=35 => (12, (event.data & 3) << 2),
+                        bits => (15, bits),
+                    };
+                    self.controls.start_select = (self.controls.start_select & !mask) | bits;
+                }
+            }
+            let mut payload = [0; 16];
+            payload[0] = event.data;
+            exec.event(
+                MAIN,
+                &Event::HostInput {
+                    at,
+                    port: event.source as u8,
+                    payload,
+                    order: u8::try_from(index).unwrap(),
+                },
+            );
+        }
+        self.host.rotate_left(count);
+    }
+
+    fn reset<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        self.audio.silence_chip(at);
+        self.audio.set_cdda(at, [0; 2]);
+        self.audio.muted_read = false;
+        let ym_origin = at.div_ceil(Grid::YM).saturating_mul(Grid::YM);
+        self.audio.chip = top_opnb::Opnb::power_on(ym_origin);
+        self.controls.reset(at, self.config.profile.board);
+        self.controls
+            .decoder
+            .reset(&mut self.memory.ram[board::DECODER_RAM]);
+        self.audio_sector = None;
+        self.memory.video.reset(at);
+        self.main = M68000::power_on(
+            MAIN_CPU,
+            crate::md::initial_main(),
+            Grid.align_up(&MAIN_CLOCK, Time::ngcd(at)),
+        );
+        self.sound = Z80::new(
+            SOUND_CPU,
+            top_z80::Registers::power_on(),
+            Grid.align_up(&SOUND_CLOCK, Time::ngcd(at)),
+        );
+        exec.boundaries[..4].fill(None);
+        exec.irq_at[..2].fill(None);
+        exec.probe(&ProbeEvent::Accept {
+            master: MAIN,
+            kind: InputKind::Reset,
+            at,
+        });
+    }
+
+    fn reset_sound<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        self.audio.silence_chip(at);
+        self.audio.chip.reset_sound();
+        self.controls.records[1] = top_bus::Transaction::default();
+        self.sound = Z80::new(
+            SOUND_CPU,
+            top_z80::Registers::power_on(),
+            Grid.align_after(&SOUND_CLOCK, Time::ngcd(at)),
+        );
+        exec.boundaries[2..4].fill(None);
+        exec.irq_at[1] = None;
+        exec.probe(&ProbeEvent::Accept {
+            master: SOUND,
+            kind: InputKind::Reset,
+            at,
+        });
+    }
+
+    fn run_main<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        inputs: Inputs,
+        until: u64,
+    ) {
+        let steps = if until == at + 1 { 1 } else { exec.steps() };
+        while at < exec.target && (at..until).contains(&self.next_main()) {
+            // A later first phase may reuse the input image only while it is stable.
+            debug_assert!(
+                self.main.now() == at
+                    || inputs.ipl == self.controls.ipl.sample(&Grid, &IPL, self.main.now())
+            );
+            let _scope = exec.exec.hooks().scope(Stage::M68000);
+            let mut bus = bus::Port::new(exec, until, MAIN, &mut self.controls, &mut self.memory);
+            let stop = self.main.run(&mut bus, &inputs, Limit { until, steps });
+            if stop == Stop::Dormant {
+                self.main
+                    .skip_to(later(self.main.now(), u64::from(Grid::M68000.get())));
+            }
+            if stop != Stop::Bound || steps != 1 {
+                break;
+            }
+        }
+    }
+
+    fn run_sound<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        inputs: Z80Inputs,
+        until: u64,
+    ) {
+        let steps = if until == at + 1 { 1 } else { exec.steps() };
+        while at < exec.target && (at..until).contains(&self.next_sound()) {
+            debug_assert!(self.sound.now() == at || inputs == self.sound_inputs(self.sound.now()));
+            let _scope = exec.exec.hooks().scope(Stage::Z80);
+            let mut bus = bus::Port::new(exec, until, SOUND, &mut self.controls, &mut self.memory);
+            let stop = self.sound.run(&mut bus, &inputs, Limit { until, steps });
+            if stop == Stop::Dormant && self.sound.now() == at {
+                let t_states = if self.sound.busack() { 1 } else { 4 };
+                self.sound
+                    .skip_to(later(at, t_states * u64::from(Grid::Z80.get())));
+            }
+            if stop != Stop::Bound || steps != 1 {
+                break;
+            }
+        }
+    }
+}
+
+fn next_cpu(now: u64, record: &top_bus::Transaction) -> u64 {
+    if record.phase() == top_bus::RecordPhase::Granted && record.timing().end.is_none() {
+        u64::MAX
+    } else {
+        now
+    }
+}
+
+fn sound_reset_strobe(req: CycleReq) -> bool {
+    req.kind.is_write()
+        && req.addr & 0xf0_0000 == 0xf0_0000
+        && (req.size == Size::Byte && req.addr & 0x1ff == 0x183
+            || req.size == Size::Word && req.addr & 0x1ff == 0x182)
+}
+
+fn later(at: u64, ticks: u64) -> u64 {
+    // MAX is an exclusive terminal bound. An unrepresentable event is never due.
+    at.saturating_add(ticks)
+}
+
+impl System<Ngcd> {
+    /// Construct a board with a closed, empty drive and CPU reset vectors pending.
+    ///
+    /// # Errors
+    /// Reports an invalid internal memory layout.
+    pub fn ngcd_boot(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        Self::ngcd_boot_with_hypotheses(profile, firmware, card, instance, DEFAULT_HYPOTHESES)
+    }
+
+    /// Boot with all three provisional NGCD hypotheses disabled.
+    ///
+    /// # Errors
+    /// Reports an invalid internal memory layout.
+    pub fn ngcd_boot_strict(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        Self::ngcd_boot_with_hypotheses(
+            profile,
+            firmware,
+            card,
+            instance,
+            crate::VideoHacks::STRICT,
+        )
+    }
+
+    /// Boot with independently selected NGCD hypotheses. Other families' flags
+    /// are ignored.
+    ///
+    /// # Errors
+    /// Reports an invalid internal memory layout.
+    pub fn ngcd_boot_with_hypotheses(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+        hypotheses: crate::VideoHacks,
+    ) -> Result<Self, StateError> {
+        Self::boot_ngcd(
+            profile,
+            firmware,
+            card,
+            instance,
+            hypotheses,
+            Box::default(),
+            None,
+            NgcdOptions {
+                protection: if hypotheses.used(PROTECTION_HACK) {
+                    ProtectionMode::Off
+                } else {
+                    ProtectionMode::On
+                },
+                ..NgcdOptions::integrity_default()
+            },
+        )
+    }
+
+    /// Boot with an ordered immutable disc manifest and an optional inserted disc
+    /// using registry-default hypotheses (Native speed, Protection On).
+    ///
+    /// # Errors
+    /// Rejects a manifest of more than 256 discs or an invalid starting index.
+    pub fn ngcd_boot_with_media(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+        discs: Box<[Disc]>,
+        inserted: Option<u8>,
+    ) -> Result<Self, StateError> {
+        Self::boot_ngcd(
+            profile,
+            firmware,
+            card,
+            instance,
+            DEFAULT_HYPOTHESES,
+            discs,
+            inserted,
+            NgcdOptions::integrity_default(),
+        )
+    }
+
+    /// Boot with resolved CD speed and copy-protection options (ADR-0016).
+    /// Rejects any unpaced above-native CD speed not qualified in `SPEED_ALLOWLIST` for
+    /// `(profile.board, firmware.identity().system_sha256)`.
+    ///
+    /// # Errors
+    /// Reports an unqualified speed or an invalid media manifest/layout.
+    pub fn ngcd_boot_with_options(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+        discs: Box<[Disc]>,
+        inserted: Option<u8>,
+        options: NgcdOptions,
+    ) -> Result<Self, NgcdBootError> {
+        if !is_speed_available(
+            profile.board,
+            firmware.identity().system_sha256,
+            options.speed,
+        ) {
+            return Err(NgcdBootError::UnqualifiedSpeed {
+                board: profile.board,
+                speed: options.speed,
+                reason: native_only_reason(profile.board, firmware.identity().system_sha256)
+                    .unwrap_or("requested multiplier is not in the board/BIOS allowlist"),
+            });
+        }
+        let hypotheses =
+            DEFAULT_HYPOTHESES.with(PROTECTION_HACK, options.protection.bypass_enabled());
+        Self::boot_ngcd(
+            profile, firmware, card, instance, hypotheses, discs, inserted, options,
+        )
+        .map_err(NgcdBootError::State)
+    }
+
+    /// Boot an unqualified candidate speed strictly for U-0725 qualification harnesses.
+    ///
+    /// # Errors
+    /// Rejects an invalid media manifest or layout.
+    pub fn ngcd_boot_unqualified_speed_probe(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+        discs: Box<[Disc]>,
+        inserted: Option<u8>,
+        options: NgcdOptions,
+    ) -> Result<Self, StateError> {
+        let hypotheses =
+            DEFAULT_HYPOTHESES.with(PROTECTION_HACK, options.protection.bypass_enabled());
+        Self::boot_ngcd(
+            profile, firmware, card, instance, hypotheses, discs, inserted, options,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn boot_ngcd(
+        profile: Profile,
+        firmware: Firmware,
+        card: Option<&[u8; CARD_LEN]>,
+        instance: NonZeroU64,
+        hypotheses: crate::VideoHacks,
+        discs: Box<[Disc]>,
+        inserted: Option<u8>,
+        options: NgcdOptions,
+    ) -> Result<Self, StateError> {
+        if discs.len() > 256 || inserted.is_some_and(|id| usize::from(id) >= discs.len()) {
+            return Err(StateError::Layout);
+        }
+        let mut controls = Controls::new(0, profile.board);
+        controls.drive.inserted = inserted;
+        let rules_digest = options.rules.digest();
+        let mut digest = Sha256::new();
+        let enabled = [
+            dma::HYPOTHESIS,
+            VRAM_HYPOTHESIS,
+            PALETTE_HYPOTHESIS,
+            PROTECTION_HACK,
+        ]
+        .map(|id| {
+            if id == PROTECTION_HACK {
+                options.protection.bypass_enabled()
+            } else {
+                hypotheses.used(id)
+            }
+        });
+        let hypotheses = video_hypotheses(u8::from(enabled[1]) | (u8::from(enabled[2]) << 1))
+            .with(dma::HYPOTHESIS, enabled[0])
+            .with(PROTECTION_HACK, enabled[3]);
+        digest.update(b"NGCD LSPC1 board, raster and tie policy v2");
+        digest.update([dma::COST_REVISION, DECODER_TIMING_REVISION]);
+        digest.update([options.speed as u8, options.protection as u8]);
+        digest.update(rules_digest);
+        digest.update(top_opnb::Opnb::VERSION.to_le_bytes());
+        digest.update(top_audio::NgcdMixer::VERSION.to_le_bytes());
+        digest.update(enabled.map(u8::from));
+        digest.update([profile.board as u8, profile.region as u8]);
+        digest.update(firmware.identity.system_sha256);
+        digest.update(firmware.identity.zoom_sha256);
+        let cdz_boot_records = discs
+            .iter()
+            .map(|disc| {
+                digest.update(disc.identity());
+                let record = if options.protection.bypass_enabled() {
+                    options.rules.derive_cdz_boot_record(
+                        disc,
+                        profile.board,
+                        firmware.identity.system_sha256,
+                    )
+                } else {
+                    None
+                };
+                digest.update([u8::from(record.is_some())]);
+                if let Some(record) = record {
+                    digest.update(record.lba.to_le_bytes());
+                    digest.update(record.sha256);
+                }
+                record
+            })
+            .collect();
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&digest.finalize()[..16]);
+        let mut machine = Synced::new(
+            NgcdMachine {
+                config: NgcdConfig {
+                    profile,
+                    discs,
+                    cdz_boot_records,
+                    options,
+                    rules_digest,
+                },
+                main: M68000::power_on(MAIN_CPU, crate::md::initial_main(), 0),
+                sound: Z80::new(SOUND_CPU, top_z80::Registers::power_on(), 0),
+                memory: Memory::new(firmware, card),
+                controls,
+                audio: Audio::new(),
+                audio_sector: None,
+                hypotheses,
+                host: [None; HOST_CAPACITY],
+            },
+            instance,
+            &MachineIdentity {
+                fingerprint,
+                behaviour_epoch: BEHAVIOUR_EPOCH,
+                tables: TABLE.fingerprint(),
+                continuations: &crate::md::continuation_identity(),
+                host_event_capacity: u16::try_from(HOST_CAPACITY)
+                    .map_err(|_| StateError::Layout)?,
+            },
+        )?;
+        machine.set_cut(Time::ngcd(0));
+        Ok(Self::new(machine))
+    }
+
+    #[must_use]
+    pub const fn ngcd_configured_hacks(&self) -> crate::VideoHacks {
+        self.machine.sys.hypotheses
+    }
+
+    #[must_use]
+    pub fn ngcd_fired_hacks(&self) -> crate::VideoHacks {
+        video_hypotheses(self.machine.sys.controls.video_hacks_fired)
+            .with(dma::HYPOTHESIS, self.machine.sys.controls.dma.fired)
+            .with(
+                PROTECTION_HACK,
+                self.machine
+                    .sys
+                    .controls
+                    .protection
+                    .any_substitution_fired(),
+            )
+    }
+
+    #[must_use]
+    pub const fn ngcd_speed(&self) -> CdSpeed {
+        self.machine.sys.config.options.speed
+    }
+
+    #[must_use]
+    pub const fn ngcd_protection_mode(&self) -> ProtectionMode {
+        self.machine.sys.config.options.protection
+    }
+
+    #[must_use]
+    pub const fn ngcd_protection_rules_digest(&self) -> [u8; 32] {
+        self.machine.sys.config.rules_digest
+    }
+
+    #[must_use]
+    pub const fn ngcd_protection_status(&self) -> ProtectionStatus {
+        self.machine.sys.controls.protection
+    }
+
+    #[must_use]
+    pub const fn ngcd_firmware_identity(&self) -> FirmwareIdentity {
+        self.machine.sys.memory.firmware.identity
+    }
+
+    #[must_use]
+    pub const fn ngcd_dma_cost_revision(&self) -> u8 {
+        dma::COST_REVISION
+    }
+
+    /// SHA-256 digests of `[program, sprite, pcm, fix, sound]` RAMs for verification harnesses.
+    #[must_use]
+    pub fn ngcd_ram_digests(&self) -> [[u8; 32]; 5] {
+        [
+            board::PROGRAM,
+            board::SPRITE,
+            board::PCM,
+            board::FIX,
+            board::SOUND_RAM,
+        ]
+        .map(|idx| Sha256::digest(self.machine.sys.memory.ram[idx].bytes()).into())
+    }
+
+    /// Read-only view of one addressable NGCD RAM bank (`0=program, 1=sprite, 2=pcm, 3=fix, 4=sound`).
+    #[must_use]
+    pub fn ngcd_ram_slice(&self, bank: usize) -> Option<&[u8]> {
+        let idx = match bank {
+            0 => board::PROGRAM,
+            1 => board::SPRITE,
+            2 => board::PCM,
+            3 => board::FIX,
+            4 => board::SOUND_RAM,
+            _ => return None,
+        };
+        Some(self.machine.sys.memory.ram[idx].bytes())
+    }
+
+    #[must_use]
+    pub const fn ngcd_profile(&self) -> Profile {
+        self.machine.sys.config.profile
+    }
+
+    #[must_use]
+    pub fn ngcd_card(&self) -> &[u8] {
+        self.machine.sys.memory.ram[CARD].bytes()
+    }
+
+    /// Import the frontend's dense physical card at a host boundary.
+    ///
+    /// # Panics
+    /// Panics if the machine was constructed with an invalid card block.
+    pub fn import_ngcd_card(&mut self, bytes: &[u8; CARD_LEN]) {
+        assert!(self.machine.sys.memory.ram[CARD].write(0, bytes));
+    }
+
+    /// Ordered immutable media identities for native replay.
+    pub fn ngcd_media_manifest(&self) -> impl ExactSizeIterator<Item = [u8; 32]> + '_ {
+        self.machine.sys.config.discs.iter().map(Disc::identity)
+    }
+
+    /// Lid and inserted disc after all already-applied inputs.
+    #[must_use]
+    pub const fn ngcd_tray(&self) -> (bool, Option<u8>) {
+        let controls = &self.machine.sys.controls;
+        (controls.open, controls.drive.inserted)
+    }
+
+    /// Tray state after accepted events at the current cut, for synchronous
+    /// frontend controls. The events still take effect on the emulated timeline.
+    #[must_use]
+    pub fn ngcd_requested_tray(&self) -> (bool, Option<u8>) {
+        let (mut open, mut inserted) = self.ngcd_tray();
+        for event in self
+            .machine
+            .sys
+            .host
+            .iter()
+            .flatten()
+            .take_while(|event| event.at == self.cut().edge)
+        {
+            match event.source {
+                InputSource::Tray => open = event.data != 0,
+                InputSource::Eject => inserted = None,
+                InputSource::Insert => inserted = Some(event.data),
+                _ => {}
+            }
+        }
+        (open, inserted)
+    }
+
+    /// Admit both parts of one pad sample together. Start/Select update only
+    /// this port even when both ports queue changes at the same tick.
+    ///
+    /// # Errors
+    /// Rejects invalid values or times and a queue with fewer than two places.
+    pub fn submit_ngcd_pad(
+        &mut self,
+        at: Time,
+        port: u8,
+        pressed: u8,
+        start_select: u8,
+    ) -> Result<(), SubmitError> {
+        if port > 1 || start_select > 3 || !Grid.is_live(at) || at.edge == u64::MAX {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < self.cut().edge {
+            return Err(SubmitError::Past);
+        }
+        if self.machine.sys.host[HOST_CAPACITY - 2].is_some() {
+            return Err(SubmitError::Full);
+        }
+        self.submit_ngcd(at, Input::Pad { port, pressed })?;
+        // A per-port Start/Select update cannot change media-queue validity.
+        self.queue_ngcd(at, InputSource::StartSelect, (16 << port) | start_select)
+    }
+
+    /// Digital pixels retained at the current cut, in the 320×224 aperture.
+    #[must_use]
+    pub fn ngcd_video(&self) -> Surface<'_> {
+        self.machine.sys.memory.video.surface()
+    }
+
+    /// Digital blank/reference/sync at the retained beam position.
+    #[must_use]
+    pub fn ngcd_video_signal(&self) -> (Beam, Signal) {
+        self.machine.sys.memory.video.signal(self.cut().edge)
+    }
+
+    /// # Errors
+    /// Rejects foreign or past times, invalid pad values and a full queue.
+    pub fn submit_ngcd(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
+        let (source, data) = match input {
+            Input::Reset => (InputSource::Reset, 0),
+            Input::TrayOpen(open) => (InputSource::Tray, u8::from(open)),
+            Input::Eject => (InputSource::Eject, 0),
+            Input::Insert(index) => (InputSource::Insert, index),
+            Input::Pad { port: 0, pressed } => (InputSource::Pad1, pressed),
+            Input::Pad { port: 1, pressed } => (InputSource::Pad2, pressed),
+            Input::StartSelect(pressed) if pressed < 16 => (InputSource::StartSelect, pressed),
+            Input::Pad { .. } | Input::StartSelect(_) => return Err(SubmitError::Invalid),
+        };
+        self.queue_ngcd(at, source, data)
+    }
+
+    fn queue_ngcd(&mut self, at: Time, source: InputSource, data: u8) -> Result<(), SubmitError> {
+        let event = HostChange {
+            at: at.edge,
+            source,
+            data,
+        };
+        if !Grid.is_live(at) || !event.valid() {
+            return Err(SubmitError::Invalid);
+        }
+        if at.edge < self.cut().edge {
+            return Err(SubmitError::Past);
+        }
+        let m = &mut self.machine.sys;
+        let host = &mut m.host;
+        if host[HOST_CAPACITY - 1].is_some() {
+            return Err(SubmitError::Full);
+        }
+        let index = host.partition_point(|entry| entry.is_some_and(|prior| prior.at <= at.edge));
+        let proposed = host[..index]
+            .iter()
+            .flatten()
+            .copied()
+            .chain(core::iter::once(event))
+            .chain(host[index..].iter().flatten().copied());
+        if !valid_media_queue(m.controls.open, m.config.discs.len(), proposed) {
+            return Err(SubmitError::Invalid);
+        }
+        host[index..].rotate_right(1);
+        host[index] = Some(event);
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Run the board and publish indexed PCM for the retained interval.
+    pub fn run_ngcd_with_audio<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<NgcdMachine>,
+        audio: &mut impl top_bus::av::AudioSink,
+    ) -> RunOutcome<<X::Obs as top_bus::Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let first = self.machine.sys.audio.mixer.index();
+        self.machine.sys.audio.output = Some(Capture {
+            first,
+            frames: alloc::vec::Vec::new(),
+        });
+        let outcome = self.run_until(exec, target, recovery);
+        if let Some(capture) = self.machine.sys.audio.output.take()
+            && matches!(
+                outcome,
+                RunOutcome::Reached(_)
+                    | RunOutcome::DeviceStopped { .. }
+                    | RunOutcome::MediaFault { .. }
+            )
+            && !capture.frames.is_empty()
+        {
+            audio.push(top_bus::av::PcmBatch {
+                first,
+                rate: top_audio::RATE,
+                frames: &capture.frames,
+            });
+        }
+        outcome
+    }
+}

@@ -1,0 +1,137 @@
+{
+  "commit": "83a6c941dd9e9471ef2a38ace9ac06c9944f0c98",
+  "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+  "profile": "release (fat LTO, codegen-units=1)",
+  "build_command": "cargo build --locked --release -p md-bench",
+  "build_overrides": "none",
+  "host_target": "x86_64-unknown-linux-gnu",
+  "host_cpu": "AMD Ryzen 5 PRO 4650GE with Radeon Graphics",
+  "affinity_cpu": 7,
+  "date": "2026-12-08",
+  "full_machine_board": "EARLY_NTSC",
+  "master_order": "ascending rank",
+  "samples": 9,
+  "warmup_emulated_seconds": 1,
+  "emulated_seconds": 3,
+  "binary_sha256": "eae98ad7086ebb05775f549514250355cce63ac8b4ba353d6316b9dad9fe8461",
+  "source_sha256": {
+    "testroms/full-machine.s": "5712e0c0b5dc0176595a0663b913a02b7a0222156aad67bedee3e1a2e28ca5bc",
+    "tools/md-bench/src/main.rs": "a6c26f4e20f9f929b0ffa9c0029b6cc8889ea412fd638805a843e247684e6162",
+    "crates/top-core/tests/support/mod.rs": "f1fdd7024a72d58f48a5e5a73b3fbc9f2180719ec9dc3cf5ee6e699535f4c014"
+  },
+  "cartridge_assembler": "GNU Binutils 2.44 (m68k-elf)",
+  "cartridge_sha256": {
+    "full-machine.bin": "18c9b52ca22acc85f09cafe7518b62a6db9c808d61926e8d55407826455f4ddd",
+    "game-h32.bin": "a1ec1af55eb07b76dccc2e960d8f23a0212aac649ab293eba3f4f45eae5f82d5",
+    "ordinary.bin": "cf171f224444b76752f3df84dbdabe671570d44fcac64b91a166e5d7347aa361",
+    "game.bin": "21372556eec5a6888bf0bf04528f395343aa58fa7a956aa7d92f9b82a20d13e6",
+    "game-nosram/game.bin": "1a6258d498b464ea60e8db68ff25f8e8c8b65a2d75ca8305ca9cf632a2914b4c"
+  },
+  "median_instructions": {
+    "full": 22129098136,
+    "ordinary": 17049645521,
+    "both": 11382469167,
+    "game": 19797053267,
+    "game-nosram": 19796961226,
+    "full-sinks": 22889663537,
+    "game-sinks": 20417597727
+  },
+  "workload_pins": {
+    "game": {
+      "commit": "83a6c941dd9e9471ef2a38ace9ac06c9944f0c98",
+      "date": "2026-12-08",
+      "binary_sha256": "eae98ad7086ebb05775f549514250355cce63ac8b4ba353d6316b9dad9fe8461",
+      "declares_save_ram": true,
+      "source_sha256": {
+        "testroms/game-like.s": "5eadcf934698f07f8db898d7c1c532f217312e4c54099f94463145e93fba9261",
+        "testroms/game-sound.z80": "8cbef5e5281ac1c7b3721775da4724ba5c6f77319d419435f4164087607ad058",
+        "testroms/save-results.inc": "ef9299b14cf928c0955f2ae3e7ee128618e75f0004edba805c8ac787afce1a74",
+        "testroms/fix_checksum.py": "aa9e4d26fc3a44e1eb78f5025f44d334d886c8e693b974140b5df14d4d119ca9",
+        "tools/md-bench/src/main.rs": "a6c26f4e20f9f929b0ffa9c0029b6cc8889ea412fd638805a843e247684e6162",
+        "crates/top-core/tests/support/mod.rs": "f1fdd7024a72d58f48a5e5a73b3fbc9f2180719ec9dc3cf5ee6e699535f4c014"
+      },
+      "sound_assembler": "SjASM 0.39j",
+      "runner": "tools/md-bench at the pinned PR 2 runtime source",
+      "campaign": "tools/md-scheduling-baseline.json"
+    },
+    "game-nosram": {
+      "commit": "83a6c941dd9e9471ef2a38ace9ac06c9944f0c98",
+      "date": "2026-12-08",
+      "binary_sha256": "eae98ad7086ebb05775f549514250355cce63ac8b4ba353d6316b9dad9fe8461",
+      "declares_save_ram": false,
+      "derived_from": "game",
+      "header_edit": "Zero bytes 0x1B0 through 0x1BB inclusive",
+      "runner": "tools/md-bench at the pinned PR 2 runtime source",
+      "campaign": "tools/md-scheduling-baseline.json"
+    },
+    "full-sinks": {
+      "commit": "83a6c941dd9e9471ef2a38ace9ac06c9944f0c98",
+      "date": "2026-12-08",
+      "binary_sha256": "eae98ad7086ebb05775f549514250355cce63ac8b4ba353d6316b9dad9fe8461",
+      "source_sha256": {
+        "tools/md-bench/src/main.rs": "a6c26f4e20f9f929b0ffa9c0029b6cc8889ea412fd638805a843e247684e6162"
+      },
+      "output": "Null frame and audio sinks, cut at video-field and phase boundaries",
+      "variant_of": "full",
+      "runner": "tools/md-bench at the pinned PR 2 runtime source",
+      "campaign": "tools/md-scheduling-baseline.json"
+    },
+    "game-sinks": {
+      "commit": "83a6c941dd9e9471ef2a38ace9ac06c9944f0c98",
+      "date": "2026-12-08",
+      "binary_sha256": "eae98ad7086ebb05775f549514250355cce63ac8b4ba353d6316b9dad9fe8461",
+      "source_sha256": {
+        "tools/md-bench/src/main.rs": "a6c26f4e20f9f929b0ffa9c0029b6cc8889ea412fd638805a843e247684e6162"
+      },
+      "output": "Null frame and audio sinks, cut at video-field and phase boundaries",
+      "variant_of": "game",
+      "runner": "tools/md-bench at the pinned PR 2 runtime source",
+      "campaign": "tools/md-scheduling-baseline.json"
+    },
+    "full": {
+      "commit": "83a6c941dd9e9471ef2a38ace9ac06c9944f0c98",
+      "date": "2026-12-08",
+      "binary_sha256": "eae98ad7086ebb05775f549514250355cce63ac8b4ba353d6316b9dad9fe8461",
+      "runner": "tools/md-bench at the pinned PR 2 runtime source",
+      "campaign": "tools/md-scheduling-baseline.json"
+    },
+    "ordinary": {
+      "commit": "83a6c941dd9e9471ef2a38ace9ac06c9944f0c98",
+      "date": "2026-12-08",
+      "binary_sha256": "eae98ad7086ebb05775f549514250355cce63ac8b4ba353d6316b9dad9fe8461",
+      "runner": "tools/md-bench at the pinned PR 2 runtime source",
+      "campaign": "tools/md-scheduling-baseline.json"
+    },
+    "both": {
+      "commit": "83a6c941dd9e9471ef2a38ace9ac06c9944f0c98",
+      "date": "2026-12-08",
+      "binary_sha256": "eae98ad7086ebb05775f549514250355cce63ac8b4ba353d6316b9dad9fe8461",
+      "runner": "tools/md-bench at the pinned PR 2 runtime source",
+      "campaign": "tools/md-scheduling-baseline.json"
+    }
+  },
+  "affinity_selection": {
+    "sample_seconds": 3,
+    "busy_percent": {
+      "0": 1.0,
+      "1": 0.9933774834437086,
+      "2": 1.3333333333333333,
+      "3": 1.3289036544850499,
+      "4": 1.6501650165016502,
+      "5": 2.3255813953488373,
+      "6": 2.3333333333333335,
+      "7": 0.6666666666666666,
+      "8": 0.3333333333333333,
+      "9": 3.6666666666666665,
+      "10": 2.3411371237458196,
+      "11": 3.0
+    },
+    "selected_pair": [
+      1,
+      7
+    ]
+  },
+  "campaign": "tools/md-scheduling-baseline.json",
+  "wall_qualification": "indicative (shared host); no wall threshold",
+  "rebaseline_note": "PR 2 refreshes all seven medians from the same final runtime source and nine-pair campaign. Five rows improve by over 1% against the previous published pin; game-nosram and game-sinks improve by about 0.96%. Rebuilt f287f647 was already faster than the old pin: these cumulative reductions are not credited to PR 2. CPU-only both is +1.026% against rebuilt main, repeated identically, while remaining 7.55% below its published pin. The report discloses this comparison."
+}

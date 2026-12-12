@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::{
+    Binary, Cpu, Diagnostic, Expression, MAX_DEPTH, MAX_NODES, MAX_SOURCE_BYTES, Node, Op,
+    ParseError, Selector, Symbols, Unary, context::Field, register::Register,
+};
+use alloc::vec::Vec;
+
+type Error = Diagnostic<ParseError>;
+
+pub(super) fn compile(
+    source: &str,
+    selector: Selector,
+    symbols: Option<&Symbols>,
+) -> Result<Expression, Error> {
+    if source.len() > MAX_SOURCE_BYTES {
+        let mut offset = MAX_SOURCE_BYTES;
+        while !source.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        return Err(Error {
+            offset,
+            reason: ParseError::SourceTooLong,
+        });
+    }
+    let mut p = Parser {
+        input: source,
+        offset: 0,
+        nodes: Vec::new(),
+        selector,
+        symbol_space: None,
+        symbols,
+    };
+    p.expr(1, 1)?;
+    if !p.token().is_empty() {
+        return Err(p.error(ParseError::UnexpectedToken));
+    }
+    Ok(Expression { nodes: p.nodes })
+}
+
+struct Parser<'a> {
+    input: &'a str,
+    offset: usize,
+    nodes: Vec<Node>,
+    selector: Selector,
+    symbols: Option<&'a Symbols>,
+    symbol_space: Option<Cpu>,
+}
+
+#[derive(Clone, Copy)]
+struct Term {
+    id: u8,
+    height: u8,
+}
+
+impl<'a> Parser<'a> {
+    fn token(&mut self) -> &'a str {
+        let rest = &self.input[self.offset..];
+        let text = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        self.offset = self.input.len() - text.len();
+        if let Some(op) = ["&&", "||", "==", "!=", "<=", ">=", "<<", ">>"]
+            .into_iter()
+            .find(|op| text.starts_with(op))
+        {
+            return op;
+        }
+        let len = text
+            .bytes()
+            .take_while(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'.' | b'\'' | b'$')
+            })
+            .count();
+        if len > 0 {
+            &text[..len]
+        } else {
+            &text[..text.chars().next().map_or(0, char::len_utf8)]
+        }
+    }
+
+    fn error(&self, reason: ParseError) -> Error {
+        Error {
+            offset: self.offset,
+            reason,
+        }
+    }
+
+    fn expect(&mut self, expected: &'static str) -> Result<(), Error> {
+        if self.token() != expected {
+            return Err(self.error(ParseError::Expected(expected)));
+        }
+        self.offset += expected.len();
+        Ok(())
+    }
+
+    fn node(&mut self, offset: usize, op: Op, height: u8) -> Result<Term, Error> {
+        if height > MAX_DEPTH {
+            return Err(Error {
+                offset,
+                reason: ParseError::TooDeep,
+            });
+        }
+        if self.nodes.len() >= MAX_NODES {
+            return Err(Error {
+                offset,
+                reason: ParseError::TooManyNodes,
+            });
+        }
+        let id = u8::try_from(self.nodes.len()).expect("node limit fits in u8");
+        self.nodes.push(Node {
+            offset: u16::try_from(offset).expect("source limit fits in u16"),
+            op,
+        });
+        Ok(Term { id, height })
+    }
+
+    fn expr(&mut self, precedence: u8, depth: u8) -> Result<Term, Error> {
+        let token = self.token();
+        let start = self.offset;
+        if depth > MAX_DEPTH {
+            return Err(self.error(ParseError::TooDeep));
+        }
+        self.offset += token.len();
+        let mut left = self.primary(token, start, depth)?;
+        loop {
+            let token = self.token();
+            let Some((level, op)) = binary(token).filter(|(level, _)| *level >= precedence) else {
+                break;
+            };
+            let start = self.offset;
+            self.offset += token.len();
+            let right = self.expr(level + 1, depth + 1)?;
+            left = self.node(
+                start,
+                Op::Binary(op, left.id, right.id),
+                1 + left.height.max(right.height),
+            )?;
+        }
+        Ok(left)
+    }
+
+    fn primary(&mut self, token: &str, start: usize, depth: u8) -> Result<Term, Error> {
+        if token == "(" {
+            let term = self.expr(1, depth + 1)?;
+            self.expect(")")?;
+            return Ok(term);
+        }
+        let unary = match token {
+            "!" => Some(Unary::Not),
+            "~" => Some(Unary::Invert),
+            "-" => Some(Unary::Neg),
+            "+" => Some(Unary::Plus),
+            _ => None,
+        };
+        if let Some(op) = unary {
+            let term = self.expr(11, depth + 1)?;
+            return self.node(start, Op::Unary(op, term.id), term.height + 1);
+        }
+        if let Some((width, little)) = match token {
+            "peek8" => Some((1, false)),
+            "peek16be" => Some((2, false)),
+            "peek16le" => Some((2, true)),
+            "peek32be" => Some((4, false)),
+            "peek32le" => Some((4, true)),
+            _ => None,
+        } {
+            self.expect("(")?;
+            let name = self.token();
+            let space = match name {
+                "m68k" => Cpu::M68k,
+                "z80" => Cpu::Z80,
+                _ => return Err(self.error(ParseError::Expected("m68k or z80"))),
+            };
+            self.offset += name.len();
+            self.expect(",")?;
+            let outer_space = self.symbol_space.replace(space);
+            let addr = self.expr(1, depth + 1)?;
+            self.symbol_space = outer_space;
+            self.expect(")")?;
+            return self.node(
+                start,
+                Op::Peek {
+                    space,
+                    width,
+                    little,
+                    address: addr.id,
+                },
+                addr.height + 1,
+            );
+        }
+        if let Some(bits) = match token {
+            "u8" | "s8" => Some(8),
+            "u16" | "s16" => Some(16),
+            "u32" | "s32" => Some(32),
+            _ => None,
+        } {
+            self.expect("(")?;
+            let arg = self.expr(1, depth + 1)?;
+            self.expect(")")?;
+            return self.node(
+                start,
+                Op::Unary(
+                    Unary::Cast {
+                        bits,
+                        signed: token.starts_with('s'),
+                    },
+                    arg.id,
+                ),
+                arg.height + 1,
+            );
+        }
+        self.atom(token, start)
+    }
+
+    fn atom(&mut self, token: &str, start: usize) -> Result<Term, Error> {
+        let error = |reason| Error {
+            offset: start,
+            reason,
+        };
+        let Some(first) = token.as_bytes().first() else {
+            return Err(error(ParseError::ExpectedOperand));
+        };
+        let op = if first.is_ascii_digit() || *first == b'$' {
+            let (digits, radix) =
+                if let Some(hex) = token.strip_prefix('$').or_else(|| token.strip_prefix("0x")) {
+                    (hex, 16)
+                } else if let Some(bin) = token.strip_prefix("0b") {
+                    (bin, 2)
+                } else {
+                    (token, 10)
+                };
+            let n = u64::from_str_radix(digits, radix)
+                .map_err(|_| error(ParseError::InvalidLiteral))?;
+            Op::Constant(i64::from_ne_bytes(n.to_ne_bytes()))
+        } else if token.starts_with("m68k:") || token.starts_with("z80:") {
+            let (cpu, addr) = self
+                .symbols
+                .and_then(|s| s.lookup(token))
+                .ok_or_else(|| error(ParseError::UnknownName))?;
+            if self.symbol_space.is_some_and(|space| space != cpu) {
+                return Err(error(ParseError::WrongCpu));
+            }
+            Op::Constant(i64::from(addr))
+        } else if let Some(field) = Field::parse(token) {
+            Op::Field(field)
+        } else if let Some(reg) = Register::parse(token) {
+            if let Some(cpu) = reg.cpu()
+                && self.selector != Selector::Any
+                && self.selector != Selector::Cpu(cpu)
+            {
+                return Err(error(ParseError::WrongCpu));
+            }
+            Op::Register(reg)
+        } else {
+            return Err(error(if first.is_ascii_alphabetic() {
+                ParseError::UnknownName
+            } else {
+                ParseError::ExpectedOperand
+            }));
+        };
+        self.node(start, op, 1)
+    }
+}
+
+fn binary(token: &str) -> Option<(u8, Binary)> {
+    Some(match token {
+        "||" => (1, Binary::LogicalOr),
+        "&&" => (2, Binary::LogicalAnd),
+        "|" => (3, Binary::Or),
+        "^" => (4, Binary::Xor),
+        "&" => (5, Binary::And),
+        "==" => (6, Binary::Eq),
+        "!=" => (6, Binary::Ne),
+        "<" => (7, Binary::Lt),
+        "<=" => (7, Binary::Le),
+        ">" => (7, Binary::Gt),
+        ">=" => (7, Binary::Ge),
+        "<<" => (8, Binary::Shl),
+        ">>" => (8, Binary::Shr),
+        "+" => (9, Binary::Add),
+        "-" => (9, Binary::Sub),
+        "*" => (10, Binary::Mul),
+        "/" => (10, Binary::Div),
+        "%" => (10, Binary::Rem),
+        _ => return None,
+    })
+}

@@ -1,0 +1,78 @@
+# spec: docs/specs/md/psg.md#access-paths-and-timing
+# test: T7 (model side) Nuked-PSG read API: the packed gated attenuation word, no state change.
+# Not a CPU bus read; the CPU result stays U-0131.
+id t7-model-reads
+chip psg
+reset
+run 32
+read
+write 0x91
+run 8
+write 0xB5
+run 8
+write 0xDA
+run 8
+write 0xFE
+run 8
+write 0x84
+run 8
+write 0x00
+run 8
+write 0xE4
+run 8
+read
+run 1
+read
+run 1
+read
+run 1
+read
+run 1
+read
+read
+run 4
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+read
+run 3
+# override on: read reflects the forced gate
+test 0x200
+run 8
+read
+run 5
+read
+test 0xA00
+run 8
+read
+test 0x000
+run 8
+read
+run 64

@@ -1,0 +1,372 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{io, time::Duration};
+use top_gfx::{GfxBackend, Loss, Rect, Vsync};
+use top_host_api::Ratio;
+use top_platform_sdl::{Window, display_refresh, recover_renderer};
+use top_runtime::{PacingMode, input, vsync_interval};
+use top_ui::UiFrame;
+
+use super::Desktop;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::gl;
+use crate::{presenter::DrawError, shading};
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    fn reset_viewer_textures(&mut self) {
+        self.vdp_viewers.reset_device();
+        if let Some(browser) = &mut self.hack_browser {
+            browser.view.reset_device();
+        }
+    }
+
+    /// Follow the preset in effect for the running game, or the global one.
+    /// The event loop moves the window between presenters (Q88).
+    pub(super) fn refresh_shader(&mut self) {
+        let game = self.game.as_ref().map(|game| game.key.as_str());
+        let family = self
+            .game
+            .as_ref()
+            .filter(|game| !game.ngcd)
+            .map(|game| game.family);
+        self.presenter.dither_system = family;
+        self.presenter.dither = if self.game.as_ref().is_some_and(|game| game.ngcd) {
+            top_gfx::dither::Mode::Off
+        } else {
+            shading::dither_chosen(&self.config.settings, game, family)
+        };
+        let choice = shading::chosen(&self.config.settings, game);
+        if choice != self.shader {
+            self.shader = choice;
+            self.shader_off = None;
+        }
+    }
+
+    /// Give the window to the `gl` presenter while a preset is in effect and
+    /// has not been turned off, and back to SDL otherwise. A preset builds on
+    /// a helper thread while SDL keeps the window; this only starts the
+    /// build, collects it, and hands the window over. It never waits.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn sync_presenter(&mut self, window: &Window) {
+        self.presenter.defer_load_finish = false;
+        // The first pass makes the font atlas that a new presenter is sent.
+        if !self.laid_out {
+            return;
+        }
+        self.builds.reap();
+        let off = self.shader_off.as_ref().map(|(preset, _)| *preset);
+        let want = self.shader.filter(|name| off != Some(*name));
+        if let Some(preset) = self.builds.current() {
+            if want != Some(preset) {
+                // Kept until its worker ends; what it builds is dropped then.
+                self.builds.supersede();
+                self.clear_compile_notice();
+            } else if let Some(result) = self.builds.poll() {
+                self.clear_compile_notice();
+                self.adopt(window, preset, result);
+                return;
+            } else {
+                self.presenter.defer_load_finish = true;
+                return;
+            }
+        }
+        if want == self.gl.as_ref().map(|screen| screen.preset) {
+            return;
+        }
+        let retire = self.load_trace.step("gpu_previous_presenter_retire");
+        let retired = self.gl.take().is_some();
+        drop(retire);
+        if retired {
+            self.restore_sdl(window);
+        }
+        let Some(name) = want else { return };
+        let (width, height) = window.size_in_pixels();
+        match gl::compile_traced(window, name, [width, height], self.load_trace.clone()) {
+            Ok(compile) => {
+                self.presenter.defer_load_finish = true;
+                self.builds.start(compile);
+                self.notify(format!("Compiling the {name} shader…"), 3600.);
+            }
+            Err(error) => self.turn_off(
+                name,
+                format!("The {name} shader needs OpenGL on the window, which this video driver cannot give: {error}. The picture is drawn plain."),
+            ),
+        }
+    }
+
+    /// Hand the window to a preset built on the helper thread.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn adopt(&mut self, window: &Window, preset: &'static str, built: Result<gl::Built, String>) {
+        let built = match built {
+            Ok(built) => built,
+            Err(error) => {
+                self.turn_off(
+                    preset,
+                    format!("The {preset} shader could not be built: {error}. The picture is drawn plain."),
+                );
+                return;
+            }
+        };
+        let _adopt = self.load_trace.step("gpu_presenter_adopt");
+        // The window has one owner: the SDL canvas goes first.
+        self.presenter.backend.retire_surface();
+        match gl::GlScreen::adopt(window, preset, built) {
+            Ok(mut screen) => {
+                if let Err(error) = self.set_refresh(None) {
+                    self.report(error);
+                }
+                self.bridge.reset_device(&mut screen.presenter.painter);
+                self.shell.reset_device();
+                self.reset_viewer_textures();
+                if let Some(failure) = screen.build_failure() {
+                    let message = format!(
+                        "The {preset} shader failed, so the picture is drawn plain: {failure}"
+                    );
+                    self.report(message);
+                }
+                self.gl = Some(screen);
+            }
+            Err(error) => {
+                self.restore_sdl(window);
+                self.turn_off(
+                    preset,
+                    format!("The {preset} shader could not take the window: {error}. The picture is drawn plain."),
+                );
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn clear_compile_notice(&mut self) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(message, _)| message.starts_with("Compiling the "))
+        {
+            self.notice = None;
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    pub(super) fn sync_presenter(&mut self, _: &Window) {
+        let off = self.shader_off.as_ref().map(|(preset, _)| *preset);
+        if let Some(name) = self.shader.filter(|name| off != Some(*name)) {
+            self.turn_off(
+                name,
+                format!("The {name} shader needs OpenGL, which this build does not have. The picture is drawn plain."),
+            );
+        }
+    }
+
+    /// Turn the preset off and say why, in a notice and in the status bar.
+    fn turn_off(&mut self, preset: &'static str, reason: String) {
+        self.report(&reason);
+        self.shader_off = Some((preset, reason));
+    }
+
+    /// Wait at most `limit` for every shader build to end. Whether they did.
+    pub(super) fn finish_shader_builds(&mut self, limit: Duration) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return self.builds.finish(limit);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = limit;
+            true
+        }
+    }
+
+    pub(super) const fn gl_active(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return self.gl.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        false
+    }
+
+    /// Give the window back to the SDL presenter, as after a lost device
+    /// (Q39): a new canvas, and every texture sent again.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn restore_sdl(&mut self, window: &Window) {
+        let _restore = self.load_trace.step("gpu_sdl_renderer_restore");
+        if let Err(error) = self.set_refresh(None) {
+            self.report(error);
+        }
+        self.presenter.backend.invalidate(Loss::Device);
+        let result = recover_renderer(
+            window,
+            &mut self.presenter.backend,
+            top_platform_sdl::RenderEvent::DeviceLost,
+            None,
+        );
+        self.diagnostic(format_args!(
+            "SDL renderer fallback after OpenGL stopped: {result:?}"
+        ));
+        if let Err(error) = result {
+            self.report(error);
+        }
+        self.bridge.reset_device(&mut self.presenter.painter);
+        self.shell.reset_device();
+        self.reset_viewer_textures();
+    }
+
+    /// Content cadence for the OpenGL presenter.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn field_period(&self) -> Duration {
+        content_period(
+            self.game
+                .as_ref()
+                .and_then(|game| game.core.runtime.status().content_rate),
+        )
+    }
+
+    /// Draw with the `gl` presenter, which has the window. Whether the next
+    /// pass must repaint.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn draw_gl(
+        &mut self,
+        window: &Window,
+        size: [u32; 2],
+        rect: Option<Rect>,
+        frame: UiFrame,
+        ticket: Option<u64>,
+    ) -> io::Result<bool> {
+        let field = self.field_period();
+        let Some(screen) = &mut self.gl else {
+            return Ok(false);
+        };
+        let source = self
+            .presenter
+            .preview
+            .as_ref()
+            .or(self.presenter.picture.as_ref())
+            .map(top_gfx::OwnedFrame::as_frame);
+        screen.presenter.load_trace = self.presenter.load_trace.clone();
+        screen.presenter.gg_view = self.presenter.gg_view;
+        screen.presenter.dither = self.presenter.dither;
+        screen.presenter.dither_system = self.presenter.dither_system;
+        screen.presenter.dither_geometry =
+            self.presenter.picture.as_ref().and_then(|p| p.gun_geometry);
+        screen.presenter.mars_view = self.presenter.mars_view;
+        screen.presenter.external_preview = self.presenter.preview.is_some();
+        screen.presenter.crosshair = self.presenter.crosshair;
+        screen.presenter.shot_marker = self.presenter.shot_marker;
+        screen.presenter.profiling = self.presenter.profiling;
+        screen.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
+        let drawn = screen.draw(size, rect, frame, Some(&self.clock), source, field);
+        screen.presenter.profiling = None;
+        match drawn {
+            gl::Drawn::Shown { feedback, notice } => {
+                self.presenter.timing = screen.presenter.timing;
+                if let Some(notice) = notice {
+                    self.report(notice);
+                }
+                if let Some((game, ticket)) = self.game.as_ref().zip(ticket) {
+                    game.core.runtime.presented(ticket, feedback)?;
+                }
+                self.record_presented();
+                Ok(false)
+            }
+            gl::Drawn::Stop(message) => {
+                // Plain from here on, until it is chosen again or turned
+                // back on from View.
+                let preset = screen.preset;
+                self.gl = None;
+                self.restore_sdl(window);
+                self.turn_off(preset, message);
+                Ok(true)
+            }
+        }
+    }
+    pub(super) fn draw(
+        &mut self,
+        window: &Window,
+        size: [u32; 2],
+        rect: Option<Rect>,
+        frame: UiFrame,
+        vsync: Vsync,
+        ticket: Option<u64>,
+    ) -> io::Result<bool> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self.gl.is_some() {
+            return self.draw_gl(window, size, rect, frame, ticket);
+        }
+        self.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
+        match self
+            .presenter
+            .draw(size, rect, frame, vsync, Some(&self.clock), None)
+        {
+            Ok(feedback) => {
+                if let Some((game, ticket)) = self.game.as_ref().zip(ticket) {
+                    game.core.runtime.presented(ticket, feedback)?;
+                }
+                self.record_presented();
+                Ok(false)
+            }
+            Err(DrawError::Surface(error)) => {
+                self.diagnostic(format_args!("SDL renderer surface stopped: {error:?}"));
+                let _recovery = self.load_trace.step("gpu_device_recovery");
+                // A failed begin may have discarded egui's texture deltas.
+                // Recreate the canvas and requeue the atlas and slot preview.
+                self.set_refresh(None)?;
+                self.presenter.backend.invalidate(Loss::Device);
+                let recovered = recover_renderer(
+                    window,
+                    &mut self.presenter.backend,
+                    top_platform_sdl::RenderEvent::DeviceLost,
+                    None,
+                );
+                self.diagnostic(format_args!("SDL renderer recovery: {recovered:?}"));
+                recovered?;
+                self.bridge.reset_device(&mut self.presenter.painter);
+                self.shell.reset_device();
+                self.reset_viewer_textures();
+                Ok(true)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn vsync_state(&self) -> (bool, bool) {
+        self.game.as_ref().map_or((false, false), |game| {
+            let status = game.core.runtime.status();
+            let synced = game.display_rate.is_some() && status.pacing == PacingMode::Vsync;
+            (synced, synced && !status.paused)
+        })
+    }
+
+    pub(super) fn select_pacing(&mut self, window: &Window, drawable: bool) -> io::Result<()> {
+        if self.gl_active() {
+            // The `gl` presenter swaps without waiting; the timer paces.
+            return self.set_refresh(None);
+        }
+        let candidate = self.game.as_ref().filter(|_| drawable).and_then(|game| {
+            let content = game.core.runtime.status().content_rate?;
+            let display = display_refresh(window)?;
+            // SDL reports fixed refresh and has no VRR presentation capability.
+            let interval = vsync_interval(self.presenter.backend.caps(), display, content, false)?;
+            Some((display, interval))
+        });
+        let supported = self
+            .presenter
+            .backend
+            .prepare_vsync(candidate.map_or(0, |(_, interval)| interval.get()));
+        self.set_refresh(candidate.filter(|_| supported).map(|(display, _)| display))
+    }
+
+    pub(super) fn set_refresh(&mut self, display: Option<Ratio>) -> io::Result<()> {
+        if let Some(game) = &mut self.game
+            && game.display_rate != display
+        {
+            game.core.runtime.set_vsync(display)?;
+            game.display_rate = display;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn content_period(rate: Option<Ratio>) -> Duration {
+    rate.and_then(|rate| {
+        let nanos =
+            u128::from(rate.denominator.get()) * 1_000_000_000 / u128::from(rate.numerator).max(1);
+        u64::try_from(nanos).ok().map(Duration::from_nanos)
+    })
+    .unwrap_or(Duration::from_micros(16_683))
+}

@@ -1,0 +1,1051 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The debugger workspace against a second session that runs beside it.
+//! Every panel is compared with that session's own answers, formatted
+//! here and not by the code under test.
+//!
+//! `TOP_UI_DUMP=<dir>` writes each painted frame there as raw RGBA, for a
+//! person who wants to look at what a golden hash stands for.
+use egui::{
+    Role,
+    accesskit::{Action, ActionRequest, Live, Node, NodeId, Toggled, TreeId, TreeUpdate},
+};
+use sha2::{Digest, Sha256};
+#[path = "../../top-core/tests/support/mod.rs"]
+mod fixture;
+use std::collections::HashMap;
+use top_core::Board;
+use top_gfx::{GfxBackend, PresentRequest, ReadTarget, SurfaceConfig, Vsync, reference::Reference};
+use top_host_api::{
+    AudioSink, CoreSession, DebugCpu, Effect, EffectSink, ExecutionPhase, FrameOutputs,
+    ListingLine, Location, PcmBatch, Probe, Rule, RuleSelector, RunControl, RunOutcome, StepUnit,
+    StopReason, VideoOut,
+};
+use top_session::{DebugSession, M68K, Z80};
+use top_test_pattern::TestPatternSession;
+use top_ui::{
+    Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
+    debugger::{CHANGED, Command, Debugger, NEXT},
+};
+
+const SIZE: [u32; 2] = [1280, 800];
+
+struct State {
+    tree: TreeUpdate,
+    hash: String,
+}
+impl State {
+    fn find(&self, role: Role, name: &str) -> Option<(NodeId, &Node)> {
+        self.tree
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == role
+                    && (n.label() == Some(name)
+                        || self.tree.nodes.iter().any(|(id, label)| {
+                            n.labelled_by().contains(id)
+                                && (label.value() == Some(name) || label.label() == Some(name))
+                        }))
+            })
+            .map(|(id, node)| (*id, node))
+    }
+    fn node(&self, role: Role, name: &str) -> (NodeId, &Node) {
+        self.find(role, name)
+            .unwrap_or_else(|| panic!("missing {role:?} {name:?}: {:#?}", self.texts()))
+    }
+    fn action(&self, role: Role, name: &str, action: Action) -> UiEvent {
+        let (id, node) = self.node(role, name);
+        assert!(node.supports_action(action));
+        UiEvent::Accessibility(ActionRequest {
+            action,
+            target_node: id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
+    }
+    /// A line of text, as a screen reader gets it.
+    fn text(&self, s: &str) -> &Node {
+        self.tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == Role::Label && n.value() == Some(s))
+            .unwrap_or_else(|| panic!("missing {s:?}: {:#?}", self.texts()))
+    }
+    fn contains(&self, s: &str) -> bool {
+        self.tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.value() == Some(s) || n.label() == Some(s))
+    }
+    fn texts(&self) -> Vec<(Role, Option<&str>, Option<&str>)> {
+        self.tree
+            .nodes
+            .iter()
+            .map(|(_, n)| (n.role(), n.label(), n.value()))
+            .collect()
+    }
+}
+#[derive(Default)]
+struct UiScript {
+    bridge: UiBridge,
+    painter: Painter,
+    backend: Reference,
+    workspace: Debugger,
+    tick: u32,
+    commands: Vec<Command>,
+}
+impl UiScript {
+    fn frame(
+        &mut self,
+        session: &mut dyn CoreSession,
+        events: impl IntoIterator<Item = UiEvent>,
+    ) -> State {
+        self.tick += 1;
+        let input = UiInput {
+            size: SIZE,
+            scale: 1.,
+            time: f64::from(self.tick) / 60.,
+            focused: true,
+        };
+        let probe = session.probe().unwrap();
+        let mut cmd = None;
+        let out = self.bridge.run(input, events, |ui| {
+            if let Some(action) = self.workspace.show(ui, probe) {
+                assert!(cmd.replace(action).is_none());
+            }
+        });
+        if let Some(cmd) = cmd {
+            self.workspace.dispatch(probe, &cmd).unwrap();
+            self.commands.push(cmd);
+        }
+        if self.tick == 1 {
+            self.backend
+                .configure_surface(&SurfaceConfig { size: SIZE })
+                .unwrap();
+        }
+        let mut frame = self.backend.begin_frame().unwrap();
+        self.painter
+            .paint(
+                &mut self.backend,
+                &mut frame,
+                out.pixels_per_point,
+                out.textures,
+                &out.meshes,
+                |msg| panic!("{msg}"),
+            )
+            .unwrap();
+        self.backend
+            .end_frame(frame, PresentRequest { vsync: Vsync::Off })
+            .unwrap();
+        let mut pixels = vec![0; SIZE[0] as usize * SIZE[1] as usize * 4];
+        self.backend
+            .read_back(ReadTarget::Composed, &mut pixels)
+            .unwrap();
+        if let Ok(dir) = std::env::var("TOP_UI_DUMP") {
+            let test = std::thread::current().name().unwrap_or("frame").to_owned();
+            std::fs::write(format!("{dir}/{test}-{:02}.rgba", self.tick), &pixels).unwrap();
+        }
+        State {
+            tree: out.accessibility.unwrap(),
+            hash: format!("{:x}", Sha256::digest(pixels)),
+        }
+    }
+    fn key(&mut self, session: &mut dyn CoreSession, key: Key) -> State {
+        self.frame(
+            session,
+            [true, false].map(|pressed| UiEvent::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }),
+        )
+    }
+}
+
+struct Sinks;
+impl AudioSink for Sinks {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+impl EffectSink for Sinks {
+    fn stage(&mut self, _: Effect) {}
+}
+fn run(session: &mut dyn CoreSession) -> RunOutcome {
+    session.run_frame(
+        RunControl {
+            video: true,
+            audio: false,
+            audio_never_needed: true,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Sinks,
+            effects: &mut Sinks,
+        },
+    )
+}
+fn until_stop(session: &mut dyn CoreSession) -> StopReason {
+    for _ in 0..8 {
+        if let RunOutcome::Stopped(stop) = run(session) {
+            return stop;
+        }
+    }
+    panic!("no stop in eight fields");
+}
+/// main: MOVEQ #1,D0 / ADDQ.W #1,D0 / MOVE.W D0,$FF0000 / BRA.S main
+fn native() -> DebugSession {
+    let mut rom = fixture::header();
+    fixture::emit(&mut rom, &[0x7001, 0x5240, 0x33c0, 0x00ff, 0x0000, 0x60f4]);
+    let mut s = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    s.symbols().add_map("script.sym", "m68k 100 main").unwrap();
+    s
+}
+/// The Z80 runs mix: INC A / JR mix. The 68000 ends in MULU D0,D1 / BRA.S,
+/// and MULU spends most of its time in idle clocks after its last bus cycle.
+fn both_cpus() -> DebugSession {
+    let mut rom = fixture::header();
+    fixture::sound_boot(&mut rom, &[0x3c, 0x18, 0xfd]);
+    fixture::emit(&mut rom, &[0xc2c0, 0x60fc]);
+    let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    let map = "m68k 100 boot\nz80 0 mix";
+    session.symbols().add_map("both.sym", map).unwrap();
+    session
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let bytes: Vec<_> = bytes.iter().map(|b| format!("{b:02X}")).collect();
+    bytes.join(" ")
+}
+fn label(l: Option<&(String, u32)>) -> String {
+    match l {
+        Some((name, 0)) => name.clone(),
+        Some((name, off)) => format!("{name}+${off:X}"),
+        None => String::new(),
+    }
+}
+fn place(cpu: &DebugCpu, l: &Location) -> String {
+    let mut s = format!("{} ${:0w$X}", cpu.name, l.pc, w = cpu.address_digits);
+    for part in [label(l.label.as_ref()), hex(&l.bytes)] {
+        if !part.is_empty() {
+            s += "  ";
+            s += &part;
+        }
+    }
+    s
+}
+fn listing_name(cpu: &DebugCpu, row: &ListingLine) -> String {
+    let mut s = format!("{:0w$X}", row.pc, w = cpu.address_digits);
+    for part in [label(row.label.as_ref()), hex(&row.bytes), row.text.clone()] {
+        if !part.is_empty() {
+            s += "  ";
+            s += &part;
+        }
+    }
+    if row.target.is_some() {
+        s = format!("{s} <{}>", label(row.target.as_ref()));
+    }
+    s
+}
+fn when(p: &dyn Probe, edge: u64) -> String {
+    let text = match p.field().map(|f| f.info) {
+        Some(f) if f.complete && f.end.edge <= edge => {
+            format!("field {} +{}", f.index + 1, edge - f.end.edge)
+        }
+        Some(f) => format!("field {} +{}", f.index, edge - f.start.edge),
+        None => format!("tick {edge}"),
+    };
+    format!("{text:<18}")
+}
+type Registers = HashMap<&'static str, u64>;
+fn registers(p: &dyn Probe, cpu: &DebugCpu) -> Registers {
+    let all = p.registers(cpu.source).unwrap();
+    all.into_iter().map(|r| (r.name, r.value)).collect()
+}
+fn in_space(cpu: &DebugCpu, address: u64) -> bool {
+    address >> (4 * cpu.address_digits) == 0
+}
+
+/// The panels of the selected CPU against the oracle's answers at this cut.
+/// `before` holds the oracle's registers at the stop the machine last left.
+fn check_panels(state: &State, p: &dyn Probe, cpu: &DebugCpu, before: &Registers) {
+    for reg in p.registers(cpu.source).unwrap() {
+        let width = usize::from(reg.bits).div_ceil(4);
+        let cell = state.text(&format!("{:<4} {:0width$X}", reg.name, reg.value));
+        let changed = before.get(reg.name).is_some_and(|old| *old != reg.value);
+        assert_eq!(
+            cell.description(),
+            changed.then_some(CHANGED),
+            "{}",
+            reg.name
+        );
+    }
+    match p.location(cpu.source) {
+        Ok(live) => {
+            state.text(&place(cpu, &live));
+            let rules = p.rules();
+            let rows = p.listing(cpu.source, live.pc, 12).unwrap();
+            for (i, row) in rows.iter().enumerate() {
+                let (_, node) = state.node(Role::Button, &listing_name(cpu, row));
+                let armed = rules.iter().any(|(_, r)| {
+                    *r == Rule {
+                        source: cpu.source,
+                        selector: RuleSelector::Instruction { pc: row.pc },
+                    }
+                });
+                let (expected, action) = if armed {
+                    (Toggled::True, "Remove the breakpoint")
+                } else {
+                    (Toggled::False, "Break here")
+                };
+                assert_eq!(node.toggled(), Some(expected));
+                let said = if i == 0 {
+                    format!("{NEXT}. {action}")
+                } else {
+                    action.into()
+                };
+                assert_eq!(node.description(), Some(said.as_str()));
+                assert!(node.supports_action(Action::Click));
+            }
+        }
+        Err(_) => assert!(state.contains("No instruction address yet.")),
+    }
+    for row in 0..8 {
+        let start = u64::from(cpu.ram_start) + row * 16;
+        let mut line = format!("{start:0w$X} ", w = cpu.address_digits);
+        let mut ascii = String::new();
+        for address in start..start + 16 {
+            let mut byte = [0];
+            if in_space(cpu, address) && p.peek(cpu.space, address, &mut byte).is_ok() {
+                line = format!("{line} {:02X}", byte[0]);
+                let printable = byte[0].is_ascii_graphic() || byte[0] == b' ';
+                ascii.push(if printable { byte[0].into() } else { '.' });
+            } else {
+                line += " --";
+                ascii.push(' ');
+            }
+        }
+        if in_space(cpu, start) {
+            state.text(&format!("{line}  {ascii}"));
+        }
+    }
+    let partial = p.field().is_some_and(|f| !f.info.complete);
+    assert_eq!(state.contains("Partial frame"), partial);
+    assert_eq!(state.contains("DBG"), p.armed());
+    for (id, rule) in p.rules() {
+        if let RuleSelector::Instruction { pc } = rule.selector {
+            let name = p.sources().iter().find(|s| s.0 == rule.source).unwrap().1;
+            let digits = p.cpus().iter().find(|c| c.source == rule.source).unwrap();
+            let rows = p.listing(rule.source, pc, 1).unwrap_or_default();
+            let mut what = format!("{name} ${pc:0w$X}", w = digits.address_digits);
+            if let Some(l) = rows.first().and_then(|row| row.label.as_ref()) {
+                what = format!("{what}  {}", label(Some(l)));
+            }
+            state.text(&format!("#{id:<3} {what}"));
+            state.node(Role::Button, &format!("Remove #{id}  {what}"));
+        }
+    }
+}
+/// The newest line of the stop log: when, which rule, why and where.
+fn check_log(state: &State, p: &dyn Probe, stop: &StopReason, why: &str) {
+    let hit = &stop.stops[0];
+    let cpu = p.cpus().iter().find(|c| c.source == hit.source).unwrap();
+    let location = hit.location.as_ref().unwrap();
+    assert!(location.label.is_some() && !location.bytes.is_empty());
+    state.text(&format!(
+        "{}  #{:<3} {why:<13}  {}",
+        when(p, hit.at.edge),
+        hit.rule_id,
+        place(cpu, location)
+    ));
+    let partial = p.field().is_some_and(|f| !f.info.complete);
+    assert_eq!(partial, p.field().is_some() && !stop.field_finalized);
+}
+fn golden(state: &State, hash: &str) {
+    if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        assert_eq!(state.hash, hash);
+    }
+}
+
+fn check_controls(state: &State) {
+    assert!(!state.contains("DBG"));
+    for (name, key) in [("Continue", "F5"), ("Step", "F10")] {
+        let (_, button) = state.node(Role::Button, name);
+        assert_eq!(button.keyboard_shortcut(), Some(key));
+    }
+    // Each panel has a title to jump to, and each field a name of its own.
+    for title in ["CPU", "Memory", "Listing", "Breakpoints", "Stop log"] {
+        let mut nodes = state.tree.nodes.iter();
+        assert!(nodes.any(|(_, n)| n.role() == Role::Heading && n.value() == Some(title)));
+    }
+    state.node(Role::TextInput, "Memory address");
+}
+
+fn journey(mut actual: impl CoreSession, mut oracle: impl CoreSession, name: &str, hash: &str) {
+    let mut script = UiScript::default();
+    let cpu = oracle.probe().unwrap().cpus()[0];
+    let unit = StepUnit::Instruction { master: cpu.source };
+    let mut state = script.frame(&mut actual, []);
+    check_controls(&state);
+    // A refusal is a sentence, announced where the focus is.
+    script.frame(
+        &mut actual,
+        [state.action(Role::TextInput, "Break at", Action::Focus)],
+    );
+    script.frame(&mut actual, [UiEvent::Text("$12G".into())]);
+    script.key(&mut actual, Key::Enter);
+    state = script.frame(&mut actual, []);
+    let refusal = state.text("\"$12G\" is not a hexadecimal address.");
+    assert_eq!(refusal.live(), Some(Live::Polite));
+    assert!(script.commands.is_empty() && actual.probe().unwrap().rules().is_empty());
+    for _ in 0..4 {
+        script.key(&mut actual, Key::Backspace);
+    }
+    state = script.frame(&mut actual, []);
+    let group = state.node(Role::RadioGroup, "CPU").1;
+    assert!(
+        group
+            .children()
+            .contains(&state.node(Role::RadioButton, cpu.name).0)
+    );
+    let selected = state.node(Role::RadioButton, cpu.name).1.toggled();
+    assert_eq!(selected, Some(Toggled::True));
+    // The whole journey is keyboard and screen reader: type the label, Enter.
+    script.frame(
+        &mut actual,
+        [state.action(Role::TextInput, "Break at", Action::Focus)],
+    );
+    script.frame(&mut actual, [UiEvent::Text(name.into())]);
+    script.key(&mut actual, Key::Enter);
+    let id = oracle.probe().unwrap().break_at_label(name).unwrap();
+    assert_eq!(
+        actual.probe().unwrap().rules(),
+        oracle.probe().unwrap().rules()
+    );
+    state = script.frame(&mut actual, []);
+    // An admitted entry clears, and keeps the keyboard for the next one.
+    let (field, node) = state.node(Role::TextInput, "Break at");
+    assert_eq!((state.tree.focus, node.value()), (field, Some("")));
+    for key in [Key::F5, Key::F10] {
+        script.key(&mut actual, key);
+        assert_eq!(script.commands, [Command::BreakAtLabel(name.into())]);
+    }
+    script.frame(
+        &mut actual,
+        [state.action(Role::Button, "Continue", Action::Focus)],
+    );
+    for leg in 0..4 {
+        let before = registers(oracle.probe().unwrap(), &cpu);
+        match leg {
+            // Continue by its key and by its button.
+            0 => drop(script.key(&mut actual, Key::F5)),
+            3 => drop(script.frame(
+                &mut actual,
+                [state.action(Role::Button, "Continue", Action::Click)],
+            )),
+            // A stop returns the focus to Step, so Enter steps. So does F10.
+            _ => {
+                assert_eq!(state.tree.focus, state.node(Role::Button, "Step").0);
+                script.key(&mut actual, if leg == 1 { Key::Enter } else { Key::F10 });
+                oracle.probe().unwrap().step(unit).unwrap();
+            }
+        }
+        assert!(script.workspace.running());
+        let mut stopped = false;
+        for _ in 0..8 {
+            let expected = run(&mut oracle);
+            let answer = run(&mut actual);
+            assert_eq!(answer, expected);
+            script.workspace.observe(actual.probe().unwrap(), &answer);
+            if let RunOutcome::Stopped(stop) = expected {
+                state = script.frame(&mut actual, []);
+                let breakpoint = leg == 0 || leg == 3;
+                assert_eq!(state.tree.focus, state.node(Role::Button, "Step").0);
+                let p = oracle.probe().unwrap();
+                check_panels(&state, p, &cpu, &before);
+                let why = if breakpoint { "Breakpoint" } else { "Step" };
+                check_log(&state, p, &stop, why);
+                assert_eq!(stop.stops[0].rule_id == id, breakpoint);
+                if leg == 2 {
+                    golden(&state, hash);
+                }
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped && !script.workspace.running());
+    }
+    assert_eq!(
+        script.commands,
+        [
+            Command::BreakAtLabel(name.into()),
+            Command::Continue,
+            Command::Step(unit),
+            Command::Step(unit),
+            Command::Continue
+        ]
+    );
+}
+#[test]
+fn pattern_script() {
+    journey(
+        TestPatternSession::new(),
+        TestPatternSession::new(),
+        "pattern",
+        "7e63491d7080977de8a2a9ceeb5c7fcc94134afd8c23b2d511530b9583912688",
+    );
+}
+#[test]
+fn native_script() {
+    journey(
+        native(),
+        native(),
+        "main",
+        "50393888259af70f46d13bd698fe4522bb56a9943c60cb518196194714c496ab",
+    );
+}
+
+fn run_to_stop(script: &mut UiScript, actual: &mut DebugSession) -> RunOutcome {
+    for _ in 0..8 {
+        let answer = run(actual);
+        script.workspace.observe(actual.probe().unwrap(), &answer);
+        if matches!(answer, RunOutcome::Stopped(_)) {
+            return answer;
+        }
+    }
+    panic!("no stop in eight fields");
+}
+/// One session for the script and one beside it, both stopped at `label`.
+fn stopped_at(label: &str, make: fn() -> DebugSession) -> (UiScript, DebugSession, DebugSession) {
+    let (mut actual, mut oracle) = (make(), make());
+    let mut script = UiScript::default();
+    for session in [&mut actual, &mut oracle] {
+        session.break_at_label(label).unwrap();
+    }
+    let stop = until_stop(&mut oracle);
+    let answer = run_to_stop(&mut script, &mut actual);
+    assert_eq!(RunOutcome::Stopped(stop), answer);
+    (script, actual, oracle)
+}
+/// Arm the oracle's step, press the workspace's key, and run both to the stop.
+fn step_both(
+    script: &mut UiScript,
+    actual: &mut DebugSession,
+    oracle: &mut DebugSession,
+    master: top_host_api::SourceId,
+) -> StopReason {
+    script.key(actual, Key::F10);
+    oracle.step(StepUnit::Instruction { master }).unwrap();
+    let stop = until_stop(oracle);
+    let answer = run_to_stop(script, actual);
+    assert_eq!(RunOutcome::Stopped(stop.clone()), answer);
+    stop
+}
+
+#[test]
+fn changes_since_the_last_stop_are_marked() {
+    let (mut script, mut actual, mut oracle) = stopped_at("main", native);
+    let cpu = oracle.cpus()[0];
+    let mut state = script.frame(&mut actual, []);
+    // Nothing is marked at the first stop the workspace sees: it has no
+    // earlier answer to compare with, and it does not invent one.
+    let marked = |state: &State| {
+        let mut nodes = state.tree.nodes.iter();
+        nodes.any(|(_, n)| n.description().is_some_and(|d| d.starts_with(CHANGED)))
+    };
+    assert!(!marked(&state));
+    // MOVEQ, ADDQ, then the MOVE.W that writes D0 to work RAM.
+    for step in 0..3 {
+        let before = registers(&oracle, &cpu);
+        step_both(&mut script, &mut actual, &mut oracle, M68K);
+        state = script.frame(&mut actual, []);
+        check_panels(&state, &oracle, &cpu, &before);
+        let d0 = state.text(&format!("D0   {:08X}", step.min(1) + 1));
+        assert_eq!(d0.description(), (step < 2).then_some(CHANGED));
+        let ram = state.text(&format!(
+            "FF0000  00 {:02X}{}  {}",
+            if step == 2 { 2 } else { 0 },
+            " 00".repeat(14),
+            ".".repeat(16)
+        ));
+        let written = format!("{CHANGED}: FF0001");
+        assert_eq!(ram.description(), (step == 2).then_some(written.as_str()));
+    }
+    golden(
+        &state,
+        "a0a5cb2ba3ddd60cc960509c282225a6b0cd41f9281519a1adde9a5d628b3705",
+    );
+    // A row of the listing is a breakpoint toggle. After the BRA.S the
+    // listing starts at main again, and its second row is the ADDQ.
+    let before = registers(&oracle, &cpu);
+    step_both(&mut script, &mut actual, &mut oracle, M68K);
+    state = script.frame(&mut actual, []);
+    let pc = oracle.location(M68K).unwrap().pc;
+    let rows = oracle.listing(M68K, pc, 12).unwrap();
+    let row = listing_name(&cpu, &rows[1]);
+    script.frame(
+        &mut actual,
+        [state.action(Role::Button, &row, Action::Click)],
+    );
+    let rule = Rule {
+        source: M68K,
+        selector: RuleSelector::Instruction { pc: rows[1].pc },
+    };
+    let id = oracle.set_rule(rule.clone()).unwrap();
+    assert_eq!(actual.rules(), oracle.rules());
+    state = script.frame(&mut actual, []);
+    // Setting a rule does not leave the stop, so the marks stay.
+    check_panels(&state, &oracle, &cpu, &before);
+    // The same row takes it away again, and the list takes away the other.
+    script.frame(
+        &mut actual,
+        [state.action(Role::Button, &row, Action::Click)],
+    );
+    assert_eq!(actual.rules().len(), 1);
+    state = script.frame(&mut actual, []);
+    let remove = "Remove #1  68000 $000100  main";
+    script.frame(
+        &mut actual,
+        [state.action(Role::Button, remove, Action::Click)],
+    );
+    for rule in [id, 1] {
+        oracle.clear_rule(rule).unwrap();
+    }
+    assert!(actual.rules().is_empty() && !actual.armed());
+    state = script.frame(&mut actual, []);
+    assert!(!state.contains("DBG") && marked(&state));
+    assert_eq!(
+        script.commands[4..],
+        [
+            Command::SetRule(rule),
+            Command::Clear(id),
+            Command::Clear(1)
+        ]
+    );
+    // No rule is left, and an armed step alone still means the armed entry.
+    script.key(&mut actual, Key::F10);
+    oracle.step(StepUnit::Instruction { master: M68K }).unwrap();
+    state = script.frame(&mut actual, []);
+    assert!(state.contains("DBG") && oracle.armed() && oracle.rules().is_empty());
+    assert_eq!(
+        state.node(Role::Button, "Pause").1.keyboard_shortcut(),
+        Some("F5")
+    );
+    assert!(state.node(Role::Button, "Step").1.is_disabled());
+}
+
+/// Frontend plan 8.1, Q54. The Z80 stops and the 68000 is wherever it was:
+/// here in the idle clocks after MULU's last bus cycle, where its PC
+/// register already names the BRA.S. The panel shows the session's
+/// location, and a Step from it moves.
+#[test]
+fn a_cpu_that_did_not_stop_shows_the_instruction_its_next_step_retires() {
+    let (mut script, mut actual, mut oracle) = stopped_at("mix", both_cpus);
+    let [main, sound] = [oracle.cpus()[0], oracle.cpus()[1]];
+    // The stop selected the Z80, and Step has the keyboard.
+    let mut state = script.frame(&mut actual, []);
+    assert_eq!(state.tree.focus, state.node(Role::Button, "Step").0);
+    let selected = state.node(Role::RadioButton, "Z80").1.toggled();
+    assert_eq!(selected, Some(Toggled::True));
+    check_panels(&state, &oracle, &sound, &Registers::new());
+    golden(
+        &state,
+        "d34c4c4c099f44b574d15f1109bfcde323c8b137c306e4ebbadfe7d577f34c16",
+    );
+    // One Z80 step from the keyboard, on the CPU the stop selected. What
+    // the 68000 held when the machine left that stop is what its panel
+    // compares with.
+    let mut before = registers(&oracle, &main);
+    step_both(&mut script, &mut actual, &mut oracle, Z80);
+    let unit = StepUnit::Instruction { master: Z80 };
+    assert_eq!(script.commands, [Command::Step(unit)]);
+    // Then Z80 steps, on the sessions alone, until the 68000 owes a
+    // retirement. The workspace hears of every stop, as a driver tells it.
+    let raw = |p: &DebugSession| registers(p, &main)["PC"];
+    let mut steps = 0;
+    while u64::from(oracle.location(M68K).unwrap().pc) == raw(&oracle) {
+        steps += 1;
+        assert!(steps < 4096, "the 68000 never stopped in its idle clocks");
+        for session in [&mut actual, &mut oracle] {
+            session.step(unit).unwrap();
+        }
+        let stop = until_stop(&mut oracle);
+        let answer = run_to_stop(&mut script, &mut actual);
+        assert_eq!(RunOutcome::Stopped(stop), answer);
+    }
+    state = script.frame(&mut actual, []);
+    script.frame(
+        &mut actual,
+        [state.action(Role::RadioButton, "68000", Action::Click)],
+    );
+    state = script.frame(&mut actual, []);
+    check_panels(&state, &oracle, &main, &before);
+    let shown = oracle.location(M68K).unwrap();
+    state.text(&format!("PC   {:06X}", raw(&oracle)));
+    assert_ne!(u64::from(shown.pc), raw(&oracle));
+    // The step retires the instruction the panel named.
+    before = registers(&oracle, &main);
+    let stop = step_both(&mut script, &mut actual, &mut oracle, M68K);
+    state = script.frame(&mut actual, []);
+    check_panels(&state, &oracle, &main, &before);
+    check_log(&state, &oracle, &stop, "Step");
+    assert_ne!(oracle.location(M68K).unwrap().pc, shown.pc);
+}
+
+/// A field step ends on a whole frame, which is not marked as partial.
+/// The instruction step after it stops inside the next field, and the log
+/// counts its ticks from that field's start.
+#[test]
+fn a_field_step_ends_on_a_whole_frame() {
+    let (mut actual, mut oracle) = (native(), native());
+    let mut script = UiScript::default();
+    let mut state = script.frame(&mut actual, []);
+    script.frame(
+        &mut actual,
+        [state.action(Role::Button, "Step field", Action::Click)],
+    );
+    let id = oracle.step(StepUnit::Field).unwrap();
+    let stop = until_stop(&mut oracle);
+    let answer = run_to_stop(&mut script, &mut actual);
+    assert_eq!(RunOutcome::Stopped(stop.clone()), answer);
+    state = script.frame(&mut actual, []);
+    let whole = oracle.field().unwrap().info;
+    assert!(stop.field_finalized && whole.complete && stop.cut == whole.end);
+    assert!(!state.contains("Partial frame") && !state.contains("DBG"));
+    assert_eq!(state.tree.focus, state.node(Role::Button, "Step").0);
+    let next = whole.index + 1;
+    state.text(&format!(
+        "{:<18}  #{id:<3} {:<13}  VDP",
+        format!("field {next} +0"),
+        "Field end"
+    ));
+    let cpu = oracle.cpus()[0];
+    let before = registers(&oracle, &cpu);
+    let stop = step_both(&mut script, &mut actual, &mut oracle, M68K);
+    state = script.frame(&mut actual, []);
+    let field = oracle.field().unwrap().info;
+    let at = stop.stops[0].at.edge;
+    assert!(field.index == next && !field.complete && field.start.edge > 0);
+    check_panels(&state, &oracle, &cpu, &before);
+    check_log(&state, &oracle, &stop, "Step");
+    assert_eq!(
+        when(&oracle, at),
+        format!("{:<18}", format!("field {next} +{}", at - field.start.edge))
+    );
+    let units = [StepUnit::Field, StepUnit::Instruction { master: M68K }];
+    assert_eq!(script.commands, units.map(Command::Step));
+}
+
+#[test]
+fn a_long_symbol_keeps_data_rows_on_one_line_and_toggleable() {
+    let mut rom = fixture::header();
+    fixture::emit(&mut rom, &[0x7001, 0xffff, 0x60fa]);
+    let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    let name = "routine_λ".repeat(40);
+    session
+        .symbols()
+        .add_map("long.sym", &format!("m68k 100 {name}"))
+        .unwrap();
+    session.break_at_label(&name).unwrap();
+    let mut script = UiScript::default();
+    run_to_stop(&mut script, &mut session);
+    let cpu = session.cpus()[0];
+    let rows = session.listing(M68K, 0x100, 3).unwrap();
+    assert_eq!(rows[1].text, "DC.W $FFFF");
+    let row_name = listing_name(&cpu, &rows[1]);
+    let mut state = script.frame(&mut session, []);
+    let bounds = |row: &ListingLine| {
+        state
+            .node(Role::Button, &listing_name(&cpu, row))
+            .1
+            .bounds()
+            .unwrap()
+    };
+    let first = bounds(&rows[0]);
+    let next = bounds(&rows[1]);
+    assert!(first.y1 <= next.y0 && next.y1 - next.y0 < 40.);
+    assert!(next.x1 <= f64::from(SIZE[0]));
+    for toggled in [Toggled::False, Toggled::True] {
+        assert_eq!(
+            state.node(Role::Button, &row_name).1.toggled(),
+            Some(toggled)
+        );
+        script.frame(
+            &mut session,
+            [state.action(Role::Button, &row_name, Action::Click)],
+        );
+        state = script.frame(&mut session, []);
+    }
+    assert_eq!(session.rules().len(), 1);
+    assert_eq!(
+        state.node(Role::Button, &row_name).1.toggled(),
+        Some(Toggled::False)
+    );
+}
+
+#[test]
+fn memory_edits_and_paging_at_the_last_byte() {
+    let mut session = TestPatternSession::new();
+    let mut script = UiScript::default();
+    let mut state = script.frame(&mut session, []);
+    script.frame(
+        &mut session,
+        [state.action(Role::TextInput, "Memory address", Action::Focus)],
+    );
+    for _ in 0..2 {
+        script.key(&mut session, Key::Backspace);
+    }
+    state = script.frame(&mut session, [UiEvent::Text("FF".into())]);
+    let end = state
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.value().is_some_and(|v| v.starts_with("FF  ")))
+        .unwrap();
+    assert!(end.1.value().unwrap().matches("--").count() >= 15);
+    for key in [Key::F5, Key::F10] {
+        script.key(&mut session, key);
+        assert!(script.commands.is_empty());
+    }
+    state = script.frame(&mut session, []);
+    // Leaving the stop snapshots the partial final page too.
+    script.frame(
+        &mut session,
+        [state.action(Role::Button, "Continue", Action::Click)],
+    );
+    state = script.frame(&mut session, []);
+    script.frame(
+        &mut session,
+        [state.action(Role::Button, "Pause", Action::Click)],
+    );
+    state = script.frame(&mut session, []);
+    for (button, address) in [("Page down", "FF"), ("Page up", "7F"), ("RAM", "00")] {
+        script.frame(
+            &mut session,
+            [state.action(Role::Button, button, Action::Click)],
+        );
+        state = script.frame(&mut session, []);
+        assert_eq!(
+            state.node(Role::TextInput, "Memory address").1.value(),
+            Some(address)
+        );
+    }
+}
+
+/// The review's case (reference 342): with Step rebound to F8 and Continue to
+/// Ctrl+F6, the open workspace takes those keys, F10 and F5 no longer
+/// reach it, and its buttons name the table's keys.
+#[test]
+fn the_workspace_follows_the_hotkey_table() {
+    use top_ui::{
+        game_list::GameId,
+        shell::{Hotkey, KeyboardShortcut, RunningGame, SLOT_COUNT, SavedSlot, Shell, ShellModel},
+    };
+    let mut session = TestPatternSession::new();
+    let mut shell = Shell::default();
+    shell
+        .hotkeys
+        .bind(
+            Hotkey::StepInstruction,
+            Some(KeyboardShortcut::new(Modifiers::NONE, Key::F8)),
+        )
+        .unwrap();
+    shell
+        .hotkeys
+        .bind(
+            Hotkey::Continue,
+            Some(KeyboardShortcut::new(Modifiers::CTRL, Key::F6)),
+        )
+        .unwrap();
+    let mut workspace = Debugger::default();
+    let mut bridge = UiBridge::default();
+    let slots: [Option<SavedSlot<'_>>; SLOT_COUNT] = [const { None }; SLOT_COUNT];
+    let model = ShellModel {
+        game: Some(RunningGame {
+            id: GameId(1),
+            paused: true,
+            slot_ready: true,
+            video: None,
+            slots: &slots,
+        }),
+        ..Default::default()
+    };
+    let mut tick = 0;
+    let mut press = |key: Key, modifiers: Modifiers| {
+        tick += 1;
+        let probe = session.probe().unwrap();
+        let mut command = None;
+        let mut out = bridge.run(
+            UiInput {
+                size: SIZE,
+                scale: 1.,
+                time: f64::from(tick) / 60.,
+                focused: true,
+            },
+            [true, false].map(|pressed| UiEvent::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            }),
+            |ui| {
+                let output = shell.show_with_debugger(ui, model, Some((&mut workspace, &*probe)));
+                command = output.debug_command;
+                assert!(output.commands.is_empty(), "{:?}", output.commands);
+            },
+        );
+        out.textures.clear();
+        (command, out.accessibility.unwrap())
+    };
+    assert_eq!(press(Key::F10, Modifiers::NONE).0, None);
+    assert_eq!(press(Key::F5, Modifiers::NONE).0, None);
+    let (step, tree) = press(Key::F8, Modifiers::NONE);
+    assert!(matches!(step, Some(Command::Step(_))), "{step:?}");
+    // Ctrl as the platform reports it: with `command` off macOS.
+    let ctrl = top_ui::host_modifiers(Modifiers::CTRL, cfg!(target_os = "macos"));
+    assert_eq!(press(Key::F6, ctrl).0, Some(Command::Continue));
+    let state = State {
+        tree,
+        hash: String::new(),
+    };
+    assert_eq!(
+        state.node(Role::Button, "Step").1.keyboard_shortcut(),
+        Some("F8")
+    );
+    assert!(
+        state
+            .node(Role::Button, "Continue")
+            .1
+            .keyboard_shortcut()
+            .is_some_and(|text| text.contains("F6"))
+    );
+}
+
+/// Every label and value of one pass painted from `probe`.
+fn painted(workspace: &mut Debugger, probe: &dyn Probe) -> Vec<String> {
+    let mut bridge = UiBridge::default();
+    let input = UiInput {
+        size: SIZE,
+        scale: 1.,
+        time: 0.,
+        focused: true,
+    };
+    let mut out = bridge.run(input, [], |ui| {
+        workspace.show(ui, probe);
+    });
+    out.textures.clear();
+    let tree = out.accessibility.unwrap();
+    // A label's text is its value; its text runs repeat it.
+    tree.nodes
+        .iter()
+        .filter(|(_, n)| n.role() == Role::Label)
+        .filter_map(|(_, n)| n.value().map(str::to_owned))
+        .collect()
+}
+
+/// The desktop paints from a `View` captured on the core thread. A label
+/// breakpoint's row named its CPU "Unknown source" there (reference 334), while the
+/// same row painted from the session named the 68000.
+#[test]
+fn a_captured_view_names_the_cpu_of_a_breakpoint() {
+    let mut session = native();
+    let id = session.break_at_label("main").unwrap();
+    let mut workspace = Debugger::default();
+    let view = workspace.view_request().capture(session.probe().unwrap());
+    let row = |texts: &[String]| {
+        texts
+            .iter()
+            .find(|t| t.starts_with(&format!("#{id:<3} ")))
+            .cloned()
+            .unwrap_or_else(|| panic!("no breakpoint row: {texts:?}"))
+    };
+    let from_view = row(&painted(&mut workspace, &view));
+    let from_session = row(&painted(&mut workspace, session.probe().unwrap()));
+    assert_eq!(from_view, from_session);
+    assert!(
+        from_view.starts_with(&format!("#{id:<3} 68000 $000100")),
+        "{from_view}"
+    );
+    assert!(!from_view.contains("Unknown source"));
+    assert_eq!(view.sources(), session.probe().unwrap().sources());
+}
+
+/// A pause is answered twice on the desktop. `Runtime::send` raises the
+/// pause handle, so the running field stops at a chunk boundary with no
+/// hit (`Stopped`), and then the command is admitted and replied to at the
+/// same cut. The log wrote a line for each (reference 334). One pause is one line.
+#[test]
+fn one_pause_writes_one_line() {
+    let mut session = native();
+    let mut workspace = Debugger::default();
+    let paused = |workspace: &mut Debugger, session: &mut DebugSession| {
+        painted(workspace, session.probe().unwrap())
+            .iter()
+            .filter(|t| t.ends_with("  Paused"))
+            .count()
+    };
+    let handle = session.pause_handle().unwrap();
+    workspace.set_running(true);
+    handle.request();
+    let stop = run(&mut session);
+    let RunOutcome::Stopped(reason) = &stop else {
+        panic!("a requested pause stops the run: {stop:?}");
+    };
+    assert!(reason.stops.is_empty() && reason.device_errors.is_empty());
+    workspace.observe(session.probe().unwrap(), &stop);
+    let cut = session.probe().unwrap().pause().unwrap();
+    assert_eq!(cut, reason.cut);
+    workspace.command_result(session.probe().unwrap(), &Command::Pause, Ok(Some(cut)));
+    assert_eq!(paused(&mut workspace, &mut session), 1);
+
+    // Leave the stop and pause between runs, as `dispatch` does in process:
+    // the reply alone answers, and writes the second line.
+    workspace.command_result(session.probe().unwrap(), &Command::Continue, Ok(None));
+    run(&mut session);
+    workspace
+        .dispatch(session.probe().unwrap(), &Command::Pause)
+        .unwrap();
+    assert_eq!(paused(&mut workspace, &mut session), 2);
+    // A second answer for that cut adds nothing.
+    let cut = session.cut();
+    workspace.command_result(session.probe().unwrap(), &Command::Pause, Ok(Some(cut)));
+    assert_eq!(paused(&mut workspace, &mut session), 2);
+}
+
+/// The desktop holds a stop until its debugger view arrives, so a quick
+/// Continue can be admitted before the pause's own stop is observed: pause
+/// reply, continue reply, then the stop. That wrote a second line (reference 337).
+#[test]
+fn a_pause_observed_after_a_quick_continue_writes_one_line() {
+    let mut session = native();
+    let mut workspace = Debugger::default();
+    let handle = session.pause_handle().unwrap();
+    workspace.set_running(true);
+    run(&mut session);
+    handle.request();
+    let stop = run(&mut session);
+    let RunOutcome::Stopped(reason) = &stop else {
+        panic!("a requested pause stops the run: {stop:?}");
+    };
+    let cut = session.probe().unwrap().pause().unwrap();
+    assert_eq!(cut, reason.cut);
+    workspace.command_result(session.probe().unwrap(), &Command::Pause, Ok(Some(cut)));
+    workspace.command_result(session.probe().unwrap(), &Command::Continue, Ok(None));
+    workspace.observe(session.probe().unwrap(), &stop);
+    let lines = painted(&mut workspace, session.probe().unwrap());
+    let paused = lines.iter().filter(|t| t.ends_with("  Paused")).count();
+    assert_eq!(paused, 1, "{lines:?}");
+    // A pause after the machine moved on is a new line.
+    run(&mut session);
+    workspace
+        .dispatch(session.probe().unwrap(), &Command::Pause)
+        .unwrap();
+    let lines = painted(&mut workspace, session.probe().unwrap());
+    assert_eq!(lines.iter().filter(|t| t.ends_with("  Paused")).count(), 2);
+}

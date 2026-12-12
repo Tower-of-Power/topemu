@@ -1,0 +1,6056 @@
+# spec: docs/specs/md/ym2612.md#ssg-eg
+# SSG enable is latched at the operator's SSG phase and used by its ADSR
+# two slots later (3de-spec F3). A $90/$9C write is swept across 72 slot
+# phases during a DR=24 decay; when the first rotating write lands at the
+# end of the operator's own slot, one ADSR update still uses the old
+# enable (x1 step instead of x4).
+id ssg-enable-latch
+chip opn2
+mode both
+snap 24
+# CH1 O1 (slot 0, $90), phase 0
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 1
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 1
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 2
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 2
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 3
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 3
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 4
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 4
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 5
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 5
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 6
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 6
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 7
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 7
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 8
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 8
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 9
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 9
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 10
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 10
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 11
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 11
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 12
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 12
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 13
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 13
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 14
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 14
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 15
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 15
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 16
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 16
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 17
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 17
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 18
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 18
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 19
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 19
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 20
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 20
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 21
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 21
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 22
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 22
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 23
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 23
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 24
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 24
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 25
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 25
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 26
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 26
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 27
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 27
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 28
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 28
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 29
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 29
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 30
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 30
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 31
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 31
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 32
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 32
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 33
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 33
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 34
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 34
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 35
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 35
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 36
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 36
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 37
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 37
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 38
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 38
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 39
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 39
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 40
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 40
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 41
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 41
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 42
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 42
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 43
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 43
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 44
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 44
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 45
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 45
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 46
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 46
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 47
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 47
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 48
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 48
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 49
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 49
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 50
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 50
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 51
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 51
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 52
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 52
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 53
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 53
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 54
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 54
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 55
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 55
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 56
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 56
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 57
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 57
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 58
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 58
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 59
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 59
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 60
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 60
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 61
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 61
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 62
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 62
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 63
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 63
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 64
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 64
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 65
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 65
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 66
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 66
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 67
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 67
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 68
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 68
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 69
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 69
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 70
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 70
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O1 (slot 0, $90), phase 71
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x18
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 480
+run 71
+pin on
+write 0 0x90
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 0
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 1
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 1
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 2
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 2
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 3
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 3
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 4
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 4
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 5
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 5
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 6
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 6
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 7
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 7
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 8
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 8
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 9
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 9
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 10
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 10
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 11
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 11
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 12
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 12
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 13
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 13
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 14
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 14
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 15
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 15
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 16
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 16
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 17
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 17
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 18
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 18
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 19
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 19
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 20
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 20
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 21
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 21
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 22
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 22
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 23
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 23
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 24
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 24
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 25
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 25
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 26
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 26
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 27
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 27
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 28
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 28
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 29
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 29
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 30
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 30
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 31
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 31
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 32
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 32
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 33
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 33
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 34
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 34
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 35
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 35
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 36
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 36
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 37
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 37
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 38
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 38
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 39
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 39
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 40
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 40
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 41
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 41
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 42
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 42
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 43
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 43
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 44
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 44
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 45
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 45
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 46
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 46
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 47
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 47
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 48
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 48
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 49
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 49
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 50
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 50
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 51
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 51
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 52
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 52
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 53
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 53
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 54
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 54
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 55
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 55
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 56
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 56
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 57
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 57
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 58
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 58
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 59
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 59
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 60
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 60
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 61
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 61
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 62
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 62
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 63
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 63
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 64
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 64
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 65
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 65
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 66
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 66
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 67
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 67
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 68
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 68
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 69
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 69
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 70
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 70
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192
+# CH1 O4 (slot 18, $9C), phase 71
+reset
+pin off
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0x3C
+run 1
+write 1 0x01
+run 16
+write 0 0x4C
+run 1
+write 1 0x00
+run 16
+write 0 0x5C
+run 1
+write 1 0x1F
+run 16
+write 0 0x6C
+run 1
+write 1 0x18
+run 16
+write 0 0x7C
+run 1
+write 1 0x00
+run 16
+write 0 0x8C
+run 1
+write 1 0xFF
+run 16
+write 0 0x28
+run 1
+write 1 0x80
+run 16
+run 480
+run 71
+pin on
+write 0 0x9C
+run 1
+write 1 0x08
+run 192

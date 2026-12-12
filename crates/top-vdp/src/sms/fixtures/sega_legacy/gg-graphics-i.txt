@@ -1,0 +1,27 @@
+schema 5e9683a37cdd5f80
+state b6da5d2b221dd02c
+samples 2c261ed12686d63a
+capture 1 94160529f80a9934
+capture 2 5232eaecca50d51b
+2688120 status 10 irq 0
+2708640 ports 10 10 3a 02 00
+2769480 status 44 irq 0
+2769540 ports 44 10 00 08 f5
+2769540 status 10 irq 0
+2770200 status 30 irq 0
+2770920 ports 30 10 00 08 0c
+2770920 status 10 irq 0
+2770980 status 30 irq 0
+2779740 status 64 irq 0
+2793780 ports 64 10 00 0a 33
+2793780 status 10 irq 0
+2793810 status 30 irq 0
+2800260 status 64 irq 0
+3428550 ports 64 10 a5 48 1c
+3428550 status 10 irq 0
+3428640 ports 10 10 b6 48 1e
+4657320 status 90 irq 1
+4657320 ports 90 10 83 c0 f4
+4657320 status 10 irq 0
+4667640 ports 10 10 9c c1 f5
+4936110 ports 10 10 e9 d5 11

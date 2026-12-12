@@ -1,0 +1,31 @@
+# spec: docs/specs/md/psg.md#tone-channels
+# test: T2 / T6 live compare, 8 then 4 then 12
+id t2-period-live-compare
+chip psg
+reset
+run 32
+write 0xBF
+run 8
+write 0xDF
+run 8
+write 0xFF
+run 8
+write 0x88
+run 8
+write 0x00
+run 8
+write 0x90
+run 8
+run 4000
+# shorten to 4
+write 0x84
+run 8
+write 0x00
+run 8
+run 4000
+# lengthen to 12
+write 0x8C
+run 8
+write 0x00
+run 8
+run 6000

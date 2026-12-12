@@ -1,0 +1,688 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Persistent runtime settings. Unrecognised TOML values survive edits, and
+//! a save keeps the file's comments and layout around what it changes.
+#[cfg(test)]
+mod async_tests;
+mod games;
+mod layout;
+
+use crate::{
+    input::{
+        Binding, Layout, RowOverride, ScKeyBinding, default_bindings, default_gg_bindings,
+        default_ngcd_bindings, default_sms_bindings,
+    },
+    io_worker::{SaveWorker, worker_gone},
+};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, io, path::PathBuf};
+
+const fn current_version() -> u64 {
+    1
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Config {
+    #[serde(default = "current_version")]
+    pub version: u64,
+    #[serde(default, skip_serializing_if = "crate::MasterVolume::is_default")]
+    pub master_volume: crate::MasterVolume,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub save_diagnostic_logs: bool,
+    #[serde(default = "default_bindings")]
+    pub bindings: Vec<Binding>,
+    #[serde(default = "default_sms_bindings")]
+    pub sms_bindings: Vec<Binding>,
+    #[serde(default = "default_gg_bindings")]
+    pub gg_bindings: Vec<Binding>,
+    #[serde(default = "default_ngcd_bindings")]
+    pub ngcd_bindings: Vec<Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sc_key_bindings: Vec<ScKeyBinding>,
+    #[serde(default)]
+    pub content_paths: Vec<PathBuf>,
+    /// Global BIOS folder and per-slot paths. Keep future keys and values.
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    pub bios: toml::Table,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, String>,
+    /// Keys identify content, including its patch stack if applicable.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_options: BTreeMap<String, BTreeMap<String, String>>,
+    /// Each game's cartridge board by content key, when not "Auto" (Q94).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_boards: BTreeMap<String, String>,
+    /// Each game's binding rows that differ from `bindings` (Q95).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_sms_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_gg_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_ngcd_bindings: BTreeMap<String, Vec<RowOverride>>,
+    /// Hotkeys that differ from the shell's defaults, or that must be
+    /// stored for a reload to give the session's table: action id to a
+    /// shortcut such as "Space" or "Ctrl+F5", or "" for none (Q96).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hotkeys: BTreeMap<String, String>,
+    /// Desktop presentation preferences. Preserve values unknown to this shell.
+    #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
+    pub library_view: toml::Table,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: current_version(),
+            master_volume: crate::MasterVolume::default(),
+            save_diagnostic_logs: false,
+            bindings: default_bindings(),
+            sms_bindings: default_sms_bindings(),
+            ngcd_bindings: default_ngcd_bindings(),
+            gg_bindings: default_gg_bindings(),
+            sc_key_bindings: Vec::new(),
+            content_paths: Vec::new(),
+            bios: toml::Table::new(),
+            options: BTreeMap::new(),
+            game_options: BTreeMap::new(),
+            game_boards: BTreeMap::new(),
+            game_bindings: BTreeMap::new(),
+            game_sms_bindings: BTreeMap::new(),
+            game_ngcd_bindings: BTreeMap::new(),
+            game_gg_bindings: BTreeMap::new(),
+            hotkeys: BTreeMap::new(),
+            library_view: toml::Table::new(),
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+impl Config {
+    #[must_use]
+    pub fn bindings(&self, layout: Layout) -> &[Binding] {
+        match layout {
+            Layout::MegaDrive => &self.bindings,
+            Layout::MasterSystem => &self.sms_bindings,
+            Layout::GameGear => &self.gg_bindings,
+            Layout::NeoGeoCd => &self.ngcd_bindings,
+        }
+    }
+
+    pub fn bindings_mut(&mut self, layout: Layout) -> &mut Vec<Binding> {
+        match layout {
+            Layout::MegaDrive => &mut self.bindings,
+            Layout::MasterSystem => &mut self.sms_bindings,
+            Layout::GameGear => &mut self.gg_bindings,
+            Layout::NeoGeoCd => &mut self.ngcd_bindings,
+        }
+    }
+
+    #[must_use]
+    pub fn game_bindings(&self, layout: Layout) -> &BTreeMap<String, Vec<RowOverride>> {
+        match layout {
+            Layout::MegaDrive => &self.game_bindings,
+            Layout::MasterSystem => &self.game_sms_bindings,
+            Layout::GameGear => &self.game_gg_bindings,
+            Layout::NeoGeoCd => &self.game_ngcd_bindings,
+        }
+    }
+
+    pub fn game_bindings_mut(&mut self, layout: Layout) -> &mut BTreeMap<String, Vec<RowOverride>> {
+        match layout {
+            Layout::MegaDrive => &mut self.game_bindings,
+            Layout::MasterSystem => &mut self.game_sms_bindings,
+            Layout::GameGear => &mut self.game_gg_bindings,
+            Layout::NeoGeoCd => &mut self.game_ngcd_bindings,
+        }
+    }
+
+    /// Add a library folder unless it is already listed, exactly as given.
+    /// Returns whether the list changed.
+    pub fn add_content_path(&mut self, path: PathBuf) -> bool {
+        if self.content_paths.contains(&path) {
+            return false;
+        }
+        self.content_paths.push(path);
+        true
+    }
+
+    /// Remove a library folder. Returns whether it was listed.
+    pub fn remove_content_path(&mut self, path: &std::path::Path) -> bool {
+        let before = self.content_paths.len();
+        self.content_paths.retain(|listed| listed != path);
+        self.content_paths.len() != before
+    }
+}
+
+/// One config file and its serial atomic I/O worker. Open on the host side.
+pub struct ConfigFile {
+    worker: Option<SaveWorker>,
+    games: Option<games::GameDocuments>,
+    split_needed: bool,
+    pub settings: Config,
+    /// Load diagnostics for the shell to report.
+    warnings: Vec<ConfigWarning>,
+    unknown_bindings: Vec<(Layout, usize, toml::Value)>,
+    /// A game's override rows this build cannot read: game, index, row.
+    unknown_game_bindings: Vec<(Layout, String, usize, toml::Value)>,
+    /// Values in string tables (`options`, `game_options`, `hotkeys`,
+    /// `game_boards`) that are not strings.
+    unknown_values: Vec<Kept>,
+    /// Library folders this build cannot read: index and value.
+    unknown_paths: Vec<(usize, toml::Value)>,
+    /// The file as last read or written, with its comments and layout.
+    document: toml_edit::DocumentMut,
+    /// The settings that file holds, once there is a file. A save with
+    /// nothing changed since writes nothing.
+    saved: Option<Config>,
+    pending: Option<PendingSave>,
+}
+
+/// Metadata is committed only when the worker reports durable success. New
+/// edits stay in `settings` while this older snapshot is in flight.
+struct PendingSave {
+    document: toml_edit::DocumentMut,
+    settings: Config,
+    games: Option<games::GameDocuments>,
+    superseded: Vec<usize>,
+}
+
+/// A value this build cannot read in a table of strings, kept for the
+/// next save until its key is set: the table's path from the top of the
+/// file, the key and the value.
+#[derive(Debug)]
+struct Kept {
+    table: Vec<String>,
+    key: String,
+    value: toml::Value,
+}
+
+#[derive(Debug)]
+pub enum ConfigWarning {
+    NewerVersion(u64),
+    /// A one-based row number and the reason it could not be used.
+    Binding {
+        row: usize,
+        reason: toml::de::Error,
+    },
+    /// A game's binding override row that could not be used.
+    GameBinding {
+        game: String,
+        row: usize,
+        reason: toml::de::Error,
+    },
+    /// An option value that is not a string. `game` is `None` for a global one.
+    Setting {
+        game: Option<String>,
+        key: String,
+    },
+    /// A hotkey whose value is not a string, by action id.
+    Hotkey {
+        action: String,
+    },
+    /// A game's cartridge board that is not a string.
+    Board {
+        game: String,
+    },
+    /// A library folder that is not a string, by one-based position.
+    ContentPath {
+        row: usize,
+    },
+}
+
+impl std::fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NewerVersion(version) => write!(
+                f,
+                "Config version {version} is newer than supported version {}.",
+                current_version()
+            ),
+            Self::Binding { row, reason } => {
+                write!(f, "Binding {row} was kept but could not be used: {reason}")
+            }
+            Self::GameBinding { game, row, reason } => write!(
+                f,
+                "Binding {row} for {game} was kept but could not be used: {reason}"
+            ),
+            Self::Setting { game: None, key } => {
+                write!(
+                    f,
+                    "Setting {key} was kept but could not be used: not a string."
+                )
+            }
+            Self::Setting {
+                game: Some(game),
+                key,
+            } => write!(
+                f,
+                "Setting {key} for {game} was kept but could not be used: not a string."
+            ),
+            Self::Hotkey { action } => write!(
+                f,
+                "Hotkey {action} was kept but could not be used: not a string."
+            ),
+            Self::Board { game } => write!(
+                f,
+                "The cartridge board for {game} was kept but could not be used: not a string."
+            ),
+            Self::ContentPath { row } => write!(
+                f,
+                "Library folder {row} was kept but could not be used: not a string."
+            ),
+        }
+    }
+}
+
+impl ConfigFile {
+    #[must_use]
+    pub fn warnings(&self) -> &[ConfigWarning] {
+        &self.warnings
+    }
+
+    /// Load the file, using defaults for a missing file.
+    /// # Errors
+    /// Reports read errors, invalid UTF-8, TOML and invalid known settings.
+    pub fn open(path: PathBuf) -> io::Result<Self> {
+        Self::open_inner(path, None)
+    }
+
+    /// Open desktop preferences, including overrides in the sibling Games folder.
+    ///
+    /// # Errors
+    /// Reports file access and parsing errors for either configuration layer.
+    pub fn open_desktop(path: PathBuf) -> io::Result<Self> {
+        let directory = path.with_file_name("Games");
+        Self::open_inner(path, Some(directory))
+    }
+
+    fn open_inner(path: PathBuf, games_dir: Option<PathBuf>) -> io::Result<Self> {
+        let (worker, bytes) = SaveWorker::start(path)?;
+        let mut file = Self {
+            worker: Some(worker),
+            games: None,
+            split_needed: false,
+            settings: Config::default(),
+            warnings: Vec::new(),
+            unknown_bindings: Vec::new(),
+            unknown_game_bindings: Vec::new(),
+            unknown_values: Vec::new(),
+            unknown_paths: Vec::new(),
+            document: toml_edit::DocumentMut::new(),
+            saved: None,
+            pending: None,
+        };
+        if bytes.is_some() || games_dir.is_some() {
+            let source =
+                std::str::from_utf8(bytes.as_deref().unwrap_or_default()).map_err(invalid)?;
+            file.document = source.parse().map_err(invalid)?;
+            if let Some(directory) = games_dir {
+                let (games, split) = games::GameDocuments::load(directory, &mut file.document)?;
+                file.games = Some(games);
+                file.split_needed = split;
+            }
+            let mut fields: toml::Table =
+                toml::from_str(&file.document.to_string()).map_err(invalid)?;
+            file.unknown_values = set_aside_values(&mut fields, &mut file.warnings);
+            file.unknown_paths = set_aside_paths(&mut fields, &mut file.warnings);
+            let mut layers = Vec::new();
+            for layout in Layout::ALL {
+                let (global, per_game) = layout.config_keys();
+                let bindings = match fields.get_mut(global) {
+                    Some(toml::Value::Array(rows)) => Some(std::mem::take(rows)),
+                    _ => None,
+                };
+                let game_bindings = match fields.get_mut(per_game) {
+                    Some(toml::Value::Table(games)) => std::mem::take(games),
+                    _ => toml::Table::new(),
+                };
+                layers.push((layout, bindings, game_bindings));
+            }
+            file.settings = fields.try_into().map_err(invalid)?;
+            if file.settings.version > current_version() {
+                file.warnings
+                    .push(ConfigWarning::NewerVersion(file.settings.version));
+            }
+            for (layout, bindings, game_bindings) in layers {
+                file.read_bindings(layout, bindings, game_bindings)?;
+            }
+            if bytes.is_some() {
+                file.saved = Some(file.settings.clone());
+            }
+        }
+        Ok(file)
+    }
+
+    fn read_bindings(
+        &mut self,
+        layout: Layout,
+        bindings: Option<Vec<toml::Value>>,
+        games: toml::Table,
+    ) -> io::Result<()> {
+        for (game, rows) in games {
+            let toml::Value::Array(rows) = rows else {
+                let (_, key) = layout.config_keys();
+                return Err(invalid(io::Error::other(format!(
+                    "{key}.{game} is not a list"
+                ))));
+            };
+            let mut kept = Vec::new();
+            for (index, row) in rows.into_iter().enumerate() {
+                match row.clone().try_into() {
+                    Ok(row) => kept.push(row),
+                    Err(reason) => {
+                        self.warnings.push(ConfigWarning::GameBinding {
+                            game: game.clone(),
+                            row: index + 1,
+                            reason,
+                        });
+                        self.unknown_game_bindings
+                            .push((layout, game.clone(), index, row));
+                    }
+                }
+            }
+            self.settings.game_bindings_mut(layout).insert(game, kept);
+        }
+        if let Some(bindings) = bindings {
+            for (index, row) in bindings.into_iter().enumerate() {
+                match row.clone().try_into() {
+                    Ok(binding) => self.settings.bindings_mut(layout).push(binding),
+                    Err(reason) => {
+                        self.warnings.push(ConfigWarning::Binding {
+                            row: index + 1,
+                            reason,
+                        });
+                        self.unknown_bindings.push((layout, index, row));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Associate a desktop game's preferences with its reserved filename.
+    /// Existing preferences follow the association if the ROM was unidentified.
+    ///
+    /// # Errors
+    /// Reports an invalid filename, a collision or a filesystem error.
+    pub fn name_game(&mut self, key: &str, name: &str) -> io::Result<()> {
+        self.wait_save()?;
+        if let Some(games) = &mut self.games {
+            games.name(key, name)?;
+        }
+        Ok(())
+    }
+
+    /// Wait for the worker to commit these settings to disk. Settings
+    /// unchanged since the last load or save leave the file untouched.
+    /// Otherwise each item whose value is unchanged keeps its text,
+    /// comments and place in the file.
+    /// # Errors
+    /// Returns encoding errors and the outcome of the atomic replacement.
+    pub fn save(&mut self) -> io::Result<()> {
+        self.save_inner(false)
+    }
+
+    /// Save an edit while leaving unchanged, implicit defaults absent.
+    ///
+    /// # Errors
+    /// Returns encoding errors and the outcome of the atomic replacement.
+    pub fn save_preserving_defaults(&mut self) -> io::Result<()> {
+        self.save_inner(true)
+    }
+
+    fn save_inner(&mut self, preserve_defaults: bool) -> io::Result<()> {
+        self.wait_save()?;
+        self.queue_save(preserve_defaults)?;
+        self.wait_save()
+    }
+
+    /// Queue a complete snapshot without waiting for any file writes or fsyncs.
+    /// At most one save is in flight; returns whether a snapshot was queued.
+    /// # Errors
+    /// Reports encoding errors or a disconnected worker.
+    pub fn save_async(&mut self) -> io::Result<bool> {
+        if self.pending.is_some() {
+            return Ok(false);
+        }
+        self.queue_save(false)
+    }
+
+    /// Poll an asynchronous save; true means idle/completed, false means busy.
+    /// # Errors
+    /// Reports the worker's write failure without accepting its saved snapshot.
+    pub fn poll_save(&mut self) -> io::Result<bool> {
+        if self.pending.is_none() {
+            return Ok(true);
+        }
+        match self
+            .worker
+            .as_ref()
+            .ok_or_else(|| worker_gone(()))?
+            .replies
+            .try_recv()
+        {
+            Ok((_, result)) => {
+                self.complete_save(result)?;
+                Ok(true)
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => Ok(false),
+            Err(error) => {
+                self.pending = None;
+                Err(worker_gone(error))
+            }
+        }
+    }
+
+    fn wait_save(&mut self) -> io::Result<()> {
+        if self.pending.is_some() {
+            let result = self
+                .worker
+                .as_ref()
+                .ok_or_else(|| worker_gone(()))?
+                .replies
+                .recv()
+                .map_err(worker_gone)?
+                .1;
+            self.complete_save(result)?;
+        }
+        Ok(())
+    }
+
+    fn complete_save(&mut self, result: io::Result<()>) -> io::Result<()> {
+        let pending = self.pending.take().expect("save in flight");
+        result?;
+        self.split_needed = false;
+        self.document = pending.document;
+        self.saved = Some(pending.settings);
+        self.games = pending.games;
+        for at in pending.superseded.into_iter().rev() {
+            self.unknown_values.remove(at);
+        }
+        Ok(())
+    }
+
+    fn queue_save(&mut self, preserve_defaults: bool) -> io::Result<bool> {
+        let worker = self.worker.as_ref().ok_or_else(|| worker_gone(()))?;
+        if !self.split_needed && self.saved.as_ref() == Some(&self.settings) {
+            return Ok(false);
+        }
+        let mut fields = toml::Table::try_from(&self.settings).map_err(invalid)?;
+        // Older configs inherit the defaults for new systems without writing
+        // their binding tables during an unrelated edit.
+        for layout in [Layout::MasterSystem, Layout::GameGear, Layout::NeoGeoCd] {
+            let (key, _) = layout.config_keys();
+            if !self.document.contains_key(key)
+                && self.settings.bindings(layout) == layout.defaults()
+            {
+                fields.remove(key);
+            }
+        }
+        // An omitted entry already inherits its default. Keep it omitted
+        // when an edit elsewhere leaves that inherited value alone.
+        if preserve_defaults && let Some(saved) = &self.saved {
+            let previous = toml::Table::try_from(saved).map_err(invalid)?;
+            fields.retain(|key, value| {
+                self.document.contains_key(key) || previous.get(key) != Some(value)
+            });
+        }
+        for (layout, index, row) in &self.unknown_bindings {
+            let (key, _) = layout.config_keys();
+            if let Some(toml::Value::Array(bindings)) = fields.get_mut(key) {
+                bindings.insert((*index).min(bindings.len()), row.clone());
+            }
+        }
+        for (layout, game, index, row) in &self.unknown_game_bindings {
+            let (_, key) = layout.config_keys();
+            let games = fields
+                .entry(key)
+                .or_insert_with(|| toml::Table::new().into());
+            if let Some(toml::Value::Array(rows)) = games.as_table_mut().map(|games| {
+                games
+                    .entry(game)
+                    .or_insert_with(|| toml::Value::Array(Vec::new()))
+            }) {
+                rows.insert((*index).min(rows.len()), row.clone());
+            }
+        }
+        if !self.unknown_paths.is_empty()
+            && let toml::Value::Array(paths) = fields
+                .entry("content_paths")
+                .or_insert_with(|| toml::Value::Array(Vec::new()))
+        {
+            for (index, path) in &self.unknown_paths {
+                paths.insert((*index).min(paths.len()), path.clone());
+            }
+        }
+        // Kept values whose key has been set since: the setting replaced
+        // them, and they go once it is written, so a later removal of
+        // that key does not bring them back.
+        let mut superseded = Vec::new();
+        for (at, kept) in self.unknown_values.iter().enumerate() {
+            let table = kept.table.iter().try_fold(&mut fields, |table, name| {
+                table
+                    .entry(name)
+                    .or_insert_with(|| toml::Table::new().into())
+                    .as_table_mut()
+            });
+            if let Some(table) = table {
+                match table.entry(&kept.key) {
+                    toml::map::Entry::Occupied(_) => superseded.push(at),
+                    toml::map::Entry::Vacant(slot) => {
+                        slot.insert(kept.value.clone());
+                    }
+                }
+            }
+        }
+        let fresh = toml::to_string(&fields)
+            .map_err(invalid)?
+            .parse()
+            .map_err(invalid)?;
+        let document = layout::merge(&self.document, &fresh);
+        let mut global = document.clone();
+        let mut games = self.games.clone();
+        let extra = games
+            .as_mut()
+            .map_or_else(Vec::new, |games| games.prepare(&mut global));
+        worker.write_files((0, global.to_string().into_bytes()), extra)?;
+        self.pending = Some(PendingSave {
+            document,
+            settings: self.settings.clone(),
+            games,
+            superseded,
+        });
+        Ok(true)
+    }
+}
+
+/// Takes the values that are not strings out of each table of strings:
+/// `options`, each table in `game_options`, `hotkeys` and `game_boards`.
+/// One of them does not fail the whole file, and each is kept for the
+/// next save.
+fn set_aside_values(fields: &mut toml::Table, warnings: &mut Vec<ConfigWarning>) -> Vec<Kept> {
+    let mut kept = Vec::new();
+    let mut take =
+        |table: &mut toml::Table, path: &[&str], warn: &dyn Fn(String) -> ConfigWarning| {
+            let keys: Vec<String> = table
+                .iter()
+                .filter(|(_, value)| !value.is_str())
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in keys {
+                if let Some(value) = table.remove(&key) {
+                    warnings.push(warn(key.clone()));
+                    kept.push(Kept {
+                        table: path.iter().map(|&name| name.to_owned()).collect(),
+                        key,
+                        value,
+                    });
+                }
+            }
+        };
+    if let Some(toml::Value::Table(options)) = fields.get_mut("options") {
+        take(options, &["options"], &|key| ConfigWarning::Setting {
+            game: None,
+            key,
+        });
+    }
+    if let Some(toml::Value::Table(games)) = fields.get_mut("game_options") {
+        for (game, options) in games.iter_mut() {
+            if let toml::Value::Table(options) = options {
+                take(options, &["game_options", game], &|key| {
+                    ConfigWarning::Setting {
+                        game: Some(game.clone()),
+                        key,
+                    }
+                });
+            }
+        }
+    }
+    if let Some(toml::Value::Table(hotkeys)) = fields.get_mut("hotkeys") {
+        take(hotkeys, &["hotkeys"], &|action| ConfigWarning::Hotkey {
+            action,
+        });
+    }
+    if let Some(toml::Value::Table(boards)) = fields.get_mut("game_boards") {
+        take(boards, &["game_boards"], &|game| ConfigWarning::Board {
+            game,
+        });
+    }
+    kept
+}
+
+/// Takes the library folders that are not strings out of `content_paths`,
+/// with their places, so one of them does not fail the whole file.
+fn set_aside_paths(
+    fields: &mut toml::Table,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Vec<(usize, toml::Value)> {
+    let Some(toml::Value::Array(paths)) = fields.get_mut("content_paths") else {
+        return Vec::new();
+    };
+    let mut kept = Vec::new();
+    let mut index = 0;
+    paths.retain(|path| {
+        let readable = path.is_str();
+        if !readable {
+            warnings.push(ConfigWarning::ContentPath { row: index + 1 });
+            kept.push((index, path.clone()));
+        }
+        index += 1;
+        readable
+    });
+    kept
+}
+
+fn invalid(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+impl Drop for ConfigFile {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.close();
+        }
+    }
+}

@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Release checks
+
+# Release checks run when a version tag is pushed.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-checks:
+    name: fmt / clippy / test / arch lint / target checks (ubuntu)
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install pinned toolchain
+        # rust-toolchain.toml pins the toolchain, components and the
+        # wasm32-unknown-unknown target; rustup honours it automatically.
+        run: rustup show
+
+      - name: Install native SDL driver headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxrandr-dev libxss-dev libxtst-dev libwayland-dev \
+            libxkbcommon-dev libegl-dev libegl-mesa0 libgl1-mesa-dri wayland-protocols \
+            libasound2-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
+            libdbus-1-dev libibus-1.0-dev libdecor-0-dev
+
+      - name: Cache the 32X diagnostic assemblers and linkers
+        id: x32-sdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/x32-sdk
+          key: x32-binutils-2.44-v1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build pinned diagnostic tools
+        if: steps.x32-sdk.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
+          echo 'ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237  binutils.tar.xz' | sha256sum -c -
+          tar -xf binutils.tar.xz
+          for arch in m68k sh; do
+            mkdir "$arch-build"
+            (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$RUNNER_TEMP/x32-sdk" --disable-nls --disable-gdb --disable-gprofng --disable-werror && make -j2 all-gas all-ld all-binutils && make install-gas install-ld install-binutils)
+            rm -rf "$arch-build"
+          done
+
+      - name: Assemble the open TMSS boot ROM for native hosts
+        env:
+          TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
+        run: |
+          firmware/md-tmss/build.sh "$RUNNER_TEMP/md-tmss.bin"
+          test "$(sha256sum "$RUNNER_TEMP/md-tmss.bin" | cut -d' ' -f1)" = "$(cat firmware/md-tmss/sha256)"
+          echo "TOP_X32_SDK=$TOP_X32_SDK" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-tmss
+          path: ${{ runner.temp }}/md-tmss.bin
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (pedantic, warnings denied)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test (host)
+        run: cargo test --workspace
+
+      - name: Check compiled SDL drivers
+        run: cargo test --locked -p top-platform-sdl --test dummy -- --release-drivers
+
+      - name: Run live 32X synthetic boot and crossing gates
+        run: |
+          export PATH="$RUNNER_TEMP/x32-sdk/bin:$PATH"
+          export TOP_X32_FIXTURE_DIR="$RUNNER_TEMP/x32-fixture"
+          tools/test-compressed-dwarf.sh
+          testroms/x32/build.sh "$TOP_X32_FIXTURE_DIR"
+          cargo test --locked -p top-core --lib boot_comm -- --ignored
+          cargo clippy --locked -p top-run --all-targets --features serial-measurement -- -D warnings
+          cargo test --locked -p top-core --features serial-measurement --lib measured -- --include-ignored
+          cargo test --locked -p top-run --features serial-measurement
+          cargo test --locked -p top-run --features serial-measurement boot_comm_measurements -- --ignored
+
+      - name: M-F1 native headless app
+        env:
+          TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
+        run: tools/frontend-mf1.sh
+
+      - name: F18 OpenGL shader corpus on llvmpipe
+        env:
+          TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
+        run: tools/shader-corpus.sh
+
+      - name: Test unobserved VDP span and 68000 phase coverage
+        run: cargo test --locked -p top-core --features span-coverage,m68000-fold-coverage --test cartridge_machine deferred_dots_match_one_edge_per_dot
+
+      - name: Test unobserved PSG span coverage
+        run: cargo test --locked -p top-core --features psg-coverage --test cartridge_machine psg_noise_sources_match_exact_with_sinks
+
+      - name: Test OPN2 slot coverage
+        run: cargo test --locked -p top-core --features opn2-coverage --test cartridge_machine opn2_paths_match_exact_with_sinks
+
+      - name: Test SH-2 fold coverage
+        run: cargo test --locked -p top-sh7604 --features fold-coverage --test fold
+
+      - name: Verify spec extracts and regenerate CPU tables
+        run: |
+          python3 tools/spec_extract_check.py
+          python3 tools/extract_vs_vectors.py --skip-absent
+          cargo run --locked -p tablegen
+          git diff --exit-code -- crates/top-m68000/src/tables.rs crates/top-z80/src/tables.rs crates/top-sh7604/src/revision.rs schema.lock actions.lock continuations.lock
+
+      - name: Check CPU action revisions against the trusted base
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            trusted=$(git merge-base "$PR_BASE" "$PR_HEAD")
+          elif [[ "$PUSH_BEFORE" == 0000000000000000000000000000000000000000 ]]; then
+            # A new branch has no previous tip. Use its fork point.
+            trusted=$(git merge-base "$GITHUB_SHA" "refs/remotes/origin/$DEFAULT_BRANCH")
+          else
+            trusted=$PUSH_BEFORE
+          fi
+          # A force-push can leave its previous tip outside the fetched refs.
+          if ! git cat-file -e "$trusted^{commit}"; then
+            git fetch --no-tags origin "$trusted"
+          fi
+          git show "$trusted:actions.lock" | cargo run --locked -p tablegen -- --check --base-actions
+          git show "$trusted:schema.lock" | python3 tools/check_schema_history.py
+
+      - name: Libretro C ABI and headless host fixtures
+        run: python3 tools/libretro-fixtures.py
+
+      - name: Libretro L1 loop-back
+        run: tools/libretro-loopback.sh
+
+      - name: Clippy for the libretro loop-back feature
+        run: cargo clippy --locked -p top-libretro --all-targets --features loopback -- -D warnings
+
+      - name: Architecture + hack-registry lint
+        run: python3 tools/arch_lint.py
+
+      - name: Architecture lint fixture tests
+        run: python3 -m unittest discover -s tools/tests -v
+
+      # Type-check all ten targets without platform SDKs. The helper uses
+      # Clang's integrated assembler for the Zstandard backend's assembly.
+      # The native-* jobs build and test Windows and macOS binaries.
+      - name: cargo check — all 10 targets
+        run: |
+          set -euo pipefail
+          mapfile -t targets < tools/check-targets.txt
+          exclusions=()
+          for crate in top-gfx-sdl top-gfx-gl top-shader top-platform-sdl top-app; do
+            if [[ -f "crates/$crate/Cargo.toml" || -f "apps/$crate/Cargo.toml" ]]; then
+              exclusions+=(--exclude "$crate")
+            fi
+          done
+          for target in "${targets[@]}"; do
+            echo "::group::cargo check --target $target"
+            rustup target add "$target"
+            # wasm32-unknown-unknown doubles as the no_std/no-I/O proof for
+            # top-time/top-state/top-bus/top-core (ADR-0001, Fable §5).
+            target_exclusions=("${exclusions[@]}")
+            if [[ $target == wasm32-unknown-unknown ]]; then
+              target_exclusions+=(--exclude top-content --exclude top-run)
+            fi
+            tools/check-cargo-target.sh "$target" --workspace "${target_exclusions[@]}"
+            echo "::endgroup::"
+          done
+
+      - name: Build pure frontend crates for bare Wasm
+        run: |
+          set -euo pipefail
+          packages=(-p top-host-api -p top-test-pattern)
+          for crate in top-probe top-session; do
+            if [[ -f "crates/$crate/Cargo.toml" ]]; then
+              packages+=(-p "$crate")
+            fi
+          done
+          cargo build --locked --target wasm32-unknown-unknown "${packages[@]}"
+
+  native-windows:
+    needs: linux-checks
+    name: native build+test (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: open-tmss
+          path: ${{ runner.temp }}/firmware
+      - run: rustup show
+      - run: cargo test --workspace
+        env:
+          TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/firmware/md-tmss.bin
+
+  native-macos:
+    needs: linux-checks
+    name: native build+test (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: open-tmss
+          path: ${{ runner.temp }}/firmware
+      - run: rustup show
+      - run: cargo test --workspace
+        env:
+          TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/firmware/md-tmss.bin

@@ -1,0 +1,82 @@
+{
+  "time_unit": "MD reference tick",
+  "exclusive": true,
+  "scenarios": [
+    {
+      "name": "nested-comm",
+      "initial": {"comm": 0, "sample": null, "returns": [], "stack": [], "active": "master"},
+      "phases": [
+        {"runner": "master", "local": 98, "actions": [["set", "comm", 21303], ["call", "slave"]]},
+        {"runner": "slave", "local": 84, "actions": [["copy", "sample", "comm"], ["call", "md"]]},
+        {"runner": "md", "local": 63, "actions": [["return", "slave"]]},
+        {"runner": "slave", "local": 91, "actions": [["return", "master"]]}
+      ],
+      "cuts": [
+        [90, {"comm": 0, "sample": null, "returns": [], "stack": [], "active": "master"}],
+        [98, {"comm": 0, "sample": null, "returns": [], "stack": [], "active": "master"}],
+        [99, {"comm": 21303, "sample": 21303, "returns": ["slave", "master"], "stack": [], "active": "master"}]
+      ]
+    },
+    {
+      "name": "saved-nested-return",
+      "initial": {"comm": 0, "sample": null, "returns": [], "stack": [], "active": "master"},
+      "phases": [
+        {"runner": "master", "local": 98, "actions": [["set", "comm", 21303], ["call", "slave"]]},
+        {"runner": "slave", "local": 84, "actions": [["copy", "sample", "comm"], ["call", "md"]]},
+        {"runner": "md", "local": 105, "actions": [["return", "slave"]]},
+        {"runner": "slave", "local": 112, "actions": [["return", "master"]]}
+      ],
+      "cuts": [
+        [98, {"comm": 0, "sample": null, "returns": [], "stack": [], "active": "master"}],
+        [99, {"comm": 21303, "sample": 21303, "returns": [], "stack": ["master", "slave"], "active": "md"}],
+        [105, {"comm": 21303, "sample": 21303, "returns": [], "stack": ["master", "slave"], "active": "md"}],
+        [106, {"comm": 21303, "sample": 21303, "returns": ["slave"], "stack": ["master"], "active": "slave"}],
+        [113, {"comm": 21303, "sample": 21303, "returns": ["slave", "master"], "stack": [], "active": "master"}]
+      ]
+    },
+    {
+      "name": "fifo-return",
+      "initial": {"fifo": [4660, 22136], "latched": null, "returned": null},
+      "phases": [
+        {"runner": "slave", "local": 140, "actions": [["pop", "fifo", "latched"]]},
+        {"runner": "md", "local": 147, "actions": [["copy", "returned", "latched"]]}
+      ],
+      "cuts": [
+        [140, {"fifo": [4660, 22136], "latched": null, "returned": null}],
+        [141, {"fifo": [22136], "latched": 4660, "returned": null}],
+        [148, {"fifo": [22136], "latched": 4660, "returned": 4660}]
+      ]
+    },
+    {
+      "name": "split-long",
+      "initial": {"bank": 0, "halves": [], "sample": null},
+      "bank_words": [[4660, 43690], [48059, 22136]],
+      "phases": [
+        {"runner": "master", "local": 336, "actions": [["half", 0]]},
+        {"runner": "md", "local": 336, "actions": [["set", "bank", 1]]},
+        {"runner": "master", "local": 357, "actions": [["half", 1], ["join"]]}
+      ],
+      "cuts": [
+        [336, {"bank": 0, "halves": [], "sample": null}],
+        [349, {"bank": 1, "halves": [4660], "sample": null}],
+        [350, {"bank": 1, "halves": [4660], "sample": null}],
+        [351, {"bank": 1, "halves": [4660], "sample": null}],
+        [358, {"bank": 1, "halves": [4660, 22136], "sample": 305419896}]
+      ]
+    },
+    {
+      "name": "reset-in-rv-retry",
+      "initial": {"wait": "rv", "reads": 0, "reset": false},
+      "phases": [
+        {"runner": "slave", "local": 343, "actions": [["set", "wait", "retry"]]},
+        {"runner": "host", "local": 349, "actions": [["set", "reset", true]]},
+        {"runner": "slave", "local": 350, "actions": [["set", "wait", null]]}
+      ],
+      "cuts": [
+        [349, {"wait": "retry", "reads": 0, "reset": false}],
+        [350, {"wait": "retry", "reads": 0, "reset": true}],
+        [351, {"wait": null, "reads": 0, "reset": true}]
+      ]
+    }
+  ]
+}

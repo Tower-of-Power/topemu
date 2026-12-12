@@ -1,0 +1,732 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
+use top_host_api::{
+    CoreSession, StateContext, StateError, StateSink, StateSource, StateToken, Time,
+};
+use top_session::{
+    DebugSession, GgPairSession, GgSeat, GuardError, PauseHandle, WriteAck, guarded_load,
+};
+
+/// Rewind services shared by native cartridge sessions.
+pub trait RuntimeRewind {
+    fn integrity_mode(&self) -> bool;
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool;
+    fn disable_rewind(&mut self);
+    fn rewind_available(&self) -> usize;
+    fn rewind_storage(&self) -> (usize, usize, bool);
+    /// # Errors
+    /// Reports an unavailable or invalid checkpoint.
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError>;
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool;
+    /// # Errors
+    /// Reports an unavailable or invalid checkpoint.
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError>;
+}
+
+macro_rules! runtime_rewind {
+    ($session:ty, $integrity:expr $(, const $profile:ident: bool)?) => {
+        impl $(<const $profile: bool>)? RuntimeRewind for $session {
+            fn integrity_mode(&self) -> bool {
+                $integrity(self)
+            }
+            fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+                <$session>::configure_rewind(self, bytes, fields)
+            }
+            fn disable_rewind(&mut self) {
+                <$session>::disable_rewind(self)
+            }
+            fn rewind_available(&self) -> usize {
+                <$session>::rewind_available(self)
+            }
+            fn rewind_storage(&self) -> (usize, usize, bool) {
+                <$session>::rewind_storage(self)
+            }
+            fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+                <$session>::capture_rewind(self)
+            }
+            fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+                <$session>::accept_rewind(self, result)
+            }
+            fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+                <$session>::rewind(self, fields)
+            }
+        }
+    };
+}
+runtime_rewind!(DebugSession, DebugSession::integrity_mode);
+runtime_rewind!(
+    top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
+    <top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>>::integrity_mode,
+    const PEER: bool
+);
+runtime_rewind!(
+    top_session::NgcdSession,
+    top_session::NgcdSession::integrity_mode
+);
+
+/// Session services that the core thread needs in addition to the portable
+/// core contract. The cut and constant tick rate describe one clock domain
+/// during forward execution. A successful load can move to an earlier cut.
+/// This driver accepts software video and duplicate frames.
+pub trait RuntimeSession {
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        None
+    }
+    fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
+        None
+    }
+    /// MD, PBC-on-MD, Mega CD and 32X use reference-scale canonical PCM.
+    /// Standalone Sega 8-bit sessions override this to retain their makeup.
+    fn audio_family(&self) -> crate::AudioFamily {
+        crate::AudioFamily::MegaDrive
+    }
+
+    fn native_capture(&mut self) -> Option<top_host_api::FrameRef<'_>> {
+        None
+    }
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        None
+    }
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        self.presenter_session()
+            .map(|session| session as &mut dyn RuntimeRewind)
+    }
+
+    fn video_accuracy_label(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn core(&mut self) -> &mut dyn CoreSession;
+    /// Native sessions can hand the presenter a sealed MD field.
+    fn presenter_session(&mut self) -> Option<&mut DebugSession> {
+        None
+    }
+
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        if let Some(session) = self.presenter_session() {
+            session.set_profiling(hooks);
+        }
+    }
+    fn fired_hypotheses(&mut self) -> u32 {
+        self.presenter_session()
+            .map_or(0, |session| session.fired_video_hacks())
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.presenter_session()
+            .and_then(|session| session.digests())
+    }
+
+    fn gg_audio_focus(&self) -> Option<GgSeat> {
+        None
+    }
+
+    /// Drive one retained field through the runtime's effect journal.
+    fn run_field<'frame>(
+        &'frame mut self,
+        journal: &mut top_session::EffectJournal,
+        index: u64,
+        control: top_host_api::RunControl,
+        out: &mut top_host_api::FrameOutputs<'_, 'frame>,
+    ) -> top_host_api::RunOutcome {
+        journal.run_frame(index, self.core(), control, out)
+    }
+
+    fn cut(&self) -> Time;
+    fn ticks_per_second(&self) -> NonZeroU64;
+
+    /// Whether [`Self::save_user`] can encode at this cut. A native session
+    /// saves only at the end of a complete field.
+    fn slot_ready(&self) -> bool {
+        true
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        None
+    }
+
+    /// # Errors
+    /// The session may not support palette edits.
+    fn edit_palette(
+        &mut self,
+        edit: top_session::PaletteEdit,
+    ) -> Result<(), top_host_api::DebugError> {
+        self.presenter_session()
+            .ok_or(top_host_api::DebugError::Unsupported)?
+            .edit_palette(edit)
+    }
+
+    /// # Errors
+    /// The session may not have an integrity gate.
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        self.presenter_session()
+            .ok_or(top_host_api::DebugError::Unsupported)?
+            .set_integrity_mode(enabled)
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        self.presenter_session().map_or((false, false), |native| {
+            (native.integrity_mode(), native.outside_writes() != 0)
+        })
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        None
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        None
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        None
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        None
+    }
+
+    /// # Errors
+    /// Returns a session error if it cannot encode a user save.
+    fn save_user(&mut self, _label: &str) -> Result<Vec<u8>, StateError> {
+        let mut bytes = StateBytes(Vec::new());
+        let core = self.core();
+        let token = core.save_state(StateContext::File, &mut bytes)?;
+        if token != StateToken::Unmanaged {
+            core.release_state(token);
+            return Err(StateError::Unsupported);
+        }
+        Ok(bytes.0)
+    }
+
+    /// # Errors
+    /// Returns a session error if it cannot load a user save.
+    fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
+        guarded_load(self.core(), StateContext::File, StateSource::Bytes(bytes))
+    }
+
+    /// # Errors
+    /// Returns a session error if the user load cannot be undone.
+    fn undo_user_load(&mut self) -> Result<(), StateError> {
+        Err(StateError::Unsupported)
+    }
+
+    /// An owned, confirmed save-RAM image and the ID to acknowledge.
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_save_ram(&mut self, _id: u64, _ack: WriteAck) {}
+
+    fn detach_save_card(&mut self) {}
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        None
+    }
+
+    /// Raw regional internal backup RAM, when this composition has a CD unit.
+    fn export_cd_bram(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// # Errors
+    /// Refuses unsupported compositions or a wrong-length image.
+    fn import_cd_bram(&mut self, _bytes: &[u8]) -> Result<(), top_host_api::DebugError> {
+        Err(top_host_api::DebugError::Unsupported)
+    }
+
+    fn cd_bram_write(&mut self) -> Option<(u64, Vec<u8>, bool)> {
+        None
+    }
+
+    fn acknowledge_cd_bram(&mut self, _id: u64, _ack: WriteAck) {}
+
+    fn xband_game_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_xband_game(&mut self, _id: u64, _ack: WriteAck) {}
+
+    fn linked_save_path(&self, _seat: GgSeat) -> Option<&Path> {
+        None
+    }
+
+    fn save_ram_write_at(&mut self, seat: GgSeat) -> Option<(u64, Vec<u8>)> {
+        match seat {
+            GgSeat::A => self.save_ram_write(),
+            GgSeat::B => None,
+        }
+    }
+
+    fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
+        if seat == GgSeat::A {
+            self.acknowledge_save_ram(id, ack);
+        }
+    }
+}
+
+struct StateBytes(Vec<u8>);
+
+impl StateSink for StateBytes {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+impl RuntimeSession for DebugSession {
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.behaviour_epoch())
+    }
+    fn xband_game_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.xband_game_save_write()?.clone();
+        Some(save_image(&write, self.persisted_xband_game_save()?))
+    }
+
+    fn acknowledge_xband_game(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_xband_game_save(id, ack);
+    }
+
+    fn video_accuracy_label(&self) -> Option<&'static str> {
+        DebugSession::video_accuracy_label(self)
+    }
+
+    fn presenter_session(&mut self) -> Option<&mut DebugSession> {
+        Some(self)
+    }
+
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn run_field<'frame>(
+        &'frame mut self,
+        journal: &mut top_session::EffectJournal,
+        index: u64,
+        control: top_host_api::RunControl,
+        out: &mut top_host_api::FrameOutputs<'_, 'frame>,
+    ) -> top_host_api::RunOutcome {
+        self.run_native_field(self.run_ahead_depth(), journal, index, control, out)
+    }
+
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        self.ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.slot_ready()
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        self.pause_handle().ok()
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(u32::from(self.active_video_lines()))
+    }
+
+    fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        self.save_slot(label)
+    }
+
+    fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
+        self.load_slot(bytes).map(|_| ()).map_err(GuardError::Load)
+    }
+
+    fn undo_user_load(&mut self) -> Result<(), StateError> {
+        self.undo_load()
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.save_write()?.clone();
+        Some(save_image(&write, self.persisted_save()))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(id, ack);
+    }
+}
+
+impl<const PEER: bool> RuntimeSession
+    for top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>
+{
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.behaviour_epoch())
+    }
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        top_session::NativeSession::<top_core::S32xProfile<false, true, PEER>>::set_profiling(
+            self, hooks,
+        );
+    }
+
+    fn native_capture(&mut self) -> Option<top_host_api::FrameRef<'_>> {
+        self.native_composite()
+    }
+    fn fired_hypotheses(&mut self) -> u32 {
+        self.reported_adapter_hacks()
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        let fast_rom = top_core::VideoHacks::STRICT
+            .with(top_core::HackId::X32FastCartridgeRom, true)
+            .bits();
+        if enabled && self.reported_adapter_hacks() & fast_rom != 0 {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "Fast cartridge ROM access requires a new load with the option off.",
+            ));
+        }
+        Err(top_host_api::DebugError::Unsupported)
+    }
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.picture()
+    }
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> top_host_api::Time {
+        self.cut()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        self.ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.slot_ready()
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(u32::from(self.active_video_lines()))
+    }
+
+    fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        self.save_slot(label)
+    }
+
+    fn load_user(&mut self, bytes: &[u8]) -> Result<(), top_session::GuardError> {
+        self.load_slot(bytes)
+            .map(|_| ())
+            .map_err(top_session::GuardError::Load)
+    }
+
+    fn undo_user_load(&mut self) -> Result<(), StateError> {
+        self.undo_load()
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.save_write()?.clone();
+        Some(save_image(&write, self.persisted_save()))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(id, ack);
+    }
+}
+
+impl RuntimeSession for top_session::SmsSession {
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.behaviour_epoch())
+    }
+    fn audio_family(&self) -> crate::AudioFamily {
+        crate::AudioFamily::Sega8Bit
+    }
+
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn fired_hypotheses(&mut self) -> u32 {
+        top_session::SmsSession::fired_video_hacks(self)
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.slot_ready()
+    }
+
+    fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        self.save_named_slot(label)
+    }
+
+    fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
+        self.load_named_slot(bytes).map_err(GuardError::Load)
+    }
+
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        self.ticks_per_second()
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        top_session::SmsSession::pause_handle(self).ok()
+    }
+
+    fn edit_palette(
+        &mut self,
+        edit: top_session::PaletteEdit,
+    ) -> Result<(), top_host_api::DebugError> {
+        self.edit_palette(edit)
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        self.set_integrity_mode(enabled)
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.integrity_mode(), self.outside_writes() != 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        self.port_device(1)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        self.port_device(0)
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        self.gun_geometry()
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.save_write()?.clone();
+        Some(save_image(&write, self.persisted_save()))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(id, ack);
+    }
+}
+
+fn save_image(write: &top_session::SaveWrite, persisted: &[u8]) -> (u64, Vec<u8>) {
+    let mut image = persisted.to_vec();
+    for page in write.pages() {
+        image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
+    }
+    (write.id(), image)
+}
+
+impl RuntimeSession for top_session::NgcdSession {
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.replay_identity().behaviour_epoch)
+    }
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        top_session::NgcdSession::set_profiling(self, hooks);
+    }
+
+    fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
+        use top_host_api::MediaControl;
+        crate::CdTrayStatus::new(self.ejected(), self.image_count(), self.image_index())
+    }
+
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        self.ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.slot_ready()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn video_accuracy_label(&self) -> Option<&'static str> {
+        Some("Neo Geo CD RGB (placeholder)")
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn fired_hypotheses(&mut self) -> u32 {
+        top_session::NgcdSession::fired_hypotheses(self)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        self.save_named_slot(label)
+    }
+
+    fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
+        self.load_named_slot(bytes).map_err(GuardError::Load)
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.save_write()?.clone();
+        Some(save_image(&write, self.persisted_save()))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(id, ack);
+    }
+
+    fn detach_save_card(&mut self) {
+        self.detach_card();
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.take_card_notice()
+    }
+}
+
+/// The desktop's pair and the two independent paths for confirmed writes.
+pub struct LinkedGgSession {
+    pair: GgPairSession,
+    saves: [Option<PathBuf>; 2],
+}
+
+impl LinkedGgSession {
+    pub(crate) fn new(pair: GgPairSession, folder: &Path) -> Self {
+        let saves = GgSeat::ALL.map(|seat| {
+            pair.battery_save_filename(seat)
+                .map(|name| folder.join(name))
+        });
+        Self { pair, saves }
+    }
+
+    #[must_use]
+    pub fn content_hash(&self) -> [u8; 32] {
+        self.pair.content_hash()
+    }
+}
+
+impl RuntimeSession for LinkedGgSession {
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.pair.session_identity().behaviour_epoch)
+    }
+    fn audio_family(&self) -> crate::AudioFamily {
+        crate::AudioFamily::Sega8Bit
+    }
+
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.pair
+    }
+
+    fn cut(&self) -> Time {
+        self.pair.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        self.pair.ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.pair.slot_ready()
+    }
+
+    fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        self.pair.save_named_slot(label)
+    }
+
+    fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
+        self.pair.load_named_slot(bytes).map_err(GuardError::Load)
+    }
+
+    fn gg_audio_focus(&self) -> Option<GgSeat> {
+        Some(self.pair.audio_focus())
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.pair, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.pair, 1)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.pair.av_info().height)
+    }
+
+    fn linked_save_path(&self, seat: GgSeat) -> Option<&Path> {
+        self.saves[seat as usize].as_deref()
+    }
+
+    fn save_ram_write_at(&mut self, seat: GgSeat) -> Option<(u64, Vec<u8>)> {
+        let write = self.pair.save_write(seat)?.clone();
+        Some(save_image(&write, self.pair.persisted_save(seat)))
+    }
+
+    fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
+        self.pair.acknowledge_save(seat, id, ack);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn native_md_reports_keyboard_on_port_one_for_runtime_admission() {
+        let mut session = crate::tests::native(None);
+        session
+            .ports()
+            .set_device(0, top_session::MD_SATURN_KEYBOARD)
+            .unwrap();
+        assert_eq!(
+            session.port_one_device(),
+            Some(top_session::MD_SATURN_KEYBOARD)
+        );
+        assert_eq!(session.ports().keyboard_capacity(0), 16);
+    }
+}

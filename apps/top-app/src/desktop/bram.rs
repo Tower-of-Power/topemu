@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::{Desktop, Pending, input};
+use std::{io, path::PathBuf};
+use top_runtime::Command;
+use top_ui::game_list::GameId;
+
+pub(super) type Choice = (GameId, bool, io::Result<Option<PathBuf>>);
+
+impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    pub(super) fn choose_bram(
+        &mut self,
+        export: bool,
+        window: &top_platform_sdl::Window,
+    ) -> io::Result<()> {
+        let Some(game) = self.game.as_ref().filter(|game| game.cd.is_some()) else {
+            return Ok(());
+        };
+        let id = game.id;
+        let send = self.bram_choices.0.clone();
+        let finished = move |path| {
+            let _ = send.send((id, export, path));
+        };
+        if export {
+            let name = game.core.media.map_or_else(
+                || {
+                    game.files
+                        .save
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                },
+                |media| media.bios.region.bram_filename().into(),
+            );
+            top_platform_sdl::choose_export(window, &name, "brm", finished)
+        } else {
+            top_platform_sdl::choose_firmware(window, finished)
+        }
+    }
+
+    pub(super) fn bram_choice(
+        &mut self,
+        id: GameId,
+        export: bool,
+        path: PathBuf,
+    ) -> io::Result<()> {
+        let Some(game) = self
+            .game
+            .as_mut()
+            .filter(|game| game.id == id && game.cd.is_some())
+        else {
+            return Ok(());
+        };
+        if export {
+            let tag = game.core.send(Command::ExportCdBram)?;
+            game.pending.insert(tag, Pending::ExportBram(path));
+        } else {
+            let image = top_runtime::mdcd::NoDiscMedia::check_bram(&path)?
+                .ok_or(io::ErrorKind::NotFound)?;
+            game.core.send(Command::ImportCdBram(image))?;
+        }
+        Ok(())
+    }
+}

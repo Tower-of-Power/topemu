@@ -1,0 +1,1625 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::mpsc::TryRecvError,
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::test_profile::SYNTHETIC;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use top_gfx::{GfxBackend, reference::Reference};
+use top_host_api::{HostEvent, HostEventKind, RuleId, StepUnit, StopReason};
+use top_runtime::{
+    AudioConfig, Command, Event, MonotonicClock, NullAudioDevice, Reply, Runtime, RuntimeOptions,
+    atomic_replace, config::ConfigFile,
+};
+use top_session::{DacProfile, M68K};
+use top_ui::{
+    UiBridge, UiInput,
+    game_list::GameId,
+    shell::{RunningGame, Shell, ShellModel},
+};
+
+use crate::{
+    GameRuntime, native,
+    presenter::{Presenter, shell_status},
+    settings,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Script {
+    #[serde(default)]
+    config: Option<PathBuf>,
+    #[serde(default)]
+    synthetic_dac: bool,
+    #[cfg(target_os = "linux")]
+    opengl: Option<OpenGl>,
+    commands: Vec<Action>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenGl {
+    shader: Option<ShaderChoice>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ShaderChoice {
+    BuiltIn(String),
+    File(PathBuf),
+}
+
+/// Explicit no-disc machine region, shared by script and trace CLI entry points.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MegaCdRegion {
+    Usa,
+    Europe,
+    Japan,
+}
+
+impl MegaCdRegion {
+    pub(crate) fn parse(value: &str) -> io::Result<Self> {
+        match value {
+            "usa" => Ok(Self::Usa),
+            "europe" => Ok(Self::Europe),
+            "japan" => Ok(Self::Japan),
+            _ => Err(io::Error::other(
+                "Mega CD region must be usa, europe or japan",
+            )),
+        }
+    }
+
+    const fn core(self) -> top_session::CdRegion {
+        match self {
+            Self::Usa => top_session::CdRegion::Usa,
+            Self::Europe => top_session::CdRegion::Europe,
+            Self::Japan => top_session::CdRegion::Japan,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    OpenDisc {
+        disc: PathBuf,
+        bios: PathBuf,
+        region: Option<MegaCdRegion>,
+    },
+    Tray {
+        open: bool,
+    },
+    Insert {
+        index: u32,
+    },
+    Open {
+        rom: PathBuf,
+        symbols: Option<PathBuf>,
+        adapter: Option<AdapterFiles>,
+        device: Option<String>,
+        cue: Option<PathBuf>,
+        firmware: Option<String>,
+    },
+    VideoView {
+        view: String,
+    },
+    OpenMegaCd {
+        region: Option<MegaCdRegion>,
+        bios: Option<PathBuf>,
+        bram: Option<PathBuf>,
+        #[serde(default)]
+        strict: bool,
+    },
+    OpenCd {
+        rom: PathBuf,
+        #[serde(default)]
+        cue: Option<PathBuf>,
+        bios: PathBuf,
+    },
+    Play {
+        fields: u32,
+        #[serde(default)]
+        input: Vec<PadChange>,
+    },
+    Save {
+        path: PathBuf,
+    },
+    Load {
+        path: PathBuf,
+    },
+    ImportBram {
+        path: PathBuf,
+    },
+    ExportBram {
+        path: PathBuf,
+    },
+    Pause,
+    FrameStep,
+    BreakAt {
+        label: String,
+    },
+    Hit {
+        within_fields: u32,
+    },
+    Step,
+    ClearBreakpoint,
+    Continue {
+        fields: u32,
+    },
+    Capture {
+        path: PathBuf,
+    },
+    Screenshot {
+        path: PathBuf,
+    },
+    Quit,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdapterFiles {
+    m68k: PathBuf,
+    master: PathBuf,
+    slave: PathBuf,
+    sram: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PadChange {
+    field: u32,
+    port: u32,
+    buttons: u16,
+}
+
+#[derive(Default, Serialize)]
+struct Transcript {
+    frames: Vec<Frame>,
+    screenshots: Vec<String>,
+    warnings: Vec<String>,
+    frame_pumps: u64,
+    /// Times the core found the event queue full and waited for the shell.
+    event_stalls: u64,
+    window_attempts: u64,
+    audio_device_attempts: u64,
+    /// The most windows SDL itself reported open after any field or at quit.
+    sdl_windows: u64,
+}
+
+#[derive(Serialize)]
+struct Frame {
+    edge: u64,
+    vid2: Option<String>,
+    aud1: Option<String>,
+    stop_rules: Vec<u64>,
+    field_finalized: bool,
+}
+
+pub(crate) fn run(path: &Path) -> io::Result<()> {
+    let script: Script = serde_json::from_slice(&fs::read(path)?)?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    #[cfg(target_os = "linux")]
+    if let Some(gl) = &script.opengl {
+        use top_gfx_gl::{BuiltIn, EglDevice, GlBackend, Preset, Shader};
+
+        let device = std::env::var_os("TOP_GL_RENDER_NODE")
+            .map_or(EglDevice::Surfaceless, |path| {
+                EglDevice::RenderNode(path.into())
+            });
+        let backend = GlBackend::new(&device).map_err(io::Error::other)?;
+        eprintln!("top: OpenGL renderer: {}", backend.renderer().unwrap());
+        let mut presenter = Presenter::new(backend);
+        presenter.shader = match &gl.shader {
+            None => None,
+            Some(ShaderChoice::File(path)) => Some(
+                presenter
+                    .backend
+                    .shader_runtime()
+                    .unwrap()
+                    .create_chain(&base.join(path)),
+            ),
+            Some(ShaderChoice::BuiltIn(name)) => {
+                let built_in = BuiltIn::ALL
+                    .into_iter()
+                    .find(|shader| shader.name() == name)
+                    .ok_or_else(|| io::Error::other(format!("unknown built-in shader: {name}")))?;
+                Some(Box::new(Shader::new(Preset::BuiltIn(built_in))))
+            }
+        };
+        return run_on(base, script, presenter, "OpenGL");
+    }
+    run_on(
+        base,
+        script,
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+fn run_on<B: GfxBackend>(
+    base: &Path,
+    script: Script,
+    presenter: Presenter<B>,
+    backend: &'static str,
+) -> io::Result<()> {
+    if !matches!(script.commands.last(), Some(Action::Quit)) {
+        return Err(io::Error::other("the script must end with quit"));
+    }
+    let profile = script.synthetic_dac.then_some(SYNTHETIC);
+    let config_file = script
+        .config
+        .map(|path| {
+            let path = base.join(path);
+            if path.with_file_name("Games").is_dir() {
+                ConfigFile::open_desktop(path)
+            } else {
+                ConfigFile::open(path)
+            }
+        })
+        .transpose()?;
+    let warnings = config_file.as_ref().map_or_else(Vec::new, |file| {
+        file.warnings().iter().map(ToString::to_string).collect()
+    });
+    let config = config_file.as_ref().map(|file| &file.settings);
+    #[cfg(test)]
+    let attempts_before = top_platform_sdl::device_creation_attempts();
+    let sdl = top_platform_sdl::init_headless()?;
+    let mut transcript = Transcript {
+        warnings,
+        ..Transcript::default()
+    };
+    let mut runner = Runner {
+        saves: None,
+        game: None,
+        field_step_only: false,
+        mars_view: None,
+        presenter,
+        backend,
+        bridge: UiBridge::default(),
+        shell: Shell::default(),
+        breakpoint: None,
+        shutdown: false,
+        transcript: &mut transcript,
+        sdl: &sdl,
+    };
+    for (index, action) in script.commands.into_iter().enumerate() {
+        let result = runner.configured_action(action, base, profile, config);
+        result
+            .map_err(|error| io::Error::other(format!("script command {}: {error}", index + 1)))?;
+    }
+    let [windows, audio] = top_platform_sdl::device_creation_attempts();
+    // Unit tests share a process with the offscreen window test. Their SDL
+    // lifetimes are serialized, so only this run's attempts belong here.
+    #[cfg(test)]
+    let [windows, audio] = [windows - attempts_before[0], audio - attempts_before[1]];
+    transcript.window_attempts = windows;
+    transcript.audio_device_attempts = audio;
+    transcript.sdl_windows = transcript.sdl_windows.max(sdl.open_windows());
+    assert_eq!(
+        [windows, audio, transcript.sdl_windows],
+        [0, 0, 0],
+        "headless window and playback-device attempts, and SDL's open windows"
+    );
+    serde_json::to_writer_pretty(io::stdout().lock(), &transcript)?;
+    println!();
+    Ok(())
+}
+
+struct Runner<'a, B> {
+    saves: Option<PathBuf>,
+    game: Option<GameRuntime>,
+    field_step_only: bool,
+    mars_view: Option<top_host_api::S32xView>,
+    presenter: Presenter<B>,
+    backend: &'static str,
+    bridge: UiBridge,
+    shell: Shell,
+    breakpoint: Option<RuleId>,
+    shutdown: bool,
+    transcript: &'a mut Transcript,
+    sdl: &'a top_platform_sdl::Headless,
+}
+
+fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
+    if prepared.manifest.provenance.files.iter().any(|f| {
+        f.audio
+            .is_some_and(|a| a.trim != top_content::TrimRecord::NotApplicable)
+    }) {
+        eprintln!("top: MP3 cross-platform normalization is unqualified");
+    }
+    if !prepared.manifest.provenance.source_status.is_empty() {
+        eprintln!("top: {}", prepared.manifest.provenance.source_status);
+    }
+    for warning in &prepared.manifest.provenance.warnings {
+        eprintln!("top: {warning}");
+    }
+    let media = prepared.session.mounted_media();
+    let disc_hash = sha2::digest::Output::<Sha256>::from(media.fingerprint);
+    let bios_hash = sha2::digest::Output::<Sha256>::from(media.bios.sha256);
+    eprintln!(
+        "top: {} disc-set={disc_hash:x} bios={bios_hash:x} ({:?}, {:?}, {:?})",
+        media.profile.unwrap_or("strict"),
+        media.bios.region,
+        media.bios.model,
+        media.bios.status
+    );
+}
+
+impl<B: GfxBackend> Runner<'_, B> {
+    fn configured_action(
+        &mut self,
+        action: Action,
+        base: &Path,
+        profile: Option<DacProfile>,
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        match action {
+            Action::Open {
+                rom,
+                symbols,
+                adapter,
+                device,
+                cue,
+                firmware,
+            } => {
+                let path = base.join(rom);
+                if let Some(device) = device {
+                    if device != "megasd" {
+                        return Err(io::Error::other(format!(
+                            "Unknown device “{device}”. The only device is megasd."
+                        )));
+                    }
+                    if adapter.is_some() || symbols.is_some() {
+                        return Err(io::Error::other(
+                            "MegaSD requires device megasd without adapter or symbols.",
+                        ));
+                    }
+                    self.open_megasd(
+                        &path,
+                        cue.map(|p| base.join(p)),
+                        firmware.as_deref(),
+                        config,
+                    )
+                } else if cue.is_some() || firmware.is_some() {
+                    Err(io::Error::other(
+                        "CUE and firmware require --device megasd.",
+                    ))
+                } else {
+                    self.open(
+                        &path,
+                        symbols.map(|path| base.join(path)),
+                        profile,
+                        config,
+                        adapter.map(|files| AdapterFiles {
+                            m68k: base.join(files.m68k),
+                            master: base.join(files.master),
+                            slave: base.join(files.slave),
+                            sram: files.sram.map(|path| base.join(path)),
+                        }),
+                    )
+                }
+            }
+            Action::OpenDisc { disc, bios, region } => self.open_disc_boot(
+                Some(&base.join(bios)),
+                None,
+                false,
+                profile,
+                config,
+                region,
+                Some(&base.join(disc)),
+            ),
+            Action::OpenMegaCd {
+                region,
+                bios,
+                bram,
+                strict,
+            } => self.open_mega_cd(
+                bios.map(|p| base.join(p)).as_deref(),
+                bram.map(|p| base.join(p)).as_deref(),
+                strict,
+                profile,
+                config,
+                region,
+            ),
+            Action::OpenCd { rom, cue, bios } => self.open_cd(
+                &base.join(&rom),
+                cue.map(|path| base.join(path)),
+                &base.join(bios),
+                profile,
+                config,
+            ),
+            action => self.action(action, base),
+        }
+    }
+
+    fn open(
+        &mut self,
+        path: &Path,
+        symbols: Option<PathBuf>,
+        profile: Option<DacProfile>,
+        config: Option<&top_runtime::config::Config>,
+        adapter: Option<AdapterFiles>,
+    ) -> io::Result<()> {
+        if self.shutdown || self.game.is_some() {
+            return Err(io::Error::other(
+                "open requires a script with no loaded cartridge",
+            ));
+        }
+        let (rom, source) = crate::launch::read(&top_content::Source::file(path))?;
+        let defaults = top_runtime::config::Config::default();
+        let key = crate::game_key(&rom);
+        let resolution = crate::launch::resolve(&source, &rom, config.unwrap_or(&defaults), &key)
+            .map_err(|error| {
+            io::Error::other(crate::load_error::family_problem(error).summary)
+        })?;
+        if adapter.is_some() && resolution.payload.family != top_content::Family::S32x {
+            return Err(io::Error::other(
+                "Adapter firmware requires a 32X cartridge.",
+            ));
+        }
+        if resolution.pbc {
+            let pbc = crate::launch::PbcStart::new(config.unwrap_or(&defaults), &key)?;
+            let session = pbc.load(rom, None)?;
+            eprintln!(
+                "top: {} {}",
+                pbc.status(),
+                session.pbc_diagnostics().expect("converter session")
+            );
+            self.game = Some(GameRuntime::new(Runtime::spawn_with(
+                MonotonicClock::default(),
+                None,
+                RuntimeOptions::default(),
+                move |_| Ok(session),
+            )?));
+            return Ok(());
+        }
+        let resolution = resolution.payload;
+        if resolution.family == top_content::Family::S32x {
+            return self.open_mars(
+                path,
+                rom,
+                config.unwrap_or(&defaults),
+                &key,
+                adapter,
+                profile,
+            );
+        }
+        if resolution.family != top_content::Family::MegaDrive {
+            let config = config.unwrap_or(&defaults);
+            let settings = crate::launch::sms_settings(resolution.family, config, &key, &rom);
+            let bios = crate::bios::sms_firmware(settings.board(), config, None)?;
+            if let Some(bios) = &bios {
+                eprintln!("{}", bios.notice());
+            }
+            self.game = Some(GameRuntime::new(Runtime::spawn_with(
+                MonotonicClock::default(),
+                None,
+                RuntimeOptions::default(),
+                move |_| crate::launch::load_sms(settings, rom, None, bios),
+            )?));
+            self.field_step_only = true;
+            return Ok(());
+        }
+        let settings = config.map_or_else(top_session::MdSettings::default, |config| {
+            settings(config, &key)
+        });
+        let firmware = crate::bios::MdFirmware::resolve(config, path, None, &settings);
+        let imports = if let Some(path) = symbols {
+            let mut imports = crate::launch::Sidecars::default();
+            imports.load(&path);
+            imports
+        } else {
+            crate::launch::Sidecars::discover(path)
+        };
+        for message in &imports.diagnostics {
+            eprintln!("top: {message}");
+        }
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| {
+                let mut session = native(&settings, &rom, &firmware, None)?;
+                imports.install(&mut session);
+                if let Some(profile) = profile {
+                    session.set_dac_profile(profile);
+                }
+                Ok(session)
+            },
+        )?));
+        Ok(())
+    }
+
+    fn open_mars(
+        &mut self,
+        path: &Path,
+        rom: Vec<u8>,
+        config: &top_runtime::config::Config,
+        key: &str,
+        adapter: Option<AdapterFiles>,
+        profile: Option<DacProfile>,
+    ) -> io::Result<()> {
+        let settings = crate::family_settings(config, key, top_content::Family::S32x);
+        let mut firmware = crate::bios::MdFirmware::resolve(Some(config), path, None, &settings);
+        let save_path = if let Some(files) = adapter {
+            firmware.mars = [Some(files.m68k), Some(files.master), Some(files.slave)];
+            files.sram
+        } else {
+            None
+        };
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            save_path,
+            RuntimeOptions::default(),
+            move |save| {
+                let mut session = crate::launch::mars_session(&settings, &rom, &firmware, save)?;
+                if let Some(profile) = profile {
+                    session.set_dac_profile(profile);
+                }
+                Ok(session)
+            },
+        )?));
+        self.field_step_only = true;
+        self.mars_view = Some(top_host_api::S32xView::Composite);
+        Ok(())
+    }
+
+    fn open_megasd(
+        &mut self,
+        rom_path: &Path,
+        cue: Option<PathBuf>,
+        firmware: Option<&str>,
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        if self.shutdown {
+            return Err(io::Error::other("open after quit"));
+        }
+        let firmware = crate::mdplus_firmware(firmware)?;
+        let (rom, source) = crate::launch::read(&top_content::Source::file(rom_path))?;
+        let defaults = top_runtime::config::Config::default();
+        let key = crate::game_key(&rom);
+        let config = config.unwrap_or(&defaults);
+        let resolution = crate::launch::resolve(&source, &rom, config, &key)
+            .map_err(|e| io::Error::other(crate::load_error::family_problem(e).summary))?;
+        if resolution.pbc || resolution.payload.family != top_content::Family::MegaDrive {
+            return Err(io::Error::other(
+                "MD+ music requires a Mega Drive cartridge.",
+            ));
+        }
+        let cue = cue
+            .map_or_else(
+                || top_runtime::megasd::companion_cue(rom_path),
+                |p| Ok(Some(p)),
+            )?
+            .ok_or_else(|| {
+                io::Error::other("No unambiguous MD+ CUE found. Choose a pack with --cue.")
+            })?;
+        let media =
+            top_runtime::megasd::MegaSdMedia::import(&cue, &top_content::ImportOptions::new())
+                .map_err(io::Error::other)?;
+        let settings = settings(config, &key);
+        let bios = crate::bios::MdFirmware::resolve(Some(config), rom_path, None, &settings);
+        let replacement = Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::<NullAudioDevice>::default(),
+                ..RuntimeOptions::default()
+            },
+            move |_| {
+                let session = media
+                    .session(
+                        top_runtime::mdcd::CartridgeLaunch {
+                            settings: &settings,
+                            rom: &rom,
+                            format: top_session::Format::Auto,
+                            tmss: bios.tmss(&settings)?,
+                            svp_path: None,
+                            save: None,
+                            instance: std::num::NonZeroU64::MIN,
+                        },
+                        firmware,
+                    )
+                    .map_err(|error| {
+                        io::Error::other(crate::load_error::refused(error, Path::new("")).summary)
+                    })?;
+                eprintln!(
+                    "top: MD+ · MegaSD {} · {}",
+                    firmware.label(),
+                    top_runtime::megasd::HACK
+                );
+                for warning in &media.pack.manifest().provenance.warnings {
+                    eprintln!("top: {warning}");
+                }
+                Ok(session)
+            },
+        )?;
+        if let Some(previous) = self.game.replace(GameRuntime::new(replacement)) {
+            previous.runtime.shutdown()?;
+        }
+        self.breakpoint = None;
+        self.field_step_only = false;
+        Ok(())
+    }
+
+    fn import_bram(&mut self, path: &Path) -> io::Result<()> {
+        let bytes = fs::read(path)?;
+        if bytes.len() != top_session::CD_BRAM_LEN {
+            return Err(io::Error::other(format!(
+                "{} is {} bytes; Mega CD backup RAM must be 8,192 bytes.",
+                path.display(),
+                bytes.len()
+            )));
+        }
+        self.command(Command::ImportCdBram(bytes), false)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)] // Script launch inputs and configuration context.
+    fn open_mega_cd(
+        &mut self,
+        bios: Option<&Path>,
+        bram: Option<&Path>,
+        strict: bool,
+        profile: Option<DacProfile>,
+        config: Option<&top_runtime::config::Config>,
+        region: Option<MegaCdRegion>,
+    ) -> io::Result<()> {
+        self.open_disc_boot(bios, bram, strict, profile, config, region, None)
+    }
+
+    #[allow(clippy::too_many_arguments)] // Existing launch context plus optional prepared disc set.
+    fn open_disc_boot(
+        &mut self,
+        bios: Option<&Path>,
+        bram: Option<&Path>,
+        strict: bool,
+        profile: Option<DacProfile>,
+        config: Option<&top_runtime::config::Config>,
+        region: Option<MegaCdRegion>,
+        disc: Option<&Path>,
+    ) -> io::Result<()> {
+        if self.shutdown {
+            return Err(io::Error::other("open_mega_cd after quit"));
+        }
+        let media = crate::launch::no_disc_media(
+            config,
+            None,
+            bios,
+            region.map(MegaCdRegion::core),
+            strict,
+        )?;
+        let media = if let Some(path) = disc {
+            media.with_discs(
+                path,
+                &top_content::ImportOptions::new(),
+                &top_content::StreamOptions::default(),
+            )?
+        } else {
+            media
+        };
+        let saves = match &self.saves {
+            Some(path) => path.clone(),
+            None => crate::folders::headless_saves(config)?,
+        };
+        let bram_path = bram.map_or_else(
+            || saves.join(media.region().bram_filename()),
+            Path::to_owned,
+        );
+        top_runtime::mdcd::NoDiscMedia::check_bram(&bram_path)?;
+        let line = media.launch_line();
+        let resume = self.hold()?;
+        let replacement = Runtime::spawn_with_bram(
+            MonotonicClock::default(),
+            None,
+            Some(bram_path),
+            RuntimeOptions {
+                audio_device: Box::<NullAudioDevice>::default(),
+                ..RuntimeOptions::default()
+            },
+            move |_, bram| {
+                let mut session = media.session(bram)?;
+                if let Some(profile) = profile {
+                    session.set_dac_profile(profile);
+                }
+                Ok(session)
+            },
+        );
+        let replacement = match replacement {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                if resume {
+                    self.command(Command::Resume, false)?;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(previous) = self.game.replace(GameRuntime::new(replacement))
+            && let Err(error) = previous.runtime.shutdown()
+        {
+            self.transcript
+                .warnings
+                .push(format!("previous session shutdown: {error}"));
+        }
+        eprintln!("{line}");
+        self.breakpoint = None;
+        self.field_step_only = false;
+        self.mars_view = None;
+        self.presenter.picture = None;
+        Ok(())
+    }
+
+    /// Build a Mode 1 session first; only on success replace the running
+    /// game. A failed media/BIOS launch leaves the existing session intact.
+    fn open_cd(
+        &mut self,
+        rom_path: &Path,
+        cue: Option<PathBuf>,
+        bios_path: &Path,
+        profile: Option<DacProfile>,
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        if self.shutdown {
+            return Err(io::Error::other("open_cd after quit"));
+        }
+        let source = top_content::Source::file(rom_path);
+        if let Some(config) = config
+            && config
+                .game_options
+                .keys()
+                .any(|key| crate::launch::system_choice(config, key) == Some(top_content::PBC_KEY))
+        {
+            let (bytes, _) = crate::launch::read(&source)?;
+            if crate::launch::system_choice(config, &crate::game_key(&bytes))
+                == Some(top_content::PBC_KEY)
+            {
+                return Err(io::Error::other(
+                    "Detach the CD before using the Power Base Converter.",
+                ));
+            }
+        }
+        let (rom, source) = source.read(top_content::CartridgeKind::MegaDrive)?;
+        if source.game_path().extension().is_some_and(|ext| {
+            ["sms", "gg", "sg", "sg1000", "sc", "sc3000"]
+                .into_iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        }) && config
+            .and_then(|config| crate::launch::system_choice(config, &crate::game_key(&rom)))
+            != Some("md")
+        {
+            return Err(io::Error::other(
+                "A companion CD requires a Mega Drive cartridge.",
+            ));
+        }
+        let cue = match cue {
+            Some(path) => path,
+            None => top_runtime::companion_cue(rom_path)?
+                .ok_or_else(|| io::Error::other("no same-stem CUE companion found"))?,
+        };
+        let settings = config.map_or_else(top_session::MdSettings::default, |config| {
+            settings(config, &crate::game_key(&rom))
+        });
+        let firmware = crate::bios::MdFirmware::resolve(config, rom_path, None, &settings);
+        let mut prepared = top_runtime::build_mdcd_session(top_runtime::MdCdLaunch {
+            settings: &settings,
+            rom: &rom,
+            format: top_session::Format::Auto,
+            tmss: firmware.tmss(&settings)?,
+            svp_path: firmware.svp.as_deref(),
+            save: None,
+            cue: &cue,
+            streaming: &top_content::StreamOptions::default(),
+            bios: bios_path,
+            instance: std::num::NonZeroU64::MIN,
+        })?;
+        let saves = match &self.saves {
+            Some(path) => path.clone(),
+            None => crate::folders::headless_saves(config)?,
+        };
+        fs::create_dir_all(&saves)?;
+        let bram_path = saves.join(prepared.session.mounted_media().bios.region.bram_filename());
+        // Flush and pause the old owner before the replacement reads the shared file.
+        let resume = self.hold()?;
+        let replacement = Runtime::spawn_with_bram(
+            MonotonicClock::default(),
+            None,
+            Some(bram_path),
+            RuntimeOptions {
+                audio_device: Box::<NullAudioDevice>::default(),
+                ..RuntimeOptions::default()
+            },
+            move |_, bram| {
+                report_cd_import(&prepared);
+                if let Some(bram) = bram {
+                    prepared
+                        .session
+                        .load_initial_cd_bram(bram)
+                        .map_err(|e| io::Error::other(format!("Invalid backup RAM: {e:?}")))?;
+                }
+                if let Some(profile) = profile {
+                    prepared.session.set_dac_profile(profile);
+                }
+                Ok(prepared.session)
+            },
+        );
+        let replacement = match replacement {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                if resume {
+                    self.command(Command::Resume, false)?;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(previous) = self.game.replace(GameRuntime::new(replacement)) {
+            previous.runtime.shutdown()?;
+        }
+        self.breakpoint = None;
+        self.field_step_only = false;
+        self.mars_view = None;
+        self.presenter.picture = None;
+        Ok(())
+    }
+
+    fn hold(&mut self) -> io::Result<bool> {
+        let Some(game) = &mut self.game else {
+            return Ok(false);
+        };
+        let reply = game.runtime.hold()?;
+        let mut events = Vec::new();
+        loop {
+            game.drain(&mut events);
+            match reply.recv_timeout(Duration::from_millis(2)) {
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => return Err(io::Error::other(error)),
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // Central script action dispatch.
+    fn action(&mut self, action: Action, base: &Path) -> io::Result<()> {
+        if self.shutdown {
+            return Err(io::Error::other("command after quit"));
+        }
+        match action {
+            Action::Open { .. }
+            | Action::OpenCd { .. }
+            | Action::OpenMegaCd { .. }
+            | Action::OpenDisc { .. } => {
+                unreachable!("open supplies configuration")
+            }
+            Action::VideoView { view } => {
+                let view = top_session::S32xView::parse(&view)
+                    .ok_or_else(|| io::Error::other("Unknown 32X view"))?;
+                self.command(
+                    Command::Input(top_host_api::HostEvent {
+                        at: None,
+                        kind: top_host_api::HostEventKind::Option {
+                            key: "32x_video_view".into(),
+                            value: view.key().into(),
+                        },
+                    }),
+                    false,
+                )?;
+                self.mars_view = Some(view);
+            }
+            Action::Tray { open } => {
+                self.command(
+                    Command::Input(HostEvent {
+                        at: None,
+                        kind: HostEventKind::DiscEjected(open),
+                    }),
+                    false,
+                )?;
+            }
+            Action::Insert { index } => {
+                self.command(
+                    Command::Input(HostEvent {
+                        at: None,
+                        kind: HostEventKind::DiscIndex(index),
+                    }),
+                    false,
+                )?;
+            }
+            Action::Play { fields, input } => self.play(fields, &input)?,
+            Action::Save { path } => {
+                let Reply::State(bytes) = self
+                    .command(
+                        Command::Save {
+                            label: "Script save".into(),
+                        },
+                        false,
+                    )?
+                    .0
+                else {
+                    return Err(io::Error::other("missing save bytes"));
+                };
+                atomic_replace(&base.join(path), &bytes)?;
+            }
+            Action::ImportBram { path } => self.import_bram(&base.join(path))?,
+            Action::ExportBram { path } => {
+                let Reply::State(bytes) = self.command(Command::ExportCdBram, false)?.0 else {
+                    return Err(io::Error::other("missing backup RAM bytes"));
+                };
+                atomic_replace(&base.join(path), &bytes)?;
+            }
+            Action::Load { path } => {
+                self.command(Command::Load(fs::read(base.join(path))?), false)?;
+            }
+            Action::Pause => {
+                self.command(Command::Pause, false)?;
+            }
+            Action::FrameStep if self.field_step_only => self.play(1, &[])?,
+            Action::FrameStep => self.step(StepUnit::Field)?,
+            Action::BreakAt { label } => {
+                if self.breakpoint.is_some() {
+                    return Err(io::Error::other(
+                        "clear the existing scripted breakpoint first",
+                    ));
+                }
+                let Reply::Rule(rule) = self.command(Command::BreakAtLabel(label), false)?.0 else {
+                    return Err(io::Error::other("missing breakpoint ID"));
+                };
+                self.breakpoint = Some(rule);
+            }
+            Action::Hit { within_fields } => self.hit(within_fields)?,
+            Action::Step => self.step(StepUnit::Instruction { master: M68K })?,
+            Action::ClearBreakpoint => {
+                let rule = self
+                    .breakpoint
+                    .ok_or_else(|| io::Error::other("no scripted breakpoint"))?;
+                self.command(Command::ClearRule(rule), false)?;
+                self.breakpoint = None;
+            }
+            Action::Continue { fields } => self.play(fields, &[])?,
+            Action::Capture { path } => {
+                let png = if self.mars_view.is_some() {
+                    let Reply::NativeCapture(Some(frame)) =
+                        self.command(Command::NativeCapture, false)?.0
+                    else {
+                        return Err(io::Error::other("no completed 32X composite to capture"));
+                    };
+                    Presenter::<Reference>::encode_picture(
+                        &frame,
+                        top_ui::shell::GgView::default(),
+                    )?
+                } else {
+                    self.presenter.capture_png()?
+                };
+                atomic_replace(&base.join(path), &png)?;
+            }
+            Action::Screenshot { path } => self.screenshot(&base.join(path))?,
+            Action::Quit => {
+                if let Some(game) = self.game.take() {
+                    game.runtime.shutdown()?;
+                }
+                self.shutdown = true;
+            }
+        }
+        Ok(())
+    }
+
+    fn play(&mut self, fields: u32, input: &[PadChange]) -> io::Result<()> {
+        if input
+            .iter()
+            .any(|entry| entry.field >= fields || entry.port > 1)
+            || input.windows(2).any(|pair| pair[0].field > pair[1].field)
+        {
+            return Err(io::Error::other(
+                "input changes must have ordered field indices and port 0 or 1",
+            ));
+        }
+        let mut input = input.iter().peekable();
+        for field in 0..fields {
+            while let Some(pad) = input.next_if(|pad| pad.field == field) {
+                self.command(
+                    Command::Input(HostEvent {
+                        at: None,
+                        kind: HostEventKind::Pad {
+                            port: pad.port,
+                            buttons: pad.buttons,
+                        },
+                    }),
+                    false,
+                )?;
+            }
+            if let Some(stop) = self.command(Command::RunField, false)?.1 {
+                return Err(io::Error::other(format!("execution stopped: {stop:?}")));
+            }
+            self.record(None)?;
+        }
+        Ok(())
+    }
+
+    fn hit(&mut self, fields: u32) -> io::Result<()> {
+        let rule = self
+            .breakpoint
+            .ok_or_else(|| io::Error::other("no scripted breakpoint"))?;
+        for _ in 0..fields {
+            let (_, stop) = self.command(Command::RunField, false)?;
+            self.record(stop.as_ref())?;
+            if let Some(stop) = stop {
+                return check_stop(&stop, rule);
+            }
+        }
+        Err(io::Error::other(
+            "breakpoint did not fire within the field limit",
+        ))
+    }
+
+    fn step(&mut self, unit: StepUnit) -> io::Result<()> {
+        let (Reply::Rule(rule), Some(stop)) = self.command(Command::Step(unit), true)? else {
+            return Err(io::Error::other("step did not stop"));
+        };
+        check_stop(&stop, rule)?;
+        self.record(Some(&stop))
+    }
+
+    fn command(
+        &mut self,
+        command: Command,
+        await_stop: bool,
+    ) -> io::Result<(Reply, Option<StopReason>)> {
+        let game = self
+            .game
+            .as_mut()
+            .ok_or_else(|| io::Error::other("open a cartridge first"))?;
+        let is_field = matches!(command, Command::RunField | Command::Step(_));
+        let tag = game.send(command)?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut reply = None;
+        let mut stop = None;
+        let mut events = Vec::new();
+        loop {
+            game.drain(&mut events);
+            for event in events.drain(..) {
+                match event {
+                    Event::Command {
+                        tag: received,
+                        result,
+                    } if received == tag => {
+                        reply = Some(result.map_err(|e| io::Error::other(format!("{e:?}")))?);
+                    }
+                    Event::Stopped(reason) => stop = Some(reason),
+                    // A later screenshot shows the card, as the desktop does.
+                    Event::GuestDiagnostic(diagnostic) => self.shell.show_guest_diagnostic(
+                        GameId(0),
+                        crate::desktop::guest_card(&diagnostic, None, None),
+                    ),
+                    Event::InputFailed(error) => {
+                        return Err(io::Error::other(format!("input: {error:?}")));
+                    }
+                    _ => {}
+                }
+            }
+            if game.runtime.events().disconnected() {
+                let game = self.game.take().expect("the runtime being polled");
+                return Err(match game.runtime.shutdown() {
+                    Err(error) => error,
+                    Ok(()) => io::Error::other("the core thread exited"),
+                });
+            }
+            if (!await_stop || stop.is_some())
+                && let Some(reply) = reply.take()
+            {
+                // Both the bounded run and a step stop are quiescent here.
+                // The drain itself asserts emptiness while holding the queue lock.
+                game.drain(&mut events);
+                assert!(matches!(
+                    game.runtime.events().try_recv(),
+                    Err(TryRecvError::Empty)
+                ));
+                if is_field {
+                    self.transcript.frame_pumps += 1;
+                }
+                self.presenter.take(&mut game.frames);
+                return Ok((reply, stop));
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::other("timed out waiting for the runtime"));
+            }
+            thread::sleep(Duration::from_micros(250));
+        }
+    }
+
+    fn record(&mut self, stop: Option<&StopReason>) -> io::Result<()> {
+        let runtime = &self
+            .game
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no cartridge"))?
+            .runtime;
+        let status = runtime.status();
+        self.transcript.event_stalls = runtime.events().stalls();
+        self.transcript.sdl_windows = self.transcript.sdl_windows.max(self.sdl.open_windows());
+        let digest = |value| format!("{value:016x}");
+        self.transcript.frames.push(Frame {
+            edge: status.cut.edge,
+            vid2: status.digests.map(|d| digest(d.vid2)),
+            aud1: status.digests.map(|d| digest(d.aud1)),
+            stop_rules: stop.map_or_else(Vec::new, |s| {
+                s.stops.iter().map(|hit| hit.rule_id).collect()
+            }),
+            field_finalized: stop.is_none_or(|s| s.field_finalized),
+        });
+        Ok(())
+    }
+
+    fn screenshot(&mut self, path: &Path) -> io::Result<()> {
+        let game = self
+            .game
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no cartridge"))?;
+        if self.presenter.picture.is_none() {
+            return Err(io::Error::other("no picture to capture"));
+        }
+        let size = [800, 600];
+        let status = game.runtime.status();
+        let model = ShellModel {
+            game: Some(RunningGame {
+                id: GameId(0),
+                paused: status.paused,
+                slot_ready: status.slot_ready,
+                video: self.presenter.game_video(),
+                slots: &[None; 10],
+            }),
+            status: top_ui::shell::ShellStatus {
+                mars_view: self.mars_view,
+                ..shell_status(&status, AudioConfig::default(), self.backend, &[])
+            },
+            ..ShellModel::default()
+        };
+        let mut rect = None;
+        let mut paint = |ui: &mut _| rect = self.shell.show(ui, model).video_rect;
+        let ui = self.bridge.run(
+            UiInput {
+                size,
+                scale: 1.,
+                time: 0.,
+                focused: true,
+            },
+            [],
+            &mut paint,
+        );
+        self.presenter
+            .draw(size, rect, ui, top_gfx::Vsync::Off, None, None)?;
+        let ppm = self.presenter.screenshot()?;
+        self.transcript
+            .screenshots
+            .push(format!("{:x}", Sha256::digest(&ppm)));
+        atomic_replace(path, &ppm)?;
+        Ok(())
+    }
+}
+
+/// Same runner and transcript as a scripted open, play and quit.
+pub(crate) fn run_cd(rom: &Path, cue: &Path, bios: &Path, fields: u32) -> io::Result<()> {
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::OpenCd {
+                    rom: rom.into(),
+                    cue: (cue != Path::new("-")).then(|| cue.to_owned()),
+                    bios: bios.into(),
+                },
+                Action::Play {
+                    fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+/// No-disc trace entry using the same scripted launch and field runner.
+pub(crate) fn run_mega_cd(
+    bios: &Path,
+    fields: u32,
+    region: Option<MegaCdRegion>,
+) -> io::Result<()> {
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::OpenMegaCd {
+                    region,
+                    bios: Some(bios.into()),
+                    bram: None,
+                    strict: false,
+                },
+                Action::Play {
+                    fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+fn check_stop(stop: &StopReason, rule: RuleId) -> io::Result<()> {
+    if stop.stops.iter().any(|hit| hit.rule_id == rule) && stop.device_errors.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("unexpected stop: {stop:?}")))
+    }
+}
+
+#[cfg(test)]
+mod mdcd_tests {
+    use super::*;
+
+    #[test]
+    fn l5_open_mega_cd_explicit_and_configured_bios_runs_fields() {
+        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let bios = dir.path().join("bios.bin");
+        fs::write(&bios, crate::launch::no_disc_tests::stand_in()).unwrap();
+        let sdl = top_platform_sdl::init_headless().unwrap();
+        let mut transcript = Transcript::default();
+        let mut runner = Runner {
+            saves: Some(dir.path().join("Saves")),
+            game: None,
+            field_step_only: false,
+            mars_view: None,
+            presenter: Presenter::new(Reference::default()),
+            backend: "Reference",
+            bridge: UiBridge::default(),
+            shell: Shell::default(),
+            breakpoint: None,
+            shutdown: false,
+            transcript: &mut transcript,
+            sdl: &sdl,
+        };
+        let mut config = top_runtime::config::Config::default();
+        crate::bios::set_path(&mut config, "mega_cd_usa", bios.to_str());
+        runner
+            .configured_action(
+                serde_json::from_str(r#"{"op":"open_mega_cd"}"#).unwrap(),
+                dir.path(),
+                Some(crate::test_profile::SYNTHETIC),
+                Some(&config),
+            )
+            .unwrap();
+        runner.play(2, &[]).unwrap();
+        assert_eq!(runner.transcript.frames.len(), 2);
+        let before = runner.game.as_ref().unwrap().runtime.status().cut;
+        let bad = dir.path().join("bad.brm");
+        fs::write(&bad, [0; 3]).unwrap();
+        assert!(
+            runner
+                .open_mega_cd(Some(&bios), Some(&bad), false, None, None, None)
+                .is_err()
+        );
+        assert_eq!(runner.game.as_ref().unwrap().runtime.status().cut, before);
+        runner
+            .open_mega_cd(
+                Some(&bios),
+                Some(&dir.path().join("absent.brm")),
+                false,
+                Some(crate::test_profile::SYNTHETIC),
+                None,
+                None,
+            )
+            .unwrap();
+        runner.play(1, &[]).unwrap();
+        assert_eq!(runner.transcript.frames.len(), 3);
+        runner.action(Action::Quit, dir.path()).unwrap();
+        assert!(!dir.path().join("Saves/mega-cd-usa.brm").exists());
+    }
+
+    #[test]
+    fn no_disc_first_bram_write_creates_fresh_saves_directory() {
+        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let bios = dir.path().join("writer.bin");
+        fs::write(&bios, crate::launch::no_disc_tests::writing_stand_in()).unwrap();
+        let saves = dir.path().join("Saves");
+        assert!(!saves.exists());
+        let sdl = top_platform_sdl::init_headless().unwrap();
+        let mut transcript = Transcript::default();
+        let mut runner = Runner {
+            saves: Some(saves.clone()),
+            game: None,
+            field_step_only: false,
+            mars_view: None,
+            presenter: Presenter::new(Reference::default()),
+            backend: "Reference",
+            bridge: UiBridge::default(),
+            shell: Shell::default(),
+            breakpoint: None,
+            shutdown: false,
+            transcript: &mut transcript,
+            sdl: &sdl,
+        };
+        runner
+            .open_mega_cd(Some(&bios), None, false, Some(SYNTHETIC), None, None)
+            .unwrap();
+        runner.play(1, &[]).unwrap();
+        runner.action(Action::Quit, dir.path()).unwrap();
+        let mut expected = vec![0; top_core::CD_BRAM_LEN];
+        expected[0] = 0x5a;
+        assert_eq!(fs::read(saves.join("mega-cd-usa.brm")).unwrap(), expected);
+    }
+
+    #[test]
+    fn failed_composite_replacement_keeps_the_playable_md_session() {
+        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let rom = dir.path().join("cart.md");
+        let mut bytes = vec![0; 0x800];
+        bytes[..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+        bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+        bytes[0x200..0x204].copy_from_slice(&[0x4e, 0x72, 0x27, 0]);
+        fs::write(&rom, bytes).unwrap();
+        let cue = rom.with_extension("cue");
+        fs::write(
+            &cue,
+            "FILE \"audio.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("audio.bin"), [0; 2352]).unwrap();
+        let bios = dir.path().join("short.bin");
+        fs::write(&bios, [0; 32]).unwrap();
+        let sdl = top_platform_sdl::init_headless().unwrap();
+        let mut transcript = Transcript::default();
+        let mut runner = Runner {
+            saves: Some(dir.path().join("Saves")),
+            game: None,
+            field_step_only: false,
+            mars_view: None,
+            presenter: Presenter::new(Reference::default()),
+            backend: "Reference",
+            bridge: UiBridge::default(),
+            shell: Shell::default(),
+            breakpoint: None,
+            shutdown: false,
+            transcript: &mut transcript,
+            sdl: &sdl,
+        };
+        runner.open(&rom, None, None, None, None).unwrap();
+        runner.play(1, &[]).unwrap();
+        let save = |r: &mut Runner<'_, Reference>| {
+            let Reply::State(bytes) = r
+                .command(
+                    Command::Save {
+                        label: "retained".into(),
+                    },
+                    false,
+                )
+                .unwrap()
+                .0
+            else {
+                panic!("missing slot")
+            };
+            bytes
+        };
+        let before = save(&mut runner);
+        assert!(runner.open_cd(&rom, None, &bios, None, None).is_err());
+        assert_eq!(save(&mut runner), before);
+        fs::write(&cue, "malformed").unwrap();
+        assert!(runner.open_cd(&rom, Some(cue), &bios, None, None).is_err());
+        assert_eq!(save(&mut runner), before);
+        runner.play(1, &[]).unwrap();
+        assert_ne!(save(&mut runner), before);
+        runner.action(Action::Quit, dir.path()).unwrap();
+    }
+}
+
+/// Explicit command-line `MegaSD` launch through the scripted open path.
+pub(crate) fn run_megasd(rom: &Path, cue: Option<&Path>, firmware: Option<&str>) -> io::Result<()> {
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::Open {
+                    rom: rom.into(),
+                    symbols: None,
+                    adapter: None,
+                    device: Some("megasd".into()),
+                    cue: cue.map(Path::to_owned),
+                    firmware: firmware.map(str::to_owned),
+                },
+                Action::Play {
+                    fields: 3,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+#[cfg(test)]
+mod mdplus_tests {
+    use super::*;
+    fn assert_megasd_firmware_construction(media: &top_runtime::megasd::MegaSdMedia, bytes: &[u8]) {
+        for firmware in [
+            top_session::MegaSdFirmware::default(),
+            top_session::MegaSdFirmware::V103,
+        ] {
+            let session = media
+                .session(
+                    top_runtime::mdcd::CartridgeLaunch {
+                        settings: &top_session::MdSettings::default(),
+                        rom: bytes,
+                        format: top_session::Format::Auto,
+                        tmss: Box::default(),
+                        svp_path: None,
+                        save: None,
+                        instance: std::num::NonZeroU64::MIN,
+                    },
+                    firmware,
+                )
+                .unwrap();
+            let state = session.megasd_state().unwrap();
+            assert_eq!(state.firmware, firmware.identity());
+            assert!(state.hack_active && !state.tracks_not_installed && state.cursor.hz != 0);
+        }
+    }
+
+    #[test]
+    fn mdplus_session_construction_headless_open_and_state_identity() {
+        let _sdl_guard = crate::SDL_TEST_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let rom = dir.path().join("cart.md");
+        let bytes = crate::load_error::tests::synthetic_cartridge();
+        fs::write(&rom, &bytes).unwrap();
+        let cue = rom.with_extension("cue");
+        let text = "FILE \"audio.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n";
+        fs::write(&cue, text).unwrap();
+        fs::write(dir.path().join("audio.bin"), [7; 2352]).unwrap();
+        let media =
+            top_runtime::megasd::MegaSdMedia::import(&cue, &top_content::ImportOptions::new())
+                .unwrap();
+        assert_megasd_firmware_construction(&media, &bytes);
+        let sdl = top_platform_sdl::init_headless().unwrap();
+        let mut transcript = Transcript::default();
+        let mut runner = Runner {
+            saves: Some(dir.path().join("Saves")),
+            game: None,
+            field_step_only: false,
+            mars_view: None,
+            presenter: Presenter::new(Reference::default()),
+            backend: "Reference",
+            bridge: UiBridge::default(),
+            shell: Shell::default(),
+            breakpoint: None,
+            shutdown: false,
+            transcript: &mut transcript,
+            sdl: &sdl,
+        };
+        runner.open_megasd(&rom, None, None, None).unwrap();
+        runner.play(1, &[]).unwrap();
+        let save = |r: &mut Runner<'_, Reference>| {
+            let Reply::State(bytes) = r
+                .command(
+                    Command::Save {
+                        label: "identity".into(),
+                    },
+                    false,
+                )
+                .unwrap()
+                .0
+            else {
+                panic!("missing state")
+            };
+            bytes
+        };
+        let original = save(&mut runner);
+        runner
+            .command(Command::Load(original.clone()), false)
+            .unwrap();
+        runner.open_megasd(&rom, None, Some("1.03"), None).unwrap();
+        runner.play(1, &[]).unwrap();
+        let before = save(&mut runner);
+        assert!(
+            runner
+                .command(Command::Load(original.clone()), false)
+                .is_err()
+        );
+        assert_eq!(save(&mut runner), before);
+        // Both loop directives and PCM bytes bind the pack independently of paths.
+        for (cue_text, audio) in [(format!("{text} REM NOLOOP\n"), 7), (text.into(), 8)] {
+            fs::write(&cue, cue_text).unwrap();
+            fs::write(dir.path().join("audio.bin"), [audio; 2352]).unwrap();
+            runner
+                .open_megasd(&rom, Some(cue.clone()), None, None)
+                .unwrap();
+            runner.play(1, &[]).unwrap();
+            let before = save(&mut runner);
+            assert!(
+                runner
+                    .command(Command::Load(original.clone()), false)
+                    .is_err()
+            );
+            assert_eq!(save(&mut runner), before);
+        }
+        fs::write(&cue, text).unwrap();
+        fs::write(dir.path().join("audio.bin"), [7; 2352]).unwrap();
+        let mut changed = bytes;
+        changed[0x180] ^= 1;
+        fs::write(&rom, changed).unwrap();
+        runner
+            .open_megasd(&rom, Some(cue.clone()), None, None)
+            .unwrap();
+        runner.play(1, &[]).unwrap();
+        let before = save(&mut runner);
+        assert!(runner.command(Command::Load(original), false).is_err());
+        assert_eq!(save(&mut runner), before);
+        fs::remove_file(dir.path().join("audio.bin")).unwrap();
+        assert!(runner.open_megasd(&rom, Some(cue), None, None).is_err());
+        assert_eq!(save(&mut runner), before);
+        assert!(runner.open_megasd(&rom, None, Some("1.02"), None).is_err());
+        runner.action(Action::Quit, dir.path()).unwrap();
+        drop(runner);
+        drop(sdl);
+        fs::write(dir.path().join("audio.bin"), [7; 2352]).unwrap();
+        assert_scripted_megasd_open(dir.path());
+    }
+
+    fn assert_scripted_megasd_open(base: &Path) {
+        let script: Script = serde_json::from_str(r#"{"commands":[{"op":"open","rom":"cart.md","device":"megasd","cue":"cart.cue","firmware":"1.03"},{"op":"play","fields":1},{"op":"quit"}]}"#).unwrap();
+        run_on(
+            base,
+            script,
+            Presenter::new(Reference::default()),
+            "Reference",
+        )
+        .unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn mdplus_folder_rule_only_checks_direct_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let rom = dir.path().join("game.MD");
+    fs::write(&rom, []).unwrap();
+    let find = || top_runtime::megasd::companion_cue(&rom);
+    assert!(find().unwrap().is_none());
+    let sole = dir.path().join("soundtrack.cue");
+    fs::write(&sole, []).unwrap();
+    assert!(find().unwrap().is_none());
+    fs::write(dir.path().join("other.cue"), []).unwrap();
+    assert!(find().unwrap().is_none());
+    let matching = dir.path().join("game.CUE");
+    fs::write(&matching, []).unwrap();
+    assert_eq!(find().unwrap(), Some(matching.clone()));
+    let collision = dir.path().join("game.cue");
+    if !collision.exists() {
+        fs::write(collision, []).unwrap();
+        assert_eq!(find().unwrap(), Some(dir.path().join("game.cue")));
+    }
+}

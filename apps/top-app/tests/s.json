@@ -1,0 +1,27 @@
+{
+  "config": "config.toml",
+  "synthetic_dac": true,
+  "commands": [
+    {"op": "open", "rom": "frontend.bin", "symbols": "frontend.elf"},
+    {"op": "play", "fields": 300, "input": [
+      {"field": 20, "port": 0, "buttons": 16},
+      {"field": 75, "port": 0, "buttons": 32},
+      {"field": 150, "port": 0, "buttons": 0},
+      {"field": 250, "port": 0, "buttons": 16}
+    ]},
+    {"op": "save", "path": "slot.topstate"},
+    {"op": "play", "fields": 4, "input": [
+      {"field": 0, "port": 0, "buttons": 64}
+    ]},
+    {"op": "load", "path": "slot.topstate"},
+    {"op": "pause"},
+    {"op": "frame_step"},
+    {"op": "break_at", "label": "m68k:sample_pad"},
+    {"op": "hit", "within_fields": 3},
+    {"op": "step"},
+    {"op": "clear_breakpoint"},
+    {"op": "continue", "fields": 3},
+    {"op": "screenshot", "path": "actual.ppm"},
+    {"op": "quit"}
+  ]
+}

@@ -1,0 +1,2478 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Closed MD windows. Declined cycles publish the generic driver's Posted seam.
+#[cfg(any(test, feature = "calendar-verify", feature = "x32-bench"))]
+use super::Responses;
+#[cfg(test)]
+use super::{CycleKind, Transaction};
+#[path = "play/kernel.rs"]
+mod kernel;
+use crate::profile::{Hooks, Stage};
+
+use super::{
+    Access, BUSREQ, BoardState, Bus, CycleReq, DeviceResponses, Devices, Exec, Execution, Finish,
+    IslandView, Limit, LocalDecode, MAIN, Master, Mode, NEVER, Port, Received, RecordPhase,
+    Runtime, SOUND, Scheduling, Stop, TIMEBASE, effects, rank, settled_interrupt,
+};
+#[cfg(any(test, feature = "calendar-verify"))]
+use super::{FloorAudit, master_id};
+
+#[inline]
+pub(super) fn admission_mutated(id: u8) -> bool {
+    #[cfg(test)]
+    {
+        tests::ADMISSION.get() == id
+    }
+    #[cfg(not(test))]
+    {
+        let _ = id;
+        false
+    }
+}
+
+fn p2_mutated(id: u8) -> bool {
+    #[cfg(test)]
+    {
+        tests::P2_MUTANT.get() == id
+    }
+    #[cfg(not(test))]
+    {
+        let _ = id;
+        false
+    }
+}
+
+#[inline]
+fn lookahead_floor<const N: usize, const SLOT: usize>(
+    board: &BoardState<N>,
+    peer: u64,
+    horizon: u64,
+) -> u64 {
+    if SLOT == 0 {
+        return horizon;
+    }
+    let record = &board.state.transactions[0];
+    let start = if record.phase() == RecordPhase::Posted {
+        peer.max(record.req().request.edge)
+    } else if record.phase() == RecordPhase::Idle {
+        board
+            .state
+            .reservations
+            .iter()
+            .filter(|r| r.owner == Some(MAIN))
+            .filter_map(|r| r.end)
+            .fold(peer, u64::max)
+    } else {
+        peer.max(record.timing().end.unwrap())
+    };
+    horizon.min(start.saturating_add(effects::MAIN_CONTROL_LEAD))
+}
+
+fn window_horizon(target: u64, change: u64, host: u64, ack: u64, reset: u64, extra: &[u64]) -> u64 {
+    extra
+        .iter()
+        .copied()
+        .fold(target.min(change).min(host).min(ack).min(reset), u64::min)
+}
+
+pub(super) fn run<E: Devices<N>, X: Exec, const N: usize, const PBC: bool>(
+    runtime: &mut Runtime<'_, '_, E, X, N, PBC>,
+) -> bool {
+    #[cfg(feature = "serial-measurement")]
+    if X::MEASURE {
+        return false;
+    }
+    #[cfg(feature = "x32-bench")]
+    runtime
+        .exec
+        .structural(crate::structural::Record::Count("md.play.admissions", 1));
+    if runtime.play_blocked_cpu().is_some() {
+        return false;
+    }
+    let change = runtime.next_change();
+    let admitted = runtime.play_admit_after_cpus(change);
+    #[cfg(any(test, feature = "calendar-verify"))]
+    assert_eq!(
+        admitted,
+        !runtime.play_rejections(change).iter().any(|&(_, bad)| bad)
+    );
+    if !admitted {
+        return false;
+    }
+    // next_change includes CPU effects. Keep them dynamic: finish may clear
+    // them during this window. A retained device deadline separates that
+    // calendar from the CPU effects; without one, change is the conservative
+    // fence, including the uncached device calendar (never default to NEVER).
+    let device = runtime.device_deadline.unwrap_or(change);
+    debug_assert!(device != NEVER || !E::HAS_CHANGES);
+    let horizon = window_horizon(
+        runtime.exec.target,
+        device,
+        runtime.island.board.state.host[0].at,
+        runtime.island.board.state.ack_pending.at,
+        runtime.scheduling.reset_deadline,
+        &runtime.effect_deadlines[2..],
+    );
+    let interrupts = *runtime.extension.interrupts();
+    let resets: [top_bus::AsyncIn; 2] =
+        core::array::from_fn(|i| runtime.island.board.state.reset[i].async_input(&E::RECEIVERS[i]));
+    let at = runtime.now(0).min(runtime.now(1));
+    let busreq = runtime
+        .island
+        .board
+        .state
+        .busreq
+        .sample(&TIMEBASE, &BUSREQ, at);
+    let rom = runtime.extension.play_rom();
+    if !kernel::accepts_records(runtime.island.board, rom.as_ref(), runtime.decode) {
+        return false;
+    }
+    let facts = kernel::Facts::new(
+        runtime.island.board,
+        rom,
+        runtime.decode,
+        runtime
+            .exec
+            .target
+            .min(runtime.island.board.state.host[0].at),
+        at,
+    );
+    let mut context = Context {
+        facts,
+        board: runtime.island.board,
+        extension: runtime.extension,
+        exec: runtime.exec,
+        scheduling: runtime.scheduling,
+        settled: &mut runtime.settled,
+        at: &mut runtime.at,
+        effect_deadlines: &mut runtime.effect_deadlines,
+        device_deadline: &mut runtime.device_deadline,
+        decode: runtime.decode,
+        active: runtime.active,
+        horizon,
+        cut: kernel::Cut {
+            at,
+            bound: at,
+            peer: at,
+        },
+        start_peer: at,
+        grant: false,
+        leave: false,
+    };
+    let mut cpus = Cpus {
+        main: runtime.island.main,
+        sound: runtime.island.sound,
+    };
+    let mut inputs = Inputs::new(resets, &interrupts, busreq, at);
+    let (progress, left) = context.run(&mut cpus, &mut inputs);
+    runtime.active = context.active;
+    if let Some(i) = left {
+        let active = runtime.active;
+        runtime.refresh_source(i);
+        if runtime.active != active {
+            runtime.close_inactive();
+        }
+    }
+    progress
+}
+
+/// The same M-side context can be lent by a future adapter window owner.
+struct Cpus<'a> {
+    main: &'a mut top_m68000::M68000,
+    sound: &'a mut top_z80::Z80,
+}
+struct Inputs {
+    main: top_m68000::Inputs,
+    sound: top_z80::Z80Inputs,
+}
+impl Inputs {
+    fn new(
+        resets: [top_bus::AsyncIn; 2],
+        interrupts: &[super::InterruptLine; 2],
+        busreq: Received,
+        at: u64,
+    ) -> Self {
+        Self {
+            main: top_m68000::Inputs {
+                reset: resets[0],
+                ipl: settled_interrupt(interrupts, 0, at).unwrap(),
+            },
+            sound: top_z80::Z80Inputs {
+                reset: resets[1],
+                busreq,
+                int: settled_interrupt(interrupts, 1, at).unwrap(),
+                nmi: Received::default(),
+            },
+        }
+    }
+}
+struct Context<'a, 'b, E, X: Exec, const N: usize> {
+    facts: kernel::Facts,
+    board: &'a mut BoardState<N>,
+    extension: &'a mut E,
+    exec: &'a mut Execution<'b, X>,
+    scheduling: &'a mut Scheduling<N>,
+    settled: &'a mut [u64; N],
+    at: &'a mut u64,
+    effect_deadlines: &'a mut [u64; N],
+    device_deadline: &'a mut Option<u64>,
+    decode: LocalDecode,
+    active: u8,
+    horizon: u64,
+    cut: kernel::Cut,
+    start_peer: u64,
+    grant: bool,
+    leave: bool,
+}
+impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
+    fn now(&self, cpus: &Cpus<'_>) -> [u64; 2] {
+        [
+            cpus.main.now().max(*self.at),
+            cpus.sound.now().max(*self.at),
+        ]
+    }
+    #[inline]
+    fn sources(&self, now: [u64; 2]) -> [(u64, bool); 2] {
+        core::array::from_fn(|i| {
+            let record = &self.board.state.transactions[i];
+            if self.board.state.mode[i] != Mode::Waiting {
+                (now[i], false)
+            } else if record.phase() == RecordPhase::Posted {
+                let req = record.req();
+                let route = self
+                    .facts
+                    .route(req)
+                    .expect("only local posts stay in Play");
+                (
+                    super::earliest(self.board, req, route, now[i], E::RECEIVERS[i].clock),
+                    true,
+                )
+            } else if record.phase() == RecordPhase::Effected {
+                (now[i], false)
+            } else {
+                (NEVER, false)
+            }
+        })
+    }
+    #[cfg(any(test, feature = "calendar-verify"))]
+    fn assert_sources(&mut self, cpus: &mut Cpus<'_>, sources: [(u64, bool); 2]) {
+        let table = self.exec.table;
+        let r = Runtime::<_, _, N> {
+            island: IslandView {
+                main: cpus.main,
+                sound: cpus.sound,
+                board: self.board,
+            },
+            scheduling: self.scheduling,
+            extension: self.extension,
+            exec: self.exec,
+            table,
+            at: *self.at,
+            settled: *self.settled,
+            device_deadline: *self.device_deadline,
+            active: self.active,
+            pending_resets: 0,
+            decode: self.decode,
+            effect_deadlines: *self.effect_deadlines,
+        };
+        assert_eq!(
+            sources,
+            [r.source(0), r.source(1)],
+            "Play source/discovery order"
+        );
+        for i in 0..2 {
+            assert_eq!(
+                r.effect_deadlines[i],
+                r.island.board.state.transactions[i]
+                    .pending_effect()
+                    .unwrap_or(NEVER),
+                "Play effect deadline {i}"
+            );
+        }
+    }
+    /// Both samples are taken before either storage change. These are the
+    /// generic effect functions; local effects cannot drive a line, alter a
+    /// map or invalidate the retained device calendar.
+    fn local_effects(&mut self, edge: u64) -> bool {
+        if !(0..2)
+            .filter(|&i| self.effect_deadlines[i] == edge)
+            .all(|i| {
+                self.facts.route(self.board.state.transactions[i].req())
+                    == Some(self.board.state.route(i))
+            })
+        {
+            return false;
+        }
+        if p2_mutated(1) {
+            for deadline in &mut self.effect_deadlines[..2] {
+                if *deadline == edge {
+                    *deadline = NEVER;
+                }
+            }
+            return true;
+        }
+        let _scope = self.exec.exec.hooks().scope(Stage::Scheduler);
+        let mut responses = DeviceResponses::<_, N, false>(&mut *self.extension);
+        let effects: [Option<super::Effect>; 2] = core::array::from_fn(|i| {
+            super::Effect::at(self.board, &mut responses, self.exec, i, edge)
+        });
+        for i in if self.board.config.reverse_priority {
+            [1, 0]
+        } else {
+            [0, 1]
+        } {
+            if let Some(effect) = effects[i] {
+                effect.apply(self.board, &mut responses, self.exec, edge);
+                self.effect_deadlines[i] = NEVER;
+                Self::count(self.exec, "md.p2.local_effects");
+            }
+        }
+        true
+    }
+    /// Device effects retain the generic ordered change pass. Recheck all
+    /// non-record guards and refresh the device fence and input snapshots.
+    fn device_effects(&mut self, cpus: &mut Cpus<'_>, inputs: &mut Inputs, edge: u64) -> bool {
+        if p2_mutated(2) {
+            for deadline in &mut self.effect_deadlines[..2] {
+                if *deadline == edge {
+                    *deadline = NEVER;
+                }
+            }
+            return true;
+        }
+        let table = self.exec.table;
+        let mut r = Runtime::<_, _, N> {
+            island: IslandView {
+                main: cpus.main,
+                sound: cpus.sound,
+                board: self.board,
+            },
+            scheduling: self.scheduling,
+            extension: self.extension,
+            exec: self.exec,
+            table,
+            at: edge,
+            settled: *self.settled,
+            device_deadline: *self.device_deadline,
+            active: self.active,
+            pending_resets: 0,
+            decode: self.decode,
+            effect_deadlines: *self.effect_deadlines,
+        };
+        r.change(edge, None);
+        Self::count(r.exec, "md.p2.device_effects");
+        r.exec.target = r.exec.target.min(r.extension.window_end());
+        if r.extension.stopped() {
+            // Match the driver's cut when a device stops inside a window.
+            r.exec.target = edge;
+        }
+        let change = r.next_change();
+        let admitted = !r.extension.stopped() && r.play_admit_after_cpus(change);
+        self.active = r.active;
+        *self.at = r.at;
+        *self.settled = r.settled;
+        *self.effect_deadlines = r.effect_deadlines;
+        *self.device_deadline = r.device_deadline;
+        self.horizon = window_horizon(
+            r.exec.target,
+            r.device_deadline.unwrap_or(change),
+            r.island.board.state.host[0].at,
+            r.island.board.state.ack_pending.at,
+            r.scheduling.reset_deadline,
+            &r.effect_deadlines[2..],
+        );
+        if admitted {
+            let at = r.now(0).min(r.now(1));
+            let lines = r.extension.interrupts();
+            if let (Some(main), Some(sound)) = (
+                settled_interrupt(lines, 0, at),
+                settled_interrupt(lines, 1, at),
+            ) {
+                inputs.main.ipl = main;
+                inputs.sound.int = sound;
+                Self::count(r.exec, "md.p2.device_continue");
+                return true;
+            }
+        }
+        false
+    }
+    fn run(&mut self, cpus: &mut Cpus<'_>, inputs: &mut Inputs) -> (bool, Option<usize>) {
+        let mut progress = false;
+        let mut now = self.now(cpus);
+        let priority = [
+            rank(MAIN, self.board.config.reverse_priority),
+            rank(SOUND, self.board.config.reverse_priority),
+        ];
+        loop {
+            let sources = self.sources(now);
+            #[cfg(any(test, feature = "calendar-verify"))]
+            self.assert_sources(cpus, sources);
+            let i = usize::from((sources[1], priority[1]) < (sources[0], priority[0]));
+            #[cfg(test)]
+            let i = tests::mutated_tie(sources, i);
+            let at = sources[i].0;
+            let horizon = self
+                .horizon
+                .min(self.effect_deadlines[0])
+                .min(self.effect_deadlines[1]);
+            #[cfg(test)]
+            let horizon = tests::mutated_horizon(
+                self.horizon,
+                [self.effect_deadlines[0], self.effect_deadlines[1]],
+                horizon,
+            );
+            let reached = at >= horizon;
+            #[cfg(test)]
+            let reached = tests::mutated_edge(at, horizon, reached);
+            if reached {
+                if horizon < self.horizon {
+                    *self.at = horizon;
+                    progress = true;
+                    if self.local_effects(horizon) || self.device_effects(cpus, inputs, horizon) {
+                        now = self.now(cpus);
+                        continue;
+                    }
+                    return (progress, None);
+                }
+                #[cfg(feature = "x32-bench")]
+                if self.horizon < self.exec.target
+                    && self.horizon < self.effect_deadlines[0].min(self.effect_deadlines[1])
+                    && self.horizon < self.device_deadline.unwrap_or(NEVER)
+                {
+                    self.exec.structural(crate::structural::Record::Count(
+                        "md.p2.leave.retained_cpu_horizon",
+                        1,
+                    ));
+                }
+                #[cfg(feature = "x32-bench")]
+                self.exec.structural(crate::structural::Record::Count(
+                    if horizon == self.exec.target {
+                        "md.play.leave.target"
+                    } else if self.effect_deadlines[..2].contains(&horizon) {
+                        "md.play.leave.effect"
+                    } else {
+                        "md.play.leave.change"
+                    },
+                    1,
+                ));
+                return (progress, None);
+            }
+            let bound = if sources[i].1 || sources[i ^ 1].0 <= at {
+                at.saturating_add(1)
+            } else {
+                sources[i ^ 1].0
+            }
+            .min(horizon);
+            *self.at = at;
+            now = now.map(|position| position.max(at));
+            let stop = if i == 0 {
+                self.slice::<0>(cpus, inputs, &mut now, bound, sources)
+            } else {
+                self.slice::<1>(cpus, inputs, &mut now, bound, sources)
+            };
+            progress = true;
+            if self.leave {
+                return (progress, Some(i));
+            }
+            let record = &self.board.state.transactions[i];
+            let retained = stop == Stop::Blocked
+                && match record.phase() {
+                    RecordPhase::Posted => self.facts.route(record.req()).is_some(),
+                    RecordPhase::Granted | RecordPhase::Effected => true,
+                    RecordPhase::Idle => false,
+                };
+            let left = stop != Stop::Bound && !retained;
+            #[cfg(test)]
+            let left = tests::mutated_stop(stop, left);
+            if left {
+                #[cfg(feature = "x32-bench")]
+                self.exec.structural(crate::structural::Record::Count(
+                    if stop == Stop::Dormant {
+                        "md.play.leave.dormant"
+                    } else {
+                        "md.play.leave.blocked"
+                    },
+                    1,
+                ));
+                return (progress, Some(i));
+            }
+        }
+    }
+    #[cfg(any(test, feature = "calendar-verify"))]
+    fn lookahead_horizon<const SLOT: usize>(&self, now: [u64; 2]) -> u64 {
+        lookahead_floor::<N, SLOT>(
+            self.board,
+            now[SLOT ^ 1],
+            self.exec.target.min(self.board.state.host[0].at),
+        )
+    }
+    #[cfg(any(test, feature = "calendar-verify"))]
+    fn assert_horizon<const SLOT: usize>(&mut self, cpus: &mut Cpus<'_>, horizon: u64) {
+        {
+            let table = self.exec.table;
+            let reference = Runtime::<_, _, N> {
+                island: IslandView {
+                    main: cpus.main,
+                    sound: cpus.sound,
+                    board: self.board,
+                },
+                scheduling: self.scheduling,
+                extension: self.extension,
+                exec: self.exec,
+                table,
+                at: *self.at,
+                settled: *self.settled,
+                device_deadline: *self.device_deadline,
+                active: self.active,
+                pending_resets: 0,
+                decode: self.decode,
+                effect_deadlines: *self.effect_deadlines,
+            };
+            assert_eq!(
+                horizon,
+                reference.effect_horizon(SLOT, self.horizon),
+                "play lookahead floor"
+            );
+        }
+    }
+    #[inline]
+    fn slice<const SLOT: usize>(
+        &mut self,
+        cpus: &mut Cpus<'_>,
+        inputs: &Inputs,
+        now: &mut [u64; 2],
+        bound: u64,
+        sources: [(u64, bool); 2],
+    ) -> Stop {
+        #[cfg(test)]
+        tests::hit(SLOT);
+        #[cfg(any(test, feature = "calendar-verify"))]
+        {
+            let horizon = self.lookahead_horizon::<SLOT>(*now);
+            self.assert_horizon::<SLOT>(cpus, horizon);
+            self.facts.effect_horizon = horizon;
+        }
+        self.cut = kernel::Cut {
+            at: now[SLOT],
+            bound,
+            peer: now[SLOT ^ 1],
+        };
+        self.start_peer = sources[SLOT ^ 1].0;
+        self.grant = sources[SLOT].1;
+        self.leave = false;
+        #[cfg(feature = "x32-bench")]
+        if X::STRUCTURAL {
+            for name in [
+                "md.play.entries",
+                "md.p1.cpu_entries",
+                "md.p1.closed_entries",
+                "md.useful_master_entries",
+            ] {
+                self.exec
+                    .structural(crate::structural::Record::Count(name, 1));
+            }
+        }
+        let limit = Limit {
+            until: bound,
+            steps: u32::MAX,
+        };
+        let scope =
+            self.exec
+                .exec
+                .hooks()
+                .scope(if SLOT == 0 { Stage::M68000 } else { Stage::Z80 });
+        let mut port = PlayPort::<E, X, N, SLOT> { context: self };
+        let stop = if SLOT == 0 {
+            cpus.main.run(&mut port, &inputs.main, limit)
+        } else {
+            cpus.sound.run(&mut port, &inputs.sound, limit)
+        };
+        drop(scope);
+        let end = if SLOT == 0 {
+            cpus.main.now()
+        } else {
+            cpus.sound.now()
+        };
+        now[SLOT] = end.max(*self.at);
+        if stop != Stop::Bound || end >= self.cut.bound {
+            self.settled[SLOT] = self.cut.bound;
+        }
+        self.board.state.mode[SLOT] = match stop {
+            Stop::Bound => Mode::Running,
+            Stop::Blocked => Mode::Waiting,
+            Stop::Dormant => Mode::Dormant,
+        };
+        if SLOT == 1 && self.board.bank_stolen != 0 {
+            let clocks = core::mem::take(&mut self.board.bank_stolen);
+            super::apply_bank_budget(self.board, cpus.main, clocks);
+            now[0] = cpus.main.now().max(*self.at);
+        }
+        stop
+    }
+}
+
+/// The reference owns only a board copy. Cold device effects belong to the
+/// generic driver after a decline; never apply them to the live extension while
+/// computing the reference board delta. Eligible inline samples are immutable.
+#[cfg(any(test, feature = "calendar-verify"))]
+struct OracleResponses<'a, E, const N: usize>(&'a mut E);
+#[cfg(any(test, feature = "calendar-verify"))]
+impl<E: Devices<N>, const N: usize> crate::MdExt for OracleResponses<'_, E, N> {}
+#[cfg(any(test, feature = "calendar-verify"))]
+impl<E: Devices<N>, const N: usize> Responses for OracleResponses<'_, E, N> {
+    const CPU_CLOCKS: [top_time::ClockDef; 2] = [E::RECEIVERS[0].clock, E::RECEIVERS[1].clock];
+    fn route(&self, r: super::Route, q: &CycleReq) -> super::Route {
+        self.0.route(r, q)
+    }
+    fn linear_rom(&self, a: u32) -> Option<top_cart::LinearRom<'_>> {
+        self.0.linear_rom(a)
+    }
+    fn inline_cart(&self, r: super::Route, q: &CycleReq) -> bool {
+        self.0.inline_cart(r, q)
+    }
+    fn fifo_wait(&self, r: super::Route, q: &CycleReq) -> bool {
+        self.0.fifo_wait(r, q)
+    }
+    fn selects_cartridge_save(&self, a: u32, q: &CycleReq) -> bool {
+        self.0.selects_cartridge_save(a, q)
+    }
+    fn response(
+        &self,
+        r: super::Route,
+        q: &CycleReq,
+        g: u64,
+    ) -> Option<(top_bus::Timing, u32, Option<u64>)> {
+        self.0.response(r, q, g)
+    }
+    fn sample(
+        &mut self,
+        h: impl crate::profile::Hooks,
+        r: super::Route,
+        q: &CycleReq,
+        at: u64,
+    ) -> Option<(u16, u16)> {
+        assert!(!E::LIVE_CROSSINGS);
+        match r.target {
+            super::Target::Cartridge => self.0.sample(h, r, q, at),
+            super::Target::SoundFloat | super::Target::Float => None,
+            _ => panic!("new cold inline device sample needs an extension fork"),
+        }
+    }
+}
+
+/// A typed borrow of the one port built for the window. No per-slice port copy.
+struct PlayPort<'p, 'a, 'b, E: Devices<N>, X: Exec, const N: usize, const SLOT: usize> {
+    context: &'p mut Context<'a, 'b, E, X, N>,
+}
+impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
+    fn generic<const SLOT: usize, R>(
+        &mut self,
+        f: impl FnOnce(&mut Port<'_, '_, DeviceResponses<'_, E, N, false>, X, N, SLOT>) -> R,
+    ) -> R {
+        let mut sources = [(NEVER, false); N];
+        sources[SLOT] = (self.cut.at, false);
+        sources[SLOT ^ 1] = (self.start_peer, false);
+        let horizon = lookahead_floor::<N, SLOT>(
+            self.board,
+            self.cut.peer,
+            self.exec.target.min(self.board.state.host[0].at),
+        );
+        let mut port = Port {
+            board: self.board,
+            extension: DeviceResponses::<_, N, false>(self.extension),
+            exec: self.exec,
+            i: SLOT,
+            bound: self.cut.bound,
+            horizon,
+            foreign: E::FOREIGN_STORAGE,
+            device_deadline: self.device_deadline,
+            effect_deadline: &mut self.effect_deadlines[SLOT],
+            at: self.cut.at,
+            grant: self.grant,
+            sources: &sources,
+            decode: self.decode,
+            active: self.active,
+            clock: E::RECEIVERS[SLOT].clock,
+            refusal: None,
+            floor_audit: &mut self.scheduling.floor_audit,
+        };
+        let result = f(&mut port);
+        self.cut.bound = port.bound;
+        result
+    }
+    fn count(exec: &Execution<'_, X>, name: &'static str) {
+        let _ = (exec, name);
+        #[cfg(test)]
+        {
+            tests::hit(match name {
+                "md.play.direct" => 2,
+                "md.play.carried" => 3,
+                "md.play.finish" => 4,
+                "md.play.leave.nonlocal" => 5,
+                _ => 6,
+            });
+            tests::p2_hit(name);
+        }
+        #[cfg(feature = "x32-bench")]
+        exec.structural(crate::structural::Record::Count(name, 1));
+    }
+    #[cfg(any(test, feature = "calendar-verify"))]
+    fn oracle_call<const SLOT: usize>(
+        &mut self,
+        req: Option<&CycleReq>,
+        seq: u32,
+    ) -> (
+        Option<Access>,
+        Option<Finish>,
+        BoardState<N>,
+        u64,
+        Option<u64>,
+    ) {
+        self.generic::<SLOT, _>(|original| {
+            assert_eq!(original.foreign, E::FOREIGN_STORAGE);
+            let mut board = original.board.oracle_copy(&E::RECEIVERS);
+            let mut effect_deadline = *original.effect_deadline;
+            let mut device_deadline = *original.device_deadline;
+            let mut audit = FloorAudit::new();
+            let mut play = crate::Play;
+            let mut exec = Execution::new(&mut play, original.exec.target, original.exec.table);
+            let bound = original.bound;
+            let (access, finish) = {
+                let mut reference = Port::<_, _, N, SLOT> {
+                    board: &mut board,
+                    extension: OracleResponses::<_, N>(&mut *original.extension.0),
+                    exec: &mut exec,
+                    i: SLOT,
+                    bound,
+                    horizon: original.horizon,
+                    foreign: E::FOREIGN_STORAGE,
+                    device_deadline: &mut device_deadline,
+                    effect_deadline: &mut effect_deadline,
+                    at: original.at,
+                    grant: original.grant,
+                    sources: original.sources,
+                    decode: original.decode,
+                    active: original.active,
+                    clock: original.clock,
+                    refusal: None,
+                    floor_audit: &mut audit,
+                };
+                if let Some(req) = req {
+                    (Some(reference.request_cycle(req)), None)
+                } else {
+                    (None, Some(reference.finish_cycle(master_id(SLOT), seq)))
+                }
+            };
+            (access, finish, board, effect_deadline, device_deadline)
+        })
+    }
+
+    #[cfg(any(test, feature = "calendar-verify"))]
+    fn assert_delta<const SLOT: usize>(
+        &self,
+        board: &BoardState<N>,
+        effect: u64,
+        device: Option<u64>,
+    ) {
+        Self::assert_boards(self.board, board);
+        assert_eq!(self.effect_deadlines[SLOT], effect);
+        assert_eq!(*self.device_deadline, device);
+    }
+    #[cfg(any(test, feature = "calendar-verify"))]
+    fn assert_boards(a: &BoardState<N>, board: &BoardState<N>) {
+        assert_eq!(a.work.bytes(), board.work.bytes(), "play work RAM delta");
+        assert_eq!(a.sound.bytes(), board.sound.bytes(), "play sound RAM delta");
+        assert_eq!(
+            top_state::scalar_hash([0; 4], *b"ORCL", &a.state),
+            top_state::scalar_hash([0; 4], *b"ORCL", &board.state),
+            "play board scalar delta"
+        );
+        assert_eq!(a.bank_stolen, board.bank_stolen);
+        assert_eq!(a.schedule_dirty, board.schedule_dirty);
+        for (a, b) in a.grant_classes.iter().zip(board.grant_classes) {
+            assert_eq!(
+                a.map(|c| (
+                    c.covered,
+                    c.entry.object,
+                    c.entry.class as u8,
+                    c.entry.residue
+                )),
+                b.map(|c| (
+                    c.covered,
+                    c.entry.object,
+                    c.entry.class as u8,
+                    c.entry.residue
+                ))
+            );
+        }
+    }
+
+    /// Complete a certified device grant or decline at the Posted seam.
+    fn closed_cycle<const SLOT: usize>(&mut self, req: &CycleReq) -> Option<Access> {
+        if self.board.state.transactions[SLOT].phase() != RecordPhase::Idle {
+            return None;
+        }
+        if self.start_peer <= req.request.edge.max(self.cut.at) {
+            return None;
+        }
+        let route = self
+            .extension
+            .route(self.board.route_profile(req, false), req);
+        let peer_record = &self.board.state.transactions[SLOT ^ 1];
+        let peer_local = peer_record.phase() == RecordPhase::Idle
+            || self.facts.route(peer_record.req()).is_some();
+        let bank_idle = !(req.master == SOUND && route.uses(super::Resource::Main))
+            || self.board.state.transactions[0].phase() == RecordPhase::Idle;
+        if peer_local
+            && bank_idle
+            && (p2_mutated(3) || self.extension.play_closed_cycle(route, req))
+        {
+            let result = self.generic::<SLOT, _>(|port| port.request_cycle(req));
+            if let Access::Granted(timing) = result {
+                self.leave |= timing.effect.is_none()
+                    || timing.end.is_none()
+                    || self.device_deadline.is_none();
+                Self::count(self.exec, "md.p2.device_grants");
+                Self::count(
+                    self.exec,
+                    match route.target {
+                        super::Target::Cartridge => "md.p2.device.bank",
+                        super::Target::Ym if req.kind.is_write() => "md.p2.device.ym_write",
+                        super::Target::Ym => "md.p2.device.ym_read",
+                        super::Target::VdpData => "md.p2.device.vdp_data",
+                        super::Target::VdpStatus if req.kind.is_write() => {
+                            "md.p2.device.vdp_control"
+                        }
+                        super::Target::VdpStatus => "md.p2.device.vdp_status",
+                        super::Target::VdpCounter => "md.p2.device.hv",
+                        _ => "md.p2.device.pad",
+                    },
+                );
+            }
+            return Some(result);
+        }
+        None
+    }
+    #[inline]
+    fn cycle_impl<const SLOT: usize>(&mut self, req: &CycleReq) -> Access {
+        let cut = self.cut;
+        if p2_mutated(0) && self.start_peer == req.request.edge.max(self.cut.at) {
+            self.grant = true;
+        }
+        // A Posted local start is granted only after the peer's same-edge
+        // discovery, exactly as ADR-0002 §4.4. The kernel consumes that
+        // certificate; it never grants an undiscovered tie early (J3).
+        let discovered = core::mem::take(&mut self.grant);
+        if discovered {
+            Self::count(self.exec, "md.p2.discovered_grants");
+        }
+        self.facts.declined = 0;
+        let route = self.facts.route(req);
+        if E::HAS_CD_WORD_RAM
+            && SLOT == 0
+            && route.is_none()
+            && let Some(done) = self.facts.word_ram_cycle(
+                self.board,
+                self.extension,
+                req,
+                cut,
+                (!discovered).then_some(self.start_peer),
+            )
+        {
+            Self::count(self.exec, "md.play.direct");
+            Self::count(self.exec, "md.play.completed");
+            return done;
+        }
+        let closed = if route.is_none() {
+            self.closed_cycle::<SLOT>(req)
+        } else {
+            None
+        };
+        let result = closed.unwrap_or_else(|| {
+            // The generic port owns the census for certified device attempts.
+            // Count here only when this call is going through the kernel.
+            #[cfg(feature = "x32-bench")]
+            if X::STRUCTURAL {
+                let local = self.facts.route(req);
+                self.generic::<SLOT, _>(|port| {
+                    let route = local.unwrap_or_else(|| {
+                        port.extension
+                            .route(port.board.route_profile(req, false), req)
+                    });
+                    port.census_request(
+                        req,
+                        route,
+                        local,
+                        port.board.state.transactions[SLOT].phase(),
+                    );
+                });
+            }
+            self.facts.cycle::<E, N, SLOT>(
+                self.board,
+                req,
+                route,
+                cut,
+                (!discovered).then_some(self.start_peer),
+                &mut self.effect_deadlines[SLOT],
+            )
+        });
+        #[cfg(feature = "x32-bench")]
+        if X::STRUCTURAL && result == Access::Posted && self.facts.declined == 1 {
+            let at = req.request.edge.max(cut.at);
+            for (name, yes) in [
+                ("md.p2.start.peer_equal", self.start_peer == at),
+                ("md.p2.start.peer_before", self.start_peer < at),
+                ("md.p2.start.bound", at >= cut.bound),
+                (
+                    "md.p2.start.grid",
+                    super::align_clock(E::RECEIVERS[SLOT].clock, at) != at,
+                ),
+                (
+                    "md.p2.start.reservation",
+                    self.board.state.reservations[SLOT]
+                        .end
+                        .is_none_or(|end| end > at),
+                ),
+            ] {
+                if yes {
+                    Self::count(self.exec, name);
+                }
+            }
+        }
+        match result {
+            Access::Done(_) => {
+                Self::count(self.exec, "md.play.direct");
+                Self::count(self.exec, "md.play.completed");
+            }
+            Access::Granted(_) => Self::count(self.exec, "md.play.carried"),
+            Access::Posted => Self::count(
+                self.exec,
+                match self.facts.declined {
+                    1 => "md.play.leave.start",
+                    2 => "md.play.leave.timing",
+                    _ => "md.play.leave.nonlocal",
+                },
+            ),
+        }
+        result
+    }
+}
+impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
+    #[inline]
+    fn cycle<const SLOT: usize>(&mut self, req: &CycleReq) -> Access {
+        let hooks = self.exec.exec.hooks();
+        let _scope = hooks.scope(Stage::Scheduler);
+        hooks.work(Stage::Scheduler, 1);
+        #[cfg(any(test, feature = "calendar-verify"))]
+        let oracle_state = (!E::HAS_CD_WORD_RAM).then(|| {
+            let prefix = (
+                self.board.state,
+                top_state::xxh64(0, self.board.work.bytes()),
+                top_state::xxh64(0, self.board.sound.bytes()),
+                self.effect_deadlines[SLOT],
+                *self.device_deadline,
+                self.board.bank_stolen,
+                self.board.schedule_dirty,
+                self.board.grant_classes,
+            );
+            let oracle = self.oracle_call::<SLOT>(Some(req), req.seq);
+            (prefix, oracle)
+        });
+        let answer = self.cycle_impl::<SLOT>(req);
+        #[cfg(any(test, feature = "calendar-verify"))]
+        if let Some((prefix, mut oracle)) = oracle_state {
+            if answer == Access::Posted {
+                let mut posted = prefix.0;
+                posted.transactions[SLOT] = top_bus::Transaction::posted(*req);
+                assert_eq!(
+                    top_state::scalar_hash([0; 4], *b"ORCL", &self.board.state),
+                    top_state::scalar_hash([0; 4], *b"ORCL", &posted),
+                    "decline publishes only the request"
+                );
+                assert_eq!(top_state::xxh64(0, self.board.work.bytes()), prefix.1);
+                assert_eq!(top_state::xxh64(0, self.board.sound.bytes()), prefix.2);
+                assert_eq!(
+                    (
+                        self.effect_deadlines[SLOT],
+                        *self.device_deadline,
+                        self.board.bank_stolen,
+                        self.board.schedule_dirty
+                    ),
+                    (prefix.3, prefix.4, prefix.5, prefix.6)
+                );
+                for (a, b) in self.board.grant_classes.iter().zip(prefix.7) {
+                    assert_eq!(
+                        a.map(|c| (
+                            c.covered,
+                            c.entry.object,
+                            c.entry.class as u8,
+                            c.entry.residue
+                        )),
+                        b.map(|c| (
+                            c.covered,
+                            c.entry.object,
+                            c.entry.class as u8,
+                            c.entry.residue
+                        ))
+                    );
+                }
+                let mut continued = self.oracle_call::<SLOT>(Some(req), req.seq);
+                // A posted grant may retain a class after retiring, whereas a
+                // fresh direct receipt leaves the old idle cache. Neither idle
+                // cache participates in the next cycle. Preserve exact active
+                // classes and compare the same canonical continuation.
+                for i in 0..N {
+                    if continued.2.state.transactions[i].phase() == RecordPhase::Idle {
+                        continued.2.grant_classes[i] = None;
+                    }
+                    if oracle.2.state.transactions[i].phase() == RecordPhase::Idle {
+                        oracle.2.grant_classes[i] = None;
+                    }
+                }
+                assert_eq!(
+                    continued.0, oracle.0,
+                    "decline continuation result at original bound"
+                );
+                Self::assert_boards(&continued.2, &oracle.2);
+                assert_eq!((continued.3, continued.4), (oracle.3, oracle.4));
+            } else {
+                assert_eq!(Some(answer), oracle.0, "play request result: {req:?}");
+                self.assert_delta::<SLOT>(&oracle.2, oracle.3, oracle.4);
+            }
+        }
+        answer
+    }
+    fn finish<const SLOT: usize>(&mut self, master: u8, seq: u32) -> Finish {
+        let _scope = self.exec.exec.hooks().scope(Stage::Scheduler);
+        #[cfg(any(test, feature = "calendar-verify"))]
+        let oracle = (!E::HAS_CD_WORD_RAM).then(|| self.oracle_call::<SLOT>(None, seq));
+        let local = self
+            .facts
+            .route(self.board.state.transactions[SLOT].req())
+            .is_some();
+        let result = if local {
+            self.facts.finish::<N, SLOT>(
+                self.board,
+                master,
+                seq,
+                kernel::Cut {
+                    at: self.cut.at,
+                    bound: self.cut.bound,
+                    peer: self.cut.peer,
+                },
+                &mut self.effect_deadlines[SLOT],
+            )
+        } else {
+            self.generic::<SLOT, _>(|port| port.finish_cycle(master, seq))
+        };
+        #[cfg(any(test, feature = "calendar-verify"))]
+        if let Some(oracle) = oracle {
+            assert_eq!(Some(result), oracle.1, "play finish result");
+            self.assert_delta::<SLOT>(&oracle.2, oracle.3, oracle.4);
+        }
+        if matches!(result, Finish::Done(_)) {
+            Self::count(self.exec, "md.play.completed");
+            Self::count(self.exec, "md.play.finish");
+        }
+        result
+    }
+}
+
+impl<E: Devices<N>, X: Exec, const N: usize, const SLOT: usize> Bus
+    for PlayPort<'_, '_, '_, E, X, N, SLOT>
+{
+    #[inline]
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        if SLOT == 0 {
+            self.context
+                .extension
+                .md_wait(req.request.edge, self.context.exec);
+        }
+        self.context.cycle::<SLOT>(req)
+    }
+    #[inline]
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        self.context.finish::<SLOT>(master, seq)
+    }
+    fn abandon(&mut self, master: u8, at: u64) -> u64 {
+        self.context.generic::<SLOT, _>(|p| p.abandon(master, at))
+    }
+    fn dismiss(&mut self, master: u8, at: u64) {
+        self.context.generic::<SLOT, _>(|p| p.dismiss(master, at));
+    }
+    fn exit_reset(&mut self, master: u8, at: u64) {
+        self.context
+            .generic::<SLOT, _>(|p| p.exit_reset(master, at));
+    }
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.context.board.state.transactions[SLOT].granted(master, seq)
+    }
+    fn until(&self) -> u64 {
+        self.context.cut.bound
+    }
+    fn charge(&mut self, nominal: u16) -> u32 {
+        u32::from(nominal.max(1))
+    }
+    fn fold_start(&self) -> bool {
+        true
+    }
+    fn boundary_horizon(&self) -> u64 {
+        self.context.exec.stop_at
+    }
+    fn retain_boundary(&mut self, master: u8, at: u64, pc: Option<u32>) {
+        super::retain_boundary(self.context.exec, SLOT, master, at, pc);
+    }
+    fn interrupt_at(&mut self, at: Option<u64>) {
+        self.context.exec.irq_at[SLOT] = at.map(crate::Time::md);
+    }
+    fn committed(&mut self, at: u64) {
+        self.context.exec.last_commit[SLOT] = at;
+    }
+    fn instruction_retired(&mut self, at: u64) {
+        let _ = at;
+        self.context
+            .exec
+            .exec
+            .hooks()
+            .work(if SLOT == 0 { Stage::M68000 } else { Stage::Z80 }, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::super::super::tests::support;
+    use super::*;
+    use crate::{Board, Inspect, Play, RunOutcome, Silent, TableKind, Time};
+    use core::cell::Cell;
+    std::thread_local! { static HITS: Cell<[u64; 7]> = const { Cell::new([0; 7]) };
+    pub(super) static ADMISSION:Cell<u8> = const {Cell::new(255)};
+    pub(super) static P2_MUTANT:Cell<u8> = const {Cell::new(255)};
+    static P2_HITS:Cell<u16> = const {Cell::new(0)};
+    static LEAVE:Cell<u8> = const {Cell::new(255)}; }
+    pub(super) fn p2_hit(name: &str) {
+        let bit = match name {
+            "md.p2.local_effects" => 1,
+            "md.p2.device_effects" => 2,
+            "md.p2.discovered_grants" => 4,
+            "md.p2.device_grants" => 8,
+            "md.p2.device.bank" => 16,
+            "md.p2.device.ym_write" => 32,
+            "md.p2.device.ym_read" => 64,
+            "md.p2.device.vdp_data" => 128,
+            "md.p2.device.vdp_control" => 256,
+            "md.p2.device.vdp_status" => 512,
+            "md.p2.device.hv" => 1024,
+            "md.p2.device.pad" => 2048,
+            _ => 0,
+        };
+        P2_HITS.set(P2_HITS.get() | bit);
+    }
+    pub(super) fn hit(i: usize) {
+        let mut counts = HITS.get();
+        counts[i] += 1;
+        HITS.set(counts);
+    }
+
+    fn cartridge() -> alloc::vec::Vec<u8> {
+        let mut rom = support::header();
+        support::sound_boot(&mut rom, &[0x21, 0, 0x10, 0x34, 0x7e, 0x18, 0xfc]);
+        support::emit(&mut rom, &[0x5279, 0x00ff, 0, 0x60f8]);
+        rom
+    }
+    #[test]
+    fn window_horizon_keeps_each_non_cpu_fence() {
+        for i in 0..6 {
+            for edge in [99, 100, 101] {
+                let mut fences = [NEVER; 6];
+                fences[i] = edge;
+                assert_eq!(
+                    window_horizon(
+                        1000,
+                        fences[0],
+                        fences[1],
+                        fences[2],
+                        fences[3],
+                        &fences[4..]
+                    ),
+                    edge
+                );
+                assert_eq!(
+                    window_horizon(42, fences[0], fences[1], fences[2], fences[3], &fences[4..]),
+                    42
+                );
+            }
+        }
+    }
+    #[test]
+    fn lookahead_floor_retains_every_owned_bus() {
+        fixture(|r| {
+            r.island.board.state.reservations[1].owner = Some(MAIN);
+            r.island.board.state.reservations[1].end = Some(210);
+            let floor = lookahead_floor::<2, 1>(r.island.board, r.now(0), r.exec.target);
+            assert_eq!(floor, 210 + effects::MAIN_CONTROL_LEAD);
+            assert_eq!(floor, r.effect_horizon(1, NEVER));
+        });
+    }
+    #[test]
+    fn empty_rom_and_expansion_float_are_not_answered_as_cartridge() {
+        use crate::md::decode::Target;
+        use alloc::sync::Arc;
+        use top_bus::Size;
+        fixture(|r| {
+            let empty =
+                kernel::Facts::new(r.island.board, Some((Arc::from([]), 0)), r.decode, 1000, 21);
+            for kind in [CycleKind::Read, CycleKind::Fetch] {
+                for address in [0, 0x20_0000, 0x3f_fffe] {
+                    let request = req(MAIN, kind, address, Size::Word, 21);
+                    assert!(empty.route(&request).is_none(), "vacant ROM {request:?}");
+                }
+            }
+            // Even a full, mirrored cartridge cannot certify the expansion
+            // aperture that disc boot deliberately leaves floating.
+            let full = kernel::Facts::new(
+                r.island.board,
+                Some((Arc::from(alloc::vec![0; 0x40_0000]), 0x3f_ffff)),
+                r.decode,
+                1000,
+                21,
+            );
+            for address in [0x40_0000, 0x40_0001, 0x60_0000, 0x7f_fffe, 0x7f_ffff] {
+                for kind in [CycleKind::Read, CycleKind::Fetch, CycleKind::Write] {
+                    let request = req(MAIN, kind, address, Size::Byte, 21);
+                    assert_eq!(r.island.board.route(&request).target, Target::Float);
+                    assert!(full.route(&request).is_none(), "expansion {request:?}");
+                }
+            }
+        });
+    }
+    struct Fixture {
+        dma: bool,
+        cart: Option<top_cart::Cartridge>,
+        lines: [super::super::InterruptLine; 2],
+        response: Option<top_bus::Timing>,
+        stopped: bool,
+    }
+    impl crate::MdExt for Fixture {}
+    impl Devices<2> for Fixture {
+        const RECEIVERS: [top_bus::Receiver; 2] = crate::md::RESETS;
+        const HAS_CHANGES: bool = false;
+        const PLAY_CENSUS: bool = true;
+        const RESET_SOURCE_IS_BOARD_ONLY: bool = true;
+        fn now(&self, _: usize) -> u64 {
+            0
+        }
+        fn skip(&mut self, _: usize, _: u64) {}
+        fn run<B: Bus>(&mut self, _: usize, _: &mut B, _: top_bus::AsyncIn, _: Limit) -> Stop {
+            unreachable!()
+        }
+        fn interrupts(&self) -> &[super::super::InterruptLine; 2] {
+            &self.lines
+        }
+        fn play_dma_request(&self) -> bool {
+            self.dma
+        }
+        fn stopped(&self) -> bool {
+            self.stopped
+        }
+        fn play_closed_cycle(&self, _: super::super::Route, _: &CycleReq) -> bool {
+            self.response.is_some()
+        }
+        fn response(
+            &self,
+            _: super::super::Route,
+            _: &CycleReq,
+            _: u64,
+        ) -> Option<(top_bus::Timing, u32, Option<u64>)> {
+            self.response.map(|timing| (timing, 1, None))
+        }
+        fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
+            Some(self.cart.as_ref()?.shared_rom())
+        }
+        fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
+            self.cart.as_ref()?.linear_rom(addr)
+        }
+        fn local_decode(&self, _: bool) -> LocalDecode {
+            LocalDecode {
+                aperture: None,
+                enabled: true,
+                rom_before: 0x40_0000,
+                rom_after: 0x40_0000,
+                rom_end: 0x40_0000,
+            }
+        }
+    }
+    fn fixture(test: impl FnOnce(&mut Runtime<'_, '_, Fixture, Play, 2>)) {
+        let rom = cartridge();
+        let mut machine =
+            crate::md::benchmark::MdCpuOnly::machine(&rom, core::num::NonZeroU64::MIN);
+        let mut recovery = machine.slot();
+        let at = Time::md(21);
+        assert_eq!(
+            machine.run_until(&mut Play, at, &mut recovery),
+            RunOutcome::Reached(at)
+        );
+        let island = &mut machine.machine.sys;
+        island.main.skip_to(21);
+        island.sound.skip_to(45);
+        island.board.state.mode = [Mode::Running; 2];
+        island.board.state.reset = [top_bus::Receiving::default(); 2];
+        island.board.state.awaiting_release = [false; 2];
+        let mut devices = Fixture {
+            dma: false,
+            cart: None,
+            lines: [super::super::InterruptLine::LOW; 2],
+            response: None,
+            stopped: false,
+        };
+        let mut play = Play;
+        let mut exec = Execution::new(&mut play, 1000, &crate::md::FAST);
+        let mut runtime = Runtime::new(island, &mut devices, &mut exec, 21);
+        assert!(runtime.play_rejections(1000).iter().all(|(_, v)| !v));
+        test(&mut runtime);
+    }
+    fn port<const SLOT: usize>(
+        r: &mut Runtime<'_, '_, Fixture, Play, 2>,
+        cut: kernel::Cut,
+        f: impl FnOnce(&mut PlayPort<'_, '_, '_, Fixture, Play, 2, SLOT>),
+    ) {
+        r.exec.target = 10000;
+        let mut facts = kernel::Facts::new(
+            r.island.board,
+            r.extension.play_rom(),
+            r.decode,
+            10000.min(r.island.board.state.host[0].at),
+            cut.at,
+        );
+        facts.effect_horizon =
+            lookahead_floor::<2, SLOT>(r.island.board, cut.peer, facts.lookahead);
+        let mut context = Context {
+            facts,
+            board: r.island.board,
+            extension: r.extension,
+            exec: r.exec,
+            scheduling: r.scheduling,
+            settled: &mut r.settled,
+            at: &mut r.at,
+            effect_deadlines: &mut r.effect_deadlines,
+            device_deadline: &mut r.device_deadline,
+            decode: r.decode,
+            active: 3,
+            horizon: 10000,
+            cut,
+            start_peer: cut.peer,
+            grant: false,
+            leave: false,
+        };
+        let mut port = PlayPort::<Fixture, Play, 2, SLOT> {
+            context: &mut context,
+        };
+        f(&mut port);
+    }
+    fn req(master: u8, kind: CycleKind, addr: u32, size: top_bus::Size, edge: u64) -> CycleReq {
+        CycleReq {
+            master,
+            seq: 123,
+            kind,
+            addr,
+            size,
+            data: 0xabcd,
+            request: Time::md(edge),
+            ..CycleReq::default()
+        }
+    }
+    #[test]
+    fn a_certified_open_wait_leaves_and_a_posted_cycle_is_not_recertified() {
+        fixture(|r| {
+            r.extension.response = Some(top_bus::Timing {
+                grant: 315,
+                sample: top_bus::SampleAt::None,
+                effect: None,
+                end: None,
+            });
+            port::<1>(
+                r,
+                kernel::Cut {
+                    at: 315,
+                    bound: 316,
+                    peer: 1000,
+                },
+                |p| {
+                    let request = req(SOUND, CycleKind::Read, 0x4000, top_bus::Size::Byte, 315);
+                    assert!(matches!(p.cycle(&request), Access::Granted(_)));
+                    assert!(
+                        p.context.leave,
+                        "an open device wait invalidates the window"
+                    );
+                    p.context.board.state.transactions[1] = Transaction::posted(request);
+                    assert_eq!(p.context.closed_cycle::<1>(&request), None);
+                },
+            );
+        });
+    }
+    #[test]
+    fn a_discovered_grant_consumes_its_flag_and_refreshes_the_decline_cause() {
+        fixture(|r| {
+            port::<0>(
+                r,
+                kernel::Cut {
+                    at: 315,
+                    bound: 1000,
+                    peer: 1000,
+                },
+                |p| {
+                    let request = req(MAIN, CycleKind::Read, 0xff_0000, top_bus::Size::Word, 315);
+                    p.context.board.state.transactions[0] = Transaction::posted(request);
+                    p.context.grant = true;
+                    p.context.facts.declined = 2;
+                    assert!(matches!(p.cycle(&request), Access::Done(_)));
+                    assert!(!p.context.grant);
+                    assert_ne!(p.context.facts.declined, 2);
+                },
+            );
+        });
+    }
+    #[test]
+    fn in_window_device_stop_cuts_the_execution_target() {
+        fixture(|r| {
+            let facts = kernel::Facts::new(r.island.board, None, r.decode, 1000, 21);
+            r.extension.stopped = true;
+            let mut context = Context {
+                facts,
+                board: r.island.board,
+                extension: r.extension,
+                exec: r.exec,
+                scheduling: r.scheduling,
+                settled: &mut r.settled,
+                at: &mut r.at,
+                effect_deadlines: &mut r.effect_deadlines,
+                device_deadline: &mut r.device_deadline,
+                decode: r.decode,
+                active: r.active,
+                horizon: 1000,
+                cut: kernel::Cut {
+                    at: 21,
+                    bound: 1000,
+                    peer: 45,
+                },
+                start_peer: 45,
+                grant: false,
+                leave: false,
+            };
+            let mut cpus = Cpus {
+                main: r.island.main,
+                sound: r.island.sound,
+            };
+            let mut inputs = Inputs {
+                main: top_m68000::Inputs::default(),
+                sound: top_z80::Z80Inputs::default(),
+            };
+            assert!(!context.device_effects(&mut cpus, &mut inputs, 42));
+            assert_eq!(context.exec.target, 42);
+        });
+    }
+    fn kernel_memory_cases() {
+        use top_bus::Size::{Byte, Word};
+        for kind in [CycleKind::Read, CycleKind::Fetch, CycleKind::Write] {
+            for (addr, size) in [
+                (0xff_0000, Word),
+                (0xff_0000, Byte),
+                (0xff_0001, Byte),
+                (0, Word),
+                (0, Byte),
+                (1, Byte),
+                (2, Word),
+                (4, Word),
+            ] {
+                fixture(|r| {
+                    r.island.board.fixture_rom =
+                        alloc::sync::Arc::from(&[0x12, 0x34, 0x56, 0x78][..]);
+                    assert!(r.island.board.work.set16(0, 0x1234));
+                    port::<0>(
+                        r,
+                        kernel::Cut {
+                            at: 42,
+                            bound: 43,
+                            peer: 45,
+                        },
+                        |p| {
+                            p.cycle(&req(MAIN, kind, addr, size, 42));
+                        },
+                    );
+                });
+            }
+        }
+        for at in [105, 126, 147] {
+            fixture(|r| {
+                r.island.board.config.external_refresh = Some(crate::md::Refresh {
+                    period: 126,
+                    phase: 0,
+                    wait: 2,
+                });
+                port::<0>(
+                    r,
+                    kernel::Cut {
+                        at,
+                        bound: at + 1,
+                        peer: at + 2,
+                    },
+                    |p| {
+                        p.cycle(&req(MAIN, CycleKind::Fetch, 0, Word, at));
+                    },
+                );
+            });
+        }
+        fixture(|r| {
+            let mut board = top_cart::Board::linear(53_693);
+            board.rom_mask = 3;
+            r.extension.cart = Some(
+                top_cart::Cartridge::new(
+                    top_cart::Image::from_raw(
+                        alloc::vec![0x12, 0x34, 0x56, 0x78].into_boxed_slice(),
+                    ),
+                    board,
+                    *b"TEST",
+                )
+                .unwrap(),
+            );
+            port::<0>(
+                r,
+                kernel::Cut {
+                    at: 42,
+                    bound: 43,
+                    peer: 45,
+                },
+                |p| {
+                    assert!(
+                        matches!(p.cycle(&req(MAIN,CycleKind::Read,4,Word,42)),Access::Done(c) if c.data==0x1234)
+                    );
+                },
+            );
+        });
+    }
+    #[test]
+    fn kernel_oracle_covers_lanes_refresh_mirroring_and_carried_finishes() {
+        use top_bus::Size::{Byte, Word};
+        kernel::coverage(true);
+        kernel_memory_cases();
+        for (at, peer) in [(180, 210), (225, 252), (45, 126), (45, 46)] {
+            for kind in [CycleKind::Fetch, CycleKind::Read, CycleKind::Write] {
+                fixture(|r| {
+                    port::<1>(
+                        r,
+                        kernel::Cut {
+                            at,
+                            bound: at + 1,
+                            peer,
+                        },
+                        |p| {
+                            let request = req(SOUND, kind, 0x1000, Byte, at);
+                            if let Access::Granted(t) = p.cycle(&request) {
+                                let answer = p.finish(SOUND, request.seq);
+                                if matches!(answer, Finish::Pending) {
+                                    p.context.cut.bound = t.end.unwrap() + 1;
+                                    assert!(matches!(
+                                        p.finish(SOUND, request.seq),
+                                        Finish::Done(_)
+                                    ));
+                                }
+                            }
+                        },
+                    );
+                });
+            }
+        }
+        fixture(|r| {
+            port::<0>(
+                r,
+                kernel::Cut {
+                    at: 42,
+                    bound: 43,
+                    peer: 42,
+                },
+                |p| {
+                    assert_eq!(
+                        p.cycle(&req(MAIN, CycleKind::Read, 0, Word, 42)),
+                        Access::Posted
+                    );
+                },
+            );
+        });
+        let mask = kernel::coverage(false);
+        for bit in [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23,
+        ] {
+            assert_ne!(
+                mask & (1 << bit),
+                0,
+                "kernel branch {bit} not hit: {mask:x}"
+            );
+        }
+    }
+    #[test]
+    fn each_kernel_mutant_is_killed_by_the_generic_port_oracle() {
+        use top_bus::Size::{Byte, Word};
+        for mutant in 1..=7 {
+            let failed = std::panic::catch_unwind(|| {
+                fixture(|r| {
+                    assert!(r.island.board.work.set16(0, 0x1234));
+                    if mutant == 2 {
+                        r.island.board.config.external_refresh = Some(crate::md::Refresh {
+                            period: 126,
+                            phase: 0,
+                            wait: 2,
+                        });
+                    }
+                    kernel::set_mutant(mutant);
+                    if mutant == 5 || mutant == 6 {
+                        let (at, peer, kind) = if mutant == 5 {
+                            (225, 252, CycleKind::Fetch)
+                        } else {
+                            (45, 126, CycleKind::Read)
+                        };
+                        port::<1>(
+                            r,
+                            kernel::Cut {
+                                at,
+                                bound: at + 1,
+                                peer,
+                            },
+                            |p| {
+                                let request = req(SOUND, kind, 0x1000, Byte, at);
+                                if matches!(p.cycle(&request), Access::Granted(_)) {
+                                    p.finish(SOUND, request.seq);
+                                }
+                            },
+                        );
+                    } else {
+                        let at = if mutant == 2 { 126 } else { 42 };
+                        let addr = if mutant == 4 { 0xff_0000 } else { 0 };
+                        let size = if mutant == 4 { Byte } else { Word };
+                        port::<0>(
+                            r,
+                            kernel::Cut {
+                                at,
+                                bound: at + 1,
+                                peer: at + 2,
+                            },
+                            |p| {
+                                p.cycle(&req(MAIN, CycleKind::Fetch, addr, size, at));
+                            },
+                        );
+                    }
+                });
+            });
+            kernel::set_mutant(0);
+            assert!(failed.is_err(), "kernel mutant {mutant} survived");
+        }
+    }
+    pub(super) fn mutated_horizon(window: u64, deadlines: [u64; 2], expected: u64) -> u64 {
+        let h = if LEAVE.get() == 0 { NEVER } else { window };
+        let a = if LEAVE.get() == 1 {
+            NEVER
+        } else {
+            deadlines[0]
+        };
+        let b = if LEAVE.get() == 2 {
+            NEVER
+        } else {
+            deadlines[1]
+        };
+        let actual = h.min(a).min(b);
+        assert_eq!(actual, expected, "window horizon oracle");
+        actual
+    }
+    pub(super) fn mutated_edge(at: u64, h: u64, expected: bool) -> bool {
+        let actual = if LEAVE.get() == 3 { at > h } else { at >= h };
+        assert_eq!(actual, expected, "exclusive leave oracle");
+        actual
+    }
+    pub(super) fn mutated_stop(stop: Stop, expected: bool) -> bool {
+        let actual = expected
+            && !((LEAVE.get() == 4 && stop == Stop::Blocked)
+                || (LEAVE.get() == 5 && stop == Stop::Dormant));
+        assert_eq!(actual, expected, "stop leave oracle");
+        actual
+    }
+    pub(super) fn mutated_tie(sources: [(u64, bool); 2], expected: usize) -> usize {
+        let actual = if LEAVE.get() == 6 && sources[0] == sources[1] {
+            expected ^ 1
+        } else {
+            expected
+        };
+        assert_eq!(actual, expected, "rank tie oracle");
+        actual
+    }
+    #[test]
+    fn leave_and_tie_mutants_fail_at_the_directed_edges() {
+        for (window, effects, id) in [
+            (90, [NEVER; 2], 0),
+            (100, [90, NEVER], 1),
+            (100, [NEVER, 90], 2),
+        ] {
+            for at in [89, 90, 91] {
+                assert_eq!(
+                    mutated_edge(at, mutated_horizon(window, effects, 90), at >= 90),
+                    at >= 90
+                );
+            }
+            LEAVE.set(id);
+            let failed = std::panic::catch_unwind(|| mutated_horizon(window, effects, 90));
+            LEAVE.set(255);
+            assert!(failed.is_err());
+        }
+        LEAVE.set(3);
+        let failed = std::panic::catch_unwind(|| mutated_edge(90, 90, true));
+        LEAVE.set(255);
+        assert!(failed.is_err());
+        for (stop, id) in [(Stop::Blocked, 4), (Stop::Dormant, 5)] {
+            assert!(mutated_stop(stop, true));
+            LEAVE.set(id);
+            let failed = std::panic::catch_unwind(|| mutated_stop(stop, true));
+            LEAVE.set(255);
+            assert!(failed.is_err());
+        }
+        for reverse in [false, true] {
+            for at in [89, 90, 91] {
+                let now = [at, 90];
+                let i = usize::from((now[1], rank(SOUND, reverse)) < (now[0], rank(MAIN, reverse)));
+                assert_eq!(mutated_tie(now.map(|at| (at, false)), i), i);
+            }
+        }
+        LEAVE.set(6);
+        assert_eq!(mutated_tie([(90, false), (90, true)], 0), 0);
+        let failed = std::panic::catch_unwind(|| mutated_tie([(90, false); 2], 0));
+        LEAVE.set(255);
+        assert!(failed.is_err());
+    }
+    #[test]
+    fn each_posted_decline_is_checked_at_the_original_bound() {
+        use top_bus::Size::Word;
+        for cause in 0..3 {
+            for mutant in [false, true] {
+                let result = std::panic::catch_unwind(|| {
+                    fixture(|r| {
+                        let at = if cause == 2 {
+                            (NEVER - 1) / super::super::M * super::super::M
+                        } else {
+                            42
+                        };
+                        let peer = if cause == 1 { at } else { at + 1 };
+                        let addr = if cause == 0 { 0xc0_0004 } else { 0 };
+                        kernel::set_mutant(if mutant { 9 } else { 0 });
+                        port::<0>(
+                            r,
+                            kernel::Cut {
+                                at,
+                                bound: at + 1,
+                                peer,
+                            },
+                            |p| {
+                                if cause == 2 {
+                                    p.context.exec.target = NEVER;
+                                    p.context.facts.lookahead = NEVER;
+                                }
+                                assert_eq!(
+                                    p.cycle(&req(MAIN, CycleKind::Read, addr, Word, at)),
+                                    Access::Posted
+                                );
+                                assert_eq!(p.context.facts.declined, cause);
+                            },
+                        );
+                    });
+                });
+                kernel::set_mutant(0);
+                assert_eq!(result.is_err(), mutant, "decline cause {cause}");
+            }
+        }
+    }
+    fn admission_mutant_fails(r: &mut Runtime<'_, '_, Fixture, Play, 2>, id: u8) {
+        ADMISSION.set(id);
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::run(r);
+        }));
+        ADMISSION.set(255);
+        assert!(failed.is_err(), "admission mutant {id} survived");
+    }
+    #[test]
+    fn line_edges_at_slice_and_z80_sample_fence_the_kernel() {
+        for anchor in [0_u64, 135] {
+            for delta in [-1, 0, 1] {
+                for i in 0..2 {
+                    fixture(|r| {
+                        let now = r.now(0).min(r.now(1));
+                        let anchor = if anchor == 0 { now } else { anchor };
+                        r.extension.lines[i] = super::super::InterruptLine {
+                            drive: Time::md(anchor.checked_add_signed(delta).unwrap()),
+                            before: Received {
+                                level: 0,
+                                ..Received::default()
+                            },
+                            after: Received {
+                                level: if i == 0 { 7 } else { 1 },
+                                ..Received::default()
+                            },
+                        };
+                        assert_eq!(
+                            r.play_admit(1000),
+                            now > anchor.checked_add_signed(delta).unwrap(),
+                            "line {i} at {anchor}+{delta}"
+                        );
+                        assert_eq!(
+                            settled_interrupt(&r.extension.lines, i, anchor).is_some(),
+                            delta < 0
+                        );
+                        assert_eq!(
+                            r.play_admit(1000),
+                            !r.play_rejections(1000).iter().any(|&(_, bad)| bad)
+                        );
+                    });
+                }
+            }
+        }
+    }
+    #[test]
+    fn every_admission_guard_has_an_independent_rejection_fixture() {
+        // Execution is const-dispatched out before the context. Every mutable
+        // admission family is falsified alone, so deleting its guard fails.
+        for guard in 1..12 {
+            fixture(|r| {
+                match guard {
+                    1 => r.decode.enabled = false,
+                    2 => r.island.board.state.mode[0] = Mode::Waiting,
+                    3 => {
+                        r.island.board.state.transactions[0] =
+                            Transaction::posted(CycleReq::default());
+                    }
+                    4 => r.island.board.state.awaiting_release[0] = true,
+                    5 => r.scheduling.deferred_resets = 1,
+                    6 => {
+                        r.island.board.state.reservations[0] = super::super::Arbiter {
+                            owner: Some(MAIN),
+                            end: Some(21),
+                            rmw: true,
+                            held: false,
+                        }
+                    }
+                    7 => r.extension.dma = true,
+                    8 => r.island.board.state.bank_resume = 90,
+                    9 => r.island.board.state.busreq.level = 1,
+                    10 => r.island.board.state.main_wake = Some(42),
+                    11 => r.exec.target = 21,
+                    _ => unreachable!(),
+                }
+                let rejected = r.play_rejections(1000);
+                assert!(rejected[guard].1, "guard {guard}");
+                assert_eq!(
+                    rejected.iter().filter(|(_, bad)| *bad).count(),
+                    1,
+                    "independent guard {guard}"
+                );
+                // Omitting exactly this guard would admit the fixture.
+                assert!(
+                    rejected
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != guard)
+                        .all(|(_, (_, bad))| !bad)
+                );
+                admission_mutant_fails(r, u8::try_from(guard).unwrap());
+            });
+        }
+    }
+    #[test]
+    fn excluded_control_cycles_post_and_kill_a_missing_post_mutant() {
+        use top_bus::Size::{Byte, Word};
+        // These are the non-local controls named in the design. A control
+        // first leaves through Posted; its effect is then owned by the generic
+        // driver. The independent record guard prevents re-entry in between.
+        for (master, kind, address, size) in [
+            (MAIN, CycleKind::Write, 0xa1_1100, Word),   // BUSREQ
+            (MAIN, CycleKind::Write, 0xa1_1200, Word),   // Z80 reset
+            (MAIN, CycleKind::RmwRead, 0xff_0000, Byte), // TAS
+            (SOUND, CycleKind::Read, 0x8000, Byte),      // banked main bus
+            (MAIN, CycleKind::Iack, 0xff_fff1, Byte),
+            (MAIN, CycleKind::Write, 0xa1_4101, Byte), // TMSS boot switch
+            (MAIN, CycleKind::Write, 0xa1_30f3, Byte), // mapper window
+            (MAIN, CycleKind::Write, 0xa1_30f1, Byte), // save-RAM latch
+        ] {
+            for delta in [-1, 0, 1] {
+                for mutant in [false, true] {
+                    let result = std::panic::catch_unwind(|| {
+                        fixture(|r| {
+                            let at: u64 = if master == MAIN { 42 } else { 90 };
+                            let request = req(
+                                master,
+                                kind,
+                                address,
+                                size,
+                                at.checked_add_signed(delta).unwrap(),
+                            );
+                            let cut = kernel::Cut {
+                                at,
+                                bound: at + 1,
+                                peer: at + 1,
+                            };
+                            kernel::set_mutant(if mutant { 9 } else { 0 });
+                            if master == MAIN {
+                                port::<0>(r, cut, |p| {
+                                    assert_eq!(p.cycle(&request), Access::Posted);
+                                });
+                            } else {
+                                port::<1>(r, cut, |p| {
+                                    assert_eq!(p.cycle(&request), Access::Posted);
+                                });
+                            }
+                            assert!(!r.play_admit(1000));
+                            admission_mutant_fails(r, 3);
+                        });
+                    });
+                    kernel::set_mutant(0);
+                    ADMISSION.set(255);
+                    assert_eq!(result.is_err(), mutant, "control {address:x} at {delta}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn host_changes_dma_and_undecided_reset_fence_admission() {
+        for cause in 0..4 {
+            for delta in [-1, 0, 1] {
+                fixture(|r| {
+                    let at = r.now(0).min(r.now(1));
+                    let edge = at.checked_add_signed(delta).unwrap();
+                    match cause {
+                        0 | 1 => {
+                            r.island.board.state.host[0] = super::super::super::board::HostChange {
+                                at: edge,
+                                asserted: cause == 0,
+                                input: (cause == 1)
+                                    .then_some(super::super::super::board::HostInput::default()),
+                            };
+                            // A future host event bounds the slice. At or
+                            // behind the earlier CPU it rejects admission.
+                            assert_eq!(r.play_admit(edge), delta > 0);
+                            if delta <= 0 {
+                                admission_mutant_fails(r, 11);
+                            }
+                        }
+                        2 => {
+                            r.extension.dma = true;
+                            admission_mutant_fails(r, 7);
+                        }
+                        3 => {
+                            r.island.board.state.reset[0].edge_id =
+                                r.island.board.state.decided[0] + 1;
+                            admission_mutant_fails(r, 4);
+                        }
+                        _ => unreachable!(),
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn carried_record_admission_rejects_each_invalid_record_class() {
+        for case in 0..9 {
+            fixture(|r| {
+                let mut req = CycleReq {
+                    master: SOUND,
+                    addr: 0x1000,
+                    kind: CycleKind::Read,
+                    request: Time::md(45),
+                    ..CycleReq::default()
+                };
+                let mut route = r.decode.route(&req, false).unwrap();
+                let mut timing = top_bus::Timing {
+                    grant: 45,
+                    sample: top_bus::SampleAt::At(135),
+                    effect: Some(180),
+                    end: Some(180),
+                };
+                match case {
+                    1 => req.master = MAIN,
+                    2 => {
+                        req.addr = 0x4000;
+                        route.address = req.addr;
+                        route.target = super::super::Target::Ym;
+                    }
+                    3 => {
+                        timing.sample = top_bus::SampleAt::Open;
+                        timing.effect = None;
+                        timing.end = None;
+                    }
+                    5 => req.kind = CycleKind::Pin,
+                    6 => req.kind = CycleKind::RmwRead,
+                    _ => {}
+                }
+                let record = &mut r.island.board.state.transactions[1];
+                *record = Transaction::posted(req);
+                assert!(record.grant(u16::from(route.target as u8), timing, 3));
+                if case == 4 {
+                    record.abandon();
+                }
+                r.island.board.state.set_route(1, route);
+                r.effect_deadlines[1] = timing.effect.unwrap_or(NEVER);
+                if case == 7 {
+                    r.effect_deadlines[1] = 181;
+                }
+                if case == 8 {
+                    assert!(
+                        r.island.board.state.transactions[1]
+                            .apply_effect(0, super::super::CycleStatus::Ok)
+                    );
+                    r.effect_deadlines[1] = NEVER;
+                }
+                assert_eq!(
+                    r.census_local_record(1),
+                    matches!(case, 0 | 8),
+                    "record class {case}"
+                );
+                if !matches!(case, 0 | 8) {
+                    admission_mutant_fails(r, 3);
+                }
+            });
+        }
+    }
+
+    #[derive(Default, Debug, PartialEq, Eq)]
+    struct Video(alloc::vec::Vec<(u16, u64, u32)>);
+    impl crate::av::FrameSink for Video {
+        fn span(&mut self, span: crate::av::Span, codes: &[crate::av::PixelCode]) {
+            for (i, c) in codes.iter().enumerate() {
+                self.0.push((
+                    span.raster,
+                    span.start + u64::try_from(i).unwrap() * u64::from(span.period),
+                    c.0,
+                ));
+            }
+        }
+    }
+    #[derive(Default, Debug, PartialEq, Eq)]
+    struct Audio(alloc::vec::Vec<(u64, [i16; 2])>);
+    impl crate::av::AudioSink for Audio {
+        fn push(&mut self, b: crate::av::PcmBatch<'_>) {
+            assert_eq!(b.rate, 48000);
+            for (i, v) in b.frames.iter().enumerate() {
+                self.0.push((b.first + u64::try_from(i).unwrap(), *v));
+            }
+        }
+    }
+    #[derive(Default, Debug, PartialEq, Eq)]
+    struct Output {
+        video: Video,
+        audio: Audio,
+    }
+    fn captured<X: Exec>(m: &mut crate::System<crate::Md>, x: &mut X, cut: Time) -> Output
+    where
+        X::Obs: crate::Rewind,
+    {
+        let mut out = Output::default();
+        let mut staging = crate::MdOutput::default();
+        let mut recovery = m.slot();
+        let result = m.run_with_output(
+            x,
+            cut,
+            &mut recovery,
+            &mut staging,
+            &mut out.video,
+            &mut out.audio,
+        );
+        assert!(
+            matches!(result,RunOutcome::Reached(at) if at==cut),
+            "capture did not reach {cut:?}"
+        );
+        out
+    }
+    fn hash(m: &mut crate::System<crate::Md>) -> u64 {
+        let (mut s, mut c) = m.hash_tools();
+        m.state_hash(&mut s, &mut c).unwrap()
+    }
+    fn carried_timings(probe: &mut crate::System<crate::Md>) -> [top_bus::Timing; 3] {
+        let mut selected = [None; 3];
+        let mut exact = Inspect::trace(Silent, TableKind::Exact);
+        let mut recovery = probe.slot();
+        for tick in 20001..30000 {
+            assert_eq!(
+                probe.run_until(&mut exact, Time::md(tick), &mut recovery),
+                RunOutcome::Reached(Time::md(tick))
+            );
+            let record = &probe.machine.sys.island.board.state.transactions[1];
+            if record.phase() == RecordPhase::Granted && record.req().addr < 0x4000 {
+                let timing = record.timing();
+                let kind = match record.req().kind {
+                    CycleKind::Read => Some(1),
+                    CycleKind::Write => Some(2),
+                    CycleKind::Fetch if timing.effect.unwrap() % super::super::M == 0 => Some(0),
+                    _ => None,
+                };
+                if let Some(i) = kind.filter(|&i| selected[i].is_none()) {
+                    if timing.grant > 20000 && matches!(timing.sample, top_bus::SampleAt::At(_)) {
+                        selected[i] = Some(timing);
+                    }
+                }
+            }
+            if selected.iter().all(Option::is_some) {
+                return selected.map(Option::unwrap);
+            }
+        }
+        panic!("missing fetch/read/write carried cycles: {selected:?}");
+    }
+    #[test]
+    fn carried_read_write_and_phase_missed_fetch_reload_at_every_milestone() {
+        use alloc::collections::BTreeSet;
+        let rom = cartridge();
+        for reverse in [false, true] {
+            let board = Board {
+                reverse_priority: reverse,
+                ..Board::EARLY_NTSC
+            };
+            let mut probe = support::machine(board, &rom, 1);
+            let mut exact = Inspect::trace(Silent, TableKind::Exact);
+            assert_eq!(
+                probe.run_until(&mut exact, Time::md(20000), &mut probe.slot()),
+                RunOutcome::Reached(Time::md(20000))
+            );
+            let mut anchor = probe.slot();
+            probe.save(&mut anchor).unwrap();
+            let timings = carried_timings(&mut probe);
+            for timing in timings {
+                let top_bus::SampleAt::At(sample) = timing.sample else {
+                    unreachable!()
+                };
+                let effect = timing.effect.unwrap();
+                let mut cuts = BTreeSet::new();
+                for edge in [
+                    timing.grant,
+                    u64::midpoint(timing.grant, sample),
+                    sample,
+                    u64::midpoint(sample, effect),
+                    effect,
+                ] {
+                    for delta in [-1, 0, 1] {
+                        cuts.insert(edge.checked_add_signed(delta).unwrap());
+                    }
+                }
+                for tick in cuts {
+                    let mut play = support::machine(board, &rom, 2);
+                    let mut reference = support::machine(board, &rom, 3);
+                    play.load(&mut anchor).unwrap();
+                    reference.load(&mut anchor).unwrap();
+                    let cut = Time::md(tick);
+                    assert_eq!(
+                        captured(&mut play, &mut Play, cut),
+                        captured(&mut reference, &mut exact, cut),
+                        "raw prefix {tick}"
+                    );
+                    assert_eq!(hash(&mut play), hash(&mut reference));
+                    let mut saved = play.slot();
+                    play.save(&mut saved).unwrap();
+                    play.load(&mut saved).unwrap();
+                    reference.load(&mut saved).unwrap();
+                    let end = Time::md(tick + 4096);
+                    let a = captured(&mut play, &mut Play, end);
+                    let b = captured(&mut reference, &mut exact, end);
+                    assert!(!a.audio.0.is_empty());
+                    assert!(!a.video.0.is_empty());
+                    assert_eq!(a, b, "raw continuation {tick}");
+                    assert_eq!(hash(&mut play), hash(&mut reference), "continuation {tick}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn direct_and_carried_windows_resume_in_both_policies_at_every_tick() {
+        let rom = cartridge();
+        for reverse in [false, true] {
+            let board = Board {
+                reverse_priority: reverse,
+                ..Board::EARLY_NTSC
+            };
+            let mut source = support::machine(board, &rom, 1);
+            let mut source_slot = source.slot();
+            let start = Time::md(20_000);
+            assert_eq!(
+                source.run_until(&mut Play, start, &mut source_slot),
+                RunOutcome::Reached(start)
+            );
+            let mut anchor = source.slot();
+            source.save(&mut anchor).unwrap();
+            HITS.set([0; 7]);
+            for tick in start.edge + 1..start.edge + 316 {
+                let mut play = support::machine(board, &rom, 2);
+                let mut exact = support::machine(board, &rom, 3);
+                play.load(&mut anchor).unwrap();
+                exact.load(&mut anchor).unwrap();
+                let mut reference = Inspect::trace(Silent, TableKind::Exact);
+                let cut = Time::md(tick);
+                assert_eq!(
+                    play.run_until(&mut Play, cut, &mut play.slot()),
+                    RunOutcome::Reached(cut)
+                );
+                assert_eq!(
+                    exact.run_until(&mut reference, cut, &mut exact.slot()),
+                    RunOutcome::Reached(cut)
+                );
+                let (mut scratch, mut cache) = play.hash_tools();
+                assert_eq!(
+                    play.state_hash(&mut scratch, &mut cache).unwrap(),
+                    exact.state_hash(&mut scratch, &mut cache).unwrap(),
+                    "cut {tick} reverse={reverse}"
+                );
+                let mut saved = play.slot();
+                play.save(&mut saved).unwrap();
+                exact.load(&mut saved).unwrap();
+                play.load(&mut saved).unwrap();
+                let end = Time::md(tick + 337);
+                assert_eq!(
+                    play.run_until(&mut Play, end, &mut play.slot()),
+                    RunOutcome::Reached(end)
+                );
+                assert_eq!(
+                    exact.run_until(&mut reference, end, &mut exact.slot()),
+                    RunOutcome::Reached(end)
+                );
+                assert_eq!(
+                    play.state_hash(&mut scratch, &mut cache).unwrap(),
+                    exact.state_hash(&mut scratch, &mut cache).unwrap(),
+                    "resume {tick}"
+                );
+            }
+            let hits = HITS.get();
+            assert!(
+                hits[..5].iter().all(|&n| n > 0),
+                "main/sound/direct/carried/finish: {hits:?}"
+            );
+        }
+    }
+    fn device_cartridge() -> alloc::vec::Vec<u8> {
+        let mut rom = support::header();
+        support::sound_boot(
+            &mut rom,
+            &[
+                0x3e, 0x22, 0x32, 0, 0x40, 0x3e, 8, 0x32, 1, 0x40, 0x3a, 0, 0x40, 0x3a, 0, 0x80,
+                0x32, 0, 0x10, 0x18, 0xeb,
+            ],
+        );
+        support::emit(
+            &mut rom,
+            &[
+                0x33fc, 0x4000, 0x00c0, 4, 0x33fc, 0, 0x00c0, 4, 0x33fc, 0x1234, 0x00c0, 0, 0x3039,
+                0x00c0, 4, 0x3239, 0x00c0, 8, 0x3439, 0x00a1, 0, 0xc0c1, 0x60d2,
+            ],
+        );
+        rom
+    }
+
+    #[test]
+    fn device_windows_match_exact_and_resume_at_each_carried_milestone() {
+        let rom = device_cartridge();
+        for reverse in [false, true] {
+            let board = Board {
+                reverse_priority: reverse,
+                ..Board::EARLY_NTSC
+            };
+            let start = Time::md(40_000);
+            let mut probe = support::machine(board, &rom, 1);
+            captured(&mut probe, &mut Play, start);
+            let mut anchor = probe.slot();
+            probe.save(&mut anchor).unwrap();
+            P2_HITS.set(0);
+            captured(&mut probe, &mut Play, Time::md(start.edge + 100_000));
+            probe.load(&mut anchor).unwrap();
+            let mut timings = alloc::vec::Vec::new();
+            let mut seen = 0u16;
+            for edge in (start.edge + 21..start.edge + 100_000).step_by(21) {
+                captured(&mut probe, &mut Play, Time::md(edge));
+                let state = &probe.machine.sys.island.board.state;
+                for i in 0..2 {
+                    let record = &state.transactions[i];
+                    if record.phase() != RecordPhase::Granted {
+                        continue;
+                    }
+                    let route = state.route(i);
+                    let bit = match route.target {
+                        super::super::Target::Ym if record.req().kind.is_write() => 1,
+                        super::super::Target::Ym => 2,
+                        super::super::Target::Cartridge if i == 1 => 4,
+                        super::super::Target::VdpData => 8,
+                        super::super::Target::VdpStatus if record.req().kind.is_write() => 16,
+                        super::super::Target::VdpStatus => 32,
+                        super::super::Target::VdpCounter => 64,
+                        super::super::Target::Io | super::super::Target::Version => 128,
+                        _ => 0,
+                    };
+                    if bit != 0 && seen & bit == 0 {
+                        seen |= bit;
+                        timings.push(record.timing());
+                    }
+                }
+                if seen == 255 && P2_HITS.get() == 4095 {
+                    break;
+                }
+            }
+            assert_eq!(seen, 255, "carried device milestones reverse={reverse}");
+            assert_eq!(P2_HITS.get(), 4095, "P2 path coverage reverse={reverse}");
+            for timing in timings {
+                let mut cuts = alloc::vec![
+                    timing.grant,
+                    timing.grant + 1,
+                    timing.effect.unwrap() - 1,
+                    timing.effect.unwrap(),
+                    timing.effect.unwrap() + 1,
+                    timing.end.unwrap(),
+                    timing.end.unwrap() + 1
+                ];
+                if let top_bus::SampleAt::At(at) = timing.sample {
+                    cuts.extend([at - 1, at, at + 1]);
+                }
+                cuts.sort_unstable();
+                cuts.dedup();
+                for cut in cuts {
+                    let mut fast = support::machine(board, &rom, 2);
+                    let mut exact = support::machine(board, &rom, 3);
+                    fast.load(&mut anchor).unwrap();
+                    exact.load(&mut anchor).unwrap();
+                    let mut reference = Inspect::trace(Silent, TableKind::Exact);
+                    assert_eq!(
+                        captured(&mut fast, &mut Play, Time::md(cut)),
+                        captured(&mut exact, &mut reference, Time::md(cut))
+                    );
+                    assert_eq!(
+                        hash(&mut fast),
+                        hash(&mut exact),
+                        "device cut {cut} reverse={reverse}"
+                    );
+                    let mut saved = fast.slot();
+                    fast.save(&mut saved).unwrap();
+                    fast.load(&mut saved).unwrap();
+                    exact.load(&mut saved).unwrap();
+                    assert_eq!(
+                        captured(&mut fast, &mut Play, Time::md(cut + 997)),
+                        captured(&mut exact, &mut reference, Time::md(cut + 997))
+                    );
+                    assert_eq!(
+                        hash(&mut fast),
+                        hash(&mut exact),
+                        "device reload {cut} reverse={reverse}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn p2_discovery_effect_and_certification_mutants_are_detected() {
+        for mutant in [0, 3] {
+            let failed = std::panic::catch_unwind(|| {
+                fixture(|r| {
+                    port::<0>(
+                        r,
+                        kernel::Cut {
+                            at: 315,
+                            bound: 316,
+                            peer: if mutant == 0 { 315 } else { 316 },
+                        },
+                        |p| {
+                            // Exercise a local start: discovery no longer grants non-local ROM writes.
+                            let addr = if mutant == 0 { 0xff_0000 } else { 0xa1_1100 };
+                            P2_MUTANT.set(mutant);
+                            assert_eq!(
+                                p.cycle(&req(
+                                    MAIN,
+                                    CycleKind::Write,
+                                    addr,
+                                    top_bus::Size::Word,
+                                    315
+                                )),
+                                Access::Posted
+                            );
+                        },
+                    );
+                });
+            });
+            P2_MUTANT.set(255);
+            assert!(failed.is_err(), "P2 mutant {mutant} survived");
+        }
+        for mutant in [1, 2] {
+            let failed = std::panic::catch_unwind(|| {
+                let rom = device_cartridge();
+                let mut fast = support::machine(Board::EARLY_NTSC, &rom, 1);
+                let mut exact = support::machine(Board::EARLY_NTSC, &rom, 2);
+                P2_MUTANT.set(mutant);
+                captured(&mut fast, &mut Play, Time::md(140_000));
+                P2_MUTANT.set(255);
+                captured(
+                    &mut exact,
+                    &mut Inspect::trace(Silent, TableKind::Exact),
+                    Time::md(140_000),
+                );
+                assert_eq!(hash(&mut fast), hash(&mut exact));
+            });
+            P2_MUTANT.set(255);
+            assert!(failed.is_err(), "P2 mutant {mutant} survived");
+        }
+    }
+    #[test]
+    fn closed_device_certificate_excludes_control_handoffs_fifo_waits_and_dma_triggers() {
+        use super::super::Target;
+        let rom = device_cartridge();
+        let mut machine = support::machine(Board::EARLY_NTSC, &rom, 1);
+        let chips = &mut machine.machine.sys.chips;
+        let route = |target| super::super::Route {
+            target,
+            address: 0,
+            buses: 1,
+        };
+        for target in [
+            Target::BusRequest,
+            Target::Reset,
+            Target::Bank,
+            Target::MemoryMode,
+            Target::BootSelect,
+            Target::Signature,
+            Target::Float,
+        ] {
+            assert!(!chips.play_closed_cycle(
+                route(target),
+                &req(MAIN, CycleKind::Write, 0, top_bus::Size::Word, 315)
+            ));
+        }
+        for kind in [
+            CycleKind::Iack,
+            CycleKind::Pin,
+            CycleKind::RmwRead,
+            CycleKind::RmwWrite,
+        ] {
+            assert!(!chips.play_closed_cycle(
+                route(Target::Ym),
+                &req(MAIN, kind, 0, top_bus::Size::Word, 315)
+            ));
+        }
+        assert!(!chips.play_closed_cycle(
+            route(Target::Io),
+            &req(MAIN, CycleKind::Write, 0, top_bus::Size::Byte, 315)
+        ));
+        assert!(!chips.play_closed_cycle(
+            route(Target::Cartridge),
+            &req(SOUND, CycleKind::Write, 0x8000, top_bus::Size::Byte, 315)
+        ));
+        let mut write = req(MAIN, CycleKind::Write, 0xc0_0004, top_bus::Size::Word, 315);
+        chips.vdp.write_control(0x8114); // Enable the existing DMA decoder.
+        chips.vdp.write_control(0x9780); // Fill mode.
+        chips.vdp.write_control(0x4000);
+        write.data = 0x80;
+        assert!(!chips.play_closed_cycle(route(Target::VdpStatus), &write));
+        chips.vdp.write_control(0x80);
+        assert_eq!(chips.vdp.dma_phase(), top_vdp::DmaPhase::AwaitFillWord);
+        assert!(!chips.play_closed_cycle(route(Target::VdpData), &write));
+        let mut machine = support::machine(Board::EARLY_NTSC, &rom, 2);
+        let chips = &mut machine.machine.sys.chips;
+        for _ in 0..4 {
+            assert!(chips.vdp.write_data(0));
+        }
+        assert!(!chips.play_closed_cycle(route(Target::VdpData), &write));
+    }
+}

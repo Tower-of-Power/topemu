@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::Compat;
+
+/// The normalized cartridge hashes, available even without a database record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartridgeHashes {
+    pub crc32: u32,
+    pub md5: [u8; 16],
+    pub sha1: [u8; 20],
+}
+
+/// Whole-system snapshots joined on the cartridge payload SHA-1.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DatabaseGame {
+    pub compatibility: Option<Compatibility>,
+    pub media: Vec<GameMedia>,
+    pub hacks: Vec<DatabaseHack>,
+    pub cheats: Vec<GameCheat>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DatabaseHack {
+    pub id: String,
+    pub name: String,
+    pub base_sha1: [u8; 20],
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Compatibility {
+    pub state: Compat,
+    pub tested_by: Vec<String>,
+    pub updated_at: Option<String>,
+    pub human_build: Option<String>,
+    pub auto_build: Option<String>,
+    pub auto_stale: bool,
+    pub evidence: Vec<String>,
+    pub issue_url: Option<String>,
+    pub regions: Vec<String>,
+    pub serial: Option<String>,
+    pub crc32: Option<String>,
+    pub md5: Option<String>,
+    pub issues: Option<Vec<String>>,
+    pub features: Option<Vec<String>>,
+    pub kind: Option<Vec<String>>,
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GameMedia {
+    pub front: Option<MediaFile>,
+    pub title: Option<MediaFile>,
+    pub screenshots: Vec<MediaFile>,
+    pub back: Option<MediaFile>,
+    pub cart: Option<MediaFile>,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct MediaFile {
+    pub url: String,
+    pub sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GameCheat {
+    pub name: String,
+    pub kind: String,
+}

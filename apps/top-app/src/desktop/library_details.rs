@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: MPL-2.0
+use std::{
+    collections::VecDeque,
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
+    thread,
+};
+
+use top_content::{Family, Source};
+use top_runtime::{config::Config, input::InputProvider};
+use top_ui::{
+    game_list::{GameId, SidebarData, SidebarFacts},
+    settings::DataFolder,
+};
+
+use super::{
+    Desktop,
+    slots::{Slot, timestamp},
+};
+use crate::folders::{Folders, GameFiles};
+
+type Request = (GameId, SidebarData);
+
+#[derive(Default)]
+pub(super) struct Details {
+    shown: Option<Request>,
+    pending: Option<(Request, Receiver<SidebarFacts>)>,
+    cache: VecDeque<(Request, Arc<SidebarFacts>)>,
+}
+
+impl<I: InputProvider + Clone + 'static> Desktop<I> {
+    pub(super) fn invalidate_library_details(&mut self) {
+        self.library_data.details = Details::default();
+        self.shell.library.clear_sidebar_facts();
+    }
+
+    pub(super) fn poll_library_details(&mut self) -> bool {
+        let target = self.shell.library.details_request();
+        let state = &mut self.library_data.details;
+        if let Some((key, results)) = &state.pending {
+            match results.try_recv() {
+                Ok(facts) => {
+                    // Keep the result even if the player has moved on. Bound
+                    // decoded thumbnails retained in memory across selections.
+                    if state.cache.len() == 32 {
+                        state.cache.pop_front();
+                    }
+                    state.cache.push_back((*key, Arc::new(facts)));
+                    state.pending = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => state.pending = None,
+                Err(mpsc::TryRecvError::Empty) => (),
+            }
+        }
+        let Some(key) = target.filter(|key| Some(*key) != state.shown) else {
+            return false;
+        };
+        if let Some((_, facts)) = state.cache.iter().find(|(cached, _)| *cached == key) {
+            self.shell.library.set_sidebar_facts(key, Arc::clone(facts));
+            state.shown = Some(key);
+            return true;
+        }
+        if state.pending.is_none() {
+            self.read_library_details(key);
+        }
+        false
+    }
+
+    fn read_library_details(&mut self, request: Request) {
+        let (id, tab) = request;
+        let Some(local) = self.library_data.local(id) else {
+            return;
+        };
+        let Some(game) = self.library.game_of(id) else {
+            return;
+        };
+        // Board detection reads the payload. Wait until this row has been scanned.
+        if tab == SidebarData::Board && self.library.uses_saved_row(&game.source.path) {
+            return;
+        }
+        let family = game.family;
+        let pbc = game.pbc;
+        let source = game.source.clone();
+        let folders = self.folders.clone();
+        let config = self.config.settings.clone();
+        let wake = self.library_data.repaint.clone();
+        let (send, results) = mpsc::channel();
+        if thread::Builder::new()
+            .name("library game details".into())
+            .spawn(move || {
+                let key = &local.save_key;
+                let facts = match tab {
+                    SidebarData::Board => SidebarFacts {
+                        board: family.and_then(|family| read_board(&config, key, family, &source)),
+                        ..SidebarFacts::default()
+                    },
+                    SidebarData::Saves => read_saves(&folders, &config, key, family, pbc),
+                };
+                if send.send(facts).is_ok()
+                    && let Some(wake) = wake
+                {
+                    wake();
+                }
+            })
+            .is_ok()
+        {
+            self.library_data.details.pending = Some((request, results));
+        }
+    }
+
+    pub(super) fn reveal_library_game(&mut self, id: GameId) -> std::io::Result<()> {
+        let source = self
+            .library
+            .source_of(id)
+            .or_else(|| self.recent_xband.get(&id));
+        if let Some(source) = source {
+            let path = source.path.clone();
+            thread::Builder::new()
+                .name("show library file".into())
+                .spawn(move || {
+                    if let Err(error) = crate::folders::reveal_screenshot(&path) {
+                        super::say(&error.to_string());
+                    }
+                })?;
+        }
+        Ok(())
+    }
+}
+
+fn read_saves(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+    family: Option<Family>,
+    pbc: bool,
+) -> SidebarFacts {
+    let files = match family {
+        Some(
+            family @ (Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000),
+        ) => Some(z80_files(folders, config, key, family, pbc)),
+        _ => folders.library_save_files(config, key),
+    };
+    let Some(files) = files else {
+        return SidebarFacts::default();
+    };
+    let save_ram = fs::metadata(&files.save)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .map(|metadata| {
+            let bytes = metadata.len();
+            metadata.modified().map_or_else(
+                |_| format!("{bytes} bytes"),
+                |modified| format!("{bytes} bytes · {}", timestamp(modified)),
+            )
+        });
+    let slots = files
+        .slots
+        .map(|path| Slot::read(&path).ok().flatten().map(Slot::sidebar));
+    SidebarFacts {
+        save_ram,
+        slots,
+        ..SidebarFacts::default()
+    }
+}
+
+fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Option<String> {
+    let (bytes, _) = source.read_library_payload_bounded().ok()?;
+    match family {
+        Family::MegaDrive | Family::S32x => crate::settings(config, key)
+            .board_in_use(&bytes, top_session::Format::Auto)
+            .ok()
+            .map(|board| {
+                format!(
+                    "{} · {}",
+                    top_session::short_board(&board),
+                    crate::launch::board_source(board.provenance).label(),
+                )
+            }),
+        _ => Some(
+            crate::launch::sms_settings(family, config, key, &bytes)
+                .cartridge_board(bytes.len() as u64)
+                .board
+                .label()
+                .to_owned(),
+        ),
+    }
+}
+
+fn z80_files(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+    family: Family,
+    pbc: bool,
+) -> GameFiles {
+    let system = top_runtime::content::family_key(family);
+    let saves = folders.path(DataFolder::Saves, config);
+    let states = folders.path(DataFolder::States, config);
+    let base = format!("{system}-{key}");
+    let stem = if pbc {
+        format!("pbc-{key}")
+    } else {
+        base.clone()
+    };
+    let prefix = format!("{base}-");
+    let save = fs::read_dir(&saves)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            (name.to_str()?.starts_with(&prefix)
+                && entry.path().extension()?.eq_ignore_ascii_case("srm"))
+            .then(|| entry.path())
+        })
+        .min()
+        .unwrap_or_else(|| saves.join(format!("{stem}.srm")));
+    let slots: [PathBuf; 10] =
+        std::array::from_fn(|i| states.join(format!("{stem}.slot{}.state", i + 1)));
+    GameFiles {
+        save,
+        slots,
+        notice: None,
+    }
+}

@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MPL-2.0
+# selector<TAB>reason
+TAS.json.bin	Quarantined by m68000 spec §11.1. The oracle lacks the indivisible TAS read-modify-write cycle.
+TRAPV.json.bin	Quarantined by m68000 spec §11.1. Upstream flags a supervisor-bit discrepancy.
+address-error-memory	An address-error transaction has no AS strobe. It logs attempted address, data and lanes without accessing RAM.
+untouched-new-lane	Final sparse RAM is emitted as aligned words. A byte store to a new word can introduce a zero companion byte whose initial value was never recorded. Only that unwritten companion is exempt from the RAM comparison.
+address-error-read-data	Ignore only the data value of an MC68000 re transaction. The generator records a word for an aborted read with no qualified byte lane or transferred value (m68000 spec §6.2.4).
+address-error-postincrement	Postincrement operand reads with SST Ay+2 and FX unchanged in the fault-path table, including the first CMPM.W/L operand (m68000 spec §6.2.4, U-0088).
+address-error-dbcc	DBcc speculative odd target read: SST stacks P+4, FX stacks P+2 (m68000 spec §6.2.4, U-0088).
+address-error-jsr	JSR odd target read with An/PC displacement or index: SST stacks P+4, FX stacks P+2 (m68000 spec §6.2.4, U-0088).
+address-error-movem	Indexed An/PC MOVEM load with an odd operand address: SST stacks P+8, FX stacks P+4 (m68000 spec §6.2.4, U-0088).
+address-error-move-word-ird	MOVE.W to predecrement with an odd store after IRD advances and exception selection sets I/N: SST clears I/N, FX sets it (m68000 spec §6.2.4, U-0088).

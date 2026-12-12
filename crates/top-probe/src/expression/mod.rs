@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Compile a condition once, then evaluate it against an immutable MD observation.
+//! Language reference: `docs/debug-expressions.md`.
+mod context;
+mod parser;
+mod register;
+#[cfg(test)]
+mod tests;
+
+use crate::{listing::Cpu, symbols::Symbols};
+use alloc::vec::Vec;
+pub use context::{CapturedAddress, CapturedStorage, Context, CpuRegisters, EventOperands};
+
+pub const MAX_SOURCE_BYTES: usize = 4096;
+pub const MAX_NODES: usize = 128;
+pub const MAX_DEPTH: u8 = 32;
+pub const MAX_PEEK_BYTES: u8 = 32;
+
+/// A known event source can exclude unavailable CPU registers at admission.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Selector {
+    #[default]
+    Any,
+    Cpu(Cpu),
+    Device,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Diagnostic<E> {
+    /// Zero-based UTF-8 byte offset (may point one past the input at EOF).
+    pub offset: usize,
+    pub reason: E,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParseError {
+    ExpectedOperand,
+    Expected(&'static str),
+    UnexpectedToken,
+    UnknownName,
+    InvalidLiteral,
+    WrongCpu,
+    SourceTooLong,
+    TooManyNodes,
+    TooDeep,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unavailable {
+    NotCaptured,
+    WrongCpu,
+    Storage(top_core::PeekError),
+    ByteBudget,
+    DivisionByZero,
+}
+
+#[derive(Debug)]
+pub struct Expression {
+    nodes: Vec<Node>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    offset: u16,
+    op: Op,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Constant(i64),
+    Field(context::Field),
+    Register(register::Register),
+    Unary(Unary, u8),
+    Binary(Binary, u8, u8),
+    Peek {
+        space: Cpu,
+        width: u8,
+        little: bool,
+        address: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Unary {
+    Plus,
+    Neg,
+    Not,
+    Invert,
+    Cast { bits: u8, signed: bool },
+}
+
+impl Unary {
+    fn apply(self, value: i64) -> i64 {
+        match self {
+            Self::Plus => value,
+            Self::Neg => value.wrapping_neg(),
+            Self::Not => i64::from(value == 0),
+            Self::Invert => !value,
+            Self::Cast { bits, signed: true } => (value << (64 - bits)) >> (64 - bits),
+            Self::Cast {
+                bits,
+                signed: false,
+            } => value & ((1_i64 << bits) - 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Binary {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Shl,
+    Shr,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+    And,
+    Xor,
+    Or,
+    LogicalAnd,
+    LogicalOr,
+}
+
+impl Binary {
+    fn apply(self, left: i64, right: i64) -> Result<i64, Unavailable> {
+        Ok(match self {
+            Self::Add => left.wrapping_add(right),
+            Self::Sub => left.wrapping_sub(right),
+            Self::Mul => left.wrapping_mul(right),
+            Self::Div | Self::Rem if right == 0 => return Err(Unavailable::DivisionByZero),
+            Self::Div => left.wrapping_div(right),
+            Self::Rem => left.wrapping_rem(right),
+            Self::Shl => left.wrapping_shl(u32::from(right.to_le_bytes()[0])),
+            Self::Shr => left.wrapping_shr(u32::from(right.to_le_bytes()[0])),
+            Self::Lt => i64::from(left < right),
+            Self::Le => i64::from(left <= right),
+            Self::Gt => i64::from(left > right),
+            Self::Ge => i64::from(left >= right),
+            Self::Eq => i64::from(left == right),
+            Self::Ne => i64::from(left != right),
+            Self::And => left & right,
+            Self::Xor => left ^ right,
+            Self::Or => left | right,
+            // A decisive left operand already returned in eval().
+            Self::LogicalAnd | Self::LogicalOr => i64::from(right != 0),
+        })
+    }
+}
+
+impl Expression {
+    /// Compile without a source selector or symbol table.
+    /// # Errors
+    /// Returns a positioned syntax, name or resource-limit error.
+    pub fn compile(source: &str) -> Result<Self, Diagnostic<ParseError>> {
+        Self::compile_for(source, Selector::Any, None)
+    }
+
+    /// Compile for a known source and freeze any qualified symbol addresses.
+    /// # Errors
+    /// Also rejects unresolved symbols and statically incompatible registers.
+    pub fn compile_for(
+        source: &str,
+        selector: Selector,
+        symbols: Option<&Symbols>,
+    ) -> Result<Self, Diagnostic<ParseError>> {
+        parser::compile(source, selector, symbols)
+    }
+
+    /// Evaluate only the operands reached from the root, without allocating.
+    /// # Errors
+    /// Reports the first unavailable operand or failing operator in evaluation order.
+    pub fn evaluate(&self, context: &Context<'_>) -> Result<i64, Diagnostic<Unavailable>> {
+        let mut budget = MAX_PEEK_BYTES;
+        self.eval(self.nodes.len() - 1, context, &mut budget)
+    }
+
+    fn eval(
+        &self,
+        index: usize,
+        ctx: &Context<'_>,
+        budget: &mut u8,
+    ) -> Result<i64, Diagnostic<Unavailable>> {
+        let node = self.nodes[index];
+        let error = |reason| Diagnostic {
+            offset: usize::from(node.offset),
+            reason,
+        };
+        let mut child = |index: u8| self.eval(usize::from(index), ctx, budget);
+        match node.op {
+            Op::Constant(n) => Ok(n),
+            Op::Field(field) => ctx
+                .field(field)
+                .ok_or_else(|| error(Unavailable::NotCaptured)),
+            Op::Register(reg) => ctx.register(reg).map_err(error),
+            Op::Unary(op, inner) => Ok(op.apply(child(inner)?)),
+            Op::Binary(op, lhs, rhs) => {
+                let left = child(lhs)?;
+                match op {
+                    Binary::LogicalAnd if left == 0 => Ok(0),
+                    Binary::LogicalOr if left != 0 => Ok(1),
+                    _ => op.apply(left, child(rhs)?).map_err(error),
+                }
+            }
+            Op::Peek {
+                space,
+                width,
+                little,
+                address,
+            } => {
+                let address = child(address)?;
+                *budget = budget
+                    .checked_sub(width)
+                    .ok_or_else(|| error(Unavailable::ByteBudget))?;
+                let invalid = || error(Unavailable::Storage(top_core::PeekError::Unmapped));
+                let base = u32::try_from(address).map_err(|_| invalid())?;
+                if base > space.mask() - u32::from(width - 1) {
+                    return Err(invalid());
+                }
+                let mut value = 0;
+                for i in 0..width {
+                    let byte = ctx.byte(space, base + u32::from(i)).map_err(error)?;
+                    let shift = if little { i } else { width - 1 - i };
+                    value |= i64::from(byte) << (shift * 8);
+                }
+                Ok(value)
+            }
+        }
+    }
+}

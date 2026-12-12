@@ -1,0 +1,867 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Neo Geo CD desktop profile and disc preflight.
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use sha2::{Digest, Sha256};
+use top_content::{
+    DiscEvidence, DiscFamily, DiscIdentification, ImportOptions, IsoDiagnostic, ResidentDisc,
+    Source, StreamOptions,
+    firmware::ngcd::{
+        self, Board, Cause, Diagnostic, Entry, Region, Request, Resolved, Revision, Role,
+        Selection, Strap,
+    },
+};
+use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
+use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config};
+use top_session::{
+    CdSpeed, HARDCORE_PROTECTION_NOTICE, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY,
+    NGCD_SPEED_OPTION_KEY, NgcdOptions, NgcdSession, ProtectionMode, SPEED_QUALIFICATION_LABEL,
+    is_speed_available, native_only_reason, ngcd_protection_option, ngcd_speed_option,
+    qualified_speeds,
+};
+use top_ui::{
+    settings::{BiosRow, DataFolder},
+    shell::BoardSource,
+};
+
+use super::{BoardStatus, Launch, Refusal, Staged};
+use crate::{
+    GameRuntime,
+    folders::{Folders, GameFiles},
+    load_error::Problem,
+};
+
+pub(crate) const NAME: &str = "Neo Geo CD";
+pub(crate) const PLAYER: &str = "Neo Geo CD (no disc)";
+const PAGE: &str = "ngcd";
+const MODEL: &str = "ngcd_model";
+const BIOS: &str = "ngcd_bios";
+const REGION: &str = "ngcd_region";
+const EMPTY_KEY: &str = "ngcd-player";
+
+pub(crate) fn game_key(key: &str) -> bool {
+    key == EMPTY_KEY || key.starts_with("ngcd-disc-")
+}
+
+pub(crate) fn category() -> OptionCategory {
+    OptionCategory {
+        key: PAGE.into(),
+        label: NAME.into(),
+        description: "Choose the console profile. Add firmware files in Settings → BIOS.".into(),
+    }
+}
+
+pub(crate) fn options() -> [OptionDef; 6] {
+    let row = |key: &str,
+               label: &str,
+               description: &str,
+               values: &[(&str, &str)],
+               default: &str,
+               cold: bool| OptionDef {
+        key: key.into(),
+        label: label.into(),
+        description: description.into(),
+        category: Some(PAGE.into()),
+        values: values
+            .iter()
+            .map(|&(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: default.into(),
+        takes_effect_on_load: cold,
+        enhancement: Some(if cold {
+            EnhancementClass::Configuration
+        } else {
+            EnhancementClass::MachineAltering
+        }),
+    };
+    let mut protection = ngcd_protection_option();
+    protection.category = Some(PAGE.into());
+    [
+        row(
+            MODEL,
+            "Console model",
+            "Top loader uses the early CDM3 board.",
+            &[
+                ("front", "Front loader"),
+                ("top", "Top loader"),
+                ("cdz", "CDZ"),
+            ],
+            "top",
+            true,
+        ),
+        row(
+            BIOS,
+            "BIOS",
+            "Universe BIOS 3.3 supports all models. Version 3.2 requires CDZ.",
+            &[
+                ("stock", "Original for the model"),
+                ("universe", "Universe BIOS"),
+            ],
+            "stock",
+            true,
+        ),
+        row(
+            REGION,
+            "Region",
+            "Sets the console’s region. On Front loader and CDZ, choosing USA or Europe uses a region override. Asia uses the Europe setting.",
+            &[
+                ("japan", "Japan"),
+                ("usa", "USA"),
+                ("europe", "Europe"),
+                ("asia", "Asia (Europe setting)"),
+            ],
+            "japan",
+            true,
+        ),
+        speed_option(None),
+        protection,
+        row(
+            NGCD_RUN_AHEAD_KEY,
+            "Run-ahead",
+            "Predicts video ahead of audio.",
+            &[("0", "Off"), ("1", "1 frame"), ("2", "2 frames")],
+            "0",
+            false,
+        ),
+    ]
+}
+
+pub(crate) fn option<'a>(config: &'a Config, game: &str, key: &str) -> Option<&'a str> {
+    config
+        .game_options
+        .get(game)
+        .and_then(|options| options.get(key))
+        .or_else(|| config.options.get(key))
+        .map(String::as_str)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Slot {
+    Front,
+    Top,
+    Cdz,
+    Universe,
+    Zoom,
+}
+
+impl Slot {
+    const ALL: [Self; 5] = [
+        Self::Front,
+        Self::Top,
+        Self::Cdz,
+        Self::Universe,
+        Self::Zoom,
+    ];
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|slot| slot.key() == key)
+    }
+
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Front => "ngcd-front",
+            Self::Top => "ngcd-top",
+            Self::Cdz => "ngcd-cdz",
+            Self::Universe => "ngcd-universe",
+            Self::Zoom => "ngcd-zoom",
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Front => "Neo Geo CD · Front loader BIOS",
+            Self::Top => "Neo Geo CD · Top loader BIOS",
+            Self::Cdz => "Neo Geo CD · CDZ BIOS",
+            Self::Universe => "Neo Geo CD · Universe BIOS",
+            Self::Zoom => "Neo Geo CD · Zoom ROM",
+        }
+    }
+
+    const fn files(self) -> &'static str {
+        match self {
+            Self::Front => "FRONT-SP1 (front-sp1.bin or neocd_f.rom)",
+            Self::Top => "TOP-SP1 (top-sp1.bin or neocd_t.rom)",
+            Self::Cdz => "TOP-SPD (top-spd.bin or neocd_z.rom)",
+            Self::Universe => "uni-bioscd33.rom (or uni-bioscd32.rom on CDZ)",
+            Self::Zoom => "000-lo.lo",
+        }
+    }
+
+    fn accepts(self, entry: Entry) -> bool {
+        match self {
+            Self::Front => entry.revision == Some(Revision::FrontStock),
+            Self::Top => entry.revision == Some(Revision::EarlyTopStock),
+            Self::Cdz => entry.revision == Some(Revision::CdzStock),
+            Self::Universe => matches!(
+                entry.revision,
+                Some(Revision::Universe32 | Revision::Universe33)
+            ),
+            Self::Zoom => entry.role() == Role::Zoom,
+        }
+    }
+
+    pub(crate) fn inspect(self, path: &Path) -> io::Result<Entry> {
+        ngcd::inspect(path)?
+            .filter(|entry| self.accepts(*entry))
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "The file does not match the firmware catalogue for {}. Choose {}.",
+                    self.label(),
+                    self.files()
+                ))
+            })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Inventory(Vec<(Entry, PathBuf)>);
+
+impl Inventory {
+    pub(crate) fn scan(folder: &Path) -> Self {
+        let mut files: Vec<_> = fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let kind = entry.file_type().ok()?;
+                if !(kind.is_file() || kind.is_symlink()) {
+                    return None;
+                }
+                let path = entry.path();
+                Some((ngcd::inspect(&path).ok()??, path))
+            })
+            .collect();
+        files.sort_by(|(a, ap), (b, bp)| {
+            (a.revision == Some(Revision::Universe32), ap)
+                .cmp(&(b.revision == Some(Revision::Universe32), bp))
+        });
+        Self(files)
+    }
+
+    fn find(&self, slot: Slot, board: Board) -> Option<&Path> {
+        self.0
+            .iter()
+            .find(|(entry, _)| {
+                slot.accepts(*entry)
+                    && (entry.revision != Some(Revision::Universe32) || board == Board::Cdz)
+            })
+            .map(|(_, path)| path.as_path())
+    }
+
+    pub(crate) fn rows(&self, config: &Config) -> Vec<BiosRow> {
+        Slot::ALL
+            .into_iter()
+            .map(|slot| {
+                let explicit = crate::bios::path(config, slot.key());
+                let path = explicit.or_else(|| self.find(slot, Board::Cdz));
+                let (status, warning) = match path.map(|path| (path, slot.inspect(path))) {
+                    Some((path, Ok(entry))) => (
+                        format!(
+                            "{} · {}",
+                            filename(path),
+                            entry.revision.map_or("Verified zoom ROM", revision_name)
+                        ),
+                        false,
+                    ),
+                    Some((path, Err(error))) => (format!("{} · {error}", filename(path)), true),
+                    None => (format!("Missing · {}", slot.files()), true),
+                };
+                BiosRow {
+                    key: slot.key(),
+                    label: slot.label(),
+                    status,
+                    detail: slot.files().into(),
+                    overridden: explicit.is_some(),
+                    warning,
+                    alternative_boot: None,
+                    candidates: Vec::new(),
+                }
+            })
+            .collect()
+    }
+}
+
+fn filename(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn revision_name(revision: Revision) -> &'static str {
+    match revision {
+        Revision::FrontStock => "FRONT-SP1",
+        Revision::EarlyTopStock => "TOP-SP1",
+        Revision::CdzStock => "TOP-SPD",
+        Revision::Universe32 => "Universe BIOS CD 3.2",
+        Revision::Universe33 => "Universe BIOS CD 3.3",
+        _ => "Diagnostic BIOS",
+    }
+}
+
+const fn model_name(board: Board) -> &'static str {
+    match board {
+        Board::Front => "Front loader",
+        Board::EarlyTop => "Top loader",
+        Board::LateTop => "Late top loader",
+        Board::Cdz => "CDZ",
+    }
+}
+
+const fn region_name(region: Region) -> &'static str {
+    match region {
+        Region::Japan => "Japan",
+        Region::Usa => "USA",
+        Region::Europe => "Europe",
+    }
+}
+
+pub(crate) fn profile_options(config: &Config, key: &str) -> [Option<String>; 3] {
+    [MODEL, BIOS, REGION].map(|name| option(config, key, name).map(str::to_owned))
+}
+
+pub(crate) struct ProfileStatus {
+    pub text: String,
+    pub speed: OptionDef,
+}
+
+pub(crate) fn profile_status(config: &Config, key: &str, directory: &Path) -> ProfileStatus {
+    let inventory = Inventory::scan(directory);
+    let resolved = resolve(config, key, &inventory);
+    let text = match &resolved {
+        Ok(resolved) => {
+            let bios = resolved.system.revision.map_or("System ROM", revision_name);
+            let model = model_name(resolved.profile.board);
+            let region = region_name(resolved.profile.region);
+            let setup = if resolved.profile.board == Board::Cdz
+                && matches!(
+                    resolved.system.revision,
+                    Some(Revision::Universe32 | Revision::Universe33)
+                ) {
+                " Once per card, in the CD player press Select, set SYSTEM to CDZ and press C to save."
+            } else {
+                ""
+            };
+            format!("Ready to start with {model}, {region}, and {bios}.{setup}")
+        }
+        Err(problem) => problem.summary.clone(),
+    };
+    ProfileStatus {
+        text,
+        speed: speed_option(resolved.as_ref().ok()),
+    }
+}
+
+fn speed_option(resolved: Option<&Resolved>) -> OptionDef {
+    let (board, speeds, reason) = if let Some(resolved) = resolved {
+        let board = resolved.profile.board;
+        let hash = resolved.firmware.identity().system_sha256;
+        (
+            Some(board),
+            qualified_speeds(board, hash),
+            native_only_reason(board, hash),
+        )
+    } else {
+        (
+            None,
+            vec![CdSpeed::Native],
+            Some("Set up the BIOS to see qualified speeds."),
+        )
+    };
+    let mut speed = ngcd_speed_option(board, speeds, reason);
+    speed.category = Some(PAGE.into());
+    speed
+}
+
+fn drive_options(config: &Config, key: &str, board: Board, hash: [u8; 32]) -> NgcdOptions {
+    let choices = |name| {
+        config
+            .game_options
+            .get(key)
+            .and_then(|options| options.get(name))
+            .into_iter()
+            .chain(config.options.get(name))
+    };
+    NgcdOptions {
+        speed: choices(NGCD_SPEED_OPTION_KEY)
+            .filter_map(|value| CdSpeed::from_key(value))
+            .find(|&speed| is_speed_available(board, hash, speed))
+            .unwrap_or_default(),
+        protection: choices(NGCD_PROTECTION_OPTION_KEY)
+            .find_map(|value| ProtectionMode::from_key(value))
+            .unwrap_or_default(),
+        ..NgcdOptions::default()
+    }
+}
+
+fn resolve(config: &Config, key: &str, inventory: &Inventory) -> Result<Resolved, Problem> {
+    let invalid = |field, value| {
+        Problem::new(
+            format!("Choose a supported {field} in Neo Geo CD settings."),
+            format!("Unrecognized saved {field} {value:?}."),
+        )
+    };
+    let (board, stock_slot) = match option(config, key, MODEL).unwrap_or("top") {
+        "front" => (Board::Front, Slot::Front),
+        "top" => (Board::EarlyTop, Slot::Top),
+        "cdz" => (Board::Cdz, Slot::Cdz),
+        value => return Err(invalid("console model", value)),
+    };
+    let strap = match option(config, key, REGION).unwrap_or("japan") {
+        "japan" => Strap::Japan,
+        "usa" => Strap::Usa,
+        "europe" => Strap::Europe,
+        "asia" => Strap::AsiaAlias,
+        value => return Err(invalid("region", value)),
+    };
+    let bios = match option(config, key, BIOS).unwrap_or("stock") {
+        "stock" => stock_slot,
+        "universe" => Slot::Universe,
+        value => return Err(invalid("BIOS", value)),
+    };
+    let path =
+        |slot: Slot| crate::bios::path(config, slot.key()).or_else(|| inventory.find(slot, board));
+    let selection = if matches!(bios, Slot::Universe) {
+        let version = path(bios)
+            .and_then(|path| bios.inspect(path).ok())
+            .and_then(|entry| entry.revision)
+            .unwrap_or(Revision::Universe33);
+        Selection::Revision(version)
+    } else {
+        Selection::Stock
+    };
+    ngcd::load(
+        Request {
+            board: Some(board),
+            strap,
+            selection,
+        },
+        path(bios),
+        path(Slot::Zoom),
+    )
+    .map_err(|error| {
+        firmware_problem(
+            &error,
+            bios,
+            path(if error.role == Role::Zoom {
+                Slot::Zoom
+            } else {
+                bios
+            }),
+        )
+    })
+}
+
+fn firmware_problem(error: &Diagnostic, bios: Slot, path: Option<&Path>) -> Problem {
+    let slot = if error.role == Role::Zoom {
+        Slot::Zoom
+    } else {
+        bios
+    };
+    let cause = match &error.cause {
+        Cause::Missing => "Missing firmware".into(),
+        Cause::IncompatibleSelection => {
+            "This BIOS version does not support the selected model".into()
+        }
+        Cause::WrongLength { observed_len } => format!("The file is {observed_len} bytes"),
+        Cause::IncompatibleImage { observed_sha1, .. } => {
+            format!("Unaccepted SHA-1 {observed_sha1}")
+        }
+        Cause::Io(error) => error.to_string(),
+        _ => "Unavailable firmware for this profile".into(),
+    };
+    let needed = if matches!(slot, Slot::Universe) && error.profile.board != Board::Cdz {
+        "uni-bioscd33.rom (Universe BIOS CD 3.3)"
+    } else {
+        slot.files()
+    };
+    let hashes = error
+        .accepted
+        .iter()
+        .map(|entry| entry.sha1)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let path = path.map_or_else(String::new, |path| format!("\nFile {}", path.display()));
+    let mut problem = Problem::new(
+        format!("Choose {needed} in Settings → BIOS."),
+        format!(
+            "{} · {}\n{cause}. Expected {} bytes.{path}\nAccepted SHA-1: {hashes}",
+            model_name(error.profile.board),
+            region_name(error.profile.region),
+            error.required_len
+        ),
+    );
+    problem.firmware = true;
+    problem
+}
+
+pub(super) fn disc_details(evidence: &DiscEvidence) -> String {
+    evidence
+        .diagnostics
+        .iter()
+        .map(|diagnostic| match diagnostic {
+            IsoDiagnostic::InvalidVolume => "The disc filesystem could not be read.".into(),
+            IsoDiagnostic::MissingIpl => {
+                "The disc is missing its Neo Geo CD boot file (IPL.TXT).".into()
+            }
+            IsoDiagnostic::InvalidIpl => "The Neo Geo CD boot file (IPL.TXT) is invalid.".into(),
+            IsoDiagnostic::MissingRootFile(name) => format!("The disc is missing {name}."),
+            IsoDiagnostic::MissingVolumeReference(name) => {
+                format!("The disc filesystem has no reference to {name}.")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn disc_extension(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["cue", "iso", "chd"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    })
+}
+
+pub(crate) fn stream_options(folders: &Folders, config: &Config) -> StreamOptions {
+    StreamOptions {
+        cache_dir: Some(
+            folders
+                .path(DataFolder::Root, config)
+                .join("disc-identities"),
+        ),
+        ..StreamOptions::default()
+    }
+}
+
+pub(crate) fn probe(
+    path: &Path,
+    options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
+) -> Result<Probed, top_content::DiscError> {
+    let disc = top_content::stream_disc(path, options, streaming)?;
+    let evidence = top_content::identify_disc(Some(&disc))?;
+    Ok(Probed { disc, evidence })
+}
+
+pub(crate) struct Probed {
+    pub disc: ResidentDisc,
+    pub evidence: DiscEvidence,
+}
+
+impl Probed {
+    pub(crate) fn key(&self) -> String {
+        format!(
+            "ngcd-disc-{:x}",
+            sha2::digest::Output::<Sha256>::from(self.disc.fingerprint())
+        )
+    }
+}
+
+pub(crate) struct Choice {
+    pub path: PathBuf,
+    pub probe: Probed,
+}
+
+impl std::fmt::Debug for Choice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscChoice")
+            .field("path", &self.path)
+            .field("evidence", &self.probe.evidence)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct DiscSet {
+    discs: Vec<ResidentDisc>,
+    titles: Vec<String>,
+    selected: Option<u8>,
+    notes: Vec<String>,
+}
+
+impl DiscSet {
+    fn prepare(choice: Choice, streaming: &StreamOptions) -> Result<Self, Problem> {
+        let problem = |summary| Problem::new(summary, "Neo Geo CD disc set");
+        let paths = top_runtime::mdcd::disc_set_paths(&choice.path)
+            .map_err(|error| problem(error.to_string()))?;
+        let mut set = Self::default();
+        let mut primary = Some(choice.probe);
+        for (index, path) in paths.into_iter().enumerate() {
+            let probe = if path == choice.path {
+                set.selected = u8::try_from(index).ok();
+                primary.take().expect("unique disc path")
+            } else {
+                let sibling = probe(&path, &ImportOptions::new(), streaming)
+                    .map_err(|error| problem(format!("{}: {error}", path.display())))?;
+                if sibling.evidence.identification
+                    != DiscIdentification::Identified(DiscFamily::NeoGeoCd)
+                {
+                    return Err(problem(format!(
+                        "{} has no unambiguous Neo Geo CD boot signature. Open it separately or move it out of the numbered disc set.",
+                        filename(&path),
+                    )));
+                }
+                sibling
+            };
+            let title = Source::file(path).title();
+            let detail = disc_details(&probe.evidence);
+            if !detail.is_empty() {
+                set.notes.push(format!("{title} — {detail}"));
+            }
+            set.titles.push(title);
+            set.discs.push(probe.disc);
+        }
+        if set.selected.is_none() {
+            return Err(problem(
+                "The selected disc is no longer in the set. Reopen it to try again.".into(),
+            ));
+        }
+        Ok(set)
+    }
+}
+
+pub(super) struct Media {
+    resolved: Resolved,
+    drive: NgcdOptions,
+    discs: Vec<ResidentDisc>,
+    selected: Option<u8>,
+    run_ahead: Option<std::num::NonZeroU8>,
+    pub titles: Vec<String>,
+}
+
+impl Media {
+    pub(super) fn diagnostic_media(&self) -> crate::diagnostic_log::Media {
+        use crate::diagnostic_log::{Disc, Firmware, Media};
+
+        Media {
+            system: NAME,
+            region: Some(format!("{:?}", self.resolved.requested_strap)),
+            firmware: vec![
+                Firmware::Known(
+                    format!("Neo Geo CD BIOS ({:?})", self.resolved.system.revision),
+                    format!("SHA-1 {}", self.resolved.system.sha1),
+                ),
+                Firmware::Known(
+                    "Neo Geo CD Zoom ROM".into(),
+                    format!("SHA-1 {}", self.resolved.zoom.sha1),
+                ),
+            ],
+            discs: self
+                .discs
+                .iter()
+                .map(|disc| Disc::from_toc(disc.toc()))
+                .collect(),
+            is_disc_boot: true,
+        }
+    }
+
+    pub(super) fn spawn(
+        &self,
+        clock: impl Clock + Send + 'static,
+        save_dir: &Path,
+        options: RuntimeOptions,
+    ) -> io::Result<GameRuntime> {
+        let discs = self
+            .discs
+            .iter()
+            .map(ResidentDisc::ngcd_media)
+            .collect::<Result<_, _>>()
+            .map_err(io::Error::other)?;
+        let profile = self.resolved.profile;
+        let firmware = self.resolved.firmware.clone();
+        let selected = self.selected;
+        let depth = self.run_ahead;
+        let drive = self.drive.clone();
+        let strap_override = self.resolved.strap_override;
+        Runtime::spawn_ngcd(clock, save_dir, profile, options, move |card| {
+            let mut session = NgcdSession::boot_with_options(
+                profile,
+                firmware,
+                card,
+                discs,
+                selected,
+                drive,
+                strap_override,
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?;
+            session.set_run_ahead(depth);
+            Ok(session)
+        })
+        .map(GameRuntime::new)
+    }
+}
+
+pub(crate) fn stage(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    mounted: Option<Choice>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    let key = mounted
+        .as_ref()
+        .map_or_else(|| EMPTY_KEY.into(), |choice| choice.probe.key());
+    let refuse = |problem| Refusal {
+        source: Box::new(source.clone()),
+        key: Some(key.clone()),
+        choose_system: false,
+        disc_choice: None,
+        problem,
+    };
+    let folder = folders.default_bios();
+    let inventory =
+        Inventory::scan(crate::bios::path(config, crate::bios::FOLDER).unwrap_or(&folder));
+    let resolved = resolve(config, &key, &inventory).map_err(refuse)?;
+    let DiscSet {
+        discs,
+        titles,
+        selected,
+        notes,
+    } = mounted
+        .map(|choice| DiscSet::prepare(choice, &stream_options(folders, config)))
+        .transpose()
+        .map_err(refuse)?
+        .unwrap_or_default();
+    let card = top_session::ngcd_card_filename(resolved.profile);
+    let drive = drive_options(
+        config,
+        &key,
+        resolved.profile.board,
+        resolved.firmware.identity().system_sha256,
+    );
+    let state_key = state_key(&resolved, &drive, &discs);
+    let files = GameFiles {
+        save: folders.path(DataFolder::Saves, config).join(card),
+        slots: std::array::from_fn(|i| {
+            folders
+                .path(DataFolder::States, config)
+                .join(format!("{state_key}.slot{}.state", i + 1))
+        }),
+        notice: None,
+    };
+    let run_ahead = option(config, &key, NGCD_RUN_AHEAD_KEY).and_then(|value| match value {
+        "1" => std::num::NonZeroU8::new(1),
+        "2" => std::num::NonZeroU8::new(2),
+        _ => None,
+    });
+    Ok(Staged {
+        trace: trace.clone(),
+        discovery: None,
+        mdplus_off: None,
+        mdplus: None,
+        patch_title: None,
+        source: source.clone(),
+        key,
+        files,
+        board: board_status(&resolved, &drive, notes),
+        svp_cartridge_boot: false,
+        family: top_content::Family::NeoGeoCd,
+        launch: Launch::Ngcd(Box::new(Media {
+            resolved,
+            drive,
+            discs,
+            selected,
+            run_ahead,
+            titles,
+        })),
+        save_enabled: false,
+        bytes: Vec::new(),
+    })
+}
+
+fn state_key(resolved: &Resolved, drive: &NgcdOptions, discs: &[ResidentDisc]) -> String {
+    let mut digest = Sha256::new();
+    let firmware = resolved.firmware.identity();
+    digest.update([resolved.profile.board as u8, resolved.profile.region as u8]);
+    digest.update(firmware.system_sha256);
+    digest.update(firmware.zoom_sha256);
+    for disc in discs {
+        digest.update(disc.fingerprint());
+    }
+    // Keep the existing slots for the Native + Protection On profile.
+    if drive.speed.is_enhanced() || drive.protection.bypass_enabled() {
+        digest.update([drive.speed as u8, drive.protection as u8]);
+    }
+    format!("ngcd-{:x}", digest.finalize())
+}
+
+fn board_status(resolved: &Resolved, drive: &NgcdOptions, mut notes: Vec<String>) -> BoardStatus {
+    let title = model_name(resolved.profile.board);
+    let region = region_name(resolved.profile.region);
+    let strap_override = if resolved.strap_override {
+        " (explicit strap override)"
+    } else {
+        ""
+    };
+    let speed = drive.speed.label(resolved.profile.board);
+    let protection = if drive.protection.bypass_enabled() {
+        "Off"
+    } else {
+        "On"
+    };
+    let bios = resolved.system.revision.map_or("System ROM", revision_name);
+    let configured = top_session::ngcd_default_hypotheses()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let status = format!(
+        "{NAME} · {title} · {region}{strap_override}\n{bios} · SHA-1 {}\nZoom ROM · SHA-1 {}\n{speed} · provisional board timing\nCopy protection {protection}\nConfigured hypotheses: {configured}",
+        resolved.system.sha1, resolved.zoom.sha1
+    );
+    if drive.speed.flow_controlled() {
+        notes.push(format!(
+            "{} Hardcore, Ranked and Verify require Native.",
+            top_session::NGCD_FAST_CD_WARNING
+        ));
+    } else if drive.speed.is_enhanced() {
+        notes.push(format!(
+            "This CD speed is {SPEED_QUALIFICATION_LABEL}. Hardcore, Ranked and Verify require Native."
+        ));
+    }
+    if drive.protection.bypass_enabled() {
+        notes.push(HARDCORE_PROTECTION_NOTICE.into());
+    }
+    if resolved.strap_override {
+        notes
+            .push("The region override makes this profile ineligible for integrity claims.".into());
+    }
+    if matches!(
+        resolved.system.revision,
+        Some(Revision::Universe32 | Revision::Universe33)
+    ) {
+        notes.push("Universe BIOS makes this profile ineligible for integrity claims.".into());
+    }
+    let full = std::iter::once(status)
+        .chain(notes)
+        .collect::<Vec<_>>()
+        .join("\n");
+    BoardStatus {
+        short: format!("{NAME} · {title} · {region}"),
+        full,
+        source: BoardSource::Explicit,
+        sms_profile: None,
+    }
+}
+
+#[test]
+fn fast_cd_speed_inherits_the_global_choice_and_accepts_a_game_override() {
+    let mut config = Config::default();
+    let setting = NGCD_SPEED_OPTION_KEY;
+    let selected = |config: &Config, key| drive_options(config, key, Board::Front, [0; 32]).speed;
+    config.options.insert(setting.into(), "max".into());
+    assert_eq!(selected(&config, "game"), CdSpeed::Max);
+    for speed in CdSpeed::FLOW_CONTROLLED {
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(setting.into(), speed.key().into());
+        assert_eq!(selected(&config, "game"), speed);
+        assert_eq!(selected(&config, "other"), CdSpeed::Max);
+    }
+}

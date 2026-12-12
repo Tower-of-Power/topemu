@@ -1,0 +1,42 @@
+# spec: docs/specs/md/psg.md#noise-channel
+# test: T3 / T6 rate 3 follows tone2 polarity, including a period change
+id t3-noise-rate3-phase
+chip psg
+reset
+run 32
+write 0x9F
+run 8
+write 0xBF
+run 8
+write 0xDF
+run 8
+write 0xC8
+run 8
+write 0x00
+run 8
+write 0xF0
+run 8
+# periodic, rate 3
+write 0xE3
+run 8
+run 6000
+# shorten tone2
+write 0xC3
+run 8
+write 0x00
+run 8
+run 4000
+# lengthen tone2
+write 0xCF
+run 8
+write 0x00
+run 8
+run 8000
+# leave rate 3 for fixed rate 0 while tone2 phase is independent
+write 0xE0
+run 8
+run 8000
+# back to rate 3
+write 0xE3
+run 8
+run 6000

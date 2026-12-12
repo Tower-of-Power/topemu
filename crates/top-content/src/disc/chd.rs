@@ -1,0 +1,1172 @@
+// SPDX-License-Identifier: MPL-2.0
+//! CHD v5 CD admission and hunk streaming, from disc-media.md §1.2–1.4.
+//! No container padding, decoder state or cache policy enters disc identity.
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{Seek, SeekFrom};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use ::chd::map::{CompressionTypeV5, Map, MapEntry};
+use ::chd::{Chd, header::Header};
+use sha2::{Digest, Sha256};
+use top_core::{
+    EvidenceHasher, Frame, FrameSource, IndexEvidence, MainChannelEvidence, MediaFault,
+    SectorEvidence, SectorEvidenceSource, SectorKind, SubcodeEvidence, q_position_index,
+};
+
+use super::super::{
+    Anomalies, BuiltTrack, CANCEL_STRIDE, CANON_SCHEMA, CdToc, DiscError, ErrorKind, File,
+    ImportOptions, Path, PathBuf, Read, ResidentDisc, SECTOR, changed, checked, coding,
+    ensure_running, io_at, manifest,
+};
+use super::{CachedIdentity, StreamOptions, read_identity_cache, write_identity_cache};
+use crate::disc::model::{BuiltDisc, FileRecord, IndexPoint};
+use crate::disc::stream::{DataTrackHasher, DataTrackHashes, FRAME_CACHE_BYTES};
+
+const UNIT: u32 = 2448;
+const MAX_FRAMES: u32 = 450_000;
+// chdman CD hunks are 8 units (19,584 bytes); 1 MiB leaves ample headroom.
+const MAX_HUNK: u32 = (1024 * 1024 / UNIT) * UNIT;
+const CHT2: u32 = u32::from_be_bytes(*b"CHT2");
+const CHTR: u32 = u32::from_be_bytes(*b"CHTR");
+
+#[derive(Clone, Copy)]
+enum Main {
+    Raw,
+    Cooked,
+    Audio,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sub {
+    None,
+    Channels,
+    Packed,
+}
+#[derive(Clone)]
+struct Track {
+    main: Main,
+    sub: Sub,
+    gap_main: Main,
+    gap_sub: Sub,
+}
+
+// Validate allocation-driving fields before the dependency allocates a map or
+// decoder buffer. The map is bounded by the maximum disc length and hunk count.
+fn header(file: &mut File, path: &Path) -> Result<Header, DiscError> {
+    file.seek(SeekFrom::Start(0)).map_err(|e| io_at(path, &e))?;
+    let mut raw = [0; 124];
+    file.read_exact(&mut raw).map_err(|e| io_at(path, &e))?;
+    if &raw[..8] != b"MComprHD"
+        || raw[8..12] != 124u32.to_be_bytes()
+        || raw[12..16] != 5u32.to_be_bytes()
+    {
+        return Err(invalid(
+            path,
+            "invalid header; only CHD v5 (124 bytes) is supported",
+        ));
+    }
+    if raw[104..124] != [0; 20] {
+        return Err(invalid(path, "parent CHD is unsupported"));
+    }
+    let hunk = u32::from_be_bytes(raw[56..60].try_into().expect("hunk size"));
+    let unit = u32::from_be_bytes(raw[60..64].try_into().expect("unit size"));
+    let logical = u64::from_be_bytes(raw[32..40].try_into().expect("logical size"));
+    if unit != UNIT
+        || hunk == 0
+        || hunk > MAX_HUNK
+        || !hunk.is_multiple_of(UNIT)
+        || logical == 0
+        || !logical.is_multiple_of(u64::from(UNIT))
+        || logical > u64::from(MAX_FRAMES + 99 * 3) * u64::from(UNIT)
+    {
+        return Err(invalid(
+            path,
+            "invalid CD unit, hunk or logical size (hunk must be at most 1 MiB)",
+        ));
+    }
+    file.seek(SeekFrom::Start(0)).map_err(|e| io_at(path, &e))?;
+    let h = Header::try_read_header(file).map_err(|e| invalid(path, e))?;
+    let Header::V5Header(v5) = &h else {
+        unreachable!("v5 prefix checked");
+    };
+    for codec in v5.compression {
+        if ![
+            0,
+            u32::from_be_bytes(*b"cdlz"),
+            u32::from_be_bytes(*b"cdzl"),
+            u32::from_be_bytes(*b"cdfl"),
+        ]
+        .contains(&codec)
+        {
+            return Err(invalid(
+                path,
+                "unsupported CHD codec (expected cdlz/cdzl/cdfl)",
+            ));
+        }
+    }
+    let len = file.metadata().map_err(|e| io_at(path, &e))?.len();
+    if v5.map_offset < 124 || v5.map_offset >= len || v5.meta_offset < 124 || v5.meta_offset >= len
+    {
+        return Err(invalid(path, "map or metadata offset outside CHD"));
+    }
+    // Bound the map before the dependency allocates it from untrusted lengths.
+    let available = len - v5.map_offset;
+    let map_len = map_bytes(file, path, &h, available)?;
+    if map_len > available {
+        return Err(invalid(path, "map length exceeds the CHD file"));
+    }
+    Ok(h)
+}
+
+// Total on-disk map length (including the compressed-map header). Compressed
+// map data is bounded by its file room and by a generous per-hunk ceiling.
+fn map_bytes(file: &mut File, path: &Path, h: &Header, available: u64) -> Result<u64, DiscError> {
+    let hunks = u64::from(h.hunk_count());
+    if !h.is_compressed() {
+        return Ok(hunks * 4);
+    }
+    if available < 16 {
+        return Err(invalid(path, "compressed map header outside CHD"));
+    }
+    file.seek(SeekFrom::Start(map_offset(h)))
+        .map_err(|e| io_at(path, &e))?;
+    let mut raw = [0; 16];
+    file.read_exact(&mut raw).map_err(|e| io_at(path, &e))?;
+    let length = u64::from(u32::from_be_bytes(raw[..4].try_into().expect("map length")));
+    if length > available - 16 || length > 4096 + hunks * 24 {
+        return Err(invalid(path, "compressed map length exceeds the CHD file"));
+    }
+    Ok(16 + length)
+}
+
+fn map_offset(h: &Header) -> u64 {
+    match h {
+        Header::V5Header(v5) => v5.map_offset,
+        _ => 0,
+    }
+}
+// SHA-256 over raw metadata entries and raw map bytes. The v5 header SHA-1 is
+// never verified by the reader, and uncompressed maps carry no CRC, so the
+// identity cache binds these bytes directly (disc-media.md §2.5).
+fn structure(file: &mut File, path: &Path, h: &Header) -> Result<[u8; 32], DiscError> {
+    let (_, meta) = metadata(file, path, h)?;
+    let at = map_offset(h);
+    let len = file.metadata().map_err(|e| io_at(path, &e))?.len();
+    let map_len = map_bytes(file, path, h, len.saturating_sub(at))?;
+    let mut map = vec![0; usize::try_from(map_len).expect("bounded map")];
+    file.seek(SeekFrom::Start(at))
+        .map_err(|e| io_at(path, &e))?;
+    file.read_exact(&mut map).map_err(|e| io_at(path, &e))?;
+    let mut hash = Sha256::new();
+    hash.update(b"metadata\0");
+    hash.update((meta.len() as u64).to_le_bytes());
+    hash.update(&meta);
+    hash.update(b"map\0");
+    hash.update(map_len.to_le_bytes());
+    hash.update(&map);
+    Ok(hash.finalize().into())
+}
+
+// Every map entry is checked before any hunk is read. The dependency recurses
+// on self references without a cycle check and slices compressed input by
+// untrusted lengths, so the map is refused at admission rather than trusted.
+#[derive(Clone, Copy, Debug)]
+enum Entry {
+    Codec { slot: u8, offset: u64, length: u32 },
+    Stored { offset: u64 },
+    Zero,
+    Copy { hunk: u64 },
+    Parent,
+    Other(u8),
+}
+fn entries(map: &Map) -> Vec<Entry> {
+    map.iter()
+        .map(|entry| match entry {
+            MapEntry::V5Compressed(e) => match e.hunk_type() {
+                Ok(
+                    t @ (CompressionTypeV5::CompressionType0
+                    | CompressionTypeV5::CompressionType1
+                    | CompressionTypeV5::CompressionType2
+                    | CompressionTypeV5::CompressionType3),
+                ) => Entry::Codec {
+                    slot: t as u8,
+                    offset: e.block_offset(),
+                    length: e.block_size(),
+                },
+                Ok(CompressionTypeV5::CompressionNone) => Entry::Stored {
+                    offset: e.block_offset(),
+                },
+                Ok(CompressionTypeV5::CompressionSelf) => Entry::Copy {
+                    hunk: e.block_offset(),
+                },
+                Ok(CompressionTypeV5::CompressionParent) => Entry::Parent,
+                Ok(other) => Entry::Other(other as u8),
+                Err(_) => Entry::Other(u8::MAX),
+            },
+            MapEntry::V5Uncompressed(e) if e.block_offset() == 0 => Entry::Zero,
+            MapEntry::V5Uncompressed(e) => Entry::Stored {
+                offset: e.block_offset(),
+            },
+            MapEntry::LegacyEntry(_) => Entry::Other(u8::MAX),
+        })
+        .collect()
+}
+fn validate_map(entries: &[Entry], hunk: u32, codecs: [u32; 4], size: u64) -> Result<(), String> {
+    let frames = hunk / UNIT;
+    let header = frames.div_ceil(8) + if hunk < 65536 { 2 } else { 3 };
+    for (i, entry) in entries.iter().enumerate() {
+        let bad = |why: &str| Err(format!("map entry {i}: {why}"));
+        match *entry {
+            Entry::Codec {
+                slot,
+                offset,
+                length,
+            } => {
+                if codecs[usize::from(slot)] == 0 {
+                    return bad("codec slot is empty");
+                }
+                if length <= header || length > hunk + header {
+                    return bad("compressed length outside the CD codec bounds");
+                }
+                if offset < 124 || offset.saturating_add(u64::from(length)) > size {
+                    return bad("compressed hunk outside CHD");
+                }
+            }
+            Entry::Stored { offset } => {
+                if offset < 124 || offset.saturating_add(u64::from(hunk)) > size {
+                    return bad("uncompressed hunk outside CHD");
+                }
+            }
+            Entry::Zero => {}
+            Entry::Copy { hunk: target } => {
+                let target = usize::try_from(target).unwrap_or(usize::MAX);
+                if target >= i
+                    || !matches!(entries[target], Entry::Codec { .. } | Entry::Stored { .. })
+                {
+                    return bad("self reference must name an earlier stored hunk");
+                }
+            }
+            Entry::Parent => return bad("parent hunk reference is unsupported"),
+            Entry::Other(kind) => return bad(&format!("unsupported hunk type {kind}")),
+        }
+    }
+    Ok(())
+}
+// Uncompressed data, read directly from the file, must fill the hunk.
+fn plain(entries: &[Entry], block: u32) -> bool {
+    match entries.get(block as usize) {
+        Some(Entry::Stored { .. }) => true,
+        Some(Entry::Copy { hunk }) => {
+            matches!(
+                entries.get(usize::try_from(*hunk).unwrap_or(usize::MAX)),
+                Some(Entry::Stored { .. })
+            )
+        }
+        _ => false,
+    }
+}
+fn open_chd(
+    path: &Path,
+    size: u64,
+    header_sha1: [u8; 20],
+    shape: [u8; 32],
+) -> Result<(Chd<File>, Vec<Entry>), DiscError> {
+    let mut file = File::open(path).map_err(|e| io_at(path, &e))?;
+    let h = header(&mut file, path)?;
+    if h.sha1() != Some(header_sha1)
+        || file.metadata().map_err(|e| io_at(path, &e))?.len() != size
+        || structure(&mut file, path, &h)? != shape
+    {
+        return Err(changed(path, "CHD identity changed since admission"));
+    }
+    decode_map(file, path, &h, size)
+}
+
+fn decode_map(
+    file: File,
+    path: &Path,
+    h: &Header,
+    size: u64,
+) -> Result<(Chd<File>, Vec<Entry>), DiscError> {
+    let Header::V5Header(v5) = h else {
+        unreachable!("v5 checked");
+    };
+    let codecs = v5.compression;
+    let chd = Chd::open(file, None).map_err(|e| invalid(path, format!("open map: {e}")))?;
+    let list = entries(chd.map());
+    if list.len() != h.hunk_count() as usize {
+        return Err(invalid(path, "map entry count differs from hunk count"));
+    }
+    validate_map(&list, h.hunk_size(), codecs, size).map_err(|e| invalid(path, e))?;
+    Ok((chd, list))
+}
+
+// Read metadata with bounds before allocating values. Do not rely on an
+// unbounded linked-list iterator for untrusted metadata lengths or cycles.
+type Metadata = (Vec<(u32, String)>, Vec<u8>);
+fn metadata(file: &mut File, path: &Path, h: &Header) -> Result<Metadata, DiscError> {
+    let mut at = h.meta_offset().unwrap_or(0);
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::new();
+    let mut bytes = Vec::new();
+    let mut format = None;
+    while at != 0 {
+        if seen.len() >= 256 || !seen.insert(at) {
+            return Err(invalid(path, "too many metadata entries or metadata cycle"));
+        }
+        file.seek(SeekFrom::Start(at))
+            .map_err(|e| io_at(path, &e))?;
+        let mut raw = [0; 16];
+        file.read_exact(&mut raw).map_err(|e| io_at(path, &e))?;
+        bytes.extend_from_slice(&raw);
+        let tag = u32::from_be_bytes(raw[..4].try_into().expect("tag"));
+        let length = u32::from_be_bytes([0, raw[5], raw[6], raw[7]]);
+        at = u64::from_be_bytes(raw[8..].try_into().expect("metadata offset"));
+        if tag != CHT2 && tag != CHTR {
+            continue;
+        }
+        if entries.len() >= 99 || length > 1024 || format.is_some_and(|first| first != tag) {
+            return Err(invalid(
+                path,
+                "too many tracks, oversized or mixed CHTR/CHT2 metadata",
+            ));
+        }
+        format = Some(tag);
+        let mut value = vec![0; length as usize];
+        file.read_exact(&mut value).map_err(|e| io_at(path, &e))?;
+        bytes.extend_from_slice(&value);
+        let text = std::str::from_utf8(&value)
+            .map_err(|e| invalid(path, e))?
+            .trim_end_matches('\0');
+        entries.push((tag, text.to_owned()));
+    }
+    Ok((entries, bytes))
+}
+
+fn layout(file: &mut File, path: &Path, h: &Header) -> Result<(BuiltDisc, Vec<Track>), DiscError> {
+    let mut built = BuiltDisc {
+        tracks: Vec::new(),
+        lead_out: 0,
+    };
+    let mut tracks = Vec::new();
+    let mut stored = 0;
+    for (tag, text) in metadata(file, path, h)?.0 {
+        let fields = fields(path, &text)?;
+        let number = count(path, &fields, "TRACK")?;
+        if number != u32::try_from(tracks.len()).expect("bounded tracks") + 1 {
+            return Err(invalid(
+                path,
+                "missing, duplicate or out-of-order CHD track",
+            ));
+        }
+        let main = main_type(path, field(path, &fields, "TYPE")?)?;
+        let sub = sub_type(path, field(path, &fields, "SUBTYPE")?)?;
+        let frames = count(path, &fields, "FRAMES")?;
+        let (gap, gap_main, gap_sub, stored_gap, postgap) = if tag == CHT2 {
+            let gap = count(path, &fields, "PREGAP")?;
+            let pgtype = field(path, &fields, "PGTYPE")?;
+            // "V" marks a pregap stored in the CHD. A virtual gap is
+            // synthesized from the track type, so its PGTYPE is unused.
+            let stored_gap = pgtype.starts_with('V');
+            (
+                gap,
+                match pgtype.strip_prefix('V') {
+                    Some(kind) => main_type(path, kind)?,
+                    None => main,
+                },
+                sub_type(path, field(path, &fields, "PGSUB")?)?,
+                stored_gap,
+                count(path, &fields, "POSTGAP")?,
+            )
+        } else {
+            (0, main, sub, false, 0)
+        };
+        let stored_gap = if stored_gap { gap } else { 0 };
+        let pregap = if number == 1 {
+            if stored_gap != 0 || ![0, 150].contains(&gap) {
+                return Err(invalid(
+                    path,
+                    "track 01 requires an absent or 150-frame virtual pregap",
+                ));
+            }
+            150
+        } else if stored_gap == 0 {
+            gap
+        } else {
+            0
+        };
+        if frames <= stored_gap || frames > MAX_FRAMES || gap > MAX_FRAMES || postgap > MAX_FRAMES {
+            return Err(invalid(path, "empty program or oversized track/gap"));
+        }
+        let start = built.lead_out;
+        let index_one = checked(checked(start, pregap)?, stored_gap)?;
+        let program = frames - stored_gap;
+        built.lead_out = checked(checked(index_one, program)?, postgap)?;
+        if built.lead_out >= MAX_FRAMES {
+            return Err(invalid(path, "lead-out exceeds CD timeline bound"));
+        }
+        let mut indices = Vec::new();
+        if pregap != 0 || stored_gap != 0 {
+            indices.push(IndexPoint {
+                number: 0,
+                absolute: start,
+            });
+        }
+        indices.push(IndexPoint {
+            number: 1,
+            absolute: index_one,
+        });
+        let data = !matches!(main, Main::Audio);
+        built.tracks.push(BuiltTrack {
+            number: u8::try_from(number).expect("bounded track"),
+            control: if data { 4 } else { 0 },
+            data,
+            start,
+            index_one,
+            indices,
+            pregap,
+            stored_gap,
+            program,
+            postgap,
+            file_index: 0,
+            stored_frame: stored,
+        });
+        tracks.push(Track {
+            main,
+            sub,
+            gap_main,
+            gap_sub,
+        });
+        stored = checked(stored, frames.div_ceil(4) * 4)?;
+    }
+    if tracks.is_empty() || u64::from(stored) * u64::from(UNIT) != h.logical_bytes() {
+        return Err(invalid(
+            path,
+            "logical size does not match padded CD track frames",
+        ));
+    }
+    Ok((built, tracks))
+}
+
+fn fields<'a>(path: &Path, text: &'a str) -> Result<BTreeMap<&'a str, &'a str>, DiscError> {
+    let mut out = BTreeMap::new();
+    for token in text.split_ascii_whitespace() {
+        let (name, value) = token
+            .split_once(':')
+            .ok_or_else(|| invalid(path, "malformed track metadata"))?;
+        if out.insert(name, value).is_some() {
+            return Err(invalid(path, "duplicate track metadata field"));
+        }
+    }
+    Ok(out)
+}
+fn field<'a>(
+    path: &Path,
+    fields: &BTreeMap<&str, &'a str>,
+    name: &str,
+) -> Result<&'a str, DiscError> {
+    fields
+        .get(name)
+        .copied()
+        .ok_or_else(|| invalid(path, format!("missing {name} field")))
+}
+fn count(path: &Path, fields: &BTreeMap<&str, &str>, name: &str) -> Result<u32, DiscError> {
+    field(path, fields, name)?
+        .parse::<u32>()
+        .map_err(|_| invalid(path, format!("negative or invalid {name} count")))
+}
+fn main_type(path: &Path, value: &str) -> Result<Main, DiscError> {
+    match value {
+        "MODE1_RAW" => Ok(Main::Raw),
+        "MODE1" => Ok(Main::Cooked),
+        "AUDIO" => Ok(Main::Audio),
+        _ => Err(invalid(
+            path,
+            format!("unsupported CHD track type {value}; Mode 2 is not supported"),
+        )),
+    }
+}
+fn sub_type(path: &Path, value: &str) -> Result<Sub, DiscError> {
+    match value {
+        "NONE" => Ok(Sub::None),
+        "RW" => Ok(Sub::Channels),
+        "RW_RAW" => Ok(Sub::Packed),
+        _ => Err(invalid(path, format!("unsupported CHD subcode {value}"))),
+    }
+}
+fn invalid(path: &Path, reason: impl std::fmt::Display) -> DiscError {
+    DiscError::new(
+        ErrorKind::UnsupportedFormat,
+        format!("{}: CHD: {reason}", path.display()),
+    )
+}
+
+struct Decoder {
+    chd: Chd<File>,
+    entries: Vec<Entry>,
+    compressed: Vec<u8>,
+}
+#[derive(Default)]
+struct Hunks {
+    decoder: Option<Decoder>,
+    blocks: BTreeMap<u32, Arc<Vec<u8>>>,
+    lru: VecDeque<u32>,
+    bytes: usize,
+}
+struct Source {
+    path: PathBuf,
+    size: u64,
+    header_sha1: [u8; 20],
+    shape: [u8; 32],
+    hunk_bytes: u32,
+    built: BuiltDisc,
+    tracks: Vec<Track>,
+    cache: Mutex<Hunks>,
+    fingerprint: [u8; 32],
+    digest: [u8; 32],
+    evidence_digest: [u8; 32],
+    data_track: DataTrackHashes,
+}
+impl Source {
+    fn fault(&self, frame: u32, reason: impl std::fmt::Display) -> MediaFault {
+        MediaFault {
+            frame,
+            container: "CHD".into(),
+            path: self.path.display().to_string(),
+            code: 1,
+            reason: reason.to_string(),
+        }
+    }
+    // A panic while holding the lock (outside the decode backstop) must not
+    // poison every later read; recover with an empty cache and no decoder.
+    fn lock(&self) -> MutexGuard<'_, Hunks> {
+        self.cache.lock().unwrap_or_else(|poisoned| {
+            let mut cache = poisoned.into_inner();
+            *cache = Hunks::default();
+            self.cache.clear_poison();
+            cache
+        })
+    }
+    fn hunk(&self, frame: u32, unit: u32) -> Result<Arc<Vec<u8>>, MediaFault> {
+        let block = unit / (self.hunk_bytes / UNIT);
+        let mut cache = self.lock();
+        if let Some(bytes) = cache.blocks.get(&block).cloned() {
+            if cache.lru.back() != Some(&block) {
+                cache.lru.retain(|&key| key != block);
+                cache.lru.push_back(block);
+            }
+            return Ok(bytes);
+        }
+        let result = (|| {
+            if cache.decoder.is_none() {
+                let (chd, entries) = open_chd(&self.path, self.size, self.header_sha1, self.shape)
+                    .map_err(|e| self.fault(frame, e.detail()))?;
+                cache.decoder = Some(Decoder {
+                    chd,
+                    entries,
+                    compressed: Vec::new(),
+                });
+            }
+            let decoder = cache.decoder.as_mut().expect("opened CHD");
+            let mut bytes = vec![0; self.hunk_bytes as usize];
+            // Backstop: a decoder panic on malformed input is a media fault.
+            let read = catch_unwind(AssertUnwindSafe(|| {
+                decoder
+                    .chd
+                    .hunk(block)
+                    .and_then(|mut h| h.read_hunk_in(&mut decoder.compressed, &mut bytes))
+            }))
+            .map_err(|_| self.fault(frame, format!("hunk {block}: decoder panicked")))?
+            .map_err(|e| self.fault(frame, format!("hunk {block}: {e}")))?;
+            if plain(&decoder.entries, block) && read != bytes.len() {
+                return Err(self.fault(
+                    frame,
+                    format!("hunk {block}: short read ({read} of {} bytes)", bytes.len()),
+                ));
+            }
+            Ok(Arc::new(bytes))
+        })();
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                cache.decoder = None;
+                return Err(error);
+            }
+        };
+        while cache.bytes + bytes.len() > FRAME_CACHE_BYTES {
+            let oldest = cache.lru.pop_front().expect("bounded cache");
+            cache.bytes -= cache.blocks.remove(&oldest).expect("LRU key").len();
+        }
+        cache.bytes += bytes.len();
+        cache.lru.push_back(block);
+        cache.blocks.insert(block, bytes.clone());
+        Ok(bytes)
+    }
+    fn stored_subcode(&self, frame: u32, unit: u32, sub: Sub) -> Result<[u8; 96], MediaFault> {
+        let bytes = self.hunk(frame, unit)?;
+        let at = (unit % (self.hunk_bytes / UNIT) * UNIT) as usize + SECTOR;
+        Ok(pack_sub(&bytes[at..at + 96], sub))
+    }
+    fn frame(&self, frame: u32) -> Result<Frame, MediaFault> {
+        self.frame_with_evidence(frame).map(|(frame, _)| frame)
+    }
+    fn evidence_only(&self, frame: u32) -> Result<SectorEvidence, MediaFault> {
+        let index = self
+            .built
+            .tracks
+            .partition_point(|t| t.start <= frame)
+            .wrapping_sub(1);
+        let t = self
+            .built
+            .tracks
+            .get(index)
+            .filter(|_| frame < self.built.lead_out)
+            .ok_or_else(|| self.fault(frame, "frame outside timeline"))?;
+        let format = &self.tracks[index];
+        let stored = frame >= t.start + t.pregap && frame < t.index_one + t.program;
+        let in_gap = frame < t.index_one;
+        let main = if in_gap { format.gap_main } else { format.main };
+        let sub = if in_gap { format.gap_sub } else { format.sub };
+        let main_ev = if !stored {
+            MainChannelEvidence::VirtualGap
+        } else if matches!(main, Main::Cooked) {
+            MainChannelEvidence::ReconstructedCooked
+        } else {
+            MainChannelEvidence::SuppliedRaw
+        };
+        let sub_ev = if stored && sub != Sub::None {
+            let unit = t.stored_frame + frame - t.start - t.pregap;
+            let raw_sub = self.stored_subcode(frame, unit, sub)?;
+            let q = q_channel(&raw_sub);
+            if q_valid(&raw_sub) {
+                SubcodeEvidence::SuppliedValidQ(q)
+            } else {
+                SubcodeEvidence::SuppliedInvalidQ(q)
+            }
+        } else {
+            SubcodeEvidence::Synthesized
+        };
+        let idx_ev = index_evidence(t, frame, stored, sub_ev);
+        Ok(SectorEvidence {
+            main: main_ev,
+            subcode: sub_ev,
+            index: idx_ev,
+        })
+    }
+    fn frame_with_evidence(&self, frame: u32) -> Result<(Frame, SectorEvidence), MediaFault> {
+        let index = self
+            .built
+            .tracks
+            .partition_point(|t| t.start <= frame)
+            .wrapping_sub(1);
+        let t = self
+            .built
+            .tracks
+            .get(index)
+            .filter(|_| frame < self.built.lead_out)
+            .ok_or_else(|| self.fault(frame, "frame outside timeline"))?;
+        let format = &self.tracks[index];
+        let stored = frame >= t.start + t.pregap && frame < t.index_one + t.program;
+        let in_gap = frame < t.index_one;
+        let main = if in_gap { format.gap_main } else { format.main };
+        let sub = if in_gap { format.gap_sub } else { format.sub };
+        // A stored pregap is labelled by its PGTYPE; a virtual one by its track.
+        let audio = if stored {
+            matches!(main, Main::Audio)
+        } else {
+            !t.data
+        };
+        let main_ev = if !stored {
+            MainChannelEvidence::VirtualGap
+        } else if matches!(main, Main::Cooked) {
+            MainChannelEvidence::ReconstructedCooked
+        } else {
+            MainChannelEvidence::SuppliedRaw
+        };
+        let mut sub_ev = SubcodeEvidence::Synthesized;
+        let mut raw = [0; SECTOR];
+        let mut subcode =
+            coding::subcode(&self.built.tracks, frame).map_err(|e| self.fault(frame, e))?;
+        if stored {
+            let unit = t.stored_frame + frame - t.start - t.pregap;
+            let bytes = self.hunk(frame, unit)?;
+            let at = (unit % (self.hunk_bytes / UNIT) * UNIT) as usize;
+            match main {
+                Main::Raw => raw.copy_from_slice(&bytes[at..at + SECTOR]),
+                Main::Cooked => {
+                    raw = coding::cook_mode1(&bytes[at..at + 2048], frame)
+                        .map_err(|e| self.fault(frame, e))?;
+                }
+                Main::Audio => {
+                    raw.copy_from_slice(&bytes[at..at + SECTOR]);
+                    for pair in raw.as_chunks_mut::<2>().0 {
+                        pair.swap(0, 1);
+                    }
+                }
+            }
+            if sub != Sub::None {
+                let packed = pack_sub(&bytes[at + SECTOR..at + UNIT as usize], sub);
+                let q = q_channel(&packed);
+                sub_ev = if q_valid(&packed) {
+                    SubcodeEvidence::SuppliedValidQ(q)
+                } else {
+                    SubcodeEvidence::SuppliedInvalidQ(q)
+                };
+                subcode = merge_sub(&subcode, &packed);
+            }
+        } else if t.data {
+            raw = coding::virtual_data(frame).map_err(|e| self.fault(frame, e))?;
+        }
+        let evidence = SectorEvidence {
+            main: main_ev,
+            subcode: sub_ev,
+            index: index_evidence(t, frame, stored, sub_ev),
+        };
+        Ok((
+            Frame {
+                raw,
+                subcode,
+                kind: if audio {
+                    SectorKind::Audio
+                } else {
+                    SectorKind::Mode1
+                },
+            },
+            evidence,
+        ))
+    }
+}
+fn index_evidence(
+    track: &BuiltTrack,
+    frame: u32,
+    stored: bool,
+    subcode: SubcodeEvidence,
+) -> IndexEvidence {
+    if let SubcodeEvidence::SuppliedValidQ(q) = subcode
+        && let Some(idx) = q_position_index(&q)
+    {
+        return IndexEvidence::SuppliedValidQ(idx);
+    }
+    if !stored {
+        return IndexEvidence::Synthesized(u8::from(frame >= track.index_one));
+    }
+    let number = track
+        .indices
+        .iter()
+        .rfind(|point| point.absolute <= frame)
+        .map_or(u8::from(frame >= track.index_one), |point| point.number);
+    IndexEvidence::AuthoredLayout(number)
+}
+fn pack_sub(bytes: &[u8], sub: Sub) -> [u8; 96] {
+    let mut packed = [0; 96];
+    if sub == Sub::Channels {
+        for (symbol, out) in packed.iter_mut().enumerate() {
+            for channel in 0..8 {
+                *out |=
+                    ((bytes[channel * 12 + symbol / 8] >> (7 - symbol % 8)) & 1) << (7 - channel);
+            }
+        }
+    } else {
+        packed.copy_from_slice(bytes);
+    }
+    packed
+}
+// Q channel of a packed subcode block (bit 6 of each symbol), 12 bytes.
+fn q_channel(packed: &[u8; 96]) -> [u8; 12] {
+    let mut q = [0; 12];
+    for (i, symbol) in packed.iter().enumerate() {
+        q[i / 8] |= ((symbol >> 6) & 1) << (7 - i % 8);
+    }
+    q
+}
+fn q_valid(packed: &[u8; 96]) -> bool {
+    let q = q_channel(packed);
+    coding::crc16(&q[..10]) == u16::from_be_bytes([q[10], q[11]])
+}
+// U-0571: the stored P/Q replace the synthesized ones only when the stored Q
+// passes its CRC; R–W always come from the file.
+fn merge_sub(synthesized: &[u8; 96], stored: &[u8; 96]) -> [u8; 96] {
+    if q_valid(stored) {
+        return *stored;
+    }
+    let mut out = *synthesized;
+    for (byte, file) in out.iter_mut().zip(stored) {
+        *byte = (*byte & 0xc0) | (file & 0x3f);
+    }
+    out
+}
+impl FrameSource for Source {
+    fn identity(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+    fn media_digest(&self) -> [u8; 32] {
+        self.digest
+    }
+    fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
+        *out = self.frame(frame)?;
+        Ok(())
+    }
+}
+impl SectorEvidenceSource for Source {
+    fn evidence_digest(&self) -> [u8; 32] {
+        self.evidence_digest
+    }
+    fn data_track_user_sha256(&self) -> Option<[u8; 32]> {
+        self.data_track.user_sha256
+    }
+
+    fn data_track_raw_sha1(&self) -> Option<[u8; 20]> {
+        self.data_track.raw_sha1
+    }
+    fn sector_evidence(&self, frame: u32) -> Result<SectorEvidence, MediaFault> {
+        self.evidence_only(frame)
+    }
+}
+
+fn read_controls(source: &mut Source) -> Result<(), DiscError> {
+    let path = &source.path;
+    // Position Q carries CONTROL when the container retained subcode.
+    for i in 0..source.tracks.len() {
+        if source.tracks[i].sub == Sub::None {
+            continue;
+        }
+        let track = &source.built.tracks[i];
+        let sub = source
+            .stored_subcode(
+                track.index_one,
+                track.stored_frame + track.stored_gap,
+                source.tracks[i].sub,
+            )
+            .map_err(|e| invalid(path, e.reason))?;
+        let q = q_channel(&sub)[0];
+        if q_valid(&sub) && q & 15 == 1 {
+            let control = q >> 4;
+            if (control & 4 != 0) != track.data {
+                return Err(invalid(path, "Q CONTROL disagrees with track type"));
+            }
+            source.built.tracks[i].control = control;
+        }
+    }
+    Ok(())
+}
+
+type HashedSource = (
+    [u8; 32],
+    [u8; 32],
+    [u8; 32],
+    DataTrackHashes,
+    Vec<[u8; 32]>,
+    Anomalies,
+);
+
+fn hash_source(
+    source: &Source,
+    file: &mut File,
+    options: &ImportOptions<'_>,
+) -> Result<HashedSource, DiscError> {
+    let path = &source.path;
+    let mut canonical = coding::fingerprint_prefix(&source.built.tracks, source.built.lead_out)?;
+    let mut media = Sha256::new();
+    let mut evidence = EvidenceHasher::new(source.built.lead_out);
+    let data_track = source
+        .built
+        .tracks
+        .first()
+        .filter(|t| t.data)
+        .map(|t| (t.index_one, t.index_one + t.program));
+    let mut data_hashes = data_track.map(|_| DataTrackHasher::new());
+    let mut anomalies = Anomalies::default();
+    for absolute in 0..source.built.lead_out {
+        if absolute % CANCEL_STRIDE == 0 {
+            ensure_running(options)?;
+            options.report(absolute, source.built.lead_out);
+        }
+        let (frame, sector_evidence) = source.frame_with_evidence(absolute).map_err(|e| {
+            DiscError::new(
+                ErrorKind::DecodeCorrupt,
+                format!("{} frame {}: {}", path.display(), e.frame, e.reason),
+            )
+        })?;
+        canonical.update([u8::from(frame.kind == SectorKind::Mode1)]);
+        canonical.update(frame.raw);
+        canonical.update(frame.subcode);
+        media.update(frame.raw);
+        media.update(frame.subcode);
+        evidence.push(sector_evidence);
+        if let (Some((start, end)), Some(hasher)) = (data_track, data_hashes.as_mut())
+            && absolute >= start
+            && absolute < end
+        {
+            hasher.push(&frame.raw, sector_evidence.main);
+        }
+        if frame.kind == SectorKind::Mode1
+            && let Some(note) = coding::header_anomaly(&frame.raw, absolute)?
+        {
+            anomalies.push(note);
+        }
+    }
+    options.report(source.built.lead_out, source.built.lead_out);
+    file.seek(SeekFrom::Start(0)).map_err(|e| io_at(path, &e))?;
+    let mut container = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        ensure_running(options)?;
+        let count = file.read(&mut buffer).map_err(|e| io_at(path, &e))?;
+        if count == 0 {
+            break;
+        }
+        container.update(&buffer[..count]);
+    }
+    Ok((
+        canonical.finalize().into(),
+        media.finalize().into(),
+        evidence.finish(),
+        data_hashes.map_or_else(DataTrackHashes::default, DataTrackHasher::finish),
+        vec![container.finalize().into()],
+        anomalies,
+    ))
+}
+
+fn chd_manifest(
+    source: &Source,
+    hashes: &[[u8; 32]],
+    anomalies: &Anomalies,
+    h: &Header,
+) -> crate::disc::DiscManifest {
+    let path = &source.path;
+    let mut manifest = manifest(&source.built, &[], Vec::new(), anomalies);
+    manifest.provenance.decoder = "chd 0.4.0";
+    manifest.provenance.math =
+        "lossless integer CD decoding; PCM sample byte swap only; no resampling";
+    manifest.provenance.decoder_features =
+        "std,want_subcode,want_raw_data_sector,verify_block_crc; default-features=false";
+    manifest.provenance.decoder_options = "CD v5; parent/Mode 2 refused; hunk CRC verified";
+    manifest.provenance.subcode_policy = if source
+        .tracks
+        .iter()
+        .all(|t| t.sub == Sub::None && t.gap_sub == Sub::None)
+    {
+        "pq-position-v1"
+    } else {
+        "CHD RW/RW_RAW R-W; stored P/Q only on a valid Q CRC, else pq-position-v1 (U-0571); virtual gaps=pq-position-v1"
+    };
+    manifest.provenance.source_status = if h.is_compressed() {
+        "Streaming CHD: header SHA-1 checked at open; hunk CRC verified on demand; 32 MiB LRU; synchronous I/O."
+    } else {
+        "Streaming CHD: header SHA-1 checked at open; uncompressed v5 map has no per-hunk CRC; 32 MiB LRU; synchronous I/O."
+    };
+    manifest.provenance.files.push(FileRecord {
+        cue_path: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        declared: "CHD".into(),
+        probed: "CHD v5 CD".into(),
+        sha256: hashes[0],
+        frames: u32::try_from(h.unit_count()).expect("bounded units"),
+        sample_pairs: 0,
+        channels: 0,
+        rate: 0,
+        audio: None,
+    });
+    manifest
+}
+
+// Identity-cache key (disc-media.md §2.5): size, header SHA-1, raw metadata
+// and map bytes, and the parsed layout including Q-derived CONTROL.
+fn identity_key(source: &Source) -> [u8; 32] {
+    let mut key = Sha256::new();
+    key.update(b"TOP-CHD-IDENTITY-v3\0");
+    key.update(CANON_SCHEMA);
+    key.update(source.size.to_le_bytes());
+    key.update(source.header_sha1);
+    key.update(source.shape);
+    key.update(source.hunk_bytes.to_le_bytes());
+    key.update(source.built.lead_out.to_le_bytes());
+    for (t, f) in source.built.tracks.iter().zip(&source.tracks) {
+        key.update([t.number, t.control, u8::from(t.data)]);
+        for value in [
+            t.start,
+            t.index_one,
+            t.pregap,
+            t.stored_gap,
+            t.program,
+            t.postgap,
+            t.stored_frame,
+        ] {
+            key.update(value.to_le_bytes());
+        }
+        key.update((t.indices.len() as u64).to_le_bytes());
+        for index in &t.indices {
+            key.update([index.number]);
+            key.update(index.absolute.to_le_bytes());
+        }
+        let main = |m: Main| m as u8;
+        let sub = |s: Sub| s as u8;
+        key.update([main(f.main), sub(f.sub), main(f.gap_main), sub(f.gap_sub)]);
+    }
+    key.finalize().into()
+}
+
+pub(super) fn probe(
+    path: &Path,
+    options: &ImportOptions<'_>,
+) -> Result<crate::DiscEvidence, DiscError> {
+    use crate::disc::family;
+
+    let mut file = File::open(path).map_err(|e| io_at(path, &e))?;
+    let h = header(&mut file, path)?;
+    let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
+    let (built, tracks) = layout(&mut file, path, &h)?;
+    let first = &built.tracks[0];
+    family::check_layout(built.tracks.iter().skip(1).any(|track| track.data))?;
+    if !first.data {
+        return Ok(family::no_data(crate::DiscIdentification::AudioOnly));
+    }
+    let (start, blocks) = (first.index_one, first.program);
+    let (chd, entries) = decode_map(file, path, &h, size)?;
+    // The probe owns this validated decoder. It has no launch identity and a
+    // read failure aborts the probe before there can be another hunk request.
+    let source = Source {
+        path: path.to_owned(),
+        size,
+        header_sha1: h.sha1().expect("v5 SHA-1"),
+        shape: [0; 32],
+        hunk_bytes: h.hunk_size(),
+        built,
+        tracks,
+        cache: Mutex::new(Hunks {
+            decoder: Some(Decoder {
+                chd,
+                entries,
+                compressed: Vec::new(),
+            }),
+            ..Hunks::default()
+        }),
+        fingerprint: [0; 32],
+        digest: [0; 32],
+        evidence_digest: [0; 32],
+        data_track: DataTrackHashes::default(),
+    };
+    family::identify_blocks(blocks, |lba| {
+        ensure_running(options)?;
+        let at = start + lba;
+        let frame = source
+            .frame(at)
+            .map_err(|error| family::read_error(&error))?;
+        family::mode1_payload(at, &frame)
+    })
+}
+
+pub(super) fn import(
+    path: &Path,
+    options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
+) -> Result<ResidentDisc, DiscError> {
+    let mut file = File::open(path).map_err(|e| io_at(path, &e))?;
+    let h = header(&mut file, path)?;
+    let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
+    let (built, tracks) = layout(&mut file, path, &h)?;
+    let header_sha1 = h.sha1().expect("v5 SHA-1");
+    let shape = structure(&mut file, path, &h)?;
+    // Refuse a malformed map at admission, even on an identity-cache hit.
+    drop(open_chd(path, size, header_sha1, shape)?);
+    let mut source = Source {
+        path: path.to_owned(),
+        size,
+        header_sha1,
+        shape,
+        hunk_bytes: h.hunk_size(),
+        built,
+        tracks,
+        cache: Mutex::new(Hunks::default()),
+        fingerprint: [0; 32],
+        digest: [0; 32],
+        evidence_digest: [0; 32],
+        data_track: DataTrackHashes::default(),
+    };
+    read_controls(&mut source)?;
+    let key = identity_key(&source);
+    // An unset overall SHA-1 cannot identify bytes across files or edits.
+    let cached = (header_sha1 != [0; 20])
+        .then(|| read_identity_cache(streaming, &key, 1))
+        .flatten();
+    let (fingerprint, digest, evidence_digest, data_track, hashes, anomalies) =
+        if let Some(cached) = cached {
+            (
+                cached.fingerprint,
+                cached.digest,
+                cached.evidence_digest,
+                cached.data_track,
+                cached.hashes,
+                cached.anomalies,
+            )
+        } else {
+            hash_source(&source, &mut file, options)?
+        };
+    ensure_running(options)?;
+    let mut current = File::open(path).map_err(|e| io_at(path, &e))?;
+    let now = header(&mut current, path)?;
+    if now.sha1() != Some(header_sha1)
+        || current.metadata().map_err(|e| io_at(path, &e))?.len() != size
+        || structure(&mut current, path, &now)? != shape
+    {
+        return Err(changed(
+            path,
+            "CHD header SHA-1, size, metadata or map changed during admission",
+        ));
+    }
+    if header_sha1 != [0; 20] {
+        write_identity_cache(
+            streaming,
+            &key,
+            &CachedIdentity {
+                fingerprint,
+                digest,
+                evidence_digest,
+                data_track,
+                hashes: hashes.clone(),
+                anomalies: anomalies.clone(),
+            },
+        );
+    }
+    let manifest = chd_manifest(&source, &hashes, &anomalies, &h);
+    source.fingerprint = fingerprint;
+    source.digest = digest;
+    source.evidence_digest = evidence_digest;
+    source.data_track = data_track;
+    // Identity reads must not mask a subsequent first-demand hunk fault.
+    *source
+        .cache
+        .get_mut()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Hunks::default();
+    let source = Arc::new(source);
+    let toc = CdToc::try_new(
+        source
+            .built
+            .tracks
+            .iter()
+            .map(|t| top_core::CdTrack {
+                start: t.start,
+                index_one: t.index_one,
+                data: t.data,
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+        source.built.lead_out,
+    )
+    .map_err(|e| invalid(path, e))?
+    .with_frame_source(source.clone())
+    .ok_or_else(|| invalid(path, "invalid frame source identity"))?
+    .with_evidence(source);
+    Ok(ResidentDisc {
+        toc,
+        fingerprint,
+        manifest,
+    })
+}
+
+#[cfg(test)]
+#[path = "chd_tests.rs"]
+mod tests;

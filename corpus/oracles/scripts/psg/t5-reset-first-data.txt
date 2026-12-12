@@ -1,0 +1,17 @@
+# spec: docs/specs/md/psg.md#registers-and-write-protocol
+# test: T5 reset image, first data byte, IC pulse
+id t5-reset-first-data
+chip psg
+reset
+run 32
+run 32
+# data byte before any latch
+write 0x2A
+run 16
+ic 1
+run 48
+ic 0
+run 48
+# data byte after IC release
+write 0x11
+run 16

@@ -1,0 +1,32 @@
+# spec: docs/specs/md/ym2612.md#host-ports-and-register-map
+# CMOS core, port 0 only, 40,000,000-slot residual
+id status-read-restricted
+chip opn2
+mode ym3438-restricted
+snap 24
+reset
+write 0 0x24
+run 1
+write 1 0xFF
+run 16
+write 0 0x25
+run 1
+write 1 0x03
+run 16
+write 0 0x27
+run 1
+write 1 0x05
+run 16
+run 80
+read 0
+pin off
+run 300001
+pin on
+read 1
+pin off
+run 39699998
+pin on
+read 1
+run 1
+read 1
+read 0

@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Exclusive stage boundaries and deterministic work units. A Play run
+//! instantiates the empty hooks. The host owns all clocks and counters.
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Stage {
+    M68000,
+    Z80,
+    Video,
+    Vdp,
+    Fm,
+    Psg,
+    Mix,
+    Svp,
+    Scheduler,
+    Presentation,
+    Ui,
+    Panel,
+    Idle,
+    XPrefix,
+    XScan,
+    MdContext,
+    MdTail,
+    MdMaterialize,
+    XDriver,
+    XPair,
+    XChip,
+    LspcRender,
+    LspcTiming,
+    Ym2610,
+    CdDrive,
+    NgcdDma,
+    NgcdMix,
+    Recovery,
+    NgcdOutput,
+    BusDecode,
+    Sub68000,
+    CdStamp,
+    XDevices,
+}
+
+impl Stage {
+    pub const ALL: [Self; 33] = [
+        Self::M68000,
+        Self::Z80,
+        Self::Video,
+        Self::Vdp,
+        Self::Fm,
+        Self::Psg,
+        Self::Mix,
+        Self::Svp,
+        Self::Scheduler,
+        Self::Presentation,
+        Self::Ui,
+        Self::Panel,
+        Self::Idle,
+        Self::XPrefix,
+        Self::XScan,
+        Self::MdContext,
+        Self::MdTail,
+        Self::MdMaterialize,
+        Self::XDriver,
+        Self::XPair,
+        Self::XChip,
+        Self::LspcRender,
+        Self::LspcTiming,
+        Self::Ym2610,
+        Self::CdDrive,
+        Self::NgcdDma,
+        Self::NgcdMix,
+        Self::Recovery,
+        Self::NgcdOutput,
+        Self::BusDecode,
+        Self::Sub68000,
+        Self::CdStamp,
+        Self::XDevices,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::M68000 => "68000",
+            Self::Z80 => "Z80",
+            Self::Video => "VDP rendering",
+            Self::Vdp => "VDP timing / registers",
+            Self::Fm => "YM2612",
+            Self::Psg => "PSG",
+            Self::Mix => "Mixer / FIR",
+            Self::Svp => "SVP",
+            Self::Scheduler => "Scheduler / bus",
+            Self::Presentation => "Presentation",
+            Self::Ui => "Frontend",
+            Self::Panel => "Performance panel",
+            Self::Idle => "Idle / pacing",
+            Self::XPrefix => "X adapter prefix (sampled)",
+            Self::XScan => "X pair scan (sampled)",
+            Self::MdContext => "MD constructor (sampled)",
+            Self::MdTail => "MD window tail (sampled)",
+            Self::MdMaterialize => "MD materialization",
+            Self::XDriver => "X driver coordination",
+            Self::XPair => "X pair coordination",
+            Self::XChip => "SH phase kernels",
+            Self::LspcRender => "LSPC rendering",
+            Self::LspcTiming => "LSPC timing / registers",
+            Self::Ym2610 => "YM2610",
+            Self::CdDrive => "CD drive / decoder",
+            Self::NgcdDma => "DMA / upload",
+            Self::NgcdMix => "Board mix to 48 kHz",
+            Self::Recovery => "Recovery checkpoint",
+            Self::NgcdOutput => "Field digests / RGB output",
+            Self::BusDecode => "Bus decode",
+            Self::Sub68000 => "Sub 68000",
+            Self::CdStamp => "Stamp graphics",
+            Self::XDevices => "32X devices",
+        }
+    }
+
+    #[must_use]
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Self::M68000 | Self::Z80 => "instructions",
+            Self::Video => "dots",
+            Self::Vdp => "device edges",
+            Self::Fm => "operator slots",
+            Self::Psg => "master ticks",
+            Self::Mix | Self::NgcdMix => "PCM frames",
+            Self::LspcRender => "scanlines",
+            Self::Svp => "DSP edges",
+            Self::Scheduler => "bus requests",
+            _ => "",
+        }
+    }
+}
+
+// SampleState keeps a bit for each stage.
+const _: () = assert!(Stage::ALL.len() <= u64::BITS as usize);
+
+pub trait Hooks: Copy {
+    type Guard;
+    const OBSERVED: bool = false;
+    fn cause(self) -> top_bus::observe::Cause {
+        top_bus::observe::Cause::Device
+    }
+    fn fact(self, _: top_bus::observe::ObservationFact) {}
+    fn work(self, _: Stage, _: u64) {}
+    #[must_use]
+    fn scope(self, stage: Stage) -> Self::Guard;
+    /// A full host calibration may charge this scope to its enclosing region.
+    /// Interactive/sampled profilers preserve their ordinary component scopes.
+    #[must_use]
+    fn inclusive_scope(self, stage: Stage) -> Self::Guard {
+        self.scope(stage)
+    }
+}
+
+/// Keep deterministic work and observation, but charge nested device work to
+/// an enclosing inclusive region. Plain Play erases this wrapper entirely.
+#[derive(Clone, Copy)]
+pub(crate) struct Inclusive<H>(pub H);
+impl<H: Hooks> Hooks for Inclusive<H> {
+    type Guard = H::Guard;
+    const OBSERVED: bool = H::OBSERVED;
+    fn cause(self) -> top_bus::observe::Cause {
+        self.0.cause()
+    }
+    fn fact(self, fact: top_bus::observe::ObservationFact) {
+        self.0.fact(fact);
+    }
+    fn work(self, stage: Stage, count: u64) {
+        self.0.work(stage, count);
+    }
+    fn scope(self, stage: Stage) -> H::Guard {
+        self.0.inclusive_scope(stage)
+    }
+}
+
+// Plain Play instantiates a zero-sized guard with no destructor.
+impl Hooks for () {
+    type Guard = ();
+    fn scope(self, _: Stage) {}
+}
+
+#[derive(Clone, Copy)]
+pub struct Callbacks {
+    pub enter: fn(Stage),
+    pub exit: fn(Stage),
+    pub work: fn(Stage, u64),
+    pub sampling: Option<SampleCallbacks>,
+    /// Opt in only when calibrating inclusive scheduler regions. Ordinary
+    /// full and interactive profilers retain native component buckets.
+    pub inclusive_regions: bool,
+}
+impl Callbacks {
+    #[must_use]
+    pub const fn with_inclusive_regions(mut self) -> Self {
+        self.inclusive_regions = true;
+        self
+    }
+}
+
+/// Host clock endpoints used only by the sampled profiling specialization.
+#[derive(Clone, Copy)]
+pub struct SampleCallbacks {
+    /// End the pending previous-leaf interval, and optionally start the next.
+    pub boundary: fn(Stage, bool),
+    /// Flush a stage's exact segment count and deterministic work units.
+    pub totals: fn(Stage, u64, u64),
+}
+impl Hooks for Callbacks {
+    type Guard = Scope;
+    fn scope(self, stage: Stage) -> Scope {
+        (self.enter)(stage);
+        Scope(self.exit, stage)
+    }
+    fn work(self, stage: Stage, count: u64) {
+        (self.work)(stage, count);
+    }
+    fn inclusive_scope(self, stage: Stage) -> Scope {
+        if self.inclusive_regions && self.sampling.is_none() {
+            Scope(|_| {}, stage)
+        } else {
+            self.scope(stage)
+        }
+    }
+}
+
+pub struct Scope(fn(Stage), Stage);
+impl Drop for Scope {
+    fn drop(&mut self) {
+        (self.0)(self.1);
+    }
+}
+
+/// Deterministic profiling bookkeeping, outside the machine image. There are
+/// no clocks here: occasional adjacent boundaries call the host sampler.
+pub struct SampleState {
+    callbacks: SampleCallbacks,
+    current: core::cell::Cell<Stage>,
+    pending: core::cell::Cell<bool>,
+    remaining: core::cell::Cell<u32>,
+    sequence: core::cell::Cell<u32>,
+    seen: core::cell::Cell<u64>,
+    segments: [core::cell::Cell<u64>; Stage::ALL.len()],
+    work: [core::cell::Cell<u64>; Stage::ALL.len()],
+}
+
+impl SampleState {
+    #[must_use]
+    pub fn new(callbacks: SampleCallbacks) -> Self {
+        Self {
+            callbacks,
+            current: core::cell::Cell::new(Stage::Scheduler),
+            pending: core::cell::Cell::new(false),
+            remaining: core::cell::Cell::new(0),
+            sequence: core::cell::Cell::new(0),
+            seen: core::cell::Cell::new(0),
+            segments: core::array::from_fn(|_| core::cell::Cell::new(0)),
+            work: core::array::from_fn(|_| core::cell::Cell::new(0)),
+        }
+    }
+
+    #[must_use]
+    pub fn hooks(&self) -> SampleHooks<'_> {
+        SampleHooks(self)
+    }
+
+    #[inline]
+    fn boundary(&self, next: Stage) {
+        let previous = self.current.replace(next);
+        let count = &self.segments[previous as usize];
+        count.set(count.get() + 1);
+        let bit = 1_u64 << next as u8;
+        let first = self.seen.get() & bit == 0;
+        self.seen.set(self.seen.get() | bit);
+        let remaining = self.remaining.get();
+        let sample = remaining == 0 || first;
+        if self.pending.replace(sample) || sample {
+            (self.callbacks.boundary)(previous, sample);
+        }
+        if remaining == 0 {
+            // A changing deterministic stride avoids a repeating device or
+            // instruction pattern. This never changes emulated execution.
+            let sequence = self.sequence.get().wrapping_add(0x9e37_79b9);
+            self.sequence.set(sequence);
+            self.remaining.set(128 + (sequence >> 24));
+        } else {
+            self.remaining.set(remaining - 1);
+        }
+    }
+
+    /// Flush the last core segment and all exact deterministic work counts.
+    pub fn finish(self) {
+        let stage = self.current.get();
+        let count = &self.segments[stage as usize];
+        count.set(count.get() + 1);
+        // End a pending pair without starting a timer spanning host work.
+        if self.pending.get() {
+            (self.callbacks.boundary)(stage, false);
+        }
+        for stage in Stage::ALL {
+            (self.callbacks.totals)(
+                stage,
+                self.segments[stage as usize].get(),
+                self.work[stage as usize].get(),
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct SampleHooks<'a>(&'a SampleState);
+
+impl<'a> Hooks for SampleHooks<'a> {
+    type Guard = SampleScope<'a>;
+
+    #[inline]
+    fn scope(self, stage: Stage) -> Self::Guard {
+        let parent = self.0.current.get();
+        self.0.boundary(stage);
+        SampleScope {
+            state: self.0,
+            parent,
+        }
+    }
+
+    #[inline]
+    fn work(self, stage: Stage, count: u64) {
+        let work = &self.0.work[stage as usize];
+        work.set(work.get() + count);
+    }
+}
+
+pub struct SampleScope<'a> {
+    state: &'a SampleState,
+    parent: Stage,
+}
+
+impl Drop for SampleScope<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.state.boundary(self.parent);
+    }
+}
+
+/// Calibration only under a profiling specialization. Plain Play erases the
+/// empty guard and its deterministic predicate. Use the same edge subsample
+/// in reference/head replays; bracket overhead is retained, never credited.
+#[must_use]
+pub(crate) fn calendar_sample<H: Hooks>(hooks: H, stage: Stage, at: u64) -> Option<H::Guard> {
+    hooks.work(stage, 1);
+    let mixed = at.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    ((mixed ^ (mixed >> 32)).trailing_zeros() >= 7).then(|| hooks.scope(stage))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static ENTER: AtomicUsize = AtomicUsize::new(0);
+    static EXIT: AtomicUsize = AtomicUsize::new(0);
+    static WORK: AtomicUsize = AtomicUsize::new(0);
+    fn enter(_: Stage) {
+        ENTER.fetch_add(1, Ordering::Relaxed);
+    }
+    fn exit(_: Stage) {
+        EXIT.fetch_add(1, Ordering::Relaxed);
+    }
+    fn work(_: Stage, n: u64) {
+        WORK.fetch_add(usize::try_from(n).unwrap(), Ordering::Relaxed);
+    }
+
+    #[test]
+    fn inclusive_calibration_preserves_ordinary_and_sampled_component_scopes() {
+        for (inclusive_regions, sampling, scopes) in [
+            (false, None, 1),
+            (true, None, 0),
+            (
+                true,
+                Some(SampleCallbacks {
+                    boundary: |_, _| {},
+                    totals: |_, _, _| {},
+                }),
+                1,
+            ),
+        ] {
+            ENTER.store(0, Ordering::Relaxed);
+            EXIT.store(0, Ordering::Relaxed);
+            WORK.store(0, Ordering::Relaxed);
+            let hooks = Inclusive(Callbacks {
+                enter,
+                exit,
+                work,
+                sampling,
+                inclusive_regions,
+            });
+            let scope = hooks.scope(Stage::Fm);
+            hooks.work(Stage::Fm, 7);
+            drop(scope);
+            assert_eq!(ENTER.load(Ordering::Relaxed), scopes);
+            assert_eq!(EXIT.load(Ordering::Relaxed), scopes);
+            assert_eq!(WORK.load(Ordering::Relaxed), 7);
+        }
+    }
+}

@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native frame delivery and presentation policy (ADR-0005 and ADR-0006).
+#![no_std]
+#![deny(clippy::float_arithmetic)]
+
+extern crate alloc;
+
+pub use top_core::profile;
+pub use top_probe::{listing::Cpu as SymbolCpu, symbols::Symbols};
+mod board_choice;
+mod debug;
+mod palette;
+pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
+mod effects;
+mod gg_pair;
+pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
+pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
+mod mars;
+mod mars_debug;
+mod sh_listing;
+pub use mars_debug::{SH_MASTER, SH_SLAVE};
+mod md;
+mod mdcd;
+mod ngcd;
+mod ngcd_video;
+pub use mars::S32xView;
+pub use ngcd::{
+    NGCD_FAST_CD_WARNING, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY, NGCD_SPEED_OPTION_KEY,
+    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNgcdSettings, ngcd_card_filename,
+    ngcd_default_hypotheses, ngcd_protection_option, ngcd_speed_option,
+};
+pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
+pub use top_core::ngcd::{
+    CdSpeed, HARDCORE_PROTECTION_NOTICE, NgcdOptions, ProtectionMode, SPEED_QUALIFICATION_LABEL,
+    is_speed_available, native_only_reason, qualified_speeds,
+};
+pub use top_core::{CD_BRAM_LEN, S32x, S32xFirmware};
+mod x32_video;
+pub use x32_video::{S32xLayers, run_s32x_field};
+mod memory;
+mod observe;
+mod persistence;
+mod rewind;
+mod sms;
+mod state;
+pub use sms::{SmsSession, SmsStaging};
+pub use top_core::cartridge::sms::{
+    BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,
+    PayloadIdentity as SmsPayloadIdentity, SaveKey as SmsSaveKey,
+};
+pub use top_core::sms::{ScContact, SgSessionIdentity, Sms, SmsBios, SmsBoard, SmsSessionIdentity};
+
+pub use effects::EffectJournal;
+pub use observe::{Admit, Observation, ObservationFact, ObservationView};
+pub use persistence::{GgPairBootError, SavePage, SaveStoreId, SaveWrite, WriteAck};
+pub use rewind::{RewindCapture, RewindResult};
+pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
+mod run_ahead;
+mod sealed;
+pub use sealed::SealedField;
+mod settings;
+mod system;
+mod video;
+
+pub use board_choice::{
+    AUTO_BOARD, BOARD_CHOICES, BoardChoice, board_choice, describe_board, select_board, short_board,
+};
+pub use settings::{
+    GUN_CROSSHAIR_KEY, GUN_SHOT_MARKER_KEY, INTERLACE_KEY, MD_EA_TAP, MD_MEGA_MOUSE, MD_PS2_HIGH,
+    MD_PS2_LOW, MD_SATURN_KEYBOARD, MD_SEGA_MOUSE, MD_TEAM_PLAYER, MD_TEN_KEY, MD_XBAND_KEYBOARD,
+    MdSettings, MegaSdContent, MegaSdFirmware, Mode1Content, PAD_KEYS, PbcLaunch, SMS_3D_DEFAULT,
+    SMS_3D_KEY, SMS_ANAGLYPH_COLOUR_KEY, SMS_APERTURE_KEY, SMS_GLASSES_KEY, SMS_PADDLE, SMS_PHASER,
+    SMS_PORT_KEYS, SMS_SPORTS_PAD, SMS_SWAP_EYES_KEY, SVP_CLOCK_KEY, SmsSettings, TMSS_KEY,
+    X32_FAST_CARTRIDGE_ROM_KEY, XbandSaveImages, fired_video_hack_titles, md_keyboard_device,
+    md_port_choice, sms_3d_option, sms_anaglyph_colour_option, sms_glasses_option,
+    sms_swap_eyes_option, svp_clock_option,
+};
+pub use system::{MdCdStaging, MdStaging, MountedMedia, SessionSystem};
+pub use top_core::cartridge::{Format, Header, Image, Territories, header_from_prefix};
+/// What a load can refuse, for a shell to explain to the player.
+pub use top_core::{
+    CdBiosIdentity, CdLoadError, CdRegion, MdCd, MdLoadError, StateError,
+    cartridge::{
+        Board as CartBoard, CartError, ImageError, Mapper as CartMapper, ProfileReason, Provenance,
+    },
+};
+
+/// How many bytes from the start of a cartridge file
+/// [`cartridge_territories`] reads.
+pub const CARTRIDGE_HEADER_PREFIX: usize = top_core::cartridge::HEADER_PREFIX;
+
+/// The territories a Mega Drive cartridge file's header declares, for a
+/// game library to show, from the file's first [`CARTRIDGE_HEADER_PREFIX`]
+/// bytes and its length. `None` for a file that is not a cartridge, or that
+/// declares none the parser reads (cartridge.md, ROM header, S1).
+#[must_use]
+pub fn cartridge_territories(prefix: &[u8], len: u64) -> Option<Territories> {
+    let header = top_core::cartridge::header_from_prefix(prefix, usize::try_from(len).ok()?)?;
+    top_core::cartridge::Header::new(&header).territories()
+}
+pub use top_state::file::Directory;
+pub use video::{
+    DacProfile, DacTable, MEASURED, PLACEHOLDER, Surface, SurfaceDigest, TI_COMPONENT, TI_COMPOSITE,
+};
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use system::{DOTS, LINES, PCM, SAMPLE_RATE};
+use top_core::{
+    Composition, System,
+    av::{AudioSink, FieldWriter, PcmBatch, PixelCode, SourceLine, SourceSpan},
+};
+use top_host_api::{FieldInfo, Line, SourceId};
+
+/// Digests of the last complete field. Absent for a failed or incomplete run.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameDigests {
+    pub vid2: u64,
+    pub aud1: u64,
+}
+
+pub struct NativeSession<C: Composition>
+where
+    System<C>: SessionSystem,
+{
+    port_movie: Option<PortMovie>,
+    system: System<C>,
+    // Keep state scratch and snapshot slots off the stack while launchers
+    // pass a session by value through preflight and startup.
+    staging: Box<<System<C> as SessionSystem>::Staging>,
+    capture: Capture,
+    surface: Surface,
+    palette: Option<palette::Capture>,
+    profile: DacProfile,
+    crop_active: bool,
+    settings: <System<C> as SessionSystem>::Settings,
+    info: top_host_api::CoreInfo,
+    caps: top_host_api::SessionCaps,
+    integrity_gate: IntegrityGate,
+    next_index: u64,
+    field_info: Option<FieldInfo>,
+    digests: Option<FrameDigests>,
+}
+
+impl<C: Composition> NativeSession<C>
+where
+    System<C>: SessionSystem,
+{
+    #[must_use]
+    pub const fn cut(&self) -> top_host_api::Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    #[must_use]
+    pub fn surface_digest(&self) -> Option<SurfaceDigest> {
+        self.field_info.filter(|info| info.complete)?;
+        Some(System::<C>::surface_digest(
+            &self.staging,
+            &self.surface,
+            self.profile,
+        ))
+    }
+
+    #[must_use]
+    pub fn using_svp_cartridge_boot(&self) -> bool {
+        self.system.using_svp_cartridge_boot()
+    }
+}
+
+struct Capture {
+    view: Option<(FieldInfo, usize, usize)>,
+    lines: Vec<SourceLine>,
+    spans: Vec<SourceSpan>,
+    codes: Vec<PixelCode>,
+    projected: Vec<Line>,
+    pcm: Pcm,
+}
+
+impl Capture {
+    fn new() -> Self {
+        Self::with_capacity(LINES, DOTS, DOTS)
+    }
+
+    fn with_capacity(lines: usize, spans: usize, codes: usize) -> Self {
+        Self {
+            view: None,
+            lines: vec![SourceLine::default(); lines],
+            spans: vec![SourceSpan::default(); spans],
+            codes: vec![PixelCode(0); codes],
+            projected: Vec::with_capacity(lines),
+            pcm: Pcm {
+                first: 0,
+                frames: Vec::with_capacity(PCM),
+                complete: true,
+            },
+        }
+    }
+
+    fn field(&self) -> Option<top_host_api::Field<'_>> {
+        let (info, spans, codes) = self.view?;
+        Some(top_host_api::Field {
+            info,
+            lines: &self.projected,
+            spans: &self.spans[..spans],
+            codes: &self.codes[..codes],
+            select: &[],
+        })
+    }
+
+    fn start<'a, 'p>(
+        &'a mut self,
+        first: u64,
+        prefix: Option<top_core::av::FieldPrefix>,
+        palette: Option<&'p mut Vec<PixelCode>>,
+    ) -> (palette::Writer<'a, 'p>, &'a mut Pcm, &'a mut Vec<Line>) {
+        let mut writer = FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
+        if let Some(prefix) = prefix {
+            writer.resume(prefix);
+        } else {
+            self.pcm.first = first;
+            self.pcm.frames.clear();
+            self.pcm.complete = true;
+        }
+        self.projected.clear();
+        (
+            palette::Writer::new(writer, palette, prefix.is_none()),
+            &mut self.pcm,
+            &mut self.projected,
+        )
+    }
+}
+
+struct Pcm {
+    first: u64,
+    frames: Vec<[i16; 2]>,
+    complete: bool,
+}
+
+impl Pcm {
+    /// AUD1 of a field whose every sample was captured.
+    fn digest(&self) -> Option<u64> {
+        self.complete
+            .then(|| top_core::av::audio_digest(self.first, &self.frames))
+            .flatten()
+    }
+}
+
+impl AudioSink for Pcm {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        if self.first + self.frames.len() as u64 != batch.first
+            || batch.rate != SAMPLE_RATE
+            || batch.frames.len() > self.frames.capacity() - self.frames.len()
+        {
+            self.complete = false;
+        }
+        if self.complete {
+            self.frames.extend_from_slice(batch.frames);
+        }
+    }
+}
+
+const MD_VIDEO: SourceId = SourceId(top_core::av::SourceId::MegaDrive as u32);
+
+fn project(field: &top_core::av::Field<'_>, projected: &mut Vec<Line>) -> top_host_api::FieldInfo {
+    projected.extend(field.lines.iter().map(|line| Line {
+        source: SourceId(field.source as u32),
+        raster: line.raster,
+        origin: top_host_api::Time::md(line.origin),
+        spans: line.first_span..line.first_span + line.span_count,
+    }));
+    project_info(field.info)
+}
+
+fn project_info(info: top_core::av::FieldInfo) -> FieldInfo {
+    FieldInfo {
+        index: info.index,
+        start: top_host_api::Time::md(info.start),
+        end: top_host_api::Time::md(info.end),
+        parity: info.parity,
+        aligned: info.aligned,
+        start_cut: info.start_cut,
+        complete: info.complete,
+        standard: info.standard,
+        aperture: info.aperture,
+    }
+}
+
+impl Surface {
+    /// Resolve a standalone core field through the MD presentation path.
+    pub fn resolve_md_field(
+        &mut self,
+        field: &top_core::av::Field<'_>,
+        rows: (u16, u16),
+        profile: DacProfile,
+    ) -> FieldInfo {
+        let mut lines = Vec::with_capacity(field.lines.len());
+        let info = project(field, &mut lines);
+        self.set_md_raster_order(rows.0, rows.1);
+        self.resolve(
+            &top_host_api::Field {
+                info,
+                lines: &lines,
+                spans: field.spans,
+                codes: field.codes,
+                select: &[],
+            },
+            profile,
+        );
+        info
+    }
+}
+
+/// Claims that require a clean integrity epoch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntegrityClaim {
+    Hardcore,
+    Ranked,
+    Verify,
+}
+
+// Mutation paths check the gate at dispatch, including handles acquired
+// while it was open. Pads, warm reset and port changes are recorded events.
+#[derive(Default)]
+struct IntegrityGate {
+    forced: bool,
+    cold_boot_invalidated: bool,
+    /// External writes, including debug palette edits (ADR-0006 §1.6).
+    outside_writes: u64,
+}
+
+impl IntegrityGate {
+    fn check_enhanced_psg(enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            Err(top_host_api::DebugError::IntegrityOption(
+                top_host_api::ENHANCED_PSG_COLD_BOOT,
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check(&self) -> Result<(), top_host_api::EventError> {
+        if self.forced {
+            Err(top_host_api::EventError::Refused)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+mod cd_movie;
+mod port_movie;
+pub use cd_movie::{CdSwap, CdSwapEvent, CdSwapMovie, CdSwapReplayError};
+pub use port_movie::{PortChange, PortMovie};

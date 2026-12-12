@@ -1,0 +1,80 @@
+# U-0007 — Analog audio path per board: filters, mix ratios, output stages
+
+- System: `md`
+- Component: Board audio path
+- Impact: **high** — VISION requires selectable per-board audio
+- Source keys: see *What the references say* (confidence per `docs/process/CLEAN-ROOM.md`).
+
+## Question
+
+For each board revision, what are the analog filter topology and cutoff, the PSG/FM (and Mega CD / 32X) mix ratios, and the headphone vs AV output differences?
+
+## Why it matters
+
+VISION requires every replicable sound-chip/board variant. Today there is no official frequency-response data for any board and community claims contradict each other, so any filter we ship would be a guess.
+
+## What the references say
+
+- **docs/research/docs-census.md, §12 and §9.2** — status `unknown` (no derived spec). Community claims conflict: 'MD2 is much more filtered' (Libretro forum) versus 'MD1 has the heavier filter' (Vogons); a 1st-order vs 2nd-order claim is `single-source` and contradicted elsewhere.
+- **docs/research/docs-census.md, §9.2** — PSG/FM mix ratio 'not publicly known' officially; schematic-derived and emulator-tuned figures disagree (Exodus about -16 dB class estimates, Regen 1.00/1.55); status `unknown`. Early MD1 headphone preamp overdrive reported by ConsoleMods (`single-source`).
+- **docs/research/test-rom-census.md, §2.3** — MDFourier published hardware recordings (2020-06-14 MD/Mega CD set) are the only downloadable real-hardware audio goldens (`hw-measured`).
+
+## How it could be settled
+
+Document first: derive filter topology from service-manual schematics (docs-census §4, §11 item 4). Then hardware-lab measurement: MDFourier tone ROM per board, analysed against the published reference recordings; store nothing in save RAM (audio capture is the artefact). Emulator captures must use the published MDFourier tolerances, not bit-equality.
+
+## Current implementation choice
+
+The MD development profile now fits its midband PSG/FM level to the US
+Model 1 VA3 headphone specimen. The 500 Hz and 1 kHz MDFourier pairs
+independently give a 12-fold reduction in the former PSG gain. The third
+pair and two other boards quantify the limits of this fit. The spec
+records the stimulus, amplitudes, method and confidence.
+[Baseline relative level](../specs/md/psg.md#baseline-relative-level).
+
+Absolute output voltage, DAC-to-jack transfer, connector load, broadband
+filters and expansion gains remain open. The [stereo preset table](../specs/md/audio-mix-profiles.md)
+lists the measured specimens. Model 1 VA0/4/5, Model 2 VA2 and Wondermega
+lack an identified comparable stereo pair here. Genesis 3 recordings are
+mono. Additional specimens, loaded versus unloaded outputs and a DAC test
+are needed to distinguish revision effects from unit and connector variation. The
+software reconstructs complete 24-slot FM pin frames and band-limits the PSG before
+summing and saturating at 48 kHz.
+
+The Aero Fighters 2 investigation
+separates a digital multiplex-carrier alias from absolute output gain.
+The reconstruction fixes the former without changing gain. The presets
+measure relative FM/PSG fundamentals; they do not establish an absolute
+DAC-to-PCM scale. Black-box emulator levels alone are not a calibrated
+DAC-to-jack measurement.
+
+With the 32X attached, the serial board integrates each enabled PWM
+output pin over the 48 kHz grid step and adds it at ±8192 PCM units per
+pin before the same saturation (a disabled pin adds zero). This gain is
+a placeholder for the board's PWM/FM balance (TI item 20). Strict
+inspection reports it on every PWM period.
+
+## 32X reconstruction reference (2026-12-09)
+
+The [PWM output contract](../specs/32x/pwm.md) selects ares
+(single-source) for the next implementation: period-rate signed sample levels,
+DC removal and cubic resampling, with unity normalized PWM stream gain
+(32768 PCM units per normalized unit). This is an explicit emulator baseline,
+not a measured PWM/FM ratio. It supersedes the provisional ±8192 rectangular
+pin projection as the target; this docs-only change does not alter current code.
+No 32X cutoff, physical output voltage or calibrated expansion mix ratio was
+found in the inspected sources. Those board measurements remain open.
+
+## Discrete MD source level (2026-12-10)
+
+| Question | Adopted contract | Confidence |
+|---|---|---|
+| DAC versus one FM channel | Equal driven code gives equal excursion. DAC FF is +254 against a positive FM ceiling of +255. | `consensus`, [YM transfer and independent references](../specs/md/ym2612.md#channel-level-in-canonical-pcm) |
+| Passband gain into canonical 48 kHz signed PCM | Use BlastEm VA3's slope of 316/15 counts per channel step. The next MD projection scales the reference FM and PSG levels by 79/15 together. | `single-source (BlastEm)` for digital gain, [controlled check](../specs/md/ym2612.md#controlled-check-of-the-aero-fighters-2-finding) |
+| Volts per code at a loaded jack, DC coupling, broadband response and clipping by revision | Open. Isolate FM, DAC and PSG on the same board, connector, load and fixed capture gain. Include midpoint, both polarities and a passband tone. | `unknown`, [board tests](../specs/md/psg.md#test-plan) |
+
+New machines implement that reference scale with MACH v6; old Files retain
+their selected raw-slot or complete-frame ×32 projection. The
+[mixer acceptance tests](../specs/md/audio-mix-profiles.md#implementation-and-acceptance)
+and validation cover the change. The 32X and Mega CD expansion inputs have
+separate gains.

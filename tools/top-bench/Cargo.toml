@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-bench"
+default-run = "top-bench"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+top-content = { path = "../../crates/top-content" }
+top-core = { path = "../../crates/top-core" }
+top-runtime = { path = "../../crates/top-runtime", default-features = false }
+top-session = { path = "../../crates/top-session" }
+top-host-api = { path = "../../crates/top-host-api" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.10", default-features = false }
+sha1 = { version = "0.10", default-features = false }
+
+[[bin]]
+name = "top-perf"
+path = "src/perf.rs"
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+x32-bench = ["top-session/x32-bench"]
+x32-peer = ["x32-bench"]
+x32-counted = ["x32-bench", "top-session/x32-structural"]
+
+[[bin]]
+name = "x32-bench"
+path = "src/x32.rs"
+required-features = ["x32-bench"]

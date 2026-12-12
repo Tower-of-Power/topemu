@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MPL-2.0
+#[test]
+fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
+    use top_host_api::OptionSet;
+    use top_session::X32_FAST_CARTRIDGE_ROM_KEY as KEY;
+    use top_ui::accesskit::{Role, Toggled, TreeUpdate};
+
+    const LABEL: &str = "Fast cartridge ROM access (homebrew)";
+    let scratch = Scratch::new("fast-cart-rom");
+    let dir = scratch.0.join("Config");
+    fs::create_dir(&dir).unwrap();
+    let config_path = dir.join("config.toml");
+    let open = || {
+        let mut config = ConfigFile::open_desktop(config_path.clone()).unwrap();
+        config
+            .settings
+            .library_view
+            .insert("online_database".into(), false.into());
+        Desktop::new(
+            config,
+            Folders::legacy(dir.clone()),
+            SdlBackend::default(),
+            Err("no audio in tests".into()),
+            SdlInput::default(),
+        )
+    };
+    let make_game = |name, marker| {
+        let mut cart = synthetic_cartridge();
+        cart[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+        cart[0x120] = marker;
+        (game_key(&cart), write(&scratch.0, name, &cart))
+    };
+    let (first, first_path) = make_game("first.32x", b'A');
+    let (second, second_path) = make_game("second.32x", b'B');
+    let add_games = |app: &mut Desktop| {
+        app.known.insert(first.clone(), top_content::Source::file(&first_path));
+        app.known.insert(second.clone(), top_content::Source::file(&second_path));
+    };
+    let checked = |tree: &TreeUpdate| {
+        tree.nodes.iter().find(|(_, node)| node.role() == Role::CheckBox && node.label() == Some(LABEL))
+            .and_then(|(_, node)| node.toggled())
+    };
+    let game_page = |app: &mut Desktop, key: &str, time: &mut f64| {
+        open_sms_game_settings(app, key);
+        app.refresh_cartridge_page();
+        sms_ui(app, time, vec![], None);
+        let tree = sms_ui(app, time, vec![], None);
+        sms_ui(app, time, sms_ui_click(&tree, "Machine"), None);
+        sms_ui(app, time, vec![], None)
+    };
+    let mut time = 0.;
+    let mut app = open();
+    add_games(&mut app);
+    let page = game_page(&mut app, &first, &mut time);
+    assert_eq!(checked(&page), Some(Toggled::False));
+    let (_, _, mut changes) = app.layout(
+        top_ui::UiInput {
+            time,
+            size: [1152, 720],
+            scale: 1.,
+            focused: true,
+        },
+        false,
+        sms_ui_click(&page, LABEL),
+    );
+    time += 0.1;
+    assert_eq!(changes.len(), 1);
+    let change = changes.pop().unwrap();
+    assert_eq!(change.apply, ApplySetting::NextStart);
+    app.apply(change).unwrap();
+    app.config.save().unwrap();
+    assert!(fs::read_to_string(dir.join("Games").join(format!("{first}.toml"))).unwrap().contains(KEY));
+    assert!(!fs::read_to_string(&config_path).unwrap_or_default().contains(KEY));
+    drop(app);
+
+    let mut app = open();
+    add_games(&mut app);
+    assert_eq!(checked(&game_page(&mut app, &first, &mut time)), Some(Toggled::True));
+    assert_eq!(checked(&game_page(&mut app, &second, &mut time)), Some(Toggled::False));
+    assert!(!app.options.for_family(None).schema().iter().any(|def| def.key == KEY));
+    // A manually added global value cannot turn the option on for another game.
+    app.config.settings.options.insert(KEY.into(), "on".into());
+    assert_eq!(
+        crate::family_settings(&app.config.settings, &second, Family::S32x).value(KEY),
+        Some("off")
+    );
+}
+
+#[test]
+fn bios_page_opens_from_settings_and_labels_each_picker() {
+    use top_ui::accesskit::{Action, ActionRequest, TreeId};
+
+    let scratch = Scratch::new("bios-page");
+    let mut app = desktop(&scratch.0.join("config"));
+    let input = top_ui::UiInput {
+        time: 0.,
+        size: [1152, 720],
+        scale: 1.,
+        focused: true,
+    };
+    let mut dump = std::env::var_os("TOP_UI_DUMP").map(|dir| {
+        (
+            PathBuf::from(dir),
+            Presenter::new(top_gfx::reference::Reference::default()),
+        )
+    });
+    let mut time = 0.;
+    let mut frame = |app: &mut Desktop, events| {
+        let (mut frame, _, _) = app.layout(top_ui::UiInput { time, ..input }, false, events);
+        time += 0.1;
+        let tree = frame.accessibility.take().unwrap();
+        if let Some((_, reference)) = &mut dump {
+            reference
+                .draw(input.size, None, frame, Vsync::Off, None, None)
+                .unwrap();
+        } else {
+            frame.textures.clear();
+        }
+        tree
+    };
+    let click = |tree: &top_ui::accesskit::TreeUpdate, name: &str| {
+        let node = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(name))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no accessible control named {name}; labels: {:?}",
+                    tree.nodes
+                        .iter()
+                        .filter_map(|(_, node)| node.label())
+                        .collect::<Vec<_>>()
+                )
+            })
+            .0;
+        vec![top_ui::UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: node,
+            data: None,
+        })]
+    };
+    let tree = frame(&mut app, Vec::new());
+    frame(&mut app, click(&tree, "Settings"));
+    let tree = frame(&mut app, Vec::new());
+    frame(&mut app, click(&tree, "BIOS…"));
+    // Allow both the taller page and the re-centered modal to lay out.
+    frame(&mut app, Vec::new());
+    let tree = frame(&mut app, Vec::new());
+    assert!(app.settings_window.is_open());
+    for label in [
+        "Choose BIOS folder",
+        "Choose file for Mega Drive TMSS boot ROM",
+        "Use BIOS folder for 32X 68000 BIOS",
+        "Choose file for Mega CD BIOS · Japan",
+        "Choose file for SVP internal ROM",
+    ] {
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some(label)),
+            "{label}"
+        );
+    }
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.value() == Some("Missing · Virtua Racing can run without it."))
+    );
+
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Rewind"))
+    );
+
+    if let Some((dir, mut reference)) = dump {
+        fs::write(dir.join("bios-page.ppm"), reference.screenshot().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn settings_swap_and_reset_to_global_keep_the_running_game_and_cut() {
+    use top_host_api::{HostEvent, HostEventKind};
+    use top_ui::settings::{BindingEdit, SettingsChange};
+    let scratch = Scratch::new("live-port-settings");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "test.md", &counter(b'P'));
+    app.open(&rom).unwrap();
+    let (_, cut) = settle(&mut app);
+    let id = game(&mut app).id;
+    let key = game(&mut app).key.clone();
+    open_sms_game_settings(&mut app, &key);
+    app.apply(SettingsChange {
+        game: Some(key),
+        key: "md_pad_2".into(),
+        value: Some("mega-mouse".into()),
+        apply: ApplySetting::Live(HostEvent { at: None, kind: HostEventKind::Option {
+            key: "md_pad_2".into(), value: "mega-mouse".into()
+        }}),
+    }).unwrap();
+    barrier(&mut app);
+    assert_eq!(game(&mut app).core.runtime.status().port_two_device, Some(top_session::MD_MEGA_MOUSE));
+    app.binding_edit(BindingEdit::ResetGame);
+    barrier(&mut app);
+    let running = game(&mut app);
+    assert_eq!(running.id, id);
+    let status = running.core.runtime.status();
+    assert_eq!(status.port_two_device, Some(257));
+    assert_eq!(status.cut, cut);
+    app.close().unwrap();
+}

@@ -1,0 +1,3017 @@
+// SPDX-License-Identifier: MPL-2.0
+//! F10c's headless shell journey, through the bridge and reference painter.
+//! `TOP_UI_DUMP=<dir>` writes each painted frame there as raw RGBA, named
+//! `<test>-<tick>-<width>x<height>.rgba`, for a reviewer to look at.
+#[allow(dead_code)]
+#[path = "../../top-core/tests/support/mod.rs"]
+mod fixture;
+
+use std::{num::NonZeroU64, time::Duration};
+
+use top_core::{Board, MdFileTools};
+use top_gfx::{
+    FrameParams, GfxBackend, PresentRequest, ReadTarget, Rect, SourceRef, SurfaceConfig, Vsync,
+    reference::Reference,
+};
+use top_host_api::{
+    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, FrameRef, PcmBatch,
+    PixelFormat, Ratio, RunControl, RunOutcome, SourceId, VideoOut,
+};
+use top_session::{DacProfile, DacTable, NativeSession, SlotInfo};
+use top_ui::{
+    CursorIcon, Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
+    accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeUpdate},
+    game_list::GameId,
+    shell::{
+        AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Hotkey,
+        KeyboardShortcut, Notice, ReservedShortcut, RunningGame, SAVE_NEEDS_PICTURE,
+        SAVE_NEEDS_PICTURE_IN_PICKER, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel,
+        ShellOutput, SlotNumber, SlotThumbnail, SpeedBand, SpeedReading,
+    },
+};
+
+const SIZE: [u32; 2] = [1000, 520];
+const EMPTY: [Option<SavedSlot<'_>>; SLOT_COUNT] = [None; SLOT_COUNT];
+
+#[derive(Default)]
+struct UiScript {
+    bridge: UiBridge,
+    painter: Painter,
+    backend: Reference,
+    shell: Shell,
+    tick: u32,
+    surface: Option<([u32; 2], f32)>,
+}
+
+struct State {
+    tree: TreeUpdate,
+    output: ShellOutput,
+    pixels: Vec<u8>,
+    uploaded_preview: Option<Vec<[u8; 4]>>,
+    repaint_after: Duration,
+    cursor_icon: CursorIcon,
+    clipboard: Option<String>,
+}
+
+impl State {
+    fn find(&self, role: Role, name: &str) -> Option<(NodeId, &Node)> {
+        self.tree.nodes.iter().find_map(|(id, node)| {
+            (node.role() == role && (node.label() == Some(name) || node.value() == Some(name)))
+                .then_some((*id, node))
+        })
+    }
+
+    fn node(&self, role: Role, name: &str) -> (NodeId, &Node) {
+        self.find(role, name).unwrap_or_else(|| {
+            panic!(
+                "missing {role:?} {name:?}: {:?}",
+                self.tree
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| (node.role(), node.label(), node.value()))
+                    .collect::<Vec<_>>()
+            )
+        })
+    }
+
+    fn text(&self, text: &str) {
+        self.node(Role::Label, text);
+    }
+
+    fn no_text(&self, text: &str) {
+        assert!(self.find(Role::Label, text).is_none(), "{text}");
+    }
+
+    fn click(&self, name: &str) -> UiEvent {
+        let (id, node) = [
+            Role::Button,
+            Role::MenuItem,
+            Role::MenuItemCheckBox,
+            Role::CheckBox,
+        ]
+        .into_iter()
+        .find_map(|role| self.find(role, name))
+        .unwrap_or_else(|| self.node(Role::Button, name));
+        assert!(node.supports_action(Action::Click), "{name}");
+        UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
+    }
+}
+
+impl UiScript {
+    fn frame(&mut self, model: ShellModel<'_>, events: impl IntoIterator<Item = UiEvent>) -> State {
+        self.frame_with(model, events, |_| {})
+    }
+
+    /// A pass that also draws `extra` after the shell, as a host draws a
+    /// debugger or settings window in the same context.
+    fn frame_with(
+        &mut self,
+        model: ShellModel<'_>,
+        events: impl IntoIterator<Item = UiEvent>,
+        mut extra: impl FnMut(&mut egui::Ui),
+    ) -> State {
+        self.tick += 1;
+        let (size, scale) = self.surface.unwrap_or((SIZE, 1.25));
+        let mut output = ShellOutput::default();
+        let frame = self.bridge.run(
+            UiInput {
+                size,
+                scale,
+                time: f64::from(self.tick) / 60.,
+                focused: true,
+            },
+            events,
+            |ui| {
+                let pass = self.shell.show(ui, model);
+                output.video_rect = pass.video_rect;
+                output.game_rect = pass.game_rect;
+                output.rewind_held = pass.rewind_held;
+                output.fast_forward_held = pass.fast_forward_held;
+                output.commands.extend(pass.commands);
+                extra(ui);
+            },
+        );
+        let (w, h) = SlotInfo::THUMBNAIL_SIZE;
+        let uploaded_preview = frame.textures.set.values().flatten().find_map(|delta| {
+            let egui::ImageData::Color(image) = &delta.image;
+            (image.size == [w, h])
+                .then(|| image.pixels.iter().map(egui::Color32::to_array).collect())
+        });
+        if self.tick == 1 {
+            self.backend
+                .configure_surface(&SurfaceConfig { size })
+                .unwrap();
+        }
+        let mut target = self.backend.begin_frame().unwrap();
+        if let Some(dst) = output.video_rect {
+            let video = model.game.unwrap().video.unwrap();
+            let picture = FrameRef {
+                pixels: &0x001d_485bu32.to_ne_bytes(),
+                width: 1,
+                height: 1,
+                pitch: 4,
+                format: PixelFormat::Xrgb8888,
+                aspect: video.aspect,
+                field: None,
+            };
+            self.backend
+                .draw_source(
+                    &mut target,
+                    SourceRef::Software(picture),
+                    dst,
+                    None,
+                    &FrameParams::default(),
+                )
+                .unwrap();
+        }
+        self.painter
+            .paint(
+                &mut self.backend,
+                &mut target,
+                frame.pixels_per_point,
+                frame.textures,
+                &frame.meshes,
+                |msg| panic!("{msg}"),
+            )
+            .unwrap();
+        self.backend
+            .end_frame(target, PresentRequest { vsync: Vsync::Off })
+            .unwrap();
+        let mut pixels = vec![0; (size[0] * size[1] * 4) as usize];
+        self.backend
+            .read_back(ReadTarget::Composed, &mut pixels)
+            .unwrap();
+        if let Ok(dir) = std::env::var("TOP_UI_DUMP") {
+            let test = std::thread::current().name().unwrap_or("frame").to_owned();
+            let name = format!("{dir}/{test}-{:02}-{}x{}.rgba", self.tick, size[0], size[1]);
+            std::fs::write(name, &pixels).unwrap();
+        }
+        State {
+            tree: frame.accessibility.unwrap(),
+            output,
+            pixels,
+            uploaded_preview,
+            repaint_after: frame.repaint_after,
+            cursor_icon: frame.cursor_icon,
+            clipboard: frame.clipboard,
+        }
+    }
+
+    fn press(&mut self, model: ShellModel<'_>, key: Key) -> State {
+        self.frame(model, [key_event(key, true), key_event(key, false)])
+    }
+
+    fn open_picker(&mut self, model: ShellModel<'_>) -> State {
+        let state = self.frame(model, []);
+        self.frame(model, [state.click("System")]);
+        let menu = self.frame(model, []);
+        let click = self.frame(model, [menu.click("Save slots…")]);
+        let settled = self.frame(model, []);
+        State {
+            uploaded_preview: click.uploaded_preview.or(settled.uploaded_preview),
+            ..settled
+        }
+    }
+}
+
+fn key_event(key: Key, pressed: bool) -> UiEvent {
+    UiEvent::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn slot(number: u8) -> SlotNumber {
+    SlotNumber::new(number).unwrap()
+}
+
+fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {
+    ShellModel {
+        game: Some(RunningGame {
+            id: GameId(14),
+            paused: false,
+            slot_ready: true,
+            video: Some(GameVideo {
+                aspect: Ratio {
+                    numerator: 4,
+                    denominator: NonZeroU64::new(3).unwrap(),
+                },
+                native_height: 144,
+            }),
+            slots,
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn fullscreen_picture_and_overlay() {
+    let mut script = UiScript {
+        surface: Some(([960, 540], 1.25)),
+        ..Default::default()
+    };
+    let windowed = running(&EMPTY);
+    let frame = script.frame(windowed, []);
+    frame.node(Role::Button, "System");
+    frame.node(Role::Button, "Fullscreen");
+    frame.text("Slot 1");
+    assert!(frame.output.video_rect.unwrap().height < 540);
+    assert!(
+        script
+            .press(windowed, Key::Escape)
+            .output
+            .commands
+            .is_empty()
+    );
+
+    let mut fullscreen = ShellModel {
+        fullscreen: true,
+        ..windowed
+    };
+    let frame = script.frame(fullscreen, []);
+    assert!(frame.find(Role::Button, "System").is_none());
+    assert!(frame.find(Role::Button, "Fullscreen").is_none());
+    frame.no_text("Slot 1");
+    let fitted = Rect {
+        x: 120,
+        y: 0,
+        width: 720,
+        height: 540,
+    };
+    assert_eq!(frame.output.video_rect, Some(fitted));
+    let area = frame.output.game_rect.unwrap();
+    assert_eq!((area.x, area.width, area.height + area.y), (0, 960, 540));
+    assert_eq!(&frame.pixels[..4], &[0, 0, 0, 255]);
+    assert_ne!(&frame.pixels[120 * 4..121 * 4], &[0, 0, 0, 255]);
+
+    let frame = script.frame(fullscreen, [UiEvent::PointerMoved([12., 1.])]);
+    frame.node(Role::Button, "System");
+    frame.node(Role::Button, "Pause");
+    frame.no_text("Slot 1");
+    assert_eq!(frame.output.video_rect, Some(fitted));
+    let toolbar_pixel = 75 * 960 * 4;
+    assert_ne!(&frame.pixels[toolbar_pixel..][..4], &[0, 0, 0, 255]);
+    let frame = script.frame(fullscreen, [UiEvent::PointerMoved([12., 48.])]);
+    frame.node(Role::Button, "System");
+    let exit = script.frame(fullscreen, [frame.click("Fullscreen")]);
+    assert_eq!(exit.output.commands, [ShellCommand::ToggleFullscreen]);
+
+    script.frame(fullscreen, [exit.click("System")]);
+    let menu = script.frame(fullscreen, [UiEvent::PointerMoved([12., 140.])]);
+    let (pause_item, _) = menu.node(Role::MenuItem, "Pause");
+    let pause = script.frame(
+        fullscreen,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: pause_item,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+    );
+    assert_eq!(pause.output.commands, [ShellCommand::TogglePause]);
+    assert_eq!(pause.output.video_rect, Some(fitted));
+
+    let frame = script.frame(fullscreen, [UiEvent::PointerMoved([12., 300.])]);
+    assert!(frame.find(Role::Button, "System").is_none());
+    assert!(frame.find(Role::Button, "Fullscreen").is_none());
+    assert_eq!(frame.output.video_rect, Some(fitted));
+
+    fullscreen.integer_scaling = true;
+    fullscreen.notice = Some(Notice {
+        reveal_screenshot: false,
+        message: "Saved state",
+        until: 1.,
+    });
+    let frame = script.frame(fullscreen, []);
+    assert_eq!(
+        frame.output.video_rect,
+        Some(Rect {
+            x: 192,
+            y: 54,
+            width: 576,
+            height: 432
+        })
+    );
+    frame.text("Saved state");
+    frame.no_text("Slot 1");
+    script.tick += 61;
+    script.frame(fullscreen, []).no_text("Saved state");
+    let exit = script.press(fullscreen, Key::Escape);
+    assert_eq!(exit.output.commands, [ShellCommand::ToggleFullscreen]);
+    script.frame(windowed, []).text("Slot 1");
+}
+
+#[test]
+fn fullscreen_overlay_supports_playback_controls() {
+    use egui::PointerButton;
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..Default::default()
+    };
+    let mut model = running(&EMPTY);
+    model.fullscreen = true;
+    model.status.rewind_fields = 1;
+    let hidden = script.frame(model, [key_event(Key::Space, true)]);
+    assert!(hidden.output.fast_forward_held);
+    assert!(hidden.find(Role::Button, "Fast-forward").is_none());
+    let overlay = script.frame(
+        model,
+        [
+            key_event(Key::Space, false),
+            UiEvent::PointerMoved([12., 1.]),
+        ],
+    );
+    assert!(!overlay.output.fast_forward_held);
+    let toggled = script.frame(model, [overlay.click("Fast-forward")]);
+    assert_eq!(toggled.output.commands, [ShellCommand::ToggleFastForward]);
+
+    let bounds = toggled.node(Role::Button, "Rewind").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = [
+        f64::midpoint(bounds.x0, bounds.x1) as f32,
+        f64::midpoint(bounds.y0, bounds.y1) as f32,
+    ];
+    let pointer = |pos, pressed| UiEvent::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    assert!(
+        script
+            .frame(model, [UiEvent::PointerMoved(pos), pointer(pos, true)])
+            .output
+            .rewind_held
+    );
+    let outside = [pos[0], pos[1] + 180.];
+    assert!(
+        script
+            .frame(model, [UiEvent::PointerMoved(outside)])
+            .output
+            .rewind_held
+    );
+    let released = script.frame(model, [pointer(outside, false)]);
+    assert!(!released.output.rewind_held);
+    assert!(released.output.commands.is_empty());
+    assert!(released.find(Role::Button, "Rewind").is_none());
+}
+
+#[test]
+fn fullscreen_cursor_follows_mouse_activity() {
+    let mut script = UiScript::default();
+    let fullscreen = ShellModel {
+        fullscreen: true,
+        ..running(&EMPTY)
+    };
+    let frame = script.frame(fullscreen, []);
+    assert_ne!(frame.cursor_icon, CursorIcon::None);
+    assert!(frame.repaint_after <= Duration::from_secs(2));
+    script.tick += 121;
+    assert_eq!(script.frame(fullscreen, []).cursor_icon, CursorIcon::None);
+    let frame = script.frame(fullscreen, [UiEvent::PointerMoved([240., 240.])]);
+    assert_ne!(frame.cursor_icon, CursorIcon::None);
+    script.tick += 121;
+    assert_eq!(script.frame(fullscreen, []).cursor_icon, CursorIcon::None);
+    assert_ne!(
+        script.frame(running(&EMPTY), []).cursor_icon,
+        CursorIcon::None
+    );
+}
+
+#[test]
+fn library_game_and_osd() {
+    let mut script = UiScript::default();
+    let idle = script.frame(ShellModel::default(), []);
+    idle.text("Ready");
+    idle.no_text("Slot 1");
+    idle.text("Add a folder with your games");
+    for menu in ["System", "Settings", "View", "Debug", "Help"] {
+        idle.node(Role::Button, menu);
+    }
+    assert!(idle.output.video_rect.is_none());
+    assert!(
+        script
+            .press(ShellModel::default(), Key::Space)
+            .output
+            .commands
+            .is_empty()
+    );
+
+    let mut model = running(&EMPTY);
+    let mut waiting = model;
+    waiting.game.as_mut().unwrap().video = None;
+    let state = script.frame(waiting, []);
+    state.text("Waiting for the first frame…");
+    state.text("Speed …");
+    assert!(state.output.video_rect.is_none());
+
+    model.integer_scaling = true;
+    model.status.video_backend = Some("OpenGL");
+    model.status.speed = Some(SpeedReading {
+        ratio: 1.,
+        band: SpeedBand::Full,
+    });
+    model.status.audio = Some(AudioState {
+        band: AudioBand::Dynamic,
+        muted: false,
+    });
+    let play = script.frame(model, []);
+    play.no_text("Add a folder with your games");
+    play.text("Speed 100 %");
+    play.text("Video OpenGL");
+    play.text("Audio on");
+    play.text("Slot 1");
+    assert_eq!(
+        play.output.video_rect,
+        Some(Rect {
+            x: 308,
+            y: play.output.video_rect.unwrap().y,
+            width: 384,
+            height: 288
+        })
+    );
+
+    model.integer_scaling = false;
+    model.status.speed = Some(SpeedReading {
+        ratio: 0.94,
+        band: SpeedBand::Slow,
+    });
+    model.status.audio.as_mut().unwrap().band = AudioBand::PitchChanging;
+    let slow = script.frame(model, []);
+    slow.text("Speed 94 %");
+    slow.text("Audio slowed");
+    let fitted = slow.output.video_rect.unwrap();
+    assert!(fitted.height > 288 && (fitted.width * 3).abs_diff(fitted.height * 4) <= 2);
+    assert_ne!(play.pixels, slow.pixels);
+    let center = ((SIZE[0] * (SIZE[1] / 2) + SIZE[0] / 2) * 4) as usize;
+    assert_eq!(slow.pixels[center..center + 4], [0x1d, 0x48, 0x5b, 255]);
+
+    model.status.speed = Some(SpeedReading {
+        ratio: 1.,
+        band: SpeedBand::Full,
+    });
+    model.status.audio.as_mut().unwrap().band = AudioBand::Recovering;
+    let recovering = script.frame(model, []);
+    recovering.text("Speed 100 %");
+    recovering.text("Audio recovering");
+    recovering.no_text("Audio slowed");
+
+    let until = f64::from(script.tick + 5) / 60.;
+    model.notice = Some(Notice {
+        reveal_screenshot: false,
+        message: "Screenshot saved.",
+        until,
+    });
+    let notice = script.frame(model, []);
+    notice.text("Screenshot saved.");
+    assert!(notice.repaint_after <= Duration::from_millis(67));
+    script.tick += 5;
+    script.frame(model, []).no_text("Screenshot saved.");
+}
+
+#[test]
+fn enabled_hacks_only_show_after_firing() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0x00c0_001c, 0x0040, true);
+    fixture::emit(&mut rom, &[0x60fe]);
+    let system = fixture::machine(Board::EARLY_NTSC, &rom, 1);
+    let mut session = NativeSession::new(system);
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    let enabled = session.integrity().hacks;
+    assert!(enabled.iter().any(|key| key == "HACK-0009"));
+    let unfired: Vec<_> =
+        top_session::fired_video_hack_titles(session.fired_video_hacks()).collect();
+    model.status.fired_hacks = &unfired;
+    let initial = script.frame(model, []);
+    initial.no_text("Hack");
+    initial.no_text("Hacks");
+
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Sinks,
+        effects: &mut Sinks,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: false,
+                audio: false,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        ),
+        RunOutcome::FrameDone,
+    );
+    assert_eq!(session.integrity().hacks, enabled);
+    let fired: Vec<_> = top_session::fired_video_hack_titles(session.fired_video_hacks()).collect();
+    assert!(fired.contains(&("HACK-0009", "MD1 debug layer forcing")));
+    assert!(!fired.iter().any(|(id, _)| *id == "HACK-0006"));
+    model.status.fired_hacks = &fired;
+    let running = script.frame(model, []);
+    let label = if fired.len() == 1 { "Hack" } else { "Hacks" };
+    assert!(
+        running
+            .node(Role::Label, label)
+            .1
+            .description()
+            .unwrap()
+            .contains("HACK-0009 MD1 debug layer forcing")
+    );
+}
+
+#[test]
+fn status_chips_update_independently() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.status.audio = Some(AudioState {
+        band: AudioBand::PitchChanging,
+        muted: false,
+    });
+    script.frame(model, []).text("Audio slowed");
+    model.status.audio.as_mut().unwrap().muted = true;
+    script.frame(model, []).text("Audio muted");
+    model.status.audio = Some(AudioState {
+        band: AudioBand::Dynamic,
+        muted: true,
+    });
+    script.frame(model, []).text("Audio muted");
+
+    model.status.speed = Some(SpeedReading {
+        ratio: 0.81,
+        band: SpeedBand::Slow,
+    });
+    model.status.audio = Some(AudioState {
+        band: AudioBand::PitchChanging,
+        muted: false,
+    });
+    model.status.video_backend = Some("SDL");
+    model.status.video_fallback = true;
+    model.status.save_failures = 1;
+    model.status.debugger_armed = true;
+    model.status.integrity = true;
+    model.status.fired_hacks = &[("HACK-0004", "Mid-line display transition")];
+    let degraded = script.frame(model, []);
+    for text in [
+        "Speed 81 %",
+        "Audio slowed",
+        "Video SDL (fallback)",
+        "Save RAM: 1 failed write",
+        "DBG",
+        "Integrity mode",
+        "Hack",
+    ] {
+        degraded.text(text);
+    }
+    model.status.save_failures = 3;
+    script.frame(model, []).text("Save RAM: 3 failed writes");
+    model.status.save_failures = 0;
+    model.status.integrity = false;
+    model.status.debugger_armed = false;
+    model.status.fired_hacks = &[];
+    model.game.as_mut().unwrap().paused = true;
+    let recovered = script.frame(model, []);
+    recovered.text("Paused");
+    for text in [
+        "Speed 81 %",
+        "Save RAM: 1 failed write",
+        "Save RAM: 3 failed writes",
+        "DBG",
+        "Integrity mode",
+        "Hack",
+    ] {
+        recovered.no_text(text);
+    }
+}
+
+#[test]
+fn all_default_hotkeys_emit_their_commands_and_can_be_rebound() {
+    let mut script = UiScript::default();
+    let mut slots = EMPTY;
+    slots[0] = Some(SavedSlot {
+        label: "Start",
+        saved: None,
+        field: 0,
+        thumbnail: None,
+    });
+    let mut model = running(&slots);
+    assert!(script.press(model, Key::Period).output.commands.is_empty());
+    assert!(script.press(model, Key::F10).output.commands.is_empty());
+    assert!(script.press(model, Key::Comma).output.commands.is_empty());
+    model.status.rewind_fields = 1;
+    model.game.as_mut().unwrap().paused = true;
+    for (key, command) in [
+        (Key::Tab, ShellCommand::Reset),
+        (Key::P, ShellCommand::TogglePause),
+        (Key::Period, ShellCommand::AdvanceFrame),
+        (Key::Comma, ShellCommand::RewindField),
+        (Key::F1, ShellCommand::LoadSlot(slot(1))),
+        (Key::F2, ShellCommand::SaveSlot(slot(1))),
+        (Key::F3, ShellCommand::SelectSlot(slot(10))),
+        (Key::F4, ShellCommand::SelectSlot(slot(1))),
+        (Key::F5, ShellCommand::Continue),
+        (Key::F10, ShellCommand::StepInstruction),
+        (Key::F12, ShellCommand::Screenshot),
+    ] {
+        assert_eq!(script.press(model, key).output.commands, [command]);
+    }
+    model.status.integrity = true;
+    assert!(script.press(model, Key::F1).output.commands.is_empty());
+    assert!(script.press(model, Key::Comma).output.commands.is_empty());
+    assert!(script.press(model, Key::F10).output.commands.is_empty());
+    assert_eq!(
+        script.press(model, Key::F2).output.commands,
+        [ShellCommand::SaveSlot(slot(1))]
+    );
+    let f2 = KeyboardShortcut::new(Modifiers::NONE, Key::F2);
+    assert_eq!(script.shell.hotkeys.action(f2), Some(Hotkey::SaveSlot));
+    assert_eq!(
+        script.shell.hotkeys.bind(Hotkey::Screenshot, Some(f2)),
+        Ok(Some(Hotkey::SaveSlot))
+    );
+    assert_eq!(script.shell.hotkeys.binding(Hotkey::SaveSlot), None);
+    assert_eq!(script.shell.hotkeys.action(f2), Some(Hotkey::Screenshot));
+    assert!(script.press(model, Key::F12).output.commands.is_empty());
+    assert_eq!(
+        script.press(model, Key::F2).output.commands,
+        [ShellCommand::Screenshot]
+    );
+    let first = script.frame(model, [key_event(Key::F2, true)]);
+    assert_eq!(first.output.commands, [ShellCommand::Screenshot]);
+    assert!(
+        script
+            .frame(model, [key_event(Key::F2, true)])
+            .output
+            .commands
+            .is_empty()
+    );
+    script.frame(model, [key_event(Key::F2, false)]);
+}
+
+struct Sinks;
+impl AudioSink for Sinks {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+impl EffectSink for Sinks {
+    fn stage(&mut self, _: Effect) {}
+}
+
+fn f3b_slot() -> (Vec<u8>, MdFileTools) {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0x00c0_0004, 0x8144, true);
+    fixture::emit(&mut rom, &[0x60fe]); // Spin until the first field completes.
+    let system = fixture::machine(Board::EARLY_NTSC, &rom, 1);
+    let tools = system.file_tools(2).unwrap();
+    let mut session = NativeSession::new(system);
+    session.set_dac_profile(DacProfile {
+        id: "test-thumbnail/1",
+        tables: &[DacTable {
+            source: SourceId(0),
+            colour_bits: 9,
+            rgb: &[0x002f_719a; 512],
+        }],
+    });
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: false,
+                audio_never_needed: true,
+                phase: ExecutionPhase::Retained
+            },
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut Sinks,
+                effects: &mut Sinks
+            }
+        ),
+        RunOutcome::FrameDone
+    );
+    (session.save_slot("First field").unwrap(), tools)
+}
+
+#[test]
+fn slot_picker_draws_f3b_thmb_and_returns_keyboard_focus() {
+    let (file, mut tools) = f3b_slot();
+    let mut chunks = tools.session_chunks(&file).unwrap();
+    let rgb = chunks
+        .find(|chunk| chunk.key.tag == *b"THMB")
+        .unwrap()
+        .payload;
+    assert!(rgb.as_chunks::<3>().0.contains(&[0x2f, 0x71, 0x9a]));
+    let (width, height) = SlotInfo::THUMBNAIL_SIZE;
+    let thumbnail = SlotThumbnail::from_rgb([width, height], rgb).unwrap();
+    let expected: Vec<_> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| [r, g, b, 255])
+        .collect();
+
+    let mut script = UiScript::default();
+    let empty = script.open_picker(running(&EMPTY));
+    empty.text("No saved states yet.");
+    empty.text("No preview");
+    let (id, _) = empty.node(Role::Button, "Slot 1 · Empty");
+    assert_eq!(empty.tree.focus, id);
+    assert!(empty.uploaded_preview.is_none());
+    assert!(
+        script
+            .press(running(&EMPTY), Key::F2)
+            .output
+            .commands
+            .is_empty()
+    );
+    script.press(running(&EMPTY), Key::Escape);
+    script.frame(running(&EMPTY), []);
+    let dismissed = script.frame(running(&EMPTY), []);
+    assert_eq!(
+        dismissed.tree.focus,
+        dismissed.node(Role::Button, "System").0
+    );
+
+    let mut slots = EMPTY;
+    slots[1] = Some(SavedSlot {
+        label: "First field",
+        saved: Some("2026-12-04 14:03"),
+        field: 0,
+        thumbnail: Some(thumbnail),
+    });
+    let model = running(&slots);
+    script.open_picker(model);
+    let selected = script.press(model, Key::ArrowDown);
+    assert_eq!(
+        selected.output.commands,
+        [ShellCommand::SelectSlot(slot(2))]
+    );
+    assert_eq!(
+        selected.tree.focus,
+        selected.node(Role::Button, "Slot 2 · Saved").0
+    );
+    selected.text("First field");
+    selected.text("Field 0");
+    assert_eq!(
+        selected.uploaded_preview.as_deref(),
+        Some(expected.as_slice())
+    );
+    selected.node(Role::Image, "Saved game thumbnail");
+    let preview = script.frame(model, []);
+    assert!(preview.uploaded_preview.is_none());
+    assert!(
+        preview
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .contains(&[0x2f, 0x71, 0x9a, 255])
+    );
+    let load = script.frame(model, [preview.click("Load")]);
+    assert_eq!(load.output.commands, [ShellCommand::LoadSlot(slot(2))]);
+    script.frame(model, []);
+    let restored = script.frame(model, []);
+    assert_eq!(restored.tree.focus, restored.node(Role::Button, "System").0);
+    let reopened = script.open_picker(model);
+    assert_eq!(
+        reopened.tree.focus,
+        reopened.node(Role::Button, "Slot 2 · Saved").0
+    );
+    reopened.text("Saved 2026-12-04 14:03");
+}
+
+#[test]
+fn saving_over_a_saved_slot_asks_first() {
+    let mut slots = EMPTY;
+    slots[1] = Some(SavedSlot {
+        label: "",
+        saved: None,
+        field: 0,
+        thumbnail: None,
+    });
+    let model = running(&slots);
+    let mut script = UiScript::default();
+    script.open_picker(model);
+    script.press(model, Key::ArrowDown);
+    let reopened = script.frame(model, []);
+
+    // The focus goes to Cancel.
+    let asked = script.frame(model, [reopened.click("Save")]);
+    assert!(asked.output.commands.is_empty());
+    let asked = script.frame(model, []);
+    asked.text("Slot 2 already holds a save. Replace it?");
+    assert_eq!(asked.tree.focus, asked.node(Role::Button, "Cancel").0);
+    let kept = script.frame(model, [asked.click("Cancel")]);
+    assert!(kept.output.commands.is_empty());
+    let kept = script.frame(model, []);
+    kept.no_text("Slot 2 already holds a save. Replace it?");
+    assert_eq!(kept.tree.focus, kept.node(Role::Button, "Save").0);
+    script.frame(model, [kept.click("Save")]);
+    let asked = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(model, [asked.click("Replace")])
+            .output
+            .commands,
+        [ShellCommand::SaveSlot(slot(2))]
+    );
+
+    // A question about slot 2 does not follow the selection to slot 1.
+    script.frame(model, []);
+    script.frame(model, []);
+    let reopened = script.open_picker(model);
+    script.frame(model, [reopened.click("Save")]);
+    let asked = script.frame(model, []);
+    asked.node(Role::Button, "Replace");
+    let mut commands = script
+        .frame(model, [asked.click("Slot 1 · Empty")])
+        .output
+        .commands;
+    let moved = script.frame(model, []);
+    commands.extend(moved.output.commands.iter().copied());
+    assert_eq!(commands, [ShellCommand::SelectSlot(slot(1))]);
+    // Coming back to slot 2 does not bring the old question back.
+    script.frame(model, [moved.click("Slot 2 · Saved")]);
+    let back = script.frame(model, []);
+    back.no_text("Slot 2 already holds a save. Replace it?");
+    back.node(Role::Button, "Save");
+    script.frame(model, [back.click("Slot 1 · Empty")]);
+    let moved = script.frame(model, []);
+    moved.no_text("Slot 2 already holds a save. Replace it?");
+    // An empty slot saves at once.
+    let settled = script.frame(model, []);
+    assert_eq!(
+        script.frame(model, [settled.click("Save")]).output.commands,
+        [ShellCommand::SaveSlot(slot(1))]
+    );
+}
+
+#[test]
+fn slot_picker_semantics() {
+    let mut slots = EMPTY;
+    slots[1] = Some(SavedSlot {
+        label: "",
+        saved: None,
+        field: 7,
+        thumbnail: None,
+    });
+    let model = running(&slots);
+    let mut script = UiScript::default();
+    let picker = script.open_picker(model);
+    let (_, dialog) = picker.node(Role::Dialog, "Save slots");
+    assert!(dialog.is_modal());
+    let dialogs = picker.tree.nodes.iter();
+    assert_eq!(dialogs.filter(|(_, n)| n.role() == Role::Dialog).count(), 1);
+    let (_, first) = picker.node(Role::Button, "Slot 1 · Empty");
+    assert_eq!(first.is_selected(), Some(true));
+    let (_, second) = picker.node(Role::Button, "Slot 2 · Saved");
+    assert_eq!(second.is_selected(), Some(false));
+    // Rows align on the left, whatever the width of their number.
+    let left = |name| picker.node(Role::Button, name).1.bounds().unwrap().x0;
+    let rows = ["Slot 1 · Empty", "Slot 9 · Empty", "Slot 10 · Empty"];
+    assert!(
+        rows.iter()
+            .all(|row| (left(row) - left(rows[0])).abs() < 0.5)
+    );
+
+    // Integrity mode refuses loads here as F1 does (Q49); saves stay.
+    let mut locked = model;
+    locked.status.integrity = true;
+    let down = script.press(locked, Key::ArrowDown);
+    assert_eq!(down.output.commands, [ShellCommand::SelectSlot(slot(2))]);
+    let locked_state = script.frame(locked, []);
+    assert!(locked_state.node(Role::Button, "Load").1.is_disabled());
+    assert!(!locked_state.node(Role::Button, "Save").1.is_disabled());
+    let open = script.frame(model, []);
+    assert!(!open.node(Role::Button, "Load").1.is_disabled());
+}
+
+/// A slot needs a completed picture, so the session refuses a save at a
+/// stop inside a field and right after a load. The picker showed the
+/// refusal as "Command refused: State(Invalid)" (reference 334), and the first fix
+/// blamed the cut, which is wrong after a load (reference 337). Save is disabled in
+/// the picker and the menu, each with the reason; the save key still
+/// reaches the host, which says it (Q89).
+#[test]
+fn save_waits_for_a_completed_picture() {
+    let model = running(&EMPTY);
+    let mut inside = model;
+    let game = inside.game.as_mut().unwrap();
+    game.paused = true;
+    game.slot_ready = false;
+    let mut script = UiScript::default();
+    let picker = script.open_picker(inside);
+    let (_, save) = picker.node(Role::Button, "Save");
+    assert!(save.is_disabled());
+    assert_eq!(save.description(), Some(SAVE_NEEDS_PICTURE_IN_PICKER));
+    picker.text(SAVE_NEEDS_PICTURE_IN_PICKER);
+    picker.no_text("Choose a slot and save the current state.");
+    for copy in [SAVE_NEEDS_PICTURE, SAVE_NEEDS_PICTURE_IN_PICKER] {
+        assert!(copy.contains("completed picture") && copy.contains("Advance frame"));
+        assert!(!copy.contains("not at the end"));
+    }
+    let clicked = script.frame(inside, [picker.click("Save")]);
+    assert!(clicked.output.commands.is_empty());
+
+    // At a completed picture the same picker saves, and asks to.
+    let ready = script.frame(model, []);
+    let (_, save) = ready.node(Role::Button, "Save");
+    assert!(!save.is_disabled());
+    ready.no_text(SAVE_NEEDS_PICTURE_IN_PICKER);
+    ready.text("Choose a slot and save the current state.");
+    assert_eq!(
+        script.frame(model, [ready.click("Save")]).output.commands,
+        [ShellCommand::SaveSlot(slot(1))]
+    );
+
+    // The System menu's item is disabled with the reason.
+    let mut script = UiScript::default();
+    let shown = script.frame(inside, []);
+    script.frame(inside, [shown.click("System")]);
+    let menu = script.frame(inside, []);
+    let (_, item) = menu.node(Role::MenuItem, "Save slot 1");
+    assert!(item.is_disabled());
+    assert_eq!(item.description(), Some(SAVE_NEEDS_PICTURE));
+    script.press(inside, Key::Escape);
+    script.frame(inside, []);
+    // The save key still reaches the host, which explains.
+    assert_eq!(
+        script.press(inside, Key::F2).output.commands,
+        [ShellCommand::SaveSlot(slot(1))]
+    );
+    let shown = script.frame(model, []);
+    script.frame(model, [shown.click("System")]);
+    let menu = script.frame(model, []);
+    let (_, item) = menu.node(Role::MenuItem, "Save slot 1");
+    assert!(!item.is_disabled() && item.description().is_none());
+}
+
+/// The colour a chip's text is painted in: the candidate with the most
+/// pixels inside the chip's bounds.
+fn tone(state: &State, text: &str) -> &'static str {
+    let tones = top_ui::design::DARK;
+    let candidates = [
+        ("quiet", tones.muted),
+        ("primary", tones.accent_text),
+        ("warning", tones.warning_text),
+        ("error", tones.danger_text),
+    ];
+    let bounds = state.node(Role::Label, text).1.bounds().unwrap();
+    assert!(
+        bounds.y1 * 1.25 <= f64::from(SIZE[1]),
+        "{text} is off screen"
+    );
+    let scale = 1.25;
+    let mut counts = [0; 4];
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    for y in (bounds.y0 * scale) as u32..(bounds.y1 * scale) as u32 {
+        for x in (bounds.x0 * scale) as u32..(bounds.x1 * scale) as u32 {
+            let at = ((y * SIZE[0] + x) * 4) as usize;
+            let pixel = &state.pixels[at..at + 3];
+            for (count, (_, colour)) in counts.iter_mut().zip(candidates) {
+                if pixel
+                    .iter()
+                    .zip(&colour.to_array()[..3])
+                    .all(|(a, b)| a.abs_diff(*b) <= 4)
+                {
+                    *count += 1;
+                }
+            }
+        }
+    }
+    let best = (0..4).max_by_key(|&i| counts[i]).unwrap();
+    assert!(counts[best] > 0, "{text}: no text pixels");
+    candidates[best].0
+}
+
+#[test]
+fn chips_say_how_serious_they_are() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.status.video_backend = Some("OpenGL");
+    model.status.speed = Some(SpeedReading {
+        ratio: 0.996,
+        band: SpeedBand::Full,
+    });
+    model.status.audio = Some(AudioState {
+        band: AudioBand::Dynamic,
+        muted: false,
+    });
+    let healthy = script.frame(model, []);
+    for text in ["Speed 100 %", "Video OpenGL", "Audio on", "Slot 1"] {
+        assert_eq!(tone(&healthy, text), "quiet", "{text}");
+    }
+    let (_, speed) = healthy.node(Role::Label, "Speed 100 %");
+    assert_eq!(speed.description(), Some("Running at 100 %, full speed."));
+
+    model.status.speed = Some(SpeedReading {
+        ratio: 0.94,
+        band: SpeedBand::Slow,
+    });
+    model.status.audio = Some(AudioState {
+        band: AudioBand::PitchChanging,
+        muted: false,
+    });
+    model.status.video_fallback = true;
+    let slow = script.frame(model, []);
+    for text in ["Speed 94 %", "Audio slowed", "Video OpenGL (fallback)"] {
+        assert_eq!(tone(&slow, text), "warning", "{text}");
+    }
+    assert_eq!(
+        slow.node(Role::Label, "Audio slowed").1.description(),
+        Some("Audio is slowed to match, so it sounds lower.")
+    );
+
+    model.status.speed = Some(SpeedReading {
+        ratio: 0.5,
+        band: SpeedBand::Slow,
+    });
+    model.status.audio = Some(AudioState {
+        band: AudioBand::PitchChanging,
+        muted: false,
+    });
+    model.status.save_failures = 2;
+    model.status.video_backend = Some("OpenGL ES 3.0 (llvmpipe, software)");
+    // Each chip follows its own field: integrity alone is no DBG, and
+    // the armed debugger alone is no integrity mode.
+    model.status.integrity = true;
+    let integrity = script.frame(model, []);
+    integrity.text("Integrity mode");
+    integrity.no_text("DBG");
+    model.status.integrity = false;
+    model.status.debugger_armed = true;
+    let armed = script.frame(model, []);
+    armed.text("DBG");
+    armed.no_text("Integrity mode");
+    model.status.integrity = true;
+    model.status.fired_hacks = &[
+        ("HACK-0004", "Mid-line display transition"),
+        ("HACK-0006", "Odd sprite cache write"),
+    ];
+    let degraded = script.frame(model, []);
+    for (text, expected) in [
+        ("Speed 50 %", "warning"),
+        ("Audio slowed", "warning"),
+        ("Save RAM: 2 failed writes", "error"),
+        ("Integrity mode", "primary"),
+        ("DBG", "warning"),
+        ("Hacks", "quiet"),
+        ("Slot 1", "quiet"),
+    ] {
+        assert_eq!(tone(&degraded, text), expected, "{text}");
+    }
+    assert_eq!(
+        degraded.node(Role::Label, "Hacks").1.description(),
+        Some(
+            "The emulator used approximations for behavior that still needs to be measured on real hardware. HACK-0004 Mid-line display transition, HACK-0006 Odd sprite cache write."
+        )
+    );
+    // Every chip stays on screen: they wrap, never scroll away.
+    for (_, node) in &degraded.tree.nodes {
+        if node.role() == Role::Label
+            && let Some(bounds) = node.bounds()
+        {
+            assert!(bounds.x1 * 1.25 <= f64::from(SIZE[0]), "{:?}", node.value());
+            assert!(bounds.y1 * 1.25 <= f64::from(SIZE[1]), "{:?}", node.value());
+        }
+    }
+
+    model.status.audio = Some(AudioState {
+        band: AudioBand::Dynamic,
+        muted: true,
+    });
+    model.game.as_mut().unwrap().paused = true;
+    let paused = script.frame(model, []);
+    assert_eq!(tone(&paused, "Paused"), "primary");
+    assert_eq!(tone(&paused, "Audio muted"), "quiet");
+}
+
+#[test]
+fn hotkeys_leave_text_fields_and_menus_alone() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.game.as_mut().unwrap().paused = true;
+    let mut text = String::new();
+    let field = egui::Id::unique("break at");
+    let mut draw = |ui: &mut egui::Ui| {
+        egui::Window::new("Debugger").show(ui.ctx(), |ui| {
+            let edit = ui.add(egui::TextEdit::singleline(&mut text).id(field));
+            if !edit.has_focus() && edit.id == field {
+                edit.request_focus();
+            }
+        });
+    };
+    script.frame_with(model, [], &mut draw);
+    let typed = script.frame_with(
+        model,
+        [
+            key_event(Key::Space, true),
+            UiEvent::Commit(" ".into()),
+            key_event(Key::Space, false),
+            key_event(Key::Backspace, true),
+            key_event(Key::Backspace, false),
+            key_event(Key::P, true),
+            UiEvent::Commit("p".into()),
+            key_event(Key::P, false),
+            key_event(Key::F10, true),
+            key_event(Key::F10, false),
+        ],
+        &mut draw,
+    );
+    assert!(typed.output.commands.is_empty());
+    assert_eq!(text, "p");
+    assert!(!typed.output.fast_forward_held);
+    assert!(!typed.output.rewind_held);
+
+    // So does a modal over the shell, such as the settings window (F10b).
+    let mut cover = |ui: &mut egui::Ui| {
+        egui::Modal::new(egui::Id::unique("settings")).show(ui.ctx(), |ui| ui.label("Settings"));
+    };
+    script.frame_with(model, [], &mut cover);
+    let covered = script.frame_with(
+        model,
+        [key_event(Key::F12, true), key_event(Key::F12, false)],
+        &mut cover,
+    );
+    assert!(covered.output.commands.is_empty());
+    // egui keeps the modal layer for one pass after the modal goes.
+    script.frame(model, []);
+    assert_eq!(
+        script.press(model, Key::F12).output.commands,
+        [ShellCommand::Screenshot]
+    );
+
+    // An open menu takes the keys too.
+    let state = script.frame(model, []);
+    script.frame(model, [state.click("System")]);
+    assert!(script.press(model, Key::F12).output.commands.is_empty());
+}
+
+/// The review's case (reference 342): with a running game, a controller reached the
+/// game while the System menu was open or a text field had focus. The
+/// shell says it owns the input then, and the host routes the pad to it.
+#[test]
+fn the_shell_owns_input_while_a_menu_picker_or_field_holds_it() {
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    let state = script.frame(model, []);
+    assert!(!script.shell.owns_input(&script.bridge));
+    script.frame(model, [state.click("System")]);
+    script.frame(model, []);
+    assert!(script.shell.owns_input(&script.bridge), "System menu");
+    script.press(model, Key::Escape);
+    script.frame(model, []);
+    assert!(!script.shell.owns_input(&script.bridge));
+
+    script.open_picker(model);
+    assert!(script.shell.owns_input(&script.bridge), "slot picker");
+    script.press(model, Key::Escape);
+    script.frame(model, []);
+    assert!(!script.shell.owns_input(&script.bridge));
+
+    let mut text = String::new();
+    let field = egui::Id::unique("break at");
+    let mut draw = |ui: &mut egui::Ui| {
+        egui::Window::new("Debugger").show(ui.ctx(), |ui| {
+            let edit = ui.add(egui::TextEdit::singleline(&mut text).id(field));
+            if !edit.has_focus() && edit.id == field {
+                edit.request_focus();
+            }
+        });
+    };
+    script.frame_with(model, [], &mut draw);
+    script.frame_with(model, [], &mut draw);
+    assert!(script.shell.owns_input(&script.bridge), "focused field");
+}
+
+#[test]
+fn menus_name_their_items_and_keys() {
+    let mut script = UiScript::default();
+    let mut slots = EMPTY;
+    slots[0] = Some(SavedSlot {
+        label: "",
+        saved: None,
+        field: 0,
+        thumbnail: None,
+    });
+    let mut model = running(&slots);
+    let closed = script.frame(model, []);
+    let (_, system) = closed.node(Role::Button, "System");
+    assert_eq!(system.is_expanded(), Some(false));
+    assert!(system.has_popup().is_some());
+    script.frame(model, [closed.click("System")]);
+    let open = script.frame(model, []);
+    assert_eq!(
+        open.node(Role::Button, "System").1.is_expanded(),
+        Some(true)
+    );
+    for (name, key) in [
+        ("Reset", "Tab"),
+        ("Pause", "P"),
+        ("Load slot 1", "F1"),
+        ("Save slot 1", "F2"),
+        ("Next slot", "F4"),
+    ] {
+        let (_, item) = open.node(Role::MenuItem, name);
+        assert_eq!(item.keyboard_shortcut(), Some(key), "{name}");
+    }
+    open.node(Role::MenuItem, "Save slots…");
+    open.node(Role::MenuItem, "Quit");
+
+    model.game.as_mut().unwrap().paused = true;
+    script.frame(model, []).node(Role::MenuItem, "Resume");
+    script.press(model, Key::Escape);
+    let state = script.frame(model, []);
+    script.frame(model, [state.click("View")]);
+    let view = script.frame(model, []);
+    let (_, scaling) = view.node(Role::MenuItemCheckBox, "Integer scaling");
+    assert_eq!(scaling.toggled(), Some(egui::accesskit::Toggled::False));
+}
+
+#[test]
+fn osd_is_announced_politely() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.notice = Some(Notice {
+        reveal_screenshot: false,
+        message: "Saved to slot 1.",
+        until: 10.,
+    });
+    let state = script.frame(model, []);
+    let (_, said) = state.node(Role::Label, "Saved to slot 1.");
+    assert_eq!(said.live(), Some(egui::accesskit::Live::Polite));
+    model.notice = None;
+    let changed = script.press(model, Key::F4);
+    assert_eq!(changed.output.commands, [ShellCommand::SelectSlot(slot(2))]);
+    // The slot chip says it too, but only the OSD is a live region.
+    let announced = changed.tree.nodes.iter().filter(|(_, node)| {
+        node.value() == Some("Slot 2") && node.live() == Some(egui::accesskit::Live::Polite)
+    });
+    assert_eq!(announced.count(), 1);
+
+    // The menu names the slot that F1 and F2 act on.
+    let state = script.frame(model, []);
+    script.frame(model, [state.click("System")]);
+    let menu = script.frame(model, []);
+    menu.node(Role::MenuItem, "Load slot 2");
+    menu.node(Role::MenuItem, "Save slot 2");
+}
+
+#[test]
+fn guest_diagnostic_modals_explain_then_copy_the_prompt() {
+    use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    let card = GuestCard {
+        title: "RV set while running from the $88xxxx window".into(),
+        body: "The code at $880200 set RV while the 68000 was running from the $88xxxx \
+               cartridge window."
+            .into(),
+        prompt: "Platform: Sega 32X cartridge, 68000 (Mega Drive) side.".into(),
+    };
+    script.frame(model, []);
+    script.shell.show_guest_diagnostic(GameId(14), card.clone());
+
+    // Every player first sees a plain message (after the area's sizing pass).
+    script.frame(model, []);
+    let player = script.frame(model, []);
+    let (_, dialog) = player.node(Role::Dialog, PLAYER_TITLE);
+    assert!(dialog.is_modal());
+    player.text(PLAYER_BODY);
+    player.no_text(&card.body);
+    assert!(player.find(Role::Button, "Copy prompt").is_none());
+
+    // "I'm a developer" replaces it with the explanation and the prompt.
+    script.frame(model, [player.click("I'm a developer")]);
+    script.frame(model, []);
+    let developer = script.frame(model, []);
+    developer.node(Role::Dialog, &card.title);
+    developer.text(&card.body);
+    developer.text(PROMPT_OFFER);
+    developer.no_text(PLAYER_BODY);
+    assert!(developer.output.commands.is_empty());
+
+    let copied = script.frame(model, [developer.click("Copy prompt")]);
+    assert_eq!(copied.clipboard.as_deref(), Some(card.prompt.as_str()));
+    assert!(copied.output.commands.is_empty());
+    let confirmed = script.frame(model, []);
+    confirmed.text("Copied");
+
+    let closed = script.frame(model, [confirmed.click("Close")]);
+    assert_eq!(closed.output.commands, [ShellCommand::DismissGuestNotice]);
+    assert!(script.shell.guest_diagnostic().is_none());
+    script.frame(model, []).no_text(PLAYER_TITLE);
+
+    // Close on the first modal ends it too; a new game never inherits one.
+    script.shell.show_guest_diagnostic(GameId(14), card.clone());
+    script.frame(model, []);
+    let player = script.frame(model, []);
+    let closed = script.frame(model, [player.click("Close")]);
+    assert_eq!(closed.output.commands, [ShellCommand::DismissGuestNotice]);
+    script.shell.show_guest_diagnostic(GameId(14), card.clone());
+    let mut other = running(&EMPTY);
+    other.game.as_mut().unwrap().id = GameId(15);
+    script.frame(other, []).no_text(PLAYER_BODY);
+    assert!(script.shell.guest_diagnostic().is_none());
+
+    // A game's first diagnostic can arrive before the shell has drawn that
+    // game: the card waits for it instead of being dropped.
+    script.shell.show_guest_diagnostic(GameId(16), card);
+    let mut next = running(&EMPTY);
+    next.game.as_mut().unwrap().id = GameId(16);
+    script.frame(next, []);
+    script.frame(next, []).text(PLAYER_BODY);
+    // The pad drives the UI while it is open, so a pad-only player can close it.
+    assert!(script.shell.owns_input(&script.bridge));
+}
+
+#[test]
+fn rebinding_refuses_navigation_keys() {
+    let mut script = UiScript::default();
+    for key in [Key::Tab, Key::Escape] {
+        let shortcut = KeyboardShortcut::new(Modifiers::NONE, key);
+        assert_eq!(
+            script
+                .shell
+                .hotkeys
+                .bind(Hotkey::Screenshot, Some(shortcut)),
+            Err(ReservedShortcut(shortcut))
+        );
+    }
+    assert_eq!(
+        script.shell.hotkeys.binding(Hotkey::Screenshot),
+        Some(KeyboardShortcut::new(Modifiers::NONE, Key::F12))
+    );
+    // Rebinding an action to its own key displaces nothing.
+    let f12 = KeyboardShortcut::new(Modifiers::NONE, Key::F12);
+    assert_eq!(
+        script.shell.hotkeys.bind(Hotkey::Screenshot, Some(f12)),
+        Ok(None)
+    );
+    assert_eq!(
+        script.shell.hotkeys.bind(Hotkey::Screenshot, None),
+        Ok(None)
+    );
+    let model = running(&EMPTY);
+    assert!(script.press(model, Key::F12).output.commands.is_empty());
+}
+
+#[test]
+fn rewind_control_requires_history_and_respects_integrity() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    let closed = script.frame(model, []);
+    script.frame(model, [closed.click("System")]);
+    let menu = script.frame(model, []);
+    assert!(
+        menu.node(Role::MenuItem, "Rewind one field")
+            .1
+            .is_disabled()
+    );
+
+    model.status.rewind_fields = 1;
+    model.status.integrity = true;
+    let menu = script.frame(model, []);
+    assert!(
+        menu.node(Role::MenuItem, "Rewind one field")
+            .1
+            .is_disabled()
+    );
+
+    model.status.integrity = false;
+    let menu = script.frame(model, []);
+    assert!(
+        !menu
+            .node(Role::MenuItem, "Rewind one field")
+            .1
+            .is_disabled()
+    );
+    let reply = script.frame(model, [menu.click("Rewind one field")]);
+    assert_eq!(reply.output.commands, [ShellCommand::RewindField]);
+}
+
+#[test]
+fn adapter_view_shortcut_cycles_only_on_32x() {
+    use top_host_api::S32xView;
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    script.frame(model, []);
+    assert!(script.press(model, Key::F6).output.commands.is_empty());
+    for view in S32xView::ALL {
+        model.status.mars_view = Some(view);
+        assert_eq!(
+            script.press(model, Key::F6).output.commands,
+            [ShellCommand::MarsView(view.next())]
+        );
+    }
+}
+
+#[test]
+fn playback_hotkeys_hold_and_toggle_independently() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.status.rewind_fields = 4;
+    script.frame(model, []);
+    assert!(
+        script
+            .frame(model, [key_event(Key::Backspace, true)])
+            .output
+            .rewind_held
+    );
+    assert!(script.frame(model, []).output.rewind_held);
+    assert!(
+        !script
+            .frame(model, [key_event(Key::Backspace, false)])
+            .output
+            .rewind_held
+    );
+    assert!(
+        script
+            .frame(model, [key_event(Key::Space, true)])
+            .output
+            .fast_forward_held
+    );
+    assert!(script.frame(model, []).output.fast_forward_held);
+    assert!(
+        !script
+            .frame(model, [key_event(Key::Space, false)])
+            .output
+            .fast_forward_held
+    );
+
+    script
+        .shell
+        .hotkeys
+        .bind(
+            Hotkey::FastForwardToggle,
+            Some(KeyboardShortcut::new(Modifiers::NONE, Key::F8)),
+        )
+        .unwrap();
+    let out = script.frame(model, [key_event(Key::F8, true)]).output;
+    assert_eq!(out.commands, [ShellCommand::ToggleFastForward]);
+    assert!(!out.fast_forward_held);
+    let repeat = UiEvent::Key {
+        key: Key::F8,
+        physical_key: None,
+        pressed: true,
+        repeat: true,
+        modifiers: Modifiers::NONE,
+    };
+    assert!(script.frame(model, [repeat]).output.commands.is_empty());
+    assert!(
+        script
+            .frame(model, [key_event(Key::F8, false)])
+            .output
+            .commands
+            .is_empty()
+    );
+}
+
+#[test]
+fn playback_toolbar_shows_active_and_disabled_states() {
+    use egui::{PointerButton, accesskit::Toggled};
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..UiScript::default()
+    };
+    let mut model = running(&EMPTY);
+    let shown = script.frame(model, []);
+    assert!(shown.node(Role::Button, "Rewind").1.is_disabled());
+    assert!(!shown.node(Role::Button, "Fast-forward").1.is_disabled());
+    assert_eq!(
+        shown.node(Role::Button, "Fast-forward").1.toggled(),
+        Some(Toggled::False)
+    );
+
+    model.status.rewind_fields = 120;
+    model.status.rewind_seconds = Some(2.);
+    let shown = script.frame(model, []);
+    shown.text("Rewind 2.0 s");
+    let rewind = shown.node(Role::Button, "Rewind").1;
+    assert!(!rewind.is_disabled());
+    let bounds = rewind.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = [
+        f64::midpoint(bounds.x0, bounds.x1) as f32,
+        f64::midpoint(bounds.y0, bounds.y1) as f32,
+    ];
+    let pointer = |pressed| UiEvent::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    assert!(
+        script
+            .frame(model, [UiEvent::PointerMoved(pos), pointer(true)])
+            .output
+            .rewind_held
+    );
+    model.status.rewind_fields = 0;
+    model.status.rewinding = true;
+    let active = script.frame(model, []);
+    assert_eq!(
+        active.node(Role::Button, "Rewind").1.toggled(),
+        Some(Toggled::True)
+    );
+    assert!(active.output.rewind_held);
+    let released = script.frame(model, [pointer(false)]).output;
+    assert!(!released.rewind_held);
+    assert!(released.commands.is_empty());
+
+    model.status.rewinding = false;
+    model.status.integrity = true;
+    model.status.rewind_fields = 1;
+    let shown = script.frame(model, []);
+    assert!(shown.node(Role::Button, "Rewind").1.is_disabled());
+    let toggled = script.frame(model, [shown.click("Fast-forward")]);
+    assert_eq!(toggled.output.commands, [ShellCommand::ToggleFastForward]);
+    model.status.fast_forward = Some(Some(4));
+    let shown = script.frame(model, []);
+    shown.text("FF ×4");
+    assert_eq!(
+        shown.node(Role::Button, "Fast-forward").1.toggled(),
+        Some(Toggled::True)
+    );
+
+    let shown = script.frame(ShellModel::default(), []);
+    assert!(shown.node(Role::Button, "Rewind").1.is_disabled());
+    assert!(shown.node(Role::Button, "Fast-forward").1.is_disabled());
+}
+
+/// The board chip names the loader's provenance and is gone with no game.
+#[test]
+fn the_board_chip_says_who_chose_the_board() {
+    let mut script = UiScript::default();
+    for (source, label, detail, color) in [
+        (
+            BoardSource::Header,
+            "Inferred from header",
+            "inferred from the cartridge's header.",
+            "quiet",
+        ),
+        (
+            BoardSource::Explicit,
+            "Explicit",
+            "chosen in this game's settings.",
+            "primary",
+        ),
+        (
+            BoardSource::Exception,
+            "Known exception",
+            "matched a known board exception.",
+            "quiet",
+        ),
+        (
+            BoardSource::Unverified,
+            "Unverified",
+            "unverified board, using the ordinary header rules.",
+            "warning",
+        ),
+        (
+            BoardSource::SaveDisabled,
+            "Saves disabled",
+            "save hardware unknown — saves disabled.",
+            "warning",
+        ),
+    ] {
+        let mut model = running(&EMPTY);
+        let board = BoardReading {
+            short: "SSF",
+            full: "SSF mapper, no save",
+            source,
+        };
+        model.status.board = Some(&board);
+        let name = format!("Board SSF · {label}");
+        let rendered = script.frame(model, []);
+        assert!(
+            rendered
+                .node(Role::Label, &name)
+                .1
+                .description()
+                .unwrap()
+                .ends_with(detail)
+        );
+        assert_eq!(tone(&rendered, &name), color);
+        model.game = None;
+        script.frame(model, []).no_text(&name);
+    }
+}
+
+/// A preset the desktop turned off says why in the status bar, and View
+/// has the command that turns it back on (review of reference 337).
+#[test]
+fn a_shader_turned_off_says_why_and_can_be_turned_back_on() {
+    let mut model = running(&EMPTY);
+    let mut script = UiScript::default();
+    let shown = script.frame(model, []);
+    shown.no_text("Shader off");
+    script.frame(model, [shown.click("View")]);
+    let menu = script.frame(model, []);
+    let (_, item) = menu.node(Role::MenuItem, "Turn the shader back on");
+    assert!(item.is_disabled());
+    script.press(model, Key::Escape);
+    script.frame(model, []);
+
+    let reason = "The scale4x shader cannot keep up on the GPU.";
+    model.status.shader_off = Some(reason);
+    let shown = script.frame(model, []);
+    let (_, chip) = shown.node(Role::Label, "Shader off");
+    assert!(
+        chip.description()
+            .is_some_and(|said| said.starts_with(reason))
+    );
+    script.frame(model, [shown.click("View")]);
+    let menu = script.frame(model, []);
+    let (_, item) = menu.node(Role::MenuItem, "Turn the shader back on");
+    assert!(!item.is_disabled());
+    assert_eq!(
+        script
+            .frame(model, [menu.click("Turn the shader back on")])
+            .output
+            .commands,
+        [ShellCommand::RetryShader]
+    );
+}
+
+#[test]
+fn toolbar_follows_the_session_and_selected_slot() {
+    let assert_order = |state: &State, session: &str| {
+        let mut previous = f64::NEG_INFINITY;
+        for title in [
+            "Start File",
+            session,
+            "Reset",
+            "Stop",
+            "Rewind",
+            "Fast-forward",
+        ] {
+            let bounds = state.node(Role::Button, title).1.bounds().unwrap();
+            assert!(bounds.x0 > previous, "{title} is out of order");
+            previous = bounds.x0;
+        }
+    };
+    let mut script = UiScript::default();
+    let idle = script.frame(ShellModel::default(), []);
+    idle.node(Role::Toolbar, "Emulator commands");
+    assert_order(&idle, "Resume");
+    assert!(idle.find(Role::Button, "Pause").is_none());
+    for title in ["Start File", "Fullscreen", "Open settings"] {
+        assert!(!idle.node(Role::Button, title).1.is_disabled());
+    }
+    for title in [
+        "Resume",
+        "Reset",
+        "Stop",
+        "Screenshot",
+        "Load State",
+        "Save State",
+    ] {
+        assert!(idle.node(Role::Button, title).1.is_disabled(), "{title}");
+    }
+    let mut model = running(&EMPTY);
+    let play = script.frame(model, []);
+    assert_order(&play, "Pause");
+    assert!(!play.node(Role::Button, "Pause").1.is_disabled());
+    assert!(!play.node(Role::Button, "Stop").1.is_disabled());
+    assert!(play.find(Role::Button, "Resume").is_none());
+    assert!(play.node(Role::Button, "Load State").1.is_disabled());
+    for (name, command) in [
+        ("Stop", ShellCommand::CloseGame),
+        ("Reset", ShellCommand::Reset),
+        ("Pause", ShellCommand::TogglePause),
+        ("Screenshot", ShellCommand::Screenshot),
+        ("Save State", ShellCommand::SaveSlot(slot(1))),
+        ("Start File", ShellCommand::OpenGame),
+        ("Fullscreen", ShellCommand::ToggleFullscreen),
+        ("Open game settings", ShellCommand::OpenGameSettings),
+        ("Open settings", ShellCommand::OpenSettings),
+    ] {
+        assert_eq!(
+            script.frame(model, [play.click(name)]).output.commands,
+            [command]
+        );
+    }
+    model.game.as_mut().unwrap().paused = true;
+    let user_paused = script.frame(model, []);
+    assert!(!user_paused.node(Role::Button, "Save State").1.is_disabled());
+    // A debugger can still stop inside a field, without a completed picture.
+    model.game.as_mut().unwrap().slot_ready = false;
+    let paused = script.frame(model, []);
+    assert_order(&paused, "Resume");
+    assert!(paused.find(Role::Button, "Pause").is_none());
+    assert!(!paused.node(Role::Button, "Resume").1.is_disabled());
+    assert!(!paused.node(Role::Button, "Stop").1.is_disabled());
+    let save = paused.node(Role::Button, "Save State").1;
+    assert!(save.is_disabled());
+    assert_eq!(save.description(), Some(SAVE_NEEDS_PICTURE));
+    assert_eq!(
+        script
+            .frame(model, [paused.click("Resume")])
+            .output
+            .commands,
+        [ShellCommand::Continue]
+    );
+    assert_eq!(
+        script.frame(model, [paused.click("Stop")]).output.commands,
+        [ShellCommand::CloseGame]
+    );
+}
+
+#[test]
+fn system_stop_uses_the_same_close_action_while_running_or_paused() {
+    let mut idle = UiScript::default();
+    let shown = idle.frame(ShellModel::default(), []);
+    idle.frame(ShellModel::default(), [shown.click("System")]);
+    assert!(
+        idle.frame(ShellModel::default(), [])
+            .node(Role::MenuItem, "Stop")
+            .1
+            .is_disabled()
+    );
+    for paused in [false, true] {
+        let mut script = UiScript::default();
+        let mut model = running(&EMPTY);
+        model.game.as_mut().unwrap().paused = paused;
+        let shown = script.frame(model, []);
+        script.frame(model, [shown.click("System")]);
+        let menu = script.frame(model, []);
+        assert!(!menu.node(Role::MenuItem, "Stop").1.is_disabled());
+        assert_eq!(
+            script.frame(model, [menu.click("Stop")]).output.commands,
+            [ShellCommand::CloseGame]
+        );
+    }
+}
+
+#[test]
+fn refresh_library_from_toolbar_menu_and_shortcuts() {
+    use top_ui::game_list::LibraryStatus;
+
+    let mut script = UiScript::default();
+    let idle = ShellModel::default();
+    let state = script.frame(idle, []);
+    // With no folder there is nothing to rescan.
+    let refresh = state.node(Role::Button, "Refresh library").1;
+    assert!(refresh.is_disabled());
+    assert_eq!(refresh.description(), Some("Add a library folder first."));
+    script.shell.library.set_status(LibraryStatus {
+        folders: 1,
+        scanning: false,
+    });
+    let state = script.frame(idle, []);
+    let refresh = state.node(Role::Button, "Refresh library").1;
+    assert!(!refresh.is_disabled());
+    assert_eq!(
+        script
+            .frame(idle, [state.click("Refresh library")])
+            .output
+            .commands,
+        [ShellCommand::RefreshLibrary]
+    );
+    let state = script.press(idle, Key::F5);
+    assert_eq!(state.output.commands, [ShellCommand::RefreshLibrary]);
+    // Refresh belongs to the library controls, below the main toolbar.
+    let toolbar = state
+        .node(Role::Button, "Open settings")
+        .1
+        .bounds()
+        .unwrap();
+    let refresh = state
+        .node(Role::Button, "Refresh library")
+        .1
+        .bounds()
+        .unwrap();
+    assert!(refresh.y0 > toolbar.y1);
+    assert!(toolbar.x1 <= 800.);
+    script.frame(idle, [state.click("View")]);
+    let menu = script.frame(idle, []);
+    let shortcut = menu
+        .node(Role::MenuItem, "Refresh library")
+        .1
+        .keyboard_shortcut()
+        .unwrap();
+    assert!(shortcut.contains("F5") && shortcut.ends_with('R'));
+    assert_eq!(
+        script
+            .frame(idle, [menu.click("Refresh library")])
+            .output
+            .commands,
+        [ShellCommand::RefreshLibrary]
+    );
+    let mut script = UiScript::default();
+    script.shell.library.set_status(LibraryStatus {
+        folders: 1,
+        scanning: true,
+    });
+    let busy = script.press(idle, Key::F5);
+    assert!(busy.output.commands.is_empty());
+    let button = busy.node(Role::Button, "Refresh library").1;
+    assert!(button.is_disabled());
+    assert_eq!(button.description(), Some("Scanning library folders."));
+    script.frame(idle, [busy.click("View")]);
+    let menu = script.frame(idle, []);
+    assert!(menu.node(Role::MenuItem, "Refresh library").1.is_disabled());
+}
+
+#[test]
+fn library_shortcuts_leave_game_hotkeys_available() {
+    let mut script = UiScript::default();
+    let model = ShellModel {
+        game: Some(RunningGame {
+            id: GameId(1),
+            paused: true,
+            slot_ready: false,
+            video: None,
+            slots: &EMPTY,
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        script.press(model, Key::F5).output.commands,
+        [ShellCommand::Continue]
+    );
+    let r = |modifiers| {
+        [true, false].map(|pressed| UiEvent::Key {
+            key: Key::R,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+    };
+    let command = top_ui::host_modifiers(
+        if cfg!(target_os = "macos") {
+            Modifiers::MAC_CMD
+        } else {
+            Modifiers::CTRL
+        },
+        cfg!(target_os = "macos"),
+    );
+    let refreshed = script.frame(model, r(command));
+    assert_eq!(refreshed.output.commands, [ShellCommand::RefreshLibrary]);
+    assert!(!refreshed.output.rewind_held);
+    assert!(
+        script
+            .frame(model, [key_event(Key::Backspace, true)])
+            .output
+            .rewind_held
+    );
+    script.frame(model, [key_event(Key::Backspace, false)]);
+
+    script
+        .shell
+        .hotkeys
+        .bind(
+            Hotkey::TogglePause,
+            Some(KeyboardShortcut::new(command, Key::R)),
+        )
+        .unwrap();
+    assert_eq!(
+        script.frame(model, r(command)).output.commands,
+        [ShellCommand::TogglePause]
+    );
+}
+
+#[test]
+fn view_menu_hides_and_restores_the_toolbar() {
+    let model = ShellModel::default();
+    let mut script = UiScript::default();
+    for visible in [false, true] {
+        let shell = script.frame(model, []);
+        script.frame(model, [shell.click("View")]);
+        let menu = script.frame(model, []);
+        script.frame(model, [menu.click("Toolbar")]);
+        let shell = script.frame(model, []);
+        assert_eq!(
+            shell.find(Role::Toolbar, "Emulator commands").is_some(),
+            visible
+        );
+    }
+}
+
+fn populate_library(list: &mut top_ui::game_list::GameList) {
+    use top_ui::game_list::{CartridgeDetails, Game, LibraryStatus};
+    let cartridges = [
+        (
+            "Aurora Circuit",
+            "AC-001",
+            "Night Signal",
+            Some(2024),
+            "USA, Europe",
+            2 << 20,
+        ),
+        (
+            "Brass Harbor",
+            "BH-002",
+            "T-781",
+            Some(1996),
+            "Japan",
+            3 << 20,
+        ),
+        (
+            "Copperline Rally",
+            "CR-010",
+            "Copperline",
+            Some(2025),
+            "Japan, USA, Europe",
+            4 << 20,
+        ),
+        (
+            "Field Notes",
+            "FN-003",
+            "North Studio",
+            Some(2023),
+            "Europe",
+            1 << 20,
+        ),
+        (
+            "Glass Meridian",
+            "GM-012",
+            "T-024",
+            Some(1994),
+            "USA",
+            5 << 19,
+        ),
+        (
+            "Moon Garden",
+            "MG-101",
+            "Lunar Works",
+            Some(2026),
+            "Japan, USA",
+            2 << 20,
+        ),
+        ("night-build", "", "", None, "", 76 << 10),
+    ];
+    list.set_status(LibraryStatus {
+        folders: 1,
+        ..Default::default()
+    });
+    let field = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+    list.set_games(cartridges.into_iter().zip(0..).map(
+        |((name, code, maker, year, region, bytes), id)| Game {
+            id: GameId(id),
+            title: name.into(),
+            system: Some("Mega Drive".into()),
+            catalogue_system: top_ui::game_list::System::MegaDrive,
+            region: field(region),
+            size_bytes: Some(bytes),
+            details: CartridgeDetails {
+                disc: None,
+                header_name: None,
+                archive: None,
+                code: field(code),
+                publisher: field(maker),
+                year,
+                ..CartridgeDetails::default()
+            },
+            last_played: None,
+            sha1: None,
+        },
+    ));
+}
+
+#[test]
+fn game_settings_opens_the_running_or_selected_game() {
+    let mut script = UiScript::default();
+    let idle = ShellModel::default();
+    let first = script.frame(idle, []);
+    let button = first.node(Role::Button, "Open game settings").1;
+    assert!(button.is_disabled());
+    assert_eq!(
+        button.description(),
+        Some("Start a game or select one in the library to change its settings.")
+    );
+    populate_library(&mut script.shell.library);
+    let first = script.frame(idle, []);
+    assert!(
+        !first
+            .node(Role::Button, "Open game settings")
+            .1
+            .is_disabled()
+    );
+    assert_eq!(
+        script
+            .frame(idle, [first.click("Open game settings")])
+            .output
+            .commands,
+        [ShellCommand::OpenLibraryGameSettings(GameId(0))]
+    );
+    let first = script.frame(idle, []);
+    let focus = UiEvent::Accessibility(ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: first.node(Role::Button, "Copperline Rally").0,
+        data: None,
+    });
+    script.frame(idle, [focus]);
+    let selected = script.frame(idle, []);
+    let button = selected.node(Role::Button, "Open game settings").1;
+    assert!(!button.is_disabled());
+    // `populate_library` numbers the games in order: Copperline Rally is third.
+    assert_eq!(
+        script
+            .frame(idle, [selected.click("Open game settings")])
+            .output
+            .commands,
+        [ShellCommand::OpenLibraryGameSettings(GameId(2))]
+    );
+    // A running game wins over the library selection.
+    let model = running(&EMPTY);
+    let play = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(model, [play.click("Open game settings")])
+            .output
+            .commands,
+        [ShellCommand::OpenGameSettings]
+    );
+    let mut no_disc = running(&EMPTY);
+    no_disc.status.no_disc = true;
+    let state = script.frame(no_disc, []);
+    let button = state.node(Role::Button, "Open game settings").1;
+    assert!(button.is_disabled());
+    assert_eq!(
+        button.description(),
+        Some("A Mega CD without a disc has no game settings.")
+    );
+}
+
+/// Each named control lies inside the window and overlaps no other.
+fn assert_apart(state: &State, controls: &[&str], width: u32) {
+    let bounds = controls
+        .iter()
+        .map(|&name| {
+            let bounds = state
+                .tree
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() != Role::Window
+                        && (node.label() == Some(name) || node.value() == Some(name))
+                })
+                .map_or_else(
+                    || panic!("{name} at {width}"),
+                    |(_, node)| node.bounds().unwrap(),
+                );
+            (name, bounds)
+        })
+        .collect::<Vec<_>>();
+    for (index, &(name, rect)) in bounds.iter().enumerate() {
+        assert!(
+            rect.x1 <= f64::from(width) + 0.5,
+            "{name} leaves a {width}-point window: {rect:?}"
+        );
+        for &(other, next) in &bounds[index + 1..] {
+            assert!(
+                rect.x1 <= next.x0
+                    || next.x1 <= rect.x0
+                    || rect.y1 <= next.y0
+                    || next.y1 <= rect.y0,
+                "{name} overlaps {other} at {width} points: {rect:?} {next:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn toolbar_and_library_controls_never_overlap_when_narrow() {
+    use top_ui::game_list::LibraryStatus;
+
+    // The window has no minimum size, so the narrowest widths are checked too.
+    let controls = [
+        "Start File",
+        "Resume",
+        "Reset",
+        "Stop",
+        "Rewind",
+        "Fast-forward",
+        "Screenshot",
+        "Load State",
+        "Save State",
+        "Fullscreen",
+        "Open game settings",
+        "Open settings",
+        "Filter",
+        "All Games, 7 games",
+        "Recently played",
+        "Filters",
+        "7 games",
+        "Refresh library",
+    ];
+    for width in [560, 480, 400, 320] {
+        for scanning in [false, true] {
+            let mut script = UiScript {
+                surface: Some(([width, 720], 1.)),
+                ..Default::default()
+            };
+            populate_library(&mut script.shell.library);
+            script.shell.library.set_status(LibraryStatus {
+                folders: 1,
+                scanning,
+            });
+            let model = ShellModel::default();
+            script.frame(model, []);
+            let state = script.frame(model, []);
+            assert_apart(&state, &controls, width);
+            // The reviewer's click: on Recently played, never a rescan.
+            let recent = state.node(Role::Button, "Recently played").1;
+            let rect = recent.bounds().unwrap();
+            #[allow(clippy::cast_possible_truncation)]
+            let pos = [
+                f64::midpoint(rect.x0, rect.x1) as f32,
+                f64::midpoint(rect.y0, rect.y1) as f32,
+            ];
+            let clicked = script.frame(
+                model,
+                [
+                    UiEvent::PointerMoved(pos),
+                    UiEvent::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                    UiEvent::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+            assert!(
+                !clicked
+                    .output
+                    .commands
+                    .contains(&ShellCommand::RefreshLibrary),
+                "{width}"
+            );
+        }
+    }
+}
+
+#[test]
+fn library_toolbar_and_cartridge_table() {
+    let mut script = UiScript {
+        surface: Some(([1152, 720], 1.)),
+        ..Default::default()
+    };
+    script.shell.library.view.details_open = false;
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let first = script.frame(model, []);
+    assert!(first.find(Role::Button, "System").is_some());
+    assert!(first.find(Role::Button, "Type").is_none());
+    assert!(first.find(Role::Button, "Header name").is_none());
+    let focus = UiEvent::Accessibility(ActionRequest {
+        action: Action::Focus,
+        target_tree: TreeId::ROOT,
+        target_node: first.node(Role::Button, "Copperline Rally").0,
+        data: None,
+    });
+    script.frame(model, [focus]);
+    let selected = script.frame(model, []);
+    let (id, row) = selected.node(Role::Button, "Copperline Rally");
+    assert_eq!(selected.tree.focus, id);
+    assert!(
+        row.description()
+            .unwrap()
+            .contains("Code: CR-010. Publisher: Copperline. Year: 2025.")
+    );
+    assert!(
+        selected
+            .node(Role::Button, "night-build")
+            .1
+            .description()
+            .unwrap()
+            .contains("0.07 MiB")
+    );
+    let year = selected.node(Role::Button, "Year").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = [(year.x0 + 8.) as f32, (year.y0 + 8.) as f32];
+    let button = |pos, button, pressed| UiEvent::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    script.frame(
+        model,
+        [
+            UiEvent::PointerMoved(pos),
+            button(pos, egui::PointerButton::Secondary, true),
+        ],
+    );
+    script.frame(model, [button(pos, egui::PointerButton::Secondary, false)]);
+    script.tick += 20; // Let the menu finish fading in before capturing it.
+    let menu = script.frame(model, []);
+    assert!(menu.find(Role::CheckBox, "Header name").is_some());
+    let checkbox = menu.node(Role::CheckBox, "Publisher").0;
+    script.frame(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: checkbox,
+            data: None,
+        })],
+    );
+    script.press(model, Key::Escape);
+    let hidden = script.frame(model, []);
+    assert!(hidden.find(Role::Button, "Publisher").is_none());
+    let title = hidden.node(Role::Button, "Title").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let start = [(title.x1 - 1.) as f32, (title.y0 + 10.) as f32];
+    let end = [start[0] + 41., start[1]];
+    script.frame(
+        model,
+        [
+            UiEvent::PointerMoved(start),
+            button(start, egui::PointerButton::Primary, true),
+        ],
+    );
+    script.frame(model, [UiEvent::PointerMoved(end)]);
+    script.frame(model, [button(end, egui::PointerButton::Primary, false)]);
+    let resized = script.frame(model, []);
+    let bounds = resized.node(Role::Button, "Title").1.bounds().unwrap();
+    assert!((bounds.x1 - title.x1 - 40.).abs() <= 1.);
+    let year_sort = resized.click("Year");
+    script.frame(model, [year_sort]);
+    let sorted = script.frame(model, []);
+    let top = |name| sorted.node(Role::Button, name).1.bounds().unwrap().y0;
+    assert!(top("Glass Meridian") < top("Brass Harbor"));
+    assert!(top("Brass Harbor") < top("Moon Garden"));
+    assert!(top("Moon Garden") < top("night-build"));
+    assert_eq!(
+        sorted.node(Role::Button, "Year").1.sort_direction(),
+        Some(egui::accesskit::SortDirection::Ascending)
+    );
+}
+
+#[test]
+fn gameplay_keys_do_not_navigate_or_activate_after_toolbar_click() {
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..Default::default()
+    };
+    let model = running(&EMPTY);
+    let shown = script.frame(model, []);
+    let bounds = shown.node(Role::Button, "Reset").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let pos = [
+        f64::midpoint(bounds.x0, bounds.x1) as f32,
+        f64::midpoint(bounds.y0, bounds.y1) as f32,
+    ];
+    let pointer = |pressed| UiEvent::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    script.frame(model, [UiEvent::PointerMoved(pos), pointer(true)]);
+    let clicked = script.frame(model, [pointer(false)]);
+    assert_eq!(clicked.output.commands, [ShellCommand::Reset]);
+    let idle = script.frame(model, []);
+    for key in [
+        Key::Tab,
+        Key::Space,
+        Key::Enter,
+        Key::Backspace,
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::A,
+    ] {
+        let pressed = script.frame(model, [key_event(key, true)]);
+        assert_eq!(pressed.tree.focus, idle.tree.focus, "{key:?}");
+        let expected = if key == Key::Tab {
+            vec![ShellCommand::Reset]
+        } else {
+            vec![]
+        };
+        assert_eq!(pressed.output.commands, expected, "{key:?}");
+        assert_eq!(pressed.output.fast_forward_held, key == Key::Space);
+        assert_eq!(pressed.output.rewind_held, key == Key::Backspace);
+        let released = script.frame(model, [key_event(key, false)]);
+        assert!(!released.output.fast_forward_held && !released.output.rewind_held);
+    }
+}
+
+#[test]
+fn tab_navigates_a_dialog_over_a_running_game() {
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    let mut first_pass = true;
+    let mut dialog = |ui: &mut egui::Ui| {
+        egui::Modal::new(egui::Id::unique("focus dialog")).show(ui.ctx(), |ui| {
+            let first = ui.button("First");
+            if first_pass {
+                first.request_focus();
+                first_pass = false;
+            }
+            let _ = ui.button("Second");
+        });
+    };
+    script.frame_with(model, [], &mut dialog);
+    let before = script.frame_with(model, [], &mut dialog);
+    let after = script.frame_with(model, [key_event(Key::Tab, true)], &mut dialog);
+    assert_ne!(before.tree.focus, after.tree.focus);
+    assert!(after.output.commands.is_empty());
+}
+
+#[path = "support/vdp.rs"]
+mod vdp_fixture;
+
+#[test]
+fn debug_menu_opens_each_vdp_viewer_by_name() {
+    use top_ui::{
+        debugger::ViewRequest,
+        vdp::{Viewer, Viewers},
+    };
+    let probe = vdp_fixture::Synthetic::default();
+    for viewer in Viewer::ALL {
+        let mut script = UiScript {
+            surface: Some(([1280, 800], 1.)),
+            ..Default::default()
+        };
+        let mut viewers = Viewers::default();
+        let model = running(&EMPTY);
+        let closed = script.frame(model, []);
+        script.frame(model, [closed.click("Debug")]);
+        let menu = script.frame(model, []);
+        menu.node(Role::MenuItem, viewer.title());
+        menu.node(Role::MenuItem, "Record performance (120 s)");
+        let clicked = script.frame(model, [menu.click(viewer.title())]);
+        assert_eq!(
+            clicked.output.commands,
+            [ShellCommand::OpenVdpViewer(viewer)]
+        );
+        viewers.open(viewer);
+        let _ = ViewRequest::vdp_only(viewers.capture()).capture(&probe);
+        script.frame_with(model, [], |ui| viewers.show(ui));
+        let shown = script.frame_with(model, [], |ui| viewers.show(ui));
+        shown.node(Role::Window, viewer.title());
+        shown.no_text("Waiting for a VDP snapshot.");
+        if viewer == Viewer::Registers {
+            shown.text("Window X=320 (right) · Y=24 (above)");
+        }
+        if matches!(viewer, Viewer::Tiles | Viewer::Planes) {
+            for line in 0..4 {
+                shown.node(Role::Button, &format!("Palette line {line}"));
+            }
+        }
+        match viewer {
+            Viewer::Tiles => {
+                shown.node(Role::Image, "VRAM tiles");
+            }
+            Viewer::Planes => {
+                shown.node(Role::Image, "Plane A");
+            }
+            Viewer::Sprites => {
+                shown.node(Role::Image, "Selected sprite");
+            }
+            _ => {}
+        }
+        if let Ok(dir) = std::env::var("TOP_UI_DUMP") {
+            std::fs::write(format!("{dir}/vdp-{viewer:?}-1280x800.rgba"), &shown.pixels).unwrap();
+        }
+
+        if viewer == Viewer::Palette {
+            assert!(
+                shown
+                    .tree
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.role() == Role::Button
+                        && n.label().is_some_and(|s| s.starts_with("CRAM $00,")))
+            );
+        }
+        let tabs: &[(&str, &str)] = match viewer {
+            Viewer::Planes => &[("Plane B", "Plane B"), ("Window", "Window")],
+            Viewer::Sprites => &[("Sprite layer", "Sprite plane")],
+            _ => &[],
+        };
+        let mut last = shown;
+        for (tab, image) in tabs {
+            script.frame_with(model, [last.click(tab)], |ui| viewers.show(ui));
+            last = script.frame_with(model, [], |ui| viewers.show(ui));
+            last.node(Role::Image, image);
+            if let Ok(dir) = std::env::var("TOP_UI_DUMP") {
+                std::fs::write(format!("{dir}/vdp-{tab}-1280x800.rgba"), &last.pixels).unwrap();
+            }
+        }
+        viewers.close_all();
+        assert!(!viewers.any_open());
+        let closed = script.frame_with(model, [], |ui| viewers.show(ui));
+        assert!(closed.find(Role::Window, viewer.title()).is_none());
+    }
+}
+
+#[test]
+fn paused_vdp_images_survive_a_painter_reset() {
+    use top_ui::{
+        debugger::ViewRequest,
+        vdp::{Viewer, Viewers},
+    };
+    let mut script = UiScript {
+        surface: Some(([1280, 800], 1.)),
+        ..Default::default()
+    };
+    let mut viewers = Viewers::default();
+    viewers.open(Viewer::Tiles);
+    let _ = ViewRequest::vdp_only(viewers.capture()).capture(&vdp_fixture::Synthetic::default());
+    let model = running(&EMPTY);
+    script.frame_with(model, [], |ui| viewers.show(ui));
+    let before = script.frame_with(model, [], |ui| viewers.show(ui));
+    script.bridge.reset_device(&mut script.painter);
+    viewers.reset_device();
+    let after = script.frame_with(model, [], |ui| viewers.show(ui));
+    assert_eq!(before.pixels, after.pixels);
+}
+
+#[test]
+fn volume_aliases_repeat_and_conflicts_use_the_binding_table() {
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    for (key, modifiers, expected) in [
+        (Key::Equals, Modifiers::NONE, ShellCommand::VolumeUp),
+        (Key::Equals, Modifiers::SHIFT, ShellCommand::VolumeUp),
+        (Key::Plus, Modifiers::SHIFT, ShellCommand::VolumeUp),
+        (Key::Plus, Modifiers::NONE, ShellCommand::VolumeUp),
+        (Key::Minus, Modifiers::NONE, ShellCommand::VolumeDown),
+        (Key::Minus, Modifiers::SHIFT, ShellCommand::VolumeDown),
+    ] {
+        let event = UiEvent::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers,
+        };
+        assert_eq!(
+            script
+                .frame(model, [event, key_event(key, false)])
+                .output
+                .commands,
+            [expected]
+        );
+    }
+    let alias = KeyboardShortcut::new(Modifiers::SHIFT, Key::Plus);
+    assert_eq!(
+        script.shell.hotkeys.bind(Hotkey::Screenshot, Some(alias)),
+        Ok(Some(Hotkey::VolumeUp))
+    );
+    assert_eq!(script.shell.hotkeys.binding(Hotkey::VolumeUp), None);
+    assert_eq!(
+        script.press(model, Key::Equals).output.commands,
+        [ShellCommand::Screenshot]
+    );
+    script.shell.hotkeys.bind(Hotkey::Screenshot, None).unwrap();
+    assert!(script.press(model, Key::Plus).output.commands.is_empty());
+}
+
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::too_many_lines)] // One headless picker/export journey; coordinates fit f32.
+fn vdp_palette_picker_sprite_layout_and_export_menu() {
+    use top_ui::{
+        debugger::ViewRequest,
+        vdp::{Action as VdpAction, Viewer, Viewers},
+    };
+    fn dump(name: &str, state: &State, size: [u32; 2]) {
+        if let Ok(dir) = std::env::var("TOP_UI_DUMP") {
+            let image = top_ui::ColorImage::from_rgba_unmultiplied(
+                [size[0] as usize, size[1] as usize],
+                &state.pixels,
+            );
+            std::fs::write(
+                format!("{dir}/{name}.png"),
+                top_ui::vdp::png(&image).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+    let mut script = UiScript {
+        surface: Some(([1280, 800], 1.)),
+        ..Default::default()
+    };
+    let mut viewers = Viewers::default();
+    let _ = ViewRequest::vdp_only(viewers.capture()).capture(&vdp_fixture::Synthetic::default());
+    let model = running(&EMPTY);
+    viewers.open(Viewer::Palette);
+    script.frame_with(model, [], |ui| viewers.show(ui));
+    let shown = script.frame_with(model, [], |ui| viewers.show(ui));
+    let (id, _) = shown
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.role() == Role::Button
+                && n.label()
+                    .is_some_and(|label| label.starts_with("CRAM $01,"))
+        })
+        .unwrap();
+    script.frame_with(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: *id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+        |ui| viewers.show(ui),
+    );
+    let picker = script.frame_with(model, [], |ui| viewers.show(ui));
+    picker.node(Role::Dialog, "Edit CRAM $01");
+    // Modal containers have no AccessKit bounds; inspect their visible content.
+    let heading = picker
+        .node(Role::Label, "Edit CRAM $01")
+        .1
+        .bounds()
+        .unwrap();
+    let bottom = picker.node(Role::Button, "Done").1.bounds().unwrap();
+    let swatch = shown
+        .tree
+        .nodes
+        .iter()
+        .find(|(node_id, _)| node_id == id)
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(heading.x0 >= swatch.x1 && heading.y0 >= swatch.y1);
+    assert!(heading.x0 >= 0. && heading.y0 >= 0. && bottom.x1 <= 1280. && bottom.y1 <= 800.);
+    picker.no_text("Paused: step one field to update the game picture.");
+    assert!(picker.find(Role::Button, "Apply").is_none());
+    viewers.set_capture_ready(true);
+    viewers.set_status(false, true, false);
+    let partial = script.frame_with(model, [], |ui| viewers.show(ui));
+    partial.text("Paused · changes preview on the game picture.");
+    partial.no_text("Paused: step one field to update the game picture.");
+    viewers.set_status(false, true, true);
+    let picker = script.frame_with(model, [], |ui| viewers.show(ui));
+    picker.text("Paused · changes preview on the game picture.");
+    let slider = picker.node(Role::Slider, "R").0;
+    script.frame_with(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Focus,
+            target_node: slider,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+        |ui| viewers.show(ui),
+    );
+    script.frame_with(model, [], |ui| viewers.show(ui));
+    let arrow = script.frame_with(
+        model,
+        [
+            key_event(Key::ArrowRight, true),
+            key_event(Key::ArrowRight, false),
+        ],
+        |ui| viewers.show(ui),
+    );
+    assert!(arrow.output.commands.is_empty());
+    assert!(matches!(
+        viewers.take_actions().as_slice(),
+        [VdpAction::SetPalette {
+            index: 1,
+            word: 0x4,
+            locked: false
+        }]
+    ));
+    dump("palette-picker", &arrow, [1280, 800]);
+    let locked = script.frame_with(model, [arrow.click("Lock")], |ui| viewers.show(ui));
+    assert!(matches!(
+        viewers.take_actions().as_slice(),
+        [VdpAction::SetPalette {
+            index: 1,
+            word: 0x4,
+            locked: true
+        }]
+    ));
+    let slider = locked.node(Role::Slider, "R").0;
+    script.frame_with(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Focus,
+            target_node: slider,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+        |ui| viewers.show(ui),
+    );
+    script.frame_with(model, [], |ui| viewers.show(ui));
+    let changed = script.frame_with(
+        model,
+        [
+            key_event(Key::ArrowRight, true),
+            key_event(Key::ArrowRight, false),
+        ],
+        |ui| viewers.show(ui),
+    );
+    assert!(matches!(
+        viewers.take_actions().as_slice(),
+        [VdpAction::SetPalette {
+            index: 1,
+            word: 0x6,
+            locked: true
+        }]
+    ));
+    let reverted = script.frame_with(model, [changed.click("Revert")], |ui| viewers.show(ui));
+    assert!(matches!(
+        viewers.take_actions().as_slice(),
+        [VdpAction::SetPalette {
+            index: 1,
+            word: 0x2,
+            locked: false
+        }]
+    ));
+    script.frame_with(model, [reverted.click("Done")], |ui| viewers.show(ui));
+    assert!(!viewers.editing_palette());
+    viewers.close_all();
+    let _ = ViewRequest::vdp_only(viewers.capture()).capture(&vdp_fixture::Synthetic::default());
+    viewers.open(Viewer::Sprites);
+    script.frame_with(model, [], |ui| viewers.show(ui));
+    let shown = script.frame_with(model, [], |ui| viewers.show(ui));
+    let preview = shown
+        .node(Role::Image, "Selected sprite")
+        .1
+        .bounds()
+        .unwrap();
+    let row = shown.node(Role::Button, "● #00").1.bounds().unwrap();
+    assert!(preview.x0 > row.x1);
+    assert!(preview.y0 < row.y1 + 40.);
+    dump("sprite-layout", &shown, [1280, 800]);
+    let pos = [
+        f64::midpoint(preview.x0, preview.x1) as f32,
+        f64::midpoint(preview.y0, preview.y1) as f32,
+    ];
+    let events = [true, false].map(|pressed| UiEvent::PointerButton {
+        pos,
+        button: top_ui::PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+    script.frame_with(model, events, |ui| viewers.show(ui));
+    script.tick += 20; // Capture the settled context menu after its entrance animation.
+    let menu = script.frame_with(model, [], |ui| viewers.show(ui));
+    menu.node(Role::Button, "Copy image");
+    menu.node(Role::Button, "Save image…");
+    menu.node(Role::Button, "Save original format…");
+    dump("sprite-context-menu", &menu, [1280, 800]);
+    script.frame_with(model, [menu.click("Save original format…")], |ui| {
+        viewers.show(ui);
+    });
+    let actions = viewers.take_actions();
+    let [VdpAction::Save(export)] = actions.as_slice() else {
+        panic!("save request");
+    };
+    assert_eq!(export.name, "sprite-00");
+    assert_eq!(export.extension(), "bin");
+}
+
+#[test]
+fn vdp_sprite_preview_stacks_in_a_narrow_window() {
+    use top_ui::{
+        debugger::ViewRequest,
+        vdp::{Viewer, Viewers},
+    };
+    let mut script = UiScript {
+        surface: Some(([640, 800], 1.)),
+        ..Default::default()
+    };
+    let mut viewers = Viewers::default();
+    let _ = ViewRequest::vdp_only(viewers.capture()).capture(&vdp_fixture::Synthetic::default());
+    viewers.open(Viewer::Sprites);
+    let model = running(&EMPTY);
+    script.frame_with(model, [], |ui| viewers.show(ui));
+    let shown = script.frame_with(model, [], |ui| viewers.show(ui));
+    let image = shown
+        .node(Role::Image, "Selected sprite")
+        .1
+        .bounds()
+        .unwrap();
+    let row = shown.node(Role::Button, "● #00").1.bounds().unwrap();
+    assert!(image.y0 > row.y1 + 100.);
+    assert!(image.x1 <= 640. && image.y1 <= 800.);
+    if let Ok(dir) = std::env::var("TOP_UI_DUMP") {
+        let image = top_ui::ColorImage::from_rgba_unmultiplied([640, 800], &shown.pixels);
+        std::fs::write(
+            format!("{dir}/sprite-layout-narrow.png"),
+            top_ui::vdp::png(&image).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn debug_modified_status_persists_without_a_toast() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.debug_modified = true;
+    for _ in 0..2 {
+        let shown = script.frame(model, []);
+        shown.text("Debug-modified");
+    }
+}
+
+#[test]
+fn legacy_md_probe_captures_without_native_sms_methods() {
+    use top_host_api::Probe;
+    let probe = vdp_fixture::Synthetic::default();
+    let view = top_ui::debugger::Debugger::default()
+        .view_request()
+        .capture(&probe);
+    let cpu = &view.cpus()[0];
+    assert_eq!(view.memory_len(cpu.space), None);
+    assert_eq!(view.io_space(cpu.source), None);
+    assert!(view.sms_vdp().is_none());
+    let mut out = [0];
+    view.peek(cpu.space, 0xff_0000, &mut out).unwrap();
+    assert_eq!(out, [0xa5]);
+}
+
+#[test]
+fn md_capture_keeps_release_hints_visible_and_suspends_application_hotkeys() {
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    script.shell.set_md_keyboard(true);
+    script.shell.set_sc_capture(Some(true));
+    script.shell.set_mouse_capture(Some(true));
+    let frame = script.frame(
+        model,
+        [key_event(Key::P, true), key_event(Key::Space, true)],
+    );
+    assert!(frame.output.commands.is_empty());
+    assert!(!frame.output.fast_forward_held);
+    frame.text("Keyboard captured");
+    frame.text("Ctrl+Alt+Esc releases the keyboard");
+    frame.text("Mouse captured");
+    frame.text("Ctrl+Shift+M releases the mouse");
+    let keyboard_hint = frame
+        .node(Role::Label, "Ctrl+Alt+Esc releases the keyboard")
+        .1
+        .bounds()
+        .unwrap();
+    let mouse_hint = frame
+        .node(Role::Label, "Ctrl+Shift+M releases the mouse")
+        .1
+        .bounds()
+        .unwrap();
+    assert!(keyboard_hint.y1 < mouse_hint.y0);
+    let area = frame.output.game_rect.unwrap();
+    assert!(keyboard_hint.y0 >= f64::from(area.y));
+    assert!(mouse_hint.y1 <= f64::from(area.y + area.height));
+    script.shell.set_sc_capture(Some(false));
+    script.shell.set_mouse_capture(Some(false));
+    let released = script.frame(
+        model,
+        [key_event(Key::P, false), key_event(Key::Space, false)],
+    );
+    released.no_text("Keyboard captured");
+    released.text("Ctrl+Shift+M captures the mouse");
+    assert_eq!(
+        script
+            .frame(model, [key_event(Key::P, true)])
+            .output
+            .commands,
+        [ShellCommand::TogglePause]
+    );
+}
+
+#[test]
+fn mouse_capture_menu_works_after_the_available_hint_fades() {
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    script.shell.set_mouse_capture(Some(false));
+    script
+        .frame(model, [])
+        .text("Ctrl+Shift+M captures the mouse");
+    script.tick += 300;
+    let quiet = script.frame(model, []);
+    quiet.no_text("Ctrl+Shift+M captures the mouse");
+    script.frame(model, [quiet.click("Mouse Input")]);
+    let menu = script.frame(model, []);
+    let capture = script.frame(model, [menu.click("Capture mouse")]);
+    assert_eq!(capture.output.commands, [ShellCommand::MouseCapture(true)]);
+    script.shell.set_mouse_capture(Some(true));
+    script.tick += 300;
+    script
+        .frame(model, [])
+        .text("Ctrl+Shift+M releases the mouse");
+}
+
+#[test]
+fn list_view_controls_wrap_in_a_narrow_window() {
+    use top_ui::game_list::ViewMode;
+
+    for width in [400, 320] {
+        let mut script = UiScript {
+            surface: Some(([width, 720], 1.)),
+            ..Default::default()
+        };
+        populate_library(&mut script.shell.library);
+        script.shell.library.view.mode = ViewMode::List;
+        script.frame(ShellModel::default(), []);
+        let state = script.frame(ShellModel::default(), []);
+        assert_apart(
+            &state,
+            &[
+                "Filter",
+                "Recently played",
+                "Sort: Title ↑",
+                "Filters",
+                "Table view",
+                "Grid view",
+                "List view",
+                "Refresh library",
+            ],
+            width,
+        );
+    }
+}
+
+#[test]
+fn library_controls_stay_on_one_line_at_1000_points() {
+    use top_ui::game_list::{LibraryStatus, ViewMode};
+
+    for (mode, systems_open, details_open) in [
+        (ViewMode::Table, true, false),
+        (ViewMode::Grid, false, false),
+        (ViewMode::List, false, false),
+    ] {
+        let mut script = UiScript {
+            surface: Some(([1000, 600], 1.)),
+            ..Default::default()
+        };
+        populate_library(&mut script.shell.library);
+        script.shell.library.set_status(LibraryStatus {
+            folders: 1,
+            scanning: false,
+        });
+        script.shell.library.view.mode = mode;
+        script.shell.library.view.systems_open = systems_open;
+        script.shell.library.view.details_open = details_open;
+        script.frame(ShellModel::default(), []);
+        let state = script.frame(ShellModel::default(), []);
+        let filter = state.node(Role::Label, "Filter").1.bounds().unwrap();
+        let refresh = state
+            .node(Role::Button, "Refresh library")
+            .1
+            .bounds()
+            .unwrap();
+        let filter_mid = f64::midpoint(filter.y0, filter.y1);
+        let refresh_mid = f64::midpoint(refresh.y0, refresh.y1);
+        assert!(
+            (filter_mid - refresh_mid).abs() < 4.,
+            "{mode:?} (systems_open={systems_open}, details_open={details_open}): Refresh wrapped ({refresh_mid} vs {filter_mid})",
+        );
+        assert!(
+            filter.x1 < refresh.x0,
+            "{mode:?} (systems_open={systems_open}, details_open={details_open}): Refresh overlapped Filter"
+        );
+    }
+}
+
+#[test]
+fn library_controls_do_not_shift_while_typing_or_scanning_at_1000_points() {
+    use top_ui::game_list::{LibraryStatus, ViewMode};
+
+    for (mode, systems_open, details_open, expected_rows) in [
+        (ViewMode::Table, true, false, 1),
+        (ViewMode::Table, true, true, 2),
+        (ViewMode::Grid, false, false, 1),
+        (ViewMode::List, false, false, 1),
+    ] {
+        let mut script = UiScript {
+            surface: Some(([1000, 600], 1.)),
+            ..Default::default()
+        };
+        populate_library(&mut script.shell.library);
+        script.shell.library.set_status(LibraryStatus {
+            folders: 1,
+            scanning: false,
+        });
+        script.shell.library.view.mode = mode;
+        script.shell.library.view.systems_open = systems_open;
+        script.shell.library.view.details_open = details_open;
+        script.frame(ShellModel::default(), []);
+        let initial = script.frame(ShellModel::default(), []);
+
+        let filter_node = |state: &State| {
+            state
+                .tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == Role::TextInput)
+                .map(|(id, node)| (*id, node.bounds().unwrap()))
+                .expect("Filter TextInput")
+        };
+
+        let measure = |state: &State| {
+            let field = filter_node(state).1;
+            let refresh = state
+                .node(Role::Button, "Refresh library")
+                .1
+                .bounds()
+                .unwrap();
+            let field_mid = f64::midpoint(field.y0, field.y1);
+            let refresh_mid = f64::midpoint(refresh.y0, refresh.y1);
+            let rows = if (field_mid - refresh_mid).abs() < 4. {
+                1
+            } else {
+                2
+            };
+            (field.x1 - field.x0, rows)
+        };
+
+        let (initial_width, initial_rows) = measure(&initial);
+        assert_eq!(
+            initial_rows, expected_rows,
+            "{mode:?} (systems_open={systems_open}, details_open={details_open}): unexpected initial row count"
+        );
+
+        let focus = UiEvent::Accessibility(ActionRequest {
+            action: Action::Focus,
+            target_tree: TreeId::ROOT,
+            target_node: filter_node(&initial).0,
+            data: None,
+        });
+        script.frame(ShellModel::default(), [focus]);
+        script.frame(ShellModel::default(), [UiEvent::Text("S".into())]);
+        let typed = script.frame(ShellModel::default(), []);
+        let (typed_width, typed_rows) = measure(&typed);
+        assert!(
+            (typed_width - initial_width).abs() < 0.5,
+            "{mode:?} (systems_open={systems_open}, details_open={details_open}): filter width shifted on typing ({initial_width} -> {typed_width})"
+        );
+        assert_eq!(
+            typed_rows, initial_rows,
+            "{mode:?} (systems_open={systems_open}, details_open={details_open}): row count changed on typing"
+        );
+
+        script.shell.library.set_status(LibraryStatus {
+            folders: 1,
+            scanning: true,
+        });
+        script.frame(ShellModel::default(), []);
+        let scanning = script.frame(ShellModel::default(), []);
+        let (scan_width, scan_rows) = measure(&scanning);
+        assert!(
+            (scan_width - initial_width).abs() < 0.5,
+            "{mode:?} (systems_open={systems_open}, details_open={details_open}): filter width shifted when scanning ({initial_width} -> {scan_width})"
+        );
+        assert_eq!(
+            scan_rows, initial_rows,
+            "{mode:?} (systems_open={systems_open}, details_open={details_open}): row count changed when scanning"
+        );
+    }
+}

@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MPL-2.0
+//! System compositions and their schedulers for Tower of Power.
+//!
+//! This is the only public core API. It is `no_std`, forbids unsafe code,
+//! performs no I/O and reads no clock: determinism is a property of this
+//! crate and everything below it (see ADR-0001).
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate self as top_core;
+
+mod cdrom;
+mod exec;
+pub mod iso9660;
+mod mcd;
+mod md;
+pub mod ngcd;
+pub mod profile;
+pub mod sms;
+pub use cdrom::{
+    EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
+    SubcodeEvidence, q_position_index,
+};
+pub use mcd::{
+    CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CD_BRAM_LEN, CdBios, CdBiosError, CdBiosIdentity,
+    CdBiosStatus, CdBramError, CdCartridgeConflict, CdFileTools, CdLoadError, CdMachine, CdMedia,
+    CdModel, CdRegion, CdSector, CdToc, CdTrack, Frame, FrameSource, MSU_MD_NONSTRICT_PROFILE,
+    MdCd, MediaFault, Mode1Config, Mode2Config, PCM_CONTRACT_VERSION, SectorKind, WordRamProfile,
+    check_cartridge_conflict,
+};
+#[cfg(feature = "serial-measurement")]
+pub mod measurement;
+#[cfg(feature = "x32-bench")]
+pub mod structural;
+mod x32;
+#[allow(dead_code)] // Installed by the combined driver in a later cut.
+mod x32cd;
+
+pub use exec::{
+    AddressRegister, ArbiterId, AuditDeclaration, AuditError, BusCounters, Composition, Counters,
+    Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, MasterSlot, Play,
+    ProfiledPlay, RegisterChange, Resource, ResourceTable, ResumeSet, Rewind, RuleMatch, RunFault,
+    RunOutcome, Silent, StopCause, StopRequest, StopSite, Storage, SubmitError, System, TableKind,
+};
+#[cfg(feature = "md-bench")]
+#[doc(hidden)]
+pub use md::benchmark::{MdCpuOnly, MdWithDormantMaster};
+pub use md::{
+    Board, DeviceEdges, DeviceView, FieldInterval, HackId, Md, MdExt, MdFileTools, MdIsland,
+    MdLoadError, MdMachine, MdMemoryRegion, MdOptions, MdOutput, MdScalars, OPEN_TMSS_ROM,
+    Occupancy, OpenWait, PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia, PeekError, RamImport,
+    RamImportError, Refresh, RenderError, SvpClockMultiplier, VideoHackFirings, VideoHacks,
+    VideoObservations, application_rank, cartridge_ticks_per_ms,
+};
+pub use top_bus::{
+    AdapterObservation, Apply, AudioStem, CycleKind, DreqChannel, Event, Flow, Observer,
+    ProbeEvent, Reservation, SourceId,
+};
+pub use top_sh7604::decode as sh2_decode;
+pub use top_state::{
+    Cursor, DeltaSink, HashCache, MemClass, MemId, PAGE, Pending, Scratch, Slot, StateError,
+    StateHash, ack,
+};
+pub use top_time::Time;
+pub use top_z80::Registers as Z80Registers;
+pub use x32::{
+    BootFixture, S32x, S32xAdapterView, S32xBufferedView, S32xDebugView, S32xDreqView,
+    S32xEncoderView, S32xFileTools, S32xFillView, S32xFirmware, S32xIrq, S32xMachine, S32xPeer,
+    S32xProfile, S32xPwmView, S32xVdpView,
+};
+
+pub use top_audio::MdAudioMix;
+pub use top_bus::av;
+pub use top_cart as cartridge;
+pub use top_io::{Accessory, Attachment, Event as InputEvent, GunInput, PortId, Socket, buttons};
+
+pub use top_state::file::{
+    Compatibility, Error as FileError, Key as FileChunkKey, LoadReport, SessionChunk,
+};
+
+pub use top_bus::observe;
+pub use top_m68000::Registers as M68kRegisters;

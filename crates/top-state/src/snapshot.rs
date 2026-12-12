@@ -1,0 +1,1455 @@
+// SPDX-License-Identifier: MPL-2.0
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::num::NonZeroU64;
+use top_time::Time;
+
+use crate::xxh64::{Xxh64, xxh64};
+use crate::{ChunkId, Get, MemBlock, MemClass, MemId, Pod, Put, StateError, Stateful, zeros};
+
+include!(concat!(env!("OUT_DIR"), "/schemas.rs"));
+const WIRE: u16 = 1;
+const HEADER: usize = 4 + 2 + 4 + 4 + 8 + 16 + Time::WIRE_LEN;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lineage {
+    instance: u64,
+    epoch: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cursor {
+    lineage: Lineage,
+    synced: u64,
+}
+
+impl Cursor {
+    fn matches(self, lineage: Lineage) -> bool {
+        self.lineage.instance != 0 && self.lineage == lineage
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Pending(Cursor);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageImportError {
+    MissingBlock,
+    InvalidPage,
+    InvalidLength,
+    Provisional,
+}
+
+/// What a state must share with a machine beyond the layout the machine
+/// describes itself (ADR-0003 §3.1, §5.1). The composition supplies it once,
+/// when the machine is built.
+#[derive(Clone, Copy, Debug)]
+pub struct MachineIdentity<'a> {
+    /// The 128-bit identity fingerprint. It covers the base image of every
+    /// `MediaBacked` block.
+    pub fingerprint: [u8; 16],
+    pub behaviour_epoch: u32,
+    /// Fingerprint of the composition's tables. Part of the schema digest.
+    pub tables: u64,
+    /// Continuation digests of every CPU, in path order (ADR-0003 §6.2).
+    pub continuations: &'a [u64],
+    pub host_event_capacity: u16,
+}
+
+pub struct Synced<S: Stateful> {
+    pub sys: S,
+    lineage: Lineage,
+    counter: u64,
+    identity: [u8; 16],
+    behaviour_epoch: u32,
+    schema: u64,
+    len: usize,
+    cut: Time,
+    provisional: bool,
+}
+
+impl<S: Stateful> Synced<S> {
+    /// Binds a constructed system to one history. `instance` is unique among
+    /// the live machines of this library image (ADR-0003 §4).
+    ///
+    /// # Errors
+    /// Rejects blocks that are not in ascending `(path, key)` order, a zero
+    /// key, a `MediaBacked` block without its base, and layouts larger than
+    /// the wire limit.
+    pub fn new(
+        mut sys: S,
+        instance: NonZeroU64,
+        identity: &MachineIdentity<'_>,
+    ) -> Result<Self, StateError> {
+        let mut schema = Xxh64::new(0);
+        WIRE.put(&mut schema);
+        sys.describe_positional(&mut schema);
+        let mut len = HEADER
+            .checked_add(sys.positional_scalar_len())
+            .ok_or(StateError::Layout);
+        let mut previous = None;
+        sys.blocks(|block| {
+            let id = block.id();
+            if id.key == 0 || previous.is_some_and(|prior| prior >= id) {
+                len = Err(StateError::Layout);
+            }
+            previous = Some(id);
+            schema.put(&id.path);
+            schema.put(&[id.key, block.class() as u8]);
+            (block.len() as u64).put(&mut schema);
+            len = len.and_then(|total| {
+                total
+                    .checked_add(block.wire_len()?)
+                    .ok_or(StateError::Layout)
+            });
+        });
+        let len = len?;
+        u32::try_from(len).map_err(|_| StateError::Layout)?;
+        for digest in identity.continuations {
+            digest.put(&mut schema);
+        }
+        identity.host_event_capacity.put(&mut schema);
+        identity.tables.put(&mut schema);
+
+        sys.blocks_mut(|block| {
+            block.stamp.fill(1);
+            block.sync = 1;
+        });
+        Ok(Self {
+            sys,
+            lineage: Lineage {
+                instance: instance.get(),
+                epoch: 0,
+            },
+            counter: 1,
+            identity: identity.fingerprint,
+            behaviour_epoch: identity.behaviour_epoch,
+            schema: schema.finish(),
+            len,
+            cut: Time::default(),
+            provisional: false,
+        })
+    }
+
+    #[must_use]
+    pub const fn identity_fingerprint(&self) -> [u8; 16] {
+        self.identity
+    }
+
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.behaviour_epoch
+    }
+
+    #[must_use]
+    pub const fn schema_digest(&self) -> u64 {
+        self.schema
+    }
+
+    /// Enter a scheduler probe pass. No snapshot or hash may escape this pass.
+    pub fn begin_provisional(&mut self) {
+        self.provisional = true;
+    }
+
+    /// # Errors
+    /// Reports an instance that must be restored before it can run.
+    pub fn canonical(&self) -> Result<(), StateError> {
+        if self.provisional {
+            Err(StateError::Provisional)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Publish a canonical cut after every device has reached it.
+    pub fn set_cut(&mut self, cut: Time) {
+        self.provisional = false;
+        self.cut = cut;
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.cut
+    }
+
+    /// Machine identity checked by the portable state reader.
+    #[must_use]
+    pub const fn configuration_fingerprint(&self) -> [u8; 16] {
+        self.identity
+    }
+
+    /// Identifies the running instance, independently of its loaded data.
+    #[must_use]
+    pub const fn instance(&self) -> u64 {
+        self.lineage.instance
+    }
+
+    /// Import one exposed block's page at the current cut. Returns whether
+    /// the page changed, for the caller's integrity bookkeeping.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut, a missing page or a length that differs
+    /// from the page's actual size.
+    pub fn import_page(
+        &mut self,
+        id: MemId,
+        page: usize,
+        bytes: &[u8],
+    ) -> Result<bool, PageImportError> {
+        self.canonical().map_err(|_| PageImportError::Provisional)?;
+        let mut changed = Err(PageImportError::MissingBlock);
+        self.sys.blocks(|block| {
+            if block.id() == id {
+                changed = match block.bytes().chunks(PAGE).nth(page) {
+                    None => Err(PageImportError::InvalidPage),
+                    Some(current) if bytes.len() != current.len() => {
+                        Err(PageImportError::InvalidLength)
+                    }
+                    Some(current) => Ok(bytes != current),
+                };
+            }
+        });
+        if !changed? {
+            return Ok(false);
+        }
+        self.advance();
+        self.sys.blocks_mut(|block| {
+            if block.id() == id {
+                let written = block.write(page * PAGE, bytes);
+                debug_assert!(written, "validated page");
+            }
+        });
+        self.advance();
+        Ok(true)
+    }
+
+    fn advance(&mut self) -> Cursor {
+        if let Some(next) = self.counter.checked_add(1) {
+            self.counter = next;
+        } else {
+            if let Some(epoch) = self.lineage.epoch.checked_add(1) {
+                self.lineage.epoch = epoch;
+            } else {
+                // Exhausted all epochs for this instance. Disable incremental
+                // matches instead of ever reusing a live consumer's lineage.
+                self.lineage = Lineage::default();
+            }
+            self.counter = 1;
+            self.sys.blocks_mut(|block| block.stamp.fill(1));
+        }
+        self.sys.blocks_mut(|block| block.sync = self.counter);
+        Cursor {
+            lineage: self.lineage,
+            synced: self.counter,
+        }
+    }
+}
+
+pub struct Scratch<S: Stateful>(S::Scalars);
+
+impl<S: Stateful> Scratch<S> {
+    #[must_use]
+    pub const fn new(seed: S::Scalars) -> Self {
+        Self(seed)
+    }
+}
+
+struct Image {
+    id: MemId,
+    data: Box<[u8]>,
+}
+
+pub struct Slot<S: Stateful> {
+    scalars: S::Scalars,
+    blocks: Vec<Image>,
+    cursor: Cursor,
+    identity: [u8; 16],
+    behaviour_epoch: u32,
+    schema: u64,
+    cut: Time,
+    valid: bool,
+}
+
+impl<S: Stateful> Slot<S> {
+    #[must_use]
+    pub fn new(machine: &Synced<S>, seed: S::Scalars) -> Self {
+        let mut blocks = Vec::new();
+        machine.sys.blocks(|b| {
+            blocks.push(Image {
+                id: b.id,
+                data: vec![0; b.len()].into_boxed_slice(),
+            });
+        });
+        Self {
+            scalars: seed,
+            blocks,
+            cursor: Cursor::default(),
+            identity: machine.identity,
+            behaviour_epoch: machine.behaviour_epoch,
+            schema: machine.schema,
+            cut: machine.cut,
+            valid: false,
+        }
+    }
+
+    /// # Errors
+    /// Rejects a slot allocated for a different identity or layout.
+    pub fn check(&self, machine: &Synced<S>) -> Result<(), StateError> {
+        if self.identity != machine.identity {
+            return Err(StateError::Identity);
+        }
+        if self.schema != machine.schema || self.behaviour_epoch != machine.behaviour_epoch {
+            return Err(StateError::Layout);
+        }
+        Ok(())
+    }
+}
+
+fn changed(block: &MemBlock, cursor: Cursor, lineage: Lineage, page: usize) -> bool {
+    !cursor.matches(lineage) || block.stamp[page] >= cursor.synced
+}
+
+/// # Errors
+/// Rejects a slot allocated for a different layout or identity.
+///
+/// # Panics
+/// A `Stateful` implementation must keep its instance and block layouts fixed.
+pub fn save<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<(), StateError> {
+    machine.canonical()?;
+    slot.check(machine)?;
+    machine.sys.save_scalars(&mut slot.scalars);
+    let mut images = slot.blocks.iter_mut();
+    machine.sys.blocks(|b| {
+        let image = images.next().expect("slot layout checked");
+        for (page, (src, dst)) in b
+            .data
+            .chunks(PAGE)
+            .zip(image.data.chunks_mut(PAGE))
+            .enumerate()
+        {
+            if changed(b, slot.cursor, machine.lineage, page) {
+                dst.copy_from_slice(src);
+            }
+        }
+    });
+    slot.cut = machine.cut;
+    slot.cursor = machine.advance();
+    slot.valid = true;
+    Ok(())
+}
+
+/// # Errors
+/// Rejects an empty or incompatible slot, leaving the machine untouched.
+///
+/// # Panics
+/// A `Stateful` implementation must keep its instance and block layouts fixed.
+pub fn load<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<(), StateError> {
+    slot.check(machine)?;
+    if !slot.valid {
+        return Err(StateError::Envelope);
+    }
+    S::validate(&slot.scalars, machine.sys.config())?;
+    let lineage = machine.advance().lineage;
+    let mut images = slot.blocks.iter();
+    machine.sys.blocks_mut(|b| {
+        let image = images.next().expect("slot layout checked");
+        let incremental = slot.cursor.matches(lineage);
+        for (page, (src, dst)) in image
+            .data
+            .chunks(PAGE)
+            .zip(b.data.chunks_mut(PAGE))
+            .enumerate()
+        {
+            if !incremental || b.stamp[page] >= slot.cursor.synced {
+                dst.copy_from_slice(src);
+                b.stamp[page] = b.sync;
+            }
+        }
+    });
+    machine.sys.load_scalars(&slot.scalars);
+    machine.set_cut(slot.cut);
+    slot.cursor = machine.advance();
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Form {
+    Positional,
+}
+
+#[must_use]
+pub const fn size_bound<S: Stateful>(machine: &Synced<S>) -> usize {
+    machine.len
+}
+
+struct SliceWriter<'a>(&'a mut [u8]);
+
+impl Put for SliceWriter<'_> {
+    fn put(&mut self, bytes: &[u8]) {
+        let (head, tail) = core::mem::take(&mut self.0).split_at_mut(bytes.len());
+        head.copy_from_slice(bytes);
+        self.0 = tail;
+    }
+}
+
+/// # Errors
+/// Returns `Truncated` if the output cannot hold the complete state.
+pub fn encode<S: Stateful>(
+    machine: &Synced<S>,
+    _form: Form,
+    out: &mut [u8],
+    scratch: &mut Scratch<S>,
+) -> Result<(), StateError> {
+    machine.canonical()?;
+    if out.len() < machine.len {
+        return Err(StateError::Truncated);
+    }
+    let mut w = SliceWriter(out);
+    put_positional_prefix(machine, scratch, &mut w);
+    machine.sys.blocks(|block| block.put(&mut w));
+    let spare = w.0.len();
+    zeros(&mut w, spare);
+    Ok(())
+}
+
+/// Encode a Positional keyframe and return the delta mark for that image.
+///
+/// # Errors
+/// Refuses a short output or a provisional cut.
+pub fn positional_checkpoint<S: Stateful>(
+    machine: &mut Synced<S>,
+    out: &mut [u8],
+    scratch: &mut Scratch<S>,
+) -> Result<Pending, StateError> {
+    encode(machine, Form::Positional, out, scratch)?;
+    Ok(Pending(machine.advance()))
+}
+
+fn put_cut(cut: Time, w: &mut impl Put) {
+    (cut.domain as u8).put(w);
+    cut.edge.put(w);
+}
+
+fn get_cut(r: &mut impl Get) -> Result<Time, StateError> {
+    use top_time::DomainId;
+    let domain = match r.get()? {
+        [0] => DomainId::Md,
+        [1] => DomainId::Cd,
+        [2] => DomainId::Drive,
+        [3] => DomainId::Ngcd,
+        _ => return Err(StateError::InvalidScalar),
+    };
+    Ok(Time {
+        domain,
+        edge: u64::from_be_bytes(r.get()?),
+    })
+}
+
+fn put_positional_prefix<S: Stateful>(
+    machine: &Synced<S>,
+    scratch: &mut Scratch<S>,
+    w: &mut impl Put,
+) {
+    w.put(&POSITIONAL_MAGIC);
+    WIRE.put(w);
+    u32::try_from(machine.len)
+        .expect("validated wire length")
+        .put(w);
+    machine.behaviour_epoch.put(w);
+    machine.schema.put(w);
+    w.put(&machine.identity);
+    put_cut(machine.cut, w);
+    machine.sys.save_scalars(&mut scratch.0);
+    machine.sys.put_positional(&scratch.0, w);
+}
+
+/// Write positional replacement ranges, each a big-endian offset and length
+/// followed by the replacement bytes. The base must be the Positional image
+/// corresponding to the consumer's cursor. A new cursor supplies all bytes.
+///
+/// # Errors
+/// Refuses a provisional cut before writing anything.
+///
+/// # Panics
+/// Panics if a machine changes its validated block layout.
+pub fn positional_delta<S: Stateful>(
+    machine: &mut Synced<S>,
+    cursor: &Cursor,
+    out: &mut impl Put,
+    scratch: &mut Scratch<S>,
+) -> Result<Pending, StateError> {
+    machine.canonical()?;
+    let mut offset = HEADER + machine.sys.positional_scalar_len();
+    put_range(out, 0, offset);
+    put_positional_prefix(machine, scratch, out);
+    machine.sys.blocks(|block| {
+        let wire_len = block.wire_len().expect("validated block layout");
+        let pages = || dirty_pages(block, *cursor, machine.lineage);
+        if block.class() == MemClass::MediaBacked {
+            // Its cells are packed by a bitmap, so one dirty page can shift
+            // every following byte of the wire block.
+            if pages().next().is_some() {
+                put_range(out, offset, wire_len);
+                block.put(out);
+            }
+        } else {
+            for (page, bytes) in pages() {
+                put_range(out, offset + page * PAGE, bytes.len());
+                out.put(bytes);
+            }
+        }
+        offset += wire_len;
+    });
+    Ok(Pending(machine.advance()))
+}
+
+fn put_range(out: &mut impl Put, offset: usize, len: usize) {
+    u32::try_from(offset)
+        .expect("validated wire length")
+        .put(out);
+    u32::try_from(len).expect("validated wire length").put(out);
+}
+
+/// # Errors
+/// Rejects invalid or incompatible bytes before changing the machine.
+///
+/// # Panics
+/// A `Stateful` implementation must keep its instance and block layouts fixed.
+pub fn decode<S: Stateful>(
+    machine: &mut Synced<S>,
+    form: Form,
+    input: &[u8],
+    scratch: &mut Scratch<S>,
+) -> Result<(), StateError> {
+    decode_checked(machine, form, input, scratch, |values, config, _| {
+        S::validate(values, config)
+    })
+}
+
+/// Read the declared epoch from a supported Positional envelope.
+///
+/// # Errors
+/// Refuses a truncated or unsupported envelope.
+pub fn positional_epoch(mut input: &[u8]) -> Result<u32, StateError> {
+    positional_header(&mut input).map(|(_, epoch)| epoch)
+}
+
+fn positional_header(bytes: &mut &[u8]) -> Result<(usize, u32), StateError> {
+    if <&[u8] as Get>::get::<4>(bytes)? != POSITIONAL_MAGIC
+        || u16::from_be_bytes(<&[u8] as Get>::get(bytes)?) != WIRE
+    {
+        return Err(StateError::Envelope);
+    }
+    let len = u32::from_be_bytes(<&[u8] as Get>::get(bytes)?) as usize;
+    let epoch = u32::from_be_bytes(<&[u8] as Get>::get(bytes)?);
+    Ok((len, epoch))
+}
+
+/// Decode Positional state with the composition's validation of scalars
+/// and cut, before committing either.
+///
+/// # Errors
+/// Rejects invalid or incompatible bytes before changing the machine.
+///
+/// # Panics
+/// A `Stateful` implementation must keep its instance and block layouts fixed.
+pub fn decode_checked<S: Stateful>(
+    machine: &mut Synced<S>,
+    _form: Form,
+    input: &[u8],
+    scratch: &mut Scratch<S>,
+    validate: impl FnOnce(&S::Scalars, &S::Config, Time) -> Result<(), StateError>,
+) -> Result<(), StateError> {
+    let mut bytes = input.get(..machine.len).ok_or(StateError::Truncated)?;
+    let (len, epoch) = positional_header(&mut bytes)?;
+    if len != machine.len {
+        return Err(StateError::Envelope);
+    }
+    if epoch != machine.behaviour_epoch
+        || u64::from_be_bytes(<&[u8] as Get>::get(&mut bytes)?) != machine.schema
+    {
+        return Err(StateError::Layout);
+    }
+    if <&[u8] as Get>::get::<16>(&mut bytes)? != machine.identity {
+        return Err(StateError::Identity);
+    }
+    let cut = get_cut(&mut bytes)?;
+    machine.sys.get_positional(&mut scratch.0, &mut bytes)?;
+    validate(&scratch.0, machine.sys.config(), cut)?;
+    let mut remainder = bytes;
+    let mut valid = Ok(());
+    machine.sys.blocks(|block| {
+        valid = valid.and_then(|()| {
+            let (wire, rest) = remainder
+                .split_at_checked(block.wire_len()?)
+                .ok_or(StateError::Truncated)?;
+            remainder = rest;
+            block.validate_wire(wire)?;
+            machine
+                .sys
+                .validate_block_wire(block.id(), wire, &scratch.0, cut)
+        });
+    });
+    valid?;
+    if !remainder.is_empty() {
+        return Err(StateError::Layout);
+    }
+
+    machine.advance();
+    machine.sys.blocks_mut(|block| {
+        let (wire, rest) = bytes.split_at(block.wire_len().expect("validated wire layout"));
+        bytes = rest;
+        block.import(wire);
+    });
+    machine.sys.load_scalars(&scratch.0);
+    machine.set_cut(cut);
+    machine.advance();
+    Ok(())
+}
+
+use crate::PAGE;
+
+/// The first four bytes of every Positional image. A host that holds bytes
+/// of either form can tell them apart by this and [`file::MAGIC`].
+pub const POSITIONAL_MAGIC: [u8; 4] = *b"TOPP";
+
+pub type StateHash = u64;
+pub type ScalarDigest = ([u8; 4], ChunkId, u64);
+
+pub struct BlockHash {
+    pub id: MemId,
+    pub digest: u64,
+    pub pages: Box<[u64]>,
+}
+
+pub struct HashTree {
+    pub root: StateHash,
+    pub scalars: Vec<ScalarDigest>,
+    pub blocks: Vec<BlockHash>,
+}
+
+pub struct HashCache {
+    schema: u64,
+    cursor: Cursor,
+    tree: HashTree,
+}
+
+impl HashCache {
+    #[must_use]
+    pub fn new<S: Stateful>(machine: &Synced<S>, scratch: &mut Scratch<S>) -> Self {
+        machine.sys.save_scalars(&mut scratch.0);
+        let mut scalars = Vec::new();
+        S::scalar_instances(&scratch.0, |path, chunk, digest| {
+            scalars.push((path, chunk, digest));
+        });
+        let mut blocks = Vec::new();
+        machine.sys.blocks(|b| {
+            blocks.push(BlockHash {
+                id: b.id,
+                digest: 0,
+                pages: vec![0; b.stamp.len()].into_boxed_slice(),
+            });
+        });
+        Self {
+            schema: machine.schema,
+            cursor: Cursor::default(),
+            tree: HashTree {
+                root: 0,
+                scalars,
+                blocks,
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn tree(&self) -> &HashTree {
+        &self.tree
+    }
+}
+
+fn block_digest(id: MemId, len: usize, pages: &[u64]) -> u64 {
+    let mut h = Xxh64::new(0);
+    h.put(&id.path);
+    h.put(&[id.key]);
+    (len as u64).put(&mut h);
+    for digest in pages {
+        digest.put(&mut h);
+    }
+    h.finish()
+}
+
+fn root(schema: u64, tree: &HashTree) -> StateHash {
+    let mut h = Xxh64::new(0);
+    schema.put(&mut h);
+    for (_, _, digest) in &tree.scalars {
+        digest.put(&mut h);
+    }
+    for block in &tree.blocks {
+        block.digest.put(&mut h);
+    }
+    h.finish()
+}
+
+/// # Errors
+/// Rejects a cache constructed for a different schema.
+///
+/// # Panics
+/// A `Stateful` implementation must keep its instance and block layouts fixed.
+pub fn hash<S: Stateful>(
+    machine: &mut Synced<S>,
+    cache: &mut HashCache,
+    scratch: &mut Scratch<S>,
+) -> Result<StateHash, StateError> {
+    machine.canonical()?;
+    if cache.schema != machine.schema {
+        return Err(StateError::Layout);
+    }
+    let mut blocks = cache.tree.blocks.iter_mut();
+    machine.sys.blocks(|b| {
+        let hashes = blocks.next().expect("hash layout checked");
+        for (page, (bytes, digest)) in b.data.chunks(PAGE).zip(&mut hashes.pages).enumerate() {
+            if changed(b, cache.cursor, machine.lineage, page) {
+                *digest = xxh64(page as u64, bytes);
+            }
+        }
+        hashes.digest = block_digest(b.id, b.len(), &hashes.pages);
+    });
+    machine.sys.save_scalars(&mut scratch.0);
+    let mut scalars = cache.tree.scalars.iter_mut();
+    S::scalar_instances(&scratch.0, |path, chunk, digest| {
+        *scalars.next().expect("instance layout is fixed") = (path, chunk, digest);
+    });
+    cache.tree.root = root(cache.schema, &cache.tree);
+    cache.cursor = machine.advance();
+    Ok(cache.tree.root)
+}
+
+#[must_use]
+pub fn hash_slot<S: Stateful>(slot: &Slot<S>) -> Option<HashTree> {
+    if !slot.valid {
+        return None;
+    }
+    let mut tree = HashTree {
+        root: 0,
+        scalars: Vec::new(),
+        blocks: Vec::new(),
+    };
+    S::scalar_instances(&slot.scalars, |path, chunk, digest| {
+        tree.scalars.push((path, chunk, digest));
+    });
+    for block in &slot.blocks {
+        let pages: Box<[_]> = block
+            .data
+            .chunks(PAGE)
+            .enumerate()
+            .map(|(page, bytes)| xxh64(page as u64, bytes))
+            .collect();
+        tree.blocks.push(BlockHash {
+            id: block.id,
+            digest: block_digest(block.id, block.data.len(), &pages),
+            pages,
+        });
+    }
+    tree.root = root(slot.schema, &tree);
+    Some(tree)
+}
+
+pub trait DeltaSink<S: Stateful> {
+    fn scalars(&mut self, values: &S::Scalars);
+    fn page(&mut self, id: MemId, class: MemClass, page: usize, bytes: &[u8]);
+}
+
+/// Emit changes since the cursor at the current confirmed cut.
+/// # Panics
+/// Panics if a scheduler attempts to publish a delta on a provisional pass.
+pub fn delta<S: Stateful>(
+    machine: &mut Synced<S>,
+    cursor: &Cursor,
+    sink: &mut impl DeltaSink<S>,
+    scratch: &mut Scratch<S>,
+) -> Pending {
+    assert!(!machine.provisional, "delta requires a canonical cut");
+    machine.sys.save_scalars(&mut scratch.0);
+    sink.scalars(&scratch.0);
+    machine.sys.blocks(|block| {
+        for (page, bytes) in dirty_pages(block, *cursor, machine.lineage) {
+            sink.page(block.id, block.class, page, bytes);
+        }
+    });
+    Pending(machine.advance())
+}
+
+fn dirty_pages(
+    block: &MemBlock,
+    cursor: Cursor,
+    lineage: Lineage,
+) -> impl Iterator<Item = (usize, &[u8])> {
+    block
+        .data
+        .chunks(PAGE)
+        .enumerate()
+        .filter(move |(page, _)| changed(block, cursor, lineage, *page))
+}
+
+pub fn ack(cursor: &mut Cursor, pending: Pending) {
+    *cursor = pending.0;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pod_struct;
+
+    #[test]
+    fn cuts_round_trip_all_domains_and_refuse_unknown_tags() {
+        use top_time::DomainId;
+        for (tag, domain) in [DomainId::Md, DomainId::Cd, DomainId::Drive, DomainId::Ngcd]
+            .into_iter()
+            .enumerate()
+        {
+            let cut = Time { domain, edge: 142 };
+            let mut wire = [0; 9];
+            put_cut(cut, &mut SliceWriter(&mut wire));
+            assert_eq!(usize::from(wire[0]), tag);
+            assert_eq!(get_cut(&mut wire.as_slice()), Ok(cut));
+        }
+        for tag in [4, 255] {
+            let mut wire = [0; 9];
+            wire[0] = tag;
+            assert_eq!(
+                get_cut(&mut wire.as_slice()),
+                Err(StateError::InvalidScalar)
+            );
+        }
+    }
+
+    #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+    struct Scalars {
+        counter: u16,
+        enabled: bool,
+    }
+
+    pod_struct!(Scalars { 1 => counter: u16, 2 => enabled: bool });
+
+    struct Machine {
+        st: Scalars,
+        ram: MemBlock,
+    }
+
+    const RAM: MemId = MemId {
+        path: [0; 4],
+        key: 1,
+    };
+
+    impl Stateful for Machine {
+        type Scalars = Scalars;
+        type Config = ();
+        const CHUNK: ChunkId = *b"TEST";
+        const VERSION: u16 = 1;
+
+        fn config(&self) -> &Self::Config {
+            &()
+        }
+        fn save_scalars(&self, out: &mut Scalars) {
+            *out = self.st;
+        }
+        fn load_scalars(&mut self, src: &Scalars) {
+            self.st = *src;
+        }
+        fn validate(scalars: &Scalars, (): &()) -> Result<(), StateError> {
+            if scalars.counter == u16::MAX {
+                Err(StateError::InvalidScalar)
+            } else {
+                Ok(())
+            }
+        }
+        fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+            f(&self.ram);
+        }
+        fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+            f(&mut self.ram);
+        }
+    }
+
+    fn machine(instance: u64, identity: u8, ram: MemBlock) -> Synced<Machine> {
+        Synced::new(
+            Machine {
+                st: Scalars {
+                    counter: 1,
+                    enabled: false,
+                },
+                ram,
+            },
+            NonZeroU64::new(instance).unwrap(),
+            &MachineIdentity {
+                fingerprint: [identity; 16],
+                behaviour_epoch: 1,
+                tables: 0,
+                continuations: &[],
+                host_event_capacity: 0,
+            },
+        )
+        .unwrap()
+    }
+
+    fn ram() -> MemBlock {
+        MemBlock::new(RAM, MemClass::Volatile, PAGE + 1)
+    }
+
+    #[test]
+    fn cross_page_writes_restore_and_invalidate_other_consumers() {
+        let mut live = machine(1, 1, ram());
+        let mut slot = Slot::new(&live, Scalars::default());
+        let mut scratch = Scratch::new(Scalars::default());
+        let mut cache = HashCache::new(&live, &mut scratch);
+        let clean = hash(&mut live, &mut cache, &mut scratch).unwrap();
+        save(&mut live, &mut slot).unwrap();
+        assert!(live.sys.ram.set16(PAGE - 1, 0xABCD));
+        assert_eq!(live.sys.ram.stamp.as_ref(), [live.counter; 2]);
+
+        let dirty = hash(&mut live, &mut cache, &mut scratch).unwrap();
+        assert_eq!(dirty, 0xB725_9F00_B02A_EC76);
+        assert_ne!(clean, dirty);
+
+        let mut dirty_slot = Slot::new(&live, Scalars::default());
+        save(&mut live, &mut dirty_slot).unwrap();
+        assert_eq!(hash_slot(&dirty_slot).unwrap().root, dirty);
+        load(&mut live, &mut slot).unwrap();
+        assert_eq!(hash(&mut live, &mut cache, &mut scratch).unwrap(), clean);
+        assert_eq!(&live.sys.ram.bytes()[PAGE - 1..], &[0, 0]);
+
+        load(&mut live, &mut dirty_slot).unwrap();
+        assert_eq!(hash(&mut live, &mut cache, &mut scratch).unwrap(), dirty);
+        assert_eq!(&live.sys.ram.bytes()[PAGE - 1..], &[0xAB, 0xCD]);
+    }
+
+    #[test]
+    fn foreign_lineage_and_counter_rebase_recopy_pages() {
+        let mut source = machine(1, 1, ram());
+        let mut dest = machine(2, 1, ram());
+        let mut slot = Slot::new(&source, Scalars::default());
+        assert!(source.sys.ram.set(7, 0xAA));
+        save(&mut source, &mut slot).unwrap();
+        assert!(dest.sys.ram.set(7, 0xBB));
+        dest.counter = u64::MAX;
+        load(&mut dest, &mut slot).unwrap();
+        assert_eq!(dest.lineage.epoch, 1);
+        assert_eq!(dest.sys.ram.get(7), Some(0xAA));
+
+        let mut other = machine(3, 2, ram());
+        assert_eq!(load(&mut other, &mut slot), Err(StateError::Identity));
+        assert_eq!(other.sys.ram.get(7), Some(0));
+    }
+
+    #[test]
+    fn positional_decode_validates_before_mutating() {
+        let mut source = machine(1, 1, ram());
+        let mut dest = machine(2, 1, ram());
+        assert!(dest.sys.ram.set(0, 0xEE));
+        assert!(source.sys.ram.set(0, 0xAA));
+        source.set_cut(Time::md(19));
+        let mut bytes = vec![0xCC; size_bound(&source) + 5];
+        let mut scratch = Scratch::new(Scalars::default());
+        encode(&source, Form::Positional, &mut bytes, &mut scratch).unwrap();
+        assert_eq!(bytes[size_bound(&source)..], [0; 5]);
+        bytes[HEADER + 2] = 2;
+        assert_eq!(
+            decode(&mut dest, Form::Positional, &bytes, &mut scratch),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(dest.cut(), Time::md(0));
+        assert_eq!(dest.sys.ram.get(0), Some(0xEE));
+
+        bytes[HEADER + 2] = 1;
+        bytes[HEADER..HEADER + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+        assert_eq!(
+            decode(&mut dest, Form::Positional, &bytes, &mut scratch),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(
+            dest.sys.st,
+            Scalars {
+                counter: 1,
+                enabled: false
+            }
+        );
+        assert_eq!(dest.sys.ram.get(0), Some(0xEE));
+
+        bytes[HEADER..HEADER + 2].copy_from_slice(&10u16.to_be_bytes());
+        decode(&mut dest, Form::Positional, &bytes, &mut scratch).unwrap();
+        assert_eq!(dest.cut(), Time::md(19));
+        assert_eq!(
+            dest.sys.st,
+            Scalars {
+                counter: 10,
+                enabled: true
+            }
+        );
+        assert_eq!(dest.sys.ram.get(0), Some(0xAA));
+        assert!(
+            dest.sys
+                .ram
+                .stamp
+                .iter()
+                .all(|&stamp| stamp == dest.counter - 1)
+        );
+    }
+
+    #[test]
+    fn positional_media_writes_xor_cells_and_rejects_excess_bitmap_bits() {
+        let media = || MemBlock::media_backed(RAM, vec![0xC4; 65].into_boxed_slice());
+        let mut source = machine(1, 1, media());
+        let mut dest = machine(2, 1, media());
+        assert!(source.sys.ram.set(64, 0xC0));
+        let mut bytes = vec![0; size_bound(&source)];
+        let mut scratch = Scratch::new(Scalars::default());
+        encode(&source, Form::Positional, &mut bytes, &mut scratch).unwrap();
+        let patch = HEADER + Scalars::WIRE_LEN;
+        assert_eq!(&bytes[patch..patch + 2], &[0b10, 0x04]);
+        assert!(bytes[patch + 2..].iter().all(|&byte| byte == 0));
+
+        bytes[patch] = 0b100;
+        assert_eq!(
+            decode(&mut dest, Form::Positional, &bytes, &mut scratch),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(dest.sys.ram.get(64), Some(0xC4));
+        bytes[patch] = 0b10;
+        decode(&mut dest, Form::Positional, &bytes, &mut scratch).unwrap();
+        assert_eq!(dest.sys.ram.bytes(), source.sys.ram.bytes());
+    }
+
+    /// F14: ranges from `positional_delta`, laid over the checkpoint image,
+    /// give the image a fresh encode writes. A media-backed block repeats
+    /// its whole wire form, because its bitmap moves every later byte.
+    #[test]
+    fn positional_delta_ranges_rebuild_the_current_image() {
+        struct Ranges(Vec<u8>);
+        impl Put for Ranges {
+            fn put(&mut self, bytes: &[u8]) {
+                self.0.extend_from_slice(bytes);
+            }
+        }
+        fn apply(image: &mut [u8], mut ranges: &[u8]) {
+            while !ranges.is_empty() {
+                let field =
+                    |at: usize| u32::from_be_bytes(ranges[at..at + 4].try_into().unwrap()) as usize;
+                let (offset, len) = (field(0), field(4));
+                image[offset..offset + len].copy_from_slice(&ranges[8..8 + len]);
+                ranges = &ranges[8 + len..];
+            }
+        }
+
+        let len = 2 * PAGE + 17;
+        for (block, whole) in [
+            (three_pages(), false),
+            (
+                MemBlock::media_backed(RAM, vec![0xC4; len].into_boxed_slice()),
+                true,
+            ),
+        ] {
+            let mut live = machine(1, 1, block);
+            let mut scratch = Scratch::new(Scalars::default());
+            let mut image = vec![0; size_bound(&live)];
+            let mut cursor = Cursor::default();
+            let mark = positional_checkpoint(&mut live, &mut image, &mut scratch).unwrap();
+            ack(&mut cursor, mark);
+
+            assert!(live.sys.ram.set(PAGE + 3, 0x5A));
+            live.sys.st.counter = 7;
+            live.cut = Time::md(40);
+            let mut ranges = Ranges(Vec::new());
+            let mark = positional_delta(&mut live, &cursor, &mut ranges, &mut scratch).unwrap();
+            ack(&mut cursor, mark);
+            // The prefix, then one page or the whole media block.
+            let body = if whole {
+                live.sys.ram.wire_len().unwrap()
+            } else {
+                PAGE
+            };
+            assert_eq!(ranges.0.len(), 8 + HEADER + Scalars::WIRE_LEN + 8 + body);
+            apply(&mut image, &ranges.0);
+            let mut expected = vec![0; size_bound(&live)];
+            encode(&live, Form::Positional, &mut expected, &mut scratch).unwrap();
+            assert_eq!(image, expected, "media-backed: {whole}");
+
+            // Nothing written since the mark: only the prefix.
+            let mut ranges = Ranges(Vec::new());
+            positional_delta(&mut live, &cursor, &mut ranges, &mut scratch).unwrap();
+            assert_eq!(ranges.0.len(), 8 + HEADER + Scalars::WIRE_LEN);
+        }
+    }
+
+    /// A consumer that copies everything, with no stamps (ADR-0003 §13, test 4).
+    fn fresh_hash(live: &mut Synced<Machine>) -> StateHash {
+        let mut scratch = Scratch::new(Scalars::default());
+        let mut cache = HashCache::new(live, &mut scratch);
+        hash(live, &mut cache, &mut scratch).unwrap()
+    }
+
+    fn three_pages() -> MemBlock {
+        MemBlock::new(RAM, MemClass::Volatile, 2 * PAGE + 17)
+    }
+
+    #[test]
+    fn every_write_path_stamps_each_page_it_touches() {
+        type Write = fn(&mut MemBlock) -> bool;
+        let mut live = machine(1, 1, three_pages());
+        let mut scratch = Scratch::new(Scalars::default());
+        let mut cache = HashCache::new(&live, &mut scratch);
+        let mut slot = Slot::new(&live, Scalars::default());
+        let end = 2 * PAGE + 17;
+        // (write, the pages it must stamp)
+        let writes: [(Write, &[usize]); 10] = [
+            (|ram| ram.set(PAGE, 1), &[1]),
+            (|ram| ram.set16(PAGE - 1, 0x0203), &[0, 1]),
+            (|ram| ram.set16w(PAGE / 2, 0x0405), &[1]),
+            (|ram| ram.set_lane(PAGE / 2 - 1, 0x0607, true, false), &[0]),
+            (|ram| ram.set_lane(PAGE / 2 - 1, 0x0809, false, true), &[0]),
+            (|ram| ram.set_lane(PAGE, 0x0A0B, true, true), &[2]),
+            (|ram| ram.write(PAGE - 2, &[0x0C; 5]), &[0, 1]),
+            (|ram| ram.fill(PAGE - 1, PAGE + 3, 0x0D), &[0, 1, 2]),
+            (|ram| ram.fill(2 * PAGE, 17, 0x0E), &[2]),
+            (|ram| ram.write(7, &[0x0F]), &[0]),
+        ];
+        for (index, (write, pages)) in writes.into_iter().enumerate() {
+            hash(&mut live, &mut cache, &mut scratch).unwrap();
+            save(&mut live, &mut slot).unwrap();
+            let before = live.sys.ram.bytes().to_vec();
+            let synced = live.counter;
+            assert!(write(&mut live.sys.ram), "write {index}");
+            let stamped: Vec<usize> = (0..3)
+                .filter(|&page| live.sys.ram.stamp[page] >= synced)
+                .collect();
+            assert_eq!(stamped, pages, "write {index}");
+            // The incremental hash equals a hash from nothing.
+            let after = hash(&mut live, &mut cache, &mut scratch).unwrap();
+            assert_eq!(after, fresh_hash(&mut live), "write {index}");
+            // An incremental restore equals a full one.
+            load(&mut live, &mut slot).unwrap();
+            assert_eq!(live.sys.ram.bytes(), before, "write {index}");
+            assert!(write(&mut live.sys.ram), "write {index}");
+        }
+
+        // Zero length touches nothing, at offset 0, a page boundary and the end.
+        let synced = live.counter;
+        save(&mut live, &mut slot).unwrap();
+        for at in [0, PAGE, end] {
+            assert!(live.sys.ram.write(at, &[]));
+            assert!(live.sys.ram.fill(at, 0, 0xFF));
+        }
+        assert!(live.sys.ram.set_lane(usize::MAX, 0xFFFF, false, false));
+        assert!(live.sys.ram.stamp.iter().all(|&stamp| stamp <= synced));
+
+        // Out of range changes nothing and says so.
+        let image = live.sys.ram.bytes().to_vec();
+        assert!(!live.sys.ram.set(end, 1));
+        assert!(!live.sys.ram.set16(end - 1, 1));
+        assert!(!live.sys.ram.set16w(end / 2, 1));
+        assert!(!live.sys.ram.write(end - 1, &[1, 2]));
+        assert!(!live.sys.ram.fill(usize::MAX, 2, 1));
+        assert_eq!(live.sys.ram.get(end), None);
+        assert_eq!(live.sys.ram.bytes(), image);
+    }
+
+    struct Recorder {
+        scalars: Option<Scalars>,
+        pages: Vec<usize>,
+    }
+
+    impl DeltaSink<Machine> for Recorder {
+        fn scalars(&mut self, values: &Scalars) {
+            self.scalars = Some(*values);
+        }
+        fn page(&mut self, id: MemId, class: MemClass, page: usize, bytes: &[u8]) {
+            assert_eq!((id, class), (RAM, MemClass::Volatile));
+            assert_eq!(bytes.len(), if page == 2 { 17 } else { PAGE });
+            self.pages.push(page);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "delta requires a canonical cut")]
+    fn provisional_delta_is_rejected() {
+        let mut live = machine(1, 1, three_pages());
+        live.begin_provisional();
+        let mut sink = Recorder {
+            scalars: None,
+            pages: Vec::new(),
+        };
+        delta(
+            &mut live,
+            &Cursor::default(),
+            &mut sink,
+            &mut Scratch::new(Scalars::default()),
+        );
+    }
+
+    #[test]
+    fn an_unacknowledged_delta_is_emitted_again_as_a_superset() {
+        let mut live = machine(1, 1, three_pages());
+        let mut scratch = Scratch::new(Scalars::default());
+        let mut cursor = Cursor::default();
+        let mut pages = |live: &mut Synced<Machine>, cursor: &Cursor| {
+            let mut sink = Recorder {
+                scalars: None,
+                pages: Vec::new(),
+            };
+            let pending = delta(live, cursor, &mut sink, &mut scratch);
+            assert_eq!(sink.scalars, Some(live.sys.st));
+            (sink.pages, pending)
+        };
+
+        // A new consumer sees every page.
+        let (first, pending) = pages(&mut live, &cursor);
+        assert_eq!(first, [0, 1, 2]);
+        ack(&mut cursor, pending);
+        assert!(pages(&mut live, &cursor).0.is_empty());
+
+        assert!(live.sys.ram.set(PAGE, 1));
+        let (lost, _unacknowledged) = pages(&mut live, &cursor);
+        assert_eq!(lost, [1]);
+        assert!(live.sys.ram.set(0, 1));
+        let (again, pending) = pages(&mut live, &cursor);
+        assert_eq!(again, [0, 1]);
+        ack(&mut cursor, pending);
+        assert!(pages(&mut live, &cursor).0.is_empty());
+
+        // A decode replaces every page for every consumer.
+        let mut bytes = vec![0; size_bound(&live)];
+        encode(&live, Form::Positional, &mut bytes, &mut scratch).unwrap();
+        decode(&mut live, Form::Positional, &bytes, &mut scratch).unwrap();
+        let mut sink = Recorder {
+            scalars: None,
+            pages: Vec::new(),
+        };
+        delta(&mut live, &cursor, &mut sink, &mut scratch);
+        assert_eq!(sink.pages, [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_page_import_stamps_what_it_replaces_and_refuses_without_writing() {
+        // Two full pages and a last page of 17 bytes.
+        let mut live = machine(1, 1, three_pages());
+        assert!(live.sys.ram.fill(0, 2 * PAGE + 17, 0x11));
+        let mut scratch = Scratch::new(Scalars::default());
+        let mut cache = HashCache::new(&live, &mut scratch);
+        let mut slot = Slot::new(&live, Scalars::default());
+        save(&mut live, &mut slot).unwrap();
+        let before = hash(&mut live, &mut cache, &mut scratch).unwrap();
+        let synced = live.counter;
+        let other = MemId {
+            path: [0; 4],
+            key: 2,
+        };
+
+        let refusals: [(MemId, usize, &[u8], PageImportError); 5] = [
+            (other, 0, &[0x22; PAGE], PageImportError::MissingBlock),
+            (RAM, 3, &[0x22; 17], PageImportError::InvalidPage),
+            (RAM, 1, &[0x22; PAGE - 1], PageImportError::InvalidLength),
+            (RAM, 2, &[0x22; PAGE], PageImportError::InvalidLength),
+            (RAM, 2, &[0x22; 16], PageImportError::InvalidLength),
+        ];
+        for (id, page, bytes, error) in refusals {
+            assert_eq!(live.import_page(id, page, bytes), Err(error));
+        }
+        // An equal page is not an import: nothing is stamped.
+        assert_eq!(live.import_page(RAM, 1, &[0x11; PAGE]), Ok(false));
+        assert_eq!(live.import_page(RAM, 2, &[0x11; 17]), Ok(false));
+        live.begin_provisional();
+        assert_eq!(
+            live.import_page(RAM, 2, &[0x22; 17]),
+            Err(PageImportError::Provisional)
+        );
+        live.set_cut(Time::md(5));
+        assert_eq!(live.counter, synced);
+        assert!(live.sys.ram.stamp.iter().all(|&stamp| stamp < synced));
+        assert!(live.sys.ram.bytes().iter().all(|&byte| byte == 0x11));
+
+        // The short last page, then a full one.
+        assert_eq!(live.import_page(RAM, 2, &[0x22; 17]), Ok(true));
+        assert_eq!(live.import_page(RAM, 0, &[0x33; PAGE]), Ok(true));
+        assert_eq!(live.cut(), Time::md(5));
+        let stamped: Vec<usize> = (0..3)
+            .filter(|&page| live.sys.ram.stamp[page] >= synced)
+            .collect();
+        assert_eq!(stamped, [0, 2]);
+        assert_eq!(live.sys.ram.bytes()[PAGE - 1..=PAGE], [0x33, 0x11]);
+        assert_eq!(
+            live.sys.ram.bytes()[2 * PAGE - 1..],
+            [&[0x11][..], &[0x22; 17]].concat()
+        );
+
+        // Every consumer sees the imported pages as changed (ADR-0003 §4).
+        let after = hash(&mut live, &mut cache, &mut scratch).unwrap();
+        assert_ne!(after, before);
+        assert_eq!(after, fresh_hash(&mut live));
+        let mut sink = Recorder {
+            scalars: None,
+            pages: Vec::new(),
+        };
+        let mut cursor = Cursor::default();
+        let pending = delta(&mut live, &cursor, &mut sink, &mut scratch);
+        ack(&mut cursor, pending);
+        assert_eq!(live.import_page(RAM, 1, &[0x44; PAGE]), Ok(true));
+        sink.pages.clear();
+        let _ = delta(&mut live, &cursor, &mut sink, &mut scratch);
+        assert_eq!(sink.pages, [1]);
+        load(&mut live, &mut slot).unwrap();
+        assert!(live.sys.ram.bytes().iter().all(|&byte| byte == 0x11));
+        assert_eq!(hash(&mut live, &mut cache, &mut scratch).unwrap(), before);
+    }
+
+    #[test]
+    fn hostile_buffers_are_refused_and_leave_the_hash_unchanged() {
+        let mut source = machine(1, 1, three_pages());
+        assert!(source.sys.ram.fill(0, 2 * PAGE + 17, 0x5A));
+        let mut scratch = Scratch::new(Scalars::default());
+        let mut good = vec![0; size_bound(&source)];
+        encode(&source, Form::Positional, &mut good, &mut scratch).unwrap();
+
+        let mut dest = machine(2, 1, three_pages());
+        assert!(dest.sys.ram.set(3, 0x33));
+        let untouched = fresh_hash(&mut dest);
+        let mut refuse = |bytes: &[u8], expected: StateError| {
+            assert_eq!(
+                decode(&mut dest, Form::Positional, bytes, &mut scratch),
+                Err(expected)
+            );
+            assert_eq!(fresh_hash(&mut dest), untouched);
+        };
+
+        for len in [0, 3, HEADER - 1, HEADER, HEADER + 2, good.len() - 1] {
+            refuse(&good[..len], StateError::Truncated);
+        }
+        // Each header field in turn: magic, wire, total_len, epoch, schema, identity.
+        for (at, expected) in [
+            (0, StateError::Envelope),
+            (5, StateError::Envelope),
+            (9, StateError::Envelope),
+            (13, StateError::Layout),
+            (21, StateError::Layout),
+            (37, StateError::Identity),
+        ] {
+            let mut bytes = good.clone();
+            bytes[at] ^= 0x80;
+            refuse(&bytes, expected);
+        }
+        // The cut's domain is an enum: an undeclared discriminant.
+        let mut bytes = good.clone();
+        bytes[HEADER - Time::WIRE_LEN] = 9;
+        refuse(&bytes, StateError::InvalidScalar);
+        // A deterministic scramble of the whole buffer.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        for _ in 0..64 {
+            let mut bytes = good.clone();
+            for byte in bytes.iter_mut().take(HEADER + Scalars::WIRE_LEN) {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                *byte ^= state.to_be_bytes()[0];
+            }
+            assert!(decode(&mut dest, Form::Positional, &bytes, &mut scratch).is_err());
+            assert_eq!(fresh_hash(&mut dest), untouched);
+        }
+
+        // Bytes after `total_len` are ignored, and the good buffer still loads.
+        let mut long = good.clone();
+        long.extend_from_slice(&[0xFF; 9]);
+        decode(&mut dest, Form::Positional, &long, &mut scratch).unwrap();
+        assert_eq!(fresh_hash(&mut dest), fresh_hash(&mut source));
+    }
+
+    #[test]
+    fn block_layout_is_checked_when_a_machine_is_built() {
+        struct Two(MemBlock, MemBlock);
+        impl Stateful for Two {
+            type Scalars = Scalars;
+            type Config = ();
+            const CHUNK: ChunkId = *b"TWO ";
+            const VERSION: u16 = 1;
+            fn config(&self) -> &() {
+                &()
+            }
+            fn save_scalars(&self, _: &mut Scalars) {}
+            fn load_scalars(&mut self, _: &Scalars) {}
+            fn validate(_: &Scalars, (): &()) -> Result<(), StateError> {
+                Ok(())
+            }
+            fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+                f(&self.0);
+                f(&self.1);
+            }
+            fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+                f(&mut self.0);
+                f(&mut self.1);
+            }
+        }
+        let block = |key, class| MemBlock::new(MemId { path: [0; 4], key }, class, 8);
+        let build = |a, b| {
+            Synced::new(
+                Two(a, b),
+                NonZeroU64::MIN,
+                &MachineIdentity {
+                    fingerprint: [0; 16],
+                    behaviour_epoch: 1,
+                    tables: 0,
+                    continuations: &[],
+                    host_event_capacity: 0,
+                },
+            )
+            .map(|machine| machine.schema)
+        };
+        let volatile = MemClass::Volatile;
+        let ordered = build(block(1, volatile), block(2, volatile)).unwrap();
+        assert_eq!(
+            build(block(2, volatile), block(1, volatile)).err(),
+            Some(StateError::Layout)
+        );
+        assert_eq!(
+            build(block(1, volatile), block(1, volatile)).err(),
+            Some(StateError::Layout)
+        );
+        assert_eq!(
+            build(block(0, volatile), block(1, volatile)).err(),
+            Some(StateError::Layout)
+        );
+        // A media-backed block needs its base image to form a patch.
+        assert_eq!(
+            build(block(1, volatile), block(2, MemClass::MediaBacked)).err(),
+            Some(StateError::Layout)
+        );
+        // Keys, classes and lengths are all in the schema digest.
+        assert_ne!(
+            build(block(1, volatile), block(3, volatile)).unwrap(),
+            ordered
+        );
+        assert_ne!(
+            build(block(1, volatile), block(2, MemClass::Durable)).unwrap(),
+            ordered
+        );
+    }
+
+    #[test]
+    fn option_padding_and_range_checks() {
+        #[derive(Clone, Copy, Default)]
+        struct Index {
+            index: Option<u16>,
+            position: u8,
+        }
+        pod_struct!(Index { 1 => index: Option<u16>, 2 => position: u8 => 0..4 });
+        let mut index = Index::default();
+        assert_eq!(
+            index.get(&mut &[0, 0, 1, 2][..]),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(
+            index.get(&mut &[1, 0, 1, 4][..]),
+            Err(StateError::InvalidScalar)
+        );
+        index.get(&mut &[1, 0, 1, 3][..]).unwrap();
+        assert_eq!(index.index, Some(1));
+        assert_eq!(index.position, 3);
+    }
+}
+
+pub mod file;

@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-0600 — What supplies the XBAND header and high-ROM entry on retail hardware?
+
+- **Question** — Which device drives $100–$1FF during TMSS inspection, and what does the CPU fetch at $200100 after the ROM/SRAM exchange? Do physical switch position, top game or flash revision affect either read?
+- **Why it matters** — Tower's open TMSS firmware rejects this hash. On the controlled warm path, execution in the erased region takes a line-F exception.
+- **Evidence** — The patent describes reset with the top game disabled (`official` design). The hardware backup utility asks the user to move the switch (`single-source`). The unmodified USA image has an erased header (`single-source` image inspection). The archived Genesis loader installs vectors and deliberately enters high ROM at $200100 after the D2 swap (`official (vendor source)`). That entry is intended to run OS code. The loader's write to $A14000 happens after firmware handoff, so it leaves the retail header source unexplained. [Sources and trace](../specs/md/xband.md).
+- **How to settle it** — Capture both read sequences on a working Genesis XBAND and TMSS console. Record unit revision, switch position and top-cartridge presence. Compare ROM hashes across switch positions and a second unit.
+- **Current implementation** — Standalone XBAND exposes low ROM at reset. The composition overlays only the game header until the first selector write. Tower’s header-only experiment passed TMSS while using the modem’s reset vectors. The retail header source and the actual bytes driven at the high entry on the captured board revision remain unknown.

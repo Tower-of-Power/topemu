@@ -1,0 +1,610 @@
+# spec: docs/specs/md/ym2612.md#ssg-eg
+id ssg-eg-modes
+chip opn2
+mode both
+snap 24
+reset
+# SSG code 0
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x1F
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x00
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 1920
+write 0 0x28
+run 1
+write 1 0x00
+run 16
+run 240
+reset
+# SSG code 8
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x1F
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x08
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 1920
+write 0 0x28
+run 1
+write 1 0x00
+run 16
+run 240
+reset
+# SSG code 9
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x1F
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x09
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 1920
+write 0 0x28
+run 1
+write 1 0x00
+run 16
+run 240
+reset
+# SSG code A
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x1F
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x0A
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 1920
+write 0 0x28
+run 1
+write 1 0x00
+run 16
+run 240
+reset
+# SSG code B
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x1F
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x0B
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 1920
+write 0 0x28
+run 1
+write 1 0x00
+run 16
+run 240
+reset
+# SSG code C
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x1F
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x0C
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 1920
+write 0 0x28
+run 1
+write 1 0x00
+run 16
+run 240
+reset
+# SSG code D
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x1F
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x0D
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 1920
+write 0 0x28
+run 1
+write 1 0x00
+run 16
+run 240
+reset
+# SSG code E
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x1F
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x0E
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 1920
+write 0 0x28
+run 1
+write 1 0x00
+run 16
+run 240
+reset
+# SSG code F
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x1F
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x0F
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 1920
+write 0 0x28
+run 1
+write 1 0x00
+run 16
+run 240
+reset
+# slower decay, code 8 and code B, level near the 512 boundary
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x12
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x08
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 4800
+reset
+write 0 0xB0
+run 1
+write 1 0x07
+run 16
+write 0 0xB4
+run 1
+write 1 0xC0
+run 16
+write 0 0xA4
+run 1
+write 1 0x24
+run 16
+write 0 0xA0
+run 1
+write 1 0x00
+run 16
+write 0 0x30
+run 1
+write 1 0x01
+run 16
+write 0 0x40
+run 1
+write 1 0x00
+run 16
+write 0 0x50
+run 1
+write 1 0x1F
+run 16
+write 0 0x60
+run 1
+write 1 0x12
+run 16
+write 0 0x70
+run 1
+write 1 0x00
+run 16
+write 0 0x80
+run 1
+write 1 0x00
+run 16
+write 0 0x90
+run 1
+write 1 0x0B
+run 16
+write 0 0x28
+run 1
+write 1 0x10
+run 16
+run 4800

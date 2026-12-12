@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-sh2-lockstep"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Lockstep harness: the SH7604 fold against its independent stage reference (ADR-0004 section 6.3)."
+
+[dependencies]
+top-bus = { path = "../top-bus" }
+top-state = { path = "../top-state" }
+top-sh7604 = { path = "../top-sh7604" }
+top-sh2-reference = { path = "../top-sh2-reference" }
+
+[lints]
+workspace = true
