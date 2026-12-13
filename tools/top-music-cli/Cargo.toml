@@ -5,7 +5,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Render and check TopEmu tracker songs."
+description = "Render, export and check TopEmu tracker songs."
 
 [[bin]]
 name = "top-music"
@@ -15,4 +15,5 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+tempfile = "3"
 top-music = { path = "../../crates/top-music" }

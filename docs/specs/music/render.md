@@ -47,9 +47,12 @@ the mix. [Shared audio front end](../../../crates/top-audio/src/md.rs)
 For `N` canonical frames produce `ceil(N * 147 / 160)` frames, with
 zero frames for empty input. Extend the finite input at each end with
 its nearest endpoint. Filter each channel with a centered symmetric
-59-tap FIR. Its Q16 coefficients are a 20 kHz Blackman-windowed sinc
-rounded to integers, with the center adjusted for a sum of 65,536.
-The [coefficient table](../../../crates/top-music/src/render/resample.rs)
+59-tap FIR. For positive offsets `n = 1..29`, sample the 20 kHz sinc
+`sin(2πn * 20000 / 48000) / (πn)` at 48 kHz. Multiply by the Blackman
+window `0.42 + 0.5 cos(πn / 31) + 0.08 cos(2πn / 31)` and round to Q16.
+The window has a 31-sample half-width and the retained taps have a
+29-sample half-width. Set the center tap so the full symmetric kernel
+sums to 65,536. The [coefficient table](../../../crates/top-music/src/render/resample.rs)
 defines the exact filter.
 
 For output index `i`, write `160*i = 147*k + p`, with `0 <= p < 147`.
@@ -76,7 +79,8 @@ The defaults are subsong zero, one loop pass, zero fade and 48 kHz.
 A CLI millisecond is 48 canonical frames. The render API also accepts
 a tail in frames. With `--stems`, the CLI writes `fm1.wav` through
 `fm6.wav`, `dac.wav`, `psg1.wav` through `psg3.wav` and `noise.wav`
-at the mix's output rate.
+at the mix's output rate. Each output file is replaced by a
+same-directory rename after a successful write.
 
 L0 golden tests hash little-endian stereo PCM for the authored fixtures
 at both rates. Worker-to-WAV comparison belongs to the editor audio
