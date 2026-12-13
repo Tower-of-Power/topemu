@@ -14,3 +14,10 @@ Done:
         rts
 Message:
         dc.b    "Hello from the debugger"
+        even
+        macro Emit
+        moveq   #2,d0
+        nop
+        endm
+        Emit
+        rts

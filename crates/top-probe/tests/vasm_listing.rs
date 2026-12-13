@@ -40,13 +40,52 @@ fn line_ranges_cover_emitted_bytes_and_keep_the_original_paths() {
 }
 
 #[test]
+fn macro_expansions_keep_their_bytes_free_of_synthetic_source_paths() {
+    let mut symbols = Symbols::default();
+    symbols.add_vasm_listing(FILE, LISTING).unwrap();
+    symbols.load_sources(|path, _, _| match path {
+        "game.s" | "helper part.s" => Ok(String::new()),
+        other => panic!("unexpected source request for {other}"),
+    });
+    let lines = symbols.source_lines();
+    assert_eq!(lines.resolve_file("Emit"), None);
+    assert_eq!(lines.line_for(0x260), None);
+    assert_eq!(lines.line_for(0x263), None);
+    assert_eq!(lines.line_for(0x264), Some(("game.s", 23)));
+}
+
+#[test]
+fn trailing_padding_is_removed_from_source_declarations() {
+    let mut symbols = Symbols::default();
+    let padded = LISTING.replace("F01  helper part.s\n", "F01  helper part.s \t \n");
+    symbols.add_vasm_listing(FILE, &padded).unwrap();
+    assert_eq!(
+        symbols.source_lines().line_for(0x208),
+        Some(("helper part.s", 3))
+    );
+}
+
+#[test]
+fn sign_extended_rows_and_dollar_suffixed_locals_map_to_the_68000_bus() {
+    let mut symbols = Symbols::default();
+    symbols
+        .add_vasm_listing("high.lst", include_str!("fixtures/vasm/high.lst"))
+        .unwrap();
+    assert_eq!(symbols.lookup("Work.again$"), Some((Cpu::M68k, 0xff_0102)));
+    assert_eq!(symbols.lookup("again$"), None);
+    let lines = symbols.source_lines();
+    assert_eq!(lines.line_for(0xff_0103), Some(("high.s", 4)));
+    assert_eq!(lines.pcs_for("high.s", 4), [0xff_0102]);
+}
+
+#[test]
 fn malformed_listings_leave_existing_debugger_data_intact() {
     let mut symbols = Symbols::default();
     symbols.add_map("game.sym", "m68k 200 Reset").unwrap();
     for (from, to, reason) in [
         (
             "F01  helper part.s",
-            "F02  helper part.s",
+            "F03  helper part.s",
             "unknown source ID",
         ),
         ("S02:00000208:", "Sff:00000208:", "unknown section ID"),

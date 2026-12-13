@@ -1,0 +1,32 @@
+F00:0001               org     $ffff0100
+F00:0002       Work:
+F00:0003               nop
+               S01:FFFFFFFFFFFF0100:  4E 71
+F00:0004       again$: bra.s   again$
+               S01:FFFFFFFFFFFF0102:  60 FE
+F00:0005
+
+
+Sections:
+S01  org0001:ffff0100
+
+
+Sources:
+F00  high.s
+
+
+Symbols:
+ Work again$ EXPR(-65278=0xffff0102) ABS
+Work EXPR(-65280=0xffff0100) UNUSED ABS
+_MOVEMBYTES EXPR(0=0) INTERNAL
+ MOVEMSIZE EXPR(0=0) INTERNAL
+_MOVEMREGS EXPR(0=0) INTERNAL
+__LINE__ EXPR(5=0x5) INTERNAL
+__FO EXPR(0=0) INTERNAL
+__RS EXPR(0=0) INTERNAL
+REPTN EXPR(-1=0xffffffff) INTERNAL
+NARG EXPR(-1=0xffffffff) INTERNAL
+__VASM EXPR(1=0x1) INTERNAL
+__UNIXFS EXPR(0=0) INTERNAL
+
+There have been no errors.

@@ -14,7 +14,7 @@ use gimli::{Dwarf, IncompleteLineProgram, Unit};
 
 pub(super) const BUS_SIZE: u32 = 0x100_0000;
 pub(super) const MAX_ROWS: usize = 262_144;
-const MAX_FILES: usize = 4096;
+pub(super) const MAX_FILES: usize = 4096;
 const MAX_PATH: usize = 4096;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES: usize = 8 * MAX_SOURCE_BYTES;

@@ -1,8 +1,10 @@
 # vasm Motorola 68000 listing fixture
 
-`game.s` and `helper part.s` are project-authored assembly. The listing covers
-absolute origins, scoped locals with the same spelling, an included source
-path with a space, and lines whose bytes occupy multiple listing records.
+`game.s`, `helper part.s`, and `high.s` are project-authored assembly. The
+listings cover absolute origins, scoped locals with the same spelling, an
+included source path with a space, a macro expansion, and lines whose bytes
+occupy multiple listing records. The high-origin example also produces
+sign-extended byte addresses and a `$`-suffixed local label.
 
 The listing was generated with vasm **2.0f**, M68k backend **2.8c**,
 Motorola syntax module **3.19f**, and binary output module **2.4**. The official
@@ -18,9 +20,11 @@ curl -fL https://slackware.uk/sbosrcarch/by-name/development/vasm/vasm2_0f.tar.g
     -o "$vasm_build/vasm2_0f.tar.gz"
 tar xf "$vasm_build/vasm2_0f.tar.gz" -C "$vasm_build"
 make -C "$vasm_build/vasm" CPU=m68k SYNTAX=mot
-"$vasm_build/vasm/vasmm68k_mot" -m68000 -Fbin -Lfmt=old \
-    -L "$vasm_build/game.lst" -o "$vasm_build/game.bin" game.s
-sed 's/[[:blank:]]*$//' "$vasm_build/game.lst" > game.lst
+for fixture in game high; do
+    "$vasm_build/vasm/vasmm68k_mot" -m68000 -Fbin -Lfmt=old \
+        -L "$vasm_build/$fixture.lst" -o "$vasm_build/$fixture.bin" "$fixture.s"
+    sed 's/[[:blank:]]*$//' "$vasm_build/$fixture.lst" > "$fixture.lst"
+done
 rm -r "$vasm_build"
 ```
 
