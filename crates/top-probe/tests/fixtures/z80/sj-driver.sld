@@ -1,0 +1,10 @@
+|SLD.data.version|1
+sj-driver.asm|2||0|-1|-1|Z|pages.size:8192,pages.count:8,slots.count:8,slots.adr:0,8192,16384,24576,32768,40960,49152,57344
+sj-driver.asm|4||0|0|256|F|start
+sj-driver.asm|4||0|0|256|L|,start,,+used
+sj-driver.asm|5||0|0|256|T|
+sj-helper.inc|1||0|0|258|T|
+sj-driver.asm|7||0|0|259|T|
+sj-driver.asm|10||0|4|33024|F|banked
+sj-driver.asm|10||0|4|33024|L|,banked,
+sj-driver.asm|11||0|4|33024|T|

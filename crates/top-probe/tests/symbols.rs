@@ -122,3 +122,143 @@ fn compressed_dwarf_preserves_symtab() {
         }
     }
 }
+
+#[test]
+fn sjasmplus_imports_symbols_and_exact_instruction_starts_for_z80() {
+    let mut symbols = Symbols::default();
+    let warnings = symbols
+        .add_z80_symbols("sj-driver.sym", include_str!("fixtures/z80/sj-driver.sym"))
+        .unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(symbols.lookup("z80:start"), Some((Cpu::Z80, 0x100)));
+    assert_eq!(symbols.lookup("z80:banked"), Some((Cpu::Z80, 0x8100)));
+    let banked = symbols.entries(Cpu::Z80).next().unwrap();
+    assert_eq!(banked.name, "banked");
+    assert_eq!(banked.origin, "sj-driver.sym");
+    assert_eq!(banked.note, Some("Z80 bank window (current bank)"));
+
+    let warnings = symbols
+        .add_sjasmplus_sld("sj-driver.sld", include_str!("fixtures/z80/sj-driver.sld"))
+        .unwrap();
+    assert_eq!(warnings.len(), 1);
+    let lines = symbols.source_lines_for(Cpu::Z80);
+    assert_eq!(lines.line_for(0x100), Some(("sj-driver.asm", 5)));
+    assert_eq!(lines.line_for(0x101), None);
+    assert_eq!(lines.pcs_for("sj-helper.inc", 1), [0x102]);
+    assert_eq!(lines.line_for(0x8100), None);
+    assert_eq!(symbols.source_lines().line_for(0x100), None);
+}
+
+#[test]
+fn sld_omits_ambiguous_pages_and_rejects_bad_traces_atomically() {
+    let mut symbols = Symbols::default();
+    let warnings = symbols
+        .add_sjasmplus_sld(
+            "pages.sld",
+            concat!(
+                "|SLD.data.version|1\r\n",
+                "main.asm|3:2:5||0|0|0|T|\r\n",
+                "main.asm|3||0|0|8192|T|\r\n",
+                "main.asm|4||0|0|256|T|\r\n",
+                "main.asm|5||0|1|256|T|\r\n",
+            ),
+        )
+        .unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        symbols
+            .add_sjasmplus_sld(
+                "broken.sld",
+                concat!(
+                    "|SLD.data.version|1\n",
+                    "main.asm|1||0|0|512|T|\n",
+                    "main.asm|2||0|0|65536|T|\n"
+                )
+            )
+            .unwrap_err()
+            .contains("broken.sld: line 3")
+    );
+    let lines = symbols.source_lines_for(Cpu::Z80);
+    assert_eq!(lines.pcs_for("main.asm", 3), [0, 0x2000]);
+    assert_eq!(lines.line_for(0x100), None);
+    assert_eq!(lines.line_for(0x200), None);
+}
+
+#[test]
+fn z88dk_imports_linked_map_and_relative_symbol_table() {
+    for (name, text, base) in [
+        (
+            "driver.map",
+            include_str!("fixtures/z80/z88-driver.map"),
+            0x100,
+        ),
+        ("driver.sym", include_str!("fixtures/z80/z88-driver.sym"), 0),
+    ] {
+        let mut symbols = Symbols::default();
+        symbols.add_z80_symbols(name, text).unwrap();
+        assert_eq!(symbols.lookup("z80:entry"), Some((Cpu::Z80, base)));
+        assert_eq!(symbols.lookup("z80:again"), Some((Cpu::Z80, base + 2)));
+        assert_eq!(symbols.lookup("z80:__size"), None);
+        let entry = symbols
+            .entries(Cpu::Z80)
+            .find(|entry| entry.name == "entry")
+            .unwrap();
+        assert_eq!(entry.origin, "z88-driver.asm");
+    }
+}
+
+#[test]
+fn assembler_values_above_the_z80_bus_remain_visible_without_truncating() {
+    let mut symbols = Symbols::default();
+    symbols
+        .add_z80_symbols("driver.sym", "paged: EQU 0x00018000\n")
+        .unwrap();
+    let paged = symbols.entries(Cpu::Z80).next().unwrap();
+    assert_eq!(paged.address, 0x18000);
+    assert!(paged.note.is_some());
+    assert_eq!(symbols.lookup("z80:paged"), None);
+    assert_eq!(symbols.resolve(Cpu::Z80, 0x8000), None);
+}
+
+#[test]
+fn asm68k_fixed_column_listing_imports_explicit_global_labels() {
+    let mut symbols = Symbols::default();
+    symbols
+        .add_listing("labels.lst", include_str!("fixtures/asm68k/labels.lst"))
+        .unwrap();
+    assert_eq!(symbols.lookup("Boot"), Some((Cpu::M68k, 0x220)));
+    assert_eq!(symbols.lookup("Return"), Some((Cpu::M68k, 0x222)));
+    assert_eq!(symbols.lookup("Words"), Some((Cpu::M68k, 0x224)));
+    assert_eq!(symbols.lookup("ColumnStart"), Some((Cpu::M68k, 0x22a)));
+    assert_eq!(symbols.entries(Cpu::M68k).count(), 4);
+    assert!(!symbols.source_lines().has_data());
+}
+
+#[test]
+fn z88dk_skips_unknown_types_and_validates_constants() {
+    let mut symbols = Symbols::default();
+    let warnings = symbols
+        .add_z80_symbols(
+            "sound.map",
+            concat!(
+                "new_type = $0120 ; other, local, , , , sound.asm:1\n",
+                "constant = $FFFFFFFFFFFFFFFF ; const, public, def, , , sound.asm:2\n",
+                "entry = $0100 ; addr, public, , , , sound.asm:3\n",
+            ),
+        )
+        .unwrap();
+    assert_eq!(warnings, ["sound.map: line 1: unknown z88dk symbol type"]);
+    assert_eq!(symbols.lookup("z80:entry"), Some((Cpu::Z80, 0x100)));
+    assert_eq!(symbols.entries(Cpu::Z80).count(), 1);
+    let error = symbols
+        .add_z80_symbols(
+            "bad.map",
+            concat!(
+                "other = $0102 ; addr, public, , , , sound.asm:4\n",
+                "bad = $invalid ; const, public, def, , , sound.asm:5\n",
+            ),
+        )
+        .unwrap_err();
+    assert!(error.contains("bad.map: line 2: invalid hexadecimal value"));
+    assert_eq!(symbols.lookup("z80:other"), None);
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Debugger source coordinates for the 68000 bus. End addresses are exclusive and
-//! never become breakpoint addresses, including at a 24-bit wrap.
+//! Per-CPU debugger source coordinates. End addresses are exclusive and never
+//! become breakpoints, including at a 24-bit wrap. Z80 SLD rows are exact starts.
 
 use super::{DWARF32_TOMBSTONE, DwarfReader, message};
 use alloc::{
@@ -38,9 +38,10 @@ struct Span {
     max_end: u32,
 }
 
-/// Source coordinates and breakpoint addresses for the 68000.
+/// Source coordinates and breakpoint addresses for one CPU.
 #[derive(Clone, Debug, Default)]
 pub struct SourceLines {
+    z80: bool,
     files: Vec<SourceFile>,
     paths: BTreeMap<String, usize>,
     spans: Vec<Span>,
@@ -50,10 +51,21 @@ pub struct SourceLines {
 }
 
 impl SourceLines {
+    pub(super) fn z80() -> Self {
+        Self {
+            z80: true,
+            ..Self::default()
+        }
+    }
+
     /// The preceding row that covers this bus address, bounded by its sequence.
     #[must_use]
     pub fn line_for(&self, pc: u32) -> Option<(&str, u32)> {
-        let pc = pc & (BUS_SIZE - 1);
+        let pc = if self.z80 {
+            u32::from(u16::try_from(pc).ok()?)
+        } else {
+            pc & (BUS_SIZE - 1)
+        };
         let last = self.spans.partition_point(|span| span.start <= pc);
         let span = self.spans[..last]
             .iter()
@@ -167,6 +179,7 @@ impl SourceLines {
             return Err("too many source files".into());
         }
         self.row_count += added.row_count;
+        self.z80 = added.z80;
         let mut ids = Vec::new();
         for file in added.files {
             let id = self.file_id(&file.path, file.comp_dir)?;

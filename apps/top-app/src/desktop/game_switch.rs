@@ -382,9 +382,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     fn publish_launch(&mut self, staged: &launch::Staged, has_disc: bool) {
         if !has_disc && let Some(md) = staged.md() {
+            self.debugger.set_symbols(md.symbols.symbols());
             self.debugger
                 .symbol_diagnostics
                 .clone_from(&md.symbols.diagnostics);
+        } else {
+            self.debugger.clear_symbols();
         }
         self.publish_library();
     }

@@ -12,8 +12,10 @@ use core::fmt::Display;
 use elf::{ElfBytes, abi, endian::AnyEndian};
 use gimli::{Dwarf, EndianSlice, RunTimeEndian, Section};
 
+mod asm68k;
 mod source;
 mod vasm;
+mod z80;
 pub use source::SourceLines;
 
 type DwarfReader<'a> = EndianSlice<'a, RunTimeEndian>;
@@ -27,22 +29,142 @@ pub struct Symbols {
     maps: BTreeMap<(Cpu, String), (u32, String, usize)>,
     elf_loaded: bool,
     labels: BTreeMap<(Cpu, u32), String>,
-    names: BTreeMap<(Cpu, String), BTreeSet<u32>>,
+    names: BTreeMap<(Cpu, String), BTreeMap<u32, String>>,
+    z80_source: Arc<SourceLines>,
     source: Arc<SourceLines>,
+}
+
+/// A label and its import provenance.
+pub struct Symbol<'a> {
+    pub name: &'a str,
+    pub address: u32,
+    pub origin: &'a str,
+    pub note: Option<&'static str>,
+}
+
+struct TextSymbol<'a> {
+    name: &'a str,
+    address: u32,
+    origin: Option<&'a str>,
 }
 
 impl Symbols {
     /// Maximum byte length accepted by the vasm listing importer.
     pub const MAX_VASM_LISTING_BYTES: usize = vasm::MAX_LISTING_BYTES;
 
-    fn insert(&mut self, cpu: Cpu, address: u32, name: &str) {
-        self.labels
-            .entry((cpu, address))
-            .or_insert_with(|| name.into());
+    /// Maximum byte length accepted by the Z80 sidecar importers.
+    pub const MAX_Z80_SIDECAR_BYTES: usize = z80::MAX_BYTES;
+
+    fn insert(&mut self, cpu: Cpu, address: u32, name: &str, origin: &str) {
+        if address <= cpu.mask() {
+            self.labels
+                .entry((cpu, address))
+                .or_insert_with(|| name.into());
+        }
         self.names
             .entry((cpu, name.into()))
             .or_default()
-            .insert(address);
+            .entry(address)
+            .or_insert_with(|| origin.into());
+    }
+
+    /// All symbols for one CPU, including aliases, in name and address order.
+    pub fn entries(&self, cpu: Cpu) -> impl Iterator<Item = Symbol<'_>> {
+        self.names
+            .range((cpu, String::new())..)
+            .take_while(move |((owner, _), _)| *owner == cpu)
+            .flat_map(move |((_, name), addresses)| {
+                addresses.iter().map(move |(&address, origin)| Symbol {
+                    name,
+                    address,
+                    origin,
+                    note: (cpu == Cpu::Z80)
+                        .then(|| z80::outside_resident_ram(address))
+                        .flatten(),
+                })
+            })
+    }
+
+    #[must_use]
+    pub fn is_z80_symbol_table(text: &str) -> bool {
+        z80::detect(text).is_some()
+    }
+
+    #[must_use]
+    pub fn is_z88dk_symbol_table(text: &str) -> bool {
+        matches!(z80::detect(text), Some(z80::Format::Z88dk))
+    }
+
+    /// Import a `SjASMPlus` symbol table or z88dk z80asm map/symbol table.
+    /// # Errors
+    /// Unrecognized formats, malformed records or debugger size limits.
+    pub fn add_z80_symbols(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        let format =
+            z80::detect(text).ok_or_else(|| format!("{file}: unknown Z80 symbol format"))?;
+        let mut warnings = BTreeSet::new();
+        let entries = z80::symbols(text, format, |line, warning| {
+            warnings.insert(format!("{file}: line {line}: {warning}"));
+        })
+        .map_err(|error| format!("{file}: {error}"))?;
+        let outside = entries
+            .iter()
+            .filter(|entry| z80::outside_resident_ram(entry.address).is_some())
+            .count();
+        if outside != 0 {
+            warnings.insert(format!(
+                "{file}: {outside} Z80 symbols outside resident RAM ($0000–$1FFF)"
+            ));
+        }
+        for entry in entries {
+            self.import_entry(
+                file,
+                Cpu::Z80,
+                entry.address,
+                entry.name,
+                entry.origin.unwrap_or(file),
+                &mut warnings,
+            );
+        }
+        Ok(warnings.into_iter().collect())
+    }
+
+    /// Import instruction starts from a `SjASMPlus` version 1 SLD file.
+    /// # Errors
+    /// Unsupported versions, malformed traces or debugger size limits.
+    pub fn add_sjasmplus_sld(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        let (lines, omitted) = z80::sld(text).map_err(|error| format!("{file}: {error}"))?;
+        Arc::make_mut(&mut self.z80_source)
+            .append(lines)
+            .map_err(|error| format!("{file}: {error}"))?;
+        Ok(if omitted {
+            alloc::vec![format!(
+                "{file}: skipped ambiguous traces or traces outside Z80 RAM ($0000–$3FFF)"
+            )]
+        } else {
+            Vec::new()
+        })
+    }
+
+    /// Import a vasm old listing or SN Systems ASM68K fixed-column listing.
+    /// # Errors
+    /// Unsupported or malformed listings and debugger size limits.
+    pub fn add_listing(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        if !asm68k::detect(text) {
+            return self.add_vasm_listing(file, text);
+        }
+        let entries = asm68k::parse(text).map_err(|error| format!("{file}: {error}"))?;
+        let mut warnings = BTreeSet::new();
+        for entry in entries {
+            self.import_entry(
+                file,
+                Cpu::M68k,
+                entry.address,
+                entry.name,
+                file,
+                &mut warnings,
+            );
+        }
+        Ok(warnings.into_iter().collect())
     }
 
     /// The nearest label on this CPU and the byte offset from it.
@@ -72,7 +194,11 @@ impl Symbols {
                 if set.len() != 1 || result.is_some() {
                     return None;
                 }
-                result = Some((cpu, *set.first()?));
+                let (&address, _) = set.first_key_value()?;
+                if address > cpu.mask() {
+                    return None;
+                }
+                result = Some((cpu, address));
             }
         }
         result
@@ -113,7 +239,7 @@ impl Symbols {
         for (cpu, address, name, line) in pending {
             self.maps
                 .insert((cpu, name.into()), (address, file.into(), line));
-            self.insert(cpu, address, name);
+            self.insert(cpu, address, name, file);
         }
         Ok(())
     }
@@ -123,15 +249,25 @@ impl Symbols {
         &self.source
     }
 
+    /// Source coordinates for the named CPU.
+    #[must_use]
+    pub fn source_lines_for(&self, cpu: Cpu) -> &SourceLines {
+        match cpu {
+            Cpu::M68k => self.source_lines(),
+            Cpu::Z80 => &self.z80_source,
+        }
+    }
+
     /// Cache source text via the host that opened the sidecar. The loader receives
     /// the recorded path, the compilation directory (if known), and the
     /// maximum accepted byte count. The host validates both paths before using
     /// them. Read failures stay with the file.
     pub fn load_sources(
         &mut self,
-        read: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
+        mut read: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
     ) {
-        Arc::make_mut(&mut self.source).load_text(read);
+        Arc::make_mut(&mut self.source).load_text(&mut read);
+        Arc::make_mut(&mut self.z80_source).load_text(read);
     }
 
     /// Import 68000 labels and source coordinates from a vasm `-Fbin -Lfmt=old` listing.
@@ -231,13 +367,27 @@ impl Symbols {
         warnings: &mut BTreeSet<String>,
     ) {
         for (address, name) in entries {
-            if let Some((mapped, map, line)) = self.maps.get(&(cpu, name.clone()))
-                && *mapped != address
-            {
-                warnings.insert(format!("{file}: {cpu}:{name} at ${address:X} conflicts with {map}:{line} at ${mapped:X}"));
-            } else {
-                self.insert(cpu, address, &name);
-            }
+            self.import_entry(file, cpu, address, &name, file, warnings);
+        }
+    }
+
+    fn import_entry(
+        &mut self,
+        file: &str,
+        cpu: Cpu,
+        address: u32,
+        name: &str,
+        origin: &str,
+        warnings: &mut BTreeSet<String>,
+    ) {
+        if let Some((mapped, map, line)) = self.maps.get(&(cpu, name.into()))
+            && *mapped != address
+        {
+            warnings.insert(format!(
+                "{file}: {cpu}:{name} at ${address:X} conflicts with {map}:{line} at ${mapped:X}"
+            ));
+        } else {
+            self.insert(cpu, address, name, origin);
         }
     }
 
