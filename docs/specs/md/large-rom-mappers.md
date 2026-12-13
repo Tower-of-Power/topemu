@@ -29,7 +29,7 @@ Pinned references (line ranges refer to these revisions):
 | X | Krikzz, [X-series Extended-SSF v2](https://krikzz.com/pub/support/mega-everdrive/x3x5x7/dev/extended_ssf-v2.txt), dated 2014-09-22, sections Extensions / Mapper control; inspected 2026-12-09 | `official`, vendor documentation |
 | F | Krikzz, [SSF-FS README](https://github.com/krikzz/mega-ed-pub/blob/80708bec1c89813458ec02b6b364363addb8269d/ssf-fs/README.md), same commit as K, sections How it works / Operating modes / API / Limitations / Compatibility | `official` for library contract, not silicon measurements |
 | L | Krikzz, `ref: mega-ed-pub@80708bec1c89813458ec02b6b364363addb8269d:ssf-fs/ssf-fs.c:5-13,30-85,153-159,230-237` ([source](https://github.com/krikzz/mega-ed-pub/blob/80708bec1c89813458ec02b6b364363addb8269d/ssf-fs/ssf-fs.c)) | `single-source`, guest library behavior |
-| D | Terraonion, *MEGA SD DEV MANUAL REV.2*, PDF pp. 8–9, [vendor-authored attachment](https://github.com/ekeeke/Genesis-Plus-GX/files/11311641/MegaSD_DEV_Manual.pdf), SHA-1 `232584e40d586cfc4485cd95726a4f42ac3bf947`; same D as [megasd-mdplus.md](megasd-mdplus.md) | `official`, vendor documentation |
+| D | Terraonion, *MEGA SD DEV MANUAL REV.2*, PDF pp. 8–9, [vendor-authored attachment](https://github.com/ekeeke/Genesis-Plus-GX/files/11311641/MegaSD_DEV_Manual.pdf), SHA-1 `232584e40d586cfc4485cd95726a4f42ac3bf947`; same D as `crates/top-cart/src/megasd.rs` | `official`, vendor documentation |
 | S | Sega *Genesis Technical Bulletin #20*, `315-5779`, source S2 in [board-profiles.md §7](board-profiles.md#7-claims-citations-and-confidence) | `official`, existing project hardware baseline (not newly measured here) |
 
 ## 2. Exactly what PicoDrive does

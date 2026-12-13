@@ -30,7 +30,7 @@ none yet (no emulation code exists in this repository; no hack is registered for
 ## 2026-12-09 MegaSD documentation update
 
 The vendor's Rev. 2 DEV manual is now inspected in full; see
-[megasd-mdplus.md](../specs/md/megasd-mdplus.md) for its source locator and
+[`crates/top-cart/src/megasd.rs`](../../crates/top-cart/src/megasd.rs) for its source locator and
 SHA-1. It specifies commands `$10–$21`, numeric BATE ID, word-only command
 submission and **high-byte-zero** completion (`official`). This partially
 settles the documented MegaSD command matrix; the older source survey above

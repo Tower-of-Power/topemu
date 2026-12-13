@@ -1,10 +1,126 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Tec Toy Mega Net modem UART (`docs/specs/md/meganet.md`).
+//! Tec Toy Mega Net (Brazil, 1995) — cartridge UART and host modem boundary.
 //!
-//! An 8250/16450-class UART on the odd bytes of `$200001`-`$20000F`. The
-//! modem behind it is not modelled here: the host drains the transmit queue
-//! and fills the receive queue between fields. All state, including both
-//! queues, lives in one volatile block so that it is part of every snapshot.
+//! # Used in
+//!
+//! Mega Drive / Genesis, on the Tec Toy Mega Net cartridge. The modem
+//! behind this UART is not modelled here; see the host modem in
+//! `crates/top-runtime/src/meganet.rs`.
+//!
+//! Identification (single-source \[1]): image `Mega Net (Brazil)
+//! (Program)`, 262144 bytes, SHA-1 `7969FE1B43D29B65A1E24E118F4A6FEA27437E9C`,
+//! CRC32 `FAB33CC2` (computed). Header `SEGA MEGA DRIVE`, title
+//! `MEGA NET`, serial `GM 00000000-00`, no `RA`. Selection is by hash
+//! only: one `role=exception` row in `docs/specs/md/board-profiles.csv`
+//! with `mapper=MegaNet` (source key `MN1`). The header carries nothing
+//! that identifies the modem, so a header rule would be a guess. Without
+//! the row the image loads as plain linear and the program waits forever
+//! at "Inicializa MODEM". See `crate::profiles`.
+//!
+//! # Overview
+//!
+//! An 8250/16450-class UART, polled, no FIFO, no interrupts (single-source
+//! \[1] §1: FCR never written, IER always 0, IRQ2/IRQ4 vectors are
+//! `nop; rte`). The part number and its clock are not visible in the code
+//! (U-0590). Cartridge behaviour comes from one document, cited as MN1
+//! \[1]: our own recursive-descent disassembly of the cartridge program,
+//! citing a ROM address for every routine; no emulator source was read.
+//! MN1 reads the program, not the board: a claim about what the program
+//! does is `single-source` (code reading); a claim about the hardware
+//! behind those addresses is weaker and is marked as such. The cartridge
+//! program speaks the host login, link framing and `#…#` session protocol
+//! described in \[1] §3–§7. The runtime can answer login and link frames
+//! locally and relay session bytes to the service, or relay the entire
+//! modem stream to the reference Python server; see
+//! `crates/top-runtime/src/meganet.rs`.
+//!
+//! The host drains the transmit queue and fills the receive queue between
+//! fields. All state, including both queues, lives in one volatile
+//! cartridge `MemBlock` (key 7), so snapshots, rewind and run-ahead carry
+//! them. The CART scalar layout and `schema.lock` do not change.
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Range                    Behaviour
+//! $000000-$1FFFFF          ROM, linear; 256 KiB image not mirrored,
+//!                          reads past it undriven (single-source [1])
+//! $200001-$20000F odd      UART registers, index=(addr-$200000)/2
+//! $200000-$20000F even     undriven (unknown, U-0590)
+//! $200010-$3FFFFF          undriven (unknown, U-0590)
+//!
+//! Idx Address   Read                                  Write
+//! 0   $200001   DLAB=1: DLL; else RBR (queue head,    DLAB=1: DLL;
+//!               or last byte read when empty)        else THR: append TX
+//! 1   $200003   DLAB=1: DLM; else IER (low 4 bits)    DLM / IER
+//! 2   $200005   IIR = $01 (no interrupt pending)      ignored (no FCR)
+//! 3   $200007   LCR                                   LCR; bit 7 = DLAB
+//! 4   $200009   MCR (low 5 bits)                      MCR, stored only
+//! 5   $20000B   LSR: bit 0 DR, bits 5-6 THRE/TEMT     ignored
+//! 6   $20000D   MSR: bit 7 DCD from host modem        ignored
+//! 7   $20000F   SCR                                   SCR
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Address decode.** `device_window` is `$200000–$3FFFFF`, so the ROM
+//!    keeps the linear fast path (single-source \[1] Source: code only in
+//!    the image). A word access drives only the low (odd) lane. A debugger
+//!    peek of a register is refused (`debug_port`), because an RBR read
+//!    consumes a byte. See `register`.
+//! 2. **Register semantics.** DLAB (LCR bit 7) redirects indices 0 and 1
+//!    to the divisor latch; with DLAB set nothing is transmitted. The
+//!    program writes LCR=`$83`, DLL=`$30`, DLM=0, LCR=`$03` (single-source
+//!    \[1] §1). MCR is always 0 ("DTR is never raised"); MCR is stored
+//!    only — DTR/RTS drive nothing, so the modem must behave as `&D0`.
+//!    Power-on: every register reads 0 except IIR (`$01`) and LSR (`$60`).
+//!    The program initialises every register it uses before use. Console
+//!    reset leaves the UART and both queues unchanged (U-0591). See
+//!    `read` and `write`.
+//! 3. **Read effect and drain.** A CPU read of RBR (DLAB=0) pops the queue
+//!    head into the RBR latch. The pure bus sample (`read`) never
+//!    consumes; the effect edge (`read_effect`) does. A DMA sample does
+//!    not consume. The program's UART init (`$97C8`) makes 256 RBR reads
+//!    in a row to drop stale bytes (single-source \[1] §1); each read
+//!    pops, so the queue empties, as the program expects.
+//! 4. **Queues, timing and determinism.** Both queues are 1024 bytes each
+//!    ([`QUEUE`]) and live with every register in one volatile cartridge
+//!    `MemBlock` (key 7), so snapshots, rewind and run-ahead carry them.
+//!    There is no line-rate pacing: the program checks LSR.DR before every
+//!    receive and LSR.TEMT before every send (single-source \[1] §1.1), so
+//!    it does not need 2400 bit/s cadence. Bytes move only at field
+//!    boundaries. A full transmit queue clears THRE/TEMT, so the program's
+//!    own 20 s transmit wait applies back-pressure. The differences this
+//!    makes are in U-0592.
+//! 5. **Host boundary.** `top-core` has no clock, thread or socket for this
+//!    device. After each completed field the runtime calls
+//!    `NativeSession<Md>::meganet_exchange`, which drains the transmit
+//!    queue, sets DCD and appends received bytes. Nothing changes inside a
+//!    field. See `crates/top-core/src/md/machine.rs` (`meganet_exchange`).
+//! 6. **Outside input.** Received bytes come from the network, so the
+//!    session counts each exchange that delivers bytes as an outside write
+//!    (`EnhancementClass::MachineAltering` in the integrity report), the
+//!    same rule as a memory import. The exchange is refused while the
+//!    integrity gate is closed. Replays and netplay do not carry modem
+//!    traffic.
+//!
+//! # Known unknowns
+//!
+//! - [U-0590] — UART address decode, mirrors, even bytes, ROM mirroring, part and crystal.
+//! - [U-0591] — UART power-on and reset state; whether master reset is wired to slot reset.
+//! - [U-0592] — Modem line timing (no 2400 bit/s pacing) and its observable differences.
+//!
+//! # References
+//!
+//! 1. Archived project notes, *Tec Toy Mega Net (Brazil, 1995): cartridge,
+//!    modem and online protocol*, `knowledge/topics/meganet-tectoy-protocol.md`
+//!    (2026-12). Our own recursive-descent disassembly of the cartridge
+//!    program; it cites a ROM address for every routine. No emulator
+//!    source was read.
+//!
+//! [U-0590]: archived source
+//! [U-0591]: archived source
+//! [U-0592]: archived source
 
 use top_state::MemBlock;
 
@@ -80,7 +196,12 @@ fn dlab(mem: &MemBlock) -> bool {
     byte(mem, LCR) & DLAB != 0
 }
 
-/// Pure register sample at the bus effect edge.
+/// Pure register sample at the bus effect edge. Never consumes: RBR
+/// (DLAB=0) reads the queue head, or the last byte read when the queue is
+/// empty. IER and MCR read back only their low 4 and 5 bits. LSR bit 0 is
+/// DR (receive queue not empty); bits 5–6 are THRE/TEMT (transmit queue
+/// not full). MSR bit 7 is DCD from the host modem; other bits 0. IIR
+/// always reads `$01` (no interrupt pending). See the module header.
 pub(crate) fn read(mem: &MemBlock, index: usize) -> u8 {
     let (rx_head, rx_len) = rx(mem);
     match index {
@@ -103,7 +224,9 @@ pub(crate) fn read(mem: &MemBlock, index: usize) -> u8 {
     }
 }
 
-/// Read side effect: an RBR read consumes the queued byte.
+/// Read side effect: an RBR read (DLAB=0) consumes the queued byte into
+/// the RBR latch. This edge runs the program's 256-read init drain; the
+/// pure sample in `read` and DMA samples never consume.
 pub(crate) fn read_effect(mem: &mut MemBlock, index: usize) {
     if index != 0 || dlab(mem) {
         return;
@@ -118,6 +241,10 @@ pub(crate) fn read_effect(mem: &mut MemBlock, index: usize) {
     put_word(mem, RX_LEN, len - 1);
 }
 
+/// Register write. With DLAB set, indices 0 and 1 reach DLL/DLM and
+/// nothing is transmitted. Otherwise index 0 appends to the transmit
+/// queue (dropped when full, clearing THRE/TEMT). MCR is stored only:
+/// DTR/RTS drive nothing. Writes to IIR, LSR and MSR are ignored.
 pub(crate) fn write(mem: &mut MemBlock, index: usize, value: u8) {
     match index {
         0 if dlab(mem) => put(mem, DLL, value),

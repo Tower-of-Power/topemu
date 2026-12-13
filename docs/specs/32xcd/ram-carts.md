@@ -445,14 +445,14 @@ to avoid a partial save. It makes no claim about firmware or hardware.
   the file service above nor the PRO music player. T
   `crates/top-cart/src/transport.rs:128–167,212–226,267–330`,
   `crates/top-cart/src/lib.rs:872–895,1387–1394`, M 121–166, I 28–45.
-- The [MegaSD player](../md/megasd-mdplus.md) and
-  [pack importer](../md/mdplus-pack-import.md) supply track metadata,
+- The [MegaSD player](../../../crates/top-cart/src/megasd.rs) and
+  [pack importer](../../../crates/top-content/src/disc/mdplus.rs) supply track metadata,
   resident PCM and clocked playback. MegaSD has BATE, firmware-specific
   fades and CUE loop directives. Its provisional timing and mix belong
   to [HACK-0020](../../hacks/HACK-0020-megasd-command-model.md).
   The player requires a linear MD board without the PRO transport or
-  save device. Desktop pairing skips 32X. T `docs/specs/md/megasd-mdplus.md:42–64,93–107,190–211`,
-  `docs/specs/md/mdplus-pack-import.md:8–25,106–122`,
+  save device. Desktop pairing skips 32X. T `crates/top-cart/src/megasd.rs`,
+  `crates/top-content/src/disc/mdplus.rs`,
   `crates/top-cart/src/lib.rs:1593–1600`,
   `crates/top-session/src/settings.rs:935–976`,
   `apps/top-app/src/desktop/mdplus.rs:138–160`. Keep §5's semantics
