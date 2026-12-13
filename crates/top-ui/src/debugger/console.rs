@@ -1,29 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{Command, View};
+use super::{Command, Debugger, View};
 use egui::{Label, RichText, Role, ScrollArea, TextStyle, Ui, Window, accesskit::Live};
 use std::fmt::Write as _;
-use top_host_api::{ConsoleLine, ConsoleView, Probe};
+use top_host_api::{ConsoleLine, ConsoleView};
 
-impl View {
+impl Debugger {
     #[must_use]
-    pub fn console_open(&self) -> bool {
-        self.console.as_ref().is_some_and(|console| console.enabled)
+    pub const fn console_open(&self) -> bool {
+        self.console_open
     }
 
     #[must_use]
-    pub fn show_console(&self, ui: &Ui) -> Option<Command> {
-        let console = self.console.as_ref().filter(|console| console.enabled)?;
-        let mut open = true;
-        let mut clear = false;
+    pub fn show_console(&mut self, ui: &Ui, view: &View) -> Option<Command> {
+        let console = view.console.as_ref().filter(|_| self.console_open)?;
+        let mut command = None;
         Window::new("Console")
             .id(egui::Id::unique("kdebug console"))
-            .open(&mut open)
+            .open(&mut self.console_open)
             .fade_in(false)
             .fade_out(false)
             .default_size([560., 250.])
             .show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
+                    let mut capture = console.enabled;
+                    if ui.checkbox(&mut capture, "Capture KDebug output").changed() {
+                        command = Some(Command::SetKDebugConsole(capture));
+                    }
                     let has_output = !console.lines.is_empty() || console.dropped != 0;
                     if ui
                         .add_enabled(has_output, egui::Button::new("Copy all"))
@@ -31,9 +34,12 @@ impl View {
                     {
                         ui.ctx().copy_text(copy_all(console));
                     }
-                    clear = ui
+                    if ui
                         .add_enabled(has_output, egui::Button::new("Clear"))
-                        .clicked();
+                        .clicked()
+                    {
+                        command = Some(Command::ClearKDebugConsole);
+                    }
                 });
                 if console.dropped != 0 {
                     let dropped = ui.weak(dropped_text(console));
@@ -41,7 +47,7 @@ impl View {
                         .accesskit_node_builder(dropped.id, |node| node.set_live(Live::Polite));
                 }
                 ui.separator();
-                if console.lines.is_empty() {
+                if console.enabled && console.lines.is_empty() {
                     ui.weak("Waiting for KDebug output.");
                 }
                 ui.scope(|ui| {
@@ -67,19 +73,8 @@ impl View {
                         );
                 });
             });
-        if open {
-            clear.then_some(Command::ClearKDebugConsole)
-        } else {
-            Some(Command::SetKDebugConsole(false))
-        }
+        command
     }
-}
-
-pub(super) fn toggle(ui: &mut Ui, probe: &dyn Probe) -> Option<Command> {
-    let mut enabled = probe.kdebug_console()?.enabled;
-    ui.checkbox(&mut enabled, "KDebug console")
-        .changed()
-        .then_some(Command::SetKDebugConsole(enabled))
 }
 
 fn line_text(line: &ConsoleLine) -> String {
@@ -99,4 +94,49 @@ fn copy_all(console: &ConsoleView) -> String {
         let _ = writeln!(text, "{}", line_text(line));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{UiBridge, UiInput};
+
+    #[test]
+    fn dropped_lines_label_is_a_polite_live_region() {
+        let mut bridge = UiBridge::default();
+        let mut debugger = Debugger {
+            console_open: true,
+            ..Debugger::default()
+        };
+        let mut view = View::default();
+        view.console = Some(ConsoleView {
+            enabled: true,
+            dropped: 7,
+            ..ConsoleView::default()
+        });
+        let render = |bridge: &mut UiBridge, debugger: &mut Debugger, time| {
+            let mut frame = bridge.run(
+                UiInput {
+                    size: [800, 600],
+                    scale: 1.,
+                    time,
+                    focused: true,
+                },
+                [],
+                |ui| {
+                    assert!(debugger.show_console(ui, &view).is_none());
+                },
+            );
+            frame.textures.clear();
+            frame.accessibility.unwrap()
+        };
+        render(&mut bridge, &mut debugger, 0.);
+        let tree = render(&mut bridge, &mut debugger, 0.02);
+        let (_, label) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Label && node.value() == Some("7 lines dropped"))
+            .unwrap();
+        assert_eq!(label.live(), Some(Live::Polite));
+    }
 }

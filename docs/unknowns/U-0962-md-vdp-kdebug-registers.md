@@ -1,4 +1,4 @@
-# U-0960 — MD VDP behavior at KDebug register numbers
+# U-0962 — MD VDP behavior at KDebug register numbers
 
 **Question.** What observable effects do control-port register writes to
 $1D–$1F have on real Mega Drive VDP revisions?

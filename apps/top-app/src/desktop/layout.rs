@@ -226,7 +226,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if !fullscreen
                 && !status_model.integrity
                 && let Some(game) = &self.game
-                && let Some(command) = game.view.show_console(ui)
+                && let Some(command) = self.debugger.show_console(ui, &game.view)
             {
                 output.debug_command = output.debug_command.take().or(Some(command));
             }

@@ -129,7 +129,10 @@ impl UiScript {
             if let Some(action) = self.workspace.show(ui, displayed) {
                 assert!(cmd.replace(action).is_none());
             }
-            if let Some(action) = captured.as_ref().and_then(|view| view.show_console(ui)) {
+            if let Some(action) = captured
+                .as_ref()
+                .and_then(|view| self.workspace.show_console(ui, view))
+            {
                 assert!(cmd.replace(action).is_none());
             }
         });
@@ -560,7 +563,7 @@ fn native_script() {
         native(),
         native(),
         "main",
-        "1ff755e5e8e7c5e8f56a5c850d2a3929d189bdc4a18b9ead9418c0c70f478e51",
+        "89d5ab8ba620f9288f1c612a1ce5c569fd5a40fe526780f33515022a462da6f6",
     );
 }
 
@@ -632,7 +635,7 @@ fn changes_since_the_last_stop_are_marked() {
     }
     golden(
         &state,
-        "943157e7cfcd56f74d6d4ff3144bd2c4265bcf57c3fb7c4bcfc8d86e4291c1e3",
+        "71db35e9b04164fdb318d38c7d44e6a1e10b1d6a72d7f266b163d05c821e6285",
     );
     // A row of the listing is a breakpoint toggle. After the BRA.S the
     // listing starts at main again, and its second row is the ADDQ.
@@ -709,7 +712,7 @@ fn a_cpu_that_did_not_stop_shows_the_instruction_its_next_step_retires() {
     check_panels(&state, &oracle, &sound, &Registers::new());
     golden(
         &state,
-        "1854bf56ce641ecb75a2218a21f6c25b773353232e32e99620c27722eec50f90",
+        "b6f23ff9b5ca0a7e206e10a79b811ca24de012a6423348ac92986f19d840dbb0",
     );
     // One Z80 step from the keyboard, on the CPU the stop selected. What
     // the 68000 held when the machine left that stop is what its panel
@@ -1544,15 +1547,26 @@ fn kdebug_console_toggle_copy_and_clear_are_accessible() {
         ..UiScript::default()
     };
     let state = script.frame(&mut session, []);
-    let toggle = state.action(Role::CheckBox, "KDebug console", Action::Click);
+    let open = state.action(Role::Button, "KDebug console", Action::Click);
+    script.frame(&mut session, [open]);
+    let state = script.frame(&mut session, []);
+    let toggle = state.action(Role::CheckBox, "Capture KDebug output", Action::Click);
     script.frame(&mut session, [toggle]);
     assert_eq!(script.commands, [Command::SetKDebugConsole(true)]);
+
+    let state = script.frame(&mut session, []);
+    let close = state.action(Role::Button, "Close window", Action::Click);
+    script.frame(&mut session, [close]);
+    assert!(session.kdebug_console().unwrap().enabled);
 
     let stop = run_to_stop(&mut script, &mut session);
     assert!(matches!(stop, RunOutcome::Stopped(_)));
     let view = session.kdebug_console().unwrap();
     let line = format!("[{} MD ticks] Hi", view.lines[0].at.edge);
-    script.frame(&mut session, []);
+    let state = script.frame(&mut session, []);
+    assert!(state.find(Role::Window, "Console").is_none());
+    let open = state.action(Role::Button, "KDebug console", Action::Click);
+    script.frame(&mut session, [open]);
     let state = script.frame(&mut session, []);
     state.node(Role::Group, "KDebug output with MD tick timestamps");
     state.text(&line);

@@ -113,7 +113,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let memory_open = self.debugger.memory_windows_open();
         let request = if self.show_debugger {
             Some(self.debugger.view_request())
-        } else if memory_open || game.view.console_open() {
+        } else if memory_open || self.debugger.console_open() {
             Some(self.debugger.memory_view_request())
         } else {
             None

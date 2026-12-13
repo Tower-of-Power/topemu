@@ -77,6 +77,7 @@ struct Snapshot {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // Window visibility, command entry and focus are independent.
 pub struct Debugger {
     pub keys: Keys,
     pub symbol_diagnostics: Vec<String>,
@@ -85,6 +86,7 @@ pub struct Debugger {
     memory: Vec<String>,
     storage: Option<AddressSpace>,
     memory_windows: memory::Windows,
+    console_open: bool,
     source: source::Pane,
     watch: WatchEditor,
     /// Available width of the memory column, measured in monospace cells.
@@ -763,7 +765,9 @@ impl Debugger {
             {
                 cmd = Some(Command::TrackLastWriter(tracking));
             }
-            cmd = console::toggle(ui, probe).or(cmd.take());
+            if probe.kdebug_console().is_some() && ui.button("KDebug console").clicked() {
+                self.console_open = true;
+            }
             if let Some(error) = &self.error {
                 let said = ui.colored_label(ui.visuals().error_fg_color, error);
                 // A refusal is announced without moving the focus to it.

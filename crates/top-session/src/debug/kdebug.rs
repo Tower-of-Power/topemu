@@ -19,12 +19,13 @@
 //!    an outstanding start, and a stop without a start is silent. The elapsed
 //!    time is measured between write effects in MD ticks, with seven ticks
 //!    per 68000 cycle \[4]. The console displays whole cycles and the exact ticks.
+//!    A 68000 reset discards the partial message and outstanding timer start.
 //! 4. The SDK sends bytes with no encoding metadata. The console displays
 //!    UTF-8 lossily, splits at LF, and limits the message prefix to 4096 bytes.
 //!
 //! ## Known unknowns
 //!
-//! U-0960 tracks the physical behavior of these register numbers. The
+//! U-0962 tracks the physical behavior of these register numbers. The
 //! observer leaves the existing VDP decode and effects alone.
 //!
 //! ## References
@@ -41,8 +42,8 @@ use core::cell::RefCell;
 use top_core::{
     Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time,
     observe::{
-        ControlWrite, Detail, KIND_VDP_CONTROL, ObservationFact, RegisterSample, SOURCE_M68000,
-        pack_occurrence,
+        ControlWrite, Detail, InputKind, KIND_VDP_CONTROL, ObservationFact, RegisterSample,
+        SOURCE_M68000, pack_occurrence,
     },
 };
 use top_host_api::{ConsoleLine, ConsoleView};
@@ -147,8 +148,9 @@ impl Pass {
             }
             0x9f80 => self.decoder.start = Some(at),
             0x9f40 => {
-                if let Some(start) = self.decoder.start.take() {
-                    let ticks = at.edge - start.edge;
+                if let Some(start) = self.decoder.start.take()
+                    && let Some(ticks) = at.edge.checked_sub(start.edge)
+                {
                     self.line(
                         at,
                         &format!(
@@ -326,6 +328,18 @@ impl<O: Observer<Reason = Matches>> Observer for ConsoleObserver<'_, O> {
     }
 
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Matches> {
+        if matches!(
+            event,
+            ProbeEvent::Accept {
+                master: 0,
+                kind: InputKind::Reset,
+                ..
+            }
+        ) {
+            // Use the accepted edge so discovery and tie checks can rewind
+            // the decoder along with the reset they observed.
+            self.pass.get_mut().decoder = Decoder::default();
+        }
         self.base.probe(event, resumed)
     }
 }
@@ -333,6 +347,51 @@ impl<O: Observer<Reason = Matches>> Observer for ConsoleObserver<'_, O> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_message_bytes_and_marks_truncation() {
+        let mut pass = Console::default().begin();
+        let at = Time::md(100);
+        for _ in 0..MAX_MESSAGE_BYTES {
+            pass.write(at, 0x9e61, 0);
+        }
+        pass.write(at, 0x9e62, 0);
+        pass.write(at, 0x9e00, 0);
+        let log = pass.log.unwrap();
+        assert_eq!(log.lines.len(), 1);
+        assert_eq!(
+            log.lines[0].text.as_ref(),
+            format!("{} … [message truncated]", "a".repeat(MAX_MESSAGE_BYTES))
+        );
+    }
+
+    #[test]
+    fn replaces_invalid_utf8_and_splits_embedded_lf() {
+        let mut console = Console::default();
+        let mut pass = console.begin();
+        for (edge, byte) in (0..).zip(*b"a\xff\nb\r\n\0") {
+            pass.write(Time::md(edge), 0x9e00 | u16::from(byte), 0);
+        }
+        console.retain(pass);
+        let view = console.view();
+        let lines: Vec<_> = view
+            .lines
+            .iter()
+            .map(|line| (line.at.edge, line.text.as_ref()))
+            .collect();
+        assert_eq!(lines, [(6, "a�"), (6, "b")]);
+    }
+
+    #[test]
+    fn timer_ignores_absent_start_and_backwards_ticks() {
+        let mut pass = Console::default().begin();
+        pass.write(Time::md(8), 0x9f40, 0);
+        assert!(pass.log.is_none());
+        pass.write(Time::md(10), 0x9f80, 0);
+        pass.write(Time::md(9), 0x9f40, 0);
+        assert!(pass.log.is_none());
+        assert!(pass.decoder.start.is_none());
+    }
 
     #[test]
     fn bounded_log_counts_lines_lost_in_the_pass_and_on_publication() {
