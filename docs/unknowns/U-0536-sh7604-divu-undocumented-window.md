@@ -19,7 +19,7 @@
   on writes to 1C, and mirrors 20–3F. ares directly aliases H/L and starts on
   1C writes. PicoDrive copies completed results to 18/1C, does not start on
   1C writes, and uses separate storage at 20–3F. The full immutable citations
-  and per-event comparison are in the [spec](../specs/32x/sh7604.md#undocumented-offsets-adopted-behavior-and-divergences).
+  and per-event comparison are in the [spec](../../crates/top-sh7604/src/peripherals.rs).
   Completed-result equality is **consensus**; the adopted direct-alias behavior is **single-source (ares)**; Ymir diverges.
   Mirror decoding remains **single-source (Ymir)**. These are not hardware measurements. No published run on
   named hardware settling the disputed cases was found in the manual,
@@ -39,7 +39,7 @@
   writing 18 updates H without starting, while writing 1C starts 64÷32 like
   14. Completed results, including overflow results, are therefore visible
   through both address pairs. Use the immutable ares citation A in the
-  [spec](../specs/32x/sh7604.md#undocumented-offsets-adopted-behavior-and-divergences).
+  [spec](../../crates/top-sh7604/src/peripherals.rs).
   Keep the adopted 20–3F mirror with identical widths and side effects.
   Apply H's busy stall and extra read-cycle rule to the entire decoded
   window. This timing coverage is an explicit inference from the adopted

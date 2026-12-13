@@ -1,6 +1,41 @@
 // SPDX-License-Identifier: MPL-2.0
-//! H §8. The data RAM survives full purge. A fill cursor can be saved
-//! between longwords, including before the requested longword arrives.
+//! Unified cache and aliases (H §8).
+//!
+//! Each CPU owns its cache; DMA and the peer CPU do not snoop it. Access
+//! spaces, CCR bits, LRU update rules and the two-way victim derivation are
+//! specified below.
+//!
+//! #### Unified cache and aliases
+//!
+//! **Official · \[2] §§8.2–8.5, tables 8.1–8.4, figs. 8.4–8.14.** Each CPU owns 64 sets × four ways × 16 bytes. Cache address bits 28:10 are tag, 9:4 set, 3:0 byte. Access space uses bits 31:29. Cache hits compare valid tags. DMA and the peer CPU do not snoop either cache. A producer can write through while a cached consumer still reads old data.
+//!
+//! | Space | Access |
+//! |---|---|
+//! | 000 | With CCR.CE=1 a read hit takes one clock. On allocating miss replace by LRU and transfer four longwords. Starting from requested aligned longword A, offsets within the line are A+4,A+8,A+12,A modulo 16. Requested data becomes available last. Tag/valid can be written before transfer completes. With allocation disabled read only the requested operand. Write-through stores update a hit one clock after compare and never allocate on miss |
+//! | 001 | Cache-through alias of external address. Read only demanded operand at CPU interface. Write goes out and compares tag, leaves line data unchanged. See U-0336 for the LRU effect |
+//! | 010 | Associative purge by long store. Compare all ways, clear valid on match, two clocks, zero external store beats. Read value and LRU effect unresolved |
+//! | 011 | Address array. Longword only. CCR[7:6] chooses way. Read returns tag[28:10], LRU[9:4], valid[2]. On write, **address** supplies tag, set and valid, **data** supplies LRU. Only zero is prescribed for software-written LRU |
+//! | 100,101 | Undocumented decode, see U-0035 |
+//! | 110 | Direct byte/word/long access in one clock. C0000000 + way×0x400 + set×16 + offset. With CE=0 whole 4 KiB usable as RAM (\[2] §8.4.8). With two-way enabled first 2 KiB usable as RAM |
+//! | 111 | On-chip registers, uncached, per-device width rules |
+//!
+//! CCR byte FFFFFE92 resets 00. Bit 0 CE enables, 1 ID inhibits instruction replacement, 2 OD inhibits operand replacement (hits remain active), 3 TW restricts replacement to ways 2–3, 4 CP is a self-clearing full purge (one additional cycle, all valid and LRU cleared), 5 reserved. Disable cache to change configuration, purge before enabling. In TW all tags can still match, invalidate ways 0/1 before using as RAM. After full purge replacement order is 3,2,1,0. Each access updates only the three pairwise relations touching its way. An access rewrites LRU on a read hit, a write hit and a replacement after a miss (\[2] §8.4.5). A miss with replacement inhibited, a cache-through read and the TAS read do not touch it. A TAS read bypasses the tag check even in 000. With the cache enabled, a TAS write in 000 compares valid tags and updates the matching data array just like an ordinary write (\[2] §§8.4.2, 8.4.4 and figs. 8.5, 8.7, `official`). Combining that write-hit path with \[2] §8.4.5 gives the most-recent-way update (derived from official rules, prior discussion). \[1] §§6.29 and 6.31 describe the two MAC.L and MAC.W operand reads (`official`). \[2] §8 does not specify a MAC-specific cache path, so applying the ordinary read-hit and replacement LRU rules to each operand is a derivation from P and \[2] §§8.4.1, 8.4.5. A cache-through (001) write also compares tags (\[2] §8.4.3). Whether a match there counts as a write hit for LRU is U-0336 (`unknown`). Both models leave LRU unchanged.
+//!
+//! | Way | LRU after hit or allocation (bits 5..0, x retains old value) | Evict when (x ignored) |
+//! |---|---|---|
+//! | 0 | 000xxx | 111xxx |
+//! | 1 | 1xx00x | 0xx11x |
+//! | 2 | x1x1x0 | x0x0x1 |
+//! | 3 | xx1x11 | xx0x00 |
+//!
+//! In two-way mode only ways 2 and 3 are replaced (\[2] §8.5.4). Bit 0 is the way-2 versus way-3 arrow in figure 8.8, so the derived victim is way 2 when that bit is 1 and way 3 when it is 0. That sentence is a derivation, not a quoted rule. Table 8.4 must not be applied unmodified: from the post-purge value 000000, the way-3 update then the way-2 update produce 011110, and table 8.4 selects way 1 for that pattern. Cache-through flags and explicit purge after DMA or peer writes give software coherence. The address-array direct-valid encoding is distinct from the low validity bit of any internal representation.
+//!
+//! Manual citations: \[1] P (SH-1/SH-2 Programming Manual), \[2] H (SH7604 Hardware
+//! Manual), \[3] S (Sega MAR-32-R4); the numbered reference list is in the crate
+//! root header (`crates/top-sh7604/src/lib.rs`). Board-specific bus behaviour
+//! owned by the 32X system is in `crates/top-core/src/x32/mod.rs` and its
+//! sibling module headers.
+
 use top_bus::Size;
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 #[derive(Clone, Copy, Debug)]

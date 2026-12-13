@@ -47,4 +47,4 @@ is valid and its low four colour-index bits are zero. The synthetic mixed-band
 fixture drives black at register-7 indices $10 and $11 and checks all four
 PRI/through combinations against this provisional rule (`single-source`).
 Named-board measurements at the borders, display transitions and gain
-operators are still needed. See the [mux spec](../specs/32x/video-mux.md).
+operators are still needed. See the [mux spec](../../crates/top-core/src/x32/video.rs).

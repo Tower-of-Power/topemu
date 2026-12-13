@@ -11,4 +11,4 @@
 
 **How to settle it.** Capture native 0–15 ramps and SMS 0–3 ramps at the same LCD digital pins. Write different colours to both banks, switch display and cartridge modes under controlled reset, and distinguish decoded panel values from optical brightness. Repeat on twin and single ASICs.
 
-**Current implementation choice.** For GG use programmable legacy entries $10–$1F in both cartridge modes, retain CRAM across mode selection and use nibble levels 0,5,10,15 for SMS-format writes. This selects among the cited models until there is a panel capture. [VDP specification](../specs/sms/vdp.md).
+**Current implementation choice.** For GG use programmable legacy entries $10–$1F in both cartridge modes, retain CRAM across mode selection and use nibble levels 0,5,10,15 for SMS-format writes. This selects among the cited models until there is a panel capture. `VDP specification` (`crates/top-vdp/src/sms/mod.rs`).

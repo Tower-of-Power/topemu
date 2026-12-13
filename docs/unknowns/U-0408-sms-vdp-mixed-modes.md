@@ -13,6 +13,6 @@ In ordinary Mode 4 MacDonald §7 calls R3/R4 inert. SMS Power! specifies masks o
 
 **How to settle it.** Load distinguishable names, colour bytes, glyphs and sprites into each page. Sweep all mode bits, R3/R4, and scrolling with distinct CRAM banks. Record source-address probes, status and visible output for each chip and mixed selection. In ordinary SMS1 Mode 4, clear one R3 or R4 gate at a time with four separately identifiable planes.
 
-**Current implementation choice.** Use the later height selection table. The two demo chips ignore R3/R4 in Mode 4. Keep SMS1 plane-pair gating provisional and keep unsupported mixed legacy fetches open. [VDP specification](../specs/sms/vdp.md).
+**Current implementation choice.** Use the later height selection table. The two demo chips ignore R3/R4 in Mode 4. Keep SMS1 plane-pair gating provisional and keep unsupported mixed legacy fetches open. `VDP specification` (`crates/top-vdp/src/sms/mod.rs`).
 
 **Standard legacy renderer.** Nonstandard Graphics II table selections provisionally gate the offset with the lower two R4 bits on A12–A11 and the lower seven R3 bits on A12–A6. Each register's A13 selection is independent. Measure the addresses on each Sega revision before treating these gates as confirmed. The text field is provisionally centred with an eight-dot margin on either side. Mixed M4-clear selections emit blank; the existing unsupported Mode 4 selections keep their prior handling.

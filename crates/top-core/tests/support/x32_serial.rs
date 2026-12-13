@@ -2447,7 +2447,7 @@ impl Observer for RvWindowTrace {
     }
 }
 
-/// Official: docs/specs/32x/system.md, "RV and the live cartridge bus".
+/// Official: crates/top-core/src/x32/map.rs, "RV and the live cartridge bus".
 /// The program is synthetic; an already-prefetched word may survive, but the
 /// first high-window fetch issued after the RV write must no longer select ROM.
 #[test]

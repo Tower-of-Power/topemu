@@ -1,5 +1,230 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Known LC8953/LC98000 programs and ADR-0016 bus cost revision 1 (U-0709).
+//! LC8953 / LC98000 DMA controller on Neo Geo CD — programmable one-channel DMA engine used by the CD firmware.
+//!
+//! # Used in
+//!
+//! Neo Geo CD front loader and early top loader (LC8953), late top loader
+//! (LC98000 family) and CDZ (LC8953-compatible programming). The upload
+//! aperture it writes through is in `crates/top-core/src/ngcd/board.rs`.
+//!
+//! # Overview
+//!
+//! The LC8953 includes a programmable interrupt handler, 68000 bus-master
+//! signals, high/low data strobes, and a one-channel DMA engine with a
+//! 16-instruction microprogram, comparison and conditional jumps. The LC98000
+//! is reported as the later compatible part. Only the observable transfers
+//! covered by the references are documented here.
+//!
+//! # Register / port map
+//!
+//! ### 5.2 Programming and operations
+//!
+//! All offsets here are in $FF0000. A1 and A2 name DMA address **registers**,
+//! independent of their use as source or destination. Their high and low halves
+//! are written independently. The normal BIOS transaction clears the
+//! controller, loads the program words and operands, and writes $40 to start.
+//! \[1], \[2], \[3], \[4], \[5] (consensus for register locations and the
+//! firmware-facing sequence).
+//!
+//! ```text
+//! Offset           Access  Fields and side effects
+//! $061             B R/W   A write of $00 clears control and operands. $40 starts. Others ignored in Geolith. Read $40 while active, else $00. MAME starts on any low-lane value with bit 6 set.
+//! $064 / $066      W W     A1 high / low.
+//! $068 / $06A      W W     A2 high / low.
+//! $06C / $06E      W W     Fill operands. Geolith takes $06C and ignores $06E. MAME and FBNeo also latch $06E but their known fills use $06C.
+//! $070 / $072      W W     32-bit iteration count, high / low. Units depend on the operation.
+//! $07E, $080–$08E  9 W W   144-bit packed program (16 × 9-bit instructions). Geolith dispatches on the first word and ignores the remaining eight. They may be retained for diagnostics, with zero readback as in Geolith.
+//! ```
+//!
+//! The table describes one iteration. Subsequent iterations use the updated
+//! internal addresses. Unless stated otherwise, each word store advances its
+//! CPU-space destination by two. An 8-bit destination accepts the low byte of
+//! each word. \[6], \[7], \[8], \[9], \[2].
+//!
+//! ```text
+//! Program first word  Operation                                                                                                                                                                                                                                                   A1 / A2               Evidence
+//! $FFC5, $FF89        One big-endian decoder-buffer word to destination. Advance buffer address by two.                                                                                                                                                                           Destination / unused  [6], [7] (consensus for copy result on program RAM for ordinary armed transfers, $FF89 reported on front loader). MAME/FBNeo use individual byte stores for $FFC5, diverging on narrow destinations.
+//! $FC2D               One decoder word `$HHLL` becomes word stores `$00HH`, `$HHLL` at D and D+2. Advances decoder address by two, D by four. Narrow destinations retain H then L.                                                                                                Destination / unused  [6], [7], [8], [9] (single-source (Geolith) for the full-width result against MAME/FBNeo's two byte writes at D and D+2)
+//! $FE3D, $FE6D        One 16-bit word copied forward, source and destination both +2. Use underlying program RAM, including under the vector overlay, and permit explicit writes of zero vectors as part of the unpatched baseline.                                               Source / destination  [6], [7], [8], [9], [2] (consensus for transfer direction and ordinary RAM data, CDZ and CDM4 program distinction in the wiki)
+//! $E2DD, $F2DD        One source word `$HHLL` becomes `$LLHH` at D and `$HHLL` at D+2. Source +2, destination +4. Narrow destinations retain H then L.                                                                                                                            Source / destination  [6], [7], [8], [9], [2] (single-source (Geolith) for full-width result where others zero-extend each byte)
+//! $FFCD, $FFDD        One word of the fill operand at $FF006C.                                                                                                                                                                                                                    Destination / unused  [6], [7], [8], [9], [2] (consensus)
+//! $FEF5               Two words containing the current destination's 32-bit address, high word then low word. Destination +4.                                                                                                                                                     Destination / unused  [6], [7], [8], [9] (consensus)
+//! $CFFD               Four word stores from the current 32-bit destination address. The stored words take the low 16 bits after shifting the address right by 24, 16, 8 and 0, respectively. Their low bytes spell the address high byte first on 8-bit targets. Destination +8.  Destination / unused  [6], [8], [9] (consensus for the four stores)
+//! ```
+//!
+//! Geolith resolves destination geometry from the first address (program DRAM,
+//! palette, or the selected upload area) and keeps that target for the
+//! operation. Index wrap is within the selected array/bank, including at a
+//! window boundary. For memory-to-memory modes it first requires A1 to resolve
+//! to one of these regions, then resolves A2 independently and reads from
+//! program DRAM indexed by the low 21 bits of A1. Source words read forward
+//! from RAM as it exists at that iteration, including prior writes by an
+//! overlapping copy. NeoCD and MAME route reads through more of the ordinary
+//! memory map. Successful Geolith transfers leave the programmed A1, A2 and
+//! count intact. \[6], \[7], \[8], [U-0708] (single-source (Geolith) for region
+//! restrictions and operand writeback).
+//! ### 5.3 Completion, IRQ and unsupported programs
+//!
+//! 1. A start with nonzero count runs synchronously inside the triggering 68000
+//!    strobe in Geolith. The 68000 does not issue intervening cycles and cannot
+//!    observe partial writes from another instruction. The public reference
+//!    supplies no separate cycle charge. MAME has per-mode idle placeholders
+//!    whose helper only returns its argument. Sanyo documents bus grant pins
+//!    and I/O strobes, so this atomic behavior is the current emulation
+//!    baseline, with the physical ownership selected by the DMA sequencer and
+//!    measured latency unresolved. Because a transfer is atomic, no snapshot
+//!    can land inside one; the state that persists across save/restore is the
+//!    programmed registers, the board busy flag, any armed decoder transfer and
+//!    a pending completion IRQ, and DMA1 tests restore at those boundaries
+//!    (before the start strobe, after completion with the IRQ still pending).
+//!    \[6], \[3], \[8], \[10] pp. 5–6, [U-0709] (single-source (Geolith) for
+//!    visibility and timing, official for pins).
+//!
+//! 2. Decoder-sourced modes require a decoder transfer already armed. With the
+//!    decoder reporting idle, clear board busy without copying or completing a
+//!    decoder transfer. Otherwise copy the programmed count capped to
+//!    `floor((decoder byte-count + 1) / 2)` when that limit is nonzero. Source
+//!    addressing wraps across the 64 KiB decoder buffer. If the limit computes
+//!    zero, Geolith uses the programmed count. The optional $400-word limit and
+//!    BIOS length rewrite are excluded. NeoCD and FBNeo have their own length
+//!    workarounds. The MAME CD device rejects an unarmed transfer, a disabled
+//!    output, or a request whose source plus length exceeds its decoder buffer.
+//!    \[6], \[11], \[7], \[9], \[12], [U-0710] (single-source (Geolith)).
+//!
+//! 3. Publish all stores first, then signal decoder end-of-transfer for those
+//!    two decoder-sourced operations. Geolith observes decoder idle, advances
+//!    the decoder address by its pre-clear byte-count plus one, clears that
+//!    count and sets the decoder transfer-end flag. Clear board busy last. This
+//!    callback sets a decoder flag without asserting a new level-2 interrupt.
+//!    Decoder sector-ready and drive communication IRQs remain separate.
+//!    NeoCD's end handler lacks the transfer-end flag and MAME sets its modeled
+//!    transfer status while suppressing a separate completion IRQ. \[6], \[13],
+//!    \[14], \[15], \[12], [U-0704], [U-0709] (single-source (Geolith) for
+//!    completion flag/IRQ ordering).
+//!
+//! 4. With a nonzero count and an unsupported first word or target, diagnose
+//!    and finish with busy clear, without a write, decoder completion or
+//!    interrupt. The first-word dispatch recognizes that word even with
+//!    different extension words. Count zero is a Geolith special case that
+//!    makes no writes and leaves board busy set. A clear, reset or subsequent
+//!    completed start releases that state. Record the raw arguments for
+//!    diagnostics and preserve them in a state snapshot if they can affect
+//!    subsequent reads or writes. \[3], \[6], \[7], \[8], [U-0708]
+//!    (single-source (Geolith) for status after completion and zero count).
+//!
+//! The owner's FMV source programs a 1,024-word $FFC5 transfer to program DRAM
+//! for each data sector, with separate CPU uploads to sprite and PCM and
+//! explicit bank selection. Its published benchmark tested a CDZ image in MAME
+//! 0.285 through frame 1,800 and two PCM-bank transitions. This is
+//! reference-software usage and emulator-run evidence for a sustained path. the
+//! evidence index below, the evidence index below, the evidence index below
+//! (single-source (owner's homebrew and MAME run)).
+//!
+//! # Behaviour and quirks
+//!
+//! # Known unknowns
+//!
+//! - [U-0708] — Neo Geo CD DMA program decoding and operands
+//! - [U-0709] — Neo Geo CD DMA arbitration, cycle cost and completion edge
+//! - [U-0710] — Neo Geo CD oversized decoder descriptors
+//! - [U-0704] — Neo Geo CD IRQ masks, priority and extra vectors
+//!
+//! # References
+//!
+//! 1. Registers,
+//!    [Registers](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
+//!
+//! 2. LC8953, [LC8953](https://wiki.neogeodev.org/index.php/LC8953)
+//!
+//! 3. G-reg,
+//!    [G-reg](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L983-L1286)
+//!    — `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:983-1286`.
+//!
+//! 4. N-registers,
+//!    [N-registers](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_cdintf.cpp#L13-L22)
+//!    — `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_cdintf.cpp:13-22`,
+//!    `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_cdintf.cpp:75-402`.
+//!
+//! 5. M-registers,
+//!    [M-registers](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L179-L398)
+//!    — `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:179-398`,
+//!    `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:483-523`.
+//!
+//! 6. G-DMA,
+//!    [G-DMA](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L651-L980)
+//!    — `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:651-980`.
+//!
+//! 7. N-DMA,
+//!    [N-DMA](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory.cpp#L255-L356)
+//!    — `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:255-356`,
+//!    `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:365-600`.
+//!
+//! 8. M-DMA,
+//!    [M-DMA](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L527-L530)
+//!    — `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:527-530`,
+//!    `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:580-836`.
+//!
+//! 9. F-DMA,
+//!    [F-DMA](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L2662-L2701)
+//!    — `ref:
+//!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:2662-2701`,
+//!    `ref:
+//!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:2949-3216`.
+//!
+//! 10. Sanyo,
+//!    [Sanyo](https://manuals.plus/m/c5322c995be37ddadc75e13c9a77ad19dd309b20a266f3ba92178bd677830de1)
+//!    — LC8953, ENN3411B, pp. 1, 5–6 and 8. Manufacturer datasheet, independent
+//!    of Neo Geo CD board wiring.
+//!
+//! 11. G-sector,
+//!    [G-sector](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L232-L237)
+//!    — `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:232-237`,
+//!    `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1759-1824`.
+//!
+//! 12. M-CD,
+//!    [M-CD](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/shared/megacdcd.cpp#L1224-L1256)
+//!    — `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1117-1141`,
+//!    `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1160-1173`,
+//!    `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1224-1256`.
+//!
+//! 13. G-DMA-end,
+//!    [G-DMA-end](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_lc8951.c#L236-L248)
+//!    — `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_lc8951.c:236-248`.
+//!
+//! 14. N-DMA-end,
+//!    [N-DMA-end](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/lc8951.cpp#L376-L382)
+//!    — `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/lc8951.cpp:376-382`.
+//!
+//! 15. M-IRQ,
+//!    [M-IRQ](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L862-L863)
+//!    — `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:862-863`,
+//!    `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:938-945`,
+//!    `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:1006-1067`.
+//!
+//! [U-0708]: archived source
+//! [U-0709]: archived source
+//! [U-0710]: archived source
+//! [U-0704]: archived source
 use super::{
     Grid,
     board::{Controls, DECODER_RAM, DmaTarget, Memory, PROGRAM},

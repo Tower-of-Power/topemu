@@ -675,8 +675,8 @@
 //! while bit 0 of `$A130F1` is set. Word accesses strobe SRAM on the low byte.
 //! The high byte floats. The cartridge's declared address bounds and write
 //! protection still apply. The adapter's standard ROM window rules apply
-//! throughout, including when SRAM is disabled, and all other boards follow the
-//! standard 32X address decode.
+//! throughout, including when SRAM is disabled, and all other boards follow the standard 32X address decode in
+//! `crates/top-core/src/x32/map.rs`.
 //! Confidence: **single-source (PicoDrive), emulator-only board**.
 //! Ref: PicoDrive@`b6c2681fdb3be60febf61cdb935fb628519ba586`
 //! `pico/memory.c:924–944,971–991,1286–1297` and
