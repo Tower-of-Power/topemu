@@ -1,46 +1,117 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Spec — topsound MD Z80 driver contract
 
-- Status: M14-0 skeleton. M14-2 establishes the cycle-counted schedule.
+- Status: M14-2 feasibility, **emulated profile; hardware unqualified**.
   M14-10 qualifies the standalone ROM; M14-11 qualifies the homebrew host contract.
 - Authority: [ADR-0018 D8](../../adr/0018-music-editor.md#d8--measure-the-driver-schedule-first)
 
 ## Scheduled player
 
-Use a project-authored Z80 player in `firmware/md-sound/`, with pinned GNU
-Z80 binutils in `build.sh` and SHA-256 checked by `build.rs`. Keep source
-and digests for fixture ROMs in Git. Build products contain the generated
-ROMs. Follow the [embedded-runtime licence](../../adr/0018-music-editor.md#d7--embedded-runtime-licence).
+The [0BSD player and build instructions](../../../firmware/md-sound/README.md)
+and [headless measurement](../../../crates/top-core/tests/md_sound.rs)
+define this profile. Confidence is `single-source` for the TopEmu model.
+Both the build script and test check the [cart digests](../../../firmware/md-sound/sha256).
+There is no production build dependency yet.
 
-V1 plays an uncompressed stream of per-tick writes generated from the
-EventLog. One musical tick is one VBlank. Track interrupt entry and
-missed-pulse exposure in the worst-case service path. The compiler
-arranges writes, including generated DAC traffic, within this schedule.
-Budget the following in a cycle-counted fixture on NTSC and PAL, with
-and without DAC and with samples crossing a bank boundary.
+The test runs four song ticks and a fifth stop marker per image with
+`Inspect` Exact. NTSC uses the early board. PAL uses the same base with
+PAL timing, version 1 and the TMSS lock with direct cartridge boot to exercise the aligned
+unlock. Both use H32, 224 lines and forced blank. The 68k sleeps between
+interrupts. The observer reads the Z80 INT edge, marker stores, bank reads,
+DMA and BUSREQ effects and the YM/PSG device facts. It checks every port
+and byte against an independent expansion of the uncompressed records.
 
-| Budget item | M14-2 result needed |
-|---|---|
-| 8 KiB local Z80 RAM | Code, stack and staging allocations and high-water marks. |
-| 32 KiB bank window | Fetch cost, refill and bank-change cost, and bytes per tick and per minute. |
-| 68k DMA and BUSREQ | Maximum supported stall and time window for each, including combined load. |
-| YM address and data | Minimum scheduled address→data, data→next address and repeated-data spacing in MCLK. Include re-selection after DAC or FM service. |
-| DAC service | Achievable byte rate, worst-case service gap and per-write jitter under contention. |
-| NTSC and PAL VBlank | IRQ latency, marker alignment, usable tick capacity and end-of-tick margin for each clock. |
+### Schedule and RAM
 
-All schedule numbers are pending M14-2 measurement. The memory sizes
-describe the platform. They do not specify usable staging or fetch
-capacity. The board interface and its confidence levels are documented
-in [MD Z80, §§12–15](../md/z80.md). Timing gaps are tracked in
-[U-0920](../../unknowns/U-0920-topsound-dac-jitter.md) and
-[U-0921](../../unknowns/U-0921-topsound-z80-ym-spacing.md).
+One tick is one field, 896,040 MCLK NTSC or 1,070,460 MCLK PAL. One Z80
+T is 15 MCLK. The IM 1 handler writes $1FF0 at entry. The first such effect
+defines time zero and successive markers delimit half-open ticks. INT to
+marker measured 410–455 MCLK including HALT sampling, 13 T entry and 13 T
+store. The player discards the return PC, reads a two-byte count and starts
+slot zero 60 T after the marker. It writes $1FF1 in 13 T after the final
+slot, then takes 8 T to retire EI and HALT. Charge 81 T beyond the slots
+from marker to idle. The table measures margin from there to the next INT
+assertion. Never budget the pulse itself as extra time. BUSREQ spanning
+the roughly 171–177 T pulse can lose the tick. The shortest list here
+already outlasts the pulse. See [Z80 §§12–15](../md/z80.md).
+
+The 8 KiB RAM high-water allocations are 137 bytes of code including
+vector padding (358 with DAC), two marker bytes and two stack bytes at
+$1FFE–1FFF. No staging, refill or sample buffer is used. Each ROM byte
+costs a six-T memory cycle including three T of arbitration. A load through
+HL plus pointer increment costs 16 T. Charge the 68k eight clocks per bank
+byte in the selected [bus model](../md/bus.md#banked-z80-requests-must-retain-their-claim--2026-12-09-amendment).
+
+* **Plain, 121 T per slot.** From slot start the FM address and data
+  take effect at +60 and +87 T. PSG takes effect at +62 T, three T
+  before bridge retirement. One FM pair or one PSG byte consumes a slot.
+* **DAC, 315 T per slot.** Enable $2B and select $2A before the epoch.
+  Each sample takes effect at +29 T. An FM companion selects at +125 T,
+  writes at +152 T and restores $2A at +252 T. A DAC-only slot leaves
+  the latch selected. The crossing replaces one companion with a bank
+  switch, keeping the sample. Nine writes cost 99 T including eight
+  rotates and a clear, plus 10 T to set DE to $6000 and 20 T to reset
+  HL and DE. Padding equalizes the paths. The switch adds zero sample
+  delay in the measured runs. Plain lists must fit the current window.
+
+### Measured budgets
+
+Values paired with a slash give **idle / loaded** 68k results. Strobes
+count all song-time address, data and PSG effects, including DAC restores.
+Jitter is maximum absolute error per strobe against first marker plus
+field number times field length plus the nominal offset above. It includes
+marker drift. DAC gaps include the transition between fields. All time
+columns use MCLK. B/min floors the repeated tick rate at 53,693,175 or
+53,203,424 MCLK/s, excluding boot and the two-byte terminator.
+
+| Fixture | Slots used / capacity | Strobes | B/tick | B/min | Min margin | Max jitter | Max DAC gap |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| NTSC tone | 3 / 492 | 3 | 8 | 28,762 | 888,925 / 887,965 | 30 / 990 | — |
+| PAL tone | 3 / 588 | 3 | 8 | 23,856 | 1,063,345 / 1,062,670 | 30 / 705 | — |
+| NTSC dense FM | 492 / 492 | 984 | 1,478 | 5,313,948 | 1,390 / 790 | 30 / 630 | — |
+| PAL dense FM | 588 / 588 | 1,176 | 1,766 | 5,266,366 | 1,570 / 1,000 | 30 / 600 | — |
+| NTSC DAC + FM | 189 / 189 | 708 | 726 | 2,610,234 | 1,345 / 955 | 30 / 420 | 7,770 / 7,530 |
+| PAL DAC + FM | 226 / 226 | 856 | 874 | 2,606,344 | 940 / 550 | 30 / 405 | 7,350 / 7,170 |
+
+The bank fixture has identical timing. Its crossing tick uses 705 strobes
+and 725 bytes NTSC (2,606,639 B/min), 853 strobes and 873 bytes PAL
+(2,603,362 B/min). The last 16 slots of each DAC tick have no companion.
+The maximum measured FM companions are therefore 173 / 210 for NTSC / PAL,
+one fewer during the switch. Slots repeat every 4,725 MCLK within a field.
+With the VBlank gap the sustained rates are 11,325.40 and 11,232.53
+samples/s respectively. An extra slot exceeds the idle margin at capacity.
+Use these fixture limits for feasibility. Other mixes, including PSG
+under DAC, require qualification. See the [YM spacings](engine.md#time-and-events).
+
+### Host load
+
+The loaded [68k handler](../../../firmware/md-sound/cart.s) starts one
+eight-word ROM-to-VRAM DMA per VBlank, then asserts BUSREQ once, polls
+BUSACK, executes one NOP and releases. It sweeps 0, 5, 10 and 15 extra
+DBRA iterations. The table gives measured effect windows relative to INT
+in MCLK. DMA spans the final command beat to the last source read. BUSREQ
+spans assertion to release, including grant latency.
+
+| Region | DMA start | Max DMA span | BUSREQ start | Max BUSREQ span | Latest release |
+|---|---:|---:|---:|---:|---:|
+| NTSC | 1,222–2,348 | 378 | 1,726–2,894 | 462 | 3,286 |
+| PAL | 1,222–2,338 | 378 | 1,726–2,863 | 252 | 3,115 |
+
+The maximum measured added Z80 time from marker to HALT
+is 990 / 690 MCLK for tone, 615 / 570 for dense FM and 420 / 405 for DAC
+(NTSC / PAL). DMA stalls a pending bridge transaction. BUSREQ can also
+stop private execution. The combined delay includes any further waits on
+the PSG bridge during 68k activity. Only this combination and these phases are supported here.
+Do not extrapolate to active display, arbitrary DMA sizes, interrupt
+masking, or arbitrary bus holds. [U-0920](../../unknowns/U-0920-topsound-dac-jitter.md)
+and [U-0921](../../unknowns/U-0921-topsound-z80-ym-spacing.md) remain open.
 
 ## MD homebrew package
 
 Ship the driver binary, song blob, a C header and an assembly include.
 The driver reserves the Z80 and YM/PSG access while active. The host
 installs the driver and song data, supplies VBlank service and stays
-within documented 68k DMA and BUSREQ occupancy limits. M14-2 supplies
+within documented 68k DMA and BUSREQ occupancy limits. The table above gives
 the measured limits. M14-11 specifies the package ABI and verifies a
 host that stays within them.
 

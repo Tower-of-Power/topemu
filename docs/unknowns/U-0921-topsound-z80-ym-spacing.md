@@ -34,5 +34,11 @@ boards.
 
 ## Current implementation choice
 
-The [engine spec](../specs/music/engine.md) leaves all three spacings
-pending M14-2 measurement.
+M14-2 [effect-time schedule](../specs/music/engine.md#time-and-events),
+**emulated profile; hardware unqualified**. Keep at least 405 MCLK from
+FM address to data, 1,410 from data to next address, and 4,725 between
+repeated DAC data. The interleaved path gives 1,440 from DAC to FM
+selection, 1,500 from FM data to $2A re-selection and 1,380 from that
+selection to the next sample. The harness verifies ordered strobes and
+payloads. Shorter gaps, internal register deposition across all phases
+and board behaviour remain open.

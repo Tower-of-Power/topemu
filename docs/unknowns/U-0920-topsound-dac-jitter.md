@@ -33,5 +33,12 @@ hardware-qualified limit.
 
 ## Current implementation choice
 
-Pending M14-2. The [driver contract](../specs/music/topsound-driver.md)
-reserves DAC service and leaves timing limits unset.
+M14-2 [fixture measurements](../specs/music/topsound-driver.md#measured-budgets),
+**emulated profile; hardware unqualified**. Reserve 315 T per sample
+(4,725 MCLK), 189 samples NTSC or 226 PAL. The bank switch replaces one
+FM companion without delaying DAC. Maximum gaps across all ticks were
+7,770 / 7,350 MCLK idle and 7,530 / 7,170 loaded (NTSC / PAL).
+Maximum absolute per-write error from the song schedule was 30 MCLK idle
+and 420 / 405 loaded. Minimum loaded margins were 955 / 550 MCLK.
+These bounds cover the four launch phases of one eight-word ROM DMA and
+one BUSREQ per tick. Other host traffic and hardware remain unqualified.
