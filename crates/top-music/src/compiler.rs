@@ -26,6 +26,19 @@ pub struct Location {
     pub tick: u8,
 }
 
+impl std::fmt::Display for Location {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "Subsong {:02X} · Order {:02X} · Row {:02X} · Tick {}",
+            self.subsong.saturating_add(1),
+            self.order,
+            self.row,
+            self.tick
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Limit {
     PlainSlots,
@@ -64,13 +77,13 @@ impl std::fmt::Display for Error {
             Self::InvalidSong(error) => error.fmt(out),
             Self::Subsong(subsong) => write!(out, "subsong {subsong}: index out of range"),
             Self::Break { at, order, row } => {
-                write!(out, "{at:?}: break to missing row {order}:{row}")
+                write!(out, "{at} · Break to missing row {order}:{row}")
             }
             Self::Voice {
                 at,
                 channel,
                 reason,
-            } => write!(out, "{at:?} channel {channel}: {reason}"),
+            } => write!(out, "{at} · Channel {} · {reason}", channel + 1),
             Self::Budget {
                 at,
                 limit,
@@ -79,7 +92,7 @@ impl std::fmt::Display for Error {
             } => {
                 write!(
                     out,
-                    "{at:?}: {limit:?} requires {required}, {available} available"
+                    "{at} · {limit:?} requires {required}, {available} available"
                 )
             }
         }

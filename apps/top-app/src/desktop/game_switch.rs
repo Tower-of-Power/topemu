@@ -143,6 +143,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         mut notice: Option<String>,
     ) -> io::Result<()> {
         self.loading = None;
+        if !self.music_can_close() {
+            return Ok(());
+        }
         let resume = match self.hold() {
             Ok(resume) => resume,
             Err(error) => {
@@ -155,11 +158,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return Ok(());
             }
         };
-        self.close_music_scene();
-        self.shell.background_game = false;
-        if let Err(error) = self.leave_editor_audio() {
-            self.report(format!("Could not restore game audio: {error}"));
-        }
         let pcb_path = staged.pcb_path().map(Path::to_owned);
         if pcb_path.is_some()
             && self
@@ -217,6 +215,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // progress; an error here is its thread failing, and the new game
         // starts regardless.
         let close_span = staged.trace.step("close_previous_runtime_and_stream");
+        self.close_music_scene();
+        self.audio.drop_editor();
+        self.shell.background_game = false;
         let closed = self.close();
         drop(close_span);
         if let Some(message) = staged.files.notice.clone() {

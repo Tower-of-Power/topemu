@@ -122,6 +122,14 @@ Duplicate keys, dangling IDs and unknown core keys are errors. An
 tables. Extensions round-trip semantically and have no playback effect.
 Comments and original whitespace are discarded.
 
+The desktop editor uses `ext.editor.effect_columns` for ten per-channel
+counts from 1 to 4, with one column when absent. Reducing the visible
+count leaves any extra effect fields in the saved patterns.
+`ext.editor.names` maps instrument IDs to display names.
+`ext.editor.release` maps instrument IDs to per-lane release marker
+indices. These mark positions in the lane editor, while engine v1 uses
+the release behavior in the engine spec.
+
 Open the declared schema, validate it and apply each migration in
 sequence. V1 is the only published schema, so its chain has zero steps.
 Newer schemas, engine versions and unknown profiles are rejected.

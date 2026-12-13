@@ -35,7 +35,6 @@ const MACROS: [MacroTarget; 8] = [
     MacroTarget::Tl4,
 ];
 const OP: [u8; 4] = [0, 8, 4, 12];
-const CARRIERS: [u8; 8] = [8, 8, 8, 8, 10, 14, 14, 15];
 
 fn ratio_fraction(pitch: i32) -> u64 {
     let n = usize::try_from(pitch / SEMITONE).expect("octave interval");
@@ -401,7 +400,7 @@ impl Voice {
                     let mut tl = self.tl_override[i]
                         .or_else(|| self.lane(song, target).map(byte))
                         .unwrap_or(fm.operators[i].tl);
-                    if CARRIERS[usize::from(self.algorithm)] & (1 << i) != 0 {
+                    if crate::FM_CARRIERS[usize::from(self.algorithm)] & (1 << i) != 0 {
                         tl = tl.saturating_add(127 - self.volume()).min(127);
                     }
                     if self.levels[i] != Some(tl) {

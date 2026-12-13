@@ -109,9 +109,11 @@ fn save_open_and_recover_named_and_untitled_projects() {
     music.project.song.subsongs[0].speed = 8;
     music.changed(now);
     let backup = music.project.backup(Some(&named));
-    music.autosave(now, false);
+    music.autosave(now, false).unwrap();
     assert!(!backup.exists());
-    music.autosave(now + project::AUTOSAVE_INTERVAL, false);
+    music
+        .autosave(now + project::AUTOSAVE_INTERVAL, false)
+        .unwrap();
     assert!(backup.is_file());
     assert_eq!(format::load_song(&named).unwrap(), saved);
     let mut reopen = Music::new(unsaved.clone());
@@ -126,7 +128,7 @@ fn save_open_and_recover_named_and_untitled_projects() {
     music.load(None, false, now);
     music.project.song.subsongs[0].speed = 5;
     music.changed(now);
-    music.autosave(now, true);
+    music.autosave(now, true).unwrap();
     let mut reopen = Music::new(unsaved);
     reopen.check_unsaved_recovery();
     assert!(matches!(reopen.prompt, Some(Prompt::Restore(None))));
@@ -178,4 +180,324 @@ fn edits_hex_fields_and_keeps_shared_patterns_with_edit_all() {
         music.song().subsongs[0].patterns[0][&Id(0)][0].effects,
         vec![None]
     );
+}
+
+#[test]
+fn history_reverses_cells_clone_on_edit_orders_and_instruments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("backup"));
+    let now = Instant::now();
+    let mut states = vec![music.song().clone()];
+    macro_rules! command {
+        ($edit:expr) => {{
+            $edit;
+            states.push(music.song().clone());
+        }};
+    }
+    command!(music.reorder(true, now));
+    command!(music.edit(Edit::Volume(Some(42)), false, now));
+    assert_ne!(
+        music.song().subsongs[0].orders[0][0],
+        music.song().subsongs[0].orders[1][0]
+    );
+    command!(music.order_edit(Id(0x71), now));
+    command!(music.move_order(-1, now));
+    command!(music.reorder(false, now));
+    command!(music.set_effect_slots(3, 1, now));
+    for level in [20, 35, 40] {
+        let Instrument::Fm(mut fm) = music.song().instruments[&Id(0)].clone() else {
+            unreachable!()
+        };
+        fm.operators[3].tl = level;
+        music.commit_patch(
+            history::Patch {
+                instrument: Some((Id(0), Some(Instrument::Fm(fm)))),
+                ..history::Patch::default()
+            },
+            true,
+            now,
+        );
+    }
+    music.finish_gesture();
+    states.push(music.song().clone());
+
+    for state in states[..states.len() - 1].iter().rev() {
+        music.undo(false, now);
+        assert_eq!(music.song(), state);
+    }
+    assert!(!music.project.dirty);
+    for state in &states[1..] {
+        music.undo(true, now);
+        assert_eq!(music.song(), state);
+    }
+    music.undo(false, now);
+    music.edit(Edit::Volume(Some(15)), false, now);
+    let branch = music.song().clone();
+    music.undo(true, now);
+    assert_eq!(music.song(), &branch);
+}
+
+#[test]
+fn rectangular_mix_transpose_and_interpolation_preserve_other_fields() {
+    let mut music = Music::new(PathBuf::new());
+    let now = Instant::now();
+    let fx = |value| vec![Some(Effect { command: 4, value })];
+    let row = |pitch, volume, value| top_music::Row {
+        note: Note::Pitch(pitch),
+        instrument: Some(Id(0)),
+        volume: Some(volume),
+        effects: fx(value),
+    };
+    assert!(music.apply_rows([(0, 0, row(119, 10, 4)), (2, 0, row(0, 30, 12))], now));
+    music.cursor.row = 2;
+    music.block.anchor = Some((0, 0));
+    let before = music.song().clone();
+    music.interpolate_block(now);
+    let interpolated = music.song().clone();
+    assert_eq!(music.cell_row(1, 0).volume, Some(20));
+    assert_eq!(music.cell_row(1, 0).effects, fx(8));
+    music.undo(false, now);
+    assert_eq!(music.song(), &before);
+    music.undo(true, now);
+    assert_eq!(music.song(), &interpolated);
+
+    music.block.anchor = Some((0, 0));
+    music.transpose_block(12, now);
+    assert_eq!(music.cell_row(0, 0).note, Note::Pitch(119));
+    assert_eq!(music.cell_row(2, 0).note, Note::Pitch(12));
+    music.transpose_block(-1, now);
+    assert_eq!(music.cell_row(0, 0).note, Note::Pitch(118));
+    let transposed = music.song().clone();
+    music.copy_block(false, now);
+    let text = music.copy_text();
+    music.cursor = Position {
+        channel: 1,
+        ..Position::default()
+    };
+    music.block.anchor = None;
+    music.apply_rows(
+        [(
+            0,
+            1,
+            top_music::Row {
+                volume: Some(5),
+                ..Default::default()
+            },
+        )],
+        now,
+    );
+    let before_paste = music.song().clone();
+    music.paste_block(true, now);
+    assert_eq!(music.cell_row(0, 1).volume, Some(5));
+    assert_eq!(music.cell_row(0, 1).note, Note::Pitch(118));
+    assert_eq!(music.cell_row(1, 1).volume, Some(20));
+    assert_eq!(music.cell_row(2, 1).effects, fx(12));
+    music.undo(false, now);
+    assert_eq!(music.song(), &before_paste);
+    music.cursor.channel = 1;
+    music.paste_text(&text, now);
+    assert_eq!(music.cell_row(0, 1), music.cell_row(0, 0));
+    music.record = true;
+    music.copy_block(true, now);
+    assert_eq!(music.cell_row(0, 1), top_music::Row::default());
+    music.undo(false, now);
+    assert_eq!(music.cell_row(0, 1), music.cell_row(0, 0));
+    assert_eq!(
+        music.song().subsongs[0].patterns[0],
+        transposed.subsongs[0].patterns[0]
+    );
+}
+
+#[test]
+fn keyboard_extends_selection_and_undoes_with_command() {
+    let mut music = Music::new(PathBuf::new());
+    let ctx = Context::default();
+    crate::install_fonts(&ctx);
+    let key = |key, modifiers| {
+        vec![Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }]
+    };
+    frame(&mut music, &ctx, vec![]);
+    music.record = true;
+    music.step = 0;
+    frame(&mut music, &ctx, press(Key::Z, Key::Z));
+    frame(&mut music, &ctx, key(Key::ArrowDown, Modifiers::SHIFT));
+    frame(&mut music, &ctx, key(Key::ArrowRight, Modifiers::SHIFT));
+    assert_eq!(music.block_bounds(), (0..=1, 0..=1));
+    frame(
+        &mut music,
+        &ctx,
+        key(Key::ArrowUp, Modifiers::COMMAND | Modifiers::SHIFT),
+    );
+    assert_eq!(music.cell_row(0, 0).note, Note::Pitch(60));
+    frame(&mut music, &ctx, key(Key::Z, Modifiers::COMMAND));
+    assert_eq!(music.cell_row(0, 0).note, Note::Pitch(48));
+    frame(
+        &mut music,
+        &ctx,
+        key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
+    );
+    assert_eq!(music.cell_row(0, 0).note, Note::Pitch(60));
+}
+
+#[test]
+fn audition_mutes_a_copy_and_keeps_project_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("recovery"));
+    music.project.song = fixture();
+    let original = music.song().clone();
+    music
+        .inspector
+        .muted
+        .insert(Id(1), [false, false, false, true]);
+    let now = Instant::now();
+    music.note(Note::Pitch(48), true, now);
+    assert_eq!(
+        music.take_actions(),
+        [Action::Audition(Note::Pitch(48), 0, Id(1))]
+    );
+    assert!(!music.project.dirty);
+    let preview = music.audition(Note::Pitch(48), 0, Id(1)).unwrap();
+    let Instrument::Fm(fm) = &preview.instruments[&Id(1)] else {
+        unreachable!()
+    };
+    assert_eq!(fm.operators[3].tl, 127);
+    assert!(!fm.macros.contains_key(&top_music::MacroTarget::Tl4));
+    let path = dir.path().join("saved.topsong");
+    music.save_as(path.clone());
+    assert_eq!(format::load_song(&path).unwrap(), original);
+    assert_eq!(music.song(), &original);
+}
+
+#[test]
+fn conflict_and_budget_diagnostics_keep_the_compiler_address() {
+    let mut music = Music::new(PathBuf::new());
+    music.project.song = fixture();
+    let error =
+        compiler::compile(music.song(), 0, compiler::Options { host_reserve: 491 }).unwrap_err();
+    music.set_diagnostic(Some(&error));
+    let diagnostic = music.diagnostic.as_ref().unwrap();
+    assert_eq!(diagnostic.position, Some(Position::default()));
+    assert!(diagnostic.text.contains("1 available"));
+    let at = compiler::Location {
+        subsong: 0,
+        order: 1,
+        row: 3,
+        tick: 2,
+    };
+    let conflict = compiler::Error::Voice {
+        at,
+        channel: 8,
+        reason: "Tone 3 conflict",
+    };
+    music.set_diagnostic(Some(&conflict));
+    let diagnostic = music.diagnostic.as_ref().unwrap();
+    assert_eq!(
+        diagnostic.position,
+        Some(Position {
+            subsong: 0,
+            order: 1,
+            row: 3,
+            channel: 8
+        })
+    );
+    assert!(diagnostic.text.contains("Tick 2"));
+}
+
+#[test]
+fn exit_is_blocked_on_failed_backup_and_stop_obeys_follow() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let mut music = Music::new(file.join("recovery"));
+    let now = Instant::now();
+    music.edit(Edit::Volume(Some(30)), false, now);
+    assert!(!music.confirm_exit(now));
+    assert!(matches!(music.prompt, Some(Prompt::ExitBlocked(_))));
+    assert!(music.project.dirty);
+    let origin = Position {
+        row: 4,
+        ..Position::default()
+    };
+    music.follow = false;
+    music.cursor.row = 10;
+    music.started_playback(origin);
+    music.stopped_playback();
+    assert_eq!(music.cursor, origin);
+    music.follow = true;
+    music.started_playback(origin);
+    let head = Position { row: 11, ..origin };
+    music.set_playhead(Some(head));
+    music.stopped_playback();
+    assert_eq!(music.cursor, head);
+}
+
+#[test]
+fn wav_import_and_sample_edits_are_reversible() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("backup"));
+    let wav = dir.path().join("sample.wav");
+    std::fs::write(&wav, b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x04\0\0\0\0\x80\xff\x80").unwrap();
+    let original = music.song().clone();
+    let now = Instant::now();
+    music.import_wav(&wav, None, now).unwrap();
+    let imported = music.song().clone();
+    let id = music.instrument.unwrap();
+    let Instrument::Dac(dac) = imported.instruments[&id] else {
+        unreachable!()
+    };
+    assert_eq!(imported.samples[&dac.sample].pcm, [0, 128, 255, 128]);
+    let bounds = top_music::SampleLoop { start: 1, end: 3 };
+    music.commit_patch(
+        history::Patch {
+            sample_settings: Some((dac.sample, 16000, Some(bounds))),
+            ..history::Patch::default()
+        },
+        false,
+        now,
+    );
+    let looped = music.song().clone();
+    music.undo(false, now);
+    assert_eq!(music.song(), &imported);
+    music.undo(false, now);
+    assert_eq!(music.song(), &original);
+    music.undo(true, now);
+    music.undo(true, now);
+    assert_eq!(music.song(), &looped);
+    music.import_wav(&wav, Some(id), now).unwrap();
+    assert_eq!(music.song().samples[&dac.sample].rate, 16000);
+    assert_eq!(music.song().samples[&dac.sample].pcm.len(), 8);
+}
+
+#[test]
+fn pointer_drag_selects_a_rectangle() {
+    let mut music = Music::new(PathBuf::new());
+    let ctx = Context::default();
+    crate::install_fonts(&ctx);
+    frame(&mut music, &ctx, vec![]);
+    let rect = ctx
+        .read_response(music.pattern.focus.unwrap())
+        .unwrap()
+        .rect;
+    let start = rect.center();
+    let end = start + egui::vec2(rect.width() * 2., rect.height() * 3.);
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(
+        &mut music,
+        &ctx,
+        vec![Event::PointerMoved(start), button(start, true)],
+    );
+    frame(&mut music, &ctx, vec![Event::PointerMoved(end)]);
+    frame(&mut music, &ctx, vec![button(end, false)]);
+    assert_eq!(music.block_bounds(), (0..=3, 0..=2));
 }

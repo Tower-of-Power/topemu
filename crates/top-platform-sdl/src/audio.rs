@@ -497,3 +497,107 @@ unsafe extern "C" fn pull(
         frames -= count;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdl3_sys::everything::{
+        SDL_GetAudioStreamAvailable, SDL_GetAudioStreamData, SDL_PauseAudioDevice,
+    };
+    use std::time::{Duration, Instant};
+    use top_runtime::editor_audio::{EventLog, sample_tick};
+    use top_sound_rig::{MdWrite, TimedWrite};
+
+    fn tone() -> EditorGeneration {
+        let events = [0x85, 0x03, 0x90]
+            .into_iter()
+            .enumerate()
+            .map(|(seq, value)| TimedWrite {
+                tick: seq as u64 * 32,
+                seq: seq as u64,
+                write: MdWrite::PsgWrite { value },
+            })
+            .collect();
+        EditorGeneration::from_ticks(
+            Arc::new(EventLog::new(events).unwrap()),
+            false,
+            sample_tick(2048, false),
+            Some(sample_tick(512, false)),
+        )
+        .unwrap()
+    }
+
+    fn pcm(editor: &SdlEditorAudio) -> [i16; 512] {
+        let mut pcm = [0; 512];
+        editor
+            .transport
+            .stream
+            .with_playback(|playback| {
+                let bytes = i32::try_from(size_of_val(&pcm)).unwrap();
+                // SAFETY: the paused device keeps this test the sole consumer.
+                // SDL invokes the installed stream callback to supply this buffer.
+                let read = unsafe {
+                    SDL_GetAudioStreamData(playback.stream.as_ptr(), pcm.as_mut_ptr().cast(), bytes)
+                };
+                assert_eq!(read, bytes);
+                Ok(())
+            })
+            .unwrap();
+        pcm
+    }
+
+    fn wait_for(editor: &SdlEditorAudio, predicate: impl Fn(&[i16]) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let frames = pcm(editor);
+            if predicate(&frames) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "SDL audio callback did not reach expected state"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn dummy_callback_flushes_generations_and_unmutes_after_loop_wrap() {
+        let headless = crate::init_headless().unwrap();
+        let sdl = crate::init().unwrap();
+        let device = SdlAudioOutput::open(sdl.audio().unwrap()).unwrap();
+        // SAFETY: this test owns the live device. Demand reads exercise the same
+        // callback path without a race against the dummy device's consumer.
+        assert!(unsafe { SDL_PauseAudioDevice(device.0.device) });
+        let mut editor = device.editor_stream(MasterVolume::default()).unwrap();
+        editor.set_loop(true).unwrap();
+        editor.play(tone(), 0).unwrap();
+        wait_for(&editor, |frames| frames.iter().any(|&v| v != 0));
+
+        editor
+            .transport
+            .stream
+            .with_playback(|playback| {
+                // SAFETY: the paused device cannot call back. These pointers are
+                // the live stream and its exact registered callback data.
+                unsafe {
+                    pull(playback.output.cast(), playback.stream.as_ptr(), 1024, 1024);
+                    assert!(SDL_GetAudioStreamAvailable(playback.stream.as_ptr()) > 0);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let silent = EditorGeneration::new(Arc::new(EventLog::default()), false, 4096).unwrap();
+        editor.play(silent, 0).unwrap();
+        assert!(pcm(&editor).iter().all(|&v| v == 0));
+
+        editor.set_master_volume(MasterVolume::new(100, true));
+        editor.play(tone(), 0).unwrap();
+        wait_for(&editor, |frames| {
+            editor.frames_delivered() > 4096 && frames.iter().all(|&v| v == 0)
+        });
+        editor.set_master_volume(MasterVolume::default());
+        wait_for(&editor, |frames| frames.iter().any(|&v| v != 0));
+        assert_eq!(headless.open_windows(), 0);
+    }
+}

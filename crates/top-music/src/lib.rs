@@ -9,5 +9,6 @@ pub mod format;
 mod model;
 pub mod render;
 pub mod vgm;
+pub mod wav_import;
 
 pub use model::*;

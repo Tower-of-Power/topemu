@@ -203,6 +203,7 @@ impl shutdown::Shutdown for Desktop {
         // Flush any debounced edits and wait for older snapshots before writing
         // the final one.
         let config = self.config.save();
+        let recovery = self.flush_music_shutdown();
         self.close_music_scene();
         self.audio.shutdown();
         let close = Desktop::close(self);
@@ -211,7 +212,7 @@ impl shutdown::Shutdown for Desktop {
             .recording
             .take()
             .map_or(Ok(()), |r| r.finish().map(|_| ()));
-        config.and(close).and(recording)
+        config.and(recovery).and(close).and(recording)
     }
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
@@ -274,7 +275,10 @@ fn event_loop(
         app.shell
             .set_mouse_capture(app.md_mouse().then_some(batch.mouse_captured));
         if batch.quit {
-            break;
+            if app.music_can_close() {
+                break;
+            }
+            dirty = true;
         }
         if batch.sc_capture_exited {
             app.set_sc_capture(false);

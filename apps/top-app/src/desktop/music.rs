@@ -15,7 +15,7 @@ use super::{Desktop, FileChoice, Window};
 pub(super) struct DesktopMusic {
     scene: Music,
     pub active: bool,
-    picker: Option<(bool, mpsc::Receiver<FileChoice>)>,
+    picker: Option<(Action, mpsc::Receiver<FileChoice>)>,
     compiled: Option<Schedule>,
     playing: Option<Cut>,
 }
@@ -78,7 +78,10 @@ impl Schedule {
                     .iter()
                     .find(|(row, _)| row.order != at.order)
                     .map_or(self.end, |(_, field)| *field as u64 * self.field_ticks);
-                loop_tick = None;
+                let start_tick = self.rows[index].1 as u64 * self.field_ticks;
+                loop_tick = self
+                    .loop_tick
+                    .filter(|tick| (start_tick..end).contains(tick));
             }
         }
         Ok(Cut {
@@ -159,10 +162,20 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    pub(super) fn flush_music_shutdown(&mut self) -> io::Result<()> {
+        if self.music.active {
+            self.music.scene.autosave(Instant::now(), true)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn music_can_close(&mut self) -> bool {
+        !self.music.active || self.music.scene.confirm_exit(Instant::now())
+    }
+
     pub(super) fn close_music_scene(&mut self) {
         if self.music.active {
-            self.music.scene.autosave(Instant::now(), true);
-            self.music.scene.set_playhead(None);
+            self.music.scene.stopped_playback();
             self.music.active = false;
             self.music.picker = None;
             self.music.playing = None;
@@ -204,11 +217,14 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     fn music_action(&mut self, action: Action, window: &Window) -> io::Result<()> {
         match action {
             Action::Library => {
+                if !self.music_can_close() {
+                    return Ok(());
+                }
                 self.close_music_scene();
                 self.shell.background_game = self.game.is_some();
                 self.leave_editor_audio()?;
             }
-            Action::Open | Action::SaveAs => {
+            Action::Open | Action::SaveAs | Action::ImportWav(_) => {
                 let (send, receive) = mpsc::channel();
                 let wake = self.frame_wake.clone();
                 let finished = move |choice| {
@@ -217,18 +233,17 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                         wake();
                     }
                 };
-                let save = action == Action::SaveAs;
-                if save {
-                    top_platform_sdl::choose_export(
+                match action {
+                    Action::SaveAs => top_platform_sdl::choose_export(
                         window,
                         self.music.scene.suggested_name(),
                         "topsong",
                         finished,
-                    )?;
-                } else {
-                    top_platform_sdl::choose_song(window, finished)?;
+                    )?,
+                    Action::ImportWav(_) => top_platform_sdl::choose_wav(window, finished)?,
+                    _ => top_platform_sdl::choose_song(window, finished)?,
                 }
-                self.music.picker = Some((save, receive));
+                self.music.picker = Some((action, receive));
             }
             Action::Play(mode) => self.play_music(mode, self.music.scene.cursor(), None)?,
             Action::Stop => self.stop_music()?,
@@ -276,7 +291,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
 
     fn stop_music(&mut self) -> io::Result<()> {
         self.music.playing = None;
-        self.music.scene.set_playhead(None);
+        self.music.scene.stopped_playback();
         if let Some(audio) = self.editor_audio() {
             audio.stop()?;
         }
@@ -317,14 +332,17 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         audio.set_loop(looping)?;
         audio.play(generation, cut.start)?;
         self.music.playing = Some(cut);
+        if resume_order.is_none() {
+            self.music.scene.started_playback(at);
+        }
         Ok(())
     }
 
     pub(super) fn poll_music_file(&mut self) -> bool {
-        let Some((save, picker)) = &self.music.picker else {
+        let Some((action, picker)) = &self.music.picker else {
             return false;
         };
-        let save = *save;
+        let action = *action;
         let result = match picker.try_recv() {
             Ok(choice) => choice,
             Err(mpsc::TryRecvError::Empty) => return false,
@@ -334,11 +352,65 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         };
         self.music.picker = None;
         match result {
-            Ok(Some(path)) if save => self.music.scene.save_as(path),
-            Ok(Some(path)) => self.music.scene.open(path, Instant::now()),
+            Ok(Some(path)) => match action {
+                Action::SaveAs => self.music.scene.save_as(path),
+                Action::ImportWav(id) => {
+                    if let Err(error) = self.music.scene.import_wav(&path, id, Instant::now()) {
+                        self.music
+                            .scene
+                            .status(format!("Could not import WAV. {error}"));
+                    }
+                }
+                _ => self.music.scene.open(path, Instant::now()),
+            },
             Ok(None) => {}
             Err(error) => self.music.scene.status(error.to_string()),
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_music::format;
+
+    #[test]
+    fn song_pattern_and_cursor_cuts_keep_loop_points_inside_their_windows() {
+        let song = format::read_song(include_str!(
+            "../../../../crates/top-music/tests/fixtures/groove.topsong"
+        ))
+        .unwrap();
+        let schedule = Schedule::new(&song, 0).unwrap();
+        let loop_tick = schedule.loop_tick.unwrap();
+        let at = Position {
+            order: 1,
+            row: 1,
+            ..Position::default()
+        };
+        let song_cut = schedule.cut(Play::Song, at).unwrap();
+        let cursor = schedule.cut(Play::Cursor, at).unwrap();
+        assert_eq!(song_cut.loop_tick, Some(loop_tick));
+        assert_eq!(cursor.loop_tick, Some(loop_tick));
+        assert!(cursor.start > song_cut.start);
+        for order in 0..2 {
+            let pattern = schedule
+                .cut(Play::Pattern, Position { order, ..at })
+                .unwrap();
+            let start_tick = schedule
+                .rows
+                .iter()
+                .find(|(row, _)| row.order == order)
+                .unwrap()
+                .1 as u64
+                * schedule.field_ticks;
+            assert_eq!(
+                pattern.loop_tick,
+                (start_tick..pattern.end)
+                    .contains(&loop_tick)
+                    .then_some(loop_tick)
+            );
+            assert_eq!(pattern.restart, pattern.start);
+        }
     }
 }

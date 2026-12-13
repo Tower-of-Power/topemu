@@ -98,8 +98,24 @@ The physical Z and Q rows play the lower and upper octaves. Keypad
 `/` and `*` change octave. Press `=` for note-off and Delete to clear
 the active field. Edit enables recording and applies Step after entry.
 Enter finishes a three-digit effect when its first two digits also name
-a two-digit command. In the order matrix, type two hex digits to assign
-a pattern ID.
+a two-digit command. In the order matrix, enable Edit and type two hex
+digits to assign a pattern ID.
+
+Shift+arrows or a pointer drag selects a rectangle of channel rows.
+Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste it. Ctrl+Shift+V mixes the
+last copied tracker block into empty fields. Ctrl+Up and Ctrl+Down
+transpose by one semitone. Add Shift for an octave. Interpolate (Ctrl+I)
+fills inner rows between explicit endpoint volumes or matching effect
+arguments. Ctrl+Z and Ctrl+Shift+Z undo and redo project edits for the
+session. Use Cmd for these shortcuts on macOS.
+
+The grid and the inspector can audition the selected instrument on the
+cursor channel. Audition uses its own one-shot generation and applies
+operator mute switches there. Edit controls whether note entry records.
+With Loop enabled, Play Pattern repeats inside the selected order's cut,
+using the song loop point when it falls inside that cut. Play Song and
+Play from Cursor use the song's full loop window. Stop restores the
+cursor position captured at Play when Follow is off.
 
 ## Effects
 
