@@ -247,7 +247,13 @@ pub fn project_sms(
         None
     };
     let mut operations = Vec::new();
-    let mut loop_index = 0;
+    if board == Board::GameGear {
+        operations.push(TimedOperation {
+            sample: 0,
+            operation: Operation::GgStereo(0xff),
+        });
+    }
+    let mut loop_index = operations.len();
     let mut selected = None;
     let mut last_ym = None;
     let mut first_loop_ym = None;

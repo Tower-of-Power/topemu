@@ -98,7 +98,8 @@ mod pcm;
 pub use fm::FmReconstruction;
 pub use pcm::PcmInput;
 mod psg;
-mod pwm;
+pub mod pwm;
+pub mod rf5c164;
 pub use psg::{PsgFilter, PsgMixer, StemHistory};
 pub use pwm::PwmReconstruction;
 

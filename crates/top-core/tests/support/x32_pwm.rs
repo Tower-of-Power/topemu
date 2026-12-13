@@ -331,3 +331,63 @@ fn synthetic_sh2_midpoint_underrun_is_silent_after_dc_settles() {
     assert!(out.0.iter().take(1000).any(|s| s[0] != 0));
     assert!(out.0.iter().rev().take(100).all(|s| *s == [0; 2]));
 }
+
+#[test]
+fn sound_rig_pwm_matches_core_atomic_strobes() {
+    use top_sound_rig::expansion::{PwmFeed, PwmPort};
+
+    let mut system = writers(1, false);
+    system.set_audio_mix(top_audio::MdAudioMix {
+        fm_percent: 0,
+        psg_percent: 0,
+        ..top_audio::MdAudioMix::VA3
+    });
+    let mut obs = Inspect::trace(Trace::default(), TableKind::Exact);
+    let mut audio = Audio::default();
+    capture(&mut system, &mut obs, END, &mut audio);
+
+    let mut writes: Vec<_> = obs
+        .obs
+        .cycles
+        .iter()
+        .filter_map(|&(_, event)| {
+            let Event::Cycle {
+                kind: CycleKind::Write,
+                addr,
+                data,
+                effect,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let port = match addr & !0x2000_0000 {
+                0x4030 => PwmPort::Control,
+                0x4032 => PwmPort::Cycle,
+                0x4034 => PwmPort::Left,
+                0x4036 => PwmPort::Right,
+                0x4038 => PwmPort::Mono,
+                _ => return None,
+            };
+            Some((effect, port, u16::try_from(data).unwrap()))
+        })
+        .collect();
+    writes.sort_by_key(|&(at, _, _)| at);
+    assert_eq!(writes.len(), 11);
+    let mut writes = writes.into_iter().peekable();
+    let mut feed = PwmFeed::new(false);
+    assert!(audio.0.iter().any(|&[left, right]| left != right));
+    for (index, frame) in audio.0.into_iter().enumerate() {
+        let at = top_sound_rig::sample_tick(index as u64, false);
+        while writes.peek().is_some_and(|&(edge, _, _)| edge <= at) {
+            let (edge, port, value) = writes.next().unwrap();
+            feed.write_word(edge, port, value, false);
+        }
+        assert_eq!(
+            top_audio::MdMixer::mix_expansion([0; 2], feed.sample(at)),
+            frame,
+            "frame {index}"
+        );
+    }
+    assert!(writes.next().is_none());
+}

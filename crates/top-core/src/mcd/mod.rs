@@ -3058,12 +3058,8 @@ impl System<MdCd> {
         if !word.valid() {
             return Err(CdLoadError::InvalidProfile);
         }
-        let (num, den) = if board.pal {
-            (4_987_821, 1_562_500)
-        } else {
-            (567, 176)
-        };
-        let epoch = Epoch::new(0, 0, num, den, phase).ok_or(CdLoadError::InvalidProfile)?;
+        let epoch =
+            top_audio::rf5c164::epoch(board.pal, phase).ok_or(CdLoadError::InvalidProfile)?;
         let (mut md, mut identity) =
             MdMachine::build_with_attachment(board, cartridge, tmss_rom, irom, options, true)?;
         check_cartridge_conflict(md.cartridge_board().map_err(MdLoadError::Cartridge)?)?;

@@ -86,6 +86,7 @@ pub(super) fn export(
     let marker = address(locations[0], paged);
     cart[CONFIG..CONFIG + 3].copy_from_slice(&marker);
     cart[CONFIG + 3] = u8::from(song.target.has_opll());
+    cart[CONFIG + 4] = u8::from(song.target == System::Gg);
     for (index, field) in fields.iter().enumerate() {
         let start = locations[index];
         cart[start] = u8::try_from(field.len()).expect("compiler slot budget");
@@ -158,4 +159,20 @@ fn header(cart: &mut [u8], target: System) {
     cart[HEADER..HEADER + 8].copy_from_slice(b"TMR SEGA");
     cart[HEADER + 10..HEADER + 12].copy_from_slice(&checksum.to_le_bytes());
     cart[HEADER + 15] = region << 4 | size;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_mib_header_advertises_and_checksums_only_32_kib() {
+        let mut cart = vec![3; SMS_LIMIT];
+        cart[..0x8000].fill(1);
+        header(&mut cart, System::Sms);
+        assert_eq!(cart[0x7fff], 0x4c);
+        assert_eq!(cart[0x7ffa..0x7ffc], 0x7ff0u16.to_le_bytes());
+        assert_eq!(cart[0x8000], 3);
+        assert_eq!(cart[SMS_LIMIT - 1], 3);
+    }
 }

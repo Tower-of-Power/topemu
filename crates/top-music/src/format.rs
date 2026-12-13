@@ -266,7 +266,7 @@ fn prepare(input: &str) -> Result<toml::Value, Error> {
         "version",
         "unsupported schema",
     )?;
-    // Each future step validates its published input schema before modifying the document.
+    // Upgrade the raw document before decoding and validating it as the current schema.
     while version < i64::from(SCHEMA) {
         version = migrate(version, &mut value)?;
     }

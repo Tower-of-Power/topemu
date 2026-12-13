@@ -2,6 +2,9 @@
 //! Canonical 32X level-stream reconstruction. See docs/specs/32x/pwm.md.
 use top_state::pod_struct;
 
+mod chip;
+pub use chip::{Programming, Pwm, PwmPort, PwmView};
+
 #[path = "pwm_coefficients.rs"]
 mod coefficients;
 
