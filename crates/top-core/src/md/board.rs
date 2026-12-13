@@ -714,12 +714,25 @@ impl<const N: usize> BoardState<N> {
     pub(super) fn diagnostic_tmss(&self) -> crate::DiagnosticEvent {
         crate::DiagnosticEvent::Tmss {
             boot_rom: self.internal_boot(),
-            unlocked: !self.config.tmss || self.state.signature == [0x5345, 0x4741],
+            unlocked: self.vdp_unlocked(),
         }
     }
 
     pub fn internal_boot(&self) -> bool {
         self.state.boot_internal && !self.firmware.is_empty()
+    }
+
+    fn vdp_unlocked(&self) -> bool {
+        !self.config.tmss || self.state.signature == [0x5345, 0x4741]
+    }
+
+    pub(super) fn cold_export_vdp_locked(&self) -> bool {
+        // The native board starts with no captured main RESET assertions.
+        // A front-panel pulse advances this receiver, including after reload.
+        self.state.reset[0].edge_id == 0
+            && self.config.overseas
+            && !self.vdp_unlocked()
+            && !self.internal_boot()
     }
 
     pub fn route(&self, req: &CycleReq) -> Route {
@@ -753,7 +766,7 @@ impl<const N: usize> BoardState<N> {
             internal_boot: self.internal_boot(),
             // SPEC-QUESTION: 6. Use the baseline missing-/DTACK profile
             // pending per-ASIC signature qualification and re-lock traces.
-            unlocked: !self.config.tmss || self.state.signature == [0x5345, 0x4741],
+            unlocked: self.vdp_unlocked(),
         }
         .route(req)
     }

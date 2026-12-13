@@ -1305,15 +1305,32 @@ fn osd_is_announced_politely() {
 
 #[test]
 fn guest_diagnostic_modals_explain_then_copy_the_prompt() {
-    use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
+    use top_host_api::guest::{
+        self, GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
+        PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER, PromptContext,
+    };
     let mut script = UiScript::default();
     let model = running(&EMPTY);
+    let diagnostic = GuestDiagnostic {
+        kind: GuestDiagnosticKind::MdDmaSourceWrap,
+        cpu: GuestCpu::VdpDma,
+        access: GuestAccess::Read,
+        address: 0x01_fffe,
+        at: 900,
+        cause: None,
+        detail: GuestDetail::None,
+    };
+    let notice = guest::notice(&diagnostic);
     let card = GuestCard {
-        title: "RV set while running from the $88xxxx window".into(),
-        body: "The code at $880200 set RV while the 68000 was running from the $88xxxx \
-               cartridge window."
-            .into(),
-        prompt: "Platform: Sega 32X cartridge, 68000 (Mega Drive) side.".into(),
+        title: notice.title.into(),
+        body: notice.body,
+        prompt: guest::prompt(
+            &diagnostic,
+            &PromptContext {
+                rom_sha1: None,
+                symbol: &|_, _| None,
+            },
+        ),
     };
     script.frame(model, []);
     script.shell.show_guest_diagnostic(GameId(14), card.clone());

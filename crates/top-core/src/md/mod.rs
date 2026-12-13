@@ -225,6 +225,7 @@ impl Composition for Md {
     }
 
     fn run<X: crate::Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64) {
+        machine.settle_guest_diagnostics(from);
         if exec.exact() && machine.video_hacks_at().used(HackId::SvpClockMultiplier) {
             exec.stop_device(
                 from,

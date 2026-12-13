@@ -416,6 +416,10 @@ impl CoreSession for NativeSession<Md> {
         Some(self.system.levels())
     }
 
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.system.take_guest_diagnostics()
+    }
+
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         let cut = self.cut();
         let at = ev.at.unwrap_or(cut);

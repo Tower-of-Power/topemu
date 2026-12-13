@@ -713,7 +713,9 @@ impl Ports {
         self.dma.phase == DmaPhase::Bus
     }
 
-    fn source_address(&self) -> u32 {
+    /// Current 68000 byte address of the programmed DMA source.
+    #[must_use]
+    pub fn source_address(&self) -> u32 {
         let r = &self.raster.state.reg;
         u32::from_le_bytes([r[21], r[22], r[23] & 127, 0]) << 1
     }
