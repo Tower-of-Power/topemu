@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Streaming headerless `RawAudio` PCM generator per `docs/specs/mld/media-mmi.md` §3.
+//! Streaming headerless `RawAudio` PCM generator per `crates/top-content/src/mmi/mod.rs notes 9-11.
 //!
 //! Format: signed 16-bit little-endian interleaved L then R (`[l_lo, l_hi, r_lo, r_hi]`)
 //! at 44,100 stereo pairs/s.
@@ -131,7 +131,7 @@ const fn square_sample(pair_index: u64, hz: u32, amplitude: i16) -> i16 {
 /// Computes the exact number of skipped lead-in stereo pairs for `B` video
 /// lead-in pictures: `floor(B * 44100 * 1001 / 30000)`.
 ///
-/// For `B = 3`, returns `4_414` (`media-mmi.md` §3).
+/// For `B = 3`, returns `4_414` (`crates/top-content/src/mmi/mod.rs notes 9-11).
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
 pub const fn lead_in_skip_pairs(lead_in_pictures: u32) -> u64 {

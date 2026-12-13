@@ -1349,7 +1349,7 @@ mod xband {
     }
 
     // ID, framing, scan stream and command semantics from the archived
-    // protocol and firmware summarized in xband-keyboard.md.
+    // protocol and firmware summarized in `crates/top-io/src/xband.rs`.
     #[test]
     fn xband_discovery_make_break_extended_and_caps() {
         let mut rig = Rig::new();

@@ -1,4 +1,47 @@
 // SPDX-License-Identifier: MPL-2.0
+//! # MC68000 data-operand instructions: shifts, bit operations and CLR
+//!
+//! Spec sections 5.3.5-5.3.7 (see `execute/mod.rs` for the opcode map,
+//! addressing modes and per-instruction bus sequences).
+//! #### 5.3.5 Shifts and Rotates (`ASL`, `ASR`, `LSL`, `LSR`, `ROL`, `ROR`, `ROXL`, `ROXR`)
+//!
+//! - **Shift count**:
+//!   - Immediate form (`i = 0`): `count = (opcode[11:9] == 0) ? 8 : opcode[11:9]` (`1..8`).
+//!   - Register form (`i = 1`): `count = Dc & 63` (`0..63` — modulo 64, NOT modulo operand width!).
+//!   - Memory form (`.W` only): `count = 1`.
+//! - **Flags when `count == 0`** (possible only in register form) (`official`, `MC68000PRM`; `consensus`, `ref: fx68k@0602ee4:fx68kAlu.sv:331-339`; `ref: Moira@67e7a46:MoiraALU_cpp.h:158-307`):
+//!   - `X`: **unaffected** for ALL eight shift/rotate instructions.
+//!   - `N`, `Z`: set according to the (unshifted) operand value.
+//!   - `V`: cleared (`0`) for ALL eight instructions.
+//!   - `C`: cleared (`0`) for `ASL`, `ASR`, `LSL`, `LSR`, `ROL`, `ROR`; **set to `X`** (`C = X`) for `ROXL` and `ROXR`!
+//! - **Flags when `count > 0`**:
+//!   - `ASL`: `C = X` = the last bit shifted out of the MSB. `C` is `0` only when `count > width`. When `count == width`, `C` is the operand's original bit 0. **`V = 1` if the sign bit changed on any single-bit step**, otherwise `0`. `ASL.B #8` of a low byte `$01` produces result `$00`, `X = C = V = Z = 1`, `N = 0`: step 8 shifts the original bit 0 out of bit 7 (`ref: SingleStepTests/m68000@64b2531:v1/ASL.b.json.bin` case 1899, opcode `$E107`, CCR `$17`; precise `ref: Moira@67e7a46`, 22 clocks).
+//!   - `ASR`: `C = X` = last bit shifted out of bit 0 (equals original MSB if `count >= width`); `V = 0` always (sign bit never changes during arithmetic right shift).
+//!   - `LSL` / `LSR`: `C = X` = last bit shifted out (`0` if `count > width`); `V = 0`.
+//!   - `ROL` / `ROR`: `X` **unaffected**; `C` = last bit rotated out (wrapped around); `V = 0`.
+//!   - `ROXL` / `ROXR`: 9/17/33-bit rotate through `X`; `C = X` = final bit shifted into `X`; `V = 0`.
+//! - **Timing**:
+//!   - Register form: `6 + 2 * count` (`.B`/`.W`) or `8 + 2 * count` (`.L`), bus usage `np n*(1+count)` (`.B`/`.W`) or `np n*(2+count)` (`.L`). Note: the `np` prefetch happens **before** the shift-count idle cycles!
+//!   - Memory form (`.W`): `8(1/1) + EA_read` (`[EA_read] np nw`).
+//!
+//! #### 5.3.6 Bit Manipulation (`BTST`, `BCHG`, `BCLR`, `BSET`)
+//!
+//! - **Bit index modulo**:
+//!   - Destination is `Dn` (32-bit operation): `bit = bit_num & 31` (`0..31`).
+//!   - Destination is memory (8-bit operation): `bit = bit_num & 7` (`0..7`).
+//! - **Flags**: Only `Z` is affected (`Z = !((operand >> bit) & 1)`, tested BEFORE modifying the bit). `X, N, V, C` are unaffected.
+//! - **Bit-number-dependent register timing** (`hw-measured` / microcode: `ref: mame@460cd42:m68000-sip.cpp` `bclr_dd_ds_ip`, `bchg_dd_ds_ip`, `bset_dd_ds_ip`, `btst_dd_ds_ip`; `ref: Moira@67e7a46:MoiraALU_cpp.h:867-879`; YACHT lines 228–315):
+//!   - `BTST Dn, Dm`: **6 clocks** always (`np n`). `BTST #imm, Dm`: **10 clocks** always (`np np n`).
+//!   - `BCHG`/`BSET Dn, Dm`: **6 clocks** (`np n`) if `(bit & 31) < 16`, **8 clocks** (`np nn`) if `(bit & 31) >= 16`.
+//!   - `BCHG`/`BSET #imm, Dm`: **10 clocks** (`np np n`) if `(bit & 31) < 16`, **12 clocks** (`np np nn`) if `(bit & 31) >= 16`.
+//!   - `BCLR Dn, Dm`: **8 clocks** (`np nn`) if `(bit & 31) < 16`, **10 clocks** (`np nn n`) if `(bit & 31) >= 16`.
+//!   - `BCLR #imm, Dm`: **12 clocks** (`np np nn`) if `(bit & 31) < 16`, **14 clocks** (`np np nn n`) if `(bit & 31) >= 16`.
+//!   - *(UM Table **8-8**, not 8-9, states those register figures as maxima. The `< 16` forms are 2 clocks shorter. Table 8-9 is the branch table.)*
+//! - **`BTST Dn, #imm`**: Legal (`0000 rrr 100 111 100`). The immediate is the low byte of the extension word and `bit = Dn & 7`. Clocks are **`10(2/0)`**: two program reads, then one 2-clock idle (`np np n`). Not 8. All 58 records of this encoding in `ref: SingleStepTests/m68000@64b2531:v1/BTST.json.bin` are length 10 with pattern `r4 r4 n2`, including `$053C` case 371. Precise `ref: Moira@67e7a46` reproduces 10 clocks for `$013C`. Moira's **approximate** timing table still says 8; do not copy that table. `BTST #imm, #imm` (`$083C`) is illegal (vector 4). Static `BTST #imm, Dn` stays `10(2/0)`.
+//!
+//! #### 5.3.7 `CLR` Dummy Read
+//!
+//! On the MC68000 (unlike 68010+), `CLR.B/W/L <mem>` **reads the destination memory location first** (`nr` or `nR nr`), then prefetches (`np`), then writes `0` (`nw` or `nw nW`) (`official`, `MC68000PRM p. 4-70`; `ref: mame@460cd42:m68000-sip.cpp` `clr_w_ais_ip`). On Mega Drive, executing `CLR` against write-only hardware ports (e.g., VDP control/data ports or Z80/I/O registers) triggers an actual bus read cycle with all side effects (such as clearing VDP write-pending latch or triggering unacknowledged DTACK stalls!).
 use super::{Cond, Entry, Kind, Mode, Scalars, Size, Store, sign_byte, sign_word};
 use crate::alu::{self, Op, Z};
 

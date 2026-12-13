@@ -60,7 +60,7 @@ pub enum Mapper {
     /// Not verified on hardware. The final bank is zero-padded at construction.
     SsfWide8,
     /// Tec Toy Mega Net: linear ROM below `$200000` and a modem UART on
-    /// the odd bytes of `$200001`-`$20000F` (`docs/specs/md/meganet.md`).
+    /// the odd bytes of `$200001`-`$20000F` (`crates/top-cart/src/meganet.rs`).
     MegaNet,
     /// Catapult XBAND (USA) modem cartridge.
     Xband,

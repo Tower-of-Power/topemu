@@ -491,7 +491,7 @@ pub fn validate(
         Kind::ALL
             .iter()
             .all(|kind| desc.commits.get(kind) == Some(&kind.reference_commit())),
-        || "check 3: cycle commit contract differs from z80.md §§8–9".into(),
+        || "check 3: cycle commit contract differs from crates/top-z80/src/engine.rs §§8–9".into(),
     )?;
     let mut forms: Vec<_> = desc.forms.iter().collect();
     forms.sort_unstable_by_key(|form| form.id);

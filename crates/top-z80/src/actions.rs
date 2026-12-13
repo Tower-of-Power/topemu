@@ -1,4 +1,103 @@
 // SPDX-License-Identifier: MPL-2.0
+//! # Z80 opcode spaces and action dispatch
+//!
+//! Spec sections 5.1, 5.2, 5.5, 5.6 and 5.7. DD/FD redirection is in
+//! `operands.rs`; per-family semantics are in `execution.rs`.
+//! ## 5. Opcode spaces
+//!
+//! ### 5.1 Base space (256 opcodes)
+//!
+//! The base map is the Zilog-documented map (Zilog manual, instruction-set
+//! chapters) with these completions: opcode `$76` is `HALT` (not
+//! `LD (HL),(HL)`); opcodes `$CB`, `$DD`, `$ED`, `$FD` are prefixes (§5.2,
+//! §5.3, §5.5, §5.6), never standalone instructions. Every other base opcode
+//! is a distinct instruction; there are no holes in the base space. The full
+//! mnemonic grid and T-state grid are Tables A and B in §9.3/§9.4, keyed by
+//! the register encoding of §1.1. Operand notation: `n` = immediate byte,
+//! `nn` = immediate word (little-endian in the instruction stream), `e` =
+//! signed relative displacement (added to PC *after* the 2-byte instruction),
+//! `d` = signed index displacement.
+//!
+//! Flag effects per base instruction are the Zilog-documented ones completed
+//! by §3; timing is Table B; WZ effects are §4.
+//!
+//! ### 5.2 CB space (256 opcodes)
+//!
+//! `CB xx` encodes `operation × operand` with operand = `r` (§1.1) and
+//! operation selected by bits 7–6 and the rotate group by bits 5–3:
+//!
+//! | Bits 7–6 | Operations (bits 5–3 = 0..7) | Semantics |
+//! |---|---|---|
+//! | 00 | `RLC, RRC, RL, RR, SLA, SRA, SLL*, SRL` | Rotate/shift the operand; result written back. `SLL` (bits 5–3 = 110) is undocumented: like `SLA` but bit 0 is set to 1 instead of 0 (Sean Young §3.1). Flags: §3.7 shifts rule. |
+//! | 01 | `BIT 0..7, operand` | Test only, no writeback. Flags §3.4. |
+//! | 10 | `RES 0..7, operand` | Clear the bit, write back. No flags affected. |
+//! | 11 | `SET 0..7, operand` | Set the bit, write back. No flags affected. |
+//!
+//! Timing: register operand 8 T; `(HL)` operand: `BIT` 12 T, all others
+//! 15 T. `R` increments twice for the whole `CB` instruction (once for the
+//! `CB` fetch, once for the second opcode fetch) \[A-15].
+//!
+//! ### 5.5 DDCB / FDCB space (256 final opcodes each)
+//!
+//! Encoding: `DD CB d op` (resp. `FD CB d op`) — displacement byte comes
+//! *before* the final opcode byte. Semantics [A-17]:
+//!
+//! - The memory operand is `(IX+d)` (resp. `(IY+d)`).
+//! - For rotate/shift (bits 7–6 = 00) and `RES`/`SET` (10/11) final opcodes,
+//!   the result is written to memory **and also** copied into the register
+//!   selected by bits 2–0 of `op` (000=B, 001=C, 010=D, 011=E, 100=H, 101=L,
+//!   111=A) — where H/L here are the *true* HL halves, not IXh/IXl. Encoding
+//!   110 in bits 2–0 is the documented memory-only form. The register copy
+//!   happens even if the memory target is ROM (the register receives the
+//!   operated value regardless of whether the memory write succeeds).
+//! - For `BIT` (bits 7–6 = 01), bits 2–0 are ignored; all eight encodings
+//!   are identical `BIT n,(IX+d)` with flags per §3.4 rule 3, no register
+//!   write.
+//! - Timing: 23 T for rotate/shift/RES/SET forms, 20 T for BIT forms.
+//!   `R` increments by 2 total for the whole `DD CB` instruction (once for
+//!   `DD`, once for `CB`; the final opcode byte fetch does **not** increment
+//!   R — ares `instruction()` at `instruction.cpp:18-23`, SST/z80 `dd cb __`
+//!   files).
+//!
+//! ### 5.6 ED space
+//!
+//! `ED xx`: documented instructions plus undocumented duplicates. Bytes not
+//! listed in the table below execute as a 2-byte NOP (8 T total, both bytes
+//! fetched, R incremented twice). The complete disposition [A-18]:
+//!
+//! | Range / opcodes | Behaviour |
+//! |---|---|
+//! | `ED 40,48,50,58,60,68,78` | `IN r,(C)` for r = B,C,D,E,H,L,A (documented). |
+//! | `ED 70` | `IN (C)` — flags set, value discarded (undocumented). |
+//! | `ED 41,49,51,59,61,69,79` | `OUT (C),r` (documented). |
+//! | `ED 71` | `OUT (C),0` — value is silicon-variant, §3.7 \[A-13]. |
+//! | `ED 42,52,62,72` | `SBC HL,rr` rr=BC,DE,HL,SP (documented). |
+//! | `ED 4A,5A,6A,7A` | `ADC HL,rr` (documented). |
+//! | `ED 43,53,63,73` | `LD (nn),rr` (documented; `ED 63` duplicates base `$22`). |
+//! | `ED 4B,5B,6B,7B` | `LD rr,(nn)` (documented; `ED 6B` duplicates base `$2A`). |
+//! | `ED 44,4C,54,5C,64,6C,74,7C` | `NEG` — all eight encodings identical (only `44` documented). |
+//! | `ED 45,55,65,75` | `RETN` semantics: pop PC; `IFF1←IFF2`. |
+//! | `ED 4D,5D,6D,7D` | `RETI` encoding, but *architecturally identical to RETN* (pop PC; `IFF1←IFF2`). The distinct opcode matters only to daisy-chain hardware (Z80 PIO) that snoops for RETI; no such hardware exists on the Mega Drive, so cores must still not collapse ED 4D into ED 45 at the *fetch* level (both are 14 T and R-visible identically — collapsing is in fact unobservable on MD; the requirement is only that flags/IFF behave as RETN). |
+//! | `ED 46,4E,66,6E` | `IM 0` (only 46 documented; 4E/66/6E are genuine IM 0, verified by bus-byte tests reported in Sean Young §3.4). |
+//! | `ED 56,76` | `IM 1`. |
+//! | `ED 5E,7E` | `IM 2`. |
+//! | `ED 47` / `ED 4F` | `LD I,A` / `LD R,A` (9 T; §3.5, §8). |
+//! | `ED 57` / `ED 5F` | `LD A,I` / `LD A,R` (9 T; §3.5). |
+//! | `ED 67` / `ED 6F` | `RRD` / `RLD` (18 T). |
+//! | `ED A0,A8,B0,B8` | `LDI,LDD,LDIR,LDDR`; `ED A1,A9,B1,B9` | `CPI,CPD,CPIR,CPDR`; `ED A2,AA,B2,BA` | `INI,IND,INIR,INDR`; `ED A3,AB,B3,BB` | `OUTI,OUTD,OTIR,OTDR`. Flags §3.6; timing §9.4. |
+//! | All other `ED xx` (e.g. `ED 00–3F`, `ED 77`, `ED 7F`, `ED 80–9F` except block ops, `ED A4–A7`, `AC–AF`, `B4–B7`, `BC–FF`) | NOP (8 T). |
+//!
+//! Sean Young §3.4 lists the duplicate NEG/RET/IM encodings as undocumented;
+//! ares' `instructionED` dispatches exactly the table above and falls through
+//! to NOP for unlisted bytes, and jgenesis' `execute_ed_prefix` does the
+//! same (treating `ED 45/4D` via a shared reti/retn path). Consensus.
+//!
+//! ### 5.7 Instructions that do not exist
+//!
+//! There is no `LD (HL),(HL)` (`$76` is HALT), no `JP (IX+d)`, no exchange of
+//! IX with IY in one instruction, and no instruction that reads WZ, Q, or P
+//! directly. Undocumented half-register operands exist only under a matching
+//! prefix: `LD IXh,n` requires `DD`; byte `$24` alone is `INC H`.
 use crate::Act;
 use crate::alu::{ByteAlu, Cb, Rotate, WordAlu};
 

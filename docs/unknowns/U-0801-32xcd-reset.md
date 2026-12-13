@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — high — restart during transfers
-- Source keys and contract — [composition §3](../specs/32xcd/system.md#3-reset-fan-out)
+- Source keys and contract — [composition §3](../../crates/top-core/src/x32cd/mod.rs (notes 6-7))
 
 ## Question
 

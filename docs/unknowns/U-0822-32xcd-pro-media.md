@@ -3,7 +3,7 @@
 
 - System — `32x` and `32xcd`
 - Impact — medium, music sequencing and file-backed saves
-- Pins and contract — [RAM carts §§4–7](../specs/32xcd/ram-carts.md)
+- Pins and contract — [RAM carts §§4–7](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs)
 
 ## Question
 
@@ -42,5 +42,5 @@ and bank 31 markers after a return to the menu and cold restart.
 C9b uses the fork's MD+ command subset, CUE numbering, and EDIO ports in
 the explicit PRO board. The command queue, playback cursor, SD bytes, and
 in-flight EDIO transactions are saved. The bounded card uses the capacity
-rule in [RAM carts §6](../specs/32xcd/ram-carts.md#6-sd-files-and-existing-tower-support).
+rule in [RAM carts §6](../../crates/top-core/src/x32/pro/edio.rs).
 Hardware confirmation is open.

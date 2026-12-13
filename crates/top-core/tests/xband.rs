@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Opt-in regression using the private retail pair described in specs/md/xband.md.
+//! Opt-in regression using the private retail pair described in `crates/top-cart/src/xband.rs`.
 use std::{env, num::NonZeroU64};
 use top_bus::CycleKind;
 use top_core::{
@@ -78,7 +78,7 @@ impl Observer for MenuReads {
             return;
         };
         // These are reads of the labels by the menu renderer, and of the
-        // phone-line error resource by the registration dialog (xband.md).
+        // phone-line error resource by the registration dialog (`crates/top-cart/src/xband.rs`, behaviour note 15).
         match addr & 0xff_ffff {
             0x26_4310..=0x26_4318 => self.items |= 1, // Challenge
             0x26_434a..=0x26_4354 => self.items |= 2, // Player List
