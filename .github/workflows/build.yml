@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Build desktop app
+
+# Reusable build of the desktop app (top-app only; no libretro cores) for
+# every published platform. The pre-release and release workflows call it.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version shown in the app and in archive names. Empty keeps Cargo.toml.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tmss:
+    name: Open TMSS boot ROM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          workspace=$(awk -F '"' '/^\[workspace\.package\]$/ {p=1; next} /^\[/ {p=0} p && /^version[[:space:]]*=/ {print $2; exit}' Cargo.toml)
+          version=${REQUESTED:-$workspace}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Bad version: $version" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache m68k binutils
+        id: sdk
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/x32-sdk
+          key: x32-binutils-2.44-v1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build m68k binutils
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
+          echo 'ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237  binutils.tar.xz' | sha256sum -c -
+          tar -xf binutils.tar.xz
+          for arch in m68k sh; do
+            mkdir "$arch-build"
+            (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$RUNNER_TEMP/x32-sdk" --disable-nls --disable-gdb --disable-gprofng --disable-werror && make -j4 all-gas all-ld all-binutils && make install-gas install-ld install-binutils)
+            rm -rf "$arch-build"
+          done
+
+      - name: Assemble
+        env:
+          TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
+        run: |
+          firmware/md-tmss/build.sh "$RUNNER_TEMP/md-tmss.bin"
+          test "$(sha256sum "$RUNNER_TEMP/md-tmss.bin" | cut -d' ' -f1)" = "$(cat firmware/md-tmss/sha256)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-tmss
+          path: ${{ runner.temp }}/md-tmss.bin
+
+  build:
+    name: ${{ matrix.os }} ${{ matrix.arch }}
+    needs: tmss
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows, arch: x86_64, runner: windows-latest, target: x86_64-pc-windows-msvc, exe: top.exe }
+          - { os: windows, arch: arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc, exe: top.exe }
+          - { os: macos, arch: arm64, runner: macos-14, target: aarch64-apple-darwin, exe: top }
+          - { os: linux, arch: x86_64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, exe: top }
+          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, exe: top }
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.tmss.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: open-tmss
+          path: ${{ runner.temp }}/firmware
+
+      - name: Install rustup (Windows on Arm)
+        if: matrix.runner == 'windows-11-arm'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --default-toolchain none --profile minimal
+            "$env:USERPROFILE\.cargo\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install || rustup show
+          rustup target add ${{ matrix.target }}
+
+      - name: Install SDL build headers
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxext-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxrandr-dev libxss-dev libxtst-dev libwayland-dev \
+            libxkbcommon-dev libegl-dev wayland-protocols \
+            libasound2-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
+            libdbus-1-dev libibus-1.0-dev libdecor-0-dev
+
+      - name: Set the version
+        run: |
+          current=$(awk -F '"' '/^\[workspace\.package\]$/ {p=1; next} /^\[/ {p=0} p && /^version[[:space:]]*=/ {print $2; exit}' Cargo.toml)
+          if [[ $VERSION != "$current" ]]; then
+            awk -v v="$VERSION" '/^\[workspace\.package\]$/ {p=1} /^\[/ && !/^\[workspace\.package\]$/ {p=0} p && /^version[[:space:]]*=/ && !done {print "version = \"" v "\""; done=1; next} {print}' Cargo.toml > Cargo.toml.new
+            mv Cargo.toml.new Cargo.toml
+            cargo update --workspace
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        env:
+          TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/firmware/md-tmss.bin
+          # Static CRT so the Windows build needs no Visual C++ runtime.
+          RUSTFLAGS: ${{ matrix.os == 'windows' && '-C target-feature=+crt-static' || '' }}
+        run: cargo build --locked --release --target ${{ matrix.target }} -p top-app --bin top
+
+      - name: Package
+        run: tools/release/package.sh ${{ matrix.os }} ${{ matrix.arch }} "$VERSION" "target/${{ matrix.target }}/release/${{ matrix.exe }}" dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error

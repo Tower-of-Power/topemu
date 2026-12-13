@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: MPL-2.0
+name: Pre-release
+
+# Every merge to main publishes a pre-release with builds for all platforms.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer merge supersedes a build still in progress.
+concurrency:
+  group: prerelease
+  cancel-in-progress: true
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      KEEP: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: build-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the pre-release
+        run: |
+          version=$(ls dist | sed -n 's/^Tower-of-Power-\(.*\)-linux-x86_64\.tar\.gz$/\1/p')
+          short=${GITHUB_SHA::7}
+          tag="build-${GITHUB_RUN_NUMBER}"
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          {
+            echo "Development build of \`main\` at ${short}. Savestates may be incompatible between builds."
+            echo
+            echo "macOS builds are not notarized: open the app the first time with right-click > Open."
+          } > notes.md
+          gh release create "$tag" dist/* \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Tower of Power ${version} (build ${GITHUB_RUN_NUMBER}, ${short})" \
+            --notes-file notes.md
+
+      - name: Keep the newest pre-releases
+        run: |
+          gh release list --limit 200 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("build-")))] | sort_by(.createdAt) | reverse | .[env.KEEP | tonumber:] | .[].tagName' |
+          while read -r tag; do
+            gh release delete "$tag" --cleanup-tag --yes
+          done
