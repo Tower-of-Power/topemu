@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega Drive NOR flash-save boards — CFI x16 parts, FL declarations, T-5740 SPI EEPROM and the MegaWiFi window.
+//! Mega Drive NOR flash-save boards — CFI x16 parts, FL declarations, T-5740 SPI EEPROM and the `MegaWiFi` window.
 //!
 //! # Used in
 //!
@@ -23,7 +23,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **CFI NOR layouts, T-5740 SPI board, MegaWiFi window, Microwire negative result.**
+//! 1. **CFI NOR layouts, T-5740 SPI board, `MegaWiFi` window, Microwire negative result.**
 //!
 //! Homebrew and late boards put writable NOR flash in the ROM
 //! window instead of a masked ROM, so a write to ROM space on those boards
@@ -47,7 +47,7 @@
 //! research queue. A product code in the `T-5740` family selects an SPI
 //! EEPROM board: writes go through the `/TIME` write path and the device
 //! answers on the `/TIME` read path; the reference device is a 25-series
-//! 512 Kbit-class SPI EEPROM (\[1\]). A MegaWiFi homebrew board pairs the NOR
+//! 512 Kbit-class SPI EEPROM (\[1\]). A `MegaWiFi` homebrew board pairs the NOR
 //! model above with a network register window at `$A130C0–$A130CF`; only
 //! that window is cartridge behaviour here — the network protocol belongs
 //! to the peripheral spec (\[3\]). Confidence: `single-source` each.
@@ -66,16 +66,16 @@
 //!
 //! - [U-0265] — CFI part data for FL declarations.
 //! - [U-0263] — T-5740 SPI wiring and part selection.
-//! - [U-0266] — MegaWiFi window decode, peer interface and NOR descriptor.
+//! - [U-0266] — `MegaWiFi` window decode, peer interface and NOR descriptor.
 //! - [U-0260] — whether any Mega Drive board fits a Microwire 93Cxx part.
 //!
 //! # References
 //!
-//! 1. CFI NOR parts and layouts, T-5740 SPI EEPROM board | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/flash_cfi.c, flash_cfi.h, md_cart.c (CFI and T-5740 selection), eeprom_spi.h | `single-source`
+//! 1. CFI NOR parts and layouts, T-5740 SPI EEPROM board | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/flash_cfi.c, `flash_cfi.h`, `md_cart.c` (CFI and T-5740 selection), `eeprom_spi.h` | `single-source`
 //!
-//! 2. 93C46 Microwire machine and its Master System / Game Gear-only selection | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/eeprom_93c.c, eeprom_93c.h, sms_cart.c | `single-source`
+//! 2. 93C46 Microwire machine and its Master System / Game Gear-only selection | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/eeprom_93c.c, `eeprom_93c.h`, `sms_cart.c` | `single-source`
 //!
-//! 3. MegaWiFi NOR pairing and `$A130C0–$A130CF` window; Realtec word-lane positions cross-check | ref: blastem@1935a96:romdb.c, megawifi.c | `single-source`
+//! 3. `MegaWiFi` NOR pairing and `$A130C0–$A130CF` window; Realtec word-lane positions cross-check | ref: blastem@1935a96:romdb.c, megawifi.c | `single-source`
 //!
 //! 4. SRAM header corrections, fill choices, other flash convention | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/sram.c:48–155 | `single-source`
 //!

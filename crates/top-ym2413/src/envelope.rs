@@ -286,7 +286,7 @@
 //! percussive case is the open disagreement.
 //! [U-0485]. [C11d, D7]
 //!
-//! https://github.com/andete/ym2413/blob/master/results/20151231/envelope.txt
+//! <https://github.com/andete/ym2413/blob/master/results/20151231/envelope.txt>
 //!
 //! Cold key-on at the floor. The operator is in release, the level is at least
 //! 124, and key rises. The field rewrite selects the attack rate and sets

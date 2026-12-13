@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega Drive cartridge mapper register decode — Sega standard SSF (315-5779), EverDrive extended SSF, MegaSD, lock-on/J-Cart, unlicensed and wide-SSF profiles.
+//! Mega Drive cartridge mapper register decode — Sega standard SSF (315-5779), `EverDrive` extended SSF, `MegaSD`, lock-on/J-Cart, unlicensed and wide-SSF profiles.
 //!
 //! # Used in
 //!
@@ -94,17 +94,17 @@
 //!```
 //!
 //! Use selected bank times `$80000` plus the low 19 address bits. The documented
-//! odd-byte control accepts the low byte of an aligned word write in PicoDrive
+//! odd-byte control accepts the low byte of an aligned word write in `PicoDrive`
 //! and Sega's RAM-board example. An even byte alone selects no standard latch.
 //! Sega documents programming, while register readback has no established
 //! retail value. Model reads with no register driver for the write-only profile
 //! and confirm with [U-0160] (\[1\], \[2\], \[3\]). If a bank latch selects beyond populated
 //! ROM, the profile's wired lines and chip selects govern alias or absence.
-//! PicoDrive's rejection of such writes and Genesis Plus GX's image-size mask
+//! `PicoDrive`'s rejection of such writes and Genesis Plus GX's image-size mask
 //! are divergent emulator conventions (\[3\], \[10\], \[15\]).
 //!
 //!
-//! 2. **Extended SSF: Mega EverDrive X-series and PRO.**
+//! 2. **Extended SSF: Mega `EverDrive` X-series and PRO.**
 //!
 //! Both published Krikzz profiles use eight switchable 512 KiB windows, with
 //! word register `$A130F0 + 2 × window` and banks 0–31 in D4–D0. They use
@@ -142,7 +142,7 @@
 //! 256 KiB of bank 31 (`$40000–$7FFFF` within the window) for battery backup.
 //! PRO reference logic maps all of bank 31 to backup RAM. A window selecting
 //! 31 at `$200000` therefore exposes X-series backup beginning at `$240000`,
-//! and PRO backup beginning at `$200000`. The original Mega EverDrive's
+//! and PRO backup beginning at `$200000`. The original Mega `EverDrive`'s
 //! Extended SSF v2 document (OS v10 onward) uses the same register layout but
 //! describes saves as the first 32 KiB of bank 28 copied to SD. Keep that
 //! profile separate from the later bank-31 layouts (\[17\]). Confirm installed capacity, mirroring
@@ -192,7 +192,7 @@
 //! requiring the corresponding board evidence (\[20\]).
 //!
 //!
-//! 3. **PRO Mega CD modes, MegaSD and MD+ transports.**
+//! 3. **PRO Mega CD modes, `MegaSD` and MD+ transports.**
 //!
 //! The PRO can boot its built-in Mega CD from a supplied CD BIOS and disc. For
 //! Mode 1/SMD+CD, a cartridge game runs with a CD peer. A same-basename ROM/CUE
@@ -221,15 +221,15 @@
 //! cart capacity. The public HDL also explicitly acknowledges `$C00022` for
 //! this mapper (\[22\]).
 //!
-//! Terraonion MegaSD is an independent FPGA cartridge and CD device.
+//! Terraonion `MegaSD` is an independent FPGA cartridge and CD device.
 //! Terraonion's official `MEGA SD DEV MANUAL REV.2` (\[25\]) defines the two
 //! explicit header modes below: `SEGA SSF2` (at most 8 MiB) selects the enhanced
 //! SSF2 mapper and `SEGA MEGASD` (at most 4 MiB) selects the ROM-write + Mega-CD
 //! Mode 1 board; neither string selects the Sega standard mapper (D11; \[10\], \[23\],
 //! \[25\]). Full header-detection, address-map, > 4 MiB default, and save analysis
-//! (including comparison against Mega EverDrive PRO/X7) lives in
+//! (including comparison against Mega `EverDrive` PRO/X7) lives in
 //! crates/top-cart/src/board.rs §3.2–§3.3. The table below reconciles
-//! the official manual (\[25\]) against the GPGX MegaSD driver model (\[23\]).
+//! the official manual (\[25\]) against the GPGX `MegaSD` driver model (\[23\]).
 //!
 //!
 //!```text
@@ -237,17 +237,17 @@
 //! ROM write mapper | At `$A130FF`, `$57` (`'W'`) enables writes in the 4 MiB cartridge aperture (no banking mapper; Mega-CD hardware at `$400000`, backup uses 8 KiB CD BRAM). Other values restore ordinary write protection (\[23\], \[25\]).
 //!```
 //!
-//! The MegaSD MD+ overlay uses the same key (`$CD54` word write to `$03F7FA`) and
+//! The `MegaSD` MD+ overlay uses the same key (`$CD54` word write to `$03F7FA`) and
 //! port addresses as the PRO reference below. Official `MegaSD_DEV_Manual.pdf`
 //! Rev. 2 (\[25\]) specifies `$03F7F6 = $4241` (`"BA"`) and `$03F7F8 = $5445`
 //! (`"TE"`), which spell `"BATE"` despite a prose typo in \[25\] saying *"RATE"*,
-//! matching the `"BATE"` ID observed in \[23\] vs `"RATE"` on Mega EverDrive PRO.
+//! matching the `"BATE"` ID observed in \[23\] vs `"RATE"` on Mega `EverDrive` PRO.
 //! \[25\] documents commands `$10–$21`, including Firmware 1.04 file/DMA commands
 //! `$1C–$21` (with `$1D` transferring into physical ROM space `$000000–$7FFFFF`
 //! while 68000 runs from RAM with interrupts disabled); GPGX (\[23\]) implements
 //! `$10–$1B`, reads the overlay key back from `$03F7FA`, returns a constant idle
 //! command value, and leaves `$1C–$21` unsupported. Retail command latencies,
-//! undocumented MegaSD firmware > 8 MiB banking, and full flash-cart coverage
+//! undocumented `MegaSD` firmware > 8 MiB banking, and full flash-cart coverage
 //! remain [U-0167] and
 //! [U-0018] (\[23\], \[24\], \[25\]).
 //!
@@ -303,7 +303,7 @@
 //!
 //! 6. **Pier Solar and Paprium.**
 //!
-//! **Pier Solar.** PicoDrive's released-board compatibility model uses
+//! **Pier Solar.** `PicoDrive`'s released-board compatibility model uses
 //! `$A13001` as a control latch, reset value 1. D1 enables writes to
 //! `$A13003/05/07`, which select 512 KiB ROM banks for `$280000`,
 //! `$300000` and `$380000`. Aligned word writes use the low byte. The low
@@ -323,7 +323,7 @@
 //! programming latency are [U-0168] (\[7\], \[8\]).
 //!
 //! The boot model repeats a 32 KiB slice and opens the ROM after three byte
-//! reads in `$010000–$01FFFF`. The PicoDrive author explicitly identifies
+//! reads in `$010000–$01FFFF`. The `PicoDrive` author explicitly identifies
 //! this as a substitute for a more involved protection sequence. Physical
 //! unlock and reset behavior, the role of D0, and input-decode details remain
 //! [U-0017]
@@ -341,13 +341,13 @@
 //! and replaces the command word with its response. The public model includes
 //! a `$00AA` → `$00FF` handshake, `81/84` overlay enable/disable,
 //! `DB` DMA setup, `DF/E0` save reads/writes and operations for sprite lists,
-//! unpacking, audio and MegaWire. This describes the compatibility hardware
+//! unpacking, audio and `MegaWire`. This describes the compatibility hardware
 //! only. The public sources include startup and protection substitutes.
 //! Retail command timing, fuller opcode semantics, hidden status/watchdog
 //! behavior and hardware revision differences are [U-0169] (\[28\], \[29\]).
 //!
 //!
-//! 7. **Large-ROM mappers: PicoDrive behaviour.**
+//! 7. **Large-ROM mappers: `PicoDrive` behaviour.**
 //!
 //! **Loading and selection**
 //!
@@ -403,7 +403,7 @@
 //! recorded identity is truncated, and save/load replays that truncated identity.
 //! The shift also cannot represent arbitrarily large offsets. This is inconsistent
 //! implementation behavior, not evidence for a 16-bit hardware mapper or a
-//! reliable 32 GiB PicoDrive capacity. No synthetic execution verified this path.
+//! reliable 32 GiB `PicoDrive` capacity. No synthetic execution verified this path.
 //! (\[33\] carthw.c:15–22,27–31,35–79, `single-source`; arithmetic inference.)
 //!
 //! **Initial map, unmapped space and SRAM caveats**
@@ -413,7 +413,7 @@
 //! Consequently `$400000–$9FFFFF` can still expose backing ROM independently
 //! of the seven switchable slots below `$400000`. It does **not** make a
 //! > 32 MiB file linearly addressable on the 24-bit CPU bus. Other device mappings
-//! then occupy their normal ranges. (\[33\] `pico/memory.c:1266-1326`, `single-source`.)
+//!> then occupy their normal ranges. (\[33\] `pico/memory.c:1266-1326`, `single-source`.)
 //!
 //! **Partial final bank: loader padding is observable**
 //!
@@ -449,7 +449,7 @@
 //! (\[33\] `pico/memory.c:199–223,1271–1283`, `single-source`.)
 //! The project contract in §6 adopts acceptance and zero fill, **deliberately
 //! omitting P's injected execution guard and four-byte logical-length rounding**.
-//! It does not claim byte-exact PicoDrive tail compatibility.
+//! It does not claim byte-exact `PicoDrive` tail compatibility.
 //!
 //! \[33\] parses `RA` range/EEPROM declarations and otherwise supplies a default
 //! `$200000–$203FFF` save range. SRAM callbacks overlay ROM reads during initial
@@ -479,10 +479,10 @@
 //! MegaSD Enhanced SSF2 Rev.2 | `SEGA SSF2` at `$100`; four bits, 16 banks = 8 MiB | `$A130F0` byte P D7 and W D5; `$A130F1` slot 0 requires P; odd F3–FD slots 1–6; FF slot 7 plus special-bank D7; F0/F1 may be one word write | FF=`$80`: 16 KiB odd-byte NV-SRAM; FF=`$81`: PCM interface; W required for writes to both | \[41\] pp. 8–9, `official`
 //!```
 //!
-//! MegaSD's separate `SEGA MEGASD` mode is a **4 MiB flat ROM + CD Mode 1**
+//! `MegaSD`'s separate `SEGA MEGASD` mode is a **4 MiB flat ROM + CD Mode 1**
 //! profile; `$A130FF = $57` enables ROM writes and saves use 8 KiB CD backup RAM.
 //! It is not the documented solution for a > 32 MiB image. Later undocumented
-//! MegaSD firmware behavior remains U-0018; Rev.2 cannot establish its capacity.
+//! `MegaSD` firmware behavior remains U-0018; Rev.2 cannot establish its capacity.
 //! (\[41\] p. 8, `official`; crates/top-cart/src/board.rs §3.2, `unknown` for later behavior.)
 //!
 //! **SSF-FS is guest software, not a larger resident hardware decoder**
@@ -492,7 +492,7 @@
 //! with least-recently-used eviction excluding mapped banks. The library detects
 //! its environment, falls back to ordinary SSF-style register switching on
 //! emulators, and falls back to `$A130F1` bit 0 plus the `$200000` save area there.
-//! On EverDrive it uses extended bank-31 backup RAM. \[39\] calls logical file size
+//! On `EverDrive` it uses extended bank-31 backup RAM. \[39\] calls logical file size
 //! virtually unlimited, but explicitly leaves emulator capacity to the emulator.
 //! (\[39\] How it works / Operating modes / Compatibility, `official` library contract.)
 //!
@@ -501,7 +501,7 @@
 //! with no six-bit truncation in the library. It probes writable memory in slot 0
 //! to choose the save method. This gives concrete software evidence for wider
 //! bank values; the API's arithmetic span (65,536 × 512 KiB = 32 GiB) is **not**
-//! a claim that PicoDrive or any physical cart supports that entire span.
+//! a claim that `PicoDrive` or any physical cart supports that entire span.
 //! (\[40\], `single-source`; \[39\] API, `official` for argument type.)
 //!
 //! Therefore P's > 32 MiB behavior resembles the **emulator fallback of SSF-FS**,
@@ -536,7 +536,7 @@
 //! these divergent references. (\[33\]/\[36\] cited above.)
 //!
 //!
-//! 10. **Large-ROM mappers: BlastEm comparison.**
+//! 10. **Large-ROM mappers: `BlastEm` comparison.**
 //!
 //! B's ordinary binary loader starts with a zeroed 512 KiB allocation, doubles
 //! with zeroed allocations as required and retains the actual byte count. There
@@ -574,7 +574,7 @@
 //! - Save declaration `$1B0–$1BB` (`RA`/`FL`, type/lane, start/end), and any
 //!   supplied explicit board manifest or author documentation.
 //! - Locally trace bank-port writes: byte vs word, largest bank, slot 0/\[33\]/W
-//!   use, ROM-write probe, SRAM access and any EverDrive file-I/O activity.
+//!   use, ROM-write probe, SRAM access and any `EverDrive` file-I/O activity.
 //!   Record address/value observations, not game code or memory dumps.
 //!
 //! This checklist is a **project investigation procedure**, using the header
@@ -587,10 +587,10 @@
 //! [U-0018].
 //!
 //!
-//! 12. **SsfWide8 implementation contract (partial-bank amendment).**
+//! 12. **`SsfWide8` implementation contract (partial-bank amendment).**
 //!
 //! This is project compatibility policy, based on `single-source: PicoDrive`
-//! observations in §2. An earlier implementation provided the complete-bank subset; this contract accepts partial final banks. It is not a Mega EverDrive PRO hardware model.
+//! observations in §2. An earlier implementation provided the complete-bank subset; this contract accepts partial final banks. It is not a Mega `EverDrive` PRO hardware model.
 //!
 //! **Extent, reads and bank writes**
 //!
@@ -633,7 +633,7 @@
 //! **Selection and refusal contract**
 //!
 //! Explicit/revision and catalog profiles win. Existing known-board header rules
-//! (`T-5740`, MegaSD) retain priority and their capacity refusals. Otherwise,
+//! (`T-5740`, `MegaSD`) retain priority and their capacity refusals. Otherwise,
 //! **all images over 32 MiB and up to and including 128 MiB auto-select
 //! `SsfWide8`**, whether bank-aligned or partial, including `SEGA SSF`.
 //! Exactly 32 MiB keeps existing selection. No filename or title exception is
@@ -667,9 +667,9 @@
 //! control must not select slot 0 or writable ROM. SRAM enabled/protected
 //! behavior and ROM fallback continue through remaps, preserving save geometry
 //! and byte lanes. Do not duplicate P's callback-replacement behavior. Keep the
-//! separate EverDrive and MegaSD board types for their own hardware semantics.
+//! separate `EverDrive` and `MegaSD` board types for their own hardware semantics.
 //!
-//! On 32X, `SsfWide8` is an emulator-only board with PicoDrive as its reference.
+//! On 32X, `SsfWide8` is an emulator-only board with `PicoDrive` as its reference.
 //! With ADEN=1 and RV=0, 68000 accesses in the native `$200000–$203FFF` window
 //! can still reach the cartridge's declared standard odd-lane parallel SRAM
 //! while bit 0 of `$A130F1` is set. Word accesses strobe SRAM on the low byte.
@@ -677,8 +677,8 @@
 //! protection still apply. The adapter's standard ROM window rules apply
 //! throughout, including when SRAM is disabled, and all other boards follow the standard 32X address decode in
 //! `crates/top-core/src/x32/map.rs`.
-//! Confidence: **single-source (PicoDrive), emulator-only board**.
-//! Ref: PicoDrive@`b6c2681fdb3be60febf61cdb935fb628519ba586`
+//! Confidence: **single-source (`PicoDrive`), emulator-only board**.
+//! Ref: `PicoDrive`@`b6c2681fdb3be60febf61cdb935fb628519ba586`
 //! `pico/memory.c:924–944,971–991,1286–1297` and
 //! `pico/32x/memory.c:2381–2408`, as recorded in the
 //! Road Rash research.
@@ -696,7 +696,7 @@
 //!
 //! Hardware measurement and owner-image runtime acceptance remain outstanding.
 //! Synthetic tests establish this bounded contract, not physical flashcart
-//! behavior or exact PicoDrive compatibility.
+//! behavior or exact `PicoDrive` compatibility.
 //!
 //!
 //! # Known unknowns
@@ -705,7 +705,7 @@
 //! filing other numbers; the cartridge questions start at U-0160).
 //!
 //! - [U-0160] — retail 315-5779 latch, strobes, bank misses and /TIME reads.
-//! - [U-0163] — EverDrive model and firmware map, including the $A130F1 alias.
+//! - [U-0163] — `EverDrive` model and firmware map, including the $A130F1 alias.
 //! - [U-0164] — lock-on residue, J-Cart lanes, Game Genie and Action Replay.
 //! - [U-0165] — Realtec and other unlicensed PCB maps.
 //! - [U-0167] — flash-cart command matrix and CD overlay timing.
@@ -732,7 +732,7 @@
 //!
 //! 7. Pier Solar mapper and protection approximation | ref: PicoDrive@91a378c:pico/carthw/carthw.c:310–498 | `single-source`
 //!
-//! 8. SPI model and phase behavior | ref: PicoDrive@91a378c:pico/carthw/eeprom_spi.c:43–359 | `single-source`
+//! 8. SPI model and phase behavior | ref: `PicoDrive@91a378c:pico/carthw/eeprom_spi.c:43–359` | `single-source`
 //!
 //! 9. Further protection models | ref: PicoDrive@91a378c:pico/carthw/carthw.c:747–1166, `pico/carthw.cfg` board inventory | `single-source`
 //!
@@ -762,11 +762,11 @@
 //!
 //! 22. CD external backup mapper and public top-level project selection | ref: mega-ed-pub@7064f45:fpga/mapper/map_mcd/map_mcd.sv:12–50; ref: mega-ed-pub@7064f45:fpga/mapper/lib_bram/ram_cart.sv:21–80; ref: mega-ed-pub@7064f45:fpga/mapper/map_smd_cd/hub.sv:6–25; ref: mega-ed-pub@7064f45:fpga/mapper/lib_mcd/mcd_core.sv:29–67 | `official` for reference design
 //!
-//! 23. Terraonion MegaSD interface evidence | [Terraonion MegaSD product and DEV manual](https://terraonion.com/en/product/megasd/index.html); ref: Genesis-Plus-GX@2499cd3:core/cart_hw/megasd.c:77–101, 150–343, 479–971; ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:537–575 | `official` for product scope, `single-source` for driver behavior
+//! 23. Terraonion `MegaSD` interface evidence | [Terraonion MegaSD product and DEV manual](https://terraonion.com/en/product/megasd/index.html); ref: Genesis-Plus-GX@2499cd3:core/cart_hw/megasd.c:77–101, 150–343, 479–971; ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:537–575 | `official` for product scope, `single-source` for driver behavior
 //!
 //! 24. PRO MD+ overlay, transport and reset | ref: mega-ed-pub@7064f45:fpga/mapper/lib_base/mdp.sv:161–251 | `official` for reference design
 //!
-//! 25. Terraonion MegaSD DEV manual Rev. 2 | Terraonion, *MEGA SD DEV MANUAL REV.2* (`https://downloads.terraonion.com/public/MegaSD_DEV_Manual.pdf`, 9 pp.; Wayback snapshot `20230314184450`), MD+ commands `$10–$21`, `SEGA MEGASD` Mode 1, `SEGA SSF2` enhanced mapper | `official`
+//! 25. Terraonion `MegaSD` DEV manual Rev. 2 | Terraonion, *MEGA SD DEV MANUAL REV.2* (`https://downloads.terraonion.com/public/MegaSD_DEV_Manual.pdf`, 9 pp.; Wayback snapshot `20230314184450`), MD+ commands `$10–$21`, `SEGA MEGASD` Mode 1, `SEGA SSF2` enhanced mapper | `official`
 //!
 //! 26. Lock-on decode and patch overlay | [Plutiedev, Sonic & Knuckles Lock-on](https://plutiedev.com/lockon); [sanni cartridge reader, MD support](https://github.com/sanni/cartreader/blob/master/Cart_Reader/MD.ino), lock-on path; G2 | `single-source` for full physical forwarding; independent agreement on patch window
 //!
@@ -776,9 +776,9 @@
 //!
 //! 29. Public Paprium model limitations and provenance | [Paprium MiSTer project, history and lineage](https://github.com/thekoalakoa/Paprium_MiSTer/blob/main/README.md); W1 reset/boot substitutions | `single-source`
 //!
-//! 30. CFI NOR parts and layouts, T-5740 SPI EEPROM board | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/flash_cfi.c, flash_cfi.h, md_cart.c (CFI and T-5740 selection), eeprom_spi.h | `single-source`
+//! 30. CFI NOR parts and layouts, T-5740 SPI EEPROM board | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/flash_cfi.c, `flash_cfi.h`, `md_cart.c` (CFI and T-5740 selection), `eeprom_spi.h` | `single-source`
 //!
-//! 31. MegaWiFi NOR pairing and `$A130C0–$A130CF` window; Realtec word-lane positions cross-check | ref: blastem@1935a96:romdb.c, megawifi.c | `single-source`
+//! 31. `MegaWiFi` NOR pairing and `$A130C0–$A130CF` window; Realtec word-lane positions cross-check | ref: blastem@1935a96:romdb.c, megawifi.c | `single-source`
 //!
 //! 32. Linear-board RAM always writable; D1-to-write-enable wiring doubt | ref: ares@1875ec6:ares/md/cartridge/board/linear.cpp, standard.cpp | `single-source`
 //!

@@ -56,7 +56,7 @@
 //!    high byte — order matters and is testable.
 //! 3. `IN A,(n)` is the 16-bit add above. `OUT (n),A`, `LD (nn),A` and
 //!    `LD (BC),A` / `LD (DE),A` replace `WZH` and therefore must not carry
-//!    a low-byte wrap into it. boo_boo's MEMPTR measurements (29 March 2006;
+//!    a low-byte wrap into it. `boo_boo`'s MEMPTR measurements (29 March 2006;
 //!    CPUs exercised by Wlodek, Roman Chunin, Andreas Kaiser, Aleksandr
 //!    Molodtsov and Yuriy Vasin), as collected at
 //!    <https://github.com/redcode/Z80/wiki/MEMPTR>. Confidence:

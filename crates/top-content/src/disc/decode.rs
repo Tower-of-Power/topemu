@@ -46,7 +46,7 @@
 //!
 //! C2 qualifies LAME-tagged CBR/VBR, mono/stereo and MPEG-1/2 in the authored
 //! fixture recipe (`crates/top-content/tests/fixtures/README.md`).
-//! Supported MP3 metadata is leading ID3v2 (v2–v4), an optional ID3v1 footer,
+//! Supported MP3 metadata is leading `ID3v2` (v2–v4), an optional `ID3v1` footer,
 //! and an initial Xing/Info frame with LAME/Lavf/Lavc trim fields. ID3 payloads
 //! are hashed/skipped, never interpreted. VBRI, free-format MP3 and other trailing
 //! metadata are outside this first adapter's qualified subset and are rejected;

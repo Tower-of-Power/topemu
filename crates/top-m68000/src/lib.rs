@@ -26,7 +26,7 @@
 //! | `/VPA` & Interrupt Acknowledge | Arbiter asserts `/VPA` automatically when `/AS = 0` and `FC1 = FC0 = 1` (IACK). All MD interrupts are **autovectored** (vectors 26, 28, 30) and execute a synchronous M6800 E-clock cycle. | Gate Array asserts `/VPA` on IACK; all Sub-CPU interrupts are **autovectored** (vectors 25–30). | `hw-measured` (MD), `consensus` (MCD) |
 //! | `/BERR` | Tied HIGH (inactive) on MD main bus. Accessing unmapped/unacknowledged addresses (e.g. VDP/TMSS lockups) never raises Bus Error; CPU stalls indefinitely waiting for `/DTACK`. | Tied HIGH (no bus-error generator on standard MCD bus). | `hw-measured` (MD), `consensus` (MCD) |
 //! | `FC2–FC0` | Arbiter decodes only `FC1` and `FC0` (for IACK detection); user vs supervisor address spaces are not memory-protected externally. | Internal CPU distinction (SSP/USP, SSW); external spaces not separated by `FC2`. | `hw-measured` |
-//! | `TAS` RMW write-back | **Write-back dropped** on MD1 VA0–VA6, MD2, Genesis 3 VA1, TeraDrive (arbiter/VDP fails to latch write strobe while `/AS` stays continuously low). **Works** on Genesis 3 VA2 (see `U-0012` and §7.1). | **Works normally** (standard indivisible RMW completes read and write-back). | `hw-measured` (MD1/MD2/G3), `consensus` (MCD) |
+//! | `TAS` RMW write-back | **Write-back dropped** on MD1 VA0–VA6, MD2, Genesis 3 VA1, `TeraDrive` (arbiter/VDP fails to latch write strobe while `/AS` stays continuously low). **Works** on Genesis 3 VA2 (see `U-0012` and §7.1). | **Works normally** (standard indivisible RMW completes read and write-back). | `hw-measured` (MD1/MD2/G3), `consensus` (MCD) |
 //! | `/BR`, `/BG`, `/BGACK` | Used by VDP DMA (68K→VRAM/CRAM/VSRAM) and Z80 banked access to 68K bus (see `U-0005`). | Used by Gate Array for PRG-RAM / Word RAM arbitration and DMA (see `U-0021`, `U-0023`). | `hw-measured` |
 //! | `/RESET` (CPU instruction output) | Wired-AND with board `/RESET` line; does not trigger `/HALT`, so CPU itself is not reset. See §7.2 for peripheral effect divergence across board revisions. | Connected to Gate Array peripheral reset logic (`PRES` / CDD / PCM / CDC reset). | `consensus` / see §7.2 |
 //!
@@ -117,7 +117,7 @@
 //!    before trailing idles for multiply, shifts and `ADDQ`); the exact
 //!    clock within the marked operation is `unknown` ([U-0091],
 //!    section 6.3 in `engine.rs`).
-//! 8. **TAS write-back.** `TAS <mem>` is a 10(1/1) + EA_read indivisible RMW
+//! 8. **TAS write-back.** `TAS <mem>` is a 10(1/1) + `EA_read` indivisible RMW
 //!    with `/AS` held low; write-back is dropped on MD1/MD2/G3-VA1 and works
 //!    on G3-VA2 and the Mega CD sub-CPU (`hw-measured`), exposed as the
 //!    composition's RMW write-back flag (section 7.1 in `engine.rs`).
@@ -147,7 +147,7 @@
 //!     there and FX is preferred where they differ.
 //! 16. **UM errata.** Ninth-edition table numbers and corrected figures
 //!     (ANDI.L 16 clocks, ADDQ.W to An 8, DIVU/DIVS maxima 136/156, TAS
-//!     10(1/1)+EA_read, RTR 20(5/0), MOVE to CCR 12(2/0)) are listed in
+//!     `10(1/1)+EA_read`, RTR 20(5/0), MOVE to CCR 12(2/0)) are listed in
 //!     divergence 7 below.
 //!
 //!
@@ -158,7 +158,7 @@
 //! | 1 | MD main 68K runs at `MCLK / 7` (7.670454 MHz NTSC, 7.600489 MHz PAL); MCD Sub-68K runs at `50 MHz / 4` = 12.5 MHz. | Sega Mega Drive & Mega CD Hardware Manuals; `ref: ares@f14ca4059:ares/md/cpu/cpu.cpp:176`; `ref: blastem@930f80483cee:segacd.c:18` | `official` |
 //! | 2 | MD main 68K has `/IPL0` tied HIGH (only levels 2/4/6 exist, no NMI) and `/BERR` tied HIGH (no Bus Error). | `ref: Nuked-MD@594ca2a:md.c:144-148` | `hw-measured` |
 //! | 3 | MD bus arbiter asserts `/VPA` automatically on all IACK cycles (`FC1 = FC0 = 1, /AS = 0`), forcing autovectored interrupts synchronized to the 10-clock `E` clock. | `ref: Nuked-MD@594ca2a:arbiter.c:247-251,md.c:139,169-170`; `ref: fx68k@0602ee4:fx68k.sv:468-504` | `hw-measured` |
-//! | 4 | Synchronous `/VPA` IACK bus cycle takes 9–18 CPU clocks (FX68K / BlastEm measurement) vs 10–19 clocks (MC68000UM Appendix B). | `ref: fx68k@0602ee4:fx68k.sv:468-504,2314-2341`; `ref: blastem@930f80483cee:genesis.c:994-1001`; `MC68000UM Appendix B` | `hw-measured` (9–18) / `official` (10–19) |
+//! | 4 | Synchronous `/VPA` IACK bus cycle takes 9–18 CPU clocks (FX68K / `BlastEm` measurement) vs 10–19 clocks (MC68000UM Appendix B). | `ref: fx68k@0602ee4:fx68k.sv:468-504,2314-2341`; `ref: blastem@930f80483cee:genesis.c:994-1001`; `MC68000UM Appendix B` | `hw-measured` (9–18) / `official` (10–19) |
 //! | 5 | `DIVU` and `DIVS` overflow deterministically sets `V = 1, N = 1, Z = 0, C = 0` (`X` unchanged) and leaves destination register unchanged. | `ref: fx68k@0602ee4:fx68kAlu.sv:315-320`; `ref: mame@460cd42:m68000-sip.cpp`; `ref: Moira@67e7a46:MoiraALU_cpp.h:1161-1212`; `ref: ares@f14ca4059:instructions.cpp:457-460,526-529` | `consensus` |
 //! | 6 | `DIVU` divide-by-zero sets `N = bit31(dividend)`, `Z = (dividend[31:16] == 0)`, `V = 0, C = 0` before stacking `SR`; `DIVS` divide-by-zero sets `N = 0, Z = 1, V = 0, C = 0` before stacking `SR`. | `ref: mame@460cd42:m68000-sip.cpp` `divu_w_ds_dd_ip`, `divs_w_ds_dd_ip`; `ref: Moira@67e7a46:MoiraALU_cpp.h:1282-1330,MoiraExec_cpp.h:4458-4470` | `consensus` |
 //! | 7 | `ABCD` and `SBCD` follow §5.3.3 on 262,144 `(dst, src, X, Z)` tuples. `NBCD` is the same subtraction with destination 0, so 1,024 `(operand, X, Z)` tuples. | Precise `ref: Moira@67e7a46:MoiraALU_cpp.h:310-393`; `ref: fx68k@0602ee4:fx68kAlu.sv:298,457-488`; `ref: ares@f14ca4059:instructions.cpp:903-936,1154-1187`. `flamewing/68k-bcd-verifier` reports an MD1 and Genesis 3 VA2 sweep; that capture was not re-run here. | `consensus` (equations). Hardware sweep is a citation, not a measurement of this revision. |
@@ -178,7 +178,7 @@
 //!
 //! ## 9. Divergences Between References
 //!
-//! **SingleStepTests transaction cross-check (X1b).** In the pinned TAS file,
+//! **`SingleStepTests` transaction cross-check (X1b).** In the pinned TAS file,
 //! 392 register cases match and all 2,108 memory cases represent the 10-clock
 //! lock as a 4-clock read, a 2-clock idle and a 4-clock write. Both transfers
 //! use the same FC, address and byte lane. The instruction totals agree.
@@ -189,7 +189,7 @@
 //! `single-source` (SingleStepTests/m68000@64b2531, MAME lineage).
 //!
 //! 1. **Autovectored `/VPA` IACK cycle length (9–18 vs 10–19 vs fixed 14 clocks)**:
-//!    - **FX68K** (`ref: fx68k@0602ee4:fx68k.sv:468-504,2314-2341`) and **BlastEm** (`ref: blastem@930f80483cee:genesis.c:994-1001`, citing real Genesis measurements) produce **9–18 CPU clocks** for the `/VPA` IACK bus cycle (49–58 total interrupt latency).
+//!    - **FX68K** (`ref: fx68k@0602ee4:fx68k.sv:468-504,2314-2341`) and **`BlastEm`** (`ref: blastem@930f80483cee:genesis.c:994-1001`, citing real Genesis measurements) produce **9–18 CPU clocks** for the `/VPA` IACK bus cycle (49–58 total interrupt latency).
 //!    - **Motorola MC68000UM** Appendix B (Figures B-4/B-5) states **10–19 CPU clocks** (50–59 total).
 //!    - **ares** (`ref: ares@f14ca4059:ares/component/processor/m68000/m68000.cpp:63-66`) approximates IACK as a **fixed 14 clocks** (ignoring E-clock phase entirely).
 //!    - **Spec choice**: Model the actual modulo-10 E-clock counter (`eCntr` 0..9) per FX68K silicon RTL (`9–18` clocks); verify exact phase alignment against a real-MD self-measuring test ROM (see §10 and New Unknowns).
@@ -217,7 +217,7 @@
 //!
 //! 6. **`LINK A7, #d16` pushed value**:
 //!    - **MAME microcode** (`link_as_imm16_ip`) and **Moira** (`execLink`) push the **original** `A7` (before `-4`).
-//!    - **BlastEm** (`ref: blastem@930f80483cee:m68k.cpu:2675-2678`) decrements `a7 -= 4` before writing `aregs.R`, pushing the decremented value (68040 behaviour, wrong for 68000).
+//!    - **`BlastEm`** (`ref: blastem@930f80483cee:m68k.cpu:2675-2678`) decrements `a7 -= 4` before writing `aregs.R`, pushing the decremented value (68040 behaviour, wrong for 68000).
 //!    - **Spec choice**: Push original `A7` (microcode consensus).
 //!
 //! 7. **Motorola MC68000UM ninth-edition table errata.** Body headings of the Rev. 9.1 text, not the contents list, are the table numbers. Several earlier citations in this spec used the wrong number.
@@ -242,7 +242,7 @@
 //! 9. **Address-error clock boundary**:
 //!    - SST / MAME / precise Moira: 54 clocks after the logged `re`/`we`, 8 idle clocks before the first stack write.
 //!    - UM Table 8-14: `50(4/7)`, boundary not defined.
-//!    - **Spec choice**: an implementation that is checked against SingleStepTests must produce 54. The silicon number is unknown.
+//!    - **Spec choice**: an implementation that is checked against `SingleStepTests` must produce 54. The silicon number is unknown.
 //!
 //! 10. **Status-register refill data**:
 //!    - Bus address and function code agree: reads at `P+length` and `P+length+2`.
@@ -276,7 +276,7 @@
 //! | Test Suite | Coverage | Confidence | Gate |
 //! |---|---|---|---|
 //! | **flamewing 68k BCD Verifier** (`https://github.com/flamewing/68k-bcd-verifier`) | Reported sweep of `ABCD`/`SBCD` (262,144 tuples each) and `NBCD` (1,024 tuples: operand, X, Z) on a Model 1 and a Genesis 3 VA2. This revision did not re-run it and does not have the board log. | citation of that project | The headless MD run passed all 525,312 tuples. The ROM expectations are `single-source` pending a published board log. |
-//! | **r57shell 68K Opcode Size Test** (SpritesMind `t=2227`) | Instruction lengths and prefetch advancement across opcode space. | `single-source` | Regression test (verify provenance). |
+//! | **r57shell 68K Opcode Size Test** (`SpritesMind` `t=2227`) | Instruction lengths and prefetch advancement across opcode space. | `single-source` | Regression test (verify provenance). |
 //!
 //! ### 11.3 What `SingleStepTests/m68000` Does NOT Cover (Required Custom Unit Tests & Self-Measuring Test ROMs)
 //!
@@ -350,8 +350,8 @@
 //! 1. Motorola, *MC68000 User's Manual* (MC68000UM), ninth edition body tables and Appendix B; *MC68000 Programmer's Reference Manual* (MC68000PRM). Official for the programming model, pin behaviour and printed timings, with the table errata in divergence 7.
 //! 2. Sega, Mega Drive Hardware Manual and Mega CD Hardware Manual. Official for board clocking and pin strapping in section 1.1.
 //! 3. ijor, [fx68k at 0602ee4](https://github.com/ijor/fx68k/tree/0602ee4627b10f301298f2673d826cdd6baa9327), `fx68k.sv` and `fx68kAlu.sv` (die-derived RTL; `hw-measured`-grade for the rules it alone states, tagged where used).
-//! 4. MAME contributors, [m68000-sip.cpp at 460cd42](https://github.com/mamedev/mame/blob/460cd42/src/devices/cpu/m68000/m68000-sip.cpp) and the [same file at 5ff84d2](https://github.com/mamedev/mame/blob/5ff84d249b5071b7c01b06abd24f66b9c83399fb/src/devices/cpu/m68000/m68000-sip.cpp) (microcoded core; source of the SingleStepTests corpus lineage).
-//! 5. SingleStepTests contributors, [m68000 at 64b2531](https://github.com/SingleStepTests/m68000/tree/64b253116a3de04aaac4346c43680960dc9b67e5) (MAME-generated vectors; consensus with itself, not silicon).
+//! 4. MAME contributors, [m68000-sip.cpp at 460cd42](https://github.com/mamedev/mame/blob/460cd42/src/devices/cpu/m68000/m68000-sip.cpp) and the [same file at 5ff84d2](https://github.com/mamedev/mame/blob/5ff84d249b5071b7c01b06abd24f66b9c83399fb/src/devices/cpu/m68000/m68000-sip.cpp) (microcoded core; source of the `SingleStepTests` corpus lineage).
+//! 5. `SingleStepTests` contributors, [m68000 at 64b2531](https://github.com/SingleStepTests/m68000/tree/64b253116a3de04aaac4346c43680960dc9b67e5) (MAME-generated vectors; consensus with itself, not silicon).
 //! 6. Moira authors, precise-timing Moira at `67e7a46` (`MoiraExec_cpp.h`, `MoiraALU_cpp.h`, `MoiraExceptions_cpp.h`, `MoiraDataflow_cpp.h`); its approximate timing table is not used where it disagrees with precise execution.
 //! 7. ares authors, [ares at 1875ec6ec4](https://github.com/ares-emulator/ares/tree/1875ec6ec4) and the `f14ca4059` revisions cited inline (`ares/component/processor/m68000/`).
 //! 8. Michael Pavone, [BlastEm at 930f80483cee](https://www.retrodev.com/repos/blastem/file/930f80483cee/genesis.c) (`genesis.c`, `segacd.c`, `systems.cfg`), including its hardware-measured `/VPA` cycle span.

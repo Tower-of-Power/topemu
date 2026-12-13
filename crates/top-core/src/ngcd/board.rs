@@ -36,7 +36,7 @@
 //! CDROM-1 and CDROM-2 under front loading. Use the enclosure/mechanism and PCB
 //! marking as separate identifiers. The inventory also lists the later
 //! top-loader NEO-CDM5-1. Its exact ROM/controller pairing remains unqualified
-//! here. \[1], \[3], \[5], \[6], [U-0700] (single-source (NeoGeo Development
+//! here. \[1], \[3], \[5], \[6], [U-0700] (single-source (`NeoGeo` Development
 //! Wiki)).
 //!
 //! Geolith supplies the default compatibility behavior. Comparisons are against
@@ -49,8 +49,8 @@
 //! unconditional in this revision and is excluded as a compatibility
 //! workaround. Geolith's source names Double Dragon as the title that crashes
 //! without it, so that crash is the expected regression of this contract
-//! ([U-0708]). NeoCD's CDZ recognition and some modified-ROM checksum patches
-//! can apply independently of its speed option. FBNeo carries its own BIOS, DMA
+//! ([U-0708]). `NeoCD`'s CDZ recognition and some modified-ROM checksum patches
+//! can apply independently of its speed option. `FBNeo` carries its own BIOS, DMA
 //! and loading changes. \[10], \[11], \[12], \[13], \[14] (single-source per
 //! implementation).
 //!
@@ -80,7 +80,7 @@
 //! $F00000–$FFFFFF  Decode CD register slots by low nine bits in Geolith, including aliases below $FF0000 and above $FF01FF. Undecoded byte slots read zero and ignore writes. Word registers have explicit handlers, with other words split high byte then low byte.                                                                                              [29], [16], [19], [17], [U-0701] (single-source (Geolith) for full alias range)
 //! ```
 //!
-//! NeoCD's source notes bus faults above palette/card and across several high
+//! `NeoCD`'s source notes bus faults above palette/card and across several high
 //! ranges, and decodes I/O with broader mirrors. MAME shares the palette mirror
 //! extent but limits CD registers to $FF0000–$FF01FF, defines some unmapped
 //! reads using the current instruction fetch and inherits base-system aliases.
@@ -160,7 +160,7 @@
 //! The board uses 7 MiB of program, sprite and PCM DRAM, plus separate 128 KiB
 //! fix PSRAM and 64 KiB sound program RAM. The physical arrangement of the DRAM
 //! packages varies by board. \[38], \[18], \[17], \[19] (consensus for
-//! capacities, single-source (NeoGeo Development Wiki) for physical
+//! capacities, single-source (`NeoGeo` Development Wiki) for physical
 //! organization).
 //!
 //! Let `o` be the byte offset from $E00000. Request and release writes are
@@ -180,21 +180,21 @@
 //! ```
 //!
 //! For the 8-bit targets, an even byte reads $FF and an aligned word reads
-//! $FFxx. An even byte write is ignored and a word write contributes its low
+//! $`FFxx`. An even byte write is ignored and a word write contributes its low
 //! byte. An unrequested or unselected area reads $FF/$FFFF and ignores writes.
 //! For sprites, aligned words use big-endian lane order. Raw sprite bytes are
 //! handed to the LSPC companion at the logical upload address. \[26], \[27],
-//! the evidence index below (consensus for Geolith and NeoCD, with the MAME
+//! the evidence index below (consensus for Geolith and `NeoCD`, with the MAME
 //! divergences below).
 //!
-//! Geolith and NeoCD apply the request condition to CPU accesses. Geolith holds
+//! Geolith and `NeoCD` apply the request condition to CPU accesses. Geolith holds
 //! Z80 execution immediately at the request strobe, and lets its own DMA access
-//! the selected target without the CPU request gate. NeoCD's DMA goes through
+//! the selected target without the CPU request gate. `NeoCD`'s DMA goes through
 //! the mapped RAM handlers and observes that gate. MAME bypasses its global
 //! upload write-enable check, accepts both byte strobes on several 8-bit upload
 //! areas, bounds Z80 uploads to the first $20000 and can redirect a
 //! Z80-selected write to PCM when the Z80 owns its bus. It transforms sprite
-//! bytes for its rendering storage. NeoCD's author also reports that requesting
+//! bytes for its rendering storage. `NeoCD`'s author also reports that requesting
 //! sprite ownership blanks sprites on a real machine and that a released
 //! aperture can show unstable bits. In Geolith the sprite and fix bus requests
 //! do not change the separate video-disable latches. Keep the Geolith ownership
@@ -226,7 +226,7 @@
 //!
 //! Geolith's 59.599484 is its AES frame-rate constant, reused for every non-MVS
 //! system, so it is not CD-board evidence; the only CD-specific evidence is
-//! NeoCD's 24.168 MHz constant and its author's stopwatch reading below. The
+//! `NeoCD`'s 24.168 MHz constant and its author's stopwatch reading below. The
 //! proposed contract therefore departs from the rate Geolith implies (about 7
 //! ppm). Geolith reports exactly the host decimal 59.599484 for every CD
 //! profile, with the same 405,504 master ticks per field. Reading that decimal
@@ -235,15 +235,15 @@
 //! 8055943/135168, and is 0.000421303… Hz below the proposed CD field rate.
 //! Geolith's separate decoder timer constants are calculated using 24,000,000
 //! and expressed in integer master ticks. They do not establish the crystal
-//! frequency. NeoCD supplies an explicit 24,168,000 Hz timebase, and reports
-//! about 59.5983 VBlank IRQs/s in a stopwatch observation without identifying
-//! the board revision. FBNeo uses 15,625 lines/s and 264 lines with the 24 MHz
+//! frequency. `NeoCD` supplies an explicit 24,168,000 Hz timebase, and reports
+//! about 59.5983 `VBlank` IRQs/s in a stopwatch observation without identifying
+//! the board revision. `FBNeo` uses 15,625 lines/s and 264 lines with the 24 MHz
 //! family CPU constants. \[41], \[45], \[42], \[46], \[43], \[47], \[48]
 //! (single-source per reported timing). The wiki also lists 59.52 Hz with a
 //! question mark for CD and no named-board source. \[49] (unknown).
 //!
 //! **Demo policy.** Prefer the Geolith CD cadence family. Use the explicit
-//! NeoCD 24,168,000 Hz nominal for all four profiles pending per-board
+//! `NeoCD` 24,168,000 Hz nominal for all four profiles pending per-board
 //! measurement. Keep all ratios integer and derive raster, emulated chip time
 //! and frontend pacing from that one clock. Drive/decoder event periods come
 //! from the CD companion and require their own exact conversion. A region-only
@@ -268,7 +268,7 @@
 //!    $FF016F. Preserve card and ordinary RAM arrays as in Geolith's warm
 //!    reset. Reset both the request latch and its corresponding Z80 hold on the
 //!    next boot. Geolith distinguishes board initialization from its reset path
-//!    and leaves some local state out of its reset routines. NeoCD clears
+//!    and leaves some local state out of its reset routines. `NeoCD` clears
 //!    volatile RAM on its reset. A Geolith hard-reset flag also asserts level
 //!    3, which uses the timer vector in CD mode. Leave this extra event out of
 //!    the baseline pending board evidence. \[18], \[51], \[50], \[17], [U-0706]
@@ -278,8 +278,8 @@
 //! - **Watchdog.** With $FF016F zero written, count from that strobe. A kick at
 //!    $300001 or a word write at $300000 clears elapsed ticks. At 3,244,030
 //!    master ticks since enable or kick, use the warm reset path. A nonzero
-//!    enable-register write stops counting. NeoCD models approximately
-//!    0.13516792 seconds on its clock. FBNeo's timeout is cart-only. \[41],
+//!    enable-register write stops counting. `NeoCD` models approximately
+//!    0.13516792 seconds on its clock. `FBNeo`'s timeout is cart-only. \[41],
 //!    \[29], \[16], \[18], \[42], \[35], \[47], \[52], [U-0706] (single-source
 //!    (Geolith) for threshold and reset path).
 //!
@@ -294,7 +294,7 @@
 //! Z80 program space $0000–$FFFF is one 64 KiB, byte-wide read/write RAM. The
 //! 68000 can upload to every byte through §5.1. Port reads $08–$0B have no
 //! effect on the CD memory map. The wiki suggests a possible write-protect
-//! split at $F800 on real hardware. Geolith, NeoCD and MAME allow writing all
+//! split at $F800 on real hardware. Geolith, `NeoCD` and MAME allow writing all
 //! 64 KiB. \[39], \[53], \[54], \[55], [U-0707] (consensus for emulator RAM
 //! behavior).
 //!
@@ -321,7 +321,7 @@
 //! \[39], \[53], \[54], \[55] (consensus for the two mailboxes and YM2610,
 //! single-source (Geolith) for aliases $09–$0B/$C0 and the NMI pulse ordering).
 //!
-//! NeoCD delays posting by one master tick, uses only port $08 for NMI enable
+//! `NeoCD` delays posting by one master tick, uses only port $08 for NMI enable
 //! and returns the result in the upper lane of a 68000 word read. MAME connects
 //! the command latch's pending output to its NMI path and also uses the $08/$18
 //! pair. Use the Geolith pulse at the command strobe, and make any scheduler
@@ -339,7 +339,7 @@
 //! is reported as the later compatible part. This documents the observable
 //! transfers covered by the references. Its arbitrary instruction encoding and
 //! wire timings remain [U-0708] and [U-0709]. \[40] pp. 1, 5–6 and 8 (official
-//! for LC8953 features), \[5], \[7] (single-source (NeoGeo Development Wiki)
+//! for LC8953 features), \[5], \[7] (single-source (`NeoGeo` Development Wiki)
 //! for board application and LC98000).
 //! ## 6. Firmware startup and disc handoff
 //!
@@ -347,12 +347,12 @@
 //! owns its tests, logo, player, media recognition and transfer setup. System
 //! ROM contains the local startup graphics, sound data and Z80 program, so each
 //! boot must support memory upload before the decoder delivers any disc data.
-//! \[3], \[58], \[30] pp. 8–9, 15, \[18] (single-source (NeoGeo Development
+//! \[3], \[58], \[30] pp. 8–9, 15, \[18] (single-source (`NeoGeo` Development
 //! Wiki) for contents and initial stages, official for player UI).
 //! ### 6.1 Board responses during startup
 //!
 //! - A setup-time read of $FF0004 returns the last word written, even before a
-//!    VBlank. Boot may write small values like $0001 during IRQ setup. The
+//!    `VBlank`. Boot may write small values like $0001 during IRQ setup. The
 //!    known enable pair remains $0030. Legacy setup slots at
 //!    $FF0006/$FF0008/$FF000A accept writes independently of the decoded mask
 //!    registers. $FF0017 and $FF0167 read zero in Geolith. \[29], \[35], \[34],
@@ -362,7 +362,7 @@
 //!    (Japan/US/Europe) on front/early top/late top, or $CF00/$CE00/$CD00 on
 //!    CDZ. Low byte is zero. Its hardcoded mechanism bit 13 is zero for all
 //!    profiles. The wiki identifies bit 13 as the front mechanism indicator and
-//!    indicates reversed lid polarity on CDZ. NeoCD models reversed polarity
+//!    indicates reversed lid polarity on CDZ. `NeoCD` models reversed polarity
 //!    too, with different fixed bits. MAME reads $EFFF or $EEFF on its Japan/US
 //!    CDZ variants and does not sample a lid. \[29], \[35], \[36], \[59],
 //!    \[34], [U-0711] (single-source per implementation).
@@ -493,10 +493,10 @@
 //! Each console has one 8 KiB internal backed SRAM for all games. The canonical
 //! 68000 aperture is $800000–$803FFF. Address $800001 is the first card byte,
 //! $803FFF the last. Odd byte reads return data, even byte reads return $FF,
-//! and an aligned word reads $FFxx. Word writes store the low byte. Geolith
+//! and an aligned word reads $`FFxx`. Word writes store the low byte. Geolith
 //! also aliases even byte writes to the same index and repeats the aperture
-//! through $BFFFFF. NeoCD and MAME ignore even byte writes. NeoCD mirrors
-//! within $800000–$8FFFFF and MAME maps only the canonical window. FBNeo
+//! through $BFFFFF. `NeoCD` and MAME ignore even byte writes. `NeoCD` mirrors
+//! within $800000–$8FFFFF and MAME maps only the canonical window. `FBNeo`
 //! accepts odd bytes in a $4000-byte subrange of each $20000-byte interval.
 //! Keep Geolith's writes/mirrors pending confirmation. The board card is
 //! independent from the $D00000 region and from cartridge card switches. \[16],
@@ -532,7 +532,7 @@
 //!    \[11].
 //!
 //! - Use t−1/t/t+1 traces around decoder completion, simultaneous CD IRQs,
-//!    VBlank enable after a masked edge, and sound NMI vs. Z80 latch access.
+//!    `VBlank` enable after a masked edge, and sound NMI vs. Z80 latch access.
 //!    Assert the selected vector, remaining pending bits and decoder flags
 //!    independently. \[51], \[45], \[67], \[39].
 //!

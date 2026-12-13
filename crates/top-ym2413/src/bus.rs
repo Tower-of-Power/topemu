@@ -108,7 +108,7 @@
 //! frame removes the skew, and it does not claim that channels 4–9 always
 //! absorb it. \[C3b]
 //!
-//! https://www.msx.org/forum/development/msx-development/limitations-msx-music?page=4#comment-371860
+//! <https://www.msx.org/forum/development/msx-development/limitations-msx-music?page=4#comment-371860>
 //!
 //! Electrical limits from the application manual. Figures in the manual are
 //! scans and were not re-measured off the page images. \[C5]

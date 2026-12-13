@@ -45,14 +45,14 @@
 //! CDZ                        LC89513 ([7], single-source (NeoGeoDev))  150 sectors/s        75 sectors/s
 //! ```
 //!
-//! The nominal rates agree in Geolith and NeoCD LLE. MAME uses 75 Hz for all
-//! board rows and FBNeo runs its CDZ scheduler at a higher compatibility rate
+//! The nominal rates agree in Geolith and `NeoCD` LLE. MAME uses 75 Hz for all
+//! board rows and `FBNeo` runs its CDZ scheduler at a higher compatibility rate
 //! (§3). Use the rates above as **single-source (Geolith)** where the reference
 //! implementations diverge. CDZ-capable silicon and a nominal console rate are
 //! separate evidence. **Project policy (D3/D4).** Firmware and region are
 //! separate from the board profile. Choose data cadence by board, including
 //! when a Universe BIOS is accepted for that board. Geolith treats its Universe
-//! BIOS system type as CDZ for timing, and NeoCD takes the rate from BIOS
+//! BIOS system type as CDZ for timing, and `NeoCD` takes the rate from BIOS
 //! family. Evidence: `ref: geolith@b165a0d:src/geo_cd.c:231-234,1759-1776`,
 //! `ref: neocd_libretro@b1e04c7:src/timergroup.cpp:165-185`, `ref:
 //! neocd_libretro@b1e04c7:src/neogeocd.h:106-109` and \[7].
@@ -83,11 +83,11 @@
 //! firmware turnaround time between the two packet halves. Use \[8] and \[9] as
 //! **hw-measured** for the observed top-loader edge order and approximate idle
 //! rate. Pin inventory and front/top wiring differences are **single-source
-//! (NeoGeoDev)**. Physical inter-edge delays, watchdog timeouts and CDZ edge
+//! (`NeoGeoDev`)**. Physical inter-edge delays, watchdog timeouts and CDZ edge
 //! phases are [U-0715].
 //!
 //! **Project contract for the BIOS-facing exchange** (single-source (Geolith)
-//! for the access rules, with NeoCD agreement):
+//! for the access rules, with `NeoCD` agreement):
 //!
 //! - A response read returns the selected low nibble plus CDCK in bit 4. A
 //!    command-data write changes the selected command nibble. Repeated reads
@@ -101,8 +101,8 @@
 //!    latch restores both pointers and high CDCK. the NGCD board module
 //!    (`crates/top-core/src/ngcd/board.rs`) owns access widths and masks.
 //!
-//! - MAME and FBNeo use one shared word counter on the rising clock edge and
-//!    qualify processing by send direction. Geolith and NeoCD use separate
+//! - MAME and `FBNeo` use one shared word counter on the rising clock edge and
+//!    qualify processing by send direction. Geolith and `NeoCD` use separate
 //!    command and response pointers. Model the latter for partial exchanges.
 //!    `ref: geolith@b165a0d:src/geo_cd.c:318-355,999-1006,1149-1178,1186-1194`,
 //!    `ref: neocd_libretro@b1e04c7:src/lc8951.cpp:267-309`, `ref:
@@ -113,7 +113,7 @@
 //! of the low four bits of the sum of nibbles 0–8 plus 5. All-zero status
 //! request ends in `$A`. This checksum and the packet size are **consensus**.
 //! On a bad command checksum retain transport state, return the current status
-//! with zero payload and rebuild the checksum (**consensus** (Geolith, NeoCD)).
+//! with zero payload and rebuild the checksum (**consensus** (Geolith, `NeoCD`)).
 //! The wiki's status `$6` for communication error is a hardware lead, [U-0715].
 //! `ref: geolith@b165a0d:src/geo_cd.c:318-355`, `ref:
 //! neocd_libretro@b1e04c7:src/lc8951.cpp:267-337`, `ref:
@@ -153,10 +153,10 @@
 //! Stop and pause divergences: `ref:
 //! mame@7713cf7:src/mame/shared/megacdcd.cpp:304-319,529-562,599-613`, `ref:
 //! fbneo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:2731-2751,2879-2960`. Geolith
-//! requires a selected stream for Resume. NeoCD restarts at the retained
+//! requires a selected stream for Resume. `NeoCD` restarts at the retained
 //! position even after Stop. The stock CDZ BIOS sends repeated `$70` commands
 //! when the user selects Play after recognition has stopped the drive. Front
-//! and Top send `$B0` to start a track. The CDZ audio-only case follows NeoCD
+//! and Top send `$B0` to start a track. The CDZ audio-only case follows `NeoCD`
 //! for that sequence. `ref: geolith@b165a0d:src/geo_cd.c:551-587`, `ref:
 //! neocd_libretro@b1e04c7:src/cdromcontroller.cpp:249-289`, prior discussion
 //! BIOS trace review, [U-0717].
@@ -166,7 +166,7 @@
 //! (**single-source (Geolith)**). The wiki also reports `$5` tray open, `$6`
 //! checksum error, `$7` command error, `$8` function error, `$9` reading TOC,
 //! `$A` sled moving, `$B` focus failure/no disc, `$C` end/edge, `$E` moving
-//! tray and `$F` test, **single-source (NeoGeoDev)**. Treat additional states
+//! tray and `$F` test, **single-source (`NeoGeoDev`)**. Treat additional states
 //! as provisional outside the demo. \[8], `ref:
 //! geolith@b165a0d:src/geo_cd.c:114-120,344-637`, [U-0716].
 //! ### 1.3 TOC and position reports
@@ -225,8 +225,8 @@
 //! Play retry after disabling the decoder. Keep the mute across Play retries
 //! and Pause/Resume until Stop, Seek or Move to track. A new Play after Stop or
 //! Seek without a data request, a Move to track, or a CDZ Resume after Stop
-//! selects normal playback. FBNeo adds CD-DA only when the decoder is in audio
-//! mode (single-source (FBNeo), `ref:
+//! selects normal playback. `FBNeo` adds CD-DA only when the decoder is in audio
+//! mode (single-source (`FBNeo`), `ref:
 //! FBNeo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:5283-5286`, OPNB §6.2 of the
 //! OPNB module (`crates/top-opnb/src/lib.rs`)). The project applies that rule to audio-only
 //! recognition. The physical mute, the phase of inserted sync and whether to
@@ -256,12 +256,12 @@
 //! ```
 //!
 //! Data and audio cadence are the baseline in §0. Active communication coupling
-//! and phase are **single-source (Geolith)** across all references. NeoCD's
+//! and phase are **single-source (Geolith)** across all references. `NeoCD`'s
 //! idle constant is 64.64 Hz, also with a single timer. The top-loader logic
 //! trace supports roughly 64 Hz for the exchange it shows. MAME's shared timer
 //! uses 75 Hz for communication and reading and dispatches communication first.
-//! FBNeo calls decoder work and then runs four 68000 cycles before
-//! communication when both masks allow it. The pinned FBNeo source defines its
+//! `FBNeo` calls decoder work and then runs four 68000 cycles before
+//! communication when both masks allow it. The pinned `FBNeo` source defines its
 //! 225 Hz CDZ scheduler branch. These are models, with physical cross-phase and
 //! lid/idle transitions tracked in [U-0715] and [U-0722]. `ref:
 //! geolith@b165a0d:src/geo_cd.c:231-234,1759-1815`, `ref:
@@ -274,7 +274,7 @@
 //! Geolith's divider constants are 375,000/320,000/160,000 ticks on its 24 MHz
 //! basis. Its accumulator carries elapsed ticks across command or rate changes,
 //! drains due ticks, publishes a data block before advancing head LBA, then
-//! offers the communication IRQ. NeoCD arms the next callback at its current
+//! offers the communication IRQ. `NeoCD` arms the next callback at its current
 //! period and samples IRQ state before publishing. **Project policy.** Use an
 //! integer/rational time conversion from the selected board's time domain, with
 //! the nominal rates above, carry elapsed phase across mode changes for the
@@ -330,7 +330,7 @@
 //! **Project policy.** Offer native speed only at first. `1× native` means 75/s
 //! for front/top and 150/s for CDZ. No source establishes an above-native
 //! lossless ceiling for a specific unpatched BIOS on a timed DMA
-//! implementation. In particular MAME's working 75 Hz CDZ path and FBNeo's 225
+//! implementation. In particular MAME's working 75 Hz CDZ path and `FBNeo`'s 225
 //! Hz compatibility scheduler cannot establish either an upper or lower
 //! lossless bound for all BIOSes. The owner's FMV run consumed about 9,020
 //! sectors near frame 1,800 in MAME's CDZ machine at an intended 75 sectors/s.
@@ -426,7 +426,7 @@
 //! or more CD-DA tracks, or an audio-only layout. Maintain a conventional
 //! absolute 150-frame program origin and distinguish LBA from importer absolute
 //! frames. Keep host decompression latency outside emulated time. \[16]
-//! (**single-source (NeoGeoDev)** for supported game-disc layout), \[10]
+//! (**single-source (`NeoGeoDev`)** for supported game-disc layout), \[10]
 //! (**official** for frame/address conventions), the disc media spec
 //! (`crates/top-content/src/disc/stream.rs`) for current project transport.
 //!

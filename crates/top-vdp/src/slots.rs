@@ -31,7 +31,7 @@
 //! H32: H ssss A s aa B s bb  ((A ~ aa B S bb) × 3   A r aa B S bb) × 4   ~ ~   s × 13   ~   s × 13   ~
 //! ```
 //!
-//! The H32 string is Kabuto's. The die model and BlastEm put the external slot inside the H32 sprite burst one slot later: `~ ~ s × 14 ~ s × 12 ~`. The H32 table below follows the die model and BlastEm (E14 at slot 157) since the implementation round of 2026-11-30 (reference 169). Kabuto's slot 156 is noted on that row. See H32 X column and U-0301.
+//! The H32 string is Kabuto's. The die model and `BlastEm` put the external slot inside the H32 sprite burst one slot later: `~ ~ s × 14 ~ s × 12 ~`. The H32 table below follows the die model and `BlastEm` (E14 at slot 157) since the implementation round of 2026-11-30 (reference 169). Kabuto's slot 156 is noted on that row. See H32 X column and U-0301.
 //!
 //! Active-line counts: H40 is 210 slots, 18 external, 5 refresh, 40 sprite-pattern, 20 sprite-mapping. H32 is 171 slots, 16 external, 4 refresh, 32 sprite-pattern, 16 sprite-mapping. The sprite-pattern counts are the per-line pixel budgets (40×8 = 320, 32×8 = 256). Inactive-line counts are in the paragraphs after each table. They are not these numbers.
 //!
@@ -80,10 +80,10 @@
 //! | 11 | 126 | `0x0E5` | 205 | Active. |
 //! | 12 | 141 | `0x103` | 235 | Active. First of the two end-of-tiles slots. |
 //! | 13 | 142 | `0x105` | 237 | Active. |
-//! | 14 | 157 (die, BlastEm, current table) / 156 (Kabuto) | `0x123` / `0x121` | 267 / 265 | Right border. Visible either way. |
+//! | 14 | 157 (die, `BlastEm`, current table) / 156 (Kabuto) | `0x123` / `0x121` | 267 / 265 | Right border. Visible either way. |
 //! | 15 | 170 | `0x1E7` | — | Blanking. Invisible. |
 //!
-//! Confidence: `hw-measured` by die analysis (Nuked-MD sim, VRAM-bus trace for the slot positions and DAC output for X). BlastEm's H32 line has its mid-burst external slot at its `hslot` 145, which is internal H `0x122`–`0x123`, so BlastEm agrees with the die on E14 (`consensus` of the die model and BlastEm against Kabuto's string). E0 to E13 and E15 also follow from Kabuto's string plus the H40 anchor rule, so only E14 depends on which string is right. A console capture of H32 CRAM dots settles it (U-0301).
+//! Confidence: `hw-measured` by die analysis (Nuked-MD sim, VRAM-bus trace for the slot positions and DAC output for X). `BlastEm`'s H32 line has its mid-burst external slot at its `hslot` 145, which is internal H `0x122`–`0x123`, so `BlastEm` agrees with the die on E14 (`consensus` of the die model and `BlastEm` against Kabuto's string). E0 to E13 and E15 also follow from Kabuto's string plus the H40 anchor rule, so only E14 depends on which string is right. A console capture of H32 CRAM dots settles it (U-0301).
 //!
 //! **Which lines use which column.** Four rows:
 //!
@@ -105,7 +105,7 @@
 //!
 //! Confidence: `hw-measured` by die analysis. Our simulation of Nuked-MD, NTSC V28, display enabled, H40 and H32, traced RAS/CAS/OE/WE on the VRAM bus with the internal H and V counters, and classified every access by address. The four fetches agree with Kabuto's `hw-measured` count. Other line counts (V30, PAL) use the same V-counter comparison and are expected to switch the same way. Only NTSC V28 was simulated.
 //!
-//! The third column is the inactive pattern, not "display disabled" alone. Exodus selects it when the display is off or the row is outside the active scan, and its comment records one extra refresh on non-active lines. ares replaces exactly one sprite-pattern fetch (the fetch it numbers 38 in H40 and 30 in H32, which is slot 6 of these tables) with a refresh when its display-enable latch is clear, and that latch is clear for the whole of vblank as well as when the register bit is off. BlastEm's inactive line runs an external operation on every slot that is not a refresh, and its H40 refresh list has six indices (26, 59, 90, 122, 154, 250 in its own numbering). The sixth is this inactive slot, not a sixth refresh on the active line. Its H32 inactive list is commented as a guess. Genesis Plus GX's blank DMA rate is 204 external slots (H40) or 166 (H32), then one source slot removed per refresh, and the refresh counts it subtracts are 6 and 5, giving 198 and 161 source words on a fast destination. The blank test is "status bit 3 set, or register `$01` bit 6 clear", so vertical blank and display-off share that rate.
+//! The third column is the inactive pattern, not "display disabled" alone. Exodus selects it when the display is off or the row is outside the active scan, and its comment records one extra refresh on non-active lines. ares replaces exactly one sprite-pattern fetch (the fetch it numbers 38 in H40 and 30 in H32, which is slot 6 of these tables) with a refresh when its display-enable latch is clear, and that latch is clear for the whole of vblank as well as when the register bit is off. `BlastEm`'s inactive line runs an external operation on every slot that is not a refresh, and its H40 refresh list has six indices (26, 59, 90, 122, 154, 250 in its own numbering). The sixth is this inactive slot, not a sixth refresh on the active line. Its H32 inactive list is commented as a guess. Genesis Plus GX's blank DMA rate is 204 external slots (H40) or 166 (H32), then one source slot removed per refresh, and the refresh counts it subtracts are 6 and 5, giving 198 and 161 source words on a fast destination. The blank test is "status bit 3 set, or register `$01` bit 6 clear", so vertical blank and display-off share that rate.
 //!
 //! **The sixth refresh, die-model result (2026-11-30).** In the simulated die model, a deep-blank line and a display-disabled active line both have six refreshes in H40 (internal H `0x1F5`, which is slot 6, then `0x035`, `0x075`, `0x0B5`, `0x0F5`, `0x135`) and 204 external slots, and five refreshes and 166 external slots in H32. That makes the sixth refresh `hw-measured` by die analysis. What the die-model trace does not show is the 68000-side DMA source block after each refresh, so 198 versus Kabuto's 200 source words is still open (U-0114). The paragraph that follows is the earlier reasoning, kept for the DMA count.
 //!
@@ -491,7 +491,7 @@
 //! | 154 | `s` | `~` | Sprite pattern. Phase 3. One 32-bit read: one 8-pixel row of one sprite tile. |
 //! | 155 | `s` | `~` | Sprite pattern. Phase 3. One 32-bit read: one 8-pixel row of one sprite tile. |
 //! | 156 | `s` | `~` | Sprite pattern, phase 3. Kabuto places E14 here. |
-//! | 157 | `~` | `~` | External slot E14, internal H `0x123`, X = 267 (die model and BlastEm; U-0301). |
+//! | 157 | `~` | `~` | External slot E14, internal H `0x123`, X = 267 (die model and `BlastEm`; U-0301). |
 //! | 158 | `s` | `~` | Sprite pattern. Phase 3. One 32-bit read: one 8-pixel row of one sprite tile. |
 //! | 159 | `s` | `~` | Sprite pattern. Phase 3. One 32-bit read: one 8-pixel row of one sprite tile. |
 //! | 160 | `s` | `~` | Sprite pattern. Phase 3. One 32-bit read: one 8-pixel row of one sprite tile. |
@@ -506,7 +506,7 @@
 //! | 169 | `s` | `~` | Sprite pattern. Phase 3. One 32-bit read: one 8-pixel row of one sprite tile. |
 //! | 170 | `~` | `~` | External slot E15. External slot. FIFO pop, or a CPU data-port access. A DMA source read is not special to this slot; see DMA. |
 //!
-//! Active line: external slots 16, refresh slots 4, sprite pattern slots (`s`) 32, sprite mapping slots (`S`) 16. Inactive line: external slots 166, refresh slots 5 (the four active refreshes plus slot 6), DMA source slots 161. Same confidence note as the H40 inactive count. BlastEm's H32 refresh list is commented as a guess; the 161 still matches Genesis Plus GX's blank rate.
+//! Active line: external slots 16, refresh slots 4, sprite pattern slots (`s`) 32, sprite mapping slots (`S`) 16. Inactive line: external slots 166, refresh slots 5 (the four active refreshes plus slot 6), DMA source slots 161. Same confidence note as the H40 inactive count. `BlastEm`'s H32 refresh list is commented as a guess; the 161 still matches Genesis Plus GX's blank rate.
 //!
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]

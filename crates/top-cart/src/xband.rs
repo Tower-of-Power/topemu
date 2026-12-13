@@ -38,7 +38,7 @@
 //! describes the separate modem and custom logic (`official`). The revival
 //! service documents use of battery-backed state on working modems
 //! (`single-source` \[4]). Neither supplies Genesis idle register values.
-//! BlastEm's 0.5.0 release notes report an offline XBAND menu
+//! `BlastEm`'s 0.5.0 release notes report an offline XBAND menu
 //! (`single-source` for that release \[5]); the notes do not identify the
 //! image by hash. The port-2 keyboard is in `crates/top-io/src/xband.rs`;
 //! host pair reading and the built-in game-key fingerprint are in
@@ -467,7 +467,7 @@
 //!     GameID.c). The scan read the first 512 bytes of each of 53 images,
 //!     including every region and revision found for Mortal Kombat I–III,
 //!     Ultimate MK3, both NBA Jam editions, NBA Live 95/96, Madden 95/96,
-//!     NHL 94–96, Super Street Fighter II, WeaponLord, Primal Rage, FIFA
+//!     NHL 94–96, Super Street Fighter II, `WeaponLord`, Primal Rage, FIFA
 //!     95/96, Kawasaki Superbike Challenge, Road Rash 3 and Doom Troopers,
 //!     including betas, Sega Channel demos, rereleases, Elitserien 95/96 and
 //!     NBA Pro Basketball '94. For 52 headers the full fingerprint was
@@ -625,7 +625,7 @@
 //!    (`single-source`).
 //! 4. XBAND revival service documentation, [xband.retrocomputing.network](https://xband.retrocomputing.network/)
 //!    (`single-source` for battery-backed state and supported titles).
-//! 5. BlastEm 0.5.0 release notes (single-source for that release):
+//! 5. `BlastEm` 0.5.0 release notes (single-source for that release):
 //!    [changes](https://www.retrodev.com/blastem/changes.html).
 //! 6. Catapult archived Genesis vendor source (`official (vendor source)`),
 //!    in `catapult.tar.gz`: `Box/OS/OSCore/harddefines.h`,

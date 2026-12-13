@@ -27,7 +27,7 @@
 //! I/O stays `$A12000`, and Main reset vectors still come from the
 //! cartridge/normal MD boot path. Reference choice follows the clean-room
 //! policy: Genesis Plus GX is the Mega CD behaviour contract; ares,
-//! BlastEm and MAME are the comparison set (G+B agreeing against A is
+//! `BlastEm` and MAME are the comparison set (G+B agreeing against A is
 //! `consensus`). The labelled non-strict profiles
 //! (`msu-md-physical-nonstrict-*`, `mcd-cd-boot-nonstrict-*` in
 //! `crate::mcd::bios`) adopt the rows marked adopted below; strict mode
@@ -314,7 +314,7 @@
 //! - **Movies:** the initial API is `CdSwapMovie`, an identity-bound recording of
 //!   admitted tray/select inputs at exclusive cuts, replayed in recorded order.
 //!   A full general-purpose movie container, netplay, rewind and run-ahead remain
-//!   separate frontend work; MdCd currently advertises rewind/run-ahead unavailable.
+//!   separate frontend work; `MdCd` currently advertises rewind/run-ahead unavailable.
 //! - Swap recordings bind the starting inserted index and tray state, checked before
 //!   replay event zero. A successful savestate load or admitted reset clears an
 //!   active recording: its discontinuity cannot be represented by swap events.
@@ -413,7 +413,7 @@
 //!
 //! 1. **H** — Sega Mega-CD Hardware Manual v1.0 pp. 5-8, 55-58 (Main windows, base selection); `official`. Full manual citation in `crate::mcd::gate` References.
 //! 2. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/{scd.c,cdd.c,cdc.c,cd_cart.c}`, `core/{genesis.c,loadrom.c,mem68k.c}`, `libretro/libretro.c`. The Mega CD contract (`consensus` where G+B agree against A).
-//! 3. **B** — BlastEm at `1935a96634f89ff43ee43bcdbeb1d7257c70afdb` (libretro mirror), `{segacd.c,cdd_mcu.c,lc8951.c,genesis.c}`.
+//! 3. **B** — `BlastEm` at `1935a96634f89ff43ee43bcdbeb1d7257c70afdb` (libretro mirror), `{segacd.c,cdd_mcu.c,lc8951.c,genesis.c}`.
 //! 4. **A** — ares at `1875ec6ec4` (archived fork `f14ca405` for disc-boot rows), `ares/md/mcd/{mcd.cpp,cdd.cpp,cdc.cpp}`.
 //! 5. **TM** — TMSS boot-ROM and bus contracts (`crates/top-core/src/md/board.rs`): `/CART` overlay enable, empty-slot float baseline, `/DISK` version bit.
 //! 6. Mode 1 guide (Sik, plutiedev.com/subcpu-in-mode1); `single-source` programmer documentation for the `SEGA` signature probe, `$A10001` bit 5, and BIOS-free software takeover.

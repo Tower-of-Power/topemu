@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PD6103A player-interface bridge — the Sega PAC's LaserDisc register bank.
+//! PD6103A player-interface bridge — the Sega PAC's `LaserDisc` register bank.
 //!
 //! # Used in
 //!
-//! Mega LD (LaserActive with the Sega PAC), PAC-S1 and PAC-S10 provisionally.
+//! Mega LD (`LaserActive` with the Sega PAC), PAC-S1 and PAC-S10 provisionally.
 //! Pioneer ARP2779 p. 4 (official \[4]) separates LD control from the CD
 //! interface on PAC-S10. Nemesis identifies the processor as PD6103A \[5]
 //! (single-source). The contract modelled here is the register interface;
@@ -247,7 +247,7 @@
 //!    `io-internal.cpp`, `mcd.cpp`, and `nall/nall/cd/session.hpp`, same pin.
 //! 4. Pioneer, ARP2779 p. 4 and ARP2757
 //!    pp. 91, 95, 98, 99, 104 (official).
-//! 5. Nemesis, Mega LD research notes P0 §§1–2 and MegaLDRegEditor
+//! 5. Nemesis, Mega LD research notes P0 §§1–2 and `MegaLDRegEditor`
 //!    (single-source, archived).
 //! 6. Michael Pavone, [BlastEm at 5a2d25d46828](https://www.retrodev.com/repos/blastem/file/5a2d25d46828/segacd.c),
 //!    `segacd.c:1540–1585` (single-source).

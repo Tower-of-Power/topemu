@@ -129,11 +129,11 @@
 //!
 //! # Known unknowns
 //!
-//! - U-0571 — CHD RW vs RW_RAW subcode layouts feed this stream (`chd.rs`).
+//! - U-0571 — CHD RW vs `RW_RAW` subcode layouts feed this stream (`chd.rs`).
 //!
 //! # References
 //!
-//! 1. Core/host interface contract: `crates/top-core/src/mcd/cdd.rs` (CdMedia, FrameSource, MediaFault).
+//! 1. Core/host interface contract: `crates/top-core/src/mcd/cdd.rs` (`CdMedia`, `FrameSource`, `MediaFault`).
 //! 2. Canonical fingerprint definition: `crates/top-content/src/disc/model.rs` (`disc-canon-v1`, `media_digest`).
 //! 3. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0` (libretro eject/image-index behaviour for tray events, in `crate::mcd::cdd`).
 use std::collections::{BTreeMap, VecDeque};

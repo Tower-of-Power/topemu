@@ -127,7 +127,7 @@
 //!
 //! 1. **H** — Sega Mega-CD Hardware Manual v1.0, pp. 6, 14, 17-19, 23-25, 57 (full citation in `crate::mcd::gate` References); `official` for banks/views and priority modes 0-2.
 //! 2. **K** — mcd-verificator at `b1a4194`, lines cited in the notes; `single-source` for interleave, cell permutation and stable ownership states.
-//! 3. **G/J/A/M** — Genesis Plus GX `gfx.c`, jgenesis `wordram.rs`, ares `bus-external.cpp`, MegaCD_MiSTer `ASIC.vhd` (pinned commits in `crate::mcd::gate` References).
+//! 3. **G/J/A/M** — Genesis Plus GX `gfx.c`, jgenesis `wordram.rs`, ares `bus-external.cpp`, `MegaCD_MiSTer` `ASIC.vhd` (pinned commits in `crate::mcd::gate` References).
 use super::gate::{Port, Unknown, merge};
 use top_bus::CycleReq;
 use top_state::{MemBlock, pod_struct};

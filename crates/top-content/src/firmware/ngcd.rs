@@ -15,7 +15,7 @@
 //!
 //! ## 8. Firmware inventory and region rows
 //!
-//! Firmware SHA-1 is over the file bytes. The paired MAME and NeoCD stock names
+//! Firmware SHA-1 is over the file bytes. The paired MAME and `NeoCD` stock names
 //! below were confirmed as exact 16-bit byte-order aliases by hashing both byte
 //! layouts. The canonical firmware identity should be derived from the
 //! normalized image and include the selected board and guest configuration
@@ -46,7 +46,7 @@
 //! `5992277debadeb64d1c1c64b0a92d9293eaf7e4a`) supplies the LSPC sprite
 //! vertical zoom lookup for every board and every system firmware. MAME lists
 //! it in both CD sets. Geolith's front/top configuration gets it from
-//! `neocdz.zip` even though the BIOS comes from `neocd.zip`. NeoCD synthesizes
+//! `neocdz.zip` even though the BIOS comes from `neocd.zip`. `NeoCD` synthesizes
 //! its table. Require the hashed image for the proposed profile with no
 //! inferred substitute. \[4], the evidence index below, \[1], \[8], \[9]
 //! (consensus for the CD LSPC lookup and M-NGCD policy for its input image).
@@ -75,7 +75,7 @@
 //! ```
 //!
 //! **Corpus verification.** Members were verified against the hashes above.
-//! Universe BIOS CD 3.2 and 3.3 were verified. Late-top and SMKDan 0.07 remain
+//! Universe BIOS CD 3.2 and 3.3 were verified. Late-top and `SMKDan` 0.07 remain
 //! unqualified. the evidence index below, [U-0714].
 //!
 //! # Known unknowns

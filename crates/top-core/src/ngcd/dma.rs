@@ -59,7 +59,7 @@
 //! to one of these regions, then resolves A2 independently and reads from
 //! program DRAM indexed by the low 21 bits of A1. Source words read forward
 //! from RAM as it exists at that iteration, including prior writes by an
-//! overlapping copy. NeoCD and MAME route reads through more of the ordinary
+//! overlapping copy. `NeoCD` and MAME route reads through more of the ordinary
 //! memory map. Successful Geolith transfers leave the programmed A1, A2 and
 //! count intact. \[6], \[7], \[8], [U-0708] (single-source (Geolith) for region
 //! restrictions and operand writeback).
@@ -86,7 +86,7 @@
 //!    `floor((decoder byte-count + 1) / 2)` when that limit is nonzero. Source
 //!    addressing wraps across the 64 KiB decoder buffer. If the limit computes
 //!    zero, Geolith uses the programmed count. The optional $400-word limit and
-//!    BIOS length rewrite are excluded. NeoCD and FBNeo have their own length
+//!    BIOS length rewrite are excluded. `NeoCD` and `FBNeo` have their own length
 //!    workarounds. The MAME CD device rejects an unarmed transfer, a disabled
 //!    output, or a request whose source plus length exceeds its decoder buffer.
 //!    \[6], \[11], \[7], \[9], \[12], [U-0710] (single-source (Geolith)).
@@ -97,7 +97,7 @@
 //!    count and sets the decoder transfer-end flag. Clear board busy last. This
 //!    callback sets a decoder flag without asserting a new level-2 interrupt.
 //!    Decoder sector-ready and drive communication IRQs remain separate.
-//!    NeoCD's end handler lacks the transfer-end flag and MAME sets its modeled
+//!    `NeoCD`'s end handler lacks the transfer-end flag and MAME sets its modeled
 //!    transfer status while suppressing a separate completion IRQ. \[6], \[13],
 //!    \[14], \[15], \[12], [U-0704], [U-0709] (single-source (Geolith) for
 //!    completion flag/IRQ ordering).

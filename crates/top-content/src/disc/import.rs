@@ -39,13 +39,13 @@
 //! ```
 //!
 //! WAVE v1 accepts unsigned 8-bit PCM, signed 16/24/32-bit PCM, IEEE binary32/64,
-//! and WAVE_FORMAT_EXTENSIBLE with those subformats and valid-bit alignment.
+//! and `WAVE_FORMAT_EXTENSIBLE` with those subformats and valid-bit alignment.
 //! Native FLAC accepts supported integer depths through 32 bits. One or two channels
 //! only; duplicate mono, preserve stereo L/R. Reject multichannel, changing sample
 //! rate/channel layout, unsupported masks, malformed chunk/block alignment and empty
 //! decoded audio. Supported input rate is 8000–192000 Hz inclusive. Skip bounded
 //! non-audio chunks/tags, including artwork, without retaining their payloads. Do not
-//! apply ReplayGain, tag volume, automatic de-emphasis or embedded cue/loop actions.
+//! apply `ReplayGain`, tag volume, automatic de-emphasis or embedded cue/loop actions.
 //!
 //! Raw BINARY AUDIO is **little-endian** signed interleaved L,R (CUE BINARY convention,
 //! not the optical serial bit order). Pair `(L=0x1234, R=-2)` is `34 12 FE FF`;

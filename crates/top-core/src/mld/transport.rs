@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega LD LaserDisc transport and stops (PD6103A drive model).
+//! Mega LD `LaserDisc` transport and stops (PD6103A drive model).
 //!
 //! # Used in
 //!
-//! Mega LD (LaserActive with the Sega PAC). Register names and hex values
+//! Mega LD (`LaserActive` with the Sega PAC). Register names and hex values
 //! follow [`super::bridge`]; picture/VBI inputs come from the MMI reader
 //! (`top-content` `mmi` module); field acceptance and the mix are in
 //! [`super::video`] and [`super::audio`]. Inclusive ranges assign
@@ -11,7 +11,7 @@
 //!
 //! # Overview
 //!
-//! One cursor serves both the digital CD stream and the analog LaserDisc
+//! One cursor serves both the digital CD stream and the analog `LaserDisc`
 //! picture: a signed sector (LBA) plus a stereo-pair offset 0–587. Playing
 //! consumes one 44,100 Hz pair period per tick, including data tracks; only
 //! an audio track supplies a digital pair. At 588 periods one movement
@@ -262,8 +262,8 @@
 //!     running state during a still test — exclude that side effect from
 //!     the contract. \[1] `megald.cpp:2679–2716` describes latching while
 //!     paused, but \[2] `cdd.cpp:152–190` only advances pictures during
-//!     play; no measured rule for a paused seek follows. BlastEm's standalone
-//!     player has no comparable PAC path (single-source, BlastEm) \[9].
+//!     play; no measured rule for a paused seek follows. `BlastEm`'s standalone
+//!     player has no comparable PAC path (single-source, `BlastEm`) \[9].
 //!
 //! # Known unknowns
 //!
@@ -290,7 +290,7 @@
 //! 7. ares contributors, [ares at 99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98),
 //!    `nall/nall/cd/session.hpp` (S), same pin.
 //! 8. Tower of Power, [ADR-0017][adr17] (project delivery contract).
-//! 9. Michael Pavone, BlastEm standalone LaserDisc player (single-source;
+//! 9. Michael Pavone, `BlastEm` standalone `LaserDisc` player (single-source;
 //!    no comparable PAC path).
 //!
 //! [adr17]: archived source

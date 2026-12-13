@@ -22,7 +22,7 @@
 //! | `$840000–$85FFFF` / `$860000–$87FFFF` | Enabled adapter only. Normal and overwrite windows onto the same 128 KiB CPU draw page. FM must be zero. | \[1] pp. 15–16, 41–45 `official` |
 //! | `$880000–$8FFFFF` | ADEN=1, RV=0. Cartridge bytes $000000–$07FFFF at offset from $880000. | \[1] pp. 15–16, 75 `official` |
 //! | `$900000–$9FFFFF` | ADEN=1, RV=0. Cartridge address is $100000 × BK plus the offset from $900000. The four BK values expose four successive 1 MiB banks. | \[1] pp. 22, 75 `official` |
-//! | `$A130EC–$A130EF` | Adapter ID, bytes `MARS` ($4D415253), independent of ADEN. This is distinct from the padded cartridge header ID `SEGA 32X` at $100–$10F and the module name in the user header. \[7] #28 assigns the application a jurisdiction/region enable code at $1F0. | \[1] p. 15 and [\[7] #28](https://drive.google.com/file/d/1ynsCctMCU-IT8fy9ugPEL4E_QTyKzTzQ/view) `official` |
+//! | `$A130EC–$A130EF` | Adapter ID, bytes `MARS` ($4D415253), independent of ADEN. This is distinct from the padded cartridge header ID `SEGA 32X` at $100–$10F and the module name in the user header. \[7] #28 assigns the application a jurisdiction/region enable code at $1F0. | \[1] p. 15 and [\[7] #28](<https://drive.google.com/file/d/1ynsCctMCU-IT8fy9ugPEL4E_QTyKzTzQ/view>) `official` |
 //! | `$A130F1–$A130FF` odd | Cartridge's own mapper (if implemented by that board). Sega directs software to set RV=1 for these accesses. This is separate from BK. FRAM requires RV=1, while Sega gives no such requirement for SRAM. | \[1] p. 16, \[5] items 7–8 `official` |
 //! | `$A15100–$A1517F` | System register aperture, fields below. \[1] draws the whole aperture before ADEN, but does not establish which offsets besides adapter control respond on each interface revision before enabling. | \[1] pp. 15, 21–27 `official`; pre-enable holes U-0201 `unknown` |
 //! | `$A15180–$A1518B` / `$A15200–$A153FF` | VDP registers / 256-word CRAM, enabled adapter and FM=0. Intervening offsets and $A1518C onward have no documented VDP fields. | \[1] pp. 15–16, 36–41 `official` |
@@ -72,8 +72,8 @@
 //! `hw-measured` for the reported CPU/DMA results; exact driven data
 //! U-0201 `unknown`.)
 //!
-//! PicoDrive keeps the native and high ROM windows mapped across RV writes (P `memory.c:448–456,2354–2379`, `single-source`); the divergence report records why we do not adopt it.
-//! The emulator-only SsfWide8 board
+//! `PicoDrive` keeps the native and high ROM windows mapped across RV writes (P `memory.c:448–456,2354–2379`, `single-source`); the divergence report records why we do not adopt it.
+//! The emulator-only `SsfWide8` board
 //! has a separate native SRAM select with RV clear.
 //!
 //! #### System registers
@@ -99,7 +99,7 @@
 //! response of an undocumented half remains U-0201.
 //! (`official`, derived from [Sega Service Manual 012, pp. 7–8, SHII interface D0–D15](https://segaretro.org/images/b/bd/Genesis32XUSManual.pdf#page=7),
 //! [Hitachi SH7604 §§7.2.2, 7.3.1 fig. 7.3 and fig. 9.16](https://antime.kapsi.fi/sega/files/sh7604.pdf),
-//! \[1] fig. 3.2 and [SH-side access times, \[1] p. 78](https://sega.manymanuals.com/internal-hard-drives/32x/manual-49907/78).)
+//! \[1] fig. 3.2 and [SH-side access times, \[1] p. 78](<https://sega.manymanuals.com/internal-hard-drives/32x/manual-49907/78>).)
 //!
 //! | MD | SH-2 | Register, access and defined fields | Evidence |
 //! |---|---|---|---|
@@ -151,25 +151,25 @@
 //! | Source | Level / vector (decimal) | Request and acknowledge | Evidence |
 //! |---|---|---|---|
 //! | VRES | 14 / 71 | MD reset button drives a request to both SH-2s. No ASIC enable bit. Each clears its own at $4014. | \[1] pp. 29, 71, 87 `official` |
-//! | V | 12 / 70 | VBlank edge to both, local V enable. Clear at $4016. Masking/expiry details below. | \[1] pp. 28–31, 71 `official` |
-//! | H | 10 / 69 | Eligible HBlank with counter terminal count, local H enable. Clear at $4018. Subsequent H occurrences within VBlank require HEN. | \[1] pp. 28–31, 71 `official` |
+//! | V | 12 / 70 | `VBlank` edge to both, local V enable. Clear at $4016. Masking/expiry details below. | \[1] pp. 28–31, 71 `official` |
+//! | H | 10 / 69 | Eligible `HBlank` with counter terminal count, local H enable. Clear at $4018. Subsequent H occurrences within `VBlank` require HEN. | \[1] pp. 28–31, 71 `official` |
 //! | CMD | 8 / 68 | 68000 request independently for either SH-2. A masked CMD is hidden but retains its pending request; enabling exposes it again. Clear at $401A on that CPU. | \[1] pp. 22, 29–31, 71 `official` |
 //! | PWM | 6 / 67 | PWM timer interval elapsed, both SH-2s with local enables. Clear at $401C. | \[1] pp. 28–31, 34, 71 `official` |
 //!
-//! For H Count, reload the running counter after a qualifying HBlank ends
-//! when a write is pending. At each qualifying HBlank start, a zero counter
+//! For H Count, reload the running counter after a qualifying `HBlank` ends
+//! when a write is pending. At each qualifying `HBlank` start, a zero counter
 //! requests HINT and reloads the interval for the next count, otherwise
 //! decrement. H Count=0 requests every qualifying line. With HEN=0 the
-//! counter survives VBlank without ticking or taking a delayed write in that
-//! interval. Thus writing 2 during eligible line 5 HBlank produces the next
-//! request at line 8. The "pending write reloads at HBlank end" rule is this
+//! counter survives `VBlank` without ticking or taking a delayed write in that
+//! interval. Thus writing 2 during eligible line 5 `HBlank` produces the next
+//! request at line 8. The "pending write reloads at `HBlank` end" rule is this
 //! spec's reading of \[1]'s two examples, not a printed rule. Implementations
 //! agree on those examples but not on a write that lands mid-count: A
 //! restarts its running count at the write (io-internal.cpp:199–205), \[12]
 //! compares a free-running line count against the live register (IF.sv:636–642)
 //! and J defers the write. The console report places the last HINT of a frame
 //! shortly before VINT, with VINT observed at MD HV $E0E8–$E0F1 by a handler
-//! probe. Whether the HBlank that precedes active line 0 is eligible, and so
+//! probe. Whether the `HBlank` that precedes active line 0 is eligible, and so
 //! whether interval zero with HEN=0 yields 224 or 225 requests per 224-line
 //! frame, is not established. The precise timing
 //! comes from the edges, so perform masks and clears per CPU at their actual

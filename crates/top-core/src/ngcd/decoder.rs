@@ -23,9 +23,9 @@
 //! to 27 complete 2,352-byte blocks. It buffers the descrambled input including
 //! sync, header and parity. With optional C2 erasure storage it requires nine
 //! bits per buffer entry. After input buffering, ECC and EDC run in a pipeline
-//! and the decoder sets completion after checking the block. The NeoGeoDev
+//! and the decoder sets completion after checking the block. The `NeoGeoDev`
 //! CDM3-2 report describes two 32 KiB chips and no C2 erasure correction. S15
-//! pp. 2–3 (**official** for chip), \[1] (**single-source (NeoGeoDev)** for
+//! pp. 2–3 (**official** for chip), \[1] (**single-source (`NeoGeoDev`)** for
 //! board, [U-0718] for wiring and revision coverage).
 //!
 //! **LC89513.** Sanyo describes the same complete 2,352-byte input blocks in
@@ -40,14 +40,14 @@
 //! additional board logic. Use the Geolith 64 KiB *logical model* for CDZ
 //! bring-up and keep the mask profile-specific. A physical 64 KiB CDZ cache is
 //! **unknown**. S13 pp. 1–4 (**official** for chip), \[2] (**single-source
-//! (NeoGeoDev)** for board), [U-0718].
+//! (`NeoGeoDev`)** for board), [U-0718].
 //!
 //! Geolith models both profiles with a 64 KiB wrapping array and receives only
 //! Mode 1 payload from its media adapter. When the decoder is enabled, it puts
 //! four synthetic header bytes at the old WA followed by 2,048 payload bytes,
 //! captures PT from old WA and advances WA by 2,352 modulo 65,536. It leaves
-//! the other 300 bytes of each stride alone. NeoCD LLE stages one 2,048-byte
-//! payload and translates DAC relative to PT. FBNeo stages one raw sector. MAME
+//! the other 300 bytes of each stride alone. `NeoCD` LLE stages one 2,048-byte
+//! payload and translates DAC relative to PT. `FBNeo` stages one raw sector. MAME
 //! uses a 32 KiB address mask with synthetic header and cooked data for the
 //! usual buffered data path. These disagree on ring capacity and visible prior
 //! contents. Use Geolith PT/WA publication and ring geometry for the normal
@@ -111,13 +111,13 @@
 //! ```
 //!
 //! Geolith holds AR=0 on ordinary data accesses, increments 1–E, and wraps F to
-//! 1 on read. Reset write F ends at AR=0. NeoCD and the wiki use F→0 and hold
-//! zero. FBNeo counts through zero and increments after reset. Retain the
+//! 1 on read. Reset write F ends at AR=0. `NeoCD` and the wiki use F→0 and hold
+//! zero. `FBNeo` counts through zero and increments after reset. Retain the
 //! Geolith rule for the demo. F→1 is **single-source (Geolith)**, and physical
 //! chip wrapping and cold/soft reset are [U-0720]. Reset values for the Geolith
 //! shim include WA=`$0930`, PT=0, flags idle `$FF`, zero data ring and zero
-//! header/status. NeoCD starts WA at the same value and initializes its header
-//! from LBA 0. MAME starts its buffer pointers differently and FBNeo
+//! header/status. `NeoCD` starts WA at the same value and initializes its header
+//! from LBA 0. MAME starts its buffer pointers differently and `FBNeo`
 //! initializes invalid status. `ref:
 //! geolith@b165a0d:src/geo_lc8951.c:120-179,228-247`, `ref:
 //! neocd_libretro@b1e04c7:src/lc8951.cpp:51-85,251-265`, `ref:
@@ -146,7 +146,7 @@
 //! the second. Flag an erasure if both are marked (MCD § decoder controls,
 //! **official** for LC8951). Exact LC89515/13 duplicate preference and status
 //! under conflicting unflagged copies are [U-0721]. In the Mode 1 demo the
-//! header mux gives zero for the subheader, agreeing with NeoCD. Mode 2 is
+//! header mux gives zero for the subheader, agreeing with `NeoCD`. Mode 2 is
 //! outside the initial importer capability (§4). S15 pp. 1, 3–5 and \[3]/\[4]
 //! (**official** for format/chip), `ref:
 //! geolith@b165a0d:src/geo_lc8951.c:80-118,138-165`, `ref:
@@ -160,7 +160,7 @@
 //! controls. Treat C2 erasures as unknown unless supplied by a trace or
 //! fixture. Synthetic Mode 1 inputs can exercise deterministic EDC pass/fail,
 //! one correctable P/Q error and failure beyond the supported correction
-//! subset. Geolith and NeoCD set `STAT0=$80` regardless of payload integrity.
+//! subset. Geolith and `NeoCD` set `STAT0=$80` regardless of payload integrity.
 //! That preset applies to ordinary valid Mode 1 bring-up and cannot establish
 //! flags for a malformed sector. Geolith ignores WRRQ for ordinary payload
 //! publication. Gate the evidence-preserving path on the decoder's buffering
@@ -180,7 +180,7 @@
 //! arbitration. DOUTEN plus DTTRG enables the transfer endpoint. On completion
 //! Geolith advances DAC by `DBC+1`, zeroes DBC, sets idle `/DTBSY` and asserts
 //! `/DTEI`. DTACK releases `/DTEI`. The reference does not route that
-//! completion flag as another decode IRQ. NeoCD samples pending before
+//! completion flag as another decode IRQ. `NeoCD` samples pending before
 //! publication, uses different STAT3 handling and leaves DTEI unchanged when
 //! ending the transfer. MAME's DTEI assertion is conditional and its Neo CD
 //! callback differs. These are **single-source (Geolith)** where they diverge.
