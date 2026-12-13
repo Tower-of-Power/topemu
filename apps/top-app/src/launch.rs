@@ -349,6 +349,8 @@ pub(crate) struct Sidecars {
 }
 
 impl Sidecars {
+    const MAX_ELF_BYTES: usize = 64 * 1024 * 1024;
+
     pub fn discover(rom: &Path) -> Self {
         let mut imports = Self::default();
         let mut z80 = Vec::new();
@@ -395,9 +397,9 @@ impl Sidecars {
 
     fn read(path: &Path) -> Result<Vec<u8>, String> {
         let limit = match path.extension().and_then(std::ffi::OsStr::to_str) {
-            Some("elf") => None,
-            Some("lst") => Some(top_session::Symbols::MAX_VASM_LISTING_BYTES),
-            _ => Some(top_session::Symbols::MAX_Z80_SIDECAR_BYTES),
+            Some("elf") => Self::MAX_ELF_BYTES,
+            Some("lst") => top_session::Symbols::MAX_VASM_LISTING_BYTES,
+            _ => top_session::Symbols::MAX_Z80_SIDECAR_BYTES,
         };
         read_sidecar(path, limit).map_err(|error| {
             format!(
@@ -471,14 +473,11 @@ fn z80_table(data: &[u8]) -> bool {
     std::str::from_utf8(data).is_ok_and(top_session::Symbols::is_z80_symbol_table)
 }
 
-fn read_sidecar(path: &Path, limit: Option<usize>) -> io::Result<Vec<u8>> {
+fn read_sidecar(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() {
         return Err(io::Error::other("expected a regular file"));
     }
-    let Some(limit) = limit else {
-        return fs::read(path);
-    };
     let oversized = || io::Error::other("file exceeds the debugger's size limit");
     if metadata.len() > limit as u64 {
         return Err(oversized());
@@ -2252,6 +2251,27 @@ pub(crate) mod tests {
         assert_eq!(
             imports.symbols().lookup("Helper.loop"),
             Some((top_session::SymbolCpu::M68k, 0x208))
+        );
+    }
+
+    #[test]
+    fn oversized_elf_sidecar_is_reported_without_hiding_other_symbols() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cart = scratch.path().join("game.md");
+        fs::write(cart.with_extension("sym"), "m68k 100 start\n").unwrap();
+        fs::File::create(cart.with_extension("elf"))
+            .unwrap()
+            .set_len(Sidecars::MAX_ELF_BYTES as u64 + 1)
+            .unwrap();
+
+        let imports = Sidecars::discover(&cart);
+        assert_eq!(
+            imports.symbols().lookup("start"),
+            Some((top_session::SymbolCpu::M68k, 0x100))
+        );
+        assert_eq!(
+            imports.diagnostics,
+            ["symbols not loaded: game.elf: file exceeds the debugger's size limit"]
         );
     }
 

@@ -1,6 +1,9 @@
+ASM68K fixed-column listing fixture
+
 00000000 =00000004                  Count = 4
 00000220                            Boot:
 00000220 7004                       	moveq #Count,d0
 00000222 4E75                     Return: 	rts
 00000224 1234 5678                  Words: 	dc.l $12345678
 00000228                            @local:
+0000022A 4E71                     ColumnStart: nop

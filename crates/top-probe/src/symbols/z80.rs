@@ -63,7 +63,11 @@ fn records(text: &str) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
-pub(super) fn symbols(text: &str, format: Format) -> Result<Vec<TextSymbol<'_>>, String> {
+pub(super) fn symbols(
+    text: &str,
+    format: Format,
+    mut warn: impl FnMut(usize, &str),
+) -> Result<Vec<TextSymbol<'_>>, String> {
     if text.len() > MAX_BYTES {
         return Err("symbol table exceeds the debugger's size limit".into());
     }
@@ -75,15 +79,12 @@ pub(super) fn symbols(text: &str, format: Format) -> Result<Vec<TextSymbol<'_>>,
         }
         let Some(entry) = (match format {
             Format::Sjasmplus => sjasmplus(line),
-            Format::Z88dk => z88dk(line),
+            Format::Z88dk => z88dk(line, |message| warn(line_no, message)),
         })
         .map_err(error)?
         else {
             continue;
         };
-        if !valid_field(entry.name) || entry.origin.is_some_and(|path| !valid_field(path)) {
-            return Err(error("invalid or oversized symbol name or source path"));
-        }
         entries.push(entry);
     }
     Ok(entries)
@@ -93,9 +94,9 @@ fn valid_field(field: &str) -> bool {
     !field.is_empty() && field.len() <= MAX_FIELD && !field.contains('\0')
 }
 
-fn hex(field: &str) -> Result<u32, &'static str> {
+fn hex(field: &str) -> Result<u64, &'static str> {
     if field.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        u32::from_str_radix(field, 16).map_err(|_| "invalid hexadecimal value")
+        u64::from_str_radix(field, 16).map_err(|_| "invalid hexadecimal value")
     } else {
         Err("invalid hexadecimal value")
     }
@@ -117,24 +118,28 @@ fn sjasmplus(line: &str) -> Result<Option<TextSymbol<'_>>, &'static str> {
     if fields.next().is_some() {
         return Err("unexpected text after SjASMPlus value");
     }
+    validate_fields(name, None)?;
     Ok(Some(TextSymbol {
         name,
-        address,
+        address: u32::try_from(address).map_err(|_| "invalid hexadecimal value")?,
         origin: None,
     }))
 }
 
-fn z88dk(line: &str) -> Result<Option<TextSymbol<'_>>, &'static str> {
+fn z88dk(line: &str, warn: impl FnOnce(&str)) -> Result<Option<TextSymbol<'_>>, &'static str> {
     let (binding, attributes) = line.split_once(';').ok_or("expected z88dk symbol type")?;
+    let mut fields = attributes.splitn(6, ',').map(str::trim);
+    let is_address = match fields.next() {
+        Some("addr") => true,
+        Some("const") => false,
+        _ => {
+            warn("unknown z88dk symbol type");
+            return Ok(None);
+        }
+    };
     let (name, value) = binding
         .split_once('=')
         .ok_or("expected z88dk symbol assignment")?;
-    let mut fields = attributes.splitn(6, ',').map(str::trim);
-    match fields.next() {
-        Some("const") => return Ok(None),
-        Some("addr") => {}
-        _ => return Err("unknown z88dk symbol type"),
-    }
     let address = hex(value
         .trim()
         .strip_prefix('$')
@@ -152,14 +157,25 @@ fn z88dk(line: &str) -> Result<Option<TextSymbol<'_>>, &'static str> {
         })
         .transpose()?;
     let name = name.trim();
-    if name.contains(char::is_whitespace) {
-        return Err("invalid z88dk symbol name");
+    validate_fields(name, origin)?;
+    if !is_address {
+        return Ok(None);
     }
     Ok(Some(TextSymbol {
         name,
-        address,
+        address: u32::try_from(address).map_err(|_| "invalid hexadecimal value")?,
         origin,
     }))
+}
+
+fn validate_fields(name: &str, origin: Option<&str>) -> Result<(), &'static str> {
+    if !valid_field(name)
+        || name.contains(char::is_whitespace)
+        || origin.is_some_and(|path| !valid_field(path))
+    {
+        return Err("invalid or oversized symbol name or source path");
+    }
+    Ok(())
 }
 
 pub(super) fn outside_resident_ram(address: u32) -> Option<&'static str> {

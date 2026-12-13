@@ -459,8 +459,13 @@ impl Debugger {
         }
     }
 
-    pub fn set_symbols(&mut self, symbols: top_probe::symbols::Symbols) {
+    pub fn set_symbols(&mut self, symbols: &top_probe::symbols::Symbols) {
         self.symbols = symbols::Browser::new(symbols);
+    }
+
+    pub fn clear_symbols(&mut self) {
+        self.symbols = symbols::Browser::default();
+        self.symbol_diagnostics.clear();
     }
 
     pub fn open_memory_window(&mut self) {

@@ -17,6 +17,7 @@ use super::TextSymbol;
 use alloc::{format, string::String, vec::Vec};
 
 const SOURCE_COLUMN: usize = 34;
+const DETECTION_ROWS: usize = 16;
 const MAX_ROWS: usize = 262_144;
 const MAX_LABELS: usize = 65_536;
 const MAX_NAME: usize = 4096;
@@ -32,8 +33,9 @@ fn address(line: &str) -> Option<u32> {
 
 pub(super) fn detect(text: &str) -> bool {
     text.lines()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| address(line).is_some())
+        .filter(|line| !line.trim().is_empty())
+        .take(DETECTION_ROWS)
+        .any(|line| address(line).is_some())
 }
 
 pub(super) fn parse(text: &str) -> Result<Vec<TextSymbol<'_>>, String> {

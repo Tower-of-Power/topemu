@@ -229,6 +229,36 @@ fn asm68k_fixed_column_listing_imports_explicit_global_labels() {
     assert_eq!(symbols.lookup("Boot"), Some((Cpu::M68k, 0x220)));
     assert_eq!(symbols.lookup("Return"), Some((Cpu::M68k, 0x222)));
     assert_eq!(symbols.lookup("Words"), Some((Cpu::M68k, 0x224)));
-    assert_eq!(symbols.entries(Cpu::M68k).count(), 3);
+    assert_eq!(symbols.lookup("ColumnStart"), Some((Cpu::M68k, 0x22a)));
+    assert_eq!(symbols.entries(Cpu::M68k).count(), 4);
     assert!(!symbols.source_lines().has_data());
+}
+
+#[test]
+fn z88dk_skips_unknown_types_and_validates_constants() {
+    let mut symbols = Symbols::default();
+    let warnings = symbols
+        .add_z80_symbols(
+            "sound.map",
+            concat!(
+                "new_type = $0120 ; other, local, , , , sound.asm:1\n",
+                "constant = $FFFFFFFFFFFFFFFF ; const, public, def, , , sound.asm:2\n",
+                "entry = $0100 ; addr, public, , , , sound.asm:3\n",
+            ),
+        )
+        .unwrap();
+    assert_eq!(warnings, ["sound.map: line 1: unknown z88dk symbol type"]);
+    assert_eq!(symbols.lookup("z80:entry"), Some((Cpu::Z80, 0x100)));
+    assert_eq!(symbols.entries(Cpu::Z80).count(), 1);
+    let error = symbols
+        .add_z80_symbols(
+            "bad.map",
+            concat!(
+                "other = $0102 ; addr, public, , , , sound.asm:4\n",
+                "bad = $invalid ; const, public, def, , , sound.asm:5\n",
+            ),
+        )
+        .unwrap_err();
+    assert!(error.contains("bad.map: line 2: invalid hexadecimal value"));
+    assert_eq!(symbols.lookup("z80:other"), None);
 }

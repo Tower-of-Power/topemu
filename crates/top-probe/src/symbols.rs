@@ -101,8 +101,11 @@ impl Symbols {
     pub fn add_z80_symbols(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
         let format =
             z80::detect(text).ok_or_else(|| format!("{file}: unknown Z80 symbol format"))?;
-        let entries = z80::symbols(text, format).map_err(|error| format!("{file}: {error}"))?;
         let mut warnings = BTreeSet::new();
+        let entries = z80::symbols(text, format, |line, warning| {
+            warnings.insert(format!("{file}: line {line}: {warning}"));
+        })
+        .map_err(|error| format!("{file}: {error}"))?;
         let outside = entries
             .iter()
             .filter(|entry| z80::outside_resident_ram(entry.address).is_some())

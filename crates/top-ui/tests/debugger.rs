@@ -1634,7 +1634,7 @@ fn symbol_browser_filters_for_the_selected_cpu_and_activates_actions_from_the_ke
         .symbols()
         .add_z80_symbols("sound.sym", "loop_tail: EQU 0x00000001\n")
         .unwrap();
-    script.workspace.set_symbols(session.symbols().clone());
+    script.workspace.set_symbols(session.symbols());
     script.capture_view = true;
     let state = script.frame(&mut session, []);
     let toggle = state.action(Role::DisclosureTriangle, "Symbols", Action::Click);
@@ -1694,4 +1694,8 @@ fn symbol_browser_filters_for_the_selected_cpu_and_activates_actions_from_the_ke
     script.memory_frame(&mut session, vec![]);
     let state = script.memory_frame(&mut session, vec![]);
     state.memory_row("0001");
+
+    script.workspace.clear_symbols();
+    let state = script.frame(&mut session, []);
+    assert!(state.find(Role::DisclosureTriangle, "Symbols").is_none());
 }
