@@ -1,5 +1,98 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Contract B/3 board receiver. The absolute grid belongs to the powered machine.
+//! Contract B/3 board receiver: CPU-caused SH input visibility and the
+//! SH-visible video-device hand-over on the Q = 350 reference-tick grid.
+//!
+//! The absolute grid belongs to the powered machine. Register and data
+//! effects keep exact bus order; only what the other CPU's interrupt and
+//! DREQ pins (and the video device's ownership/phase) see is delayed.
+//!
+//! #### CPU-caused SH input visibility (contract B)
+//!
+//! | Evidence and confidence | Adopted cartridge profile rule |
+//! |---|---|
+//! | **single-source (ares)** for the 50-SH-clock SH-to-68000 cadence. ares reloads a relative countdown and names Brutal and Chaotix timing regressions. [Pinned reference](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md/m32x/sh7604.cpp#L61-L96) | Tower chooses a deterministic absolute grid, Q = 350 MD reference ticks. Register/data effects retain their bus timestamps. A 68000/Z80-caused change to an SH input from CMD, reset, DREQ control or IRQ-source reprogramming in kQ,(k+1)Q) reaches the receiver at (k+1)Q. This includes a 68000/Z80 FIFO access that changes the DREQ level. Independently scheduled timer, raster, PWM and device edges keep their exact timestamps. The absolute phase and physical latency are unverified. Implementation contract · [hardware question |
+//! | **single-source (ares)** for a bounded SH-to-SH cadence. ares checks the other SH after 10 SH clocks when stepping instructions and lets a recompiled run reach a 200-clock block target before the check. It states no maximum skew. Same pinned reference and the sync model's summary. | **Rule B/2 (orchestrator, 2026-12-10).** A change that one SH or its DMAC causes on the **other** SH's inputs uses the same grid: an effect in [kQ,(k+1)Q) reaches the other SH at (k+1)Q. Its effect on the issuing SH's own inputs stays at the bus effect. Tower uses Q for both rules. The value 350 lies between ares's two figures and equals its SH-to-68000 check. No hardware evidence favours 70, 350 or any other value. Choice and cost |
+//!
+//! **Who waits for the grid.** For an input of receiver SH r (IRL level, DREQ0, DREQ1, reset) changed by a bus effect of initiator c at time w:
+//!
+//! | Cause c | Visible to r |
+//! |---|---|
+//! | r itself, or r's own DMAC | At w. Mask, clear, H-interval, PWM, VDP and FIFO accesses act directly on the issuer |
+//! | 68000 or Z80 | At the next boundary after w |
+//! | The other SH, or the other SH's DMAC | At the next boundary after w (B/2) |
+//! | No CPU cause: a timer, raster, PWM or FIFO edge, or a host pin | At its exact time, generated from the programming r currently sees |
+//!
+//! **Each SH has its own view** of the SH-facing generators: H interval and H enable, the raster mode that places H and V edges, the PWM timer programming, and the FIFO request level. An SH's own write updates its view at once. A write by any other CPU updates it at the boundary. Until then the view keeps producing edges from its previous programming, and no edge is produced retroactively at adoption. The mask and pending latches are already per SH and are written only by their owner and by source edges.
+//!
+//! **What does not wait.** The registers themselves, their readback, COMM, FIFO data, SDRAM, the frame buffer, the PWM audio output and the scanout all change at the bus effect and are read in exact bus order by every CPU. Only what the *other* CPU's interrupt and DREQ pins see is delayed. An SH that polls a register sees the peer's write at once. An SH that waits for the interrupt sees it at the boundary.
+//!
+//! Within one view, newer immediate programming supersedes older pending snapshots of the same kind. At delivery, DREQ0 takes the current FIFO level, so an intervening pop cannot revive an obsolete request. Changes due at one boundary are applied in bus-effect order across all causes.
+//!
+//! The rule version is `B/3`. It contains B/2 and the video-device rule below. No build carries a `B/2` identity. Version, origin and Q are part of machine identity and of the execution-table fingerprint. Global Exact and Play implement the same receiver. `B/1` images are refused on load before release, as older images already are.
+//!
+//! Wired SCI between the two SHs and every on-chip peripheral keep their SH7604 timing. They are not board-driven adapter inputs and this rule does not touch them.
+//!
+//! #### Changes to the SH-visible video device (rule B/3)
+//!
+//! | Evidence and confidence | Adopted cartridge profile rule |
+//! |---|---|
+//! | \[1] pp. 16, 18, 21, 28 state that FM gates the VDP interface and that an FM write changes authorization immediately. \[1] pp. 74–75 describe the software hand-over with "wait" language (`official`, see the FM divergence row above). **single-source (ares)**: the 68000's adapter-control write changes ownership directly while each SH runs up to its synchronization skew behind or ahead, so the SH side meets the change with a bounded delay. No reference measures the hand-over latency. | **Rule B/3 (orchestrator, 2026-12-10).** A CPU-caused change to what the SH side sees of the 32X video device reaches the device at the next contract B boundary, Q = 350. Two things are covered: who owns the device (FM), and the raster phase the device takes from the Mega Drive VDP. Stored data is not covered and keeps exact bus order. The boundary is Tower's choice. The physical latency is unverified. Hardware question |
+//!
+//! **Why the device needs it.** Under B/1 and B/2 an SH can run ahead of the 68000 inside one grid cell. Its video accesses are valid only if no 68000 write inside that cell can change whether the access is authorized, when it becomes ready, or what status it reads.
+//!
+//! **What moves to the boundary, and what does not.**
+//!
+//! | State the SH side sees | Written by | B/3 |
+//! |---|---|---|
+//! | Access authorization (FM ownership) | 68000 or Z80 at `$A15100`, either SH at `$4000` | Hand-over at the boundary, rules below |
+//! | HBLK, VBLK and PEN in the status register | Derived from the raster phase | The device keeps its previous phase until the boundary |
+//! | The PEN wait on a palette access | Raster phase and the latched line mode | Same phase rule |
+//! | Per-line latch of bitmap mode and screen shift | Raster phase | Same phase rule |
+//! | Frame-buffer swap at V blank, the FS status bit and which page is the draw page | Raster phase and the FS request | Same phase rule |
+//! | Position of the 32X scanout | Raster phase | Same phase rule. One raster serves the device and its scanout |
+//! | FEN (autofill busy) and the fill wait | Started by the owner's own write. Ends at an absolute time | Not delayed. Only the owner starts a fill |
+//! | Write-buffer occupancy and its waits | The SH's own frame-buffer writes. Drains at absolute times | Not delayed. Only an SH fills it |
+//! | Bitmap mode, shift, fill length, address and data, FS request, palette words, frame-buffer words | The current owner | Data. Exact bus order, never delayed |
+//! | FM bit readback at `$A15100` and `$4000` | Any CPU | Data. Reads back at once on both sides |
+//! | H and V interrupt edges | The SH-facing raster views | Already on the grid under B/1 and B/2 |
+//!
+//! **Ownership hand-over.** The three parties are the Mega Drive side (68000 and Z80), the master SH and the slave SH. Each has its own view of who owns the device. An access is performed only when the issuing party's view says its side owns the device. For an FM write with bus effect at w:
+//!
+//! | FM write | Issuer's view | Every other party's view |
+//! |---|---|---|
+//! | Gives the issuer's side the device | Changes at the next boundary | Changes at the next boundary |
+//! | Takes the device from the issuer's side | Changes at w | Changes at the next boundary |
+//!
+//! - **A side never gains the device inside a cell.** At every instant at most one side is authorized. This is what keeps frame-buffer, palette and register data in exact order.
+//! - **The previous owner keeps working to the boundary**, unless it issued the write itself.
+//! - **The gaining side waits.** An access by a party whose view is not yet owner, whose readiness check finds that the queued hand-overs leave its side as owner at the boundary, is held on the bus and becomes ready at the first native clock edge at or after that boundary. It is not dropped. Without a pending gain a non-owner access keeps today's behaviour: the write is ignored and the read is undefined.
+//! - **The hold is decided at readiness.** Pending gains are checked when the access's readiness is evaluated, not latched at select. A gain cancelled within the same cell before that check does not hold the access. Conversely, a gain queued while a non-owner access is already in flight can hold it when readiness is checked. A later check uses the then-current queue and authorization view. This is the adopted B/3 rule (orchestrator decision, 2026-12-10); physical hand-over latency remains unverified.
+//! - **Register and authorization can disagree for up to one cell.** A CPU can read FM = 1 and still wait.
+//!
+//! | Write | The 68000 side | The SH side |
+//! |---|---|---|
+//! | 68000 sets FM = 0 (takes the device) | Reads FM = 0 at once. Its video accesses wait for the boundary and then their native readiness edge | Both SHs remain authorized to the boundary. Then they are not |
+//! | 68000 sets FM = 1 (gives it away) | Reads FM = 1 at once. Its video accesses are ignored from w | Both SHs read FM = 1 at once. Their accesses wait to the boundary |
+//! | An SH sets FM = 0 | Reads FM = 0 at once. Its accesses wait to the boundary | The issuer is unauthorized from w. The other SH remains authorized to the boundary |
+//! | An SH sets FM = 1 | Remains authorized to the boundary | Both SHs wait to the boundary |
+//! | 68000 rewrites MD VDP timing so the raster phase moves | Its own VDP changes at once. 32X status it reads as owner keeps the old phase to the boundary | Status, PEN waits, the line latch and the swap keep the old phase to the boundary |
+//! | The owner writes video registers, palette or frame buffer | Exact | Exact |
+//!
+//! An SH's FM write follows the same table as the 68000's. B/2 alone would not be enough here: the other SH may already have written the frame buffer later in the cell, so neither its loss nor the Mega Drive side's gain can take effect before the boundary.
+//!
+//! **Raster phase.** A 68000 or Z80 write that re-phases the Mega Drive raster is queued with the origin it computes at the write. At the boundary the device first completes its scanout to the boundary on the old phase, then adopts the new origin. Adoption does not re-anchor. A write that leaves the phase unchanged queues nothing. The 32X layer can therefore sit on the old phase for up to 350 ticks after a real re-phase, under 15 H40 dots, once per change.
+//!
+//! **Boundary, tie and cut rules.**
+//!
+//! - A change with effect exactly at boundary b belongs to the next interval.
+//! - At b, apply queued hand-overs and phase adoptions in bus-effect order across all causes, together with the B/1 and B/2 deliveries, before any access or status sample at b.
+//! - A held access becomes ready at the first native clock edge at or after b and then follows the existing same-tick order: buffered drain, Mega Drive readiness, SH readiness and first word, fill completion.
+//! - Several FM writes in one cell are applied in order at b. A side that gives the device away and takes it back inside one cell is unauthorized from its first write and authorized again at b.
+//! - A cut at b leaves the queued changes pending and a held access as an ordinary open granted record. Resuming applies each once.
+//! - Soft reset, host cuts and restore keep the grid phase. Power-on ownership is the Mega Drive side with nothing queued.
+//!
+//! **Divergence from \[1].** \[1] says authorization changes immediately. Tower delays it by at most one cell and never drops the gaining side's access. The difference is observable only to software that accesses the device within 350 ticks of an FM write.
+
 use super::{map, pwm, video};
 use core::{
     cell::Cell,

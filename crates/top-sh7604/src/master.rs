@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Folded SH7604 master: issue, exceptions, bus transactions and save/restore.
+//!
+//! The hardware contract is the crate root header in
+//! `crates/top-sh7604/src/lib.rs` (programmer model, exceptions/INTC, board
+//! bus and BSC, test expectations and known unknowns); instruction forms in
+//! `decode`, slot timing in `pipeline`, cache in `cache`, DMA in `dma`, and
+//! the divider/timer/serial peripherals in `peripherals`.
+
 #[path = "play.rs"]
 mod play;
 use crate::decode::Instruction as I;

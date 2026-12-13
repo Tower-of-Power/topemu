@@ -13,7 +13,7 @@ attached. These names are independent of CD sector format.
 ## 1. Scope and evidence
 
 [MD bus](../md/bus.md) owns base decoding, arbitration and residue.
-[32X system](../32x/system.md) owns the adapter, SH apertures, DREQ and
+[32X system](../../../crates/top-core/src/x32/mod.rs) owns the adapter, SH apertures, DREQ and
 interrupts. [CD gate array](../mcd/gate-array.md) §§1–9, [CD boot](../mcd/cd-boot.md)
 §§1–5 and [Mode 1](../mcd/mode1-attachment.md) own CD banking, grants and
 local resets. This spec resolves which board sees a cycle, which firmware
@@ -87,7 +87,7 @@ high window supplies data even when enabled. RV never redirects either
 window to CD. An external SH ROM read waits while RV=1 (A
 `m32x/bus-internal.cpp:12–22`). P deliberately keeps native ROM mapped
 (`32x/memory.c:2383–2409`). Keep the existing CPU/DMA distinction at
-native RV holes in [32X system](../32x/system.md#address-decoding-and-boot).
+native RV holes in [32X system](../../../crates/top-core/src/x32/map.rs).
 
 - **CD vector.** B+`$70/$72` follows the CD aperture and its mirrors.
   Only `$A12006` programs the low word. In pure disc, writing `$70` or
@@ -397,7 +397,7 @@ is **unknown**, [U-0804](../../unknowns/U-0804-32xcd-visibility.md).
    A `m32x/io-external.cpp:245–262`, P `32x/memory.c:404–427`
    **consensus** on producer decrement.
 
-**Reference versus documented FIFO.** The [32X device spec](../32x/system.md#dreq0-68000-to-sh-2)
+**Reference versus documented FIFO.** The [32X device spec](../../../crates/top-core/src/x32/dreq.rs)
 describes two four-word blocks. P triggers on groups of four. M alternates
 blocks and defers a full write (P `32x/memory.c:404–427`, M
 `../shared/mega32x.cpp:425–439,496–535`). For the
@@ -517,7 +517,7 @@ Changing FM controls access to the draw page, independently of this
 priority. R pp. 39–51 and H pp. 41–53 **official** for functions,
 A `vdp/main.cpp:180–191,246–257`, `m32x/vdp.cpp:33–84`,
 `m32x/m32x.cpp:69–84`, `mcd/gpu.cpp:13–30,84–106`. Retain
-[video mux](../32x/video-mux.md) for placement and native layers.
+[video mux](../../../crates/top-core/src/x32/video.rs) for placement and native layers.
 
 **Sound.** The following levels describe A's streams at the mixer
 boundary, **single-source**, with Fmd the regional MD master frequency.
@@ -530,7 +530,7 @@ CD device semantics when deriving the inputs to this mix.
 | PSG | Mono at Fmd / (15 × 16). Level n gives 2^(−n/3) for 0–14, 15 silent. Average four amplitudes and multiply by 0.625. Same filters as FM | `vdp/psg.cpp:1–8,17–49` |
 | RF5C164 PCM | Stereo at 12,500,000 / 384 Hz. Each signed magnitude times envelope and side pan is shifted right five before summing. Saturate each sum to signed 16 bits, arithmetic shift right two, clear four low bits, divide by 32768. Range −0.25 to 8176/32768 | `mcd/pcm.cpp:1–6,18–46` |
 | CD-DA | 44,100 Hz stereo, silent outside audio playback. Scale signed input by current fader divided by 16384 with integer truncation, shift right one, then normalize by 32768. Initial coefficient 16384 gives half scale. Move one coefficient unit toward target after each sample. Optional de-emphasis filter | `mcd/cdd.cpp:176–195,287–288`, `mcd/cdd-dac.cpp:3–41`, `mcd/io-internal.cpp:278–283` |
-| PWM | Stereo at (3 × Fmd / 7) divided by period. Period is 12-bit cycle minus one with wrap, minimum one. Cycle 1 inhibits consumption. Route held signed 12-bit samples, divide by period, remove DC, locally limit each side to ±1 | `m32x/pwm.cpp:12–62,92–96`, [PWM §§1–2](../32x/pwm.md) |
+| PWM | Stereo at (3 × Fmd / 7) divided by period. Period is 12-bit cycle minus one with wrap, minimum one. Cycle 1 inhibits consumption. Route held signed 12-bit samples, divide by period, remove DC, locally limit each side to ±1 | `m32x/pwm.cpp:12–62,92–96`, [PWM §§1–2](../../../crates/top-audio/src/pwm.rs) |
 
 A filters each stream and cubic-resamples to the output rate. At
 input rates at least twice output rate, add anti-alias low-pass

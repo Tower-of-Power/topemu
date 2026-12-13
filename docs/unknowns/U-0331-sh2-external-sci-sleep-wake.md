@@ -20,7 +20,7 @@ separately in [U-0057](U-0057-x32-sci-master-slave-link.md).
   the CPU's interrupt sample.
 - H §14.3.1–2, p. 389 (official): peripherals continue in sleep and an enabled
   interrupt above the SR mask cancels it. This gives no RXI-to-wake latency.
-- The [SH7604 spec](../specs/32x/sh7604.md) describes the SCI clock and interrupt
+- The [SH7604 spec](../../crates/top-sh7604/src/lib.rs) describes the SCI clock and interrupt
   sources without pinning a sample edge. No clock-resolved hardware capture
   was found in the cited material.
 

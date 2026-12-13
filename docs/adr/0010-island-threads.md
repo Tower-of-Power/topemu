@@ -4,7 +4,7 @@
 - Status: proposed. Orchestrator decision 2026-11-30 under the owner's delegation: option (b) of the r2 review — single-threaded, island-shaped 32X composition first; threads decided again per review §4.5.
 - Date: 2026-11-30
 - Deciders: owner, delegated to the orchestrator
-- Inputs: speed review §§3.1–4, crate boundaries, [scheduler](0002-timebase-and-scheduling.md), [state](0003-state-model.md), [CPU form](0004-cpu-core-form.md), [frontend/core contract](0006-frontend-core-contract-and-video-backends.md), [first implementation amendments](0007-amendments-from-first-implementation.md), [effect lookahead](0008-effect-lookahead.md), [start rule](0009-start-rule.md), [32X board](../specs/32x/system.md).
+- Inputs: speed review §§3.1–4, crate boundaries, [scheduler](0002-timebase-and-scheduling.md), [state](0003-state-model.md), [CPU form](0004-cpu-core-form.md), [frontend/core contract](0006-frontend-core-contract-and-video-backends.md), [first implementation amendments](0007-amendments-from-first-implementation.md), [effect lookahead](0008-effect-lookahead.md), [start rule](0009-start-rule.md), [32X board](../../crates/top-core/src/x32/mod.rs).
 
 ## Context
 
@@ -16,7 +16,7 @@ The review projects 1.9–2.0 host seconds per emulated second on the Ryzen 5 PR
 
 The MD island leads host dispatch. It owns the 68000, Z80, MD video, audio, input and MD buses. A worker executes the SH-2 pair in one local ADR-0004 §6.4 pair loop. The dominant boundary is cartridge **occupancy**. A 68000 fetch at $880000 and an external SH-2 fetch at $02000000 compete even for immutable bytes. The earlier transaction finishes first, with SH-2 priority on simultaneous requests. Exact waits and tie details follow the serial model (U-0043, U-0049, U-0123).
 
-The table assigns each resource one authority. M denotes MD and X denotes 32X. At a shared edge the coordinator invokes that authority with both islands stopped. Each bound below is the earliest indicated phase from **any** initiator, clipped by the closure in §2. Citations use the source keys and confidence of the [32X board spec, decode and timing tables](../specs/32x/system.md).
+The table assigns each resource one authority. M denotes MD and X denotes 32X. At a shared edge the coordinator invokes that authority with both islands stopped. Each bound below is the earliest indicated phase from **any** initiator, clipped by the closure in §2. Citations use the source keys and confidence of the [32X board spec, decode and timing tables](../../crates/top-core/src/x32/mod.rs).
 
 | Resource and owner | Initiators or consumers | First possible boundary | Board evidence |
 |---|---|---|---|

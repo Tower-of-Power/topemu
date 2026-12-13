@@ -1353,7 +1353,7 @@ This ADR edits no other file except as its task directed (ADR-0002 r3,
 - **Specs.** `m68000.md`: the clock of each `POLL` sample; a
   machine-readable extract of its §6.1 table for the generator (§5.2).
   `z80.md`: the M-cycle boundaries of internal T-states; the same
-  extract. A `docs/specs/32x/sh7604.md` that fills §6: fetch queue, cost
+  extract. A `crates/top-sh7604/src/lib.rs` that fills §6: fetch queue, cost
   and overlap tables, sampling point, dormant states, and for each
   unknown the candidate behaviours a hypothesis selects.
 - **Unknowns to file:** the SH-2 fetch-ahead distance and the bus order of
