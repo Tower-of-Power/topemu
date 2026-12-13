@@ -20,6 +20,7 @@ pub enum MdDebugReason {
     Write { lanes: u8 },
     ConditionalPc(Option<expression::Diagnostic<expression::Unavailable>>),
     Event(&'static str),
+    KDebugHalt,
     InstructionStep,
 }
 

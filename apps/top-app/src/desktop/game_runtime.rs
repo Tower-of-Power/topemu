@@ -113,7 +113,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let memory_open = self.debugger.memory_windows_open();
         let request = if self.show_debugger {
             Some(self.debugger.view_request())
-        } else if memory_open {
+        } else if memory_open || self.debugger.console_open() {
             Some(self.debugger.memory_view_request())
         } else {
             None
@@ -271,6 +271,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             Event::Stopped(stop) => {
+                if stop
+                    .stops
+                    .iter()
+                    .any(|hit| hit.detail == top_host_api::StopDetail::KDebugHalt)
+                {
+                    self.show_debugger = true;
+                }
                 game.reader = None;
                 game.stop = Some(stop);
                 game.refresh = true;
@@ -471,6 +478,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let command = match &action {
             debugger::Command::TrackLastWriter(enabled) => Command::TrackLastWriter(*enabled),
+            debugger::Command::SetKDebugConsole(enabled) => Command::SetKDebugConsole(*enabled),
+            debugger::Command::ClearKDebugConsole => Command::ClearKDebugConsole,
             debugger::Command::BreakAtLabel(label) => Command::BreakAtLabel(label.clone()),
             debugger::Command::SetRule(rule) => Command::SetRule(rule.clone()),
             debugger::Command::ReplaceRule(id, rule) => Command::ReplaceRule(*id, rule.clone()),

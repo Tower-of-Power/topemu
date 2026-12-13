@@ -653,6 +653,14 @@ impl Driver<'_> {
                 .probe()?
                 .set_last_writer_tracking(enabled)
                 .map_err(CommandError::Debug)?,
+            Command::SetKDebugConsole(enabled) => self
+                .probe()?
+                .set_kdebug_console(enabled)
+                .map_err(CommandError::Debug)?,
+            Command::ClearKDebugConsole => self
+                .probe()?
+                .clear_kdebug_console()
+                .map_err(CommandError::Debug)?,
             Command::BreakAtLabel(label) => {
                 return self
                     .probe()?

@@ -226,6 +226,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if !fullscreen
                 && !status_model.integrity
                 && let Some(game) = &self.game
+                && let Some(command) = self.debugger.show_console(ui, &game.view)
+            {
+                output.debug_command = output.debug_command.take().or(Some(command));
+            }
+            if !fullscreen
+                && !status_model.integrity
+                && let Some(game) = &self.game
                 && self.debugger.show_memory_windows(ui, &game.view)
             {
                 self.show_debugger = true;

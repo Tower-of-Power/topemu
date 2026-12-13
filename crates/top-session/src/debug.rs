@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod kdebug;
 mod source;
 
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
@@ -105,6 +106,7 @@ pub(crate) struct DebugState {
     exec: Inspect<Mux>,
     writes: Vec<WriteRule>,
     writers: Option<Writers>,
+    console: Option<kdebug::Console>,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
     source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -127,6 +129,7 @@ impl Default for DebugState {
             exec,
             writes: Vec::new(),
             writers: None,
+            console: None,
             ceiling: None,
             rules: BTreeMap::new(),
             source_rule_pcs: BTreeMap::new(),
@@ -258,6 +261,9 @@ impl DebugState {
         self.conditional.reset();
     }
     pub(crate) fn loaded(&mut self) {
+        if let Some(console) = &mut self.console {
+            console.new_history();
+        }
         self.exec.invalidate_history();
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
@@ -290,6 +296,7 @@ impl DebugState {
 
     fn detach(&mut self) {
         self.writers = None;
+        self.console = None;
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
         self.cancel_step();
@@ -304,7 +311,10 @@ impl DebugState {
     }
 
     pub(crate) fn armed(&self) -> bool {
-        self.step.is_some() || self.rules.len() > self.conditional.len() || self.conditional.armed()
+        self.console.is_some()
+            || self.step.is_some()
+            || self.rules.len() > self.conditional.len()
+            || self.conditional.armed()
     }
     #[cfg(test)]
     pub(crate) fn writer_counts(&self) -> (usize, usize) {
@@ -435,12 +445,13 @@ impl DebugState {
             let entry = system.cut();
             let ceiling = self.ceiling.get_or_insert_with(|| system.slot());
             let book = &mut self.conditional;
+            let console = self.console.as_mut();
             let journal = journal.as_deref_mut();
             let outcome = if let Some(writers) = &mut self.writers {
                 let outcome = run_writer_armed(
                     (&mut self.exec, &self.writes, writers),
                     book,
-                    journal,
+                    (journal, console),
                     system,
                     target,
                     (recovery, ceiling),
@@ -452,7 +463,7 @@ impl DebugState {
                 run_armed(
                     &mut self.exec,
                     book,
-                    journal,
+                    (journal, console),
                     system,
                     target,
                     (recovery, ceiling),
@@ -468,7 +479,7 @@ impl DebugState {
                         run_armed(
                             exec,
                             book,
-                            journal,
+                            (journal, console),
                             system,
                             target,
                             (recovery, ceiling),
@@ -507,10 +518,13 @@ impl DebugState {
         system: &System<Md>,
         hit: top_core::StopRequest<top_probe::MdDebugReason>,
     ) -> Option<DebugStop> {
-        if let (StopSite::Observed { kind }, top_probe::MdDebugReason::Event(claim)) =
-            (hit.site, hit.reason)
-        {
-            return Some(event_stop(&hit, kind, claim));
+        if let StopSite::Observed { kind } = hit.site {
+            let detail = match hit.reason {
+                top_probe::MdDebugReason::Event(claim) => StopDetail::Event { kind, claim },
+                top_probe::MdDebugReason::KDebugHalt => StopDetail::KDebugHalt,
+                _ => unreachable!("MD event reason"),
+            };
+            return Some(event_stop(&hit, detail));
         }
         let (source, cpu, master) = match hit.source {
             top_core::SourceId::Master(0) => (M68K, Cpu::M68k, MasterSlot::M68000),
@@ -641,7 +655,10 @@ fn run_writer_trace(
 fn run_writer_armed(
     (exec, rules, writers): (&mut Inspect<Mux>, &[WriteRule], &mut Writers),
     book: &mut Book,
-    journal: Option<&mut crate::Observation>,
+    observation: (
+        Option<&mut crate::Observation>,
+        Option<&mut kdebug::Console>,
+    ),
     system: &mut System<Md>,
     target: Time,
     slots: (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
@@ -655,7 +672,7 @@ fn run_writer_armed(
         |exec| {
             exec.with_observer(
                 |base| WriterObserver { base, writers },
-                |exec| run_armed(exec, book, journal, system, target, slots, sinks),
+                |exec| run_armed(exec, book, observation, system, target, slots, sinks),
             )
         },
     )
@@ -678,11 +695,14 @@ fn retain_writers<R>(writers: &mut Writers, outcome: &top_core::RunOutcome<R>, c
 fn run_armed<O>(
     exec: &mut Inspect<O>,
     book: &mut Book,
-    journal: Option<&mut crate::Observation>,
+    (journal, console): (
+        Option<&mut crate::Observation>,
+        Option<&mut kdebug::Console>,
+    ),
     system: &mut System<Md>,
     target: Time,
-    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
-    (video, audio): (
+    slots: (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    sinks: (
         &mut impl top_core::av::FrameSink,
         &mut impl top_core::av::AudioSink,
     ),
@@ -702,21 +722,54 @@ where
                 if advanced {
                     exec.with_observer(
                         |base| RuleObserver::new(base, book),
-                        |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+                        |exec| run_console(exec, console, system, target, slots, sinks),
                     )
                 } else {
-                    system.run_stoppable(exec, target, recovery, ceiling, video, audio)
+                    run_console(exec, console, system, target, slots, sinks)
                 }
             },
         )
     } else if advanced {
         exec.with_observer(
             |base| RuleObserver::new(base, book),
-            |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+            |exec| run_console(exec, console, system, target, slots, sinks),
         )
     } else {
-        system.run_stoppable(exec, target, recovery, ceiling, video, audio)
+        run_console(exec, console, system, target, slots, sinks)
     }
+}
+
+fn run_console<O>(
+    exec: &mut Inspect<O>,
+    console: Option<&mut kdebug::Console>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<top_probe::MdDebugReason>
+where
+    O: top_core::Observer<Reason = Vec<top_core::RuleMatch<top_probe::MdDebugReason>>>
+        + top_core::Rewind,
+{
+    use top_core::RunOutcome as Core;
+    let Some(console) = console else {
+        return system.run_stoppable(exec, target, recovery, ceiling, video, audio);
+    };
+    let mut pass = console.begin();
+    let outcome = exec.with_observer(
+        |base| kdebug::ConsoleObserver::new(base, &mut pass),
+        |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+    );
+    if matches!(
+        outcome,
+        Core::Reached(_) | Core::Stopped { .. } | Core::DeviceStopped { .. }
+    ) {
+        console.retain(pass);
+    }
+    outcome
 }
 
 pub(crate) fn decode_location(cpu: Cpu, pc: u32, peek: impl Fn(u32) -> Option<u8>) -> Location {
@@ -798,8 +851,7 @@ fn reg_name(reg: AddressRegister) -> &'static str {
 }
 fn event_stop(
     hit: &top_core::StopRequest<top_probe::MdDebugReason>,
-    kind: u16,
-    claim: &'static str,
+    detail: StopDetail,
 ) -> DebugStop {
     let source = match hit.source {
         top_core::SourceId::Master(id) => SourceId(u32::from(id) + 1),
@@ -812,7 +864,7 @@ fn event_stop(
         occurrence: hit.occurrence,
         rule_id: hit.rule_id,
         pending: false,
-        detail: StopDetail::Event { kind, claim },
+        detail,
         location: None,
         activity: None,
     }
@@ -1077,6 +1129,42 @@ impl DebugSession {
 }
 
 impl Probe for DebugSession {
+    fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {
+        self.admit_debug().ok()?;
+        (!self.is_pbc()).then(|| {
+            self.staging
+                .debug
+                .console
+                .as_ref()
+                .map_or_else(Default::default, kdebug::Console::view)
+        })
+    }
+
+    fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let console = &mut self.staging.debug.console;
+        if enabled {
+            console.get_or_insert_with(Default::default);
+        } else {
+            *console = None;
+        }
+        Ok(())
+    }
+
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.staging
+            .debug
+            .console
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .clear();
+        Ok(())
+    }
+
     fn call_history(&self, master: SourceId) -> Option<top_host_api::CallHistory> {
         self.admit_debug().ok()?;
         let master = slot(master).ok()?;

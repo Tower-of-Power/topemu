@@ -1802,3 +1802,210 @@ mod navigation {
         j.finish();
     }
 }
+
+fn kdebug_fixture() -> Vec<u8> {
+    fn word(rom: &mut Vec<u8>, word: u16) {
+        fixture::write(rom, 0xc0_0004, word, true);
+    }
+    fn alert(rom: &mut Vec<u8>, bytes: &[u8]) {
+        for byte in bytes.iter().copied().chain([0]) {
+            word(rom, 0x9e00 | u16::from(byte));
+        }
+    }
+
+    let mut rom = fixture::header();
+    alert(&mut rom, b"before");
+    alert(&mut rom, b"0000CAFE"); // The eight character writes of AlertNumber.
+    word(&mut rom, 0x9f80);
+    fixture::emit(&mut rom, &[0x4e71, 0x4e71]); // NOP; NOP.
+    word(&mut rom, 0x9f40);
+    word(&mut rom, 0x9d00);
+    alert(&mut rom, b"after");
+    fixture::emit(&mut rom, &[0x60fe]); // BRA.S to itself.
+    rom
+}
+
+#[test]
+fn kdebug_halt_replays_to_the_write_and_publishes_only_retained_lines() {
+    use top_host_api::StopDetail;
+
+    let rom = kdebug_fixture();
+    let new = |id| DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, id));
+    let mut debug = new(1);
+    let mut play = new(2);
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert!(!debug.kdebug_console().unwrap().enabled);
+    debug.set_kdebug_console(true).unwrap();
+
+    // Discovery runs past Halt and the following alert before it selects
+    // the halt's post-write cut. The retained replay ends before that alert.
+    let stop = next_stop(&mut debug, &mut audio);
+    let [hit] = stop.stops.as_slice() else {
+        panic!("expected one KDebug stop")
+    };
+    assert_eq!(hit.source, M68K);
+    assert_eq!(hit.detail, StopDetail::KDebugHalt);
+    assert_eq!(stop.cut, Time::md(hit.at.edge + 1));
+    assert!(!hit.pending);
+    let view = debug.kdebug_console().unwrap();
+    let lines: Vec<_> = view.lines.iter().map(|line| line.text.as_ref()).collect();
+    assert_eq!(
+        lines,
+        [
+            "before",
+            "0000CAFE",
+            "Timer: 90 68000 cycles (630 MD ticks)"
+        ]
+    );
+    assert!(
+        view.lines
+            .windows(2)
+            .all(|pair| pair[0].at.edge < pair[1].at.edge)
+    );
+    assert!(view.lines.last().unwrap().at.edge < hit.at.edge);
+
+    // Direct Play reaches the same cut with identical canonical state.
+    let mut slot = play.system.slot();
+    assert_eq!(
+        play.system.run_until(&mut Play, stop.cut, &mut slot),
+        top_core::RunOutcome::Reached(stop.cut)
+    );
+    assert_eq!(hash(&mut debug.system), hash(&mut play.system));
+    assert!(play.kdebug_console().unwrap().lines.is_empty());
+
+    assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+    let view = debug.kdebug_console().unwrap();
+    assert_eq!(view.lines.len(), 4);
+    assert_eq!(view.lines[3].text.as_ref(), "after");
+    assert!(view.lines[3].at.edge > hit.at.edge);
+
+    debug.clear_kdebug_console().unwrap();
+    let cleared = debug.kdebug_console().unwrap();
+    assert!(cleared.enabled && cleared.lines.is_empty() && cleared.dropped == 0);
+
+    let mut disabled = new(3);
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(frame(&mut disabled, &mut audio), RunOutcome::FrameDone);
+    assert!(!disabled.kdebug_console().unwrap().enabled);
+    assert_eq!(hash(&mut debug.system), hash(&mut disabled.system));
+}
+
+#[test]
+fn kdebug_ignores_speculative_and_replayed_fields() {
+    for phase in [ExecutionPhase::Speculative, ExecutionPhase::Replay] {
+        let rom = kdebug_fixture();
+        let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+        debug.set_kdebug_console(true).unwrap();
+        let mut state = Image::default();
+        debug
+            .save_state(StateContext::SameBinary, &mut state)
+            .unwrap();
+        let mut audio = Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        assert_eq!(
+            debug.run_frame(
+                RunControl { phase, ..RUN },
+                &mut FrameOutputs {
+                    video: VideoOut::None,
+                    audio: &mut audio,
+                    effects: &mut Effects,
+                },
+            ),
+            RunOutcome::FrameDone
+        );
+        assert!(debug.kdebug_console().unwrap().lines.is_empty());
+        debug
+            .load_state(StateContext::SameBinary, StateSource::Bytes(&state.0))
+            .unwrap();
+        audio.first = debug.system.audio_position();
+        audio.frames.clear();
+        assert_eq!(next_stop(&mut debug, &mut audio).stops.len(), 1);
+        assert_eq!(debug.kdebug_console().unwrap().lines.len(), 3);
+    }
+}
+
+#[test]
+fn kdebug_halt_ties_with_a_breakpoint_on_the_same_vdp_write() {
+    use top_host_api::{
+        RuleOptions, RuleTrigger, StopDetail,
+        observe::{CLAIM_VDP_CONTROL, KIND_VDP_CONTROL},
+    };
+
+    let rom = kdebug_fixture();
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    debug.set_kdebug_console(true).unwrap();
+    let rule = debug
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Conditional {
+                trigger: RuleTrigger::Event {
+                    kind: KIND_VDP_CONTROL,
+                    claim: Some(CLAIM_VDP_CONTROL),
+                },
+                options: RuleOptions {
+                    condition: Some("value == $9d00".into()),
+                    action: top_host_api::RuleAction::Stop,
+                    ..RuleOptions::default()
+                },
+            },
+        })
+        .unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let stop = next_stop(&mut debug, &mut audio);
+    let [halt, breakpoint] = stop.stops.as_slice() else {
+        panic!("expected both KDebug halt and breakpoint");
+    };
+    assert_eq!(halt.detail, StopDetail::KDebugHalt);
+    assert_eq!(breakpoint.rule_id, rule);
+    assert_eq!(breakpoint.at, halt.at);
+    assert_eq!(stop.cut, Time::md(halt.at.edge + 1));
+    assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+}
+
+#[test]
+fn kdebug_soft_reset_discards_only_unfinished_decoder_state() {
+    let mut rom = fixture::header();
+    // The restarted program first issues the terminators that would reveal
+    // any partial message or timer that survived the reset.
+    for word in [
+        0x9f40, 0x9e00, 0x9e4f, 0x9e4b, 0x9e00, 0x9f80, 0x9e78, 0x9d00,
+    ] {
+        fixture::write(&mut rom, 0xc0_0004, word, true);
+    }
+    fixture::emit(&mut rom, &[0x60fe]);
+    for delay in [0, 32] {
+        let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+        debug.set_kdebug_console(true).unwrap();
+        let mut audio = Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        let before = next_stop(&mut debug, &mut audio);
+        assert_eq!(debug.kdebug_console().unwrap().lines.len(), 1);
+        debug
+            .push_event(HostEvent {
+                at: Some(Time::md(before.cut.edge + delay)),
+                kind: HostEventKind::Reset(top_host_api::ResetKind::Soft),
+            })
+            .unwrap();
+        let after = next_stop(&mut debug, &mut audio);
+        assert!(after.cut.edge > before.cut.edge);
+        assert_eq!(after.stops[0].detail, top_host_api::StopDetail::KDebugHalt);
+        let view = debug.kdebug_console().unwrap();
+        let lines: Vec<_> = view.lines.iter().map(|line| line.text.as_ref()).collect();
+        assert_eq!(lines, ["OK", "OK"]);
+        assert!(view.lines[0].at.edge < before.cut.edge);
+        assert!(view.lines[1].at.edge > before.cut.edge);
+    }
+}

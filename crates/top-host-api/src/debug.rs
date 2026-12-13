@@ -133,6 +133,7 @@ pub struct DebugStop {
     /// The event edge (the effect for post-access rules), distinct from the stop cut.
     pub at: Time,
     pub occurrence: u64,
+    /// `KDebug_Halt` is built in and reports the reserved ID zero.
     pub rule_id: RuleId,
     pub pending: bool,
     pub detail: StopDetail,
@@ -203,6 +204,7 @@ pub struct RegisterChange {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StopDetail {
+    KDebugHalt,
     Event {
         kind: u16,
         claim: &'static str,
@@ -232,6 +234,19 @@ pub enum StopDetail {
         unit: StepUnit,
         fields: u8,
     },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConsoleLine {
+    pub at: Time,
+    pub text: alloc::sync::Arc<str>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConsoleView {
+    pub enabled: bool,
+    pub lines: alloc::sync::Arc<[ConsoleLine]>,
+    pub dropped: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -575,6 +590,20 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if tracking is unsupported or admission is refused.
     fn set_last_writer_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// An owned view of the retained `KDebug` console, if supported.
+    fn kdebug_console(&self) -> Option<ConsoleView> {
+        None
+    }
+    /// # Errors
+    /// Returns an error if the `KDebug` console is unsupported or admission is refused.
+    fn set_kdebug_console(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// # Errors
+    /// Returns an error if the `KDebug` console is unavailable or admission is refused.
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Resolve a byte in a debugger memory view to its last-writer query key.
