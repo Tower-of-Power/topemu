@@ -19,7 +19,7 @@
 //! motion is in [`super::transport`]; picture/field acceptance and the
 //! video mix are in [`super::video`]; disc-sound routing levels are in
 //! [`super::audio`]. The Mega CD gate array owns the surrounding CD
-//! banking, grants and local resets (`docs/specs/mcd/gate-array.md`).
+//! banking, grants and local resets (`crates/top-core/src/mcd/gate.rs`).
 //!
 //! # Register / port map
 //!
@@ -189,7 +189,7 @@
 //!     `nall/nall/cd/session.hpp:94–98,149–154`).
 //! 12. **Reset and recognition.** Main writes word `$FF00` to `$A12002`, then
 //!     bytes `03,02,00` to `$A12001` (Sega Mega-CD Hardware Manual pp. 56–57,
-//!     official \[7]; `docs/specs/mcd/gate-array.md`). The pin tests the gate
+//!     official \[7]; `crates/top-core/src/mcd/gate.rs`). The pin tests the gate
 //!     state and the incoming byte; it does not require a history of 03 then
 //!     02 \[3]. Before the write: bus request asserted, run clear, PRG RAM
 //!     protection FF, bank zero, Word RAM switch request set — a sticky latch

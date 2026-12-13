@@ -1,5 +1,154 @@
 // SPDX-License-Identifier: MPL-2.0
-//! LC8951 indexed registers, decoder and gate transfer circuit (S-MCD-CD).
+//! LC8951 CDC (S-MCD-CD): indexed registers, decoder, SRAM and gate transfer
+//! circuit. The baseline is a single-speed drive with an LC8951 and LC7883;
+//! mechanism and board revision stay in machine identity. The gate array
+//! owns register addresses, lanes, interrupt masks, memory ownership and
+//! arbitration (`crate::mcd::gate`); the names here identify transactions at
+//! that boundary.
+//!
+//! # Used in
+//!
+//! Mega Drive / Genesis with a Mega CD attachment. CDD packets, movement and
+//! the CD-DA fader are in `crate::mcd::cdd`; disc-image supply is in
+//! `top-content` (`crates/top-content/src/disc/stream.rs`).
+//!
+//! # Overview
+//!
+//! The Sub CPU selects a register through the CDC mode/address port, then
+//! accesses the low data byte. Addresses 1-$F advance the selector once per
+//! data access; address 0 stays selected. The decoder corrects Mode 1/XA
+//! blocks into a wrapping 16 KiB SRAM and hands bytes to the host through
+//! the gate DMA destinations (main/sub word latch, PCM wave RAM, PRG-RAM,
+//! Word RAM). Sanyo section numbers are from the *LC8950 Real-Time Error
+//! Correction & Host Interface Processor Design Manual* as amended by
+//! Appendix E for LC8951; Appendix material for the LC89510 is a different
+//! part and is not relied on.
+//!
+//! # Register / port map
+//!
+//! The indexed-register table (AR 0-$F), decoder control/status registers
+//! (CTRL0/1, STAT0-3) and the gate-destination transfer table below are the
+//! register map. A citation heading the table applies to its rows unless a
+//! row gives an exception.
+//!
+//! # Behaviour and quirks
+//!
+//! ## CDC indexed port
+//!
+//! The sub CPU selects AR at CDC mode/address, then accesses the **low data byte** at CDC register data. Each completed data access to 1–F advances the selector once, F wrapping to 0 on the baseline. Address 0 stays selected on reads and writes. A read-modify-write instruction has multiple effects and Sega prohibits using it here. Main host data is a separate port. S §§10–11.2, H pp.26–27, **official**. G cdc.c:72–85 models a five-bit selector on CDX and Wondermega M2, B lc8951.c:90–105 defaults to five bits, **single-source** per model assignment. Extended registers require a revision-specific spec. The gate exposes only CA3–CA0 (SDM, `$FF8004`), so a five-bit selector would be visible to software only through its wrap behaviour; U-0210.
+//!
+//! ```text
+//! | AR (hex) | Read | Write / effect |
+//! | 0 | COMIN, pop oldest byte of eight-byte command FIFO, FF if empty. Emptying deasserts CMDI. | SBOUT, one status byte toward the host. These chip-level channels serve a different interface from CDD packets. |
+//! | 1 | IFSTAT, bit order 7→0: /CMDI, /DTEI, /DECI, one, /DTBSY, /STBSY, /DTEN, /STEN. Zero indicates asserted. | IFCTRL: CMDIEN, DTEIEN, DECIEN, CMDBK, DTWAI, STWAI, DOUTEN, SOUTEN. First three gate the shared active-low interrupt; pending sources survive masking. Zero in bits 4,3,2 respectively enables command break, waiting for pending status before data, waiting for pending data before status. |
+//! | 2,3 | DBCL, DBCH, remaining count minus one. End indication replicated in high nibble of DBCH at terminal borrow. | Load bits 7:0 then 11:8 of byte count minus one. High nibble of write to 3 ignored. |
+//! | 4,5 | HEAD0,1: BCD minute, second or file, channel | DACL,H: 16-bit transfer source byte address, little-endian register order. |
+//! | 6 | HEAD2: BCD frame or submode | DTTRG: any value starts enabled idle data output. Busy retrigger prohibited by chip protocol. |
+//! | 7 | HEAD3: mode or coding information | DTACK: any value acknowledges DTEI only. |
+//! | 8,9 | PTL,H: current decode block pointer | WAL,H: incoming byte write address. |
+//! | A,B | WAL,H | CTRL0, CTRL1 (below). |
+//! | C,D | STAT0, STAT1 | PTL,H: choose the block for correction. |
+//! | E | STAT2 | Unassigned in baseline register table. Do not infer CTRL2 from the later LC89510 table. |
+//! | F | STAT3; acknowledge DECI on read | RESET: any byte performs internal reset. |
+//! ```
+//!
+//! Table evidence: S §§10–11, Appendix E, **official**. The physical wiring of external COMIN/SBOUT handshakes on each Sega board is **unknown** (U-0210). G cdc.c:88–118, 745–879 models empty COMIN, zero controls, idle FF IFSTAT, invalid 80 STAT3, HEAD = 00 00 00 01. Treat the last quartet as a **single-source** reset convenience. S §§11.8–11.12 specifies undefined header and write-address contents, controls clear, decoder disabled (**official**). Reset ends active transmission, cancels requests; SRAM data has no established power-on fill (U-0210). Distinguish internal reset from writing gate destination, which resets the gate's DMA address; Sega warns destination survives non-power-on reset and directs software to reselect it (H pp.26–27, **official**).
+//!
+//! At gate power-on Sega lists CDC mode/address = 0000, the sub interrupt mask = 0000 and CDD control = 0100 (data/mute selected, HOCK/DTS/DRS clear). The CDC data low byte and host latch have unspecified initial data. Keep the reset value of a gate register distinct from the analog volume or physical head position. H, “Initial values of registers after Power ON”, **official**.
+//!
+//! ### Decoder controls, storage and status
+//!
+//! S §§11.8–11.16, 12.5–12.6 and Appendix E pp.104–108, **official**:
+//!
+//! ```text
+//! | Register | Bits from 7 to 0 and their effect |
+//! | CTRL0 | DECEN master enable; bit 6 unused on LC8951 (EDC is automatic with WRRQ, QRQ or PRQ); E01RQ enables correction of detected errors; AUTORQ selects form from Mode 2 submode; ERAMRQ enables erasure flag reads; WRRQ writes incoming blocks; QRQ and PRQ enable the respective Reed–Solomon passes. |
+//! | CTRL1 | SYIEN inserts periodic block sync; SYDEN accepts input sync; DSCREN descrambles the stream; COWREN permits corrected bytes to be written back; MODRQ selects Mode 1 (0) or Mode 2 (1); FORMRQ selects Form 1 (0) or Form 2 (1) when manual; MBCKRQ inhibits EDAC on raw mode mismatch; SHDREN switches HEAD reads to subheader. |
+//! | STAT0 | Bits 7..0: EDC passed, illegal sync, missing sync, long block, short input word, short block, erasure present, uncorrectable block. A successful check describes the decoded block during valid status. |
+//! | STAT1 | Bits 7..4 flag erroneous minute, second, frame and mode bytes; 3..0 flag erroneous file, channel, submode and coding bytes respectively. |
+//! | STAT2 | Bits 7..4 preview the **next** raw mode: low three raw bits plus a high bit for any raw bit 3..7; an erasure forces the preview to F. Bit 3 is decode mode; bit 2 NOCOR indicates correction inhibited, e.g. Form 2, illegal sync or failed mode check; 1..0 preview next submode byte's erasure and form bit. NOCOR has no useful interpretation with both correction passes disabled. |
+//! | STAT3 | Bit 7 /VALST is low in the valid window; bit 6 WLONG is an input word-clock length indication; bit 5 CBLK means a correction occurred. Read clears the interrupt request. /VALST itself times out at internal sync independently of that read. |
+//! ```
+//!
+//! With DECEN clear, stop decoder IRQ production. With DECEN set, WRRQ and both correction requests clear, monitor the incoming header with no RAM write or EDAC. With only WRRQ set, capture and check the block. Combining WRRQ and P/Q requests enables streaming correction. Clearing WRRQ while keeping P/Q enabled repeats correction on the block selected by PT; PT holds. Select either pass independently. Use the valid interval for switching to repeat mode. The monitor header is raw; streaming headers can reflect correction. During startup or a switch from disabled, the input/write/correction pipeline must fill before software can rely on all fields (S §§12.5–12.6 and Appendix E, **official**). Appendix E p.107 (LC8951 decoder-mode table) gives explicit counts under the table: after a transition out of WRRQ=0 or DECEN=0, ignore the first block, and for the second listed transition ignore the first two blocks. The desk OCR is damaged at exactly the words naming the transitions, so the pairing of “one” and “two” with the target modes is **official but not legible**. Treat it as a minimum discard and do not model it as the full answer. First reliable field per transition on the console is U-0210.
+//!
+//! The playable profile publishes monitor status before the next block sync,
+//! using the nominal 2750 µs validity window. This leaves time to arm
+//! WRRQ before the following header. Capture-only status describes the
+//! block just written. In streaming P/Q mode, it captures the incoming
+//! block while completing the preceding full block from CDC RAM. The valid
+//! HEAD, PT and decoder result all describe that preceding block. STAT2 bits
+//! 7..4 and bit 0 preview the incoming block's raw mode and submode form bit.
+//! At publication, STAT2 bit 2 (NOCOR) is recomputed from the preceding block's
+//! form and mode mismatch. No corrected-block result is published until a
+//! complete capture is available. The buffering and pointer
+//! meanings follow S §§11.8–11.16, 12.5–12.6 and Appendix E (**official**).
+//! The one-block lag and startup choice are **single-source guest evidence**
+//! from the USA Rev B BIOS trace
+//! with a Mode 1 boot disc. Exact block and interrupt phase for each silicon
+//! and control transition remain U-0210.
+//!
+//! Clearing DECEN releases a pending /DECI immediately: K test_cdc.c:274–278 expects IFSTAT DECI to read inactive right after CTRL0 is written with DECEN clear, and test_cdc_new.c:1270–1274 checks the same after turning the decoder off (**single-source**, author's expectations).
+//!
+//! The 16 KiB SRAM is a wrapping byte array, independent of PRG/Word RAM. Physical address is the low 14 bits of a byte pointer. Retain 16-bit register state. WA advances as bytes arrive when writing is enabled. Software must stop writing before relying on WA readback. PT identifies the minute byte at raw offset 12. In the playable profile, the block-end report sets PT to the reported capture's SRAM start plus 12. It uses the block just written in capture-only mode and the preceding capture in streaming P/Q mode, as described above. In a continuous stream the interval from PT to PT+2351 contains bytes 12..2351 of the reported sector then sync bytes 0..11 **of the following sector**. Seven whole blocks would require 16464 bytes. If the consumer falls behind, data is overwritten without FIFO backpressure. For ordinary Mode 1 payload transfer start DAC at PT+4, for XA at PT+12. S §§11.8–11.10, **official** for register and pointer meanings. Installed capacity G cdc.c:514–571 and A cdc.cpp:29–41, **consensus**. PT and WA are separately programmable. Do not derive the live WA from PT at CPU read time. Software must clear DECEN or WRRQ before writing WA, and WA readback is meaningful only after one of them is cleared (S §11.10, **official**).
+//!
+//! The four header bytes occupy raw offsets 12..15; duplicated XA subheaders occupy 16..19 and 20..23. Select the first copy independently per byte unless its erasure flag is set, then select the second. If both are flagged select the second and flag the corresponding STAT1 bit. Distinct values alone do not identify a flagged copy. Mode 1 has 2048 user bytes, 4 EDC, 8 reserved and 276 parity after the header. XA Form 1 has 2048 payload, 4 EDC and 276 parity after its two subheaders. Form 2 has 2324 payload and four trailing bytes, without P/Q ECC. Plain Mode 2 can have 2336 bytes without XA structure. Distinguish sector format, programmed decoder mode and physical error indications. S figs.1–3,7–8, Appendix E; E recording format, **official**.
+//!
+//!
+//! ## Host transfers and interrupts
+//!
+//! Program the gate destination first, then the destination address for DMA, DAC and DBC. Set DOUTEN and write DTTRG. For N bytes, 1 ≤ N ≤ 4096, load N−1. DBC counts bytes passed to the host: one decrement per byte handed over. DAC is a different counter. It advances as the chip loads bytes into its internal two-byte transfer FIFO. Loading and host transfer are asynchronous, so DAC can run up to the FIFO depth ahead of the bytes the host has taken, and its increment count need not match the host reads (S §§11.4–11.5, **official**). DAC is write-only (R4/R5 read as HEAD0/1), so the lead is visible only through which bytes a later transfer delivers when DAC is not reloaded; U-0211. Borrow ends CDC transfer and asserts /DTEI; idle data handshake returns high. Clearing DOUTEN terminates data output. Acknowledge prior DTEI with DTACK before waiting for another falling edge. Distinguish final byte leaving CDC, final word staged by gate, and CPU consumption. S §§11.3–11.7, 12.2, H pp.26–27, **official**.
+//!
+//! ```text
+//! | Gate destination | Observable contract |
+//! | 0,1,6 | Sega designates these settings unusable. No defined memory destination. |
+//! | 2 main / 3 sub | Assemble two consecutive bytes, high then low, into host data. UBR describes the first byte; DSR advertises a complete word. Reading on the selected CPU consumes it and permits refill. The other CPU can see the latch without consuming it (G cdc.c:885–891 only, **single-source**, not stated in H). DMA destination address holds. With the last word staged EDT and DSR are both 1; its read clears DSR and leaves EDT set. For main, destination/status high byte progresses 02 → 42 → C2 → 82. For sub replace low digit with 3. |
+//! | 4 PCM | Gate address register in units of eight bus bytes: initial wave offset = (register × 4) modulo 4096 in selected PCM bank. One wave byte consumes two bus address positions. Nine-byte transfer at register 1 writes exactly nine bytes starting at wave offset 4. |
+//! | 5 PRG | Initial byte address = register × 8 modulo 512 KiB. Writes complete words. 2349 and 2351 requested bytes update 2348 and 2350 RAM bytes respectively in K's sentinel tests. Main bus ownership can suspend transfer. |
+//! | 7 Word RAM | Initial address = register × 8 modulo 256 KiB in 2M mode or 128 KiB in the sub-owned 1M bank. Word width and odd-length results as for PRG. In 2M mode the main owner blocks DMA. Re-evaluate ownership on handoff. |
+//! ```
+//!
+//! H pp.26–27, **official** for routing and word staging; K test_cdc_new.c:411–565,566–772,788–970, **single-source** for exact test expectations; G cdc.c:250–380 and scd.c:117–150, **single-source** for ownership waits. DMA address readback advances in eight-bus-byte units. Programmed destination selects/resets the gate transfer circuit; host reads do not advance that register. K test_cdc_new.c:700–772, H p.27. Mid-transfer ownership and unaligned residual address bits need U-0211.
+//!
+//! The playable profile uses DAC as a byte address for all destinations.
+//! The RAM gate pairs consecutive source bytes and writes complete destination
+//! words. It preserves DAC bit 0. S §§11.4–11.5 describes the byte-addressed
+//! FIFO (**official**). In Tower's
+//! Adventures of Batman & Robin trace,
+//! the boot software programmed an odd DAC for a Mode 1 payload. Rounding
+//! the source down prepended the raw header's mode byte and shifted the
+//! directory entries (**single-source guest evidence**). G cdc.c:250–380
+//! rounds its RAM source down (**single-source**). Odd-source timing on
+//! physical hardware remains open under U-0211.
+//!
+//! The CDC combines enabled pending sources onto one active-low line. A second source becoming active while the first holds it low does not create a second falling edge. The IFCTRL enables mask only the line: masking does not clear the IFSTAT request, and setting an enable bit while its source is already pending drives /INT low **immediately** (S §11.3.2, **official**). That is a falling edge the gate can capture if its IRQ5 mask is already set. Model the enable write as a line change at the write's effect time. Read STAT3 to release DECI, write DTACK to release DTEI. Poll IFSTAT to distinguish them. Gate interrupt 5 delivers the CDC event, level 4 reports CDD reception and level 6 subcode reception. Each has a separate gate enable. Interrupt acknowledge at the sub CPU and acknowledgment at the CDC are separate effects. S §11.3, H interrupt mask and CDD registers pp.30–33, **official**; G cdc.c:286–315,482–513 **single-source** for falling-edge capture only while the gate mask is set.
+//!
+//! ```text
+//! | Timing evidence | Interval and limits |
+//! | S Appendix E p.108, **official** | Approximate uninterrupted /DECI active width: 2750 µs in monitor mode; 1800 µs with any write/correction request for Mode 1 or Mode 2 Form 1; 1500 µs for Mode 2 Form 2. Distinguish pulse width from sector period and from time to first valid data. |
+//! | K test_cdc_new.c:1236–1266, **single-source** | FLAGS 40/41 expect 49±1 low polls and 72±1 high polls in that exact program. These are loop counts. G cdc.c:482–493 fits a 267000 CD-clock window (~5340 µs at nominal 50 MHz); its fixed width disagrees with the chip table. Actual board/mode/clock dependency is U-0210. |
+//! | K test_cdc.c:326–387, **single-source** | 2048 bytes, trigger to observed IRQ5: expected main-side loop counts 158 (Word), 194 (PRG), 717 (PCM), with absolute error strictly below 10. They include software overhead. |
+//! | G cdc.c:66–69,388–471; B lc8951.c:90–111, **single-source** each | G uses a minimum 16 CD oscillator cycles per byte (320 ns at nominal 50 MHz). B starts at 24 and supports changing the multiple. Neither supplies a board-independent refill or bus grant schedule. K's counts constrain destination-dependent total latency; first-byte, UBR→DSR and contested access delays remain U-0211. |
+//! ```
+//!
+//!
+//! **Bus captures (hw-measured).** In the published traces, measure the horizontal distance between adjacent like edges on CDC_HRD and divide by one full S68K_CLK period in the same image. In the Word RAM capture, recurring byte strobes are 4 sub clocks apart (about 199/49.8 pixels), with longer gaps. PRG shows repeated intervals of 4 and 7 sub clocks (~199 and ~348 pixels). PCM has a sustained run of 20 sub clocks (~995 pixels); the sub-host burst shows 4 (~208/52 pixels). At nominal 12.5 MHz those intervals are 320, 560 and 1600 ns. These traces measure the CDC side of the gate; each byte strobe need not coincide with a RAM write or a CPU read. Use the individual traces to compare startup, stalls and burst shape. Logic captures, dma_wordram.jpg, dma_prgram.jpg, dma_pcm.jpg, dma_sub_read.jpg <https://github.com/MiSTer-devel/MegaCD_MiSTer/tree/a3a3da81d04b22533def34f26eb9d748be9d2d0c/docs/mcd%20logs>
+//!
+//!
+//! # Known unknowns
+//!
+//! - U-0210 — CDC pipeline and reset by silicon revision: first valid HEAD/PT/STAT, /DECI width, reset retention, PT-write trigger, external COMIN/SBOUT wiring, extended (five-bit) selector decode.
+//! - U-0211 — byte handshake and DMA arbitration: startup/terminal strobes, UBR/DSR visibility, odd-source effects, residual destination bits, refresh/ownership stalls.
+//! - U-0019 — CDD packet timing that gates decoder publication; U-0025/U-0121 oscillator and relative phase for the scheduling notes.
+//!
+//! # References
+//!
+//! 1. **S** — Sanyo LC8950 manual as amended by Appendix E for LC8951, §§10-12.6, Appendix E pp. 104-108; `official` where the notes say so.
+//! 2. **H** — Sega Mega-CD Hardware Manual v1.0, pp. 26-27 and register chapter; **F** — Sanyo LC7883, serial-control mode and attenuation table; **SDM** — Sega Mega-CD Software Development Manual, register chapter; **MM** — Mega-CD Maintenance Manual (export rev. A), CD-board/host interface; **TB** — Sega-CD Technical Bulletins.
+//! 3. **G** — [Genesis Plus GX `core/cd_hw`](https://github.com/ekeeke/Genesis-Plus-GX/tree/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0/core/cd_hw) at `2499cd3e3d`; **B** — BlastEm at `1935a96634f8`; **A** — [ares `ares/md/mcd`](https://github.com/ares-emulator/ares/tree/1875ec6ec4942e162b1ac84ed482dc8d960ed69f/ares/md/mcd) at `1875ec6ec4`.
+//! 4. **K** — [mcd-verificator](https://github.com/krikzz/MEGA-PRO/tree/20c883bc043da2cfed0a5c3a1c93275140283504/mcd-verificator/src) at `20c883bc`; `single-source` author expectations, not fresh console runs.
+//! 5. **E** — [ECMA-130, second edition](https://ecma-international.org/publications-and-standards/standards/ecma-130/), recording format and error coding; `official` for sector formats.
+//! 6. CDC bus captures (Word RAM, PRG-RAM, PCM, sub read) in the MegaCD_MiSTer logic-analyser archive at `a3a3da81` (URL in the notes); `hw-measured` for those traces.
 use super::gate::{Port, Unknown, merge};
 use crate::cdrom::edc;
 use top_bus::CycleReq;

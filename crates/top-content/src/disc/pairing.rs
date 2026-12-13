@@ -1,5 +1,40 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Ordered disc members of a host-side cartridge pairing.
+//! Ordered disc members of a host-side cartridge pairing, prepared disc
+//! sets, and the flat M3U playlists that name them.
+//!
+//! # Used in
+//!
+//! Mode 1 (MSU-MD) cartridge+disc pairing and Mode 2 multi-disc sets.
+//! Machine identity binds the ordered disc set (see
+//! `crates/top-core/src/mcd/mod.rs`); this module only prepares and
+//! validates the members.
+//!
+//! # Overview
+//!
+//! Opening a disc image starts disc boot with that image inserted. An
+//! M3U's order is authoritative; a `(Disc N)` family sorts by numeric N,
+//! and opening a numbered member selects that member. Raw BIN paths need
+//! their same-stem CUE. Every entry uses the common `stream_disc`
+//! importer (including CHD). A session's set remains fixed: adding media
+//! to a running no-disc session would change identity and is future work;
+//! that session still has tray open/close, with its disabled Disc action
+//! explaining how to open a disc set. Automatic companion discovery
+//! (exact `.cue`/`.CUE` next to the ROM, no directory listing) is the
+//! launch-side rule in `crates/top-content/src/firmware.rs`.
+//!
+//! # Behaviour and quirks
+//!
+//! Playlist and member validation is documented on the items below; the
+//! disc-set identity and tray rules they implement are in
+//! `crates/top-core/src/mcd/mod.rs`.
+//!
+//! # Known unknowns
+//!
+//!
+//! # References
+//!
+//! 1. Disc-set identity, tray and swap contract: `crates/top-core/src/mcd/mod.rs` and `crates/top-core/src/mcd/cdd.rs`.
+//! 2. Host launch/pairing preflight: `crates/top-content/src/firmware.rs`.
 use std::{
     fs::File,
     io::{self, Read},

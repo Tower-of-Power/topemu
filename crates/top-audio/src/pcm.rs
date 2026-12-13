@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exact box reconstruction of CD expansion holds (pcm.md C7, disc-media.md §4).
+//! Exact box reconstruction of CD expansion holds (`crates/top-core/src/mcd/pcm.rs` C7, `crates/top-core/src/mcd/cdd.rs` §4).
 use top_state::pod_struct;
 use top_time::Epoch;
 

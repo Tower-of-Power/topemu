@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! M1c integration gates, pcm.md C9. All wave/program bytes are synthetic.
+//! M1c integration gates, `crates/top-core/src/mcd/pcm.rs` C9. All wave/program bytes are synthetic.
 extern crate std;
 use super::*;
 use crate::{Inspect, Play, RunOutcome, Silent};
@@ -177,7 +177,7 @@ fn r5_same_edge_parameter_write_is_after_frame_sample() {
     }
 }
 
-/// Reset scope and PAN use the single-source (G) profile, pcm.md C4/U-0220.
+/// Reset scope and PAN use the single-source (G) profile, `crates/top-core/src/mcd/pcm.rs` C4/U-0220.
 #[test]
 fn r6_res0_clears_live_pcm_sres_and_front_reset_retain_it() {
     let mut a = power(false, 1);
@@ -293,7 +293,7 @@ fn r8_strict_accesses_replay_before_effect() {
     }
 }
 
-/// Bank capture at each beat is single-source (G), pcm.md C5.
+/// Bank capture at each beat is single-source (G), `crates/top-core/src/mcd/pcm.rs` C5.
 #[test]
 fn r9_dma_captures_bank_at_each_effect_while_other_bank_plays() {
     let mut a = power(false, 1);
@@ -440,7 +440,7 @@ fn state_validation_rejects_bad_pcm_continuations() {
     );
 }
 
-/// The zero-extended word read is single-source (G), pcm.md C5/U-0230.
+/// The zero-extended word read is single-source (G), `crates/top-core/src/mcd/pcm.rs` C5/U-0230.
 #[test]
 fn r7_sub_bus_effects_select_the_low_lane_once() {
     let mut a = power(false, 1);
@@ -741,7 +741,7 @@ fn r7_even_byte_open_bus_and_ignored_write_through_the_sub_cpu() {
     }
 }
 
-/// cd-boot.md §4.1 (single-source G): a real Sub RES0 cycle survives exclusive cuts.
+/// `crates/top-core/src/mcd/gate.rs` §4.1 (single-source G): a real Sub RES0 cycle survives exclusive cuts.
 #[test]
 fn authored_res0_grant_effect_file_restore_matches_exact() {
     use super::mode1_tests::{Trace, move_b, move_b_imm, move_w_imm};

@@ -153,9 +153,9 @@
 //!    `.sbi` can patch Q. Do not confuse that byte layout with 96 packed
 //!    symbols \[1] (`cdrom.hpp:33–40,110–180,194–260,367–430`,
 //!    `cdd.cpp:176–188,302–326,538–563`). **Profile:** use
-//!    `docs/specs/mcd/disc-content.md` (CUE grammar, sectors, subcode) for
+//!    `crates/top-content/src/disc/mod.rs` (CUE grammar, sectors, subcode) for
 //!    BINARY AUDIO, MODE1/2352 and MODE1/2048, and
-//!    `docs/specs/mcd/disc-media.md` for large members. CUE times are
+//!    `crates/top-content/src/disc/stream.rs` for large members. CUE times are
 //!    file-relative; only the session adds the 150-sector origin offset.
 //!    Convert supported subcode overlays to canonical symbols before
 //!    hashing or delivery; diagnose unsupported overlays explicitly; never
@@ -273,7 +273,7 @@
 //!     ordered sequence/volume/side, medium type, CAV/CLV and region
 //!     counts, stream lengths and analog alignment to these SHA-256
 //!     digests: (1) canonical digital TOC, sectors and effective subcode
-//!     (`disc-canon-v1`, `docs/specs/mcd/disc-content.md`) plus the media
+//!     (`disc-canon-v1`, `crates/top-content/src/disc/mod.rs`) plus the media
 //!     digest over each raw sector followed by packed subcode; (2) complete
 //!     uncompressed RawAudio member including skipped material, plus
 //!     normalized `mld-analog-v1` identity and the digest over each

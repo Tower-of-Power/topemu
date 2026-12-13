@@ -1,10 +1,75 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `pcm-triangle-v1`. Integer conversion to 44100 Hz 16-bit stereo.
+//! `pcm-triangle-v1`: integer conversion to 44100 Hz 16-bit stereo.
 //!
-//! Mono is filtered once and duplicated. 44100 Hz bypasses the FIR. Quantization
-//! is round-to-nearest, ties-to-even, then saturating, with no dither. The
-//! accumulator is `i128`. Overflow fails closed. No host floating-point
-//! arithmetic is used on the sample path.
+//! # Used in
+//!
+//! Host disc import of every decoded audio member (WAVE, FLAC, MP3). This
+//! establishes the disc's 44100-pair source timeline; it does not replace
+//! the native 48000 Hz mixed-output grid or move host decoding into the
+//! core (CD-DA sample holding, fader and projection stay in the existing
+//! audio path).
+//!
+//! # Overview
+//!
+//! Mono is filtered once and duplicated. 44100 Hz bypasses the FIR.
+//! Quantization is round-to-nearest, ties-to-even, then saturating, with no
+//! dither. The accumulator is `i128`; overflow fails closed. No host
+//! floating-point arithmetic is used on the sample path: floats are
+//! interpreted as exact IEEE rationals. A bounded sliding window and tail
+//! buffer suffice — the whole pre-conversion PCM stream is never retained,
+//! and whole-file counts/phase are invariant under packet splits.
+//!
+//! # Behaviour and quirks
+//!
+//! ## Integer normalizer `pcm-triangle-v1`
+//!
+//! All rounding below is exact round-to-nearest, ties-to-even (also for negative
+//! values); saturation clamps after rounding. No random dither. Convert each source
+//! channel to signed Q1.31: a signed b-bit integer becomes `x*2^(32-b)`; unsigned
+//! 8-bit first subtracts 128. For float, interpret finite IEEE bits as an exact
+//! binary rational, multiply by 2^31, round and clamp to \[-2^31,2^31-1]. Reject
+//! NaN/infinity; handle negative zero as zero. WAVE valid bits are extracted before
+//! scaling. Extensible integer containers must have zero unused low bits; v1 rejects
+//! nonzero padding as `InvalidSamples`. This specifies conversion without host floating-point arithmetic.
+//!
+//! For N retained pairs at constant R, output k=0..M-1, M=ceil(N*44100/R).
+//! If R=44100 bypass filtering. Otherwise define the following fixed rational FIR
+//! law independently for L and R, using mathematical integers:
+//!
+//! ```
+//! A = max(R, 44100)
+//! w(k,j) = max(0, A - abs(j*44100 - k*R))
+//! z[k] = round_even(sum_j w(k,j)*x[clamp(j,0,N-1)] / sum_j w(k,j))
+//! ```
+//!
+//! Sum over every integer j with positive weight, including j outside the stream
+//! with the stated endpoint extension. Accumulate in checked signed 128-bit
+//! arithmetic. Coefficients depend only on integer rate/phase, not a platform math
+//! library. This is a centered triangular FIR with zero timeline delay: import
+//! lookahead supplies future samples, and the endpoints are held. At 22050 Hz,
+//! input `\[0, 2^30]` gives four Q31 outputs `\[0, 2^29, 2^30, 2^30]`.
+//! It is a bounded baseline filter, not a claim of ideal band limitation or
+//! losslessness for alternate rates. Changing the filter requires a new version.
+//!
+//! Quantize z to i16 by `clamp(round_even(z/65536), -32768,32767)`, then serialize
+//! L low byte, L high byte, R low byte, R high byte. At 44100 Hz signed i16 input
+//! is byte-exact. Duplicate mono before serialization (filtering either one or both
+//! identical channels must agree). Pad final FILE sector with zero pairs after
+//! resampling/quantization. A bounded sliding window and tail buffer suffice; do
+//! not retain the whole pre-conversion PCM stream. Whole-file counts and phase
+//! must be invariant under all packet splits.
+//!
+//! This establishes the disc's 44100-pair source timeline. It does not replace the
+//! existing native 48000 Hz mixed-output grid or move host decoding into the core.
+//! CD-DA sample holding, fader and projection remain in the existing audio path.
+//!
+//!
+//! # Known unknowns
+//!
+//!
+//! # References
+//!
+//! 1. Project policy `pcm-triangle-v1` (versioned in `model.rs` as `PCM_POLICY`); changing the filter requires a new version and requalification. Format inputs: WAVE and FLAC references in `crates/top-content/src/disc/mod.rs` References.
 
 use std::collections::VecDeque;
 use std::path::Path;

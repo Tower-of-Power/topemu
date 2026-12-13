@@ -1,18 +1,98 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Import a cue sheet into a resident disc.
+//! Import a cue sheet into a disc: FILE payload probing, resident assembly
+//! and transactional publication. The canonical fingerprint is published on
+//! [`ResidentDisc`]; it is not part of `CdToc`'s media digest — savestate
+//! identity binds it later (`model.rs`). The resident `CdMedia` implements
+//! `FrameSource`, so drive reads share the same interface as host streaming
+//! providers (`stream.rs`) without changing this import's bytes or identity.
 //!
-//! The canonical fingerprint is published on [`ResidentDisc`]. It is not part
-//! of `CdToc`'s media digest; savestate identity binds it later. The resident
-//! `CdMedia` implements `FrameSource`, so drive reads share the same interface
-//! as host providers without changing this import's bytes or identity. Each FILE is
-//! opened once. Header parsing, the payload read and both hashes use that
-//! descriptor.
+//! # Used in
 //!
-//! PCM WAVE length is known from the data chunk, so [`budget::admit`] runs
-//! before those bytes are read. FLAC and MP3 lengths are not. Those members
-//! are decoded once into the resident sector buffer. Each packet is admitted
-//! before normalization; a failure drops the unpublished buffer. The buffer
-//! is rearranged in place after all FILE lengths are known.
+//! Host disc import for CUE + BINARY/WAVE/FLAC/MP3 and cooked ISO.
+//! Streaming raw members is in `stream.rs`; CHD admission is in `chd.rs`.
+//!
+//! # Overview
+//!
+//! Each FILE is opened once; header parsing, the payload read and both
+//! hashes use that descriptor. Probe bytes/container metadata rather than
+//! trusting the extension: the matrix below is exhaustive and a recognized
+//! but incompatible payload is `DeclarationMismatch`. PCM WAVE length is
+//! known from the data chunk, so admission runs before those bytes are
+//! read; FLAC and MP3 lengths are not, so each decoded packet is admitted
+//! before normalization and a failure drops the unpublished buffer. Source
+//! mutation during import invalidates the whole staging result; errors
+//! carry no media bytes.
+//!
+//! # Behaviour and quirks
+//!
+//! ## FILE declarations and actual content
+//!
+//! Probe bytes/container metadata, rather than trusting extension. The matrix is
+//! exhaustive; a recognized but incompatible payload is `DeclarationMismatch`.
+//!
+//! ```text
+//! | FILE token | Accepted payload and track use |
+//! | BINARY | Raw sectors; MODE1/2048 (2048 bytes), MODE1/2352 or AUDIO (2352). No codec probing can establish a headerless file's meaning: the declaration is required. For AUDIO-only FILEs, a RIFF/WAVE-looking member is imported raw as declared: header bytes become audio and the final partial sector is zero-padded. Record the visible warning “member declared BINARY looks like WAVE; imported raw as declared” in import provenance and session/desktop status. All other recognizable container/declaration mismatches remain DeclarationMismatch. |
+//! | WAVE | RIFF/WAVE PCM or IEEE float, or native `fLaC` (common FLAC-under-WAVE convention, supported explicitly). AUDIO only. |
+//! | FLAC | Native FLAC; AUDIO only. This token is our CUE extension. |
+//! | MP3 | MPEG Layer III elementary audio, with recognized metadata; AUDIO only. Confirm frame structure, not an isolated sync-looking word. MP1/MP2 are unsupported. |
+//! ```
+//!
+//! WAVE v1 accepts unsigned 8-bit PCM, signed 16/24/32-bit PCM, IEEE binary32/64,
+//! and WAVE_FORMAT_EXTENSIBLE with those subformats and valid-bit alignment.
+//! Native FLAC accepts supported integer depths through 32 bits. One or two channels
+//! only; duplicate mono, preserve stereo L/R. Reject multichannel, changing sample
+//! rate/channel layout, unsupported masks, malformed chunk/block alignment and empty
+//! decoded audio. Supported input rate is 8000–192000 Hz inclusive. Skip bounded
+//! non-audio chunks/tags, including artwork, without retaining their payloads. Do not
+//! apply ReplayGain, tag volume, automatic de-emphasis or embedded cue/loop actions.
+//!
+//! Raw BINARY AUDIO is **little-endian** signed interleaved L,R (CUE BINARY convention,
+//! not the optical serial bit order). Pair `(L=0x1234, R=-2)` is `34 12 FE FF`;
+//! do not swap its channels or words. MODE1/2352 preserves all raw bytes, including
+//! anomalous header/EDC/ECC; importer validation reports anomalies as provenance,
+//! not repairs. MODE1/2048 constructs sync, absolute BCD MSF, mode 1, EDC, eight zero
+//! reserved bytes and ECC per H2, without scrambling the already normalized bytes.
+//! Track control and sector type remain explicit even when raw header bytes disagree.
+//!
+//! Within a BINARY FILE all track sector widths must match. Shared 2352 data/audio
+//! is supported; shared 2048/2352 is `UnsupportedLayout` in v1. A separate FILE resets
+//! its file-relative origin to zero. A BINARY FILE containing data must end on a whole sector. AUDIO-only BINARY FILE length is ceil(bytes/2352); retain every byte, including an odd final byte, then zero-pad only the last sector to 2352 bytes. Source hashes cover original bytes only; canonical identity includes padding.
+//!
+//!
+//! ## Errors and transactional import
+//!
+//! ```text
+//! | Stable category | Meaning / minimum context |
+//! | `CueSyntax`, `TextEncoding`, `BoundExceeded` | CUE line/column/directive; bound and observed value |
+//! | `UnsupportedFormat`, `UnsupportedLayout`, `DeclarationMismatch` | Declared/probed type, member, track, unsupported construct |
+//! | `MissingMember`, `AmbiguousMember`, `UnsafePath`, `Io` | CUE and relative member; candidates or host error, operation |
+//! | `InvalidTimeline`, `ArithmeticOverflow` | Track/index/FILE, source position and conflicting extent/count |
+//! | `DecodeCorrupt`, `DecodeTruncated`, `InvalidTrim`, `InvalidSamples` | Member, packet/sample offset where known, effective counts/rate/channels |
+//! | `ResidentLimit`, `AllocationFailed` | Cap limit and requested total (sectors, metadata, staging); allocation stage |
+//! | `Cancelled`, `SourceChanged` | Stage/member; no partially prepared disc may be published |
+//! | `IdentityMismatch`, `FirmwareMissing`, `FirmwareMismatch` | Expected/actual canonical or firmware digest/profile, before state mutation |
+//! ```
+//!
+//! Invalid PCM cannot be replaced with silence. Source mutation during import
+//! invalidates the whole staging result (hold handles, compare identity/size and
+//! hash the bytes consumed; verify a second complete encoded hash before publishing
+//! and fail if it changed). Once imported,
+//! the immutable resident disc is authoritative even if the original moves.
+//! Errors include no media bytes/dumps. Automatic discovery failure permits plain
+//! MD with a visible attachment error; explicit attachment failure refuses the
+//! composite request and leaves the previous session intact.
+//!
+//!
+//! # Known unknowns
+//!
+//!
+//! # References
+//!
+//! 1. **CUE** — [GNU ccd2cue manual](https://www.gnu.org/software/ccd2cue/manual/ccd2cue.html); [CUE conventions](https://wiki.hydrogenaudio.org/index.php?title=Cue_sheet); [libodraw CUE document](https://github.com/libyal/libodraw/blob/main/documentation/CUE%20sheet%20format.asciidoc) §§2.7, 2.9, 5.3, 5.6, 5.8, 5.10, 6.1. File-format documentation; no silicon confidence claim.
+//! 2. **WAV** — [McGill WAVE specification](https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html) (fmt/data chunks, PCM formats). **FLAC** — [RFC 9639](https://www.rfc-editor.org/rfc/rfc9639.html) §§6, 8.2, 9.
+//! 3. **MP3/DEC** — [LAME delay discussion](https://libzplay.sourceforge.net/LAMETAG.html) and [decoder options](https://github.com/lameproject/lame/blob/master/doc/html/detailed.html#decode-mp3delay); [Symphonia 0.6.1](https://docs.rs/symphonia/0.6.1/symphonia/) and its `AudioDecoderOptions`. Software documentation, not cross-architecture qualification.
+//! 4. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-core/src/mcd/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

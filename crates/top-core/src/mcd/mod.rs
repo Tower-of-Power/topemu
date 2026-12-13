@@ -1,6 +1,424 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega CD serial composition. The MD island posts expansion cycles
-//! by value. Only the CD island resolves those cycles against the gate array.
+//! Mega CD serial composition. The MD island posts expansion cycles by
+//! value; only the CD island resolves those cycles against the gate array.
+//! This module owns Mode 1 (cartridge boot) and Mode 2 (disc boot)
+//! composition: expansion base selection, the Main/Sub memory maps as
+//! composed, cartridge preservation, disc-set identity, and the strict-stop
+//! inventory that the non-strict profiles adopt or keep.
+//!
+//! # Used in
+//!
+//! `MdCd` sessions only: a Mega Drive with a Mega CD attachment, with or
+//! without a cartridge, and the CD side of 32X CD compositions. Device
+//! contracts live in their own modules: gate array and registers
+//! `crate::mcd::gate`, Word RAM `crate::mcd::word`, backup RAM
+//! `crate::mcd::bram`, BIOS image/identity `crate::mcd::bios`, CDC
+//! `crate::mcd::cdc`, CDD/CD-DA/subcode `crate::mcd::cdd`, PCM
+//! `crate::mcd::pcm`, stamp engine `crate::mcd::graphics`, Sub CPU
+//! `crate::mcd::sub`. Host disc supply and the tray/session contract are in
+//! `crates/top-content/src/disc/stream.rs` and `crates/top-content/src/firmware.rs`.
+//!
+//! # Overview
+//!
+//! With no cartridge, `/CART` is high and the CD unit decodes its expansion
+//! space at base B = `$000000` (Mode 2, disc boot). With a cartridge
+//! present, B = `$400000` (Mode 1): the boot-ROM aperture sits at
+//! `$400000-$41FFFF`, PRG window at `$420000`, Word RAM at `$600000`, gate
+//! I/O stays `$A12000`, and Main reset vectors still come from the
+//! cartridge/normal MD boot path. Reference choice follows the clean-room
+//! policy: Genesis Plus GX is the Mega CD behaviour contract; ares,
+//! BlastEm and MAME are the comparison set (G+B agreeing against A is
+//! `consensus`). The labelled non-strict profiles
+//! (`msu-md-physical-nonstrict-*`, `mcd-cd-boot-nonstrict-*` in
+//! `crate::mcd::bios`) adopt the rows marked adopted below; strict mode
+//! keeps every stop named in the inventory.
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Main (base B=$000000 Mode 2, B=$400000 Mode 1)
+//!   B+$000000-$01FFFF  Boot ROM aperture, read-only, vector override $70
+//!   B+$020000-$03FFFF  128 KiB PRG-RAM bank under grant
+//!   B+$200000-$3FFFFF  Word RAM aperture (mirrored every $40000)
+//!   $A12000-$A120FF    Gate registers (gate.rs register map)
+//!   $400000-$7FFFFF    Cartridge slot in Mode 2 (empty: floats, writes dropped)
+//! Mode 1 probes
+//!   $400100            BIOS header `SEGA` signature (actual mapped bytes)
+//!   $A10001 bit 5      0 = Mega CD attached (active low), 1 = absent
+//! Sub (low-20-bit image, details in gate.rs)
+//!   PRG-RAM, Word RAM views, PCM $F0000-$F7FFF, BRAM $E0000-$EFFFF,
+//!   register window $F8000-$FFFFF
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! The numbered sections below are the boot-select, cartridge/TMSS,
+//! Sub-address-space, attachment, playable-profile and disc-set
+//! contracts as implemented. H-INT vector words are in
+//! `crates/top-core/src/mcd/bios.rs`; RES0, Sub-control and timer rules
+//! are in `crates/top-core/src/mcd/gate.rs`; CDD replies are in
+//! `crates/top-core/src/mcd/cdd.rs`.
+//!
+//! ## 1. Boot select and the Main memory map
+//!
+//! With no cartridge in the MD slot, `/CART` is high and the CD unit decodes
+//! its expansion space at base **B = `$000000`** (Mode 2). With a cartridge
+//! present, B = `$400000` (Mode 1). (GA §1, H pp. 5–8, 55–58 `official`.)
+//! G selects the base the same way: B = 0 for a CD image, `$40` banks for a
+//! cartridge with the CD attached (G `loadrom.c:719–733,764–781`;
+//! `scd.c:1589–1592`).
+//!
+//! M1 uses GA §1's Main-window table with B = 0. No new rule is needed:
+//!
+//! ```text
+//! | Main range | M1 contract | Evidence |
+//! | `$000000–$01FFFF` | Boot ROM, read-only. Writes have no effect. Mirrors every `$40000` through `$1FFFFF` (with the PRG window below). | GA §1 (`official` + `consensus` for mirrors) |
+//! | `$000070–$000073` | Level-4 (H-INT) autovector: high word and gate-array latch. §2. | GA §3 |
+//! | `$020000–$03FFFF` | 128 KiB PRG-RAM bank under grant, mirrored with the ROM pair. | GA §§1, 3 |
+//! | `$200000–$3FFFFF` | Word RAM, decoded by mode, mirrored every `$40000`. | GA §§1, 4 |
+//! | `$400000–$7FFFFF` | Cartridge slot (`/CE0`), empty in M1. §3. | TM, GA §8 |
+//! | `$A12000–$A120FF` | Gate-array registers, unchanged from Mode 1. | GA §2 |
+//! ```
+//!
+//! The Mode 1 composition already resolves every one of these targets
+//! through the C island. M1 changes only the base and the boot-ROM
+//! aperture's mirror rule. Every crossing in the composition plan's table
+//! keeps its resolution point (68000, Z80 bridge and VDP source DMA, with
+//! the original master).
+//!
+//!
+//! ## 3. Cartridge slot, TMSS and `/DISK` in Mode 2
+//!
+//! - **TMSS.** The overlay is enabled only while `/CART` is low. In Mode 2
+//!   it is forced off and the boot ROM's own `"SEGA"` write unlocks the VDP
+//!   on TMSS boards (TM §1.1, FC die model `single-source`). G applies TMSS
+//!   only when the system is a plain MD (`genesis.c:307–313`). A Mode 2
+//!   machine therefore needs no TMSS ROM. If a TMSS ROM is supplied, it stays
+//!   unmapped.
+//! - **Empty slot.** `$400000–$7FFFFF` reads float under the board's
+//!   open-bus profile, and writes are discarded. This is the existing MD
+//!   baseline for an empty external window (bus.md "Empty
+//!   cartridge/expansion", `consensus` B/G). The backup RAM cartridge (GA §8)
+//!   is out of M1 scope.
+//! - **Cartridge reset.** G resets cartridge hardware only when booting
+//!   from the cartridge (`genesis.c:284–288`). With an empty slot there is
+//!   nothing to reset.
+//! - **`/DISK`.** The version register reports the disk unit present (bit 5
+//!   = 0), as already implemented for Mode 1 in H1 (bus.md line 161, Sega
+//!   p. 72 `official`).
+//!
+//!
+//! ## 5. Sub address space the BIOS needs
+//!
+//! In M1 the Sub map must answer every canonical window in GA §1's Sub
+//! table. Two windows exist only as stops today. Neither may be replaced by
+//! an ignore-write or zero-read shim (`crates/top-core/src/mcd/mod.rs`, "Stops that also
+//! occur NON-STRICT").
+//!
+//!
+//! ### 5.3 Everything else
+//!
+//! Gate registers, PRG-RAM, Word RAM, CDC, CDD, subcode and graphics keep
+//! their current implementation and specs.
+//!
+//!
+//! ## Attachment and firmware
+//!
+//! ```text
+//! | Contract | Evidence / confidence |
+//! | Cartridge boot (Mode 1) puts the Main CD boot-ROM aperture at `$400000–$41FFFF`, PRG window at `$420000`, Word RAM at `$600000`; gate I/O stays `$A12000`. Main reset vectors still come from the cartridge/normal MD boot path. | Gate array §§1–3 (`crates/top-core/src/mcd/gate.rs`), Sega Hardware Manual pp.5–8, 55–58: `official`; cartridge startup explained in Mode 1 guide <https://plutiedev.com/subcpu-in-mode1>: `single-source`. |
+//! | Software can inspect the BIOS header at `$400100` for the four-byte `SEGA` signature. Return the user's actual mapped bytes; never inject a signature. | Mode 1 guide, “Check if a Mega CD is present”: `single-source`, programmer documentation. |
+//! | Version-register `$A10001` bit 5 is active low for Mega CD attachment (0 attached, 1 absent). Preserve region/version and other bits. | Same guide, presence checks: `single-source`. This is expansion presence, **not disc-in-tray status**; a mounted disc's tray/transport status belongs to CDD. |
+//! | At expansion B+`$70` the documented Main level-4 vector uses the high half at `$70` and low latch at `$72`, writable through `$A12006` as a word. The latch cold-resets to all ones. | Gate array §3 (`crates/top-core/src/mcd/gate.rs`), Sega H p.58: `official`. Distinguishing forced FFFF versus ROM high word remains U-0222: `unknown`. |
+//! | Sub resets through vectors in PRG-RAM, so cartridge software may upload and run its own Sub program. BIOS availability does not force BIOS routines to execute. | Gate array §3, H pp.7–8,56: `official` for reset/map; Mode 1 guide, introduction/startup: `single-source` for BIOS-free software takeover. |
+//! ```
+//!
+//! Require a user-supplied, unmodified **128 KiB regional CD BIOS** for this milestone.
+//! Select the existing `CdJapan`, `CdUsa` or `CdEurope` slot using the resolved machine
+//! region (including explicit machine-region override), through
+//! `crates/top-content/src/firmware.rs`. Reuse the BIOS settings/catalog introduced
+//! by reference 379 (`apps/top-app/src/bios.rs`, `crates/top-ui/src/settings/bios.rs`). Headless
+//! and desktop use the same resolver. A dummy disc data track is not the sole region
+//! authority. Respect explicit BIOS-path overrides while retaining size/known-slot
+//! validation: a catalog-known wrong-region image is an actionable mismatch; do not
+//! silently pick it. Unknown-hash, size-valid images remain candidates with actual
+//! hash and an explicit board/region profile, not verified model/region certifications.
+//! Report selected slot, catalog status and hash. TMSS selection remains independent.
+//! Never bundle, download, patch region checks or manufacture firmware.
+//!
+//! “BIOS present” means these bytes and identity are available at the real aperture.
+//! “BIOS executed” requires trace evidence of fetches/calls. H1 must satisfy signature
+//! reads even when a chosen driver runs entirely from uploaded PRG-RAM. If it executes
+//! BIOS code, every peripheral/BRAM/PCM behavior reached becomes required H2 work.
+//! An authored stand-in tests mapping automatically; real compatibility rows use only
+//! owner-supplied hash-identified firmware, without copying it into fixtures or docs.
+//!
+//!
+//! ## Decode, vector and cartridge preservation (H1)
+//!
+//! The production constructor must accept the same cartridge board/profile, mapper
+//! configuration, patch chain, SRAM/EEPROM/save image, MD options and applicable MD
+//! firmware as ordinary MD. `power_on_cd_transport` calls `MdMachine::build` with
+//! an empty TMSS ROM (`Box::default()`), an empty SVP IROM (`&\[]`) and
+//! `MdOptions::default()` (no explicit cartridge board). That constructor takes no
+//! save image and no patch list (`crates/top-core/src/mcd/mod.rs`, around
+//! 1232–1258). Those fixture inputs are what H1 replaces; they are not an
+//! attachment preset that already threads saves or firmware through.
+//! Thread these inputs through cold/warm reset, persistence, native state and session
+//! construction. Cartridge save keys/options stay stable when attachment changes;
+//! state/replay identity additionally binds the disc/BIOS/profile.
+//!
+//! Route the BIOS aperture as immutable ROM with the vector-low override only where
+//! documented. Audit Main 68000, banked Z80 and VDP source DMA with original initiator,
+//! width and lanes. Resolve expansion chip selects against the actual cartridge
+//! mapper/board profile, including large-ROM mappers; do not impose a new 4 MiB ROM
+//! cap or let a broad cartridge decode hide all of CD. An unsupported overlap is an
+//! explicit configuration error, not silent truncation or changed cartridge saves.
+//! Mode 2 CD-first boot and 32X+CD remain follow-ups.
+//!
+//! For the labelled non-strict H1 profile, an even word read at `$400070` returns
+//! the mapped BIOS word at offset `$70`; `$400072` returns the vector-low latch.
+//! For example, authored firmware high word `$1234` and latch `$ABCD` yield
+//! longword `$1234ABCD`. This is the documented-composition **model choice**, not a
+//! measurement proving which chip drives the high word on all boards. Keep U-0222
+//! open and preserve strict diagnostics for its unresolved high-word/byte-write
+//! mechanism. Do not silently force `$FFFF` or patch the immutable BIOS buffer.
+//! Word writes to `$A12006` are established; byte writes remain unsupported until
+//! the missing lane evidence is reviewed. Preserve vector retention across the
+//! documented forced initialization sequence per gate-array §3 (word/retention
+//! test expectations are `single-source`, not newly measured hardware).
+//!
+//! H1 acceptance: authored non-FFFF vector-high/signature, both presence probes,
+//! ordinary cartridge reset entry, all applicable initiators/lanes, upload/reset/Sub
+//! handshake, mapper and save round-trip, repeated reset, NTSC/PAL and state cuts;
+//! reject wrong BIOS/profile before mutation. Bit 5 comes from deterministic machine
+//! composition and never from a host timer or temporary import status.
+//!
+//!
+//! ## Playable profile: NON-STRICT physical Mega CD
+//!
+//! Profile identity `msu-md-physical-nonstrict-v3` selects the current **11-sector
+//! seek**, **one gain-code step per sample fader** and **atomic subcode publication
+//! baseline**. These are labelled hypotheses with unmeasured mechanism/phase details,
+//! not strict accuracy or flashcart no-seek semantics. Seek gaps mute CD-DA while MD
+//! sound effects continue. The drive is shared; no parallel virtual head or mailbox
+//! HLE shortcuts. The fader evidence is drive CD-DA/subcode (`crates/top-core/src/mcd/cdd.rs`)
+//! (LC7883 attenuation table/Sega H pp.31–32 `official` for legal codes/ramp scale;
+//! sample-edge ordering `single-source`). Fixed seek is the current software profile
+//! at `cdd.rs:262`, with hardware timing U-0020
+//! `unknown`; packet phase U-0019,
+//! analog/control details U-0212
+//! and publication U-0213
+//! remain `unknown`. Existing baseline behavior is not promoted to measurement.
+//!
+//! H1/H2 must register any new compatibility hypothesis under
+//! HACKS (`HACKS.md`), with visibility, owner/debt, disabling and state
+//! identity. This docs PR introduces no implementation or unregistered bypass.
+//! Strict mode remains diagnostic; non-strict does not disable every unknown.
+//!
+//!
+//! Strict-only stop inventory (trigger -> `Unknown` evidence; file lines
+//! rot, so only the named functions in `crate::mcd::gate` are normative):
+//!
+//! - HOCK transition -> `Cdd` (U-0019); TC9 commit for seek/play -> `Seek`
+//!   (U-0020); any fader access -> `Fader` (U-0212); sector delivery and
+//!   STA/sync-slot reads -> `Subcode` (U-0213).
+//! - COMIN read, DECEN enable -> `CdcDecode` (U-0210); DTTRG enabled,
+//!   destination change in flight, DMA Word-RAM-vs-stamp -> `CdcDma` (U-0211).
+//! - Wave/PCM accesses -> `PcmWave` (U-0230); reset during grant -> U-0123,
+//!   INT2 coincident with IACK -> U-0124, other control transitions ->
+//!   U-0023 (adopted effective-state rule in `crate::mcd::gate`).
+//! - Reserved Sub reads, RES0 write, graphics-active reset, unsupported
+//!   mode handoff -> U-0225/U-0220/U-0233/U-0021; Word RAM refresh and
+//!   ownership edges -> `Refresh`/`WordRam` (U-0024/U-0021); timer edge vs
+//!   IACK -> U-0221; mailbox collision -> `MailboxRace` (U-0224); graphics
+//!   latch/sample edges -> U-0233/U-0234.
+//!
+//! Stops that also occur non-strict (no ignore-write/zero-read shims):
+//! unimplemented BRAM/PCM windows (`BusEffect`, U-0120 — implement the
+//! reviewed slices in `crate::mcd::bram`/`crate::mcd::pcm`); fader gain
+//! above `$400` or any DEF bits on boards that model a filter (U-0212);
+//! `$400070` vector reads use the ROM-high model in the non-strict profile
+//! with byte-write evidence still U-0222; ungranted Main PRG access stays
+//! `PrgContention` (U-0023); CDD busy writes and unsupported
+//! commands/reports stay `Cdd` (U-0019); CDC AR0/AR14 writes, WA while
+//! DECEN+WRRQ, and non-Mode-1 P/Q requests stay `CdcDecode` (U-0210);
+//! wrong Word RAM owner, reserved 2M packed window and PM=3 dot writes
+//! stay `WordRam`/`Reserved` (U-0021/U-0225); graphics byte writes, busy
+//! writes, zero-size and 1M starts stay `GraphicsLatches`/`WordRam`
+//! (U-0233/U-0021), except a Main-owned 2M start waits for handoff
+//! non-strict (see `crate::mcd::graphics`).
+//!
+//! IRQ6 policy: every delivered sector publishes subcode (ring advances
+//! 98 bytes, sync slot untouched, 96 symbols atomic, level-6 pending set)
+//! in the non-strict baseline — publication count is not handler-entry
+//! count, and an enabled pending IRQ can coalesce. Strict sector delivery
+//! stops before publication and STA/sync reads stop separately (U-0213).
+//! Trace publication, mask, IPL, IACK and clear independently.
+//!
+//! ## H2 driver trace is the feature EXIT GATE
+//!
+//! Start with authored cartridge/Sub transport and protocol exercises, then the
+//! owner's exact hash-identified MSU-MD hacks and embedded driver revisions. A
+//! software command list is a workload, never a core interception API. Cover startup,
+//! play, track end, loop/offset, pause/resume, volume/fade, seek and reset while MD
+//! audio continues. Mandatory trace fields: Main/Sub accesses and original masters,
+//! BIOS reads versus fetches/calls, PCM registers/wave/voices, BRAM, `$400070`,
+//! HOCK/TC9, fader gain/de-emphasis/EFDT, CDC audio/raw sync/IRQ5, subcode and IRQ6
+//! each sector, handshake and interrupt mask/ack effects.
+//!
+//! **Any hit on missing hardware, strict or non-strict, pulls the corresponding
+//! reviewed hardware slice into the milestone before that driver can be certified.**
+//! This includes PCM/BRAM/BIOS execution, de-emphasis/gain/vector behavior and IRQ6
+//! requirements. Do not defer a required slice to H3a/H3b, suppress a stop, fabricate
+//! registers or assume a silently accepted fixture write has implemented the chip.
+//! An unresolved hardware question leaves that compatibility row unverified.
+//!
+//! Acceptance records exact cartridge/patch/driver/canonical-disc/BIOS hashes,
+//! machine/model/region/clocks and non-strict profile, required operations, first
+//! divergence/stop and reviewed fixes. Keep only permitted metadata/spec findings
+//! in the repo, not memory/bus payload dumps or copyrighted media. Use independent
+//! sample/status expectations, seek gaps, mixed-mode boundaries, mid-fade/packet/DMA
+//! state cuts and native mixed-audio/state equivalence. Publish host seconds per
+//! emulated second for CD-DA+MD audio, plus separate peak media memory/import time,
+//! with build/workload provenance. Existing 0.27 s/s is historical, not a fresh result.
+//! H2 is feature acceptance; it introduces no CI or repository merge gate. No title
+//! is currently certified by this docs PR, and no broad retail Mega CD claim follows.
+//!
+//!
+//! ### 3.3 Disc set, identity and state
+//!
+//! - **Machine identity** binds the **disc set**: an ordered list of
+//!   canonical fingerprints. It is one disc for a single CHD or CUE, *n*
+//!   discs for a multi-disc title from an `.m3u` list or the No-Intro/Redump
+//!   "(Disc N)" naming. A no-disc session has an empty set.
+//!   `toc.media_digest` in today's identity is replaced by the disc-set
+//!   digest. That is an identity version bump.
+//! - **State** holds the inserted index (or none), tray state, head
+//!   position and all drive/CDC/subcode state, as today. Loading a state
+//!   requires the identity's disc set, so a state saved with disc 2 inserted
+//!   loads in any session with the same set. A missing or different disc
+//!   set refuses the load with the existing identity message, naming the
+//!   disc titles.
+//! - **Movies, netplay, rewind and run-ahead** record tray and disc-select
+//!   host events with their cut, like pad input. Replaying reproduces the
+//!   swap.
+//! - **Prepared sets (owner clarification, 2026-12-10):** opening a disc image
+//!   starts disc boot with that image inserted. An M3U's order is authoritative;
+//!   a `(Disc N)` family sorts by numeric N, and opening a numbered member
+//!   selects that member. Raw BIN paths need their same-stem CUE. Every entry
+//!   uses the common `stream_disc` importer, including future CHD support.
+//!   A session's set remains fixed: adding unrelated media to a running no-disc
+//!   session would change identity and is future work. That session still has
+//!   tray open/close; its disabled Disc action explains how to open a disc set.
+//! - **Movies:** the initial API is `CdSwapMovie`, an identity-bound recording of
+//!   admitted tray/select inputs at exclusive cuts, replayed in recorded order.
+//!   A full general-purpose movie container, netplay, rewind and run-ahead remain
+//!   separate frontend work; MdCd currently advertises rewind/run-ahead unavailable.
+//! - Swap recordings bind the starting inserted index and tray state, checked before
+//!   replay event zero. A successful savestate load or admitted reset clears an
+//!   active recording: its discontinuity cannot be represented by swap events.
+//! - **Mode 1 / MSU-MD** keeps the same model with a disc set of one CUE.
+//!   An MSU pack may also be a CHD made from it: same fingerprint rule, same
+//!   streaming path. Mode 1 needs no tray UI. A cartridge that opens the
+//!   tray through the drive gets the same behaviour.
+//! - **Hybrid with a cartridge** (Mode 1 + CD game disc) is M5.
+//!
+//!
+//! Profile identity (summary; strings live in `crate::mcd::bios`): the
+//! disc-boot profile contains the Mode 1 physical profile (11-sector seek
+//! baseline superseded by the adopted seek curve in
+//! `crate::mcd::cdd`, one-step fader, atomic subcode baseline) plus every
+//! adopted disc-boot row. Adopting a row bumps both profile versions and
+//! refuses older states with the identity message (pre-release). Strict
+//! mode remains the diagnostic profile and changes no non-strict result.
+//!
+//! ## 10. Test plan
+//!
+//! Automated gates use authored firmware only. No BIOS, disc or BRAM image
+//! from the corpus enters the repository or CI (corpus policy, composition
+//! plan "Real BIOS and the synthetic disc").
+//!
+//! ```text
+//! | # | Test | Discriminator |
+//! | T1 | **Mode 2 stand-in firmware.** Our own 128 KiB image with a `"SEGA"` header powers on at `$000000` on a TMSS board with no cartridge. It writes `"SEGA"` to `$A14000`, requests the Sub bus, uploads Sub code to PRG bank 0, releases, exchanges one command/status pair and waits on IFL2. | TMSS overlay mapped, B = `$400000`, or a missing `/CART` check must fail. |
+//! | T2 | Main map sweep from the stand-in: ROM mirror at `$040000` and `$1C0000`, PRG mirror at `$060000`, Word RAM mirror at `$240000` and `$3C0000`, float at `$400000`, ROM write ignored. | A Mode 1 decode at the wrong base must fail. |
+//! | T3 | Vector words: read `$000070` and `$000072` before and after `$A12006` writes. Strict mode with a stand-in whose `$70` word is `$FFFF` must not stop. With `$1234` it must stop with U-0222. | §2 rule |
+//! | T4 | BRAM: Sub fills all four aliases with distinct low bytes, checks the alias rule, even-byte write ignored, word write keeps its low byte, high-lane read `$FF`. Power off, reload the persisted image into a fresh machine, read back. Wrong-length image is refused. | A high-lane write that changes the store, or a padded image, must fail. |
+//! | T5 | Front-panel reset during a Sub mailbox loop: Main restarts at `$000000`, the Sub keeps its PC and RAM, the latch survives. | Resetting the CD side must fail. |
+//! | T6 | PCM per `crates/top-core/src/mcd/pcm.rs`'s test plan, plus CDC destination 4 into the live chip. | `crates/top-core/src/mcd/pcm.rs` |
+//! | T7 | No-disc drive: power-on reports, commands 3/4/C/D with no media, HOCK/IRQ4 cadence with Sub halted and running. | CD |
+//! | T8 | Exact-cut gate from the composition plan on T1–T7: Play vs Global Exact at every exclusive cut, cold and after mid-run save/load. | composition "Landing sequence" |
+//! ```
+//!
+//! **Real-BIOS trace (manual, not CI).** Run each catalogued regional BIOS
+//! for 1,800 fields from power-on with no disc, non-strict. Record the first
+//! stop or none. Then run each catalogued regional BIOS strict to its first
+//! stop. Keep, per BIOS hash, the field reached, the stops hit and the §6
+//! rows adopted. Keep only hashes and observations. No memory or bus
+//! payload dumps.
+//!
+//! **Owner acceptance (hand test).** The owner launches "Mega CD — no disc"
+//! on a desktop build with a USA, Europe or Japan BIOS. Acceptance is all of:
+//! the BIOS logo animation plays with sound, the control panel appears and
+//! accepts the pad, the memory manager opens on the internal BRAM, and a
+//! front-panel reset returns to the logo. Report BIOS hash, region, profile,
+//! and host seconds per emulated second for that run. No compatibility
+//! sweep.
+//!
+//!
+//! ## 11. Divergences
+//!
+//! ```text
+//! | Topic | GPGX (contract) | Others |
+//! | Front-panel reset fanout | MD side only | B same; A resets the CD side (U-0550) |
+//! | H-INT high word | ROM image overwritten with `$FFFF` at power-on | J/A force `$FFFF`; equal for the §2 images |
+//! | BRAM high lane | `$FF` | J zero (U-0223) |
+//! | SBOUT write | ignored | B latch + STBSY; A FIFO |
+//! | Unassigned CDD command | status unchanged | B same; A command error (U-0552) |
+//! | Command 0xA | pause, no move | A no move; B moves |
+//! | Blank BRAM | frontend pre-formats | this spec: never pre-format |
+//! ```
+//!
+//!
+//! ## 6. Tests
+//!
+//! ```text
+//! | # | Test |
+//! | S1 | Authored CUE/BIN: one Mode 1 track and two audio tracks, one with a stored INDEX 00 and one with a virtual PREGAP, plus a POSTGAP. Build its CHD with a pinned `chdman` in a private temp directory. **Equal canonical fingerprints.** Recorded per tool version: the CHD hash. |
+//! | S2 | CHD parser negatives, built in the test: out-of-order track, bad unit size, parent CHD, unsupported Mode 2 track, CRC mismatch in one hunk. Each refuses at import with a contextual error, except the CRC case, which raises a media stop at the first read of that hunk (§2.4). |
+//! | S3 | Streaming vs resident: the same authored disc imported resident and streamed. Bit-identical state, video and audio digests at every exclusive cut, with prefetch on and off. |
+//! | S4 | Fault injection: a frame source that fails at frame *k*. The run stops before the edge needing *k*. The cut replays identically after the source recovers. A changed source is refused by identity. |
+//! | S5 | Memory: streaming a 700 MiB authored image (generated on the fly, never stored) keeps resident memory under the cache bound plus a fixed overhead. |
+//! | S6 | Tray: a guest D then C with no disc. A host open, select disc 2, close. The state saved with disc 2 inserted loads in a session with the same set and is refused with a different set. A movie with a swap replays. |
+//! | S7 | Drive: cmd 0xA reply, DEF store, seek latency vectors (0, 1, 270,000 frames), pregap countdown in fmt 1 across a VAUDIO stored gap and a virtual gap. |
+//! | S8 | CD-DA box mean: a constant level passes unchanged. A one-sector pulse gives the hand-computed weights for NTSC and PAL. Save/load mid-interval continues byte for byte. |
+//! | S9 | Exact-cut gate on S3, S6, S7 (Play vs Global Exact at every exclusive cut). |
+//! ```
+//!
+//! No corpus image enters the repository or CI. S1/S5 media are generated.
+//!
+//!
+//! # Known unknowns
+//!
+//! Numbers U-0538 to U-0549 are left for parallel 32X branches.
+//!
+//! - U-0550 — what the MD front-panel reset does to the Mega CD side (adopted: MD side only, consensus G/B).
+//! - U-0551 — contents of a never-written or battery-dead internal BRAM (`crate::mcd::bram`).
+//! - U-0552 — drive response to CDD commands 5, B, E, F (`crate::mcd::cdd`).
+//! - U-0570 — tray travel and TOC read time (`crate::mcd::cdd`); U-0019/U-0020 packet and seek timing.
+//! - U-0023 contention/interrupt latency, U-0124 same-instant write winner, U-0021/U-0024 Word RAM timing/refresh, U-0210-U-0213 drive unknowns, U-0220-U-0225 gate unknowns, U-0230 PCM bus, U-0233/U-0234 graphics — each owned by its module header.
+//!
+//! # References
+//!
+//! 1. **H** — Sega Mega-CD Hardware Manual v1.0 pp. 5-8, 55-58 (Main windows, base selection); `official`. Full manual citation in `crate::mcd::gate` References.
+//! 2. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/{scd.c,cdd.c,cdc.c,cd_cart.c}`, `core/{genesis.c,loadrom.c,mem68k.c}`, `libretro/libretro.c`. The Mega CD contract (`consensus` where G+B agree against A).
+//! 3. **B** — BlastEm at `1935a96634f89ff43ee43bcdbeb1d7257c70afdb` (libretro mirror), `{segacd.c,cdd_mcu.c,lc8951.c,genesis.c}`.
+//! 4. **A** — ares at `1875ec6ec4` (archived fork `f14ca405` for disc-boot rows), `ares/md/mcd/{mcd.cpp,cdd.cpp,cdc.cpp}`.
+//! 5. **TM** — TMSS boot-ROM and bus contracts (`docs/specs/md/tmss-boot-rom.md`, `docs/specs/md/bus.md`, not moved by this change): `/CART` overlay enable, empty-slot float baseline, `/DISK` version bit.
+//! 6. Mode 1 guide (Sik, plutiedev.com/subcpu-in-mode1); `single-source` programmer documentation for the `SEGA` signature probe, `$A10001` bit 5, and BIOS-free software takeover.
+//! 7. Device contracts by module: `crate::mcd::gate` (addresses, lanes, registers, Word RAM/PRG-RAM, interrupts, BRAM decode), `crate::mcd::cdd`/`crate::mcd::cdc` (drive), `crate::mcd::pcm` (RF5C164), `crate::mcd::graphics` (stamp), `crate::mcd::bram`, `crate::mcd::bios`, `crate::mcd::word`.
+//! 8. Host disc/tray/streaming contract: `crates/top-content/src/disc/stream.rs`, `crates/top-content/src/disc/mod.rs`, `crates/top-content/src/disc/pairing.rs`.
 mod bios;
 mod bram;
 #[cfg(test)]
@@ -73,7 +491,7 @@ pub(crate) const MD: ClockDef = ClockDef {
     phase: 0,
     cost: Ratio::IDENTITY,
 };
-/// Expansion decode selected by the physical cartridge slot (cd-boot.md §1).
+/// Expansion decode selected by the physical cartridge slot (`crates/top-core/src/mcd/mod.rs` §1).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Boot {
     Cartridge,
@@ -1058,7 +1476,7 @@ impl CdPlayView<'_> {
                     {
                         return Err(Unknown::VectorLane);
                     }
-                    // cd-boot.md §2: strict disc boot is settled when both
+                    // `crates/top-core/src/mcd/mod.rs` §2: strict disc boot is settled when both
                     // vector-high models return the bound ROM word $FFFF.
                     Ok(self.config.bios.word(0x70))
                 } else {
@@ -2681,7 +3099,7 @@ impl System<MdCd> {
         )
     }
 
-    /// Power on a disc-boot Mega CD with an empty cartridge slot (cd-boot.md §1–4).
+    /// Power on a disc-boot Mega CD with an empty cartridge slot (`crates/top-core/src/mcd/mod.rs` §1–4).
     /// No TMSS ROM is required. On TMSS boards, a supplied ROM stays unmapped;
     /// supplying one for a non-TMSS board is rejected by board validation.
     ///
@@ -2880,7 +3298,7 @@ impl System<MdCd> {
         })
     }
 
-    /// Front-panel tray event at the current exclusive cut (disc-media.md §3.2).
+    /// Front-panel tray event at the current exclusive cut (`crates/top-core/src/mcd/cdd.rs` §3.2).
     /// # Errors
     /// Refuses timestamps other than the current cut.
     pub fn set_cd_tray(&mut self, at: Time, open: bool) -> Result<(), SubmitError> {

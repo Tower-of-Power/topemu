@@ -794,7 +794,7 @@ fn ecma130_mode1_sector_passes_edc_and_rspc_syndromes() {
 
 #[test]
 fn digital_cue_timeline_matches_disc_content_worked_examples() {
-    // Worked example 1 from docs/specs/mcd/disc-content.md:
+    // Worked example 1 from `crates/top-content/src/disc/timeline.rs`:
     // 1000-sector Mode 1 data track 1 + separate 100-sector audio track 2 with
     // PREGAP 00:02:00 and POSTGAP 00:00:10 -> Track 2 INDEX 01 = 1300, lead-out = 1410.
     let tracks = vec![

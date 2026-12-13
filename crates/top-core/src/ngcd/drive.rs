@@ -32,7 +32,7 @@
 //! S15               [Sanyo LC89515K No. 4272, pp. 1–5][1]
 //! S13               [Sanyo LC89513K preliminary No. 4853A, pp. 1–4][2]
 //! S                 [Sanyo LC8950 & LC8951 Design Manual][3], printed pages, as amended by Appendix E for LC8951
-//! MCD               S-MCD-CD — the Mega CD drive spec (`docs/specs/mcd/cd-drive.md`) and `crates/top-core/src/mcd/cdc.rs` at `c08cb917d5b0b4dacd6202b42b1209877f757f1a`
+//! MCD               S-MCD-CD — the Mega CD drive spec (`crates/top-core/src/mcd/cdd.rs`) and `crates/top-core/src/mcd/cdc.rs` at `c08cb917d5b0b4dacd6202b42b1209877f757f1a`
 //! Desk              `archived project notes@7928a1d1da4e0d0620e85539629aee9c7418306f`, `knowledge/platforms/{neo-geo-cd,neo-geo}.md` and `references/text/neogeodev-wiki/Memory_mapped_registers.txt`
 //! Owner fixtures    Local `archived Neo Geo CD homebrew reference@0fc8cef97b705b71084c2ef0189ed3e093791dff` and `archived Neo Geo CD port reference@bf74576a5fc2f258d3ff4b73f6f3f0464b020cb4`. The cited validation records used MAME 0.285.
 //! ```
@@ -428,7 +428,7 @@
 //! frames. Keep host decompression latency outside emulated time. \[16]
 //! (**single-source (NeoGeoDev)** for supported game-disc layout), \[10]
 //! (**official** for frame/address conventions), the disc media spec
-//! (`docs/specs/mcd/disc-media.md`) for current project transport.
+//! (`crates/top-content/src/disc/stream.rs`) for current project transport.
 //!
 //! ```text
 //! Source                           Preserved by the format / current import                                                                                                                                                                                                                                                                                                                                                     What this can establish
@@ -444,7 +444,7 @@
 //! (MAME) for codec behaviour), \[17]. Current importer at `c08cb917`:
 //! `crates/top-content/src/disc/cue.rs:53-81`, `model.rs:32-55`,
 //! `import.rs:1156-1192`, `chd.rs:350-392,466-482,591-695`, and the disc
-//! content spec (`docs/specs/mcd/disc-content.md`). The importer accepts Mode 1
+//! content spec (`crates/top-content/src/disc/mod.rs`). The importer accepts Mode 1
 //! and audio for CUE/CHD. Plain Mode 2, XA, rips carrying C2 flags, CD-R ATIP,
 //! a physical lead-in, and ordinary raw 2448-byte BIN as a CUE track are beyond
 //! this demo. Keep missing evidence explicit. CD-ROM ECC P/Q parity is distinct

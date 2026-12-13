@@ -1,5 +1,133 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Word RAM views, gate-array spec §4. All aliases address one physical store.
+//! Word RAM: the gate array's shared 256 KiB store in 2M and 1M views.
+//!
+//! # Used in
+//!
+//! Mega Drive / Genesis with a Mega CD (Sega CD) attachment, both boot modes.
+//! Ownership mode bits, arbitration and interrupt delivery are owned by
+//! `crate::mcd::gate`; this module owns the storage mapping itself. All
+//! aliases address one physical store; mode changes re-express the same
+//! bytes.
+//!
+//! # Overview
+//!
+//! One 256 KiB byte store is indexed in 2M order. In 1M, bank 0 is the even
+//! 16-bit words of the 2M view and bank 1 the odd words: for bank `b` and
+//! packed byte offset `p`, the underlying byte index is
+//! `4*floor(p/2) + 2*b + (p mod 2)`. The Sub dot-image aperture packs one
+//! nibble per CPU byte into the packed bank, and the Main cell aperture at
+//! B+`$220000` presents the same bank cell-ordered. Priority bits PM1:PM0
+//! apply only to dot-image writes, never to packed CPU writes.
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Mode bits   Memory-mode register (gate.rs): MODE, DMNA, RET, PM1:PM0
+//! 2M Main     B+$200000-$3FFFFF, linear 256 KiB when Main owns it
+//! 2M Sub      $080000-$0BFFFF, linear 256 KiB when Sub owns it
+//! 1M packed   Main B+$200000-$21FFFF; Sub $0C0000-$0DFFFF, 128 KiB bank
+//! 1M dot      Sub $080000-$0BFFFF, one nibble per CPU byte
+//! 1M cell     Main B+$220000-$23FFFF, cell-ordered alias of the Main bank
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! The mapping, ownership-transfer stable states, cell permutation and
+//! priority table below are the Word RAM section of the gate-array contract;
+//! confidence tags are per row.
+//!
+//! ### 4. Word RAM
+//!
+//! Use one 256 KiB byte store indexed in 2M order. In 1M, bank 0 is the even
+//! 16-bit words of the 2M view and bank 1 is the odd words. For bank `b`
+//! and packed byte offset `p`, the underlying byte index is
+//! `4 × floor(p/2) + 2 × b + (p mod 2)`. Mode changes re-express the same
+//! physical bytes. (H pp. 6, 14, 17–19 `official` for the two banks and
+//! views; K 383–442 `single-source` for interleave and packed/expanded
+//! ordering.)
+//!
+//! ```text
+//! | Mode / Write | Stable mapping and readback | Evidence |
+//! | 2M, Main writes DMNA=1 | Give both banks to Sub. Both ports read DMNA=1, RET=0 when complete. Main DMNA=0 has no 2M ownership effect. | H pp. 23–25, 57 `official`; K 574–633, 729–750 `single-source` |
+//! | 2M, Sub writes RET=1 | Give both banks to Main. Both ports read DMNA=0, RET=1 when complete. RET=0 leaves the 2M owner alone. | H pp. 23–25, 57 `official`; K 729–750 `single-source` |
+//! | 1M, Main writes DMNA=0 | Set request status (DMNA reads one). The current banks remain selected while awaiting Sub. DMNA=1 does not request or complete a 1M bank swap. | H pp. 24–25, 57 `official`; K 665–690 `single-source` |
+//! | 1M, Sub writes RET=0 or 1 | Main receives bank numbered RET, Sub receives its complement. An actual RET change clears the request. Rewriting the same RET leaves the pending request asserted. A Sub selection change can occur without a Main request. | H main-side p. 57 `official`; K 383–442, 665–690 `single-source` |
+//! | Crossing modes | Sub writes MODE (0 for 2M, 1 for 1M). Track the 2M owner separately from the visible 1M bank. Main DMNA=1 and Sub RET=1 can change the latent 2M owner in 1M; leaving 1M with RET=0 can therefore select the previously latched Sub owner. See §10 for transitions where readback still needs a trace. | K 695–750 `single-source` for asserted cases; J `wordram.rs:119–181`, M `ASIC.vhd:336–375` `consensus` for separate state |
+//! ```
+//!
+//! In 2M, the owner sees an ordinary linear 256 KiB window (Main B+`$200000`,
+//! Sub `$080000`). Main non-owner reads must not expose owned RAM and writes
+//! must not modify it. On Sub, an attempted 2M write under Main ownership holds
+//! the bus transaction until ownership is granted, then completes. Sega
+//! describes a Sub access hang; Krikzz's write probe verifies that a Main
+//! transfer can release it. G and M apply the wait to reads and writes.
+//! The exact blocked read sample, and reset or halt during this stall, require
+//! capture. (H pp. 24–25 `official`; K 456–465 `single-source` for write;
+//! G `scd.c:76–112`, M `ASIC.vhd:1746–1766,1893–1913` `consensus`
+//! for the wait model, with A/J divergence for reads in §10.)
+//!
+//! In 1M each CPU sees a packed 128 KiB bank. Main reads/writes that bank
+//! linearly at B+`$200000–$21FFFF`; Sub uses `$0C0000–$0DFFFF`.
+//! Sub also accesses it at `$080000–$0BFFFF` as one nibble per CPU byte.
+//! For dot offset `d`, use packed byte `floor(d/2)` and its high nibble
+//! when `d` is even, low nibble when odd. A read puts the nibble in
+//! the addressed byte's low four bits, with its upper bits zero. A
+//! write uses the corresponding low nibble of each enabled CPU lane.
+//! For example, packed `$ABCD` yields successive dot words `$0A0B` and
+//! `$0C0D`. (H pp. 14, 23 `official`; K 383–442 `single-source`.)
+//!
+//! The other half of Main's 1M window, B+`$220000–$23FFFF`, presents a
+//! cell-ordered alias of the same Main bank. Each region has 64 cells across
+//! and 8×8 pixels per cell at 4 bpp. Its packed backing is a raster of 256
+//! bytes per scanline. Use the following mapping in either direction of bus
+//! access, preserving the byte lane. (H pp. 16–19 `official`; K 445–498
+//! `single-source` for the complete read permutation. G `gfx.c:313–357`,
+//! J `wordram.rs:445–457` and A `bus-external.cpp:22–35` implement the same
+//! byte map; an independent compare of all 131,072 aperture bytes against
+//! those three, and of every K cell-window word, matched. G `gfx.c:252–297`
+//! and A `bus-external.cpp:63–85` apply it on writes.)
+//!
+//! ```text
+//! | Main offset from B | Packed bank base | Height in cells |
+//! | `$220000–$22FFFF` | `$00000` | 32 |
+//! | `$230000–$237FFF` | `$10000` | 16 |
+//! | `$238000–$23BFFF` | `$18000` | 8 |
+//! | `$23C000–$23DFFF` | `$1C000` | 4 |
+//! | `$23E000–$23FFFF` | `$1E000` | 4 |
+//! ```
+//!
+//! For byte displacement `x` from the row's aperture start, number its cell
+//! `floor(x/32)`. The cells in the aperture run down each column first. Cell X is the
+//! quotient by the region's height in cells. Cell Y is the remainder. The cell-local scanline is
+//! `floor((x mod 32)/4)`. The packed offset is the row's bank base
+//! plus `256 × (8 × cell Y + cell-local scanline) + 4 × cell X + (x mod 4)`.
+//! For example the cell aperture's first byte on its second scanline
+//! (`x=4`) is packed displacement `$100`. (H pp. 16–19 `official`;
+//! K 471–498 `single-source`.)
+//!
+//! The Sub dot write compares each supplied nibble independently. The
+//! priority bits never affect packed CPU writes in 1M or ordinary CPU
+//! writes in 2M. (H p. 23 `official`; K 501–562 `single-source`.)
+//!
+//! ```text
+//! | PM1:PM0 | Effect on one enabled dot nibble | Evidence |
+//! | 00 | Store the source. | H p. 23 `official`; K 509–526 `single-source` |
+//! | 01 | Underwrite. Store only if the existing destination nibble is zero. | H p. 23 `official`; K 509–516 `single-source` |
+//! | 10 | Overwrite. Store only if the source nibble is nonzero. | H p. 23 `official`; K 519–526 `single-source` |
+//! | 11 | Reserved by Sega. Observable dot-write result still needs a hardware test. | H p. 23 `official`; A `bus-internal.cpp:71–89`, J `wordram.rs:37–65,345–368` conflict; §10 |
+//! ```
+//!
+//!
+//! # Known unknowns
+//!
+//! - U-0021 — blocked-read sampling, 1M transition edge and latent state, PM=`11` result.
+//! - U-0024 — refresh interval/phase while a transfer or graphics job contends for the store.
+//!
+//! # References
+//!
+//! 1. **H** — Sega Mega-CD Hardware Manual v1.0, pp. 6, 14, 17-19, 23-25, 57 (full citation in `crate::mcd::gate` References); `official` for banks/views and priority modes 0-2.
+//! 2. **K** — mcd-verificator at `b1a4194`, lines cited in the notes; `single-source` for interleave, cell permutation and stable ownership states.
+//! 3. **G/J/A/M** — Genesis Plus GX `gfx.c`, jgenesis `wordram.rs`, ares `bus-external.cpp`, MegaCD_MiSTer `ASIC.vhd` (pinned commits in `crate::mcd::gate` References).
 use super::gate::{Port, Unknown, merge};
 use top_bus::CycleReq;
 use top_state::{MemBlock, pod_struct};
@@ -79,7 +207,7 @@ impl Mode {
         !self.split && self.sub_owner
     }
     /// TVBA can arm a waiting job in 2M. Only Sub ownership permits a beat
-    /// (graphics.md G10). Strict mode still stops on the unmeasured latch.
+    /// (`crates/top-core/src/mcd/graphics.rs` G10). Strict mode still stops on the unmeasured latch.
     pub fn can_start_stamp(self, strict: bool) -> bool {
         !self.split && (self.sub_owner || !strict)
     }
