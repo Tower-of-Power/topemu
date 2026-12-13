@@ -35,7 +35,7 @@
 //!
 //! **References**
 //!
-//! \[1] RF5C164 specification, `docs/specs/mcd/pcm.md` C1–C8
+//! \[1] RF5C164 specification, `crates/top-core/src/mcd/pcm.rs` C1–C8
 //! (pcm-g-v1). It pins `pcm.c:130–210,236–396` at 2499cd3e and
 //! `pcm.cpp:18–117` at f14ca405 for the consensus and single-source choices.
 use top_bus::{CycleReq, Size};

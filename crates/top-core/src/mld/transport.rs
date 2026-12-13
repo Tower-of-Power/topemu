@@ -69,8 +69,8 @@
 //!    choosing the next sector. A repeated sector creates a fresh delivery.
 //!    A seek or eject invalidates unfinished old delivery. Do not also
 //!    inject the pin's instantaneous block on a CDD service. Use the Mega CD
-//!    drive and gate array (`docs/specs/mcd/cd-drive.md`,
-//!    `docs/specs/mcd/gate-array.md`) for CDC registers, transfer, DMA and
+//!    drive and gate array (`crates/top-core/src/mcd/cdd.rs`,
+//!    `crates/top-core/src/mcd/gate.rs`) for CDC registers, transfer, DMA and
 //!    interrupt masking (CDD level 4, CDC 5, subcode 6); the LD contract
 //!    supplies the sector and schedule. Do not run an additional ordinary
 //!    data-track advance or CD-DA cursor. The pin's approximate service
@@ -236,7 +236,7 @@
 //!     closed. There is no automatic command to play the opposite side. The
 //!     pin clears its analog view on eject, so reopening without
 //!     reconnecting does not prove analog recovery. Project policy extends
-//!     tray events (`docs/specs/mcd/disc-media.md`): record eject,
+//!     tray events (`crates/top-content/src/disc/stream.rs`): record eject,
 //!     insert/select by ordered side identity and close/load in emulated
 //!     order, including order at equal timestamps. While detached, no old
 //!     sector, VBI event or seek completion can arrive. Bind all streams to

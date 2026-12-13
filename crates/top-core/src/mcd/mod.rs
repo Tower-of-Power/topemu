@@ -401,6 +401,8 @@
 //!
 //! # Known unknowns
 //!
+//! Numbers U-0538 to U-0549 are left for parallel 32X branches.
+//!
 //! - U-0550 — what the MD front-panel reset does to the Mega CD side (adopted: MD side only, consensus G/B).
 //! - U-0551 — contents of a never-written or battery-dead internal BRAM (`crate::mcd::bram`).
 //! - U-0552 — drive response to CDD commands 5, B, E, F (`crate::mcd::cdd`).

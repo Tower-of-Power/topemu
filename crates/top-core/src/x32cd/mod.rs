@@ -10,8 +10,8 @@
 //! (`crates/top-core/src/md/board.rs`) owns base decoding, arbitration and residue;
 //! the 32X system (`crates/top-core/src/x32/mod.rs`) owns the adapter, SH
 //! apertures, DREQ and interrupts; the CD gate array, CD boot and Mode 1
-//! specs (`docs/specs/mcd/gate-array.md`, `cd-boot.md`,
-//! `mode1-attachment.md`) own CD banking, grants and local resets. This
+//! specs (`crates/top-core/src/mcd/gate.rs`, `crates/top-core/src/mcd/mod.rs`,
+//! `crates/top-core/src/mcd/mod.rs`) own CD banking, grants and local resets. This
 //! module resolves which board sees a cycle, which firmware runs, which
 //! reset reaches which board, and when shared effects and output become
 //! visible. It narrows U-0058. Per M6 D1–D9, ares decides composition and
@@ -74,7 +74,7 @@
 //! tray is empty; version bit 5 clear; gate mirror period `$40` in A \[1]
 //! (`cpu/io.cpp:5–15`, `mcd/io-external.cpp:1–22,68–73`). The table describes
 //! external selects after any MD boot overlay. For CD-first boot keep the
-//! TMSS bypass of `docs/specs/mcd/cd-boot.md` §3; A has a separate TMSS read
+//! TMSS bypass of `crates/top-core/src/mcd/mod.rs` §3; A has a separate TMSS read
 //! override ahead of the low select when configured, even for CD \[1]
 //! (`cpu/cpu.cpp:107–123`, `bus/inline.hpp:3–12`). Preserve normal MD, Z80,
 //! VDP and work RAM targets elsewhere. In the I/O range A offers the access
@@ -111,7 +111,7 @@
 //!    device distinction separate from responder selection. H p. 58
 //!    (official \[8]) for the latch; A `mcd/bus-external.cpp:1–9,51–62`,
 //!    `mcd/io-external.cpp:32–35,127–130`, `mcd/mcd.cpp:207–217` \[1]; G
-//!    `cd_hw/scd.c:1801–1807` \[2]; `docs/specs/mcd/cd-boot.md` §2. Physical
+//!    `cd_hw/scd.c:1801–1807` \[2]; `crates/top-core/src/mcd/mod.rs` §2. Physical
 //!    high word and byte writes unknown, U-0222.
 //! 2. **32X vector.** Only a selected, enabled cartridge low page directs
 //!    `$70–$73` to the adapter's independent four writable bytes; disable
@@ -222,7 +222,7 @@
 //!    clock \[1] (`m32x/bus-internal.cpp:1–9`, `m32x/sh7604.cpp:117–137`,
 //!    `sh2.cpp:32–64`, `exceptions.cpp:1–15`, `thread.cpp:60–64`). A's
 //!    initial REN is a model value; the physical edge remains U-0201. Keep
-//!    `docs/specs/mcd/cd-boot.md` §4 for reset *inside* the CD: Main's forced
+//!    `crates/top-core/src/mcd/mod.rs` §4 for reset *inside* the CD: Main's forced
 //!    gate initialization (word `$FF00` at `$A12002`, then bytes 3, 2, 0 at
 //!    `$A12001`) targets Sub functions including refresh, interrupts and
 //!    timers; A recognizes a sequence but leaves ordinary CD handling
@@ -302,7 +302,7 @@
 //!    “Mismatch” is a typed configuration diagnostic. **All hardware boot
 //!    outcomes remain unknown**, including the diagonal, U-0803. Project
 //!    policy from M6 D8, `docs/specs/mcd/bios-catalog-launch.md` §§1, 3 and
-//!    `docs/specs/mcd/mode1-attachment.md`:
+//!    `crates/top-core/src/mcd/mod.rs`:
 //!
 //!    ```text
 //!    Machine        Japan BIOS         USA BIOS           Europe BIOS
@@ -467,7 +467,7 @@
 //!     130–133` \[1]; G `cd_hw/scd.c:399–431,1789–1900` \[2], **consensus**
 //!     on storage and retention). A/ `mia/system/mega-cd-32x.cpp:25–40`
 //!     prepares formatted defaults before loading its save. Tower keeps
-//!     `docs/specs/mcd/backup-ram.md` §§1–3 unchanged, including one store
+//!     `crates/top-core/src/mcd/bram.rs` §§1–3 unchanged, including one store
 //!     per CD BIOS region shared across standalone CD and both tower modes;
 //!     keep game cartridge saves and optional expansion cartridge data
 //!     separate. **TB #33 p. 1, official \[9]:** set RV=1 before the CD boot
@@ -485,7 +485,7 @@
 //!     cartridge select or CART result is established by those two cases;
 //!     keep it out of the empty-slot fixture. Unknown, U-0806 and U-0223.
 //! 14. **Identification.** Work in **sector-zero user-data offsets** after
-//!     container and track decoding (`docs/specs/mcd/disc-media.md` §1). A
+//!     container and track decoding (`crates/top-content/src/disc/stream.rs` §1). A
 //!     raw Mode 1 sector has 16 bytes before that payload (P `media.c:
 //!     218–245` \[3], G `cd_hw/cdd.c:610–635` \[2], **consensus**). Keep the
 //!     Sega family, target hint and region evidence independent.

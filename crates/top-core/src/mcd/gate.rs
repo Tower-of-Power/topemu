@@ -530,7 +530,7 @@
 //! ```text
 //! | Access | Effect | Evidence |
 //! | Main byte write to `$A1200E` **or** `$A1200F` | Writes CFM with the data byte. CFS is unaffected. | G `mem68k.c:929–934`, GA §2 (K `single-source`), `consensus` |
-//! | Main **word** write to `$A1200E` | Writes CFM with **D7–0**. D15–8 are ignored. CFS is unaffected. | G `mem68k.c:1280–1286`, `single-source`. G's comment names a retail title (Mortal Kombat) that depends on it. **Amends** GA §2, which says D15–8 on the strength of K's lane expectations (`single-source`). H is `official` only for ownership. Per CLEAN-ROOM, the reference wins. A word-write probe goes on the hardware queue under U-0224. Not on the M1 boot path: the BIOS uses byte writes. |
+//! | Main **word** write to `$A1200E` | Writes CFM with **D7–0**. D15–8 are ignored. CFS is unaffected. | G `mem68k.c:1280–1286`, `single-source`. G's comment names a retail title (Mortal Kombat) that depends on it. **Amends** GA §2, which says D15–8 on the strength of K's lane expectations (`single-source`). H is `official` only for ownership. Per CLEAN-ROOM, the reference wins. A word-write probe goes on the hardware queue under U-0224. Not on the M1 boot path: the BIOS uses byte writes. Probe: word `$12AB` → CFM `$AB`; byte writes unchanged. |
 //! | Sub byte write to `$FF800E` **or** `$FF800F`, or a word write | Writes CFS (D7–0 of a word). CFM is unaffected. | G `scd.c:1074–1079,1440–1446` |
 //! | Either CPU reads | `$xx0E` = CFM, `$xx0F` = CFS. No side effect. | G `mem68k.c:390–396`, GA §2 |
 //! | Reset | RES0 keeps both (§4.1). Power-on clears both. | G `scd.c:1858–1865`, H pp. 20–25 |
@@ -539,6 +539,11 @@
 //! Main waits for CFS bit 6, which the Sub BIOS sets after its own
 //! initialization completes. In M1e the Sub never reaches that point
 //! (§13), so the bit stays 0. The flag logic itself is not the fault.
+//! In the M1e diagnostic, on the first INT2 the Sub accepts, its
+//! level-2 handler (entered at Sub `$0005F2` through the PRG-RAM vector)
+//! runs back into initialization within about 600 Sub clocks, so CFS
+//! bit 6 is never set; the trace's `$0003D4–$0003DA` is the Sub's idle
+//! loop when INT2 arrives, not a RES0 wait.
 //!
 //!
 //! ## 14. Timer and stopwatch byte access (adopted after F8)
@@ -678,6 +683,9 @@
 //!
 //!
 //! # Known unknowns
+//!
+//! Numbers start at U-0220 because other spec branches are filing in
+//! parallel; U-0137 through U-0219 are not on this branch.
 //!
 //! - U-0220 — reset fanout, RES0 busy time, and whether reset aborts a stalled access.
 //! - U-0221 — stopwatch byte lanes, clear-to-next-increment, and the timer odd byte (adopted rules in the notes above; hardware confirmation open).
