@@ -2,6 +2,7 @@
 
 mod access_observer;
 mod kdebug;
+mod mutation;
 mod source;
 
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
@@ -121,6 +122,7 @@ pub(crate) struct DebugState {
     next_id: u64,
     symbols: Symbols,
     pause: Option<PauseHandle>,
+    pub(crate) mutations: mutation::MutationLog,
 }
 
 impl Default for DebugState {
@@ -145,6 +147,7 @@ impl Default for DebugState {
             next_id: 1,
             symbols: Symbols::default(),
             pause: None,
+            mutations: mutation::MutationLog::default(),
         }
     }
 }
@@ -285,8 +288,9 @@ impl DebugState {
     pub(crate) fn apply_pending_palette(&mut self, system: &mut System<Md>) -> usize {
         let mut writes = 0;
         for (index, word) in (0_u8..64).zip(&mut self.palette_pending) {
-            if let Some(word) = word.take() {
-                system.debug_set_cram(index, word);
+            if let Some(word) = word.take()
+                && system.debug_set_cram(index, word)
+            {
                 writes += 1;
             }
         }
@@ -301,8 +305,7 @@ impl DebugState {
                 // A live edit applied at field start needs no duplicate lock
                 // write if the game has left that value alone during the field.
                 let unchanged = system.debug_vdp().cram[i * 2..i * 2 + 2] == word.to_be_bytes();
-                if pending.is_some() || !unchanged {
-                    system.debug_set_cram(index, word);
+                if (pending.is_some() || !unchanged) && system.debug_set_cram(index, word) {
                     writes += 1;
                 }
             }
@@ -331,6 +334,7 @@ impl DebugState {
         self.cancel_step();
         self.take_pause();
         self.take_field_pause();
+        self.mutations.mark_historical();
     }
     pub(crate) fn cancel_navigation(&mut self) {
         if self.remaining != 0 {
@@ -372,6 +376,7 @@ impl DebugState {
         self.conditional = Book::default();
         self.take_pause();
         self.take_field_pause();
+        self.mutations.mark_historical();
     }
 
     pub(crate) fn armed(&self) -> bool {
@@ -1712,9 +1717,42 @@ impl Probe for DebugSession {
             .ok_or(DebugError::Unavailable)?;
         Ok(writers.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
     }
-    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        Err(DebugError::Unsupported)
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.gdb_write_inner(space, address, lanes, value, at)
+    }
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.edit_memory_inner(
+            space,
+            address,
+            bytes,
+            top_host_api::MutationOrigin::UserEdit,
+        )
+    }
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_inner(true)
+    }
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_inner(false)
+    }
+    fn mutation_transcript(&self) -> Option<top_host_api::TranscriptView> {
+        Some(
+            self.staging
+                .debug
+                .mutations
+                .view(self.cut(), self.system.debug_epoch()),
+        )
     }
 }
 

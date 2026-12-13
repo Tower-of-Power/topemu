@@ -1119,6 +1119,27 @@ impl Cartridge {
         }
     }
 
+    /// Debug parallel-SRAM byte write through the write barrier. `None`
+    /// when no parallel SRAM is fitted (absent, flash or EEPROM save), or
+    /// the offset is outside it; `Some(false)` on a no-op.
+    pub fn debug_set_sram_byte(&mut self, offset: usize, value: u8) -> Option<bool> {
+        let Save::Parallel(save) = self.config.board.save else {
+            return None;
+        };
+        if save.kind != ParallelKind::Sram {
+            return None;
+        }
+        let mem = self.save.as_mut()?;
+        if offset >= mem.len() {
+            return None;
+        }
+        if mem.bytes()[offset] == value {
+            return Some(false);
+        }
+        let _ = mem.set(offset, value);
+        Some(true)
+    }
+
     /// Whether a strobed lane selects persistent cartridge storage.
     /// This query uses the current mapper state at the effect edge.
     #[must_use]

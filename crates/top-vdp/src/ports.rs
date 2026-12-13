@@ -971,9 +971,54 @@ impl Ports {
             return false;
         }
         let word = word & 0x0eee;
-        let _ = self.cram.set16(usize::from(index) * 2, word);
-        self.palette[usize::from(index)] = word;
+        let i = usize::from(index);
+        let stored = u16::from_be_bytes([self.cram.bytes()[i * 2], self.cram.bytes()[i * 2 + 1]]);
+        if stored == word && self.palette[i] == word {
+            return false;
+        }
+        let _ = self.cram.set16(i * 2, word);
+        self.palette[i] = word;
         true
+    }
+
+    /// The derived palette mirror word for `index`, when it exists.
+    #[must_use]
+    pub const fn debug_palette_word(&self, index: u8) -> Option<u16> {
+        if index >= 64 {
+            None
+        } else {
+            Some(self.palette[index as usize])
+        }
+    }
+
+    /// Debug VRAM byte write through the write barrier. `None` when the
+    /// offset is outside the 64 KiB block; `Some(false)` on a no-op.
+    pub fn debug_set_vram_byte(&mut self, offset: usize, value: u8) -> Option<bool> {
+        if offset >= 0x1_0000 {
+            return None;
+        }
+        if self.vram.bytes()[offset] == value {
+            return Some(false);
+        }
+        let _ = self.vram.set(offset, value);
+        Some(true)
+    }
+
+    /// Debug VSRAM word write (masked `& 0x03ff`, big-endian) through the
+    /// write barrier. `None` when the index is outside the 40 words;
+    /// `Some(false)` on a no-op.
+    pub fn debug_set_vsram(&mut self, index: u8, word: u16) -> Option<bool> {
+        if index >= 40 {
+            return None;
+        }
+        let word = word & 0x03ff;
+        let i = usize::from(index);
+        let stored = u16::from_be_bytes([self.vsram.bytes()[i * 2], self.vsram.bytes()[i * 2 + 1]]);
+        if stored == word {
+            return Some(false);
+        }
+        let _ = self.vsram.set16(i * 2, word);
+        Some(true)
     }
 
     /// Side-effect-free view of the CPU-facing port registers and status.

@@ -2843,6 +2843,12 @@ impl System<Md> {
             .then_some(pbc::PBC_VIDEO_ACCURACY)
     }
 
+    /// The derived palette mirror word for a CRAM index.
+    #[must_use]
+    pub fn debug_palette_word(&self, index: u8) -> Option<u16> {
+        self.machine.sys.chips.vdp.debug_palette_word(index)
+    }
+
     /// Explicit debugger mutation; the session owns field-boundary admission.
     pub fn debug_set_cram(&mut self, index: u8, word: u16) -> bool {
         let written = self.machine.sys.chips.vdp.debug_set_cram(index, word);

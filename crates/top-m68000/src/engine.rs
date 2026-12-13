@@ -521,6 +521,29 @@ impl M68000 {
         }
     }
 
+    /// The running boundary PC (`au - 4`, 24-bit) when the engine stands
+    /// at a prefilled `Boundary` x `Running` cut, for debugger prefetch
+    /// re-derivation. Never called during Play.
+    #[must_use]
+    pub const fn debug_boundary_running_pc(&self) -> Option<u32> {
+        if matches!(self.st.pos, Position::Boundary)
+            && matches!(self.st.run_state, RunState::Running)
+        {
+            Some(self.st.au.wrapping_sub(4) & 0x00ff_ffff)
+        } else {
+            None
+        }
+    }
+
+    /// Refill the prefetch triple from already-validated words. `au`,
+    /// `instr_pc` and every other scalar stay untouched. Debug-only;
+    /// never called during Play.
+    pub const fn debug_refill_prefetch(&mut self, ir_ird: u16, irc: u16) {
+        self.st.ir = ir_ird;
+        self.st.ird = ir_ird;
+        self.st.irc = irc;
+    }
+
     #[must_use]
     pub fn registers(&self) -> Registers {
         let s = &self.st;
@@ -1698,6 +1721,20 @@ mod tests {
             irc: 0x4e71,
         };
         (cfg, regs)
+    }
+
+    #[test]
+    fn debug_boundary_pc_and_prefetch_refill() {
+        let (cfg, regs) = fixture();
+        let mut cpu = M68000::from_registers(cfg, regs, 0);
+        assert_eq!(cpu.debug_boundary_running_pc(), Some(0x1000));
+        cpu.debug_refill_prefetch(0x7001, 0x60fe);
+        let out = cpu.registers();
+        assert_eq!(out.ird, 0x7001);
+        assert_eq!(out.irc, 0x60fe);
+        assert_eq!(out.au, 0x1004, "au untouched by the refill");
+        cpu.st.pos = Position::Pre;
+        assert_eq!(cpu.debug_boundary_running_pc(), None);
     }
 
     #[test]

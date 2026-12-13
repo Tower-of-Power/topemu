@@ -63,11 +63,12 @@ pub use exec::{
 #[doc(hidden)]
 pub use md::benchmark::{MdCpuOnly, MdWithDormantMaster};
 pub use md::{
-    Board, DeviceEdges, DeviceView, FieldInterval, HackId, Md, MdExt, MdFileTools, MdIsland,
-    MdLoadError, MdMachine, MdMemoryRegion, MdOptions, MdOutput, MdScalars, OPEN_TMSS_ROM,
-    Occupancy, OpenWait, PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia, PeekError, RamImport,
-    RamImportError, Refresh, RenderError, SvpClockMultiplier, VideoHackFirings, VideoHacks,
-    VideoObservations, application_rank, cartridge_ticks_per_ms,
+    Board, DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugWriteMemoryError,
+    DeviceEdges, DeviceView, FieldInterval, HackId, Md, MdExt, MdFileTools, MdIsland, MdLoadError,
+    MdMachine, MdMemoryRegion, MdOptions, MdOutput, MdScalars, OPEN_TMSS_ROM, Occupancy, OpenWait,
+    PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia, PeekError, RamImport, RamImportError,
+    Refresh, RenderError, SvpClockMultiplier, VideoHackFirings, VideoHacks, VideoObservations,
+    application_rank, cartridge_ticks_per_ms,
 };
 pub use top_bus::{
     AdapterObservation, Apply, AudioStem, Class as ApplyClass, CycleKind, CycleStatus, DreqChannel,
