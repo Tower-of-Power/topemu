@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Build a linear MD cartridge with the pinned 0BSD runtime.
+//! Build standalone cartridges with the pinned 0BSD runtimes.
 //! See docs/specs/music/topsound-driver.md for the cartridge and bank layout.
 
 use std::{borrow::Cow, fmt};
 
 pub mod package;
+mod sms;
 
 use crate::{
     RenderProfile, Song, compiler,
@@ -30,6 +31,8 @@ const _: () = {
 #[derive(Debug)]
 pub enum Error {
     Compile(compiler::Error),
+    Region,
+    SmsCapacity { tick: usize, limit: usize },
     BankControl { tick: usize },
     CartridgeCapacity { tick: usize },
 }
@@ -38,6 +41,14 @@ impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Compile(error) => error.fmt(out),
+            Self::Region => out.write_str("PAL export is unavailable for this 8-bit board"),
+            Self::SmsCapacity { tick, limit } => {
+                write!(
+                    out,
+                    "tick {tick} exceeds the cartridge's {} KiB capacity",
+                    limit / 1024
+                )
+            }
             Self::BankControl { tick } => {
                 write!(
                     out,
@@ -68,7 +79,7 @@ pub fn export(
     region: Option<RenderProfile>,
 ) -> Result<Vec<u8>, Error> {
     if song.target != crate::System::Md {
-        return Err(Error::Compile(compiler::Error::Target));
+        return sms::export(song, subsong, region);
     }
     let song = song_in_region(song, region);
     let compiled =

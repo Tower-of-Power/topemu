@@ -192,13 +192,66 @@ For a one-shot subsong, the zero count emits a final tick marker and
 starts a short stop sequence that mutes the PSG, disables DAC if used and
 keys off all six FM channels. The Z80 then halts.
 
+## SMS, Game Gear and SG-1000
+
+The cartridge runs the authored [native Z80 player](../../../firmware/sms-sound/player.s)
+on the console. It parks in interruptible HALT between VBlanks, acknowledges
+the VDP status at `$BF`, and stores a marker at `$C3E0` for each field.
+The first such store defines the song epoch. Startup selects 192-line mode
+with the display blanked and VBlank interrupts enabled. The power-on
+interval before the first field is part of the cartridge's board timing.
+
+A field record is a count (0–254), then that many `port, value` byte
+pairs, then a little-endian next address and an eight-bit next page.
+Count zero has no writes but still advances. Count 255 ends one-shot
+playback and mutes the installed sound sources. Use `$7F` for PSG, `$06`
+for GG stereo and `$F0`–`$F2` for the Japanese SMS FM unit. Each field
+is contiguous. A looping final record points to the compiler's loop
+field and leaves chip and sample-grid state live.
+
+SMS and GG place short scores in the linear 32 KiB image. Larger images
+hold score data in 16 KiB pages starting at page 2. The player runs in
+the fixed first KiB and maps the next record into `$8000`–`$BFFF` using
+`$FFFF`. The exporter caps Sega-mapper images at 1 MiB. SG-1000 uses its
+linear ROM space up to 48 KiB. It has no Sega page latches.
+
+SMS and GG carry a `TMR SEGA` header at `$7FF0`. Use region 4 for export
+SMS, 3 for Japanese SMS-FM, and 6 for export GG. Store the little-endian
+16-bit sum of the bytes in the header's checksum range, excluding the
+header. The 1 MiB form uses the 32 KiB checksum range for compatibility
+with export firmware revisions that mishandle size code 2.
+[SMS system and firmware](../sms/system.md#31-physical-configurations)
+
+| Path | Z80 T-states in the emulated profile |
+|---|---:|
+| Interrupt acceptance, vector jump, PC discard, status read and marker store | 57 |
+| Field count dispatch from marker to first slot | 48 |
+| First slot to I/O effect | 38 |
+| Repeated slot, including nine NOPs and the balanced counter branch | 88 |
+| Footer, page change and wait setup | 87 |
+| Interrupt entry through the next HALT with no writes | 192 |
+| NTSC / PAL SMS field period | 59,736 / 71,364 |
+
+The 88-T spacing exceeds the YM2413's 12-clock address and 84-clock data
+waits and the modeled TI PSG write gap. All active-slot and blank-field
+paths preserve the HALT polling phase. The measured first-write offset is
+86 T from the marker. [YM2413 bus waits](../sms/ym2413.md#bus-interface)
+
+The [L2 harness](../../../crates/top-core/tests/sms_music_l2.rs) checks
+NTSC and PAL SMS, GG stereo, SG-1000, SMS-FM rhythm and a backward
+banked SMS-FM loop. It observes the effect tick of every port write and
+every field marker, checks strobe counts and order, and compares core
+PCM with the scheduled rig at the same board-clock phase. The supported
+jitter budget is **0 reference ticks** in the tested core. Physical timing
+and BIOS coverage remain [U-0925](../../unknowns/U-0925-topsound-sms-board-timing.md).
+
 ## Boot and delivery matrix
 
 | Target | Delivery and qualification |
 |---|---|
 | MD / Genesis, M14-10 | Standalone cart with authored vectors, cartridge header, checksum and startup. When the hardware version nibble requires TMSS, perform the aligned unlock before touching the VDP. Verify boot and L2 with the headless ROM. [MD TMSS interface](../md/bus.md#io-width-version-and-tmss) |
 | MD, M14-11 | Homebrew package under the preceding host contract. |
-| SMS / GG / SG-1000, M14-12 | Native Z80 ROM with a TMR SEGA header where required by the exported target's BIOS. |
+| SMS / GG / SG-1000, M14-12 | Native Z80 cartridge with Sega headers for SMS/GG, linear SG-1000 data and Sega-mapper banking for larger SMS/GG scores. |
 | Mega CD, M14-13 | Mode 1 cart boots its authored sub-CPU program and plays RF5C164 PCM. Mode 2 disc export is excluded because it would require Sega security bytes. [Sega CD technical bulletin](https://segaretro.org/images/2/2e/Sega-CD_Technical_Bulletins.pdf#page=73) |
 | 32X, M14-13 | Homebrew package. Standalone stock-cart boot depends on [U-0052](../../unknowns/U-0052-x32-cartridge-header-mars-check.md). |
 | Neo Geo CD, M14-14 | Package with a Z80 player and a 68k loader for program and PCM RAM. Standalone disc acceptance is tracked in [U-0922](../../unknowns/U-0922-ngcd-music-disc-boot.md). |

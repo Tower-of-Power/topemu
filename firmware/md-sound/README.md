@@ -16,6 +16,8 @@ Cargo builds and embeds three fragments, `shell.bin`, `player-plain.bin`
 and `player-dac.bin`. It assembles them using Binutils 2.44 by default.
 On hosts without the cross-assemblers, assemble the fragments on another
 host and set `TOP_MD_SOUND_RUNTIME` to the directory containing them.
+The runtime build also emits `sms-player.bin` for the
+[8-bit TopSound player](../sms-sound/README.md).
 Both paths verify [runtime.sha256](runtime.sha256). The built CLI can
 export with no assembler, firmware files or network access.
 
