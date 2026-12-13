@@ -23,6 +23,19 @@ fn read_u32(bytes: &[u8], at: usize) -> u32 {
 
 // Test reader for the emitted subset. The command cursor and elapsed waits
 // independently check the writer's file offsets and declared sample counts.
+fn check_header(bytes: &[u8]) {
+    assert_eq!(&bytes[..4], b"Vgm ");
+    assert_eq!(read_u32(bytes, 4) as usize + 4, bytes.len());
+    assert_eq!(read_u32(bytes, 8), 0x171);
+    for offset in [0x10, 0x24, 0x30, 0x38, 0x3c] {
+        assert_eq!(
+            read_u32(bytes, offset),
+            0,
+            "unused VGM field at {offset:#x}"
+        );
+    }
+}
+
 fn decode(file: &[u8]) -> Decoded {
     let mut inflated = Vec::new();
     let bytes = if file.starts_with(&[0x1f, 0x8b]) {
@@ -31,10 +44,7 @@ fn decode(file: &[u8]) -> Decoded {
     } else {
         file
     };
-    assert_eq!(&bytes[..4], b"Vgm ");
-    assert_eq!(read_u32(bytes, 4) as usize + 4, bytes.len());
-    assert_eq!(read_u32(bytes, 8), 0x171);
-
+    check_header(bytes);
     let data = read_u32(bytes, 0x34) as usize + 0x34;
     let gd3 = read_u32(bytes, 0x14) as usize + 0x14;
     let loop_offset = read_u32(bytes, 0x1c) as usize;
@@ -328,4 +338,33 @@ fn unsupported_latch_traces_have_strobe_diagnostics() {
         assert!(matches!(error, Error::Unsupported { reason, .. } if reason.contains(expected)));
         assert!(error.to_string().contains("sequence"));
     }
+}
+
+#[test]
+fn psg_note_and_release_export_the_expected_operations() {
+    use crate::{Id, Instrument, Note, Row};
+
+    let mut song = crate::format::read_song(GROOVE).unwrap();
+    let Instrument::Psg(instrument) = song.instruments.get_mut(&Id(2)).unwrap() else {
+        panic!("fixture instrument 02 must be PSG");
+    };
+    instrument.macros.clear();
+    let sub = &mut song.subsongs[0];
+    sub.speed = 1;
+    sub.orders = vec![[Id(0); crate::CHANNELS]];
+    sub.patterns = std::array::from_fn(|_| [(Id(0), vec![Row::default(); 2])].into());
+    let rows = sub.patterns[6].get_mut(&Id(0)).unwrap();
+    rows[0].note = Note::Pitch(57);
+    rows[0].instrument = Some(Id(2));
+    rows[1].note = Note::Off;
+    let actual = decode(&export(&song, 0, Format::Vgm).unwrap()).projection;
+    // A-4 rounds to period 254. Each PSG byte occupies a separate driver slot.
+    let operations =
+        [(2, 0x8e), (3, 0x0f), (5, 0x93), (738, 0x9f)].map(|(sample, value)| TimedOperation {
+            sample,
+            operation: Operation::Psg(value),
+        });
+    assert_eq!(actual.operations, operations);
+    assert_eq!(actual.total_samples, 1472);
+    assert_eq!(actual.loop_point, None);
 }

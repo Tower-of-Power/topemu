@@ -557,7 +557,7 @@ fn game_list_journey_composes_filters_and_launches() {
         Role::TextInput,
         "Filter",
         Action::SetValue,
-        "8524c1ffafb2413c3a6c6e3ea4edd24c5f7b52425088ebfd02658f0da6c8a77a",
+        "13e3d83cd8cea03d729d8b33f21ff97ddb427a51e4990abaedfcd93e68b47c6d",
     );
     assert_eq!(
         preedit.node(Role::TextInput, "Filter").1.value(),
@@ -572,7 +572,7 @@ fn game_list_journey_composes_filters_and_launches() {
         Role::TextInput,
         "Filter",
         Action::SetValue,
-        "98add70c5ebeab0e222f77a6c45ae54da6a1dc970790ddc29e237df374e02379",
+        "2715aa1cc02392f4ad7749a921b7f3071d8aeecc415f0d3b7618f8d6fcd7894b",
     );
     assert_eq!(
         filtered.node(Role::TextInput, "Filter").1.value(),
@@ -594,7 +594,7 @@ fn game_list_journey_composes_filters_and_launches() {
         Role::Button,
         "Café 117",
         Action::Click,
-        "9be1beb9928ea913d7b790618ab3c865d3efc4ed4a570fb03603d2b45660b25e",
+        "a6f6c42d6607eeb32a160d88d0b0bffb5d9154914ada022170a29f24086e4869",
     );
     assert_eq!(row.item("Café 117").position_in_set(), Some(39));
 
@@ -1020,7 +1020,7 @@ fn game_list_explains_empty_views() {
     assert!(empty.shows("0 games"));
     empty.image(
         "first run",
-        "f4d6850a976ccb1fb15ba14d4ee4454b2708f19a27fe367c2513b357bc4e3541",
+        "a3682c77e8bd480ea0bcb363d1af1a1f77d80a465fc9d499f8e8cc4fe7079c62",
     );
     let click = empty.action(Role::Button, "Add folder…", Action::Click);
     assert_eq!(s.frame(vec![click]).1, Some(GameListCommand::AddFolder));
@@ -1058,7 +1058,7 @@ fn game_list_explains_empty_views() {
     );
     games.image(
         "japanese titles",
-        "ec4122da249f6cb681e4a278c789724c980e73ddbcbbc92e4f34347122ca1192",
+        "595c5a0d51fc9c36cfc80c0ff841efc0ef75976a6fe15db204e0e2868f951f73",
     );
 
     // Every word must match a title, a system or a region.
@@ -1069,7 +1069,7 @@ fn game_list_explains_empty_views() {
     assert!(none.shows("0 of 4 games"));
     none.image(
         "no match",
-        "5179132596143f9fbefff12939e11927ee001c6a742f74574598106742fc5452",
+        "df43b7cf351254e8f790fb19b1989d8bd44874188736cf20d23b01061c2d6743",
     );
 }
 
@@ -1095,7 +1095,7 @@ fn game_list_keeps_showing_games_during_refresh() {
     assert!(!refreshing.shows("Scanning 2 folders…"));
     refreshing.image(
         "library during refresh",
-        "912b32c4650e6d30841d077cb3a8953625de6dc219006f714caecc68eddb24a4",
+        "914b84fad9448ae3206c8935e527f36f25c6927bd0b4564f2a10e1e955ec579e",
     );
 }
 
@@ -1466,7 +1466,7 @@ mod settings {
         let settings = s.picture();
         settings.image(
             "settings",
-            "b0b9541cdd905e966e15f27c5e81e62c886ed539a0ee53c8d6418fba632a29de",
+            "ce1577133a279c08d34f61af459c8729b54440d171ca6adf249416184614ab8c",
         );
         assert!(settings.shows("This game uses global settings."));
         assert!(settings.shows("Applies at next start."));
@@ -1490,7 +1490,7 @@ mod settings {
         let selected = s.picture();
         selected.image(
             "edited",
-            "99c97406a9981e08019d8eb4d7ec706e82f6607d32266f9f2b00e8652b19083b",
+            "e88fcd02e9d23968e493654116557f916766f7f631a5fb7bd05f5a653b926766",
         );
         assert_eq!(
             selected.node(Role::ComboBox, "Video standard").1.value(),
@@ -1657,7 +1657,7 @@ mod settings {
         let hacks = s.picture();
         hacks.image(
             "hacks",
-            "5e38d09bf60d8e79a3c9c65699e0f53bc75f9b375bd8f9e4f60cb85585f21654",
+            "7d34ba4e6d75ce25ad958efa8a876a2c0fce8278df0254d693092bb51695e32f",
         );
         assert!(hacks.shows(
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
@@ -1871,7 +1871,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game list page",
-            "c1df9017decce8d61588f06a8ef5c2463cd02fa8b8cb9944318f3a2809eded28",
+            "f2ba5338740bfdb26cd2ee64bdfa26c7c5e8a76d3847095a27c5d628f5b04e61",
         );
         let page = s.click(&page, Role::CheckBox, "Online game database");
         s.click(&page, Role::Button, "Remove /media/usb/roms");
@@ -2002,7 +2002,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "cartridge page",
-            "fa185f14e5b8bffda45fe1f40f304706a5ee1de8e768dfcf055a880cd4277dd6",
+            "38cf9ed15f33cdf054dc194165b0a2dd24b09e5a52ef6e59d61627f3cee05b62",
         );
         let chosen = s.select(
             &page,
@@ -2269,7 +2269,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "controls page",
-            "3194e151949b0f56b287a04b64874c7a2d82232475444e14f7e10b4f4afd79b8",
+            "55508a1a3119fef72381fed968ba140402732c4761bd32c2580e4710ab6ef6a3",
         );
         let waiting = s.click(&page, Role::Button, "Start on port 1");
         assert_eq!(
@@ -2446,7 +2446,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game controls page",
-            "497d0c284d2fbf7b989aaa138073c25ee108f0d7a6565c7d1b9746df02df6954",
+            "0ac94d78907a20488ff24c04e7f593bf881827d7d4bfbdd30235d5197b5dd8ea",
         );
         let page = s.click(&page, Role::Button, "Use global for Start on port 1");
         s.click(&page, Role::Button, "Reset this game to global");

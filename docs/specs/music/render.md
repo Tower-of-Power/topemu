@@ -85,3 +85,6 @@ same-directory rename after a successful write.
 L0 golden tests hash little-endian stereo PCM for the authored fixtures
 at both rates. Worker-to-WAV comparison belongs to the editor audio
 worker cut (M14-5).
+
+The CLI replaces the mix and each stem atomically per output file. If a
+later stem fails, the mix and any earlier successful stems stay on disk.

@@ -120,7 +120,8 @@ is 735 / 465 MCLK for tone, 615 / 570 for dense FM and 420 / 420 for DAC
 stop private execution. The combined delay includes any further waits on
 the PSG bridge during 68k activity. Only this combination and these phases
 are supported here. Do not extrapolate to active display, arbitrary DMA
-sizes, interrupt masking, or arbitrary bus holds. [U-0920](../../unknowns/U-0920-topsound-dac-jitter.md)
+sizes, interrupt masking, or arbitrary bus holds.
+[U-0920](../../unknowns/U-0920-topsound-dac-jitter.md)
 and [U-0921](../../unknowns/U-0921-topsound-z80-ym-spacing.md) remain open.
 
 ## MD homebrew package
@@ -155,6 +156,6 @@ VBlank DAC gap in the nominal schedule. Compute jitter against that
 schedule independently of the sample spacing. Replay the captured timed
 trace through SoundRig for a separate PCM differential with the same initial
 state and phase. The rig uses the Reference projection. The core file
-replay tests already cover RawSlots and CompleteFrames in
+replay tests already cover RawSlots and CompleteFrames. See
 [`old_files_retain_raw_or_complete_frame_gain_across_resaves`](../../../crates/top-core/tests/file_replay.rs).
 A real-hardware claim requires named-board evidence.

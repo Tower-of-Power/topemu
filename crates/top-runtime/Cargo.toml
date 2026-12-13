@@ -26,6 +26,7 @@ top-core = { path = "../top-core" }
 top-sound-rig = { path = "../top-sound-rig" }
 
 [dev-dependencies]
+top-music = { path = "../top-music" }
 top-mmi-synth = { path = "../top-mmi-synth" }
 tempfile = "3"
 top-io = { path = "../top-io" }

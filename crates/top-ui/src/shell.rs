@@ -108,6 +108,8 @@ pub struct GgPresentation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellCommand {
+    OpenMusic,
+    ReturnToGame,
     CdTray(bool),
     CdDisc(u32),
     ImportCdBram,
@@ -194,6 +196,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::DiscTarget(id, target) => ShellCommand::DiscTarget(id, target),
         GameListCommand::AddFolder => ShellCommand::AddLibraryFolder,
         GameListCommand::Refresh => ShellCommand::RefreshLibrary,
+        GameListCommand::Music => ShellCommand::OpenMusic,
     }
 }
 
@@ -448,6 +451,7 @@ impl Hotkeys {
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent shell actions and host capture modes.
 pub struct Shell {
+    pub background_game: bool,
     pub library: GameList,
     pub hotkeys: Hotkeys,
     game: Option<GameId>,
@@ -1129,6 +1133,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 self.sc_input_menu(ui, out);
                 self.view_menu(ui, model, out);
                 let tools = bar_menu(ui, "Tools", |ui| {
+                    menu_item(ui, "Music", !model.status.integrity, ShellCommand::OpenMusic, out);
+                    if self.background_game {
+                        menu_item(ui, "Return to Running Game", true, ShellCommand::ReturnToGame, out);
+                    }
                     if !model.status.no_disc {
                         menu_item(
                             ui,

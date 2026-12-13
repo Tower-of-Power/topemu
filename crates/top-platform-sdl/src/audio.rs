@@ -87,13 +87,20 @@ impl SdlAudioOutput {
     /// # Errors
     /// Returns worker startup or SDL stream setup errors.
     pub fn editor_stream(&self, volume: MasterVolume) -> io::Result<SdlEditorAudio> {
+        Ok(SdlEditorAudio {
+            transport: self.editor_track(volume)?,
+            preview: None,
+        })
+    }
+
+    fn editor_track(&self, volume: MasterVolume) -> io::Result<EditorTrack> {
         let (editor, output) = EditorAudio::spawn(volume)?;
         let (stream, _) = self.create_stream(NonZeroU32::new(SAMPLE_RATE))?;
         stream.with_playback(|playback| {
             playback.start(output);
             Ok(())
         })?;
-        Ok(SdlEditorAudio { stream, editor })
+        Ok(EditorTrack { stream, editor })
     }
 
     fn create_stream(&self, source_rate: Option<NonZeroU32>) -> io::Result<(SdlAudio, NonZeroU32)> {
@@ -151,6 +158,11 @@ pub struct SdlAudioDevice {
 /// Editor transport and its callback stream. The stream is retired before
 /// the render worker is joined.
 pub struct SdlEditorAudio {
+    transport: EditorTrack,
+    preview: Option<EditorTrack>,
+}
+
+struct EditorTrack {
     stream: SdlAudio,
     editor: EditorAudio,
 }
@@ -160,33 +172,80 @@ impl SdlEditorAudio {
     /// # Errors
     /// Returns an invalid cursor, an exited worker or an SDL stream error.
     pub fn play(&mut self, generation: EditorGeneration, cursor: u64) -> io::Result<()> {
-        self.stream
-            .flush_after(|| self.editor.play(generation, cursor))
+        let track = &mut self.transport;
+        track
+            .stream
+            .flush_after(|| track.editor.play(generation, cursor))
+    }
+
+    /// Play a one-shot audition on a second stream on the same logical device.
+    /// # Errors
+    /// Returns worker startup or SDL stream setup errors.
+    pub fn audition(
+        &mut self,
+        generation: EditorGeneration,
+        volume: MasterVolume,
+    ) -> io::Result<()> {
+        if self.preview.is_none() {
+            self.preview = Some(self.transport.stream.output.editor_track(volume)?);
+        }
+        if let Some(track) = &mut self.preview {
+            track
+                .stream
+                .flush_after(|| track.editor.play(generation, 0))?;
+        }
+        Ok(())
+    }
+
+    /// Stop the audition stream and discard its queued PCM.
+    /// # Errors
+    /// Returns an exited worker or an SDL stream error.
+    pub fn release_audition(&mut self) -> io::Result<()> {
+        if let Some(preview) = &mut self.preview {
+            preview.stream.flush_after(|| preview.editor.stop())?;
+        }
+        Ok(())
     }
 
     /// Discard pending PCM and replay the current generation to the cursor.
     /// # Errors
     /// Returns an invalid cursor, an exited worker or an SDL stream error.
     pub fn seek(&mut self, cursor: u64) -> io::Result<()> {
-        self.stream.flush_after(|| self.editor.seek(cursor))
+        let track = &mut self.transport;
+        track.stream.flush_after(|| track.editor.seek(cursor))
     }
 
     /// Stop playback and clear both the producer and SDL queues.
     /// # Errors
     /// Returns an exited worker or an SDL stream error.
     pub fn stop(&mut self) -> io::Result<()> {
-        self.stream.flush_after(|| self.editor.stop())
+        let track = &mut self.transport;
+        let transport = track.stream.flush_after(|| track.editor.stop());
+        transport.and(self.release_audition())
     }
 
-    /// Loop the whole generation from sample zero at its exclusive end.
+    /// Repeat the generation loop window at its exclusive end.
     /// # Errors
     /// Returns an error if the worker has exited.
     pub fn set_loop(&mut self, enabled: bool) -> io::Result<()> {
-        self.editor.set_loop(enabled)
+        self.transport.editor.set_loop(enabled)
+    }
+
+    #[must_use]
+    pub fn frames_delivered(&self) -> u64 {
+        self.transport.editor.frames_delivered()
+    }
+
+    #[must_use]
+    pub fn drained(&self) -> bool {
+        self.transport.editor.drained()
     }
 
     pub fn set_master_volume(&self, volume: MasterVolume) {
-        self.editor.set_master_volume(volume);
+        self.transport.editor.set_master_volume(volume);
+        if let Some(preview) = &self.preview {
+            preview.editor.set_master_volume(volume);
+        }
     }
 }
 
@@ -274,15 +333,21 @@ impl SdlAudio {
             unsafe {
                 let bound = SDL_GetAudioStreamDevice(stream);
                 if bound == output.0.device {
-                    return Ok(());
+                    super::sdl_ok(SDL_LockAudioStream(stream))?;
+                    let _lock = StreamLock(playback.stream);
+                    if let Some(consumer) = playback.output.as_mut() {
+                        consumer.discard_pending();
+                    }
+                    super::sdl_ok(SDL_ClearAudioStream(stream))?;
+                } else {
+                    if bound != 0 {
+                        return Err(io::Error::other("pause the audio stream before moving it"));
+                    }
+                    if let Some(consumer) = playback.output.as_mut() {
+                        consumer.discard_pending();
+                    }
+                    super::sdl_ok(SDL_BindAudioStream(output.0.device, stream))?;
                 }
-                if bound != 0 {
-                    return Err(io::Error::other("pause the audio stream before moving it"));
-                }
-                if let Some(consumer) = playback.output.as_mut() {
-                    consumer.discard_pending();
-                }
-                super::sdl_ok(SDL_BindAudioStream(output.0.device, stream))?;
             }
         }
         self.output = output.clone();

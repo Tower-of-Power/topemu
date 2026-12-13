@@ -92,6 +92,8 @@ impl std::error::Error for Error {}
 pub struct Compiled {
     pub events: EventLog,
     pub driver: DriverStream,
+    /// Location of each visited row and its first field in the compiled stream.
+    pub rows: Vec<(Location, usize)>,
 }
 
 #[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -202,6 +204,7 @@ pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled
     };
     let mut visited = BTreeMap::new();
     let mut fields = Vec::new();
+    let mut row_starts = Vec::new();
     let mut loop_tick = None;
     let blank = Row::default();
     let dac_slots =
@@ -228,6 +231,7 @@ pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled
         }
         slots(at, Limit::Rows, visited.len() + 1, MAX_ROWS)?;
         visited.insert(key, fields.len());
+        row_starts.push((at, fields.len()));
         let rows = patterns.map(|pattern| pattern.get(at.row).unwrap_or(&blank));
         let control = RowControl::read(&rows);
         let speed = control.speed(&mut state, sub);
@@ -256,7 +260,11 @@ pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled
         loop_tick,
     };
     let events = driver.event_log().expect("unique sequence per strobe");
-    Ok(Compiled { events, driver })
+    Ok(Compiled {
+        events,
+        driver,
+        rows: row_starts,
+    })
 }
 
 impl Field {

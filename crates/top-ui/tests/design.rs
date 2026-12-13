@@ -1930,3 +1930,29 @@ fn mega_ld_library_and_open_tray_gallery() {
             .contains(&top_ui::shell::ShellCommand::CdDisc(1))
     );
 }
+
+#[test]
+fn music_gallery() {
+    use std::time::Instant;
+    use top_ui::music::Music;
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../top-music/tests/fixtures/groove.topsong");
+    for (name, fixture) in [("music-empty", None), ("music-groove", Some(fixture))] {
+        let mut gallery = Gallery::default();
+        let mut music = Music::new(dir.path().join("backup"));
+        if let Some(path) = fixture {
+            music.open(path, now);
+        }
+        let mut draw = |ui: &mut egui::Ui| {
+            music.show(ui, now, 0, false);
+        };
+        gallery.page([], &mut draw);
+        let state = gallery.see().page([], draw);
+        let note = if name == "music-empty" { "..." } else { "C-4" };
+        state.node(Role::GridCell, &format!("FM1 row 0x00 note {note}"));
+        state.dump(name);
+    }
+}

@@ -74,6 +74,10 @@ impl Ring {
         self.read.load(SeqCst).max(self.floor.load(SeqCst))
     }
 
+    pub(super) fn frames_delivered(&self) -> u64 {
+        self.head().saturating_sub(self.floor.load(SeqCst))
+    }
+
     pub(super) fn observed_fill(&self) -> usize {
         usize::try_from(self.write.load(SeqCst).saturating_sub(self.head()))
             .unwrap_or(self.samples.len())

@@ -53,11 +53,11 @@ before changing selection.
 ## Desktop playback
 
 A playback generation has an immutable EventLog, an MD clock domain and
-an exclusive end on the 48 kHz sample grid. Include any render tail in
-that duration. Start, seek and generation replacement discard queued PCM
+an exclusive reference-tick end. Include any render tail in that duration. Start, seek and generation replacement discard queued PCM
 and replay from power-on up to the requested sample. A strobe at the cut
-remains pending for the first audible frame. Looping resets the full rig at
-the end and repeats from sample zero. Turning looping off lets prepared
+remains pending for the first audible frame. A compiled song loop replays its exact tick window at the end, preserving
+chip state and sample-grid phase as in the offline renderer. A cut without
+a song loop can restart with reset-and-replay. Turning looping off lets prepared
 frames play out and ends at the next unrendered wrap boundary.
 
 The worker owns the SoundRig and fills a bounded stereo PCM queue. L0
@@ -88,6 +88,18 @@ A pattern is a sequence of rows for that channel. A row has note,
 instrument, volume and one to four hexadecimal effect columns. Reusing an
 ID links all occurrences on that channel. Show that link and offer
 clone-on-edit, which changes the selected order's reference to a new ID.
+
+### Desktop tracker keys
+
+Select a channel cell to focus the grid. Up and Down move a row, Page Up
+and Page Down move a viewport, Home and End go to the ends, and Tab
+moves by channel. Left and Right select fields within a pattern cell.
+The physical Z and Q rows play the lower and upper octaves. Keypad
+`/` and `*` change octave. Press `=` for note-off and Delete to clear
+the active field. Edit enables recording and applies Step after entry.
+Enter finishes a three-digit effect when its first two digits also name
+a two-digit command. In the order matrix, type two hex digits to assign
+a pattern ID.
 
 ## Effects
 
