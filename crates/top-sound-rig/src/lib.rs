@@ -5,6 +5,8 @@
 //! (three per MCLK, ADR-0002 §2). Each event describes one port strobe at
 //! its effect time. The author of the log chooses the spacing between
 //! strobes. The chip still decides when to latch them and apply their effects.
+//! See [the music engine spec](../../../docs/specs/music/engine.md) and
+//! [ADR-0018 D4](../../../docs/adr/0018-music-editor.md#d4--song--typed-eventlog--soundrig).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -32,12 +34,9 @@ pub enum MdWrite {
         part: Opn2Part,
         reg: u8,
     },
-    /// Data port A.
+    /// Part B drives the high bit of the shared OPN2 input latch.
     Opn2Data {
-        value: u8,
-    },
-    /// Data port B drives the high bit of the shared OPN2 input latch.
-    Opn2DataB {
+        part: Opn2Part,
         value: u8,
     },
     PsgWrite {
@@ -165,8 +164,11 @@ impl<'a> SoundRig<'a> {
                         reg,
                     );
                 }
-                MdWrite::Opn2Data { value } => audio.fm.write(1, value),
-                MdWrite::Opn2DataB { value } => audio.fm.write(3, value),
+                MdWrite::Opn2Data { part, value } => {
+                    audio
+                        .fm
+                        .write(if part == Opn2Part::A { 1 } else { 3 }, value);
+                }
                 MdWrite::PsgWrite { value } => audio.psg.write(value),
             }
         }

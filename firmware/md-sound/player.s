@@ -63,6 +63,9 @@ special:
         cp 5                   ; bank at 29+33+7+10 = 79
         jp z,change_bank
         jp nc,idle             ; idle or PSG at 89
+        .else
+        cp 6                   ; 7+10, plain PSG effect moves to +79 T
+        jp nc,plain_idle
         .endif
         ld a,(hl)              ; 16+16 = 32
         inc hl
@@ -93,9 +96,9 @@ change_bank:
         .endr
         ld a,(0x1ff0)
         .else
-        .rept 8                ; 33+32+32 = 97
+        ld a,0                 ; 33+17+32+15 = 97
         nop
-        .endr
+        nop
         .endif
 next:
         dec bc                 ; 6+4+4+10 = 24 even on final slot
@@ -110,6 +113,15 @@ stop:
         halt                   ; zero count ends the one-shot stream
         jr stop
 
+        .if !DAC
+plain_idle:
+        .rept 6                ; 33+17+24+13+10 = 97
+        nop
+        .endr
+        ld a,(0x1ff0)
+        jp next
+        .endif
+
 setup:
         ld hl,0x6000
         ld (hl),1              ; bank 1, all nine bits LSB first
@@ -119,13 +131,6 @@ setup:
         .endr
         ld de,0x4000
         .if DAC
-        ld a,0x2b
-        ld (de),a
-        ld a,0x80
-        ld (0x4001),a
-        .rept 24
-        nop
-        .endr
         ld a,0x2a
         ld (de),a
         .endif

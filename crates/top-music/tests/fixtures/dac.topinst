@@ -1,0 +1,16 @@
+version = 1
+engine = 1
+render_profile = "md-va3-pal-v1"
+target = "md"
+
+[instrument]
+kind = "dac"
+sample = "00"
+root_note = 48
+
+[samples.00]
+codec = "u8"
+rate = 11250
+data = "gMj0yIA4DDg="
+sha256 = "20f44e9588b416704f324f3d10229b287490dae3f52aaa09b15d1738d9c39191"
+loop = { start = 1, end = 7 }

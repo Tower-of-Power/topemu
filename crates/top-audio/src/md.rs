@@ -80,6 +80,7 @@ impl MdAudioFrontEnd<'_> {
     ) {
         let _mix = hooks.scope(MdAudioStage::Mix);
         let mut next = *self.next_tick;
+        debug_assert_eq!(next, self.mixer.next_tick(self.hz));
         while next < at {
             hooks.work(MdAudioStage::Mix, 1);
             self.advance_sound(hooks, next);
