@@ -297,6 +297,9 @@ pub(super) trait Devices<const N: usize>: MdExt {
         None
     }
 
+    fn observe_sound_denial(&mut self, _: &CycleReq, _: bool, _: u64) {}
+    fn observe_open_main(&mut self, _: &BoardState<N>, _: u32, _: u64) {}
+
     fn post_adapter(&mut self, req: CycleReq, _route: Route) -> Option<Access> {
         self.post_crossing(req)
     }
@@ -4256,6 +4259,16 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             }
         };
         drop(scope);
+        if SLOT == 0
+            && !PBC
+            && port.board.state.transactions[i].phase() == RecordPhase::Granted
+            && port.board.state.route(i).target == Target::Open
+        {
+            // A locked TMSS VDP access has a grant but no completion edge.
+            port.extension
+                .0
+                .observe_open_main(port.board, self.island.main.debug_pc(), at);
+        }
         if let Some(before) = before
             && let Some(activity) = port.exec.exec.md_activity()
         {
@@ -4370,6 +4383,7 @@ trait Responses: MdExt {
     const CPU_CLOCKS: [top_time::ClockDef; 2] = [RESETS[0].clock, RESETS[1].clock];
     const ADAPTER: bool = false;
     const SNOOPS_MAIN_WRITES: bool = false;
+    fn observe_sound_denial(&mut self, _: &CycleReq, _: bool, _: u64) {}
     fn adapter_effect(
         &self,
         _: Route,
@@ -4445,6 +4459,11 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
     }
     const ADAPTER: bool = E::LIVE_CROSSINGS;
     const SNOOPS_MAIN_WRITES: bool = E::SNOOPS_MAIN_WRITES;
+    fn observe_sound_denial(&mut self, req: &CycleReq, reset: bool, at: u64) {
+        if !PBC {
+            self.0.observe_sound_denial(req, reset, at);
+        }
+    }
     fn adapter_effect(
         &self,
         route: Route,
@@ -5113,6 +5132,14 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
                 self.board.state.transactions[i] = Transaction::posted(*req);
             }
             return Access::Posted;
+        }
+        if SLOT == 0
+            && route.target == Target::Float
+            && (0xa0_0000..=0xa0_ffff).contains(&route.address)
+        {
+            // The granted board decode already rejected the sound aperture.
+            self.extension
+                .observe_sound_denial(req, self.board.state.reset[1].level != 0, at);
         }
         if E::ADAPTER
             && X::OBSERVED

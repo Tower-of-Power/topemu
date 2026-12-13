@@ -181,6 +181,36 @@ fn play_matches_direct_and_split_with_delivery_off() {
 }
 
 #[test]
+fn md_session_drains_a_retained_guest_diagnostic_once() {
+    use top_host_api::guest::GuestDiagnosticKind;
+
+    let mut rom = idle();
+    // MOVE.W #$4200,$A00000.L with Z80 RESET still asserted; BRA.S *.
+    rom[0x200..0x20a].copy_from_slice(&[0x33, 0xfc, 0x42, 0, 0, 0xa0, 0, 0, 0x60, 0xfe]);
+    let mut session = NativeSession::new(load(&rom, false, 1));
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(
+        session.run_frame(
+            RUN,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut Effects,
+            },
+        ),
+        RunOutcome::FrameDone,
+    );
+    let core: &mut dyn CoreSession = &mut session;
+    let found = core.take_guest_diagnostics();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, GuestDiagnosticKind::MdSoundBusDenied);
+    assert_eq!(core.take_guest_diagnostics(), []);
+}
+
+#[test]
 fn svp_boot_hypothesis_remains_in_session_integrity_report() {
     let mut rom = idle();
     rom[0x1c8..0x1ca].copy_from_slice(b"SV");

@@ -117,14 +117,10 @@ impl Default for DesktopOptions {
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
         mars_schema.insert(at, schema[at].clone());
-        // Guest diagnostics exist for the 32X adapter only so far.
-        let machine = mars_schema
-            .iter()
-            .rposition(|option| option.category.as_deref() == Some("machine"))
-            .map_or(mars_schema.len(), |last| last + 1);
-        mars_schema.insert(machine, crate::desktop::guest_option());
         mars_schema.insert(at + 1, top_gfx::dither::option(DITHER_32X));
         schema.insert(at + 1, top_gfx::dither::option(DITHER_MD));
+        mars_schema.push(crate::desktop::guest_option());
+        schema.push(crate::desktop::guest_option());
         let ngcd = VideoOptions {
             rows: crate::launch::ngcd::options().to_vec(),
             categories: vec![crate::launch::ngcd::category()],
@@ -402,11 +398,15 @@ mod tests {
         let labels: Vec<_> = row.values.iter().map(|v| v.label.as_str()).collect();
         assert_eq!(labels, ["Off", "Scanlines", "Scale2x", "Scale4x"]);
         assert_eq!(options.value(SHADER_KEY), Some("off"));
+        assert_eq!(
+            options.value(crate::desktop::GUEST_DIAGNOSTICS_KEY),
+            Some("on")
+        );
         // The session's rows are all still there.
         assert_eq!(
             options.schema().len(),
             top_session::MdSettings::default().schema().len()
-                + 5
+                + 6
                 + desktop.for_ngcd().schema().len()
         );
 

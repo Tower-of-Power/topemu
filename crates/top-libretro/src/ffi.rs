@@ -1343,12 +1343,10 @@ mod tests {
             address: 0x88_020a,
             at: 0,
             cause: None,
+            detail: top_host_api::guest::GuestDetail::None,
         });
         // Without a log callback the message does not point to a log.
-        assert_diagnostic(
-            "TopEmu: This game has a bug that its developer needs to fix. It would not \
-             work on a real console either.",
-        );
+        assert_diagnostic(&format!("TopEmu: {}", top_host_api::guest::PLAYER_BODY));
         MESSAGE.with(|message| {
             assert!(!message.borrow().as_ref().unwrap().contains("log"));
         });

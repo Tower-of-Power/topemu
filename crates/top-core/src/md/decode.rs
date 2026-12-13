@@ -304,21 +304,34 @@ impl Map {
             0xa1_1200..=0xa1_12ff => Target::Reset,
             0xa1_4000 | 0xa1_4002 if self.tmss && req.size == Size::Word => Target::Signature,
             0xa1_4100..=0xa1_4101 if self.tmss && lower(req, address) => Target::BootSelect,
-            0xc0_0000..=0xdf_ffff if self.unlocked && address & 0xe7_00e0 == 0xc0_0000 => {
-                match (address & 0x1f, req.kind.is_write()) {
-                    (0..=3, _) => Target::VdpData,
-                    (4..=7, _) => Target::VdpStatus,
-                    (8..=15, false) => Target::VdpCounter,
-                    (16..=23, true) if lower(req, address) => Target::Psg,
-                    (24..=31, false) | (16..=23, true) => Target::Float,
-                    (24..=31, true) => Target::VdpDebug,
-                    _ => Target::Open,
-                }
+            0xc0_0000..=0xdf_ffff if self.unlocked && selects_vdp(address) => {
+                vdp_port(req, address)
             }
             0xe0_0000..=0xff_ffff => Target::WorkRam,
             _ => Target::Open,
         }
     }
+}
+
+pub(super) const fn selects_vdp(address: u32) -> bool {
+    address & 0xe7_00e0 == 0xc0_0000
+}
+
+/// Subdecode after the VDP aperture has been selected.
+pub(super) fn vdp_port(req: &CycleReq, address: u32) -> Target {
+    match (address & 0x1f, req.kind.is_write()) {
+        (0..=3, _) => Target::VdpData,
+        (4..=7, _) => Target::VdpStatus,
+        (8..=15, false) => Target::VdpCounter,
+        (16..=23, true) if lower(req, address) => Target::Psg,
+        (24..=31, false) | (16..=23, true) => Target::Float,
+        (24..=31, true) => Target::VdpDebug,
+        _ => Target::Open,
+    }
+}
+
+pub(super) fn sound_data_port(address: u32) -> bool {
+    matches!(local_sound(address & 0x7fff), Target::SoundRam | Target::Ym)
 }
 
 fn local_sound(address: u32) -> Target {

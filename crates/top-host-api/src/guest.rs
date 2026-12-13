@@ -3,16 +3,18 @@
 //! prompt a developer can paste into an AI assistant (frontend.md,
 //! "Guest diagnostics"). The wording is shared by every frontend.
 //!
-//! Every rule cites the 32X system spec (`docs/specs/32x/system.md`).
+//! Hardware references are listed with each diagnostic kind.
 use alloc::{format, string::String};
 use core::fmt::Write;
 
-pub use top_bus::guest::{GuestAccess, GuestCause, GuestCpu, GuestDiagnostic, GuestDiagnosticKind};
+pub use top_bus::guest::{
+    GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
+};
 
 /// The first message, for every player: no jargon.
-pub const PLAYER_TITLE: &str = "This game has a bug";
-pub const PLAYER_BODY: &str = "This game has a bug that its developer needs to fix. It would not work on a real console \
-     either.";
+pub const PLAYER_TITLE: &str = "Possible game compatibility issue";
+pub const PLAYER_BODY: &str =
+    "TopEmu spotted something in this game that may cause problems on a real console.";
 /// The developer view's offer, below the explanation.
 pub const PROMPT_OFFER: &str = "TopEmu can write a prompt that asks your AI assistant to fix it.";
 
@@ -33,9 +35,12 @@ pub struct PromptContext<'a> {
 }
 
 impl PromptContext<'_> {
-    /// Every address here is on the 68000 bus, including VDP DMA sources.
-    fn at(&self, address: u32) -> String {
-        (self.symbol)(GuestCpu::M68000, address).map_or_else(
+    fn at(&self, cpu: GuestCpu, address: u32) -> String {
+        let cpu = match cpu {
+            GuestCpu::VdpDma => GuestCpu::M68000,
+            _ => cpu,
+        };
+        (self.symbol)(cpu, address).map_or_else(
             || format!("${address:06X}"),
             |label| format!("${address:06X} ({label})"),
         )
@@ -137,6 +142,74 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
                     .map_or_else(String::new, |pc| format!(" (set by the code at ${pc:06X})"))
             ),
         ),
+        Kind::MdDmaSourceWrap
+        | Kind::MdSoundBusDenied
+        | Kind::MdTmssVdpLocked
+        | Kind::MdVramCopyWithoutCd4 => return md_notice(d, &format!("${at:06X}")),
+    };
+    GuestNotice { title, body }
+}
+
+fn md_notice(d: &GuestDiagnostic, at: &str) -> GuestNotice {
+    use GuestDiagnosticKind as Kind;
+    let (title, body) = match d.kind {
+        Kind::MdDmaSourceWrap => {
+            let wrapped = d.address & 0xfe_0000;
+            let next = (wrapped + 0x02_0000) & 0xff_ffff;
+            (
+                "VDP DMA source wraps within its page",
+                format!(
+                    "The programmed transfer from {at} extends past a 128 KiB source boundary. The VDP reads \
+                     ${wrapped:06X} where a linear transfer would read ${next:06X}, which is likely \
+                     unintended. Fix: split the transfer at the boundary and program the next \
+                     source address for the second DMA."
+                ),
+            )
+        }
+        Kind::MdSoundBusDenied => {
+            let (reason, fix) = if d.detail == GuestDetail::SoundResetAsserted {
+                (
+                    "Z80 RESET was asserted",
+                    "release Z80 RESET and wait for the bus grant",
+                )
+            } else {
+                (
+                    "the 68000 had no sound bus grant",
+                    "assert BUSREQ and poll BUSACK until bit 8 reads zero",
+                )
+            };
+            let action = if d.access == GuestAccess::Write {
+                "write to"
+            } else {
+                "read from"
+            };
+            (
+                "68000 access denied by the sound bus",
+                format!(
+                    "The 68000 attempted to {action} {at} while {reason}. Sound RAM and YM2612 \
+                     access require a bus grant with Z80 RESET released. Fix: {fix} before \
+                     accessing the sound bus."
+                ),
+            )
+        }
+        Kind::MdTmssVdpLocked => (
+            "TMSS blocked a VDP access",
+            format!(
+                "The game accessed {at} while the VDP was locked on an export TMSS board. \
+                 Fix: check the hardware version nibble at $A10001 and, if it is nonzero, write \
+                 SEGA as the words $5345 and $4741 at $A14000 and $A14002 before using the VDP."
+            ),
+        ),
+        Kind::MdVramCopyWithoutCd4 => (
+            "VRAM copy command is missing CD4",
+            format!(
+                "The {} sent a VRAM copy command at {at} with CD4 clear. A copy needs both CD5 \
+                 and CD4 set. Fix: build the command from $000000C0 and insert the destination \
+                 address bits.",
+                d.cpu.name()
+            ),
+        ),
+        _ => unreachable!("MD notice requires an MD diagnostic"),
     };
     GuestNotice { title, body }
 }
@@ -146,6 +219,23 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
 /// and the fix pattern.
 #[must_use]
 pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
+    if d.kind.is_md() {
+        let mut text = String::from(
+            "I am developing a Mega Drive game and want help checking this hardware issue.\n\n\
+             Platform: Sega Mega Drive (Genesis) cartridge.\n",
+        );
+        if let Some(sha1) = context.rom_sha1 {
+            let _ = writeln!(text, "ROM SHA-1: {sha1}");
+        }
+        let notice = md_notice(d, &context.at(d.cpu, d.address));
+        let _ = write!(
+            text,
+            "\nTopEmu observed this while running my game. {}\n\n\
+             Please find the relevant code and show me how to correct it.",
+            notice.body
+        );
+        return text;
+    }
     let mut text = String::from(
         "I am developing a Sega 32X game and need help fixing a bug that breaks it on real \
          hardware.\n\n",
@@ -155,14 +245,15 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
         let _ = writeln!(text, "ROM SHA-1: {sha1}");
     }
     let facts = Facts {
-        at: context.at(d.address),
-        writer: writer_pc(d).map(|pc| context.at(pc)),
+        at: context.at(d.cpu, d.address),
+        writer: writer_pc(d).map(|pc| context.at(GuestCpu::M68000, pc)),
     };
     text.push_str(&match d.kind {
         GuestDiagnosticKind::X32RvWindowFetch => rv_window(d, &facts),
         GuestDiagnosticKind::X32LowRomWithoutRv => low_rom(&facts),
         GuestDiagnosticKind::X32DmaSourceUnmapped => dma_source(d, &facts),
         GuestDiagnosticKind::X32InterruptWhileRv => interrupt(d, &facts),
+        _ => unreachable!("32X prompt requires a 32X diagnostic"),
     });
     text
 }
@@ -324,6 +415,7 @@ mod tests {
                 value: 1,
                 at: 800,
             }),
+            detail: GuestDetail::None,
         }
     }
 
@@ -438,5 +530,51 @@ mod tests {
             None,
         ));
         assert!(low.body.contains("while RV=0"));
+    }
+
+    #[test]
+    fn md_prompts_describe_the_observation_and_fix() {
+        use GuestDiagnosticKind as Kind;
+        for (kind, address, text) in [
+            (
+                Kind::MdDmaSourceWrap,
+                0x05_fffe,
+                "reads $040000 where a linear transfer would read $060000",
+            ),
+            (
+                Kind::MdSoundBusDenied,
+                0xa0_0000,
+                "assert BUSREQ and poll BUSACK",
+            ),
+            (
+                Kind::MdTmssVdpLocked,
+                0xc0_0004,
+                "write SEGA as the words $5345 and $4741",
+            ),
+            (
+                Kind::MdVramCopyWithoutCd4,
+                0xc0_0004,
+                "build the command from $000000C0",
+            ),
+        ] {
+            let d = diagnostic(kind, address, None);
+            let notice = notice(&d);
+            let prompt = prompt(&d, &NO_CONTEXT);
+            assert!(notice.body.contains(text), "{notice:?}");
+            assert!(prompt.contains(text), "{prompt}");
+            assert!(prompt.contains("Platform: Sega Mega Drive (Genesis) cartridge."));
+        }
+
+        let mut reset = diagnostic(Kind::MdSoundBusDenied, 0xa0_4000, None);
+        reset.detail = GuestDetail::SoundResetAsserted;
+        reset.access = GuestAccess::Write;
+        assert!(
+            notice(&reset)
+                .body
+                .contains("write to $A04000 while Z80 RESET was asserted")
+        );
+        assert!(
+            prompt(&reset, &NO_CONTEXT).contains("release Z80 RESET and wait for the bus grant")
+        );
     }
 }
