@@ -35,9 +35,19 @@ fn dac_song() -> Song {
     read_song(DAC).unwrap()
 }
 
-fn one_shot_dac() -> Song {
+fn short_one_shot_dac() -> Song {
     let mut song = dac_song();
     song.samples.get_mut(&Id(0)).unwrap().loop_bounds = None;
+    song
+}
+
+fn one_shot_dac() -> Song {
+    let mut song = short_one_shot_dac();
+    let sample = song.samples.get_mut(&Id(0)).unwrap();
+    sample.pcm = (0..4_000)
+        .map(|i| u8::try_from((i * 17 + 0x40) & 0xff).unwrap())
+        .collect();
+    song.subsongs[0].patterns[5].get_mut(&Id(0)).unwrap()[1].volume = None;
     song
 }
 
@@ -792,6 +802,8 @@ fn long_wait_song() -> Song {
         engine: 1,
         render_profile: RenderProfile::Ntsc,
         target: top_music::System::Md,
+        expansion: top_music::Expansion::None,
+        pwm_rate: None,
         instruments: BTreeMap::from([
             (Id(1), fm_instrument()),
             (
@@ -848,7 +860,7 @@ fn dac_one_shot_sample_export() {
     pcm[5].push(0);
 
     let decoded1 = decode_xgm1(&xgm::export(&song, 0, XgmFormat::Xgm).unwrap());
-    assert_eq!(decoded1.table[0], (0, 1));
+    assert_eq!(decoded1.table[0], (0, 20));
     assert!(
         decoded1.table[1..]
             .iter()
@@ -869,7 +881,7 @@ fn dac_one_shot_sample_export() {
 
     let mut decoded2 = decode_xgm2(&xgm::export(&song, 0, XgmFormat::Xgm2).unwrap());
     assert_eq!(decoded2.sid[0], 0);
-    assert_eq!(decoded2.sid[1], 1);
+    assert_eq!(decoded2.sid[1], 19);
     assert!(decoded2.sid[2..].iter().all(|entry| *entry == 0xffff));
     assert_eq!(decoded2.sample_data, expected_blob(sample, 13_300));
     assert_eq!(decoded2.fm_loop_raw, [0xff, 0xff, 0xff]);
@@ -881,6 +893,48 @@ fn dac_one_shot_sample_export() {
         decoded2.fm_pcm.push(Vec::new());
     }
     assert_eq!(decoded2.fm_pcm, pcm);
+}
+
+#[test]
+fn short_one_shot_sample_ends_before_silent_rows_and_tiny_resample_matches_hand_math() {
+    // 8 bytes at 11,250 Hz finish inside field 0, so row 1's volume 0x40 and an
+    // added `110` slide execute after playback ends naturally without triggering
+    // false rejections, and `1700` on field 5 sees an already stopped sample.
+    let mut song = short_one_shot_dac();
+    song.subsongs[0].patterns[5].get_mut(&Id(0)).unwrap()[1].effects = vec![Some(Effect {
+        command: 0x01,
+        value: 0x10,
+    })];
+    let (expected, _, _, _) = expected_frames(&song);
+    let no_stop_on_field5 = {
+        let mut pcm = vec![Vec::new(); expected.len()];
+        pcm[0].push(1);
+        pcm
+    };
+    let decoded1 = decode_xgm1(&xgm::export(&song, 0, XgmFormat::Xgm).unwrap());
+    assert_xgm1_frames(&decoded1, &expected, &no_stop_on_field5);
+    let mut decoded2 = decode_xgm2(&xgm::export(&song, 0, XgmFormat::Xgm2).unwrap());
+    assert_xgm2_round_trip(&mut decoded2, &expected);
+
+    // Hand-computed tiny non-integer-ratio resample: [0x80, 0xC0, 0x40] at 8,000 Hz.
+    // XGM1 (14,000 Hz): dest_len = ceil(3 * 14000 / 8000) = 6;
+    // indices floor(i * 8000 / 14000) for i=0..5 -> [0, 0, 1, 1, 2, 2]
+    // converted via wrapping_sub(128) -> [0x00, 0x00, 0x40, 0x40, 0xC0, 0xC0] + 250 zeros.
+    // XGM2 (13,300 Hz): dest_len = ceil(3 * 13300 / 8000) = 5;
+    // indices floor(i * 8000 / 13300) for i=0..4 -> [0, 0, 1, 1, 2]
+    // converted via wrapping_sub(128) -> [0x00, 0x00, 0x40, 0x40, 0xC0] + 251 zeros.
+    let mut tiny = one_shot_dac();
+    let sample = tiny.samples.get_mut(&Id(0)).unwrap();
+    sample.rate = 8_000;
+    sample.pcm = vec![0x80, 0xC0, 0x40];
+    let xgm1 = decode_xgm1(&xgm::export(&tiny, 0, XgmFormat::Xgm).unwrap());
+    let mut want1 = vec![0x00u8, 0x00, 0x40, 0x40, 0xC0, 0xC0];
+    want1.resize(256, 0);
+    assert_eq!(xgm1.sample_data, want1);
+    let xgm2 = decode_xgm2(&xgm::export(&tiny, 0, XgmFormat::Xgm2).unwrap());
+    let mut want2 = vec![0x00u8, 0x00, 0x40, 0x40, 0xC0];
+    want2.resize(256, 0);
+    assert_eq!(xgm2.sample_data, want2);
 }
 
 #[test]
@@ -928,6 +982,17 @@ fn export_errors() {
         ));
     }
 
+    for expansion in [top_music::Expansion::MegaCd, top_music::Expansion::X32] {
+        let mut expanded = groove();
+        expanded.expansion = expansion;
+        for format in [XgmFormat::Xgm, XgmFormat::Xgz, XgmFormat::Xgm2] {
+            assert!(matches!(
+                xgm::export(&expanded, 0, format),
+                Err(xgm::Error::UnsupportedTarget)
+            ));
+        }
+    }
+
     // The authored DAC fixture's sample loops, which one-shot PCM cannot do.
     assert!(matches!(
         xgm::export(&dac_song(), 0, XgmFormat::Xgm),
@@ -955,6 +1020,48 @@ fn export_errors() {
     })];
     assert!(matches!(
         xgm::export(&bent, 0, XgmFormat::Xgm2),
+        Err(xgm::Error::UnsupportedDac(_))
+    ));
+
+    // DAC trigger with volume column < 127.
+    let mut trigger_vol = one_shot_dac();
+    trigger_vol.subsongs[0].patterns[5].get_mut(&Id(0)).unwrap()[0].volume = Some(0x40);
+    for format in [XgmFormat::Xgm, XgmFormat::Xgm2] {
+        assert!(matches!(
+            xgm::export(&trigger_vol, 0, format),
+            Err(xgm::Error::UnsupportedDac(_))
+        ));
+    }
+
+    // DAC row volume column < 127 while a sample is still sounding.
+    let mut mid_vol = one_shot_dac();
+    mid_vol.subsongs[0].patterns[5].get_mut(&Id(0)).unwrap()[1].volume = Some(0x40);
+    for format in [XgmFormat::Xgm, XgmFormat::Xgm2] {
+        assert!(matches!(
+            xgm::export(&mid_vol, 0, format),
+            Err(xgm::Error::UnsupportedDac(_))
+        ));
+    }
+
+    // DAC Axx volume slide while a sample is still sounding.
+    let mut slide_vol = one_shot_dac();
+    slide_vol.subsongs[0].patterns[5].get_mut(&Id(0)).unwrap()[1].effects = vec![Some(Effect {
+        command: 0x0a,
+        value: 0x04,
+    })];
+    assert!(matches!(
+        xgm::export(&slide_vol, 0, XgmFormat::Xgm),
+        Err(xgm::Error::UnsupportedDac(_))
+    ));
+
+    // Retriggering the same DAC instrument without a volume column inherits
+    // the lowered volume (< 127) set while silent and must be rejected.
+    let mut inherited_vol = short_one_shot_dac();
+    inherited_vol.subsongs[0].patterns[5]
+        .get_mut(&Id(0))
+        .unwrap()[2] = trow(Note::Pitch(48), Some(Id(3)), vec![None]);
+    assert!(matches!(
+        xgm::export(&inherited_vol, 0, XgmFormat::Xgm),
         Err(xgm::Error::UnsupportedDac(_))
     ));
 

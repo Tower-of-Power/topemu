@@ -60,7 +60,7 @@
 //!
 //! # Caveats and limits
 //!
-//! - Mega Drive songs only; other targets are rejected.
+//! - Unexpanded Mega Drive songs only; other targets and expansions are rejected.
 //! - In DAC mode (`1701` active) the `$2A`/`$2B` FM writes are omitted and
 //!   triggered samples are emitted as one-shot PCM commands instead of the
 //!   streamed DAC bytes. Sample volume, looping samples and pitch-shifted
@@ -115,7 +115,8 @@ pub enum Format {
 pub enum Error {
     /// The song does not compile for the Mega Drive driver format.
     Compile(compiler::Error),
-    /// XGM/XGM2 export supports Mega Drive (`System::Md`) songs only.
+    /// XGM/XGM2 export supports unexpanded Mega Drive (`System::Md`,
+    /// `Expansion::None`) songs only.
     UnsupportedTarget,
     /// A `ext.metadata` value is not a NUL-free string (or the metadata
     /// table itself is malformed).
@@ -133,7 +134,9 @@ impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Compile(error) => error.fmt(out),
-            Self::UnsupportedTarget => out.write_str("XGM export supports Mega Drive songs only"),
+            Self::UnsupportedTarget => {
+                out.write_str("XGM export supports unexpanded Mega Drive songs only")
+            }
             Self::Metadata(key) => {
                 write!(out, "ext.metadata.{key} must be a string without NUL")
             }
@@ -159,7 +162,7 @@ enum PcmEvent {
 /// diagnostics (including an out-of-range subsong), metadata diagnostics,
 /// unsupported DAC usages and stream-size overflows.
 pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Error> {
-    if song.target != crate::System::Md {
+    if song.target != crate::System::Md || song.expansion != crate::Expansion::None {
         return Err(Error::UnsupportedTarget);
     }
     let compiled =
@@ -248,20 +251,56 @@ fn build_frames(compiled: &compiler::Compiled, pcm_frames: &[Vec<PcmEvent>]) -> 
         .collect()
 }
 
-fn last_effect(row: &Row, command: u8) -> Option<Effect> {
-    row.effects
-        .iter()
-        .take(4)
-        .rev()
-        .find_map(|effect| effect.filter(|effect| effect.command == command))
+const SEMITONE: i32 = 256;
+const MAX_PITCH: i32 = 119 * SEMITONE;
+
+#[derive(Clone, Copy, Default)]
+struct Ch5Effects([Option<Effect>; 4]);
+
+impl Ch5Effects {
+    fn last(&self, command: u8) -> Option<u8> {
+        self.0
+            .iter()
+            .flatten()
+            .rfind(|effect| effect.command == command)
+            .map(|effect| effect.value)
+    }
+
+    fn slide(self) -> Option<Effect> {
+        self.0
+            .into_iter()
+            .flatten()
+            .rfind(|effect| matches!(effect.command, 1..=3))
+    }
 }
 
-fn slide_effect(row: &Row) -> Option<Effect> {
-    row.effects
-        .iter()
-        .take(4)
-        .rev()
-        .find_map(|effect| effect.filter(|effect| matches!(effect.command, 1..=3)))
+fn resolve_ch5_effects(memory: &mut [u8; 6], row: &Row) -> Ch5Effects {
+    let mut result = [None; 4];
+    for (out, effect) in result.iter_mut().zip(&row.effects) {
+        *out = effect.map(|mut fx| {
+            if let Some(mem) = match fx.command {
+                0..=4 => Some(usize::from(fx.command)),
+                0xA => Some(5),
+                _ => None,
+            } {
+                let old = memory[mem];
+                fx.value = match (fx.command, fx.value) {
+                    (4, value) => {
+                        let rate = value & 0xf0;
+                        let depth = value & 15;
+                        let rate = if rate == 0 { old & 0xf0 } else { rate };
+                        let depth = if depth == 0 { old & 15 } else { depth };
+                        rate | depth
+                    }
+                    (_, 0) => old,
+                    (_, value) => value,
+                };
+                memory[mem] = fx.value;
+            }
+            fx
+        });
+    }
+    Ch5Effects(result)
 }
 
 fn dac_instrument(song: &Song, id: Option<Id>) -> Option<DacInstrument> {
@@ -283,41 +322,261 @@ fn channel5_row<'a>(
         .unwrap_or(blank)
 }
 
-fn has_pitch_bending(row: &Row) -> bool {
-    row.effects
-        .iter()
-        .take(4)
-        .flatten()
-        .any(|effect| effect.command <= 4)
+#[derive(Default)]
+struct DacChannel {
+    dac_mode: bool,
+    selected: Option<Id>,
+    instrument_id: Option<Id>,
+    active: bool,
+    key_on: bool,
+    base_pitch: i32,
+    target: Option<i32>,
+    volume: Option<u8>,
+    memory: [u8; 6],
+    vibrato_phase: u8,
+    sample_phase: u64,
+    playing: Option<Id>,
+    row_effects: Ch5Effects,
 }
 
-fn dac_trigger(song: &Song, patch: Option<Id>, note: u8) -> Result<Option<Id>, Error> {
-    let Some(dac) = dac_instrument(song, patch) else {
-        return Ok(None);
-    };
-    if note != dac.root_note {
-        return Err(Error::UnsupportedDac(
-            "DAC note pitch differs from the sample root note",
-        ));
+impl DacChannel {
+    fn apply_mode_switch(&mut self, events: &mut Vec<PcmEvent>) -> usize {
+        let Some(value) = self.row_effects.last(0x17) else {
+            return 0;
+        };
+        let enabled = value != 0;
+        if enabled == self.dac_mode {
+            return 0;
+        }
+        self.dac_mode = enabled;
+        self.active = false;
+        self.key_on = false;
+        self.target = None;
+        self.sample_phase = 0;
+        if self.playing.take().is_some() {
+            events.push(PcmEvent::Stop);
+        }
+        if self.dac_mode { 2 } else { 0 }
     }
-    let sample = song
-        .samples
-        .get(&dac.sample)
-        .ok_or(Error::UnsupportedDac("DAC sample is missing"))?;
-    if sample.loop_bounds.is_some() {
-        return Err(Error::UnsupportedDac("looping DAC samples are unsupported"));
+
+    fn apply_due(&mut self, song: &Song, row: &Row, events: &mut Vec<PcmEvent>) -> Option<Id> {
+        if let Some(id) = row.instrument {
+            self.selected = Some(id);
+        }
+        if row.note == Note::Off {
+            self.active = false;
+            self.key_on = false;
+            self.target = None;
+            if self.playing.take().is_some() {
+                events.push(PcmEvent::Stop);
+            }
+        }
+        let mut pending_trigger = None;
+        if let Note::Pitch(note) = row.note {
+            let note_pitch = i32::from(note) * SEMITONE;
+            let portamento = self.active
+                && self
+                    .row_effects
+                    .slide()
+                    .is_some_and(|effect| effect.command == 3);
+            if portamento {
+                self.target = Some(note_pitch);
+            } else {
+                let id = self
+                    .selected
+                    .expect("compiled note has a selected instrument");
+                self.target = None;
+                if self.instrument_id != Some(id) || self.volume.is_none() {
+                    self.volume = Some(match &song.instruments[&id] {
+                        crate::Instrument::Psg(psg) => psg.volume,
+                        crate::Instrument::Ym2413(opll) => opll.volume,
+                        crate::Instrument::Rhythm(drum) => drum.volume,
+                        _ => 127,
+                    });
+                }
+                self.instrument_id = Some(id);
+                self.active = true;
+                self.key_on = true;
+                self.base_pitch = note_pitch;
+                self.vibrato_phase = 0;
+                if let Some(dac) = dac_instrument(song, self.instrument_id) {
+                    pending_trigger = Some(dac.sample);
+                }
+            }
+        }
+        if let Some(value) = row.volume {
+            self.volume = Some(value);
+        }
+        pending_trigger
     }
-    Ok(Some(dac.sample))
+
+    fn modulate(&mut self) {
+        if let Some(fx) = self.row_effects.slide() {
+            let step = i32::from(fx.value);
+            self.base_pitch = match fx.command {
+                1 => self.base_pitch + step,
+                2 => self.base_pitch - step,
+                _ => self.target.map_or(self.base_pitch, |target_pitch| {
+                    self.base_pitch + (target_pitch - self.base_pitch).clamp(-step, step)
+                }),
+            }
+            .clamp(0, MAX_PITCH);
+        }
+        self.vibrato_phase = self
+            .vibrato_phase
+            .wrapping_add(self.row_effects.last(4).unwrap_or(0) >> 4);
+        if let Some(value) = self.row_effects.last(0xA) {
+            let current = self.volume.unwrap_or(127);
+            self.volume = Some(
+                u8::try_from(
+                    (i16::from(current) + i16::from(value >> 4) - i16::from(value & 15))
+                        .clamp(0, 127),
+                )
+                .expect("clamped volume fits u8"),
+            );
+        }
+    }
+
+    fn pitch_now(&self, tick_in_row: usize) -> i32 {
+        let arp = self.row_effects.last(0).unwrap_or(0);
+        let offset = match tick_in_row % 3 {
+            1 => arp >> 4,
+            2 => arp & 15,
+            _ => 0,
+        };
+        let depth = self.row_effects.last(4).unwrap_or(0) & 15;
+        let phase = i32::from(self.vibrato_phase);
+        let triangle = if phase < 128 {
+            phase * 2 - 128
+        } else {
+            383 - phase * 2
+        };
+        let pitch_offset = i32::from(offset) * SEMITONE + triangle * i32::from(depth) * 16 / 128;
+        (self.base_pitch + pitch_offset).clamp(0, MAX_PITCH)
+    }
+
+    fn step_field(
+        &mut self,
+        song: &Song,
+        row: &Row,
+        tick_in_row: usize,
+        tick_slice: &Tick,
+        sample_ids: &mut Vec<Id>,
+    ) -> Result<Vec<PcmEvent>, Error> {
+        let tick_u8 = u8::try_from(tick_in_row).ok();
+        let mut events: Vec<PcmEvent> = Vec::new();
+        let mut first_pcm_slot = 0usize;
+
+        if tick_in_row == 0 {
+            self.row_effects = resolve_ch5_effects(&mut self.memory, row);
+            first_pcm_slot = self.apply_mode_switch(&mut events);
+        }
+
+        let mut pending_trigger = None;
+        if tick_u8 == Some(self.row_effects.last(0xED).unwrap_or(0)) {
+            pending_trigger = self.apply_due(song, row, &mut events);
+        }
+        if tick_in_row != 0 && self.active && !self.key_on {
+            self.modulate();
+        }
+        if tick_u8.is_some_and(|tick| self.row_effects.last(0xEC) == Some(tick)) {
+            self.active = false;
+            self.target = None;
+            pending_trigger = None;
+            if self.playing.take().is_some() {
+                events.push(PcmEvent::Stop);
+            }
+        }
+        let pitch_now = self.pitch_now(tick_in_row);
+        self.key_on = false;
+        if pending_trigger.is_some() {
+            self.sample_phase = 0;
+        }
+        if self.dac_mode && self.active {
+            if let Some(dac) = dac_instrument(song, self.instrument_id) {
+                self.advance_sounding(
+                    song,
+                    dac,
+                    tick_slice,
+                    first_pcm_slot,
+                    pitch_now,
+                    pending_trigger,
+                    &mut events,
+                    sample_ids,
+                )?;
+            }
+        }
+        Ok(events)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn advance_sounding(
+        &mut self,
+        song: &Song,
+        dac: DacInstrument,
+        tick_slice: &Tick,
+        first_pcm_slot: usize,
+        pitch_now: i32,
+        pending_trigger: Option<Id>,
+        events: &mut Vec<PcmEvent>,
+        sample_ids: &mut Vec<Id>,
+    ) -> Result<(), Error> {
+        let sample = song
+            .samples
+            .get(&dac.sample)
+            .ok_or(Error::UnsupportedDac("DAC sample is missing"))?;
+        if sample.loop_bounds.is_some() {
+            return Err(Error::UnsupportedDac("looping DAC samples are unsupported"));
+        }
+        if sample.rate == 0 || sample.pcm.is_empty() {
+            return Err(Error::UnsupportedDac("empty or zero-rate DAC sample"));
+        }
+        let dac_slots = match tick_slice {
+            Tick::Dac(slots) => slots.len(),
+            Tick::Plain(_) => 0,
+        };
+        let played_slots = dac_slots.saturating_sub(first_pcm_slot);
+        if played_slots > 0 {
+            if self.volume.unwrap_or(127) != 127 {
+                return Err(Error::UnsupportedDac("DAC sample volume differs from 127"));
+            }
+            if pitch_now != i32::from(dac.root_note) * SEMITONE {
+                return Err(Error::UnsupportedDac(
+                    "pitch-shifted or pitch-bent DAC playback",
+                ));
+            }
+        }
+        if let Some(sample_id) = pending_trigger {
+            events.push(PcmEvent::Play(sample_id));
+            self.playing = Some(sample_id);
+            if !sample_ids.contains(&sample_id) {
+                sample_ids.push(sample_id);
+            }
+        }
+        // Mirror compiler::pcm Q24 phase progression at root pitch.
+        let step = (1u64 << 24)
+            * u64::from(sample.rate)
+            * crate::driver::timing::DAC_SLOT
+            * crate::driver::timing::MCLK_PER_T
+            / song.render_profile.mclk_hz();
+        let next_phase = u128::from(self.sample_phase)
+            + u128::from(step) * u128::try_from(played_slots).expect("slots fit u128");
+        if (next_phase >> 24) >= u128::try_from(sample.pcm.len()).expect("sample length fits u128")
+        {
+            self.active = false;
+            self.sample_phase = 0;
+            self.playing = None;
+        } else {
+            self.sample_phase = u64::try_from(next_phase).expect("phase fits u64");
+        }
+        Ok(())
+    }
 }
 
-/// Walk the compiled rows on channel 5 (FM6) and recover the per-frame PCM
-/// play/stop events plus the referenced samples in first-trigger order.
-///
-/// This mirrors the compiler's channel-5 state machine restricted to the
-/// features that change DAC playback: the `17xx` mode switch on tick 0,
-/// the `EDxx` note delay, the `ECxx` note cut, `OFF`, and note starts
-/// (including the portamento exception). `compile` has already succeeded,
-/// so mode conflicts and missing instruments cannot occur here.
+/// Walk the compiled rows on channel 5 (FM6) mirroring the compiler's
+/// voice and DAC phase state machine, recovering per-frame PCM events and
+/// rejecting unsupported DAC volumes, pitch shifts/bends, or loops while
+/// a sample is actually sounding.
 fn dac_walk(
     song: &Song,
     subsong: usize,
@@ -326,15 +585,13 @@ fn dac_walk(
 ) -> Result<(Vec<Vec<PcmEvent>>, Vec<Id>), Error> {
     let sub = &song.subsongs[subsong];
     let blank = Row::default();
-    let mut frames: Vec<Vec<PcmEvent>> = Vec::with_capacity(compiled.driver.ticks().len());
+    let ticks = compiled.driver.ticks();
+    let mut frames: Vec<Vec<PcmEvent>> = Vec::with_capacity(ticks.len());
     let mut sample_ids: Vec<Id> = Vec::new();
-    let mut dac_mode = false;
-    let mut selected: Option<Id> = None;
-    let mut patch: Option<Id> = None;
-    let mut active = false;
-    let mut playing: Option<Id> = None;
+    let mut channel = DacChannel::default();
     let mut row_index = 0usize;
-    for field in 0..compiled.driver.ticks().len() {
+
+    for (field, tick_slice) in ticks.iter().enumerate() {
         while row_index + 1 < compiled.rows.len() && compiled.rows[row_index + 1].1 <= field {
             row_index += 1;
         }
@@ -343,82 +600,8 @@ fn dac_walk(
             continue;
         };
         let row = channel5_row(sub, location, &blank);
-        let tick_in_row = field - row_start;
-        let tick_u8 = u8::try_from(tick_in_row).ok();
-        let mut events: Vec<PcmEvent> = Vec::new();
-
-        // Mode switch on tick 0 stops the FM6 voice before the new mode's
-        // notes are processed.
-        if tick_in_row == 0 {
-            if let Some(effect) = last_effect(row, 0x17) {
-                let enabled = effect.value != 0;
-                if enabled != dac_mode {
-                    dac_mode = enabled;
-                    active = false;
-                    if playing.is_some() {
-                        events.push(PcmEvent::Stop);
-                        playing = None;
-                    }
-                }
-            }
-        }
-
-        let due_value = last_effect(row, 0xED).map_or(0, |effect| effect.value);
-        let due = tick_u8 == Some(due_value);
-        let mut pending_trigger: Option<Id> = None;
-        if due {
-            if let Some(id) = row.instrument {
-                selected = Some(id);
-            }
-            if row.note == Note::Off {
-                active = false;
-                if playing.is_some() {
-                    events.push(PcmEvent::Stop);
-                    playing = None;
-                }
-            }
-            if let Note::Pitch(note) = row.note {
-                let portamento =
-                    active && slide_effect(row).is_some_and(|effect| effect.command == 3);
-                if !portamento {
-                    patch = selected;
-                    active = true;
-                    pending_trigger = dac_trigger(song, patch, note)?;
-                }
-            }
-        }
-
-        // Arpeggio, slides, portamento and vibrato would move the compiler's
-        // playback pitch, which fixed-rate PCM playback cannot reproduce.
-        // Command 0 with a zero argument still applies the remembered
-        // effect argument, so any of these columns is rejected.
-        if dac_mode
-            && has_pitch_bending(row)
-            && (dac_instrument(song, selected).is_some() || dac_instrument(song, patch).is_some())
-        {
-            return Err(Error::UnsupportedDac(
-                "pitch-bending effect on the DAC channel",
-            ));
-        }
-
-        // A note cut on the trigger tick silences the note before it sounds
-        // (the compiler clears its trigger flag in the same field).
-        if tick_u8.is_some_and(|tick| last_effect(row, 0xEC).is_some_and(|e| e.value == tick)) {
-            active = false;
-            pending_trigger = None;
-            if playing.is_some() {
-                events.push(PcmEvent::Stop);
-                playing = None;
-            }
-        }
-
-        if let Some(sample_id) = pending_trigger {
-            events.push(PcmEvent::Play(sample_id));
-            playing = Some(sample_id);
-            if !sample_ids.contains(&sample_id) {
-                sample_ids.push(sample_id);
-            }
-        }
+        let events =
+            channel.step_field(song, row, field - row_start, tick_slice, &mut sample_ids)?;
         frames.push(events);
     }
     if sample_ids.len() > max_samples {
@@ -930,6 +1113,9 @@ fn encode_xgm2_psg(compiled: &compiler::Compiled, frames: &[Frame]) -> Result<Ve
                 encoder.write(*byte, &mut commands);
             }
         }
+        // Invariant: `compiler::voice` always emits a PSG tone latch byte and
+        // its matching data byte consecutively within a single field, so no
+        // partial low nibble crosses a frame boundary.
         encoder.flush_pending_tone(&mut commands);
         if commands.is_empty() {
             pending += 1;
