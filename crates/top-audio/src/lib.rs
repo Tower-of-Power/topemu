@@ -90,6 +90,7 @@
 #![deny(clippy::float_arithmetic)]
 
 mod fm;
+pub mod md;
 mod ngcd;
 pub use ngcd::NgcdMixer;
 mod pcm;

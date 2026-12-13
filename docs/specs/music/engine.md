@@ -18,7 +18,7 @@ or wall-clock inputs. [ADR-0002](../../adr/0002-timebase-and-scheduling.md)
 | Event | Meaning |
 |---|---|
 | `Opn2Address { part, reg }` | Select register byte `reg` on OPN2 part 0 or 1. |
-| `Opn2Data` | Strobe a data byte on the named part. Preserve the address and data strobes separately. |
+| `Opn2Data { value }`, `Opn2DataB { value }` | Strobe the data byte on part 0 or 1, respectively. Preserve the address and data strobes separately. |
 | `PsgWrite` | Strobe a byte on the Sega PSG input. |
 | Future word write | Carry the target and width explicitly so a PWM word can remain atomic. |
 | Future addressed memory load | Carry target, destination and payload for RF5C164 or ADPCM-A; define setup and timing with the target cut. |
@@ -30,7 +30,7 @@ points strictly before T. Apply all strobes at T in sequence before the
 shared front end emits a grid point at T. Preserve the profile's chip
 phase and integration history at the cut. M14-1 tests this tie and
 fragmented advances against the core.
-[Current MD mixer feed](../../../crates/top-core/src/md/chips.rs#L640)
+[Shared MD mixer feed](../../../crates/top-audio/src/md.rs)
 
 Place each write at its effect time on the driver schedule. An address
 selection can disrupt a pending register write, so BUSY alone cannot define

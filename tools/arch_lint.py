@@ -121,7 +121,7 @@ CHIP_CRATES = {
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
-CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-audio", "top-core"}
+CORE_LAYER = FOUNDATION | CHIP_CRATES | {"top-audio", "top-core", "top-sound-rig"}
 
 # Frontend plan §1.4. The resolved package/licence gate of §2.6 is F7.
 PURE_FRONTEND = {"top-host-api", "top-probe", "top-session", "top-test-pattern"}
@@ -158,6 +158,7 @@ DERIVE_ALLOWED_EXTERNAL = {"syn", "quote", "proc-macro2"}
 TEST_ONLY_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-content": {"top-mmi-synth"},
     "top-session": {"top-mmi-synth"},
+    "top-core": {"top-sound-rig"},
     "top-ui": {"top-core", "top-session", "top-test-pattern"},
     "top-gfx-sdl": {"top-ui"},
     "top-libretro-host": {"top-content", "top-core", "top-session"},
@@ -177,7 +178,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-state": {"top-time", DERIVE_CRATE},
     "top-bus": {"top-time", "top-state"},
     "top-vectors": FOUNDATION | CHIP_CRATES,
-    "top-audio": set(FOUNDATION),
+    "top-audio": FOUNDATION | {"top-opn2", "top-psg"},
+    "top-sound-rig": {"top-audio", "top-opn2", "top-psg"},
     "top-core": FOUNDATION | CHIP_CRATES | {"top-audio"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
     # workspace dependencies, outside CORE_LAYER.
