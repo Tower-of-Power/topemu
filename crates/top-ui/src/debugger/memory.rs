@@ -2,9 +2,13 @@
 use super::{
     CHANGED, MEMORY_ROWS, View, append, bytes_per_row, colours, describe, glyph_width, last_address,
 };
-use egui::{Key, Label, TextEdit, TextStyle, Ui, text::LayoutJob};
+use egui::{
+    Key, Label, Sense, TextEdit, TextStyle, Ui,
+    accesskit::Role,
+    text::{CCursor, LayoutJob},
+};
 use std::collections::HashMap;
-use top_host_api::{AddressSpace, DebugError, Probe};
+use top_host_api::{AddressSpace, DebugError, LastWriter, Probe, SourceId, WriterOrigin};
 
 pub(super) const MAX_PAGE_BYTES: u64 = MEMORY_ROWS * 16;
 pub(super) type Bytes = HashMap<(AddressSpace, u64), u8>;
@@ -38,6 +42,7 @@ impl Region {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // Shared layout for the workspace and selectable memory window.
     pub fn render(
         self,
         ui: &mut Ui,
@@ -46,6 +51,7 @@ impl Region {
         per_row: u64,
         group: Group,
         before: Option<&Bytes>,
+        mut selected: Option<&mut Option<u64>>,
     ) {
         let Self { space, end, digits } = self;
         let font = TextStyle::Monospace.resolve(ui.style());
@@ -58,6 +64,7 @@ impl Region {
             append(&mut job, &font, weak, &format!("{row:0digits$X} "));
             let mut ascii = String::new();
             let mut changed = Vec::new();
+            let mut selectable = Vec::new();
             for offset in 0..per_row {
                 if offset % group as u64 == 0 {
                     append(&mut job, &font, weak, " ");
@@ -75,6 +82,9 @@ impl Region {
                         changed.push(format!("{address:0digits$X}"));
                     }
                     let colour = if differs { warn } else { normal };
+                    if selected.is_some() {
+                        selectable.push((address, byte[0], job.text.len()));
+                    }
                     append(&mut job, &font, colour, &format!("{:02X}", byte[0]));
                     ascii.push(if byte[0].is_ascii_graphic() || byte[0] == b' ' {
                         char::from(byte[0])
@@ -87,7 +97,41 @@ impl Region {
                 }
             }
             append(&mut job, &font, weak, &format!("  {ascii}"));
+            let galley = selected
+                .as_ref()
+                .map(|_| ui.painter().layout_job(job.clone()));
             let line = ui.add(Label::new(job).extend());
+            if let Some((selected, galley)) = selected.as_deref_mut().zip(galley) {
+                for (address, value, column) in selectable {
+                    let x = |column| {
+                        galley.pos_from_cursor(CCursor::new(column)).min.x + line.rect.left()
+                    };
+                    let rect =
+                        egui::Rect::from_x_y_ranges(x(column)..=x(column + 2), line.rect.y_range());
+                    let id = ui.make_persistent_id((space, address));
+                    let cell = ui.interact(rect, id, Sense::click());
+                    if cell.clicked() {
+                        *selected = Some(address);
+                    }
+                    let active = *selected == Some(address);
+                    if active || cell.hovered() || cell.has_focus() {
+                        ui.painter().rect_stroke(
+                            rect,
+                            1.,
+                            ui.visuals().widgets.active.fg_stroke,
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    cell.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            Role::Button,
+                            ui.is_enabled(),
+                            active,
+                            format!("Select byte at ${address:0digits$X}, value ${value:02X}"),
+                        )
+                    });
+                }
+            }
             if !changed.is_empty() {
                 describe(ui, &line, &format!("{CHANGED}: {}", changed.join(" ")));
             }
@@ -118,6 +162,7 @@ pub(super) struct Request {
     pub space: AddressSpace,
     pub start: u64,
     pub expression: Option<String>,
+    pub selected: Option<u64>,
 }
 
 impl Request {
@@ -155,15 +200,21 @@ struct Window {
 }
 
 impl Window {
-    fn show(&mut self, ui: &mut Ui, view: &View, before: Option<&Bytes>) {
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        view: &View,
+        before: Option<&Bytes>,
+    ) -> Option<(SourceId, u32)> {
         let Some(cpu) = view.cpus().first() else {
             ui.label("Waiting for memory…");
-            return;
+            return None;
         };
         let request = self.request.get_or_insert_with(|| Request {
             space: cpu.space,
             start: u64::from(cpu.ram_start),
             expression: None,
+            selected: None,
         });
         let previous = request.space;
         selectors(ui, view, &mut request.space, &mut self.group);
@@ -172,12 +223,13 @@ impl Window {
         if previous != request.space {
             request.start = cpu.map_or(0, |cpu| u64::from(cpu.ram_start));
             request.expression = None;
+            request.selected = None;
             self.input.clear();
             self.error = None;
         }
         let Some(region) = Region::find(view, request.space) else {
             ui.label("Memory space unavailable.");
-            return;
+            return None;
         };
         if let Some(text) = &request.expression
             && let Some(result) = view.address_result(request.space, text)
@@ -232,23 +284,97 @@ impl Window {
             }
         });
         if let Some(error) = self.error {
-            match error {
-                DebugError::InvalidCondition { offset } => {
-                    ui.label(format!("Invalid address expression at byte {offset}."));
-                }
-                DebugError::InvalidTarget if cpu.is_none() => {
-                    ui.label("Enter a hexadecimal offset within this storage.");
-                }
-                DebugError::InvalidTarget => {
-                    ui.label("Address is outside this CPU space.");
-                }
-                _ => {
-                    ui.label("Address expression is unavailable.");
-                }
-            }
+            show_address_error(ui, error, cpu.is_some());
         }
-        region.render(ui, view, request.start, per_row, self.group, before);
+        let tracking = view.last_writer_tracking() == Some(true);
+        if request.selected.is_some_and(|address| {
+            !(request.start..request.start + MEMORY_ROWS * per_row).contains(&address)
+        }) {
+            request.selected = None;
+        }
+        region.render(
+            ui,
+            view,
+            request.start,
+            per_row,
+            self.group,
+            before,
+            tracking.then_some(&mut request.selected),
+        );
+        let address = request.selected.filter(|_| tracking)?;
+        show_writer(ui, view, request.space, address)
     }
+}
+
+fn show_address_error(ui: &mut Ui, error: DebugError, logical: bool) {
+    match error {
+        DebugError::InvalidCondition { offset } => {
+            ui.label(format!("Invalid address expression at byte {offset}."));
+        }
+        DebugError::InvalidTarget if logical => {
+            ui.label("Address is outside this CPU space.");
+        }
+        DebugError::InvalidTarget => {
+            ui.label("Enter a hexadecimal offset within this storage.");
+        }
+        _ => {
+            ui.label("Address expression is unavailable.");
+        }
+    }
+}
+
+fn show_writer(
+    ui: &mut Ui,
+    view: &View,
+    space: AddressSpace,
+    address: u64,
+) -> Option<(SourceId, u32)> {
+    let writer = view.writer(space, address)?;
+    let write = match writer.result {
+        Ok(LastWriter::Covered { write, .. }) => write,
+        Ok(LastWriter::UnknownBeforeCoverage { .. }) => {
+            ui.label("Unknown before tracking started");
+            return None;
+        }
+        Err(DebugError::Unsupported) => {
+            ui.label("Last-writer tracking is unavailable for this byte.");
+            return None;
+        }
+        Err(_) => {
+            ui.label("Last writer unavailable");
+            return None;
+        }
+    };
+    let value_time = format!("value ${:02X} at tick {}", write.value, write.at.edge);
+    let Some(cpu) = view.cpus().iter().find(|cpu| cpu.source == write.source) else {
+        ui.label(format!("Last written by an unknown CPU, {value_time}"));
+        return None;
+    };
+    let WriterOrigin::Instruction { pc } = write.origin else {
+        ui.label(format!(
+            "Last written by {} at an unknown PC, {value_time}",
+            cpu.name
+        ));
+        return None;
+    };
+    let symbol = writer
+        .label
+        .as_ref()
+        .map_or_else(String::new, |(name, offset)| {
+            if *offset == 0 {
+                format!(" ({name})")
+            } else {
+                format!(" ({name}+${offset:X})")
+            }
+        });
+    let text = format!(
+        "Last written by {} at PC ${pc:0w$X}{symbol} {value_time}",
+        cpu.name,
+        w = cpu.address_digits
+    );
+    let link = ui.link(text);
+    describe(ui, &link, "Show writing instruction in the listing");
+    link.clicked().then_some((write.source, pc))
 }
 
 fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Group) {
@@ -356,7 +482,13 @@ impl Windows {
         }
     }
 
-    pub fn show(&mut self, ui: &Ui, view: &View, before: Option<&Bytes>) {
+    pub fn show(
+        &mut self,
+        ui: &Ui,
+        view: &View,
+        before: Option<&Bytes>,
+    ) -> Option<(SourceId, u32)> {
+        let mut jump = None;
         self.open.retain_mut(|(id, window)| {
             let mut open = true;
             egui::Window::new("Memory")
@@ -365,8 +497,13 @@ impl Windows {
                 .fade_in(false)
                 .fade_out(false)
                 .default_width(680.)
-                .show(ui.ctx(), |ui| window.show(ui, view, before));
+                .show(ui.ctx(), |ui| {
+                    if let Some(target) = window.show(ui, view, before) {
+                        jump = Some(target);
+                    }
+                });
             open
         });
+        jump
     }
 }

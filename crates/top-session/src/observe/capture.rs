@@ -41,6 +41,10 @@ impl<O: top_core::Observer> top_core::Observer for CaptureJournal<'_, O> {
     fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
         self.1.md_stack(master, event, bank);
     }
+    const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
+    fn md_ram_write(&mut self, write: top_core::MdRamWrite) {
+        self.1.md_ram_write(write);
+    }
     const BUS_PROBES: bool = O::BUS_PROBES;
     const WRITES_ONLY: bool = O::WRITES_ONLY;
     const MD_EVENTS: bool = true;

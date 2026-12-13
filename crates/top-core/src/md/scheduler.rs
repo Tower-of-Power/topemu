@@ -5512,7 +5512,9 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
                 }
                 ProbeEvent::After { kind, .. }
                     if !X::Obs::BUS_PROBES
-                        || (X::Obs::WRITES_ONLY && *kind != CycleKind::Write) =>
+                        || (X::Obs::WRITES_ONLY
+                            && *kind != CycleKind::Write
+                            && !(X::Obs::MD_RAM_WRITES && kind.is_write())) =>
                 {
                     return;
                 }

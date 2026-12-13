@@ -568,6 +568,23 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if the master or view is unavailable.
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError>;
+    /// Whether this probe supports last-writer tracking and whether it is enabled.
+    fn last_writer_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// # Errors
+    /// Returns an error if tracking is unsupported or admission is refused.
+    fn set_last_writer_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Resolve a byte in a debugger memory view to its last-writer query key.
+    fn last_writer_storage(
+        &self,
+        _space: AddressSpace,
+        _address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        None
+    }
     /// # Errors
     /// Returns an error if the query or view is unavailable.
     fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError>;

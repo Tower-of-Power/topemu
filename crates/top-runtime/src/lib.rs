@@ -97,6 +97,7 @@ pub enum Command {
     ClearRule(RuleId),
     Step(StepUnit),
     BreakAtLabel(String),
+    TrackLastWriter(bool),
     SetIntegrityMode(bool),
     /// Replace the bindings the input view samples, from the next field.
     /// Without an input view this does nothing.
