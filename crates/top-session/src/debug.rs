@@ -2,6 +2,7 @@
 
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
+use top_core::observe::StackLevel;
 use top_core::{
     AddressRegister, Inspect, MasterSlot, Md, MdMachine, ProbeEvent, Slot, StopSite, System,
     TableKind,
@@ -22,6 +23,7 @@ use top_probe::{
 
 /// Native debugger driver. Commands use the same machine and output owner as Play.
 pub type DebugSession = crate::NativeSession<Md>;
+const STEP_FIELDS: u8 = 60;
 pub const VDP: SourceId = SourceId(0);
 pub const M68K: SourceId = SourceId(1);
 pub const Z80: SourceId = SourceId(2);
@@ -101,6 +103,8 @@ pub(crate) struct DebugState {
     rules: BTreeMap<RuleId, Rule>,
     pub(crate) conditional: Book,
     step: Option<(RuleId, StepUnit)>,
+    remaining: u8,
+    observed_until: Option<Time>,
     next_id: u64,
     symbols: Symbols,
     pause: Option<PauseHandle>,
@@ -119,6 +123,8 @@ impl Default for DebugState {
             rules: BTreeMap::new(),
             conditional: Book::default(),
             step: None,
+            remaining: 0,
+            observed_until: None,
             next_id: 1,
             symbols: Symbols::default(),
             pause: None,
@@ -134,7 +140,36 @@ fn ram_watch(master: SourceId) -> Option<(AddressSpace, core::ops::RangeInclusiv
     }
 }
 
+fn stack_level(system: &System<Md>, master: MasterSlot) -> StackLevel {
+    if master == MasterSlot::M68000 {
+        let r = system.main_registers();
+        let supervisor = r.sr & 0x2000 != 0;
+        StackLevel {
+            sp: if supervisor { r.ssp } else { r.usp },
+            supervisor,
+        }
+    } else {
+        StackLevel {
+            sp: u32::from(system.sound_registers().sp),
+            supervisor: false,
+        }
+    }
+}
+
 impl DebugState {
+    fn observe_from(&mut self, system: &System<Md>) {
+        if self.observed_until != Some(system.cut()) {
+            self.exec
+                .obs
+                .reset_stack([MasterSlot::M68000, MasterSlot::Z80].map(|master| {
+                    system
+                        .debug_location(master)
+                        .map(|_| stack_level(system, master))
+                }));
+            self.observed_until = Some(system.cut());
+        }
+    }
+
     fn install_write(&mut self, rule: &Rule) -> Result<RuleId, DebugError> {
         let RuleSelector::Access {
             space: AccessSpace::Architectural(space),
@@ -215,17 +250,27 @@ impl DebugState {
     }
     pub(crate) fn loaded(&mut self) {
         self.exec.invalidate_history();
+        self.exec.obs.reset_stack([None; 2]);
+        self.observed_until = None;
         self.conditional.reset();
         self.cancel_step();
         self.take_pause();
         self.take_field_pause();
     }
+    pub(crate) fn cancel_navigation(&mut self) {
+        if self.remaining != 0 {
+            self.cancel_step();
+        }
+    }
     fn cancel_step(&mut self) {
+        self.remaining = 0;
         if let Some((id, _)) = self.step.take() {
             self.exec.clear_rule(id);
         }
     }
     fn detach(&mut self) {
+        self.exec.obs.reset_stack([None; 2]);
+        self.observed_until = None;
         self.cancel_step();
         for id in core::mem::take(&mut self.rules).into_keys() {
             self.exec.clear_rule(id);
@@ -275,6 +320,24 @@ impl DebugState {
             result.stops.push(field_stop(id, result.cut));
             self.cancel_step();
         }
+        if self.remaining != 0 {
+            self.remaining -= 1;
+            if self.remaining == 0
+                && let Some((id, unit)) = self.step
+            {
+                result.stops.push(DebugStop {
+                    source: unit
+                        .navigation_cpu()
+                        .expect("only navigation has a deadline"),
+                    detail: StopDetail::StepLimit {
+                        unit,
+                        fields: STEP_FIELDS,
+                    },
+                    ..field_stop(id, result.cut)
+                });
+                self.cancel_step();
+            }
+        }
         result.stops[field_start..].sort_unstable_by_key(|s| s.rule_id);
         result.step_pending = self.step_pending();
         result.field_finalized = true;
@@ -293,6 +356,7 @@ impl DebugState {
     ) -> Result<(), StopReason> {
         use top_core::RunOutcome as Core;
         loop {
+            self.observe_from(system);
             let armed = self.armed();
             if !armed {
                 if let Some(journal) = journal.as_deref_mut() {
@@ -303,6 +367,7 @@ impl DebugState {
                             system.run_with_output(exec, target, recovery, output, video, audio)
                         },
                     );
+                    self.observed_until = Some(system.cut());
                     return completed(outcome, system.cut(), target);
                 }
                 let outcome = system.run_with_output(
@@ -348,6 +413,7 @@ impl DebugState {
                     },
                 )
             };
+            self.observed_until = Some(system.cut());
             let (mut stop, hits) = match outcome {
                 Core::Reached(t) if t == target => return Ok(()),
                 Core::Reached(t) if t.edge > entry.edge && t.edge < target.edge => continue,
@@ -398,7 +464,7 @@ impl DebugState {
         {
             return None;
         }
-        let (detail, pc) = match hit.site {
+        let (mut detail, pc) = match hit.site {
             StopSite::Probe(ProbeEvent::After { addr, data, pc, .. }) => {
                 let top_probe::MdDebugReason::Write { lanes } = hit.reason else {
                     unreachable!("only writes subscribe to MD bus probes")
@@ -448,7 +514,12 @@ impl DebugState {
             } => (StopDetail::HandlerEntry { pc, accepted_at }, Some(pc)),
             _ => unreachable!("MD CPU rule site"),
         };
-        if self.step.is_some_and(|(id, _)| id == hit.rule_id) {
+        if let Some((id, unit)) = self.step
+            && id == hit.rule_id
+        {
+            if self.remaining != 0 && !matches!(detail, StopDetail::HandlerEntry { .. }) {
+                detail = StopDetail::Step(unit);
+            }
             self.cancel_step();
         }
         Some(DebugStop {
@@ -489,7 +560,7 @@ fn run_armed<O>(
 ) -> top_core::RunOutcome<top_probe::MdDebugReason>
 where
     O: top_core::Observer<Reason = Vec<top_core::RuleMatch<top_probe::MdDebugReason>>>
-        + top_core::Rewind<Mark = ()>,
+        + top_core::Rewind,
 {
     let advanced = !book.is_empty();
     if let Some(journal) = journal {
@@ -870,6 +941,30 @@ impl DebugSession {
 }
 
 impl Probe for DebugSession {
+    fn call_history(&self, master: SourceId) -> Option<top_host_api::CallHistory> {
+        self.admit_debug().ok()?;
+        let master = slot(master).ok()?;
+        if self.is_pbc() {
+            return None;
+        }
+        let debug = &self.staging.debug;
+        if debug.observed_until != Some(self.cut()) {
+            return Some(top_host_api::CallHistory::default());
+        }
+        let journal = debug.exec.obs.stack(master);
+        Some(top_host_api::CallHistory {
+            events: journal
+                .events
+                .iter()
+                .copied()
+                .filter(|(b, _)| b.at <= self.cut().edge)
+                .collect(),
+            approximate: journal
+                .approximate_since
+                .is_some_and(|at| at <= self.cut().edge),
+        })
+    }
+
     fn ram_write_watch(&self, master: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
         ram_watch(master).map(|(_, addresses, lanes)| (addresses, lanes))
     }
@@ -1073,17 +1168,43 @@ impl Probe for DebugSession {
         Ok(())
     }
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        use top_probe::stack::Goal;
         self.admit_debug()?;
+        let cut = self.cut();
         let master = match unit {
             StepUnit::Instruction { master } => Some(slot(master)?),
             StepUnit::Field => None,
             StepUnit::Line => return Err(DebugError::Unsupported),
+            _ if self.is_pbc() => return Err(DebugError::Unsupported),
+            StepUnit::Over { master } | StepUnit::Out { master } => Some(slot(master)?),
+            StepUnit::RunTo { master, pc } => {
+                let cpu = slot(master)?;
+                if pc > if master == M68K { 0xff_ffff } else { 0xffff } {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Some(cpu)
+            }
         };
         let state = &mut self.staging.debug;
         let id = state.allocate()?;
         state.cancel_step();
+        state.observe_from(&self.system);
         if let Some(master) = master {
-            state.exec.step_instruction(id, master);
+            if let StepUnit::RunTo { pc, .. } = unit {
+                state.exec.break_on_pc(id, master, pc);
+                state.remaining = STEP_FIELDS;
+            } else {
+                state.exec.step_instruction(id, master);
+                let goal = match unit {
+                    StepUnit::Over { .. } => Goal::Over,
+                    StepUnit::Out { .. } => Goal::Out(stack_level(&self.system, master)),
+                    _ => Goal::Instruction,
+                };
+                if !matches!(goal, Goal::Instruction) {
+                    state.remaining = STEP_FIELDS;
+                    state.exec.obs.set_goal(master, goal, cut.edge);
+                }
+            }
         }
         state.step = Some((id, unit));
         Ok(id)
@@ -1093,6 +1214,7 @@ impl Probe for DebugSession {
         // The session is between runs, so this is the cut a request made
         // through a handle asked for. Left set, it would stop the next
         // continue before it moved (frontend plan 8.1, Q52).
+        self.staging.debug.cancel_navigation();
         self.staging.debug.take_pause();
         self.staging.debug.take_field_pause();
         Ok(self.cut())

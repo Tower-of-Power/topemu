@@ -139,6 +139,9 @@ impl Renderer {
         if self.tail_ticks != 0 {
             rig.render_tail(self.tail_ticks, &mut emit);
         }
+        if frames.len() as u64 != self.frame_count() {
+            return Err(Error::Length);
+        }
         Ok(frames)
     }
 }

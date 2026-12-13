@@ -427,6 +427,38 @@ pub fn create_window(
     builder.build().map_err(io::Error::other)
 }
 
+/// Set a window icon from tightly packed RGBA8 pixels.
+///
+/// # Errors
+/// Returns an error for invalid pixel dimensions or if SDL cannot set the icon.
+pub fn set_window_icon(
+    window: &mut Window,
+    [width, height]: [u32; 2],
+    pixels: &mut [u8],
+) -> io::Result<()> {
+    let pitch = width
+        .checked_mul(4)
+        .ok_or_else(|| io::Error::other("Window icon is too wide"))?;
+    let byte_len = u64::from(pitch) * u64::from(height);
+    if width == 0 || height == 0 || usize::try_from(byte_len) != Ok(pixels.len()) {
+        return Err(io::Error::other(
+            "Window icon dimensions do not match its pixels",
+        ));
+    }
+    let surface = sdl3::surface::Surface::from_data(
+        pixels,
+        width,
+        height,
+        pitch,
+        sdl3::pixels::PixelFormat::RGBA32,
+    )
+    .map_err(io::Error::other)?;
+    if !window.set_icon(&surface) {
+        return Err(io::Error::other(sdl3::get_error()));
+    }
+    Ok(())
+}
+
 /// An OpenGL 3.3 core context on the shell's window, for the `gl`
 /// presenter (Q88). It is current on no thread when made. On the main
 /// thread it is made current with the window, and swaps there; on another

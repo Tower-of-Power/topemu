@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Mega Drive VGM 1.71 and VGZ export of the scheduled writes. See the
+//! [export contract](../../../docs/specs/music/vgm-export.md).
+
+use std::{fmt, fmt::Write as _, io, io::Write as _};
+
+use flate2::{Compression, write::GzEncoder};
+use top_sound_rig::{EventLog, MdWrite, OPN2_SLOT_TICKS, Opn2Part, TimedWrite, ticks_per_second};
+
+use crate::{RenderProfile, Song, compiler};
+
+const HEADER_SIZE: usize = 0x40;
+const VERSION: u32 = 0x171;
+const PSG_FEEDBACK: u16 = 0x0009;
+const PSG_SHIFT_WIDTH: u8 = 16;
+const PSG_FLAGS: u8 = 0x06;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Operation {
+    Ym2612 { part: Opn2Part, reg: u8, value: u8 },
+    Psg(u8),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimedOperation {
+    pub sample: u32,
+    pub operation: Operation,
+}
+
+/// Index of the first loop operation, or the operation count for a silent loop.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LoopPoint {
+    pub operation_index: usize,
+    pub sample: u32,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct Projection {
+    pub operations: Vec<TimedOperation>,
+    pub total_samples: u32,
+    pub loop_point: Option<LoopPoint>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Format {
+    Vgm,
+    Vgz,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Compile(compiler::Error),
+    Length,
+    Loop,
+    Unsupported {
+        tick: u64,
+        seq: u64,
+        reason: &'static str,
+    },
+    Metadata(&'static str),
+    Compression(io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Compile(error) => error.fmt(out),
+            Self::Length => out.write_str("VGM length exceeds the supported range"),
+            Self::Loop => {
+                out.write_str("VGM loop must start before the end and span at least one sample")
+            }
+            Self::Unsupported { tick, seq, reason } => {
+                write!(
+                    out,
+                    "unsupported VGM trace at tick {tick}, sequence {seq}: {reason}"
+                )
+            }
+            Self::Metadata(key) => write!(out, "ext.metadata.{key} must be a string without NUL"),
+            Self::Compression(error) => write!(out, "VGZ compression: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn unsupported(event: &TimedWrite, reason: &'static str) -> Error {
+    Error::Unsupported {
+        tick: event.tick,
+        seq: event.seq,
+        reason,
+    }
+}
+
+fn sample(tick: u64, tick_hz: u64) -> Result<u32, Error> {
+    let hz = u128::from(tick_hz);
+    u32::try_from((2 * u128::from(tick) * 44_100 + hz) / (2 * hz)).map_err(|_| Error::Length)
+}
+
+// Two slots allow the strobe to rearm. A rotating write needs its capture
+// slot plus up to twelve commit slots before a new YM strobe can supersede it.
+fn check_ym_spacing(event: &TimedWrite, gap: u64, rotating: bool) -> Result<(), Error> {
+    let slots = if rotating { 13 } else { 2 };
+    if gap < slots * u64::from(OPN2_SLOT_TICKS) {
+        return Err(unsupported(
+            event,
+            "YM strobes can interfere with the previous write",
+        ));
+    }
+    Ok(())
+}
+
+fn ym_operation(
+    event: &TimedWrite,
+    selected: Option<(Opn2Part, u8)>,
+    data_part: Opn2Part,
+    value: u8,
+) -> Result<Operation, Error> {
+    let Some((part, reg)) = selected else {
+        return Err(unsupported(event, "YM data without an address selection"));
+    };
+    let global = part == Opn2Part::A
+        && data_part == Opn2Part::A
+        && matches!(reg, 0x22 | 0x24..=0x28 | 0x2a | 0x2b);
+    let rotating = (0x30..=0xb7).contains(&reg) && reg & 3 != 3;
+    if !global && !rotating {
+        return Err(unsupported(
+            event,
+            "unmapped or unsupported YM register write",
+        ));
+    }
+    Ok(Operation::Ym2612 { part, reg, value })
+}
+
+/// Resolve MD strobes to ordered VGM operations over the half-open song
+/// interval. Loop membership follows the raw tick, even at a sample tie.
+///
+/// # Errors
+/// Returns diagnostics for unsupported traces, invalid loops or sample overflow.
+pub fn project(
+    log: &EventLog,
+    profile: RenderProfile,
+    end_tick: u64,
+    loop_tick: Option<u64>,
+) -> Result<Projection, Error> {
+    let hz = ticks_per_second(profile == RenderProfile::Pal);
+    let total_samples = sample(end_tick, hz)?;
+    let loop_sample = if let Some(tick) = loop_tick {
+        let start = sample(tick, hz)?;
+        if tick >= end_tick || start == total_samples {
+            return Err(Error::Loop);
+        }
+        Some(start)
+    } else {
+        None
+    };
+    let mut operations = Vec::new();
+    let mut loop_index = 0;
+    let mut selected = None;
+    let mut last_ym = None;
+    let mut first_loop_ym = None;
+    let mut loop_input = None;
+    for event in log.as_slice() {
+        if event.tick >= end_tick {
+            return Err(unsupported(event, "strobe at or after the song end"));
+        }
+        let in_loop = loop_tick.is_some_and(|start| event.tick >= start);
+        let mut rotating = false;
+        let operation = match event.write {
+            MdWrite::Opn2Address { part, reg } => {
+                selected = Some((part, reg));
+                None
+            }
+            MdWrite::Opn2Data { part, value } => {
+                if in_loop && first_loop_ym.is_none() {
+                    loop_input = selected;
+                }
+                let op = ym_operation(event, selected, part, value)?;
+                rotating = matches!(op, Operation::Ym2612 { reg: 0x30.., .. });
+                Some(op)
+            }
+            MdWrite::PsgWrite { value } => Some(Operation::Psg(value)),
+        };
+        if !matches!(event.write, MdWrite::PsgWrite { .. }) {
+            if let Some((previous, rotating)) = last_ym {
+                check_ym_spacing(event, event.tick - previous, rotating)?;
+            }
+            last_ym = Some((event.tick, rotating));
+            if in_loop {
+                first_loop_ym.get_or_insert(event);
+            }
+        }
+        if let Some(operation) = operation {
+            operations.push(TimedOperation {
+                sample: sample(event.tick, hz)?,
+                operation,
+            });
+            if !in_loop {
+                loop_index = operations.len();
+            }
+        }
+    }
+    if let (Some(start), Some(first), Some((last, rotating))) = (loop_tick, first_loop_ym, last_ym)
+    {
+        check_ym_spacing(first, end_tick - last + (first.tick - start), rotating)?;
+        if loop_input.is_some() && loop_input != selected {
+            return Err(unsupported(
+                first,
+                "loop begins with data whose YM selection changes on replay",
+            ));
+        }
+    }
+    Ok(Projection {
+        operations,
+        total_samples,
+        loop_point: loop_sample.map(|sample| LoopPoint {
+            operation_index: loop_index,
+            sample,
+        }),
+    })
+}
+
+/// Compile a zero-based subsong and return VGM bytes or their gzip representation.
+///
+/// # Errors
+/// Returns compiler, projection, metadata or compression diagnostics.
+pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Error> {
+    let compiled =
+        compiler::compile(song, subsong, compiler::Options::default()).map_err(Error::Compile)?;
+    let profile = song.render_profile;
+    let loop_tick = compiled
+        .driver
+        .loop_tick()
+        .map(|field| field as u64 * profile.field_mclk() * 3);
+    let projection = project(
+        &compiled.events,
+        profile,
+        compiled.driver.end_time(),
+        loop_tick,
+    )?;
+    let vgm = encode(&projection, song)?;
+    match format {
+        Format::Vgm => Ok(vgm),
+        Format::Vgz => {
+            let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+            gzip.write_all(&vgm).map_err(Error::Compression)?;
+            gzip.finish().map_err(Error::Compression)
+        }
+    }
+}
+
+fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
+    let mut bytes = vec![0; HEADER_SIZE];
+    let mut position = 0;
+    for index in 0..=projection.operations.len() {
+        if let Some(point) = projection
+            .loop_point
+            .filter(|point| point.operation_index == index)
+        {
+            wait(&mut bytes, point.sample - position);
+            position = point.sample;
+            offset(&mut bytes, 0x1c)?;
+            put(&mut bytes, 0x20, projection.total_samples - point.sample);
+        }
+        let Some(command) = projection.operations.get(index) else {
+            break;
+        };
+        wait(&mut bytes, command.sample - position);
+        position = command.sample;
+        match command.operation {
+            Operation::Ym2612 { part, reg, value } => {
+                bytes.extend([if part == Opn2Part::A { 0x52 } else { 0x53 }, reg, value]);
+            }
+            Operation::Psg(value) => bytes.extend([0x50, value]),
+        }
+    }
+    wait(&mut bytes, projection.total_samples - position);
+    bytes.push(0x66);
+    offset(&mut bytes, 0x14)?;
+    gd3(&mut bytes, song)?;
+    offset(&mut bytes, 0x04)?;
+    bytes[..4].copy_from_slice(b"Vgm ");
+    put(&mut bytes, 0x08, VERSION);
+    let mclk = u32::try_from(song.render_profile.mclk_hz()).map_err(|_| Error::Length)?;
+    put(&mut bytes, 0x0c, (mclk + 7) / 15);
+    put(&mut bytes, 0x18, projection.total_samples);
+    bytes[0x28..0x2a].copy_from_slice(&PSG_FEEDBACK.to_le_bytes());
+    bytes[0x2a] = PSG_SHIFT_WIDTH;
+    bytes[0x2b] = PSG_FLAGS;
+    put(&mut bytes, 0x2c, (mclk + 3) / 7);
+    put(&mut bytes, 0x34, 0x0c);
+    Ok(bytes)
+}
+
+fn put(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn offset(bytes: &mut [u8], at: usize) -> Result<(), Error> {
+    let value = u32::try_from(bytes.len() - at).map_err(|_| Error::Length)?;
+    put(bytes, at, value);
+    Ok(())
+}
+
+fn wait(bytes: &mut Vec<u8>, mut count: u32) {
+    while count > u32::from(u16::MAX) {
+        bytes.extend([0x61, 0xff, 0xff]);
+        count -= u32::from(u16::MAX);
+    }
+    match u16::try_from(count).expect("wait fits u16") {
+        0 => {}
+        n @ 1..=16 => bytes.push(0x6f + u8::try_from(n).expect("short wait fits u8")),
+        735 => bytes.push(0x62),
+        882 => bytes.push(0x63),
+        n => {
+            bytes.push(0x61);
+            bytes.extend(n.to_le_bytes());
+        }
+    }
+}
+
+fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
+    let metadata = song.ext.get("metadata").and_then(toml::Value::as_table);
+    let field = |key| match metadata.and_then(|table| table.get(key)) {
+        None => Ok(""),
+        Some(value) => value
+            .as_str()
+            .filter(|value| !value.contains('\0'))
+            .ok_or(Error::Metadata(key)),
+    };
+    let mut notes = field("notes")?.to_owned();
+    if !notes.is_empty() {
+        notes.push('\n');
+    }
+    write!(
+        &mut notes,
+        "render_profile={}\nengine={}",
+        song.render_profile.as_str(),
+        song.engine
+    )
+    .expect("writing to a String succeeds");
+    let fields = [
+        field("title")?,
+        field("title_ja")?,
+        field("game")?,
+        field("game_ja")?,
+        "Sega Mega Drive / Genesis",
+        "セガ メガドライブ",
+        field("author")?,
+        field("author_ja")?,
+        field("date")?,
+        field("creator")?,
+        &notes,
+    ];
+    bytes.extend(b"Gd3 ");
+    bytes.extend(0x100_u32.to_le_bytes());
+    let length_at = bytes.len();
+    bytes.extend([0; 4]);
+    for value in fields {
+        for unit in value.encode_utf16().chain([0]) {
+            bytes.extend(unit.to_le_bytes());
+        }
+    }
+    let payload_len = u32::try_from(bytes.len() - length_at - 4).map_err(|_| Error::Length)?;
+    put(bytes, length_at, payload_len);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

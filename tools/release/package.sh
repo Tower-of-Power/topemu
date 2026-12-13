@@ -44,6 +44,7 @@ macos)
 linux)
     mkdir -- "$staging/$name"
     install -m 755 -- "$binary" "$staging/$name/topemu"
+    install -m 644 -- assets/icon/topemu-256.png "$staging/$name/topemu.png"
     install -m 644 -- LICENSE NOTICE "$staging/$name/"
     readme "$staging/$name/README.txt"
     tar -C "$staging" -czf "$output_dir/$name.tar.gz" "$name"

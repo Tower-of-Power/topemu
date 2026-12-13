@@ -618,3 +618,40 @@ mod domain_tests {
         }
     }
 }
+
+/// Active stack at an instruction boundary, before any same-edge work by
+/// the next instruction. The Z80 has a single stack (supervisor = false).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StackLevel {
+    pub sp: u32,
+    pub supervisor: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StackFlow {
+    Ordinary,
+    Call {
+        return_pc: u32,
+        caller: StackLevel,
+    },
+    /// Stack that was popped, which may now be inactive after RTE.
+    Return {
+        popped: StackLevel,
+    },
+    Exception {
+        vector: u8,
+        return_pc: u32,
+        caller: StackLevel,
+    },
+    Interrupt,
+}
+
+/// Observed at commit, just before announcing retirement or handler entry.
+/// No part of this receipt belongs to machine state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StackBoundary {
+    pub at: u64,
+    pub pc: u32,
+    pub level: StackLevel,
+    pub flow: StackFlow,
+}

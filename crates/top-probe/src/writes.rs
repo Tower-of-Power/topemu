@@ -25,6 +25,10 @@ pub struct WriteObserver<'a> {
 impl Observer for WriteObserver<'_> {
     type Reason = Vec<RuleMatch<MdDebugReason>>;
     const ENABLED: bool = true;
+    const STACK_BOUNDARIES: bool = true;
+    fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
+        self.base.md_stack(master, event, bank);
+    }
     const BUS_PROBES: bool = true;
     const WRITES_ONLY: bool = true;
 
@@ -81,7 +85,11 @@ impl Observer for WriteObserver<'_> {
 }
 
 impl Rewind for WriteObserver<'_> {
-    type Mark = ();
-    fn mark(&mut self) {}
-    fn rewind(&mut self, (): &()) {}
+    type Mark = <Mux as Rewind>::Mark;
+    fn mark(&mut self) -> Self::Mark {
+        self.base.mark()
+    }
+    fn rewind(&mut self, mark: &Self::Mark) {
+        self.base.rewind(mark);
+    }
 }

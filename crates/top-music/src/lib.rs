@@ -8,5 +8,6 @@ pub mod driver;
 pub mod format;
 mod model;
 pub mod render;
+pub mod vgm;
 
 pub use model::*;

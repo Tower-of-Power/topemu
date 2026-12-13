@@ -1,0 +1,21 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Silicon Core (small)</title>
+  <defs>
+    <radialGradient id="bg" cx="512" cy="330" r="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2b1763"/>
+      <stop offset="1" stop-color="#07041a"/>
+    </radialGradient>
+    <linearGradient id="tower" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe6ff"/>
+      <stop offset="0.5" stop-color="#f27bff"/>
+      <stop offset="1" stop-color="#cf59ff"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="220" fill="url(#bg)"/>
+  <path fill="#9870ec" d="M320 128h128v768H320z M576 128h128v768H576z
+                           M128 320h768v128H128z M128 576h768v128H128z"/>
+  <rect x="224" y="224" width="576" height="576" rx="80" fill="#140a33"
+        stroke="#7349cb" stroke-width="64"/>
+  <path fill="url(#tower)" d="M400 320h224v104H400z M352 464h320v104H352z M304 608h416v104H304z"/>
+</svg>

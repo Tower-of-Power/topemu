@@ -204,6 +204,7 @@ impl MdStaging {
         loop {
             let at = system.cut();
             if allowed && self.debug.take_pause() {
+                self.debug.cancel_navigation();
                 return Err(stopped(at, target));
             }
             let part = next_part(at, target);
@@ -285,6 +286,7 @@ impl MdStaging {
             self.benchmark_cut(system);
             if part == target {
                 if allowed && self.debug.take_field_pause() {
+                    self.debug.cancel_navigation();
                     return Err(stopped(target, target));
                 }
                 return Ok(());

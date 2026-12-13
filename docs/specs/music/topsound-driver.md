@@ -12,13 +12,15 @@ and [headless measurement](../../../crates/top-core/tests/md_sound.rs)
 define this profile. Confidence is `single-source` for the TopEmu model
 using `TableKind::Exact`. The timing constants and capacities qualify
 that table kind.
-Both the build script and test check the [cart digests](../../../firmware/md-sound/sha256).
+Both the build script and test check the
+[cart digests](../../../firmware/md-sound/sha256).
 There is no production build dependency yet.
 
 The test runs four song ticks and a fifth stop marker per image with
 `Inspect` Exact. NTSC uses the early board. PAL uses the same base with
-PAL timing, version 1 and the TMSS lock with direct cartridge boot to exercise the aligned
-unlock. Both use H32, 224 lines and forced blank. The 68k sleeps between
+PAL timing, version 1 and the TMSS lock with direct cartridge boot to
+exercise the aligned unlock. Both use H32, 224 lines and forced blank.
+The 68k sleeps between
 interrupts. The observer reads the Z80 INT edge, marker stores, bank reads,
 DMA and BUSREQ effects and the YM/PSG device facts. It checks every port
 and byte against an independent expansion of the uncompressed records.
@@ -117,8 +119,8 @@ is 735 / 465 MCLK for tone, 615 / 570 for dense FM and 420 / 420 for DAC
 (NTSC / PAL). DMA stalls a pending bridge transaction. BUSREQ can also
 stop private execution. The combined delay includes any further waits on
 the PSG bridge during 68k activity. Only this combination and these phases
-are supported here. Do not extrapolate to active display, arbitrary DMA sizes, interrupt
-masking, or arbitrary bus holds. [U-0920](../../unknowns/U-0920-topsound-dac-jitter.md)
+are supported here. Do not extrapolate to active display, arbitrary DMA
+sizes, interrupt masking, or arbitrary bus holds. [U-0920](../../unknowns/U-0920-topsound-dac-jitter.md)
 and [U-0921](../../unknowns/U-0921-topsound-z80-ym-spacing.md) remain open.
 
 ## MD homebrew package
@@ -148,10 +150,10 @@ boundaries and capture YM and PSG strobes at their effect edges in
 headless `top-core`. Match their times relative to the song epoch in
 half-open tick intervals. Account explicitly for initialization and
 clock-maintenance writes. Fail if a strobe is missing, extra, out of order
-or outside its measured per-write jitter budget. Include the structural VBlank DAC gap in the
-nominal schedule, and compute jitter against that schedule independently
-of the sample spacing. Replay the captured timed trace
-through SoundRig for a separate PCM differential with the same initial
+or outside its measured per-write jitter budget. Include the structural
+VBlank DAC gap in the nominal schedule. Compute jitter against that
+schedule independently of the sample spacing. Replay the captured timed
+trace through SoundRig for a separate PCM differential with the same initial
 state and phase. The rig uses the Reference projection. The core file
 replay tests already cover RawSlots and CompleteFrames in
 [`old_files_retain_raw_or_complete_frame_gain_across_resaves`](../../../crates/top-core/tests/file_replay.rs).

@@ -48,12 +48,18 @@ pub struct Keys {
     pub run: Option<KeyboardShortcut>,
     /// Step one instruction on the selected CPU.
     pub step: Option<KeyboardShortcut>,
+    pub over: Option<KeyboardShortcut>,
+    pub out: Option<KeyboardShortcut>,
+    pub run_to: Option<KeyboardShortcut>,
 }
 impl Default for Keys {
     fn default() -> Self {
         Self {
             run: Some(KeyboardShortcut::new(Modifiers::NONE, Key::F5)),
             step: Some(KeyboardShortcut::new(Modifiers::NONE, Key::F10)),
+            over: Some(KeyboardShortcut::new(Modifiers::NONE, Key::F11)),
+            out: Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::F11)),
+            run_to: Some(KeyboardShortcut::new(Modifiers::CTRL, Key::F10)),
         }
     }
 }
@@ -83,6 +89,7 @@ pub struct Debugger {
     entered: bool,
     rule_focus: ListFocus<RuleId>,
     listing_focus: ListFocus<u32>,
+    listing_at: Option<(SourceId, u32)>,
     log: VecDeque<String>,
     running: bool,
     focus_step: bool,
@@ -429,6 +436,7 @@ impl Debugger {
             },
             storage: self.storage,
             cpus,
+            listing_at: self.listing_at,
             vdp: None,
             windows: self.memory_windows.requests(),
         }
@@ -459,6 +467,7 @@ impl Debugger {
     /// Call for every completed run, before painting the next pass.
     pub fn observe(&mut self, probe: &dyn Probe, outcome: &RunOutcome) {
         if let RunOutcome::Stopped(stop) = outcome {
+            self.follow_pc();
             self.running = false;
             self.focus_step = true;
             if let Some(selected) = stop
@@ -597,6 +606,7 @@ impl Debugger {
                 let left = |this: &mut Self, ui: &mut Ui| {
                     this.cpu_panel(ui, probe, cpu, current.as_ref());
                     this.memory_panel(ui, probe, cpu, glyph);
+                    this.call_history(ui, probe, cpu);
                 };
                 let right = |this: &mut Self, ui: &mut Ui| {
                     let a = this.listing(ui, probe, cpu, current.as_ref(), &rules);
@@ -636,11 +646,20 @@ impl Debugger {
         let accepts_keys = !ui.ctx().text_edit_focused()
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
-        let (run_key, step_key) = if accepts_keys {
-            self.pressed_keys(ui)
-        } else {
-            (false, false)
-        };
+        let master = cpus[self.cpu].source;
+        let navigation = probe.call_history(master).is_some();
+        let keys = [
+            self.keys.run,
+            self.keys.step,
+            self.keys.over,
+            self.keys.out,
+            self.keys.run_to,
+        ];
+        let pressed = accepts_keys
+            .then(|| Self::pressed_key(ui, &keys[..if navigation { 5 } else { 2 }]))
+            .flatten();
+        let run_key = pressed == Some(0);
+        let step_key = pressed == Some(1);
         if run_key {
             cmd = Some(run.clone());
         } else if step_key && stopped {
@@ -665,6 +684,9 @@ impl Debugger {
             if button.clicked() {
                 cmd = Some(step(self.cpu));
             }
+            if navigation {
+                cmd = cmd.take().or(self.navigation_buttons(ui, master, pressed));
+            }
             if ui.add_enabled(stopped, Button::new("Step field")).clicked() {
                 cmd = Some(Command::Step(StepUnit::Field));
             }
@@ -680,6 +702,7 @@ impl Debugger {
                         .accesskit_node_builder(tab.id, |n| n.set_role(Role::RadioButton));
                     if tab.clicked() {
                         self.cpu = i;
+                        self.follow_pc();
                     }
                 }
             });
@@ -704,9 +727,36 @@ impl Debugger {
         cmd
     }
 
-    fn pressed_keys(&self, ui: &Ui) -> (bool, bool) {
-        let mut run_key = false;
-        let mut step_key = false;
+    fn navigation_buttons(
+        &self,
+        ui: &mut Ui,
+        master: SourceId,
+        pressed: Option<usize>,
+    ) -> Option<Command> {
+        let cursor = self.listing_focus.row().copied();
+        let mut command = None;
+        for (index, (label, key, unit)) in [
+            ("Step over", self.keys.over, Some(StepUnit::Over { master })),
+            ("Step out", self.keys.out, Some(StepUnit::Out { master })),
+            (
+                "Run to cursor",
+                self.keys.run_to,
+                cursor.map(|pc| StepUnit::RunTo { master, pc }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let button = key_button(ui, !self.running && unit.is_some(), label, key);
+            if !self.running && (button.clicked() || pressed == Some(index + 2)) {
+                command = unit.map(Command::Step);
+            }
+        }
+        command
+    }
+
+    fn pressed_key(ui: &Ui, keys: &[Option<KeyboardShortcut>]) -> Option<usize> {
+        let mut pressed = None;
         ui.input_mut(|input| {
             if !input.focused {
                 return;
@@ -727,17 +777,16 @@ impl Debugger {
                         *key == binding.logical_key && modifiers.matches_exact(binding.modifiers)
                     })
                 };
-                if held(self.keys.run) {
-                    run_key |= !repeat;
-                } else if held(self.keys.step) {
-                    step_key |= !repeat;
-                } else {
+                let Some(index) = keys.iter().copied().position(held) else {
                     return true;
+                };
+                if !repeat {
+                    pressed.get_or_insert(index);
                 }
                 false
             });
         });
-        (run_key, step_key)
+        pressed
     }
 
     fn cpu_panel(
@@ -868,6 +917,57 @@ impl Debugger {
         region.render(ui, probe, start, per_row, memory::Group::Byte, before);
     }
 
+    fn follow_pc(&mut self) {
+        self.listing_at = None;
+        self.listing_focus = ListFocus::default();
+    }
+
+    fn call_history(&mut self, ui: &mut Ui, probe: &dyn Probe, cpu: &DebugCpu) {
+        use top_host_api::observe::StackFlow;
+        let Some(history) = probe.call_history(cpu.source) else {
+            return;
+        };
+        heading(ui, "Call history");
+        if history.approximate {
+            ui.weak("Approximate · stack pointer changed outside a call or return");
+        }
+        if history.events.is_empty() {
+            ui.weak("No transfers observed");
+        }
+        ScrollArea::vertical()
+            .id_salt(("call history", cpu.source.0))
+            .max_height(150.)
+            .show(ui, |ui| {
+                for (event, bank) in history.events.iter().rev() {
+                    let kind = match event.flow {
+                        StackFlow::Call { .. } => "Call".to_owned(),
+                        StackFlow::Return { .. } => "Return".to_owned(),
+                        StackFlow::Interrupt => "Interrupt".to_owned(),
+                        StackFlow::Exception { vector, .. } => format!("Exception {vector}"),
+                        StackFlow::Ordinary => continue,
+                    };
+                    let pc = event.pc;
+                    let mut label = format!(
+                        "{kind}  ${pc:0w$X}  SP ${:0w$X}",
+                        event.level.sp,
+                        w = cpu.address_digits
+                    );
+                    if cpu.address_digits == 4 {
+                        use std::fmt::Write;
+                        write!(&mut label, "  bank ${bank:03X}").unwrap();
+                    }
+                    if ui
+                        .link(label)
+                        .on_hover_text("Show destination in the current mapping")
+                        .clicked()
+                    {
+                        self.listing_at = Some((cpu.source, pc));
+                        self.listing_focus.request(pc);
+                    }
+                }
+            });
+    }
+
     fn listing(
         &mut self,
         ui: &mut Ui,
@@ -877,8 +977,18 @@ impl Debugger {
         rules: &[(RuleId, Rule)],
     ) -> Option<Command> {
         heading(ui, "Listing");
-        let rows = current
-            .and_then(|l| probe.listing(cpu.source, l.pc, LISTING_ROWS).ok())
+        let mut start = current.map(|l| l.pc);
+        if let Some((source, pc)) = self.listing_at
+            && source == cpu.source
+        {
+            if ui.button("Follow PC").clicked() {
+                self.follow_pc();
+            } else {
+                start = Some(pc);
+            }
+        }
+        let rows = start
+            .and_then(|pc| probe.listing(cpu.source, pc, LISTING_ROWS).ok())
             .unwrap_or_default();
         if rows.is_empty() {
             ui.label(if current.is_some() {
@@ -887,6 +997,16 @@ impl Debugger {
                 "No listing: no instruction address yet."
             });
             return None;
+        }
+        let keys: Vec<_> = rows.iter().map(|r| r.pc).collect();
+        if probe.call_history(cpu.source).is_some() {
+            self.listing_focus.keep_or_first(&keys);
+            if let Some(pc) = self.listing_focus.row() {
+                ui.weak(format!(
+                    "Cursor ${pc:0w$X} · Right-click or use ↑ ↓ to move",
+                    w = cpu.address_digits
+                ));
+            }
         }
         let column = |f: fn(&ListingLine) -> String| rows.iter().map(|r| f(r).len()).max();
         let labels = rows
@@ -904,7 +1024,6 @@ impl Debugger {
             ui.spacing().interact_size.y.max(
                 ui.text_style_height(&TextStyle::Monospace) + 2. * ui.spacing().button_padding.y,
             );
-        let keys: Vec<_> = rows.iter().map(|r| r.pc).collect();
         let mut cmd = None;
         let area = ScrollArea::vertical()
             .id_salt(("listing", cpu.source.0))
@@ -926,6 +1045,9 @@ impl Debugger {
             );
             ui.ctx()
                 .accesskit_node_builder(button.id, |n| n.set_label(name));
+            if button.secondary_clicked() {
+                button.request_focus();
+            }
             if button.clicked() {
                 cmd = Some(rule.map_or_else(
                     || {
@@ -1358,6 +1480,10 @@ const fn reason(hit: &DebugStop) -> &'static str {
         StopDetail::Event { claim, .. } => claim,
         StopDetail::Instruction { .. } => "Breakpoint",
         StopDetail::FieldEnd => "Field end",
+        StopDetail::Step(StepUnit::Over { .. }) => "Step over",
+        StopDetail::Step(StepUnit::Out { .. }) => "Step out",
+        StopDetail::Step(StepUnit::RunTo { .. }) => "Run to cursor",
+        StopDetail::StepLimit { .. } => "Step limit",
         StopDetail::Step(_) => "Step",
         StopDetail::HandlerEntry { .. } => "Handler entry",
         StopDetail::Access { .. } => "Access",
@@ -1378,6 +1504,9 @@ fn access_timing(kind: top_host_api::AccessKind, phase: top_host_api::AccessPhas
 }
 
 fn place(probe: &dyn Probe, hit: &DebugStop) -> String {
+    if let StopDetail::StepLimit { fields, .. } = hit.detail {
+        return format!("{} · {fields} fields", source_name(probe, hit.source));
+    }
     if let StopDetail::Access {
         space,
         address,
