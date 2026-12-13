@@ -8,7 +8,7 @@
 //! Mode 2 means CD boot, Mode 1 means cartridge boot with CD attached;
 //! these names are independent of CD sector format. The MD bus spec
 //! (`docs/specs/md/bus.md`) owns base decoding, arbitration and residue;
-//! the 32X system spec (`docs/specs/32x/system.md`) owns the adapter, SH
+//! the 32X system (`crates/top-core/src/x32/mod.rs`) owns the adapter, SH
 //! apertures, DREQ and interrupts; the CD gate array, CD boot and Mode 1
 //! specs (`docs/specs/mcd/gate-array.md`, `cd-boot.md`,
 //! `mode1-attachment.md`) own CD banking, grants and local resets. This
@@ -97,7 +97,7 @@
 //! window to CD. An external SH ROM read waits while RV=1 \[1]
 //! (`m32x/bus-internal.cpp:12–22`); P deliberately keeps native ROM mapped
 //! \[3] (`32x/memory.c:2383–2409`). Keep the existing CPU/DMA distinction at
-//! native RV holes in `docs/specs/32x/system.md`.
+//! native RV holes in `crates/top-core/src/x32/map.rs`.
 //!
 //! # Behaviour and quirks
 //!
@@ -442,7 +442,7 @@
 //!     Supplement 1 §2, official \[7]; A `sh7604.cpp:48–52`,
 //!     `dma.cpp:1–34,61–75`, `io-external.cpp:245–262` \[1]; P
 //!     `32x/memory.c:404–427` \[3], **consensus** on producer decrement).
-//!     **Reference versus documented FIFO:** `docs/specs/32x/system.md`
+//!     **Reference versus documented FIFO:** `crates/top-core/src/x32/dreq.rs`
 //!     (DREQ0) describes two four-word blocks; P triggers on groups of four
 //!     \[3] (`32x/memory.c:404–427`); M alternates blocks and defers a full
 //!     write \[4] (`../shared/mega32x.cpp:425–439,496–535`). For the ares
@@ -557,7 +557,7 @@
 //!     priority (R pp. 39–51 and H pp. 41–53, official \[7][8]; A
 //!     `vdp/main.cpp:180–191,246–257`, `m32x/vdp.cpp:33–84`,
 //!     `m32x/m32x.cpp:69–84`, `mcd/gpu.cpp:13–30,84–106` \[1]). Retain
-//!     `docs/specs/32x/video-mux.md` for placement and native layers.
+//!     `crates/top-core/src/x32/video.rs` for placement and native layers.
 //!     *Sound:* the levels below describe A's streams at the mixer boundary,
 //!     **single-source**, with Fmd the regional MD master frequency; they
 //!     specify contributions, not measured output voltages; keep G's CD
@@ -586,7 +586,7 @@
 //!                minus one with wrap, minimum 1; cycle 1 inhibits
 //!                consumption; route held signed 12-bit samples, divide by
 //!                period, remove DC, locally limit each side to +-1
-//!                (m32x/pwm.cpp:12-62,92-96; docs/specs/32x/pwm.md)
+//!                (m32x/pwm.cpp:12-62,92-96; crates/top-audio/src/pwm.rs)
 //!     ```
 //!
 //!     A filters each stream and cubic-resamples to the output rate; at

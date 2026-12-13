@@ -1,5 +1,127 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The native MARS source on the active 320-dot grid (video-mux.md, C4–C10).
+//! Native MARS source and the MD/32X pixel switch on the common time axis.
+//!
+//! This module captures the 320-dot MARS raster and composes it with the MD
+//! raster under the selection table below. Field delivery and the host layer
+//! tap (`LayerTap::field`) are in `crates/top-session/src/x32_video.rs`;
+//! bitmap decode, page switching and raster timing are in the parent
+//! `video` module header, whose references \[1]–\[13] the claims below cite.
+//!
+//! #### Which source is visible?
+//!
+//! For each point in the active picture, the MD first resolves its scroll planes, window
+//! and sprites. The adapter receives that one picture and the MD transparency signal
+//! (YS). The 32X supplies its current bitmap mode, screen priority (PRI) and the
+//! through bit of the **decoded** colour. The following table expresses Sega's
+//! layer diagram as a source selection. A dash means either bit value. \1–\3
+//!
+//! | 32X bitmap | MD signals transparent | PRI | Through | Selected source |
+//! |---|---|---|---|---|
+//! | Blank | Either | — | — | MD, including its background colour |
+//! | Active | Yes | — | — | 32X |
+//! | Active | No | 0 | 0 | MD |
+//! | Active | No | 0 | 1 | 32X |
+//! | Active | No | 1 | 0 | 32X |
+//! | Active | No | 1 | 1 | MD |
+//!
+//! Through reverses the foreground ordering. A through pixel can therefore win or
+//! lose. MD pattern colour zero exposes the next MD layer before the MD makes its
+//! external transparency decision. An opaque MD tile can use a nonzero index whose
+//! CRAM value is black. On the 32X, direct words `$0000` and `$8000` are both
+//! black, with opposite through bits. Palette index zero reads entry zero, including
+//! its through bit. In all three cases the table still selects a source. \1–\4
+//!
+//! **Backdrop and YS.** When every MD layer has a hole, MD register 7 chooses the
+//! background palette and colour. R4 Fig. 3.9 describes external transparency as
+//! MD colour code zero. Its diagram leaves the register-7 value implicit. A console report
+//! finds that a low-priority 32X pixel shows through a backdrop with register 7
+//! equal to `$00/$10/$20/$30`, while a nonzero low nibble leaves the MD backdrop
+//! visible, and that MD display enable does not change this. Thus “MD drew its
+//! backdrop” alone is insufficient input to the table.
+//!
+//! **Provisional producer rule for 4g (`single-source`, C13).** The MD source
+//! sets its transparency flag when the 4-bit colour index of its resolved pixel
+//! is zero, whatever the palette bits. Only the backdrop can reach the output
+//! with index zero, so in practice the flag follows register 7 bits 3:0. Tag the
+//! tests that depend on this rule `single-source`. Borders, display-enable edges
+//! and shadow/highlight operator pixels stay open in U-0333 until a named-board
+//! capture qualifies them. \1, \3, \13; U-0333 below
+//!
+//! #### Where the colour paths meet
+//!
+//! MD Mode V CRAM has three bits per channel. The MD selects a colour and its
+//! shadow/normal/highlight gain before sending RGB to the adapter through the
+//! A/V link. The 32X VDP produces its own RGB from five bits per channel.
+//! The service schematic shows separate RGB inputs to IC12, with the switch
+//! upstream of the encoder matrix. YS into the 32X VDP and the resulting OYS
+//! select output are distinct signals. At that switch, both inputs are already
+//! analogue RGB. There is no digital 9-to-15-bit palette conversion or alpha
+//! blend to specify. \2–\4
+//!
+//! For the emulator, retain both native rasters. Apply the source decision on
+//! their common time axis and let the display profile project the winning native
+//! code to a host colour. Native selection tests can run even when both host
+//! colours are identical. Frontend Q46 and U-0106 leave the MD normal levels and
+//! gains without a cited table. The relative analogue levels at the two IC12
+//! inputs have a separate measurement below. ADR-0005 §3,
+//! Q46, U-0106
+//!
+//! **4g recording contract (project format).** Bit 18 of `PixelCode` is the
+//! existing source-blank flag. On the 32X it is set for bitmap blank. Within the
+//! common active aperture, record these source-specific flags in bits 19–23.
+//! Keep the MD CRAM word and gain and the 32X low 15 colour bits in their native
+//! fields. A black colour has its blank flag clear when driven. \1–\4
+//!
+//! | Source | Bit 19 | Bit 20 | Bits 21–23 |
+//! |---|---|---|---|
+//! | MD | MD transparency: 1 when the MD signals transparent (YS), so an active 32X pixel wins regardless of PRI and through | 0 | 0 |
+//! | 32X | Through bit from direct data or the CRAM word (0 when blank) | Line-latched PRI | 0 |
+//!
+//! Emit both unoccluded rasters on their respective dot grids and maximal
+//! `SelRun` intervals identifying the passing source. Split an interval when the
+//! winner changes, even when both sources drive black. Preserve register and
+//! readback time separately from the line on which a new setting becomes visible.
+//! The flag assignments are a recording convention. Hardware evidence covers
+//! their meaning and the supported aperture; U-0051 and U-0333 cover its edges.
+//!
+//! **Native source capture (4g-2a).** The serial core's
+//! `run_serial_with_sources` accepts separate MD and MARS frame sinks. Both use
+//! absolute MD reference ticks and the same exclusive run cut. The MARS sink
+//! receives 320 active dots per complete progressive active row, including blank
+//! bitmap rows. Each code has source ID 3 in bits 24–27. Runs can split inside a
+//! row or a dot period at a debugger cut. Concatenating the timestamped dots
+//! across calls reproduces an uninterrupted capture. The first omitted active
+//! span is reported as U-0051 for unsupported raster phase or U-0055 for a
+//! fetch crossing the page end. Capture buffers are disposable and outside
+//! canonical state. Runs without video delivery allocate no MARS output or decoded rows.
+//!
+//! **Field delivery and host layer tap (4g-2b).** Call
+//! `top_session::run_s32x_field` with the serial board, a composite frame sink
+//! and an optional `&mut S32xLayers`. The frame sink receives the mux winner on
+//! each MD dot. On the supported H40 grid the two inputs share the active dot
+//! edge. A missing MARS span passes the MD and marks the recorded field
+//! incomplete. The composite preserves the winning native code, including its
+//! source ID, gain or PRI/through flags and driven black.
+//!
+//! After a run reaches the predicted field end, `LayerTap::field()` borrows
+//! both unoccluded inputs from the supplied tap. Filter `Field.lines` by source
+//! ID (0 for MD, 3 for MARS). Each line points into `Field.spans`. For each
+//! span, read `count` consecutive codes starting at `first`. Its first dot is
+//! at `line.origin.edge + span.start` on the MD reference clock, followed by
+//! dots spaced by `span.period`. MD includes its full raster. MARS covers its
+//! active aperture, including bitmap-blank rows. Bit 19 distinguishes a through
+//! black MARS pixel from an ordinary black MARS pixel in the unoccluded layer.
+//!
+//! `Field.select` records contiguous intervals with the same winning source.
+//! `start` and `len` are MD reference ticks from the MD line origin, with an
+//! exclusive end. Source and composite share the same field index and cuts.
+//! The supplied tap returns `None` if execution stops short of the target.
+//! Passing `None` as the layer request bypasses source copies and select-run
+//! collection. The core still produces the native inputs needed by the mux.
+//! The tap stores only the two layers and the selection intervals. To present
+//! the composite, keep the frame-sink output or reconstruct it by reading the
+//! selected layer at each dot.
+
 use alloc::{boxed::Box, vec::Vec};
 use top_bus::AdapterObservation;
 use top_bus::av::{FrameSink, PixelCode, SourceId, Span};

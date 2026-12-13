@@ -1,5 +1,204 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Cartridge boot and communication apertures (system.md, R4 pp. 15–33).
+//! Cartridge boot, system registers, adapter control and the IRQ encoder.
+//!
+//! SH-2 instruction execution, cache and on-chip peripherals are in
+//! `crates/top-sh7604/src/lib.rs`; this module owns the board-side decode
+//! the cores see. Manual citations are numbered in the composition header
+//! (`crates/top-core/src/x32/mod.rs`).
+//!
+//! #### Address decoding and boot
+//!
+//! Addresses are hexadecimal byte addresses. An even-address byte is the high
+//! byte of the 16-bit word. Table ends are inclusive. The 32X overlays the
+//! host's existing decode where indicated. The host remains responsible for its
+//! RAM, I/O, VDP, Z80 and any Mega CD apertures (\[1] pp. 10–18, 74–76,
+//! `official`).
+//!
+//! | 68000 address | Decode and effect | Evidence |
+//! |---|---|---|
+//! | `$000000–$3FFFFF`, ADEN=0 | Normal MD cartridge-side address decode. The 32X hardware ID and adapter control are accessible before enabling. | \[1] pp. 15, 21, 75 `official` |
+//! | `$000000–$0000FF`, ADEN=1 | 32X vector ROM overlays the low page in both RV states. Exception vectors dispatch through six-byte cartridge jump slots in the cartridge jump table beginning at $880200. The page is not only vectors: \[5] item 8 has software call a bank-set routine at $C0 inside it. The level-4 vector at $70–$73 is writable. | \[1] pp. 15–16, 75 and \[5] item 8 `official`; \[10] bus-external.cpp:1–8,33–41, \[9] api.rs:306–345 and \[12] IF.sv:188 `consensus` for the writable vector |
+//! | `$000100–$3FFFFF`, ADEN=1 | With RV=1 the cartridge is visible at its native offsets. With RV=0 the 32X cartridge does not respond here. In the combo, preserve independently decoded CD resources. | \[1] pp. 15–16 `official`; exact composed decode U-0058 `unknown` |
+//! | `$840000–$85FFFF` / `$860000–$87FFFF` | Enabled adapter only. Normal and overwrite windows onto the same 128 KiB CPU draw page. FM must be zero. | \[1] pp. 15–16, 41–45 `official` |
+//! | `$880000–$8FFFFF` | ADEN=1, RV=0. Cartridge bytes $000000–$07FFFF at offset from $880000. | \[1] pp. 15–16, 75 `official` |
+//! | `$900000–$9FFFFF` | ADEN=1, RV=0. Cartridge address is $100000 × BK plus the offset from $900000. The four BK values expose four successive 1 MiB banks. | \[1] pp. 22, 75 `official` |
+//! | `$A130EC–$A130EF` | Adapter ID, bytes `MARS` ($4D415253), independent of ADEN. This is distinct from the padded cartridge header ID `SEGA 32X` at $100–$10F and the module name in the user header. \[7] #28 assigns the application a jurisdiction/region enable code at $1F0. | \[1] p. 15 and [\[7] #28](https://drive.google.com/file/d/1ynsCctMCU-IT8fy9ugPEL4E_QTyKzTzQ/view) `official` |
+//! | `$A130F1–$A130FF` odd | Cartridge's own mapper (if implemented by that board). Sega directs software to set RV=1 for these accesses. This is separate from BK. FRAM requires RV=1, while Sega gives no such requirement for SRAM. | \[1] p. 16, \[5] items 7–8 `official` |
+//! | `$A15100–$A1517F` | System register aperture, fields below. \[1] draws the whole aperture before ADEN, but does not establish which offsets besides adapter control respond on each interface revision before enabling. | \[1] pp. 15, 21–27 `official`; pre-enable holes U-0201 `unknown` |
+//! | `$A15180–$A1518B` / `$A15200–$A153FF` | VDP registers / 256-word CRAM, enabled adapter and FM=0. Intervening offsets and $A1518C onward have no documented VDP fields. | \[1] pp. 15–16, 36–41 `official` |
+//! | Z80 bank window onto the above | The Z80 may read the 32X registers through its 68000 bank window (\[1] Table 4.1 marks them Z80-accessible). On retail-class boards (target 2.0B and later) a Z80 **write** to `$840000–$9FFFFF` or `$A15100–$A153FF` locks up the 68000. Separately, after a Z80 PSG access the MD bank output can briefly present the current bank value to the 68000 side; with the bank inside `$000000–$3FFFFF` or `$840000–$9FFFFF` the adapter can treat it as a real access, return its data to the 68000 and corrupt 32X registers. Model these as hazards, not as ordinary cycles. The exact lock-up mechanism and phantom-access window are U-0206. | \[1] pp. 73, 76; \[5] items 15 and 22 `official`; mechanism `unknown` |
+//!
+//! | SH-2 cached / cache-through address | Board resource, both SH-2s | Evidence |
+//! |---|---|---|
+//! | `$00000000 / $20000000` base | Per-CPU boot ROM, distinct master/slave backing. Top of ROM decode and unused mirrors are U-0201. | \[1] pp. 17–18, 62, 81 `official` |
+//! | `$00004000–$000040FF / $20004000–$200040FF` | System registers. Use cache-through for polling and side effects. | \[1] pp. 17–18, 28–34 `official` |
+//! | `$00004100–$0000410B / $20004100–$2000410B` | VDP registers, FM=1, cache-through for current status. | \[1] pp. 17–18, 36–41 `official` |
+//! | `$00004200–$000043FF / $20004200–$200043FF` | CRAM, FM=1, word-only. | \[1] pp. 17–18, 41, 44 `official` |
+//! | `$02000000–$023FFFFF / $22000000–$223FFFFF` | 4 MiB cartridge aperture, offset from base, independent of MD BK. External ROM access waits while RV=1. A cache hit is internal to the SH-2. \[2] lists this as an SH-2 read aperture. | \[1] pp. 17–18, 61–63 and \[2] §4.4 `official` |
+//! | `$04000000–$0401FFFF / $24000000–$2401FFFF` | Normal draw-page framebuffer, FM=1. | \[1] pp. 17–18, 41–43 `official` |
+//! | `$04020000–$0403FFFF / $24020000–$2403FFFF` | Overwrite alias of the same draw page, FM=1. Use cache-through for framebuffer I/O. | \[1] pp. 17–18, 41–45 `official` |
+//! | `$06000000–$0603FFFF / $26000000–$2603FFFF` | 256 KiB shared SDRAM, no 68000 mapping. A cache-through alias addresses the same RAM; inter-CPU mailboxes must account for independent caches. | \[1] pp. 10–12, 17–18, 61–63 `official` |
+//! | Other address partitions | Hand off purge, cache arrays and on-chip registers to the SH-2 spec. Undocumented external mirrors and driven values in holes are U-0201; reserved SH-2 partitions are U-0035. | \[1] p. 63 `official`; reserved decode `unknown` |
+//!
+//! **Cold cartridge start.** Power-on starts in the host map. Cartridge startup
+//! detects the adapter, starts the hardware initialization with ADEN=1 and
+//! RES=0, waits for reset, and releases the SH-2s with RES=1. The sample startup
+//! waits about 10 ms between those writes. The mapping changes when ADEN changes,
+//! so the ROM remap must be accounted for before executing from the new map.
+//! Sega's startup performs the security exchange. The master initializes bus and
+//! SDRAM state, validates the cartridge startup, uses the cartridge user header
+//! to copy aligned initial data to SDRAM and obtains entry points and vector
+//! bases. The master publishes `M_OK` at COMM byte offset 0, the slave `S_OK`
+//! at offset 4. The MD startup clears the ready mailboxes to let application
+//! execution proceed. Exact security acceptance, including module-name effects,
+//! is U-0052.
+//! (\[1] pp. 15, 21, 81–84 and \[7] #29, `official`.)
+//!
+//! **RV and the live cartridge bus.** RV=1 unmaps both high MD windows and
+//! lets the MD VDP DMA source the native cartridge aperture while a new SH-2
+//! external ROM access waits. Code that raises RV must remain executable
+//! outside the high cartridge windows, including prefetched instruction
+//! boundaries and interrupt paths. Sega requires masking all 68000 interrupts
+//! until RV returns to 0; the vector page remains selected and its handlers
+//! normally point into the now-unavailable ROM window. This is a software
+//! restriction, so RV does not itself clear the 68000's pending IRQ state.
+//! \[7] #12 identifies three native-window exceptions in RV mode,
+//! $1070–$1073, $2070–$2073 and $3070–$3073. Console observations point
+//! to an absent cartridge response for CPU reads there, while MD VDP DMA
+//! across $1070 has passed a same-data check on hardware. Keep the CPU
+//! and DMA source transactions distinct.
+//! (\[1] pp. 15–16, 18, 23, 74–75; \[7] #9 and #12, `official`;
+//! [jgenesis #556](https://github.com/jsgroth/jgenesis/issues/556)
+//! `hw-measured` for the reported CPU/DMA results; exact driven data
+//! U-0201 `unknown`.)
+//!
+//! PicoDrive keeps the native and high ROM windows mapped across RV writes (P `memory.c:448–456,2354–2379`, `single-source`); the divergence report records why we do not adopt it.
+//! The emulator-only SsfWide8 board
+//! has a separate native SRAM select with RV clear.
+//!
+//! #### System registers
+//!
+//! MD offsets are relative to $A15100, SH-2 offsets relative to $20004000.
+//! B/W indicates byte or word access. W indicates a documented word access.
+//! Fields absent from the table are reserved. A documented write-only field
+//! does not guarantee a read value. Use one side effect per completed word
+//! transaction. Responses to unsupported register widths and holes remain
+//! U-0201. (\[1] pp. 19–34 and \[3] §1, `official` for
+//! the registers and access widths.)
+//!
+//! **SH-2 longword accesses.** Both SH-2s connect to the interface ASIC on
+//! D0–D15. System registers, VDP registers and CRAM are in physical area 0.
+//! The cache-through alias selects the same pins. BCR1 selects interface and
+//! wait features. BCR2 programs ordinary widths for areas 1–3. The mode pins
+//! select area 0 width. An aligned 32-bit CPU or DMAC access on this 16-bit
+//! port addresses the high word at A, then the low word at A+2. Each strobe
+//! uses the access time and side effects of its own register. For two system
+//! registers this gives two three-SH-clock accesses before contention. A peer
+//! can observe the first word before the second strobe. The existing collision
+//! probe governs an MD access coincident with either strobe. The exact electrical
+//! response of an undocumented half remains U-0201.
+//! (`official`, derived from [Sega Service Manual 012, pp. 7–8, SHII interface D0–D15](https://segaretro.org/images/b/bd/Genesis32XUSManual.pdf#page=7),
+//! [Hitachi SH7604 §§7.2.2, 7.3.1 fig. 7.3 and fig. 9.16](https://antime.kapsi.fi/sega/files/sh7604.pdf),
+//! \[1] fig. 3.2 and [SH-side access times, \[1] p. 78](https://sega.manymanuals.com/internal-hard-drives/32x/manual-49907/78).)
+//!
+//! | MD | SH-2 | Register, access and defined fields | Evidence |
+//! |---|---|---|---|
+//! | $00 | — | Adapter control B/W. Bit 15 FM selects CPU-side VDP ownership (0 MD, 1 SH-2). Bit 7 REN read-only reset-enable status. Bit 1 RES (0 holds SH-2 reset, 1 releases), bit 0 ADEN (0 host decode, 1 32X mapping). FM resets to 0. | \[1] p. 21 `official` |
+//! | — | $00 | IRQ mask B/W. Shared FM at 15 R/W; ADEN at 9 read-only; CART at 8 read-only (0 inserted, 1 absent); shared HEN at 7 R/W (blank-period HINT permission). Bits 3 V, 2 H, 1 CMD, 0 PWM, R/W per CPU, 1 enables. Reset HEN and masks zero. | \[1] p. 28 `official` |
+//! | $02 | — | CMD request B/W, bit 1 INTS (slave), bit 0 INTM (master). Write 1 to issue. Each bit reads back that CPU's pending CMD request and returns to 0 when that SH-2 writes its CMD clear ($401A); MD software polls this to see the acknowledge. A write of 0 to a pending bit withdraws the request in every inspected implementation; \[1] labels 0 "no operation", which reads as the value's meaning, not a no-effect write. Clear races below. | \[1]/\[2] p. 22 (auto-clear, garbled translation) `official`; \[10] io-external.cpp:21–25,194–199, \[9] registers.rs:368–385, \[11] memory.c:427–434 and \[12] IF.sv:305–308,519–520 `consensus` for readback, auto-clear and write-0; exact edge U-0202 |
+//! | — | $02 | Standby changer, word write-only, system/boot use. Application writes prohibited. Exact latch/reset side effects U-0201. | \[1] p. 32 `official` |
+//! | $04 | — | Bank set B/W, bits 1:0 BK, resets to 0. | \[1] p. 22 `official` |
+//! | — | $04 | Shared H Count B/W, bits 7:0, interval in lines minus 1, reset 0. | \[1] pp. 29, 31, 62 `official` |
+//! | $06 | $06 | DREQ control B/W. MD bit 7 FULL read-only (DREQ FIFO write block occupied). SH-2 bits 15 FULL and 14 EMPTY read-only: Sega labels these "Frame Buffer, Write Cache Full/Empty" in both \[1] and \[2], while A, J and \[12] return DREQ FIFO status there and P returns a constant EMPTY=1, FULL=0. Which signal drives them is U-0200; do not treat either reading as `official`. Bit 2 68S starts/stops MD FIFO feeding, bit 0 RV selects native ROM. SH-2 sees 68S/RV read-only. Bit 1 diagram shows 0 but the MD labels it writable. Physical function U-0201. | \[1] pp. 23, 32, \[2] pp. 21, 30, \[3] §2 `official` for layout and MD FULL; SH-2 bit meaning `unknown` |
+//! | $08,$0A | $08,$0A | DREQ source W, 24-bit metadata (high register bits 7:0, low register bits 15:1, bit 0 zero). MD R/W, SH-2 read-only. CPU-write DREQ does not fetch from this address. | \[1] pp. 23, 32 and \[2] pp. 21, 30 (\[2] marks the SH-2 side "Read Only", superseding \[1]'s "R/W") `official`; A, J agree; masks U-0201 `unknown` |
+//! | $0C,$0E | $0C,$0E | DREQ destination W, same layout per manual, bit 0 shown zero. Optional metadata for receiver; the SH-2 DMAC selects the actual destination. MD R/W, SH-2 read-only. See divergence for the low bit. | \[1] pp. 24, 32 and \[2] pp. 22, 30 `official`; U-0201 `unknown` |
+//! | $10 | $10 | DREQ length W, MD R/W and SH-2 R. 16-bit count in words; writing forces bits 1:0 clear. Initial programmed zero encodes 65,536 words. During transfer, read returns the live count. The count decrements per **accepted MD FIFO write** (producer side), so it reaches zero and clears 68S even when no SH-2 consumes. | \[1] pp. 24, 33 and \[3] §2 `official` for the register; producer-side decrement \[10] io-external.cpp:252–258, \[12] IF.sv:340–343 and \[11] memory.c:382–395 (comment: "tested" with SH-2s/DMAC inactive) `consensus`; J decrements on SH-2 pop. Exact edge U-0203 |
+//! | $12 | $12 | DREQ FIFO W. MD write-only enqueues a word, SH-2 read-only consumes a word. | \[1] pp. 24, 33, \[3] §2 `official` |
+//! | — | $14,$16,$18,$1A,$1C | IRQ clear W, write-only. In order VRES, V, H, CMD, PWM. Write data is immaterial. Each address clears the addressed CPU's source. | \[1] pp. 29–31, 62, 87 `official` |
+//! | $1A | — | SEGA TV B/W, bit 0 CM, 0 ROM (initial), 1 DRAM refresh signalling to cartridge. Sega reserves it for its TV application. \[1]'s SH-2 inventory lists it but provides no SH-2 data address; $401A is CMD clear. | \[1] pp. 19, 25, 29, 32–34 `official`; U-0201 `unknown` |
+//! | $20–$2E | $20–$2E | COMM B/W. Eight shared 16-bit R/W words, one per even offset, with independently addressed byte lanes. | \[1] pp. 25, 33, \[3] §1 `official` |
+//! | $30,$32,$34,$36,$38 | $30,$32,$34,$36,$38 | PWM registers below. | \[1] pp. 26–27, 34; \[5] item 19 `official` |
+//!
+//! **COMM collisions.** \[3] describes opposite-side simultaneous reads as
+//! legal. Same-byte simultaneous writes have a timing-dependent winner.
+//! Opposite bytes in the same word can be written independently. During
+//! read/write overlap on the same byte, the write commits and a read may sample
+//! a mixture of old and new bits. Cross-side system register reads can likewise
+//! be unreliable during a write. One writer per byte and a separate publication
+//! flag avoid reliance on word atomicity. For other system registers that both
+//! sides can see, \[3] recommends reading twice until two reads agree. \[3] reports that early target boards supported concurrent access that later boards could mishandle. The two SH-2s share a bus, so their external transactions are ordered by its grants. \[5] item 11 lists
+//! the interface ASICs: 315-5780 (target 2.0, "bug in PWM, chip must be
+//! exchanged"), 315-5818 ("speed is slow", occasional SH-2/68000
+//! communication errors) and 315-5818A ("speed is fast"); retail units mix
+//! 5818 and 5818A.
+//! (\[3] §1, \[5] item 11, \[1] p. 62, `official`; physical skew and same-edge
+//! priority U-0120,
+//! U-0124 `unknown`.)
+//!
+//! #### Interrupt encoder and reset
+//!
+//! The ASIC feeds each SH-2 its own encoded external interrupt level. Use the
+//! highest asserted level on that CPU. The SH-2 handles eligibility against SR.I
+//! and autovector selection. There is no reciprocal SH-2-to-MD CMD line. The four local enables gate request generation
+//! independently; H Count and HEN are shared. The vector numbers below assume
+//! SH-2 autovector mode. See U-0031
+//! for external vector mode and U-0032
+//! for Sega's warning about vector mixups and repeated acknowledgements. \[1]
+//! recommends leaving at least two SH-2 clocks after clearing an external
+//! interrupt before RTE. (\[1] pp. 28–31, 62, 69–71, 87 and \[7] #27,
+//! `official`; exact mixup mechanism `unknown`.)
+//!
+//! | Source | Level / vector (decimal) | Request and acknowledge | Evidence |
+//! |---|---|---|---|
+//! | VRES | 14 / 71 | MD reset button drives a request to both SH-2s. No ASIC enable bit. Each clears its own at $4014. | \[1] pp. 29, 71, 87 `official` |
+//! | V | 12 / 70 | VBlank edge to both, local V enable. Clear at $4016. Masking/expiry details below. | \[1] pp. 28–31, 71 `official` |
+//! | H | 10 / 69 | Eligible HBlank with counter terminal count, local H enable. Clear at $4018. Subsequent H occurrences within VBlank require HEN. | \[1] pp. 28–31, 71 `official` |
+//! | CMD | 8 / 68 | 68000 request independently for either SH-2. A masked CMD is hidden but retains its pending request; enabling exposes it again. Clear at $401A on that CPU. | \[1] pp. 22, 29–31, 71 `official` |
+//! | PWM | 6 / 67 | PWM timer interval elapsed, both SH-2s with local enables. Clear at $401C. | \[1] pp. 28–31, 34, 71 `official` |
+//!
+//! For H Count, reload the running counter after a qualifying HBlank ends
+//! when a write is pending. At each qualifying HBlank start, a zero counter
+//! requests HINT and reloads the interval for the next count, otherwise
+//! decrement. H Count=0 requests every qualifying line. With HEN=0 the
+//! counter survives VBlank without ticking or taking a delayed write in that
+//! interval. Thus writing 2 during eligible line 5 HBlank produces the next
+//! request at line 8. The "pending write reloads at HBlank end" rule is this
+//! spec's reading of \[1]'s two examples, not a printed rule. Implementations
+//! agree on those examples but not on a write that lands mid-count: A
+//! restarts its running count at the write (io-internal.cpp:199–205), \[12]
+//! compares a free-running line count against the live register (IF.sv:636–642)
+//! and J defers the write. The console report places the last HINT of a frame
+//! shortly before VINT, with VINT observed at MD HV $E0E8–$E0F1 by a handler
+//! probe. Whether the HBlank that precedes active line 0 is eligible, and so
+//! whether interval zero with HEN=0 yields 224 or 225 requests per 224-line
+//! frame, is not established. The precise timing
+//! comes from the edges, so perform masks and clears per CPU at their actual
+//! bus effect times. (\[1] p. 31 for the reload examples, `official`;
+//! [jgenesis #686](https://github.com/jsgroth/jgenesis/issues/686) for the
+//! last-HINT-before-VINT order and the VINT HV values, `hw-measured`; mid-count
+//! writes, per-frame count and simultaneous edges
+//! U-0202 `unknown`.)
+//!
+//! **Hot reset.** Distinguish the MD reset button, the RES control line and
+//! power cycling. A normal MD button reset with ADEN/RES still set restarts
+//! the MD at its reset path and raises VRES on the SH-2s. Application handlers
+//! can restart from RAM, clear VRES, and coordinate with the MD. Sega's
+//! recognition sample checks ADEN and RES to decide whether to repeat setup
+//! or take the hot path. It does not require clearing all 32X memory on a
+//! button reset. Keep SH-2 cartridge access out of the 128 MD CPU clock
+//! window after VRES (about 16.7 µs NTSC or 16.8 µs PAL by \[1] clocks, roughly
+//! 16 µs in Attachment 3). Sega reports undefined cartridge data there and
+//! recommends synchronizing with the MD before resuming. For RV=1 cartridge
+//! software, \[5] Attachment 1 describes an RV-aware VRES handler and a board
+//! revision that routes the master's watchdog output to system reset. Early
+//! development boards lack that correction. CD-based games are exempt from
+//! that RV=1 VRES software workaround under \[7] #33. Full reset-domain and
+//! retention mapping is U-0205 and
+//! U-0044.
+//! (\[1] pp. 21, 29, 83–87, \[5] item 6 and \[6], \[7] #29 and #33,
+//! [Hardware Manual Attachment 3 p. 1](https://drive.google.com/file/d/15wMIdEWFCpZTG4u7sNWNzL8lR687qZOx/view),
+//! `official`; exact per-board retention `unknown`.)
+
 use top_bus::{CycleReq, HackId, Size};
 use top_state::pod_struct;
 

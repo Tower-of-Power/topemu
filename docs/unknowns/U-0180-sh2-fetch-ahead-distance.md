@@ -23,17 +23,17 @@ ADR-0004 requires the core to keep a fetch queue of address, word, and whether t
 
 ## Partial resolution (2026-11-30, SH2-C4)
 
-Settled in [sh7604.md, Fetch past a redirect](../specs/32x/sh7604.md#fetch-past-a-redirect). For the BRA family nothing is fetched past the longword holding the slot (`consensus`). For taken BT/BF and BT/S/BF/S A+4 is fetched and discarded (`official`). Still open:
+Settled in [SH7604, Fetch past a redirect](../../crates/top-sh7604/src/pipeline.rs). For the BRA family nothing is fetched past the longword holding the slot (`consensus`). For taken BT/BF and BT/S/BF/S A+4 is fetched and discarded (`official`). Still open:
 
 - RTE: no overrun (fig. 7.92, srg320) against one IF of A+4 (Mednafen). The default is no overrun.
 - Fetch-ahead under a stretched slot and at a half-longword entry, the original question.
 
 ## How it could be settled
 
-Redirect part, including RTE: the fetch-overrun ROM in [sh7604.md § Test plan](../specs/32x/sh7604.md#test-plan). Purge the cache, put the branch at 16k+12 or 16k+10, then read the address array for line 16k+16. This is self-measuring and needs no analyser.
+Redirect part, including RTE: the fetch-overrun ROM in [SH7604, Test plan](../../crates/top-sh7604/src/lib.rs). Purge the cache, put the branch at 16k+12 or 16k+10, then read the address array for line 16k+16. This is self-measuring and needs no analyser.
 
 Stalled-slot part: self-measuring dual-SH-2 ROM: from the peer, overwrite a future synthetic opcode at swept offsets and phases while the measured CPU is inside a stretched slot and at a half-longword entry. Record the first stale opcode executed and the external read addresses. A logic analyser on the instruction bus distinguishes a queued word from a new fetch.
 
 ## Current implementation choice
 
-No code on `main` yet. The lockstep defaults are in sh7604.md: the stage reference and the fold both follow the redirect table, RTE with no overrun. No hack is registered for this behaviour.
+No code on `main` yet. The lockstep defaults are in the SH7604 pipeline header: the stage reference and the fold both follow the redirect table, RTE with no overrun. No hack is registered for this behaviour.
