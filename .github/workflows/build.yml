@@ -2,9 +2,16 @@
 name: Build desktop app
 
 # Reusable build of the desktop app (top-app only; no libretro cores) for
-# every published platform. The pre-release and release workflows call it.
+# every published platform. The pre-release and release workflows call it;
+# run it by hand to test the builds without publishing anything.
 on:
   workflow_call:
+    inputs:
+      version:
+        description: Version shown in the app and in archive names. Empty keeps Cargo.toml.
+        type: string
+        default: ""
+  workflow_dispatch:
     inputs:
       version:
         description: Version shown in the app and in archive names. Empty keeps Cargo.toml.
