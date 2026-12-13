@@ -757,6 +757,7 @@ impl Shell {
         crate::debugger::Keys {
             run: self.hotkeys.binding(Hotkey::Continue),
             step: self.hotkeys.binding(Hotkey::StepInstruction),
+            ..Default::default()
         }
     }
 

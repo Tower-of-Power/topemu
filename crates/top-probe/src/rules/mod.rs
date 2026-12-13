@@ -514,6 +514,10 @@ impl<O: Rewind> Rewind for RuleObserver<'_, O> {
 impl<O: Observer<Reason = Matches>> Observer for RuleObserver<'_, O> {
     type Reason = Matches;
     const ENABLED: bool = true;
+    const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
+    fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
+        self.base.md_stack(master, event, bank);
+    }
     const BUS_PROBES: bool = O::BUS_PROBES;
     const WRITES_ONLY: bool = O::WRITES_ONLY;
     const MD_EVENTS: bool = true;

@@ -549,7 +549,7 @@ fn native_script() {
         native(),
         native(),
         "main",
-        "52e60fcd985c419cdfceca17f0c12afed8607fff446dd57b6117849493ae996e",
+        "42acfaeaae7ad7ab9ac597d25599717f9405751d9c698f7284a41b75504c52c8",
     );
 }
 
@@ -621,7 +621,7 @@ fn changes_since_the_last_stop_are_marked() {
     }
     golden(
         &state,
-        "577f4bf06893584027bb5af9ec10ca1f555d67e5e6ce134ed8c4e405b5fb482a",
+        "d7812a0344e131249861578381a7ecdb41804aa3098ef23c06f80a9e7b9c900a",
     );
     // A row of the listing is a breakpoint toggle. After the BRA.S the
     // listing starts at main again, and its second row is the ADDQ.
@@ -698,7 +698,7 @@ fn a_cpu_that_did_not_stop_shows_the_instruction_its_next_step_retires() {
     check_panels(&state, &oracle, &sound, &Registers::new());
     golden(
         &state,
-        "ab0d8f60d256c4938c5917b096fd8a07e9481adf77b46f30666d9090ee043a24",
+        "999802c8640d30adf28861690a5c3fdcbb8748c46f9754956d11aef62374365a",
     );
     // One Z80 step from the keyboard, on the CPU the stop selected. What
     // the 68000 held when the machine left that stop is what its panel
@@ -1221,4 +1221,77 @@ fn md_watchpoint_from_the_keyboard_reports_writer_and_effect() {
                 && s.contains("$FF0000 = $02")
                 && s.contains("PC $104")))
     );
+}
+
+#[test]
+fn navigation_shortcuts_history_link_and_captured_listing() {
+    let mut rom = fixture::header();
+    // BSR $106 / BRA.S $100 / NOP / RTS
+    fixture::emit(&mut rom, &[0x6104, 0x60fc, 0x4e71, 0x4e75]);
+    let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    session
+        .step(StepUnit::RunTo {
+            master: M68K,
+            pc: 0x100,
+        })
+        .unwrap();
+    let mut script = UiScript::default();
+    run_to_stop(&mut script, &mut session);
+    let controls = script.frame(&mut session, []);
+    for (name, shortcut) in [
+        ("Step over", "F11"),
+        ("Step out", "Shift+F11"),
+        ("Run to cursor", "Ctrl+F10"),
+    ] {
+        assert_eq!(
+            controls.node(Role::Button, name).1.keyboard_shortcut(),
+            Some(shortcut)
+        );
+    }
+    script.key(&mut session, Key::F11);
+    assert_eq!(
+        script.commands.last(),
+        Some(&Command::Step(StepUnit::Over { master: M68K }))
+    );
+    run_to_stop(&mut script, &mut session);
+    assert_eq!(session.location(M68K).unwrap().pc, 0x102);
+    let state = script.frame(&mut session, []);
+    let jump = state.action(Role::Link, "Call  $000106  SP $FFFFEC", Action::Click);
+    script.frame(&mut session, [jump]);
+    let view = script.workspace.view_request().capture(&session);
+    assert_eq!(view.call_history(M68K), session.call_history(M68K));
+    assert_eq!(view.listing(M68K, 0x106, 1).unwrap()[0].pc, 0x106);
+    assert_eq!(view.location(M68K).unwrap().pc, 0x102);
+    for (key, modifiers, unit, expected) in [
+        (
+            Key::F10,
+            top_ui::host_modifiers(Modifiers::CTRL, cfg!(target_os = "macos")),
+            StepUnit::RunTo {
+                master: M68K,
+                pc: 0x106,
+            },
+            0x106,
+        ),
+        (
+            Key::F11,
+            Modifiers::SHIFT,
+            StepUnit::Out { master: M68K },
+            0x102,
+        ),
+    ] {
+        script.frame(
+            &mut session,
+            [true, false].map(|pressed| UiEvent::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            }),
+        );
+        assert_eq!(script.commands.last(), Some(&Command::Step(unit)));
+        run_to_stop(&mut script, &mut session);
+        assert_eq!(session.location(M68K).unwrap().pc, expected);
+        assert!(session.rules().is_empty());
+    }
 }

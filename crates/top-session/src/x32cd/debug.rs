@@ -152,7 +152,7 @@ impl Probe for NativeSession<S32xCd> {
                 master(source)?;
             }
             StepUnit::Field => (),
-            StepUnit::Line => return Err(DebugError::Unsupported),
+            _ => return Err(DebugError::Unsupported),
         }
         Ok(self.staging.debugger.as_mut().unwrap().step(unit))
     }
