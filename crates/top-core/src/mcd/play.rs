@@ -2011,17 +2011,15 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> Bus for SubPlayBus<'_, PA
                         return Access::Posted;
                     }
                 }
-                match self
+                let Ok(word) = self
                     .periph
                     .pcm
                     .access(req, base_end, false, 0, self.periph.wave)
-                {
-                    Ok(w) => w,
-                    Err(why) => {
-                        self.error = Some((cd(base_end), why.into()));
-                        return Access::Posted;
-                    }
-                }
+                else {
+                    self.error = Some((cd(base_end), Unknown::PcmWave.into()));
+                    return Access::Posted;
+                };
+                word
             }
             0xf8004..=0xf800b => {
                 let level_before = self.periph.gate.level();

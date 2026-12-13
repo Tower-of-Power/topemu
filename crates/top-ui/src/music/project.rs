@@ -14,10 +14,20 @@ use top_music::{
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(15);
 
 pub(super) fn blank(rows: usize) -> Song {
-    blank_for(rows, System::Md, RenderProfile::Ntsc)
+    blank_for(
+        rows,
+        System::Md,
+        RenderProfile::Ntsc,
+        top_music::Expansion::None,
+    )
 }
 
-pub(super) fn blank_for(rows: usize, target: System, render_profile: RenderProfile) -> Song {
+pub(super) fn blank_for(
+    rows: usize,
+    target: System,
+    render_profile: RenderProfile,
+    expansion: top_music::Expansion,
+) -> Song {
     let operator = Operator {
         detune: 0,
         multiplier: 1,
@@ -31,12 +41,16 @@ pub(super) fn blank_for(rows: usize, target: System, render_profile: RenderProfi
         release: 8,
         ssg_eg: 0,
     };
-    let channels = target.channel_names().len();
+    let channels = top_music::Layout { target, expansion }
+        .channel_names()
+        .len();
     let mut song = Song {
         version: SCHEMA,
         engine: ENGINE,
         render_profile,
         target,
+        expansion,
+        pwm_rate: None,
         instruments: [
             (
                 Id(0),

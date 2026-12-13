@@ -86,7 +86,7 @@
 //!    `README-CD32X.md:144–146`).
 //! 6. **Divergence from Tower's MD transport.** Tower's existing transport
 //!    has an additional command replace the pending one (PRO reference
-//!    design K9, **official**, `docs/specs/md/cartridge.md`); the fork keeps
+//!    design K9, **official**, `crates/top-cart/src/lib.rs`); the fork keeps
 //!    the first pending command, reads zero data and permits write-through
 //!    (note 1). Tower's FIFO has different empty/status bits and an
 //!    emulated-time timer; those ports alone provide neither this player

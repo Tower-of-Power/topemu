@@ -2629,6 +2629,17 @@ impl System<Md> {
     /// Mega CD hardware and performs no decoding or I/O. Call before running or
     /// before loading a PCM savestate into a fresh matching machine.
     ///
+    /// Consumes the resident `CdToc` without copying sector storage; checks
+    /// the canonical MD+ pack fingerprint against the explicit board and
+    /// extents against resident audio. No codec or file object enters the
+    /// core. A matching attachment must be installed before loading a PCM
+    /// savestate; a command-only P2 state may still be inspected without it.
+    /// PCM playback deadlines (end/loop/fade) are device deadlines in
+    /// emulated reference ticks, independent of the host mix grid; the
+    /// source is projected onto the mixer as expansion PCM under the
+    /// HACK-0020 gain/hold policy, with no native FM/PSG timing change
+    /// (`crates/top-cart/src/megasd.rs`, behaviour note 10).
+    ///
     /// # Errors
     /// Refuses a pack fingerprint mismatch, missing canonical identity, invalid
     /// extents, data tracks, or metadata that differs from the explicit profile.
@@ -2692,7 +2703,7 @@ impl System<Md> {
     }
 
     /// Exchange bytes with the Mega Net modem UART at a field boundary
-    /// (docs/specs/md/meganet.md). Queues as much of `rx` as fits, drives
+    /// (`crates/top-cart/src/meganet.rs`). Queues as much of `rx` as fits, drives
     /// the carrier-detect line and moves what the guest transmitted to `tx`.
     /// Returns how many `rx` bytes were taken, or `None` when the cartridge
     /// has no Mega Net UART. The host owns the timing of every call, so the

@@ -7,7 +7,7 @@
 //! MD 68000, **Sub** the CD 68000; master and slave are the two SH-2s.
 //! Mode 2 means CD boot, Mode 1 means cartridge boot with CD attached;
 //! these names are independent of CD sector format. The MD bus spec
-//! (`docs/specs/md/bus.md`) owns base decoding, arbitration and residue;
+//! (`crates/top-core/src/md/board.rs`) owns base decoding, arbitration and residue;
 //! the 32X system (`crates/top-core/src/x32/mod.rs`) owns the adapter, SH
 //! apertures, DREQ and interrupts; the CD gate array, CD boot and Mode 1
 //! specs (`docs/specs/mcd/gate-array.md`, `cd-boot.md`,

@@ -72,7 +72,18 @@ def check_sequence(cpu, sequence, totals):
 
 def check_base_timing(forms, sequences):
     # Table B is an independent set of printed totals for base instructions.
-    table = (SPECS / "z80.md").read_text().split("### 9.4 Table B", 1)[1]
+    # It lives in the Z80 crate header (crates/top-z80/src/lib.rs, section
+    # 9.4); strip the //! doc-comment prefixes before parsing.
+    source = Path(__file__).resolve().parents[1] / "crates/top-z80/src/lib.rs"
+    lines = []
+    for line in source.read_text().splitlines():
+        if line.startswith("//! "):
+            lines.append(line[4:])
+        elif line == "//!":
+            lines.append("")
+        else:
+            lines.append(line)
+    table = "\n".join(lines).split("### 9.4 Table B", 1)[1]
     rows = re.findall(r"^\| \*\*[0-9A-F]\*\* \| (.*) \|$", table, re.M)[:16]
     require(len(rows) == 16, "missing Table B rows")
     for high, row in enumerate(rows):

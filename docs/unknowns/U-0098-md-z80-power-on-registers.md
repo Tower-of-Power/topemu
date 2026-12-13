@@ -15,7 +15,7 @@ Mega Drive software does not observe a bare power-on Z80: the 68000 holds it in 
 
 ## What the references say
 
-- **docs/specs/md/z80.md §1.2, claim A-02, §20 D-11** — Sean Young §2.4, reporting Matt's hardware research: `AF` and `SP` power up as `$FFFF`, and every other register is undefined (chip and power-off time). Confidence: `hw-measured` for `AF`/`SP`. The rest is `unknown`.
+- **crates/top-z80/src/state.rs §1.2, claim A-02, §20 D-11** — Sean Young §2.4, reporting Matt's hardware research: `AF` and `SP` power up as `$FFFF`, and every other register is undefined (chip and power-off time). Confidence: `hw-measured` for `AF`/`SP`. The rest is `unknown`.
 - **Same section** — ares `Z80::power()` (`1875ec6:ares/component/processor/z80/z80.cpp:20-41`) sets `AF` and `SP` to `$FFFF` and the other registers to 0. jgenesis fills every byte register with `$FF`. Genesis Plus GX (MAME lineage) leaves most registers untouched at reset and zeros the context at init. Confidence: those are core choices, not measurements.
 
 ## How it could be settled
@@ -26,4 +26,4 @@ No cartridge ROM can see the Z80's registers at the moment power becomes valid, 
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/z80.md` §1.2): `AF=$FFFF`, `SP=$FFFF`, all other registers `$0000`. An implementation may instead fill the others with `$FF` bytes if it does so consistently and documents the choice. The reset-pin state, not this fill, is what Mega Drive software observes.
+Spec interim (`crates/top-z80/src/lib.rs` §1.2): `AF=$FFFF`, `SP=$FFFF`, all other registers `$0000`. An implementation may instead fill the others with `$FF` bytes if it does so consistently and documents the choice. The reset-pin state, not this fill, is what Mega Drive software observes.

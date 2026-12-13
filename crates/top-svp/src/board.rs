@@ -168,6 +168,12 @@ impl Svp<'_> {
         }
     }
 
+    /// Programmable-port memory-mode selection (crate header, EXT table):
+    /// baseline split pins — ST5 (bit 5) enables PM0/PM1, ST6 (bit 6)
+    /// PM2/PM3(XST), PM4 always, PM5 writes with UP0 — unless
+    /// `Config::either_pm_pin` (A/P/M either-pin model). PM1 reads remain
+    /// PM reads with both pins clear (`hw-measured` both-clear cases;
+    /// non-PM write function open, U-0192).
     fn memory_port(&self, port: usize, write: bool) -> bool {
         let pins = self.s.st & 0x60;
         let enabled = |pin| {
@@ -254,6 +260,19 @@ impl Svp<'_> {
         Ok(())
     }
 
+    /// PMC reads toggle the address/mode phase: an address-phase read
+    /// returns the address latch then enters mode phase; the next read
+    /// returns the mode-phase permutation of the same low address
+    /// (`Config::pmc_readback`: rotate-left-4 per J matches T's
+    /// "apparently a 4-bit rotation"; A/P/M duplicate-middle-nibble gives
+    /// `$1234→$2343`; F swaps nibbles per byte `$2143`) and restores
+    /// address phase. A blind AL read terminates the pair. After a
+    /// completed pair A/M arm descriptor programming consumed on the next
+    /// PM access even without a blind operand, P consumes it without
+    /// programming then, F uses blind strobes — incomplete/repeated pairs
+    /// and ordinary AL reads are open (U-0192). T's single-half
+    /// reprogramming (write address, blind-read PMC, then assign the other
+    /// half) is implemented by no model (`single-source` lead).
     fn pmc_read(&mut self) -> u16 {
         match self.s.pmc.phase {
             PmcPhase::Mode => {
@@ -274,6 +293,33 @@ impl Svp<'_> {
         }
     }
 
+    /// Programmable-memory access (crate header, notes 4 and the external
+    /// decode table). Programming: starts in address phase; write the low
+    /// 16 bits of the word address to PMC, then the mode word; a blind PM
+    /// read/write (`LD -,PMx` / `LD PMx,-`) arms that direction's
+    /// descriptor with those values (a blind write does not store the
+    /// constant externally); an ordinary PM access uses its descriptor
+    /// cursor, advances it once, and publishes the updated descriptor
+    /// back through PMC (`consensus` normal sequence; A/M ignore the
+    /// blind requirement — `Config` keeps the documented blind baseline).
+    /// Mode word: bit 15 direction (0 increment, 1 decrement); bit 14
+    /// raster (positive +1 at even offsets/+31 at odd, negative −31/−1,
+    /// from the current address, e.g. decrement `$0099→$0098→$0079`;
+    /// applies to DRAM writes in A/P/M, F ignores direction in raster —
+    /// HE's negative case contradicts F; raster reads unmodelled); bits
+    /// 13:11 ordinary step 0–6 = 0,1,2,4,8,16,32 words, =7 fixed 128 words
+    /// in P/A/M vs programmable displacement set via PMC + blind AL read
+    /// in T/F (`Config::custom_step`, `single-source` beyond game usage);
+    /// bit 10 nibble-overwrite merge for writes (zero source nibble
+    /// preserves, nonzero replaces; e.g. `$A1BC` with `$2030` → `$213C`;
+    /// no overwrite effect on reads, `hw-measured`); bits 9:5 individually
+    /// setting them preserved the old descriptor in tested reprogramming
+    /// (`hw-measured` failure); bits 4:0 word address bits 20:16 (bit 4
+    /// distinguishes RAM-side from ROM-side). Raster takes precedence
+    /// over ordinary step here; bank-crossing precedence is open.
+    /// Resources: ROM `$000000–$0FFFFF`, DRAM `$180000–$18FFFF`, IRAM
+    /// writes `$1C8000–$1C83FF` at cursor−`$1C8000` (reads only with
+    /// `Config::pm_iram_reads`; A/P/M implement writes only), else `$FFFF`.
     fn pm_access(
         &mut self,
         port: usize,

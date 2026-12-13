@@ -59,7 +59,11 @@ impl Schedule {
         if song.target == System::Md {
             let compiled = compiler::compile(song, subsong, options)?;
             Ok(Self {
-                events: EditorEvents::Md(Arc::new(compiled.events), profile.is_pal()),
+                events: EditorEvents::Md(
+                    Arc::new(compiled.events),
+                    profile.is_pal(),
+                    song.expansion.audio(),
+                ),
                 end: compiled.driver.end_time(),
                 loop_tick: compiled
                     .driver

@@ -45,7 +45,7 @@ const fn choice(key: &'static str, label: &'static str, kind: Kind) -> BoardChoi
 }
 
 /// Every choice, "Auto" first. The serial EEPROM entries are the PCB
-/// families and parts of cartridge.md's EEPROM table.
+/// families and parts of crates/top-cart/src/lib.rs's EEPROM table.
 pub const BOARD_CHOICES: &[BoardChoice] = &[
     choice(AUTO_BOARD, "Auto (from the header)", Kind::Auto),
     choice("rom", "ROM only, no save", Kind::Rom),

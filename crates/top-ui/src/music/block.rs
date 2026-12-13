@@ -68,7 +68,6 @@ impl Music {
                 self.status(format!(
                     "{} row {index:02X}. {error}",
                     self.song()
-                        .target
                         .channel_names()
                         .get(channel)
                         .copied()
@@ -134,7 +133,7 @@ impl Music {
     }
 
     pub(super) fn paste_text(&mut self, text: &str, now: Instant) {
-        let channels = self.song().target.channel_names().len();
+        let channels = self.song().channel_names().len();
         if text.is_empty() || text.len() > 256 * channels * 32 {
             return;
         }
@@ -177,7 +176,7 @@ impl Music {
             }
             for (offset, source) in line.iter().enumerate() {
                 let ch = dest_channels.start() + offset;
-                if ch >= self.song().target.channel_names().len() {
+                if ch >= self.song().channel_names().len() {
                     break;
                 }
                 let row = if mix {

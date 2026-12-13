@@ -19,8 +19,8 @@ Every tight 68K loop, Z80 sound driver and DMA transfer on the Mega Drive is tim
 - **docs/research/emulator-census.md, §2.1 (BlastEm) and §3.2 item 9** — refresh-cycle delays and cross-CPU access timing are tracked as approximations (`single-source`).
 - **docs/research/reviews/stack-review-fable.md, §2.4** — refresh exact pattern and cost called a spec item, likely with an unknowns entry; stack-review-astra.md likewise leaves slot/refresh collisions as an M1 spec dependency.
 - **docs/research/test-rom-census.md, §6 gap 7** — nothing public tests the Z80-in-MD bus environment as a system (`unknown`).
-- **docs/specs/md/z80.md claim B-05 and §13.2, and docs/research/reviews/spec-z80-review-opus.md L7** (added 2026-11-29) — BUSREQ is modelled as granting at an M-cycle boundary. The hardware phase is unmeasured (`unknown`). BlastEm adds at least one Z80 clock before execution resumes after release (`z80_util.c:159-166` at `1935a96`, "at least a 1 Z80 cycle delay"). That delay is a divergence under this entry, not a new one. ADR-0002 §14 points the same sub-instruction phase here.
-- **docs/specs/md/z80.md claim B-06** — The Z80 side of a bank or `$7F` access stalls about 3 T-states (`consensus` as an average). The 68000 side is quoted as 56–68 master clocks, two single-source estimates. Per-phase truth stays here.
+- **crates/top-z80/src/lib.rs claim B-05 and §13.2, and docs/research/reviews/spec-z80-review-opus.md L7** (added 2026-11-29) — BUSREQ is modelled as granting at an M-cycle boundary. The hardware phase is unmeasured (`unknown`). BlastEm adds at least one Z80 clock before execution resumes after release (`z80_util.c:159-166` at `1935a96`, "at least a 1 Z80 cycle delay"). That delay is a divergence under this entry, not a new one. ADR-0002 §14 points the same sub-instruction phase here.
+- **crates/top-z80/src/lib.rs claim B-06** — The Z80 side of a bank or `$7F` access stalls about 3 T-states (`consensus` as an average). The 68000 side is quoted as 56–68 master clocks, two single-source estimates. Per-phase truth stays here.
 
 ## How it could be settled
 
@@ -36,11 +36,11 @@ eligible grant to the requesting CPU clock. There is no separate retained
 implementation, not a hardware claim. The former “no emulation code” status
 was stale.
 
-Z80-spec interim for the one divergence that landed here (`docs/specs/md/z80.md` §13.2): the grant is at an M-cycle boundary. BlastEm's extra Z80 clock on release is recorded, not adopted. The 68000 stall for a bank access is one documented value in the 56–68 master-clock range, not a measured per-phase cost.
+Z80-spec interim for the one divergence that landed here (`crates/top-z80/src/lib.rs` §13.2): the grant is at an M-cycle boundary. BlastEm's extra Z80 clock on release is recorded, not adopted. The 68000 stall for a bank access is one documented value in the 56–68 master-clock range, not a measured per-phase cost.
 
 ## 2026-12-09 — selected baseline; remaining silicon questions
 
-The [bus contract](../specs/md/bus.md#banked-z80-requests-must-retain-their-claim--2026-12-09-amendment)
+The [bus contract](../../crates/top-core/src/md/board.rs)
 and PCM4 investigation now apply
 owner policy reference 599: reference-emulator behavior selects an implementable
 baseline. This entry does **not** block implementation.

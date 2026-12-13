@@ -19,7 +19,7 @@ can be reopened. An oversized save export can include unrelated memory.
 
 ## What the references say
 
-K9 in [cartridge.md](../specs/md/cartridge.md) describes a replaceable
+K9 in [cartridge spec](../../crates/top-cart/src/lib.rs) describes a replaceable
 pending word (**official** for the reference design). M 116–204 drops
 the third command and processes one per VBlank. R 138–146 leaves the
 disc alias, gain and latency unresolved. I 78–130 acknowledges directory

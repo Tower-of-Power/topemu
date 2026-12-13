@@ -334,7 +334,7 @@ autovector on the Sub IACK (vector number `24 + n`, byte address
 the individual source's acknowledgement rule. The pending state
 of another level stays with its source. The 68000's receiving rule is
 [ADR-0002 §6](../../adr/0002-timebase-and-scheduling.md) and the
-[68000 spec](../md/m68000.md). (H p. 30 `official` for enables;
+[68000 spec](../../../crates/top-m68000/src/lib.rs). (H p. 30 `official` for enables;
 G `scd.c:1104–1117,2363–2382`, M `ASIC.vhd:2431–2464` for
 the priority/acknowledge model, with an A divergence in §10; L `int{1,2,3}_ack.PNG` `hw-measured` for
 the captured acknowledge sequences, §7 for what the traces resolve.)
@@ -389,8 +389,8 @@ K 456–465 `single-source` for Sub's ownership wait/release.)
 
 | Datum | What the evidence establishes | Confidence and source |
 |---|---|---|
-| Sub base 68000 asynchronous cycle | Four Sub clocks, or 16 CD edges (320 ns), is the zero-wait CPU cycle. This is a base CPU transaction duration, before any target wait. | `official`, [68000 spec §6](../md/m68000.md) and S1/S2 clock data |
-| Main base 68000 asynchronous cycle | Four Main clocks, or 84 MD ticks, is the analogous zero-wait CPU cycle. Keep it on Main's grid. | `official`, [68000 spec §6](../md/m68000.md) and ADR-0002 §2.2 |
+| Sub base 68000 asynchronous cycle | Four Sub clocks, or 16 CD edges (320 ns), is the zero-wait CPU cycle. This is a base CPU transaction duration, before any target wait. | `official`, [68000 spec §6](../../../crates/top-m68000/src/lib.rs) and S1/S2 clock data |
+| Main base 68000 asynchronous cycle | Four Main clocks, or 84 MD ticks, is the analogous zero-wait CPU cycle. Keep it on Main's grid. | `official`, [68000 spec §6](../../../crates/top-m68000/src/lib.rs) and ADR-0002 §2.2 |
 | 2M Word RAM during graphics activity | Sega's printed p. 53 budget includes refresh at three clocks per 192-clock term and a three-clock cost per DMA access in that graphics budget. This is a graphics budget and does not give the grant policy or the CPU's wait for any arbitrary access. | `official`, H p. 53; [U-0024](../../unknowns/U-0024-mcd-refresh-interval-japan-bios-race.md) for the real interval and phase |
 | Sub access with Word RAM busy | In the archived `wr_sub_read_when_busy.PNG`, one read waits from trigger 0 until about 230 capture samples for `/DTACK`, while the following short strobe spans about 16 samples. The archive image does not identify the capture sample rate or board. `pr_refresh_when_ga.PNG` and `wr_refresh_when_wordram.PNG` also show refresh overlapping activity on a different resource. | `hw-measured`, L for the observed signal ordering and sample counts. Conversion to an exact wait in CD edges is `unknown`, [U-0023](../../unknowns/U-0023-mcd-subcpu-contention-interrupt-latency.md), [U-0024](../../unknowns/U-0024-mcd-refresh-interval-japan-bios-race.md). |
 | 2M transfer and 1M swap | Both ports can poll ownership/status to observe the stable results in §4. The docs describe transfer in progress, and K checks stable states and a released write. They do not time the individual ports or a concurrent in-flight access. | `official`, H pp. 23–25, 57; `hw-measured`, K 456–465, 574–750; edge delays `unknown`, [U-0021](../../unknowns/U-0021-mcd-gate-array-wordram-asic-timing.md) |

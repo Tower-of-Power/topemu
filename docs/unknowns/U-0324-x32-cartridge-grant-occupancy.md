@@ -12,7 +12,7 @@ Can the waiting SH-2 release the external pair bus to its peer during (1) an RV=
 
 External WAIT stretches an SH bus cycle after boot (MAR-32, official). RV=1 defers an external SH ROM access until the 68000 clears RV (official). TB #32 describes a peer stall while the bus is held (single-source). Whether the chip can hand the bus over during either wait is unknown. Deep dive §§6.1, 7.3, [SH7604 board bus and BSC](../../crates/top-sh7604/src/lib.rs), U-0324 spec ruling.
 
-The MD-side occupancy follows from official premises. The adapter supplies readiness within one in-flight beat (Sega 32X manual §3.1). The 68000 keeps /AS low and completes its cycle before handoff. A waiting Z80 bridge that has /BGACK keeps main and sound until its cycle retires. Evidence that the bridge honours adapter readiness is single-source. The length of that wait belongs to U-0049. [MD bus, External responder hooks and Z80 arbitration](../specs/md/bus.md), [68000 §3.1 item 5](../specs/md/m68000.md), [Z80 §14.6](../specs/md/z80.md), [U-0049](U-0049-x32-bus-contention-exact-cycles.md).
+The MD-side occupancy follows from official premises. The adapter supplies readiness within one in-flight beat (Sega 32X manual §3.1). The 68000 keeps /AS low and completes its cycle before handoff. A waiting Z80 bridge that has /BGACK keeps main and sound until its cycle retires. Evidence that the bridge honours adapter readiness is single-source. The length of that wait belongs to U-0049. [MD bus, External responder hooks and Z80 arbitration](../../crates/top-core/src/md/board.rs), [68000 §3.1 item 5](../../crates/top-m68000/src/engine.rs), [Z80 §14.6](../../crates/top-z80/src/lib.rs), [U-0049](U-0049-x32-bus-contention-exact-cycles.md).
 
 ## How it could be settled
 

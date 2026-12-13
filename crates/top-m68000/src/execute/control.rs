@@ -1,4 +1,68 @@
 // SPDX-License-Identifier: MPL-2.0
+//! # MC68000 control instructions: CHK, MOVEM, STOP and TRAPV
+//!
+//! Spec sections 5.3.4 and 5.3.8-5.3.10 (see `execute/mod.rs` for the
+//! opcode map, addressing modes and per-instruction bus sequences).
+//! #### 5.3.4 `CHK.W <ea>, Dn` — Exact Microcode Checks, Undocumented Flags & Timing
+//!
+//! Motorola PRM lists `Z, V, C` as undefined and `N` as `1` if `Dn < 0`, `0` if `Dn > <ea>`, undefined otherwise. Real MC68000 microcode (`consensus` / silicon microcode: `ref: mame@460cd42:m68000-sip.cpp` `chk_w_ds_dd_ip`; `ref: fx68k@0602ee4:fx68k.sv:2058`; `ref: ares@f14ca4059:instructions.cpp:340-362`; `ref: Moira@67e7a46:MoiraExec_cpp.h:1748-1785`) executes two exact ALU steps after fetching `bound = <ea>.W` and reading `val = Dn.W`:
+//!
+//! 1. **Step 1 (`chkr1` / `chkm1`, 2 clocks)**: Compute `bound - val` (16-bit subtraction) and update `N, Z, V, C` (`X` unaffected).
+//!    - Latch `cond_ok = !(N || V)` (i.e., `bound - val >= 0` with no signed overflow!).
+//! 2. **Step 2 (`chkr2`, 2 clocks)**: Compute `val & 0xFFFF` (equivalently `val - 0`), which sets:
+//!    - **`N = bit15(val)`** (`1` if `(i16)val < 0`, `0` otherwise)
+//!    - **`Z = (val == 0)`**
+//!    - **`V = 0`**, **`C = 0`**, `X` unaffected.
+//!    - Branch on `!cond_ok` (i.e., `bound - val` produced `N == 1 || V == 1`):
+//!      - If `!cond_ok` is TRUE → jump immediately to **CHK exception (vector 6)**: `chkr1`(2) + `chkr2`(2) + `trap1`(2) + `trap2`(2) + 3 stack writes (12) + 2 vector reads (8) + `p1`(4) + `trap9`(2) + `p2`(4) = **`EA_read + 38(4/3)` clocks**.
+//!      - If `cond_ok` is TRUE → **Step 3 (`chkr3`, 2 clocks)**: Test `N` (which is `bit15(val)` from Step 2):
+//!        - If `N == 1` (`(i16)val < 0`) → take **CHK exception (vector 6)**: **`EA_read + 40(4/3)` clocks** (+2 clocks slower than the `!cond_ok` path).
+//!        - If `N == 0` (`0 <= (i16)val <= (i16)bound`) → no trap (`chkr4` → `mmrw3`), perform final `np` prefetch (4 clocks). Total = **`EA_read + 10(1/0)` clocks**.
+//!
+//! **Crucial consequence**:
+//! - Regardless of whether `CHK` traps or not, the final CCR flags are ALWAYS: **`N = ((i16)Dn < 0)`, `Z = (Dn.W == 0)`, `V = 0`, `C = 0`**, `X` unchanged!
+//! - Notice what happens when `val < 0` and `bound > 0` such that `bound - val > 32767` (16-bit signed overflow, e.g., `bound = +20000`, `val = -20000`): Step 1 sets `V = 1`, so `!cond_ok` is TRUE and the CPU takes the **2-clock-shorter** upper-bound trap path (`EA_read + 38`) instead of the `Dn < 0` path (`EA_read + 40`) — while `N` is still `1` because Step 2 sets `N = bit15(val)`!
+//! - Note also: When `CHK` traps, the stacked `PC` is the address of the **next instruction** (past any `<ea>` extension words).
+//!
+//! #### 5.3.8 `MOVEM`, `MOVE.L -(An)`, `LINK A7`, `UNLK A7` Edge Cases
+//!
+//! - **`MOVEM` register mask bit order**:
+//!   - Control / post-increment modes (`(An)`, `(An)+`, `(d16,An)`, `(d8,An,Xn)`, `(xxx).W`, `(xxx).L`, `(d16,PC)`, `(d8,PC,Xn)`): bit `0` = `D0`, …, bit `7` = `D7`, bit `8` = `A0`, …, bit `15` = `A7`. Transferred in ascending register order (`D0 → A7`) and ascending memory addresses.
+//!   - Pre-decrement mode (`-(An)`, register-to-memory only): bit `0` = `A7`, …, bit `7` = `A0`, bit `8` = `D7`, …, bit `15` = `D0`. Transferred in order `A7 → A0 → D7 → D0` to descending memory addresses.
+//! - **`MOVEM` self-referencing `An`** (`official`, `MC68000PRM p. 4-128`; `ref: mame@460cd42:m68000-sip.cpp` `movem_w_listp_pais_ip`, `movem_l_aips_list_ip`; `ref: Moira@67e7a46:MoiraExec_cpp.h:3614,3693-3702`):
+//!   - `MOVEM <list>, -(An)` when `An` is in `<list>`: MC68000 stores the **initial (unmodified)** value of `An`, then updates `An` at the end of the instruction. (Differs from 68020+, which stores `An - size`.)
+//!   - `MOVEM (An)+, <list>` when `An` is in `<list>`: `An` is loaded from memory during the loop, then **overwritten** at instruction end by the final post-incremented address (`An_init + count * size`).
+//! - **`MOVEM` memory-to-register extra word read** — **specified choice is the trailing read** (`ref: mame@460cd42:m68000-sip.cpp` `movem_l_ais_list_ip`; `ref: ares@1875ec6:ares/component/processor/m68000/instructions.cpp:770-792`; `ref: SingleStepTests/m68000@64b2531` review sample of 171 trailing-read sequences). Precise-default Moira instead reads the first address twice on a nonempty `.L` mask (`ref: Moira@67e7a46:MoiraExec_cpp.h:3586-3612`). Which of those silicon does is **unknown**. Until that is measured, implement the MAME order:
+//!   - `MOVEM.W/L <ea>, <list>` performs **one extra 16-bit word read** immediately past the last transferred word (`ea + count * size`).
+//!   - An empty mask still reads one word at `ea` (Address Error if `ea` is odd). `MOVEM #0, <ea>` performs **zero** data writes and does not take Address Error on an odd `ea`.
+//!   - On `(An)+`, the extra trailing read does **not** increment `An` by an extra `+2`.
+//!   - Read/write counts **before** adding `EA_nf`: word load `(3+m / 0)`, long load `(3+2m / 0)`, word store `(2 / m)`, long store `(2 / 2m)`, where `m` is the number of registers. The slash separates reads from writes. The long `(An)+` cell in the text conversion of UM Table 8-10 is damaged (`(3+n/0)`); do not cite that cell. The `(An)` long cell and the MAME order are the specified counts.
+//! - **`MOVEM.W <ea>, <list>` sign extension**: Every 16-bit word loaded is sign-extended to 32 bits for **both** `Dn` and `An`!
+//! - **`MOVEM.L <list>, -(An)` & `MOVE.L <ea>, -(An)` word write order**: Both write the **LOW word** first (at `An - 2`), then the **HIGH word** (at `An - 4`) (`consensus`: `ref: mame@460cd42:m68000-sip.cpp` `move_l_ds_paid_ip`; `ref: Moira@67e7a46:MoiraExec_cpp.h:3672`; `ref: ares@f14ca4059:instructions.cpp:757`; YACHT lines 425–435, 684). By contrast, `MOVE.L` to `(An)`, `(An)+`, `(d16,An)`, `(d8,An,Xn)`, `(xxx).W`, `(xxx).L` writes the **HIGH word** first (`ea`), then the **LOW word** (`ea + 2`).
+//! - **`MOVE.W/L An, -(An)` / `MOVE.W/L (An)+, An`**:
+//!   - `MOVE.W/L An, -(An)`: pushes the **original (non-decremented)** value of `An`, because `An` is read into the ALU/output buffers during `rmml1`/`rmml2` and the decremented address register is only committed in `mmmw2` (`ref: mame@460cd42:m68000-sip.cpp` `move_l_as_paid_ip`).
+//!   - `MOVE.W/L (An)+, An`: loads `An` from memory, overwriting the post-incremented `An`.
+//! - **`LINK A7, #d16`**: On MC68000, pushes the **original** `A7` (before `-4`) onto `A7 - 4` (high word first, then low word at `A7 - 2`), then sets `A7 = (A7_orig - 4) + sign_ext32(d16)` (`ref: mame@460cd42:m68000-sip.cpp` `link_as_imm16_ip`; `ref: Moira@67e7a46:MoiraExec_cpp.h:2825-2837`).
+//! - **`UNLK A7`**: Reads 32-bit value from `(A7)` into `A7` and does **not** add `+4` afterwards (the popped value replaces `A7`) (`ref: Moira@67e7a46:MoiraExec_cpp.h:5657`).
+//!
+//! #### 5.3.9 `STOP #imm16`
+//!
+//! 1. If `SR.S == 0`, raises Privilege Violation (vector 8) before consuming the immediate word.
+//! 2. Reads `imm16` from the already-prefetched `IRC` (no bus fetch!), waits 4 internal clocks (`stop1` + `aaa01`), loads `SR ← imm16 & $A71F`, advances `PC` past `imm16`, and enters `STOPPED` state **without performing a prefetch** (`ref: mame@460cd42:m68000-sip.cpp` `stop_i16u_ip`; `ref: Moira@67e7a46:MoiraExec_cpp.h:5345-5365`; YACHT line 861).
+//! 3. **Trace interaction with `STOP`**:
+//!    - If `SR.T` was `1` **before** `STOP` executed (`Tpend == 1`), the Trace exception (vector 9) is taken **immediately** after `STOP` updates `SR` (using the new `SR`!), so the CPU does not remain stopped (`official`, `MC68000UM §6.3.5`; `ref: mame@460cd42:m68000-sip.cpp` `stop_i16u_ip`).
+//!    - If `SR.T` was `0` before `STOP` and `imm16` sets `SR.T = 1`, no trace occurs for `STOP` itself; the CPU stops until an unmasked interrupt or external reset arrives.
+//! 4. **Resuming from `STOP`**:
+//!    - While stopped, the CPU executes no bus cycles (though external DMA `/BR` is still granted!).
+//!    - An external `/RESET` exits `STOP` via the Reset exception.
+//!    - An unmasked interrupt (`level > SR.I` or level 7 NMI) exits `STOP` directly into the **Interrupt exception** (pushing the address of the instruction following `STOP #imm16`, i.e., `P + 4`); the CPU does **not** resume executing the instruction after `STOP` until the ISR executes `RTE` (unless `STOP` was entered with `SR.I == 7` and no NMI exists, as on Mega Drive — in which case `STOP #$2700` halts the MD 68000 permanently until hardware reset!).
+//!
+//! #### 5.3.10 `TRAPV`
+//!
+//! - If `SR.V == 0`: executes single prefetch `np` (`4(1/0)` clocks).
+//! - If `SR.V == 1`: takes vector 7, **`34(5/3)` clocks**. The dummy program read is at **`P + 4`**, not at `P + 2` and not at `AU + 2` (which would be `P + 6`). `S` is set and `T` is cleared before that read finishes, so the read uses supervisor program space (`FC = 110`) even when `TRAPV` began in user mode. The data is discarded. The stacked PC is **`P + 2`**. The stacked SR is the SR from before `S` was set (`consensus`: precise `ref: Moira@67e7a46`, user-mode `V = 1`, opcode `$4E76` at `$1000`, read `$1004`, stacked PC `$1002`, stacked SR `$0002`, 34 clocks). The quarantined `TRAPV.json.bin` shows the same `P + 4` read and `P + 2` stacked PC; it is corroboration of the address, not a passing oracle (README `S`-bit caveat).
+//!
+//! ---
 use super::{Cond, Entry, Kind, Mode, Scalars, Size, Store, sign_byte, sign_word};
 use crate::alu::{self, N, Op, V};
 use crate::state::{SUPERVISOR, TRACE};

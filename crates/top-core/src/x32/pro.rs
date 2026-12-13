@@ -165,18 +165,18 @@
 //!    regression fixture.
 //! 8. **Reuse and divergences.** Krikzz's **official** five-bit PRO,
 //!    word writes, P/W/C, bank-31 backup and separate guest SSF-FS caching
-//!    are recorded in `docs/specs/md/large-rom-mappers.md` §3; its emulator-only
+//!    are recorded in `crates/top-cart/src/mapper.rs` §3; its emulator-only
 //!    precedent (fixed slot 0, eight-bit banks, special native SRAM window)
 //!    is not inherited by this profile. Tower's PRO transport already had
 //!    RATE, key, busy, command/acknowledge and a writable buffer, with an
 //!    additional command replacing the pending one as in the PRO reference
-//!    design K9 (**official**, `docs/specs/md/cartridge.md`); the fork keeps
+//!    design K9 (**official**, `crates/top-cart/src/lib.rs`); the fork keeps
 //!    the first pending command, reads zero data and permits write-through
 //!    (see [`music`]). Tower's FIFO had different empty/status bits and an
 //!    emulated-time timer; those ports alone provide neither the EDIO file
 //!    service nor the PRO music player. The MegaSD player
-//!    (`docs/specs/md/megasd-mdplus.md`) and pack importer
-//!    (`docs/specs/md/mdplus-pack-import.md`) supply track metadata,
+//!    (`crates/top-cart/src/megasd.rs`) and pack importer
+//!    (`crates/top-content/src/disc/mdplus.rs`) supply track metadata,
 //!    resident PCM and clocked playback, but MegaSD has BATE,
 //!    firmware-specific fades and CUE loop directives with provisional
 //!    timing in HACK-0020; it requires a linear MD board without the PRO
@@ -212,7 +212,7 @@
 //! 3. Tower of Power, cited revision `e93a1ff85a6e910c04ff0369644759b294ee16ff`
 //!    (see `crate::x32cd::ram_cart` references for Tower paths).
 //! 4. Krikzz, [Extended-SSF v2](https://krikzz.com/pub/support/mega-everdrive/x3x5x7/dev/extended_ssf-v2.txt)
-//!    and the PRO reference design (`docs/specs/md/cartridge.md`, K9)
+//!    and the PRO reference design (`crates/top-cart/src/lib.rs`, K9)
 //!    (**official** for those designs).
 //!
 //! [U-0820]: archived source

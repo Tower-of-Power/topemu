@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `SingleStepTests` Z80 register and input mapping (z80.md T-1).
+//! `SingleStepTests` Z80 register and input mapping (crates/top-z80/src/lib.rs T-1).
 use std::num::NonZeroU32;
 
 use top_time::DomainId;
@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn reset_revokes_posted_or_open_fetches_and_abandons_closed_fetches() {
         for (posted, open, completed) in [(2, false, false), (0, true, false), (0, false, true)] {
-            // z80.md §1.2: RESET clears PC, I, R, IFF1/2, IM and the latches,
+            // crates/top-z80/src/state.rs §1.2: RESET clears PC, I, R, IFF1/2, IM and the latches,
             // sets WZ to 0, and leaves every other register alone.
             let registers = CpuRegisters {
                 a: 0x12,
@@ -741,7 +741,7 @@ mod tests {
     }
     #[test]
     fn im0_executes_the_acknowledged_byte() {
-        // z80.md §7.1: IM 0 executes the byte read by the acknowledge,
+        // crates/top-z80/src/engine.rs §7.1: IM 0 executes the byte read by the acknowledge,
         // which carries two automatic waits. RST 08 takes 13 T and pushes
         // the boundary PC. NOP takes 6 T and leaves PC and SP alone.
         for (byte, clocks, pc, sp, wz) in [
@@ -786,7 +786,7 @@ mod tests {
 
     #[test]
     fn busack_defers_a_pending_nmi_until_release() {
-        // z80.md §7.2 and §7.5: BUSREQ outranks NMI at a boundary. While
+        // crates/top-z80/src/engine.rs §7.2 and §7.5: BUSREQ outranks NMI at a boundary. While
         // BUSACK is asserted nothing executes and the NMI edge stays
         // pending; it is accepted once the bus is released.
         let registers = CpuRegisters {

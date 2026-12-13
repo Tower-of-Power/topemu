@@ -3061,6 +3061,7 @@ dependencies = [
 name = "top-audio"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-opn2",
  "top-psg",
  "top-state",
@@ -3451,6 +3452,8 @@ dependencies = [
  "top-audio",
  "top-opn2",
  "top-psg",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]

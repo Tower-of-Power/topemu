@@ -65,7 +65,7 @@ already-qualified requests. Status input levels are supplied by the caller.
 | DMA and clock | Zero-initialized persistent delay for qualified ROM and linear DRAM source words, with selectable cell inclusion. The seven-tick DSP clock and five-clock ROM slot are the nominal PAL-derived model. U-0194 and U-0195 track arbitration, pipeline timing and DMA qualification. |
 | Reset and IRQ | Warm reset retains RAM and most latches by default, clears pending IRQs and the halt latch, then reads the user image vector. IRQ entry takes one clock and chooses the lowest numbered pending request. The hardware's input qualification and `$A15008` behavior remain open (U-0196). |
 
-See the [SVP specification](../../docs/specs/md/svp.md) for evidence and
+See the [SVP specification](src/lib.rs) for evidence and
 confidence levels. Synthetic tests include single-source timing and model
 choices. They exercise each documented instruction form, architectural
 and board state, every first opcode word, and snapshot replay.

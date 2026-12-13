@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Engine v1 row traversal, effects and scheduling.
+mod expansion;
 pub mod sms;
 mod voice;
 
 use crate::driver::{self, DriverStream, Tick, Write};
 use crate::{CHANNELS, Effect, Id, Row, Song, Subsong, System, format};
 use std::collections::{BTreeMap, BTreeSet};
-use top_sound_rig::{EventLog, Opn2Part};
+use top_sound_rig::{EventLog, MdWrite, Opn2Part, TimedWrite};
 use voice::{Voice, pitch_ratio};
 
 const MAX_ROWS: usize = 8192;
@@ -48,6 +49,7 @@ pub enum Limit {
     Rows,
     Fields,
     Strobes,
+    WaveRam,
 }
 
 #[derive(Debug)]
@@ -126,6 +128,7 @@ struct State {
     dac: bool,
     sample_phase: u64,
     split: bool,
+    expansion: expansion::Voices,
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -223,17 +226,38 @@ pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled
     }
     let dac_slots =
         driver::capacity(song.render_profile, true).saturating_sub(options.host_reserve);
+    let mut schedule = None;
+    let mut extra = Vec::new();
     let (fields, row_starts, loop_tick) = traverse(
         song,
         subsong,
         State::default(),
         |state, mut at, speed, rows, fields| {
-            let rows: &[&Row; CHANNELS] = rows.try_into().expect("MD channel layout");
-            let effects = std::array::from_fn(|ch| state.voices[ch].effects(rows[ch]));
+            let (base, expanded) = rows.split_at(CHANNELS);
+            let base: &[&Row; CHANNELS] = base.try_into().expect("MD channel layout");
+            let effects = std::array::from_fn(|ch| state.voices[ch].effects(base[ch]));
+            if schedule.is_none() && !expanded.is_empty() {
+                let initial = expansion::Schedule::new(song, at)?;
+                extra.extend(initial.prelude());
+                schedule = Some(initial);
+            }
             for tick in 0..speed {
                 at.tick = tick;
                 slots(at, Limit::Fields, fields.len() + 1, MAX_TICKS)?;
-                fields.push(state.field(song, rows, &effects, at, dac_slots)?);
+                if let Some(schedule) = &mut schedule {
+                    let field = song.render_profile.field_ticks();
+                    let start = fields.len() as u64 * field;
+                    let writes = schedule.field(
+                        song,
+                        &mut state.expansion,
+                        expanded,
+                        at,
+                        start..start + field,
+                    )?;
+                    slots(at, Limit::Strobes, extra.len() + writes.len(), MAX_STROBES)?;
+                    extra.extend(writes);
+                }
+                fields.push(state.field(song, base, &effects, at, dac_slots)?);
             }
             Ok(())
         },
@@ -241,7 +265,7 @@ pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled
 
     let dac = fields.iter().any(|field| field.pcm.is_some());
     let available = driver::capacity(song.render_profile, dac).saturating_sub(options.host_reserve);
-    let mut strobes = usize::from(dac);
+    let mut strobes = usize::from(dac) + extra.len();
     let ticks = fields
         .into_iter()
         .map(|field| field.schedule(dac, available, &mut strobes))
@@ -253,6 +277,26 @@ pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled
         loop_tick,
     };
     let events = driver.event_log().expect("unique sequence per strobe");
+    let events = if extra.is_empty() {
+        events
+    } else {
+        EventLog::new(
+            extra
+                .into_iter()
+                .enumerate()
+                .map(|(seq, (tick, write)): (_, (u64, MdWrite))| TimedWrite {
+                    tick,
+                    seq: seq as u64,
+                    write,
+                })
+                .chain(events.as_slice().iter().map(|event| TimedWrite {
+                    seq: event.seq + MAX_STROBES as u64,
+                    ..*event
+                }))
+                .collect(),
+        )
+        .expect("disjoint sequence ranges")
+    };
     Ok(Compiled {
         events,
         driver,
@@ -542,6 +586,12 @@ impl State {
         }
         pcm
     }
+}
+
+// Keep W-1 in the physical duty range and raw W below the canonical
+// reconstruction's signed wrap. At low rates this caps positive duty swing.
+pub(crate) fn pwm_center(period: u16) -> u16 {
+    (period / 2).min(1023) + 1
 }
 
 fn fm_a(reg: u8, value: u8) -> Write {

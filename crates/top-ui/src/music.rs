@@ -15,7 +15,9 @@ use std::{
 };
 
 use egui::Ui;
-use top_music::{Effect, Id, Instrument, Note, RenderProfile, Song, System, compiler, format};
+use top_music::{
+    Effect, Expansion, Id, Instrument, Note, RenderProfile, Song, System, compiler, format,
+};
 
 use crate::{
     ListFocus,
@@ -66,7 +68,7 @@ enum TreeRow {
 
 #[derive(Clone, Copy)]
 enum Replace {
-    New(System, RenderProfile),
+    New(System, RenderProfile, Expansion),
     Open,
 }
 
@@ -333,10 +335,16 @@ impl Music {
     #[must_use]
     pub fn audition(&self, note: Note, channel: usize, instrument: Id) -> Option<Song> {
         let patch = self.song().instruments.get(&instrument)?;
-        if !self.song().target.compatible(patch, channel) {
+        if !self.song().compatible(patch, channel) {
             return None;
         }
-        let mut song = blank_for(2, self.song().target, self.song().render_profile);
+        let mut song = blank_for(
+            2,
+            self.song().target,
+            self.song().render_profile,
+            self.song().expansion,
+        );
+        song.pwm_rate = self.song().pwm_rate;
         song.instruments.clear();
         let mut audition = patch.clone();
         if let Instrument::Fm(fm) = &mut audition {
@@ -364,9 +372,11 @@ impl Music {
         let row = rows.first_mut()?;
         row.note = note;
         row.instrument = Some(instrument);
-        if let Instrument::Dac(dac) = patch {
+        if let Some(dac) = patch.sample_patch() {
             song.samples
                 .insert(dac.sample, self.song().samples.get(&dac.sample)?.clone());
+        }
+        if matches!(patch, Instrument::Dac(_)) {
             *row.effects.first_mut()? = Some(Effect {
                 command: 0x17,
                 value: 1,
@@ -395,7 +405,7 @@ impl Music {
     ) {
         match result {
             Ok(song) => {
-                self.hardware_preview &= song.target == System::Md;
+                self.hardware_preview &= song.target == System::Md && song.expansion.is_none();
                 self.project.replace(song, path, restored, now);
                 self.cursor = Position::default();
                 self.instrument = None;
@@ -431,8 +441,13 @@ impl Music {
 
     fn finish_replace(&mut self, what: Replace, now: Instant) {
         match what {
-            Replace::New(target, profile) => {
-                self.accept_project(Ok(blank_for(64, target, profile)), None, false, now);
+            Replace::New(target, profile, expansion) => {
+                self.accept_project(
+                    Ok(blank_for(64, target, profile, expansion)),
+                    None,
+                    false,
+                    now,
+                );
             }
             Replace::Open => self.actions.push(Action::Open),
         }
@@ -531,7 +546,7 @@ impl Music {
         let usable = |id: &Id| {
             song.instruments
                 .get(id)
-                .is_some_and(|patch| song.target.compatible(patch, at.channel))
+                .is_some_and(|patch| song.compatible(patch, at.channel))
         };
         self.instrument
             .filter(usable)
@@ -549,11 +564,11 @@ impl Music {
         let song = self.song();
         let patch = &song.instruments[&id];
         let channel = self.cursor.channel;
-        if song.target.compatible(patch, channel) {
+        if song.compatible(patch, channel) {
             channel
         } else {
-            (0..song.target.channel_names().len())
-                .find(|&channel| song.target.compatible(patch, channel))
+            (0..song.channel_names().len())
+                .find(|&channel| song.compatible(patch, channel))
                 .unwrap_or(channel)
         }
     }
@@ -572,7 +587,6 @@ impl Music {
         }
         let instrument = instrument.filter(|id| {
             self.song()
-                .target
                 .compatible(&self.song().instruments[id], self.cursor.channel)
         });
         if self.record

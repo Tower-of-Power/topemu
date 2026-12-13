@@ -55,7 +55,7 @@ lower median is used. The decoder also exposes raw timings and whether the
 calibration row succeeded. The uncertainties include start/end quantization,
 port access latency, and any probe-specific polling delay. The hardware
 timing basis is the [VDP H32 counter spec](../docs/specs/md/vdp.md#horizontal-counter)
-(`hw-measured`) and the [bus spec](../docs/specs/md/bus.md) (TMSS startup and
+(`hw-measured`) and the [bus spec](../crates/top-core/src/md/board.rs) (TMSS startup and
 Z80 control, `official` at the canonical addresses).
 
 The record begins at logical SRAM offset 1 (CPU address `$200003`). The writer
@@ -84,8 +84,8 @@ transfers pay cartridge and work RAM refresh waits. Three bodies execute
 from work RAM with identical nominal 8-clock instructions. Row 1 executes
 256 register-only shifts. Rows 2 and 3 execute the same 256 word reads, from
 a fixed cartridge address and a fixed work RAM address respectively. The
-Z80 is parked and DMA is disabled. The [68000 MOVE and shift timing spec](../docs/specs/md/m68000.md)
-gives the nominal clocks (`official`). The [bus refresh spec](../docs/specs/md/bus.md#refresh-and-cartridge-memory-mode)
+Z80 is parked and DMA is disabled. The [68000 MOVE and shift timing spec](../crates/top-m68000/src/lib.rs)
+gives the nominal clocks (`official`). The [bus refresh spec](../crates/top-core/src/md/board.rs)
 describes the candidate penalty profiles.
 
 - With no data-dependent waits, rows 2 and 3 should each be near row 1.
@@ -112,7 +112,7 @@ a work RAM completion byte. The Z80 program executes zero reads (row 0),
 128 identical `LD A,(HL)` from local Z80 RAM (row 1), or 128 from cartridge
 ROM through bank zero (row 2). All three share the same launch and finish
 sequence. The finish path changes the bank and writes the completion byte
-once. See the [Z80 timing and bridge spec](../docs/specs/md/z80.md) for the
+once. See the [Z80 timing and bridge spec](../crates/top-z80/src/lib.rs) for the
 instruction time and candidate averages.
 
 - Local reads cost 7 Z80 clocks each, or 672 HV ticks for the burst after
@@ -221,7 +221,7 @@ the report times out. The SHA-256 is in the [corpus manifest](../corpus/testroms
 The author reports passes on a Model 1 and a Genesis 3 VA2. The upstream
 repository, releases and issue reports yielded no board run log for the exact
 values. The cartridge expectations therefore carry `single-source` confidence.
-The generated table also matched the [§5.3.3 equations](../docs/specs/md/m68000.md)
+The generated table also matched the [§5.3.3 equations](../crates/top-m68000/src/alu.rs)
 across all 525,312 tuples. Those equations retain their independent `consensus`
 rating. [Upstream verifier](https://github.com/flamewing/68k-bcd-verifier/tree/39a01be528b0744302bf1dc9b3463fc22a3fc45f)
 

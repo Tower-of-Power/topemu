@@ -37,12 +37,19 @@ pub struct SmsRig<L> {
     gg_stereo: u8,
     fm_control: u8,
     cut: u64,
+    reset_at: u64,
     solo: Option<SmsChannel>,
 }
 
 impl<L: Borrow<EventLog<SmsWrite>>> SmsRig<L> {
     #[must_use]
     pub fn new(log: L, board: Board) -> Self {
+        Self::with_reset_origin(log, board, 0)
+    }
+
+    /// Build a rig whose board's clock phase is anchored at the trace's boot tick.
+    #[must_use]
+    pub fn with_reset_origin(log: L, board: Board, reset_at: u64) -> Self {
         Self {
             log,
             board,
@@ -52,6 +59,7 @@ impl<L: Borrow<EventLog<SmsWrite>>> SmsRig<L> {
             gg_stereo: 0xff,
             fm_control: 0,
             cut: 0,
+            reset_at,
             solo: None,
         }
     }
@@ -120,7 +128,7 @@ impl<L: Borrow<EventLog<SmsWrite>>> SmsRig<L> {
                     .psg_routes(stereo, control)
                     .map(|mask| mask & psg_mask),
                 fm_audible && fm_enabled(control),
-                0,
+                self.reset_at,
                 &mut emit,
             );
         };

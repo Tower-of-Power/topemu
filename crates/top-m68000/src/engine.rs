@@ -1,4 +1,252 @@
+//! [U-0005]: archived source
+//! [U-0012]: archived source
+//! [U-0023]: archived source
 // SPDX-License-Identifier: MPL-2.0
+//! # MC68000 bus engine: cycle timing, prefetch queue, exceptions and platform quirks
+//!
+//! Spec sections 3, 6.2 (except 6.2.4's fault-time table, in `group0.rs`),
+//! 6.3 and 7. The fault-time state table itself is in `group0.rs`.
+//! ## 3. Bus Cycle Timing & Two-Word Prefetch Queue
+//!
+//! ### 3.1 Bus Cycle Primitives (CPU Clock Periods)
+//!
+//! One MC68000 internal microcycle equals **2 CPU clock cycles** (`T1–T4`, where each `T` is one half-clock phase `Phi1`/`Phi2`). All timing numbers below are in **CPU clock cycles** (`CLK`, 7.67 MHz on MD / 12.5 MHz on MCD).
+//!
+//! 1. **Standard Asynchronous Read / Write Cycle (0 wait states)**: **4 clocks** (`8` half-clock states `S0–S7`).
+//!    - `S0` (clock 0, high): `FC2–FC0` driven; `R/W` high (read) or remains high until `S2` (write).
+//!    - `S1` (clock 0, low): `A23–A1` driven.
+//!    - `S2` (clock 1, high): `/AS` asserted; on read, `/UDS`/`/LDS` asserted; on write, `R/W` driven low.
+//!    - `S3` (clock 1, low): on write, `D15–D0` driven.
+//!    - `S4` (clock 2, high): on write, `/UDS`/`/LDS` asserted; the slave may assert `/DTACK`, `/BERR`, or `/VPA`.
+//!    - End of `S4`: the CPU samples the synchronized termination. If none of `/DTACK`, `/VPA`, or `/BERR` has ended the cycle, the bus **stays in S4 for one more CPU clock** and samples again (`official`, `MC68000UM §5.1.1` State 4 and `§6.1`; `consensus`, `ref: fx68k@0602ee4:fx68k.sv:2314-2340`). Each missed sample is **one clock**, not a two-clock pair. A slave that answers on a single clock is a legal wait. Mega Drive arbitration often delays `/DTACK` by an even number of clocks; that quantum belongs to the arbiter (`U-0005`), not to the CPU. If `/DTACK` never arrives and `/BERR` stays inactive, the cycle waits in S4 forever (§7.4).
+//!    - `S5` (clock 2, low, only after the cycle has been terminated): the machine leaves the wait loop.
+//!    - `S6` (clock 3, high): read data valid on `D15–D0`.
+//!    - `S7` (clock 3, low): read data latched into `DBIN` or `IRC`; `/AS`, `/UDS`, `/LDS` negated.
+//! 2. **Internal Idle Microcycle (`n`)**: **2 clocks** (no external bus activity; `/AS` high).
+//! 3. **Read-Modify-Write Cycle (`TAS <mem>`)**: **10 clocks** (`S0–S19`, zero wait states) (`MC68000UM §5.1.3`; `ref: fx68k@0602ee4:fx68k.sv:2328-2414`):
+//!    - `S0–S7` (4 clocks): Byte read cycle (`/AS` low, `R/W` high, `/UDS` or `/LDS` low; `/UDS`/`/LDS` negate at `S7`, **but `/AS` remains asserted low**).
+//!    - `S8–S11` (2 clocks): Internal ALU test & set bit 7 (`n` microcycle; `/AS` remains low; `/BG` bus grant is blocked).
+//!    - `S12–S19` (4 clocks): Byte write-back cycle to the same address (`R/W` goes low, `D15–D0` driven, `/UDS` or `/LDS` asserted, waits for `/DTACK`, then `/AS` and `/UDS`/`/LDS` negate at `S19`).
+//! 4. **Synchronous M6800 Peripheral / Autovector Cycle (`/VPA`)**:
+//!    - Triggered when `/VPA` is asserted low (and `/DTACK` remains high) during `S4` (`FC = 111` for IACK on Mega Drive and Mega CD, or any peripheral asserting `/VPA`).
+//!    - Free-running E-clock counter `eCntr` cycles `0 → 1 → … → 9 → 0` (`E = 0` during `0..5`, `E = 1` during `6..9`).
+//!    - Once `/VPA` is sampled low with address outputs enabled, the CPU waits until `eCntr == 3` (`Phi2`) to assert `/VMA` low, then holds the cycle until `E` falls (`eCntr == 9` `Phi2`), completing the bus cycle (`S6–S7`) as `E` falls and negating `/VMA` on `eCntr == 0` (`Phi1`) (`ref: fx68k@0602ee4:fx68k.sv:468-504`).
+//!    - **Duration**: Because the cycle starts at an arbitrary `eCntr` phase `0..9`, the bus cycle takes **9 to 18 CPU clocks** (per FX68K silicon model and BlastEm hardware measurements, `ref: blastem@930f80483cee:genesis.c:994-1001`) — or **10 to 19 clocks** per Motorola UM Appendix B (see §9 Divergences). This adds **5 to 14** (or 6 to 15) wait clocks compared to a 4-clock `/DTACK` cycle.
+//! 5. **Bus Arbitration (`/BR`, `/BG`, `/BGACK`)**:
+//!    - External master asserts `/BR`; CPU asserts `/BG` after current bus cycle (blocked during `S0` and across the entire RMW `/AS`-low interval). External master waits for `/AS`, `/DTACK`, `/BGACK` high, asserts `/BGACK`, negates `/BR`. CPU floats address/data/control pins while `/BGACK` is low and stalls any pending bus cycle (`S0` cannot start) until `/BGACK` negates. On Mega Drive, VDP DMA and Z80 68K-bank accesses hold `/BR`/`/BGACK` (exact MD arbiter timings: `U-0005`).
+//!
+//! ### 3.2 Two-Word Prefetch Queue and Self-Modifying Code
+//!
+//! The MC68000 maintains a **two-word prefetch pipeline** (`IRC` and `IR`/`IRD`):
+//!
+//! - **Steady-state invariant**: When an instruction at address `P` begins executing:
+//!   - `IRD` holds the opcode word fetched from `P`.
+//!   - `IRC` **already holds** the next word fetched from `P + 2` (either the first extension word of the current instruction, or the opcode of the next instruction for 1-word instructions).
+//!   - The internal next-prefetch address (`AU`) is `P + 4`.
+//! - **Single-word sequential step (`prefetch` / `np`)**: Transfers `IRC → IR` and issues one 4-clock program read at `AU` into `IRC`, then advances `AU` by `+2`. `IR → IRD` happens when the next instruction begins, not in the middle of the idle clocks that may follow this read.
+//! - **Refill is a queue operation, not a promise of two back-to-back reads.** A control transfer (`taken Bcc` / `BRA` / `BSR` / `DBcc`, `JMP`, `JSR`, `RTS`, `RTR`, `RTE`, exceptions) discards the stale `IRC` and sets `AU` to the target. It then performs two program reads, at `target` and `target + 2`, leaving `AU = target + 4`. Other bus cycles may sit between those two reads:
+//!   - `JSR (An)` reads the target, writes the return address high word, writes the return address low word, then reads `target + 2` (`consensus`: `ref: Moira@67e7a46` precise `JSR (A0)`, 16 clocks; the §6.1 row).
+//!   - Exception entry reads the handler, waits **2 clocks**, then reads `handler + 2` (§6.2.3).
+//! - **Intervening write (self-modifying code) semantics** (`consensus`; `ref: fx68k@0602ee4:fx68k.sv:318-325`; `ref: mame@460cd42:src/devices/cpu/m68000/m68000-sip.cpp`; `ref: Moira@67e7a46:Moira/MoiraDataflow_cpp.h`):
+//!   - Suppose instruction `I0` at address `P` writes to memory at address `W`:
+//!     - If `I0` is a 1-word instruction (`MOVE.W D0, (A0)` at `P`), `IRC` **already contains** the old word at `P + 2` before `I0` executes! Writing to `W = P + 2` **does NOT change `IRC`**, so the CPU will execute the **old** instruction word at `P + 2`.
+//!     - For `W = P + 4`: whether `I0`'s write is visible to the fetch of `P + 4` depends on the **exact bus-cycle order** of `I0`!
+//!       - If `I0` writes **before** its final prefetch (e.g., `MOVE.W D0, (A0)` has order `nw np`): the write to `P + 4` completes BEFORE `np` reads `P + 4`, so the **new** word at `P + 4` IS loaded into `IRC`.
+//!       - If `I0` prefetches **before** its final write (e.g., `MOVE.W D0, -(A0)` has order `np nw`, or `ADD.W D0, (A0)` has order `nr np nw`): `np` reads `P + 4` **BEFORE** `nw` writes `P + 4`, so `IRC` captures the **old** word at `P + 4`! (A write to `P + 6` would be seen by the following instruction's prefetch.)
+//!   - An instruction that writes `SR` or `CCR` (`MOVE to SR`, `MOVE to CCR`, `ANDI` / `ORI` / `EORI` to `SR` or `CCR`) does **not** refill at a fixed `P + 2` and `P + 4`. After the status write, the two program reads are at **`P + length`** and **`P + length + 2`**, where `length` is the byte length of the retiring instruction including its immediate or extension (`consensus` on the addresses: `ref: SingleStepTests/m68000@64b2531` status-update files, review sample 1,685 cases; precise `ref: Moira@67e7a46` — `MOVE Dn,SR` and `MOVE Dn,CCR` read `P+2` then `P+4`; `MOVE #imm,SR` reads `P+4` then `P+6`).
+//!   - **Execute the first refilled word.** If the earlier prefetch saw an old opcode and the read at `P+length` sees a replacement, the replacement becomes IR/IRD. The read at `P+length+2` fills IRC. FQ supplied `MOVEQ #1,D1` on the earlier fetch and `MOVEQ #2,D1` on the reread. FX executed the latter (D1=2) after each of MOVE, ANDI, ORI and EORI to each of SR and CCR. MOVE used a Dn source. The immediate forms placed the discriminating word at P+4. Confidence in the hardware choice is `single-source` given the divergent Moira helper; evidence is fx68k@0602ee4 (FQ simulation, queue strobes at fx68k.sv:318–325) and MAME@5ff84d2 (m68000-sip.cpp, status-write completion).
+//!
+//! ---
+//!
+//! ## 6.2 Exceptions: Vectors, Priorities, Stacking Order & Timing
+//!
+//! ### 6.2.1 Exception Vector Table
+//!
+//! | Vector # | Address | Assignment | Group | Stacked `PC` |
+//! |---|---|---|---|---|
+//! | 0 | `$000000` | Reset: Initial SSP | 0 | *(not stacked)* |
+//! | 1 | `$000004` | Reset: Initial PC | 0 | *(not stacked)* |
+//! | 2 | `$000008` | Bus Error | 0 | Internal `PC` at fault (per access, see §6.2.4) |
+//! | 3 | `$00000C` | Address Error | 0 | Internal `PC` at fault (see §6.2.4) |
+//! | 4 | `$000010` | Illegal Instruction (incl. `$4AFC`) | 1 | Address of illegal instruction (`P`) |
+//! | 5 | `$000014` | Zero Divide (`DIVU`/`DIVS`) | 2 | Address of next instruction (`P + instr_len`) |
+//! | 6 | `$000018` | `CHK` Instruction | 2 | Address of next instruction (`P + instr_len`) |
+//! | 7 | `$00001C` | `TRAPV` Instruction | 2 | Address of next instruction (`P + 2`) |
+//! | 8 | `$000020` | Privilege Violation | 1 | Address of privileged instruction (`P`) |
+//! | 9 | `$000024` | Trace | 1 | Address of next instruction to be executed |
+//! | 10 | `$000028` | Line 1010 Emulator (`$Axxx`) | 1 | Address of Line-A opcode (`P`) |
+//! | 11 | `$00002C` | Line 1111 Emulator (`$Fxxx`) | 1 | Address of Line-F opcode (`P`) |
+//! | 12–14 | `$000030–$000038` | *(Unassigned, Reserved)* | — | — |
+//! | 15 | `$00003C` | Uninitialized Interrupt Vector | 1 | Address of next instruction |
+//! | 16–23 | `$000040–$00005C` | *(Unassigned, Reserved)* | — | — |
+//! | 24 | `$000060` | Spurious Interrupt (`/BERR` during IACK) | 1 | Address of next instruction |
+//! | 25–31 | `$000064–$00007C` | Level 1–7 Autovectored Interrupts (`/VPA`) | 1 | Address of next instruction (MD: 26=EXT, 28=H-Int, 30=V-Int; MCD: 25–30) |
+//! | 32–47 | `$000080–$0000BC` | `TRAP #0`–`TRAP #15` | 2 | Address of next instruction (`P + 2`) |
+//! | 48–63 | `$0000C0–$0000FC` | *(Unassigned, Reserved)* | — | — |
+//! | 64–255 | `$000100–$0003FC` | User Interrupt Vectors (vectored IACK) | 1 | Address of next instruction |
+//!
+//! ### 6.2.2 Group 0 / 1 / 2 Priorities & Interactions
+//!
+//! Priority order from highest to lowest (`official`, `MC68000UM Table 6-3`; `ref: fx68k@0602ee4:fx68k.sv:2137-2165`):
+//!
+//! 1. **Group 0** (aborts current instruction immediately mid-bus-cycle):
+//!    - **Reset** (highest) > **Address Error** / **Bus Error** (mutually exclusive on a given bus cycle; Address Error suppresses `/UDS`/`/LDS` before external bus responds).
+//!    - Clears `Tpend` (any pending Trace is discarded).
+//! 2. **Group 1** (recognized at the instruction boundary, on the `[IPL]` microcycle in §6.3, which is not the `IR → IRD` transfer and is not always the last cycle):
+//!    - **Trace** (`Tpend == 1`) > **Interrupt** (`intPend == 1`) > **Illegal / Line-A / Line-F / Privilege Violation** (mutually exclusive for a single opcode).
+//!    - **Trace + Interrupt**: If both `Tpend` and `intPend` are set at the end of an instruction, **Trace wins**! Trace enters Supervisor mode, clears `SR.T`, and pushes the exception frame; then at the end of the Trace handler's entry prefetch (before the Trace handler's first instruction executes), `intPend` is still asserted, so the **Interrupt** fires immediately before the Trace handler's first instruction, pushing the Trace handler's entry PC! When the Interrupt handler returns (`RTE`), execution resumes at the first instruction of the Trace handler.
+//!    - **Trace + Illegal / Privilege**: If `Tpend == 1` from the previous instruction and the next prefetched opcode is Illegal or Privileged, **Trace wins** (the Illegal/Privilege opcode is not executed until after the Trace handler `RTE`s). Conversely, if `SR.T == 1` when an Illegal or Privileged instruction *itself* is decoded, the Illegal/Privilege exception clears `Tpend` and `SR.T`, so **no Trace occurs** for the illegal/privileged instruction (`official`, `MC68000UM §6.3.5`).
+//!    - **Trace + Group 2 (`TRAP`/`TRAPV`/`CHK`/`DIV0`)**: When `SR.T == 1` at the start of an instruction that raises a Group 2 exception, the Group 2 exception executes first, pushing the old `SR` (with `T = 1`) and clearing `SR.T = 0`, **WITHOUT clearing `Tpend`**! Consequently, after vectoring to the Group 2 handler, `Tpend` is STILL set, so a **Trace exception is taken immediately before the first instruction of the Group 2 handler**! (`hw-measured` / microcode: `ref: fx68k@0602ee4:fx68k.sv:577-580`; `ref: mame@460cd42:m68000-sip.cpp` — notice `state_illegal_ip` clears `m_next_state == S_TRACE`, whereas `trap1`–`trap9` in `TRAP`/`CHK`/`DIV0`/`TRAPV` do NOT clear `S_TRACE`!).
+//!    - **Trace + `MOVE to SR` / `RTE` / `ANDI/ORI/EORI to SR`**: `Tpend` is latched at the **start** of the instruction (`updTpend` from `SR.T` before the instruction modifies `SR`). Therefore, an instruction that *enables* `SR.T` (`0 → 1`) is **not** traced itself (tracing begins on the next instruction); an instruction that *disables* `SR.T` (`1 → 0`) **is** traced!
+//! 3. **Group 2** (raised during instruction execution):
+//!    - `TRAP`, `TRAPV`, `CHK`, Divide by Zero (mutually exclusive).
+//!
+//! ### 6.2.3 Exact Exception Stacking Order & Timing
+//!
+//! **Critical hardware quirk**: The MC68000 does **NOT** write exception stack frames in strictly descending address order! Both Group 1/2 and Group 0 write `PC low` first, skip down to write `SR`, then step UP to write `PC high` (`consensus` / silicon microcode: `ref: mame@460cd42:m68000-sip.cpp` `state_bus_error_ip`, `state_interrupt_ip`, `state_trace_ip`; `ref: Moira@67e7a46:MoiraExceptions_cpp.h:9-63`).
+//!
+//! #### Group 1 & Group 2 (6-byte / 3-word frame)
+//!
+//! Final stack layout at `SSP_new = SSP_old - 6`:
+//! - `SSP_new + 0`: Saved `SR` (16-bit)
+//! - `SSP_new + 2`: Saved `PC[31:16]` (high word)
+//! - `SSP_new + 4`: Saved `PC[15:0]` (low word)
+//!
+//! **Exact bus-cycle sequence — Trace / Illegal / Line-A / Line-F / Privilege / `TRAP`** (`34(4/3)` clocks):
+//! 1. `nn` (4 clocks): Save original `SR` to `FTU`; set `SR.S = 1`, `SR.T = 0` (swapping `USP ↔ SSP` if `S` was `0`); compute `SSP - 2`.
+//! 2. `ns` (4 clocks): Write **`PC[15:0]`** to `SSP - 2` (`FC = 101`).
+//! 3. `nS` (4 clocks): Write **original `SR`** to `SSP - 6` (`FC = 101`); commit `SSP ← SSP - 6`.
+//! 4. `ns` (4 clocks): Write **`PC[31:16]`** to `SSP - 4` (`FC = 101`).
+//! 5. `nV` (4 clocks): Read vector high word at `vector * 4` (`FC = 101`).
+//! 6. `nv` (4 clocks): Read vector low word at `vector * 4 + 2` (`FC = 101`).
+//! 7. `np` (4 clocks): Prefetch handler word 1 at `handler_pc` → `IRC` (`FC = 110`).
+//! 8. `n` (2 clocks): Internal idle (`11c trap9` — the 2 clocks missing in YACHT!).
+//! 9. `[IPL]np` (4 clocks): Transfer `IRC → IR → IRD`, latch Group 1 exceptions, prefetch handler word 2 at `handler_pc + 2` → `IRC` (`FC = 110`).
+//!
+//! *(Total: `4 + 12 + 8 + 4 + 2 + 4 = 34` clocks. For `CHK` trap: `+4` clocks before step 1 for upper-bound trap = `38`, or `+6` for `Dn < 0` = `40`. For `DIV0`: `+4` clocks before step 1 = `38`. For `TRAPV` trap: replaces step 1's `nn` with the 4-clock supervisor dummy read `np(sup)` = `34(5/3)` clocks.)*
+//!
+//! **Exact bus-cycle sequence — Interrupt** (`44(5/3)` clocks vectored, **`49–58` or `50–59` clocks autovectored on MD/MCD**):
+//! 1. `nnn` (6 clocks): Save original `SR`; set `SR.S = 1`, `SR.T = 0`, **`SR.I ← latched_level`**; prepare IACK address `$FFFFF0 | (level << 1)` (`A23–A4 = 1`, `A3–A1 = level`, `A0` not driven; note `A19–A4 = 1` on 24-bit bus).
+//! 2. `ns` (4 clocks): Write **`PC[15:0]`** to `SSP - 2` (`FC = 101`).
+//! 3. `ni` (**IACK bus cycle**, `FC = 111`, `R/W = 1`, `/LDS = 0` on odd byte or word read):
+//!    - Vectored (`/DTACK`): **4 clocks**; reads 8-bit vector number from `D7–D0`.
+//!    - **Autovectored (`/VPA` — Mega Drive & Mega CD)**: **9–18 clocks** (FX68K/BlastEm) or **10–19 clocks** (MC68000UM) synchronized to E-clock (§3.1); vector number = `24 + level`.
+//!    - Spurious (`/BERR`): **4 clocks** (+ debounce); vector number = `24` (Spurious Interrupt).
+//! 4. `nn` (4 clocks): Internal vector justification (`itlx6`, `itlx7`).
+//! 5. `nS` (4 clocks): Write **original `SR`** to `SSP - 6` (`FC = 101`); commit `SSP ← SSP - 6`.
+//! 6. `ns` (4 clocks): Write **`PC[31:16]`** to `SSP - 4` (`FC = 101`).
+//! 7. `nV`, `nv` (8 clocks): Read vector address from `vector * 4` and `vector * 4 + 2` (`FC = 101`).
+//! 8. `np`, `n`, `[IPL]np` (10 clocks): Prefetch handler word 1, 2-clock `trap9` idle, prefetch handler word 2 (`FC = 110`).
+//!
+//! *(Check: `6 + 4 + 4(vectored) + 4 + 8 + 8 + 10 = 44` clocks! With autovector IACK of `9–18` clocks: `49–58` clocks; with `10–19` clocks: `50–59` clocks. Notice the IACK cycle occurs **AFTER** `PC[15:0]` is pushed and **BEFORE** `SR` and `PC[31:16]` are pushed — this is when the Mega Drive VDP clears its pending interrupt flag upon seeing `/INTAK`!)*
+//!
+//! #### Group 0 — Address Error & Bus Error (14-byte / 7-word frame)
+//!
+//! Final stack layout at `SSP_new = SSP_old - 14`:
+//! - `SSP_new + 0`: **Special Status Word (SSW)** (16-bit):
+//!   - Bits `15:5`: **Copied from `IRD[15:5]`** (undocumented silicon behaviour confirmed in `fx68k@0602ee4:fx68k.sv:629-630`, `mame@460cd42:m68000-sip.cpp` `bser6`, `Moira`).
+//!   - Bit `4`: `R/W` (`1` = Read, `0` = Write).
+//!   - Bit `3`: `I/N` (`0` = Instruction execution, `1` = Not instruction — i.e., latched exception selection, including the advanced-IRD case in §6.2.4).
+//!   - Bits `2:0`: `FC2–FC0` of the faulting bus cycle (`001` User Data, `010` User Prog, `101` Sup Data, `110` Sup Prog, `111` CPU/IACK).
+//! - `SSP_new + 2`: Faulting Access Address `[31:16]` (bits `23:16` valid; upper byte from internal `AOB`).
+//! - `SSP_new + 4`: Faulting Access Address `[15:0]` (includes odd bit 0 for Address Error!).
+//! - `SSP_new + 6`: Instruction Register (`IRD`).
+//! - `SSP_new + 8`: Original `SR`.
+//! - `SSP_new + 10`: Saved `PC[31:16]`.
+//! - `SSP_new + 12`: Saved `PC[15:0]`.
+//!
+//! **Two different totals. Do not add them.**
+//!
+//! - **Oracle boundary** (what `SingleStepTests/m68000` and precise Moira produce): **54 CPU clocks after the end of the logged 4-clock `re` or `we`**. The faulting cycle itself is those 4 clocks and is not part of the 54. An odd `MOVE.W (A0),D0` with no earlier bus cycle is 58 clocks from the start of execution (4 + 54). Every one of the **55,606** address-error records in `ref: SingleStepTests/m68000@64b2531` has 54 clocks after the fault transaction, **8 idle clocks** before the first stack write, and **2 idle clocks** between the last two reads. The review's 6,948-record sample was the same shape.
+//! - **Manual boundary**: UM Table 8-14 prints address error and bus error as **`50(4/7)`**. That is 4 clocks shorter. The manual does not say which 4 clocks it omits. Silicon was not measured. Matching the test corpus means producing 54, not 50.
+//!
+//! Stacking order after the fault transaction (`ref: mame@460cd42:m68000-sip.cpp` `state_bus_error_ip`; precise `ref: Moira@67e7a46` with address errors enabled):
+//!
+//! 1. `nnnn` (**8 clocks**): Latch SSW and faulting address; save original `SR`; set `SR.S = 1`, `SR.T = 0`; clear `Tpend`; set `in_group0_exception = true`. The previous draft's 4-clock `nn` is the difference between 50 and 54.
+//! 2. `ns` (4): Write **`PC[15:0]`** at the frame's `+12` slot (`SSP_entry - 2` only when nothing has already moved `SSP`).
+//! 3. `ns` (4): Write original **`SR`** at `+8`.
+//! 4. `nS` (4): Write **`PC[31:16]`** at `+10`.
+//! 5. `ns` (4): Write **`IRD`** at `+6`.
+//! 6. `ns` (4): Write **access address `[15:0]`** at `+4` (bit 0 set on an address error).
+//! 7. `ns` (4): Write **`SSW`** at `+0` and commit `SSP` to the frame base.
+//! 8. `nS` (4): Write **access address `[31:16]`** at `+2`.
+//! 9. `nV`, `nv` (8): Read vector 2 (`$000008`, bus error) or vector 3 (`$00000C`, address error), supervisor data.
+//! 10. `np`, `n`, `[IPL]np` (10): Handler prefetch, **2 idle clocks**, second handler prefetch. Clear `in_group0_exception` when that second prefetch completes.
+//!
+//! `8 + 28 + 8 + 10 = 54`. The seven writes are still `PC` low, `SR`, `PC` high, `IRD`, address low, `SSW`, address high. Their offsets match the finished frame in all 55,606 records. In **2,718** of those records the finished frame base is not `SSP` at instruction entry minus 14, because the instruction had already changed SSP. Use the register columns in §6.2.4.
+//!
+//! ### 6.2.4 Address Error Details & Double Bus Fault Halt
+//!
+//! - **Address Error bus signals**: When a word or longword bus cycle starts with `AOB[0] == 1`, the CPU **suppresses `/UDS` and `/LDS`** so no memory write commits (`ref: fx68k@0602ee4:fx68k.sv:2402-2410`; `SingleStepTests/m68000` logs these as `re` / `we` cycles). *(See §9 Divergences regarding `/AS` assertion during Address Error.)*
+//! - **Double Bus Fault → `HALTED` state** (`official`, `MC68000UM §5.4.3`; `ref: fx68k@0602ee4:fx68k.sv:392,1973-1974`):
+//!   - Occurs if a **Bus Error** or **Address Error** happens while `in_group0_exception == true` — specifically during Reset, Bus Error, or Address Error exception processing (e.g., an **odd `SSP`** when entering Address Error/Bus Error, or an odd handler PC in vector 0/1/2/3!).
+//!   - Note: An odd `SSP` when entering a **Group 1 or Group 2** exception (e.g. `TRAP`, Interrupt, Illegal, Privilege, Trace, `CHK`, `DIV0`, `TRAPV`) causes an Address Error on the first stack write (`SSP - 2`), which then tries to stack the Address Error frame onto the *same* odd `SSP` — causing a second Address Error inside Group 0 processing, which immediately triggers a **Double Bus Fault**!
+//!   - In `HALTED` state: the CPU stops executing instructions and bus cycles, floats the address/data buses, asserts `/HALT` low as an output, and **can ONLY exit via external `/RESET`**.
+//!
+//! ## 6.3 Interrupt Sampling Point Relative to Instruction End
+//!
+//! Interrupt recognition has two stages (`consensus` of `ref: fx68k@0602ee4:fx68k.sv:413-453,2105-2133` and `ref: Moira@67e7a46` `checkForIrq`; not a Mega Drive measurement):
+//!
+//! 1. **Synchronizer and `intPend`.** The `/IPL` pins are sampled on one clock and compared with the previous sample on the next. The level is stable only when those two samples match. On a stable sample the set term is evaluated before the clear term, and the set wins if both would fire:
+//!    - **Set** when `(level == 7 and this sample is a rising edge into 7)` or `(level > mask)`.
+//!    - **Otherwise clear** on a level-7 acknowledge, or when the stable level is not 7 and is not greater than the mask.
+//!    - Levels 1–6 are therefore level-triggered: pending tracks `level > mask`.
+//!    - Level 7 is both. A rising edge sets pending even when the mask is already 7. While the level stays 7 and the mask stays 7, the edge term is false after that first stable sample and the compare term is false, so it does not re-enter. Acknowledging that interrupt clears pending.
+//!    - If the mask later falls below 7 while the level is still stably 7, the compare term sets pending again. Acknowledge does not retire a level that is still present and now exceeds the mask.
+//!    - The Mega Drive main CPU ties `/IPL0` high, so it never sees level 7. The Mega CD sub-CPU does not use level 7 either. The rule is still part of this CPU.
+//!    - `inl`, the level copied into the acknowledge cycle, is latched on the `IRC → IR` strobe. That enable is not the same clock edge as the Group-1 decision latches, which also require the `IRC → IR` microcode bit and are a different enable from `IR → IRD` (`ref: fx68k@0602ee4:fx68k.sv:318-324,2105-2133`).
+//! 2. **Where `[IPL]` sits.** FX68K arms the Group-1 latches only on a microcycle whose `IRC → IR` bit is set, and that enable is separate from `IR → IRD` and from the `inl` latch. The transaction corpus cannot see the edge. The rows in §6.1 are the specified positions. Two of them are pinned down; the rest of the map is not.
+//!    - **Class A** — `[IPL]` is on a prefetch that follows the write (`MOVE` to `(An)`, `(An)+`, displacement, or absolute). The write completes before the sample. A VDP interrupt raised by that write usually misses this instruction and is taken after the next one, because the VDP's delay plus the 2-clock synchronizer does not fit in the gap. `MOVE` to `SR` and `ANDI` to `SR` update the mask several clocks before their last prefetch, so an interrupt that was already asserted is taken at the end of that instruction.
+//!    - **Class B** — the row puts `[IPL]` at the start of the final write, after an earlier prefetch (`MOVE` to `-(An)`, `CLR`, arithmetic and bit operations to memory: `np [IPL]nw`). The sample is before that write's strobes. An `/IPL` change caused by the write is not visible until a later instruction.
+//!    - **Class C** — `MULU` / `MULS`, register and immediate shifts, `ADD.L` / `SUB.L` to `Dn`, register `ABCD` / `SBCD` / `NBCD`, `ADDQ` / `SUBQ`, and register bit operations. `[IPL]` is the prefetch **before** the trailing idle run. The register result is written after the idles. An IPL change during those idles is not sampled by this instruction. Precise Moira polls during that prefetch and idles afterwards (`ref: Moira@67e7a46`). The earlier draft put this sample on the last idle for multiply and shift, which contradicted the `ADD.L Dn` row and those two cores. Whether any other opcode samples again after its last prefetch is **unknown**.
+//!
+//! **Clock within each marked operation.** For every `[IPL]` in §6.1 and
+//! §6.2.3 the offset in CPU clocks is **unknown**. The marker identifies the
+//! operation. Neither the transaction traces (§11.1) nor the FX68K/Moira
+//! comparison above establish a silicon edge relative to its start. ADR-0004
+//! §3.4 uses the first edge as a scheduling placeholder. STOP has no marker
+//! during entry and checks once per clock while stopped. The RESET instruction
+//! marks its final prefetch (ADR-0004 §3.5). See [U-0091].
+//!
+//! ---
+//!
+//! ## 7. Mega Drive & Mega CD Platform Quirks
+//!
+//! ### 7.1 `TAS <mem>` Write-Back Failure on Mega Drive
+//!
+//! - **Hardware mechanism** (`hw-measured`, `consensus`: `ref: Nuked-MD@594ca2a:vdp.c:206-210,1692-1702`; `ref: blastem@930f80483cee:genesis.c:3181-3183,systems.cfg:6-83`; `ref: ares@f14ca4059:ares/md/cpu/cpu.hpp:10`, `instructions.cpp:1309-1320`; `ref: exodus@ec00561:Devices/M68000/Instructions/TAS.h`):
+//!   - On `TAS <mem>`, the MC68000 executes a 10-clock Read-Modify-Write cycle holding `/AS` continuously LOW across both the read (`S0–S7`) and write-back (`S12–S19`) phases (§3.1).
+//!   - On Mega Drive Model 1 (VA0–VA6), Model 2 (VA1–VA4), TeraDrive, and Genesis 3 VA1, the VDP/bus arbiter latches bus cycle direction and generates Work RAM write strobes (`/UWR`, `/LWR`) from `/AS` falling-edge transitions. Because `/AS` never negates between the read and write phases, the write-back cycle **does not commit to memory** (memory remains unmodified!), while the read phase, CCR flags (`N`, `Z` from the read byte, `V = 0`, `C = 0`), and the full **`10(1/1) + EA_read`** duration execute normally. `(An)` is `14(2/1)`. `-(An)` is `16(2/1)`.
+//!   - **`TAS Dn`** (data register direct) does NOT perform a bus RMW cycle and **always sets bit 7 of `Dn`** on every Mega Drive revision.
+//!   - **Software dependence**: Commercial titles (*Gargoyles*, *Ex-Mutants*) rely on `TAS <mem>` NOT writing bit 7 back to RAM; they break on boards where `TAS` works (such as Majesco Genesis 3 VA2).
+//!   - **Mega CD Sub-CPU**: The Mega CD Gate Array supports standard MC68000 RMW cycles; `TAS <mem>` **completes its write-back normally** on the Sub-CPU (`consensus`: BlastEm `segacd.c`, ares `MCD`).
+//!   - **Board-revision configurability**: The emulator core must expose a bus-level flag (e.g., `rmw_writeback_enabled: bool`, defaulting to `false` on MD1/MD2/G3-VA1 and `true` on Genesis 3 VA2 and Mega CD Sub-CPU). Per-revision TAS edge cases across late ASICs are tracked in [U-0012].
+//!
+//! ### 7.2 `RESET` Instruction on Mega Drive and Mega CD
+//!
+//! - **CPU behaviour** (`official`, `MC68000PRM p. 4-156`; `ref: mame@460cd42:m68000-sip.cpp` `reset_ip`; `ref: Moira@67e7a46:MoiraExec_cpp.h:4884-4905`):
+//!   - Privileged (`SR.S == 0` → vector 8).
+//!   - Asserts external `/RESET` low for **124 CPU clocks** without asserting `/HALT` (`official`, `MC68000UM §5.5`). An external reset that arrives during this pulse is ignored, so an external reset meant to be seen should last at least 132 clocks. Total instruction time: **132(1/0)**.
+//!   - `D0–D7`, `A0–A7`, and `SR` are preserved. The PC is **not** left unchanged: the instruction is one word, the next instruction begins at `P + 2`, and there is one program read at `P + 4` (`consensus`: `ref: SingleStepTests/m68000@64b2531:v1/RESET.json.bin` supervisor cases, length 132, pattern `n128 r4`, SR unchanged; precise `ref: Moira@67e7a46`). The trace is 128 idle clocks plus that 4-clock read. The 124-clock figure is the documented pin pulse inside that window, not a second measurement of the idle run.
+//! - **Mega Drive peripheral effect (Divergence / Board-dependent)**:
+//!   - In **FC1004 / Model 2** (`ref: Nuked-MD@594ca2a:md.c:104-108,142,178`, `fc1004.c:87-89,233,263,310,321,345`), the 68000 `/RESET` pin is wired-AND with the ASIC's `o_reset` output only; the internal VDP, PSG, YM3438, I/O, Arbiter, and TMSS are reset by the separate `i_sres` pin, NOT by the 68000's `o_reset`. Thus executing `RESET` on FC1004 acts as a 132-clock delay with no internal ASIC reset!
+//!   - On **Model 1 discrete boards**, external `/VRES` is connected to the cartridge slot (`B27`) and expansion port (`Mega CD`), while `/MRES` resets VDP/YM2612/I/O/Z80 — whether `RESET` resets discrete YM2612/I/O/cartridge hardware on specific MD1 VA revisions is **unverified across all board revisions** (see `New unknowns to file` below). Neither BlastEm (`genesis.c` passes `reset_handler = NULL`) nor ares (`ares/md/cpu/cpu.cpp`) resets MD peripherals on the `RESET` instruction.
+//! - **Mega CD Sub-CPU**: Executing `RESET` on the Sub-CPU asserts the Sub-CPU `/RESET` pin connected to the Gate Array peripheral reset circuit (resetting CDD/CDC/PCM peripherals for the peripheral-reset window, `single-source` / `consensus` across BlastEm `segacd.c` and Sega CD Hardware Manual).
+//!
+//! ### 7.3 `STOP` Instruction on Mega Drive
+//!
+//! - `STOP #$2700` (with `I = 7` and `T = 0`) permanently stalls the Mega Drive main 68000 until hardware reset because `/IPL0` is tied high (no Level 7 NMI exists on MD).
+//! - `STOP #$2000` (or `#$2300`/`#$2500`) suspends instruction fetches until an unmasked VDP/External interrupt arrives (level 2, 4, or 6 > `I`). While stopped, VDP DMA and Z80 bus requests still obtain the bus via `/BR`/`/BG`/`/BGACK`.
+//! - **Emulator caveat**: `ares` erroneously performs a prefetch inside `STOP`; real hardware (FX68K, MAME, Moira, YACHT) does NOT prefetch on `STOP` (§5.3.9).
+//!
+//! ### 7.4 Unmapped Addresses, Wait States, and Refresh Stealing
+//!
+//! - **No Bus Error on MD**: Because `/BERR` is tied high (`ref: Nuked-MD@594ca2a:md.c:148`), any 68000 access to an address that never asserts `/DTACK` (e.g., `$A14000` on non-TMSS consoles, `$C00020–$C000FF` VDP lockup range, or VDP access when TMSS lockout is active) stalls the 68000 bus cycle in `S4/S5` **forever** until hardware reset (interrupts cannot be serviced while stalled mid-bus-cycle!).
+//! - **Wait states and DRAM refresh**: The CPU accepts a wait of **one clock** per missed `/DTACK` sample (§3.1). Board logic may still insert waits two clocks at a time. Exact MD arbiter wait and refresh rules are [U-0005]. Mega CD sub-CPU contention and IRQ latency are [U-0023].
+//!
+//! ---
+//!
+//! [U-0091]: archived source
 #![allow(clippy::cast_possible_truncation)]
 
 use top_bus::{
@@ -751,7 +999,7 @@ impl M68000 {
 
     fn take_result<B: Bus>(&mut self, bus: &mut B, uop: Uop, req: CycleReq, cycle: top_bus::Cycle) {
         if B::ACCESS_PROBES {
-            bus.probe(&ProbeEvent::After {
+            let event = ProbeEvent::After {
                 master: self.cfg.master,
                 addr: req.addr,
                 size: req.size,
@@ -763,7 +1011,12 @@ impl M68000 {
                 },
                 kind: req.kind,
                 at: cycle.effect,
-            });
+            };
+            if B::ACCESS_PROBE_STATUS {
+                bus.completed_probe(event, cycle.status);
+            } else {
+                bus.probe(&event);
+            }
         }
         let result = Completed {
             end: cycle.end,

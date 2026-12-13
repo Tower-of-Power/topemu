@@ -1,4 +1,85 @@
 // SPDX-License-Identifier: MPL-2.0
+//! XBAND host pair reading and built-in game-key fingerprint.
+//!
+//! # Used in
+//!
+//! Mega Drive / Genesis XBAND launches: the desktop and `top-run` read a
+//! modem image plus a game image through [`read_xband_pair`], and
+//! [`read_xband_game`] checks a candidate game against the pass-through
+//! board requirements in `crates/top-cart/src/xband.rs`. The cartridge
+//! maps, Fred/Rockwell registers, trace experiments and service-patch
+//! format are documented in `crates/top-cart/src/xband.rs`
+//! (behaviour notes 1–19).
+//!
+//! # Overview
+//!
+//! [`is_xband`] identifies the complete 524,288-byte USA program by its
+//! full SHA-1 `f4d9c4e2b09f1cb9ba9137b5cdc4f5e92d8d8bd6` (via the loader's
+//! board evidence in `top-cart`); SHA-256 is
+//! `00f45a0ca9b11d1540a3df7ff17ad65b20425667a876cdc7b6e56680e3d4f73f`.
+//! [`xband_compatible`] reports whether a normalized Mega Drive header
+//! matches the USA XBAND's built-in table, using the same header
+//! fingerprint the USA OS computes (`single-source` \[1], behaviour note
+//! 13 in `crates/top-cart/src/xband.rs`).
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Header fingerprint (512-byte header, all ranges inclusive)
+//! $FF0F14  5 bytes $180-$184          find hyphen in product field
+//! $FF0F2E  2 bytes $185-$186          skip leading zero
+//! $FF0F56  5 bytes $186-$18A          pack <=5 decimal digits into
+//!                                    nibbles from bit 16 (MK3: $97116)
+//! $FF0FA0  8 BE words $180..$18E      add product/version + stored Sega
+//!                                    checksum to packed value, <<16
+//! $FF0FD0  112 BE words $100..$1DE    add header through $1DF, low 32
+//! Result   MK3 example: $1FBEB + $13EB41 -> $6D14EB41
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Header fingerprint.** The OS routine at `$21E7D8` (Work RAM
+//!    `$FF0EF8`) writes `$00` to `$3BFE03`, reads the product field
+//!    `$180–$184` for its hyphen, skips a leading zero at `$185–$186`,
+//!    packs up to five decimal digits from `$186–$18A` into nibbles
+//!    starting at bit 16, adds eight big-endian words from `$180` and the
+//!    stored Sega checksum, shifts left 16, then adds 112 big-endian words
+//!    from `$100` keeping the low 32 bits. It never recomputes the stored
+//!    checksum over the game body. `fingerprint` here implements exactly
+//!    that arithmetic on a normalized 512-byte header.
+//! 2. **Built-in keys.** Resource type `$18` item `$00` holds four 32-bit
+//!    keys at `$24DB24/$24DB30/$24DB3C/$24DB48` (payload at `$24DB20` in
+//!    fresh SRAM; table word = last index 3): `$AB6348E9` Mortal Kombat,
+//!    `$E30C296E` NBA Jam, `$39677BDB` NBA Jam Rev 1, and `$0000029A`
+//!    Stimulator Game (the archived development-simulator key, decimal
+//!    666; no retail match in the 53-image scan). A match returns the value
+//!    at key address +8; only no-match (−1) selects warning dialog 9. See
+//!    `crates/top-cart/src/xband.rs` behaviour note 14 for the header
+//!    SHA-1s (first 512 bytes) of the matching releases, the resource
+//!    storage layout, and the SRAM-control observations.
+//! 3. **Pair reading.** [`read_xband_game`] keeps the original payload for
+//!    standalone saves and checks the same board requirements as the
+//!    emulated pass-through (`Board::supports_xband_game` in
+//!    `top-cart`, behaviour note 10 there). Neither slot's bytes are
+//!    treated as the other image; both are normalized independently and
+//!    the core resolves each board.
+//!
+//! # Known unknowns
+//!
+//! - [U-0600] — Retail TMSS header source and `$200100` entry: see
+//!   `crates/top-cart/src/xband.rs`.
+//! - [U-0603] — Service-patch import accepted by the USA image; no loader
+//!   exists here. See behaviour notes 16–18 in
+//!   `crates/top-cart/src/xband.rs`.
+//!
+//! # References
+//!
+//! 1. USA XBAND image and headless traces, `single-source`: see references
+//!    1–14 in `crates/top-cart/src/xband.rs`, in particular the patent
+//!    \[1], bulletin 32 \[2] and Catapult vendor source \[6] there.
+//!
+//! [U-0600]: archived source
+//! [U-0603]: archived source
 use std::io;
 
 use top_cart::{Format, Image};
@@ -13,7 +94,10 @@ pub fn is_xband(bytes: &[u8], len: u64) -> bool {
             == Ok(None)
 }
 
-/// Whether a normalized Mega Drive header matches the USA XBAND's built-in table.
+/// Whether a normalized Mega Drive header matches the USA XBAND's
+/// built-in table (module header, behaviour note 2): Mortal Kombat
+/// `$AB6348E9`, NBA Jam `$E30C296E`, NBA Jam Rev 1 `$39677BDB`, or the
+/// `$0000029A` development-simulator key.
 #[must_use]
 pub fn xband_compatible(header: &[u8; 0x200]) -> bool {
     matches!(
@@ -22,7 +106,10 @@ pub fn xband_compatible(header: &[u8; 0x200]) -> bool {
     )
 }
 
-// The USA OS's product and header sums, documented in specs/md/xband.md.
+/// The USA OS header fingerprint (module header, behaviour note 1):
+/// `(packed product + word sum of $180..$190) << 16`, plus the word sum of
+/// the header `$100..$1E0`, low 32 bits. The stored Sega checksum word is
+/// part of the first sum; it is never recomputed over the game body.
 fn fingerprint(header: &[u8; 0x200]) -> u32 {
     ((packed_product(header) + word_sum(&header[0x180..0x190])) << 16)
         .wrapping_add(word_sum(&header[0x100..0x1e0]))

@@ -42,7 +42,7 @@ const REFILL_WAIT: Duration = Duration::from_millis(2);
 /// Shared immutable strobes and their board clock.
 #[derive(Clone)]
 pub enum EditorEvents {
-    Md(Arc<EventLog>, bool),
+    Md(Arc<EventLog>, bool, top_sound_rig::MdExpansion),
     Sms(Arc<EventLog<SmsWrite>>, SmsAudioBoard),
 }
 
@@ -50,14 +50,18 @@ impl EditorEvents {
     #[must_use]
     pub const fn tick_hz(&self) -> u64 {
         match self {
-            Self::Md(_, pal) => ticks_per_second(*pal),
+            Self::Md(_, pal, _) => ticks_per_second(*pal),
             Self::Sms(_, board) => board.ticks_per_second(),
         }
     }
 
     fn rig(&self) -> EditorRig {
         match self {
-            Self::Md(log, pal) => BoardRig::Md(Box::new(SoundRig::new(log.clone(), *pal))),
+            Self::Md(log, pal, expansion) => BoardRig::Md(Box::new(SoundRig::with_expansion(
+                log.clone(),
+                *pal,
+                *expansion,
+            ))),
             Self::Sms(log, board) => BoardRig::Sms(Box::new(SmsRig::new(log.clone(), *board))),
         }
     }
@@ -97,7 +101,11 @@ impl EditorGeneration {
         end_tick: u64,
         loop_tick: Option<u64>,
     ) -> io::Result<Self> {
-        Self::from_events(EditorEvents::Md(log, pal), end_tick, loop_tick)
+        Self::from_events(
+            EditorEvents::Md(log, pal, top_sound_rig::MdExpansion::None),
+            end_tick,
+            loop_tick,
+        )
     }
 
     /// Build a generation on the clock of the supplied event log.

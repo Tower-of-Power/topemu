@@ -1,4 +1,98 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Mega Drive keyboards — Saturn keyboard through a passive adapter, homebrew PS/2, Mega Anser Ten Key Pad.
+//!
+//! # Used in
+//!
+//! Mega Drive / Genesis controller ports; scan-code tables for host input live in `top-host-api`'s keyboard module.
+//!
+//! # Overview
+//!
+//! The Saturn-adapter protocol is a TH/TR/TL nibble handshake; homebrew PS/2 and Ten Key Pad attachments are
+//! distinct wirings on the same pins.
+//!
+//! # Register / port map
+//!
+//!
+//!```text
+//! Nibble | D3–D0
+//! 1 | `3`, Saturn peripheral class
+//! 2 | `4`, four payload bytes
+//! 3 | Right, Left, Down, Up
+//! 4 | Start, A, C, B
+//! 5 | R, X, Y, Z
+//! 6 | L, keyboard type bits 2–0 (zeros in the documented sample)
+//! 7 | 0, Caps Lock, Num Lock, Scroll Lock (LED on = 1)
+//! 8 | Make, 1, 1, Break
+//! 9 | Key code bits 7–4
+//! 10 | Key code bits 3–0
+//! 11 | `0`
+//! 12 | `1`
+//!```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Saturn keyboard through a passive adapter.**
+//!
+//! Wire the equivalent Saturn signals to the MD port. Start and end use the same three-wire handshake. Idle and first selected identification nibble are both `1`. After selecting, take 12 nibbles by toggling TR first low, then high, and waiting for TL on each. Finish with `$60`. \[1\] tables 3.13, 3.20 and 3.38 (`official`); \[2\] verifies the MD-side polling format (`single-source` for the adapter).
+//!
+//!
+//!```text
+//! Nibble | D3–D0
+//! 1 | `3`, Saturn peripheral class
+//! 2 | `4`, four payload bytes
+//! 3 | Right, Left, Down, Up
+//! 4 | Start, A, C, B
+//! 5 | R, X, Y, Z
+//! 6 | L, keyboard type bits 2–0 (zeros in the documented sample)
+//! 7 | 0, Caps Lock, Num Lock, Scroll Lock (LED on = 1)
+//! 8 | Make, 1, 1, Break
+//! 9 | Key code bits 7–4
+//! 10 | Key code bits 3–0
+//! 11 | `0`
+//! 12 | `1`
+//!```
+//!
+//! Make and Break report a key-down and key-up event, respectively. With both clear the key byte is invalid. The compatibility buttons are active low and follow current held keys. Sega maps Right/Left/Down/Up to the matching cursor keys, Start to Esc, and A/C/B/R/X/Y/Z/L to Z/C/X/Q/A/S/D/E respectively. Use one key event per completed packet. Physical retention on partial reads, queue depth/repeat rules, lock reset and acknowledgment latency are [U-0172]. BlastEm queues make/break events, advances a nibble on each TR toggle while selected and drops the head event at TH-high termination once the code has been read. It leaves compatibility and LED fields constant. \[1\] table 3.13 and accompanying key table (`official`), \[2\] and \[9\] 217–238, 1354–1371, 1649–1718 (`single-source` for the model and extension nibbles).
+//!
+//!
+//! 2. **Other keyboard connections.**
+//!
+//! - **TeraDrive.** Sega's branded PC keyboard belongs on the PC-side keyboard interface. The documented TeraDrive PC↔MD bridge provides separate 68000 bus access and control registers. No bridge register or controller-wire protocol for that branded keyboard was identified. Keep this as a machine-specific PC peripheral in a TeraDrive implementation. \[3\] (`official` for the peripheral offering), \[4\] and \[5\] (`single-source` for bridge/architecture); [U-0172] tracks other alleged Sega-branded MD keyboards without a protocol.
+//! - **Homebrew PS/2.** SMDT documents passive adapters connecting keyboard CLK/DATA to MD D0/D1 or D2/D3. These are open-collector parallel I/O signals used bit by bit, with PS/2 framing, and are independent of TxData/RxData. A PS/2 receiver samples device-to-host data on clock falling edges. Idle releases both lines. An ordinary device frame is start 0, eight LSB-first bits, odd parity and stop 1, with a keyboard-generated 10–16.7 kHz clock. Implement this as a distinct attachment identified by its wiring. The same software also accepts the Saturn adapter above. \[6\] Devices and Pin configuration, \[7\] (`single-source` for wiring and framing references). Exact homebrew adapter variants and command/response testing are [U-0172].
+//! - **Direct PS/2 host input.** Use US scan set 2 for device-to-host make and break traffic. Ordinary releases prefix the make byte with F0, extended releases use E0 F0, and Print Screen and Pause have dedicated sequences. Follow the key-position table for those sequences. [Set 2 key table](https://www.sra.uni-hannover.de/Lehre/WS21/L_BST/doc/ps2keyboardset2.html) (single-source). Host commands and other scan sets are outside the current adapter model.
+//! - **Mega Anser Ten Key Pad.** This Sega MD-port keypad uses TH low and reads ten byte pairs, low nibble with TR high and high nibble with TR low. End with TH/TR high. The documented sample uses three NOPs between request and read (12 CPU clocks, 252 MD ticks), with no TL polling. Its byte/bit map, numbering the first byte 1, is 1:\[7 Delete, 6 Cancel\], 3:\[7 Previous, 5 Kanji conversion\], 4:\[7 Execute, 6 Kana/Kanji, 4 Disconnect\], 5:\[7–0 digits 7–0\], 6:\[7 #, 1 digit 9, 0 digit 8\], 7:\[3 Next, 0 *\], 8:\[2 Up, 1 Right\], 10:\[7 Down, 0 Left\]. Keys are active high and unlisted bits zero. Two Japanese command labels are unverified. \[8\] (`single-source`).
+//! - **XBAND** is a separate keyboard protocol. BlastEm has an implementation with command/direction changes and buffered scan codes, and the header probe does not uniquely identify it. Keep XBAND as a note for future characterization. \[9\] 1372–1432, 1719–1784, \[10\] (`single-source`).
+//!
+//!
+//! # Known unknowns
+//!
+//! - [U-0172] — keyboard TL latency, partial-packet/queue/repeat semantics, layout/type variants, and the identity and pin protocol of any distinct Sega-branded MD-port keyboard.
+//!
+//! # References
+//!
+//! 1. Sega, [SMPC User's Manual ST-169-R1-072694](https://antime.kapsi.fi/sega/files/ST-169-R1-072694.pdf), chapter 3, especially pp. 78–79, 83–84, 89–100. Direct SH-2 mode observes peripheral wire levels.
+//!
+//! 2. Plutiedev [Sega multitap](https://plutiedev.com/sega-multitap), [EA multitap](https://plutiedev.com/ea-multitap), [peripheral ID](https://plutiedev.com/peripheral-id), [Saturn keyboard](https://plutiedev.com/saturn-keyboard) and [hardware issues](https://plutiedev.com/hardware-issues).
+//!
+//! 3. Sega [TeraDrive flyer](https://segaretro.org/images/3/35/Teradrive_MD_JP_Flyer.pdf), Mask of Destiny [TeraDrive Hardware Info](https://plutiedev.com/mirror/teradrive-hardware-info), [MAME TeraDrive driver board notes](https://github.com/mamedev/mame/blob/master/src/mame/pc/teradrive.cpp).
+//!
+//! 4. Sega [TeraDrive flyer](https://segaretro.org/images/3/35/Teradrive_MD_JP_Flyer.pdf), Mask of Destiny [TeraDrive Hardware Info](https://plutiedev.com/mirror/teradrive-hardware-info), [MAME TeraDrive driver board notes](https://github.com/mamedev/mame/blob/master/src/mame/pc/teradrive.cpp).
+//!
+//! 5. Sega [TeraDrive flyer](https://segaretro.org/images/3/35/Teradrive_MD_JP_Flyer.pdf), Mask of Destiny [TeraDrive Hardware Info](https://plutiedev.com/mirror/teradrive-hardware-info), [MAME TeraDrive driver board notes](https://github.com/mamedev/mame/blob/master/src/mame/pc/teradrive.cpp).
+//!
+//! 6. [IBM PS/2 Model 25 Technical Reference](https://bitsavers.org/pdf/ibm/pc/ps2/PS2_Model_25_Technical_Reference_Jun87.pdf), Keyboard/Auxiliary Device Interface, plus the [Chapweske timing note](https://www-ug.eecg.toronto.edu/msl/nios_devices/datasheets/PS2%20Protocol.htm).
+//!
+//! 7. [IBM PS/2 Model 25 Technical Reference](https://bitsavers.org/pdf/ibm/pc/ps2/PS2_Model_25_Technical_Reference_Jun87.pdf), Keyboard/Auxiliary Device Interface, plus the [Chapweske timing note](https://www-ug.eecg.toronto.edu/msl/nios_devices/datasheets/PS2%20Protocol.htm).
+//!
+//! 8. [Plutiedev Ten Key Pad](https://plutiedev.com/ten-key-pad).
+//!
+//! 9. `blastem@1935a96634f89ff43ee43bcdbeb1d7257c70afdb:io.c`.
+//!
+//! 10. Plutiedev [Sega multitap](https://plutiedev.com/sega-multitap), [EA multitap](https://plutiedev.com/ea-multitap), [peripheral ID](https://plutiedev.com/peripheral-id), [Saturn keyboard](https://plutiedev.com/saturn-keyboard) and [hardware issues](https://plutiedev.com/hardware-issues).
+//!
+//! 11. Sega [Master System Service Manual](https://www.smspower.org/Development/SegaMasterSystemServiceManual), Control Pad section and PAL VA1 schematic, and [XBAND/Mega Net 2 keyboard investigation](https://gendev.spritesmind.net/forum/viewtopic.php?t=2556).
+//!
+//! [U-0172]: archived source
 use top_state::pod_struct;
 
 use crate::{NEVER, deadline, nibble::Pins};

@@ -138,7 +138,7 @@ impl Default for WatchEditor {
 }
 
 impl WatchEditor {
-    fn ram_rule(&self, cpu: &DebugCpu, lanes: u8) -> Option<Rule> {
+    fn md_rule(&self, cpu: &DebugCpu, lanes: u8) -> Option<Rule> {
         use top_host_api::{AccessKind, AccessPhase, AccessSpace};
         let start = parse_address(&self.address)?;
         let end = if self.end.trim().is_empty() {
@@ -146,7 +146,8 @@ impl WatchEditor {
         } else {
             parse_address(&self.end)?
         };
-        let value = if self.value.trim().is_empty() {
+        let execute = self.kind == AccessKind::Execute;
+        let value = if execute || self.value.trim().is_empty() {
             None
         } else {
             Some(parse_address(&self.value)?)
@@ -156,8 +157,8 @@ impl WatchEditor {
             selector: RuleSelector::Access {
                 space: AccessSpace::Architectural(cpu.space),
                 addresses: start..=end,
-                kind: AccessKind::Write,
-                lanes,
+                kind: self.kind,
+                lanes: if execute { 0 } else { lanes },
                 phase: AccessPhase::Post,
                 value,
                 status: None,
@@ -166,36 +167,64 @@ impl WatchEditor {
         })
     }
 
-    fn ram(
+    fn show_md(
         &mut self,
         ui: &mut Ui,
         cpu: &DebugCpu,
         ram: &std::ops::RangeInclusive<u64>,
         lanes: u8,
     ) -> Option<Command> {
-        use top_host_api::RuleAction;
-        ui.weak(format!(
-            "{} RAM · after write · ${:X}–${:X} (hex, inclusive)",
-            cpu.name,
-            ram.start(),
-            ram.end()
-        ));
+        use top_host_api::{AccessKind, RuleAction};
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Watch");
+            ui.selectable_value(&mut self.kind, AccessKind::Read, "Read");
+            ui.selectable_value(&mut self.kind, AccessKind::Write, "Write");
+            ui.selectable_value(&mut self.kind, AccessKind::Execute, "Execute");
+            if self.kind != AccessKind::Execute {
+                ui.separator();
+                ui.selectable_value(&mut self.port, false, "RAM");
+                ui.selectable_value(&mut self.port, true, "Port");
+            }
+        });
+        if self.kind == AccessKind::Execute {
+            ui.weak("Match the PC at instruction start.");
+        } else if self.port {
+            ui.weak(if lanes == 3 {
+                "VDP $C00000–$C0001F, I/O $A10000–$A1001F, BUSREQ $A11100, RESET $A11200."
+            } else {
+                "YM2612 $4000–$4003, PSG $7F11, bank $6000."
+            });
+            ui.weak("Add one rule per mirror.");
+        } else {
+            ui.weak(format!(
+                "{} RAM · ${:X}–${:X} (hex, inclusive)",
+                cpu.name,
+                ram.start(),
+                ram.end()
+            ));
+        }
         ui.horizontal_wrapped(|ui| {
             let mut enter = false;
-            for (name, input, hint) in [
+            let mut fields = [
                 ("Address", &mut self.address, "$address"),
                 ("Through", &mut self.end, "Optional"),
                 ("Value", &mut self.value, "Any"),
-            ] {
-                let label = ui.label(name);
-                let id = ui.scope_id().with(("RAM watch", name));
+            ];
+            let count = if self.kind == AccessKind::Execute {
+                2
+            } else {
+                3
+            };
+            for (name, input, hint) in &mut fields[..count] {
+                let label = ui.label(*name);
+                let id = ui.scope_id().with(("MD watch", *name));
                 let submit =
                     ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.key_pressed(Key::Enter));
                 let edit = ui
                     .add(
-                        TextEdit::singleline(input)
+                        TextEdit::singleline(*input)
                             .id(id)
-                            .hint_text(hint)
+                            .hint_text(*hint)
                             .desired_width(80.),
                     )
                     .labelled_by(label.id);
@@ -206,7 +235,25 @@ impl WatchEditor {
             }
             ui.selectable_value(&mut self.action, RuleAction::Stop, "Stop");
             ui.selectable_value(&mut self.action, RuleAction::Mark, "Mark");
-            let rule = self.ram_rule(cpu, lanes);
+            let rule = self.md_rule(cpu, lanes).filter(|rule| {
+                let RuleSelector::Access {
+                    addresses, kind, ..
+                } = &rule.selector
+                else {
+                    unreachable!("watch editor produces an access rule");
+                };
+                if *kind == AccessKind::Execute {
+                    !addresses.is_empty()
+                        && *addresses.end() <= if lanes == 3 { 0xff_ffff } else { 0xffff }
+                } else if self.port {
+                    // The session validates the port window, including mirrors.
+                    !addresses.is_empty() && !ram.contains(addresses.start())
+                } else {
+                    !addresses.is_empty()
+                        && ram.contains(addresses.start())
+                        && ram.contains(addresses.end())
+                }
+            });
             let add = ui.add_enabled(rule.is_some(), Button::new("Add watchpoint"));
             if add.clicked() || enter {
                 return rule.map(Command::SetRule);
@@ -597,9 +644,16 @@ impl Debugger {
                 timestamp(probe, hit.at),
                 hit.rule_id,
                 reason(hit),
-                if matches!(hit.detail, StopDetail::Access { .. }) && hit.at != stop.cut {
+                if let StopDetail::Access { kind, .. } = hit.detail
+                    && hit.at != stop.cut
+                {
+                    let edge = if kind == top_host_api::AccessKind::Execute {
+                        "start"
+                    } else {
+                        "effect"
+                    };
                     format!(
-                        "effect {}  cut {}  {}",
+                        "{edge} {}  cut {}  {}",
                         hit.at.edge,
                         stop.cut.edge,
                         place(probe, hit)
@@ -1235,7 +1289,7 @@ impl Debugger {
             }
         } else {
             if let Some((ram, lanes)) = probe.ram_write_watch(cpu.source) {
-                cmd = self.watch.ram(ui, cpu, &ram, lanes).or(cmd);
+                cmd = self.watch.show_md(ui, cpu, &ram, lanes).or(cmd);
             }
             if let Some(add) = self.conditional.show(ui, cpu) {
                 cmd = Some(add);
@@ -1592,7 +1646,7 @@ fn access_timing(kind: top_host_api::AccessKind, phase: top_host_api::AccessPhas
         (AccessKind::Write, AccessPhase::Pre) => "Before write",
         (AccessKind::Write, AccessPhase::Post) => "After write",
         (AccessKind::Execute, AccessPhase::Pre) => "Before execution",
-        (AccessKind::Execute, AccessPhase::Post) => "After execution",
+        (AccessKind::Execute, AccessPhase::Post) => "Instruction start",
     }
 }
 
@@ -1606,6 +1660,7 @@ fn place(probe: &dyn Probe, hit: &DebugStop) -> String {
         kind,
         phase,
         value,
+        status,
         ..
     } = hit.detail
     {
@@ -1626,11 +1681,19 @@ fn place(probe: &dyn Probe, hit: &DebugStop) -> String {
         if probe.io_space(hit.source).is_some() {
             return access;
         }
+        let status = match status {
+            Some(1) => " · Bus error",
+            Some(2) => " · Open bus",
+            _ => "",
+        };
+        if kind == top_host_api::AccessKind::Execute {
+            return access;
+        }
         let writer = hit.location.as_ref().map_or_else(
             || "PC unavailable".to_owned(),
             |l| format!("PC ${:X}", l.pc),
         );
-        return format!("{access}  {writer}");
+        return format!("{access}{status}  {writer}");
     }
     let name = source_name(probe, hit.source);
     let cpu = probe.cpus().iter().find(|c| c.source == hit.source);
@@ -1734,11 +1797,22 @@ fn explain(cmd: &Command, error: DebugError) -> String {
         }
         (
             Command::SetRule(Rule {
+                selector:
+                    RuleSelector::Access {
+                        phase: top_host_api::AccessPhase::Pre,
+                        ..
+                    },
+                ..
+            }),
+            DebugError::Unsupported,
+        ) => "This session does not support before-access watchpoints.".into(),
+        (
+            Command::SetRule(Rule {
                 selector: RuleSelector::Access { .. },
                 ..
             }),
             DebugError::Unsupported,
-        ) => "Only post-write watches in 68000 work RAM or Z80 RAM are supported here.".into(),
+        ) => "This session does not support a watchpoint with that address range or filter.".into(),
         (
             Command::SetRule(Rule {
                 selector: RuleSelector::Access { .. },
@@ -1779,7 +1853,7 @@ fn md_write_watch_describes_the_range_value_writer_and_both_instants() {
         action: RuleAction::Mark,
         ..Default::default()
     };
-    let rule = watch.ram_rule(&cpu, 3).unwrap();
+    let rule = watch.md_rule(&cpu, 3).unwrap();
     assert_eq!(
         describe_rule(&probe, &rule),
         "Mark Mega Drive memory $FF0000–$FF0004 = $BEEF · After write"

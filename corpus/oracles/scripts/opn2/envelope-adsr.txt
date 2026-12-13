@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#envelope
+# spec: crates/top-opn2/src/envelope.rs (update_envelope/prepare_envelope; crate header Behaviour note 5)
 id envelope-adsr
 chip opn2
 mode both

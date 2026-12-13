@@ -262,7 +262,7 @@ fn mf1() {
 fn image_above_the_ssf_ceiling_needs_a_board_profile() {
     let scratch = Scratch::new();
     let mut image = cartridge(&[0x60, 0xfe]);
-    // board-profiles.md §6.2 rule 4: up to 32 MiB selects standard SSF.
+    // crates/top-cart/src/board.rs §6.2 rule 4: up to 32 MiB selects standard SSF.
     image.resize(0x200_0002, 0);
     let path = scratch.0.join("large.bin");
     fs::write(&path, image).unwrap();
