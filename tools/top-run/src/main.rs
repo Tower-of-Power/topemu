@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod gdb;
 #[cfg(feature = "serial-measurement")]
 mod measurement;
 mod ngcd;
@@ -16,7 +17,7 @@ use top_core::{Board, Md, MdLoadError, MdOptions, Play, RunOutcome, S32x, System
 
 use top_runtime::firmware::{Folder, Slot};
 
-const USAGE: &str = "usage: top-run IMAGE FIELDS [--pal] [--strict] [--bios-dir DIR] [--tmss] [--svp-irom PATH] [--xband-game PATH] [--sram-in PATH] [--sram-out PATH] [--game-sram-in PATH] [--game-sram-out PATH] [--audio-option KEY=VALUE]...\n       top-run --32x IMAGE TICKS [--pal] [--strict] [--synthetic-boot DIR] [--measure-json | --measure-summary]";
+const USAGE: &str = "usage: top-run IMAGE FIELDS [--pal] [--strict] [--bios-dir DIR] [--tmss] [--svp-irom PATH] [--xband-game PATH] [--sram-in PATH] [--sram-out PATH] [--game-sram-in PATH] [--game-sram-out PATH] [--audio-option KEY=VALUE]...\n       top-run --32x IMAGE TICKS [--pal] [--strict] [--synthetic-boot DIR] [--measure-json | --measure-summary]\n       top-run --gdb ADDR IMAGE [--pal] [--strict] [--tmss] [--bios-dir DIR]";
 
 /// The serial 32X report: every segment, or frame totals and histograms only.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -493,6 +494,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     }
     if args.next_if(|arg| arg == "--disc").is_some() {
         return ngcd::dispatch(args, false);
+    }
+    if args.next_if(|arg| arg == "--gdb").is_some() {
+        return gdb::dispatch(args);
     }
     if args.next_if(|arg| arg == "--32x").is_none() {
         return Options::parse(args).and_then(run);
