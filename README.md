@@ -1,5 +1,7 @@
 # TopEmu
 
+<img src="assets/icon/topemu-256.png" alt="TopEmu app icon" width="128">
+
 TopEmu stands for Tower of Power Emulator, named after the “Tower of Power”
 nickname for a Mega Drive, Mega CD and 32X stacked together.
 TopEmu is a pre-release emulator focused on hardware accuracy. It covers the Sega Mega Drive / Genesis, Mega CD / Sega CD, 32X and 32X

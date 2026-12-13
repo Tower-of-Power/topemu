@@ -34,6 +34,8 @@ mod settings_ui;
 mod shutdown;
 mod slots;
 mod vdp;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod window_icon;
 mod xband;
 
 #[cfg(test)]
@@ -141,6 +143,8 @@ pub(crate) fn run(initial: Option<PathBuf>) -> io::Result<()> {
     // The window as without shaders: SDL's `opengl` renderer makes it an
     // OpenGL window where it can, and a preset needs nothing more (Q88).
     let window = create_window(&video, env!("TOP_APP_VERSION"), [1152, 720], false)?;
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let window = window_icon::set(window);
     #[cfg(target_os = "linux")]
     let accessibility = top_platform_sdl::AtSpi::default();
     #[cfg(not(target_os = "linux"))]
