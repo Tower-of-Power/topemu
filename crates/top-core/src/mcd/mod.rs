@@ -415,7 +415,7 @@
 //! 2. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/{scd.c,cdd.c,cdc.c,cd_cart.c}`, `core/{genesis.c,loadrom.c,mem68k.c}`, `libretro/libretro.c`. The Mega CD contract (`consensus` where G+B agree against A).
 //! 3. **B** — BlastEm at `1935a96634f89ff43ee43bcdbeb1d7257c70afdb` (libretro mirror), `{segacd.c,cdd_mcu.c,lc8951.c,genesis.c}`.
 //! 4. **A** — ares at `1875ec6ec4` (archived fork `f14ca405` for disc-boot rows), `ares/md/mcd/{mcd.cpp,cdd.cpp,cdc.cpp}`.
-//! 5. **TM** — TMSS boot-ROM and bus contracts (`docs/specs/md/tmss-boot-rom.md`, `docs/specs/md/bus.md`, not moved by this change): `/CART` overlay enable, empty-slot float baseline, `/DISK` version bit.
+//! 5. **TM** — TMSS boot-ROM and bus contracts (`crates/top-core/src/md/board.rs`): `/CART` overlay enable, empty-slot float baseline, `/DISK` version bit.
 //! 6. Mode 1 guide (Sik, plutiedev.com/subcpu-in-mode1); `single-source` programmer documentation for the `SEGA` signature probe, `$A10001` bit 5, and BIOS-free software takeover.
 //! 7. Device contracts by module: `crate::mcd::gate` (addresses, lanes, registers, Word RAM/PRG-RAM, interrupts, BRAM decode), `crate::mcd::cdd`/`crate::mcd::cdc` (drive), `crate::mcd::pcm` (RF5C164), `crate::mcd::graphics` (stamp), `crate::mcd::bram`, `crate::mcd::bios`, `crate::mcd::word`.
 //! 8. Host disc/tray/streaming contract: `crates/top-content/src/disc/stream.rs`, `crates/top-content/src/disc/mod.rs`, `crates/top-content/src/disc/pairing.rs`.
