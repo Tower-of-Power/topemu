@@ -4,9 +4,19 @@
         .equ PLAYER_SIZE,0x1ffe
         .equ PLAYER,0x2000
         .long 0xfffff0,boot
+        .ifdef MODE1
+        .rept 28
+        .long sleep
+        .endr
+        .long vblank,sleep
+        .rept 32
+        .long sleep
+        .endr
+        .else
         .rept 62
         .long sleep
         .endr
+        .endif
         .ascii "SEGA MEGA DRIVE "
         .ascii "(C)TOP  2026.DEC"
 title:
@@ -27,6 +37,9 @@ boot:
         beq.s   unlocked
         move.l  #0x53454741,0xa14000
 unlocked:
+        .ifdef MODE1
+        bsr     load_sub
+        .endif
         lea     0xc00000,%a5
         lea     4(%a5),%a4
         tst.w   (%a4)            | reset VDP command latch
@@ -45,7 +58,11 @@ unlocked:
         move.l  %d1,(%a5)
         move.l  %d1,(%a5)
         move.l  #0x40000003,(%a4) | plane A at $C000
+        .ifdef MODE1
+        bsr.w   clear_plane
+        .else
         bsr.s   clear_plane
+        .endif
         move.l  #0x60000003,(%a4) | plane B at $E000
         bsr.s   clear_plane
         move.l  #0x40000000,(%a4) | tiles starting at zero
@@ -76,6 +93,11 @@ copy:
         move.w  #0x8164,(%a4)    | enable display and VBlank service for Z80
         move.w  #0,(%a3)
         move.w  #0x100,0xa11200
+        .ifdef MODE1
+wait_field:
+        stop    #0x2500
+        bra.s   wait_field
+        .endif
 sleep:
         stop    #0x2700
         bra.s   sleep
@@ -170,3 +192,38 @@ tiles:
         glyph 00000,00000,00000,01110,00000,00000,00000 | -
         glyph 01110,10001,00001,00110,00100,00000,00100 | ?
 tiles_end:
+
+        .ifdef MODE1
+vblank:
+        move.w  %d0,-(%sp)
+        move.w  0xc00004,%d0
+        eori.b  #1,0xa1200e
+        move.w  (%sp)+,%d0
+        rte
+
+load_sub:
+        cmpi.l  #0x53454741,0x400100  | require the attached CD BIOS mapping
+        bne.w   sleep
+        move.w  #0xff00,0xa12002
+        move.b  #3,0xa12001
+        move.b  #2,0xa12001
+        move.b  #0,0xa12001
+        move.b  #2,0xa12001
+sub_grant:
+        btst    #1,0xa12001
+        beq.s   sub_grant
+        move.w  #0,0xa12002     | PRG bank 0, write protection off
+        movea.l 0x1fe0,%a0
+        move.w  0x1fe4,%d0
+        lea     0x420000,%a1
+sub_copy:
+        move.w  (%a0)+,(%a1)+
+        dbra    %d0,sub_copy
+        move.b  #3,0xa12001
+        move.b  #2,0xa12001
+        move.b  #1,0xa12001
+sub_ready:
+        btst    #0,0xa1200f
+        beq.s   sub_ready
+        rts
+        .endif

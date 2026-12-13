@@ -391,3 +391,162 @@ fn sound_rig_pwm_matches_core_atomic_strobes() {
     }
     assert!(writes.next().is_none());
 }
+
+#[test]
+fn topsound_32x_package_matches_pwm_words_and_audio() {
+    use top_music::{Expansion, compiler, rom};
+    use top_sound_rig::expansion::{PwmFeed, PwmPort};
+
+    let mut song = crate::topsound_expansion::music(Expansion::X32);
+    song.subsongs[0].patterns[10]
+        .get_mut(&top_music::Id(0))
+        .unwrap()
+        .truncate(1);
+    let package = rom::package::export(&song, 0, None, compiler::Options::default()).unwrap();
+    let file = |name| {
+        package
+            .iter()
+            .find(|(path, _)| *path == name)
+            .unwrap()
+            .1
+            .as_ref()
+    };
+    let player = file("pwm-player.bin");
+    let payload = file("pwm-data.bin");
+
+    // Authored boot stub: load the SDRAM pointer in R4 and call the packaged
+    // SH-2 player. Park after its one-shot stream returns.
+    let mut sh = vec![0, 0, 0, 8, 0x06, 3, 0xf0, 0];
+    emit(&mut sh, &[0xd402, 0xb005, 0x0009, 0x001b, 0xaffe, 0x0009]);
+    sh.extend(0x2600_1000u32.to_be_bytes());
+    sh.extend(player);
+    // BSR ready, BSR start, then STOP. Both routines are the package binaries.
+    let mut md = Vec::new();
+    emit(&mut md, &[0x6106, 0x6110, 0x4e72, 0x2700]);
+    md.extend(file("pwm-host.bin"));
+
+    let slave = vec![0, 0, 0, 8, 0x06, 3, 0xf0, 0, 0, 0x1b];
+    let mut core = interrupt_machine_md(1, [sh.into(), slave.into()], false, md);
+    core.machine.sys.blocks_mut(|block| {
+        if block.id().path == *b"X32 " && block.id().key == 1 {
+            assert!(block.write(0x1000, payload));
+        }
+    });
+    core.set_audio_mix(top_audio::MdAudioMix {
+        fm_percent: 0,
+        psg_percent: 0,
+        ..top_audio::MdAudioMix::VA3
+    });
+    let mut trace = Inspect::trace(PackageTrace::default(), TableKind::Exact);
+    let mut audio = Audio::default();
+    capture(&mut core, &mut trace, 2_900_000, &mut audio);
+    let writes = topsound_pwm_trace(&trace.obs.0);
+
+    let expected: Vec<_> = payload[12..]
+        .chunks_exact(4)
+        .flat_map(|bytes| {
+            [
+                (PwmPort::Left, u16::from_be_bytes([bytes[0], bytes[1]])),
+                (PwmPort::Right, u16::from_be_bytes([bytes[2], bytes[3]])),
+            ]
+        })
+        .chain([(PwmPort::Mono, u16::from_be_bytes([payload[2], payload[3]]))])
+        .collect();
+    let data: Vec<_> = writes
+        .iter()
+        .filter_map(|&(_, port, word)| {
+            matches!(port, PwmPort::Left | PwmPort::Right | PwmPort::Mono).then_some((port, word))
+        })
+        .collect();
+    let view = core.inspect_32x();
+    assert_eq!(
+        data.len(),
+        expected.len(),
+        "PWM write count. COMM={:?}, SH-2 PC={:#x}, PWM control={:#x}",
+        &view.comm[..2],
+        view.sh[0].regs.pc,
+        view.pwm.control
+    );
+    for (index, (got, wanted)) in data.into_iter().zip(expected).enumerate() {
+        assert_eq!(got, wanted, "PWM write {index}");
+    }
+    let mut feed = PwmFeed::new(false);
+    let mut writes = writes.into_iter().peekable();
+    assert!(audio.0.iter().any(|&[left, right]| left != right));
+    for (index, frame) in audio.0.into_iter().enumerate() {
+        let grid = top_sound_rig::sample_tick(index as u64, false);
+        while writes.peek().is_some_and(|&(edge, _, _)| edge <= grid) {
+            let (edge, port, value) = writes.next().unwrap();
+            feed.write_word(edge, port, value, false);
+        }
+        assert_eq!(
+            top_audio::MdMixer::mix_expansion([0; 2], feed.sample(grid)),
+            frame,
+            "frame {index}"
+        );
+    }
+}
+
+#[derive(Default)]
+struct PackageTrace(Vec<Event>);
+
+impl crate::Rewind for PackageTrace {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+        self.0.len()
+    }
+
+    fn rewind(&mut self, mark: &usize) {
+        self.0.truncate(*mark);
+    }
+}
+
+impl Observer for PackageTrace {
+    const ENABLED: bool = true;
+    type Reason = Infallible;
+
+    fn event(&mut self, _: u8, event: &Event) {
+        if matches!(event, Event::Cycle { kind: CycleKind::Write, addr, .. }
+            if (0x4030..=0x4038).contains(&(addr & !0x2000_0000)))
+        {
+            self.0.push(*event);
+        }
+    }
+
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, _: &top_bus::ProbeEvent, _: bool) -> top_bus::Flow<Self::Reason> {
+        top_bus::Flow::Continue
+    }
+}
+
+fn topsound_pwm_trace(cycles: &[Event]) -> Vec<(u64, top_sound_rig::expansion::PwmPort, u16)> {
+    use top_sound_rig::expansion::PwmPort;
+    let mut events: Vec<_> = cycles
+        .iter()
+        .filter_map(|&event| {
+            let Event::Cycle {
+                kind: CycleKind::Write,
+                addr,
+                data,
+                effect,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let port = match addr & !0x2000_0000 {
+                0x4030 => PwmPort::Control,
+                0x4032 => PwmPort::Cycle,
+                0x4034 => PwmPort::Left,
+                0x4036 => PwmPort::Right,
+                0x4038 => PwmPort::Mono,
+                _ => return None,
+            };
+            Some((effect, port, u16::try_from(data).unwrap()))
+        })
+        .collect();
+    events.sort_by_key(|&(at, _, _)| at);
+    events
+}

@@ -5,7 +5,7 @@ out=$(realpath -m "${1:?usage: build-runtime.sh OUTPUT_DIR}")
 src=$(realpath "$(dirname "$0")")
 sdk=${TOP_X32_SDK:-$HOME/.local/opt/top-x32-binutils-2.44}
 export PATH="$sdk/bin:$PATH"
-for tool in z80-elf-as z80-elf-ld m68k-elf-as m68k-elf-ld; do
+for tool in z80-elf-as z80-elf-ld m68k-elf-as m68k-elf-ld sh-elf-as sh-elf-objcopy; do
     if ! "$tool" --version | grep -Eq ' 2\.44$'; then
         echo "need $tool 2.44 (tools/build-x32-binutils.sh --z80)" >&2
         exit 1
@@ -18,6 +18,14 @@ trap 'rm -rf "$scratch"' EXIT
 cd "$scratch"
 m68k-elf-as -m68000 -o shell.o "$src/shell.s"
 m68k-elf-ld -Ttext=0 -e 0 --oformat=binary -o "$out/shell.bin" shell.o
+m68k-elf-as -m68000 --defsym MODE1=1 -o shell.o "$src/shell.s"
+m68k-elf-ld -Ttext=0 -e 0 --oformat=binary -o "$out/mode1-shell.bin" shell.o
+m68k-elf-as -m68000 -o mode1-sub.o "$src/mode1-sub.s"
+m68k-elf-ld -Ttext=0 -e 0 --oformat=binary -o "$out/mode1-sub.bin" mode1-sub.o
+m68k-elf-as -m68000 -o pwm-host.o "$src/32x/pwm-host.s"
+m68k-elf-ld -Ttext=0 -e 0 --oformat=binary -o "$out/pwm-host.bin" pwm-host.o
+sh-elf-as --big --isa=sh2 -o pwm-player.o "$src/32x/pwm-player.s"
+sh-elf-objcopy -j .text -O binary pwm-player.o "$out/pwm-player.bin"
 for mode in plain dac; do
     dac=0
     if [[ $mode == dac ]]; then dac=1; fi

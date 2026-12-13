@@ -396,6 +396,7 @@ U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md).
 | [U-0922](U-0922-ngcd-music-disc-boot.md) | ngcd | music disc boot | What minimum authored disc contents boot the music player on stock firmware? | high — gates standalone disc export |
 | [U-0923](U-0923-echo-ewf-pcm-rate.md) | md | Echo EWF | Which PCM rate applies to the targeted release? | medium — determines exported sample pitch and duration |
 | [U-0924](U-0924-topsound-standalone-active-display.md) | md | TopSound standalone | Does the H32 title screen affect the Z80 ROM-window or VBlank timing? | high — sets the standalone ROM hardware timing envelope |
+| [U-0926](U-0926-topsound-mode1-field-sync.md) | mcd | TopSound Mode 1 field sync | Main VBlank to Sub PCM strobe skew on boards | medium — physical PCM timing |
 
 ## Reading notes
 

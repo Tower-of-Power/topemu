@@ -293,3 +293,33 @@ covered by
 [`old_files_retain_raw_or_complete_frame_gain_across_resaves`](../../../crates/top-core/tests/file_replay.rs).
 See [U-0924](../../unknowns/U-0924-topsound-standalone-active-display.md)
 for hardware qualification.
+
+
+## Mega CD Mode 1 cartridge
+
+The cartridge requires an attached Mega CD and the user's matching BIOS at
+run time. Its 0BSD startup checks the Mode 1 BIOS mapping, requests the Sub bus
+and copies the authored Sub program, wave data and score records into PRG-RAM
+bank 0. No Sega BIOS or disc security bytes are embedded. The export checks
+the 128 KiB upload capacity and the MD cartridge's linear addressing limit.
+
+The Main 68000 toggles the communication flag on VBlank while the ordinary
+Z80 stream supplies the MD writes. Each Sub field starts at the flag change.
+The Sub player initializes wave RAM while all voices are off and dispatches
+the scheduled register writes from big-endian field packets. The field count
+is a 16-bit word followed by register-offset/value byte pairs and a 32-bit
+next packet address. Count $FFFF mutes the channels and ends a one-shot.
+The PCM clock continues through field boundaries. Physical field skew is
+tracked in [U-0926](../../unknowns/U-0926-topsound-mode1-field-sync.md).
+
+## 32X homebrew package
+
+The export adds a stereo PWM blob and authored SH-2 and Main 68000 routines
+to the existing MD package. A host that has initialized its adapter starts
+the master player from SDRAM and signals it over COMM. The player supplies one
+pair of widths per hardware period and waits for FIFO room on the master.
+At one-shot completion it parks the output at the idle duty width. The package
+describes the memory, startup and playback contract in
+[its host notes](../../../firmware/md-sound/32x/host.md).
+Standalone 32X cartridge boot remains gated by
+[U-0052](../../unknowns/U-0052-x32-cartridge-header-mars-check.md).

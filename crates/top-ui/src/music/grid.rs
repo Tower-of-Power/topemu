@@ -139,6 +139,10 @@ impl Music {
             if ui.add(Toggle::new(&mut self.looping, "Loop")).changed() {
                 self.actions.push(Action::Loop(self.looping));
             }
+            if self.song().expansion == top_music::Expansion::X32 {
+                ui.label("Standalone 32X cartridge blocked (U-0052)")
+                    .on_hover_text("Export a 32X homebrew package with the TopMusic CLI");
+            }
             if self.song().target == System::Md
                 && self.song().expansion.is_none()
                 && ui
