@@ -662,7 +662,7 @@ impl MdCdMedia {
 }
 
 impl RuntimeSession for NativeSession<top_core::MdCd> {
-    fn set_cheats(&mut self, patches: top_cheats::Patches) -> bool {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NativeSession::<top_core::MdCd>::set_cheats(self, patches)
     }
 

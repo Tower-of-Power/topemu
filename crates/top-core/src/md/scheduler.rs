@@ -1945,6 +1945,13 @@ pub(super) struct Scheduling<const N: usize> {
     deferred_resets: u8,
     deferred_cpus: u8,
 }
+
+impl<const N: usize> Scheduling<N> {
+    pub(super) fn invalidate_decode(&mut self) {
+        self.policy = None;
+    }
+}
+
 impl<const N: usize> Default for Scheduling<N> {
     fn default() -> Self {
         Self {

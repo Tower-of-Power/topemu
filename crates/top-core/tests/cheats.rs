@@ -4,11 +4,13 @@
 //! field of PAR/RAM writes through the page-import barrier. The image
 //! is built here word by word; no game data is involved.
 
-use top_core::{Board, MasterSlot, MdMemoryRegion};
+use top_core::{
+    Board, Inspect, MasterSlot, MdMemoryRegion, Play, RunOutcome, Silent, TableKind, Time,
+};
 
 #[allow(dead_code)]
 mod support;
-use support::{emit, header, machine};
+use support::{emit, header, machine, write};
 
 fn rom_word(md: &top_core::System<top_core::Md>, address: u32) -> u16 {
     u16::from_be_bytes([
@@ -45,6 +47,48 @@ fn game_genie_word_replaces_the_rom_read() {
     assert_eq!(rom_word(&md, 0x9c76), 0x1234);
 }
 
+/// Exercise normal Play and the exact scheduler through field cuts,
+/// including a cheat toggle after the scheduler has cached its decode.
+#[test]
+fn game_genie_word_is_fetched_by_the_cpu() {
+    let mut rom = header();
+    // MOVE.W #$1111,$FF0000 (immediate at 0x102) / BRA.S $100
+    write(&mut rom, 0x00ff_0000, 0x1111, true);
+    emit(&mut rom, &[0x60f6]);
+    let patches = top_cheats::Patches::from_patches([top_cheats::Patch::RomWord {
+        address: 0x102,
+        value: 0xbeef,
+    }]);
+    let empty = top_cheats::Patches::new();
+    let mut play = machine(Board::EARLY_NTSC, &rom, 3);
+    let mut exact = machine(Board::EARLY_NTSC, &rom, 4);
+    for (set, expected) in [
+        (&empty, [0x11, 0x11]),
+        (&patches, [0xbe, 0xef]),
+        (&empty, [0x11, 0x11]),
+    ] {
+        play.set_cheats(set);
+        exact.set_cheats(set);
+        let cut = Time::md(play.predict_field().unwrap().end);
+        assert_eq!(
+            play.run_until(&mut Play, cut, &mut play.slot()),
+            RunOutcome::Reached(cut)
+        );
+        assert_eq!(
+            exact.run_until(
+                &mut Inspect::trace(Silent, TableKind::Exact),
+                cut,
+                &mut exact.slot()
+            ),
+            RunOutcome::Reached(cut)
+        );
+        for (label, system) in [("play", &play), ("exact", &exact)] {
+            let work = system.memory(MdMemoryRegion::WorkRam).unwrap();
+            assert_eq!(&work[0..2], &expected, "{label}");
+        }
+    }
+}
+
 #[test]
 fn ram_codes_write_work_ram_once_per_application() {
     let mut rom = header();
@@ -70,5 +114,23 @@ fn ram_codes_write_work_ram_once_per_application() {
     assert_eq!(&work[0x10..0x12], &[0xAB, 0xCD]);
     assert_eq!(work[0x20], 0x01);
     // Applying again writes the same values: no further change.
+    assert!(!md.apply_cheat_ram(&patches));
+}
+
+#[test]
+fn md_ram_word_at_region_end_is_skipped_whole() {
+    let mut rom = header();
+    emit(&mut rom, &[0x60fe]);
+    let mut md = machine(Board::EARLY_NTSC, &rom, 5);
+    let patches = top_cheats::Patches::from_patches([
+        top_cheats::Patch::RamWord {
+            address: 0xff_ffff,
+            value: 0xaabb,
+        },
+        top_cheats::Patch::RamWord {
+            address: 0xa0_1fff,
+            value: 0xccdd,
+        },
+    ]);
     assert!(!md.apply_cheat_ram(&patches));
 }

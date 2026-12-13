@@ -213,11 +213,19 @@ where
 
     /// Replace the session's enabled cheat patches. The ROM part is
     /// installed on the cartridge read path now; the RAM part applies
-    /// at the start of the next field. Returns false when this
-    /// composition has no cheat support, in which case the set is
-    /// still recorded but never applies.
-    pub fn set_cheats(&mut self, patches: top_cheats::Patches) -> bool {
+    /// at the start of the next field. Reports which patch kinds this
+    /// composition can apply; an unsupported kind never applies, and
+    /// the caller can say so in the panel.
+    pub fn set_cheats(&mut self, mut patches: top_cheats::Patches) -> top_cheats::Support {
         let supported = self.system.install_cheats(&patches);
+        patches.retain_supported(supported);
+        // Any patch that will actually apply, ROM-only included,
+        // alters the run: record it in the integrity gate at
+        // install time, so the integrity report can never claim
+        // stock behaviour for a session that ran with cheats.
+        if !patches.is_empty() {
+            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        }
         self.cheats = patches;
         supported
     }
@@ -233,7 +241,7 @@ where
     /// A write that changes RAM counts as an outside write, so a
     /// cheated run never claims stock integrity.
     pub(crate) fn apply_cheats_at_cut(&mut self) {
-        if self.cheats.is_empty() {
+        if self.cheats.ram_is_empty() {
             return;
         }
         if self.system.apply_cheats_field(&self.cheats) {

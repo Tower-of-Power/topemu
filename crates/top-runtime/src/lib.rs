@@ -117,6 +117,8 @@ pub enum Reply {
     NativeCapture(Option<Box<top_gfx::OwnedFrame>>),
     EventSymbols(Arc<top_probe::symbols::Symbols>),
     Done,
+    /// Which cheat patch kinds the session can apply.
+    Cheats(top_cheats::Support),
     State(Vec<u8>),
     Rule(RuleId),
     /// The cut the pause was admitted at. Status may have moved on by the

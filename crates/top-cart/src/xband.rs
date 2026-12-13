@@ -114,6 +114,7 @@ impl Cartridge {
                 LinearRom {
                     bytes: &game.rom,
                     mask: game.config.board.rom_mask,
+                    cheats: (!game.cheats.rom_is_empty()).then_some(&game.cheats),
                 }
                 .read(req),
             );

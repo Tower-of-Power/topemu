@@ -1106,10 +1106,23 @@ impl MdMachine {
     /// Install the session's enabled cheat patches on the native
     /// cartridge's ROM read path. A PBC (Master System) cartridge has
     /// no native interface here and keeps the stock path.
-    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) {
-        if let Some(cart) = self.chips.cart.native_mut() {
-            cart.set_cheats(patches.clone());
+    /// Returns false when there is no native cartridge to patch
+    /// (a Power Base Converter game, a disc-only boot).
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> bool {
+        let Some(cart) = self
+            .chips
+            .cart
+            .native_mut()
+            .filter(|cart| !cart.debug_rom().is_empty())
+        else {
+            return false;
+        };
+        let was_patched = cart.rom_patched();
+        cart.set_cheats(patches.clone());
+        if was_patched != cart.rom_patched() {
+            self.island.scheduling.invalidate_decode();
         }
+        true
     }
 
     /// The RAM pages one field of cheat RAM writes would change, as
@@ -1132,9 +1145,21 @@ impl MdMachine {
                     *byte = value;
                 }
             }
+
+            fn write_word(&mut self, address: u32, bytes: [u8; 2]) {
+                // Whole word or nothing: a word at the region's last
+                // byte must not half-apply.
+                if let Some(offset) = address
+                    .checked_sub(self.base)
+                    .and_then(|offset| usize::try_from(offset).ok())
+                    && let Some(slot) = self.bytes.get_mut(offset..offset + 2)
+                {
+                    slot.copy_from_slice(&bytes);
+                }
+            }
         }
         let mut changed = alloc::vec::Vec::new();
-        if self.config.is_pbc() {
+        if patches.ram_is_empty() || self.config.is_pbc() {
             return changed;
         }
         for (id, base, current) in [
@@ -2694,8 +2719,11 @@ impl System<Md> {
 
     /// Install the session's enabled cheat patches on the cartridge
     /// ROM read path. Session state only: nothing is serialized.
-    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) {
-        self.machine.sys.set_cheats(patches);
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        top_cheats::Support {
+            rom: self.machine.sys.set_cheats(patches),
+            ram: !self.is_pbc(),
+        }
     }
 
     /// Apply one field of cheat RAM writes at the current cut through

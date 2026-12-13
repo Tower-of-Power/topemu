@@ -1001,8 +1001,11 @@ pub struct BootFixture {
 impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LINK, GRID, PEER>> {
     /// Install the session's enabled cheat patches on the MD
     /// cartridge ROM read path. Session state only.
-    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) {
-        self.machine.sys.m.board.set_cheats(patches);
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        top_cheats::Support {
+            rom: self.machine.sys.m.board.set_cheats(patches),
+            ram: true,
+        }
     }
 
     /// Apply one field of cheat RAM writes to MD-side RAM at the

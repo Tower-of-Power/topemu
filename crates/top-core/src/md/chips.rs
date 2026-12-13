@@ -1943,7 +1943,11 @@ impl Devices<3> for Chips {
         // This descriptor is cached across latch writes. Certify the stable
         // ROM on either side of the overlay; linear_rom itself can also
         // certify the closed overlay dynamically at each bus effect.
-        let device = if cart.board().megasd.is_some() {
+        let device = if cart.rom_patched() {
+            // The kernel samples raw backing. Route cartridge beats, including
+            // translated expansion apertures, through the patch-aware sampler.
+            0..u32::MAX
+        } else if cart.board().megasd.is_some() {
             0x03_f7f6..0x04_0000
         } else {
             cart.device_window()

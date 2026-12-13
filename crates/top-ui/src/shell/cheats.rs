@@ -8,7 +8,7 @@
 //! already withholds keys from the game.
 
 use egui::{Layout, RichText, Ui};
-use top_cheats::{Kind, System, decode};
+use top_cheats::{Kind, Support, System, decode, validate};
 
 use crate::design::{self, space, text};
 
@@ -30,6 +30,11 @@ pub struct Entry {
     /// A code the user added. User entries can be removed; index
     /// entries cannot.
     pub user: bool,
+    /// Why this entry cannot be enabled: it does not decode for
+    /// this system, its address is out of range, or the session
+    /// cannot apply its kind. Shown under the name; the toggle is
+    /// disabled while it is set.
+    pub error: Option<String>,
 }
 
 /// What the panel asks the host to do after a frame.
@@ -54,15 +59,18 @@ const KINDS: [(Kind, &str); 3] = [
 ];
 
 /// Panel state kept by the host between frames. `entries` and
-/// `supported` are refreshed by the host; the add-code fields belong
+/// `support` are refreshed by the host; the add-code fields belong
 /// to the panel.
 #[derive(Debug)]
 pub struct Panel {
     pub entries: Vec<Entry>,
-    /// False on systems without a cheat engine (for example Neo Geo
-    /// CD): the list is shown but nothing can be enabled.
-    pub supported: bool,
+    /// What the running session can apply. `Support::NONE` on
+    /// systems without a cheat engine (for example Neo Geo CD): the
+    /// list is shown but nothing can be enabled or edited. A session
+    /// without a cartridge reports `rom: false`.
+    pub support: Support,
     pub system: System,
+    pub persistence_error: Option<String>,
     name: String,
     code: String,
     kind: usize,
@@ -73,8 +81,9 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
-            supported: true,
+            support: Support::FULL,
             system: System::MegaDrive,
+            persistence_error: None,
             name: String::new(),
             code: String::new(),
             kind: 0,
@@ -90,58 +99,29 @@ impl Panel {
             ui.add_space(space::SM);
             ui.label(text::heading("Cheats"));
             ui.add_space(space::XS);
-            if !self.supported {
+            if self.support.is_none() {
                 ui.label(text::help(
                     "Cheats are not available for this system yet.",
                 ));
                 ui.add_space(space::SM);
-            }
-            if self.entries.is_empty() {
-                ui.label(text::help("No cheats are known for this game yet."));
+            } else if !self.support.rom {
                 ui.label(text::help(
-                    "Codes from the game database appear here. You can also add your own below.",
+                    "ROM codes are not available for this session (no cartridge). RAM codes still apply.",
                 ));
+                ui.add_space(space::SM);
             }
-            for (index, entry) in self.entries.iter_mut().enumerate() {
-                ui.push_id(index, |ui| {
-                    ui.horizontal(|ui| {
-                        let mut enabled = entry.enabled;
-                        let toggle = ui.add_enabled(
-                            self.supported,
-                            design::Toggle::new(&mut enabled, ""),
-                        );
-                        if toggle.changed() {
-                            entry.enabled = enabled;
-                            actions.push(Action::Toggle(index, enabled));
-                        }
-                        ui.vertical(|ui| {
-                            ui.label(text::label(entry.name.clone()));
-                            ui.label(text::help(entry.detail.clone()));
-                        });
-                        if entry.user {
-                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
-                                    .button("Remove")
-                                    .on_hover_text("Delete this code for this game")
-                                    .clicked()
-                                {
-                                    actions.push(Action::Remove(index));
-                                }
-                            });
-                        }
-                    });
-                });
-                ui.add_space(space::XS);
-            }
+            self.show_entries(ui, &mut actions);
             ui.separator();
             ui.add_space(space::XS);
             ui.label(text::title("Add code"));
-            ui.add(
+            ui.add_enabled(
+                !self.support.is_none(),
                 egui::TextEdit::singleline(&mut self.name)
                     .hint_text("Name, for example Infinite rings")
                     .desired_width(f32::INFINITY),
             );
-            ui.add(
+            ui.add_enabled(
+                !self.support.is_none(),
                 egui::TextEdit::singleline(&mut self.code)
                     .hint_text("Code, for example SCRA-BJX0")
                     .desired_width(f32::INFINITY)
@@ -154,7 +134,7 @@ impl Panel {
                         ui.selectable_value(&mut self.kind, index, *label);
                     }
                 });
-            if let Some(error) = &self.error {
+            for error in [&self.error, &self.persistence_error].into_iter().flatten() {
                 ui.label(
                     RichText::new(error)
                         .color(design::DARK.danger)
@@ -162,7 +142,7 @@ impl Panel {
                 );
             }
             if ui
-                .add_enabled(self.supported, egui::Button::new("Add code"))
+                .add_enabled(!self.support.is_none(), egui::Button::new("Add code"))
                 .clicked()
             {
                 match self.validate() {
@@ -183,13 +163,70 @@ impl Panel {
         actions
     }
 
+    fn show_entries(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        if self.entries.is_empty() {
+            ui.label(text::help("No cheats are known for this game yet."));
+            ui.label(text::help(
+                "Codes from the game database appear here. You can also add your own below.",
+            ));
+        }
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    let mut enabled = entry.enabled;
+                    let toggle = ui.add_enabled(
+                        !self.support.is_none() && entry.error.is_none(),
+                        design::Toggle::new(&mut enabled, ""),
+                    );
+                    if toggle.changed() {
+                        entry.enabled = enabled;
+                        actions.push(Action::Toggle(index, enabled));
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(text::label(entry.name.clone()));
+                        ui.label(text::help(entry.detail.clone()));
+                        if let Some(error) = &entry.error {
+                            ui.label(
+                                RichText::new(error)
+                                    .color(design::DARK.danger)
+                                    .size(text::SM),
+                            );
+                        }
+                    });
+                    if entry.user {
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(!self.support.is_none(), egui::Button::new("Remove"))
+                                .on_hover_text("Delete this code for this game")
+                                .clicked()
+                            {
+                                actions.push(Action::Remove(index));
+                            }
+                        });
+                    }
+                });
+            });
+            ui.add_space(space::XS);
+        }
+    }
+
     fn validate(&self) -> Result<Action, String> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err("Give the code a name.".into());
         }
         let kind = KINDS[self.kind].0;
-        decode(self.system, kind, &self.code).map_err(|error| error.to_string())?;
+        let patch = decode(self.system, kind, &self.code).map_err(|error| error.to_string())?;
+        validate(self.system, patch).map_err(|error| error.to_string())?;
+        match kind {
+            Kind::GameGenie if !self.support.rom => {
+                return Err("ROM codes are not available for this session.".into());
+            }
+            Kind::Par | Kind::Ram if !self.support.ram => {
+                return Err("RAM codes are not available for this session.".into());
+            }
+            _ => {}
+        }
         Ok(Action::Add {
             name: name.to_owned(),
             kind,

@@ -1799,8 +1799,9 @@ impl System<Sms> {
 
     /// Install the session's enabled cheat patches on the cartridge
     /// ROM read path. Session state only.
-    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) {
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
         self.machine.sys.cartridge.set_cheats(patches.clone());
+        top_cheats::Support::FULL
     }
 
     /// Apply one field of cheat RAM writes at the current cut. Z80
@@ -1813,13 +1814,26 @@ impl System<Sms> {
         }
         impl top_cheats::Memory for Region<'_> {
             fn write_byte(&mut self, address: u32, value: u8) {
-                if let Some(offset) = address.checked_sub(0xC000)
-                    && !self.bytes.is_empty()
-                {
-                    let index = offset as usize % self.bytes.len();
+                if (0xC000..=0xFFFF).contains(&address) && !self.bytes.is_empty() {
+                    let index = (address - 0xC000) as usize % self.bytes.len();
                     self.bytes[index] = value;
                 }
             }
+
+            fn write_word(&mut self, address: u32, bytes: [u8; 2]) {
+                // Whole word or nothing: a word at 0xFFFF must not
+                // wrap its second byte to the start of work RAM. The
+                // high byte stays in the mirrored window only when
+                // both bytes are below 0x10000.
+                if !(0xC000..0xFFFF).contains(&address) || self.bytes.len() < 2 {
+                    return;
+                }
+                self.write_byte(address, bytes[0]);
+                self.write_byte(address + 1, bytes[1]);
+            }
+        }
+        if patches.ram_is_empty() {
+            return false;
         }
         let current = self.sms_wram();
         let mut copy = current.to_vec();

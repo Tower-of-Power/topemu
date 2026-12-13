@@ -395,6 +395,7 @@ U-0920 through U-0923 cover the [M14 music editor](../adr/0018-music-editor.md).
 | [U-0921](U-0921-topsound-z80-ym-spacing.md) | md | topsound YM strobes | What YM write gaps are reliable when issued by the Z80? | high — sets the compiler's write schedule |
 | [U-0922](U-0922-ngcd-music-disc-boot.md) | ngcd | music disc boot | What minimum authored disc contents boot the music player on stock firmware? | high — gates standalone disc export |
 | [U-0923](U-0923-echo-ewf-pcm-rate.md) | md | Echo EWF | Which PCM rate applies to the targeted release? | medium — determines exported sample pitch and duration |
+| [U-0963](U-0963-sms-game-genie-cloak.md) | sms | Game Genie codes | What rule checks the cloak digit, and does the device reject a mismatch? | low — a typo'd compare group is accepted silently |
 
 ## Reading notes
 

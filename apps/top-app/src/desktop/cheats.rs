@@ -7,7 +7,7 @@
 use std::{fs, io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
-use top_cheats::{Kind, Patches, System, UserCheat, decode};
+use top_cheats::{Kind, Patches, Support, System, UserCheat, decode, validate};
 use top_content::Family;
 use top_runtime::Command;
 use top_ui::{
@@ -53,6 +53,10 @@ struct StoredCheat {
     code: String,
     #[serde(default)]
     enabled: bool,
+    /// Fields this build does not know, kept so a save does not
+    /// strip them.
+    #[serde(flatten, default)]
+    extra: std::collections::BTreeMap<String, toml::Value>,
 }
 
 fn sha1_key(value: &str) -> Option<[u8; 20]> {
@@ -70,15 +74,20 @@ pub(super) fn file_for(config_dir: &std::path::Path, sha1: &str) -> PathBuf {
     config_dir.join("cheats").join(format!("{sha1}.toml"))
 }
 
-pub(super) fn load_user(path: &std::path::Path) -> Vec<UserCheat> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(file) = toml::from_str::<UserFile>(&text) else {
-        return Vec::new();
-    };
-    file.cheats
+fn read_user_file(path: &std::path::Path) -> io::Result<Option<UserFile>> {
+    match fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn load_user(path: &std::path::Path) -> io::Result<Vec<UserCheat>> {
+    Ok(read_user_file(path)?
         .into_iter()
+        .flat_map(|file| file.cheats)
         .filter_map(|stored| {
             Some(UserCheat {
                 name: stored.name,
@@ -87,10 +96,16 @@ pub(super) fn load_user(path: &std::path::Path) -> Vec<UserCheat> {
                 enabled: stored.enabled,
             })
         })
-        .collect()
+        .collect())
 }
 
 fn save_user(path: &std::path::Path, user: &[UserCheat]) -> io::Result<()> {
+    // Refuse to replace an unreadable file and preserve any unknown
+    // kinds from the current file, including edits made during play.
+    let preserved = read_user_file(path)?
+        .into_iter()
+        .flat_map(|file| file.cheats)
+        .filter(|stored| Kind::from_key(&stored.kind).is_none());
     let file = UserFile {
         cheats: user
             .iter()
@@ -99,7 +114,9 @@ fn save_user(path: &std::path::Path, user: &[UserCheat]) -> io::Result<()> {
                 kind: cheat.kind.key().into(),
                 code: cheat.code.clone(),
                 enabled: cheat.enabled,
+                extra: std::collections::BTreeMap::new(),
             })
+            .chain(preserved)
             .collect(),
     };
     let text = toml::to_string(&file).map_err(io::Error::other)?;
@@ -121,11 +138,45 @@ pub(super) struct State {
     index: Vec<GameCheat>,
     index_enabled: Vec<bool>,
     user: Vec<UserCheat>,
+    /// What the session reports it can apply, once it has answered.
+    support: Option<Support>,
     path: Option<PathBuf>,
     pub(super) panel: Panel,
 }
 
 impl State {
+    /// Why an entry cannot be enabled, if it cannot: an unknown
+    /// kind, a code that does not decode or is out of range for
+    /// this system, or a ROM code in a session that reported it
+    /// cannot apply ROM patches.
+    fn entry_error(&self, kind_key: &str, codes: &[&str]) -> Option<String> {
+        let system = self.system?;
+        let Some(kind) = Kind::from_key(kind_key) else {
+            return Some(format!("Unknown code type '{kind_key}'."));
+        };
+        if codes.is_empty() {
+            return Some("This entry has no codes.".into());
+        }
+        for code in codes {
+            match decode(system, kind, code).and_then(|patch| validate(system, patch)) {
+                Ok(()) => {}
+                Err(error) => return Some(error.to_string()),
+            }
+        }
+        if let Some(support) = self.support {
+            match kind {
+                Kind::GameGenie if !support.rom => {
+                    return Some("ROM codes are not available for this session.".into());
+                }
+                Kind::Par | Kind::Ram if !support.ram => {
+                    return Some("RAM codes are not available for this session.".into());
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn entries(&self) -> Vec<Entry> {
         let index = self
             .index
@@ -133,6 +184,7 @@ impl State {
             .zip(&self.index_enabled)
             .map(|(cheat, on)| {
                 let kind = Kind::from_key(&cheat.kind);
+                let codes: Vec<&str> = cheat.codes.iter().map(String::as_str).collect();
                 Entry {
                     name: cheat.name.clone(),
                     detail: kind.map_or_else(
@@ -141,6 +193,7 @@ impl State {
                     ),
                     enabled: *on,
                     user: false,
+                    error: self.entry_error(&cheat.kind, &codes),
                 }
             });
         let user = self.user.iter().map(|cheat| Entry {
@@ -148,43 +201,64 @@ impl State {
             detail: format!("{} · {}", kind_label(cheat.kind), cheat.code),
             enabled: cheat.enabled,
             user: true,
+            error: self.entry_error(cheat.kind.key(), &[&cheat.code]),
         });
         index.chain(user).collect()
     }
 
     fn refresh_panel(&mut self) {
         self.panel.entries = self.entries();
-        self.panel.supported = self.system.is_some();
+        for entry in &mut self.panel.entries {
+            entry.enabled &= entry.error.is_none();
+        }
+        self.panel.support = match (self.system, self.support) {
+            (None, _) => Support::NONE,
+            // Until the session answers, assume it can apply both;
+            // the reply corrects the panel a frame later.
+            (Some(_), None) => Support::FULL,
+            (Some(_), Some(support)) => support,
+        };
         if let Some(system) = self.system {
             self.panel.system = system;
         }
     }
 
-    /// The patches the enabled entries decode to. A code that no
-    /// longer decodes (a system it was not written for) is skipped.
+    /// The patches the enabled entries decode to. An entry the
+    /// panel shows as invalid never contributes, even if its saved
+    /// enable flag is on.
     fn patches(&self) -> Patches {
         let Some(system) = self.system else {
             return Patches::new();
+        };
+        let valid = |kind: Kind, code: &str| {
+            decode(system, kind, code)
+                .ok()
+                .filter(|patch| validate(system, *patch).is_ok())
         };
         let index = self
             .index
             .iter()
             .zip(&self.index_enabled)
             .filter(|(_, on)| **on)
+            .filter(|(cheat, _)| {
+                let codes: Vec<&str> = cheat.codes.iter().map(String::as_str).collect();
+                self.entry_error(&cheat.kind, &codes).is_none()
+            })
             .filter_map(|(cheat, _)| Some((Kind::from_key(&cheat.kind)?, cheat)));
         let decoded = index
             .flat_map(|(kind, cheat)| {
                 cheat
                     .codes
                     .iter()
-                    .filter_map(move |code| decode(system, kind, code).ok())
+                    .filter_map(move |code| valid(kind, code))
                     .collect::<Vec<_>>()
             })
             .chain(
                 self.user
                     .iter()
                     .filter(|cheat| cheat.enabled)
-                    .filter_map(|cheat| decode(system, cheat.kind, &cheat.code).ok()),
+                    .filter(|cheat| self.entry_error(cheat.kind.key(), &[&cheat.code]).is_none())
+                    .filter_map(|cheat| valid(cheat.kind, &cheat.code)),
             );
         Patches::from_patches(decoded)
     }
@@ -207,9 +281,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let sha1 = game.rom_sha1.clone();
         let launch = game.id;
         let family = game.family;
-        // A linked Game Gear pair and a Power Base Converter game run
-        // in sessions without a cheat path yet.
-        let unsupported = game.linked || game.is_pbc();
+        // A linked Game Gear pair runs in a session without a cheat
+        // path yet. A Power Base Converter game goes through the
+        // normal send; the session reports no support for it.
+        let unsupported = game.linked;
         self.cheats = State::default();
         self.cheats.launch = Some(launch);
         self.cheats.sha1.clone_from(&sha1);
@@ -227,7 +302,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if let Some(sha1) = &sha1 {
             let config_dir = self.folders.path(DataFolder::Config, &self.config.settings);
             let path = file_for(&config_dir, sha1);
-            self.cheats.user = load_user(&path);
+            match load_user(&path) {
+                Ok(user) => self.cheats.user = user,
+                Err(error) => {
+                    self.cheats.panel.persistence_error =
+                        Some(format!("Could not read your saved cheats. {error}"));
+                }
+            }
             self.cheats.path = Some(path);
         }
         self.cheats.refresh_panel();
@@ -239,10 +320,21 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             return;
         }
         let patches = self.cheats.patches();
-        if let Some(game) = &mut self.game
-            && let Err(error) = game.core.send(Command::SetCheats(patches))
-        {
-            self.report(error);
+        if let Some(game) = &mut self.game {
+            match game.core.send(Command::SetCheats(patches)) {
+                Ok(tag) => {
+                    game.pending.insert(tag, super::Pending::Cheats);
+                }
+                Err(error) => self.report(error),
+            }
+        }
+    }
+
+    /// The session answered which patch kinds it can apply.
+    pub(super) fn cheat_support(&mut self, support: Support) {
+        if self.cheats.support != Some(support) {
+            self.cheats.support = Some(support);
+            self.cheats.refresh_panel();
         }
     }
 
@@ -253,7 +345,19 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
         let index_len = self.cheats.index.len();
         let mut user_changed = false;
-        for action in actions {
+        // A remove shifts the entries after it, so toggles and adds
+        // (which name entries by the index the panel showed) run
+        // first, and removes run last, highest index first.
+        let (actions, mut removes): (Vec<_>, Vec<_>) = actions
+            .into_iter()
+            .partition(|action| !matches!(action, Action::Remove(_)));
+        removes.sort_by_key(|action| {
+            std::cmp::Reverse(match action {
+                Action::Remove(index) => *index,
+                _ => 0,
+            })
+        });
+        for action in actions.into_iter().chain(removes) {
             match action {
                 Action::Toggle(index, enabled) => {
                     if let Some(on) = self.cheats.index_enabled.get_mut(index) {
@@ -285,11 +389,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
         }
-        if user_changed
-            && let Some(path) = self.cheats.path.clone()
-            && let Err(error) = save_user(&path, &self.cheats.user)
-        {
-            self.report(error);
+        if user_changed && let Some(path) = self.cheats.path.clone() {
+            self.cheats.panel.persistence_error = save_user(&path, &self.cheats.user)
+                .err()
+                .map(|error| format!("Could not save your cheats. {error}"));
         }
         self.cheats.refresh_panel();
         self.send_cheats();
@@ -320,8 +423,72 @@ mod tests {
             },
         ];
         save_user(&path, &user).unwrap();
-        assert_eq!(load_user(&path), user);
-        assert_eq!(load_user(&dir.path().join("missing.toml")), Vec::new());
+        assert_eq!(load_user(&path).unwrap(), user);
+        assert!(
+            load_user(&dir.path().join("missing.toml"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_malformed_file_is_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_for(dir.path(), "0123456789abcdef0123456789abcdef01234567");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = "this is not [valid toml";
+        std::fs::write(&path, original).unwrap();
+        assert!(load_user(&path).is_err());
+        assert_eq!(
+            save_user(&path, &[]).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn unknown_kinds_survive_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = file_for(dir.path(), "0123456789abcdef0123456789abcdef01234567");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "[[cheat]]\nname = \"Future\"\nkind = \"game-shark\"\ncode = \"01020304\"\nenabled = true\nnote = \"keep me\"\n",
+        )
+        .unwrap();
+        assert!(load_user(&path).unwrap().is_empty());
+        save_user(&path, &[]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("game-shark") && text.contains("keep me"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn invalid_entries_are_flagged_and_never_patch() {
+        let state = State {
+            system: Some(System::MegaDrive),
+            index: vec![
+                GameCheat {
+                    name: "Broken".into(),
+                    kind: "game-genie".into(),
+                    // I is not in the Game Genie alphabet.
+                    codes: vec!["SCRA-BJXI".into()],
+                },
+                GameCheat {
+                    name: "Future kind".into(),
+                    kind: "game-shark".into(),
+                    codes: vec!["01020304".into()],
+                },
+            ],
+            index_enabled: vec![true, true],
+            ..State::default()
+        };
+        let entries = state.entries();
+        assert!(entries[0].error.as_deref().unwrap().contains('I'));
+        assert!(entries[1].error.as_deref().unwrap().contains("game-shark"));
+        assert!(state.patches().is_empty());
     }
 
     #[test]

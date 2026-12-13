@@ -67,9 +67,9 @@ pub trait SessionSystem {
 
     fn record_port_change(_: &mut Self::Staging, _: crate::PortChange) {}
     /// Install the session's cheat patches on the ROM read path.
-    /// Returns false when this composition has no cheat support.
-    fn install_cheats(&mut self, _: &top_cheats::Patches) -> bool {
-        false
+    /// Reports which patch kinds this composition can apply.
+    fn install_cheats(&mut self, _: &top_cheats::Patches) -> top_cheats::Support {
+        top_cheats::Support::NONE
     }
     /// Apply one field of cheat RAM writes at the current cut.
     /// Returns true when guest RAM changed.
@@ -313,9 +313,8 @@ impl SessionSystem for System<Md> {
     type Media = ();
     type Settings = crate::MdSettings;
 
-    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> bool {
-        self.set_cheats(patches);
-        true
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.set_cheats(patches)
     }
 
     fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
@@ -482,9 +481,8 @@ impl SessionSystem for System<MdCd> {
     type Media = [u8; 32];
     type Settings = crate::MdSettings;
 
-    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> bool {
-        self.set_cheats(patches);
-        true
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.set_cheats(patches)
     }
 
     fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
@@ -583,9 +581,8 @@ impl SessionSystem for System<top_core::S32xCd> {
     type Media = ();
     type Settings = crate::MdSettings;
 
-    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> bool {
-        self.set_cheats(patches);
-        true
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.set_cheats(patches)
     }
 
     fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
@@ -763,9 +760,8 @@ impl<const PEER: bool> SessionSystem for System<top_core::S32xProfile<false, tru
     type Media = ();
     type Settings = crate::MdSettings;
 
-    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> bool {
-        self.set_cheats(patches);
-        true
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.set_cheats(patches)
     }
 
     fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {

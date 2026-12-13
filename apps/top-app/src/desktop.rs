@@ -461,6 +461,7 @@ enum Pending {
     ExportBram(PathBuf),
     Events,
     Palette(bool),
+    Cheats,
     Save(SlotNumber),
     Load(SlotNumber),
     Debug(debugger::Command),

@@ -60,9 +60,8 @@ impl SessionSystem for System<Sms> {
     type Media = ();
     type Settings = SmsSettings;
 
-    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> bool {
-        self.set_cheats(patches);
-        true
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.set_cheats(patches)
     }
 
     fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {

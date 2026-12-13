@@ -136,12 +136,14 @@ fn cheats_panel_lists_entries_and_an_add_form() {
             detail: "Game Genie · SCRA-BJX0".into(),
             enabled: true,
             user: false,
+            error: None,
         },
         Entry {
             name: "My RAM code".into(),
             detail: "RAM code · FF0010:ABCD".into(),
             enabled: false,
             user: true,
+            error: None,
         },
     ];
     // Settle two passes: panel sizing is only stable once known.
@@ -174,6 +176,33 @@ fn cheats_panel_lists_entries_and_an_add_form() {
             .write_image_data(&pixels)
             .unwrap();
     }
+}
+
+#[test]
+fn cheats_panel_shows_why_an_entry_cannot_be_enabled() {
+    let mut harness = Harness {
+        bridge: UiBridge::default(),
+        painter: Painter::default(),
+        backend: Reference::default(),
+        shell: Shell::default(),
+        tick: 0,
+    };
+    harness.shell.library.view.cheats = true;
+    let mut panel = Panel::default();
+    panel.entries = vec![Entry {
+        name: "Broken code".into(),
+        detail: "Game Genie · SCRA-BJXI".into(),
+        enabled: false,
+        user: false,
+        error: Some("The character 'I' is not used by this code format.".into()),
+    }];
+    harness.frame(&mut panel);
+    let (tree, _, _) = harness.frame(&mut panel);
+    assert!(
+        labels(&tree).contains(&"The character 'I' is not used by this code format."),
+        "{:?}",
+        labels(&tree)
+    );
 }
 
 #[test]

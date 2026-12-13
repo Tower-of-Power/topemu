@@ -354,7 +354,7 @@ pub fn erase_pcb_slot(
 }
 
 impl RuntimeSession for NativeSession<S32xCd> {
-    fn set_cheats(&mut self, patches: top_cheats::Patches) -> bool {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::NativeSession::<S32xCd>::set_cheats(self, patches)
     }
 
