@@ -265,6 +265,23 @@ pub fn choose_song(
     )
 }
 
+/// Choose a PCM WAV for the tracker DAC.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_wav(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "PCM WAV",
+            pattern: "wav",
+        }],
+        finished,
+    )
+}
+
 fn choose_file(
     window: &Window,
     filters: &[sdl3::dialog::DialogFileFilter],

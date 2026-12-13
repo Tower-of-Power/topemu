@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Desktop tracker scene and project editing. The host owns the native dialogs
 //! and audio device. The compiler remains the authority on tracker semantics.
+mod block;
 mod edit;
 mod grid;
+mod history;
+mod inspector;
 mod project;
 
 use std::{
@@ -44,6 +47,7 @@ pub enum Action {
     Library,
     Open,
     SaveAs,
+    ImportWav(Option<Id>),
     Play(Play),
     Stop,
     Loop(bool),
@@ -70,6 +74,7 @@ enum Replace {
 enum Prompt {
     Replace(Replace),
     Restore(Option<PathBuf>),
+    ExitBlocked(String),
 }
 
 struct Diagnostic {
@@ -82,6 +87,7 @@ struct GridState {
     focus: Option<egui::Id>,
     reveal: bool,
     viewport: std::ops::Range<f32>,
+    horizontal: f32,
 }
 
 #[allow(clippy::struct_excessive_bools)] // Independent controls and focus state.
@@ -106,6 +112,10 @@ pub struct Music {
     diagnostic: Option<Diagnostic>,
     status: Option<String>,
     actions: Vec<Action>,
+    history: history::History,
+    inspector: inspector::Inspector,
+    block: block::Block,
+    play_origin: Option<Position>,
 }
 
 impl Music {
@@ -135,6 +145,10 @@ impl Music {
             diagnostic: None,
             status: None,
             actions: Vec::new(),
+            history: history::History::new(),
+            inspector: inspector::Inspector::default(),
+            block: block::Block::default(),
+            play_origin: None,
         }
     }
 
@@ -218,14 +232,42 @@ impl Music {
         }
     }
 
-    pub fn autosave(&mut self, now: Instant, force: bool) {
-        if let Err(error) = self.project.autosave(now, force) {
-            self.status(format!("Autosave failed. {error}"));
+    /// # Errors
+    /// Returns an error if the requested recovery copy could not be written.
+    pub fn autosave(&mut self, now: Instant, force: bool) -> std::io::Result<()> {
+        self.project.autosave(now, force)
+    }
+
+    #[must_use]
+    pub fn confirm_exit(&mut self, now: Instant) -> bool {
+        match self.autosave(now, true) {
+            Ok(()) => true,
+            Err(error) => {
+                self.prompt = Some(Prompt::ExitBlocked(error.to_string()));
+                false
+            }
         }
     }
 
+    pub fn started_playback(&mut self, origin: Position) {
+        self.play_origin = Some(origin);
+    }
+
+    pub fn stopped_playback(&mut self) {
+        if let Some(at) = self.play_origin.take()
+            && !self.follow
+            && at.subsong == self.cursor.subsong
+        {
+            let sub = &self.song().subsongs[at.subsong];
+            let order = at.order.min(sub.orders.len() - 1);
+            let row = at.row.min(edit::row_count(sub, order) - 1);
+            self.relocate(Position { order, row, ..at }, true);
+        }
+        self.set_playhead(None);
+    }
+
     pub fn open(&mut self, path: PathBuf, now: Instant) {
-        if self.project.backup(Some(&path)).is_file() {
+        if self.project.recovery_path(Some(&path)).is_file() {
             self.prompt = Some(Prompt::Restore(Some(path)));
         } else {
             self.load(Some(path), false, now);
@@ -240,7 +282,13 @@ impl Music {
             path.set_extension("topsong");
         }
         let message = match self.project.save(path) {
-            Ok(()) => "Project saved".to_owned(),
+            Ok(warning) => {
+                self.mark_saved();
+                warning.map_or_else(
+                    || "Project saved".to_owned(),
+                    |error| format!("Project saved. Could not remove stale recovery copy. {error}"),
+                )
+            }
             Err(error) => format!("Could not finish saving. {error}"),
         };
         self.status(message);
@@ -266,10 +314,28 @@ impl Music {
     #[must_use]
     pub fn audition(&self, note: Note, channel: usize, instrument: Id) -> Option<Song> {
         let patch = self.song().instruments.get(&instrument)?;
+        if !compatible(patch, channel) {
+            return None;
+        }
         let mut song = blank(2);
         song.render_profile = self.song().render_profile;
         song.instruments.clear();
-        song.instruments.insert(instrument, patch.clone());
+        let mut audition = patch.clone();
+        if let Instrument::Fm(fm) = &mut audition {
+            let muted = self
+                .inspector
+                .muted
+                .get(&instrument)
+                .copied()
+                .unwrap_or_default();
+            for ((operator, lane), mute) in fm.operators.iter_mut().zip(inspector::TL).zip(muted) {
+                if mute {
+                    operator.tl = 127;
+                    fm.macros.remove(&lane);
+                }
+            }
+        }
+        song.instruments.insert(instrument, audition);
         let rows = song
             .subsongs
             .first_mut()?
@@ -293,7 +359,7 @@ impl Music {
 
     fn load(&mut self, path: Option<PathBuf>, restored: bool, now: Instant) {
         let result = if restored {
-            format::load_song(&self.project.backup(path.as_deref()))
+            format::load_song(&self.project.recovery_path(path.as_deref()))
         } else if let Some(path) = &path {
             format::load_song(path)
         } else {
@@ -304,6 +370,13 @@ impl Music {
                 self.project.replace(song, path, restored, now);
                 self.cursor = Position::default();
                 self.instrument = None;
+                self.history = history::History::default();
+                if !restored {
+                    self.mark_saved();
+                }
+                self.inspector.reset_project();
+                self.block = block::Block::default();
+                self.play_origin = None;
                 self.field = Field::Note;
                 self.digits.clear();
                 self.tree = ListFocus::default();
@@ -350,6 +423,20 @@ impl Music {
                     dismiss: Some("Cancel"),
                 },
             ),
+            Prompt::ExitBlocked(error) => notice::ask(
+                ui,
+                &Message {
+                    title: "Music project is still open",
+                    lines: &[
+                        "Could not write a recovery copy. Save the project before trying again."
+                            .into(),
+                    ],
+                    detail: Some(error),
+                    action: None,
+                    secondary: None,
+                    dismiss: Some("OK"),
+                },
+            ),
             Prompt::Restore(_) => notice::ask(
                 ui,
                 &Message {
@@ -372,7 +459,7 @@ impl Music {
             },
             (Prompt::Restore(path), Answer::Action(_)) => self.load(path, true, now),
             (Prompt::Restore(path), Answer::Secondary(_)) => {
-                match remove_backup(&self.project.backup(path.as_deref())) {
+                match remove_backup(&self.project.recovery_path(path.as_deref())) {
                     Ok(()) => self.load(path, false, now),
                     Err(error) => self.status(format!("Could not discard autosave. {error}")),
                 }
@@ -389,11 +476,18 @@ impl Music {
 
     fn relocate(&mut self, position: Position, pattern_focus: bool) {
         self.cursor = position;
+        self.block.anchor = None;
         self.digits.clear();
         self.field = Field::Note;
         self.pattern.reveal = true;
         self.orders.reveal = true;
         self.orders_focused = !pattern_focus;
+    }
+
+    fn inspected_instrument(&self) -> Option<Id> {
+        self.instrument
+            .filter(|id| self.song().instruments.contains_key(id))
+            .or_else(|| self.selected_instrument())
     }
 
     fn selected_instrument(&self) -> Option<Id> {
@@ -417,15 +511,24 @@ impl Music {
             .or_else(|| song.instruments.keys().copied().find(usable))
     }
 
-    fn note(&mut self, note: Note, now: Instant) {
-        let instrument = self.selected_instrument();
+    fn note(&mut self, note: Note, inspector: bool, now: Instant) {
+        let instrument = if inspector {
+            self.inspected_instrument()
+        } else {
+            self.selected_instrument()
+        };
+        let instrument =
+            instrument.filter(|id| compatible(&self.song().instruments[id], self.cursor.channel));
         if note == Note::Off {
             self.actions.push(Action::ReleaseAudition);
         } else if let Some(id) = instrument {
             self.actions
                 .push(Action::Audition(note, self.cursor.channel, id));
         }
-        if self.record {
+        if self.record
+            && (inspector || self.field == Field::Note)
+            && (note == Note::Off || instrument.is_some())
+        {
             self.edit(
                 Edit::Note(note, if note == Note::Off { None } else { instrument }),
                 true,
@@ -436,33 +539,9 @@ impl Music {
 
     fn edit(&mut self, edit: Edit, advance: bool, now: Instant) {
         let at = self.cursor;
-        let row = edit.row(
-            edit::pattern(&self.song().subsongs[at.subsong], at.order, at.channel)
-                .get(at.row)
-                .cloned()
-                .unwrap_or_default(),
-        );
-        if let Err(error) = format::validate_tracker_row(self.song(), at.subsong, at.channel, &row)
-        {
-            self.status(format!(
-                "{} row {:02X}. {error}",
-                CHANNEL_NAMES[at.channel], at.row
-            ));
-            return;
-        }
-        let sub = &mut self.project.song.subsongs[at.subsong];
-        let id = sub.orders[at.order][at.channel];
-        let clone = self.clone_on_edit && edit::links(sub, at.channel)[usize::from(id.0)] > 1;
-        match edit::apply(sub, at.order, at.channel, at.row, row, clone) {
-            Err(error) => self.status(error),
-            Ok(changed) => {
-                if changed {
-                    self.changed(now);
-                }
-                if advance {
-                    self.move_row(isize::from(self.step));
-                }
-            }
+        let row = edit.row(self.cell_row(at.row, at.channel));
+        if self.apply_rows([(at.row, at.channel, row)], now) && advance {
+            self.move_row(isize::from(self.step));
         }
     }
 
@@ -477,19 +556,21 @@ impl Music {
         let at = self.cursor;
         let sub = &mut self.project.song.subsongs[at.subsong];
         if sub.orders[at.order][at.channel] != id {
+            let before = sub.clone();
             let count = edit::row_count(sub, at.order);
             sub.patterns[at.channel]
                 .entry(id)
                 .or_insert_with(|| vec![top_music::Row::default(); count]);
             sub.orders[at.order][at.channel] = id;
             self.cursor.row = at.row.min(edit::row_count(sub, at.order) - 1);
-            self.changed(now);
+            self.record_arrangement(before, at, now);
         }
     }
 
     fn reorder(&mut self, insert: bool, now: Instant) {
         let at = self.cursor;
         let sub = &mut self.project.song.subsongs[at.subsong];
+        let before = sub.clone();
         if insert && sub.orders.len() < 256 {
             sub.orders.insert(at.order + 1, sub.orders[at.order]);
             self.cursor.order += 1;
@@ -516,10 +597,45 @@ impl Music {
             };
             effect.value = u8::try_from(target).unwrap();
         }
+        self.order_changed(before, at, now);
+    }
+
+    fn move_order(&mut self, delta: isize, now: Instant) {
+        let at = self.cursor;
+        let sub = &mut self.project.song.subsongs[at.subsong];
+        let next = at
+            .order
+            .saturating_add_signed(delta)
+            .min(sub.orders.len() - 1);
+        if next == at.order {
+            return;
+        }
+        let before = sub.clone();
+        sub.orders.swap(at.order, next);
+        for effect in sub
+            .patterns
+            .iter_mut()
+            .flat_map(|table| table.values_mut())
+            .flatten()
+            .flat_map(|row| row.effects.iter_mut().flatten())
+            .filter(|effect| effect.command == 0xB)
+        {
+            let target = usize::from(effect.value);
+            if target == at.order || target == next {
+                effect.value =
+                    u8::try_from(if target == at.order { next } else { at.order }).unwrap();
+            }
+        }
+        self.cursor.order = next;
+        self.order_changed(before, at, now);
+    }
+
+    fn order_changed(&mut self, before: top_music::Subsong, at: Position, now: Instant) {
         self.cursor.row = 0;
+        self.block.anchor = None;
         self.pattern.reveal = true;
         self.orders.reveal = true;
-        self.changed(now);
+        self.record_arrangement(before, at, now);
     }
 }
 

@@ -86,8 +86,12 @@ impl DesktopAudio {
         Ok(self.editor.as_mut().unwrap())
     }
 
-    fn leave_editor(&mut self, game: Option<&mut SdlAudio>) -> io::Result<()> {
+    pub(super) fn drop_editor(&mut self) {
         self.editor = None;
+    }
+
+    fn leave_editor(&mut self, game: Option<&mut SdlAudio>) -> io::Result<()> {
+        self.drop_editor();
         self.resume_game(game)
     }
 

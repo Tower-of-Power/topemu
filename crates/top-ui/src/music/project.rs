@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -107,11 +108,36 @@ impl Project {
         path.map_or_else(
             || self.unsaved_backup.clone(),
             |path| {
-                let mut name = path.as_os_str().to_owned();
-                name.push(".autosave");
-                PathBuf::from(name)
+                let canonical = path.canonicalize().unwrap_or_else(|_| {
+                    let parent = path
+                        .parent()
+                        .filter(|dir| !dir.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    let directory = parent
+                        .canonicalize()
+                        .or_else(|_| std::path::absolute(parent));
+                    path.file_name()
+                        .and_then(|name| directory.ok().map(|dir| dir.join(name)))
+                        .unwrap_or_else(|| path.to_owned())
+                });
+                let key = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+                self.unsaved_backup
+                    .with_file_name(format!("{key:x}.topsong.autosave"))
             },
         )
+    }
+
+    pub fn recovery_path(&self, path: Option<&Path>) -> PathBuf {
+        let backup = self.backup(path);
+        if let Some(path) = path
+            && !backup.is_file()
+        {
+            let legacy = legacy_backup(path);
+            if legacy.is_file() {
+                return legacy;
+            }
+        }
+        backup
     }
 
     pub fn autosave(&mut self, now: Instant, force: bool) -> io::Result<()> {
@@ -129,16 +155,39 @@ impl Project {
         Ok(())
     }
 
-    pub fn save(&mut self, path: PathBuf) -> io::Result<()> {
+    pub fn save(&mut self, path: PathBuf) -> io::Result<Option<io::Error>> {
         format::save_song(&path, &self.song).map_err(io::Error::other)?;
         let previous_backup = self.backup(self.path.as_deref());
+        let previous_path = self.path.clone();
         self.path = Some(path);
+        self.clean();
+        let current_backup = self.backup(self.path.as_deref());
+        let previous = remove_backup(&previous_backup);
+        let current = if current_backup == previous_backup {
+            Ok(())
+        } else {
+            remove_backup(&current_backup)
+        };
+        let legacy = [previous_path.as_deref(), self.path.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(legacy_backup)
+            .map(|path| remove_backup(&path))
+            .find_map(Result::err);
+        Ok(previous.and(current).err().or(legacy))
+    }
+
+    pub fn clean(&mut self) {
         self.dirty = false;
         self.autosaved = false;
         self.deadline = None;
-        remove_backup(&previous_backup)?;
-        remove_backup(&self.backup(self.path.as_deref()))
     }
+}
+
+fn legacy_backup(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".autosave");
+    PathBuf::from(name)
 }
 
 pub(super) fn remove_backup(path: &Path) -> io::Result<()> {
