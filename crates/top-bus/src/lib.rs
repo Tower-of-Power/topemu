@@ -273,6 +273,8 @@ pub trait Bus {
     /// Before/After/AddressError can change the horizon only when subscribed.
     const ACCESS_PROBES: bool = Self::OBSERVED;
     const INSTRUCTION_BYTES: bool = false;
+    const STACK_BOUNDARIES: bool = false;
+    fn stack_boundary(&mut self, _: observe::StackBoundary) {}
     const RULE_REGISTERS: bool = false;
     fn wants_pc_registers(&self, _master: u8, _pc: u32) -> bool {
         false
@@ -768,6 +770,8 @@ pub trait Observer {
     const BUS_PROBES: bool = true;
     /// MD observers interested only in completed writes can omit other bus sites.
     const WRITES_ONLY: bool = false;
+    const STACK_BOUNDARIES: bool = false;
+    fn md_stack(&mut self, _: u8, _: observe::StackBoundary, _: u16) {}
     const MD_EVENTS: bool = false;
     const RULE_EVENTS: bool = false;
     const MD_BYTES: bool = Self::MD_EVENTS;

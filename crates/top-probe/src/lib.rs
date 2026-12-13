@@ -7,6 +7,7 @@ extern crate alloc;
 pub mod expression;
 pub mod listing;
 pub mod rules;
+pub mod stack;
 pub mod symbols;
 pub mod writes;
 
@@ -29,6 +30,7 @@ pub enum MdDebugReason {
 pub struct Mux {
     breakpoints: [Vec<(u64, u32)>; 2],
     step: Option<(u64, MasterSlot)>,
+    stack: stack::StackMark,
 }
 
 /// Configure the shipping MD observer and invalidate history for replaced rules.
@@ -65,6 +67,7 @@ impl MdRules for Inspect<Mux> {
             self.clear_rule(previous);
         }
         self.clear_rule(rule_id);
+        self.obs.stack.goal = stack::Goal::Instruction;
         self.obs.step = Some((rule_id, master));
         true
     }
@@ -83,6 +86,10 @@ impl MdRules for Inspect<Mux> {
 impl Observer for Mux {
     type Reason = Vec<RuleMatch<MdDebugReason>>;
     const ENABLED: bool = true;
+    const STACK_BOUNDARIES: bool = true;
+    fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
+        self.observe_stack(master, event, bank);
+    }
     const BUS_PROBES: bool = false;
 
     fn event(&mut self, _: u8, _: &Event) {}
@@ -118,16 +125,17 @@ impl Observer for Mux {
                 }));
                 matches
             }
-            ProbeEvent::InsnEnd { master, .. } | ProbeEvent::HandlerEntry { master, .. } => self
-                .step
-                .filter(|&(_, slot)| slot as u8 == master)
-                .map(|(rule_id, _)| {
-                    alloc::vec![RuleMatch {
-                        rule_id,
-                        reason: MdDebugReason::InstructionStep
-                    }]
-                })
-                .unwrap_or_default(),
+            ProbeEvent::InsnEnd { master, at } | ProbeEvent::HandlerEntry { master, at, .. } => {
+                self.step
+                    .filter(|&(_, slot)| slot as u8 == master && self.complete(slot, at))
+                    .map(|(rule_id, _)| {
+                        alloc::vec![RuleMatch {
+                            rule_id,
+                            reason: MdDebugReason::InstructionStep
+                        }]
+                    })
+                    .unwrap_or_default()
+            }
             _ => return Flow::Continue,
         };
         if matches.is_empty() {
@@ -139,10 +147,13 @@ impl Observer for Mux {
 }
 
 impl Rewind for Mux {
-    type Mark = ();
-
-    fn mark(&mut self) {}
-    fn rewind(&mut self, (): &()) {}
+    type Mark = stack::StackMark;
+    fn mark(&mut self) -> Self::Mark {
+        self.stack.clone()
+    }
+    fn rewind(&mut self, mark: &Self::Mark) {
+        self.stack.clone_from(mark);
+    }
 }
 
 /// Z80 watch addresses are the 16-bit bus address for memory and the

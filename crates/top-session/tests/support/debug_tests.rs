@@ -1317,3 +1317,318 @@ fn write_marks_do_not_pause_and_invalid_replacements_preserve_the_rule() {
     assert!(!debug.armed());
     assert!(debug.rule_hits().is_empty());
 }
+
+mod navigation {
+    use super::*;
+    use top_host_api::{RuleAction, SourceId, StopDetail, observe::StackFlow};
+
+    struct Journey {
+        debug: DebugSession,
+        audio: Sink,
+        rom: Vec<u8>,
+    }
+    impl Journey {
+        fn new(rom: Vec<u8>) -> Self {
+            Self {
+                debug: DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1)),
+                audio: Sink {
+                    first: 0,
+                    frames: Vec::new(),
+                },
+                rom,
+            }
+        }
+        fn stop(&mut self, id: u64, pending: bool) -> StopReason {
+            let stop = (0..3)
+                .find_map(|_| match frame(&mut self.debug, &mut self.audio) {
+                    RunOutcome::Stopped(stop) => Some(stop),
+                    RunOutcome::FrameDone => None,
+                })
+                .expect("no navigation stop in three fields");
+            assert_eq!(stop.stops.len(), 1, "{stop:?}");
+            assert_eq!(
+                (stop.stops[0].rule_id, stop.step_pending),
+                (id, pending),
+                "{stop:?}"
+            );
+            let mut direct = fixture::machine(Board::EARLY_NTSC, &self.rom, 2);
+            let mut slot = direct.slot();
+            assert_eq!(
+                direct.run_until(&mut Play, stop.cut, &mut slot),
+                top_core::RunOutcome::Reached(stop.cut)
+            );
+            assert_eq!(hash(&mut direct), hash(&mut self.debug.system));
+            stop
+        }
+        fn step(&mut self, unit: StepUnit, pc: u32) {
+            let id = self.debug.step(unit).unwrap();
+            let stop = self.stop(id, false);
+            assert_eq!(stop.stops[0].detail, StopDetail::Step(unit), "{stop:?}");
+            assert_eq!(stop.stops[0].location.as_ref().unwrap().pc, pc, "{stop:?}");
+            assert_eq!(self.debug.clear_rule(id), Err(DebugError::UnknownRule));
+        }
+        fn finish(mut self) {
+            assert_eq!(
+                frame(&mut self.debug, &mut self.audio),
+                RunOutcome::FrameDone
+            );
+            let mut reference =
+                DebugSession::new(fixture::machine(Board::EARLY_NTSC, &self.rom, 3));
+            let mut audio = Sink {
+                first: 0,
+                frames: Vec::new(),
+            };
+            while reference.cut().edge < self.debug.cut().edge {
+                assert_eq!(frame(&mut reference, &mut audio), RunOutcome::FrameDone);
+            }
+            assert_eq!(hash(&mut reference.system), hash(&mut self.debug.system));
+            assert_eq!(self.debug.digests(), reference.digests());
+            assert_eq!(self.audio.frames, audio.frames);
+        }
+    }
+
+    fn recursive() -> Journey {
+        let mut rom = fixture::header();
+        // MOVEQ #3,D0 / BSR routine / loop / NOP
+        // routine: SUBQ.B #1,D0 / BEQ done / BSR routine / done: RTS
+        fixture::emit(
+            &mut rom,
+            &[
+                0x7003, 0x6104, 0x60fe, 0x4e71, 0x5300, 0x6702, 0x61fa, 0x4e75,
+            ],
+        );
+        Journey::new(rom)
+    }
+
+    fn run_to(master: SourceId, pc: u32) -> StepUnit {
+        StepUnit::RunTo { master, pc }
+    }
+
+    #[test]
+    fn recursive_return_pc_requires_the_original_sp_even_after_a_break() {
+        let mut j = recursive();
+        j.step(run_to(M68K, 0x10c), 0x10c);
+        let bp = j
+            .debug
+            .set_rule(Rule {
+                source: M68K,
+                selector: RuleSelector::Instruction { pc: 0x10e },
+            })
+            .unwrap();
+        let over = j.debug.step(StepUnit::Over { master: M68K }).unwrap();
+        j.stop(bp, true);
+        j.debug.clear_rule(bp).unwrap();
+        let stop = j.stop(over, false);
+        assert_eq!(stop.stops[0].location.as_ref().unwrap().pc, 0x10e);
+        assert_eq!(j.debug.system.main_registers().ssp, 0xff_ffec);
+        let history = j.debug.call_history(M68K).unwrap();
+        assert_eq!(history.events.len(), 5, "{history:?}");
+        j.step(StepUnit::Out { master: M68K }, 0x104);
+        j.finish();
+    }
+
+    #[test]
+    fn conditional_z80_call_watch_and_return() {
+        let mut rom = fixture::header();
+        // LD SP,$1800 / XOR A / CALL NZ,12 / CALL Z,12 / JR $
+        // RST $10 / RET / padding / RET NZ (not taken) / RET Z
+        fixture::sound_boot(
+            &mut rom,
+            &[
+                0x31, 0, 0x18, 0xaf, 0xc4, 12, 0, 0xcc, 12, 0, 0x18, 0xfe, 0xd7, 0xc9, 0, 0, 0xc0,
+                0xc8,
+            ],
+        );
+        fixture::emit(&mut rom, &[0x60fe]);
+        for out in [false, true] {
+            let mut j = Journey::new(rom.clone());
+            j.debug.attach_observation(1).unwrap();
+            j.step(run_to(Z80, 3), 3);
+            j.step(StepUnit::Over { master: Z80 }, 4);
+            j.step(StepUnit::Over { master: Z80 }, 7);
+            assert!(j.debug.call_history(Z80).unwrap().events.is_empty());
+            if out {
+                j.step(run_to(Z80, 12), 12);
+                j.step(StepUnit::Out { master: Z80 }, 10);
+            } else {
+                let watch = j
+                    .debug
+                    .set_rule(ram_watch(Z80, 0x17ff..=0x17ff, None, RuleAction::Stop))
+                    .unwrap();
+                let over = j.debug.step(StepUnit::Over { master: Z80 }).unwrap();
+                j.stop(watch, true);
+                j.debug.clear_rule(watch).unwrap();
+                let stop = j.stop(over, false);
+                assert_eq!(stop.stops[0].location.as_ref().unwrap().pc, 10, "{stop:?}");
+            }
+            let history = j.debug.call_history(Z80).unwrap();
+            assert_eq!(history.events.len(), 4, "{history:?}");
+            j.finish();
+        }
+    }
+
+    #[test]
+    fn trap_returns_after_a_nested_vblank_interrupt() {
+        let mut rom = fixture::header();
+        rom[0x80..0x84].copy_from_slice(&0x110_u32.to_be_bytes());
+        rom[0x78..0x7c].copy_from_slice(&0x116_u32.to_be_bytes());
+        fixture::write(&mut rom, 0xc0_0004, 0x8164, true);
+        // TRAP #0 / loop / padding. Trap handler waits for level 6 and
+        // returns. VBlank handler sets D0 and returns into the trap handler.
+        fixture::emit(
+            &mut rom,
+            &[
+                0x4e40, 0x60fe, 0x4e71, 0x4e71, 0x4e72, 0x2000, 0x4e73, 0x7042, 0x4e73,
+            ],
+        );
+        let mut j = Journey::new(rom);
+        j.step(run_to(M68K, 0x108), 0x108);
+        j.step(StepUnit::Over { master: M68K }, 0x10a);
+        assert_eq!(j.debug.system.main_registers().d[0], 0x42);
+        let history = j.debug.call_history(M68K).unwrap();
+        assert!(
+            matches!(history.events.as_slice(), [(trap,_),(irq,_),(inner,_),(outer,_)]
+            if matches!(trap.flow, StackFlow::Exception { vector: 32, .. })
+            && irq.flow == StackFlow::Interrupt && matches!(inner.flow, StackFlow::Return { .. })
+            && matches!(outer.flow, StackFlow::Return { .. })),
+            "{history:?}"
+        );
+        j.finish();
+    }
+
+    #[test]
+    fn jsr_and_direct_stack_move_survive_history_loss() {
+        let mut rom = fixture::header();
+        // NOP / MOVEA.L #$FF8000,A7 / JSR $110.L / BRA.S * / RTS
+        fixture::emit(
+            &mut rom,
+            &[
+                0x4e71, 0x2e7c, 0xff, 0x8000, 0x4eb9, 0, 0x110, 0x60fe, 0x4e75,
+            ],
+        );
+        let mut j = Journey::new(rom);
+        j.step(run_to(M68K, 0x108), 0x108);
+        assert!(j.debug.call_history(M68K).unwrap().approximate);
+        j.step(StepUnit::Over { master: M68K }, 0x10e);
+        let mut image = Image::default();
+        j.debug.save_state(StateContext::File, &mut image).unwrap();
+        j.debug.step(run_to(M68K, 0x110)).unwrap();
+        j.debug
+            .load_state(StateContext::File, StateSource::Bytes(&image.0))
+            .unwrap();
+        assert!(!j.debug.armed());
+        assert_eq!(
+            j.debug.call_history(M68K).unwrap(),
+            top_host_api::CallHistory::default()
+        );
+    }
+
+    #[test]
+    fn rewind_pause_and_replacement_remove_only_the_private_rule() {
+        let mut j = recursive();
+        assert!(j.debug.enable_rewind(8 * 1024 * 1024));
+        j.debug.capture_rewind().unwrap().unwrap();
+        let bp = j
+            .debug
+            .set_rule(Rule {
+                source: M68K,
+                selector: RuleSelector::Instruction { pc: 0x108 },
+            })
+            .unwrap();
+        let cursor = j.debug.step(run_to(M68K, 0x104)).unwrap();
+        let stop = j.stop(bp, true);
+        assert!(!j.debug.call_history(M68K).unwrap().events.is_empty());
+        assert_eq!(j.debug.pause().unwrap(), stop.cut);
+        assert_eq!(j.debug.clear_rule(cursor), Err(DebugError::UnknownRule));
+        let out = j.debug.step(StepUnit::Out { master: M68K }).unwrap();
+        assert_eq!(
+            j.debug.step(run_to(Z80, 0x1_0000)),
+            Err(DebugError::InvalidTarget)
+        );
+        j.debug.pause_handle().unwrap().request();
+        assert!(!next_stop(&mut j.debug, &mut j.audio).step_pending);
+        assert_eq!(j.debug.clear_rule(out), Err(DebugError::UnknownRule));
+        let cursor = j.debug.step(run_to(M68K, 0x104)).unwrap();
+        j.debug.step(StepUnit::Over { master: M68K }).unwrap();
+        assert_eq!(j.debug.clear_rule(cursor), Err(DebugError::UnknownRule));
+        j.debug.rewind(1).unwrap();
+        assert_eq!(
+            j.debug.call_history(M68K).unwrap(),
+            top_host_api::CallHistory::default()
+        );
+        j.stop(bp, false);
+        j.debug.clear_rule(bp).unwrap();
+        assert!(!j.debug.armed());
+        j.finish();
+    }
+
+    #[test]
+    fn unreachable_cursor_expires_at_the_sixtieth_field_end() {
+        let mut rom = fixture::header();
+        fixture::emit(&mut rom, &[0x4e72, 0x2700]);
+        let mut j = Journey::new(rom);
+        let unit = run_to(M68K, 0x200);
+        let id = j.debug.step(unit).unwrap();
+        for _ in 1..60 {
+            assert_eq!(frame(&mut j.debug, &mut j.audio), RunOutcome::FrameDone);
+        }
+        let stop = next_stop(&mut j.debug, &mut j.audio);
+        assert!(stop.field_finalized && !stop.step_pending);
+        assert_eq!(stop.stops[0].rule_id, id);
+        assert_eq!(
+            stop.stops[0].detail,
+            StopDetail::StepLimit { unit, fields: 60 }
+        );
+        assert!(!j.debug.armed());
+    }
+
+    #[test]
+    fn z80_must_restore_the_callers_bank() {
+        let mut rom = fixture::header();
+        // Return with the right PC and SP but bank $100. Shift in nine
+        // zeroes and revisit the same PC. Only the second visit qualifies.
+        let mut z = vec![0x31, 0, 0x18, 0xcd, 0x30, 0, 0xaf];
+        for _ in 0..9 {
+            z.extend([0x32, 0, 0x60]);
+        }
+        z.extend([0xc3, 6, 0]);
+        z.resize(0x30, 0);
+        z.extend([0x3e, 1, 0x32, 0, 0x60, 0xc9]);
+        fixture::sound_boot(&mut rom, &z);
+        fixture::emit(&mut rom, &[0x60fe]);
+        let mut j = Journey::new(rom);
+        j.step(run_to(Z80, 3), 3);
+        j.step(StepUnit::Over { master: Z80 }, 6);
+        assert_eq!(j.debug.system.sound_registers().a, 0);
+        j.finish();
+    }
+
+    #[test]
+    fn z80_step_out_ignores_nested_interrupt_and_recursive_returns() {
+        let mut rom = fixture::header();
+        // LD SP,$1800 / LD B,3 / CALL 10 / JR $
+        // DEC B / CALL NZ,10 / RET NZ / IM 1 / EI / HALT / RET
+        // Only the innermost frame waits. The handler's OR 1 clears Z
+        // so the two outer frames take their conditional returns.
+        let mut sound = [0; 0x3c];
+        sound[..20].copy_from_slice(&[
+            0x31, 0, 0x18, 6, 3, 0xcd, 10, 0, 0x18, 0xfe, 5, 0xc4, 10, 0, 0xc0, 0xed, 0x56, 0xfb,
+            0x76, 0xc9,
+        ]);
+        sound[0x38..].copy_from_slice(&[0xf6, 1, 0xed, 0x4d]);
+        fixture::sound_boot(&mut rom, &sound);
+        fixture::emit(&mut rom, &[0x60fe]);
+        let mut j = Journey::new(rom);
+        j.step(run_to(Z80, 10), 10);
+        j.step(StepUnit::Out { master: Z80 }, 8);
+        let history = j.debug.call_history(Z80).unwrap();
+        assert_eq!(history.events.len(), 8, "{history:?}");
+        assert!(
+            history
+                .events
+                .iter()
+                .any(|(b, _)| b.flow == StackFlow::Interrupt)
+        );
+        j.finish();
+    }
+}

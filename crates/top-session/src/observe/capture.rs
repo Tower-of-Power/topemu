@@ -24,18 +24,23 @@ pub(crate) struct CaptureJournal<'a, O>(
     pub(crate) core::cell::RefCell<&'a mut Observation>,
     pub(crate) &'a mut O,
 );
-impl<O: top_core::Rewind<Mark = ()>> top_core::Rewind for CaptureJournal<'_, O> {
-    type Mark = ObservationMark;
+impl<O: top_core::Rewind> top_core::Rewind for CaptureJournal<'_, O> {
+    type Mark = (ObservationMark, O::Mark);
     fn mark(&mut self) -> Self::Mark {
-        self.0.get_mut().capture_mark()
+        (self.0.get_mut().capture_mark(), self.1.mark())
     }
     fn rewind(&mut self, mark: &Self::Mark) {
-        self.0.get_mut().rewind(mark);
+        self.0.get_mut().rewind(&mark.0);
+        self.1.rewind(&mark.1);
     }
 }
 impl<O: top_core::Observer> top_core::Observer for CaptureJournal<'_, O> {
     type Reason = O::Reason;
     const ENABLED: bool = true;
+    const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
+    fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
+        self.1.md_stack(master, event, bank);
+    }
     const BUS_PROBES: bool = O::BUS_PROBES;
     const WRITES_ONLY: bool = O::WRITES_ONLY;
     const MD_EVENTS: bool = true;

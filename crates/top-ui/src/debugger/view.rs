@@ -12,6 +12,7 @@ use top_host_api::{
 pub struct ViewRequest {
     pub(super) memory: Vec<String>,
     pub(super) cpus: bool,
+    pub(super) listing_at: Option<(SourceId, u32)>,
     pub(super) storage: Option<AddressSpace>,
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
@@ -23,6 +24,7 @@ impl ViewRequest {
         Self {
             memory: Vec::new(),
             cpus: false,
+            listing_at: None,
             storage: None,
             vdp: Some(capture),
             windows: Vec::new(),
@@ -69,10 +71,13 @@ impl ViewRequest {
             .enumerate()
             .map(|(index, cpu)| {
                 let location = probe.location(cpu.source);
-                let listing = location
-                    .as_ref()
-                    .map_err(|error| *error)
-                    .and_then(|location| probe.listing(cpu.source, location.pc, LISTING_ROWS));
+                let listing_pc = match self.listing_at {
+                    Some((source, pc)) if source == cpu.source => Some(pc),
+                    _ => location.as_ref().ok().map(|location| location.pc),
+                };
+                let listing = listing_pc
+                    .ok_or(DebugError::Unavailable)
+                    .and_then(|pc| probe.listing(cpu.source, pc, LISTING_ROWS));
                 let registers = probe.registers(cpu.source);
                 let start = self
                     .memory
@@ -87,6 +92,8 @@ impl ViewRequest {
                     );
                 }
                 CpuView {
+                    history: probe.call_history(cpu.source),
+                    listing_pc,
                     ram_watch: probe.ram_write_watch(cpu.source),
                     location,
                     listing,
@@ -137,6 +144,8 @@ impl ViewRequest {
 }
 
 struct CpuView {
+    history: Option<top_host_api::CallHistory>,
+    listing_pc: Option<u32>,
     ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
@@ -214,6 +223,9 @@ impl View {
 }
 
 impl Probe for View {
+    fn call_history(&self, source: SourceId) -> Option<top_host_api::CallHistory> {
+        self.cpu(source).ok()?.history.clone()
+    }
     fn cpus(&self) -> &[DebugCpu] {
         &self.cpus
     }
@@ -242,10 +254,7 @@ impl Probe for View {
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         if let Ok(view) = self.cpu(source)
-            && view
-                .location
-                .as_ref()
-                .is_ok_and(|location| location.pc == pc)
+            && view.listing_pc == Some(pc)
         {
             view.listing
                 .as_ref()

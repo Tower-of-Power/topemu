@@ -825,6 +825,8 @@ impl Z80 {
             self.st.regs.wz = u16::from(data);
         }
         let prepared = Cond::from_raw(self.st.cond).expect("validated Z80 condition");
+        // A taken CALL/RST replaces the live return PC on its last push.
+        let return_pc = self.st.regs.pc;
         let cond = self.complete(uop.act.into(), data).unwrap_or(prepared);
         self.st.cond = cond.raw();
         let edge = edge_for(self.st.upc, cond)
@@ -850,6 +852,9 @@ impl Z80 {
                 self.st.space = Space::Base;
                 let announce = B::OBSERVED || self.st.now > bus.boundary_horizon();
                 let entry = edge.target.is_handler() || self.st.segment == Segment::Im0;
+                if B::STACK_BOUNDARIES && (entry || self.st.instruction_active) {
+                    bus.stack_boundary(self.stack_boundary(uop.act, entry, return_pc));
+                }
                 self.st.segment = Segment::Normal;
                 if announce && entry {
                     bus.boundary(
@@ -884,6 +889,43 @@ impl Z80 {
             Target::ResetHeld => self.st.pos = Pos::Reset,
         }
         self.stop_for_busack(bus)
+    }
+
+    // Classify the action that actually retired, so an untaken conditional
+    // call or return is ordinary, and ignored prefixes need no special case.
+    fn stack_boundary(
+        &self,
+        act: crate::Act,
+        entry: bool,
+        return_pc: u16,
+    ) -> top_bus::observe::StackBoundary {
+        use crate::Act;
+        use top_bus::observe::{StackBoundary, StackFlow, StackLevel};
+        let regs = &self.st.regs;
+        let level = StackLevel {
+            sp: u32::from(regs.sp),
+            supervisor: false,
+        };
+        let flow = match act {
+            _ if entry => StackFlow::Interrupt,
+            Act::CallPushLowStep5 | Act::RstPushLowStep3 => StackFlow::Call {
+                return_pc: u32::from(return_pc),
+                caller: StackLevel {
+                    sp: u32::from(regs.sp.wrapping_add(2)),
+                    ..level
+                },
+            },
+            Act::RetStackHighStep3
+            | Act::RetConditionalStackHighStep3
+            | Act::ReturnInterruptStackHighStep3 => StackFlow::Return { popped: level },
+            _ => StackFlow::Ordinary,
+        };
+        StackBoundary {
+            at: self.st.now,
+            pc: u32::from(regs.pc),
+            level,
+            flow,
+        }
     }
 
     fn stop_for_busack<B: Bus>(&self, bus: &mut B) -> Option<Stop> {
