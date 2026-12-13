@@ -384,7 +384,7 @@ fn views_virtualize_and_follow_the_shared_cursor() {
     music.project.song = blank(256);
     music.project.song.subsongs[0]
         .orders
-        .resize(256, [Id(0); CHANNELS]);
+        .resize(256, vec![Id(0); top_music::CHANNELS]);
     let rows = music.project.song.subsongs[0].patterns[0]
         .get_mut(&Id(0))
         .unwrap();
@@ -421,7 +421,7 @@ fn cross_order_edits_obey_linked_pattern_policy_and_end_boundaries() {
         let mut tracker = Music::new(PathBuf::new());
         let mut song = blank(8);
         let sub = &mut song.subsongs[0];
-        sub.orders.resize(3, [Id(0); CHANNELS]);
+        sub.orders.resize(3, vec![Id(0); top_music::CHANNELS]);
         let rows = sub.patterns[0].get_mut(&Id(0)).unwrap();
         rows[6] = note(48);
         rows[0].note = Note::Off;
@@ -496,7 +496,7 @@ fn song_selection_spans_orders_and_deletes_in_one_undo() {
     let mut music = Music::new(PathBuf::new());
     music.project.song = blank(8);
     let sub = &mut music.project.song.subsongs[0];
-    sub.orders.resize(2, [Id(0); CHANNELS]);
+    sub.orders.resize(2, vec![Id(0); top_music::CHANNELS]);
     let rows = sub.patterns[0].get_mut(&Id(0)).unwrap();
     rows[1] = note(48);
     rows[6] = note(48);

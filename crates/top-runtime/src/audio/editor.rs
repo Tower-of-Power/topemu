@@ -22,7 +22,8 @@ use std::{
     time::Duration,
 };
 
-use top_sound_rig::SoundRig;
+pub use top_sound_rig::sms::{Board as SmsAudioBoard, SmsWrite};
+use top_sound_rig::{BoardRig, SoundRig, sms::SmsRig};
 pub use top_sound_rig::{EventLog, SAMPLE_RATE};
 pub use top_sound_rig::{sample_tick, ticks_per_second};
 
@@ -38,11 +39,36 @@ const PRIME_FRAMES: usize = 16 * BLOCK_FRAMES;
 const CAPACITY: usize = 2 * PRIME_FRAMES;
 const REFILL_WAIT: Duration = Duration::from_millis(2);
 
+/// Shared immutable strobes and their board clock.
+#[derive(Clone)]
+pub enum EditorEvents {
+    Md(Arc<EventLog>, bool),
+    Sms(Arc<EventLog<SmsWrite>>, SmsAudioBoard),
+}
+
+impl EditorEvents {
+    #[must_use]
+    pub const fn tick_hz(&self) -> u64 {
+        match self {
+            Self::Md(_, pal) => ticks_per_second(*pal),
+            Self::Sms(_, board) => board.ticks_per_second(),
+        }
+    }
+
+    fn rig(&self) -> EditorRig {
+        match self {
+            Self::Md(log, pal) => BoardRig::Md(Box::new(SoundRig::new(log.clone(), *pal))),
+            Self::Sms(log, board) => BoardRig::Sms(Box::new(SmsRig::new(log.clone(), *board))),
+        }
+    }
+}
+
+type EditorRig = BoardRig<Arc<EventLog>, Arc<EventLog<SmsWrite>>>;
+
 /// An immutable playback generation and its exclusive end on the sample grid.
 /// Include any desired tail in `end`.
 pub struct EditorGeneration {
-    log: Arc<EventLog>,
-    pal: bool,
+    events: EditorEvents,
     end_tick: u64,
     loop_tick: Option<u64>,
     restart: u64,
@@ -71,6 +97,18 @@ impl EditorGeneration {
         end_tick: u64,
         loop_tick: Option<u64>,
     ) -> io::Result<Self> {
+        Self::from_events(EditorEvents::Md(log, pal), end_tick, loop_tick)
+    }
+
+    /// Build a generation on the clock of the supplied event log.
+    ///
+    /// # Errors
+    /// The loop must start before the end.
+    pub fn from_events(
+        events: EditorEvents,
+        end_tick: u64,
+        loop_tick: Option<u64>,
+    ) -> io::Result<Self> {
         if loop_tick.is_some_and(|start| start >= end_tick) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -78,8 +116,7 @@ impl EditorGeneration {
             ));
         }
         Ok(Self {
-            log,
-            pal,
+            events,
             end_tick,
             loop_tick,
             restart: 0,
@@ -96,11 +133,11 @@ impl EditorGeneration {
     }
 
     fn end(&self) -> u64 {
-        first_sample(self.end_tick, self.pal)
+        first_sample_hz(self.end_tick, self.events.tick_hz())
     }
 
-    fn rig(&self) -> SoundRig<Arc<EventLog>> {
-        SoundRig::new(self.log.clone(), self.pal)
+    fn tick(&self, sample: u64) -> u64 {
+        sample_tick_hz(sample, self.events.tick_hz())
     }
 
     fn check_cursor(&self, cursor: u64) -> io::Result<()> {
@@ -264,15 +301,28 @@ enum Command {
 /// First canonical sample at or after a reference tick.
 #[must_use]
 pub fn first_sample(tick: u64, pal: bool) -> u64 {
-    u64::try_from(
-        (u128::from(tick) * u128::from(SAMPLE_RATE)).div_ceil(u128::from(ticks_per_second(pal))),
-    )
-    .unwrap_or(u64::MAX)
+    first_sample_hz(tick, ticks_per_second(pal))
+}
+
+/// First canonical sample at or after a board-local tick.
+///
+/// # Panics
+/// Panics if the reference clock rate is zero.
+#[must_use]
+pub fn first_sample_hz(tick: u64, hz: u64) -> u64 {
+    u64::try_from((u128::from(tick) * u128::from(SAMPLE_RATE)).div_ceil(u128::from(hz)))
+        .unwrap_or(u64::MAX)
+}
+
+/// Board-local tick of a canonical sample.
+#[must_use]
+pub fn sample_tick_hz(index: u64, hz: u64) -> u64 {
+    u64::try_from(u128::from(index) * u128::from(hz) / u128::from(SAMPLE_RATE)).unwrap_or(u64::MAX)
 }
 
 struct RigPlayback {
     generation: EditorGeneration,
-    rig: SoundRig<Arc<EventLog>>,
+    rig: EditorRig,
     source_tick: u64,
     output_tick: u64,
     seek_to: u64,
@@ -280,13 +330,10 @@ struct RigPlayback {
 
 impl RigPlayback {
     fn reset(&mut self, cursor: u64) {
-        self.rig = self.generation.rig();
+        self.rig = self.generation.events.rig();
         self.source_tick = 0;
         self.output_tick = 0;
-        self.seek_to = self
-            .generation
-            .end_tick
-            .min(sample_tick(cursor, self.generation.pal));
+        self.seek_to = self.generation.end_tick.min(self.generation.tick(cursor));
     }
 
     fn render(&mut self, end: u64, emit: impl FnMut(u64, [i16; 2])) {
@@ -296,10 +343,9 @@ impl RigPlayback {
     }
 
     fn block_end(&self, block_frames: usize) -> u64 {
-        let pal = self.generation.pal;
-        let next = first_sample(self.output_tick, pal);
+        let next = first_sample_hz(self.output_tick, self.generation.events.tick_hz());
         self.source_tick
-            .saturating_add(sample_tick(next + block_frames as u64, pal) - self.output_tick)
+            .saturating_add(self.generation.tick(next + block_frames as u64) - self.output_tick)
             .min(self.generation.end_tick)
     }
 
@@ -437,14 +483,12 @@ fn run(
         let result = match request.command {
             Command::Play(generation, seek_to) => {
                 ring.flush(PRIMING);
-                let seek_to = generation
-                    .end_tick
-                    .min(sample_tick(seek_to, generation.pal));
+                let seek_to = generation.end_tick.min(generation.tick(seek_to));
                 if seek_to == generation.end_tick && !looping {
                     ring.set_mode(DRAINING);
                 }
                 playback = Some(Playback::Rig(Box::new(RigPlayback {
-                    rig: generation.rig(),
+                    rig: generation.events.rig(),
                     generation,
                     source_tick: 0,
                     output_tick: 0,

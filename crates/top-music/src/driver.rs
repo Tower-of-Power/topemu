@@ -203,5 +203,6 @@ pub(crate) const fn capacity(profile: RenderProfile, dac: bool) -> usize {
         (RenderProfile::Pal, false) => 588,
         (RenderProfile::Ntsc, true) => 189,
         (RenderProfile::Pal, true) => 226,
+        _ => 0,
     }
 }

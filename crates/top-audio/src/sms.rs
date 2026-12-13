@@ -33,6 +33,7 @@ mod fm;
 pub use fm::{Fm, MAX_LEVEL};
 use top_psg::{Psg, PsgConfig, Variant};
 use top_time::{PalScClock, Z80_TICKS};
+pub use top_ym2413::OutputSource;
 
 use crate::PsgMixer;
 
@@ -143,6 +144,7 @@ pub fn levels(
 pub struct SmsAudioFrontEnd<'a, E> {
     pub psg: &'a mut Psg,
     pub fm: Option<&'a mut Fm>,
+    pub fm_solo: Option<OutputSource>,
     pub mixer: &'a mut PsgMixer,
     pub effects: Option<&'a mut E>,
     pub hz: u64,
@@ -188,7 +190,7 @@ impl<E: PsgEffects> SmsAudioFrontEnd<'_, E> {
                 if at + elapsed == fm_at
                     && let Some(fm) = &mut self.fm
                 {
-                    fm.advance_through(fm_at);
+                    fm.advance_through(fm_at, self.fm_solo);
                     fm_at = fm.next_sample();
                 }
             }
@@ -205,7 +207,7 @@ impl<E: PsgEffects> SmsAudioFrontEnd<'_, E> {
             }
         }
         if let Some(fm) = &mut self.fm {
-            fm.advance_through(to);
+            fm.advance_through(to, self.fm_solo);
         }
     }
 

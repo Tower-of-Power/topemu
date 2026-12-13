@@ -26,12 +26,10 @@ fn tone(freq: u8, pal: bool, end: u64) -> EditorGeneration {
 
 fn direct(generation: &EditorGeneration) -> Vec<[i16; 2]> {
     let mut frames = Vec::new();
-    SoundRig::new(generation.log.as_ref(), generation.pal).render_until(
-        generation.end_tick,
-        |_, frame| {
-            frames.push(frame);
-        },
-    );
+    generation
+        .events
+        .rig()
+        .replay_window(0..generation.end_tick, |_, frame| frames.push(frame));
     frames
 }
 
@@ -241,4 +239,39 @@ fn hardware_preview_feeds_the_editor_ring_and_stops() {
     worker.stop().unwrap();
     assert_eq!(worker.frames_delivered(), 0);
     assert_eq!(worker.ring.observed_fill(), 0);
+}
+
+#[test]
+fn game_gear_transport_matches_the_board_rig() {
+    let board = SmsAudioBoard::GameGear;
+    let log = Arc::new(
+        EventLog::new(
+            [
+                SmsWrite::GgStereo { value: 0x10 },
+                SmsWrite::PsgWrite { value: 0x8e },
+                SmsWrite::PsgWrite { value: 0x07 },
+                SmsWrite::PsgWrite { value: 0x90 },
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(seq, write)| TimedWrite {
+                tick: seq as u64 * 3900,
+                seq: seq as u64,
+                write,
+            })
+            .collect(),
+        )
+        .unwrap(),
+    );
+    let end = sample_tick_hz(4096, board.ticks_per_second());
+    let generation =
+        EditorGeneration::from_events(EditorEvents::Sms(log.clone(), board), end, None).unwrap();
+    let mut expected = Vec::new();
+    SmsRig::new(log.as_ref(), board).render_until(end, |_, pcm| expected.push(pcm));
+    assert!(expected.iter().any(|frame| frame[0] != 0));
+    assert!(expected.iter().all(|frame| frame[1] == 0));
+    let (mut worker, _output) =
+        EditorAudio::spawn_with_block_size(MasterVolume::default(), 121).unwrap();
+    worker.play(generation, 0).unwrap();
+    assert_eq!(collect(&worker.ring, expected.len(), 137), expected);
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{mem, time::Instant};
 
-use top_music::{CHANNELS, Id, Instrument, Row, Sample, SampleLoop, Song, Subsong};
+use top_music::{Id, Instrument, Row, Sample, SampleLoop, Song, Subsong};
 
 use super::{Music, Position};
 
@@ -43,7 +43,7 @@ pub(super) struct EditorMetadata(pub Option<toml::Value>);
 pub(super) enum Change {
     Arrangement {
         subsong: usize,
-        orders: Option<Vec<[Id; CHANNELS]>>,
+        orders: Option<Vec<Vec<Id>>>,
         patterns: Vec<(usize, Id, Option<Vec<Row>>)>,
     },
     Patch(Box<Patch>),

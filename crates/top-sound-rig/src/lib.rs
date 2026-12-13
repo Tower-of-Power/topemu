@@ -15,7 +15,7 @@ extern crate alloc;
 
 pub mod sms;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{borrow::Borrow, ops::Range};
 pub use top_audio::RATE as SAMPLE_RATE;
 use top_audio::md::{FM_CONFIG, MdAudioFrontEnd, POWER_ON_PROJECTION, PSG_CONFIG};
@@ -265,6 +265,36 @@ impl Chips {
             }
         }
         audio.advance_before(end, true, (), frame);
+    }
+}
+
+/// Alternate board feeds with the same half-open replay API.
+pub enum BoardRig<M, S> {
+    Md(Box<SoundRig<M>>),
+    Sms(Box<sms::SmsRig<S>>),
+}
+
+impl<M: Borrow<EventLog>, S: Borrow<EventLog<sms::SmsWrite>>> BoardRig<M, S> {
+    /// Replay a half-open source window on the current board.
+    ///
+    /// # Panics
+    /// Panics for a backwards window or a destination tick overflow.
+    pub fn replay_window(&mut self, ticks: Range<u64>, emit: impl FnMut(u64, [i16; 2])) {
+        match self {
+            Self::Md(rig) => rig.replay_window(ticks, emit),
+            Self::Sms(rig) => rig.replay_window(ticks, emit),
+        }
+    }
+
+    /// Advance the board without replaying additional writes.
+    ///
+    /// # Panics
+    /// Panics on destination tick overflow.
+    pub fn render_tail(&mut self, ticks: u64, emit: impl FnMut(u64, [i16; 2])) {
+        match self {
+            Self::Md(rig) => rig.render_tail(ticks, emit),
+            Self::Sms(rig) => rig.render_tail(ticks, emit),
+        }
     }
 }
 

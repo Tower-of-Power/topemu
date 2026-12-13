@@ -4,9 +4,9 @@ use egui::{
     ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use std::time::Instant;
-use top_music::{CHANNELS, Instrument, Note};
+use top_music::{Instrument, Note, RenderProfile, System};
 
-use super::{Action, CHANNEL_NAMES, Edit, Field, Music, Play, Position, Replace, TreeRow, edit};
+use super::{Action, Edit, Field, Music, Play, Position, Replace, TreeRow, edit};
 use crate::design::{self, Button, DARK, Toggle, space, text};
 
 const ROW: f32 = 22.;
@@ -76,10 +76,29 @@ impl Music {
                 .font(text::semibold(text::BASE)),
             );
             ui.separator();
-            for label in ["New", "Open…", "Save", "Save As…"] {
+            ui.menu_button("New", |ui| {
+                for (label, target, profile) in [
+                    ("Mega Drive / Genesis", System::Md, RenderProfile::Ntsc),
+                    ("Master System NTSC", System::Sms, RenderProfile::SmsNtsc),
+                    ("Master System PAL", System::Sms, RenderProfile::SmsPal),
+                    ("Master System FM", System::SmsFm, RenderProfile::SmsFmNtsc),
+                    (
+                        "Master System FM + Rhythm",
+                        System::SmsFmRhythm,
+                        RenderProfile::SmsFmNtsc,
+                    ),
+                    ("Game Gear", System::Gg, RenderProfile::GgNtsc),
+                    ("SG-1000", System::Sg1000, RenderProfile::SgNtsc),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.replace(Replace::New(target, profile), now);
+                        ui.close();
+                    }
+                }
+            });
+            for label in ["Open…", "Save", "Save As…"] {
                 if ui.add(Button::ghost(label).small()).clicked() {
                     match label {
-                        "New" => self.replace(Replace::New, now),
                         "Open…" => self.replace(Replace::Open, now),
                         "Save" if self.project.path.is_some() => {
                             let path = self.project.path.clone().unwrap();
@@ -104,10 +123,11 @@ impl Music {
             if ui.add(Toggle::new(&mut self.looping, "Loop")).changed() {
                 self.actions.push(Action::Loop(self.looping));
             }
-            if ui
-                .add(Toggle::new(&mut self.hardware_preview, "Hardware preview"))
-                .on_hover_text("Play the exported Mega Drive ROM from the start of the song")
-                .changed()
+            if self.song().target == System::Md
+                && ui
+                    .add(Toggle::new(&mut self.hardware_preview, "Hardware preview"))
+                    .on_hover_text("Play the exported Mega Drive ROM from the start of the song")
+                    .changed()
             {
                 self.actions.push(Action::HardwarePreview);
             }
@@ -218,7 +238,12 @@ impl Music {
                     .map(TreeRow::Subsong)
                     .chain([TreeRow::Instruments])
                     .chain(song.instruments.keys().copied().map(TreeRow::Instrument))
-                    .chain([TreeRow::Samples, TreeRow::ImportWav])
+                    .chain(
+                        (song.target == System::Md)
+                            .then_some([TreeRow::Samples, TreeRow::ImportWav])
+                            .into_iter()
+                            .flatten(),
+                    )
                     .chain(song.samples.keys().copied().map(TreeRow::Sample))
                     .collect();
                 let mut select = None;
@@ -231,24 +256,7 @@ impl Music {
                     ROW,
                     true,
                     |ui, row, _, tab| {
-                        let label = match row {
-                            TreeRow::Subsong(index) => format!("Subsong {:02X}", index + 1),
-                            TreeRow::Instruments => "Instruments".to_owned(),
-                            TreeRow::Instrument(id) => {
-                                let kind = match song.instruments[id] {
-                                    Instrument::Fm(_) => "FM",
-                                    Instrument::Psg(_) => "PSG",
-                                    Instrument::Dac(_) => "DAC",
-                                };
-                                super::inspector::instrument_name(song, *id).map_or_else(
-                                    || format!("    {:02X}  {kind}", id.0),
-                                    |name| format!("    {:02X}  {name}", id.0),
-                                )
-                            }
-                            TreeRow::Samples => "Samples".to_owned(),
-                            TreeRow::ImportWav => "Import WAV…".to_owned(),
-                            TreeRow::Sample(id) => format!("    {:02X}  PCM", id.0),
-                        };
+                        let label = tree_label(row, song);
                         let selected = match row {
                             TreeRow::Subsong(index) => self.cursor.subsong == *index,
                             TreeRow::Instrument(id) => self.instrument == Some(*id),
@@ -485,6 +493,7 @@ impl Music {
         } else {
             edit::row_count(sub, at.order) - 1
         };
+        let channels = sub.patterns.len();
         let current = if self.orders_focused {
             at.order
         } else {
@@ -501,7 +510,7 @@ impl Music {
             self.block.anchor.get_or_insert((at.row, at.channel));
             match key {
                 Key::ArrowLeft => self.cursor.channel = at.channel.saturating_sub(1),
-                Key::ArrowRight => self.cursor.channel = (at.channel + 1).min(CHANNELS - 1),
+                Key::ArrowRight => self.cursor.channel = (at.channel + 1).min(channels - 1),
                 Key::ArrowUp => self.cursor.row = at.row.saturating_sub(1),
                 Key::ArrowDown => self.cursor.row = (at.row + 1).min(last),
                 _ => unreachable!(),
@@ -519,7 +528,7 @@ impl Music {
             Key::End => last,
             Key::Tab => {
                 self.cursor.channel =
-                    (at.channel + if shift { CHANNELS - 1 } else { 1 }) % CHANNELS;
+                    (at.channel + if shift { channels - 1 } else { 1 }) % channels;
                 self.field = Field::Note;
                 current
             }
@@ -546,11 +555,12 @@ impl Music {
 
     fn horizontal(&mut self, right: bool) {
         let at = self.cursor;
+        let channels = self.song().target.channel_names().len();
         if self.orders_focused {
             self.cursor.channel = at
                 .channel
                 .saturating_add_signed(if right { 1 } else { -1 })
-                .min(CHANNELS - 1);
+                .min(channels - 1);
             return;
         }
         let columns = self.effect_slots();
@@ -559,7 +569,7 @@ impl Music {
             (Field::Note, true) | (Field::Volume, false) => Field::Instrument,
             (Field::Volume, true) => Field::Effect(0),
             (Field::Effect(i), true) if i + 1 < slots => Field::Effect(i + 1),
-            (Field::Effect(_), true) if at.channel + 1 < CHANNELS => {
+            (Field::Effect(_), true) if at.channel + 1 < channels => {
                 self.cursor.channel += 1;
                 Field::Note
             }
@@ -575,8 +585,14 @@ impl Music {
         };
     }
 
-    fn pattern_headers(&self, fm6: &[top_music::Row]) -> [&'static str; CHANNELS] {
+    fn pattern_headers(&self, patterns: &[&[top_music::Row]]) -> Vec<&'static str> {
         let at = self.cursor;
+        let target = self.song().target;
+        let mut names = target.channel_names().to_vec();
+        if target != System::Md {
+            return names;
+        }
+        let fm6 = patterns[5];
         let dac = fm6
             .iter()
             .take(at.row + 1)
@@ -591,7 +607,6 @@ impl Music {
             })
             .and_then(|id| self.song().instruments.get(&id))
             .is_some_and(|patch| matches!(patch, Instrument::Dac(_)));
-        let mut names = CHANNEL_NAMES;
         if dac {
             names[5] = "DAC";
         }
@@ -602,19 +617,23 @@ impl Music {
     fn pattern(&mut self, ui: &mut Ui, now: Instant) -> usize {
         let at = self.cursor;
         let sub = &self.project.song.subsongs[at.subsong];
-        let patterns =
-            std::array::from_fn::<_, CHANNELS, _>(|channel| edit::pattern(sub, at.order, channel));
+        let patterns: Vec<_> = (0..sub.patterns.len())
+            .map(|channel| edit::pattern(sub, at.order, channel))
+            .collect();
         let slots = self.effect_slots();
-        let widths = slots.map(|columns| {
-            let columns = f32::from(u8::try_from(columns).unwrap());
-            2. * PAD + (7. + columns * 4.) * GLYPH + (2. + columns) * GAP
-        });
+        let widths: Vec<_> = slots
+            .iter()
+            .map(|&columns| {
+                let columns = f32::from(u8::try_from(columns).unwrap());
+                2. * PAD + (7. + columns * 4.) * GLYPH + (2. + columns) * GAP
+            })
+            .collect();
         let total = widths.iter().sum::<f32>() + INDEX;
         let rows = edit::row_count(sub, at.order);
         let mut drawn = 0;
         let (mut selection, mut drag_start, mut drag_end, mut resize) = (None, None, None, None);
         let mut interpolate = false;
-        let names = self.pattern_headers(patterns[5]);
+        let names = self.pattern_headers(&patterns);
         let keyboard = !self.orders_focused
             && ui.memory(|m| m.focused().is_none() || m.focused() == self.pattern.focus);
         let ((selected_rows, selected_channels), selecting) =
@@ -666,7 +685,7 @@ impl Music {
                     let clip = ui.clip_rect();
                     ui.set_clip_rect(clip.intersect(Rect::from_min_max(pos2(gutter + INDEX, row.top()), row.right_bottom())));
                     let mut x = row.left() + INDEX;
-                    for (ch, width) in widths.into_iter().enumerate() {
+                    for (ch, width) in widths.iter().copied().enumerate() {
                         let rect = cell_rect(row, x, width);
                         x += width;
                         let selected = at.row == index && at.channel == ch;
@@ -801,8 +820,12 @@ impl Music {
         self.order_controls(ui, now);
         let at = self.cursor;
         let sub = &self.project.song.subsongs[at.subsong];
-        let counts = std::array::from_fn::<_, CHANNELS, _>(|ch| edit::links(sub, ch));
-        let widths = [(ui.available_width() - INDEX - 16.).max(500.) / 10.; CHANNELS];
+        let names = self.song().target.channel_names();
+        let counts: Vec<_> = (0..names.len()).map(|ch| edit::links(sub, ch)).collect();
+        let width = ((ui.available_width() - INDEX - 16.)
+            / f32::from(u8::try_from(names.len()).unwrap()))
+        .max(50.);
+        let widths = vec![width; names.len()];
         let total = widths.iter().sum::<f32>() + INDEX;
         let mut drawn = 0;
         let mut selection = None;
@@ -811,7 +834,7 @@ impl Music {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.set_min_width(total);
-                headers(ui, "Order", &widths, &CHANNEL_NAMES);
+                headers(ui, "Order", &widths, names);
                 let area = rows_area(&self.orders, at.order, ui.available_height());
                 let output = area.id_salt("order rows").show_rows(
                     ui,
@@ -823,7 +846,7 @@ impl Music {
                             let row = grid_row(ui, total, index, false);
                             index_label(ui, row, row.left(), index, false);
                             let mut x = row.left() + INDEX;
-                            for (ch, width) in widths.into_iter().enumerate() {
+                            for (ch, width) in widths.iter().copied().enumerate() {
                                 let rect = cell_rect(row, x, width);
                                 x += width;
                                 let pattern = sub.orders[index][ch].0;
@@ -838,7 +861,7 @@ impl Music {
                                     selected,
                                     &format!(
                                         "{} order 0x{index:02X} pattern {pattern:02X}{suffix}",
-                                        CHANNEL_NAMES[ch]
+                                        names[ch]
                                     ),
                                     Sense::click(),
                                 );
@@ -887,6 +910,29 @@ impl Music {
             lock_grid(ui, id);
         }
         drawn
+    }
+}
+
+fn tree_label(row: &TreeRow, song: &top_music::Song) -> String {
+    match row {
+        TreeRow::Subsong(index) => format!("Subsong {:02X}", index + 1),
+        TreeRow::Instruments => "Instruments".to_owned(),
+        TreeRow::Instrument(id) => {
+            let kind = match song.instruments[id] {
+                Instrument::Fm(_) => "FM",
+                Instrument::Psg(_) => "PSG",
+                Instrument::Dac(_) => "DAC",
+                Instrument::Ym2413(_) => "YM2413",
+                Instrument::Rhythm(_) => "Rhythm",
+            };
+            super::inspector::instrument_name(song, *id).map_or_else(
+                || format!("    {:02X}  {kind}", id.0),
+                |name| format!("    {:02X}  {name}", id.0),
+            )
+        }
+        TreeRow::Samples => "Samples".to_owned(),
+        TreeRow::ImportWav => "Import WAV…".to_owned(),
+        TreeRow::Sample(id) => format!("    {:02X}  PCM", id.0),
     }
 }
 
@@ -946,7 +992,7 @@ fn mono(ui: &Ui, pos: egui::Pos2, align: Align2, label: impl ToString, ink: Colo
         .text(pos, align, label, FontId::monospace(FONT), ink);
 }
 
-fn headers(ui: &mut Ui, label: &str, widths: &[f32; CHANNELS], names: &[&str; CHANNELS]) {
+fn headers(ui: &mut Ui, label: &str, widths: &[f32], names: &[&str]) {
     let total = widths.iter().sum::<f32>() + INDEX;
     let (row, _) = ui.allocate_exact_size(vec2(total, 26.), Sense::hover());
     ui.painter().rect_filled(row, 0, DARK.raised);
@@ -973,9 +1019,9 @@ fn headers(ui: &mut Ui, label: &str, widths: &[f32; CHANNELS], names: &[&str; CH
 fn pattern_headers(
     ui: &mut Ui,
     gutter: f32,
-    widths: &[f32; CHANNELS],
-    names: &[&str; CHANNELS],
-    slots: &[usize; CHANNELS],
+    widths: &[f32],
+    names: &[&str],
+    slots: &[usize],
 ) -> Option<(usize, isize)> {
     let (row, _) = ui.allocate_exact_size(
         vec2(widths.iter().sum::<f32>() + INDEX, 26.),

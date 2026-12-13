@@ -61,7 +61,7 @@ fn replacing_a_song_preserves_permissions() {
 #[test]
 fn malformed_inputs_are_rejected() {
     for (from, to) in [
-        ("version = 1", "version = 2"),
+        ("version = 1", "version = 3"),
         ("version = 1", "version = 1\nextra = true"),
         ("engine = 1", "engine = 2"),
         ("target = \"md\"", "target = \"sms\""),
@@ -312,8 +312,8 @@ fn break_selects_the_requested_row_and_combines_with_jump() {
     let mut song = read_song(GROOVE).unwrap();
     let sub = &mut song.subsongs[0];
     sub.orders.truncate(1);
-    sub.orders.push([Id(0); top_music::CHANNELS]);
-    sub.orders.push([Id(0); top_music::CHANNELS]);
+    sub.orders.push(vec![Id(0); top_music::CHANNELS]);
+    sub.orders.push(vec![Id(0); top_music::CHANNELS]);
     sub.patterns[1].insert(Id(1), vec![Row::default()]);
     sub.orders[2][1] = Id(1);
     sub.patterns[1].get_mut(&Id(0)).unwrap()[0].effects = vec![

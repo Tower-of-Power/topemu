@@ -49,9 +49,9 @@ exactly 735/882. End the command stream with `66`. [VGM header and commands][vgm
 
 | Target chip | Clock field (hex) | Commands and data |
 |---|---|---|
-| Sega PSG (MD and later SMS/GG/SG-1000) | `0C` | `50` byte write. GG also uses `4F` stereo mask in M14-12. |
+| PSG (MD, SMS, GG, SG-1000) | `0C` | `50` byte write. GG also uses `4F` for its stereo mask. |
 | YM2612 (MD) | `2C` | `52`/`53` register writes, including direct DAC register `2A`. |
-| YM2413 (SMS, M14-12) | `10` | `51` register write. |
+| YM2413 (SMS-FM) | `10` | `51` register write. |
 | RF5C164 (Mega CD, M14-13) | `6C` | `B1` register write, `C2` addressed byte write, `C1` direct RAM **block type**. |
 | PWM (32X, M14-13) | `70` | `B2` packs the register nibble and the high data nibble, followed by the low data byte. |
 | YM2610 (Neo Geo CD, M14-14) | `4C` | `58`/`59` register writes, `82` ADPCM-A image block. Use the non-B clock flag and omit ADPCM-B. |
@@ -116,6 +116,24 @@ top-music export song.topsong --vgz out.vgz [--subsong N]
 
 The subsong index is zero-based and defaults to zero. The CLI writes a
 same-directory temporary file and renames it over the destination.
+
+### 8-bit headers and projection
+
+SMS, GG and SG-1000 use 3,579,545 Hz except PAL SMS at 3,546,895 Hz.
+SMS-FM sets the YM2413 clock to the PSG clock. SMS uses feedback `0009`,
+width 16 and flags `06`. GG clears the mono bit, giving flags `02`. For
+the discrete SN76489AN on SG-1000, the VGM representation uses feedback
+`0003`, width 15 and flags `05`. These are the values the VGM
+specification lists for the same part in the Sega Computer 3000H, and
+they match the 15-stage LFSR with 0/1 white taps in `top-psg`. The rig
+uses the modeled board chip and its PCM feed.
+[VGM header specification][vgm]
+
+The exporter projects each YM2413 address/data pair to the data strobe
+and checks its bus waits, including the loop boundary. The compiler
+enables both Japanese SMS sources with a single board control value,
+which has no VGM opcode. Other FM routing changes are rejected because
+the format cannot encode those effects.
 
 ## L1 acceptance
 

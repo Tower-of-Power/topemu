@@ -50,9 +50,31 @@ before changing selection.
 | Data → next address | 1,410 plain FM, 1,440 DAC → FM, nominal 1,500 FM → $2A restore |
 | Repeated data on the selected register | 4,725 for DAC. Re-select each ordinary FM register |
 
+### SMS, Game Gear and SG-1000
+
+Use the selected board's reference clock and VBlank period. One Z80 T-state
+is 45 reference ticks. The shared [8-bit audio feed](../../../crates/top-audio/src/sms.rs)
+advances through each effect edge before applying the strobe. The log adds
+`GgStereo`, `Ym2413Address`, `Ym2413Data` and `FmControl` to `PsgWrite`.
+
+PSG and melodic YM2413 voices use the common note, timing, pitch and volume
+effects with a 0–15 volume range. On GG, effect `21xx` sets the current
+channel's headphone route at row start. Values 0–3 select mute, right,
+left and both. Rhythm notes trigger the named percussion voice at the
+chip's documented drum pitch. Rhythm accepts note delay, note cut and
+volume slide. The arrangement effects work across the 8-bit layouts.
+
+The YM2413 has one patch at registers `00`–`07`. Active voices can share
+identical custom bytes. The compiler points to the conflicting channel
+and row when simultaneously held notes require different bytes. Once a
+voice releases, a later custom patch may change the timbre of its tail.
+The rhythm layout sets the chip's rhythm bit and programs the three
+percussion pitch and volume pairs at song start.
+[YM2413 registers](../sms/ym2413.md#registers)
+
 ## Desktop playback
 
-A playback generation has an immutable EventLog, an MD clock domain and
+A playback generation has an immutable EventLog, a board clock and
 an exclusive reference-tick end. Include any render tail in that duration. Start, seek and generation replacement discard queued PCM
 and replay from power-on up to the requested sample. A strobe at the cut
 remains pending for the first audible frame. A compiled song loop replays its exact tick window at the end, preserving
