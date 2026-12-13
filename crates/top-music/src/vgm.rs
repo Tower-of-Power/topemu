@@ -405,7 +405,8 @@ fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
     put(&mut bytes, 0x18, projection.total_samples);
     let (feedback, width, flags) = match song.target {
         crate::System::Gg => (PSG_FEEDBACK, PSG_SHIFT_WIDTH, 0x02),
-        crate::System::Sg1000 => (0x000c, 17, 0x05),
+        // Discrete TI part: 15-stage LFSR with 0/1 white taps, as in top-psg.
+        crate::System::Sg1000 => (0x0003, 15, 0x05),
         _ => (PSG_FEEDBACK, PSG_SHIFT_WIDTH, PSG_FLAGS),
     };
     bytes[0x28..0x2a].copy_from_slice(&feedback.to_le_bytes());

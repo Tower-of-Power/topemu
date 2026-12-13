@@ -165,7 +165,7 @@ fn profile_pcm_goldens_and_vgm_headers() {
         assert_eq!(
             &vgm[0x28..0x2b],
             if target == "sg1000" {
-                &[12, 0, 17]
+                &[3, 0, 15]
             } else {
                 &[9, 0, 16]
             }

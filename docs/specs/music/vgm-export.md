@@ -122,9 +122,11 @@ same-directory temporary file and renames it over the destination.
 SMS, GG and SG-1000 use 3,579,545 Hz except PAL SMS at 3,546,895 Hz.
 SMS-FM sets the YM2413 clock to the PSG clock. SMS uses feedback `0009`,
 width 16 and flags `06`. GG clears the mono bit, giving flags `02`. For
-the discrete SN76489A on SG-1000, the VGM representation uses feedback
-`000C`, width 17 and flags `05`. The VGM width convention includes the
-output delay. The rig uses the modeled board chip and its PCM feed.
+the discrete SN76489AN on SG-1000, the VGM representation uses feedback
+`0003`, width 15 and flags `05`. These are the values the VGM
+specification lists for the same part in the Sega Computer 3000H, and
+they match the 15-stage LFSR with 0/1 white taps in `top-psg`. The rig
+uses the modeled board chip and its PCM feed.
 [VGM header specification][vgm]
 
 The exporter projects each YM2413 address/data pair to the data strobe
