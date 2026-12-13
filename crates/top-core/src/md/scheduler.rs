@@ -4240,28 +4240,39 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             stop
         } else {
             {
-                let mut device_port = Port::<_, _, N, 2> {
-                    board: port.board,
-                    extension: ExtraResponses(E::extra_response, E::extra_route),
-                    exec: port.exec,
-                    i,
-                    bound,
-                    horizon: 0,
-                    foreign: E::FOREIGN_STORAGE,
-                    device_deadline: port.device_deadline,
-                    effect_deadline: port.effect_deadline,
-                    at,
-                    grant,
-                    sources,
-                    decode: LocalDecode::default(),
-                    active: port.active,
-                    clock: port.clock,
-                    refusal: None,
-                    floor_audit: port.floor_audit,
+                // The device port cannot hold the device itself: its `run`
+                // borrows the device while the port is the bus. Denials
+                // observed on this port are therefore recorded here and
+                // flushed to the device once the run returns (below).
+                let mut denial = None;
+                let stop = {
+                    let mut device_port = Port::<_, _, N, 2> {
+                        board: port.board,
+                        extension: ExtraResponses(E::extra_response, E::extra_route, &mut denial),
+                        exec: port.exec,
+                        i,
+                        bound,
+                        horizon: 0,
+                        foreign: E::FOREIGN_STORAGE,
+                        device_deadline: port.device_deadline,
+                        effect_deadline: port.effect_deadline,
+                        at,
+                        grant,
+                        sources,
+                        decode: LocalDecode::default(),
+                        active: port.active,
+                        clock: port.clock,
+                        refusal: None,
+                        floor_audit: port.floor_audit,
+                    };
+                    let stop = port.extension.0.run(i, &mut device_port, reset, limit);
+                    port.bound = device_port.bound;
+                    port.refusal = device_port.refusal;
+                    stop
                 };
-                let stop = port.extension.0.run(i, &mut device_port, reset, limit);
-                port.bound = device_port.bound;
-                port.refusal = device_port.refusal;
+                if let Some((req, reset, at)) = denial {
+                    port.extension.observe_sound_denial(&req, reset, at);
+                }
                 stop
             }
         };
@@ -4544,9 +4555,25 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
 
 type ExtraResponse = fn(&CycleReq, u64) -> Option<(Timing, u32, Option<u64>)>;
 
-struct ExtraResponses(ExtraResponse, fn(Route, &CycleReq) -> Route);
-impl MdExt for ExtraResponses {}
-impl Responses for ExtraResponses {
+/// Extra-master responses: route and timing come from the device's
+/// associated `extra_*` function hooks. A sound-bus denial observed on
+/// this port is recorded in the caller's cell instead of reaching the
+/// device directly: the device's `run` borrows it while this port is its
+/// bus, so the caller flushes the first recorded denial to the observer
+/// after the run (the diagnostic latch reports a kind at most once, so
+/// later denials in the same entry would not be reported either way).
+struct ExtraResponses<'a>(
+    ExtraResponse,
+    fn(Route, &CycleReq) -> Route,
+    &'a mut Option<(CycleReq, bool, u64)>,
+);
+impl MdExt for ExtraResponses<'_> {}
+impl Responses for ExtraResponses<'_> {
+    fn observe_sound_denial(&mut self, req: &CycleReq, reset: bool, at: u64) {
+        if self.2.is_none() {
+            *self.2 = Some((*req, reset, at));
+        }
+    }
     fn route(&self, route: Route, req: &CycleReq) -> Route {
         (self.1)(route, req)
     }
@@ -5140,7 +5167,16 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
             }
             return Access::Posted;
         }
-        if SLOT == 0
+        // SLOT 0 is the 68000 specialization and SLOT 1 the Z80's. The VDP
+        // DMA is a main-bus master sharing the 68000 address map but runs on
+        // the indexed device path (SLOT >= 2), so the master check, not the
+        // slot alone, admits it alongside the 68000. Both masters float the
+        // sound aperture when the board decode finds no sound grant (see
+        // decode::Map::route and BoardState's `sound_accessible`); the Z80
+        // reaches its own RAM/YM on the sound bus and never takes this
+        // main-bus Float route, so it does not fire here. The observer
+        // stays opt-in and cold (see GuestWatch::sound_denied).
+        if (SLOT == 0 || req.master == DMA)
             && route.target == Target::Float
             && (0xa0_0000..=0xa0_ffff).contains(&route.address)
         {

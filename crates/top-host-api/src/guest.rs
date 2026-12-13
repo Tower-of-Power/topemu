@@ -167,14 +167,15 @@ fn md_notice(d: &GuestDiagnostic, at: &str) -> GuestNotice {
             )
         }
         Kind::MdSoundBusDenied => {
+            let who = d.cpu.name();
             let (reason, fix) = if d.detail == GuestDetail::SoundResetAsserted {
                 (
-                    "Z80 RESET was asserted",
+                    String::from("Z80 RESET was asserted"),
                     "release Z80 RESET and wait for the bus grant",
                 )
             } else {
                 (
-                    "the 68000 had no sound bus grant",
+                    format!("the {who} had no sound bus grant"),
                     "assert BUSREQ and poll BUSACK until bit 8 reads zero",
                 )
             };
@@ -184,9 +185,13 @@ fn md_notice(d: &GuestDiagnostic, at: &str) -> GuestNotice {
                 "read from"
             };
             (
-                "68000 access denied by the sound bus",
+                if d.cpu == GuestCpu::VdpDma {
+                    "VDP DMA access denied by the sound bus"
+                } else {
+                    "68000 access denied by the sound bus"
+                },
                 format!(
-                    "The 68000 attempted to {action} {at} while {reason}. Sound RAM and YM2612 \
+                    "The {who} attempted to {action} {at} while {reason}. Sound RAM and YM2612 \
                      access require a bus grant with Z80 RESET released. Fix: {fix} before \
                      accessing the sound bus."
                 ),
@@ -575,6 +580,34 @@ mod tests {
         );
         assert!(
             prompt(&reset, &NO_CONTEXT).contains("release Z80 RESET and wait for the bus grant")
+        );
+
+        // A denied VDP DMA source read is attributed to the DMA, not the
+        // 68000, in both the notice and the prompt.
+        let mut dma = diagnostic(Kind::MdSoundBusDenied, 0xa0_4000, None);
+        dma.cpu = GuestCpu::VdpDma;
+        dma.access = GuestAccess::Read;
+        let dma_notice = notice(&dma);
+        assert_eq!(dma_notice.title, "VDP DMA access denied by the sound bus");
+        assert!(
+            dma_notice
+                .body
+                .contains("The VDP DMA attempted to read from $A04000")
+        );
+        assert!(
+            dma_notice
+                .body
+                .contains("the VDP DMA had no sound bus grant")
+        );
+        assert!(prompt(&dma, &NO_CONTEXT).contains("The VDP DMA attempted to read from $A04000"));
+        // The 68000 wording is unchanged for a 68000 access.
+        let mut cpu = diagnostic(Kind::MdSoundBusDenied, 0xa0_0000, None);
+        cpu.access = GuestAccess::Write;
+        assert_eq!(notice(&cpu).title, "68000 access denied by the sound bus");
+        assert!(
+            notice(&cpu)
+                .body
+                .contains("The 68000 attempted to write to $A00000")
         );
     }
 }

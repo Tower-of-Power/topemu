@@ -31,9 +31,10 @@ pub enum GuestDiagnosticKind {
     /// advance, so the next word comes from the same page's start, even for
     /// CRAM (MD VDP spec, DMA and other hazards, `hw-measured`).
     MdDmaSourceWrap = 4,
-    /// A 68000 data cycle to Z80 RAM or YM2612 is denied. The board requires
-    /// both a bus grant and released RESET (MD bus and Z80 specs, arbitration,
-    /// `official` protocol, `consensus` RESET baseline, U-0097).
+    /// A 68000 data cycle, or a VDP DMA source read on the same main bus, to
+    /// Z80 RAM or YM2612 is denied. The board requires both a bus grant and
+    /// released RESET (MD bus and Z80 specs, arbitration, `official`
+    /// protocol, `consensus` RESET baseline, U-0097).
     MdSoundBusDenied = 5,
     /// An export TMSS board blocks a cartridge's VDP access at cold boot.
     /// The signature sequence is `official`; regional gating is
