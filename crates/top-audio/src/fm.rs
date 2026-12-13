@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn constant_dac_has_no_multiplex_carrier_after_settling() {
-        // The pin duty and signed code come from md/ym2612 C9; this is a
+        // The pin duty and signed code come from the top-opn2 header, note 7; this is a
         // rate-conversion invariant, not an analogue output-level golden.
         for code in [-768, -3, 0, 3, 765] {
             let pcm = render(|_| code, 6);

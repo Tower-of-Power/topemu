@@ -405,7 +405,7 @@ pub struct PcmBatch<'a> { pub first: u64, pub rate: u32, pub frames: &'a [[i16; 
   it.
 - **Baseline MD FM reconstruction (2026-12-10).** Reconstruct each complete
   24-slot OPN2 pin frame before projecting it onto the 48 kHz grid. The slot
-  count and multiplex duty follow [md/ym2612 C1/C9](../specs/md/ym2612.md#accumulator-and-dac-multiplexer)
+  count and multiplex duty follow the YM2612 header notes 6-7 in [crates/top-opn2/src/lib.rs](../../crates/top-opn2/src/lib.rs)
   (`hw-measured` for the cited duty mechanism). Accumulate signed integer
   pin sums per FM channel/DAC; hold the completed sums for the next native
   frame and integrate that held signal over the output interval. Retain the

@@ -501,7 +501,7 @@ fn fm_controls(ui: &mut Ui, fm: &mut FmInstrument, muted: &mut [bool; 4]) {
 }
 
 fn routing(ui: &mut Ui, algorithm: u8, feedback: u8, carriers: u8) {
-    // Musical operator order, from docs/specs/md/ym2612.md, Modulator sources.
+    // Musical operator order, from crates/top-opn2/src/synthesis.rs (route_modulation).
     const ROUTES: [&[(usize, usize)]; 8] = [
         &[(0, 1), (1, 2), (2, 3)],
         &[(0, 2), (1, 2), (2, 3)],
