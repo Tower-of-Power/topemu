@@ -1,4 +1,9 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0922 — Standalone Neo Geo CD music disc boot
+
+- System — `ngcd`
+- Impact — high — gates standalone disc export
+- Source keys and contract — [ADR-0018](../adr/0018-music-editor.md) and M14
 
 ## Question
 

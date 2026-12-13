@@ -1,4 +1,9 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0921 — YM write spacing as seen from the MD Z80
+
+- System — `md`
+- Impact — high — sets the compiler's write schedule
+- Source keys and contract — [ADR-0018](../adr/0018-music-editor.md) and M14
 
 ## Question
 

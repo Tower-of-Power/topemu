@@ -1,4 +1,9 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0923 — Echo EWF PCM playback rate
+
+- System — `md`
+- Impact — medium — determines exported sample pitch and duration
+- Source keys and contract — [ADR-0018](../adr/0018-music-editor.md) and M14
 
 ## Question
 

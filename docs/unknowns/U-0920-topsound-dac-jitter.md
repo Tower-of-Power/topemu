@@ -1,4 +1,9 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0920 — topsound DAC jitter during bank switches and DMA
+
+- System — `md`
+- Impact — high — sets the DAC and L2 driver budget
+- Source keys and contract — [ADR-0018](../adr/0018-music-editor.md) and M14
 
 ## Question
 
