@@ -14,7 +14,7 @@ fn main() {
         println!("cargo:rerun-if-changed=topemu.rc");
         println!("cargo:rerun-if-changed=../../assets/icon/topemu.ico");
         embed_resource::compile("topemu.rc", embed_resource::NONE)
-            .manifest_required()
+            .manifest_optional()
             .expect("embed TopEmu executable icon");
     }
 }
