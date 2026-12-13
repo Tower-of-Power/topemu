@@ -42,5 +42,5 @@ cabling, region and both board/encoder revisions. Keep switch-edge settling
 
 ## Current implementation choice
 
-The [mux spec](../specs/32x/video-mux.md) preserves native source codes.
+The [mux spec](../../crates/top-core/src/x32/video.rs) preserves native source codes.
 No measured analogue profile for the board pair is assigned by this spec.

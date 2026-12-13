@@ -38,7 +38,7 @@ pin (U-0007). Strict inspection reports the timing and gain assumptions.
 
 ## Output reconstruction baseline (2026-12-09)
 
-The [PWM output contract](../specs/32x/pwm.md) now adopts the owner-selected
+The [PWM output contract](../../crates/top-audio/src/pwm.rs) now adopts the owner-selected
 ares baseline for reconstruction: signed raw 12-bit W divided by the period,
 DC removal, amplitude clipping and cubic resampling. This supersedes the
 rectangular-pin audio projection described above as the implementation target;

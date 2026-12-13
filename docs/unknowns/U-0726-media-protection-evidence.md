@@ -7,4 +7,4 @@
 - **How it could be settled** — Round-trip synthetic malformed main sectors and valid/invalid Q, then compare hash-identified original and cooked captures. Record parser evidence and guest-visible results separately.
 - **Current implementation choice** — Retain provenance for raw and derived bytes. Keep invalid Q available in an NGCD evidence view when supplied, and surface insufficient evidence only at a relevant protection probe.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.
