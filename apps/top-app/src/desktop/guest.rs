@@ -166,7 +166,7 @@ pub(super) fn enabled(config: &Config, game: &str) -> bool {
         .is_none_or(|value| value != "off")
 }
 
-/// Labels from the game's `.sym`, `.map` or `.elf` sidecars, if loaded.
+/// Labels from the game's `.sym`, `.map`, `.lst` or `.elf` sidecars, if loaded.
 fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) -> Option<String> {
     // VDP DMA sources are 68000 bus addresses.
     let cpu = match cpu {

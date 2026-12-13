@@ -1,0 +1,80 @@
+F00:0001               org     0
+F00:0002       Vector:
+F00:0003               dc.l    $ffff0000,Start
+               S01:00000000:  FF FF 00 00
+               S01:00000004:  00 00 02 00
+F00:0004               org     $200
+F00:0005       Start:
+F00:0006       Count   equ     3
+F00:0007               moveq   #Count,d0
+               S02:00000200:  70 03
+F00:0008       .loop:  subq.w  #1,d0
+               S02:00000202:  53 40
+F00:0009               bne.s   .loop
+               S02:00000204:  66 FC
+F00:0010               include "helper part.s"
+F01:0001       Helper:
+F01:0002               nop
+               S02:00000206:  4E 71
+F01:0003       .loop:  rts
+               S02:00000208:  4E 75
+F01:0004
+F00:0011               org     $240
+F00:0012       Done:
+F00:0013               move.l  #$12345678,d1
+               S03:00000240:  22 3C 12 34 56 78
+F00:0014               rts
+               S03:00000246:  4E 75
+F00:0015       Message:
+F00:0016               dc.b    "Hello from the debugger"
+               S03:00000248:  48 65 6C 6C 6F 20 66 72 6F 6D 20 74 68 65 20 64
+               S03:00000258:  65 62 75 67 67 65 72
+F00:0017               even
+F00:0018               macro Emit
+F00:0019               moveq   #2,d0
+F00:0020               nop
+F00:0021               endm
+F00:0022               Emit
+F02:0001               moveq   #2,d0
+               S03:00000260:  70 02
+F02:0002               nop
+               S03:00000262:  4E 71
+F00:0023               rts
+               S03:00000264:  4E 75
+F00:0024
+
+
+Sections:
+S01  org0001:0
+S02  org0002:200
+S03  org0003:240
+
+
+Sources:
+F00  game.s
+F01  helper part.s
+F02  Emit
+
+
+Symbols:
+CARG EXPR(0=0) INTERNAL
+Message EXPR(584=0x248) UNUSED ABS
+Done EXPR(576=0x240) UNUSED ABS
+ Helper .loop EXPR(520=0x208) UNUSED ABS
+Helper EXPR(518=0x206) UNUSED ABS
+ Start .loop EXPR(514=0x202) ABS
+Count EXPR(3=0x3) EQU
+Start EXPR(512=0x200) ABS
+Vector EXPR(0=0) UNUSED ABS
+_MOVEMBYTES EXPR(0=0) INTERNAL
+ MOVEMSIZE EXPR(0=0) INTERNAL
+_MOVEMREGS EXPR(0=0) INTERNAL
+__LINE__ EXPR(24=0x18) INTERNAL
+__FO EXPR(0=0) INTERNAL
+__RS EXPR(0=0) INTERNAL
+REPTN EXPR(-1=0xffffffff) INTERNAL
+NARG EXPR(-1=0xffffffff) INTERNAL
+__VASM EXPR(1=0x1) INTERNAL
+__UNIXFS EXPR(0=0) INTERNAL
+
+There have been no errors.

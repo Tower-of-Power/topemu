@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! DWARF source coordinates for the 68000 bus. End rows are exclusive and
+//! Debugger source coordinates for the 68000 bus. End addresses are exclusive and
 //! never become breakpoint addresses, including at a 24-bit wrap.
 
 use super::{DWARF32_TOMBSTONE, DwarfReader, message};
@@ -12,9 +12,9 @@ use alloc::{
 use core::{cmp::Reverse, ops::Range};
 use gimli::{Dwarf, IncompleteLineProgram, Unit};
 
-const BUS_SIZE: u32 = 0x100_0000;
-const MAX_ROWS: usize = 262_144;
-const MAX_FILES: usize = 4096;
+pub(super) const BUS_SIZE: u32 = 0x100_0000;
+pub(super) const MAX_ROWS: usize = 262_144;
+pub(super) const MAX_FILES: usize = 4096;
 const MAX_PATH: usize = 4096;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES: usize = 8 * MAX_SOURCE_BYTES;
@@ -38,7 +38,7 @@ struct Span {
     max_end: u32,
 }
 
-/// Source coordinates and breakpoint addresses from linked 68000 ELFs.
+/// Source coordinates and breakpoint addresses for the 68000.
 #[derive(Clone, Debug, Default)]
 pub struct SourceLines {
     files: Vec<SourceFile>,
@@ -89,7 +89,7 @@ impl SourceLines {
     }
 
     /// The first line at or after the requested line and the instruction ranges
-    /// that start at its DWARF rows. Empty ranges denote same-address rows.
+    /// that start at its recorded addresses. Empty ranges denote same-address rows.
     #[must_use]
     pub fn code_at_or_after(&self, file: &str, line: u32) -> Option<(u32, &[Range<u32>])> {
         let file = &self.files[*self.paths.get(file)?];
@@ -137,17 +137,17 @@ impl SourceLines {
         }
     }
 
-    fn file_id(&mut self, path: String, comp_dir: Option<String>) -> Result<usize, String> {
-        if let Some(&id) = self.paths.get(&path) {
+    fn file_id(&mut self, path: &str, comp_dir: Option<String>) -> Result<usize, String> {
+        if let Some(&id) = self.paths.get(path) {
             return Ok(id);
         }
         if self.files.len() >= MAX_FILES {
-            return Err("too many DWARF source files".into());
+            return Err("too many source files".into());
         }
         let id = self.files.len();
-        self.paths.insert(path.clone(), id);
+        self.paths.insert(path.into(), id);
         self.files.push(SourceFile {
-            path,
+            path: path.into(),
             comp_dir,
             code: BTreeMap::new(),
             text: None,
@@ -157,19 +157,19 @@ impl SourceLines {
 
     pub(super) fn append(&mut self, added: Self) -> Result<(), String> {
         if self.row_count + added.row_count > MAX_ROWS {
-            return Err("too many DWARF source rows".into());
+            return Err("too many source rows".into());
         }
         let new_files = added
             .files
             .iter()
             .filter(|file| !self.paths.contains_key(&file.path));
         if self.files.len() + new_files.count() > MAX_FILES {
-            return Err("too many DWARF source files".into());
+            return Err("too many source files".into());
         }
         self.row_count += added.row_count;
         let mut ids = Vec::new();
         for file in added.files {
-            let id = self.file_id(file.path, file.comp_dir)?;
+            let id = self.file_id(&file.path, file.comp_dir)?;
             ids.push(id);
             let code = &mut self.files[id].code;
             for (line, ranges) in file.code {
@@ -237,7 +237,7 @@ impl SourceLines {
                         return Err("invalid DWARF source directory index".into());
                     }
                     let (path, comp_dir) = source_path(name, directory, unit.comp_dir)?;
-                    let file = self.file_id(path, comp_dir)?;
+                    let file = self.file_id(&path, comp_dir)?;
                     files.insert(index, file);
                     file
                 };
@@ -269,25 +269,49 @@ impl SourceLines {
             if address == end {
                 break;
             }
-            let pc = u32::try_from(address).map_err(message)? & (BUS_SIZE - 1);
+            let address = u32::try_from(address).map_err(message)?;
             let next = sequence.get(index + 1).map_or(end, |&(address, _)| address);
-            let len = u32::try_from(next - address).map_err(message)?;
-            let limit = (pc + len).min(BUS_SIZE);
-            if let Some((file, line)) = location {
-                self.files[file]
-                    .code
-                    .entry(line)
-                    .or_default()
-                    .push(pc..limit);
-            }
-            if pc < limit {
-                self.push_span(pc, limit, location);
-            }
-            if pc + len > BUS_SIZE {
-                self.push_span(0, pc + len - BUS_SIZE, location);
-            }
+            let len = u32::try_from(next - u64::from(address)).map_err(message)?;
+            self.push_row(address, len, location);
         }
         Ok(())
+    }
+
+    pub(super) fn add_listing_row(
+        &mut self,
+        path: &str,
+        line: u32,
+        address: u32,
+        len: u32,
+    ) -> Result<(), String> {
+        if self.row_count == MAX_ROWS {
+            return Err("too many source rows".into());
+        }
+        if path.is_empty() || path.len() > MAX_PATH || path.contains('\0') {
+            return Err("invalid or oversized source path".into());
+        }
+        let file = self.file_id(path, None)?;
+        self.push_row(address, len, Some((file, line)));
+        self.row_count += 1;
+        Ok(())
+    }
+
+    fn push_row(&mut self, address: u32, len: u32, location: Option<Position>) {
+        let pc = address & (BUS_SIZE - 1);
+        let limit = (pc + len).min(BUS_SIZE);
+        if let Some((file, line)) = location {
+            self.files[file]
+                .code
+                .entry(line)
+                .or_default()
+                .push(pc..limit);
+        }
+        if pc < limit {
+            self.push_span(pc, limit, location);
+        }
+        if pc + len > BUS_SIZE {
+            self.push_span(0, pc + len - BUS_SIZE, location);
+        }
     }
 
     fn push_span(&mut self, start: u32, end: u32, location: Option<Position>) {
@@ -344,7 +368,7 @@ mod tests {
     #[test]
     fn discarded_sequences_never_produce_source_breakpoint_addresses() {
         let mut lines = SourceLines::default();
-        let file = lines.file_id("test.c".into(), None).unwrap();
+        let file = lines.file_id("test.c", None).unwrap();
         for start in [0_u64, 0xffff_fffe, 0xffff_ffff, u64::MAX - 1, u64::MAX] {
             lines
                 .finish_sequence(&[(start, Some((file, 1)))], start.saturating_add(1))
