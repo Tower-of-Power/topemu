@@ -11,8 +11,8 @@ selected NTSC or PAL clock domain. Song time zero is the song-start epoch.
 The render profile supplies reset state and phases, and the ROM's start
 marker maps the song epoch onto the running machine. M14-2 uses the
 first Z80 $1FF0 store effect as zero (410–455 MCLK after INT across
-the measured ticks). Repeat every 896,040 MCLK NTSC or 1,070,460 MCLK PAL. Compare times without floating point
-or wall-clock inputs. [ADR-0002](../../adr/0002-timebase-and-scheduling.md)
+the measured ticks). Repeat every 896,040 MCLK NTSC or 1,070,460 MCLK PAL.
+Compare times without floating point or wall-clock inputs. [ADR-0002](../../adr/0002-timebase-and-scheduling.md)
 
 | Event | Meaning |
 |---|---|
@@ -40,7 +40,8 @@ before committing a row. See the [driver contract](topsound-driver.md) and
 M14-2 minimum scheduled gaps, **emulated profile; hardware unqualified**.
 The [fixture test](../../../crates/top-core/tests/md_sound.rs) measures
 device effects during playback. Keep each measured path intact. The
-individual minima do not establish electrical limits. Allow the full [rotating write interval](../md/ym2612.md#write-capture-and-busy)
+individual minima do not establish electrical limits. Allow the full
+[rotating write interval](../md/ym2612.md#write-capture-and-busy)
 before changing selection.
 
 | Consecutive YM strobes | Supported separation in MCLK |
@@ -123,8 +124,10 @@ per active tick including the trigger tick, then advance. At the end,
 jump to `loop_start` if present or hold the last value. Portamento keeps
 the current lane positions. A release stops advancing the lanes.
 Arp and pitch offsets add to the effect pitch. Clamp notes to C-0–B-9.
-PSG volume and noise lanes replace the respective base values. A direct
-FM TL override wins over the TL macro until the next trigger. Add
+PSG volume and noise lanes replace the respective base values. The noise lane
+only controls noise output. A PSG instrument shared with a tone channel still
+advances that lane on the tone channel, but the lane issues no tone writes.
+A direct FM TL override wins over the TL macro until the next trigger. Add
 `127 - volume` to FM carrier TLs, saturating at 127. Use final algorithm
 carrier assignments. FM keys follow patch, pitch and TL writes.
 
@@ -171,10 +174,18 @@ order is an error. When a row's position and complete entry state repeat,
 emit its earlier field index as the loop point and end the compiled
 prefix there. A one-shot stream has no loop point. Exports consume that
 metadata for replay. Limit each compile to 8,192 row entries, 32,768
-fields and 2,000,000 strobes.
+fields and 2,000,000 strobes. The entry state includes exact DAC sample phase.
+If a looping sample keeps sounding through an arrangement jump and its phase
+does not repeat at a row entry within these bounds, compilation reaches a
+traversal budget error. Retriggering or stopping the sample within the
+arrangement loop lets the sample phase repeat.
 
 Report resource conflicts with the subsong, order, row, tick and channel.
 A budget error names the location, limiting budget and required versus
 available capacity. Validate individual effect columns before traversal.
 Host reserve removes whole slots from the idle-68k capacity and defaults
 to zero. Reserve the last 16 DAC slots for samples without companions.
+
+## Offline audio
+
+See [Offline render and WAV](render.md) for the canonical PCM contract.

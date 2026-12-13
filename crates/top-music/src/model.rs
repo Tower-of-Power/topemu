@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Versioned song, arrangement, instrument and sample data for the MD tracker.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -21,6 +22,14 @@ pub enum RenderProfile {
 }
 
 impl RenderProfile {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ntsc => "md-va3-ntsc-v1",
+            Self::Pal => "md-va3-pal-v1",
+        }
+    }
+
     #[must_use]
     pub const fn field_mclk(self) -> u64 {
         match self {

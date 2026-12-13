@@ -323,7 +323,7 @@ impl State {
                 let enabled = value != 0;
                 if enabled != self.dac {
                     self.dac = enabled;
-                    self.voices[5].stop(5, &mut writes);
+                    self.voices[5].stop(song, 5, &mut writes);
                     self.sample_phase = 0;
                     if self.dac {
                         writes.push(Write::Fm {
@@ -409,8 +409,8 @@ impl State {
         // structural VBlank gap and preserve fractional phase on looping.
         let step = pitch_ratio(voice.pitch() - i32::from(instrument.root_note) * 256)
             * u64::from(sample.rate)
-            * driver::DAC_T
-            * 15
+            * driver::timing::DAC_SLOT
+            * driver::timing::MCLK_PER_T
             / song.render_profile.mclk_hz();
         let phase = &mut self.sample_phase;
         for dst in pcm.iter_mut().skip(first_pcm_slot) {

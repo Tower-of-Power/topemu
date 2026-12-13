@@ -3,7 +3,13 @@ use sha2::{Digest, Sha256};
 use top_music::{
     Effect, Id, Note, Row,
     compiler::{self, Error, Limit, Location, Options},
-    driver::Tick,
+    driver::{
+        Tick, Write,
+        timing::{
+            DAC_DATA, DAC_FM, DAC_PSG, DAC_RESELECT, DAC_SLOT, FIRST_SLOT, FM_DATA, MCLK_PER_T,
+            PLAIN_FM, PLAIN_PSG, PLAIN_SLOT,
+        },
+    },
     format::{load_instrument, load_song, read_instrument, read_song, save_instrument, save_song},
 };
 use top_sound_rig::{MdWrite, Opn2Part, SoundRig};
@@ -33,6 +39,23 @@ fn round_trips_and_failed_save_preserves_previous_file() {
     save_instrument(&path, &file).unwrap();
     assert_eq!(load_instrument(&path).unwrap(), file);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_song_preserves_permissions() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("song.topsong");
+    let song = read_song(GROOVE).unwrap();
+    save_song(&path, &song).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    save_song(&path, &song).unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
 }
 
 #[test]
@@ -97,22 +120,26 @@ fn check_projection(ticks: &[Tick], field: u64, log: &top_sound_rig::EventLog, d
         if dac && index == 0 {
             expected.push((0, [0, 0x2a]));
         }
-        let mut add = |t, port, value| expected.push((start + t * 45, [port, value]));
+        let mut add = |t, port, value| expected.push((start + t * MCLK_PER_T * 3, [port, value]));
         for slot in 0..u64::from(count) {
-            let time = 60 + slot * if dac { 315 } else { 121 };
+            let time = FIRST_SLOT + slot * if dac { DAC_SLOT } else { PLAIN_SLOT };
             if dac {
-                add(time + 29, 1, data.next().unwrap());
+                add(time + DAC_DATA, 1, data.next().unwrap());
             }
             match data.next().unwrap() {
                 part @ (0 | 2) => {
-                    let address = time + if dac { 125 } else { 60 };
+                    let address = time + if dac { DAC_FM } else { PLAIN_FM };
                     add(address, part, data.next().unwrap());
-                    add(address + 27, part + 1, data.next().unwrap());
+                    add(address + FM_DATA, part + 1, data.next().unwrap());
                     if dac {
-                        add(time + 252, 0, 0x2a);
+                        add(time + DAC_RESELECT, 0, 0x2a);
                     }
                 }
-                4 => add(time + if dac { 118 } else { 79 }, 4, data.next().unwrap()),
+                4 => add(
+                    time + if dac { DAC_PSG } else { PLAIN_PSG },
+                    4,
+                    data.next().unwrap(),
+                ),
                 6 => (),
                 tag => panic!("unexpected tag {tag}"),
             }
@@ -139,8 +166,8 @@ fn driver_records_event_hashes_and_rig_audio() {
         (
             DAC,
             true,
-            "28ecca341be6f48bad675b271eb1b25052373ab0d5eeba4cca12c9346513156a",
-            "b3d5ec9bd804bfebd4bf0abc174339c9c3b3e8d920982c8dca70d268716d8c17",
+            "d1ff50991f2eb93b86060c46a97e7443b5bd4890216018cf249c0e2875238176",
+            "792b2cbdfbeb47409954948e10b0d7d72fd9d96c619783df506fffba9d86fcf3",
         ),
     ] {
         let song = read_song(fixture).unwrap();
@@ -153,6 +180,27 @@ fn driver_records_event_hashes_and_rig_audio() {
         if let Tick::Dac(slots) = &compiled.driver.ticks()[0] {
             assert!(slots.iter().any(|slot| slot.pcm < 128));
             assert!(slots.iter().any(|slot| slot.pcm > 128));
+            for tick in &compiled.driver.ticks()[..6] {
+                let Tick::Dac(slots) = tick else {
+                    panic!("expected DAC slots");
+                };
+                assert!(slots.iter().all(|slot| !matches!(
+                    slot.companion,
+                    Write::Fm {
+                        part: Opn2Part::A,
+                        reg: 0x28,
+                        value: 6
+                    }
+                )));
+            }
+            assert!(slots.iter().all(|slot| !matches!(
+                slot.companion,
+                Write::Fm {
+                    part: Opn2Part::B,
+                    reg: 0xb2,
+                    ..
+                }
+            )));
         }
         let end = compiled.driver.end_time();
         check_projection(

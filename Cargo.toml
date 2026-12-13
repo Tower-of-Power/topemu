@@ -47,6 +47,7 @@ members = [
     "tools/top-bench",
     "tools/top-run",
     "tools/compat-sweep",
+    "tools/top-music-cli",
 ]
 # Crates are created only when their first code lands (Fable review §5);
 # `tools/arch_lint.py` already knows the full planned layout.

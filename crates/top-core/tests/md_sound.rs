@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! M14-2. See firmware/md-sound/README.md for the pinned fixture build.
+#[path = "../../top-music/src/driver/timing.rs"]
+mod timing;
+
 use std::{cell::RefCell, env, fs, num::NonZeroU64, path::PathBuf};
+use timing::{
+    DAC_DATA, DAC_FM, DAC_PSG, DAC_RESELECT, DAC_SLOT, FIRST_SLOT, FM_DATA, HALT_TAIL, MCLK_PER_T,
+    PLAIN_FM, PLAIN_PSG, PLAIN_SLOT,
+};
 
 use sha2::{Digest, Sha256};
 use top_bus::observe::{Detail, ObservationFact, SLOT_Z80_INT};
@@ -194,11 +201,11 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
         let latency = start - irq[tick];
         assert_eq!(irq[tick + 1] - irq[tick], frame);
         assert!((410..=455).contains(&latency));
-        let halt = trace.done[tick] + 8 * T;
+        let halt = trace.done[tick] + 8 * MCLK_PER_T;
         assert!(halt < irq[tick + 1], "{name} missed VBlank");
         let margin = irq[tick + 1] - halt;
         assert!(
-            halt > irq[tick] + 177 * T,
+            halt > irq[tick] + 177 * MCLK_PER_T,
             "{name} retired HALT inside INT pulse"
         );
         let window = start..trace.start[tick + 1];
@@ -218,8 +225,8 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
             check_writes(&actual, &expected, epoch, &mut last_sample, dac, verbose);
         let spacing = gaps(&actual);
         let host = trace.load(window, irq[tick], loaded);
-        let slot_t = if dac { 315 } else { 121 };
-        let stall = halt - start - (60 + count * slot_t + 13 + 8) * T;
+        let slot_t = if dac { DAC_SLOT } else { PLAIN_SLOT };
+        let stall = halt - start - (FIRST_SLOT + count * slot_t + HALT_TAIL) * MCLK_PER_T;
         println!(
             "{name} tick={tick} slots={count}/{capacity} writes={} bytes={reads} bytes/min={bytes_min} latency={latency} margin={margin} spacing={spacing:?} gap={sample_gap} jitter={jitter} host={host:?} stall={stall}",
             actual.len()
@@ -251,6 +258,9 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
         }
     }
     assert_eq!(&stream[..2], &[0, 0]);
+    if loaded {
+        assert!(worst.6 > 0, "{name} had no loaded ticks with a stall");
+    }
     assert_eq!(worst, golden(name), "{name}");
 }
 
@@ -340,7 +350,6 @@ fn check_writes(
 // MCLK from the marker. 15 MCLK/T, 60 T setup, no external holds.
 type Strobe = (u64, u8, u8);
 const PSG: u8 = 4;
-const T: u64 = 15;
 
 fn schedule(stream: &mut &[u8], dac: bool) -> (u64, Vec<Strobe>) {
     let count = u64::from(u16::from_le_bytes(stream[..2].try_into().unwrap()));
@@ -352,24 +361,25 @@ fn schedule(stream: &mut &[u8], dac: bool) -> (u64, Vec<Strobe>) {
     };
     let mut writes = Vec::new();
     for slot in 0..count {
-        let mut at = 60 + slot * if dac { 315 } else { 121 };
+        let at = FIRST_SLOT + slot * if dac { DAC_SLOT } else { PLAIN_SLOT };
         if dac {
-            at += 29;
-            writes.push((at * T, 1, take()));
+            writes.push(((at + DAC_DATA) * MCLK_PER_T, 1, take()));
         }
         match take() {
             port @ (0 | 2) => {
+                let fm = at + if dac { DAC_FM } else { PLAIN_FM };
+                writes.push((fm * MCLK_PER_T, port, take()));
+                writes.push(((fm + FM_DATA) * MCLK_PER_T, port + 1, take()));
                 if dac {
-                    at += 36;
-                }
-                writes.push(((at + 60) * T, port, take()));
-                writes.push(((at + 87) * T, port + 1, take()));
-                if dac {
-                    writes.push(((at + 187) * T, 0, 0x2a));
+                    writes.push(((at + DAC_RESELECT) * MCLK_PER_T, 0, 0x2a));
                 }
             }
             // The PSG bridge effect precedes retirement by 3 T (md/effects.rs).
-            PSG => writes.push(((at + if dac { 89 } else { 79 }) * T, PSG, take())),
+            PSG => writes.push((
+                (at + if dac { DAC_PSG } else { PLAIN_PSG }) * MCLK_PER_T,
+                PSG,
+                take(),
+            )),
             5 if dac => assert_eq!(take(), 2),
             6 => {}
             op => panic!("unexpected slot {op}"),

@@ -3226,6 +3226,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-music-cli"
+version = "0.1.0"
+dependencies = [
+ "top-music",
+]
+
+[[package]]
 name = "top-opn2"
 version = "0.1.0"
 dependencies = [

@@ -7,5 +7,6 @@ pub mod compiler;
 pub mod driver;
 pub mod format;
 mod model;
+pub mod render;
 
 pub use model::*;

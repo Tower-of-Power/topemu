@@ -325,7 +325,7 @@ fn read_bounded(file: impl Read) -> Result<String, Error> {
 /// Write, re-read and validate a same-directory replacement before publishing it.
 ///
 /// # Errors
-/// Returns an error for invalid project data or an unsuccessful write or rename.
+/// Returns an error for invalid project data or an unsuccessful write, sync or rename.
 pub fn save_song(path: &Path, song: &Song) -> Result<(), Error> {
     validate_song(song)?;
     save(path, song, read_song)
@@ -334,7 +334,7 @@ pub fn save_song(path: &Path, song: &Song) -> Result<(), Error> {
 /// Write, re-read and validate a same-directory replacement before publishing it.
 ///
 /// # Errors
-/// Returns an error for invalid instrument data or an unsuccessful write or rename.
+/// Returns an error for invalid instrument data or an unsuccessful write, sync or rename.
 pub fn save_instrument(path: &Path, file: &InstrumentFile) -> Result<(), Error> {
     validate_instrument_file(file)?;
     save(path, file, read_instrument)
@@ -355,8 +355,20 @@ fn save<T: Serialize>(
     file.write_all(encoded.as_bytes()).map_err(error)?;
     file.as_file_mut().rewind().map_err(error)?;
     parse(&read_bounded(file.as_file_mut())?)?;
+    match std::fs::metadata(path) {
+        Ok(existing) => file
+            .as_file()
+            .set_permissions(existing.permissions())
+            .map_err(error)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(error(err)),
+    }
     file.as_file().sync_all().map_err(error)?;
     file.persist(path).map_err(error)?;
+    #[cfg(unix)]
+    std::fs::File::open(directory)
+        .and_then(|dir| dir.sync_all())
+        .map_err(error)?;
     Ok(())
 }
 
