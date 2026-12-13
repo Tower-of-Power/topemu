@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod source;
+
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
 use top_core::observe::StackLevel;
@@ -835,8 +837,11 @@ impl DebugSession {
             .get_or_insert_with(PauseHandle::default)
             .clone())
     }
-    fn install_rule(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
+    fn install_rule(&mut self, mut rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
+        if matches!(rule.selector, RuleSelector::SourceLine { .. }) && self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
         let state = &mut self.staging.debug;
         if old.is_some_and(|id| !state.rules.contains_key(&id)) {
             return Err(DebugError::UnknownRule);
@@ -854,6 +859,13 @@ impl DebugSession {
                 }
                 let id = state.allocate()?;
                 state.exec.break_on_pc(id, master, pc);
+                id
+            }
+            RuleSelector::SourceLine { .. } => {
+                let (id, new) = source::install_rule(state, &mut rule, old)?;
+                if !new {
+                    return Ok(id);
+                }
                 id
             }
             RuleSelector::Access { .. } => state.install_write(&rule)?,
@@ -1079,6 +1091,18 @@ impl Probe for DebugSession {
             pc = next;
         }
         Ok(lines)
+    }
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<top_host_api::SourceView> {
+        self.admit_debug().ok()?;
+        if master != M68K || self.is_pbc() {
+            return None;
+        }
+        source::view(self, pc, interleaved)
     }
     fn rule_status(&self, id: RuleId) -> Option<top_host_api::RuleStatus> {
         self.staging.debug.conditional.status(id)

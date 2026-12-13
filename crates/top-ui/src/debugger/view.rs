@@ -3,7 +3,7 @@ use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, Probe,
-    Register, Rule, RuleId, RuleSelector, SourceId, StepUnit, Time,
+    Register, Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -14,6 +14,7 @@ pub struct ViewRequest {
     pub(super) cpus: bool,
     pub(super) listing_at: Option<(SourceId, u32)>,
     pub(super) storage: Option<AddressSpace>,
+    pub(super) interleaved_source: bool,
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
 }
@@ -26,6 +27,7 @@ impl ViewRequest {
             cpus: false,
             listing_at: None,
             storage: None,
+            interleaved_source: false,
             vdp: Some(capture),
             windows: Vec::new(),
         }
@@ -70,15 +72,6 @@ impl ViewRequest {
             .filter(|_| self.cpus)
             .enumerate()
             .map(|(index, cpu)| {
-                let location = probe.location(cpu.source);
-                let listing_pc = match self.listing_at {
-                    Some((source, pc)) if source == cpu.source => Some(pc),
-                    _ => location.as_ref().ok().map(|location| location.pc),
-                };
-                let listing = listing_pc
-                    .ok_or(DebugError::Unavailable)
-                    .and_then(|pc| probe.listing(cpu.source, pc, LISTING_ROWS));
-                let registers = probe.registers(cpu.source);
                 let start = self
                     .memory
                     .get(index)
@@ -91,14 +84,7 @@ impl ViewRequest {
                         &mut memory,
                     );
                 }
-                CpuView {
-                    history: probe.call_history(cpu.source),
-                    listing_pc,
-                    ram_watch: probe.ram_write_watch(cpu.source),
-                    location,
-                    listing,
-                    registers,
-                }
+                CpuView::capture(probe, cpu.source, self.listing_at, self.interleaved_source)
             })
             .collect();
         let rules = if self.cpus { probe.rules() } else { Vec::new() };
@@ -146,10 +132,39 @@ impl ViewRequest {
 struct CpuView {
     history: Option<top_host_api::CallHistory>,
     listing_pc: Option<u32>,
+    source: Option<SourceView>,
     ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
     registers: Result<Vec<Register>, DebugError>,
+}
+
+impl CpuView {
+    fn capture(
+        probe: &dyn Probe,
+        master: SourceId,
+        listing_at: Option<(SourceId, u32)>,
+        interleaved: bool,
+    ) -> Self {
+        let location = probe.location(master);
+        let current_pc = location.as_ref().ok().map(|location| location.pc);
+        let listing_pc = match listing_at {
+            Some((source, pc)) if source == master => Some(pc),
+            _ => current_pc,
+        };
+        let listing = listing_pc
+            .ok_or(DebugError::Unavailable)
+            .and_then(|pc| probe.listing(master, pc, LISTING_ROWS));
+        Self {
+            history: probe.call_history(master),
+            listing_pc,
+            source: probe.source_view(master, current_pc, interleaved),
+            ram_watch: probe.ram_write_watch(master),
+            location,
+            listing,
+            registers: probe.registers(master),
+        }
+    }
 }
 
 /// Side-effect-free answers captured together at one runtime command boundary.
@@ -266,6 +281,18 @@ impl Probe for View {
             self.cpu(source)?;
             Err(DebugError::Unavailable)
         }
+    }
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        _interleaved: bool,
+    ) -> Option<SourceView> {
+        let cpu = self.cpu(master).ok()?;
+        if cpu.location.as_ref().ok().map(|location| location.pc) != pc {
+            return None;
+        }
+        cpu.source.clone()
     }
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
         self.cpu(source)?.registers.clone()
