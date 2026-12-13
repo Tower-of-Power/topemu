@@ -6,6 +6,7 @@
 //! record of past answers, and the answers of the last stop, which only
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
 mod memory;
+mod source;
 mod view;
 pub use view::{View, ViewRequest};
 
@@ -80,6 +81,7 @@ pub struct Debugger {
     memory: Vec<String>,
     storage: Option<AddressSpace>,
     memory_windows: memory::Windows,
+    source: source::Pane,
     watch: WatchEditor,
     /// Available width of the memory column, measured in monospace cells.
     memory_width: Option<f32>,
@@ -435,6 +437,7 @@ impl Debugger {
                 Vec::new()
             },
             storage: self.storage,
+            interleaved_source: self.source.interleaved,
             cpus,
             listing_at: self.listing_at,
             vdp: None,
@@ -597,11 +600,21 @@ impl Debugger {
         // Asked once per pass: the location line, the listing's first row
         // and the marker on it are one answer.
         let current = probe.location(cpu.source).ok();
+        let source = probe.source_view(
+            cpu.source,
+            current.as_ref().map(|location| location.pc),
+            self.source.interleaved,
+        );
         ui.separator();
         ScrollArea::vertical()
             .id_salt("debug workspace")
             .auto_shrink(false)
             .show(ui, |ui| {
+                if let Some(source) = &source {
+                    let action = self.source.show(ui, cpu, current.as_ref(), source, &rules);
+                    cmd = cmd.take().or(action);
+                    ui.separator();
+                }
                 let glyph = glyph_width(ui);
                 let left = |this: &mut Self, ui: &mut Ui| {
                     this.cpu_panel(ui, probe, cpu, current.as_ref());
@@ -610,7 +623,7 @@ impl Debugger {
                 };
                 let right = |this: &mut Self, ui: &mut Ui| {
                     let a = this.listing(ui, probe, cpu, current.as_ref(), &rules);
-                    let b = this.breakpoints(ui, probe, cpu, &rules);
+                    let b = this.breakpoints(ui, probe, cpu, &rules, source.is_some());
                     a.or(b)
                 };
                 // Two columns when the wider one fits: 73 cells of memory.
@@ -1081,6 +1094,7 @@ impl Debugger {
         probe: &dyn Probe,
         cpu: &DebugCpu,
         rules: &[(RuleId, Rule)],
+        source_available: bool,
     ) -> Option<Command> {
         let mut cmd = None;
         ui.add_space(6.);
@@ -1097,6 +1111,8 @@ impl Debugger {
                         .id(id)
                         .hint_text(if probe.io_space(cpu.source).is_some() {
                             "$address"
+                        } else if source_available {
+                            "file:line, label or $address"
                         } else {
                             "label or $address"
                         })
@@ -1133,7 +1149,14 @@ impl Debugger {
                             }));
                         }
                     }
-                    None => cmd = Some(Command::BreakAtLabel(target.into())),
+                    None => {
+                        cmd = Some(
+                            source_available
+                                .then(|| source::parse_rule(cpu.source, target))
+                                .flatten()
+                                .unwrap_or_else(|| Command::BreakAtLabel(target.into())),
+                        );
+                    }
                 }
             }
         });
@@ -1153,7 +1176,11 @@ impl Debugger {
                 cmd = Some(add);
             }
             if rules.is_empty() {
-                ui.weak("None. Type a label, or choose a row of the listing.");
+                ui.weak(if source_available {
+                    "Type file:line or a label, or choose a row."
+                } else {
+                    "None. Type a label, or choose a row of the listing."
+                });
             }
         }
         self.rule_list(ui, probe, rules, &mut cmd);
@@ -1567,6 +1594,11 @@ fn describe_rule(probe: &dyn Probe, rule: &Rule) -> String {
                 .map_or_else(String::new, |l| format!("  {}", offset_label(&l)));
             format!("{name} ${pc:0digits$X}{label}")
         }
+        RuleSelector::SourceLine {
+            ref file,
+            line,
+            bound_line,
+        } => source::rule_label(name, file, line, bound_line),
         RuleSelector::Field { index } => format!("{name}  end of field {index}"),
         RuleSelector::Conditional {
             trigger,
@@ -1624,6 +1656,13 @@ fn explain(cmd: &Command, error: DebugError) -> String {
         (Command::BreakAtLabel(name), DebugError::InvalidTarget) => {
             format!("No label \"{name}\". If both CPUs have one, write m68k:{name} or z80:{name}.")
         }
+        (
+            Command::SetRule(Rule {
+                selector: RuleSelector::SourceLine { file, line, .. },
+                ..
+            }),
+            DebugError::InvalidTarget,
+        ) => format!("No code at or after {file}:{line}, or the source path is ambiguous."),
         (_, DebugError::InvalidCondition { offset }) => {
             format!("Invalid condition at byte {offset}.")
         }

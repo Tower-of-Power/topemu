@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CPU-qualified debugger symbols from author maps and linked ELF images.
 use crate::listing::Cpu;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -9,7 +10,14 @@ use alloc::{
 };
 use core::fmt::Display;
 use elf::{ElfBytes, abi, endian::AnyEndian};
-use gimli::{Dwarf, EndianSlice, RunTimeEndian};
+use gimli::{Dwarf, EndianSlice, RunTimeEndian, Section};
+
+mod source;
+pub use source::SourceLines;
+
+type DwarfReader<'a> = EndianSlice<'a, RunTimeEndian>;
+const MAX_LINE_SECTION: usize = 4 * 1024 * 1024;
+const DWARF32_TOMBSTONE: u64 = u32::MAX as u64 - 1;
 
 /// Names can alias one address. At that address the first imported name is
 /// displayed. Ambiguous names cannot be used for a breakpoint.
@@ -19,6 +27,7 @@ pub struct Symbols {
     elf_loaded: bool,
     labels: BTreeMap<(Cpu, u32), String>,
     names: BTreeMap<(Cpu, String), BTreeSet<u32>>,
+    source: Arc<SourceLines>,
 }
 
 impl Symbols {
@@ -105,6 +114,22 @@ impl Symbols {
         Ok(())
     }
 
+    #[must_use]
+    pub fn source_lines(&self) -> &SourceLines {
+        &self.source
+    }
+
+    /// Cache source text via the host that opened the ELF. The loader receives
+    /// the recorded path, the compilation directory (if known), and the
+    /// maximum accepted byte count. The host validates both paths before using
+    /// them. Read failures stay with the file.
+    pub fn load_sources(
+        &mut self,
+        read: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
+    ) {
+        Arc::make_mut(&mut self.source).load_text(read);
+    }
+
     /// Import a linked 68000 or Z80 executable, including uncompressed DWARF
     /// subprograms and labels. The ELF machine identifies the CPU. Returns
     /// warnings for compressed DWARF and conflicting author-map bindings.
@@ -126,19 +151,6 @@ impl Symbols {
             return Err("expected a linked ELF executable".into());
         }
         let mut entries = alloc::vec::Vec::new();
-        let mut add = |address: u64, name: &str| -> Result<(), String> {
-            // The 68000 drives only A23-A1 (m68000.md §2.1, `PC`). Work RAM
-            // linked at $FFFF0000, for absolute short addressing, is $FF0000.
-            let addr = u32::try_from(address)
-                .ok()
-                .map(|a| if cpu == Cpu::M68k { a & cpu.mask() } else { a })
-                .filter(|a| *a <= cpu.mask())
-                .ok_or_else(|| format!("{name}: address outside {cpu} space"))?;
-            if !name.is_empty() {
-                entries.push((addr, name.to_string()));
-            }
-            Ok(())
-        };
         for (syms, names) in [
             elf.symbol_table().map_err(message)?,
             elf.dynamic_symbol_table().map_err(message)?,
@@ -163,7 +175,9 @@ impl Symbols {
                     .get(usize::from(sym.st_shndx))
                     .map_err(message)?;
                 if section.sh_flags & u64::from(abi::SHF_ALLOC) != 0 {
-                    add(
+                    add_entry(
+                        &mut entries,
+                        cpu,
                         sym.st_value,
                         names.get(sym.st_name as usize).map_err(message)?,
                     )?;
@@ -178,18 +192,8 @@ impl Symbols {
             })
         });
         let mut warnings = BTreeSet::new();
-        if let Some(section) = compressed_dwarf_section(&elf)? {
-            warnings.insert(format!(
-                "{file}: compressed DWARF ({section}) is unsupported; skipping DWARF"
-            ));
-        } else {
-            dwarf_symbols(&elf, |address, name| {
-                if address == 0 && !zero_is_mapped || is_tombstone(address) {
-                    Ok(())
-                } else {
-                    add(address, name)
-                }
-            })?;
+        if let Some(warning) = self.import_dwarf(&elf, file, cpu, zero_is_mapped, &mut entries)? {
+            warnings.insert(warning);
         }
         for (address, name) in entries {
             if let Some((mapped, map, line)) = self.maps.get(&(cpu, name.clone()))
@@ -203,10 +207,83 @@ impl Symbols {
         self.elf_loaded = true;
         Ok(warnings.into_iter().collect())
     }
+
+    fn import_dwarf(
+        &mut self,
+        elf: &ElfBytes<AnyEndian>,
+        file: &str,
+        cpu: Cpu,
+        zero_is_mapped: bool,
+        entries: &mut Vec<(u32, String)>,
+    ) -> Result<Option<String>, String> {
+        if let Some(section) = compressed_dwarf_section(elf)? {
+            self.set_source_diagnostic(None);
+            return Ok(Some(format!(
+                "{file}: compressed DWARF ({section}) is unsupported; skipping DWARF"
+            )));
+        }
+        let gather_lines = cpu == Cpu::M68k
+            && elf
+                .section_header_by_name(".debug_line")
+                .map_err(message)?
+                .is_some();
+        let mut lines = Ok(SourceLines::default());
+        let elf_entries = entries.len();
+        let imported = dwarf_symbols(elf, gather_lines.then_some(&mut lines), |address, name| {
+            if discarded_dwarf_address(address, zero_is_mapped) {
+                Ok(())
+            } else {
+                add_entry(entries, cpu, address, name)
+            }
+        });
+        if !gather_lines {
+            imported?;
+            self.set_source_diagnostic(None);
+            return Ok(None);
+        }
+        if imported.is_err() {
+            entries.truncate(elf_entries);
+        }
+        let imported_lines = imported
+            .and(lines)
+            .and_then(|lines| Arc::make_mut(&mut self.source).append(lines));
+        let diagnostic = imported_lines
+            .err()
+            .map(|error| format!("{file}: DWARF source lines not loaded: {error}"));
+        self.set_source_diagnostic(diagnostic.clone());
+        Ok(diagnostic)
+    }
+
+    fn set_source_diagnostic(&mut self, diagnostic: Option<String>) {
+        if self.source.diagnostic != diagnostic {
+            Arc::make_mut(&mut self.source).diagnostic = diagnostic;
+        }
+    }
 }
-// LLD marks discarded code with all ones, or all ones less one in ranges.
-fn is_tombstone(address: u64) -> bool {
-    matches!(address, 0xffff_fffe..=0xffff_ffff) || address >= u64::MAX - 1
+fn add_entry(
+    entries: &mut Vec<(u32, String)>,
+    cpu: Cpu,
+    address: u64,
+    name: &str,
+) -> Result<(), String> {
+    // The 68000 drives only A23-A1 (m68000.md §2.1, `PC`). Work RAM
+    // linked at $FFFF0000, for absolute short addressing, is $FF0000.
+    let addr = u32::try_from(address)
+        .ok()
+        .map(|a| if cpu == Cpu::M68k { a & cpu.mask() } else { a })
+        .filter(|a| *a <= cpu.mask())
+        .ok_or_else(|| format!("{name}: address outside {cpu} space"))?;
+    if !name.is_empty() {
+        entries.push((addr, name.to_string()));
+    }
+    Ok(())
+}
+
+fn discarded_dwarf_address(address: u64, zero_is_mapped: bool) -> bool {
+    // GNU ld uses zero. LLD uses all ones, or all ones less one in ranges.
+    address == 0 && !zero_is_mapped
+        || (DWARF32_TOMBSTONE..=u64::from(u32::MAX)).contains(&address)
+        || address >= u64::MAX - 1
 }
 
 fn message(error: impl Display) -> String {
@@ -231,6 +308,7 @@ fn compressed_dwarf_section<'a>(elf: &ElfBytes<'a, AnyEndian>) -> Result<Option<
 
 fn dwarf_symbols(
     elf: &ElfBytes<AnyEndian>,
+    mut lines: Option<&mut Result<SourceLines, String>>,
     mut add: impl FnMut(u64, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     let endian = match elf.ehdr.endianness {
@@ -243,11 +321,23 @@ fn dwarf_symbols(
         } else {
             &[]
         };
+        if id == gimli::SectionId::DebugLine && lines.is_some() && bytes.len() > MAX_LINE_SECTION {
+            return Err("DWARF line section exceeds the debugger's size limit".into());
+        }
         Ok(EndianSlice::new(bytes, endian))
     })?;
     let mut units = dwarf.units();
+    let mut programs = BTreeSet::new();
     while let Some(header) = units.next().map_err(message)? {
-        let unit = dwarf.unit(header).map_err(message)?;
+        let mut unit = dwarf.unit(header).map_err(message)?;
+        if let Some(result) = &mut lines
+            && let Ok(table) = result
+            && let Some(program) = unit.line_program.take()
+            && programs.insert(program.header().offset().0)
+            && let Err(error) = table.read_program(&dwarf, &unit, program)
+        {
+            **result = Err(error);
+        }
         let mut dies = unit.entries();
         while let Some((_, entry)) = dies.next_dfs().map_err(message)? {
             if !matches!(entry.tag(), gimli::DW_TAG_subprogram | gimli::DW_TAG_label) {
@@ -274,6 +364,12 @@ fn dwarf_symbols(
                 add(range.begin, name)?;
             }
         }
+    }
+    if let Some(result) = lines
+        && programs.is_empty()
+        && !dwarf.debug_line.reader().is_empty()
+    {
+        *result = Err("no compilation unit references the DWARF line section".into());
     }
     Ok(())
 }

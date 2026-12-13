@@ -39,6 +39,9 @@ pub trait MdRules {
     /// Returns false for a master outside this composition's CPU rules.
     fn break_on_pc(&mut self, rule_id: u64, master: MasterSlot, pc: u32) -> bool;
 
+    /// Installs a group of PC breakpoints with one rule ID.
+    fn break_on_pcs(&mut self, rule_id: u64, master: MasterSlot, pcs: &[u32]) -> bool;
+
     /// Arms a step on an MD CPU, replacing any previous step.
     /// Returns false for a master outside this composition's CPU rules.
     fn step_instruction(&mut self, rule_id: u64, master: MasterSlot) -> bool;
@@ -56,6 +59,17 @@ impl MdRules for Inspect<Mux> {
         let rules = &mut self.obs.breakpoints[master as usize];
         let index = rules.partition_point(|&(_, address)| address <= pc);
         rules.insert(index, (rule_id, pc));
+        true
+    }
+
+    fn break_on_pcs(&mut self, rule_id: u64, master: MasterSlot, pcs: &[u32]) -> bool {
+        if !matches!(master, MasterSlot::M68000 | MasterSlot::Z80) {
+            return false;
+        }
+        self.clear_rule(rule_id);
+        let rules = &mut self.obs.breakpoints[master as usize];
+        rules.extend(pcs.iter().map(|&pc| (rule_id, pc)));
+        rules.sort_by_key(|&(_, pc)| pc);
         true
     }
 

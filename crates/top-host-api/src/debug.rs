@@ -26,6 +26,13 @@ pub enum RuleSelector {
     Instruction {
         pc: u32,
     },
+    /// A source breakpoint group. The session resolves the recorded path and
+    /// fills `bound_line` when it installs the rule on all PCs for that line.
+    SourceLine {
+        file: String,
+        line: u32,
+        bound_line: Option<u32>,
+    },
     Access {
         space: AccessSpace,
         addresses: RangeInclusive<u64>,
@@ -152,6 +159,27 @@ pub struct ListingLine {
     /// The label at or below a relative operand's target, and the offset.
     pub target: Option<(String, u32)>,
 }
+/// A read-only source excerpt around the current instruction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourceView {
+    Unavailable(String),
+    Excerpt {
+        file: String,
+        current_line: u32,
+        lines: Vec<SourceRow>,
+        diagnostic: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceRow {
+    pub line: u32,
+    pub text: String,
+    pub can_break: bool,
+    pub listing: Vec<ListingLine>,
+    pub listing_truncated: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CpuActivity {
     pub access: Option<CpuAccess>,
@@ -458,6 +486,16 @@ pub trait Probe {
         _rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         Err(DebugError::Unsupported)
+    }
+    /// Look up the current source excerpt, optionally with its disassembly.
+    /// None means this CPU has no source information to show.
+    fn source_view(
+        &self,
+        _master: SourceId,
+        _pc: Option<u32>,
+        _interleaved: bool,
+    ) -> Option<SourceView> {
+        None
     }
     /// A rule or a step is armed, so the next run takes the armed entry
     /// (ADR-0013, cost when armed). The `DBG` chip shows this answer.

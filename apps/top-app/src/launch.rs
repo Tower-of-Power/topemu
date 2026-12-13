@@ -35,6 +35,7 @@ use crate::{
 pub(crate) mod mld;
 pub(crate) mod mode1;
 pub(crate) mod ngcd;
+mod source;
 pub(crate) mod xband;
 
 /// A file that did not start: why, and the game's key once it is known,
@@ -362,22 +363,20 @@ impl Sidecars {
 
     pub fn load(&mut self, path: &Path) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let read = || {
-            if !fs::metadata(path)?.is_file() {
-                return Err(io::Error::other("expected a regular file"));
-            }
-            fs::read(path)
-        };
-        let result = read().map_err(|e| format!("{name}: {e}")).and_then(|data| {
-            if path.extension().is_some_and(|ext| ext == "elf") {
-                self.symbols.add_elf(&name, &data)
-            } else {
-                let text =
-                    std::str::from_utf8(&data).map_err(|_| format!("{name}: invalid UTF-8"))?;
-                self.symbols.add_map(&name, text)?;
-                Ok(Vec::new())
-            }
-        });
+        let result = read_sidecar(path, None)
+            .map_err(|e| format!("{name}: {e}"))
+            .and_then(|data| {
+                if path.extension().is_some_and(|ext| ext == "elf") {
+                    let warnings = self.symbols.add_elf(&name, &data)?;
+                    source::load(&mut self.symbols, path);
+                    Ok(warnings)
+                } else {
+                    let text =
+                        std::str::from_utf8(&data).map_err(|_| format!("{name}: invalid UTF-8"))?;
+                    self.symbols.add_map(&name, text)?;
+                    Ok(Vec::new())
+                }
+            });
         match result {
             Ok(warnings) => self.diagnostics.extend(warnings),
             Err(reason) => self
@@ -393,6 +392,28 @@ impl Sidecars {
     pub fn install(self, session: &mut top_session::DebugSession) {
         *session.symbols() = self.symbols;
     }
+}
+
+fn read_sidecar(path: &Path, limit: Option<usize>) -> io::Result<Vec<u8>> {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    let Some(limit) = limit else {
+        return fs::read(path);
+    };
+    let oversized = || io::Error::other("source exceeds the debugger's size limit");
+    if metadata.len() > limit as u64 {
+        return Err(oversized());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(oversized());
+    }
+    Ok(bytes)
 }
 
 struct SmsLaunch {
@@ -2102,6 +2123,39 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn sidecar_source_paths_fall_back_to_the_elf_directory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cart = scratch.path().join("test.md");
+        let elf = cart.with_extension("elf");
+        fs::write(
+            &elf,
+            include_bytes!("../../../crates/top-probe/tests/fixtures/source-lines/dwarf5.elf"),
+        )
+        .unwrap();
+        let source = scratch.path().join("source.c");
+        let text = include_str!("../../../crates/top-probe/tests/fixtures/source-lines/source.c");
+        let recorded = "/build/source-lines/source.c";
+        let missing = Sidecars::discover(&cart);
+        assert!(missing.diagnostics.is_empty());
+        assert!(
+            missing
+                .symbols()
+                .source_lines()
+                .text(recorded)
+                .unwrap()
+                .is_err()
+        );
+
+        fs::write(source, text).unwrap();
+        let found = Sidecars::discover(&cart);
+        assert!(found.diagnostics.is_empty());
+        assert_eq!(
+            found.symbols().source_lines().text(recorded),
+            Some(Ok(text))
+        );
     }
 
     /// A cartridge whose header declares 8 KiB of SRAM on the odd lane.
