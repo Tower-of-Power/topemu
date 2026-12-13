@@ -31,6 +31,17 @@ the digest failure and regenerate `runtime.sha256` with
 `LC_ALL=C sha256sum player-dac.bin player-plain.bin shell.bin` from the
 fragment directory. Commit the sources and digests only.
 
+## Homebrew package
+
+`top-music export song.topsong --package DIR [--host-reserve N]` writes
+the Z80 binary, banked song, 68000 API, declarations and example host. See
+the [package README](package/package.md) for the ABI, cart placement and
+host timing. The example runs headlessly in the L2 test:
+
+```sh
+RUST_MIN_STACK=67108864 cargo test -p top-core --test md_music_l2 -- --ignored --nocapture
+```
+
 ## Reproduce the M14-2 feasibility measurements
 
 From the repository root, with Python 3 and GNU coreutils, use a build

@@ -234,6 +234,8 @@ finish:
         ld (0x4001),a
         dec c
         jr nz,4b
+        ld a,1
+        ld (0x1ff2),a          ; homebrew status: loaded and ready
         jp stop
 settle:
         ld b,8                 ; allow a full YM write rotation

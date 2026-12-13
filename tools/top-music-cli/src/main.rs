@@ -20,6 +20,8 @@ const USAGE: &str = "Usage:
                    [--fade-ms N] [--rate 48000|44100] [--stems DIR]
   top-music export <song.topsong> (--vgm out.vgm | --vgz out.vgz) [--subsong N]
   top-music export <song.topsong> --rom out.bin [--subsong N] [--region ntsc|pal]
+  top-music export <song.topsong> --package DIR [--subsong N]
+                   [--region ntsc|pal] [--host-reserve N]
   top-music check <song.topsong>";
 
 const STEMS: [(&str, MdChannel); 11] = [
@@ -156,7 +158,18 @@ fn write_output(
 }
 
 fn export(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
-    let flags = options(args, &["--vgm", "--vgz", "--rom", "--subsong", "--region"])?;
+    let flags = options(
+        args,
+        &[
+            "--vgm",
+            "--vgz",
+            "--rom",
+            "--package",
+            "--subsong",
+            "--region",
+            "--host-reserve",
+        ],
+    )?;
     let subsong = numeric_option(&flags, "--subsong")?.unwrap_or_default();
     let region = match flags.get("--region").map(OsString::as_os_str) {
         None => None,
@@ -164,6 +177,27 @@ fn export(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<d
         Some(value) if value == "pal" => Some(RenderProfile::Pal),
         _ => return Err("--region must be ntsc or pal".into()),
     };
+    if let Some(path) = flags.get("--package") {
+        if ["--vgm", "--vgz", "--rom"]
+            .iter()
+            .any(|flag| flags.contains_key(flag))
+        {
+            return Err("choose one output format".into());
+        }
+        let host_reserve = numeric_option(&flags, "--host-reserve")?.unwrap_or_default();
+        let package =
+            rom::package::export(song, subsong, region, compiler::Options { host_reserve })?;
+        let path = Path::new(path);
+        let stage = tempfile::tempdir_in(parent_directory(path))?;
+        for (name, bytes) in package {
+            fs::write(stage.path().join(name), bytes)?;
+        }
+        fs::rename(stage.path(), path).map_err(|error| format!("{}: {error}", path.display()))?;
+        return Ok(());
+    }
+    if flags.contains_key("--host-reserve") {
+        return Err("--host-reserve requires --package".into());
+    }
     let (path, bytes) = match (flags.get("--vgm"), flags.get("--vgz"), flags.get("--rom")) {
         (Some(path), None, None) if region.is_none() => {
             (path, vgm::export(song, subsong, vgm::Format::Vgm)?)
@@ -173,9 +207,9 @@ fn export(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<d
         }
         (None, None, Some(path)) => (path, rom::export(song, subsong, region)?),
         (Some(_), None, None) | (None, Some(_), None) => {
-            return Err("--region requires --rom".into());
+            return Err("--region requires --rom or --package".into());
         }
-        _ => return Err("export requires exactly one of --vgm, --vgz or --rom".into()),
+        _ => return Err("export requires exactly one of --vgm, --vgz, --rom or --package".into()),
     };
     write_atomic(Path::new(path), |out| out.write_all(&bytes))
 }

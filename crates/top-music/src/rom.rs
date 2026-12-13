@@ -4,6 +4,8 @@
 
 use std::{borrow::Cow, fmt};
 
+pub mod package;
+
 use crate::{
     RenderProfile, Song, compiler,
     driver::{DriverStream, STOP, Tick},
@@ -65,21 +67,29 @@ pub fn export(
     subsong: usize,
     region: Option<RenderProfile>,
 ) -> Result<Vec<u8>, Error> {
-    let profile = region.unwrap_or(song.render_profile);
-    let mut song = Cow::Borrowed(song);
-    if profile != song.render_profile {
-        song.to_mut().render_profile = profile;
-    }
+    let song = song_in_region(song, region);
     let compiled =
         compiler::compile(&song, subsong, compiler::Options::default()).map_err(Error::Compile)?;
     let mut rom = shell(&song, compiled.driver.uses_dac());
-    pack(&compiled.driver, &mut rom)?;
+    pack(&compiled.driver, &mut rom, 0)?;
     finish(&mut rom);
     Ok(rom)
 }
 
+fn song_in_region(song: &Song, region: Option<RenderProfile>) -> Cow<'_, Song> {
+    let mut song = Cow::Borrowed(song);
+    if let Some(profile) = region.filter(|&profile| profile != song.render_profile) {
+        song.to_mut().render_profile = profile;
+    }
+    song
+}
+
+fn player(dac: bool) -> &'static [u8] {
+    if dac { DAC } else { PLAIN }
+}
+
 fn shell(song: &Song, dac: bool) -> Vec<u8> {
-    let player = if dac { DAC } else { PLAIN };
+    let player = player(dac);
     let mut rom = vec![0; BANK];
     rom[..SHELL.len()].copy_from_slice(SHELL);
     rom[PLAYER_SIZE..PLAYER].copy_from_slice(
@@ -129,7 +139,8 @@ fn title(song: &Song) -> [u8; 48] {
     bytes
 }
 
-fn pack(stream: &DriverStream, rom: &mut Vec<u8>) -> Result<(), Error> {
+fn pack(stream: &DriverStream, rom: &mut Vec<u8>, host_reserve: usize) -> Result<(), Error> {
+    let available = stream.slot_capacity().saturating_sub(host_reserve);
     let mut bank_end = 2 * BANK;
     let mut previous = None;
     let mut loop_offset = None;
@@ -150,7 +161,7 @@ fn pack(stream: &DriverStream, rom: &mut Vec<u8>) -> Result<(), Error> {
                 return Err(Error::CartridgeCapacity { tick: index });
             }
             let bank = u8::try_from(next_bank).expect("linear cartridge bank");
-            append_control(rom, stream, start, index - 1, &[5, bank])?;
+            append_control(rom, stream, start, index - 1, &[5, bank], available)?;
             rom.resize(bank_end, 0);
             bank_end += BANK;
             if rom.len() + record.len() + tail > bank_end {
@@ -167,7 +178,7 @@ fn pack(stream: &DriverStream, rom: &mut Vec<u8>) -> Result<(), Error> {
             let bank = u8::try_from(offset / BANK).expect("linear cartridge bank");
             let window = u16::try_from(offset % BANK).expect("bank offset") | 0x8000;
             let [lo, hi] = window.to_le_bytes();
-            append_control(rom, stream, start, index, &[7, bank, lo, hi])?;
+            append_control(rom, stream, start, index, &[7, bank, lo, hi], available)?;
         }
         previous = Some(start);
     }
@@ -183,14 +194,15 @@ fn append_control(
     start: usize,
     index: usize,
     control: &[u8],
+    available: usize,
 ) -> Result<(), Error> {
     match &stream.ticks()[index] {
+        // Allow three ordinary slots for the plain control and the
+        // additional bank-latch work before the next field.
+        Tick::Plain(writes) if writes.len() + 3 > available => {
+            return Err(Error::BankControl { tick: index });
+        }
         Tick::Plain(writes) if !writes.is_empty() => {
-            // Allow three ordinary slots for the appended control and the
-            // additional bank-latch work before the next field.
-            if writes.len() + 3 > stream.slot_capacity() {
-                return Err(Error::BankControl { tick: index });
-            }
             let count = u16::try_from(writes.len() + 1).expect("plain slot capacity");
             data[start..start + 2].copy_from_slice(&count.to_le_bytes());
         }

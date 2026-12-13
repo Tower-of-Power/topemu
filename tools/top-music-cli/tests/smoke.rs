@@ -221,3 +221,54 @@ fn export_formats_and_cli_validation() {
     }
     assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 3);
 }
+
+#[test]
+fn export_homebrew_package() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("fixture.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/groove.topsong"),
+    )
+    .unwrap();
+    let package = scratch.0.join("package");
+    let export = |reserve| {
+        Command::new(env!("CARGO_BIN_EXE_top-music"))
+            .arg("export")
+            .arg(&input)
+            .arg("--package")
+            .arg(&package)
+            .args(["--region", "pal", "--host-reserve", reserve])
+            .output()
+            .unwrap()
+    };
+    assert!(!export("588").status.success());
+    assert!(!package.exists());
+    let output = export("4");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_dir(&package).unwrap().count(), 9);
+    assert!(
+        fs::read(package.join("song.bin"))
+            .unwrap()
+            .starts_with(b"TS\x01\x00")
+    );
+    assert!(
+        fs::read_to_string(package.join("README.md"))
+            .unwrap()
+            .contains("PAL with a host reserve of 4 slots")
+    );
+    assert!(
+        fs::read_to_string(package.join("topsound.h"))
+            .unwrap()
+            .contains("topsound_load_song")
+    );
+    assert!(
+        fs::read_to_string(package.join("LICENSE"))
+            .unwrap()
+            .contains("Permission to use")
+    );
+}

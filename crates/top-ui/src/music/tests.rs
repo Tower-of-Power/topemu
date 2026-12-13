@@ -556,3 +556,16 @@ fn invalid_linked_row_jumps_to_the_encountered_order() {
     assert_eq!(diagnostic.position.unwrap().order, 2);
     assert!(diagnostic.highlight_cell);
 }
+
+#[test]
+fn inspector_auditions_psg_on_a_compatible_channel() {
+    let mut music = Music::new(PathBuf::new());
+    music.project.song = fixture();
+    music.instrument = Some(Id(2));
+    music.note(Note::Pitch(48), true, Instant::now());
+    assert_eq!(
+        music.take_actions(),
+        vec![Action::Audition(Note::Pitch(48), 6, Id(2))]
+    );
+    assert_eq!(music.cursor.channel, 0);
+}

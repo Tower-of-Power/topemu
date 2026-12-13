@@ -221,3 +221,24 @@ fn device_gain_is_applied_after_canonical_pcm() {
     assert_ne!(canonical, expected);
     assert_eq!(device, expected);
 }
+
+#[test]
+fn hardware_preview_feeds_the_editor_ring_and_stops() {
+    let song = top_music::format::read_song(include_str!(
+        "../../../../top-music/tests/fixtures/dac.topsong"
+    ))
+    .unwrap();
+    let compiled =
+        top_music::compiler::compile(&song, 0, top_music::compiler::Options::default()).unwrap();
+    let end = compiled.driver.end_time();
+    let rom = top_music::rom::export(&song, 0, None).unwrap();
+    let preview = HardwarePreview::new(rom, true, end, None).unwrap();
+    let (mut worker, _output) = EditorAudio::spawn(MasterVolume::default()).unwrap();
+    worker.play_hardware(preview).unwrap();
+    let pcm = collect(&worker.ring, 5_000, 256);
+    assert!(pcm.iter().any(|frame| *frame != [0; 2]));
+    assert!(worker.take_error().is_none());
+    worker.stop().unwrap();
+    assert_eq!(worker.frames_delivered(), 0);
+    assert_eq!(worker.ring.observed_fill(), 0);
+}

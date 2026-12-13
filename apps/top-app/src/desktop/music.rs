@@ -7,7 +7,9 @@ use std::{
 };
 
 use top_music::{RenderProfile, Song, compiler};
-use top_runtime::editor_audio::{EditorGeneration, EventLog, first_sample, sample_tick};
+use top_runtime::editor_audio::{
+    EditorGeneration, EventLog, HardwarePreview, first_sample, sample_tick,
+};
 use top_ui::music::{Action, Music, Play, Position};
 
 use super::{Desktop, FileChoice, Window};
@@ -187,6 +189,12 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             return;
         };
         let delivered = audio.frames_delivered();
+        if let Some(error) = audio.take_error() {
+            self.music.playing = None;
+            self.music.scene.stopped_playback();
+            self.music.scene.status(error.to_string());
+            return;
+        }
         let drained = audio.drained();
         if drained {
             self.music.playing = None;
@@ -254,6 +262,14 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                     audio.set_loop(enabled)?;
                 }
             }
+            Action::HardwarePreview => {
+                if let Some(cut) = self.music.playing.take()
+                    && let Err(error) = self.play_music(cut.mode, cut.head, Some(cut.order))
+                {
+                    self.stop_music()?;
+                    return Err(error);
+                }
+            }
             Action::Changed => {
                 let playing = self.music.playing.take();
                 self.music.compile();
@@ -307,30 +323,41 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(schedule) = &self.music.compiled else {
             return Ok(());
         };
+        let hardware = self.music.scene.hardware_preview();
         let mut cut = schedule.cut(
-            mode,
+            if hardware { Play::Song } else { mode },
             Position {
                 order: resume_order.unwrap_or(at.order),
                 ..at
             },
         )?;
-        if resume_order.is_some() {
+        cut.mode = mode;
+        if !hardware && resume_order.is_some() {
             cut.start = schedule
                 .cut(Play::Cursor, at)
                 .map_or(cut.start, |cursor| cursor.start)
                 .min(first_sample(cut.end, schedule.pal).saturating_sub(1));
         }
-        let generation = EditorGeneration::from_ticks(
-            schedule.events.clone(),
-            schedule.pal,
-            cut.end,
-            cut.loop_tick,
-        )?
-        .with_restart(cut.restart)?;
         let looping = self.music.scene.looping();
-        let audio = self.enter_editor_audio()?;
-        audio.set_loop(looping)?;
-        audio.play(generation, cut.start)?;
+        if hardware {
+            let rom = top_music::rom::export(self.music.scene.song(), at.subsong, None)
+                .map_err(io::Error::other)?;
+            let generation = HardwarePreview::new(rom, schedule.pal, cut.end, cut.loop_tick)?;
+            let audio = self.enter_editor_audio()?;
+            audio.set_loop(looping)?;
+            audio.play_hardware(generation)?;
+        } else {
+            let generation = EditorGeneration::from_ticks(
+                schedule.events.clone(),
+                schedule.pal,
+                cut.end,
+                cut.loop_tick,
+            )?
+            .with_restart(cut.restart)?;
+            let audio = self.enter_editor_audio()?;
+            audio.set_loop(looping)?;
+            audio.play(generation, cut.start)?;
+        }
         self.music.playing = Some(cut);
         if resume_order.is_none() {
             self.music.scene.started_playback(at);

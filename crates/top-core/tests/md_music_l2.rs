@@ -416,3 +416,107 @@ fn stop_writes(dac: bool) -> Vec<MdWrite> {
     writes.extend([0, 1, 2, 4, 5, 6].map(data));
     writes
 }
+
+#[test]
+#[ignore = "assembles the exported example with m68k-elf GNU Binutils"]
+fn packaged_host_trace_and_pcm() {
+    use std::{fs, path::PathBuf, process::Command};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let path = std::env::temp_dir().join(format!("topsound-host-{}", std::process::id()));
+    fs::create_dir(&path).unwrap();
+    let scratch = Scratch(path);
+    let song = read_song(include_str!("../../top-music/tests/fixtures/dac.topsong")).unwrap();
+    let options = compiler::Options { host_reserve: 3 };
+    let compiled = compiler::compile(&song, 0, options).unwrap();
+    for (name, bytes) in rom::package::export(&song, 0, None, options).unwrap() {
+        fs::write(scratch.0.join(name), bytes).unwrap();
+    }
+    let sdk = std::env::var_os("TOP_X32_SDK").map_or_else(
+        || {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .join(".local/opt/top-x32-binutils-2.44")
+        },
+        PathBuf::from,
+    );
+    for (tool, args) in [
+        ("as", &["-m68000", "-o", "example.o", "example.s"][..]),
+        ("as", &["-m68000", "-o", "topsound.o", "topsound.s"][..]),
+        (
+            "ld",
+            &[
+                "-T",
+                "example.ld",
+                "--oformat=binary",
+                "-o",
+                "example.bin",
+                "example.o",
+                "topsound.o",
+            ][..],
+        ),
+    ] {
+        let output = Command::new(sdk.join("bin").join(format!("m68k-elf-{tool}")))
+            .current_dir(&scratch.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let board = Board {
+        pal: true,
+        tmss: true,
+        version: 1,
+        ..Board::EARLY_NTSC
+    };
+    let cart = fs::read(scratch.0.join("example.bin"))
+        .unwrap()
+        .into_boxed_slice();
+    let mut md = System::<Md>::power_on(board, cart, Box::new([]), NonZeroU64::MIN).unwrap();
+    let mut session = Inspect::trace(Trace::default(), TableKind::Exact);
+    let field = song.render_profile.field_mclk() * 3;
+    let end = compiled.driver.end_time();
+    let cut = Time::md(end + 2 * field);
+    assert_eq!(
+        md.run_until(&mut session, cut, &mut md.slot()),
+        RunOutcome::Reached(cut)
+    );
+    assert_eq!(
+        md.debug_storage_byte(top_core::MasterSlot::M68000, 0xff_0000),
+        Ok(1)
+    );
+    assert_eq!(
+        md.debug_storage_byte(top_core::MasterSlot::Z80, 0x1ff2),
+        Ok(1)
+    );
+    // The host initializes and mutes the PSG before releasing the Z80.
+    let epoch = session.obs.starts[0];
+    session
+        .obs
+        .strobes
+        .borrow_mut()
+        .retain(|&(at, write)| at >= epoch || !matches!(write, MdWrite::PsgWrite { .. }));
+    let ticks: Vec<_> = (0..compiled.driver.ticks().len()).collect();
+    let (captured, jitter) =
+        check_trace(&session.obs, &compiled.events, &ticks, field, true, false);
+    let render = |log: &EventLog| {
+        let mut frames = Vec::new();
+        SoundRig::new(log, true).render_until(end, |_, pcm| frames.push(pcm));
+        frames
+    };
+    assert_eq!(render(&captured), render(&compiled.events));
+    println!(
+        "package DAC PAL passes=1 strobes={} jitter={} MCLK PCM equal=true",
+        captured.as_slice().len() - 1,
+        jitter / 3
+    );
+}

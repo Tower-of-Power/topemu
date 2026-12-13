@@ -52,6 +52,7 @@ pub enum Action {
     Play(Play),
     Stop,
     Loop(bool),
+    HardwarePreview,
     Changed,
     Audition(Note, usize, Id),
     ReleaseAudition,
@@ -100,6 +101,7 @@ pub struct Music {
     field: Field,
     playhead: Option<Position>,
     looping: bool,
+    hardware_preview: bool,
     follow: bool,
     record: bool,
     octave: u8,
@@ -131,6 +133,7 @@ impl Music {
             field: Field::Note,
             playhead: None,
             looping: false,
+            hardware_preview: false,
             follow: true,
             record: false,
             octave: 4,
@@ -170,6 +173,11 @@ impl Music {
     #[must_use]
     pub const fn looping(&self) -> bool {
         self.looping
+    }
+
+    #[must_use]
+    pub const fn hardware_preview(&self) -> bool {
+        self.hardware_preview
     }
 
     pub fn set_playhead(&mut self, playhead: Option<Position>) {
@@ -529,20 +537,32 @@ impl Music {
             .or_else(|| song.instruments.keys().copied().find(usable))
     }
 
+    fn audition_channel(&self, id: Id) -> usize {
+        let patch = &self.song().instruments[&id];
+        let channel = self.cursor.channel;
+        if compatible(patch, channel) {
+            channel
+        } else {
+            (0..CHANNEL_NAMES.len())
+                .find(|&channel| compatible(patch, channel))
+                .expect("every instrument has a compatible channel")
+        }
+    }
+
     fn note(&mut self, note: Note, inspector: bool, now: Instant) {
         let instrument = if inspector {
             self.inspected_instrument()
         } else {
             self.selected_instrument()
         };
-        let instrument =
-            instrument.filter(|id| compatible(&self.song().instruments[id], self.cursor.channel));
         if note == Note::Off {
             self.actions.push(Action::ReleaseAudition);
         } else if let Some(id) = instrument {
             self.actions
-                .push(Action::Audition(note, self.cursor.channel, id));
+                .push(Action::Audition(note, self.audition_channel(id), id));
         }
+        let instrument =
+            instrument.filter(|id| compatible(&self.song().instruments[id], self.cursor.channel));
         if self.record
             && (inspector || self.field == Field::Note)
             && (note == Note::Off || instrument.is_some())
