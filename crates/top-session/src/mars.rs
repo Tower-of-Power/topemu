@@ -142,6 +142,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             next_index: 0,
             field_info: None,
             digests: None,
+            cheats: top_cheats::Patches::new(),
             port_movie: None,
         }
     }
@@ -387,6 +388,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         ctl: RunControl,
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
+        self.apply_cheats_at_cut();
         out.video = VideoOut::None;
         self.staging.native.info = None;
         self.capture.view = None;

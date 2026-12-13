@@ -662,6 +662,10 @@ impl MdCdMedia {
 }
 
 impl RuntimeSession for NativeSession<top_core::MdCd> {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> bool {
+        top_session::NativeSession::<top_core::MdCd>::set_cheats(self, patches)
+    }
+
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         Some(self)
     }

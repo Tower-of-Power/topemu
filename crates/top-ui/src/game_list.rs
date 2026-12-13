@@ -429,6 +429,16 @@ impl GameList {
         self.entries.get(&id)?.database(&self.database)
     }
 
+    /// Published metadata for a cartridge SHA-1, listed or not. The
+    /// running game looks its cheats up this way.
+    #[must_use]
+    pub fn database_by_sha1(&self, sha1: [u8; 20]) -> Option<&DatabaseGame> {
+        self.database
+            .values()
+            .rev()
+            .find_map(|system| system.get(&sha1))
+    }
+
     #[must_use]
     pub fn visible_games(&self) -> &[GameId] {
         &self.visible_games

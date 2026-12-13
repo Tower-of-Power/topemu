@@ -374,6 +374,9 @@ pub struct Cartridge {
     /// Mega Net UART registers and both byte queues.
     meganet: Option<MemBlock>,
     xband_game: Option<Box<Cartridge>>,
+    /// Session cheat patches consulted on ROM reads. Empty unless the
+    /// host enabled cheats; never serialized (see top-cheats).
+    cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
@@ -483,12 +486,31 @@ impl Cartridge {
             megasd_tracks: Box::new([]),
             meganet,
             xband_game: None,
+            cheats: top_cheats::Patches::new(),
         })
     }
 
     #[must_use]
     pub const fn board(&self) -> Board {
         self.config.board
+    }
+
+    /// Install the session's enabled cheat patches. Only the ROM part
+    /// is consulted here, on cartridge reads; the session applies the
+    /// RAM part itself. Passing an empty set restores the stock read
+    /// path. The patches also go to a nested XBAND game cartridge,
+    /// whose reads sit behind the same connector pins.
+    pub fn set_cheats(&mut self, patches: top_cheats::Patches) {
+        if let Some(game) = &mut self.xband_game {
+            game.set_cheats(patches.clone());
+        }
+        self.cheats = patches;
+    }
+
+    /// The installed cheat patches, empty when cheats are off.
+    #[must_use]
+    pub fn cheats(&self) -> &top_cheats::Patches {
+        &self.cheats
     }
 
     /// MD+ intent and diagnostic status for explicit `MegaSD` profiles.
@@ -1032,6 +1054,15 @@ impl Cartridge {
         let Some(beat) = Beat::new(req).filter(|_| !req.kind.is_write()) else {
             return Driven::OPEN;
         };
+        // A Game Genie substitutes the word at its address before the
+        // cartridge behind it is even selected. The empty set tests
+        // false here, so the stock path pays one branch only.
+        if !self.cheats.rom_is_empty()
+            && self.logical_address(beat.addr).is_some()
+            && let Some(word) = self.cheats.rom_word(beat.addr)
+        {
+            return Driven::from_word(beat, word, 0xffff);
+        }
         if let Some(driven) = self.read_xband(beat, req, effect) {
             return driven;
         }

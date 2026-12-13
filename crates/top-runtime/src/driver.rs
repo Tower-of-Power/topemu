@@ -514,6 +514,15 @@ impl Driver<'_> {
         self.session.edit_palette(edit).map_err(CommandError::Debug)
     }
 
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> Result<(), CommandError> {
+        self.set_rewinding(false);
+        if self.session.set_cheats(patches) {
+            Ok(())
+        } else {
+            Err(CommandError::Debug(DebugError::Unsupported))
+        }
+    }
+
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
         self.session
             .presenter_session()
@@ -582,6 +591,7 @@ impl Driver<'_> {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One dispatch arm per host command, in Command order.
     fn command(&mut self, command: Command) -> Result<Reply, CommandError> {
         match command {
             Command::CaptureEvents(id) => return self.capture_events(id),
@@ -590,6 +600,7 @@ impl Driver<'_> {
                     self.session.native_capture().map(|f| Box::new(f.into())),
                 ));
             }
+            Command::SetCheats(patches) => self.set_cheats(patches)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
             Command::Performance(open) => {

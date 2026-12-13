@@ -60,6 +60,15 @@ impl SessionSystem for System<Sms> {
     type Media = ();
     type Settings = SmsSettings;
 
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> bool {
+        self.set_cheats(patches);
+        true
+    }
+
+    fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
+        self.apply_cheat_ram(patches)
+    }
+
     fn cut(&self) -> Time {
         self.cut()
     }
@@ -346,6 +355,7 @@ impl SmsSession {
             next_index: 0,
             field_info: None,
             digests: None,
+            cheats: top_cheats::Patches::new(),
             port_movie: None,
         };
         for port in 0..2 {
@@ -611,6 +621,7 @@ impl CoreSession for SmsSession {
         ctl: RunControl,
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
+        self.apply_cheats_at_cut();
         self.run_sms_field(ctl, out, |system, target, staging, video, audio| {
             system.play(target, staging, video, audio)
         })

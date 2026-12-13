@@ -220,9 +220,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.launch_id += 1;
         let diagnostic_media =
             staged.diagnostic_media(attachment.as_ref().map(|cd| cd.media.as_ref()));
-        let diagnostic_sha1 = (self.config.settings.save_diagnostic_logs
-            && !diagnostic_media.is_disc_boot)
-            .then(|| staged.rom_sha1());
+        let rom_sha1 = (!diagnostic_media.is_disc_boot).then(|| staged.rom_sha1());
+        let diagnostic_sha1 = self
+            .config
+            .settings
+            .save_diagnostic_logs
+            .then(|| rom_sha1.clone())
+            .flatten();
         if let Err(error) = self.remember_mode1_source(&staged) {
             self.report(error);
         }
@@ -240,6 +244,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             diagnostic_run,
             diagnostic_media,
             diagnostic_sha1,
+            rom_sha1,
             no_disc: staged.no_disc().is_some()
                 || staged.ngcd_titles().is_some_and(<[String]>::is_empty)
                 || staged.mld().is_some_and(|media| media.titles.is_empty()),

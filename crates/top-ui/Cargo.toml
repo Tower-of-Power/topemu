@@ -9,6 +9,7 @@ rust-version = "1.95"
 [dependencies]
 top-probe = { path = "../top-probe" }
 png = "0.18"
+top-cheats = { path = "../top-cheats" }
 top-host-api = { path = "../top-host-api" }
 top-gfx = { path = "../top-gfx" }
 egui = { version = "=0.37.0", default-features = false }

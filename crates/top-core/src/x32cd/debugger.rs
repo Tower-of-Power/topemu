@@ -39,6 +39,23 @@ impl S32xCd {
 }
 
 impl System<S32xCd> {
+    /// Install the session's enabled cheat patches on the MD
+    /// cartridge ROM read path. Session state only.
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) {
+        self.machine.sys.md.set_cheats(patches);
+    }
+
+    /// Apply one field of cheat RAM writes to MD-side RAM at the
+    /// current cut. Returns true when a page changed.
+    pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
+        let pages = self.machine.sys.md.cheat_ram_pages(patches);
+        let mut changed = false;
+        for (id, page, bytes) in pages {
+            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+        }
+        changed
+    }
+
     /// Registers and instruction address at the current cut of either 68000.
     #[must_use]
     pub fn debug_68k(&self, sub: bool) -> (crate::M68kRegisters, Option<u32>, u32) {

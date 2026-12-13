@@ -131,6 +131,8 @@ struct Cheat {
     name: String,
     #[serde(rename = "type")]
     kind: String,
+    #[serde(default)]
+    codes: Vec<String>,
 }
 
 fn get_index<T: DeserializeOwned>(
@@ -179,6 +181,7 @@ pub(crate) fn library_records(cache: &Cache, system: &str) -> Records {
             .map(|code| GameCheat {
                 name: code.name,
                 kind: code.kind,
+                codes: code.codes,
             })
             .collect();
     }
@@ -260,7 +263,7 @@ mod tests {
             (
                 "index/cheats",
                 json!({
-                    &hash: [{"data":{"cheats":[{"name":"Unlimited lives","type":"ram","unused":true}]}}]
+                    &hash: [{"data":{"cheats":[{"name":"Unlimited lives","type":"ram","codes":["000000:00"],"unused":true}]}}]
                 }),
             ),
         ] {
@@ -281,6 +284,7 @@ mod tests {
         assert_eq!(compat.note.as_deref(), Some("Quiet audio"));
         assert!(game.hacks.iter().any(|hack| hack.name == "Arcade colors"));
         assert_eq!(game.cheats[0].kind, "ram");
+        assert_eq!(game.cheats[0].codes, ["000000:00"]);
         assert!(game.media[0].front.as_ref().unwrap().sha256.is_none());
         assert_eq!(
             game.media[0].title.as_ref().unwrap().sha256,

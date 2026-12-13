@@ -356,6 +356,7 @@ impl NativeSession<S32xCd> {
             next_index: 0,
             field_info: None,
             digests: None,
+            cheats: top_cheats::Patches::new(),
         }
     }
 
@@ -973,6 +974,7 @@ impl CoreSession for NativeSession<S32xCd> {
         ctl: RunControl,
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> HostOutcome {
+        self.apply_cheats_at_cut();
         out.video = VideoOut::None;
         self.field_info = None;
         if self.staging.debugger.is_some() {

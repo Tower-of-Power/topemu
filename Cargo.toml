@@ -8,6 +8,7 @@ members = [
     "crates/top-state",
     "crates/top-state-derive",
     "crates/top-bus",
+    "crates/top-cheats",
     "crates/top-cart",
     "crates/top-content",
     "crates/top-core",

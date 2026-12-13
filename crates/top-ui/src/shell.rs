@@ -2,6 +2,7 @@
 //! Desktop shell layout and intents. The host owns the session, slot files,
 //! device settings and the game image drawn beneath these meshes.
 
+pub mod cheats;
 pub mod performance;
 mod slots;
 mod status;
@@ -506,15 +507,17 @@ impl Shell {
         model: ShellModel<'_>,
         workspace: Option<(&mut crate::debugger::Debugger, &dyn top_host_api::Probe)>,
     ) -> ShellOutput {
-        self.show_with_panels(ui, model, workspace, None)
+        self.show_with_panels(ui, model, workspace, None, None)
     }
 
+    #[allow(clippy::too_many_lines)] // One pass lays out menus, status, panels and the game.
     pub fn show_with_panels(
         &mut self,
         ui: &mut Ui,
         model: ShellModel<'_>,
         workspace: Option<(&mut crate::debugger::Debugger, &dyn top_host_api::Probe)>,
         performance: Option<&mut dyn FnMut(&mut Ui)>,
+        cheats: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> ShellOutput {
         let game = model.game.map(|game| game.id);
         if self.game != game {
@@ -594,6 +597,11 @@ impl Shell {
             && let Some(draw) = performance
         {
             performance::dock(ui, draw);
+        }
+        if self.library.view.cheats
+            && let Some(draw) = cheats
+        {
+            cheats::dock(ui, draw);
         }
         if let Some((debugger, view)) = workspace {
             // The workspace answers Continue and Step itself, by this table.
@@ -1255,6 +1263,14 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             ui.separator();
             let toggle = design::menu_indent(ui, |ui| {
                 ui.checkbox(&mut self.library.view.toolbar, "Toolbar")
+            });
+            menu_role(ui, &toggle, Role::MenuItemCheckBox);
+            item_focus(ui, &toggle);
+            if toggle.clicked() {
+                ui.close();
+            }
+            let toggle = design::menu_indent(ui, |ui| {
+                ui.checkbox(&mut self.library.view.cheats, "Cheats")
             });
             menu_role(ui, &toggle, Role::MenuItemCheckBox);
             item_focus(ui, &toggle);

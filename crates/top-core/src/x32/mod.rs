@@ -999,6 +999,23 @@ pub struct BootFixture {
 }
 
 impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LINK, GRID, PEER>> {
+    /// Install the session's enabled cheat patches on the MD
+    /// cartridge ROM read path. Session state only.
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) {
+        self.machine.sys.m.board.set_cheats(patches);
+    }
+
+    /// Apply one field of cheat RAM writes to MD-side RAM at the
+    /// current cut. Returns true when a page changed.
+    pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
+        let pages = self.machine.sys.m.board.cheat_ram_pages(patches);
+        let mut changed = false;
+        for (id, page, bytes) in pages {
+            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+        }
+        changed
+    }
+
     /// Saved MD output contract; include in movie/netplay compatibility.
     #[must_use]
     pub const fn audio_projection(&self) -> top_audio::MdProjection {

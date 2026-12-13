@@ -60,6 +60,8 @@ use top_session::{GuardError, PauseHandle};
 #[derive(Debug)]
 pub enum Command {
     NativeCapture,
+    /// Replace the session's enabled cheat patches (session state).
+    SetCheats(top_cheats::Patches),
     Palette(top_session::PaletteEdit),
     CapturePalettePixels(bool),
     CaptureEvents(Option<u64>),
