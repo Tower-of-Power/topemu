@@ -7,4 +7,4 @@
 - **How it could be settled** — When entries are visible, inventory names only, then authorize one-at-a-time hash and behaviour comparisons of matched editions if still needed.
 - **Current implementation choice** — Infer no patch class from a filename. Treat already patched bytes as supplied media and use synthetic cases plus original-hash qualification for Protection On.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

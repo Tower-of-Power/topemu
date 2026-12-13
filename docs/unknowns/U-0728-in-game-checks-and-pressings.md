@@ -11,4 +11,4 @@
 
 **Fatal Fury 3 (Japan), TOP-SP1.** With the Japan strap at Native speed, the Redump track-1 SHA-1 `4172348c5033cd3b05f5d98b8568b55d030a2601` triggers position-index substitutions under Off and missing subcode Q diagnostics under On. Both runs reach active fighting and continue through field 6599. Both Title Demo runs proceed through field 5099 without a copy warning. The TOP-SP1 rule remains unverified for this pressing. Single-source (Tower of Power headless trace and field captures).
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.
