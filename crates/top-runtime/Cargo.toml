@@ -23,6 +23,7 @@ top-host-api = { path = "../top-host-api" }
 top-session = { path = "../top-session" }
 top-content = { path = "../top-content" }
 top-core = { path = "../top-core" }
+top-sound-rig = { path = "../top-sound-rig" }
 
 [dev-dependencies]
 top-mmi-synth = { path = "../top-mmi-synth" }

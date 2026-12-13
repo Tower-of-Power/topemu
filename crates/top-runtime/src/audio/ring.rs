@@ -83,6 +83,10 @@ impl Ring {
         usize::try_from(self.write.load(SeqCst) - self.head()).unwrap()
     }
 
+    pub(super) fn discard_pending(&self) {
+        self.read.store(self.write.load(SeqCst), SeqCst);
+    }
+
     pub(super) fn writer(&self) -> Writer<'_> {
         Writer {
             ring: self,

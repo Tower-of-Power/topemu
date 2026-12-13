@@ -3314,6 +3314,7 @@ dependencies = [
  "top-mmi-synth",
  "top-probe",
  "top-session",
+ "top-sound-rig",
  "top-test-pattern",
  "top-time",
  "ureq",

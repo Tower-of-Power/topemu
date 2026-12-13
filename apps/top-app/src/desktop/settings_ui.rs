@@ -97,6 +97,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(game) = &self.game {
             game.core.runtime.set_master_volume(volume);
         }
+        self.audio.set_master_volume(volume);
         self.defer_config_save();
         self.notify(
             format!(

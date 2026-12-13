@@ -12,13 +12,20 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use core::ops::Range;
+use core::{borrow::Borrow, ops::Range};
+pub use top_audio::RATE as SAMPLE_RATE;
 use top_audio::md::{
     FM_CONFIG, MdAudioFrontEnd, POWER_ON_PROJECTION, PSG_CONFIG, ticks_per_second,
 };
 use top_audio::{FmReconstruction, MdAudioMix, MdMixer, PsgFilter, StemHistory};
 use top_opn2::Opn2;
 use top_psg::Psg;
+
+/// Reference tick of a 48 kHz frame. Saturates at the end of the tick domain.
+#[must_use]
+pub fn sample_tick(index: u64, pal: bool) -> u64 {
+    top_audio::grid_tick(index, ticks_per_second(pal))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Opn2Part {
@@ -96,8 +103,8 @@ impl EventLog {
 }
 
 /// Power-on YM2612 and Sega VDP PSG, with the VA3 reference mix.
-pub struct SoundRig<'a> {
-    log: &'a EventLog,
+pub struct SoundRig<L> {
+    log: L,
     fm: Opn2,
     psg: Psg,
     mixer: MdMixer,
@@ -109,9 +116,9 @@ pub struct SoundRig<'a> {
     hz: u64,
 }
 
-impl<'a> SoundRig<'a> {
+impl<L: Borrow<EventLog>> SoundRig<L> {
     #[must_use]
-    pub fn new(log: &'a EventLog, pal: bool) -> Self {
+    pub fn new(log: L, pal: bool) -> Self {
         Self {
             log,
             fm: Opn2::new(FM_CONFIG),
@@ -139,7 +146,7 @@ impl<'a> SoundRig<'a> {
     ///
     /// Panics if `end` precedes the current cut.
     pub fn render_until(&mut self, end: u64, mut emit: impl FnMut(u64, [i16; 2])) {
-        let events = self.log.window(self.mixer.at()..end);
+        let events = self.log.borrow().window(self.mixer.at()..end);
         let mut audio = MdAudioFrontEnd {
             fm: &mut self.fm,
             psg: &mut self.psg,
