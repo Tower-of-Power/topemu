@@ -10,8 +10,9 @@
 Use integer MD reference ticks (one MCLK period is three ticks) in the
 selected NTSC or PAL clock domain. Song time zero is the song-start epoch.
 The render profile supplies reset state and phases, and the ROM's start
-marker maps the song epoch onto the running machine. The exact marker
-offset is pending M14-2 measurement. Compare times without floating point
+marker maps the song epoch onto the running machine. M14-2 uses the
+first Z80 $1FF0 store effect as zero (410–455 MCLK after INT across the measured ticks). Repeat every
+896,040 MCLK NTSC or 1,070,460 MCLK PAL. Compare times without floating point
 or wall-clock inputs. [ADR-0002](../../adr/0002-timebase-and-scheduling.md)
 
 | Event | Meaning |
@@ -37,11 +38,17 @@ a safe schedule. The compiler reserves DAC service and address re-selection
 before committing a row. See the [driver contract](topsound-driver.md) and
 [U-0921](../../unknowns/U-0921-topsound-z80-ym-spacing.md).
 
+M14-2 minimum scheduled gaps, **emulated profile; hardware unqualified**.
+The [fixture test](../../../crates/top-core/tests/md_sound.rs) measures
+device effects during playback. Keep each measured path intact. The
+individual minima do not establish electrical limits. Allow the full [rotating write interval](../md/ym2612.md#write-capture-and-busy)
+before changing selection.
+
 | Consecutive YM strobes | Supported separation in MCLK |
 |---|---|
-| Address → data | Pending M14-2 measurement |
-| Data → next address | Pending M14-2 measurement |
-| Repeated data on the selected register, including DAC | Pending M14-2 measurement |
+| Address → data | 405 for FM, 1,380 from $2A restore to next DAC byte |
+| Data → next address | 1,410 plain FM, 1,440 DAC → FM, 1,500 FM → $2A restore |
+| Repeated data on the selected register | 4,725 for DAC. Re-select each ordinary FM register |
 
 ## Tracker time and arrangement
 
