@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — high, disc loaders can overwrite an earlier page
-- Pins and contract — [RAM carts §§1–3](../specs/32xcd/ram-carts.md)
+- Pins and contract — [RAM carts §§1–3](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs)
 
 ## Question
 

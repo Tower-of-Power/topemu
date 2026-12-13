@@ -799,7 +799,7 @@ pub enum S32xCdFirmwareError {
 
 impl Folder {
     /// Resolve each role once, retaining explicit choices and catalog auto ranks.
-    /// A valid set does not establish that the disc will boot (32xcd/system.md §5).
+    /// A valid set does not establish that the disc will boot (crates/top-core/src/x32cd/mod.rs note 9).
     ///
     /// # Errors
     /// Identifies missing or invalid slots, incompatible boards and wrong regions.

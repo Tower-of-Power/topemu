@@ -394,7 +394,7 @@ impl XIsland {
         let (at, phase) = md.adapter_raster();
         video.sync(at, phase);
         let mut pair = pair::Sh2Pair::with_vectors(false, slot, true);
-        // 32xcd/system.md §3 (single-source): RES high at power, ADEN low.
+        // crates/top-core/src/x32cd/mod.rs notes 6-7 (single-source): RES high at power, ADEN low.
         let (map, overlay) = Self::install_firmware(&mut pair, firmware);
         if !play {
             // The cartridge cold loader leaves the CPUs held for a RES write.
