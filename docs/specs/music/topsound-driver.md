@@ -200,6 +200,8 @@ the VDP status at `$BF`, and stores a marker at `$C3E0` for each field.
 The first such store defines the song epoch. Startup selects 192-line mode
 with the display blanked and VBlank interrupts enabled. The power-on
 interval before the first field is part of the cartridge's board timing.
+The Game Gear configuration enables both sides of all four PSG voices with
+a startup write of $FF to port $06. Other boards skip that write.
 
 A field record is a count (0–254), then that many `port, value` byte
 pairs, then a little-endian next address and an eight-bit next page.
