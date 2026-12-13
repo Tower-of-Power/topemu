@@ -295,6 +295,9 @@ impl DebugSession {
         origin: MutationOrigin,
         kind: EntryKind,
     ) -> Result<bool, DebugError> {
+        if !writes.is_empty() && !reg_pokes.is_empty() {
+            return Err(DebugError::Unsupported);
+        }
         let mut changes: Vec<MutationChange> = Vec::new();
         if !writes.is_empty() {
             let memory = self.system.debug_write_memory(writes).map_err(map_error)?;

@@ -828,6 +828,9 @@ impl System<Md> {
                 .map_err(|e| match e {
                     top_m68000::DebugPokeError::Unavailable => DebugRegisterPokeError::Unavailable,
                     top_m68000::DebugPokeError::Refused => DebugRegisterPokeError::Refused,
+                    top_m68000::DebugPokeError::InvalidTarget => {
+                        DebugRegisterPokeError::InvalidTarget
+                    }
                 })?;
         }
         if !z80.is_empty() {

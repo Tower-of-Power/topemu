@@ -288,6 +288,8 @@ pub enum DebugPokeError {
     Unavailable,
     /// Direct poke to an internal prefetch register.
     Refused,
+    /// Out-of-range register index (`D(>=8)` or `A(>=7)`).
+    InvalidTarget,
 }
 
 #[derive(Clone, Copy)]
@@ -574,8 +576,10 @@ impl M68000 {
     /// prefetch-register pokes are refused at every position.
     ///
     /// # Errors
-    /// `Refused` for `IRD`/`IRC`/`AU`; `Unavailable` for a non-boundary
-    /// cut, `InReset`, or a PC poke outside `Boundary` x `Running`.
+    /// `Refused` for `IRD`/`IRC`/`AU`; `InvalidTarget` for out-of-range
+    /// register indices (`D(>=8)` or `A(>=7)`); `Unavailable` for a
+    /// non-boundary cut, `InReset`, or a PC poke outside `Boundary` x
+    /// `Running`.
     pub fn debug_validate_registers(&self, regs: &[DebugRegister]) -> Result<(), DebugPokeError> {
         if regs.iter().any(|r| {
             matches!(
@@ -584,6 +588,12 @@ impl M68000 {
             )
         }) {
             return Err(DebugPokeError::Refused);
+        }
+        if regs
+            .iter()
+            .any(|r| matches!(r, DebugRegister::D(8..) | DebugRegister::A(7..)))
+        {
+            return Err(DebugPokeError::InvalidTarget);
         }
         let has_pc = regs.contains(&DebugRegister::Pc);
         match (self.st.pos, self.st.run_state) {
@@ -1911,6 +1921,14 @@ mod tests {
                 "{internal:?}"
             );
         }
+        assert_eq!(
+            cpu.debug_validate_registers(&[DebugRegister::D(8)]),
+            Err(DebugPokeError::InvalidTarget)
+        );
+        assert_eq!(
+            cpu.debug_validate_registers(&[DebugRegister::A(7)]),
+            Err(DebugPokeError::InvalidTarget)
+        );
     }
 
     #[test]
