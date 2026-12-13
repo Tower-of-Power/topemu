@@ -16,7 +16,7 @@ must preserve bus residue on any bits the peripheral leaves undriven.
 
 ## What the references say
 
-[Cartridge spec B4](../specs/md/cartridge.md#nor-flash-save-and-other-serial-save-boards)
+[Cartridge spec B4](../../crates/top-cart/src/flash.rs)
 identifies the `$A130C0–$A130CF` window and its pairing with NOR flash
 (`single-source`). The spec leaves the peripheral protocol to a separate
 spec and gives no subdecode or lane behavior.

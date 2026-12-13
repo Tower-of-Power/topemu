@@ -40,7 +40,7 @@ Z80-spec interim for the one divergence that landed here (`crates/top-z80/src/li
 
 ## 2026-12-09 — selected baseline; remaining silicon questions
 
-The [bus contract](../specs/md/bus.md#banked-z80-requests-must-retain-their-claim--2026-12-09-amendment)
+The [bus contract](../../crates/top-core/src/md/board.rs)
 and PCM4 investigation now apply
 owner policy reference 599: reference-emulator behavior selects an implementable
 baseline. This entry does **not** block implementation.

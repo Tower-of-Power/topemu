@@ -1669,7 +1669,7 @@ fn snapshot_during_eeprom_programming_survives_reset_and_completes() {
     assert_eq!(restored.sys.export_save(), original.sys.export_save());
 }
 
-/// cartridge.md, ROM header, `$1F0–$1FF` (S1): letters and the later
+/// crates/top-cart/src/lib.rs, ROM header, `$1F0–$1FF` (S1): letters and the later
 /// hexadecimal bitfield, read for the library's Region column (reference 334).
 #[test]
 fn header_territories() {

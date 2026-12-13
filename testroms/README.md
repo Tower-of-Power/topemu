@@ -55,7 +55,7 @@ lower median is used. The decoder also exposes raw timings and whether the
 calibration row succeeded. The uncertainties include start/end quantization,
 port access latency, and any probe-specific polling delay. The hardware
 timing basis is the [VDP H32 counter spec](../docs/specs/md/vdp.md#horizontal-counter)
-(`hw-measured`) and the [bus spec](../docs/specs/md/bus.md) (TMSS startup and
+(`hw-measured`) and the [bus spec](../crates/top-core/src/md/board.rs) (TMSS startup and
 Z80 control, `official` at the canonical addresses).
 
 The record begins at logical SRAM offset 1 (CPU address `$200003`). The writer
@@ -85,7 +85,7 @@ from work RAM with identical nominal 8-clock instructions. Row 1 executes
 256 register-only shifts. Rows 2 and 3 execute the same 256 word reads, from
 a fixed cartridge address and a fixed work RAM address respectively. The
 Z80 is parked and DMA is disabled. The [68000 MOVE and shift timing spec](../crates/top-m68000/src/lib.rs)
-gives the nominal clocks (`official`). The [bus refresh spec](../docs/specs/md/bus.md#refresh-and-cartridge-memory-mode)
+gives the nominal clocks (`official`). The [bus refresh spec](../crates/top-core/src/md/board.rs)
 describes the candidate penalty profiles.
 
 - With no data-dependent waits, rows 2 and 3 should each be near row 1.

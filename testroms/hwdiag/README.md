@@ -167,7 +167,7 @@ commercial ROM or firmware. No console measurement was made in the original PR.
 
 | Behavior | Source / inherited confidence |
 |---|---|
-| JUE header, conditional TMSS, version/Start IO | Authored conventions from [gun](../gun/README.md), [io.md](../../docs/specs/md/io.md), [tmss.md](../../docs/specs/md/tmss-boot-rom.md) |
+| JUE header, conditional TMSS, version/Start IO | Authored conventions from [gun](../gun/README.md), [MD I/O spec](../../crates/top-io/src/lib.rs), [tmss.md](../../docs/specs/md/tmss-boot-rom.md) |
 | M5, H32/H40, enable, tables, window, IRQ and HV | [vdp.md](../../docs/specs/md/vdp.md): manual map `official`; cited HV/timings `hw-measured` with local caveats |
 | Enable/width transitions | [U-0292](../../docs/unknowns/U-0292-md-vdp-mid-line-display-transition.md), [HACK-0004](../../docs/hacks/HACK-0004-mid-line-display-transition.md): `unknown` |
 | Illegal aliases | [vdp.md, plane size](../../docs/specs/md/vdp.md#10--plane-size), [U-0105](../../docs/unknowns/U-0105-md-vdp-illegal-plane-size.md), prior discussion: `single-source`, TmEE 2017-04-28 |

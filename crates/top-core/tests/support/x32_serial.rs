@@ -4980,7 +4980,7 @@ mod palette_bank;
 
 #[test]
 fn palette_wait_precedes_the_banked_z80_byte() {
-    // bus.md, 32X palette waits. Single-source (ares) PEN blocking,
+    // crates/top-core/src/md/board.rs, 32X palette waits. Single-source (ares) PEN blocking,
     // single-source (BlastEm) byte budget on Tower's sound clock grid.
     let make = || {
         let (cart, firmware) = palette_bank::cartridge();

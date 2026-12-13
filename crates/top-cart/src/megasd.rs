@@ -9,7 +9,7 @@
 //! bytes, is not routed through Mode 1/MSU-MD, and cannot be combined
 //! with the older `md_plus` transport flag. This does not redefine the
 //! existing MegaSD mapper profiles (`MegaSdSsf2`, `MegaSdWritable`); see
-//! `docs/specs/md/board-profiles.md` and `docs/specs/md/cartridge.md` for
+//! `crates/top-cart/src/profiles.rs` and `crates/top-cart/src/lib.rs` for
 //! those contracts. Host pack import lives in
 //! `crates/top-content/src/disc/mdplus.rs`; host companion matching in
 //! `crates/top-runtime/src/megasd.rs`.

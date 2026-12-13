@@ -1070,7 +1070,7 @@ fn hold_waits_for_the_main_reservation_only() {
 }
 
 // Normal handoff, including the clock-grid gap after the committed main
-// beat, is inside the three extra T (bus.md amendment reference 600). An outward
+// beat, is inside the three extra T (crates/top-core/src/md/board.rs amendment reference 600). An outward
 // cartridge select may add its own wait after the bridge has opened.
 fn bank_timing<const N: usize>(
     board: &BoardState<N>,

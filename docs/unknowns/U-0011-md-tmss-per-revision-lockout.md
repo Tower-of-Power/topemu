@@ -26,7 +26,7 @@ Self-measuring ROM (E1.7): boot the same header variants (valid, missing, and ma
 ## Current implementation choice
 
 The early board (`tmss=false`, version 0) leaves canonical TMSS accesses
-unacknowledged, per [the bus spec](../specs/md/bus.md#complete-baseline-68000-decode).
+unacknowledged, per [the bus spec](../../crates/top-core/src/md/board.rs).
 On TMSS-enabled boards the implementation stores signature words and currently
 permits VDP decode only while both equal the valid signature. A later zero
 write therefore removes authorization. This describes the current model;
