@@ -48,8 +48,9 @@ is a scheduled $2B write. Zero slots terminates either stream.
 | 6 | none | Plain idle slot, or DAC sample without a companion write |
 
 The canonical plain empty tick is `01 00 06`. It waits for the next
-VBlank with no chip strobes. Ordinary records start at ROM $8000. The crossing fixture starts at
-$FEFF, so its header, 63 four-byte slots and three-byte switch slot fill
+VBlank with no chip strobes. Ordinary records start at ROM $8000. The
+crossing fixture starts at $FEFF, so its header, 63 four-byte slots and
+three-byte switch slot fill
 the rest of bank 1 exactly. The next sample is at ROM $10000. Plain lists
 must stay within a bank. This is a feasibility format for trusted streams.
 The [measured schedule](../../docs/specs/music/topsound-driver.md) defines

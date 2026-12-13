@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Typed records for firmware/md-sound/player.s. Times use the Exact-table
 //! schedule in docs/specs/music/topsound-driver.md.
+//!
+//! Each slot's effect offsets (Z80 T) are listed here and defined in [`timing`].
+//!
+//! | Mode | Length | DAC byte | YM address / data | DAC restore | PSG |
+//! |---|---:|---:|---:|---:|---:|
+//! | Plain | 121 | — | 60 / 87 | — | 79 |
+//! | DAC | 315 | 29 | 125 / 152 | 252 | 118 |
+//!
+//! See firmware/md-sound/player.s:24–72,103–111.
 use crate::RenderProfile;
 use top_sound_rig::{DuplicateEvent, EventLog, MdWrite, Opn2Part, TimedWrite};
 
-const REF_TICKS_PER_Z80_T: u64 = 45;
-pub const DAC_T: u64 = 315;
+pub mod timing;
+
+pub use timing::DAC_SLOT as DAC_T;
+use timing::{
+    DAC_DATA, DAC_FM, DAC_PSG, DAC_RESELECT, DAC_SLOT, FIRST_SLOT, FM_DATA, MCLK_PER_T, PLAIN_FM,
+    PLAIN_PSG, PLAIN_SLOT,
+};
+
+const REF_TICKS_PER_Z80_T: u64 = MCLK_PER_T * 3;
 pub const DAC_TAIL: usize = 16;
 pub const STOP: [u8; 2] = [0, 0];
 
@@ -83,6 +99,12 @@ impl DriverStream {
         &self.ticks
     }
 
+    /// Nominal slots per field for the selected schedule, before host reserve.
+    #[must_use]
+    pub const fn slot_capacity(&self) -> usize {
+        capacity(self.profile, self.dac)
+    }
+
     /// The DAC player selects $2A in setup with DAC output disabled.
     #[must_use]
     pub const fn uses_dac(&self) -> bool {
@@ -124,14 +146,19 @@ impl DriverStream {
             match record {
                 Tick::Plain(writes) => {
                     for (slot, &write) in writes.iter().enumerate() {
-                        project(60 + slot as u64 * 121, write, false, &mut emit);
+                        project(
+                            FIRST_SLOT + slot as u64 * PLAIN_SLOT,
+                            write,
+                            false,
+                            &mut emit,
+                        );
                     }
                 }
                 Tick::Dac(slots) => {
                     for (slot, record) in slots.iter().enumerate() {
-                        let t = 60 + slot as u64 * DAC_T;
+                        let t = FIRST_SLOT + slot as u64 * DAC_SLOT;
                         emit(
-                            t + 29,
+                            t + DAC_DATA,
                             MdWrite::Opn2Data {
                                 part: Opn2Part::A,
                                 value: record.pcm,
@@ -153,14 +180,17 @@ fn address(part: Opn2Part, reg: u8) -> MdWrite {
 fn project(t: u64, write: Write, dac: bool, emit: &mut impl FnMut(u64, MdWrite)) {
     match write {
         Write::Fm { part, reg, value } => {
-            let fm = t + if dac { 125 } else { 60 };
+            let fm = t + if dac { DAC_FM } else { PLAIN_FM };
             emit(fm, address(part, reg));
-            emit(fm + 27, MdWrite::Opn2Data { part, value });
+            emit(fm + FM_DATA, MdWrite::Opn2Data { part, value });
             if dac {
-                emit(t + 252, address(Opn2Part::A, 0x2a));
+                emit(t + DAC_RESELECT, address(Opn2Part::A, 0x2a));
             }
         }
-        Write::Psg(value) => emit(t + if dac { 118 } else { 79 }, MdWrite::PsgWrite { value }),
+        Write::Psg(value) => emit(
+            t + if dac { DAC_PSG } else { PLAIN_PSG },
+            MdWrite::PsgWrite { value },
+        ),
         Write::Idle => {}
     }
 }

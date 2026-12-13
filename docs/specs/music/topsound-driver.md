@@ -34,8 +34,9 @@ slot zero 60 T after the marker. It writes $1FF1 in 13 T after the final
 slot, then takes 8 T to retire EI and HALT. Charge 81 T beyond the slots
 from marker to idle. The table measures margin from there to the next INT
 assertion. Never budget the pulse itself as extra time. BUSREQ spanning
-the roughly 171–177 T pulse can lose the tick. The one-slot idle record retires HALT nominally 202 T after the marker.
-With the earliest marker this is more than 229 T after INT, past the
+the roughly 171–177 T pulse can lose the tick. The one-slot idle record
+retires HALT nominally 202 T after the marker. With the earliest marker this
+is more than 229 T after INT, past the
 maximum measured 177 T pulse. The tone cart tests an idle record
 followed by three tone ticks, then stop. See [Z80 §§12–15](../md/z80.md).
 
@@ -115,8 +116,8 @@ The maximum measured added Z80 time from marker to HALT
 is 735 / 465 MCLK for tone, 615 / 570 for dense FM and 420 / 420 for DAC
 (NTSC / PAL). DMA stalls a pending bridge transaction. BUSREQ can also
 stop private execution. The combined delay includes any further waits on
-the PSG bridge during 68k activity. Only this combination and these phases are supported here.
-Do not extrapolate to active display, arbitrary DMA sizes, interrupt
+the PSG bridge during 68k activity. Only this combination and these phases
+are supported here. Do not extrapolate to active display, arbitrary DMA sizes, interrupt
 masking, or arbitrary bus holds. [U-0920](../../unknowns/U-0920-topsound-dac-jitter.md)
 and [U-0921](../../unknowns/U-0921-topsound-z80-ym-spacing.md) remain open.
 
@@ -146,11 +147,12 @@ Use authored tone and DAC fixtures. Mark the song epoch and tick
 boundaries and capture YM and PSG strobes at their effect edges in
 headless `top-core`. Match their times relative to the song epoch in
 half-open tick intervals. Account explicitly for initialization and
-clock-maintenance writes. Fail if a strobe is missing, extra, out of order or outside its measured
-per-write jitter budget. Include the structural VBlank DAC gap in the
+clock-maintenance writes. Fail if a strobe is missing, extra, out of order
+or outside its measured per-write jitter budget. Include the structural VBlank DAC gap in the
 nominal schedule, and compute jitter against that schedule independently
 of the sample spacing. Replay the captured timed trace
 through SoundRig for a separate PCM differential with the same initial
 state and phase. The rig uses the Reference projection. The core file
 replay tests already cover RawSlots and CompleteFrames in
-[`old_files_retain_raw_or_complete_frame_gain_across_resaves`](../../../crates/top-core/tests/file_replay.rs). A real-hardware claim requires named-board evidence.
+[`old_files_retain_raw_or_complete_frame_gain_across_resaves`](../../../crates/top-core/tests/file_replay.rs).
+A real-hardware claim requires named-board evidence.

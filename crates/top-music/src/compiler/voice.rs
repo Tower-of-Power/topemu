@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Tracker voice state and MD register projection.
 //!
-//! Register map, operator order and pitch arithmetic follow docs/specs/md/ym2612.md
-//! (register map, pitch and CH3 sections) and crates/top-psg/src/lib.rs (tone/noise).
+//! | Device | Register or latch | Tracker use |
+//! |---|---|---|
+//! | YM part A | $22, $27, $28 | LFO, FM3 mode, key control |
+//! | YM part A | $2A, $2B | DAC data and enable (scheduled by the driver) |
+//! | YM parts A/B | $30–$9F | Operator patch and TL |
+//! | YM parts A/B | $A0–$AE | Pitch and FM3 split pitch |
+//! | YM parts A/B | $B0–$B6 | Feedback, algorithm, pan and modulation |
+//! | PSG | $80/$A0/$C0, $E0, $90/$B0/$D0/$F0 | Tone period, noise mode, attenuation |
+//!
+//! Register semantics follow docs/specs/md/ym2612.md and crates/top-psg/src/lib.rs.
+//! The player dispatches the YM register/data pair at player.s:31–53 and
+//! PSG bytes at player.s:61–72; see [`crate::driver`] for all slot offsets.
 use super::{Write, fm_a};
 use crate::{DacInstrument, Effect, Id, Instrument, Macro, MacroTarget, Note, Row, Song};
 use std::collections::BTreeMap;
@@ -188,8 +198,8 @@ impl Voice {
         }
     }
 
-    pub(super) fn stop(&mut self, channel: usize, writes: &mut Vec<Write>) {
-        if self.active && channel < 6 && !self.key_on {
+    pub(super) fn stop(&mut self, song: &Song, channel: usize, writes: &mut Vec<Write>) {
+        if self.active && channel < 6 && !self.key_on && self.sample(song).is_none() {
             writes.push(fm_a(0x28, key_channel(channel)));
         }
         self.active = false;
@@ -212,7 +222,7 @@ impl Voice {
                 self.selected = Some(id);
             }
             if row.note == Note::Off {
-                self.stop(channel, writes);
+                self.stop(song, channel, writes);
             }
             if let Note::Pitch(note) = row.note {
                 let pitch = i32::from(note) * SEMITONE;
@@ -227,13 +237,13 @@ impl Voice {
             }
         }
         if tick == 0 || self.key_on {
-            self.controls(channel, effects, tick == 0, writes);
+            self.controls(song, channel, effects, tick == 0, writes);
         }
         if tick != 0 && self.active && !self.key_on {
             self.modulate(channel, *effects);
         }
         if effects.last(0xEC) == Some(tick) {
-            self.stop(channel, writes);
+            self.stop(song, channel, writes);
             if matches!(self.instrument(song), Some(Instrument::Fm(_))) {
                 for offset in OP {
                     writes.push(fm_write(channel, 0x40 + offset, 127));
@@ -292,7 +302,7 @@ impl Voice {
         writes: &mut Vec<Write>,
     ) -> Result<(), &'static str> {
         let id = self.selected.ok_or("note has no selected instrument")?;
-        self.stop(channel, writes);
+        self.stop(song, channel, writes);
         if self.patch != Some(id) || self.volume.is_none() {
             self.volume = Some(match &song.instruments[&id] {
                 Instrument::Psg(psg) => psg.volume,
@@ -329,6 +339,7 @@ impl Voice {
 
     fn controls(
         &mut self,
+        song: &Song,
         channel: usize,
         effects: &Effects,
         row_start: bool,
@@ -348,9 +359,10 @@ impl Voice {
                 *tl = Some(value);
             }
         }
-        if self.key_on && channel < 6
-            || effects.last(0x11).is_some()
-            || effects.last(0x61).is_some()
+        if self.sample(song).is_none()
+            && (self.key_on && channel < 6
+                || effects.last(0x11).is_some()
+                || effects.last(0x61).is_some())
         {
             writes.push(fm_write(channel, 0xb0, self.feedback << 3 | self.algorithm));
         }
