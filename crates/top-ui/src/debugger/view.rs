@@ -3,7 +3,7 @@ use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, Probe,
-    Register, Rule, RuleId, RuleSelector, SourceId, StepUnit, Time,
+    Register, Rule, RuleId, RuleSelector, SourceId, SourceView, StepUnit, Time, WriterOrigin,
 };
 
 /// An owned request for the debugger's visible data. Capture it on the core
@@ -14,8 +14,10 @@ pub struct ViewRequest {
     pub(super) cpus: bool,
     pub(super) listing_at: Option<(SourceId, u32)>,
     pub(super) storage: Option<AddressSpace>,
+    pub(super) interleaved_source: bool,
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
+    pub(super) console: bool,
 }
 
 impl ViewRequest {
@@ -26,8 +28,10 @@ impl ViewRequest {
             cpus: false,
             listing_at: None,
             storage: None,
+            interleaved_source: false,
             vdp: Some(capture),
             windows: Vec::new(),
+            console: false,
         }
     }
     #[must_use]
@@ -37,12 +41,17 @@ impl ViewRequest {
     }
 
     #[must_use]
+    #[allow(clippy::too_many_lines)] // Capture the complete view at one command boundary.
     pub fn capture(self, probe: &dyn Probe) -> View {
         if let Some(capture) = self.vdp {
             capture.sample(probe);
         }
+        let console = self.console.then(|| probe.kdebug_console()).flatten();
         if !self.cpus && self.windows.is_empty() {
-            return View::default();
+            return View {
+                console,
+                ..View::default()
+            };
         }
         let cpus = probe.cpus().to_vec();
         let lengths: HashMap<_, _> = probe
@@ -56,8 +65,15 @@ impl ViewRequest {
             .collect();
         let mut memory = memory::Bytes::new();
         let mut addresses = HashMap::new();
+        let writer_tracking = probe.last_writer_tracking();
+        let mut writers = HashMap::new();
         for request in self.windows.into_iter().flatten() {
             let space = request.space;
+            if writer_tracking == Some(true)
+                && let Some(address) = request.selected
+            {
+                writers.insert((space, address), WriterView::capture(probe, space, address));
+            }
             if let Some((text, result)) = request.capture(probe, &mut memory) {
                 addresses
                     .entry(space)
@@ -70,15 +86,6 @@ impl ViewRequest {
             .filter(|_| self.cpus)
             .enumerate()
             .map(|(index, cpu)| {
-                let location = probe.location(cpu.source);
-                let listing_pc = match self.listing_at {
-                    Some((source, pc)) if source == cpu.source => Some(pc),
-                    _ => location.as_ref().ok().map(|location| location.pc),
-                };
-                let listing = listing_pc
-                    .ok_or(DebugError::Unavailable)
-                    .and_then(|pc| probe.listing(cpu.source, pc, LISTING_ROWS));
-                let registers = probe.registers(cpu.source);
                 let start = self
                     .memory
                     .get(index)
@@ -91,14 +98,7 @@ impl ViewRequest {
                         &mut memory,
                     );
                 }
-                CpuView {
-                    history: probe.call_history(cpu.source),
-                    listing_pc,
-                    ram_watch: probe.ram_write_watch(cpu.source),
-                    location,
-                    listing,
-                    registers,
-                }
+                CpuView::capture(probe, cpu.source, self.listing_at, self.interleaved_source)
             })
             .collect();
         let rules = if self.cpus { probe.rules() } else { Vec::new() };
@@ -115,9 +115,12 @@ impl ViewRequest {
             })
             .collect();
         View {
+            console,
             data,
             memory,
             addresses,
+            writer_tracking,
+            writers,
             lengths,
             ports,
             cpus,
@@ -143,18 +146,74 @@ impl ViewRequest {
     }
 }
 
+pub(super) struct WriterView {
+    pub result: Result<LastWriter, DebugError>,
+    pub label: Option<(String, u32)>,
+}
+
+impl WriterView {
+    fn capture(probe: &dyn Probe, space: AddressSpace, address: u64) -> Self {
+        let result = probe
+            .last_writer_storage(space, address)
+            .ok_or(DebugError::Unsupported)
+            .and_then(|(storage, offset)| probe.last_writer(storage, offset));
+        let label = match result {
+            Ok(LastWriter::Covered { write, .. }) => match write.origin {
+                WriterOrigin::Instruction { pc } => probe
+                    .listing(write.source, pc, 1)
+                    .ok()
+                    .and_then(|rows| rows.into_iter().next())
+                    .and_then(|row| row.label),
+                _ => None,
+            },
+            _ => None,
+        };
+        Self { result, label }
+    }
+}
+
 struct CpuView {
     history: Option<top_host_api::CallHistory>,
     listing_pc: Option<u32>,
+    source: Option<SourceView>,
     ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
     registers: Result<Vec<Register>, DebugError>,
 }
 
+impl CpuView {
+    fn capture(
+        probe: &dyn Probe,
+        master: SourceId,
+        listing_at: Option<(SourceId, u32)>,
+        interleaved: bool,
+    ) -> Self {
+        let location = probe.location(master);
+        let current_pc = location.as_ref().ok().map(|location| location.pc);
+        let listing_pc = match listing_at {
+            Some((source, pc)) if source == master => Some(pc),
+            _ => current_pc,
+        };
+        let listing = listing_pc
+            .ok_or(DebugError::Unavailable)
+            .and_then(|pc| probe.listing(master, pc, LISTING_ROWS));
+        Self {
+            history: probe.call_history(master),
+            listing_pc,
+            source: probe.source_view(master, current_pc, interleaved),
+            ram_watch: probe.ram_write_watch(master),
+            location,
+            listing,
+            registers: probe.registers(master),
+        }
+    }
+}
+
 /// Side-effect-free answers captured together at one runtime command boundary.
 #[derive(Default)]
 pub struct View {
+    pub(super) console: Option<top_host_api::ConsoleView>,
     cpus: Vec<DebugCpu>,
     /// The session's names for its sources and spaces. Without them a
     /// breakpoint row named its CPU "Unknown source" (reference 334).
@@ -165,6 +224,8 @@ pub struct View {
     data: Vec<CpuView>,
     memory: memory::Bytes,
     addresses: HashMap<AddressSpace, HashMap<String, Result<u64, DebugError>>>,
+    writer_tracking: Option<bool>,
+    writers: HashMap<(AddressSpace, u64), WriterView>,
     lengths: HashMap<AddressSpace, u64>,
     ports: HashMap<SourceId, AddressSpace>,
     rules: Vec<(RuleId, Rule)>,
@@ -211,6 +272,10 @@ impl View {
             .position(|cpu| cpu.source == source)
             .ok_or(DebugError::InvalidTarget)?;
         self.data.get(index).ok_or(DebugError::Unavailable)
+    }
+
+    pub(super) fn writer(&self, space: AddressSpace, address: u64) -> Option<&WriterView> {
+        self.writers.get(&(space, address))
     }
 
     pub(super) fn address_result(
@@ -267,6 +332,18 @@ impl Probe for View {
             Err(DebugError::Unavailable)
         }
     }
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        _interleaved: bool,
+    ) -> Option<SourceView> {
+        let cpu = self.cpu(master).ok()?;
+        if cpu.location.as_ref().ok().map(|location| location.pc) != pc {
+            return None;
+        }
+        cpu.source.clone()
+    }
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
         self.cpu(source)?.registers.clone()
     }
@@ -322,6 +399,13 @@ impl Probe for View {
     }
     fn pause(&mut self) -> Result<Time, DebugError> {
         Err(DebugError::Unsupported)
+    }
+    fn last_writer_tracking(&self) -> Option<bool> {
+        self.writer_tracking
+    }
+
+    fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {
+        self.console.clone()
     }
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
         Err(DebugError::Unsupported)

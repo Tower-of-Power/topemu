@@ -591,7 +591,7 @@ impl Driver<'_> {
         }
     }
 
-    #[allow(clippy::too_many_lines)] // One dispatch arm per host command, in Command order.
+    #[allow(clippy::too_many_lines)] // Dispatch commands at the runtime's admission boundary.
     fn command(&mut self, command: Command) -> Result<Reply, CommandError> {
         match command {
             Command::CaptureEvents(id) => return self.capture_events(id),
@@ -659,6 +659,18 @@ impl Driver<'_> {
                 self.run(true);
             }
             Command::SetIntegrityMode(enabled) => self.set_integrity(enabled)?,
+            Command::TrackLastWriter(enabled) => self
+                .probe()?
+                .set_last_writer_tracking(enabled)
+                .map_err(CommandError::Debug)?,
+            Command::SetKDebugConsole(enabled) => self
+                .probe()?
+                .set_kdebug_console(enabled)
+                .map_err(CommandError::Debug)?,
+            Command::ClearKDebugConsole => self
+                .probe()?
+                .clear_kdebug_console()
+                .map_err(CommandError::Debug)?,
             Command::BreakAtLabel(label) => {
                 return self
                     .probe()?

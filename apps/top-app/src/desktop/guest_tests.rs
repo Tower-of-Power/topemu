@@ -7,6 +7,7 @@ fn guest(kind: top_host_api::guest::GuestDiagnosticKind, address: u32) -> Event 
         address,
         at: 1,
         cause: None,
+        detail: top_host_api::guest::GuestDetail::None,
     })
 }
 

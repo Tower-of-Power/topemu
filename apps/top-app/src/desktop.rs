@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod audio;
 mod bram;
 mod cheats;
 #[cfg(all(test, unix))]
@@ -27,6 +28,7 @@ mod library_scan_tests;
 mod library_view;
 mod loading;
 mod mdplus;
+mod music;
 mod performance;
 mod playback;
 mod presentation;
@@ -202,13 +204,21 @@ impl shutdown::Shutdown for Desktop {
         // Flush any debounced edits and wait for older snapshots before writing
         // the final one.
         let config = self.config.save();
+        let recovery = self.flush_music_shutdown().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Could not write music recovery copy. {error}"),
+            )
+        });
+        self.close_music_scene();
+        self.audio.shutdown();
         let close = Desktop::close(self);
         self.library_data.finish_hashes();
         let recording = self
             .recording
             .take()
             .map_or(Ok(()), |r| r.finish().map(|_| ()));
-        config.and(close).and(recording)
+        shutdown::combine_results([config, recovery, close, recording])
     }
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
@@ -271,7 +281,10 @@ fn event_loop(
         app.shell
             .set_mouse_capture(app.md_mouse().then_some(batch.mouse_captured));
         if batch.quit {
-            break;
+            if app.music_can_close() {
+                break;
+            }
+            dirty = true;
         }
         if batch.sc_capture_exited {
             app.set_sc_capture(false);
@@ -509,7 +522,6 @@ struct Desktop<I = SdlInput> {
     load_trace: crate::load_trace::Trace,
     picker_trace: Option<crate::load_trace::Trace>,
     picker_span: Option<crate::load_trace::Span>,
-    audio_output: Option<top_platform_sdl::SdlAudioOutput>,
     import: Option<disc::Import>,
     mdplus_failure: Option<mdplus::Failure>,
     mdplus_prompt: Option<mdplus::Prompt>,
@@ -548,7 +560,8 @@ struct Desktop<I = SdlInput> {
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
     integer_scaling: bool,
-    audio: Result<AudioSubsystem, String>,
+    audio: audio::DesktopAudio,
+    music: music::DesktopMusic,
     audio_config: AudioConfig,
     rewind_controller: Option<Control>,
     input: I,
@@ -609,6 +622,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_viewers: top_ui::vdp::Viewers::default(),
             events: top_ui::events::Viewer::default(),
             settings_window: SettingsWindow::default(),
+            music: music::DesktopMusic::new(
+                folders
+                    .path(DataFolder::Root, &config.settings)
+                    .join("untitled.topsong.autosave"),
+            ),
             controls_layout: input::Layout::default(),
             input_profile: None,
             input_profile_port: 0,
@@ -634,7 +652,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
             picker_span: None,
-            audio_output: None,
             import: None,
             report_logs: diagnostics::ReportLogs::default(),
             disc_reports: HashMap::new(),
@@ -664,7 +681,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),
             integer_scaling: false,
-            audio,
+            audio: audio::DesktopAudio::new(audio),
             audio_config: AudioConfig::default(),
             rewind_controller,
             input,
@@ -748,6 +765,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_disc();
         changed |= self.poll_mdplus();
         changed |= self.poll_xband_file();
+        changed |= self.poll_music_file();
         changed |= self.poll_hacks();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
@@ -827,6 +845,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.report(error);
             }
         }
+        self.handle_music(window);
         let shell = if self.ui_owns_input() {
             self.shell.release_playback_keys();
             playback::Holds::default()
@@ -954,6 +973,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .step(command == ShellCommand::VolumeUp),
                 );
             }
+            ShellCommand::OpenMusic => self.open_music(),
+            ShellCommand::ReturnToGame => self.shell.background_game = false,
             ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,

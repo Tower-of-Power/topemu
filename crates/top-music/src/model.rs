@@ -46,7 +46,7 @@ impl RenderProfile {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Id(pub u8);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,6 +142,9 @@ pub struct FmInstrument {
     pub macros: BTreeMap<MacroTarget, Macro>,
 }
 
+/// Carrier mask in musical operator order for each of the eight FM algorithms.
+pub const FM_CARRIERS: [u8; 8] = [8, 8, 8, 8, 10, 14, 14, 15];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Operator {
@@ -187,7 +190,7 @@ pub enum MacroTarget {
 }
 
 impl MacroTarget {
-    pub(crate) const TL: [Self; 4] = [Self::Tl1, Self::Tl2, Self::Tl3, Self::Tl4];
+    pub const TL: [Self; 4] = [Self::Tl1, Self::Tl2, Self::Tl3, Self::Tl4];
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -212,7 +215,8 @@ pub struct SampleLoop {
     pub end: u32,
 }
 
-pub(crate) fn compatible(instrument: &Instrument, channel: usize) -> bool {
+#[must_use]
+pub fn compatible(instrument: &Instrument, channel: usize) -> bool {
     match instrument {
         Instrument::Fm(_) => channel < 6,
         Instrument::Psg(_) => channel >= 6,

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Guest diagnostics: known software mistakes that real hardware rejects.
+//! Guest diagnostics: potential hardware compatibility problems in a program.
 //!
 //! A diagnostic describes the guest program, not the emulator. It is derived
 //! from bus activity the machine performs anyway, so collecting it never
 //! changes emulation state or timing, and it is never part of a saved state.
 
-/// One known homebrew mistake. Each kind is reported at most once per machine.
+/// One diagnostic rule. Each kind is reported at most once per machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum GuestDiagnosticKind {
@@ -26,9 +26,38 @@ pub enum GuestDiagnosticKind {
     /// into the $880200 slot table, which RV=1 unmaps; Sega requires masking
     /// interrupts until RV returns to 0 (R4 pp. 15–16, 75, TB #9).
     X32InterruptWhileRv = 3,
+    /// A 68000-to-VDP DMA starts at this source address and fetches past
+    /// the last word of its 128 KiB page. Only the low 16 source-word bits
+    /// advance, so the next word comes from the same page's start, even for
+    /// CRAM (MD VDP spec, DMA and other hazards, `hw-measured`).
+    MdDmaSourceWrap = 4,
+    /// A 68000 data cycle to Z80 RAM or YM2612 is denied. The board requires
+    /// both a bus grant and released RESET (MD bus and Z80 specs, arbitration,
+    /// `official` protocol, `consensus` RESET baseline, U-0097).
+    MdSoundBusDenied = 5,
+    /// An export TMSS board blocks a cartridge's VDP access at cold boot.
+    /// The signature sequence is `official`; regional gating is
+    /// `single-source` die-derived (MD bus and TMSS boot ROM specs).
+    MdTmssVdpLocked = 6,
+    /// The VDP rejects a VRAM copy command with CD5 set and CD4 clear
+    /// (MD VDP spec, Copy, `official` command, `hw-measured` CD4 requirement,
+    /// U-0300 for the lock-up question).
+    MdVramCopyWithoutCd4 = 7,
 }
 
 impl GuestDiagnosticKind {
+    /// Whether this rule applies to the stand-alone Mega Drive.
+    #[must_use]
+    pub const fn is_md(self) -> bool {
+        matches!(
+            self,
+            Self::MdDmaSourceWrap
+                | Self::MdSoundBusDenied
+                | Self::MdTmssVdpLocked
+                | Self::MdVramCopyWithoutCd4
+        )
+    }
+
     /// Stable identifier for logs and settings.
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -37,6 +66,10 @@ impl GuestDiagnosticKind {
             Self::X32LowRomWithoutRv => "x32-low-rom-without-rv",
             Self::X32DmaSourceUnmapped => "x32-dma-source-unmapped",
             Self::X32InterruptWhileRv => "x32-interrupt-while-rv",
+            Self::MdDmaSourceWrap => "md-dma-source-wrap",
+            Self::MdSoundBusDenied => "md-sound-bus-denied",
+            Self::MdTmssVdpLocked => "md-tmss-vdp-locked",
+            Self::MdVramCopyWithoutCd4 => "md-vram-copy-without-cd4",
         }
     }
 
@@ -49,6 +82,7 @@ impl GuestDiagnosticKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuestCpu {
     M68000,
+    Z80,
     /// The MD VDP's 68000-bus DMA.
     VdpDma,
 }
@@ -58,6 +92,7 @@ impl GuestCpu {
     pub const fn name(self) -> &'static str {
         match self {
             Self::M68000 => "68000",
+            Self::Z80 => "Z80",
             Self::VdpDma => "VDP DMA",
         }
     }
@@ -90,12 +125,22 @@ pub struct GuestDiagnostic {
     pub kind: GuestDiagnosticKind,
     pub cpu: GuestCpu,
     pub access: GuestAccess,
-    /// Address of the offending access. For an instruction fetch, the
-    /// program address that was read.
+    /// Address of the offending access. A DMA source-wrap diagnostic names
+    /// the programmed start address.
     pub address: u32,
     /// Machine tick of the offending access.
     pub at: u64,
     pub cause: Option<GuestCause>,
+    pub detail: GuestDetail,
+}
+
+/// Additional facts captured at the offending bus cycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuestDetail {
+    #[default]
+    None,
+    /// This sound access was denied while Z80 RESET was asserted.
+    SoundResetAsserted,
 }
 
 /// A passive, once-per-kind collector. It holds no emulation state.

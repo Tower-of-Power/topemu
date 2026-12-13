@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Spec — topsound MD Z80 driver contract
 
-- Status: M14-2 feasibility, **emulated profile; hardware unqualified**.
-  M14-10 qualifies the standalone ROM; M14-11 qualifies the homebrew host contract.
+- Status: M14-2 schedule and M14-10 standalone ROM, **emulated profile,
+  hardware unqualified**. M14-11 qualifies the homebrew host contract.
 - Authority: [ADR-0018 D8](../../adr/0018-music-editor.md#d8--measure-the-driver-schedule-first)
 
 ## Scheduled player
@@ -14,7 +14,8 @@ using `TableKind::Exact`. The timing constants and capacities qualify
 that table kind.
 Both the build script and test check the
 [cart digests](../../../firmware/md-sound/sha256).
-There is no production build dependency yet.
+The standalone export embeds a separate set of
+[SHA-pinned fragments](../../../firmware/md-sound/runtime.sha256).
 
 The test runs four song ticks and a fifth stop marker per image with
 `Inspect` Exact. NTSC uses the early board. PAL uses the same base with
@@ -120,7 +121,8 @@ is 735 / 465 MCLK for tone, 615 / 570 for dense FM and 420 / 420 for DAC
 stop private execution. The combined delay includes any further waits on
 the PSG bridge during 68k activity. Only this combination and these phases
 are supported here. Do not extrapolate to active display, arbitrary DMA
-sizes, interrupt masking, or arbitrary bus holds. [U-0920](../../unknowns/U-0920-topsound-dac-jitter.md)
+sizes, interrupt masking, or arbitrary bus holds.
+[U-0920](../../unknowns/U-0920-topsound-dac-jitter.md)
 and [U-0921](../../unknowns/U-0921-topsound-z80-ym-spacing.md) remain open.
 
 ## MD homebrew package
@@ -131,6 +133,48 @@ installs the driver and song data, supplies VBlank service and stays
 within documented 68k DMA and BUSREQ occupancy limits. The table above gives
 the measured limits. M14-11 specifies the package ABI and verifies a
 host that stays within them.
+
+## Standalone MD cartridge
+
+| ROM offset | Content |
+|---|---|
+| `$0000–$01FF` | 68000 vectors and standard cartridge header |
+| `$0200` | 0BSD startup, title screen and font |
+| `$1FFE` | Big-endian Z80 player size |
+| `$2000` | 0BSD Z80 player, plain or DAC variant |
+| `$4000` | 0BSD notice |
+| `$8000` onward | Little-endian tick counts and byte-coded slots from the compiler, with PCM bytes inline in DAC mode |
+
+Both title fields and the title screen use the first 48 characters of
+`ext.metadata.title`, uppercased, padded with spaces and mapped to
+`A–Z`, `0–9`, space, dash or `?`. The default title is `TOPSOUND`.
+The header advertises `JU` for NTSC or `E` for PAL, includes the last ROM
+byte address and sums big-endian words from `$0200` through the final
+even-length pad. A region override recompiles the song in that profile.
+
+The 68000 unlocks TMSS when the hardware version nibble is nonzero,
+initializes the H32 title screen before releasing the Z80, then stops
+with interrupts masked. Playback runs with display enabled and no 68000
+DMA, BUSREQ or other host traffic. In the export player, the IM 1 handler
+pops the return PC before the marker, moving the marker 10 T later than
+the feasibility handler. The first slot still begins 60 T after the
+marker. After `$1FF1`, adjust the path to HALT by up to 49 T plain or
+48 T DAC so the total path from interrupt acceptance to HALT is a
+multiple of four T. Both field lengths are multiples of a four-T HALT
+cycle. This keeps the marker phase fixed across changes in record length.
+
+Use linear ROM up to 4 MiB. Plain records and the terminator must fit in
+bank 1. In DAC mode a tick record remains contiguous within a bank. When
+the next record and stop count would exceed that window, replace the
+prior tick's final DAC-only companion with tag 5 and the next bank byte.
+The switch may occur before `$FFFF`. The player skips the unused bytes
+and starts the next record at `$8000` in the new window. This uses a
+reserved service slot and preserves its sample byte and effect time.
+
+Export plays the compiler's prefix and one pass of any loop body. The
+zero count emits a final tick marker and starts a short stop sequence
+that mutes the PSG, disables DAC if used and keys off all six FM
+channels. The Z80 then halts.
 
 ## Boot and delivery matrix
 
@@ -145,16 +189,34 @@ host that stays within them.
 
 ## L2 acceptance
 
-Use authored tone and DAC fixtures. Mark the song epoch and tick
-boundaries and capture YM and PSG strobes at their effect edges in
-headless `top-core`. Match their times relative to the song epoch in
-half-open tick intervals. Account explicitly for initialization and
-clock-maintenance writes. Fail if a strobe is missing, extra, out of order
-or outside its measured per-write jitter budget. Include the structural
-VBlank DAC gap in the nominal schedule. Compute jitter against that
-schedule independently of the sample spacing. Replay the captured timed
-trace through SoundRig for a separate PCM differential with the same initial
-state and phase. The rig uses the Reference projection. The core file
-replay tests already cover RawSlots and CompleteFrames in
+[`md_music_l2`](../../../crates/top-core/tests/md_music_l2.rs) builds a ROM
+for the authored groove, DAC and dense FM plus DAC songs in each region.
+It boots an early NTSC board and a PAL version-1 board with TMSS locked
+and the cartridge mapped. The dense song reaches the NTSC companion
+limit and crosses a ROM bank in both regions.
+
+Capture YM and PSG device effects in `top-core` with `TableKind::Exact`.
+The first `$1FF0` effect is the song epoch and observed markers delimit
+half-open ticks. Compare every tick with the compiler's EventLog in
+order. The expected time is the song epoch plus the nominal EventLog time
+with the full field length, including the structural VBlank DAC gap.
+Enforce the idle feasibility limits of 45 MCLK per plain strobe and 30
+MCLK per DAC strobe, including marker drift. The sole pre-epoch strobe is
+the DAC setup latch selection when applicable. All the per-slot `$2A`
+restores are already in the EventLog. Clock maintenance adds no port
+writes. Verify the exact stop sequence after the final marker.
+
+For the PCM comparison, replay the captured song strobes at `effect
+edge − song epoch` in reference ticks, with the verified DAC setup
+selection placed at time zero as in the compiler. Replay through a fresh
+SoundRig in the song's region with the Reference projection, the same
+power-on YM/PSG state, front-end history and sample frame zero as the
+editor. Preserve all measured intra-song timing. Compare every 48 kHz
+stereo frame up to the exclusive nominal end of the editor's one-pass
+render. This tests the captured song from the canonical editor phase.
+Direct capture of the console's boot-to-song PCM uses the running
+console's chip and sample-grid phases. RawSlots and CompleteFrames are
+covered by
 [`old_files_retain_raw_or_complete_frame_gain_across_resaves`](../../../crates/top-core/tests/file_replay.rs).
-A real-hardware claim requires named-board evidence.
+See [U-0924](../../unknowns/U-0924-topsound-standalone-active-display.md)
+for hardware qualification.

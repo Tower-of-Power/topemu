@@ -6,6 +6,7 @@ pub(crate) use top_audio::md::ticks_per_second;
 pub(super) use top_audio::md::{FM_CONFIG, PSG_CONFIG};
 use top_audio::md::{MdAudioFrontEnd, MdAudioHooks, MdAudioStage, POWER_ON_PROJECTION};
 use top_audio::{FmReconstruction, MdAudioMix, MdMixer, MdProjection, PsgFilter, StemHistory};
+use top_bus::guest::{GuestAccess, GuestCpu, GuestDiagnosticKind as GuestKind};
 use top_bus::observe::{self as obs, Detail, ObservationFact};
 use top_bus::{
     Access, AsyncIn, Bus, CycleKind, CycleReq, CycleStatus, Device, EdgeRule, Filter, Limit,
@@ -23,7 +24,7 @@ use top_vdp::{Control, DotSink, HackId, PortRead, Ports, RenderError, VideoDot, 
 
 use super::{
     Board, MAIN, MAIN_CLOCK, MdExt, RESETS, Receiver, Resource, SOUND, SOUND_CLOCK, TIMEBASE,
-    board::HostInput,
+    board::{BoardState, HostInput},
     clock,
     decode::{Route, Target, bus_word, byte_value},
     machine::VideoHackFirings,
@@ -1612,6 +1613,8 @@ impl Chips {
             )
         });
         let word = bus_word(req);
+        let watch_bus_start =
+            self.guest.wants_md(GuestKind::MdDmaSourceWrap) && !self.vdp.bus_request();
         let result = self.vdp.write_control(word);
         if matches!(result, Control::Register)
             && matches!((word >> 8) & 31, 1 | 12)
@@ -1651,8 +1654,26 @@ impl Chips {
             );
         }
         match result {
+            Control::Command { .. } if watch_bus_start && self.vdp.bus_request() => {
+                self.guest
+                    .dma_source(self.vdp.source_address(), self.vdp.dma_length(), at);
+            }
             Control::DmaSourceHazard => self.timing.hazard = Some(at),
             Control::CopyWithoutCd4 => {
+                if self.guest.wants_md(GuestKind::MdVramCopyWithoutCd4) {
+                    let cpu = if req.master == MAIN {
+                        GuestCpu::M68000
+                    } else {
+                        GuestCpu::Z80
+                    };
+                    self.guest.found(
+                        GuestKind::MdVramCopyWithoutCd4,
+                        cpu,
+                        GuestAccess::Write,
+                        req.addr & 0xff_ffff,
+                        at,
+                    );
+                }
                 self.timing.copy_cd4_clear = Some(at);
                 if self.strict {
                     self.error = Some((at, RenderError::DmaCopyCd4Clear));
@@ -1665,6 +1686,12 @@ impl Chips {
 
 impl Devices<3> for Chips {
     const PLAY_CENSUS: bool = true;
+    fn observe_sound_denial(&mut self, req: &CycleReq, reset: bool, at: u64) {
+        self.guest.sound_denied(req, reset, at);
+    }
+    fn observe_open_main(&mut self, board: &BoardState<3>, pc: u32, at: u64) {
+        self.guest.tmss_open(board, pc, at);
+    }
     fn play_dma_request(&self) -> bool {
         self.vdp.bus_request()
     }

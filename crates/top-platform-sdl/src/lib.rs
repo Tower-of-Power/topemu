@@ -17,7 +17,7 @@ mod ime;
 #[cfg(target_os = "linux")]
 pub use accessibility::AtSpi;
 pub use accessibility::{AccessibilityAdapter, NoAccessibility};
-pub use audio::{SdlAudio, SdlAudioDevice, SdlAudioOutput};
+pub use audio::{SdlAudio, SdlAudioDevice, SdlAudioOutput, SdlEditorAudio};
 pub use controls::SdlInput;
 pub use events::{
     PumpEvents, RenderEvent, SdlPlatform, clipboard, key_label, pad_navigation, set_clipboard,
@@ -246,6 +246,40 @@ pub fn choose_firmware(
     finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
 ) -> io::Result<()> {
     choose_file(window, &[], finished)
+}
+
+/// Choose a tracker project with the native file picker.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_song(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "TopEmu song",
+            pattern: "topsong",
+        }],
+        finished,
+    )
+}
+
+/// Choose a PCM WAV for the tracker DAC.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_wav(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "PCM WAV",
+            pattern: "wav",
+        }],
+        finished,
+    )
 }
 
 fn choose_file(

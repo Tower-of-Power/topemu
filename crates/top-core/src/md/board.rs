@@ -714,12 +714,25 @@ impl<const N: usize> BoardState<N> {
     pub(super) fn diagnostic_tmss(&self) -> crate::DiagnosticEvent {
         crate::DiagnosticEvent::Tmss {
             boot_rom: self.internal_boot(),
-            unlocked: !self.config.tmss || self.state.signature == [0x5345, 0x4741],
+            unlocked: self.vdp_unlocked(),
         }
     }
 
     pub fn internal_boot(&self) -> bool {
         self.state.boot_internal && !self.firmware.is_empty()
+    }
+
+    fn vdp_unlocked(&self) -> bool {
+        !self.config.tmss || self.state.signature == [0x5345, 0x4741]
+    }
+
+    pub(super) fn cold_export_vdp_locked(&self) -> bool {
+        // The native board starts with no captured main RESET assertions.
+        // A front-panel pulse advances this receiver, including after reload.
+        self.state.reset[0].edge_id == 0
+            && self.config.overseas
+            && !self.vdp_unlocked()
+            && !self.internal_boot()
     }
 
     pub fn route(&self, req: &CycleReq) -> Route {
@@ -753,7 +766,7 @@ impl<const N: usize> BoardState<N> {
             internal_boot: self.internal_boot(),
             // SPEC-QUESTION: 6. Use the baseline missing-/DTACK profile
             // pending per-ASIC signature qualification and re-lock traces.
-            unlocked: !self.config.tmss || self.state.signature == [0x5345, 0x4741],
+            unlocked: self.vdp_unlocked(),
         }
         .route(req)
     }
@@ -985,12 +998,18 @@ impl<const N: usize> BoardState<N> {
                 match storage {
                     Object::Sound => {
                         storage_change(StorageChange::Sound(&mut self.sound), req, route.address);
+                        if X::OBSERVED && <X::Obs as top_bus::Observer>::MD_RAM_WRITES {
+                            observe_ram_write(exec, req, route.address, at, top_bus::MdRam::Sound);
+                        }
                         audit(exec, Storage::SoundRam, req, Class::Change, at, 3, result);
                     }
                     Object::Work
                         if req.kind != CycleKind::RmwWrite || self.config.tas_work_ram_write =>
                     {
                         storage_change(StorageChange::Work(&mut self.work), req, route.address);
+                        if X::OBSERVED && <X::Obs as top_bus::Observer>::MD_RAM_WRITES {
+                            observe_ram_write(exec, req, route.address, at, top_bus::MdRam::Work);
+                        }
                         audit(
                             exec,
                             Storage::WorkRam,
@@ -1110,6 +1129,39 @@ impl<const N: usize> BoardState<N> {
             }
             _ => {}
         }
+    }
+}
+
+fn observe_ram_write<X: Exec>(
+    exec: &mut Execution<'_, X>,
+    req: &CycleReq,
+    address: u32,
+    at: u64,
+    storage: top_bus::MdRam,
+) {
+    use top_bus::{MdRam, MdRamWrite, Observer};
+    let (offset, lanes, value) = match storage {
+        MdRam::Work => (
+            address & 0xffff,
+            u8::from(upper(req, address)) << 1 | u8::from(lower(req, address)),
+            if req.size == Size::Byte {
+                u16::from(byte_value(req))
+            } else {
+                bus_word(req)
+            },
+        ),
+        MdRam::Sound => (address & 0x1fff, 1, u16::from(byte_value(req))),
+    };
+    if let Some(observer) = exec.exec.observer() {
+        observer.md_ram_write(MdRamWrite {
+            master: req.master,
+            storage,
+            address: req.addr,
+            offset: u16::try_from(offset).expect("physical RAM offset"),
+            lanes,
+            value,
+            at: Time::md(at),
+        });
     }
 }
 

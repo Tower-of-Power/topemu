@@ -55,7 +55,7 @@ fn loops_preserve_feed_history_and_fade_is_applied_to_the_tail() {
         tail_samples: 61,
         ..Options::default()
     };
-    let compiler::Compiled { events, driver } =
+    let compiler::Compiled { events, driver, .. } =
         compiler::compile(&song, 0, compiler::Options::default()).unwrap();
     let end = driver.end_time();
     let loop_start = driver.loop_tick().unwrap() as u64 * song.render_profile.field_mclk() * 3;

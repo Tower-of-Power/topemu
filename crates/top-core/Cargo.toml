@@ -47,6 +47,7 @@ top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
 
 [dev-dependencies]
+top-music = { path = "../top-music" }
 top-mmi-synth = { path = "../top-mmi-synth" }
 top-sound-rig = { path = "../top-sound-rig" }
 sha1 = { version = "0.10", default-features = false }

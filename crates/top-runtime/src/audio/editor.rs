@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Music editor transport at the canonical 48 kHz stereo boundary.
+//!
+//! The worker is the sole producer and owns all chip state. Commands are
+//! accepted between bounded render steps, including during reset-and-replay.
+//! Device code must clear any PCM it has staged when the transport flushes.
+
+use std::{
+    io,
+    num::NonZeroU32,
+    sync::{
+        Arc,
+        atomic::Ordering::Relaxed,
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use top_sound_rig::SoundRig;
+pub use top_sound_rig::{EventLog, SAMPLE_RATE};
+pub use top_sound_rig::{sample_tick, ticks_per_second};
+
+use super::{
+    AudioFamily, AudioOutput, MasterVolume,
+    ring::{DRAINING, PRIMING, QUIET, Ring},
+};
+
+const BLOCK_FRAMES: usize = 256;
+// SDL may request several blocks in a single callback, especially with
+// device-rate conversion. Prime before the first pull of a new cut.
+const PRIME_FRAMES: usize = 16 * BLOCK_FRAMES;
+const CAPACITY: usize = 2 * PRIME_FRAMES;
+const REFILL_WAIT: Duration = Duration::from_millis(2);
+
+/// An immutable playback generation and its exclusive end on the sample grid.
+/// Include any desired tail in `end`.
+pub struct EditorGeneration {
+    log: Arc<EventLog>,
+    pal: bool,
+    end_tick: u64,
+    loop_tick: Option<u64>,
+    restart: u64,
+}
+
+impl EditorGeneration {
+    /// # Errors
+    /// The end must fit within the selected clock's tick domain.
+    pub fn new(log: Arc<EventLog>, pal: bool, end: u64) -> io::Result<Self> {
+        let tick = sample_tick(end, pal);
+        if tick == u64::MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "editor end exceeds the tick domain",
+            ));
+        }
+        Self::from_ticks(log, pal, tick, None)
+    }
+
+    /// Use the same half-open source windows as the offline renderer.
+    /// # Errors
+    /// The loop must start before the end.
+    pub fn from_ticks(
+        log: Arc<EventLog>,
+        pal: bool,
+        end_tick: u64,
+        loop_tick: Option<u64>,
+    ) -> io::Result<Self> {
+        if loop_tick.is_some_and(|start| start >= end_tick) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty editor loop",
+            ));
+        }
+        Ok(Self {
+            log,
+            pal,
+            end_tick,
+            loop_tick,
+            restart: 0,
+        })
+    }
+
+    /// Restart a pattern cut with the same power-on replay context.
+    /// # Errors
+    /// Returns an error if the cursor is outside this generation.
+    pub fn with_restart(mut self, cursor: u64) -> io::Result<Self> {
+        self.check_cursor(cursor)?;
+        self.restart = cursor;
+        Ok(self)
+    }
+
+    fn end(&self) -> u64 {
+        first_sample(self.end_tick, self.pal)
+    }
+
+    fn rig(&self) -> SoundRig<Arc<EventLog>> {
+        SoundRig::new(self.log.clone(), self.pal)
+    }
+
+    fn check_cursor(&self, cursor: u64) -> io::Result<()> {
+        if cursor > self.end() {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "editor cursor exceeds the generation end",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Controls a single-use playback endpoint. Dropping the controller joins the
+/// worker and invalidates queued audio, even while the device is stalled.
+pub struct EditorAudio {
+    ring: Arc<Ring>,
+    sender: Option<SyncSender<Request>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl EditorAudio {
+    /// Spawn a stopped transport. The output expects requests at 48 kHz.
+    /// # Errors
+    /// Returns an error if the worker cannot be spawned.
+    pub fn spawn(volume: MasterVolume) -> io::Result<(Self, AudioOutput)> {
+        Self::spawn_with_block_size(volume, BLOCK_FRAMES)
+    }
+
+    fn spawn_with_block_size(
+        volume: MasterVolume,
+        block_frames: usize,
+    ) -> io::Result<(Self, AudioOutput)> {
+        debug_assert!((1..=CAPACITY).contains(&block_frames));
+        let ring = Arc::new(Ring::new(CAPACITY));
+        let output = AudioOutput::new(
+            ring.clone(),
+            NonZeroU32::new(SAMPLE_RATE).unwrap(),
+            volume,
+            AudioFamily::MegaDrive,
+        );
+        let (sender, receiver) = mpsc::sync_channel(0);
+        let worker_ring = ring.clone();
+        let worker = thread::Builder::new()
+            .name("editor-audio".into())
+            .spawn(move || run(&receiver, &worker_ring, block_frames))?;
+        Ok((
+            Self {
+                ring,
+                sender: Some(sender),
+                worker: Some(worker),
+            },
+            output,
+        ))
+    }
+
+    /// Start or replace playback at `cursor`. Drops pending frames from the
+    /// previous cut. Reset-and-replay runs on the worker after acceptance.
+    /// # Errors
+    /// Returns an error for an invalid cursor or an exited worker.
+    pub fn play(&mut self, generation: EditorGeneration, cursor: u64) -> io::Result<()> {
+        generation.check_cursor(cursor)?;
+        self.request(Command::Play(generation, cursor))
+    }
+
+    /// Flush and reset-and-replay the current generation at `cursor`.
+    /// # Errors
+    /// Returns an error if stopped, the cursor is invalid, or the worker exited.
+    pub fn seek(&mut self, cursor: u64) -> io::Result<()> {
+        self.request(Command::Seek(cursor))
+    }
+
+    /// Stop playback and discard all queued frames.
+    /// # Errors
+    /// Returns an error if the worker exited.
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.request(Command::Stop)
+    }
+
+    /// Set whether reaching the exclusive end repeats the loop window. This
+    /// affects future rendering. Frames already queued play out in order.
+    /// A zero-length generation always stays silent.
+    /// # Errors
+    /// Returns an error if the worker exited.
+    pub fn set_loop(&mut self, enabled: bool) -> io::Result<()> {
+        self.request(Command::Loop(enabled))
+    }
+
+    /// Canonical frames delivered since the last start or seek.
+    #[must_use]
+    pub fn frames_delivered(&self) -> u64 {
+        self.ring.frames_delivered()
+    }
+
+    /// Whether this cut has finished rendering and drained its queue.
+    #[must_use]
+    pub fn drained(&self) -> bool {
+        Ring::mode(self.ring.gate()) == DRAINING && self.ring.observed_fill() == 0
+    }
+
+    /// Change device gain and mute independently of the canonical frames.
+    pub fn set_master_volume(&self, volume: MasterVolume) {
+        self.ring.volume.store(volume.packed(), Relaxed);
+    }
+
+    fn request(&mut self, command: Command) -> io::Result<()> {
+        let disconnected =
+            || io::Error::new(io::ErrorKind::BrokenPipe, "editor audio worker exited");
+        let (ack, reply) = mpsc::sync_channel(0);
+        self.sender
+            .as_ref()
+            .ok_or_else(disconnected)?
+            .send(Request { command, ack })
+            .map_err(|_| disconnected())?;
+        reply.recv().map_err(|_| disconnected())?
+    }
+}
+
+impl Drop for EditorAudio {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        self.ring.flush(QUIET);
+    }
+}
+
+struct Request {
+    command: Command,
+    ack: SyncSender<io::Result<()>>,
+}
+
+enum Command {
+    Play(EditorGeneration, u64),
+    Seek(u64),
+    Stop,
+    Loop(bool),
+}
+
+/// First canonical sample at or after a reference tick.
+#[must_use]
+pub fn first_sample(tick: u64, pal: bool) -> u64 {
+    u64::try_from(
+        (u128::from(tick) * u128::from(SAMPLE_RATE)).div_ceil(u128::from(ticks_per_second(pal))),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+struct Playback {
+    generation: EditorGeneration,
+    rig: SoundRig<Arc<EventLog>>,
+    source_tick: u64,
+    output_tick: u64,
+    seek_to: u64,
+}
+
+impl Playback {
+    fn reset(&mut self, cursor: u64) {
+        self.rig = self.generation.rig();
+        self.source_tick = 0;
+        self.output_tick = 0;
+        self.seek_to = self
+            .generation
+            .end_tick
+            .min(sample_tick(cursor, self.generation.pal));
+    }
+
+    fn render(&mut self, end: u64, emit: impl FnMut(u64, [i16; 2])) {
+        self.rig.replay_window(self.source_tick..end, emit);
+        self.output_tick += end - self.source_tick;
+        self.source_tick = end;
+    }
+
+    fn block_end(&self, block_frames: usize) -> u64 {
+        let pal = self.generation.pal;
+        let next = first_sample(self.output_tick, pal);
+        self.source_tick
+            .saturating_add(sample_tick(next + block_frames as u64, pal) - self.output_tick)
+            .min(self.generation.end_tick)
+    }
+
+    fn active(&self, looping: bool) -> bool {
+        self.source_tick < self.generation.end_tick
+            || (looping && self.generation.end() > self.generation.restart)
+    }
+
+    fn render_step(&mut self, ring: &Ring, looping: bool, block_frames: usize) {
+        if self.source_tick == self.generation.end_tick {
+            if let Some(start) = self.generation.loop_tick {
+                self.source_tick = start;
+                self.seek_to = start;
+            } else {
+                self.reset(self.generation.restart);
+            }
+        }
+        let end = self.block_end(block_frames);
+        if self.source_tick < self.seek_to {
+            self.render(end.min(self.seek_to), |_, _| {});
+            return;
+        }
+        let mut writer = ring.writer();
+        self.render(end, |_, pcm| {
+            assert!(
+                writer.push(pcm),
+                "editor block exceeded reserved ring space"
+            );
+        });
+        drop(writer);
+        if !looping && end == self.generation.end_tick {
+            ring.set_mode(DRAINING);
+        } else if matches!(Ring::mode(ring.gate()), PRIMING | DRAINING)
+            && ring.fill() >= PRIME_FRAMES
+        {
+            ring.unmute();
+        }
+    }
+}
+
+fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
+    let mut playback: Option<Playback> = None;
+    let mut looping = false;
+    loop {
+        let active = playback.as_mut().filter(|p| p.active(looping));
+        let request = if let Some(p) = active {
+            if CAPACITY - ring.fill() >= block_frames {
+                match receiver.try_recv() {
+                    Ok(request) => request,
+                    Err(TryRecvError::Disconnected) => break,
+                    Err(TryRecvError::Empty) => {
+                        p.render_step(ring, looping, block_frames);
+                        continue;
+                    }
+                }
+            } else {
+                match receiver.recv_timeout(REFILL_WAIT) {
+                    Ok(request) => request,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                }
+            }
+        } else {
+            let Ok(request) = receiver.recv() else { break };
+            request
+        };
+        let result = match request.command {
+            Command::Play(generation, seek_to) => {
+                ring.flush(PRIMING);
+                let seek_to = generation
+                    .end_tick
+                    .min(sample_tick(seek_to, generation.pal));
+                if seek_to == generation.end_tick && !looping {
+                    ring.set_mode(DRAINING);
+                }
+                playback = Some(Playback {
+                    rig: generation.rig(),
+                    generation,
+                    source_tick: 0,
+                    output_tick: 0,
+                    seek_to,
+                });
+                Ok(())
+            }
+            Command::Seek(cursor) => playback.as_mut().map_or_else(
+                || {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "editor playback is stopped",
+                    ))
+                },
+                |p| {
+                    p.generation.check_cursor(cursor)?;
+                    ring.flush(PRIMING);
+                    p.reset(cursor);
+                    if p.seek_to == p.generation.end_tick && !looping {
+                        ring.set_mode(DRAINING);
+                    }
+                    Ok(())
+                },
+            ),
+            Command::Stop => {
+                ring.flush(QUIET);
+                playback = None;
+                Ok(())
+            }
+            Command::Loop(enabled) => {
+                if enabled && ring.observed_fill() == 0 && Ring::mode(ring.gate()) == DRAINING {
+                    ring.set_mode(PRIMING);
+                }
+                looping = enabled;
+                if !enabled
+                    && playback
+                        .as_ref()
+                        .is_some_and(|p| p.source_tick == p.generation.end_tick)
+                {
+                    ring.set_mode(DRAINING);
+                }
+                Ok(())
+            }
+        };
+        let _ = request.ack.send(result);
+    }
+}
+
+#[cfg(test)]
+mod tests;

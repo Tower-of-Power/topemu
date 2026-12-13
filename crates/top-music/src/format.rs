@@ -22,7 +22,23 @@ const NOTES: [&str; 12] = [
 ];
 
 #[derive(Debug)]
-pub struct Error(String);
+pub struct Error(String, Option<RowLocation>);
+
+/// Pattern address for a validation error, before order traversal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RowLocation {
+    pub subsong: usize,
+    pub channel: usize,
+    pub pattern: Id,
+    pub row: usize,
+}
+
+impl Error {
+    #[must_use]
+    pub const fn row(&self) -> Option<RowLocation> {
+        self.1
+    }
+}
 
 impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -33,7 +49,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 fn error(reason: impl fmt::Display) -> Error {
-    Error(reason.to_string())
+    Error(reason.to_string(), None)
 }
 
 fn require(condition: bool, path: impl fmt::Display, reason: &str) -> Result<(), Error> {
@@ -524,7 +540,15 @@ pub fn validate_song(song: &Song) -> Result<(), Error> {
                 )?;
                 for (row, fields) in rows.iter().enumerate() {
                     let pos = format_args!("{path}.patterns[{channel}].{id:02X}[{row}]");
-                    validate_row(song, sub, channel, fields, pos)?;
+                    validate_row(song, sub, channel, fields, pos).map_err(|mut error| {
+                        error.1 = Some(RowLocation {
+                            subsong: index,
+                            channel,
+                            pattern: Id(*id),
+                            row,
+                        });
+                        error
+                    })?;
                 }
             }
         }
@@ -539,6 +563,27 @@ pub fn validate_song(song: &Song) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Check a candidate tracker row against the project's instruments and arrangement.
+/// # Errors
+/// Returns an error for an invalid position or row field.
+pub fn validate_tracker_row(
+    song: &Song,
+    subsong: usize,
+    channel: usize,
+    row: &Row,
+) -> Result<(), Error> {
+    let sub = song
+        .subsongs
+        .get(subsong)
+        .ok_or_else(|| error("subsong out of range"))?;
+    require(
+        channel < crate::CHANNELS,
+        "tracker row",
+        "channel out of range",
+    )?;
+    validate_row(song, sub, channel, row, format_args!("tracker row"))
 }
 
 fn validate_row(

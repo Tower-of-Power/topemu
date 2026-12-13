@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Debugger source coordinates for the 68000 bus. End addresses are exclusive and
+//! never become breakpoint addresses, including at a 24-bit wrap.
+
+use super::{DWARF32_TOMBSTONE, DwarfReader, message};
+use alloc::{
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+use core::{cmp::Reverse, ops::Range};
+use gimli::{Dwarf, IncompleteLineProgram, Unit};
+
+pub(super) const BUS_SIZE: u32 = 0x100_0000;
+pub(super) const MAX_ROWS: usize = 262_144;
+pub(super) const MAX_FILES: usize = 4096;
+const MAX_PATH: usize = 4096;
+const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+const MAX_TOTAL_SOURCE_BYTES: usize = 8 * MAX_SOURCE_BYTES;
+
+type Position = (usize, u32);
+type MatrixRow = (u64, Option<Position>);
+
+#[derive(Clone, Debug)]
+struct SourceFile {
+    path: String,
+    comp_dir: Option<String>,
+    code: BTreeMap<u32, Vec<Range<u32>>>,
+    text: Option<Result<String, String>>,
+}
+
+#[derive(Clone, Debug)]
+struct Span {
+    start: u32,
+    end: u32,
+    location: Option<Position>,
+    max_end: u32,
+}
+
+/// Source coordinates and breakpoint addresses for the 68000.
+#[derive(Clone, Debug, Default)]
+pub struct SourceLines {
+    files: Vec<SourceFile>,
+    paths: BTreeMap<String, usize>,
+    spans: Vec<Span>,
+    row_count: usize,
+    read_bytes: usize,
+    pub(super) diagnostic: Option<String>,
+}
+
+impl SourceLines {
+    /// The preceding row that covers this bus address, bounded by its sequence.
+    #[must_use]
+    pub fn line_for(&self, pc: u32) -> Option<(&str, u32)> {
+        let pc = pc & (BUS_SIZE - 1);
+        let last = self.spans.partition_point(|span| span.start <= pc);
+        let span = self.spans[..last]
+            .iter()
+            .rev()
+            .take_while(|span| span.max_end > pc)
+            .find(|span| pc < span.end)?;
+        let (file, line) = span.location?;
+        Some((&self.files[file].path, line))
+    }
+
+    /// All distinct row addresses for this exact file and line.
+    #[must_use]
+    pub fn pcs_for(&self, file: &str, line: u32) -> Vec<u32> {
+        self.code_at_or_after(file, line)
+            .filter(|(actual, _)| *actual == line)
+            .map_or_else(Vec::new, |(_, ranges)| {
+                ranges.iter().map(|range| range.start).collect()
+            })
+    }
+
+    /// The recorded path, or a unique component-aligned suffix such as a basename.
+    #[must_use]
+    pub fn resolve_file(&self, file: &str) -> Option<&str> {
+        if let Some((path, _)) = self.paths.get_key_value(file) {
+            return Some(path);
+        }
+        let mut matches = self.paths.keys().filter(|path| {
+            path.strip_suffix(file)
+                .is_some_and(|prefix| prefix.ends_with(['/', '\\']))
+        });
+        let path = matches.next()?;
+        matches.next().is_none().then_some(path.as_str())
+    }
+
+    /// The first line at or after the requested line and the instruction ranges
+    /// that start at its recorded addresses. Empty ranges denote same-address rows.
+    #[must_use]
+    pub fn code_at_or_after(&self, file: &str, line: u32) -> Option<(u32, &[Range<u32>])> {
+        let file = &self.files[*self.paths.get(file)?];
+        let (&actual, ranges) = file.code.range(line..).next()?;
+        Some((actual, ranges))
+    }
+
+    #[must_use]
+    pub fn has_data(&self) -> bool {
+        !self.spans.is_empty() || self.diagnostic.is_some()
+    }
+
+    #[must_use]
+    pub fn diagnostic(&self) -> Option<&str> {
+        self.diagnostic.as_deref()
+    }
+
+    #[must_use]
+    pub fn text(&self, file: &str) -> Option<Result<&str, &str>> {
+        let text = self.files[*self.paths.get(file)?].text.as_ref()?;
+        Some(text.as_ref().map(String::as_str).map_err(String::as_str))
+    }
+
+    pub(super) fn load_text(
+        &mut self,
+        mut read: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
+    ) {
+        for file in &mut self.files {
+            if file.text.is_some() || file.code.is_empty() {
+                continue;
+            }
+            let limit = (MAX_TOTAL_SOURCE_BYTES - self.read_bytes).min(MAX_SOURCE_BYTES);
+            let text = if limit == 0 {
+                Err("Source cache size limit reached.".into())
+            } else {
+                read(&file.path, file.comp_dir.as_deref(), limit).and_then(|text| {
+                    if text.len() > limit {
+                        return Err("Source file exceeds the debugger's size limit.".into());
+                    }
+                    self.read_bytes += text.len();
+                    Ok(text)
+                })
+            };
+            file.text = Some(text);
+        }
+    }
+
+    fn file_id(&mut self, path: &str, comp_dir: Option<String>) -> Result<usize, String> {
+        if let Some(&id) = self.paths.get(path) {
+            return Ok(id);
+        }
+        if self.files.len() >= MAX_FILES {
+            return Err("too many source files".into());
+        }
+        let id = self.files.len();
+        self.paths.insert(path.into(), id);
+        self.files.push(SourceFile {
+            path: path.into(),
+            comp_dir,
+            code: BTreeMap::new(),
+            text: None,
+        });
+        Ok(id)
+    }
+
+    pub(super) fn append(&mut self, added: Self) -> Result<(), String> {
+        if self.row_count + added.row_count > MAX_ROWS {
+            return Err("too many source rows".into());
+        }
+        let new_files = added
+            .files
+            .iter()
+            .filter(|file| !self.paths.contains_key(&file.path));
+        if self.files.len() + new_files.count() > MAX_FILES {
+            return Err("too many source files".into());
+        }
+        self.row_count += added.row_count;
+        let mut ids = Vec::new();
+        for file in added.files {
+            let id = self.file_id(&file.path, file.comp_dir)?;
+            ids.push(id);
+            let code = &mut self.files[id].code;
+            for (line, ranges) in file.code {
+                let merged = code.entry(line).or_default();
+                merged.extend(ranges);
+                merged.sort_unstable_by_key(|range| (range.start, Reverse(range.end)));
+                merged.dedup_by_key(|range| range.start);
+            }
+        }
+        self.spans.extend(added.spans.into_iter().map(|mut span| {
+            span.location = span.location.map(|(file, line)| (ids[file], line));
+            span
+        }));
+        self.spans.sort_by_key(|span| span.start);
+        let mut max_end = 0;
+        for span in &mut self.spans {
+            max_end = max_end.max(span.end);
+            span.max_end = max_end;
+        }
+        Ok(())
+    }
+
+    pub(super) fn read_program<'a>(
+        &mut self,
+        dwarf: &Dwarf<DwarfReader<'a>>,
+        unit: &Unit<DwarfReader<'a>>,
+        program: IncompleteLineProgram<DwarfReader<'a>>,
+    ) -> Result<(), String> {
+        let mut rows = program.rows();
+        let mut files = BTreeMap::new();
+        let mut sequence = Vec::new();
+        while let Some((header, row)) = rows.next_row().map_err(message)? {
+            if self.row_count == MAX_ROWS {
+                return Err("too many DWARF source rows".into());
+            }
+            self.row_count += 1;
+            let address = row.address();
+            if sequence.last().is_some_and(|&(pc, _)| pc > address) {
+                return Err("DWARF source sequence addresses run backwards".into());
+            }
+            if row.end_sequence() {
+                self.finish_sequence(&sequence, address)?;
+                sequence.clear();
+                continue;
+            }
+            let location = if let Some(line) = row.line() {
+                let line =
+                    u32::try_from(line.get()).map_err(|_| "DWARF source line out of range")?;
+                let index = row.file_index();
+                let file = if let Some(&file) = files.get(&index) {
+                    file
+                } else {
+                    let entry = row.file(header).ok_or("invalid DWARF source file index")?;
+                    let name = dwarf
+                        .attr_string(unit, entry.path_name())
+                        .map_err(message)?;
+                    let directory = entry
+                        .directory(header)
+                        .map(|value| dwarf.attr_string(unit, value))
+                        .transpose()
+                        .map_err(message)?;
+                    if directory.is_none()
+                        && (header.version() >= 5 || entry.directory_index() != 0)
+                    {
+                        return Err("invalid DWARF source directory index".into());
+                    }
+                    let (path, comp_dir) = source_path(name, directory, unit.comp_dir)?;
+                    let file = self.file_id(&path, comp_dir)?;
+                    files.insert(index, file);
+                    file
+                };
+                Some((file, line))
+            } else {
+                None
+            };
+            sequence.push((address, location));
+        }
+        if !sequence.is_empty() {
+            return Err("DWARF source sequence has no end row".into());
+        }
+        Ok(())
+    }
+
+    fn finish_sequence(&mut self, sequence: &[MatrixRow], end: u64) -> Result<(), String> {
+        let Some(&(start, _)) = sequence.first() else {
+            return Ok(());
+        };
+        // GNU ld uses zero and LLD uses all ones or one less. Filter
+        // tombstones before they can be projected into the 24-bit bus space.
+        if start == 0 || start >= DWARF32_TOMBSTONE {
+            return Ok(());
+        }
+        if end > u64::from(u32::MAX) + 1 || end - start > u64::from(BUS_SIZE) {
+            return Err("DWARF source sequence outside 68000 address space".into());
+        }
+        for (index, &(address, location)) in sequence.iter().enumerate() {
+            if address == end {
+                break;
+            }
+            let address = u32::try_from(address).map_err(message)?;
+            let next = sequence.get(index + 1).map_or(end, |&(address, _)| address);
+            let len = u32::try_from(next - u64::from(address)).map_err(message)?;
+            self.push_row(address, len, location);
+        }
+        Ok(())
+    }
+
+    pub(super) fn add_listing_row(
+        &mut self,
+        path: &str,
+        line: u32,
+        address: u32,
+        len: u32,
+    ) -> Result<(), String> {
+        if self.row_count == MAX_ROWS {
+            return Err("too many source rows".into());
+        }
+        if path.is_empty() || path.len() > MAX_PATH || path.contains('\0') {
+            return Err("invalid or oversized source path".into());
+        }
+        let file = self.file_id(path, None)?;
+        self.push_row(address, len, Some((file, line)));
+        self.row_count += 1;
+        Ok(())
+    }
+
+    fn push_row(&mut self, address: u32, len: u32, location: Option<Position>) {
+        let pc = address & (BUS_SIZE - 1);
+        let limit = (pc + len).min(BUS_SIZE);
+        if let Some((file, line)) = location {
+            self.files[file]
+                .code
+                .entry(line)
+                .or_default()
+                .push(pc..limit);
+        }
+        if pc < limit {
+            self.push_span(pc, limit, location);
+        }
+        if pc + len > BUS_SIZE {
+            self.push_span(0, pc + len - BUS_SIZE, location);
+        }
+    }
+
+    fn push_span(&mut self, start: u32, end: u32, location: Option<Position>) {
+        self.spans.push(Span {
+            start,
+            end,
+            location,
+            max_end: end,
+        });
+    }
+}
+
+fn absolute(path: &str) -> bool {
+    path.starts_with(['/', '\\'])
+        || matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+}
+
+fn join(base: &str, path: &str) -> String {
+    if base.is_empty() || base == "." || absolute(path) {
+        return path.to_string();
+    }
+    format!("{}/{path}", base.trim_end_matches(['/', '\\']))
+}
+
+fn source_path(
+    name: DwarfReader<'_>,
+    directory: Option<DwarfReader<'_>>,
+    comp_dir: Option<DwarfReader<'_>>,
+) -> Result<(String, Option<String>), String> {
+    let name = name.to_string().map_err(message)?;
+    let dir = directory
+        .map(|dir| dir.to_string())
+        .transpose()
+        .map_err(message)?
+        .unwrap_or("");
+    let comp = comp_dir
+        .map(|dir| dir.to_string())
+        .transpose()
+        .map_err(message)?
+        .unwrap_or("");
+    if name.is_empty() || name.len() + dir.len() + comp.len() > MAX_PATH {
+        return Err("invalid or oversized DWARF source path".into());
+    }
+    let from_dir = join(if dir == comp { "" } else { dir }, name);
+    let path = join(comp, &from_dir);
+    let comp_dir = (!comp.is_empty()).then(|| comp.to_string());
+    Ok((path, comp_dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discarded_sequences_never_produce_source_breakpoint_addresses() {
+        let mut lines = SourceLines::default();
+        let file = lines.file_id("test.c", None).unwrap();
+        for start in [0_u64, 0xffff_fffe, 0xffff_ffff, u64::MAX - 1, u64::MAX] {
+            lines
+                .finish_sequence(&[(start, Some((file, 1)))], start.saturating_add(1))
+                .unwrap();
+        }
+        assert!(lines.spans.is_empty());
+        assert!(lines.pcs_for("test.c", 1).is_empty());
+    }
+}

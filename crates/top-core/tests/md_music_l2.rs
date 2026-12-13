@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Standalone music cartridge differential. See the driver contract.
+use std::{cell::RefCell, num::NonZeroU64};
+use top_bus::observe::{Destination, Detail, ObservationFact, SLOT_Z80_INT};
+use top_core::{
+    Apply, Board, CycleKind, Event, Flow, Inspect, Md, Observer, ProbeEvent, Rewind, RunOutcome,
+    System, TableKind, Time,
+};
+use top_music::{
+    Id, Note, RenderProfile, Row, Song, compiler,
+    driver::{DAC_TAIL, Tick, Write, timing::MCLK_PER_T},
+    format::read_song,
+    render::{Options, Renderer},
+    rom,
+};
+use top_sound_rig::{EventLog, MdWrite, Opn2Part, SoundRig, TimedWrite};
+
+#[derive(Default)]
+struct Trace {
+    strobes: RefCell<Vec<(u64, MdWrite)>>,
+    irq: RefCell<Vec<u64>>,
+    title: RefCell<Vec<u16>>,
+    starts: Vec<u64>,
+    done: Vec<u64>,
+}
+
+impl Rewind for Trace {
+    type Mark = [usize; 5];
+
+    fn mark(&mut self) -> Self::Mark {
+        [
+            self.strobes.get_mut().len(),
+            self.irq.get_mut().len(),
+            self.title.get_mut().len(),
+            self.starts.len(),
+            self.done.len(),
+        ]
+    }
+
+    fn rewind(&mut self, to: &Self::Mark) {
+        self.strobes.get_mut().truncate(to[0]);
+        self.irq.get_mut().truncate(to[1]);
+        self.title.get_mut().truncate(to[2]);
+        self.starts.truncate(to[3]);
+        self.done.truncate(to[4]);
+    }
+}
+
+impl Observer for Trace {
+    type Reason = ();
+    const ENABLED: bool = true;
+    const MD_EVENTS: bool = true;
+    const MD_BYTES: bool = false;
+
+    fn md_fact(&self, fact: ObservationFact) {
+        let tick = fact.at.edge;
+        let write = match fact.context.detail {
+            Detail::Ym { port, byte } => {
+                let part = if port & 2 == 0 {
+                    Opn2Part::A
+                } else {
+                    Opn2Part::B
+                };
+                if port & 1 == 0 {
+                    MdWrite::Opn2Address { part, reg: byte }
+                } else {
+                    MdWrite::Opn2Data { part, value: byte }
+                }
+            }
+            Detail::Psg { byte, .. } => MdWrite::PsgWrite { value: byte },
+            Detail::Interrupt { to: 1, .. } if fact.slot == SLOT_Z80_INT => {
+                self.irq.borrow_mut().push(tick);
+                return;
+            }
+            Detail::Data {
+                word,
+                command,
+                destination: Destination::Vram,
+            } if (0xc308..0xc318).contains(&command.address) => {
+                self.title.borrow_mut().push(word);
+                return;
+            }
+            _ => return,
+        };
+        self.strobes.borrow_mut().push((tick, write));
+    }
+
+    fn event(&mut self, master: u8, event: &Event) {
+        if let Event::Cycle {
+            addr,
+            effect,
+            kind: CycleKind::Write,
+            ..
+        } = *event
+        {
+            match (master, addr) {
+                (1, 0x1ff0) => self.starts.push(effect),
+                (1, 0x1ff1) => self.done.push(effect),
+                _ => {}
+            }
+        }
+    }
+
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<()> {
+        Flow::Continue
+    }
+}
+
+#[test]
+fn ntsc_trace_and_pcm() {
+    check_region(RenderProfile::Ntsc);
+}
+
+#[test]
+fn pal_trace_and_pcm() {
+    check_region(RenderProfile::Pal);
+}
+
+fn check_region(profile: RenderProfile) {
+    let groove = read_song(include_str!(
+        "../../top-music/tests/fixtures/groove.topsong"
+    ))
+    .unwrap();
+    let dac = read_song(include_str!("../../top-music/tests/fixtures/dac.topsong")).unwrap();
+    let dense = dense_song(&dac);
+    for (name, mut song) in [("groove", groove), ("dac", dac), ("dense", dense)] {
+        song.render_profile = profile;
+        compare(name, &song);
+    }
+}
+
+fn dense_song(template: &Song) -> Song {
+    let mut song = template.clone();
+    let sub = &mut song.subsongs[0];
+    sub.speed = 1;
+    for (channel, patterns) in sub.patterns.iter_mut().enumerate() {
+        let pattern = patterns.get_mut(&Id(0)).unwrap();
+        pattern.truncate(1);
+        if channel < 5 || channel == 6 {
+            pattern[0] = Row {
+                note: Note::Pitch(48 + u8::try_from(channel).unwrap()),
+                instrument: Some(Id(if channel < 5 { 1 } else { 2 })),
+                ..Row::default()
+            };
+        }
+    }
+    // Keep the sample playing across the first 32 KiB bank transition.
+    sub.patterns[5]
+        .get_mut(&Id(0))
+        .unwrap()
+        .resize(96, Row::default());
+    song
+}
+
+fn compare(name: &str, song: &Song) {
+    let compiled = compiler::compile(song, 0, compiler::Options::default()).unwrap();
+    let dac = compiled.driver.uses_dac();
+    let count = compiled.driver.ticks().len();
+    let end = compiled.driver.end_time();
+    let field = song.render_profile.field_mclk() * 3;
+    let pal = song.render_profile == RenderProfile::Pal;
+    let rom = rom::export(song, 0, None).unwrap();
+    if name == "dense" {
+        let Tick::Dac(first) = &compiled.driver.ticks()[0] else {
+            panic!("expected DAC slots")
+        };
+        let peak = first
+            .iter()
+            .filter(|slot| slot.companion != Write::Idle)
+            .count();
+        assert_eq!(peak, 173);
+        if !pal {
+            assert_eq!(peak, compiled.driver.slot_capacity() - DAC_TAIL);
+        }
+        assert!(rom.len() > 0x1_0000, "fixture must exercise bank switching");
+    }
+
+    // PAL deliberately boots directly on the locked TMSS bus. The
+    // cartridge itself must unlock it before the title screen's VDP reads.
+    let board = Board {
+        pal,
+        tmss: pal,
+        version: u8::from(pal),
+        ..Board::EARLY_NTSC
+    };
+    let mut md =
+        System::<Md>::power_on(board, rom.into_boxed_slice(), Box::new([]), NonZeroU64::MIN)
+            .unwrap();
+    let mut session = Inspect::trace(Trace::default(), TableKind::Exact);
+    let cut = Time::md(end + 2 * field);
+    assert_eq!(
+        md.run_until(&mut session, cut, &mut md.slot()),
+        RunOutcome::Reached(cut)
+    );
+    // TOPSOUND as tile indices. The first eight writes clear the plane.
+    assert_eq!(
+        &*session.obs.title.borrow(),
+        &[0, 0, 0, 0, 0, 0, 0, 0, 20, 15, 16, 19, 15, 21, 14, 4]
+    );
+    let (captured, max_jitter) = check_trace(&session.obs, &compiled.events, count, field, dac);
+    let mut pcm = Vec::new();
+    SoundRig::new(&captured, pal).render_until(end, |_, frame| pcm.push(frame));
+    let editor = Renderer::new(song, 0, Options::default())
+        .unwrap()
+        .render(None)
+        .unwrap();
+    let difference = pcm
+        .iter()
+        .zip(&editor)
+        .position(|(actual, expected)| actual != expected);
+    let equal = difference.is_none() && pcm.len() == editor.len();
+    println!(
+        "{name} {} ticks={count} strobes={} jitter={} MCLK PCM equal={equal}",
+        if pal { "PAL" } else { "NTSC" },
+        captured.as_slice().len() - usize::from(dac),
+        max_jitter / 3,
+    );
+    assert!(editor.iter().any(|frame| *frame != [0; 2]));
+    assert!(
+        equal,
+        "first PCM difference at {difference:?}, lengths {} and {}",
+        pcm.len(),
+        editor.len()
+    );
+}
+
+fn check_trace(
+    trace: &Trace,
+    expected: &EventLog,
+    count: usize,
+    field: u64,
+    dac: bool,
+) -> (EventLog, u64) {
+    let irq = trace.irq.borrow();
+    assert_eq!(trace.starts.len(), count + 1, "including the stop marker");
+    assert_eq!(trace.done.len(), count);
+    let epoch = trace.starts[0];
+    let stop = trace.starts[count];
+    assert_eq!(stop, epoch + count as u64 * field);
+    let mut writes = trace.strobes.borrow().clone();
+    assert!(writes.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    let epilogue = writes.split_off(writes.partition_point(|(at, _)| *at < stop));
+    assert_eq!(
+        epilogue
+            .into_iter()
+            .map(|(_, write)| write)
+            .collect::<Vec<_>>(),
+        stop_writes(dac)
+    );
+    let setup = writes.partition_point(|(at, _)| *at < epoch);
+    assert_eq!(setup, usize::from(dac));
+    if dac {
+        assert_eq!(
+            writes[0].1,
+            MdWrite::Opn2Address {
+                part: Opn2Part::A,
+                reg: 0x2a
+            }
+        );
+        writes[0].0 = epoch;
+    }
+    let mut max_jitter = 0;
+    let mut remaining = &writes[setup..];
+    let max_halt_tail = (8 + if dac { 48 } else { 49 }) * MCLK_PER_T * 3;
+    for (index, window) in trace.starts.windows(2).enumerate() {
+        let nominal = index as u64 * field;
+        let next_irq = irq[irq.partition_point(|&at| at < window[1]) - 1];
+        assert!(
+            trace.done[index] + max_halt_tail < next_irq,
+            "tick {index} missed VBlank"
+        );
+        let (actual, rest) =
+            remaining.split_at(remaining.partition_point(|(at, _)| *at < window[1]));
+        remaining = rest;
+        let scheduled = expected.window(nominal..nominal + field);
+        let scheduled = if index == 0 {
+            &scheduled[setup..]
+        } else {
+            scheduled
+        };
+        assert_eq!(actual.len(), scheduled.len(), "tick {index} strobe count");
+        for ((at, write), event) in actual.iter().zip(scheduled) {
+            assert_eq!(*write, event.write, "tick {index} at strobe {}", event.seq);
+            assert_eq!(*at % 3, 0);
+            let jitter = at.abs_diff(epoch + event.tick);
+            assert!(
+                jitter <= if dac { 30 * 3 } else { 45 * 3 },
+                "tick {index} jitter {} MCLK at strobe {}",
+                jitter / 3,
+                event.seq
+            );
+            max_jitter = max_jitter.max(jitter);
+        }
+    }
+    assert!(remaining.is_empty());
+    let log = EventLog::new(
+        writes
+            .into_iter()
+            .enumerate()
+            .map(|(seq, (at, write))| TimedWrite {
+                tick: at - epoch,
+                seq: seq as u64,
+                write,
+            })
+            .collect(),
+    )
+    .unwrap();
+    (log, max_jitter)
+}
+
+fn stop_writes(dac: bool) -> Vec<MdWrite> {
+    let address = |reg| MdWrite::Opn2Address {
+        part: Opn2Part::A,
+        reg,
+    };
+    let data = |value| MdWrite::Opn2Data {
+        part: Opn2Part::A,
+        value,
+    };
+    let mut writes: Vec<_> = [0x9f, 0xbf, 0xdf, 0xff]
+        .map(|value| MdWrite::PsgWrite { value })
+        .into();
+    if dac {
+        writes.extend([address(0x2b), data(0)]);
+    }
+    writes.push(address(0x28));
+    writes.extend([0, 1, 2, 4, 5, 6].map(data));
+    writes
+}

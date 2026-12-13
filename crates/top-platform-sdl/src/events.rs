@@ -553,6 +553,13 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                     batch.pressed.push(control);
                 }
             }
+            if pressed && !repeat && !self.modifiers.any() {
+                match scancode {
+                    Some(Scancode::KpDivide) => batch.ui.push(UiEvent::MusicOctave(-1)),
+                    Some(Scancode::KpMultiply) => batch.ui.push(UiEvent::MusicOctave(1)),
+                    _ => {}
+                }
+            }
             let physical_key = scancode.and_then(physical_key);
             if let Some(key) = key.or(physical_key) {
                 batch.ui.push(UiEvent::Key {

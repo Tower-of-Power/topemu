@@ -32,6 +32,7 @@ const SIZE: [u32; 2] = [1280, 800];
 struct State {
     tree: TreeUpdate,
     hash: String,
+    clipboard: Option<String>,
 }
 impl State {
     fn find(&self, role: Role, name: &str) -> Option<(NodeId, &Node)> {
@@ -103,6 +104,7 @@ struct UiScript {
     workspace: Debugger,
     tick: u32,
     commands: Vec<Command>,
+    capture_view: bool,
 }
 impl UiScript {
     fn frame(
@@ -119,8 +121,18 @@ impl UiScript {
         };
         let probe = session.probe().unwrap();
         let mut cmd = None;
+        let captured = self
+            .capture_view
+            .then(|| self.workspace.view_request().capture(probe));
+        let displayed: &dyn Probe = captured.as_ref().map_or(&*probe, |view| view);
         let out = self.bridge.run(input, events, |ui| {
-            if let Some(action) = self.workspace.show(ui, probe) {
+            if let Some(action) = self.workspace.show(ui, displayed) {
+                assert!(cmd.replace(action).is_none());
+            }
+            if let Some(action) = captured
+                .as_ref()
+                .and_then(|view| self.workspace.show_console(ui, view))
+            {
                 assert!(cmd.replace(action).is_none());
             }
         });
@@ -158,6 +170,7 @@ impl UiScript {
         State {
             tree: out.accessibility.unwrap(),
             hash: format!("{:x}", Sha256::digest(pixels)),
+            clipboard: out.clipboard,
         }
     }
     fn key(&mut self, session: &mut dyn CoreSession, key: Key) -> State {
@@ -192,6 +205,7 @@ impl UiScript {
         State {
             tree: out.accessibility.unwrap(),
             hash: String::new(),
+            clipboard: None,
         }
     }
 
@@ -549,7 +563,7 @@ fn native_script() {
         native(),
         native(),
         "main",
-        "42acfaeaae7ad7ab9ac597d25599717f9405751d9c698f7284a41b75504c52c8",
+        "89d5ab8ba620f9288f1c612a1ce5c569fd5a40fe526780f33515022a462da6f6",
     );
 }
 
@@ -621,7 +635,7 @@ fn changes_since_the_last_stop_are_marked() {
     }
     golden(
         &state,
-        "d7812a0344e131249861578381a7ecdb41804aa3098ef23c06f80a9e7b9c900a",
+        "71db35e9b04164fdb318d38c7d44e6a1e10b1d6a72d7f266b163d05c821e6285",
     );
     // A row of the listing is a breakpoint toggle. After the BRA.S the
     // listing starts at main again, and its second row is the ADDQ.
@@ -698,7 +712,7 @@ fn a_cpu_that_did_not_stop_shows_the_instruction_its_next_step_retires() {
     check_panels(&state, &oracle, &sound, &Registers::new());
     golden(
         &state,
-        "999802c8640d30adf28861690a5c3fdcbb8748c46f9754956d11aef62374365a",
+        "b6f23ff9b5ca0a7e206e10a79b811ca24de012a6423348ac92986f19d840dbb0",
     );
     // One Z80 step from the keyboard, on the CPU the stop selected. What
     // the 68000 held when the machine left that stop is what its panel
@@ -829,6 +843,65 @@ fn a_long_symbol_keeps_data_rows_on_one_line_and_toggleable() {
         state.node(Role::Button, &row_name).1.toggled(),
         Some(Toggled::False)
     );
+}
+
+#[test]
+fn memory_last_writer_is_selectable_and_opens_the_listing() {
+    let mut session = native();
+    let mut script = UiScript::default();
+    let state = script.frame(&mut session, []);
+    let toggle = state.node(Role::CheckBox, "Track last writer").1;
+    assert_eq!(toggle.toggled(), Some(Toggled::False));
+    script.frame(
+        &mut session,
+        [state.action(Role::CheckBox, "Track last writer", Action::Click)],
+    );
+    assert_eq!(
+        script.commands.last(),
+        Some(&Command::TrackLastWriter(true))
+    );
+
+    script.workspace.open_memory_window();
+    script.memory_frame(&mut session, vec![]);
+    let state = script.memory_frame(&mut session, vec![]);
+    let state = script.memory_click(
+        &mut session,
+        &state,
+        Role::Button,
+        "Select byte at $FF0001, value $00",
+    );
+    state.text("Unknown before tracking started");
+
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let state = script.memory_frame(&mut session, vec![]);
+    let link = &state
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Link
+                && node.label().is_some_and(|label| {
+                    label.starts_with(
+                        "Last written by 68000 at PC $000104 (main+$4) value $02 at tick ",
+                    )
+                })
+        })
+        .expect("last-writer link with symbol, byte value, and effect time")
+        .1;
+    let label = link.label().unwrap();
+    let state = script.memory_click(&mut session, &state, Role::Link, label);
+    let view = script.workspace.view_request().capture(&session);
+    assert_eq!(view.listing(M68K, 0x104, 2).unwrap()[0].pc, 0x104);
+
+    let spaces = script.memory_click(&mut session, &state, Role::ComboBox, "Space");
+    let state = script.memory_click(&mut session, &spaces, Role::Button, "68000 work RAM");
+    let state = script.memory_click(
+        &mut session,
+        &state,
+        Role::Button,
+        "Select byte at $0001, value $02",
+    );
+    state.node(Role::Link, label);
 }
 
 #[test]
@@ -1049,6 +1122,7 @@ fn the_workspace_follows_the_hotkey_table() {
     let state = State {
         tree,
         hash: String::new(),
+        clipboard: None,
     };
     assert_eq!(
         state.node(Role::Button, "Step").1.keyboard_shortcut(),
@@ -1226,13 +1300,18 @@ fn md_watchpoint_from_the_keyboard_reports_writer_and_effect() {
 #[test]
 fn navigation_shortcuts_history_link_and_captured_listing() {
     let mut rom = fixture::header();
-    // BSR $106 / BRA.S $100 / NOP / RTS
-    fixture::emit(&mut rom, &[0x6104, 0x60fc, 0x4e71, 0x4e75]);
+    // BSR $23C / BRA.S $224, then RTS at $23C.
+    rom[4..8].copy_from_slice(&0x224_u32.to_be_bytes());
+    rom.resize(0x224, 0);
+    fixture::emit(&mut rom, &[0x6116, 0x60fc]);
+    rom.resize(0x23c, 0);
+    fixture::emit(&mut rom, &[0x4e75]);
     let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    session.symbols().add_elf("source.elf", SOURCE_ELF).unwrap();
     session
         .step(StepUnit::RunTo {
             master: M68K,
-            pc: 0x100,
+            pc: 0x224,
         })
         .unwrap();
     let mut script = UiScript::default();
@@ -1254,29 +1333,36 @@ fn navigation_shortcuts_history_link_and_captured_listing() {
         Some(&Command::Step(StepUnit::Over { master: M68K }))
     );
     run_to_stop(&mut script, &mut session);
-    assert_eq!(session.location(M68K).unwrap().pc, 0x102);
+    assert_eq!(session.location(M68K).unwrap().pc, 0x226);
     let state = script.frame(&mut session, []);
-    let jump = state.action(Role::Link, "Call  $000106  SP $FFFFEC", Action::Click);
+    let jump = state.action(Role::Link, "Call  $00023C  SP $FFFFEC", Action::Click);
     script.frame(&mut session, [jump]);
     let view = script.workspace.view_request().capture(&session);
     assert_eq!(view.call_history(M68K), session.call_history(M68K));
-    assert_eq!(view.listing(M68K, 0x106, 1).unwrap()[0].pc, 0x106);
-    assert_eq!(view.location(M68K).unwrap().pc, 0x102);
+    assert_eq!(view.listing(M68K, 0x23c, 1).unwrap()[0].pc, 0x23c);
+    assert_eq!(view.location(M68K).unwrap().pc, 0x226);
+    assert!(matches!(
+        view.source_view(M68K, Some(0x226), false),
+        Some(top_host_api::SourceView::Excerpt {
+            current_line: 12,
+            ..
+        })
+    ));
     for (key, modifiers, unit, expected) in [
         (
             Key::F10,
             top_ui::host_modifiers(Modifiers::CTRL, cfg!(target_os = "macos")),
             StepUnit::RunTo {
                 master: M68K,
-                pc: 0x106,
+                pc: 0x23c,
             },
-            0x106,
+            0x23c,
         ),
         (
             Key::F11,
             Modifiers::SHIFT,
             StepUnit::Out { master: M68K },
-            0x102,
+            0x226,
         ),
     ] {
         script.frame(
@@ -1294,4 +1380,205 @@ fn navigation_shortcuts_history_link_and_captured_listing() {
         assert_eq!(session.location(M68K).unwrap().pc, expected);
         assert!(session.rules().is_empty());
     }
+}
+
+const SOURCE_FIXTURE: &str = "/build/source-lines/source.c";
+const SOURCE_ELF: &[u8] = include_bytes!("../../top-probe/tests/fixtures/source-lines/dwarf5.elf");
+
+fn source_session(load_text: bool) -> (UiScript, DebugSession) {
+    let mut rom = fixture::header();
+    rom[4..8].copy_from_slice(&0x23c_u32.to_be_bytes());
+    rom.resize(0x23c, 0);
+    fixture::emit(&mut rom, &[0x4e71; 7]); // NOP through the first source range
+    fixture::emit(&mut rom, &[0x60f0]); // BRA.S back to $23C
+    let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    session.symbols().add_elf("source.elf", SOURCE_ELF).unwrap();
+    session.symbols().load_sources(|_, _, _| {
+        if load_text {
+            Ok(include_str!("../../top-probe/tests/fixtures/source-lines/source.c").into())
+        } else {
+            Err("Cannot read source.c".into())
+        }
+    });
+    let entry = session
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: 0x23c },
+        })
+        .unwrap();
+    let mut script = UiScript {
+        capture_view: true,
+        ..UiScript::default()
+    };
+    run_to_stop(&mut script, &mut session);
+    session.clear_rule(entry).unwrap();
+    (script, session)
+}
+
+#[test]
+fn source_gutter_highlights_current_line_and_interleaves_disassembly() {
+    let (mut script, mut session) = source_session(true);
+    let mut state = script.frame(&mut session, []);
+    assert_eq!(
+        state.text("   15          total++;").description(),
+        Some("Current source line"),
+    );
+    let toggle = state.action(Role::CheckBox, "Interleave disassembly", Action::Click);
+    script.frame(&mut session, [toggle]);
+    script.frame(&mut session, []);
+    let state_after_scroll = script.frame(&mut session, []);
+    let checkbox = state_after_scroll
+        .node(Role::CheckBox, "Interleave disassembly")
+        .1
+        .bounds()
+        .unwrap();
+    let current = state_after_scroll
+        .text("   15          total++;")
+        .bounds()
+        .unwrap();
+    assert!(current.y0 > checkbox.y1 && current.y1 <= checkbox.y1 + 225.);
+    state = state_after_scroll;
+
+    assert!(state.texts().iter().any(|(role, _, value)| {
+        *role == Role::Label
+            && value.is_some_and(|text| text.contains("00023C") && text.contains("NOP"))
+    }));
+    let set = format!("Set breakpoint at {SOURCE_FIXTURE}:14");
+    let remove = format!("Remove breakpoint at {SOURCE_FIXTURE}:14");
+    script.frame(
+        &mut session,
+        [state.action(Role::Button, &set, Action::Focus)],
+    );
+    script.key(&mut session, Key::Enter);
+    state = script.frame(&mut session, []);
+    assert!(state.contains("Bound to line 15"));
+    assert_eq!(
+        state.node(Role::Button, &remove).1.toggled(),
+        Some(Toggled::True)
+    );
+    let remove_bound = format!("Remove breakpoint at {SOURCE_FIXTURE}:15");
+    assert_eq!(
+        state.node(Role::Button, &remove_bound).1.toggled(),
+        Some(Toggled::True)
+    );
+    script.frame(
+        &mut session,
+        [state.action(Role::Button, &remove_bound, Action::Click)],
+    );
+    assert!(session.rules().is_empty());
+}
+
+#[test]
+fn typed_source_breakpoint_survives_missing_text_and_stops_at_every_pc() {
+    let (mut script, mut session) = source_session(false);
+    let state = script.frame(&mut session, []);
+    assert!(state.contains("Cannot read source.c"));
+    script.frame(
+        &mut session,
+        [state.action(Role::TextInput, "Break at", Action::Focus)],
+    );
+    script.frame(&mut session, [UiEvent::Text("source.c:14".into())]);
+    script.key(&mut session, Key::Enter);
+    let [(id, rule)] = &session.rules()[..] else {
+        panic!("one source breakpoint group");
+    };
+    assert_eq!(
+        rule.selector,
+        RuleSelector::SourceLine {
+            file: SOURCE_FIXTURE.into(),
+            line: 14,
+            bound_line: Some(15)
+        }
+    );
+
+    let exact = |file: &str| Rule {
+        source: M68K,
+        selector: RuleSelector::SourceLine {
+            file: file.into(),
+            line: 15,
+            bound_line: None,
+        },
+    };
+    assert_eq!(session.set_rule(exact("source.c")), Ok(*id));
+
+    // The second ELF names the same machine code through a different file.
+    let mut alias = SOURCE_ELF.to_vec();
+    for index in 0..alias.len() - b"source.c".len() {
+        if alias[index..].starts_with(b"source.c") {
+            alias[index..index + b"source.c".len()].copy_from_slice(b"second.c");
+        }
+    }
+    assert!(
+        session
+            .symbols()
+            .add_elf("alias.elf", &alias)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(session.set_rule(exact("second.c")), Ok(*id));
+    assert_eq!(session.rules().len(), 1);
+
+    let mut reached = Vec::new();
+    for _ in 0..3 {
+        let stop = until_stop(&mut session);
+        assert_eq!(stop.stops.len(), 1);
+        assert_eq!(stop.stops[0].rule_id, *id);
+        reached.push(stop.stops[0].location.as_ref().unwrap().pc);
+    }
+    assert!(reached.windows(2).all(|pair| pair[0] != pair[1]));
+    reached.sort_unstable();
+    reached.dedup();
+    assert_eq!(reached, [0x23c, 0x24a]);
+    session.clear_rule(*id).unwrap();
+    assert!(!session.armed());
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+}
+
+#[test]
+fn kdebug_console_toggle_copy_and_clear_are_accessible() {
+    let mut rom = fixture::header();
+    for word in [0x9e48, 0x9e69, 0x9e00, 0x9d00] {
+        fixture::write(&mut rom, 0xc0_0004, word, true);
+    }
+    fixture::emit(&mut rom, &[0x60fe]);
+    let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    let mut script = UiScript {
+        capture_view: true,
+        ..UiScript::default()
+    };
+    let state = script.frame(&mut session, []);
+    let open = state.action(Role::Button, "KDebug console", Action::Click);
+    script.frame(&mut session, [open]);
+    let state = script.frame(&mut session, []);
+    let toggle = state.action(Role::CheckBox, "Capture KDebug output", Action::Click);
+    script.frame(&mut session, [toggle]);
+    assert_eq!(script.commands, [Command::SetKDebugConsole(true)]);
+
+    let state = script.frame(&mut session, []);
+    let close = state.action(Role::Button, "Close window", Action::Click);
+    script.frame(&mut session, [close]);
+    assert!(session.kdebug_console().unwrap().enabled);
+
+    let stop = run_to_stop(&mut script, &mut session);
+    assert!(matches!(stop, RunOutcome::Stopped(_)));
+    let view = session.kdebug_console().unwrap();
+    let line = format!("[{} MD ticks] Hi", view.lines[0].at.edge);
+    let state = script.frame(&mut session, []);
+    assert!(state.find(Role::Window, "Console").is_none());
+    let open = state.action(Role::Button, "KDebug console", Action::Click);
+    script.frame(&mut session, [open]);
+    let state = script.frame(&mut session, []);
+    state.node(Role::Group, "KDebug output with MD tick timestamps");
+    state.text(&line);
+    let copy = state.action(Role::Button, "Copy all", Action::Click);
+    let clear = state.action(Role::Button, "Clear", Action::Click);
+    assert_eq!(
+        script.frame(&mut session, [copy]).clipboard,
+        Some(format!("{line}\n")),
+    );
+    script.frame(&mut session, [clear]);
+    assert_eq!(script.commands.last(), Some(&Command::ClearKDebugConsole));
+    assert!(session.kdebug_console().unwrap().lines.is_empty());
+    let state = script.frame(&mut session, []);
+    state.text("Waiting for KDebug output.");
 }

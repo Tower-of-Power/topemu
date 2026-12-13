@@ -25,6 +25,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         top_ui::shell::ShellOutput,
         Vec<SettingsChange>,
     ) {
+        if self.music.active {
+            self.update_music_head();
+            let octave = events
+                .iter()
+                .filter_map(|event| match event {
+                    top_ui::UiEvent::MusicOctave(delta) => Some(*delta),
+                    _ => None,
+                })
+                .fold(0_i8, i8::saturating_add);
+            let frame = self.bridge.run(input, events, |ui| {
+                self.music.show(ui, octave);
+            });
+            return (frame, top_ui::shell::ShellOutput::default(), Vec::new());
+        }
         let (mut output, mut changes) = Default::default();
         self.shell.set_sc_capture(self.sc_capture());
         self.shell.set_md_keyboard(self.md_keyboard());
@@ -144,6 +158,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game: self
                 .game
                 .as_ref()
+                .filter(|_| !self.shell.background_game)
                 .zip(status)
                 .map(|(game, status)| RunningGame {
                     id: game.id,
@@ -221,8 +236,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if !fullscreen
                 && !status_model.integrity
                 && let Some(game) = &self.game
+                && let Some(command) = self.debugger.show_console(ui, &game.view)
             {
-                self.debugger.show_memory_windows(ui, &game.view);
+                output.debug_command = output.debug_command.take().or(Some(command));
+            }
+            if !fullscreen
+                && !status_model.integrity
+                && let Some(game) = &self.game
+                && self.debugger.show_memory_windows(ui, &game.view)
+            {
+                self.show_debugger = true;
             }
             if self
                 .hack_browser

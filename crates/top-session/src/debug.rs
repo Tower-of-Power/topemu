@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod kdebug;
+mod source;
+
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
 use top_core::observe::StackLevel;
@@ -94,13 +97,19 @@ pub enum PaletteEdit {
     ResetLocks,
 }
 
+mod writers;
+use writers::{WriterObserver, Writers};
+
 pub(crate) struct DebugState {
     palette_locks: [Option<u16>; 64],
     palette_pending: [Option<u16>; 64],
     exec: Inspect<Mux>,
     writes: Vec<WriteRule>,
+    writers: Option<Writers>,
+    console: Option<kdebug::Console>,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
+    source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
     pub(crate) conditional: Book,
     step: Option<(RuleId, StepUnit)>,
     remaining: u8,
@@ -119,8 +128,11 @@ impl Default for DebugState {
             palette_pending: [None; 64],
             exec,
             writes: Vec::new(),
+            writers: None,
+            console: None,
             ceiling: None,
             rules: BTreeMap::new(),
+            source_rule_pcs: BTreeMap::new(),
             conditional: Book::default(),
             step: None,
             remaining: 0,
@@ -249,6 +261,9 @@ impl DebugState {
         self.conditional.reset();
     }
     pub(crate) fn loaded(&mut self) {
+        if let Some(console) = &mut self.console {
+            console.new_history();
+        }
         self.exec.invalidate_history();
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
@@ -268,13 +283,27 @@ impl DebugState {
             self.exec.clear_rule(id);
         }
     }
+    fn remove_rule(&mut self, id: RuleId) -> bool {
+        if self.rules.remove(&id).is_none() {
+            return false;
+        }
+        self.source_rule_pcs.remove(&id);
+        self.writes.retain(|rule| rule.id != id);
+        self.conditional.remove(id);
+        self.exec.clear_rule(id);
+        true
+    }
+
     fn detach(&mut self) {
+        self.writers = None;
+        self.console = None;
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
         self.cancel_step();
         for id in core::mem::take(&mut self.rules).into_keys() {
             self.exec.clear_rule(id);
         }
+        self.source_rule_pcs.clear();
         self.writes.clear();
         self.conditional = Book::default();
         self.take_pause();
@@ -282,8 +311,27 @@ impl DebugState {
     }
 
     pub(crate) fn armed(&self) -> bool {
-        self.step.is_some() || self.rules.len() > self.conditional.len() || self.conditional.armed()
+        self.console.is_some()
+            || self.step.is_some()
+            || self.rules.len() > self.conditional.len()
+            || self.conditional.armed()
     }
+    #[cfg(test)]
+    pub(crate) fn writer_counts(&self) -> (usize, usize) {
+        let writers = self.writers.as_ref().unwrap();
+        (writers.applications, writers.publications)
+    }
+
+    pub(crate) fn tracking_writers(&self) -> bool {
+        self.writers.is_some()
+    }
+
+    pub(crate) fn reset_writers(&mut self, cut: Time) {
+        if let Some(writers) = &mut self.writers {
+            writers.reset(cut);
+        }
+    }
+
     pub(crate) fn chunked(&self) -> bool {
         self.armed()
             || self.pause.as_ref().is_some_and(|handle| {
@@ -344,6 +392,7 @@ impl DebugState {
     }
 
     #[allow(clippy::too_many_arguments)] // The run borrows the same machine and output in every policy.
+    #[allow(clippy::too_many_lines)] // Keep execution dispatch and the stop/resume loop together.
     pub(crate) fn run(
         &mut self,
         system: &mut System<Md>,
@@ -359,6 +408,19 @@ impl DebugState {
             self.observe_from(system);
             let armed = self.armed();
             if !armed {
+                if let Some(writers) = &mut self.writers {
+                    let outcome = run_writer_trace(
+                        &mut self.exec,
+                        writers,
+                        journal.as_deref_mut(),
+                        system,
+                        target,
+                        (recovery, output),
+                        (video, audio),
+                    );
+                    self.observed_until = Some(system.cut());
+                    return outcome;
+                }
                 if let Some(journal) = journal.as_deref_mut() {
                     let outcome = self.exec.with_observer(
                         |rules| crate::observe::CaptureJournal(journal.into(), rules),
@@ -383,12 +445,25 @@ impl DebugState {
             let entry = system.cut();
             let ceiling = self.ceiling.get_or_insert_with(|| system.slot());
             let book = &mut self.conditional;
+            let console = self.console.as_mut();
             let journal = journal.as_deref_mut();
-            let outcome = if self.writes.is_empty() {
+            let outcome = if let Some(writers) = &mut self.writers {
+                let outcome = run_writer_armed(
+                    (&mut self.exec, &self.writes, writers),
+                    book,
+                    (journal, console),
+                    system,
+                    target,
+                    (recovery, ceiling),
+                    (video, audio),
+                );
+                retain_writers(writers, &outcome, system.cut());
+                outcome
+            } else if self.writes.is_empty() {
                 run_armed(
                     &mut self.exec,
                     book,
-                    journal,
+                    (journal, console),
                     system,
                     target,
                     (recovery, ceiling),
@@ -404,7 +479,7 @@ impl DebugState {
                         run_armed(
                             exec,
                             book,
-                            journal,
+                            (journal, console),
                             system,
                             target,
                             (recovery, ceiling),
@@ -443,10 +518,13 @@ impl DebugState {
         system: &System<Md>,
         hit: top_core::StopRequest<top_probe::MdDebugReason>,
     ) -> Option<DebugStop> {
-        if let (StopSite::Observed { kind }, top_probe::MdDebugReason::Event(claim)) =
-            (hit.site, hit.reason)
-        {
-            return Some(event_stop(&hit, kind, claim));
+        if let StopSite::Observed { kind } = hit.site {
+            let detail = match hit.reason {
+                top_probe::MdDebugReason::Event(claim) => StopDetail::Event { kind, claim },
+                top_probe::MdDebugReason::KDebugHalt => StopDetail::KDebugHalt,
+                _ => unreachable!("MD event reason"),
+            };
+            return Some(event_stop(&hit, detail));
         }
         let (source, cpu, master) = match hit.source {
             top_core::SourceId::Master(0) => (M68K, Cpu::M68k, MasterSlot::M68000),
@@ -544,16 +622,87 @@ impl DebugState {
     }
 }
 
+fn run_writer_trace(
+    exec: &mut Inspect<Mux>,
+    writers: &mut Writers,
+    journal: Option<&mut crate::Observation>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> Result<(), StopReason> {
+    let outcome = exec.with_observer(
+        |base| WriterObserver { base, writers },
+        |exec| {
+            exec.stopping = false;
+            if let Some(journal) = journal {
+                exec.with_observer(
+                    |base| crate::observe::CaptureJournal(journal.into(), base),
+                    |exec| system.run_with_output(exec, target, recovery, output, video, audio),
+                )
+            } else {
+                system.run_with_output(exec, target, recovery, output, video, audio)
+            }
+        },
+    );
+    retain_writers(writers, &outcome, system.cut());
+    completed(outcome, system.cut(), target)
+}
+
+fn run_writer_armed(
+    (exec, rules, writers): (&mut Inspect<Mux>, &[WriteRule], &mut Writers),
+    book: &mut Book,
+    observation: (
+        Option<&mut crate::Observation>,
+        Option<&mut kdebug::Console>,
+    ),
+    system: &mut System<Md>,
+    target: Time,
+    slots: (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    sinks: (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<top_probe::MdDebugReason> {
+    exec.with_observer(
+        |base| WriteObserver { base, rules },
+        |exec| {
+            exec.with_observer(
+                |base| WriterObserver { base, writers },
+                |exec| run_armed(exec, book, observation, system, target, slots, sinks),
+            )
+        },
+    )
+}
+
+fn retain_writers<R>(writers: &mut Writers, outcome: &top_core::RunOutcome<R>, cut: Time) {
+    use top_core::RunOutcome as Core;
+    match outcome {
+        Core::Reached(_)
+        | Core::Stopped { .. }
+        | Core::DeviceStopped { .. }
+        | Core::UnknownHardware { .. }
+        | Core::MediaFault { .. } => writers.retain(cut),
+        _ => writers.discard(),
+    }
+}
+
 // Select the bus subscription once per run. Capture and conditional rules
 // preserve the base observer's compile-time gate in every combination.
 fn run_armed<O>(
     exec: &mut Inspect<O>,
     book: &mut Book,
-    journal: Option<&mut crate::Observation>,
+    (journal, console): (
+        Option<&mut crate::Observation>,
+        Option<&mut kdebug::Console>,
+    ),
     system: &mut System<Md>,
     target: Time,
-    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
-    (video, audio): (
+    slots: (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    sinks: (
         &mut impl top_core::av::FrameSink,
         &mut impl top_core::av::AudioSink,
     ),
@@ -573,21 +722,54 @@ where
                 if advanced {
                     exec.with_observer(
                         |base| RuleObserver::new(base, book),
-                        |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+                        |exec| run_console(exec, console, system, target, slots, sinks),
                     )
                 } else {
-                    system.run_stoppable(exec, target, recovery, ceiling, video, audio)
+                    run_console(exec, console, system, target, slots, sinks)
                 }
             },
         )
     } else if advanced {
         exec.with_observer(
             |base| RuleObserver::new(base, book),
-            |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+            |exec| run_console(exec, console, system, target, slots, sinks),
         )
     } else {
-        system.run_stoppable(exec, target, recovery, ceiling, video, audio)
+        run_console(exec, console, system, target, slots, sinks)
     }
+}
+
+fn run_console<O>(
+    exec: &mut Inspect<O>,
+    console: Option<&mut kdebug::Console>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<top_probe::MdDebugReason>
+where
+    O: top_core::Observer<Reason = Vec<top_core::RuleMatch<top_probe::MdDebugReason>>>
+        + top_core::Rewind,
+{
+    use top_core::RunOutcome as Core;
+    let Some(console) = console else {
+        return system.run_stoppable(exec, target, recovery, ceiling, video, audio);
+    };
+    let mut pass = console.begin();
+    let outcome = exec.with_observer(
+        |base| kdebug::ConsoleObserver::new(base, &mut pass),
+        |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+    );
+    if matches!(
+        outcome,
+        Core::Reached(_) | Core::Stopped { .. } | Core::DeviceStopped { .. }
+    ) {
+        console.retain(pass);
+    }
+    outcome
 }
 
 pub(crate) fn decode_location(cpu: Cpu, pc: u32, peek: impl Fn(u32) -> Option<u8>) -> Location {
@@ -669,8 +851,7 @@ fn reg_name(reg: AddressRegister) -> &'static str {
 }
 fn event_stop(
     hit: &top_core::StopRequest<top_probe::MdDebugReason>,
-    kind: u16,
-    claim: &'static str,
+    detail: StopDetail,
 ) -> DebugStop {
     let source = match hit.source {
         top_core::SourceId::Master(id) => SourceId(u32::from(id) + 1),
@@ -683,7 +864,7 @@ fn event_stop(
         occurrence: hit.occurrence,
         rule_id: hit.rule_id,
         pending: false,
-        detail: StopDetail::Event { kind, claim },
+        detail,
         location: None,
         activity: None,
     }
@@ -835,8 +1016,11 @@ impl DebugSession {
             .get_or_insert_with(PauseHandle::default)
             .clone())
     }
-    fn install_rule(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
+    fn install_rule(&mut self, mut rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
+        if matches!(rule.selector, RuleSelector::SourceLine { .. }) && self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
         let state = &mut self.staging.debug;
         if old.is_some_and(|id| !state.rules.contains_key(&id)) {
             return Err(DebugError::UnknownRule);
@@ -854,6 +1038,13 @@ impl DebugSession {
                 }
                 let id = state.allocate()?;
                 state.exec.break_on_pc(id, master, pc);
+                id
+            }
+            RuleSelector::SourceLine { .. } => {
+                let (id, new) = source::install_rule(state, &mut rule, old)?;
+                if !new {
+                    return Ok(id);
+                }
                 id
             }
             RuleSelector::Access { .. } => state.install_write(&rule)?,
@@ -903,10 +1094,7 @@ impl DebugSession {
             RuleSelector::Field { .. } => return Err(DebugError::Unsupported),
         };
         if let Some(old) = old {
-            state.rules.remove(&old);
-            state.writes.retain(|rule| rule.id != old);
-            state.conditional.remove(old);
-            state.exec.clear_rule(old);
+            state.remove_rule(old);
         }
         state.rules.insert(id, rule);
         self.rebuild_reset_mirror();
@@ -941,6 +1129,42 @@ impl DebugSession {
 }
 
 impl Probe for DebugSession {
+    fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {
+        self.admit_debug().ok()?;
+        (!self.is_pbc()).then(|| {
+            self.staging
+                .debug
+                .console
+                .as_ref()
+                .map_or_else(Default::default, kdebug::Console::view)
+        })
+    }
+
+    fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let console = &mut self.staging.debug.console;
+        if enabled {
+            console.get_or_insert_with(Default::default);
+        } else {
+            *console = None;
+        }
+        Ok(())
+    }
+
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.staging
+            .debug
+            .console
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .clear();
+        Ok(())
+    }
+
     fn call_history(&self, master: SourceId) -> Option<top_host_api::CallHistory> {
         self.admit_debug().ok()?;
         let master = slot(master).ok()?;
@@ -1080,6 +1304,18 @@ impl Probe for DebugSession {
         }
         Ok(lines)
     }
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<top_host_api::SourceView> {
+        self.admit_debug().ok()?;
+        if master != M68K || self.is_pbc() {
+            return None;
+        }
+        source::view(self, pc, interleaved)
+    }
     fn rule_status(&self, id: RuleId) -> Option<top_host_api::RuleStatus> {
         self.staging.debug.conditional.status(id)
     }
@@ -1157,10 +1393,7 @@ impl Probe for DebugSession {
         let state = &mut self.staging.debug;
         if state.step.is_some_and(|(step, _)| step == id) {
             state.cancel_step();
-        } else if state.rules.remove(&id).is_some() {
-            state.writes.retain(|rule| rule.id != id);
-            state.conditional.remove(id);
-            state.exec.clear_rule(id);
+        } else if state.remove_rule(id) {
             self.rebuild_reset_mirror();
         } else {
             return Err(DebugError::UnknownRule);
@@ -1257,8 +1490,71 @@ impl Probe for DebugSession {
             _ => Err(DebugError::Unsupported),
         }
     }
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        (!self.is_pbc()).then(|| self.staging.debug.tracking_writers())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let cut = self.cut();
+        if enabled {
+            self.staging
+                .debug
+                .writers
+                .get_or_insert_with(|| Writers::new(cut));
+        } else {
+            self.staging.debug.writers = None;
+        }
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        self.last_writer_tracking()?;
+        let master = match space {
+            M68K_SPACE => MasterSlot::M68000,
+            Z80_SPACE => MasterSlot::Z80,
+            WORK_RAM | Z80_RAM => {
+                return (address < self.memory_len(space)?).then_some((space, address));
+            }
+            _ => return None,
+        };
+        let (ram, offset) = self
+            .system
+            .debug_ram_offset(master, u32::try_from(address).ok()?)?;
+        Some((
+            match ram {
+                top_core::MdRam::Work => WORK_RAM,
+                top_core::MdRam::Sound => Z80_RAM,
+            },
+            u64::from(offset),
+        ))
+    }
+
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.admit_debug()?;
+        let (ram, len) = match storage {
+            WORK_RAM if !self.is_pbc() => (top_core::MdRam::Work, 0x1_0000),
+            Z80_RAM if !self.is_pbc() => (top_core::MdRam::Sound, 0x2000),
+            _ => return Err(DebugError::Unsupported),
+        };
+        if offset >= len {
+            return Err(DebugError::InvalidTarget);
+        }
+        let writers = self
+            .staging
+            .debug
+            .writers
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(writers.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
     }
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
         self.admit_debug()?;

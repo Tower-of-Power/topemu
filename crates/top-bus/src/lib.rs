@@ -273,6 +273,8 @@ pub trait Bus {
     /// Before/After/AddressError can change the horizon only when subscribed.
     const ACCESS_PROBES: bool = Self::OBSERVED;
     const INSTRUCTION_BYTES: bool = false;
+    const MD_RAM_WRITES: bool = false;
+    fn md_ram_write(&mut self, _: MdRamWrite) {}
     const STACK_BOUNDARIES: bool = false;
     fn stack_boundary(&mut self, _: observe::StackBoundary) {}
     const RULE_REGISTERS: bool = false;
@@ -762,6 +764,26 @@ pub enum AudioStem {
     McdCdda,
 }
 
+/// A stand-alone MD RAM mutation, in the board's application order.
+#[derive(Clone, Copy)]
+pub struct MdRamWrite {
+    pub master: MasterId,
+    pub storage: MdRam,
+    pub address: u32,
+    pub offset: u16,
+    /// Work RAM uses the 68000's upper/lower bits; Z80 RAM has one lane.
+    pub lanes: u8,
+    /// Right-justified byte or big-endian word payload.
+    pub value: u16,
+    pub at: Time,
+}
+
+#[derive(Clone, Copy)]
+pub enum MdRam {
+    Work,
+    Sound,
+}
+
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
@@ -770,6 +792,8 @@ pub trait Observer {
     const BUS_PROBES: bool = true;
     /// MD observers interested only in completed writes can omit other bus sites.
     const WRITES_ONLY: bool = false;
+    const MD_RAM_WRITES: bool = false;
+    fn md_ram_write(&mut self, _: MdRamWrite) {}
     const STACK_BOUNDARIES: bool = false;
     fn md_stack(&mut self, _: u8, _: observe::StackBoundary, _: u16) {}
     const MD_EVENTS: bool = false;

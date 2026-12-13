@@ -5,7 +5,9 @@
 //! it. The workspace keeps two things of its own: the stop log, which is a
 //! record of past answers, and the answers of the last stop, which only
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
+mod console;
 mod memory;
+mod source;
 mod view;
 pub use view::{View, ViewRequest};
 
@@ -31,6 +33,9 @@ pub const NEXT: &str = "Next instruction";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
     BreakAtLabel(String),
+    TrackLastWriter(bool),
+    SetKDebugConsole(bool),
+    ClearKDebugConsole,
     SetRule(Rule),
     ReplaceRule(RuleId, Rule),
     Clear(RuleId),
@@ -72,6 +77,7 @@ struct Snapshot {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // Window visibility, command entry and focus are independent.
 pub struct Debugger {
     pub keys: Keys,
     pub symbol_diagnostics: Vec<String>,
@@ -80,6 +86,8 @@ pub struct Debugger {
     memory: Vec<String>,
     storage: Option<AddressSpace>,
     memory_windows: memory::Windows,
+    console_open: bool,
+    source: source::Pane,
     watch: WatchEditor,
     /// Available width of the memory column, measured in monospace cells.
     memory_width: Option<f32>,
@@ -371,6 +379,11 @@ impl Debugger {
     /// The session's admission error, also displayed beside the controls.
     pub fn dispatch(&mut self, probe: &mut dyn Probe, cmd: &Command) -> Result<(), DebugError> {
         let result = match cmd {
+            Command::TrackLastWriter(enabled) => {
+                probe.set_last_writer_tracking(*enabled).map(|()| None)
+            }
+            Command::SetKDebugConsole(enabled) => probe.set_kdebug_console(*enabled).map(|()| None),
+            Command::ClearKDebugConsole => probe.clear_kdebug_console().map(|()| None),
             Command::BreakAtLabel(name) => probe.break_at_label(name).map(|_| None),
             Command::SetRule(rule) => probe.set_rule(rule.clone()).map(|_| None),
             Command::ReplaceRule(id, rule) => probe.replace_rule(*id, rule.clone()).map(|_| None),
@@ -435,10 +448,12 @@ impl Debugger {
                 Vec::new()
             },
             storage: self.storage,
+            interleaved_source: self.source.interleaved,
             cpus,
             listing_at: self.listing_at,
             vdp: None,
             windows: self.memory_windows.requests(),
+            console: true,
         }
     }
 
@@ -455,9 +470,17 @@ impl Debugger {
         self.memory_windows.any_open()
     }
 
-    pub fn show_memory_windows(&mut self, ui: &mut Ui, view: &View) {
+    pub fn show_memory_windows(&mut self, ui: &mut Ui, view: &View) -> bool {
         let before = (!self.running).then_some(&self.last_stop.memory);
-        self.memory_windows.show(ui, view, before);
+        if let Some((source, pc)) = self.memory_windows.show(ui, view, before)
+            && let Some(cpu) = view.cpus().iter().position(|cpu| cpu.source == source)
+        {
+            self.cpu = cpu;
+            self.listing_at = Some((source, pc));
+            self.listing_focus.request(pc);
+            return true;
+        }
+        false
     }
 
     pub fn set_running(&mut self, running: bool) {
@@ -549,6 +572,15 @@ impl Debugger {
             ));
         }
         for hit in stop.stops.iter().rev() {
+            if hit.detail == StopDetail::KDebugHalt {
+                self.record(format!(
+                    "{}  KDebug_Halt  {}  cut {}",
+                    timestamp(probe, hit.at),
+                    source_name(probe, hit.source),
+                    stop.cut.edge,
+                ));
+                continue;
+            }
             self.record(format!(
                 "{}  #{:<3} {:<13}  {}",
                 timestamp(probe, hit.at),
@@ -597,11 +629,21 @@ impl Debugger {
         // Asked once per pass: the location line, the listing's first row
         // and the marker on it are one answer.
         let current = probe.location(cpu.source).ok();
+        let source = probe.source_view(
+            cpu.source,
+            current.as_ref().map(|location| location.pc),
+            self.source.interleaved,
+        );
         ui.separator();
         ScrollArea::vertical()
             .id_salt("debug workspace")
             .auto_shrink(false)
             .show(ui, |ui| {
+                if let Some(source) = &source {
+                    let action = self.source.show(ui, cpu, current.as_ref(), source, &rules);
+                    cmd = cmd.take().or(action);
+                    ui.separator();
+                }
                 let glyph = glyph_width(ui);
                 let left = |this: &mut Self, ui: &mut Ui| {
                     this.cpu_panel(ui, probe, cpu, current.as_ref());
@@ -610,7 +652,7 @@ impl Debugger {
                 };
                 let right = |this: &mut Self, ui: &mut Ui| {
                     let a = this.listing(ui, probe, cpu, current.as_ref(), &rules);
-                    let b = this.breakpoints(ui, probe, cpu, &rules);
+                    let b = this.breakpoints(ui, probe, cpu, &rules, source.is_some());
                     a.or(b)
                 };
                 // Two columns when the wider one fits: 73 cells of memory.
@@ -709,13 +751,22 @@ impl Debugger {
             ui.separator();
             let warn = ui.visuals().warn_fg_color;
             if probe.armed() {
-                ui.colored_label(warn, "DBG")
-                    .on_hover_text("A breakpoint or a step is armed. The machine runs slower.");
+                ui.colored_label(warn, "DBG").on_hover_text(
+                    "A breakpoint, step, or KDebug halt is armed. The machine runs slower.",
+                );
             }
             if probe.field_info().is_some_and(|field| !field.complete) {
                 ui.colored_label(warn, "Partial frame").on_hover_text(
                     "The machine stopped inside a field. The picture ends at the stop.",
                 );
+            }
+            if let Some(mut tracking) = probe.last_writer_tracking()
+                && ui.checkbox(&mut tracking, "Track last writer").changed()
+            {
+                cmd = Some(Command::TrackLastWriter(tracking));
+            }
+            if probe.kdebug_console().is_some() && ui.button("KDebug console").clicked() {
+                self.console_open = true;
             }
             if let Some(error) = &self.error {
                 let said = ui.colored_label(ui.visuals().error_fg_color, error);
@@ -914,7 +965,7 @@ impl Debugger {
             return;
         };
         let before = (!self.running).then_some(&self.last_stop.memory);
-        region.render(ui, probe, start, per_row, memory::Group::Byte, before);
+        region.render(ui, probe, start, per_row, memory::Group::Byte, before, None);
     }
 
     fn follow_pc(&mut self) {
@@ -1081,6 +1132,7 @@ impl Debugger {
         probe: &dyn Probe,
         cpu: &DebugCpu,
         rules: &[(RuleId, Rule)],
+        source_available: bool,
     ) -> Option<Command> {
         let mut cmd = None;
         ui.add_space(6.);
@@ -1097,6 +1149,8 @@ impl Debugger {
                         .id(id)
                         .hint_text(if probe.io_space(cpu.source).is_some() {
                             "$address"
+                        } else if source_available {
+                            "file:line, label or $address"
                         } else {
                             "label or $address"
                         })
@@ -1133,7 +1187,14 @@ impl Debugger {
                             }));
                         }
                     }
-                    None => cmd = Some(Command::BreakAtLabel(target.into())),
+                    None => {
+                        cmd = Some(
+                            source_available
+                                .then(|| source::parse_rule(cpu.source, target))
+                                .flatten()
+                                .unwrap_or_else(|| Command::BreakAtLabel(target.into())),
+                        );
+                    }
                 }
             }
         });
@@ -1153,7 +1214,11 @@ impl Debugger {
                 cmd = Some(add);
             }
             if rules.is_empty() {
-                ui.weak("None. Type a label, or choose a row of the listing.");
+                ui.weak(if source_available {
+                    "Type file:line or a label, or choose a row."
+                } else {
+                    "None. Type a label, or choose a row of the listing."
+                });
             }
         }
         self.rule_list(ui, probe, rules, &mut cmd);
@@ -1477,6 +1542,7 @@ fn source_name(probe: &dyn Probe, source: SourceId) -> &'static str {
 
 const fn reason(hit: &DebugStop) -> &'static str {
     match hit.detail {
+        StopDetail::KDebugHalt => "KDebug_Halt",
         StopDetail::Event { claim, .. } => claim,
         StopDetail::Instruction { .. } => "Breakpoint",
         StopDetail::FieldEnd => "Field end",
@@ -1567,6 +1633,11 @@ fn describe_rule(probe: &dyn Probe, rule: &Rule) -> String {
                 .map_or_else(String::new, |l| format!("  {}", offset_label(&l)));
             format!("{name} ${pc:0digits$X}{label}")
         }
+        RuleSelector::SourceLine {
+            ref file,
+            line,
+            bound_line,
+        } => source::rule_label(name, file, line, bound_line),
         RuleSelector::Field { index } => format!("{name}  end of field {index}"),
         RuleSelector::Conditional {
             trigger,
@@ -1624,6 +1695,13 @@ fn explain(cmd: &Command, error: DebugError) -> String {
         (Command::BreakAtLabel(name), DebugError::InvalidTarget) => {
             format!("No label \"{name}\". If both CPUs have one, write m68k:{name} or z80:{name}.")
         }
+        (
+            Command::SetRule(Rule {
+                selector: RuleSelector::SourceLine { file, line, .. },
+                ..
+            }),
+            DebugError::InvalidTarget,
+        ) => format!("No code at or after {file}:{line}, or the source path is ambiguous."),
         (_, DebugError::InvalidCondition { offset }) => {
             format!("Invalid condition at byte {offset}.")
         }

@@ -26,6 +26,13 @@ pub enum RuleSelector {
     Instruction {
         pc: u32,
     },
+    /// A source breakpoint group. The session resolves the recorded path and
+    /// fills `bound_line` when it installs the rule on all PCs for that line.
+    SourceLine {
+        file: String,
+        line: u32,
+        bound_line: Option<u32>,
+    },
     Access {
         space: AccessSpace,
         addresses: RangeInclusive<u64>,
@@ -126,6 +133,7 @@ pub struct DebugStop {
     /// The event edge (the effect for post-access rules), distinct from the stop cut.
     pub at: Time,
     pub occurrence: u64,
+    /// `KDebug_Halt` is built in and reports the reserved ID zero.
     pub rule_id: RuleId,
     pub pending: bool,
     pub detail: StopDetail,
@@ -152,6 +160,27 @@ pub struct ListingLine {
     /// The label at or below a relative operand's target, and the offset.
     pub target: Option<(String, u32)>,
 }
+/// A read-only source excerpt around the current instruction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SourceView {
+    Unavailable(String),
+    Excerpt {
+        file: String,
+        current_line: u32,
+        lines: Vec<SourceRow>,
+        diagnostic: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceRow {
+    pub line: u32,
+    pub text: String,
+    pub can_break: bool,
+    pub listing: Vec<ListingLine>,
+    pub listing_truncated: bool,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CpuActivity {
     pub access: Option<CpuAccess>,
@@ -175,6 +204,7 @@ pub struct RegisterChange {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StopDetail {
+    KDebugHalt,
     Event {
         kind: u16,
         claim: &'static str,
@@ -204,6 +234,19 @@ pub enum StopDetail {
         unit: StepUnit,
         fields: u8,
     },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConsoleLine {
+    pub at: Time,
+    pub text: alloc::sync::Arc<str>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ConsoleView {
+    pub enabled: bool,
+    pub lines: alloc::sync::Arc<[ConsoleLine]>,
+    pub dropped: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -459,6 +502,16 @@ pub trait Probe {
     ) -> Result<Vec<ListingLine>, DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Look up the current source excerpt, optionally with its disassembly.
+    /// None means this CPU has no source information to show.
+    fn source_view(
+        &self,
+        _master: SourceId,
+        _pc: Option<u32>,
+        _interleaved: bool,
+    ) -> Option<SourceView> {
+        None
+    }
     /// A rule or a step is armed, so the next run takes the armed entry
     /// (ADR-0013, cost when armed). The `DBG` chip shows this answer.
     fn armed(&self) -> bool {
@@ -530,6 +583,37 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if the master or view is unavailable.
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError>;
+    /// Whether this probe supports last-writer tracking and whether it is enabled.
+    fn last_writer_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// # Errors
+    /// Returns an error if tracking is unsupported or admission is refused.
+    fn set_last_writer_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// An owned view of the retained `KDebug` console, if supported.
+    fn kdebug_console(&self) -> Option<ConsoleView> {
+        None
+    }
+    /// # Errors
+    /// Returns an error if the `KDebug` console is unsupported or admission is refused.
+    fn set_kdebug_console(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// # Errors
+    /// Returns an error if the `KDebug` console is unavailable or admission is refused.
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Resolve a byte in a debugger memory view to its last-writer query key.
+    fn last_writer_storage(
+        &self,
+        _space: AddressSpace,
+        _address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        None
+    }
     /// # Errors
     /// Returns an error if the query or view is unavailable.
     fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError>;

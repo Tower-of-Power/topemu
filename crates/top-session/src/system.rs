@@ -239,7 +239,8 @@ impl MdStaging {
                 if old_epoch.is_some() {
                     armed = allowed && retained && self.debug.armed();
                 }
-                let result = if capture || armed {
+                let track = allowed && retained && self.debug.tracking_writers();
+                let result = if capture || armed || track {
                     let journal = if capture {
                         self.observation.as_deref_mut()
                     } else {

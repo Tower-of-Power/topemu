@@ -12,11 +12,16 @@ use std::{
 use sdl3::AudioSubsystem;
 use sdl3_sys::everything::{
     SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, SDL_AUDIO_S16, SDL_AudioDeviceID, SDL_AudioSpec,
-    SDL_AudioStream, SDL_BindAudioStream, SDL_CloseAudioDevice, SDL_CreateAudioStream,
-    SDL_DestroyAudioStream, SDL_GetAudioDeviceFormat, SDL_OpenAudioDevice, SDL_PutAudioStreamData,
-    SDL_ResumeAudioDevice, SDL_SetAudioStreamGetCallback,
+    SDL_AudioStream, SDL_BindAudioStream, SDL_ClearAudioStream, SDL_CloseAudioDevice,
+    SDL_CreateAudioStream, SDL_DestroyAudioStream, SDL_GetAudioDeviceFormat,
+    SDL_GetAudioStreamDevice, SDL_LockAudioStream, SDL_OpenAudioDevice, SDL_PutAudioStreamData,
+    SDL_ResumeAudioDevice, SDL_SetAudioStreamGetCallback, SDL_UnbindAudioStream,
+    SDL_UnlockAudioStream,
 };
-use top_runtime::{AudioDevice, AudioOutput};
+use top_runtime::{
+    AudioDevice, AudioOutput, MasterVolume,
+    editor_audio::{EditorAudio, EditorGeneration, SAMPLE_RATE},
+};
 
 type Shared = Arc<Mutex<Option<Playback>>>;
 
@@ -69,6 +74,36 @@ impl SdlAudioOutput {
     /// # Errors
     /// Returns format, allocation or stream-binding errors from SDL.
     pub fn stream(&self) -> io::Result<(SdlAudio, SdlAudioDevice)> {
+        let (owner, rate) = self.create_stream(None)?;
+        let device = SdlAudioDevice {
+            playback: owner.playback.clone(),
+            rate,
+        };
+        Ok((owner, device))
+    }
+
+    /// Bind a stopped editor transport at its canonical rate. SDL handles
+    /// conversion if the physical playback format differs.
+    /// # Errors
+    /// Returns worker startup or SDL stream setup errors.
+    pub fn editor_stream(&self, volume: MasterVolume) -> io::Result<SdlEditorAudio> {
+        Ok(SdlEditorAudio {
+            transport: self.editor_track(volume)?,
+            preview: None,
+        })
+    }
+
+    fn editor_track(&self, volume: MasterVolume) -> io::Result<EditorTrack> {
+        let (editor, output) = EditorAudio::spawn(volume)?;
+        let (stream, _) = self.create_stream(NonZeroU32::new(SAMPLE_RATE))?;
+        stream.with_playback(|playback| {
+            playback.start(output);
+            Ok(())
+        })?;
+        Ok(EditorTrack { stream, editor })
+    }
+
+    fn create_stream(&self, source_rate: Option<NonZeroU32>) -> io::Result<(SdlAudio, NonZeroU32)> {
         // SAFETY: this owner keeps the device alive, and all spec pointers are
         // live. Playback's RAII destructor owns every newly allocated stream.
         unsafe {
@@ -86,7 +121,7 @@ impl SdlAudioOutput {
             let pcm = SDL_AudioSpec {
                 format: SDL_AUDIO_S16,
                 channels: 2,
-                freq: physical.freq,
+                freq: i32::try_from(source_rate.unwrap_or(rate).get()).map_err(io::Error::other)?,
             };
             let stream = SDL_CreateAudioStream(&raw const pcm, &raw const physical);
             let playback = Playback {
@@ -97,11 +132,11 @@ impl SdlAudioOutput {
             let playback = Arc::new(Mutex::new(Some(playback)));
             Ok((
                 SdlAudio {
-                    playback: playback.clone(),
+                    playback,
                     buffer_samples: u32::try_from(frames).ok(),
                     output: self.clone(),
                 },
-                SdlAudioDevice { playback, rate },
+                rate,
             ))
         }
     }
@@ -118,6 +153,100 @@ pub struct SdlAudio {
 pub struct SdlAudioDevice {
     playback: Shared,
     rate: NonZeroU32,
+}
+
+/// Editor transport and its callback stream. The stream is retired before
+/// the render worker is joined.
+pub struct SdlEditorAudio {
+    transport: EditorTrack,
+    preview: Option<EditorTrack>,
+}
+
+struct EditorTrack {
+    stream: SdlAudio,
+    editor: EditorAudio,
+}
+
+impl SdlEditorAudio {
+    /// Start or replace playback at the given canonical sample cursor.
+    /// # Errors
+    /// Returns an invalid cursor, an exited worker or an SDL stream error.
+    pub fn play(&mut self, generation: EditorGeneration, cursor: u64) -> io::Result<()> {
+        let track = &mut self.transport;
+        track
+            .stream
+            .flush_after(|| track.editor.play(generation, cursor))
+    }
+
+    /// Play a one-shot audition on a second stream on the same logical device.
+    /// # Errors
+    /// Returns worker startup or SDL stream setup errors.
+    pub fn audition(
+        &mut self,
+        generation: EditorGeneration,
+        volume: MasterVolume,
+    ) -> io::Result<()> {
+        if self.preview.is_none() {
+            self.preview = Some(self.transport.stream.output.editor_track(volume)?);
+        }
+        if let Some(track) = &mut self.preview {
+            track
+                .stream
+                .flush_after(|| track.editor.play(generation, 0))?;
+        }
+        Ok(())
+    }
+
+    /// Stop the audition stream and discard its queued PCM.
+    /// # Errors
+    /// Returns an exited worker or an SDL stream error.
+    pub fn release_audition(&mut self) -> io::Result<()> {
+        if let Some(preview) = &mut self.preview {
+            preview.stream.flush_after(|| preview.editor.stop())?;
+        }
+        Ok(())
+    }
+
+    /// Discard pending PCM and replay the current generation to the cursor.
+    /// # Errors
+    /// Returns an invalid cursor, an exited worker or an SDL stream error.
+    pub fn seek(&mut self, cursor: u64) -> io::Result<()> {
+        let track = &mut self.transport;
+        track.stream.flush_after(|| track.editor.seek(cursor))
+    }
+
+    /// Stop playback and clear both the producer and SDL queues.
+    /// # Errors
+    /// Returns an exited worker or an SDL stream error.
+    pub fn stop(&mut self) -> io::Result<()> {
+        let track = &mut self.transport;
+        let transport = track.stream.flush_after(|| track.editor.stop());
+        transport.and(self.release_audition())
+    }
+
+    /// Repeat the generation loop window at its exclusive end.
+    /// # Errors
+    /// Returns an error if the worker has exited.
+    pub fn set_loop(&mut self, enabled: bool) -> io::Result<()> {
+        self.transport.editor.set_loop(enabled)
+    }
+
+    #[must_use]
+    pub fn frames_delivered(&self) -> u64 {
+        self.transport.editor.frames_delivered()
+    }
+
+    #[must_use]
+    pub fn drained(&self) -> bool {
+        self.transport.editor.drained()
+    }
+
+    pub fn set_master_volume(&self, volume: MasterVolume) {
+        self.transport.editor.set_master_volume(volume);
+        if let Some(preview) = &self.preview {
+            preview.editor.set_master_volume(volume);
+        }
+    }
 }
 
 struct Playback {
@@ -141,12 +270,116 @@ impl SdlAudio {
         self.buffer_samples
     }
 
+    /// Retain the logical device that owns this stream, including while paused.
+    #[must_use]
+    pub fn retained_output(&self) -> SdlAudioOutput {
+        self.output.clone()
+    }
+
     /// Open the default playback device on the SDL main thread.
     ///
     /// # Errors
     /// Returns SDL errors opening the stream or configuring the PCM format.
     pub fn open(audio: AudioSubsystem) -> io::Result<(Self, SdlAudioDevice)> {
         SdlAudioOutput::open(audio)?.stream()
+    }
+
+    /// Unbind this stream and discard SDL's buffered PCM. Other streams and
+    /// the device remain live.
+    /// # Errors
+    /// Returns an error if SDL cannot clear the stream.
+    pub fn pause(&self) -> io::Result<()> {
+        let mut guard = self
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(playback) = guard.as_mut() {
+            let stream = playback.stream.as_ptr();
+            // SAFETY: the live stream is exclusively controlled by the guard.
+            unsafe {
+                SDL_UnbindAudioStream(stream);
+                super::sdl_ok(SDL_ClearAudioStream(stream))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether this live stream is unbound from its playback device.
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        let guard = self
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.as_ref().is_some_and(|playback| {
+            // SAFETY: the guard keeps the stream live.
+            unsafe { SDL_GetAudioStreamDevice(playback.stream.as_ptr()) == 0 }
+        })
+    }
+
+    /// Restore a paused stream on a retained or reopened device, dropping
+    /// game PCM accumulated while it was unbound.
+    /// # Errors
+    /// Returns a rebind error or an error if still bound to another device.
+    pub fn resume_on(&mut self, output: &SdlAudioOutput) -> io::Result<()> {
+        let mut guard = self
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(playback) = guard.as_mut() {
+            let stream = playback.stream.as_ptr();
+            // SAFETY: when unbound, this stream has no callback user and
+            // the guard excludes callback registration and stream teardown.
+            unsafe {
+                let bound = SDL_GetAudioStreamDevice(stream);
+                if bound == output.0.device {
+                    super::sdl_ok(SDL_LockAudioStream(stream))?;
+                    let _lock = StreamLock(playback.stream);
+                    if let Some(consumer) = playback.output.as_mut() {
+                        consumer.discard_pending();
+                    }
+                    super::sdl_ok(SDL_ClearAudioStream(stream))?;
+                } else {
+                    if bound != 0 {
+                        return Err(io::Error::other("pause the audio stream before moving it"));
+                    }
+                    if let Some(consumer) = playback.output.as_mut() {
+                        consumer.discard_pending();
+                    }
+                    super::sdl_ok(SDL_BindAudioStream(output.0.device, stream))?;
+                }
+            }
+        }
+        self.output = output.clone();
+        Ok(())
+    }
+
+    fn with_playback<T>(
+        &self,
+        action: impl FnOnce(&mut Playback) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut guard = self
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        action(
+            guard
+                .as_mut()
+                .ok_or_else(|| io::Error::other("audio stream is closed"))?,
+        )
+    }
+
+    fn flush_after(&self, action: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        self.with_playback(|playback| {
+            let stream = playback.stream;
+            // SAFETY: the guard keeps the stream live. The SDL lock excludes
+            // a callback between invalidating the runtime ring and clearing
+            // SDL's own queue. The worker does not need the callback to run.
+            super::sdl_ok(unsafe { SDL_LockAudioStream(stream.as_ptr()) })?;
+            let _lock = StreamLock(stream);
+            action()?;
+            super::sdl_ok(unsafe { SDL_ClearAudioStream(stream.as_ptr()) })
+        })
     }
 }
 
@@ -163,13 +396,28 @@ impl AudioDevice for SdlAudioDevice {
         let Some(playback) = guard.as_mut() else {
             return;
         };
+        playback.start(output);
+    }
+}
+
+struct StreamLock(NonNull<SDL_AudioStream>);
+
+impl Drop for StreamLock {
+    fn drop(&mut self) {
+        // SAFETY: the caller holds this live stream's SDL lock.
+        unsafe { SDL_UnlockAudioStream(self.0.as_ptr()) };
+    }
+}
+
+impl Playback {
+    fn start(&mut self, output: AudioOutput) {
         let output = Box::into_raw(Box::new(output));
         // SAFETY: the pointer remains owned by playback. SDL waits for any old
         // callback to finish before replacing it, so the old box can be freed.
         unsafe {
-            if SDL_SetAudioStreamGetCallback(playback.stream.as_ptr(), Some(pull), output.cast()) {
-                playback.drop_output();
-                playback.output = output;
+            if SDL_SetAudioStreamGetCallback(self.stream.as_ptr(), Some(pull), output.cast()) {
+                self.drop_output();
+                self.output = output;
             } else {
                 // SDL rejects only a null stream, which NonNull excludes.
                 drop(Box::from_raw(output));
@@ -212,7 +460,7 @@ impl Playback {
 impl Drop for Playback {
     fn drop(&mut self) {
         // SAFETY: this is the unique owner. Detach first, which waits for any
-        // callback still using the output. Destroy also closes the device.
+        // callback still using the output. Destroy unbinds this stream.
         unsafe {
             SDL_SetAudioStreamGetCallback(self.stream.as_ptr(), None, ptr::null_mut());
             SDL_DestroyAudioStream(self.stream.as_ptr());
@@ -247,5 +495,109 @@ unsafe extern "C" fn pull(
             break;
         }
         frames -= count;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sdl3_sys::everything::{
+        SDL_GetAudioStreamAvailable, SDL_GetAudioStreamData, SDL_PauseAudioDevice,
+    };
+    use std::time::{Duration, Instant};
+    use top_runtime::editor_audio::{EventLog, sample_tick};
+    use top_sound_rig::{MdWrite, TimedWrite};
+
+    fn tone() -> EditorGeneration {
+        let events = [0x85, 0x03, 0x90]
+            .into_iter()
+            .enumerate()
+            .map(|(seq, value)| TimedWrite {
+                tick: seq as u64 * 32,
+                seq: seq as u64,
+                write: MdWrite::PsgWrite { value },
+            })
+            .collect();
+        EditorGeneration::from_ticks(
+            Arc::new(EventLog::new(events).unwrap()),
+            false,
+            sample_tick(2048, false),
+            Some(sample_tick(512, false)),
+        )
+        .unwrap()
+    }
+
+    fn pcm(editor: &SdlEditorAudio) -> [i16; 512] {
+        let mut pcm = [0; 512];
+        editor
+            .transport
+            .stream
+            .with_playback(|playback| {
+                let bytes = i32::try_from(size_of_val(&pcm)).unwrap();
+                // SAFETY: the paused device keeps this test the sole consumer.
+                // SDL invokes the installed stream callback to supply this buffer.
+                let read = unsafe {
+                    SDL_GetAudioStreamData(playback.stream.as_ptr(), pcm.as_mut_ptr().cast(), bytes)
+                };
+                assert_eq!(read, bytes);
+                Ok(())
+            })
+            .unwrap();
+        pcm
+    }
+
+    fn wait_for(editor: &SdlEditorAudio, predicate: impl Fn(&[i16]) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let frames = pcm(editor);
+            if predicate(&frames) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "SDL audio callback did not reach expected state"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn dummy_callback_flushes_generations_and_unmutes_after_loop_wrap() {
+        let headless = crate::init_headless().unwrap();
+        let sdl = crate::init().unwrap();
+        let device = SdlAudioOutput::open(sdl.audio().unwrap()).unwrap();
+        // SAFETY: this test owns the live device. Demand reads exercise the same
+        // callback path without a race against the dummy device's consumer.
+        assert!(unsafe { SDL_PauseAudioDevice(device.0.device) });
+        let mut editor = device.editor_stream(MasterVolume::default()).unwrap();
+        editor.set_loop(true).unwrap();
+        editor.play(tone(), 0).unwrap();
+        wait_for(&editor, |frames| frames.iter().any(|&v| v != 0));
+
+        editor
+            .transport
+            .stream
+            .with_playback(|playback| {
+                // SAFETY: the paused device cannot call back. These pointers are
+                // the live stream and its exact registered callback data.
+                unsafe {
+                    pull(playback.output.cast(), playback.stream.as_ptr(), 1024, 1024);
+                    assert!(SDL_GetAudioStreamAvailable(playback.stream.as_ptr()) > 0);
+                }
+                Ok(())
+            })
+            .unwrap();
+        let silent = EditorGeneration::new(Arc::new(EventLog::default()), false, 4096).unwrap();
+        editor.play(silent, 0).unwrap();
+        assert!(pcm(&editor).iter().all(|&v| v == 0));
+
+        editor.set_master_volume(MasterVolume::new(100, true));
+        editor.play(tone(), 0).unwrap();
+        wait_for(&editor, |frames| {
+            editor.frames_delivered() > 4096 && frames.iter().all(|&v| v == 0)
+        });
+        editor.set_master_volume(MasterVolume::default());
+        wait_for(&editor, |frames| frames.iter().any(|&v| v != 0));
+        assert_eq!(headless.open_windows(), 0);
     }
 }

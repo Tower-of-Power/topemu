@@ -2025,6 +2025,17 @@ impl Stateful for MdMachine {
 }
 
 impl System<Md> {
+    /// Drain the guest diagnostics observed before the current retained cut.
+    pub fn take_guest_diagnostics(&mut self) -> alloc::vec::Vec<top_bus::guest::GuestDiagnostic> {
+        let cut = self.cut().edge;
+        self.machine.sys.take_guest_diagnostics(cut)
+    }
+
+    /// Collection is on by default and has no effect on emulation.
+    pub fn set_guest_diagnostics(&mut self, enabled: bool) {
+        self.machine.sys.set_guest_diagnostics(enabled);
+    }
+
     /// Fixed length of a Positional image for this configuration.
     #[must_use]
     pub const fn positional_len(&self) -> usize {
@@ -2244,10 +2255,11 @@ impl System<Md> {
     }
 
     fn sync_machine(
-        machine: MdMachine,
+        mut machine: MdMachine,
         identity: [u8; 16],
         instance: NonZeroU64,
     ) -> Result<Self, MdLoadError> {
+        machine.chips.guest.enable_standalone();
         Synced::new(
             machine,
             instance,

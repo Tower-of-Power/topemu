@@ -1,7 +1,10 @@
 ; SPDX-License-Identifier: 0BSD
-; TopSound feasibility player. All counts in Z80 T, including +3 per
+; TopSound VBlank player. All counts in Z80 T, including +3 per
 ; ROM/PSG byte (MD bus spec). DMA and BUSREQ holds are additional.
 ; HL walks the bank window, BC counts slots, D stays at $40 between slots.
+        .ifndef EXPORT
+        .equ EXPORT,0
+        .endif
         .text
         di
         ld sp,0x2000
@@ -12,15 +15,29 @@
 ; IM1 13 + marker 13. Marker to first slot = 10 + 2*16 + 4+4+10 = 60.
         .org 0x38
 tick:
-        ld (0x1ff0),a
+        .if EXPORT
         pop af
+        .endif
+        ld (0x1ff0),a
+        .if !EXPORT
+        pop af
+        .endif
         ld c,(hl)
         inc hl
         ld b,(hl)
         inc hl
+        .if EXPORT
+        ld a,c
+        ex af,af'              ; keep the low count byte for the HALT phase
+        .endif
         ld a,b
         or c
+        .if EXPORT
+        jr nz,slot             ; 12 T taken: still 60 T from marker to slot
+        jp finish
+        .else
         jp z,stop
+        .endif
 slot:
         .if DAC
         ld a,(hl)              ; 10+6+13 = 29, DAC remains selected
@@ -106,6 +123,25 @@ next:
         or c
         jp nz,slot
         ld (0x1ff1),a          ; 13, end marker
+        .if EXPORT
+; VBlank periods are multiples of four T. Balance the whole IRQ-to-HALT
+; path modulo four so every INT is sampled at the same field phase.
+        ex af,af'
+        .if !DAC
+        cpl                    ; plain slots add +count mod 4
+        .endif                 ; DAC slots add -count mod 4
+        rrca
+        jr c,1f                ; 12 vs 7 T, adds 1 mod 4 for bit zero
+1:      rrca
+        jr c,2f                ; 12 vs 14 T, adds 2 mod 4 for bit one
+        ld a,0
+2:
+        .if DAC
+        jp wait                ; 10 T to balance the fixed cost
+        .else
+        ld a,0                 ; 7 T to balance the fixed cost
+        .endif
+        .endif
 wait:
         ei                     ; 4+4 to interruptible HALT
         halt
@@ -136,3 +172,38 @@ setup:
         .endif
         ld hl,STREAM
         jp wait
+
+        .if EXPORT
+finish:
+        ld hl,mutes
+        ld c,4
+3:      ld a,(hl)
+        inc hl
+        ld (0x7f11),a
+        dec c
+        jr nz,3b
+        .if DAC
+        ld a,0x2b
+        ld (0x4000),a
+        call settle
+        xor a
+        ld (0x4001),a
+        call settle
+        .endif
+        ld a,0x28
+        ld (0x4000),a
+        ld c,6
+4:      call settle
+        ld a,(hl)
+        inc hl
+        ld (0x4001),a
+        dec c
+        jr nz,4b
+        jp stop
+settle:
+        ld b,8                 ; allow a full YM write rotation
+5:      djnz 5b
+        ret
+mutes:
+        .byte 0x9f,0xbf,0xdf,0xff,0,1,2,4,5,6
+        .endif

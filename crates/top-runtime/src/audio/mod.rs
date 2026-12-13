@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+pub mod editor;
 mod resampler;
 mod ring;
 mod volume;
@@ -127,6 +128,28 @@ pub struct AudioOutput {
 }
 
 impl AudioOutput {
+    fn new(ring: Arc<Ring>, rate: NonZeroU32, volume: MasterVolume, family: AudioFamily) -> Self {
+        ring.volume.store(volume.packed(), Relaxed);
+        let ramp_frames = rate.get().div_ceil(200);
+        Self {
+            ring,
+            gate: QUIET,
+            last: [0; 2],
+            fade_left: 0,
+            fade_frames: ramp_frames,
+            gain: GainRamp::new(volume.gain(family), ramp_frames),
+            family,
+        }
+    }
+
+    /// Skip PCM already queued by the producer and clear underrun history.
+    /// Device adapters must also discard their own buffered audio.
+    pub fn discard_pending(&mut self) {
+        self.ring.discard_pending();
+        self.last = [0; 2];
+        self.fade_left = 0;
+    }
+
     /// Fill a device buffer with PCM, fading to silence on a shortage.
     /// No allocations, locks or waits are needed by the callback.
     pub fn pull(&mut self, output: &mut [StereoFrame]) {
@@ -281,16 +304,7 @@ impl Audio {
         let target = usize::try_from((u64::from(rate.get()) * 60).div_ceil(1000)).unwrap();
         let capacity = target * 2;
         let ring = Arc::new(Ring::new(capacity));
-        ring.volume.store(config.output.packed(), Relaxed);
-        device.start(AudioOutput {
-            ring: Arc::clone(&ring),
-            gate: QUIET,
-            last: [0; 2],
-            fade_left: 0,
-            fade_frames: rate.get().div_ceil(200),
-            gain: GainRamp::new(config.output.gain(family), rate.get().div_ceil(200)),
-            family,
-        });
+        device.start(AudioOutput::new(ring.clone(), rate, config.output, family));
         Self {
             ring,
             device,

@@ -42,6 +42,7 @@ struct Gallery {
     see: bool,
     /// A window other than [`SIZE`], for a small or a narrow one.
     window: Option<[u32; 2]>,
+    scale: Option<f32>,
 }
 
 struct State {
@@ -177,7 +178,7 @@ impl Gallery {
         self.tick += 1;
         UiInput {
             size: self.window.unwrap_or(SIZE),
-            scale: SCALE,
+            scale: self.scale.unwrap_or(SCALE),
             time: f64::from(self.tick) / 60.,
             focused: true,
         }
@@ -1928,5 +1929,244 @@ fn mega_ld_library_and_open_tray_gallery() {
             .output
             .commands
             .contains(&top_ui::shell::ShellCommand::CdDisc(1))
+    );
+}
+
+#[test]
+fn music_gallery() {
+    use std::{path::Path, time::Instant};
+    use top_music::{Effect, Id, Note, Row, compiler, format};
+    use top_ui::music::Music;
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../top-music/tests/fixtures/groove.topsong");
+    let conflict = dir.path().join("conflict.topsong");
+    let mut song = format::load_song(&fixture).unwrap();
+    let psg = Row {
+        note: Note::Pitch(60),
+        instrument: Some(Id(2)),
+        ..Row::default()
+    };
+    song.subsongs[0].patterns[8].insert(Id(0), vec![psg.clone()]);
+    song.subsongs[0].patterns[9].get_mut(&Id(0)).unwrap()[0] = Row {
+        effects: vec![Some(Effect {
+            command: 0x20,
+            value: 0x31,
+        })],
+        ..psg
+    };
+    let diagnostic = compiler::compile(&song, 0, compiler::Options::default()).unwrap_err();
+    format::save_song(&conflict, &song).unwrap();
+
+    for (name, fixture) in [
+        ("music-empty", None),
+        ("music-groove", Some(&fixture)),
+        ("music-conflict", Some(&conflict)),
+    ] {
+        let mut gallery = Gallery {
+            scale: Some(1.),
+            ..Gallery::default()
+        };
+        let mut music = Music::new(dir.path().join("backup"));
+        if let Some(path) = fixture {
+            music.open(path.clone(), now);
+        }
+        if name == "music-conflict" {
+            music.set_diagnostic(Some(&diagnostic));
+        }
+        let mut draw = |ui: &mut egui::Ui| {
+            music.show(ui, now, 0, false);
+        };
+        gallery.page([], &mut draw);
+        let state = gallery.see().page([], &mut draw);
+        let cell = if name == "music-empty" {
+            "FM1 row 0x00 note ..., instrument .., volume .., effects ...."
+        } else {
+            "FM1 row 0x00 note C-4, instrument 01, volume 7F, effects 0900"
+        };
+        let noise = if name == "music-conflict" {
+            "Noise row 0x00 note C-5, instrument 02, volume .., effects 2031"
+        } else {
+            "Noise row 0x00 note ..., instrument .., volume .., effects ...."
+        };
+        state.node(Role::GridCell, cell);
+        let last = state.node(Role::GridCell, noise).1.bounds().unwrap();
+        let inspector = state
+            .node(Role::Button, "Hide Inspector")
+            .1
+            .bounds()
+            .unwrap();
+        assert!(
+            last.x1 <= inspector.x0,
+            "last channel at {last:?}, inspector at {inspector:?}"
+        );
+        state.dump(name);
+        let samples = state.node(Role::Button, "Samples").1.bounds().unwrap();
+        let import = state.node(Role::Button, "Import WAV…").1.bounds().unwrap();
+        assert!(import.y0 >= samples.y1);
+        if name == "music-conflict" {
+            let offender = state
+                .node(
+                    Role::GridCell,
+                    "PSG3 row 0x00 note C-5, instrument 02, volume .., effects ....",
+                )
+                .1
+                .bounds()
+                .unwrap();
+            assert!(has_warning_pixel(&state, offender));
+        }
+        if name == "music-groove" {
+            music_inspector_gallery(&mut gallery, &state, &mut draw);
+        }
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn has_warning_pixel(state: &State, bounds: top_ui::accesskit::Rect) -> bool {
+    let width = usize::try_from(state.size[0]).unwrap();
+    (bounds.y0.ceil() as usize..bounds.y1.floor() as usize).any(|y| {
+        (bounds.x0.ceil() as usize..bounds.x1.floor() as usize).any(|x| {
+            let start = (y * width + x) * 4;
+            state.pixels[start..start + 4] == DARK.warning_subtle.to_array()
+        })
+    })
+}
+
+fn music_inspector_gallery(
+    gallery: &mut Gallery,
+    tracker: &State,
+    draw: &mut impl FnMut(&mut egui::Ui),
+) {
+    gallery.page([tracker.click(Role::Button, "Piano roll")], &mut *draw);
+    let roll = gallery.page([], &mut *draw);
+    gallery.page([roll.click(Role::Button, "Song")], &mut *draw);
+    let roll = gallery.see().page([], &mut *draw);
+    roll.node(Role::Button, "FM1 C-4 row 0x00 length 2");
+    roll.node(Role::Button, "FM1 row 0x00 velocity 7F");
+    roll.node(Role::Button, "FM1 row 0x02 velocity empty");
+    roll.dump("music-piano-roll");
+    gallery.page([roll.click(Role::Button, "Tracker")], &mut *draw);
+
+    for _ in 0..3 {
+        let current = gallery.page([], &mut *draw);
+        gallery.page(
+            [current.click(Role::Button, "FM1 effect columns +")],
+            &mut *draw,
+        );
+    }
+    let expanded = gallery.page([], &mut *draw);
+    expanded.node(
+        Role::GridCell,
+        "FM1 row 0x01 note ..., instrument .., volume .., effects 0104 0423 0A02 ....",
+    );
+    for (name, value) in [("ALG", 4.), ("FB", 3.)] {
+        let current = gallery.page([], &mut *draw);
+        gallery.page(
+            [UiEvent::Accessibility(ActionRequest {
+                action: Action::SetValue,
+                target_node: current.node(Role::SpinButton, name).0,
+                target_tree: TreeId::ROOT,
+                data: Some(top_ui::accesskit::ActionData::NumericValue(value)),
+            })],
+            &mut *draw,
+        );
+    }
+    let fm = gallery.see().page([], &mut *draw);
+    let alg = fm.node(Role::SpinButton, "ALG").1;
+    assert_eq!(alg.numeric_value(), Some(4.));
+    let name = fm
+        .node(Role::TextInput, "Instrument name")
+        .1
+        .bounds()
+        .unwrap();
+    assert!(name.y1 <= alg.bounds().unwrap().y0);
+    assert!(name.x1 - name.x0 > 200.);
+    let routing = fm
+        .node(Role::Image, "Algorithm 4, feedback 3")
+        .1
+        .bounds()
+        .unwrap();
+    assert!((119. ..=121.).contains(&(routing.y1 - routing.y0)));
+    fm.dump("music-fm-inspector");
+
+    gallery.page([fm.click(Role::Button, "    02  PSG")], &mut *draw);
+    let psg = gallery.see().page([], &mut *draw);
+    let (_, bar) = psg.node(Role::Slider, "Volume step 1 of 3");
+    let bounds = bar.bounds().unwrap();
+    assert!((63. ..=65.).contains(&(bounds.y1 - bounds.y0)));
+    psg.node(Role::Button, "Loop · 2");
+    psg.node(Role::Button, "Release · none");
+    assert!(psg.find(Role::SpinButton, "Volume value").is_none());
+    psg.dump("music-psg-inspector");
+}
+
+#[test]
+fn music_macro_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = std::time::Instant::now();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../top-music/tests/fixtures/groove.topsong");
+    let mut music = top_ui::music::Music::new(dir.path().join("backup"));
+    music.open(fixture, now);
+    let mut gallery = Gallery {
+        scale: Some(1.),
+        ..Gallery::default()
+    };
+    let mut draw = |ui: &mut egui::Ui| {
+        music.show(ui, now, 0, false);
+    };
+    gallery.page([], &mut draw);
+    let fm = gallery.page([], &mut draw);
+    gallery.page([fm.click(Role::Button, "    02  PSG")], &mut draw);
+    let psg = gallery.page([], &mut draw);
+    let volume = psg.node(Role::Slider, "Volume step 1 of 3").0;
+    gallery.page(
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Focus,
+            target_node: volume,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+        &mut draw,
+    );
+    let key = |key| {
+        [true, false].map(|pressed| UiEvent::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        })
+    };
+    gallery.page(key(Key::ArrowUp), &mut draw);
+    let edited = gallery.page([], &mut draw);
+    assert_eq!(
+        edited
+            .node(Role::Slider, "Volume step 1 of 3")
+            .1
+            .numeric_value(),
+        Some(13.)
+    );
+    let opening = gallery.page(key(Key::Enter), &mut draw);
+    let (entry, _) = opening.node(Role::TextInput, "Volume value for step 1");
+    assert_eq!(opening.tree.focus, entry);
+    let typed = gallery.page([UiEvent::Text("5".into())], &mut draw);
+    assert!(
+        typed
+            .tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::TextRun && node.value() == Some("5"))
+    );
+    gallery.page(key(Key::Enter), &mut draw);
+    let edited = gallery.page([], draw);
+    assert_eq!(
+        edited
+            .node(Role::Slider, "Volume step 1 of 3")
+            .1
+            .numeric_value(),
+        Some(5.)
     );
 }

@@ -241,17 +241,30 @@ soundtracks. Each soundtrack and BIOS combination has its own state slots.
 
 ### Mega Drive debugger sidecars
 
-The desktop loads sibling `.sym` and `.map` files in that order, then the
-linked `.elf`. Archives use the archive filename as the stem. Both text
-extensions use the existing `m68k HEX label` or `z80 HEX label` format.
+For `game.bin`, the desktop looks for `game.sym`, `game.map`, `game.lst`,
+and `game.elf` alongside it, in that order. Archives use the archive filename
+as the stem. The `.sym` and `.map` files use the `m68k HEX label` or
+`z80 HEX label` format. The `.elf` file is a linked executable.
 Each import is independent. A bad sidecar leaves a diagnostic in the debugger
 and the game starts with all successful imports.
 
+For a flat ROM assembled with vasm, generate the listing in the same build:
+
+```sh
+vasmm68k_mot -m68000 -Fbin -Lfmt=old -L game.lst -o game.bin game.s
+```
+
+Use the ROM's final addresses in the assembly. The Source pane and
+`file:line` breakpoints use the listing's emitted-byte records, including
+those from included assembly files. Keep source files at the recorded paths
+relative to the listing or alongside it. Local labels can be entered as
+`Parent.loop` or `Parent.loop$`, depending on their spelling in the assembly.
+
 At a shared address the debugger displays the first imported label. Aliases
 remain available by name. A duplicate CPU-qualified name in a text map rejects
-that entire map. A conflicting ELF address for a map name leaves the map binding
-in place and produces a warning. Ambiguous ELF names require a unique binding
-for breakpoint lookup.
+that entire map. A conflicting ELF or listing address for a map name leaves
+the map binding in place and produces a warning. Breakpoint lookup requires
+a unique address for the name.
 
 Closing the event viewer or enabling integrity mode detaches capture. The
 session keeps its bounded 8 MiB journal arena for reuse when capture resumes.

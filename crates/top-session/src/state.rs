@@ -464,6 +464,7 @@ impl NativeSession<Md> {
         }
         self.staging.partial = None;
         self.staging.debug.loaded();
+        self.staging.debug.reset_writers(self.cut());
         self.field_info = None;
         self.digests = None;
         self.surface.clear();

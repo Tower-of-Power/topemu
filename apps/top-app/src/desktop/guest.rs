@@ -14,7 +14,7 @@ use top_ui::{game_list::GameId, shell::GuestCard};
 /// Desktop-only setting; the session has no such option.
 pub(crate) const GUEST_DIAGNOSTICS_KEY: &str = "guest_diagnostics";
 
-/// What the prompt says about the launched ROM (32X only so far).
+/// What the prompt says about the launched ROM.
 pub(super) struct GuestRom {
     /// SHA-1 of the bytes the session was started with.
     sha1: String,
@@ -124,11 +124,16 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
     }
 }
 
-/// Sidecar labels and the launched bytes' hash. Only the 32X has a detector.
+/// Sidecar labels and the launched bytes' hash for cartridge diagnostics.
 pub(super) fn rom(staged: &crate::launch::Staged) -> Option<GuestRom> {
     staged
         .md()
-        .filter(|_| staged.family == top_content::Family::S32x)
+        .filter(|_| {
+            matches!(
+                staged.family,
+                top_content::Family::MegaDrive | top_content::Family::S32x
+            )
+        })
         .map(|md| GuestRom {
             sha1: staged.rom_sha1(),
             symbols: md.symbols.symbols().clone(),
@@ -143,9 +148,8 @@ pub(crate) fn option() -> OptionDef {
     OptionDef {
         key: GUEST_DIAGNOSTICS_KEY.into(),
         label: "Homebrew diagnostics".into(),
-        description: "Point out mistakes in a ROM that real hardware rejects but some emulators \
-                      accept, with a prompt you can copy for an AI assistant. Emulation is \
-                      unchanged."
+        description: "Show potential hardware compatibility problems in a game, with a prompt \
+                      you can copy for an AI assistant."
             .into(),
         category: Some("machine".into()),
         values: vec![value("off", "Off"), value("on", "On")],
@@ -166,11 +170,12 @@ pub(super) fn enabled(config: &Config, game: &str) -> bool {
         .is_none_or(|value| value != "off")
 }
 
-/// Labels from the game's `.sym`, `.map` or `.elf` sidecars, if loaded.
+/// Labels from the game's `.sym`, `.map`, `.lst` or `.elf` sidecars, if loaded.
 fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) -> Option<String> {
     // VDP DMA sources are 68000 bus addresses.
     let cpu = match cpu {
         GuestCpu::M68000 | GuestCpu::VdpDma => top_session::SymbolCpu::M68k,
+        GuestCpu::Z80 => top_session::SymbolCpu::Z80,
     };
     let (name, offset) = symbols?.resolve(cpu, address)?;
     Some(if offset == 0 {
@@ -223,6 +228,7 @@ mod tests {
                 value: 1,
                 at: 1,
             }),
+            detail: top_host_api::guest::GuestDetail::None,
         };
         let card = card(&diagnostic, Some("0123"), Some(&symbols));
         assert!(

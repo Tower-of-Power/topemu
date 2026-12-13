@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native core-thread runtime with timer and vsync pacing and a software-frame mailbox.
 mod audio;
+pub use audio::editor as editor_audio;
 mod clock;
 pub mod config;
 pub mod content;
@@ -98,6 +99,9 @@ pub enum Command {
     ClearRule(RuleId),
     Step(StepUnit),
     BreakAtLabel(String),
+    TrackLastWriter(bool),
+    SetKDebugConsole(bool),
+    ClearKDebugConsole,
     SetIntegrityMode(bool),
     /// Replace the bindings the input view samples, from the next field.
     /// Without an input view this does nothing.
