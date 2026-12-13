@@ -148,11 +148,15 @@ pub(crate) fn cd_probe(event: ProbeEvent, master: CombinedMaster) -> ProbeEvent 
         ProbeEvent::After {
             addr,
             data,
+            size,
+            pc,
             kind,
             at,
             ..
         } => ProbeEvent::After {
             master,
+            size,
+            pc,
             addr,
             data,
             kind,

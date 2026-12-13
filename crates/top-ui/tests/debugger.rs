@@ -506,7 +506,7 @@ fn native_script() {
         native(),
         native(),
         "main",
-        "50393888259af70f46d13bd698fe4522bb56a9943c60cb518196194714c496ab",
+        "b0478b10d73ec977aa5bd5bc344354730e4bab984afcd4b0d03c38481ac150c3",
     );
 }
 
@@ -578,7 +578,7 @@ fn changes_since_the_last_stop_are_marked() {
     }
     golden(
         &state,
-        "a0a5cb2ba3ddd60cc960509c282225a6b0cd41f9281519a1adde9a5d628b3705",
+        "a11ce06f957516c8e759da393d05577c5de2487be422c333b23c545a3f84420d",
     );
     // A row of the listing is a breakpoint toggle. After the BRA.S the
     // listing starts at main again, and its second row is the ADDQ.
@@ -655,7 +655,7 @@ fn a_cpu_that_did_not_stop_shows_the_instruction_its_next_step_retires() {
     check_panels(&state, &oracle, &sound, &Registers::new());
     golden(
         &state,
-        "d34c4c4c099f44b574d15f1109bfcde323c8b137c306e4ebbadfe7d577f34c16",
+        "ee4308e1248270a601425565c82a2ca91a17a63849aea27ef0c9c77800d2300b",
     );
     // One Z80 step from the keyboard, on the CPU the stop selected. What
     // the 68000 held when the machine left that stop is what its panel
@@ -1048,4 +1048,41 @@ fn a_pause_observed_after_a_quick_continue_writes_one_line() {
         .unwrap();
     let lines = painted(&mut workspace, session.probe().unwrap());
     assert_eq!(lines.iter().filter(|t| t.ends_with("  Paused")).count(), 2);
+}
+
+#[test]
+fn md_watchpoint_from_the_keyboard_reports_writer_and_effect() {
+    let mut session = native();
+    let mut script = UiScript::default();
+    let view = script.workspace.view_request().capture(&session);
+    assert_eq!(view.ram_write_watch(M68K), Some((0xe0_0000..=0xff_ffff, 3)));
+    assert_eq!(view.ram_write_watch(Z80), Some((0..=0x3fff, 1)));
+    let mut state = script.frame(&mut session, []);
+    state.node(Role::Button, "Add watchpoint");
+    for (name, value) in [("Address", "FF0000"), ("Through", "FF0001"), ("Value", "2")] {
+        script.frame(
+            &mut session,
+            [state.action(Role::TextInput, name, Action::Focus)],
+        );
+        state = script.frame(&mut session, [UiEvent::Text(value.into())]);
+    }
+    script.key(&mut session, Key::Enter);
+    let state = script.frame(&mut session, []);
+    let (id, field) = state.node(Role::TextInput, "Value");
+    assert_eq!((state.tree.focus, field.value()), (id, Some("")));
+    assert_eq!(session.rules().len(), 1);
+    let stop = until_stop(&mut session);
+    let at = stop.stops[0].at.edge;
+    let cut = stop.cut.edge;
+    assert_eq!(at + 1, cut);
+    script
+        .workspace
+        .observe(&session, &RunOutcome::Stopped(stop));
+    let state = script.frame(&mut session, []);
+    assert!(
+        state.texts().iter().any(|(_, _, value)| value
+            .is_some_and(|s| s.contains(&format!("effect {at}  cut {cut}"))
+                && s.contains("$FF0000 = $02")
+                && s.contains("PC $104")))
+    );
 }

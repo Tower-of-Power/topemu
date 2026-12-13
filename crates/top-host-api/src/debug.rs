@@ -34,6 +34,7 @@ pub enum RuleSelector {
         phase: AccessPhase,
         value: Option<u64>,
         status: Option<u32>,
+        action: RuleAction,
     },
     Field {
         index: u64,
@@ -94,6 +95,7 @@ pub struct StopReason {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DebugStop {
     pub source: SourceId,
+    /// The event edge (the effect for post-access rules), distinct from the stop cut.
     pub at: Time,
     pub occurrence: u64,
     pub rule_id: RuleId,
@@ -374,6 +376,11 @@ pub trait Probe {
 
     /// The distinct I/O address space of a CPU with port instructions.
     fn io_space(&self, _master: SourceId) -> Option<AddressSpace> {
+        None
+    }
+
+    /// Logical RAM range and lane mask accepting post-write Stop and Mark rules.
+    fn ram_write_watch(&self, _master: SourceId) -> Option<(RangeInclusive<u64>, u8)> {
         None
     }
 

@@ -20,11 +20,11 @@ impl Observation {
 }
 
 /// Lent to Inspect for a run. Rewind covers both admission and CPU latches.
-pub(crate) struct CaptureJournal<'a>(
+pub(crate) struct CaptureJournal<'a, O>(
     pub(crate) core::cell::RefCell<&'a mut Observation>,
-    pub(crate) &'a mut top_probe::Mux,
+    pub(crate) &'a mut O,
 );
-impl top_core::Rewind for CaptureJournal<'_> {
+impl<O: top_core::Rewind<Mark = ()>> top_core::Rewind for CaptureJournal<'_, O> {
     type Mark = ObservationMark;
     fn mark(&mut self) -> Self::Mark {
         self.0.get_mut().capture_mark()
@@ -33,10 +33,11 @@ impl top_core::Rewind for CaptureJournal<'_> {
         self.0.get_mut().rewind(mark);
     }
 }
-impl top_core::Observer for CaptureJournal<'_> {
-    type Reason = <top_probe::Mux as top_core::Observer>::Reason;
+impl<O: top_core::Observer> top_core::Observer for CaptureJournal<'_, O> {
+    type Reason = O::Reason;
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = top_probe::Mux::BUS_PROBES;
+    const BUS_PROBES: bool = O::BUS_PROBES;
+    const WRITES_ONLY: bool = O::WRITES_ONLY;
     const MD_EVENTS: bool = true;
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
     fn event(&mut self, _: u8, _: &top_core::Event) {}

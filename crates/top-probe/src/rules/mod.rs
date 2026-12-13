@@ -167,6 +167,12 @@ impl ConditionalRules {
             .reserve(LOG.saturating_sub(self.history.log.len()));
         true
     }
+    /// Write rules share the bounded hit journal and its reset epoch. Their
+    /// selectors live in the bus observer, outside the expression engine.
+    pub fn track_write(&mut self, id: RuleId) {
+        self.history.status.insert(id, RuleStatus::default());
+    }
+
     pub fn remove(&mut self, id: RuleId) {
         self.rules.remove(&id);
         self.history.status.remove(&id);
@@ -254,6 +260,38 @@ impl ConditionalRules {
                 RuleAction::Mark => RuleHitCategory::Mark,
             }
         };
+        self.record(id, source, at, occurrence, category)
+    }
+
+    /// Called only on ordered, retained hits after discovery and any replay.
+    pub fn apply_write(
+        &mut self,
+        id: RuleId,
+        source: u16,
+        at: Time,
+        occurrence: u64,
+        action: RuleAction,
+    ) -> bool {
+        let Some(status) = self.history.status.get_mut(&id) else {
+            return false;
+        };
+        status.matches = status.matches.saturating_add(1);
+        status.actions = status.actions.saturating_add(1);
+        let category = match action {
+            RuleAction::Stop => RuleHitCategory::Stop,
+            RuleAction::Mark => RuleHitCategory::Mark,
+        };
+        self.record(id, source, at, occurrence, category)
+    }
+
+    fn record(
+        &mut self,
+        id: RuleId,
+        source: u16,
+        at: Time,
+        occurrence: u64,
+        category: RuleHitCategory,
+    ) -> bool {
         if self.history.log.len() == LOG {
             self.history.log.pop_front();
         }
@@ -265,7 +303,9 @@ impl ConditionalRules {
             category,
         };
         self.history.log.push_back(hit);
-        status.last = Some(hit);
+        if let Some(status) = self.history.status.get_mut(&id) {
+            status.last = Some(hit);
+        }
         category == RuleHitCategory::Stop
     }
 
@@ -474,7 +514,8 @@ impl<O: Rewind> Rewind for RuleObserver<'_, O> {
 impl<O: Observer<Reason = Matches>> Observer for RuleObserver<'_, O> {
     type Reason = Matches;
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = false;
+    const BUS_PROBES: bool = O::BUS_PROBES;
+    const WRITES_ONLY: bool = O::WRITES_ONLY;
     const MD_EVENTS: bool = true;
     const MD_BYTES: bool = O::MD_BYTES;
     const RULE_EVENTS: bool = true;

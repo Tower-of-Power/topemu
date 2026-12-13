@@ -479,6 +479,7 @@ impl crate::SmsSession {
                 phase,
                 value,
                 status,
+                action: top_host_api::RuleAction::Stop,
             } => {
                 let bound = match *space {
                     Z80_SPACE => 0xffff,

@@ -3462,7 +3462,13 @@ fn record_cycle<X: Exec>(
         exec.probe(&ProbeEvent::After {
             master: req.master,
             addr: req.addr,
-            data: cycle.data,
+            size: req.size,
+            pc: None,
+            data: if req.kind.is_write() {
+                req.data
+            } else {
+                cycle.data
+            },
             kind: req.kind,
             at: cycle.effect,
         });

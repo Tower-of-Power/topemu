@@ -199,6 +199,39 @@ fn hold(name: &str, seconds: u64) {
     }
 }
 
+// Two live RAM subscriptions outside the authored full workload's stores.
+fn hold_write_miss(name: &str, seconds: u64, rom: &[u8]) {
+    use top_host_api::{
+        AccessKind, AccessPhase, AccessSpace, Probe, Rule, RuleAction, RuleSelector,
+    };
+    let mut session = top_session::DebugSession::new(machine(board(name), rom, 1));
+    for (source, space, address, lanes) in [
+        (top_session::M68K, top_session::M68K_SPACE, 0xff_8000, 3),
+        (top_session::Z80, top_session::Z80_SPACE, 0x1800, 1),
+    ] {
+        session
+            .set_rule(Rule {
+                source,
+                selector: RuleSelector::Access {
+                    space: AccessSpace::Architectural(space),
+                    addresses: address..=address,
+                    kind: AccessKind::Write,
+                    phase: AccessPhase::Post,
+                    lanes,
+                    value: None,
+                    status: None,
+                    action: RuleAction::Stop,
+                },
+            })
+            .unwrap();
+    }
+    fixed_protocol(seconds, |end| {
+        while session.cut().edge < end {
+            session.bench_debug_interval(Time::md((session.cut().edge + 896_040).min(end)));
+        }
+    });
+}
+
 // ADR-0013 r2. Each mode uses the same fixed cuts, slots and output sinks.
 fn hold_fixed(name: &str, seconds: u64, rom: &[u8], mode: &str) {
     use top_core::{Apply, Event, Flow, ProbeEvent, RuleMatch};
@@ -229,7 +262,9 @@ fn hold_fixed(name: &str, seconds: u64, rom: &[u8], mode: &str) {
         fn rewind(&mut self, (): &()) {}
     }
 
-    if matches!(mode, "conditional-pc" | "conditional-event") {
+    if mode == "write-miss" {
+        hold_write_miss(name, seconds, rom);
+    } else if matches!(mode, "conditional-pc" | "conditional-event") {
         use top_host_api::{ANY_EVENT_SOURCE, Probe, Rule, RuleOptions, RuleSelector, RuleTrigger};
         let mut session = top_session::DebugSession::new(machine(board(name), rom, 1));
         let (source, trigger, predicate) = if mode == "conditional-pc" {

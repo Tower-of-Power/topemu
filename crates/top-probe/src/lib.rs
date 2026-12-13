@@ -8,6 +8,7 @@ pub mod expression;
 pub mod listing;
 pub mod rules;
 pub mod symbols;
+pub mod writes;
 
 use alloc::vec::Vec;
 use top_core::{Apply, Event, Flow, Inspect, MasterSlot, Observer, ProbeEvent, Rewind, RuleMatch};
@@ -15,6 +16,7 @@ use top_core::{Apply, Event, Flow, Inspect, MasterSlot, Observer, ProbeEvent, Re
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MdDebugReason {
     Breakpoint,
+    Write { lanes: u8 },
     ConditionalPc(Option<expression::Diagnostic<expression::Unavailable>>),
     Event(&'static str),
     InstructionStep,
@@ -192,6 +194,8 @@ mod z80_access_tests {
             addr: 0x7abf,
             kind: CycleKind::IoRead,
             data: 0x134,
+            size: top_bus::Size::Byte,
+            pc: None,
             at: 1,
         })
         .unwrap();
