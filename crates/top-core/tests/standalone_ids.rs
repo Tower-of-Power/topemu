@@ -2,6 +2,7 @@
 //! Original goldens captured at e9d22cce for Fast, Exact and Audit, in that order.
 //! Each tuple pins the table fingerprint, observation stream and full File bytes.
 //! Mega CD File hashes reflect the identity revisions in reference 810, reference 818 and reference 827.
+//! Trace digests reflect the `ProbeEvent::After` size, pc and write-payload fields added for post-write breakpoints in 4d2b169.
 use std::{convert::Infallible, fmt::Debug, num::NonZeroU64};
 
 use top_core::{
@@ -161,17 +162,17 @@ fn md_tables_files_and_probes() {
         [
             (
                 0x0d9f_3183_c3f4_ab3f,
-                0x6f77_fafb_4e63_b2e9,
+                0x0afa_db5b_d777_3c31,
                 0xbf13_d2bf_bb5f_6bde
             ),
             (
                 0x7eb0_aa0c_b9b6_23fa,
-                0x6f77_fafb_4e63_b2e9,
+                0x0afa_db5b_d777_3c31,
                 0xbf13_d2bf_bb5f_6bde
             ),
             (
                 0xb3b3_52d1_33fb_4256,
-                0x7987_93ab_5cd4_2a1c,
+                0xb0ae_4c9c_8af0_5081,
                 0xbf13_d2bf_bb5f_6bde
             ),
         ]
@@ -216,17 +217,17 @@ fn x32_tables_files_and_probes() {
         [
             (
                 0x72f2_5029_e69a_66bf,
-                0x57d6_6d7b_63df_0028,
+                0xd54d_55ba_4d20_ced2,
                 0xd2c6_11c0_d348_8e1b
             ),
             (
                 0x59bd_f495_5a2e_436a,
-                0x67c9_c8b5_004e_7b80,
+                0xff2c_7273_2958_02bc,
                 0x9920_75fd_c5d0_a955
             ),
             (
                 0x205b_3351_ba5a_037b,
-                0xcb28_2f31_7b91_e8f4,
+                0x7a39_9f1a_fd59_2271,
                 0x9920_75fd_c5d0_a955
             ),
         ]
@@ -255,34 +256,34 @@ fn mega_cd_tables_files_and_probes() {
             [
                 (
                     0x0cb0_cf9e_db6a_1c68,
-                    0x0bf1_1b91_a36c_2490,
+                    0x9fa4_9f06_189e_0f21,
                     0x2630_3d0b_8dd5_dbc4
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
-                    0x0bf1_1b91_a36c_2490,
+                    0x9fa4_9f06_189e_0f21,
                     0x2630_3d0b_8dd5_dbc4
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
-                    0x8629_ae80_f358_94bb,
+                    0xe770_04c8_cfc1_da1f,
                     0x2630_3d0b_8dd5_dbc4
                 ),
             ],
             [
                 (
                     0x0cb0_cf9e_db6a_1c68,
-                    0xaba0_4f35_b6e9_329a,
+                    0x61ba_c23b_e3b3_1a4c,
                     0x892a_130b_493f_4e79
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
-                    0xaba0_4f35_b6e9_329a,
+                    0x61ba_c23b_e3b3_1a4c,
                     0x892a_130b_493f_4e79
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
-                    0xc578_c0a6_430d_4a85,
+                    0x80cc_66b7_7184_875a,
                     0x892a_130b_493f_4e79
                 ),
             ],
