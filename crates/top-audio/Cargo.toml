@@ -15,3 +15,4 @@ top-opn2 = { path = "../top-opn2" }
 top-psg = { path = "../top-psg" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+top-ym2413 = { path = "../top-ym2413" }

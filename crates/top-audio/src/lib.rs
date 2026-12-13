@@ -92,6 +92,7 @@
 mod fm;
 pub mod md;
 mod ngcd;
+pub mod sms;
 pub use ngcd::NgcdMixer;
 mod pcm;
 pub use fm::FmReconstruction;

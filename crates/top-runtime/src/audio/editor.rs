@@ -174,7 +174,7 @@ impl EditorAudio {
     /// Play a cartridge from song start in the headless Mega Drive.
     ///
     /// # Errors
-    /// Returns an error if the ROM cannot boot or the worker exited.
+    /// Returns an error if the worker exited.
     pub fn play_hardware(&mut self, generation: HardwarePreview) -> io::Result<()> {
         self.request(Command::Hardware(generation))
     }
@@ -452,10 +452,11 @@ fn run(
                 })));
                 Ok(())
             }
-            Command::Hardware(source) => HardwarePlayback::new(source).map(|preview| {
+            Command::Hardware(HardwarePreview(preview)) => {
                 ring.flush(PRIMING);
-                playback = Some(Playback::Hardware(Box::new(preview)));
-            }),
+                playback = Some(Playback::Hardware(preview));
+                Ok(())
+            }
             Command::Seek(cursor) => playback.as_mut().map_or_else(
                 || {
                     Err(io::Error::new(

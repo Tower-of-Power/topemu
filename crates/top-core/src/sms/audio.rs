@@ -1,40 +1,42 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{boxed::Box, vec::Vec};
 
-use top_audio::PsgMixer;
-use top_psg::{Psg, PsgConfig, PsgState, Variant};
+use top_audio::{
+    PsgMixer,
+    sms::{Fm, MAX_LEVEL, PsgEffects, SmsAudioFrontEnd, levels},
+};
+use top_psg::{Psg, PsgConfig, PsgState};
 use top_state::{StateError, Stateful, pod_struct};
 use top_time::PalScClock;
 
-use super::{
-    SmsBoard, Z,
-    enhanced_psg::EnhancedPsg,
-    fm::{Fm, MAX_LEVEL},
-};
+use super::{SmsBoard, Z, enhanced_psg::EnhancedPsg};
 
 impl SmsBoard {
     pub(super) const fn psg_config(self) -> PsgConfig {
-        let variant = match self {
-            Self::Sms1ExportNtsc
-            | Self::Sms2ExportNtsc
-            | Self::Sms1ExportPal
-            | Self::Sms2ExportPal
-            | Self::SmsJapanNtsc
-            | Self::Mark3Ntsc
-            | Self::GameGear3155378Ntsc => Variant::SegaVdp,
-            Self::Sg1000Ntsc | Self::Sg1000IiNtsc | Self::Sc3000Ntsc | Self::Sc3000Pal => {
-                Variant::Sn76489A
-            }
-        };
-        PsgConfig { variant }
+        self.audio_board().psg_config()
+    }
+}
+
+impl PsgEffects for EnhancedPsg {
+    fn before_span(&mut self, psg: &Psg, tick_rate: u64) {
+        if self.due {
+            let (periods, atten) = psg.tone_registers();
+            self.evaluate((tick_rate, Z), periods, atten);
+        }
     }
 
-    const fn boot_psg(self) -> Psg {
-        if self.is_discrete_ti() {
-            Psg::power_on(self.psg_config())
-        } else {
-            Psg::sms_direct_boot(self.psg_config())
-        }
+    fn project(&self, levels: &mut [i16; 4]) {
+        self.apply(levels);
+    }
+
+    fn clock(&mut self, psg: &mut Psg, elapsed: u64) {
+        psg.advance_master_ticks_observing_attenuation(elapsed, |old, new| {
+            self.observe_attenuation(old, new);
+        });
+    }
+
+    fn sampled(&mut self) {
+        self.due = true;
     }
 }
 
@@ -114,7 +116,7 @@ impl Audio {
     pub(super) fn power_on(board: SmsBoard, enhanced: bool) -> Self {
         Self {
             enhanced: enhanced.then(|| Box::new(EnhancedPsg::RESET)),
-            psg: board.boot_psg(),
+            psg: board.audio_board().boot_psg(),
             fm: board.has_fm().then(Fm::default),
             mixer: PsgMixer::SILENT,
             tick_rate: board.ticks_per_second(),
@@ -144,7 +146,13 @@ impl Audio {
     /// may itself be a PCM edge. The divider restarts at the reset tick.
     pub(super) fn reset(&mut self, board: SmsBoard, routes: [u8; 2], fm_on: bool, at: u64) {
         if self.mixer.at() < at && self.pre_reset.is_none() {
-            self.pre_reset = Some(self.levels(routes, fm_on));
+            self.pre_reset = Some(levels(
+                &self.psg,
+                self.enhanced.as_deref(),
+                self.fm.as_ref(),
+                routes,
+                fm_on,
+            ));
         }
         if let Some(effects) = &mut self.enhanced {
             **effects = EnhancedPsg::RESET;
@@ -152,17 +160,8 @@ impl Audio {
                 == top_audio::grid_tick(self.mixer.index().saturating_sub(1), self.tick_rate)
                 || at == self.mixer.next_tick(self.tick_rate);
         }
-        self.psg = board.boot_psg();
+        self.psg = board.audio_board().boot_psg();
         self.fm = board.has_fm().then(|| Fm::power_on(at));
-    }
-
-    fn levels(&self, routes: [u8; 2], fm_on: bool) -> [i16; 2] {
-        let mut psg = self.psg.channel_levels_milli();
-        if let Some(effects) = &self.enhanced {
-            effects.apply(&mut psg);
-        }
-        let fm = self.fm.as_ref().filter(|_| fm_on).map_or(0, Fm::level);
-        routes.map(|mask| mix(psg, mask) + fm)
     }
 
     pub(super) fn mono_level(&self) -> i32 {
@@ -184,97 +183,19 @@ impl Audio {
         {
             self.mixer.hold_until(reset_at, levels);
         }
-        if self.tick_rate == PalScClock::TICKS_PER_SECOND {
-            self.advance_pal_sc(to, routes, reset_at);
-            return;
-        }
-        let mut fm_at = self.fm.as_ref().map_or(u64::MAX, Fm::next_sample);
-        loop {
-            let sample_at = self.mixer.next_tick(self.tick_rate);
-            let end = sample_at.min(to);
-            while self.mixer.at() < end {
-                if let Some(effects) = &mut self.enhanced
-                    && effects.due
-                {
-                    let (periods, atten) = self.psg.tone_registers();
-                    effects.evaluate((self.tick_rate, Z), periods, atten);
-                }
-                let at = self.mixer.at();
-                let elapsed = (end.min(fm_at) - at).min(self.psg.ticks_until_input());
-                self.mixer
-                    .hold_until(at + elapsed, self.levels(routes, fm_on));
-                if let Some(effects) = &mut self.enhanced {
-                    self.psg
-                        .advance_master_ticks_observing_attenuation(elapsed, |old, new| {
-                            effects.observe_attenuation(old, new);
-                        });
-                } else {
-                    self.psg.advance_master_ticks(elapsed);
-                }
-                if at + elapsed == fm_at
-                    && let Some(fm) = &mut self.fm
-                {
-                    fm.advance_through(fm_at);
-                    fm_at = fm.next_sample();
-                }
+        let mut feed = SmsAudioFrontEnd {
+            psg: &mut self.psg,
+            fm: self.fm.as_mut(),
+            mixer: &mut self.mixer,
+            effects: self.enhanced.as_deref_mut(),
+            hz: self.tick_rate,
+        };
+        feed.advance_through(to, routes, fm_on, reset_at, |_, frame| {
+            if let Some(output) = &mut self.output {
+                output.push(frame);
             }
-            if end == sample_at {
-                let frame = self.mixer.sample(self.tick_rate);
-                if let Some(effects) = &mut self.enhanced {
-                    effects.due = true;
-                }
-                if let Some(output) = &mut self.output {
-                    output.push(frame);
-                }
-            }
-            if end == to {
-                break;
-            }
-        }
-        if let Some(fm) = &mut self.fm {
-            fm.advance_through(to);
-        }
+        });
     }
-
-    fn advance_pal_sc(&mut self, to: u64, routes: [u8; 2], reset_at: u64) {
-        let period = u64::from(PalScClock::CPU_PSG_PERIOD.get());
-        // The mixer cursor and the saved reset origin retain the fractional
-        // input phase. The PSG receives only complete inputs in its own units.
-        let mut input = self
-            .mixer
-            .at()
-            .checked_add(period - self.mixer.at().saturating_sub(reset_at) % period);
-        loop {
-            let sample = self.mixer.next_tick(self.tick_rate);
-            let end = sample.min(to);
-            while self.mixer.at() < end {
-                let at = input.unwrap_or(u64::MAX).min(end);
-                self.mixer.hold_until(at, self.levels(routes, false));
-                if input == Some(at) {
-                    self.psg.advance_master_ticks(Z);
-                    input = at.checked_add(period);
-                }
-            }
-            if end == sample {
-                let frame = self.mixer.sample(self.tick_rate);
-                if let Some(output) = &mut self.output {
-                    output.push(frame);
-                }
-            }
-            if end == to {
-                break;
-            }
-        }
-    }
-}
-
-fn mix(levels: [i16; 4], enabled: u8) -> i16 {
-    levels
-        .into_iter()
-        .enumerate()
-        .filter(|(channel, _)| enabled & (1 << channel) != 0)
-        .map(|(_, level)| level)
-        .sum()
 }
 
 #[cfg(test)]
@@ -284,9 +205,10 @@ mod tests {
     use top_bus::av::{AudioSink, PcmBatch};
     use top_time::Time;
 
-    use super::{SmsBoard, Variant};
+    use super::SmsBoard;
     use crate::sms::{Sms, SmsMachine, System, TICK_RATE, Z, tests::hash};
     use crate::{Play, RunOutcome};
+    use top_psg::Variant;
 
     const SMS: SmsBoard = SmsBoard::Sms2ExportNtsc;
     const GG: SmsBoard = SmsBoard::GameGear3155378Ntsc;

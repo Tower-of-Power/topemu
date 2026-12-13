@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Play Mega Drive sound chip strobes through the emulator's 48 kHz audio feed.
+//! Play timed sound chip strobes through the emulator's 48 kHz audio feeds.
 //!
-//! Time zero is MD power-on. Timestamps count MD-domain reference ticks
-//! (three per MCLK, ADR-0002 §2). Each event describes one port strobe at
+//! Time zero is board power-on. Timestamps use the selected board’s reference
+//! clock. Each event describes one port strobe at
 //! its effect time. The author of the log chooses the spacing between
 //! strobes. The chip still decides when to latch them and apply their effects.
 //! See [the music engine spec](../../../docs/specs/music/engine.md) and
@@ -12,6 +12,8 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+
+pub mod sms;
 
 use alloc::vec::Vec;
 use core::{borrow::Borrow, ops::Range};
@@ -52,11 +54,11 @@ pub enum MdWrite {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TimedWrite {
+pub struct TimedWrite<W = MdWrite> {
     pub tick: u64,
     /// Orders strobes at the same tick, from lowest to highest.
     pub seq: u64,
-    pub write: MdWrite,
+    pub write: W,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,14 +68,20 @@ pub struct DuplicateEvent {
 }
 
 /// An immutable sequence of effect-time strobes, ordered by `(tick, seq)`.
-#[derive(Debug, Default)]
-pub struct EventLog(Vec<TimedWrite>);
+#[derive(Debug)]
+pub struct EventLog<W = MdWrite>(Vec<TimedWrite<W>>);
 
-impl EventLog {
+impl<W> Default for EventLog<W> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<W> EventLog<W> {
     /// # Errors
     ///
     /// Returns the first duplicate `(tick, seq)` key in sorted order.
-    pub fn new(mut events: Vec<TimedWrite>) -> Result<Self, DuplicateEvent> {
+    pub fn new(mut events: Vec<TimedWrite<W>>) -> Result<Self, DuplicateEvent> {
         events.sort_unstable_by_key(|e| (e.tick, e.seq));
         if let Some(pair) = events
             .windows(2)
@@ -89,7 +97,7 @@ impl EventLog {
 
     /// All strobes in chronological and sequence order.
     #[must_use]
-    pub fn as_slice(&self) -> &[TimedWrite] {
+    pub fn as_slice(&self) -> &[TimedWrite<W>] {
         &self.0
     }
 
@@ -99,7 +107,7 @@ impl EventLog {
     ///
     /// Panics if the interval runs backwards.
     #[must_use]
-    pub fn window(&self, ticks: Range<u64>) -> &[TimedWrite] {
+    pub fn window(&self, ticks: Range<u64>) -> &[TimedWrite<W>] {
         assert!(ticks.start <= ticks.end);
         let start = self.0.partition_point(|e| e.tick < ticks.start);
         let end = start + self.0[start..].partition_point(|e| e.tick < ticks.end);
