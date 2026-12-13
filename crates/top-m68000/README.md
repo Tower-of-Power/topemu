@@ -88,11 +88,11 @@ still-asserted capture and reports a released capture through `Bus::dismiss`.
 The composition routes the pin to board lines without
 bus arbitration or occupancy. The vector rig logs the two effects separately
 and includes their clocks in the oracle's 128-clock idle interval. Where the
-pulse sits in the 128 idle clocks is `placeholder` (`m68000.md` §7.2): the
+pulse sits in the 128 idle clocks is `placeholder` (crates/top-m68000/src/engine.rs §7.2): the
 pin steps are the second and the 64th micro-op, so the effects fall at
 clocks 4 and 128 with the effect at each step's end, 124 clocks apart. The
 rig's E-clock model is also `placeholder`: the spec's interim 9–18-clock
-autovector window (`m68000.md` §9 item 1), ending on the first falling E
+autovector window (crates/top-m68000/src/lib.rs §9 item 1), ending on the first falling E
 edge at least nine clocks after grant, and a divider origin that a reset
 does not move. Both remain open in U-0085 and U-0059.
 

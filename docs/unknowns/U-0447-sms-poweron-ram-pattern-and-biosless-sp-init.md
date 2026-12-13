@@ -13,7 +13,7 @@ Software that uses the stack before setting SP can depend on a particular startu
 
 ## What the references say
 
-A normal Z80 reset preserves the general registers and SP. Reported bare-chip cold AF and SP are $FFFF, with other registers dependent on silicon and power history. [Shared Z80 spec §1.2](../specs/md/z80.md#12-reset-and-power-on-state) (hw-measured for the named bare-chip evidence). Sega recommends $DFF0 to software. MAME supplies that value on GG and offers a conjectural board explanation. GPGX supplies it on direct boot and uses $F0 for WRAM on certain Japanese machines. [GG precautions](https://www.smspower.org/Development/GGOfficialDocs) (official for programming advice), `ref: mame@14a711c:src/mame/sega/sms_m.cpp:974-985`, `ref: Genesis-Plus-GX@2499cd3:core/genesis.c:342-347,378-385` (single-source each).
+A normal Z80 reset preserves the general registers and SP. Reported bare-chip cold AF and SP are $FFFF, with other registers dependent on silicon and power history. [Shared Z80 spec §1.2](../../crates/top-z80/src/state.rs) (hw-measured for the named bare-chip evidence). Sega recommends $DFF0 to software. MAME supplies that value on GG and offers a conjectural board explanation. GPGX supplies it on direct boot and uses $F0 for WRAM on certain Japanese machines. [GG precautions](https://www.smspower.org/Development/GGOfficialDocs) (official for programming advice), `ref: mame@14a711c:src/mame/sega/sms_m.cpp:974-985`, `ref: Genesis-Plus-GX@2499cd3:core/genesis.c:342-347,378-385` (single-source each).
 
 ## How it could be settled
 

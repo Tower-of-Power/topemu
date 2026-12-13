@@ -449,7 +449,7 @@ fn add_entry(
     address: u64,
     name: &str,
 ) -> Result<(), String> {
-    // The 68000 drives only A23-A1 (m68000.md §2.1, `PC`). Work RAM
+    // The 68000 drives only A23-A1 (crates/top-m68000/src/state.rs §2.1, `PC`). Work RAM
     // linked at $FFFF0000, for absolute short addressing, is $FF0000.
     let addr = u32::try_from(address)
         .ok()

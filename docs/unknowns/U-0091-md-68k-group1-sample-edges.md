@@ -15,10 +15,10 @@ The Mega Drive raises the level-4 interrupt from the VDP, and a multiply or a sh
 
 ## What the references say
 
-- **docs/specs/md/m68000.md §6.3** — FX68K (`fx68k@0602ee4:fx68k.sv:413-453,2105-2133`) and precise Moira `checkForIrq` (`Moira@67e7a46`) agree that Group-1 latches arm on a microcycle whose `IRC → IR` bit is set, and that this enable is not the `IR → IRD` edge. Confidence: `consensus` of those two cores. Not `hw-measured`. The transaction corpus has no IPL and cannot see the edge.
+- **crates/top-m68000/src/engine.rs §6.3** — FX68K (`fx68k@0602ee4:fx68k.sv:413-453,2105-2133`) and precise Moira `checkForIrq` (`Moira@67e7a46`) agree that Group-1 latches arm on a microcycle whose `IRC → IR` bit is set, and that this enable is not the `IR → IRD` edge. Confidence: `consensus` of those two cores. Not `hw-measured`. The transaction corpus has no IPL and cannot see the edge.
 - **Same section, Class C** — `MULU` / `MULS`, register and immediate shifts, `ADD.L` / `SUB.L` to `Dn`, register `ABCD` / `SBCD` / `NBCD`, `ADDQ` / `SUBQ`, and register bit operations sample on the prefetch *before* the trailing idle run. An IPL change during those idles is not sampled by that instruction. The earlier draft put the sample on the last idle for multiply and shift; that contradicted the `ADD.L Dn` row and those two cores. "Whether any other opcode samples again after its last prefetch is unknown."
-- **docs/specs/md/m68000.md, new-unknowns item 7** — The multiply/shift bus-error rule (no result write, stacked flags are the ones the shift would have produced) is `single-source` (precise Moira). The review's limits section says the ordering check cannot identify an IPL latch edge.
-- **docs/specs/md/m68000.md claim 16** — `/IPL` must match for two consecutive clocks before it is stable. A held level 7 re-arms when the mask drops below 7. That rule is `consensus` of FX68K and Moira, and the full per-opcode sample map is still `unknown`.
+- **crates/top-m68000/src/lib.rs, new-unknowns item 7** — The multiply/shift bus-error rule (no result write, stacked flags are the ones the shift would have produced) is `single-source` (precise Moira). The review's limits section says the ordering check cannot identify an IPL latch edge.
+- **crates/top-m68000/src/lib.rs claim 16** — `/IPL` must match for two consecutive clocks before it is stable. A held level 7 re-arms when the mask drops below 7. That rule is `consensus` of FX68K and Moira, and the full per-opcode sample map is still `unknown`.
 
 ## How it could be settled
 
@@ -28,4 +28,4 @@ A cycle-stepped diff against FX68K with IPL toggled inside the idle run, per opc
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/m68000.md` §6.3): the §6.1 rows are the specified positions. Class C samples on the prefetch before the trailing idles. Do not sample again on those idles. The rest of the map, and the bus-error half, are not adopted.
+Spec interim (`crates/top-m68000/src/lib.rs` §6.3): the §6.1 rows are the specified positions. Class C samples on the prefetch before the trailing idles. Do not sample again on those idles. The rest of the map, and the bus-error half, are not adopted.

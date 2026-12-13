@@ -624,7 +624,7 @@ fn rows(pins: &Pins) -> Vec<(CycleKind, u32, u32)> {
         .collect()
 }
 
-/// `m68000.md` §6.2.2: a Group 2 exception keeps the pending trace, so the
+/// crates/top-m68000/src/engine.rs §6.2.2: a Group 2 exception keeps the pending trace, so the
 /// trace is taken before the handler's first instruction and stacks the
 /// handler address. Illegal and privilege clear it, so no trace follows.
 #[test]
@@ -668,7 +668,7 @@ fn group_two_keeps_a_pending_trace_and_group_one_clears_it() {
     }
 }
 
-/// `m68000.md` §5.3.9 item 3: a trace pending when STOP executes is taken at
+/// crates/top-m68000/src/execute/control.rs §5.3.9 item 3: a trace pending when STOP executes is taken at
 /// once with the new SR and P+4; STOP that only sets T stops untraced.
 #[test]
 fn stop_with_trace_pending_traces_with_the_new_sr_instead_of_stopping() {
@@ -695,7 +695,7 @@ fn stop_with_trace_pending_traces_with_the_new_sr_instead_of_stopping() {
     assert_eq!(core.registers().sr, 0xa300);
 }
 
-/// `m68000.md` §6.2.4: an odd SSP faults the Group 1/2 frame, the address
+/// crates/top-m68000/src/group0.rs §6.2.4: an odd SSP faults the Group 1/2 frame, the address
 /// error frame faults again, and the CPU halts until an external reset.
 #[test]
 fn odd_supervisor_stack_double_faults_to_halt_and_reset_leaves_it() {
@@ -812,7 +812,7 @@ impl Bus for LateBerr {
     }
 }
 
-/// `m68000.md` §6.2.4, external bus error, the specified first-read probe:
+/// crates/top-m68000/src/group0.rs §6.2.4, external bus error, the specified first-read probe:
 /// P=$1000, SR=$2700, A0=$2000, `MOVE.W (A0),D0`.
 #[test]
 fn bus_error_reported_at_finish_stacks_the_specified_first_read_state() {
@@ -913,7 +913,7 @@ fn a_held_level_seven_is_taken_again_when_the_mask_is_lowered() {
     assert_eq!(iacks(&pins), 1);
 }
 
-/// `m68000.md` §6.3 class C: `[IPL]` is the prefetch before the multiply's
+/// crates/top-m68000/src/engine.rs §6.3 class C: `[IPL]` is the prefetch before the multiply's
 /// trailing idles, so a level raised during them waits one instruction.
 #[test]
 fn an_interrupt_raised_during_multiply_idles_waits_for_the_next_instruction() {

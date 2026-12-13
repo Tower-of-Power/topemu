@@ -41,7 +41,7 @@ the roughly 171–177 T pulse can lose the tick. The one-slot idle record
 retires HALT nominally 202 T after the marker. With the earliest marker this
 is more than 229 T after INT, past the
 maximum measured 177 T pulse. The tone cart tests an idle record
-followed by three tone ticks, then stop. See [Z80 §§12–15](../md/z80.md).
+followed by three tone ticks, then stop. See [Z80 §§12–15](../../../crates/top-z80/src/lib.rs).
 
 The feasibility build uses 221 bytes of code including vector padding
 (363 with DAC), two marker bytes and two stack bytes at

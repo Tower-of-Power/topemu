@@ -383,8 +383,8 @@ Hardware evidence uses the project labels official, hw-measured, consensus, sing
 [FM detection]: https://www.smspower.org/Development/FMChipDetection
 [Paddle]: https://www.smspower.org/Development/Paddle
 [3D glasses]: https://www.smspower.org/Development/3DGlasses
-[CPU]: ../md/z80.md#12-reset-and-power-on-state
-[NMI]: ../md/z80.md#72-non-maskable-interrupt-nmi
+[CPU]: ../md/crates/top-z80/src/lib.rs#12-reset-and-power-on-state
+[NMI]: ../md/crates/top-z80/src/lib.rs#72-non-maskable-interrupt-nmi
 [PSG]: ../../../crates/top-psg/src/lib.rs
 
 [U-0440]: ../../unknowns/U-0440-sms-port-open-bus-and-3f-readback.md
