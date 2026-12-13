@@ -2,7 +2,7 @@
 //! Strict v1 TOML loaders and atomic replacement for projects and instruments.
 use crate::{
     ENGINE, Effect, Id, Instrument, InstrumentFile, MacroTarget, Note, Row, SCHEMA, Sample,
-    SampleLoop, Song, Subsong, compatible,
+    SampleLoop, Song, Subsong, System,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
@@ -285,8 +285,17 @@ fn prepare(input: &str) -> Result<toml::Value, Error> {
     Ok(value)
 }
 
-fn migrate(version: i64, _value: &mut toml::Value) -> Result<i64, Error> {
-    Err(error(format_args!("version: no migration from {version}")))
+fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
+    if version != 1 {
+        return Err(error(format_args!("version: no migration from {version}")));
+    }
+    require(
+        value.get("target").and_then(toml::Value::as_str) == Some("md"),
+        "target",
+        "schema 1 supports only md",
+    )?;
+    value["version"] = toml::Value::Integer(2);
+    Ok(2)
 }
 
 /// Parse and validate a project.
@@ -434,6 +443,18 @@ fn validate_instrument(
     path: fmt::Arguments<'_>,
 ) -> Result<(), Error> {
     let (fm, macros) = match i {
+        Instrument::Ym2413(opll) => {
+            return require(
+                opll.volume <= 15
+                    && (opll.preset == 0 && opll.custom.is_some()
+                        || (1..=15).contains(&opll.preset) && opll.custom.is_none()),
+                path,
+                "YM2413 expects preset 1–15 or preset 0 with eight custom bytes, and volume 0–15",
+            );
+        }
+        Instrument::Rhythm(drum) => {
+            return require(drum.volume <= 15, path, "rhythm volume exceeds 15");
+        }
         Instrument::Dac(dac) => {
             return require(
                 dac.root_note <= 119 && samples.contains_key(&dac.sample),
@@ -494,6 +515,13 @@ fn validate_instrument(
 
 fn validate_instrument_file(file: &InstrumentFile) -> Result<(), Error> {
     header(file.version, file.engine, &file.ext)?;
+    validate_target(file.target, file.render_profile)?;
+    require(
+        (0..file.target.channel_names().len())
+            .any(|ch| file.target.compatible(&file.instrument, ch)),
+        "instrument",
+        "incompatible with target",
+    )?;
     validate_samples(&file.samples)?;
     validate_instrument(&file.instrument, &file.samples, format_args!("instrument"))
 }
@@ -504,8 +532,15 @@ fn validate_instrument_file(file: &InstrumentFile) -> Result<(), Error> {
 /// Returns the first invalid field or unresolved reference.
 pub fn validate_song(song: &Song) -> Result<(), Error> {
     header(song.version, song.engine, &song.ext)?;
+    validate_target(song.target, song.render_profile)?;
     validate_samples(&song.samples)?;
+    let channels = song.target.channel_names().len();
     for (Id(id), instrument) in &song.instruments {
+        require(
+            (0..channels).any(|ch| song.target.compatible(instrument, ch)),
+            format_args!("instruments.{id:02X}"),
+            "incompatible with target",
+        )?;
         validate_instrument(
             instrument,
             &song.samples,
@@ -523,6 +558,12 @@ pub fn validate_song(song: &Song) -> Result<(), Error> {
             (1..=256).contains(&sub.orders.len()) && sub.speed > 0,
             path,
             "expected 1..=256 orders and nonzero speed",
+        )?;
+        require(
+            sub.patterns.len() == channels
+                && sub.orders.iter().all(|order| order.len() == channels),
+            path,
+            "channel count does not match target",
         )?;
         for speeds in sub.grooves.values() {
             require(
@@ -579,7 +620,7 @@ pub fn validate_tracker_row(
         .get(subsong)
         .ok_or_else(|| error("subsong out of range"))?;
     require(
-        channel < crate::CHANNELS,
+        channel < song.target.channel_names().len(),
         "tracker row",
         "channel out of range",
     )?;
@@ -602,14 +643,14 @@ fn validate_row(
         row.instrument.is_none_or(|id| {
             song.instruments
                 .get(&id)
-                .is_some_and(|i| compatible(i, channel))
+                .is_some_and(|i| song.target.compatible(i, channel))
         }),
         path,
         "missing or incompatible instrument",
     )?;
     require(
         row.volume
-            .is_none_or(|volume| volume <= if channel < 6 { 127 } else { 15 }),
+            .is_none_or(|volume| volume <= song.target.volume_max(channel)),
         path,
         "volume out of range",
     )?;
@@ -621,7 +662,7 @@ fn validate_row(
     for (column, field) in row.effects.iter().enumerate() {
         if let Some(effect) = field {
             require(
-                valid_effect(*effect, sub, channel),
+                valid_effect(*effect, sub, song.target, channel),
                 format_args!("{path} effect[{column}]"),
                 "unknown effect or out-of-range argument/channel",
             )?;
@@ -630,19 +671,30 @@ fn validate_row(
     Ok(())
 }
 
-fn valid_effect(effect: Effect, sub: &Subsong, channel: usize) -> bool {
+fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -> bool {
     let Effect { command, value } = effect;
+    let md = target == System::Md;
     match command {
-        0..=4 | 0xA | 0xD | 0xEC | 0xED => true,
+        0..=4 => target != System::SmsFmRhythm || channel < 10,
+        0xA | 0xD | 0xEC | 0xED => true,
         9 => sub.grooves.contains_key(&Id(value)),
         0xB => usize::from(value) < sub.orders.len(),
         0xF => value != 0,
-        0x10 => channel < 6 && value >> 4 <= 1 && value & 15 <= 7,
-        0x11 | 0x61 => channel < 6 && value <= 7,
-        0x12..=0x15 => channel < 6 && value <= 127,
-        0x17 => channel == 5 && value <= 1,
-        0x18 => channel == 2 && value <= 1,
-        0x20 => channel == 9 && value >> 4 <= 3 && value & 15 <= 1,
+        0x10 => md && channel < 6 && value >> 4 <= 1 && value & 15 <= 7,
+        0x11 | 0x61 => md && channel < 6 && value <= 7,
+        0x12..=0x15 => md && channel < 6 && value <= 127,
+        0x17 => md && channel == 5 && value <= 1,
+        0x18 => md && channel == 2 && value <= 1,
+        0x20 => channel == if md { 9 } else { 3 } && value >> 4 <= 3 && value & 15 <= 1,
+        0x21 => target == System::Gg && channel < 4 && value <= 3,
         _ => false,
     }
+}
+
+fn validate_target(target: System, profile: crate::RenderProfile) -> Result<(), Error> {
+    require(
+        profile.matches_target(target),
+        "render_profile",
+        "incompatible with target",
+    )
 }

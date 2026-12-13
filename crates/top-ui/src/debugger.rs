@@ -8,6 +8,7 @@
 mod console;
 mod memory;
 mod source;
+mod symbols;
 mod view;
 pub use view::{View, ViewRequest};
 
@@ -88,6 +89,7 @@ pub struct Debugger {
     memory_windows: memory::Windows,
     console_open: bool,
     source: source::Pane,
+    symbols: symbols::Browser,
     watch: WatchEditor,
     /// Available width of the memory column, measured in monospace cells.
     memory_width: Option<f32>,
@@ -457,6 +459,15 @@ impl Debugger {
         }
     }
 
+    pub fn set_symbols(&mut self, symbols: &top_probe::symbols::Symbols) {
+        self.symbols = symbols::Browser::new(symbols);
+    }
+
+    pub fn clear_symbols(&mut self) {
+        self.symbols = symbols::Browser::default();
+        self.symbol_diagnostics.clear();
+    }
+
     pub fn open_memory_window(&mut self) {
         self.memory_windows.open();
     }
@@ -643,6 +654,22 @@ impl Debugger {
                     let action = self.source.show(ui, cpu, current.as_ref(), source, &rules);
                     cmd = cmd.take().or(action);
                     ui.separator();
+                }
+                match self.symbols.show(ui, cpu) {
+                    Some(symbols::Action::Listing(pc)) => {
+                        self.listing_at = Some((cpu.source, pc));
+                        self.listing_focus.request(pc);
+                    }
+                    Some(symbols::Action::Breakpoint(pc)) => {
+                        cmd = cmd.take().or(Some(Command::SetRule(Rule {
+                            source: cpu.source,
+                            selector: RuleSelector::Instruction { pc },
+                        })));
+                    }
+                    Some(symbols::Action::Memory(address)) => {
+                        self.memory_windows.open_at(cpu.space, u64::from(address));
+                    }
+                    None => {}
                 }
                 let glyph = glyph_width(ui);
                 let left = |this: &mut Self, ui: &mut Ui| {

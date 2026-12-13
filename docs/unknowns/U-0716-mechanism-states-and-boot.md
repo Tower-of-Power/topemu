@@ -7,4 +7,4 @@
 - **How it could be settled** — Record repeated cold starts and lid/tray cycles on each original BIOS. Vary ISO descriptors and root directory entries independently on authored test discs.
 - **Current implementation choice** — See also [U-0711](U-0711-ngcd-empty-drive-and-lid.md) for the board-side lid/empty responses. Keep no-media transport idle and use status-only replies for unsupported commands. A mount has no data delivery without a valid target. Treat the three files as user-facing boot diagnostics and leave actual boot recognition to the guest. The demo retains the prior stream selection on Scan, as specified in CD §1.2. After Stop or Seek, an interior scan therefore reports active on the next Status while leaving both streams disabled and communication at 64/s. The physical mechanism behavior is unverified.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

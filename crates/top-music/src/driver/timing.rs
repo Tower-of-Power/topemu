@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host-side nominal Z80 schedule for the driver in player.s.
 //!
-//! See player.s:12–28 (entry and DAC), :31–53 (YM), :61–72
-//! (PSG, whose MD bridge effect precedes retirement by 3 T), and
-//! :103–111 (slot padding, end marker and HALT).
+//! See firmware/md-sound/player.s:14–40 (entry), :51–55 (DAC),
+//! :58–86 (YM), :88–99 (PSG, whose bridge effect precedes retirement by 3 T),
+//! and :127–157 (slot tail, end marker and HALT).
 
 pub const MCLK_PER_T: u64 = 15;
 pub const FIRST_SLOT: u64 = 60;

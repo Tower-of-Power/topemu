@@ -1,7 +1,7 @@
 SPDX-License-Identifier: 0BSD
 
 The player, cartridge startup, fixture data and their source are available
-under the BSD Zero Clause License. The build script remains MPL-2.0.
+under the BSD Zero Clause License.
 
 Copyright (C) 2026 Tower of Power contributors
 

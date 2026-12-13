@@ -1,5 +1,196 @@
 // SPDX-License-Identifier: MPL-2.0
-//! On-chip register file. Time is counted on the nominal SH7604 clock.
+//! On-chip registers: FRT, WDT, SCI, DIVU window and peripheral control fields.
+//!
+//! Time is counted on the nominal SH7604 clock. The DIVU section separates
+//! the documented contract (official) from the adopted undocumented-window
+//! behaviour (owner ruling: follow ares until hardware measurement).
+//!
+//! #### Division-unit window, FFFFFF00–FFFFFF3F
+//!
+//! Research amendment, 2026-12-09. This section separates the documented contract
+//! from undocumented register evidence. **No hardware run was performed.**
+//!
+//! **Official · H:** Hitachi *SH7604 Hardware Manual*, ADE-602-085C, Rev. 4.0,
+//! [public PDF](https://antime.kapsi.fi/sega/files/sh7604.pdf), §10.1.3 table 10.1,
+//! printed p.289 (PDF page 305), §§10.2–10.4, printed pp.289–294. Page numbers below
+//! are printed numbers. H does **not** list DVDNTUH/DVDNTUL or the 20–3F mirror.
+//! Those names are reference-emulator terminology, not official Hitachi names.
+//! Owner ruling (2026-12-09): consolidated emulator behavior is the baseline;
+//! where these references diverge, this contract follows ares, the designated
+//! 32X reference, until hardware measurement supersedes it. Confidence labels
+//! describe evidence, not optionality.
+//!
+//! #### Documented register map and access sizes
+//!
+//! **Official · \[2] table 10.1 p.289, §§10.2.1–10.2.6 pp.289–292.** Offsets are
+//! from FFFFFF00. Each row inherits this citation and confidence.
+//!
+//! | Offset | Register | Access | Read/write meaning |
+//! |---|---|---|---|
+//! | 00 | DVSR | 32-bit R/W | Signed divisor; writing does not start division |
+//! | 04 | DVDNT | 32-bit R/W | Write starts signed 32÷32, copies dividend into DVDNTL and sign-extends into DVDNTH; read returns quotient after completion |
+//! | 08 | DVCR | 16/32-bit R/W | OVF bit 0, OVFIE bit 1; bits 31:2 reserved, read zero, write zero |
+//! | 0C | VCRDIV | 16/32-bit R/W | Interrupt vector bits 6:0; bits 31:7 reserved, read zero, write zero |
+//! | 10 | DVDNTH | 32-bit R/W | High dividend before start; remainder after completion; writing does not start division |
+//! | 14 | DVDNTL | 32-bit R/W | Write starts signed 64÷32 using DVDNTH as high half; quotient after completion |
+//!
+//! **Official · \[2] §10.4.1 p.293 and table 10.1 p.289.** Use longword accesses
+//! for all operand registers. Word accesses to operands read/write undefined
+//! values. Byte accesses are outside the permitted sizes, including for DVCR and
+//! VCRDIV: the manual supplies no defined byte result or byte-write effect.
+//! Do not promise byte-lane merging, ignored writes, zero reads, or a particular
+//! exception for these unsupported accesses. DVCR/VCRDIV permit word accesses;
+//! their active bits are in the low halfword (big-endian addresses FF0A/FF0E,
+//! respectively; address placement derived from H register bit diagrams and the
+//! big-endian programmer model). Upper-half reserved bits read zero. The same operand-width restriction applies to 18/1C and their mirrors
+//! (**single-source (Ymir)** register declarations, Y below). Unsupported narrow
+//! accesses have undefined values/effects; they must not be used as golden
+//! byte-lane-merging tests. U-0536 tracks silicon confirmation.
+//!
+//! **Official · \[2] §§10.2.1–10.2.6 pp.289–292.** DVCR resets to zero on power-on
+//! or manual reset. Operand register reset values are undefined. VCRDIV's reset
+//! image is 0000**** (upper half zero, lower half undefined). Do not use reset
+//! values as an alias-detection test.
+//!
+//! #### Completion, overflow, and busy access
+//!
+//! **Official · \[2] §§10.3.1–10.3.2 p.292.** Both signed operation sizes finish in
+//! 39 SH-2 clocks from the start-register write. Completion writes the remainder
+//! to DVDNTH and the quotient to DVDNTL; DVDNT also exposes the quotient for the
+//! 32-bit form (§10.2.2 p.290). Rounding direction and normal remainder sign
+//! remain U-0184.
+//!
+//! **Official · \[2] §10.4.1 p.293.** A read **or write** to a DIVU register while
+//! dividing waits until completion. Thus a CPU read issued early observes the
+//! completed result, not a software-visible sequence of intermediate values.
+//! Independent instructions overlap division. A read immediately after a DIVU
+//! write extends one extra clock. A DIVU write in the instruction immediately
+//! after a start write may corrupt the startup value; software must insert an
+//! instruction that does not write DIVU. Register access cost is distinct from
+//! the 39-clock operation. This is the contract for the documented registers;
+//! The adopted full-window decode below extends this rule to 18/1C and 20–3F;
+//! that extension has lower confidence than the documented rule.
+//!
+//! **Official · \[2] §§10.3.3–10.4.2 pp.293–294, table 10.2 p.294.** Overflow ends
+//! the operation after six clocks (three internal flag-setup clocks and three
+//! division clocks). It occurs for divisor zero or an out-of-range signed result;
+//! use H's stated overflow condition rather than assuming host integer division
+//! covers every edge case. OVF becomes set and stays set until software clears
+//! it; starting or completing a later normal division does not clear it, and an
+//! already-set OVF does not change arithmetic. DVCR marks both low bits R/W
+//! (§10.2.3 p.290); this is not a documented read-before-write-to-clear protocol.
+//!
+//! | OVFIE programmed before start | Overflow result and request (official, same citations) |
+//! |---|---|
+//! | 0 | DVDNTH retains the intermediate result at overflow detection; DVDNTL and DVDNT saturate to 7FFFFFFF for positive overflow, 80000000 for negative overflow; no overflow interrupt request |
+//! | 1 | DVDNTH, DVDNTL and DVDNT retain the intermediate result at overflow detection; OVFI is requested through VCRDIV, subject to INTC priority/masking |
+//!
+//! **Official · \[2] §10.2.3 p.290.** Program OVFIE before starting when overflow
+//! interrupt handling is desired. The cited chapter does not specify the
+//! interrupt transition when software enables OVFIE after OVF is already set;
+//! the adopted interrupt contract follows Ymir: OVFI is asserted when both
+//! OVF and OVFIE are set, including late enable; clearing either withdraws it
+//! (**single-source (Ymir)**, Y register write citation below plus
+//! `ref: Ymir@1526ade4ca3970002a1b6668fbd1d7f4674f62a5:libs/ymir-core/include/ymir/hw/sh2/sh2.hpp:629-629`).
+//! U-0536 tracks hardware confirmation of that transition. Exact intermediate bit patterns are separately tracked
+//! in U-0046. Do not equate OVFIE=1
+//! with saturation or invent a final mathematical remainder on overflow.
+//!
+//! #### Undocumented offsets: adopted behavior and divergences
+//!
+//! The following contract adopts emulator behavior under the owner ruling above.
+//! No code or algorithm is imported. Citations use immutable revisions:
+//!
+//! - **Y:** `ref: Ymir@1526ade4ca3970002a1b6668fbd1d7f4674f62a5:libs/ymir-core/src/ymir/hw/sh2/sh2.cpp:1213-1236,1653-1692`;
+//!   result update evidence: same revision,
+//!   `libs/ymir-core/include/ymir/hw/sh2/sh2_divu.hpp:86-120,158-168,230-242`.
+//! - **A:** `ref: ares@99a40a48677075c4b6b120ef69c656fe48fbed98:ares/component/processor/sh2/sh7604/io.cpp:245-255,802-835`.
+//! - **Pico:** `ref: PicoDrive@91a378c503e3ae7fa1966b19b55b18f234b98f60:pico/32x/sh2soc.c:350-367,499-535`.
+//!
+//! | Address or event | Required behavior and confidence |
+//! |---|---|
+//! | 18 / 1C after ordinary division, with no intervening writes | Return completed remainder / quotient matching 10 / 14. **Consensus**: Y, A and Pico agree |
+//! | Storage at 18 / 1C | Direct 32-bit R/W aliases of DVDNTH/DVDNTL. **Single-source (ares)** A; Ymir diverges with separate result latches |
+//! | Before any division | Return the ordinary H/L operand storage; reset values remain undefined under H. No separate reset or result latches. **Single-source (ares)** A; Ymir diverges |
+//! | Operand write at 10 / 14 / 04 | The aliases expose the same H/L storage, including a high-operand write before a new division. Start and completion follow the documented operand paths. **Single-source (ares)** A; Ymir diverges by retaining previous shadow results |
+//! | Write 18 | Update DVDNTH without starting division, exactly like 10. **Single-source (ares)** A; Ymir diverges by updating its shadow only |
+//! | Write 1C | Update DVDNTL and start 64÷32, exactly like 14. **Single-source (ares)** A; Ymir diverges with a shadow-only write that does not start |
+//! | Read or write during busy, including 18 / 1C | Stall until division completes, then perform the access. An early alias read returns the new completed result; a low-alias write waits and then starts the next division. **Derived from the adopted alias decode plus official \[2] §10.4.1**; timing qualification below |
+//! | Read 18 / 1C after overflow | Expose final DVDNTH/DVDNTL directly. With OVFIE=0 these are intermediate remainder / saturated quotient; with OVFIE=1 both are the retained intermediates. **Single-source (ares)** A for alias storage; **official** \[2] table 10.2 for the underlying documented results |
+//! | 20–3F | Mirror 00–1F for reads and writes: subtract 20 from the offset and use the same storage, widths, stalls and side effects. In particular 24 starts 32÷32, 34/3C start 64÷32, and 38 updates H without starting. **Single-source (Ymir)** Y for mirror decode, combined with the owner-selected ares alias contract. Pico instead indexes separate storage there |
+//!
+//! **Single-source baseline, derived · Y + \[2] §10.4.1 p.293.** Decode the whole
+//! 00–3F window as DIVU for busy stalls and the immediate-write/read extra cycle.
+//! The ordinary/overflow operation still takes the official 39/six clocks;
+//! the H/L storage visible through all result aliases updates at completion.
+//! Important divergence:
+//! the inspected Ymir and ares revisions calculate immediately, so neither
+//! provides a measured busy-window implementation. This contract combines the
+//! adopted register decode with Hitachi's timing rule, rather than importing immediate
+//! calculation. The full-window stall coverage is an adopted inference, **not**
+//! an official statement about undocumented offsets or a hardware measurement.
+//!
+//! U-0536 tracks the
+//! absence of hardware confirmation for the adopted alias/mirror model,
+//! full-window stalls, unsupported widths and late interrupt enable. It does not
+//! leave the implementation choice open: follow this contract and tag focused
+//! tests with the confidence given here. Exact overflow partial bit patterns stay
+//! in U-0046; this amendment does not invent an arithmetic algorithm for them.
+//!
+//! #### For the implementer: synthetic SH-2 tests
+//!
+//! These are proposed measurements, not published results. Use register-only
+//! synthetic inputs, preserve both CPUs' results separately, and publish the
+//! program hash, named board/CPU, raw output and cycle-measurement method.
+//!
+//! 1. Start 32÷32 with 100/7 and 64÷32 with H:L=1:0, divisor 00010000.
+//!    After independent work, compare 10/14 against 18/1C and 30/34/38/3C;
+//!    positive expected results are remainder 2, quotient 14 and remainder 0,
+//!    quotient 00010000 respectively (ordinary arithmetic examples). Compare
+//!    DVDNT for the 32-bit form. Tag completed-result equality consensus and mirror equality single-source (Ymir).
+//! 2. Seed a completed result, then write a distinct DVDNTH without starting.
+//!    Read 10/18/30/38. The adopted expectation is that 10/18/30/38 all change together (**single-source (ares)**; Ymir diverges).
+//! 3. Write only 1C (and separately 3C) with a new low operand, after a safe
+//!    non-DIVU instruction gap. Record H/L, all aliases, OVF and elapsed clocks.
+//!    Separately test writes at 18/38, 24 and 34. Expect no start at 18/38, and starts at 1C/3C/24/34 (**single-source (ares)** for 1C/3C; Ymir diverges).
+//! 4. Sweep the delay before each DIVU read/write from zero through 40 clocks,
+//!    with matched timing controls. Include 18/1C/38/3C and DVSR/DVCR so stalls
+//!    can be distinguished from old-result reads; expect stalls through completion
+//!    across the full window. Repeat for six-clock overflow.
+//! 5. Test divisor zero, positive/negative out-of-range 64÷32, and signed
+//!    boundary inputs with OVFIE both ways. Capture all result addresses,
+//!    OVF, interrupt vector and latency; do not assert undocumented partial bits.
+//!    Follow an overflow with a normal divide to check sticky OVF. Separately
+//!    enable OVFIE with preexisting OVF and record the interrupt transition.
+//! 6. Probe each byte lane and aligned halfword separately, restoring a known
+//!    state each time. Defined word DVCR/VCRDIV cases are official controls;
+//!    operand and undocumented narrow accesses are measurements of undefined
+//!    or unresolved behavior, not portable programming requirements.
+//!
+//! #### Peripheral control fields
+//!
+//! **Official · \[2] §§6.2, 9.3.7, 11.2–11.4, 12.2–12.3, 13.2–13.4, 14.2–14.4.** All offsets below refer to the module addresses above.
+//!
+//! | Register or event | Decode and timing |
+//! |---|---|
+//! | FRT | FTCSR bits 7,3,2,1 latch input capture, compare A, compare B and overflow. The corresponding TIER bits gate requests. TCR[1:0] selects clock and bit 7 capture edge. TOCR bit 4 selects OCRB when set. Use paired high/low byte accesses to the 16-bit registers, staging the high byte on writes and sampling the low byte when reading the high byte. OCRA/OCRB reads bypass the temporary latch. Preserve the latch across instruction boundaries |
+//! | SCI | SMR bits 7:3 choose sync, 7-bit character, parity enable, odd parity, two stops respectively. SCR bits 7:4 are TIE/RIE/TE/RE, bit 2 enables transmit-end interrupt. SSR bits 7:2 are TDRE/RDRF/ORER/FER/PER/TEND. Serialize LSB first. For internal clock with n=SMR[1:0] (source φ/4, φ/16, φ/64, φ/256, \[2] table 13.5; the text extract misprints φ/64 as "φ/164"), a bit lasts (BRR+1)×4^n×128 φ clocks asynchronous and (BRR+1)×4^n×16 φ clocks synchronous. φ is the CPU clock. Source: \[2] §13.2.8, the formulas under table 13.4, N = φ×10⁶/(256×2^(2n−1)×B) − 1 asynchronous and N = φ×10⁶/(32×2^(2n−1)×B) − 1 synchronous. Tables 13.3, 13.4 and 13.6 reproduce with these factors (for example the 28.7 MHz asynchronous maximum of 224 218 bit/s = φ/128). A ×32 / ×4 formula does not fit the SH7604 (ruling). An external asynchronous clock runs at 16× the bit rate (\[2] §13.3.1). External synchronous operation clocks the receiver from SCK |
+//! | Watchdog | WTCSR bits 7/6/5 select overflow flag, watchdog vs interval, and enable. Power-on WTCSR=18, WTCNT=0, RSTCSR=1F. On a watchdog-mode overflow (WTCNT H'FF→H'00): WOVF←1; WDTOVF is asserted for 128 φ clocks whatever RSTE is (\[2] §12.3.1, fig. 12.4). The pin is active-low, idle high (\[2] table A.1); tWOVD ≤ 70 ns from CKIO (\[2] table 15.12). WTCNT←H'00 and WTCSR←H'18, so the counter stops until software re-arms it. With RSTE=0 this is the WDT's own reset ("WTCNT and WTCSR reset within WDT", \[2] §12.2.3 RSTE table, §12.4.5); with RSTE=1 it is the chip reset (\[2] §§12.2.1–12.2.2, 4.2.1). The exact clock is a reading. With RSTE=1 an internal reset of the RSTS type (0 power-on, 1 manual) starts on the same clock and lasts 512 φ clocks. It initializes the peripherals per \[2] table 4.5 **except RSTCSR**, so WOVF=1, RSTE and RSTS survive and software can tell a watchdog reset from a RES reset (\[2] §§12.2.3, 12.3.1). The WDTOVF pulse runs its 128 clocks inside the internal reset; the reset does not cut it short (fig. 12.4). A RES-pin reset initializes RSTCSR (WOVF←0) and takes priority over a simultaneous watchdog reset (\[2] §12.3.1). Standby initializes RSTCSR and WTCSR bits 7–5, and retains WTCSR bits 2–0 and WTCNT (\[2] table 14.3). Interval mode sets OVF, requests ITI and keeps counting. Open: retriggering during a live pulse, the self-reset clock, and a RES cutting a pulse in flight (U-0330). \[2] §12.4.4 forbids feeding WDTOVF straight into the same chip's RES. Board wiring of the pin is the system spec's, U-0041 and U-0205 (ruling) |
+//! | User break | BBRA/B low byte consists of four two-bit selectors high to low: CPU/peripheral, fetch/data, read/write, size. In the first three fields 0 disables, 1 selects first, 2 second, 3 either. Size 0/1/2/3 selects any/byte/word/long. BRCR bits 13/12 enable external monitoring/SH7604 mode, 10 and 2 select break-after A/B, 4 sequences A then B, 3 enables B data comparison. Match flags distinguish CPU/peripheral (15:14 for A, 7:6 for B) |
+//! | Standby | SBYCR (FFFFFE91) resets to H'00 (\[2] §14.2.1 and the bit diagram). Table 14.2 prints H'60, which contradicts that diagram and the rule that reserved bit 5 reads 0. Use H'00. Bit 7 selects standby on SLEEP, bits 4..0 gate DMA, multiply, divide, FRT and SCI respectively. Module-stop initializes FRT and SCI register state, leaving their INTC vectors intact. On full standby retain INTC/UBC/BSC, clear DMA control and operation registers, initialize FRT/SCI and leave DIVU registers undefined. On NMI wake include WDT-selected stabilization time |
+//! | External DMA | Sample DREQ normally on rising CKIO. The earliest DMA bus cycle is three clocks after detection (\[2] §9.3.7). In cycle-steal edge mode the next request is reliably detectable two clocks after DACK. Earlier edges may be missed depending on internal state. The 32X FIFO uses **edge** detection. A held level must not generate repeated rising edges |
+//!
+//! #### Watchdog and interval timer overflow acknowledgement
+//!
+//! **Official.** On an interval overflow, WTCSR.OVF becomes 1 and the WDT requests ITI. Hitachi specifies a read of OVF followed by a write of zero to clear it. A WTCSR write is a word at FFFFFE80 with A5 in the high byte. Disabling the counter clears WTCNT. Watchdog-mode expiry sets a different flag, RSTCSR.WOVF. Its documented acknowledgement is a read of WOVF followed by the word A500 at FFFFFE82. [Hitachi SH7604 Hardware Manual, Rev. 4.0, §§12.2.1–12.2.4, pp.321–326](https://antime.kapsi.fi/sega/files/sh7604.pdf#page=337)
+//!
+//! **Single-source, black-box reference.** Tower accepts a keyed write of zero to OVF without a WTCSR read when the timer stays in interval mode. This clears ITI whether the write stops the counter or leaves it enabled. Both ares engines at `99a40a486770` returned WTCSR bytes `A0` after expiry, `00` after a keyed stop and `20` after a keyed write that kept counting. Only bits 7 and 5 are compared across implementations. The retail slave timer handler in Star Wars Arcade uses the stop sequence. Tower follows the reference for this case under the 2026-12-09 owner rule. The watchdog-mode rule comes from the manual. A hardware capture for both modes is queued. Probe and reference results · U-0760
+//! Manual citations: \[1] P (SH-1/SH-2 Programming Manual), \[2] H (SH7604 Hardware
+//! Manual), \[3] S (Sega MAR-32-R4); the numbered reference list is in the crate
+//! root header (`crates/top-sh7604/src/lib.rs`). Board-specific bus behaviour
+//! owned by the 32X system is in `crates/top-core/src/x32/mod.rs` and its
+//! sibling module headers.
+
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,

@@ -1,16 +1,99 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Versioned song, arrangement, instrument and sample data for the MD tracker.
+//! Versioned song, arrangement, instrument and sample data for `TopSound`.
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CHANNELS: usize = 10;
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 pub const ENGINE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum System {
     Md,
+    Sms,
+    Gg,
+    #[serde(rename = "sg1000")]
+    Sg1000,
+    #[serde(rename = "sms-fm")]
+    SmsFm,
+    #[serde(rename = "sms-fm-rhythm")]
+    SmsFmRhythm,
+}
+
+const MD_NAMES: &[&str] = &[
+    "FM1", "FM2", "FM3", "FM4", "FM5", "FM6", "PSG1", "PSG2", "PSG3", "Noise",
+];
+const PSG_NAMES: &[&str] = &["PSG1", "PSG2", "PSG3", "Noise"];
+const OPLL_NAMES: &[&str] = &[
+    "PSG1", "PSG2", "PSG3", "Noise", "FM1", "FM2", "FM3", "FM4", "FM5", "FM6", "FM7", "FM8", "FM9",
+];
+const RHYTHM_NAMES: &[&str] = &[
+    "PSG1",
+    "PSG2",
+    "PSG3",
+    "Noise",
+    "FM1",
+    "FM2",
+    "FM3",
+    "FM4",
+    "FM5",
+    "FM6",
+    "Bass Drum",
+    "Snare",
+    "Tom",
+    "Cymbal",
+    "Hi-Hat",
+];
+
+impl System {
+    #[must_use]
+    pub const fn channel_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Md => MD_NAMES,
+            Self::Sms | Self::Gg | Self::Sg1000 => PSG_NAMES,
+            Self::SmsFm => OPLL_NAMES,
+            Self::SmsFmRhythm => RHYTHM_NAMES,
+        }
+    }
+
+    #[must_use]
+    pub const fn has_opll(self) -> bool {
+        matches!(self, Self::SmsFm | Self::SmsFmRhythm)
+    }
+
+    #[must_use]
+    pub const fn volume_max(self, channel: usize) -> u8 {
+        if matches!(self, Self::Md) && channel < 6 {
+            127
+        } else {
+            15
+        }
+    }
+
+    #[must_use]
+    pub const fn compatible(self, instrument: &Instrument, channel: usize) -> bool {
+        if channel >= self.channel_names().len() {
+            return false;
+        }
+        match instrument {
+            Instrument::Fm(_) => matches!(self, Self::Md) && channel < 6,
+            Instrument::Psg(_) => {
+                if matches!(self, Self::Md) {
+                    channel >= 6
+                } else {
+                    channel < 4
+                }
+            }
+            Instrument::Dac(_) => matches!(self, Self::Md) && channel == 5,
+            Instrument::Ym2413(_) => {
+                self.has_opll()
+                    && channel >= 4
+                    && !(matches!(self, Self::SmsFmRhythm) && channel >= 10)
+            }
+            Instrument::Rhythm(_) => matches!(self, Self::SmsFmRhythm) && channel >= 10,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -19,6 +102,16 @@ pub enum RenderProfile {
     Ntsc,
     #[serde(rename = "md-va3-pal-v1")]
     Pal,
+    #[serde(rename = "sms-ntsc-v1")]
+    SmsNtsc,
+    #[serde(rename = "sms-pal-v1")]
+    SmsPal,
+    #[serde(rename = "gg-ntsc-v1")]
+    GgNtsc,
+    #[serde(rename = "sg1000-ntsc-v1")]
+    SgNtsc,
+    #[serde(rename = "sms-fm-ntsc-v1")]
+    SmsFmNtsc,
 }
 
 impl RenderProfile {
@@ -27,22 +120,70 @@ impl RenderProfile {
         match self {
             Self::Ntsc => "md-va3-ntsc-v1",
             Self::Pal => "md-va3-pal-v1",
+            Self::SmsNtsc => "sms-ntsc-v1",
+            Self::SmsPal => "sms-pal-v1",
+            Self::GgNtsc => "gg-ntsc-v1",
+            Self::SgNtsc => "sg1000-ntsc-v1",
+            Self::SmsFmNtsc => "sms-fm-ntsc-v1",
         }
     }
 
     #[must_use]
     pub const fn field_mclk(self) -> u64 {
+        if self.is_pal() { 1_070_460 } else { 896_040 }
+    }
+
+    #[must_use]
+    pub const fn is_pal(self) -> bool {
+        matches!(self, Self::Pal | Self::SmsPal)
+    }
+
+    #[must_use]
+    pub const fn matches_target(self, target: System) -> bool {
+        matches!(
+            (self, target),
+            (Self::Ntsc | Self::Pal, System::Md)
+                | (Self::SmsNtsc | Self::SmsPal, System::Sms)
+                | (Self::GgNtsc, System::Gg)
+                | (Self::SgNtsc, System::Sg1000)
+                | (Self::SmsFmNtsc, System::SmsFm | System::SmsFmRhythm)
+        )
+    }
+
+    #[must_use]
+    pub const fn sms_board(self) -> Option<top_sound_rig::sms::Board> {
+        use top_sound_rig::sms::Board;
         match self {
-            Self::Ntsc => 896_040,
-            Self::Pal => 1_070_460,
+            Self::Ntsc | Self::Pal => None,
+            Self::SmsNtsc => Some(Board::SmsNtsc),
+            Self::SmsPal => Some(Board::SmsPal),
+            Self::GgNtsc => Some(Board::GameGear),
+            Self::SgNtsc => Some(Board::Sg1000),
+            Self::SmsFmNtsc => Some(Board::SmsFm),
         }
     }
 
-    pub(crate) const fn mclk_hz(self) -> u64 {
-        match self {
-            Self::Ntsc => 53_693_175,
-            Self::Pal => 53_203_424,
+    #[must_use]
+    pub const fn field_ticks(self) -> u64 {
+        self.field_mclk() * 3
+    }
+
+    #[must_use]
+    pub const fn tick_hz(self) -> u64 {
+        match self.sms_board() {
+            Some(board) => board.ticks_per_second(),
+            None => top_sound_rig::ticks_per_second(self.is_pal()),
         }
+    }
+
+    /// Z80 and PSG input clock, rounded to the nearest hertz.
+    #[must_use]
+    pub const fn chip_hz(self) -> u64 {
+        (self.tick_hz() + 22) / 45
+    }
+
+    pub(crate) const fn mclk_hz(self) -> u64 {
+        self.tick_hz() / 3
     }
 }
 
@@ -85,8 +226,8 @@ pub struct Subsong {
     pub speed: u8,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub grooves: BTreeMap<Id, Vec<u8>>,
-    pub orders: Vec<[Id; CHANNELS]>,
-    pub patterns: [BTreeMap<Id, Vec<Row>>; CHANNELS],
+    pub orders: Vec<Vec<Id>>,
+    pub patterns: Vec<BTreeMap<Id, Vec<Row>>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -128,6 +269,24 @@ pub enum Instrument {
     Fm(FmInstrument),
     Psg(PsgInstrument),
     Dac(DacInstrument),
+    Ym2413(Ym2413Instrument),
+    Rhythm(RhythmInstrument),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ym2413Instrument {
+    /// 1–15 select the chip's presets. Zero selects `custom`.
+    pub preset: u8,
+    pub volume: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<[u8; 8]>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RhythmInstrument {
+    pub volume: u8,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -217,9 +376,5 @@ pub struct SampleLoop {
 
 #[must_use]
 pub fn compatible(instrument: &Instrument, channel: usize) -> bool {
-    match instrument {
-        Instrument::Fm(_) => channel < 6,
-        Instrument::Psg(_) => channel >= 6,
-        Instrument::Dac(_) => channel == 5,
-    }
+    System::Md.compatible(instrument, channel)
 }

@@ -299,3 +299,36 @@ fn server_address_prefers_configuration_over_the_default() {
         assert_eq!(server_address(Some("10.0.0.1:1995")), "10.0.0.1:1995");
     }
 }
+
+#[test]
+fn dial_failures_reach_the_shared_log_as_fixed_kinds() {
+    for (reason, kind) in [
+        (
+            "Worker health check failed: timeout: global",
+            "connection timed out",
+        ),
+        ("Connection timed out (os error 60)", "connection timed out"),
+        ("Connection refused (os error 61)", "connection refused"),
+        (
+            "Worker health check failed: io: Connection refused",
+            "connection refused",
+        ),
+        (
+            "failed to lookup address information: nodename nor servname provided",
+            "server name did not resolve",
+        ),
+        (
+            "Worker health check failed: http status: 503",
+            "server answered with an error",
+        ),
+        ("invalid Mega Net gateway URL", "invalid server address"),
+        (
+            "HTTPS gateway support is disabled in this build",
+            "gateway support not built in",
+        ),
+        ("dial worker disconnected", "other error"),
+    ] {
+        assert_eq!(failure_kind(reason), kind, "{reason}");
+        assert!(!kind.contains("://"));
+    }
+}

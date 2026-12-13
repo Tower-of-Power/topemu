@@ -3065,6 +3065,7 @@ dependencies = [
  "top-psg",
  "top-state",
  "top-time",
+ "top-ym2413",
 ]
 
 [[package]]
@@ -3132,6 +3133,7 @@ version = "0.1.0"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
+ "tempfile",
  "top-audio",
  "top-bus",
  "top-cart",

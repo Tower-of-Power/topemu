@@ -5,11 +5,9 @@ use egui::{
     Align2, Color32, CursorIcon, FontId, Id, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
     WidgetInfo, pos2, vec2,
 };
-use top_music::{Note, Row};
+use top_music::{Note, Row, System};
 
-use super::{
-    CHANNEL_NAMES, Drag, Input, Position, RollCount, Selection, Span, Timeline, volume_max,
-};
+use super::{Drag, Input, Position, RollCount, Selection, Span, Timeline};
 use crate::{
     design::{self, DARK, radius, text},
     music::grid::note_name,
@@ -29,6 +27,7 @@ pub(super) struct Canvas {
     columns: Range<usize>,
     keys: Range<usize>,
     length: usize,
+    target: System,
 }
 
 #[derive(Default)]
@@ -50,7 +49,14 @@ fn index(value: f32, limit: usize) -> usize {
 }
 
 impl Canvas {
-    pub fn new(ui: &mut Ui, viewport: Rect, width: f32, step: f32, length: usize) -> Self {
+    pub fn new(
+        ui: &mut Ui,
+        viewport: Rect,
+        width: f32,
+        step: f32,
+        length: usize,
+        target: System,
+    ) -> Self {
         let start = ui.cursor().min;
         let size = vec2(width, RULER + f32::from(PITCHES) * KEY_HEIGHT + VELOCITY);
         ui.set_min_size(size);
@@ -92,6 +98,7 @@ impl Canvas {
             columns,
             keys,
             length,
+            target,
         }
     }
 
@@ -113,7 +120,7 @@ impl Canvas {
         egui::remap_clamp(
             y,
             self.velocity.top() + 6. ..=self.velocity.bottom() - 6.,
-            f32::from(volume_max(channel))..=0.,
+            f32::from(self.target.volume_max(channel))..=0.,
         )
         .round() as u8
     }
@@ -167,8 +174,10 @@ impl Canvas {
             let clip = ui.clip_rect();
             ui.set_clip_rect(clip.intersect(self.grid));
             if ghosts {
-                for channel in 0..CHANNEL_NAMES.len() {
-                    if channel != at.channel && volume_max(channel) == volume_max(at.channel) {
+                for channel in 0..self.target.channel_names().len() {
+                    if channel != at.channel
+                        && self.target.volume_max(channel) == self.target.volume_max(at.channel)
+                    {
                         for span in timeline
                             .spans(channel, self.columns.clone())
                             .filter(|span| self.visible(*span))
@@ -242,11 +251,18 @@ impl Canvas {
                 );
             }
             let stroke = if pitch.is_multiple_of(12) {
+                let name = note_name(Note::Pitch(pitch));
+                ui.interact(
+                    key.intersect(piano),
+                    ui.scope_id().with(("octave", pitch)),
+                    Sense::hover(),
+                )
+                .widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), &name));
                 label(
                     &keys,
                     key.left_center() + vec2(6., 0.),
                     Align2::LEFT_CENTER,
-                    note_name(Note::Pitch(pitch)),
+                    name,
                     DARK.text,
                 );
                 Stroke::new(1., DARK.muted)
@@ -358,7 +374,7 @@ impl Canvas {
         let name = note_name(Note::Pitch(span.pitch));
         let description = format!(
             "{} {name} row 0x{row:02X} length {}",
-            CHANNEL_NAMES[at.channel],
+            self.target.channel_names()[at.channel],
             span.end - span.start
         );
         response.widget_info(|| {
@@ -469,7 +485,7 @@ impl Canvas {
     ) {
         let base = self.velocity.bottom() - 6.;
         let top = self.velocity.top() + 6.;
-        let max = volume_max(at.channel);
+        let max = self.target.volume_max(at.channel);
         let label_x = self.velocity.left() - KEYBOARD + 4.;
         label(
             ui.painter(),
@@ -521,7 +537,7 @@ impl Canvas {
                     ui.is_enabled(),
                     format!(
                         "{} row 0x{row:02X} velocity {name}",
-                        CHANNEL_NAMES[at.channel]
+                        self.target.channel_names()[at.channel]
                     ),
                 )
             });

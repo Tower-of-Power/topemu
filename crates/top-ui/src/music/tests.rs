@@ -43,7 +43,7 @@ fn virtualizes_both_256_row_grids_and_reveals_keyboard_destinations() {
     music.project.song = blank(256);
     music.project.song.subsongs[0]
         .orders
-        .resize(256, [Id(0); 10]);
+        .resize(256, vec![Id(0); 10]);
     let ctx = Context::default();
     crate::install_fonts(&ctx);
     let count = frame(&mut music, &ctx, vec![]);
@@ -67,7 +67,7 @@ fn virtualizes_both_256_row_grids_and_reveals_keyboard_destinations() {
 fn uses_physical_notes_auditions_and_clones_only_when_recording() {
     let dir = tempfile::tempdir().unwrap();
     let mut music = Music::new(dir.path().join("backup"));
-    music.project.song.subsongs[0].orders.push([Id(0); 10]);
+    music.project.song.subsongs[0].orders.push(vec![Id(0); 10]);
     let ctx = Context::default();
     crate::install_fonts(&ctx);
     frame(&mut music, &ctx, vec![]);
@@ -140,7 +140,7 @@ fn save_open_and_recover_named_and_untitled_projects() {
 fn edits_hex_fields_and_keeps_shared_patterns_with_edit_all() {
     let dir = tempfile::tempdir().unwrap();
     let mut music = Music::new(dir.path().join("backup"));
-    music.project.song.subsongs[0].orders.push([Id(0); 10]);
+    music.project.song.subsongs[0].orders.push(vec![Id(0); 10]);
     music.clone_on_edit = false;
     music.record = true;
     music.step = 0;
@@ -536,7 +536,7 @@ fn interpolation_skips_packed_effects_and_keeps_interpolating_bytes() {
 fn invalid_linked_row_jumps_to_the_encountered_order() {
     let mut music = Music::new(PathBuf::new());
     let sub = &mut music.project.song.subsongs[0];
-    sub.orders.resize(3, [Id(0); 10]);
+    sub.orders.resize(3, vec![Id(0); 10]);
     sub.orders[1][0] = Id(1);
     sub.orders[2][0] = Id(1);
     sub.patterns[0].insert(
@@ -555,4 +555,42 @@ fn invalid_linked_row_jumps_to_the_encountered_order() {
     let diagnostic = music.diagnostic.unwrap();
     assert_eq!(diagnostic.position.unwrap().order, 2);
     assert!(diagnostic.highlight_cell);
+}
+
+#[test]
+fn inspector_auditions_psg_on_a_compatible_channel() {
+    let mut music = Music::new(PathBuf::new());
+    music.project.song = fixture();
+    music.instrument = Some(Id(2));
+    music.note(Note::Pitch(48), true, Instant::now());
+    assert_eq!(
+        music.take_actions(),
+        vec![Action::Audition(Note::Pitch(48), 6, Id(2))]
+    );
+    assert_eq!(music.cursor.channel, 0);
+}
+
+#[test]
+fn eight_bit_layouts_play_from_their_outer_channels() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("backup"));
+    let ctx = Context::default();
+    for (target, profile, instrument) in [
+        (System::Gg, RenderProfile::GgNtsc, Id(1)),
+        (System::SmsFm, RenderProfile::SmsFmNtsc, Id(0)),
+        (System::SmsFmRhythm, RenderProfile::SmsFmNtsc, Id(2)),
+    ] {
+        music.finish_replace(Replace::New(target, profile), Instant::now());
+        let channels = target.channel_names().len();
+        music.cursor.channel = channels - 1;
+        music.instrument = Some(instrument);
+        music.inspector.expanded = true;
+        assert_eq!(music.effect_slots().len(), channels);
+        assert!(frame(&mut music, &ctx, vec![]).pattern_rows > 0);
+        let audition = music
+            .audition(Note::Pitch(52), channels - 1, instrument)
+            .unwrap();
+        assert_eq!(audition.target, target);
+        assert!(compiler::sms::compile(&audition, 0, compiler::Options::default()).is_ok());
+    }
 }

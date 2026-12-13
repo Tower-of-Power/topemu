@@ -3,7 +3,7 @@
 
 - System — `32xcd` and `32x`
 - Impact — high, boot select and memory corruption
-- Pins and contract — [RAM carts §§2 and 4](../specs/32xcd/ram-carts.md)
+- Pins and contract — [RAM carts §§2 and 4](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs)
 
 ## Question
 
@@ -42,5 +42,5 @@ separately. Repeat with CD connected and disconnected.
 C9b uses the explicit emulator-only profile. The adapter checks RV for each
 physical SH cart word. For a PRO read admitted with RV set, Tower returns
 `$FFFF` after two SH clocks and skips overlap bookkeeping. This is the
-project policy in [RAM carts §2](../specs/32xcd/ram-carts.md#2-which-bus-cycles-reach-a-board).
+project policy in [RAM carts §2](../../crates/top-core/src/x32cd/ram_cart.rs).
 Hardware confirmation is open.

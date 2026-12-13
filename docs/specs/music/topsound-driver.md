@@ -43,8 +43,8 @@ is more than 229 T after INT, past the
 maximum measured 177 T pulse. The tone cart tests an idle record
 followed by three tone ticks, then stop. See [Z80 §§12–15](../md/z80.md).
 
-Build high-water allocations in 8 KiB RAM are 150 bytes of code including
-vector padding (326 with DAC), two marker bytes and two stack bytes at
+The feasibility build uses 221 bytes of code including vector padding
+(363 with DAC), two marker bytes and two stack bytes at
 $1FFE–1FFF. No staging, refill or sample buffer is used. Each ROM byte
 costs a six-T memory cycle including three T of arbitration. A load through
 HL plus pointer increment costs 16 T. Charge the 68k eight clocks per bank
@@ -63,7 +63,7 @@ byte in the selected [bus model](../md/bus.md#banked-z80-requests-must-retain-th
   switch, keeping the sample. Nine writes cost 99 T including eight
   rotates and a clear, plus 10 T to set DE to $6000 and 20 T to reset
   HL and DE. Padding equalizes the paths. The switch adds zero sample
-  delay in the measured runs. Plain lists must fit the current window.
+  delay in the measured runs. A plain switch adds 136 T to its final slot.
 
 ### Measured budgets
 
@@ -78,19 +78,21 @@ B/min floors the repeated tick rate at 53,693,175 or
 
 | Fixture | Slots used / capacity | Strobes | B/tick | B/min | Min nominal margin (+8 T) | Max jitter | Max DAC gap |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| NTSC tone | 3 / 492 | 3 | 8 | 28,762 | 888,925 / 888,220 | 30 / 705 | — |
-| PAL tone | 3 / 588 | 3 | 8 | 23,856 | 1,063,345 / 1,062,910 | 30 / 435 | — |
-| NTSC dense FM | 492 / 492 | 984 | 1,478 | 5,313,948 | 1,390 / 790 | 45 / 600 | — |
-| PAL dense FM | 588 / 588 | 1,176 | 1,766 | 5,266,366 | 1,570 / 1,000 | 45 / 570 | — |
-| NTSC DAC + FM | 189 / 189 | 708 | 726 | 2,610,234 | 1,360 / 970 | 30 / 420 | 7,770 / 7,530 |
-| PAL DAC + FM | 226 / 226 | 856 | 874 | 2,606,344 | 940 / 550 | 30 / 420 | 7,350 / 7,170 |
+| NTSC tone | 3 / 492 | 3 | 8 | 28,762 | 888,925 / 888,220 | 30 / 735 | — |
+| PAL tone | 3 / 588 | 3 | 8 | 23,856 | 1,063,360 / 1,062,910 | 30 / 450 | — |
+| NTSC dense FM | 492 / 492 | 984 | 1,478 | 5,313,948 | 1,390 / 790 | 30 / 630 | — |
+| PAL dense FM | 588 / 588 | 1,176 | 1,766 | 5,266,366 | 1,570 / 1,000 | 30 / 585 | — |
+| NTSC DAC + FM | 189 / 189 | 708 | 726 | 2,610,234 | 1,360 / 955 | 30 / 405 | 7,770 / 7,530 |
+| PAL DAC + FM | 226 / 226 | 856 | 874 | 2,606,344 | 940 / 550 | 30 / 405 | 7,350 / 7,170 |
 
 The tone idle record uses one slot and three bytes with zero strobes.
 The DAC fixture exchanges one FM pair for a PSG companion on its second
 field, reducing that field by two strobes and one byte.
-The bank fixture has identical slot timing. Its crossing tick uses 705 strobes
+The DAC bank fixture has identical slot timing. Its crossing tick uses 705 strobes
 and 725 bytes NTSC (2,606,639 B/min), 853 strobes and 873 bytes PAL
-(2,603,362 B/min). The last 16 slots of each DAC tick have no companion.
+(2,603,362 B/min). The plain bank fixture uses a final bank slot after
+82 FM pairs, leaving a minimum measured margin of 741,295 MCLK NTSC
+and 915,715 MCLK PAL under the loaded schedule. The last 16 slots of each DAC tick have no companion.
 The maximum measured FM companions are therefore 173 / 210 for NTSC / PAL,
 one fewer during the switch. Slots repeat every 4,725 MCLK within a field.
 With the VBlank gap the sustained rates are 11,325.40 and 11,232.53
@@ -116,7 +118,7 @@ spans assertion to release, including grant latency.
 | PAL | 1,222–2,338 | 378 | 1,726–2,863 | 252 | 3,115 |
 
 The maximum measured added Z80 time from marker to HALT
-is 735 / 465 MCLK for tone, 615 / 570 for dense FM and 420 / 420 for DAC
+is 735 / 465 MCLK for tone, 615 / 570 for dense FM and 405 / 405 for DAC
 (NTSC / PAL). DMA stalls a pending bridge transaction. BUSREQ can also
 stop private execution. The combined delay includes any further waits on
 the PSG bridge during 68k activity. Only this combination and these phases
@@ -127,12 +129,14 @@ and [U-0921](../../unknowns/U-0921-topsound-z80-ym-spacing.md) remain open.
 
 ## MD homebrew package
 
-Ship the driver binary, song blob, a C header and an assembly include.
-The driver reserves the Z80 and YM/PSG access while active. The host
-installs the driver and song data, supplies VBlank service and stays
-within documented 68k DMA and BUSREQ occupancy limits. The table above gives
-the measured limits. M14-11 specifies the package ABI and verifies a
-host that stays within them.
+`top-music export song.topsong --package DIR` writes the Z80 driver,
+song blob and 68000 routines with C and GNU as declarations. Link the
+blob at `$7FF0` so its 16-byte header precedes the first tick at
+`$8000`. The host supplies VBlank service and reserves the Z80 and
+YM/PSG while active. Use `--host-reserve N` to subtract whole slots
+from each idle field budget. The [package README](../../../firmware/md-sound/package/package.md)
+defines the ABI and measured host limits. The L2 harness assembles the
+package's example host and checks its scheduled strobes and PCM.
 
 ## Standalone MD cartridge
 
@@ -163,18 +167,83 @@ marker. After `$1FF1`, adjust the path to HALT by up to 49 T plain or
 multiple of four T. Both field lengths are multiples of a four-T HALT
 cycle. This keeps the marker phase fixed across changes in record length.
 
-Use linear ROM up to 4 MiB. Plain records and the terminator must fit in
-bank 1. In DAC mode a tick record remains contiguous within a bank. When
-the next record and stop count would exceed that window, replace the
-prior tick's final DAC-only companion with tag 5 and the next bank byte.
-The switch may occur before `$FFFF`. The player skips the unused bytes
-and starts the next record at `$8000` in the new window. This uses a
-reserved service slot and preserves its sample byte and effect time.
+Use linear ROM up to 4 MiB. Keep each tick record contiguous in a
+32 KiB bank. When the following record and its trailer would exceed the
+window, finish the previous record with tag 5 and the new bank byte.
+The player skips the unused bytes and continues at the new bank's
+`$8000`. In DAC mode the control replaces the last reserved companion
+and preserves its sample. In plain mode it replaces an empty tick's
+idle slot or adds a slot after the final write.
 
-Export plays the compiler's prefix and one pass of any loop body. The
-zero count emits a final tick marker and starts a short stop sequence
-that mutes the PSG, disables DAC if used and keys off all six FM
-channels. The Z80 then halts.
+For a looping subsong, the final record instead ends with tag 7, a bank
+byte and a little-endian Z80 window address. The player reads the
+destination before changing banks and starts the next field at the
+compiler's `loop_tick`. The control writes no YM or PSG registers, so
+the chips and their latches carry over into each pass. The DAC path stays
+315 T. The destination fetch costs 46 T (three 10 T ROM reads, two
+6 T increments and a 4 T exchange). The high byte needs no following
+increment because the exchange replaces the source pointer. The plain
+loop takes 289 T including the 24 T slot tail, 168 T above an ordinary
+121 T slot. Both plain
+controls add a multiple of four T, preserving the interrupt phase.
+The exporter checks the plain field budget before appending a control.
+
+For a one-shot subsong, the zero count emits a final tick marker and
+starts a short stop sequence that mutes the PSG, disables DAC if used and
+keys off all six FM channels. The Z80 then halts.
+
+## SMS, Game Gear and SG-1000
+
+The cartridge runs the authored [native Z80 player](../../../firmware/sms-sound/player.s)
+on the console. It parks in interruptible HALT between VBlanks, acknowledges
+the VDP status at `$BF`, and stores a marker at `$C3E0` for each field.
+The first such store defines the song epoch. Startup selects 192-line mode
+with the display blanked and VBlank interrupts enabled. The power-on
+interval before the first field is part of the cartridge's board timing.
+
+A field record is a count (0–254), then that many `port, value` byte
+pairs, then a little-endian next address and an eight-bit next page.
+Count zero has no writes but still advances. Count 255 ends one-shot
+playback and mutes the installed sound sources. Use `$7F` for PSG, `$06`
+for GG stereo and `$F0`–`$F2` for the Japanese SMS FM unit. Each field
+is contiguous. A looping final record points to the compiler's loop
+field and leaves chip and sample-grid state live.
+
+SMS and GG place short scores in the linear 32 KiB image. Larger images
+hold score data in 16 KiB pages starting at page 2. The player runs in
+the fixed first KiB and maps the next record into `$8000`–`$BFFF` using
+`$FFFF`. The exporter caps Sega-mapper images at 1 MiB. SG-1000 uses its
+linear ROM space up to 48 KiB. It has no Sega page latches.
+
+SMS and GG carry a `TMR SEGA` header at `$7FF0`. Use region 4 for export
+SMS, 3 for Japanese SMS-FM, and 6 for export GG. Store the little-endian
+16-bit sum of the bytes in the header's checksum range, excluding the
+header. The 1 MiB form uses the 32 KiB checksum range for compatibility
+with export firmware revisions that mishandle size code 2.
+`SMS system and firmware` (`crates/top-core/src/sms/bios.rs`)
+
+| Path | Z80 T-states in the emulated profile |
+|---|---:|
+| Interrupt acceptance, vector jump, PC discard, status read and marker store | 57 |
+| Field count dispatch from marker to first slot | 48 |
+| First slot to I/O effect | 38 |
+| Repeated slot, including nine NOPs and the balanced counter branch | 88 |
+| Footer, page change and wait setup | 87 |
+| Interrupt entry through the next HALT with no writes | 192 |
+| NTSC / PAL SMS field period | 59,736 / 71,364 |
+
+The 88-T spacing exceeds the YM2413's 12-clock address and 84-clock data
+waits and the modeled TI PSG write gap. All active-slot and blank-field
+paths preserve the HALT polling phase. The measured first-write offset is
+86 T from the marker. `YM2413 bus waits` (`crates/top-ym2413/src/bus.rs`)
+
+The [L2 harness](../../../crates/top-core/tests/sms_music_l2.rs) checks
+NTSC and PAL SMS, GG stereo, SG-1000, SMS-FM rhythm and a backward
+banked SMS-FM loop. It observes the effect tick of every port write and
+every field marker, checks strobe counts and order, and compares core
+PCM with the scheduled rig at the same board-clock phase. The supported
+jitter budget is **0 reference ticks** in the tested core. Physical timing
+and BIOS coverage remain [U-0925](../../unknowns/U-0925-topsound-sms-board-timing.md).
 
 ## Boot and delivery matrix
 
@@ -182,7 +251,7 @@ channels. The Z80 then halts.
 |---|---|
 | MD / Genesis, M14-10 | Standalone cart with authored vectors, cartridge header, checksum and startup. When the hardware version nibble requires TMSS, perform the aligned unlock before touching the VDP. Verify boot and L2 with the headless ROM. [MD TMSS interface](../md/bus.md#io-width-version-and-tmss) |
 | MD, M14-11 | Homebrew package under the preceding host contract. |
-| SMS / GG / SG-1000, M14-12 | Native Z80 ROM with a TMR SEGA header where required by the exported target's BIOS. |
+| SMS / GG / SG-1000, M14-12 | Native Z80 cartridge with Sega headers for SMS/GG, linear SG-1000 data and Sega-mapper banking for larger SMS/GG scores. |
 | Mega CD, M14-13 | Mode 1 cart boots its authored sub-CPU program and plays RF5C164 PCM. Mode 2 disc export is excluded because it would require Sega security bytes. [Sega CD technical bulletin](https://segaretro.org/images/2/2e/Sega-CD_Technical_Bulletins.pdf#page=73) |
 | 32X, M14-13 | Homebrew package. Standalone stock-cart boot depends on [U-0052](../../unknowns/U-0052-x32-cartridge-header-mars-check.md). |
 | Neo Geo CD, M14-14 | Package with a Z80 player and a 68k loader for program and PCM RAM. Standalone disc acceptance is tracked in [U-0922](../../unknowns/U-0922-ngcd-music-disc-boot.md). |
@@ -190,10 +259,11 @@ channels. The Z80 then halts.
 ## L2 acceptance
 
 [`md_music_l2`](../../../crates/top-core/tests/md_music_l2.rs) builds a ROM
-for the authored groove, DAC and dense FM plus DAC songs in each region.
-It boots an early NTSC board and a PAL version-1 board with TMSS locked
-and the cartridge mapped. The dense song reaches the NTSC companion
-limit and crosses a ROM bank in both regions.
+for authored plain and DAC songs in each region. It boots an early NTSC
+board and a PAL version-1 board with TMSS locked and the cartridge
+mapped. The dense song reaches the NTSC DAC companion limit. The dense
+DAC song and the plain banked song both cross a ROM bank. The looping
+fixtures compare three passes through the loop body.
 
 Capture YM and PSG device effects in `top-core` with `TableKind::Exact`.
 The first `$1FF0` effect is the song epoch and observed markers delimit
@@ -204,7 +274,8 @@ Enforce the idle feasibility limits of 45 MCLK per plain strobe and 30
 MCLK per DAC strobe, including marker drift. The sole pre-epoch strobe is
 the DAC setup latch selection when applicable. All the per-slot `$2A`
 restores are already in the EventLog. Clock maintenance adds no port
-writes. Verify the exact stop sequence after the final marker.
+writes. Verify the exact stop sequence after the final marker of
+one-shot exports.
 
 For the PCM comparison, replay the captured song strobes at `effect
 edge − song epoch` in reference ticks, with the verified DAC setup
@@ -212,8 +283,8 @@ selection placed at time zero as in the compiler. Replay through a fresh
 SoundRig in the song's region with the Reference projection, the same
 power-on YM/PSG state, front-end history and sample frame zero as the
 editor. Preserve all measured intra-song timing. Compare every 48 kHz
-stereo frame up to the exclusive nominal end of the editor's one-pass
-render. This tests the captured song from the canonical editor phase.
+stereo frame up to the exclusive nominal end of the editor's render with the same
+loop count. This tests the captured song from the canonical editor phase.
 Direct capture of the console's boot-to-song PCM uses the running
 console's chip and sample-grid phases. RawSlots and CompleteFrames are
 covered by

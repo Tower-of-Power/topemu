@@ -99,7 +99,7 @@ fn read_candidate(
         ));
     }
     check_extension(&path)?;
-    String::from_utf8(super::read_sidecar(&path, Some(limit))?)
+    String::from_utf8(super::read_sidecar(&path, limit)?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 

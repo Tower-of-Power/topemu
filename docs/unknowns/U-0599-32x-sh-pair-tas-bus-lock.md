@@ -8,7 +8,7 @@
   depends on it. The peer contract (docs/design/32x-sh-peer-contract.md) sets
   a single-winner target for its PR 2.
 - **What we have** — The SH7604 manual describes TAS as a locked
-  read/modify/write cycle ([sh7604.md](../specs/32x/sh7604.md), `official`
+  read/modify/write cycle ([SH7604](../../crates/top-sh7604/src/lib.rs), `official`
   for the CPU). Our research notes say Sega told 32X developers not to use TAS,
   and Technical Bulletin #23 ("SH-2 TAS implementation") is missing from our
   documents. Pinned ares gives a single winner (interpreter: master,

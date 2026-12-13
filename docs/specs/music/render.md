@@ -3,6 +3,19 @@
 
 [ADR-0018 D5 and D6](../../adr/0018-music-editor.md)
 
+## SMS-family stems
+
+All targets use their board's power-on chip state and clock and deliver
+48 kHz stereo. SMS and SG-1000 duplicate the mono result. GG renders the
+headphone pair and retains the left and right routing masks in each stem.
+
+PSG stems select one of the four board inputs. FM stems select the
+multiplexed YM2413 pin contributions by producing voice before native
+sample accumulation and PCM integration. This preserves the timing and
+shared chip state of the complete trace, including the repeated rhythm
+slots and shared custom patch. Use six melody and five percussion taps
+for the rhythm layout. Each stem rounds independently at the PCM tap.
+
 ## Canonical PCM
 
 Compile the selected zero-based subsong with the engine and MD VA3 NTSC

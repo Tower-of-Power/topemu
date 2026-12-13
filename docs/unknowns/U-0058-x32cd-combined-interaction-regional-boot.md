@@ -29,7 +29,7 @@ cites both bulletins.
 
 ## Current implementation choice
 
-[32X CD composition](../specs/32xcd/system.md) defines the M6 baseline
+[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) defines the M6 baseline
 for both modes. Use ares for composition and 32X, Genesis Plus GX for
 CD devices, and the documented Play line-slice exception. The contract
 precedes combined implementation.

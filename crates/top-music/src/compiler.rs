@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Engine v1 row traversal, effects and scheduling.
+pub mod sms;
 mod voice;
 
 use crate::driver::{self, DriverStream, Tick, Write};
-use crate::{CHANNELS, Effect, Id, Row, Song, Subsong, format};
+use crate::{CHANNELS, Effect, Id, Row, Song, Subsong, System, format};
 use std::collections::{BTreeMap, BTreeSet};
 use top_sound_rig::{EventLog, Opn2Part};
 use voice::{Voice, pitch_ratio};
@@ -51,6 +52,7 @@ pub enum Limit {
 
 #[derive(Debug)]
 pub enum Error {
+    Target,
     InvalidSong {
         error: format::Error,
         at: Option<Location>,
@@ -77,6 +79,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Target => out.write_str("unsupported target for this compiler"),
             Self::InvalidSong { error, at } => {
                 if let Some(at) = at {
                     write!(out, "{at} · ")?;
@@ -120,12 +123,16 @@ pub struct Compiled {
 #[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
 struct State {
     voices: [Voice; CHANNELS],
-    speed: u8,
-    groove: Option<Id>,
-    groove_step: usize,
     dac: bool,
     sample_phase: u64,
     split: bool,
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct Tempo {
+    speed: u8,
+    groove: Option<Id>,
+    groove_step: usize,
 }
 
 struct Field {
@@ -142,7 +149,7 @@ struct RowControl {
 }
 
 impl RowControl {
-    fn read(rows: &[&Row; CHANNELS]) -> Self {
+    fn read(rows: &[&Row]) -> Self {
         let mut control = Self::default();
         for effect in rows.iter().flat_map(|row| row.effects.iter().flatten()) {
             match effect.command {
@@ -155,7 +162,7 @@ impl RowControl {
         control
     }
 
-    fn speed(&self, state: &mut State, sub: &Subsong) -> u8 {
+    fn speed(&self, state: &mut Tempo, sub: &Subsong) -> u8 {
         if let Some(effect) = self.timing {
             state.groove_step = 0;
             if effect.command == 9 {
@@ -211,67 +218,26 @@ fn slots(at: Location, limit: Limit, required: usize, available: usize) -> Resul
 /// # Panics
 /// Panics if the driver projection produces duplicate event ordering keys.
 pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled, Error> {
-    format::validate_song(song).map_err(|error| {
-        let at = error
-            .row()
-            .filter(|row| row.subsong == subsong)
-            .and_then(|row| locate_invalid_row(&song.subsongs[subsong], row));
-        Error::InvalidSong { error, at }
-    })?;
-    let sub = song.subsongs.get(subsong).ok_or(Error::Subsong(subsong))?;
-    let mut at = Location {
-        subsong,
-        order: 0,
-        row: 0,
-        tick: 0,
-    };
-    let mut state = State {
-        speed: sub.speed,
-        ..State::default()
-    };
-    let mut visited = BTreeMap::new();
-    let mut fields = Vec::new();
-    let mut row_starts = Vec::new();
-    let mut loop_tick = None;
-    let blank = Row::default();
+    if song.target != System::Md {
+        return Err(Error::Target);
+    }
     let dac_slots =
         driver::capacity(song.render_profile, true).saturating_sub(options.host_reserve);
-
-    while let Some(order) = sub.orders.get(at.order) {
-        let patterns = std::array::from_fn::<_, CHANNELS, _>(|ch| &sub.patterns[ch][&order[ch]]);
-        let length = patterns
-            .iter()
-            .map(|pattern| pattern.len())
-            .max()
-            .unwrap_or(0);
-        if at.row >= length {
-            return Err(Error::Break {
-                at,
-                order: at.order,
-                row: at.row,
-            });
-        }
-        let key = (at.order, at.row, state);
-        if let Some(&field) = visited.get(&key) {
-            loop_tick = Some(field);
-            break;
-        }
-        slots(at, Limit::Rows, visited.len() + 1, MAX_ROWS)?;
-        visited.insert(key, fields.len());
-        row_starts.push((at, fields.len()));
-        let rows = patterns.map(|pattern| pattern.get(at.row).unwrap_or(&blank));
-        let control = RowControl::read(&rows);
-        let speed = control.speed(&mut state, sub);
-        let effects = std::array::from_fn(|ch| state.voices[ch].effects(rows[ch]));
-
-        for tick in 0..speed {
-            at.tick = tick;
-            slots(at, Limit::Fields, fields.len() + 1, MAX_TICKS)?;
-            fields.push(state.field(song, &rows, &effects, at, dac_slots)?);
-        }
-        (at.order, at.row) = control.next(at, length);
-        at.tick = 0;
-    }
+    let (fields, row_starts, loop_tick) = traverse(
+        song,
+        subsong,
+        State::default(),
+        |state, mut at, speed, rows, fields| {
+            let rows: &[&Row; CHANNELS] = rows.try_into().expect("MD channel layout");
+            let effects = std::array::from_fn(|ch| state.voices[ch].effects(rows[ch]));
+            for tick in 0..speed {
+                at.tick = tick;
+                slots(at, Limit::Fields, fields.len() + 1, MAX_TICKS)?;
+                fields.push(state.field(song, rows, &effects, at, dac_slots)?);
+            }
+            Ok(())
+        },
+    )?;
 
     let dac = fields.iter().any(|field| field.pcm.is_some());
     let available = driver::capacity(song.render_profile, dac).saturating_sub(options.host_reserve);
@@ -294,6 +260,79 @@ pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled
     })
 }
 
+type Traversal<T> = (Vec<T>, Vec<(Location, usize)>, Option<usize>);
+
+fn traverse<S: Copy + Ord, T>(
+    song: &Song,
+    subsong: usize,
+    mut state: S,
+    mut visit: impl FnMut(&mut S, Location, u8, &[&Row], &mut Vec<T>) -> Result<(), Error>,
+) -> Result<Traversal<T>, Error> {
+    format::validate_song(song).map_err(|error| {
+        let at = error
+            .row()
+            .filter(|row| row.subsong == subsong)
+            .and_then(|row| locate_invalid_row(&song.subsongs[subsong], row));
+        Error::InvalidSong { error, at }
+    })?;
+    let sub = song.subsongs.get(subsong).ok_or(Error::Subsong(subsong))?;
+    let mut at = Location {
+        subsong,
+        order: 0,
+        row: 0,
+        tick: 0,
+    };
+    let mut tempo = Tempo {
+        speed: sub.speed,
+        groove: None,
+        groove_step: 0,
+    };
+    let mut visited = BTreeMap::new();
+    let mut fields = Vec::new();
+    let mut row_starts = Vec::new();
+    let mut loop_tick = None;
+    let blank = Row::default();
+
+    while let Some(order) = sub.orders.get(at.order) {
+        let patterns: Vec<_> = order
+            .iter()
+            .zip(&sub.patterns)
+            .map(|(id, patterns)| &patterns[id])
+            .collect();
+        let length = patterns
+            .iter()
+            .map(|pattern| pattern.len())
+            .max()
+            .unwrap_or(0);
+        if at.row >= length {
+            return Err(Error::Break {
+                at,
+                order: at.order,
+                row: at.row,
+            });
+        }
+        let key = (at.order, at.row, state, tempo);
+        if let Some(&field) = visited.get(&key) {
+            loop_tick = Some(field);
+            break;
+        }
+        slots(at, Limit::Rows, visited.len() + 1, MAX_ROWS)?;
+        visited.insert(key, fields.len());
+        row_starts.push((at, fields.len()));
+        let rows: Vec<_> = patterns
+            .iter()
+            .map(|pattern| pattern.get(at.row).unwrap_or(&blank))
+            .collect();
+        let control = RowControl::read(&rows);
+        let speed = control.speed(&mut tempo, sub);
+        visit(&mut state, at, speed, &rows, &mut fields)?;
+        (at.order, at.row) = control.next(at, length);
+        at.tick = 0;
+    }
+
+    Ok((fields, row_starts, loop_tick))
+}
+
 // Validation runs before voice state exists. B/D traversal uses only row
 // fields, so it can locate an invalid row without interpreting its effects.
 fn locate_invalid_row(sub: &Subsong, invalid: format::RowLocation) -> Option<Location> {
@@ -309,15 +348,22 @@ fn locate_invalid_row(sub: &Subsong, invalid: format::RowLocation) -> Option<Loc
         if !seen.insert((at.order, at.row)) {
             break;
         }
-        let patterns = std::array::from_fn::<_, CHANNELS, _>(|ch| sub.patterns[ch].get(&order[ch]));
+        let patterns: Vec<_> = order
+            .iter()
+            .zip(&sub.patterns)
+            .map(|(id, patterns)| patterns.get(id))
+            .collect();
         let length = patterns.iter().flatten().map(|rows| rows.len()).max()?;
         if at.row >= length {
             break;
         }
-        if order[invalid.channel] == invalid.pattern && at.row == invalid.row {
+        if order.get(invalid.channel) == Some(&invalid.pattern) && at.row == invalid.row {
             return Some(at);
         }
-        let rows = patterns.map(|rows| rows.and_then(|rows| rows.get(at.row)).unwrap_or(&empty));
+        let rows: Vec<_> = patterns
+            .iter()
+            .map(|rows| rows.and_then(|rows| rows.get(at.row)).unwrap_or(&empty))
+            .collect();
         (at.order, at.row) = RowControl::read(&rows).next(at, length);
     }
     None

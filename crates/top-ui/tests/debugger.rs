@@ -1582,3 +1582,120 @@ fn kdebug_console_toggle_copy_and_clear_are_accessible() {
     let state = script.frame(&mut session, []);
     state.text("Waiting for KDebug output.");
 }
+
+#[test]
+fn z80_source_breakpoint_from_the_entry_stops_and_shows_the_source() {
+    let (mut script, mut session, _) = stopped_at("mix", both_cpus);
+    session
+        .symbols()
+        .add_sjasmplus_sld(
+            "sound.sld",
+            concat!(
+                "|SLD.data.version|1\n",
+                "sound.asm|1||0|0|0|T|\n",
+                "sound.asm|2||0|0|1|T|\n"
+            ),
+        )
+        .unwrap();
+    session
+        .symbols()
+        .load_sources(|_, _, _| Ok("mix: inc a\n    jr mix\n".into()));
+    let state = script.frame(&mut session, []);
+    assert!(state.contains("sound.asm:1"));
+    script.frame(
+        &mut session,
+        [state.action(Role::TextInput, "Break at", Action::Focus)],
+    );
+    script.frame(&mut session, [UiEvent::Text("sound.asm:2".into())]);
+    script.key(&mut session, Key::Enter);
+    assert!(session.rules().iter().any(|(_, rule)| {
+        rule.source == Z80
+            && matches!(
+                rule.selector,
+                RuleSelector::SourceLine {
+                    bound_line: Some(2),
+                    ..
+                }
+            )
+    }));
+    let RunOutcome::Stopped(stop) = run_to_stop(&mut script, &mut session) else {
+        unreachable!();
+    };
+    assert_eq!(stop.stops[0].source, Z80);
+    assert_eq!(session.location(Z80).unwrap().pc, 1);
+    let state = script.frame(&mut session, []);
+    assert!(state.contains("sound.asm:2"));
+}
+
+#[test]
+fn symbol_browser_filters_for_the_selected_cpu_and_activates_actions_from_the_keyboard() {
+    let (mut script, mut session, _) = stopped_at("mix", both_cpus);
+    session
+        .symbols()
+        .add_z80_symbols("sound.sym", "loop_tail: EQU 0x00000001\n")
+        .unwrap();
+    script.workspace.set_symbols(session.symbols());
+    script.capture_view = true;
+    let state = script.frame(&mut session, []);
+    let toggle = state.action(Role::DisclosureTriangle, "Symbols", Action::Click);
+    script.frame(&mut session, [toggle]);
+    let state = script.frame(&mut session, []);
+    assert!(state.contains("$0000  mix  ·  both.sym"));
+    assert!(!state.contains("$000100  boot  ·  both.sym"));
+    script.frame(
+        &mut session,
+        [state.action(Role::TextInput, "Search symbols", Action::Focus)],
+    );
+    script.frame(&mut session, [UiEvent::Text("TAIL".into())]);
+    let state = script.frame(&mut session, []);
+    assert!(!state.contains("$0000  mix  ·  both.sym"));
+    script.frame(
+        &mut session,
+        [state.action(
+            Role::Button,
+            "$0001  loop_tail  ·  sound.sym",
+            Action::Focus,
+        )],
+    );
+    script.key(&mut session, Key::Enter);
+
+    let state = script.frame(&mut session, []);
+    golden(
+        &state,
+        "a1d4413fcf25225d320c35b7e506ab59baa9b017847f35cebf01b6dbc669356b",
+    );
+    script.frame(
+        &mut session,
+        [state.action(Role::Button, "Jump to listing for loop_tail", Action::Focus)],
+    );
+    script.key(&mut session, Key::Enter);
+    let state = script.frame(&mut session, []);
+    assert!(state.contains("Follow PC"));
+    assert!(state.contains("Cursor $0001 · Right-click or use ↑ ↓ to move"));
+    script.frame(
+        &mut session,
+        [state.action(Role::Button, "Set breakpoint for loop_tail", Action::Focus)],
+    );
+    script.key(&mut session, Key::Enter);
+    assert_eq!(
+        script.commands.last(),
+        Some(&Command::SetRule(Rule {
+            source: Z80,
+            selector: RuleSelector::Instruction { pc: 1 },
+        }))
+    );
+    let state = script.frame(&mut session, []);
+    script.frame(
+        &mut session,
+        [state.action(Role::Button, "Open in memory for loop_tail", Action::Focus)],
+    );
+    script.key(&mut session, Key::Enter);
+    assert!(script.workspace.memory_windows_open());
+    script.memory_frame(&mut session, vec![]);
+    let state = script.memory_frame(&mut session, vec![]);
+    state.memory_row("0001");
+
+    script.workspace.clear_symbols();
+    let state = script.frame(&mut session, []);
+    assert!(state.find(Role::DisclosureTriangle, "Symbols").is_none());
+}

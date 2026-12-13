@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Play Mega Drive sound chip strobes through the emulator's 48 kHz audio feed.
+//! Play timed sound chip strobes through the emulator's 48 kHz audio feeds.
 //!
-//! Time zero is MD power-on. Timestamps count MD-domain reference ticks
-//! (three per MCLK, ADR-0002 §2). Each event describes one port strobe at
+//! Time zero is board power-on. Timestamps use the selected board’s reference
+//! clock. Each event describes one port strobe at
 //! its effect time. The author of the log chooses the spacing between
 //! strobes. The chip still decides when to latch them and apply their effects.
 //! See [the music engine spec](../../../docs/specs/music/engine.md) and
@@ -13,7 +13,9 @@
 
 extern crate alloc;
 
-use alloc::vec::Vec;
+pub mod sms;
+
+use alloc::{boxed::Box, vec::Vec};
 use core::{borrow::Borrow, ops::Range};
 pub use top_audio::RATE as SAMPLE_RATE;
 use top_audio::md::{FM_CONFIG, MdAudioFrontEnd, POWER_ON_PROJECTION, PSG_CONFIG};
@@ -52,11 +54,11 @@ pub enum MdWrite {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TimedWrite {
+pub struct TimedWrite<W = MdWrite> {
     pub tick: u64,
     /// Orders strobes at the same tick, from lowest to highest.
     pub seq: u64,
-    pub write: MdWrite,
+    pub write: W,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,14 +68,20 @@ pub struct DuplicateEvent {
 }
 
 /// An immutable sequence of effect-time strobes, ordered by `(tick, seq)`.
-#[derive(Debug, Default)]
-pub struct EventLog(Vec<TimedWrite>);
+#[derive(Debug)]
+pub struct EventLog<W = MdWrite>(Vec<TimedWrite<W>>);
 
-impl EventLog {
+impl<W> Default for EventLog<W> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<W> EventLog<W> {
     /// # Errors
     ///
     /// Returns the first duplicate `(tick, seq)` key in sorted order.
-    pub fn new(mut events: Vec<TimedWrite>) -> Result<Self, DuplicateEvent> {
+    pub fn new(mut events: Vec<TimedWrite<W>>) -> Result<Self, DuplicateEvent> {
         events.sort_unstable_by_key(|e| (e.tick, e.seq));
         if let Some(pair) = events
             .windows(2)
@@ -89,7 +97,7 @@ impl EventLog {
 
     /// All strobes in chronological and sequence order.
     #[must_use]
-    pub fn as_slice(&self) -> &[TimedWrite] {
+    pub fn as_slice(&self) -> &[TimedWrite<W>] {
         &self.0
     }
 
@@ -99,7 +107,7 @@ impl EventLog {
     ///
     /// Panics if the interval runs backwards.
     #[must_use]
-    pub fn window(&self, ticks: Range<u64>) -> &[TimedWrite] {
+    pub fn window(&self, ticks: Range<u64>) -> &[TimedWrite<W>] {
         assert!(ticks.start <= ticks.end);
         let start = self.0.partition_point(|e| e.tick < ticks.start);
         let end = start + self.0[start..].partition_point(|e| e.tick < ticks.end);
@@ -257,6 +265,36 @@ impl Chips {
             }
         }
         audio.advance_before(end, true, (), frame);
+    }
+}
+
+/// Alternate board feeds with the same half-open replay API.
+pub enum BoardRig<M, S> {
+    Md(Box<SoundRig<M>>),
+    Sms(Box<sms::SmsRig<S>>),
+}
+
+impl<M: Borrow<EventLog>, S: Borrow<EventLog<sms::SmsWrite>>> BoardRig<M, S> {
+    /// Replay a half-open source window on the current board.
+    ///
+    /// # Panics
+    /// Panics for a backwards window or a destination tick overflow.
+    pub fn replay_window(&mut self, ticks: Range<u64>, emit: impl FnMut(u64, [i16; 2])) {
+        match self {
+            Self::Md(rig) => rig.replay_window(ticks, emit),
+            Self::Sms(rig) => rig.replay_window(ticks, emit),
+        }
+    }
+
+    /// Advance the board without replaying additional writes.
+    ///
+    /// # Panics
+    /// Panics on destination tick overflow.
+    pub fn render_tail(&mut self, ticks: u64, emit: impl FnMut(u64, [i16; 2])) {
+        match self {
+            Self::Md(rig) => rig.render_tail(ticks, emit),
+            Self::Sms(rig) => rig.render_tail(ticks, emit),
+        }
     }
 }
 

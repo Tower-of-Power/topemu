@@ -6,11 +6,15 @@ pub mod wav;
 
 pub use resample::resample_44100;
 
-use crate::{RenderProfile, Song, compiler};
+use crate::{RenderProfile, Song, System, compiler};
 use std::fmt;
 use std::num::NonZeroU32;
+pub use top_sound_rig::sms::{OutputSource, SmsChannel};
+use top_sound_rig::{
+    BoardRig, EventLog, SoundRig,
+    sms::{SmsRig, SmsWrite},
+};
 pub use top_sound_rig::{MdChannel, RATE};
-use top_sound_rig::{SoundRig, ticks_per_second};
 
 pub type Frame = [i16; 2];
 
@@ -38,6 +42,7 @@ impl Default for Options {
 pub enum Error {
     Compile(compiler::Error),
     Length,
+    Stem,
     Allocation(std::collections::TryReserveError),
 }
 
@@ -45,6 +50,7 @@ impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Compile(error) => error.fmt(out),
+            Self::Stem => out.write_str("stem does not belong to the selected board"),
             Self::Length => out.write_str("render duration exceeds supported range"),
             Self::Allocation(error) => write!(out, "could not allocate render frames ({error})"),
         }
@@ -55,8 +61,8 @@ impl std::error::Error for Error {}
 
 /// Compiled schedule and exact output length, reusable for the mix and stems.
 pub struct Renderer {
-    compiled: compiler::Compiled,
-    pal: bool,
+    events: Events,
+    profile: RenderProfile,
     end: u64,
     loop_start: u64,
     passes: u32,
@@ -65,24 +71,42 @@ pub struct Renderer {
     fade_samples: u64,
 }
 
+enum Events {
+    Md(EventLog),
+    Sms(EventLog<SmsWrite>),
+}
+
+/// Source of one stem on the selected board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Channel {
+    Md(MdChannel),
+    Sms(SmsChannel),
+}
+
 impl Renderer {
     /// Prepare a zero-based subsong using the song's render profile.
     ///
     /// # Errors
     /// Returns compiler diagnostics or a duration overflow.
     pub fn new(song: &Song, subsong: usize, options: Options) -> Result<Self, Error> {
-        let compiled = compiler::compile(song, subsong, compiler::Options::default())
-            .map_err(Error::Compile)?;
-        let pal = song.render_profile == RenderProfile::Pal;
-        let hz = u128::from(ticks_per_second(pal));
-        let end = compiled.driver.end_time();
-        let passes = compiled
-            .driver
-            .loop_tick()
-            .map_or(1, |_| options.loops.get());
-        let loop_start = compiled.driver.loop_tick().map_or(0, |field| {
-            field as u64 * song.render_profile.field_mclk() * 3
-        });
+        let profile = song.render_profile;
+        let hz = u128::from(profile.tick_hz());
+        let opts = compiler::Options::default();
+        let (events, end, loop_start) = if song.target == System::Md {
+            let compiled = compiler::compile(song, subsong, opts).map_err(Error::Compile)?;
+            let end = compiled.driver.end_time();
+            let start = compiled
+                .driver
+                .loop_tick()
+                .map(|field| field as u64 * profile.field_ticks());
+            (Events::Md(compiled.events), end, start)
+        } else {
+            let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
+            let (end, start) = (compiled.end_time(), compiled.loop_time());
+            (Events::Sms(compiled.events), end, start)
+        };
+        let passes = loop_start.map_or(1, |_| options.loops.get());
+        let loop_start = loop_start.unwrap_or(0);
         let music_end = (end - loop_start)
             .checked_mul(u64::from(passes))
             .and_then(|length| loop_start.checked_add(length))
@@ -98,8 +122,8 @@ impl Renderer {
         };
         let frames = u64::try_from(frames).map_err(|_| Error::Length)?;
         Ok(Self {
-            compiled,
-            pal,
+            events,
+            profile,
             end,
             loop_start,
             passes,
@@ -119,12 +143,41 @@ impl Renderer {
     /// # Errors
     /// Returns an error if the requested PCM buffer cannot be allocated.
     pub fn render(&self, channel: Option<MdChannel>) -> Result<Vec<Frame>, Error> {
+        self.render_source(channel.map(Channel::Md))
+    }
+
+    /// Return the mix or a board-specific stem at 48 kHz.
+    ///
+    /// # Errors
+    /// Returns an error for an incompatible stem or an unallocatable buffer.
+    ///
+    /// # Panics
+    /// Panics if the prepared profile has no matching audio board.
+    pub fn render_source(&self, channel: Option<Channel>) -> Result<Vec<Frame>, Error> {
+        let mut rig = match &self.events {
+            Events::Md(events) => {
+                let mut rig = SoundRig::new(events, self.profile.is_pal());
+                rig.solo(match channel {
+                    Some(Channel::Md(source)) => Some(source),
+                    Some(Channel::Sms(_)) => return Err(Error::Stem),
+                    None => None,
+                });
+                BoardRig::Md(Box::new(rig))
+            }
+            Events::Sms(events) => {
+                let mut rig = SmsRig::new(events, self.profile.sms_board().expect("8-bit board"));
+                rig.solo(match channel {
+                    Some(Channel::Sms(source)) => Some(source),
+                    Some(Channel::Md(_)) => return Err(Error::Stem),
+                    None => None,
+                });
+                BoardRig::Sms(Box::new(rig))
+            }
+        };
         let mut frames = Vec::new();
         frames
             .try_reserve_exact(usize::try_from(self.frames).map_err(|_| Error::Length)?)
             .map_err(Error::Allocation)?;
-        let mut rig = SoundRig::new(&self.compiled.events, self.pal);
-        rig.solo(channel);
         let mut emit = |index, frame| {
             frames.push(if index >= self.frames - self.fade_samples {
                 fade(frame, self.frames - 1 - index, self.fade_samples)

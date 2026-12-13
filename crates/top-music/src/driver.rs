@@ -9,7 +9,9 @@
 //! | Plain | 121 | — | 60 / 87 | — | 79 |
 //! | DAC | 315 | 29 | 125 / 152 | 252 | 118 |
 //!
-//! See firmware/md-sound/player.s:24–72,103–111.
+//! The cartridge packer inserts tag 5 (bank) and tag 7 (loop target)
+//! in the final slot where needed. Neither changes the projected writes.
+//! See firmware/md-sound/player.s for the slot paths and bank controls.
 use crate::RenderProfile;
 use top_sound_rig::{DuplicateEvent, EventLog, MdWrite, Opn2Part, TimedWrite};
 
@@ -201,5 +203,6 @@ pub(crate) const fn capacity(profile: RenderProfile, dac: bool) -> usize {
         (RenderProfile::Pal, false) => 588,
         (RenderProfile::Ntsc, true) => 189,
         (RenderProfile::Pal, true) => 226,
+        _ => 0,
     }
 }

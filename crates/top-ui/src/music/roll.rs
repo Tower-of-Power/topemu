@@ -6,9 +6,9 @@ mod paint;
 use std::{ops::RangeInclusive, time::Instant};
 
 use egui::{ComboBox, Id, Key, ScrollArea, Ui, Vec2, vec2};
-use top_music::{CHANNELS, Note};
+use top_music::Note;
 
-use super::{CHANNEL_NAMES, Field, Music, Position};
+use super::{Field, Music, Position};
 use crate::design::{Toggle, space};
 use notes::{EditNotes, Span, Timeline};
 use paint::{Canvas, KEY_HEIGHT, KEYBOARD, RULER, VELOCITY};
@@ -129,10 +129,7 @@ impl Music {
                 || {
                     timeline
                         .spans(at.channel, column..column + 1)
-                        .filter(|span| {
-                            span.start == column
-                                && self.roll.pitch.is_none_or(|pitch| pitch == span.pitch)
-                        })
+                        .filter(|span| span.start == column)
                         .collect()
                 },
                 |selection| {
@@ -216,9 +213,16 @@ impl Music {
         let was_song = self.roll.song;
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_id_salt("piano roll channel")
-                .selected_text(CHANNEL_NAMES[self.cursor.channel])
+                .selected_text(self.song().target.channel_names()[self.cursor.channel])
                 .show_ui(ui, |ui| {
-                    for (ch, name) in CHANNEL_NAMES.into_iter().enumerate() {
+                    for (ch, name) in self
+                        .song()
+                        .target
+                        .channel_names()
+                        .iter()
+                        .copied()
+                        .enumerate()
+                    {
                         ui.selectable_value(&mut self.cursor.channel, ch, name);
                     }
                 });
@@ -287,7 +291,14 @@ impl Music {
         let focus =
             self.pattern.reveal && !self.orders_focused && ui.memory(|m| m.focused().is_none());
         let output = area.show_viewport(ui, |ui, viewport| {
-            let canvas = Canvas::new(ui, viewport, width, step, timeline.len());
+            let canvas = Canvas::new(
+                ui,
+                viewport,
+                width,
+                step,
+                timeline.len(),
+                self.song().target,
+            );
             canvas.paint(
                 ui,
                 &timeline,
@@ -451,10 +462,6 @@ impl Music {
 
 fn was_outside(value: f32, size: f32, offset: f32, visible: f32) -> bool {
     value < offset || value + size > offset + visible
-}
-
-fn volume_max(channel: usize) -> u8 {
-    if channel < CHANNELS - 4 { 0x7F } else { 0x0F }
 }
 
 #[cfg(test)]

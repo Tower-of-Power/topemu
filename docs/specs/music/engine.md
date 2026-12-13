@@ -50,9 +50,31 @@ before changing selection.
 | Data → next address | 1,410 plain FM, 1,440 DAC → FM, nominal 1,500 FM → $2A restore |
 | Repeated data on the selected register | 4,725 for DAC. Re-select each ordinary FM register |
 
+### SMS, Game Gear and SG-1000
+
+Use the selected board's reference clock and VBlank period. One Z80 T-state
+is 45 reference ticks. The shared [8-bit audio feed](../../../crates/top-audio/src/sms.rs)
+advances through each effect edge before applying the strobe. The log adds
+`GgStereo`, `Ym2413Address`, `Ym2413Data` and `FmControl` to `PsgWrite`.
+
+PSG and melodic YM2413 voices use the common note, timing, pitch and volume
+effects with a 0–15 volume range. On GG, effect `21xx` sets the current
+channel's headphone route at row start. Values 0–3 select mute, right,
+left and both. Rhythm notes trigger the named percussion voice at the
+chip's documented drum pitch. Rhythm accepts note delay, note cut and
+volume slide. The arrangement effects work across the 8-bit layouts.
+
+The YM2413 has one patch at registers `00`–`07`. Active voices can share
+identical custom bytes. The compiler points to the conflicting channel
+and row when simultaneously held notes require different bytes. Once a
+voice releases, a later custom patch may change the timbre of its tail.
+The rhythm layout sets the chip's rhythm bit and programs the three
+percussion pitch and volume pairs at song start.
+`YM2413 registers` (`crates/top-ym2413/src/lib.rs`)
+
 ## Desktop playback
 
-A playback generation has an immutable EventLog, an MD clock domain and
+A playback generation has an immutable EventLog, a board clock and
 an exclusive reference-tick end. Include any render tail in that duration. Start, seek and generation replacement discard queued PCM
 and replay from power-on up to the requested sample. A strobe at the cut
 remains pending for the first audible frame. A compiled song loop replays its exact tick window at the end, preserving
@@ -71,6 +93,17 @@ and rebinds the game stream. SDL handles migration of the default device.
 Stream setup and rebind failures during handover get one retry with a new
 logical device. If entering the editor fails, the desktop attempts to
 restore the game stream.
+
+Hardware preview exports the selected subsong as a standalone cartridge
+and feeds a headless Mega Drive's Exact-table PCM into the editor
+transport. It starts at the beginning of the song. Follow uses the
+compiled row schedule from the first song marker, and Stop clears the
+audio queue and restores the playback origin when Follow is off. The preview keeps the
+console's boot-phase chip and sample timing. Cartridge export and initial
+core construction run on a background worker before the SDL stream is
+locked for the swap. Exact-table emulation continues on the playback
+worker. It costs more CPU than direct sound-rig rendering, and preview
+can underrun on hosts that cannot sustain realtime Exact-table operation.
 
 ## Tracker time and arrangement
 
@@ -109,13 +142,15 @@ fills inner rows between explicit endpoint volumes or matching plain-byte
 effect arguments. Ctrl+Z and Ctrl+Shift+Z undo and redo project edits for the
 session. Use Cmd for these shortcuts on macOS.
 
-The grid and the inspector can audition the selected instrument on the
-cursor channel. Audition uses its own one-shot generation and applies
+The grid auditions the selected instrument on the cursor channel. The
+inspector uses the first compatible channel when the cursor channel
+cannot play the selected instrument. Audition uses its own one-shot generation and applies
 operator mute switches there. Edit controls whether note entry records.
 With Loop enabled, Play Pattern repeats inside the selected order's cut,
 using the song loop point when it falls inside that cut. Play Song and
 Play from Cursor use the song's full loop window. Stop restores the
 cursor position captured at Play when Follow is off.
+
 
 ## Effects
 
@@ -242,8 +277,8 @@ A moved or copied onset needs empty note, instrument and volume fields
 after clearing any moving notes. Any existing destination delay or a
 nonempty effect in a carried delay's slot rejects the gesture. A bar may
 end at a neighboring pitch or existing `OFF`, but may not cross either.
-An empty end row receives an `OFF` unless its effects include a note
-delay. Only the note field changes there. At the exclusive scope end, the
+Reject the gesture if an empty end row has a note delay. Otherwise write
+an `OFF` to that row's note field. At the exclusive scope end, the
 end is implicit and no row is added. A move or duplicate beyond the
 scope or pitch range is rejected. Song-scope edits can address rows in
 multiple orders, including planting an `OFF` on the next order's first row.
@@ -260,8 +295,9 @@ Start at order zero, row zero, with reset tracker state. An advance past
 the final order ends the stream. A break into a missing row of an existing
 order is an error. When a row's position and complete entry state repeat,
 emit its earlier field index as the loop point and end the compiled
-prefix there. A one-shot stream has no loop point. Exports consume that
-metadata for replay. Limit each compile to 8,192 row entries, 32,768
+prefix there. A one-shot stream has no loop point. The standalone MD
+ROM continues at the recorded field with live chip state, like the
+editor worker and the renderer. Limit each compile to 8,192 row entries, 32,768
 fields and 2,000,000 strobes. The entry state includes exact DAC sample phase.
 If a looping sample keeps sounding through an arrangement jump and its phase
 does not repeat at a row entry within these bounds, compilation reaches a

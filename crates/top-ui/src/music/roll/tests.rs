@@ -218,6 +218,38 @@ fn pointer_edits_equal_tracker_fields_and_undo_as_one_command() {
     ui.undo_redo(&mut music, &before);
 
     let before = music.song().clone();
+    let edge = ui.bounds("FM1 C#4 row 0x08 length 5").1.right_center() - vec2(2., 0.);
+    ui.drag(
+        &mut music,
+        edge,
+        edge - vec2(step * 2., 0.),
+        Modifiers::NONE,
+    );
+    edit_tracker(&mut tracker, 13, Edit::Note(Note::Empty, None));
+    edit_tracker(&mut tracker, 11, Edit::Note(Note::Off, None));
+    assert_eq!(music.song(), tracker.song());
+    ui.undo_redo(&mut music, &before);
+
+    let before = music.song().clone();
+    let body = ui.bounds("FM1 C#4 row 0x08 length 3").1.center();
+    ui.drag(
+        &mut music,
+        body,
+        body - vec2(0., KEY_HEIGHT),
+        Modifiers::NONE,
+    );
+    edit_tracker(&mut tracker, 8, Edit::Note(Note::Pitch(50), Some(Id(0))));
+    assert_eq!(music.song(), tracker.song());
+    ui.undo_redo(&mut music, &before);
+
+    // Restore the original bar shape and pitch before duplicating it.
+    ui.key(&mut music, Key::Z, Modifiers::COMMAND);
+    ui.key(&mut music, Key::Z, Modifiers::COMMAND);
+    edit_tracker(&mut tracker, 8, Edit::Note(Note::Pitch(49), Some(Id(0))));
+    edit_tracker(&mut tracker, 11, Edit::Note(Note::Empty, None));
+    edit_tracker(&mut tracker, 13, Edit::Note(Note::Off, None));
+
+    let before = music.song().clone();
     let body = ui.bounds("FM1 C#4 row 0x08 length 5").1.center();
     ui.drag(
         &mut music,
@@ -290,6 +322,60 @@ fn pointer_edits_equal_tracker_fields_and_undo_as_one_command() {
     }
     assert_eq!(music.song(), tracker.song());
     ui.undo_redo(&mut music, &before);
+
+    let before = music.song().clone();
+    let velocity = ui.bounds("FM1 row 0x07 velocity empty").1;
+    ui.click(&mut music, pos2(velocity.center().x, velocity.top() + 2.));
+    edit_tracker(&mut tracker, 7, Edit::Volume(Some(127)));
+    assert_eq!(music.song(), tracker.song());
+    ui.undo_redo(&mut music, &before);
+}
+
+#[test]
+fn delete_after_follow_targets_the_row_onset() {
+    let mut music = Music::new(PathBuf::new());
+    let channel = music.project.song.subsongs[0].patterns[0]
+        .get_mut(&Id(0))
+        .unwrap();
+    channel[0] = note(48);
+    channel[2] = note(52);
+    let mut ui = Headless::new();
+    ui.roll_ready(&mut music);
+    ui.click(
+        &mut music,
+        ui.bounds("FM1 C-4 row 0x00 length 2").1.center(),
+    );
+    music.block.anchor = None;
+    music.block.pitch_selection = None;
+    music.set_playhead(Some(Position {
+        row: 2,
+        ..Position::default()
+    }));
+    ui.frame(&mut music, Modifiers::NONE, vec![]);
+    assert_eq!(music.roll.pitch, Some(48));
+    ui.key(&mut music, Key::Delete, Modifiers::NONE);
+    let channel = &music.song().subsongs[0].patterns[0][&Id(0)];
+    assert_eq!(channel[0].note, Note::Pitch(48));
+    assert_eq!(channel[2].note, Note::Empty);
+}
+
+#[test]
+fn piano_labels_each_octave() {
+    let mut music = Music::new(PathBuf::new());
+    let mut ui = Headless::new();
+    ui.roll_ready(&mut music);
+    for octave in 0..10 {
+        music.roll.pitch = Some(12 * octave);
+        music.pattern.reveal = true;
+        ui.frame(&mut music, Modifiers::NONE, vec![]);
+        let name = format!("C-{octave}");
+        assert!(
+            ui.nodes
+                .values()
+                .any(|node| node.value() == Some(name.as_str())),
+            "missing piano label {name}"
+        );
+    }
 }
 
 #[test]
@@ -298,7 +384,7 @@ fn views_virtualize_and_follow_the_shared_cursor() {
     music.project.song = blank(256);
     music.project.song.subsongs[0]
         .orders
-        .resize(256, [Id(0); CHANNELS]);
+        .resize(256, vec![Id(0); top_music::CHANNELS]);
     let rows = music.project.song.subsongs[0].patterns[0]
         .get_mut(&Id(0))
         .unwrap();
@@ -335,7 +421,7 @@ fn cross_order_edits_obey_linked_pattern_policy_and_end_boundaries() {
         let mut tracker = Music::new(PathBuf::new());
         let mut song = blank(8);
         let sub = &mut song.subsongs[0];
-        sub.orders.resize(3, [Id(0); CHANNELS]);
+        sub.orders.resize(3, vec![Id(0); top_music::CHANNELS]);
         let rows = sub.patterns[0].get_mut(&Id(0)).unwrap();
         rows[6] = note(48);
         rows[0].note = Note::Off;
@@ -410,7 +496,7 @@ fn song_selection_spans_orders_and_deletes_in_one_undo() {
     let mut music = Music::new(PathBuf::new());
     music.project.song = blank(8);
     let sub = &mut music.project.song.subsongs[0];
-    sub.orders.resize(2, [Id(0); CHANNELS]);
+    sub.orders.resize(2, vec![Id(0); top_music::CHANNELS]);
     let rows = sub.patterns[0].get_mut(&Id(0)).unwrap();
     rows[1] = note(48);
     rows[6] = note(48);

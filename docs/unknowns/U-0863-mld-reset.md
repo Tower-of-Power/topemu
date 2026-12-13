@@ -3,7 +3,7 @@
 
 - System — `mld`
 - Impact — high
-- Source keys and contract — [pac-bridge](../specs/mld/pac-bridge.md) and P0
+- Source keys and contract — [pac-bridge](../../crates/top-core/src/mld/bridge.rs) and P0
 
 ## Question
 

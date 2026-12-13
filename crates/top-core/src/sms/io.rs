@@ -1,4 +1,114 @@
 // SPDX-License-Identifier: MPL-2.0
+//! SMS pad/control pins, native GG $00–$06 and EXT/serial ports, and the peripheral interface. Citations refer to the numbered references in `crates/top-core/src/sms/mod.rs`.
+//!
+//! #### 1.3 Pad and control pins
+//!
+//! On SMS, bits 0,1,2,3 of $3F set direction for A-TR, A-TH, B-TR, B-TH respectively (1 input). Bits 4,5,6,7 give their corresponding output levels. Pad buttons pull low. \[1] §4, \[8] (consensus).
+//!
+//! | Port | Bit 7 → bit 0, in order |
+//! |---|---|
+//! | SMS $DC | B Down, B Up, A TR/button 2, A TL/button 1, A Right, A Left, A Down, A Up |
+//! | SMS $DD | B TH, A TH, cartridge CONT (normally high on SMS, low on Mega Drive per \[8], single-source), Reset, B TR/button 2, B TL/button 1, B Right, B Left |
+//! | Native GG $DC / $DD | See the per-bit map in §5.2. |
+//!
+//! Pad port evidence: \[1] §4, \[8] (consensus for SMS).
+//!
+//! | Profile | Inputs | TH output | TR output |
+//! |---|---|---|---|
+//! | Export SMS2 demo | Sample pin, idle high | Return driven level | Return driven level, including high with an externally held-low button |
+//! | Japanese SMS | Sample pin | Reads zero | Board behaviour unresolved [U-0454] |
+//! | Mark III | Pad TR is an input. Connector lacks TH. | No $3F | No $3F |
+//! | GG SMS mode / PBC | Sample connected pin subject to model wiring | GG and domestic PBC results unresolved | GG and domestic PBC results unresolved [U-0454] |
+//!
+//! **Demo policy.** Export output readback follows the replacement of the input bit in ares. MAME instead masks sampled TR with the drive level, which can retain an external low. MacDonald's explicit export/domestic TH and TR test used a switchable Genesis (hw-measured there). Japanese SMS TH output zero is documented separately in \[8]. With both TH pins outputs, writing $F5 then $55 gives $DD bits 7–6 masked to $C0 then $00 on the demo, and $00 then $00 on Japanese SMS. \[1] §4 lines 316–329, `ref: ares@99a40a4:ares/ms/cpu/memory.cpp:147-165`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:229-327`, [U-0454] (single-source per implementation).
+//!
+//! **SMS2 $3F → $7F demo policy.** At the write strobe compare each TH line immediately before and after the write. Use its driven level in output mode and its sampled pin in input mode. A low-to-high transition on either captures the current encoded H byte once. This includes driving low then high while remaining output and releasing low to a pulled-up input. A stationary or falling line preserves the latch. At a coincident dot advance the VDP to that dot first, then apply the write and capture. A subsequent $7F read returns the capture until replaced. This covers the companion's software toggle test. MAME specifically detects release to high input, GPGX a rising control-level bit, and ares a rising modeled output level. The gun's sensor timing is separate (§7). `VDP H counter` (`crates/top-vdp/src/sms/mod.rs`), `ref: mame@14a711c:src/mame/sega/sms_m.cpp:104-135`, `ref: Genesis-Plus-GX@2499cd3:core/io_ctrl.c:505-515`, `ref: ares@99a40a4:ares/ms/cpu/memory.cpp:242-263`, [U-0450] (unknown for physical edge ordering).
+//!
+//! **Native GG demo policy.** $7F reads the H latch cleared to $00 in §3.2. Native mode ignores $3F writes, so software toggles leave this byte at $00. The physical cold value remains open. `VDP H counter` (`crates/top-vdp/src/sms/mod.rs`), `VDP cold-state ledger` (`docs/unknowns/U-0403-sms-vdp-cold-power.md`).
+//! ### 5. Game Gear ports
+//!
+//! #### 5.1 Start and stereo
+//!
+//! $00 is read-only. Bits 7, 6, 5 respectively give Start released/pressed (1/0), export/Japan (1/0), PAL/NTSC (1/0). Demo sets unspecified bits 4–0 to zero, so an idle native export NTSC unit reads $C0. \[3] “System control port” (official for bits 7–5), [U-0443] (unknown for low bits).
+//!
+//! $06 is write-only. Bits 4, 5, 6, 7 enable tone 0, tone 1, tone 2 and noise on the **left** headphone output. Bits 0, 1, 2, 3 do the same on the **right**. With headphones unplugged the built-in mono speaker mixes all four independently of this mask. Use PSG attenuation to mute a channel on the speaker. \[3] “System control port”, port 06 and supplement C (official for assignment, access and speaker routing).
+//!
+//! **Startup and reads are independent.** The \[3] HTML transcription leaves the NOSR enabled value unstarred. The archived Sega *Game Gear Hardware Reference Manual* (Rev1, printed p. 6, PDF SHA-256 `d35106bafdda62ee46d29455e0640ab7db991959c7372571a8f6c250b79082ef`) stars that value as well as the other seven (official table, conflicting transcription). The marking alone does not establish a measured reset byte on the demo board. MacDonald lists $FF as the initial routing byte (single-source). Demo starts with $FF and independently returns $FF on every read, including after writing zero. MAME leaves the read unclaimed on a high bus and MiSTer returns $FF. The wiki port map labels the read column Stereo without specifying the returned bits. Actual read behaviour remains [U-0443]. \[3], \[1] §3 line 178, \[14], `ref: mame@14a711c:src/mame/sega/sms.cpp:366-391`, `ref: mister-sms@bb77fbd:rtl/io.vhd:496-506`.
+//!
+//! #### 5.2 EXT and serial interface
+//!
+//! | Port | Access and function |
+//! |---|---|
+//! | $01 | R/W parallel PC6–PC0. An input reads its pin, an output reflects its latch. Bit 7 unspecified. Physical output latch indeterminate on power-on. Disconnected input value in demo is $7F. |
+//! | $02 | R/W. Bits 6–0 select input (1) or output (0) per pin. Bit 7 clear enables falling-edge NMI on PC6 configured as input. Disable then re-enable to arm another interrupt. Sega specifies a one-instruction enable delay. Starts $FF. |
+//! | $03 / $04 | TX buffer R/W, RX buffer read-only. Reading $04 releases the serial receive NMI. |
+//! | $05 | R/W control in bits 7–3. Bits 7–6 select 4800, 2400, 1200, 300 baud in order. Bit 5 enables RX on PC5, bit 4 enables TX on PC4, overriding parallel direction. Bit 3 enables serial receive NMI. Read-only bits 2–0 report framing error, received byte ready, TX buffer full. To use serial NMI, Sega directs software to disable the parallel source by setting $02 bit 7. |
+//!
+//! The two request latches feed an inverted OR. A falling PC6 sets the armed parallel latch and NINT resets it. Reception sets the enabled serial latch and reading $04 resets it. While either latch holds /NMI low, setting the other cannot generate another falling edge. Supplement B advises an initial dummy read of $04 if a serial request may already be pending. \[3] “System control port”, supplement B and p. 13 (official for controls and topology). The \[15] carries 8N1 asynchronous serial, low bit first (single-source). With the disconnected demo at rest, $05 reads $00 from the preset in §3.2. Software-written controls remain visible. Exact flag transitions under transfer and other hardware idle states are [U-0444].
+//!
+//! | Port, bit 7 through bit 0 | 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 |
+//! |---|---|---|---|---|---|---|---|---|
+//! | Native GG $DC | PC1 | PC0 | Button 2 | Button 1 | Right | Left | Down | Up |
+//! | Native GG $DD | PC6 | 1 | 1 | 1 | PC5 | PC4 | PC3 | PC2 |
+//!
+//! Local controls are active low. \[3] “Joystick I/O”, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-469` (single-source for combined EXT readback).
+//!
+//! The cartridge mode pin selects SMS compatibility on GG. The handheld retains its own VDP and LCD. The `companion display section` (`crates/top-vdp/src/sms/mod.rs`) describes the scaled viewport and the native/compatibility differences. Control-port visibility follows §1.4. The original LCD uses a cold-cathode fluorescent backlight. [GG LCD, specifications](https://www.smspower.org/Development/GGLCD) (single-source).
+//! ### 7. Peripheral interface
+//!
+//! | Device | Software-visible behaviour and limits |
+//! |---|---|
+//! | Two-button pad | DE-9 pins 1–4 carry Up/Down/Left/Right, 5 is supply, 6 is TL/button 1, 7 TH, 8 ground, 9 TR/button 2. A passive pad grounds pressed signals and leaves TH unused. \[8], \[1] §4 (consensus) |
+//! | Light Phaser | Trigger is active-low TL. Sega directs software to poll for the falling TH sensor pulse (about 20–30 µs) and read $7F during the pulse. The demo reads live V at $7E and the last encoded H at $7F. In normal NTSC 192-line timing H advances through $00–$93 then $E9–$FF. Sensor delays and the external capture edge are independent of the software-driven edge in §1.3. \[4] “How the gun works” (official for polling), `VDP H counter` (`crates/top-vdp/src/sms/mod.rs`), [U-0450] (unknown for sensor propagation) |
+//! | Paddle HPD-200 | The Japanese paddle alternates the low and high nibbles on the four direction pins, identifies them with TR and uses TL for fire. TH is disconnected. Some export software strobes TH for a hypothetical export device. The physical nibble rate remains open. \[18], `ref: mame@14a711c:src/devices/bus/sms_ctrl/paddle.cpp:14-33,88-94`, [U-0451] (single-source for physical protocol) |
+//! | Trackball programming sequence | Start with STROBE high. Drive it low, wait 80 µs and read nibble 1. Drive high, low, then high, waiting 40 µs before each of reads 2–4. Sega does not identify the retail device or specify its idle timeout here. \[4] p. 26 (official for software waits), [U-0452] |
+//! | Sports Pad | The US pad steps through X high, X low, Y high, Y low on TH transitions. Two buttons use TL/TR. MAME estimates a 512-Z80-clock idle timeout (about 143 µs NTSC), ares uses 60 µs, and GPGX has no timeout. The Japanese SP-500 has a separate free-running protocol. [U-0452] (single-source per implementation) |
+//! | 3D glasses | The SMS1 card adaptor observes $FFF8–$FFFB writes. The Japanese console has the shutter jack built in. Bit 0 selects right (0) or left (1) and enabled WRAM also stores the write. Reads normally see RAM. Optical response delay remains open. \[19], \[1] §2 lines 80–98, [U-0453] (single-source for polarity) |
+//! | Rapid Fire | The external unit gates TL and TR with independently drifting RC oscillators. MAME approximates ten transitions per second (100 ms per transition, five full cycles per second). Japanese SMS built-in Rapid instead uses C-Sync division, modeled as a toggle every 256 pulses and an LED transition every 2048. `ref: mame@14a711c:src/devices/bus/sms_ctrl/rfu.cpp:17-29,116-120`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:181-242`, [U-0453] (single-source) |
+//!
+//!
+//! [U-0403]: archived source
+//! [U-0443]: archived source
+//! [U-0444]: archived source
+//! [U-0450]: archived source
+//! [U-0451]: archived source
+//! [U-0452]: archived source
+//! [U-0453]: archived source
+//! [U-0454]: archived source
+//!
+//! SG pads, SC 8255A PPI, keyboard matrix and tape. Citations refer to the numbered references in the SG/SC section of `crates/top-core/src/sms/mod.rs`.
+//!
+//! ### Pads, PPI, keyboard and tape
+//!
+//! The bare SG pad wiring and SC scan selection 7 use the same twelve active-low switch positions. Player 1 uses bits 0–5 of the even port for up, down, left, right, button 1, button 2. Player 2 up/down use bits 6/7 there. The odd port bits 0–3 carry player 2 left, right, buttons 1 and 2. Odd bit 4 is cartridge CONT. On a bare console, read unused D7:5 as 111, independently of pressed buttons. \[3] lines 199–208 and its [empty expansion slot](https://github.com/mamedev/mame/blob/14a711c3e117/src/devices/bus/sg1000_exp/sg1000exp.cpp#L89-L95) give that value (`single-source`). The electrical bias is open in [U-0528]. On the computer they have peripheral functions below. \[9] (board tracing, `hw-measured`), \[2] §5 and \[1] fig. 4 (`single-source` for pad mapping on SC).
+//!
+//! For the SC 8255A, $DC/$DD/$DE/$DF address A/B/C/control respectively. On reset ports become inputs. In a mode-set word (D7=1), D6:5 select group A mode, D4 A direction, D3 C upper direction, D2 group B mode, D1 B direction, D0 C lower direction (1=input). Mode set clears output latches. With D7=0, bits 3:1 address one C bit and D0 sets/clears it. Software normally writes $92 for mode 0, A/B inputs and C outputs. Drive C2:0 to select one active-low row via the 74LS145, then sample A and low B. Change the selector while preserving C upper outputs, especially during tape recording. \[17] “Mode Selection”, “Bit Set/Reset”, \[1] §§2-9, 4-6 and \[2] §5 (`official` for port/mode operation, `single-source` for customary sequence).
+//!
+//! Phase 7 implements mode 0 pin behavior. It retains and serializes D6:5 and D2 on
+//! every mode-set write and clears the output latches as usual. When software
+//! requests mode 1 or 2, reads, directions, selector pins and bit set/reset use the
+//! same mode 0 rules. Handshake, bidirectional and interrupt behavior of those
+//! 8255A group modes is outside the SC keyboard model. See Intel's “Mode Selection”
+//! and “Mode Definition” for the omitted behavior (`official`).
+//!
+//! Each row below lists contacts starting at **bit 0** (A0–7, B0–3). A dash denotes an unwired position. Modifiers are ordinary contacts, so software can sample them independently of the character key. Regional keycap legends differ (e.g. ENG DIER’S on export). Reset has its own NMI wire. Use pressed=0, released=1. MacDonald’s prose reverses the polarity while also saying unused contacts read high. The decoder and active-low keyboard model support pulled-low contacts. \[1] fig. 4 (`official` for intersections), \[2] §5, \[5] lines 150–255 (`single-source` for export legends and polarity).
+//!
+//! | C2:0 | A0 … A7 | B0 … B3 |
+//! |---|---|---|
+//! | 0 | 1, Q, A, Z, alphabet/ENG, comma, K, I | 8, –, –, – |
+//! | 1 | 2, W, S, X, Space, period, L, O | 9, –, –, – |
+//! | 2 | 3, E, D, C, Home/Clear, slash, semicolon, P | 0, –, –, – |
+//! | 3 | 4, R, F, V, Insert/Delete, π, colon, @ | minus, –, –, – |
+//! | 4 | 5, T, G, B, –, ↓, ], [ | caret, –, –, – |
+//! | 5 | 6, Y, H, N, –, ←, Return, – | yen, –, –, Function |
+//! | 6 | 7, U, J, M, –, →, ↑, – | Break, Graph, Ctrl, Shift |
+//! | 7 | P1 up, down, left, right, 1, 2, P2 up, down | P2 left, right, 1, 2 |
+//!
+//! B4 senses cartridge /CONT (grounded on the tested Level III pack, high unconnected), B5 printer FAULT, B6 BUSY, B7 cassette input. C3 unused, C4 cassette output, C5 printer data, C6 /RESET and C7 /FEED. Thus a C4 bit-set/reset command can change the tape waveform without selecting a new key row. The wave-shaping input provides a logic level. Software times transitions on output and samples input. The manual recommends 1200 baud, 1200 Hz low and 2400 Hz high, output 20 ±5 mV peak-to-peak and input above 1 V peak-to-peak. Encoding belongs to the ROM pack. Unplugged B7:B5 was observed as 100 on one setup. Ghost keys have been observed with multiple contacts including pads. \[1] §2-4, fig. 3-2 (`official`), \[2] §5, \[5] lines 384–434 (`single-source` peripheral bits, `hw-measured` for observed idle and ghosting). Exact multi-key behaviour is [U-0522].
+//!
+//!
+//! [U-0522]: archived source
+//! [U-0528]: archived source
 use top_bus::Received;
 use top_io::{sms_pad_pins, sms_paddle_pins};
 use top_state::{pod_enum, pod_struct};
@@ -542,19 +652,14 @@ impl Io {
         }
     }
 
-    /// Game Gear's headphone mask uses the high nibble for left. The
-    /// SMS2 mono signal is sent to both sides (system spec §§5.1, 6.1).
     pub(super) const fn fm_enabled(&self) -> bool {
-        self.fm_control & 1 != 0
+        top_audio::sms::fm_enabled(self.fm_control)
     }
 
     pub(super) const fn psg_routes(&self, board: SmsBoard) -> [u8; 2] {
-        if board.is_gg() {
-            [self.gg.stereo >> 4, self.gg.stereo & 0x0f]
-        } else {
-            let mute = matches!(board, SmsBoard::SmsJapanNtsc) && matches!(self.fm_control, 1 | 2);
-            [if mute { 0 } else { 0x0f }; 2]
-        }
+        board
+            .audio_board()
+            .psg_routes(self.gg.stereo, self.fm_control)
     }
 
     pub(super) fn valid(&self, board: SmsBoard) -> bool {

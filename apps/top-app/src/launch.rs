@@ -349,48 +349,115 @@ pub(crate) struct Sidecars {
 }
 
 impl Sidecars {
+    const MAX_ELF_BYTES: usize = 64 * 1024 * 1024;
+
     pub fn discover(rom: &Path) -> Self {
         let mut imports = Self::default();
-        for ext in ["sym", "map", "lst", "elf"] {
+        let mut z80 = Vec::new();
+        for ext in ["sym", "map"] {
             let path = rom.with_extension(ext);
-            if !matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound)
-            {
-                imports.load(&path);
+            if let Some(result) = Self::read_if_present(&path) {
+                match result {
+                    Ok(data) if z80_table(&data) => z80.push((path, data)),
+                    Ok(data) => {
+                        imports.import(&path, &data);
+                    }
+                    Err(error) => imports.failed(&error),
+                }
+            }
+        }
+        // A linked z88dk map has final addresses, while its matching .sym
+        // has section-relative offsets for those same labels.
+        let mut linked_z88dk = false;
+        for (path, data) in z80.into_iter().rev() {
+            let z88dk =
+                std::str::from_utf8(&data).is_ok_and(top_session::Symbols::is_z88dk_symbol_table);
+            if !(z88dk && linked_z88dk) {
+                linked_z88dk = imports.import(&path, &data) && z88dk;
+            }
+        }
+        for ext in ["lst", "sld", "sld.txt", "elf"] {
+            let path = rom.with_extension(ext);
+            if let Some(result) = Self::read_if_present(&path) {
+                match result {
+                    Ok(data) => {
+                        imports.import(&path, &data);
+                    }
+                    Err(error) => imports.failed(&error),
+                }
             }
         }
         imports
     }
 
+    fn read_if_present(path: &Path) -> Option<Result<Vec<u8>, String>> {
+        (!matches!(fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound))
+            .then(|| Self::read(path))
+    }
+
+    fn read(path: &Path) -> Result<Vec<u8>, String> {
+        let limit = match path.extension().and_then(std::ffi::OsStr::to_str) {
+            Some("elf") => Self::MAX_ELF_BYTES,
+            Some("lst") => top_session::Symbols::MAX_VASM_LISTING_BYTES,
+            _ => top_session::Symbols::MAX_Z80_SIDECAR_BYTES,
+        };
+        read_sidecar(path, limit).map_err(|error| {
+            format!(
+                "{}: {error}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })
+    }
+
     pub fn load(&mut self, path: &Path) {
+        match Self::read(path) {
+            Ok(data) => {
+                self.import(path, &data);
+            }
+            Err(error) => self.failed(&error),
+        }
+    }
+
+    fn import(&mut self, path: &Path, data: &[u8]) -> bool {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let ext = path.extension().and_then(std::ffi::OsStr::to_str);
-        let limit = (ext == Some("lst")).then_some(top_session::Symbols::MAX_VASM_LISTING_BYTES);
-        let result = read_sidecar(path, limit)
-            .map_err(|e| format!("{name}: {e}"))
-            .and_then(|data| {
-                if ext == Some("elf") {
-                    let warnings = self.symbols.add_elf(&name, &data)?;
-                    source::load(&mut self.symbols, path);
-                    Ok(warnings)
-                } else {
-                    let text =
-                        std::str::from_utf8(&data).map_err(|_| format!("{name}: invalid UTF-8"))?;
-                    if ext == Some("lst") {
-                        let warnings = self.symbols.add_vasm_listing(&name, text)?;
-                        source::load(&mut self.symbols, path);
-                        Ok(warnings)
+        let sld = ext == Some("sld") || name.ends_with(".sld.txt");
+        let result = if ext == Some("elf") {
+            self.symbols.add_elf(&name, data)
+        } else {
+            std::str::from_utf8(data)
+                .map_err(|_| format!("{name}: invalid UTF-8"))
+                .and_then(|text| {
+                    if sld {
+                        self.symbols.add_sjasmplus_sld(&name, text)
+                    } else if ext == Some("lst") {
+                        self.symbols.add_listing(&name, text)
+                    } else if top_session::Symbols::is_z80_symbol_table(text) {
+                        self.symbols.add_z80_symbols(&name, text)
                     } else {
                         self.symbols.add_map(&name, text)?;
                         Ok(Vec::new())
                     }
-                }
-            });
+                })
+        };
         match result {
-            Ok(warnings) => self.diagnostics.extend(warnings),
-            Err(reason) => self
-                .diagnostics
-                .push(format!("symbols not loaded: {reason}")),
+            Ok(warnings) => {
+                if sld || matches!(ext, Some("lst" | "elf")) {
+                    source::load(&mut self.symbols, path);
+                }
+                self.diagnostics.extend(warnings);
+                true
+            }
+            Err(reason) => {
+                self.failed(&reason);
+                false
+            }
         }
+    }
+
+    fn failed(&mut self, reason: &str) {
+        self.diagnostics
+            .push(format!("symbols not loaded: {reason}"));
     }
 
     pub fn symbols(&self) -> &top_session::Symbols {
@@ -402,14 +469,15 @@ impl Sidecars {
     }
 }
 
-fn read_sidecar(path: &Path, limit: Option<usize>) -> io::Result<Vec<u8>> {
+fn z80_table(data: &[u8]) -> bool {
+    std::str::from_utf8(data).is_ok_and(top_session::Symbols::is_z80_symbol_table)
+}
+
+fn read_sidecar(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() {
         return Err(io::Error::other("expected a regular file"));
     }
-    let Some(limit) = limit else {
-        return fs::read(path);
-    };
     let oversized = || io::Error::other("file exceeds the debugger's size limit");
     if metadata.len() > limit as u64 {
         return Err(oversized());
@@ -2183,6 +2251,76 @@ pub(crate) mod tests {
         assert_eq!(
             imports.symbols().lookup("Helper.loop"),
             Some((top_session::SymbolCpu::M68k, 0x208))
+        );
+    }
+
+    #[test]
+    fn oversized_elf_sidecar_is_reported_without_hiding_other_symbols() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cart = scratch.path().join("game.md");
+        fs::write(cart.with_extension("sym"), "m68k 100 start\n").unwrap();
+        fs::File::create(cart.with_extension("elf"))
+            .unwrap()
+            .set_len(Sidecars::MAX_ELF_BYTES as u64 + 1)
+            .unwrap();
+
+        let imports = Sidecars::discover(&cart);
+        assert_eq!(
+            imports.symbols().lookup("start"),
+            Some((top_session::SymbolCpu::M68k, 0x100))
+        );
+        assert_eq!(
+            imports.diagnostics,
+            ["symbols not loaded: game.elf: file exceeds the debugger's size limit"]
+        );
+    }
+
+    #[test]
+    fn z80_sidecars_use_linked_addresses_and_load_sld_source_from_the_host() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cart = scratch.path().join("game.md");
+        let sld = include_str!("../../../crates/top-probe/tests/fixtures/z80/sj-driver.sld");
+        let helper = include_str!("../../../crates/top-probe/tests/fixtures/z80/sj-helper.inc");
+        let sym = include_str!("../../../crates/top-probe/tests/fixtures/z80/z88-driver.sym");
+        let map = include_str!("../../../crates/top-probe/tests/fixtures/z80/z88-driver.map");
+        fs::write(cart.with_extension("sym"), sym).unwrap();
+        fs::write(cart.with_extension("map"), map).unwrap();
+        fs::write(cart.with_extension("sld.txt"), sld).unwrap();
+        fs::write(scratch.path().join("sj-helper.inc"), helper).unwrap();
+
+        let imports = Sidecars::discover(&cart);
+        let cpu = top_session::SymbolCpu::Z80;
+        assert_eq!(imports.symbols().lookup("z80:entry"), Some((cpu, 0x100)));
+        let lines = imports.symbols().source_lines_for(cpu);
+        assert_eq!(lines.line_for(0x102), Some(("sj-helper.inc", 1)));
+        assert_eq!(lines.text("sj-helper.inc"), Some(Ok(helper)));
+        assert!(lines.text("sj-driver.asm").unwrap().is_err());
+    }
+
+    #[test]
+    fn author_maps_take_priority_and_a_bad_sld_leaves_symbols_available() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cart = scratch.path().join("game.md");
+        fs::write(cart.with_extension("sym"), "start: EQU 0x00000100\n").unwrap();
+        fs::write(cart.with_extension("map"), "z80 234 start\n").unwrap();
+        fs::write(cart.with_extension("sld"), "|SLD.data.version|99\n").unwrap();
+
+        let imports = Sidecars::discover(&cart);
+        assert_eq!(
+            imports.symbols().lookup("z80:start"),
+            Some((top_session::SymbolCpu::Z80, 0x234))
+        );
+        assert!(
+            imports
+                .diagnostics
+                .iter()
+                .any(|message| message.contains("conflicts"))
+        );
+        assert!(
+            imports
+                .diagnostics
+                .iter()
+                .any(|message| message.contains("symbols not loaded: game.sld"))
         );
     }
 

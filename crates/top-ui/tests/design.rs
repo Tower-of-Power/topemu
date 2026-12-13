@@ -2093,6 +2093,7 @@ fn music_inspector_gallery(
 
     gallery.page([fm.click(Role::Button, "    02  PSG")], &mut *draw);
     let psg = gallery.see().page([], &mut *draw);
+    psg.node(Role::Button, "Audition · PSG1");
     let (_, bar) = psg.node(Role::Slider, "Volume step 1 of 3");
     let bounds = bar.bounds().unwrap();
     assert!((63. ..=65.).contains(&(bounds.y1 - bounds.y0)));
@@ -2100,6 +2101,50 @@ fn music_inspector_gallery(
     psg.node(Role::Button, "Release · none");
     assert!(psg.find(Role::SpinButton, "Volume value").is_none());
     psg.dump("music-psg-inspector");
+}
+
+#[test]
+fn music_hardware_preview_transport() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = std::time::Instant::now();
+    let mut music = top_ui::music::Music::new(dir.path().join("backup"));
+    let mut gallery = Gallery {
+        scale: Some(1.),
+        ..Gallery::default()
+    };
+    let mut draw = |ui: &mut egui::Ui| {
+        music.show(ui, now, 0, false);
+    };
+    gallery.page([], &mut draw);
+    let initial = gallery.page([], &mut draw);
+    let role = Role::CheckBox;
+    let label = "Hardware preview";
+    assert_eq!(initial.node(role, label).1.toggled(), Some(Toggled::False));
+    gallery.page([initial.click(role, label)], &mut draw);
+    for _ in 0..15 {
+        gallery.page([], &mut draw);
+    }
+    let enabled = gallery.see().page([], &mut draw);
+    assert_eq!(enabled.node(role, label).1.toggled(), Some(Toggled::True));
+    enabled.dump("music-hardware-preview");
+    if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&enabled.pixels)),
+            "66ad6b57fe47a19ed8b1cab2f42df97a6c1a323070c426af81f363942fb95c6e"
+        );
+    }
+    assert!(music.hardware_preview());
+    assert!(
+        music
+            .take_actions()
+            .contains(&top_ui::music::Action::HardwarePreview)
+    );
 }
 
 #[test]

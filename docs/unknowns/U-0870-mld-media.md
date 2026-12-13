@@ -3,7 +3,7 @@
 
 - System — `mld`
 - Impact — high
-- Source keys and contract — [media-mmi](../specs/mld/media-mmi.md) and P0
+- Source keys and contract — [media-mmi](../../crates/top-content/src/mmi/mod.rs) and P0
 
 ## Question
 

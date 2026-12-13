@@ -15,18 +15,14 @@ use std::{
 };
 
 use egui::Ui;
-use top_music::{Effect, Id, Instrument, Note, Song, compatible, compiler, format};
+use top_music::{Effect, Id, Instrument, Note, RenderProfile, Song, System, compiler, format};
 
 use crate::{
     ListFocus,
     notice::{self, Answer, Message},
 };
 use edit::{Edit, Field};
-use project::{Project, blank, remove_backup};
-
-pub const CHANNEL_NAMES: [&str; 10] = [
-    "FM1", "FM2", "FM3", "FM4", "FM5", "FM6", "PSG1", "PSG2", "PSG3", "Noise",
-];
+use project::{Project, blank, blank_for, remove_backup};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Position {
@@ -52,6 +48,7 @@ pub enum Action {
     Play(Play),
     Stop,
     Loop(bool),
+    HardwarePreview,
     Changed,
     Audition(Note, usize, Id),
     ReleaseAudition,
@@ -69,7 +66,7 @@ enum TreeRow {
 
 #[derive(Clone, Copy)]
 enum Replace {
-    New,
+    New(System, RenderProfile),
     Open,
 }
 
@@ -100,6 +97,7 @@ pub struct Music {
     field: Field,
     playhead: Option<Position>,
     looping: bool,
+    hardware_preview: bool,
     follow: bool,
     record: bool,
     octave: u8,
@@ -131,6 +129,7 @@ impl Music {
             field: Field::Note,
             playhead: None,
             looping: false,
+            hardware_preview: false,
             follow: true,
             record: false,
             octave: 4,
@@ -172,6 +171,11 @@ impl Music {
         self.looping
     }
 
+    #[must_use]
+    pub const fn hardware_preview(&self) -> bool {
+        self.hardware_preview
+    }
+
     pub fn set_playhead(&mut self, playhead: Option<Position>) {
         if self.playhead != playhead
             && self.follow
@@ -204,7 +208,7 @@ impl Music {
                     }
                     let sub = &self.song().subsongs[row.subsong];
                     let uses_pattern =
-                        |order: &[Id; top_music::CHANNELS]| order[row.channel] == row.pattern;
+                        |order: &Vec<Id>| order.get(row.channel) == Some(&row.pattern);
                     let cursor = self.cursor;
                     let order = (cursor.subsong == row.subsong
                         && sub.orders.get(cursor.order).is_some_and(uses_pattern))
@@ -220,7 +224,7 @@ impl Music {
                         row.channel,
                     ))
                 }),
-                Error::Subsong(_) => None,
+                Error::Subsong(_) | Error::Target => None,
             }
             .map(|(at, channel)| Position {
                 subsong: at.subsong,
@@ -329,11 +333,10 @@ impl Music {
     #[must_use]
     pub fn audition(&self, note: Note, channel: usize, instrument: Id) -> Option<Song> {
         let patch = self.song().instruments.get(&instrument)?;
-        if !compatible(patch, channel) {
+        if !self.song().target.compatible(patch, channel) {
             return None;
         }
-        let mut song = blank(2);
-        song.render_profile = self.song().render_profile;
+        let mut song = blank_for(2, self.song().target, self.song().render_profile);
         song.instruments.clear();
         let mut audition = patch.clone();
         if let Instrument::Fm(fm) = &mut audition {
@@ -380,8 +383,19 @@ impl Music {
         } else {
             Ok(blank(64))
         };
+        self.accept_project(result, path, restored, now);
+    }
+
+    fn accept_project(
+        &mut self,
+        result: Result<Song, format::Error>,
+        path: Option<PathBuf>,
+        restored: bool,
+        now: Instant,
+    ) {
         match result {
             Ok(song) => {
+                self.hardware_preview &= song.target == System::Md;
                 self.project.replace(song, path, restored, now);
                 self.cursor = Position::default();
                 self.instrument = None;
@@ -417,7 +431,9 @@ impl Music {
 
     fn finish_replace(&mut self, what: Replace, now: Instant) {
         match what {
-            Replace::New => self.load(None, false, now),
+            Replace::New(target, profile) => {
+                self.accept_project(Ok(blank_for(64, target, profile)), None, false, now);
+            }
             Replace::Open => self.actions.push(Action::Open),
         }
     }
@@ -515,7 +531,7 @@ impl Music {
         let usable = |id: &Id| {
             song.instruments
                 .get(id)
-                .is_some_and(|patch| compatible(patch, at.channel))
+                .is_some_and(|patch| song.target.compatible(patch, at.channel))
         };
         self.instrument
             .filter(usable)
@@ -529,20 +545,36 @@ impl Music {
             .or_else(|| song.instruments.keys().copied().find(usable))
     }
 
+    fn audition_channel(&self, id: Id) -> usize {
+        let song = self.song();
+        let patch = &song.instruments[&id];
+        let channel = self.cursor.channel;
+        if song.target.compatible(patch, channel) {
+            channel
+        } else {
+            (0..song.target.channel_names().len())
+                .find(|&channel| song.target.compatible(patch, channel))
+                .unwrap_or(channel)
+        }
+    }
+
     fn note(&mut self, note: Note, inspector: bool, now: Instant) {
         let instrument = if inspector {
             self.inspected_instrument()
         } else {
             self.selected_instrument()
         };
-        let instrument =
-            instrument.filter(|id| compatible(&self.song().instruments[id], self.cursor.channel));
         if note == Note::Off {
             self.actions.push(Action::ReleaseAudition);
         } else if let Some(id) = instrument {
             self.actions
-                .push(Action::Audition(note, self.cursor.channel, id));
+                .push(Action::Audition(note, self.audition_channel(id), id));
         }
+        let instrument = instrument.filter(|id| {
+            self.song()
+                .target
+                .compatible(&self.song().instruments[id], self.cursor.channel)
+        });
         if self.record
             && (inspector || self.field == Field::Note)
             && (note == Note::Off || instrument.is_some())
@@ -590,7 +622,8 @@ impl Music {
         let sub = &mut self.project.song.subsongs[at.subsong];
         let before = sub.clone();
         if insert && sub.orders.len() < 256 {
-            sub.orders.insert(at.order + 1, sub.orders[at.order]);
+            sub.orders
+                .insert(at.order + 1, sub.orders[at.order].clone());
             self.cursor.order += 1;
         } else if !insert && sub.orders.len() > 1 {
             sub.orders.remove(at.order);
