@@ -19,7 +19,8 @@ Compare times without floating point or wall-clock inputs. [ADR-0002](../../adr/
 | `Opn2Address { part, reg }` | Select register byte `reg` on OPN2 part 0 or 1. |
 | `Opn2Data { part, value }` | Strobe the data byte on the named part. Preserve the address and data strobes separately. |
 | `PsgWrite` | Strobe a byte on the Sega PSG input. |
-| Future word write | Carry the target and width explicitly so a PWM word can remain atomic. |
+| RF5C164 register and wave byte | Register or physical wave RAM address with one byte at its effect tick. |
+| 32X PWM word | Register and twelve-bit value applied as one strobe. |
 | Future addressed memory load | Carry target, destination and payload for RF5C164 or ADPCM-A; define setup and timing with the target cut. |
 
 Sort by `(time, seq)`. The sequence breaks ties in compiler emission order.
@@ -313,3 +314,26 @@ to zero. Reserve the last 16 DAC slots for samples without companions.
 ## Offline audio
 
 See [Offline render and WAV](render.md) for the canonical PCM contract.
+
+
+## Mega Drive expansions
+
+The MD channels keep their normal Z80 schedule. The compiler appends eight
+RF5C164 channels or two PWM channels. Both sample instrument types use the
+sample rate at the root note and the existing Q24 pitch ratio. Their tracker
+effects are note delay and cut plus the shared arrangement and tempo effects.
+
+RF5C164 samples start on 256-byte boundaries in the 64 KiB address space.
+The compiler preloads addressed bytes at tick zero while the chip is silent.
+It converts unsigned source PCM to sign-magnitude and reserves 32 marker bytes
+per sample to cover the largest legal fetch step. One-shot patches loop into
+that marker run and become silent. A note writes the rate, start and loop
+pointers, pan and envelope before enabling the channel. The compiler reports
+wave-capacity and pitch-step limits at the affected subsong or row.
+
+The 32X period is the closest supported integer divider of the SH-2 clock
+to the project rate. The compiler reads source PCM with a Q24 cursor and
+feeds each side independently. Offset-binary widths stay in the valid duty
+range and below the signed conversion wrap. Equal widths can share the mono port.
+Stereo widths are enqueued before their period edge and the shared PWM
+reconstruction keeps its filter and interpolation state across writes.

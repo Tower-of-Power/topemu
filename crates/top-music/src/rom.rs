@@ -32,6 +32,7 @@ const _: () = {
 pub enum Error {
     Compile(compiler::Error),
     Region,
+    Expansion,
     SmsCapacity { tick: usize, limit: usize },
     BankControl { tick: usize },
     CartridgeCapacity { tick: usize },
@@ -41,6 +42,9 @@ impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Compile(error) => error.fmt(out),
+            Self::Expansion => {
+                out.write_str("standalone cartridge export is unavailable for this expansion")
+            }
             Self::Region => out.write_str("PAL export is unavailable for this 8-bit board"),
             Self::SmsCapacity { tick, limit } => {
                 write!(
@@ -80,6 +84,9 @@ pub fn export(
 ) -> Result<Vec<u8>, Error> {
     if song.target != crate::System::Md {
         return sms::export(song, subsong, region);
+    }
+    if !song.expansion.is_none() {
+        return Err(Error::Expansion);
     }
     let song = song_in_region(song, region);
     let compiled =

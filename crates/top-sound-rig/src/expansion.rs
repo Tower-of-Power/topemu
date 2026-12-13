@@ -22,6 +22,7 @@ pub struct PcmFeed {
     wave: MemBlock,
     input: PcmInput,
     epoch: Epoch,
+    mask: u8,
 }
 
 impl PcmFeed {
@@ -42,12 +43,27 @@ impl PcmFeed {
             ),
             input: PcmInput::SILENT,
             epoch: rf5c164::epoch(pal, phase).expect("live CD oscillator phase"),
+            mask: u8::MAX,
         }
+    }
+
+    pub fn set_mask(&mut self, mask: u8) {
+        self.mask = mask;
+    }
+
+    /// Apply a write at an MD reference tick, rounding back to the last CD edge.
+    /// # Panics
+    /// Panics if the tick exceeds the supported CD clock range.
+    pub fn write_md(&mut self, at: u64, write: PcmWrite) {
+        let (num, den) = self.epoch.ratio();
+        let subtick =
+            (u128::from(at) * u128::from(den)).saturating_sub(u128::from(self.epoch.phase()));
+        self.write(u64::try_from(subtick / u128::from(num)).unwrap(), write);
     }
 
     fn frame(&mut self) {
         let edge = self.chip.next;
-        self.chip.frame(&self.wave);
+        self.chip.frame_selected(&self.wave, self.mask);
         self.input.change(edge, self.epoch, self.chip.held);
     }
 

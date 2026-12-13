@@ -61,7 +61,7 @@ fn replacing_a_song_preserves_permissions() {
 #[test]
 fn malformed_inputs_are_rejected() {
     for (from, to) in [
-        ("version = 1", "version = 3"),
+        ("version = 1", "version = 4"),
         ("version = 1", "version = 1\nextra = true"),
         ("engine = 1", "engine = 2"),
         ("target = \"md\"", "target = \"sms\""),
@@ -106,6 +106,7 @@ fn bytes(write: MdWrite) -> [u8; 2] {
         MdWrite::Opn2Address { part, reg } => [if part == Opn2Part::A { 0 } else { 2 }, reg],
         MdWrite::Opn2Data { part, value } => [if part == Opn2Part::A { 1 } else { 3 }, value],
         MdWrite::PsgWrite { value } => [4, value],
+        MdWrite::Pcm(_) | MdWrite::Pwm { .. } => panic!("unexpected expansion write"),
     }
 }
 
