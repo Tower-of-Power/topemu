@@ -3039,6 +3039,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-cheats",
  "top-content",
  "top-core",
  "top-gfx",
@@ -3098,9 +3099,14 @@ version = "0.1.0"
 dependencies = [
  "sha1",
  "top-bus",
+ "top-cheats",
  "top-state",
  "top-time",
 ]
+
+[[package]]
+name = "top-cheats"
+version = "0.1.0"
 
 [[package]]
 name = "top-content"
@@ -3132,6 +3138,7 @@ dependencies = [
  "top-audio",
  "top-bus",
  "top-cart",
+ "top-cheats",
  "top-io",
  "top-lspc",
  "top-m68000",
@@ -3378,6 +3385,7 @@ dependencies = [
  "toml_edit",
  "top-bus",
  "top-cart",
+ "top-cheats",
  "top-content",
  "top-core",
  "top-gfx",
@@ -3398,6 +3406,7 @@ name = "top-session"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+ "top-cheats",
  "top-core",
  "top-host-api",
  "top-mmi-synth",
@@ -3493,6 +3502,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-cheats",
  "top-core",
  "top-gfx",
  "top-host-api",

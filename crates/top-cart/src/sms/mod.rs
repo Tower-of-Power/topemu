@@ -617,6 +617,9 @@ pub struct Cartridge {
     wrap_mask: usize,
     save_key: Option<SaveKey>,
     ram: Option<MemBlock>,
+    /// Session cheat patches consulted on ROM reads. Empty unless the
+    /// host enabled cheats; never serialized (see top-cheats).
+    cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
@@ -685,12 +688,20 @@ impl Cartridge {
             wrap_mask,
             save_key: key,
             ram,
+            cheats: top_cheats::Patches::new(),
         })
     }
 
     #[must_use]
     pub const fn board(&self) -> Board {
         self.board
+    }
+
+    /// Install the session's enabled cheat patches. Only the ROM part
+    /// is consulted here, on payload reads; the session applies the
+    /// RAM part itself.
+    pub fn set_cheats(&mut self, patches: top_cheats::Patches) {
+        self.cheats = patches;
     }
 
     #[must_use]
@@ -771,7 +782,15 @@ impl Cartridge {
                     .mapped_offset(mapper, address, self.payload.len(), self.wrap_mask)
             }
         };
-        self.payload.get(offset).copied().unwrap_or(0xff)
+        let byte = self.payload.get(offset).copied().unwrap_or(0xff);
+        // A Game Genie substitutes this byte when the Z80 address and
+        // the compare byte match. The empty set pays one branch.
+        if !self.cheats.rom_is_empty()
+            && let Some(value) = self.cheats.rom_byte(u32::from(address), byte)
+        {
+            return value;
+        }
+        byte
     }
 
     /// Store to the selected SRAM aperture as decoded before any mapper strobe.

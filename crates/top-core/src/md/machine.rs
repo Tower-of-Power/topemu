@@ -1103,6 +1103,100 @@ impl MdMachine {
         self.island.board.sound.bytes()
     }
 
+    /// Install the session's enabled cheat patches on the native
+    /// cartridge's ROM read path. A PBC (Master System) cartridge has
+    /// no native interface here and keeps the stock path.
+    /// Returns false when there is no native cartridge to patch
+    /// (a Power Base Converter game, a disc-only boot), or when an
+    /// SVP is present: the SVP serves the ROM window from its own
+    /// copy, so cartridge patches would never be seen there. In
+    /// that case no patches are installed, avoiding partial
+    /// application through any non-SVP cartridge path.
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> bool {
+        let svp_present = self.chips.svp.is_some();
+        let Some(cart) = self
+            .chips
+            .cart
+            .native_mut()
+            .filter(|cart| !cart.debug_rom().is_empty())
+        else {
+            return false;
+        };
+        let was_patched = cart.rom_patched();
+        cart.set_cheats(if svp_present {
+            top_cheats::Patches::new()
+        } else {
+            patches.clone()
+        });
+        if was_patched != cart.rom_patched() {
+            self.island.scheduling.invalidate_decode();
+        }
+        !svp_present
+    }
+
+    /// The RAM pages one field of cheat RAM writes would change, as
+    /// (block, page, new page bytes) for the caller's page-import
+    /// barrier. Work RAM answers at `0xFF0000..0x1000000` and sound
+    /// RAM at `0xA00000..0xA02000`; writes elsewhere change nothing.
+    pub(crate) fn cheat_ram_pages(
+        &self,
+        patches: &top_cheats::Patches,
+    ) -> alloc::vec::Vec<(top_state::MemId, usize, alloc::vec::Vec<u8>)> {
+        struct Region<'a> {
+            base: u32,
+            bytes: &'a mut [u8],
+        }
+        impl top_cheats::Memory for Region<'_> {
+            fn write_byte(&mut self, address: u32, value: u8) {
+                if let Some(offset) = address.checked_sub(self.base)
+                    && let Some(byte) = self.bytes.get_mut(offset as usize)
+                {
+                    *byte = value;
+                }
+            }
+
+            fn write_word(&mut self, address: u32, bytes: [u8; 2]) {
+                // Whole word or nothing: a word at the region's last
+                // byte must not half-apply.
+                if let Some(offset) = address
+                    .checked_sub(self.base)
+                    .and_then(|offset| usize::try_from(offset).ok())
+                    && let Some(slot) = self.bytes.get_mut(offset..offset + 2)
+                {
+                    slot.copy_from_slice(&bytes);
+                }
+            }
+        }
+        let mut changed = alloc::vec::Vec::new();
+        if patches.ram_is_empty() || self.config.is_pbc() {
+            return changed;
+        }
+        for (id, base, current) in [
+            (self.island.board.work.id(), 0x00FF_0000, self.work_ram()),
+            (self.island.board.sound.id(), 0x00A0_0000, self.sound_ram()),
+        ] {
+            let mut copy = current.to_vec();
+            top_cheats::apply_ram(
+                top_cheats::System::MegaDrive,
+                patches,
+                &mut Region {
+                    base,
+                    bytes: &mut copy,
+                },
+            );
+            for (page, (new, old)) in copy
+                .chunks(top_state::PAGE)
+                .zip(current.chunks(top_state::PAGE))
+                .enumerate()
+            {
+                if new != old {
+                    changed.push((id, page, new.to_vec()));
+                }
+            }
+        }
+        changed
+    }
+
     pub(crate) fn main_registers(&self) -> top_m68000::Registers {
         self.island.main.registers()
     }
@@ -2641,6 +2735,27 @@ impl System<Md> {
     #[must_use]
     pub fn megasd_state(&self) -> Option<&top_cart::megasd::State> {
         self.machine.sys.chips.cart.native()?.megasd_state()
+    }
+
+    /// Install the session's enabled cheat patches on the cartridge
+    /// ROM read path. Session state only: nothing is serialized.
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        top_cheats::Support {
+            rom: self.machine.sys.set_cheats(patches),
+            ram: !self.is_pbc(),
+        }
+    }
+
+    /// Apply one field of cheat RAM writes at the current cut through
+    /// the page-import barrier. Returns true when a page changed, for
+    /// the caller's integrity bookkeeping.
+    pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
+        let pages = self.machine.sys.cheat_ram_pages(patches);
+        let mut changed = false;
+        for (id, page, bytes) in pages {
+            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+        }
+        changed
     }
 
     /// # Errors

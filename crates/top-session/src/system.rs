@@ -66,6 +66,16 @@ pub trait SessionSystem {
     type Settings: top_host_api::OptionSet;
 
     fn record_port_change(_: &mut Self::Staging, _: crate::PortChange) {}
+    /// Install the session's cheat patches on the ROM read path.
+    /// Reports which patch kinds this composition can apply.
+    fn install_cheats(&mut self, _: &top_cheats::Patches) -> top_cheats::Support {
+        top_cheats::Support::NONE
+    }
+    /// Apply one field of cheat RAM writes at the current cut.
+    /// Returns true when guest RAM changed.
+    fn apply_cheats_field(&mut self, _: &top_cheats::Patches) -> bool {
+        false
+    }
     fn cut(&self) -> Time;
     fn predict_field(&self) -> Option<(Time, Self::Interval)>;
     fn field_info(&self, index: u64, interval: Self::Interval) -> FieldInfo;
@@ -303,6 +313,14 @@ impl SessionSystem for System<Md> {
     type Media = ();
     type Settings = crate::MdSettings;
 
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.set_cheats(patches)
+    }
+
+    fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
+        self.apply_cheat_ram(patches)
+    }
+
     fn cut(&self) -> Time {
         self.cut()
     }
@@ -463,6 +481,14 @@ impl SessionSystem for System<MdCd> {
     type Media = [u8; 32];
     type Settings = crate::MdSettings;
 
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.set_cheats(patches)
+    }
+
+    fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
+        self.apply_cheat_ram(patches)
+    }
+
     fn cut(&self) -> Time {
         self.cut()
     }
@@ -554,6 +580,14 @@ impl SessionSystem for System<top_core::S32xCd> {
     type Staging = crate::x32cd::Staging;
     type Media = ();
     type Settings = crate::MdSettings;
+
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.set_cheats(patches)
+    }
+
+    fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
+        self.apply_cheat_ram(patches)
+    }
 
     fn cut(&self) -> Time {
         self.cut()
@@ -725,6 +759,14 @@ impl<const PEER: bool> SessionSystem for System<top_core::S32xProfile<false, tru
     type Staging = S32xStaging<PEER>;
     type Media = ();
     type Settings = crate::MdSettings;
+
+    fn install_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        self.set_cheats(patches)
+    }
+
+    fn apply_cheats_field(&mut self, patches: &top_cheats::Patches) -> bool {
+        self.apply_cheat_ram(patches)
+    }
 
     fn cut(&self) -> Time {
         self.cut()

@@ -151,6 +151,9 @@ where
     next_index: u64,
     field_info: Option<FieldInfo>,
     digests: Option<FrameDigests>,
+    /// The session's enabled cheat patches. Session state only: never
+    /// serialized into a state image (see top-cheats).
+    cheats: top_cheats::Patches,
 }
 
 impl<C: Composition> top_core::DiagnosticMachine for NativeSession<C>
@@ -206,6 +209,44 @@ where
     #[must_use]
     pub fn using_svp_cartridge_boot(&self) -> bool {
         self.system.using_svp_cartridge_boot()
+    }
+
+    /// Replace the session's enabled cheat patches. The ROM part is
+    /// installed on the cartridge read path now; the RAM part applies
+    /// at the start of the next field. Reports which patch kinds this
+    /// composition can apply; an unsupported kind never applies, and
+    /// the caller can say so in the panel.
+    pub fn set_cheats(&mut self, mut patches: top_cheats::Patches) -> top_cheats::Support {
+        let supported = self.system.install_cheats(&patches);
+        patches.retain_supported(supported);
+        // Any patch that will actually apply, ROM-only included,
+        // alters the run: record it in the integrity gate at
+        // install time, so the integrity report can never claim
+        // stock behaviour for a session that ran with cheats.
+        if !patches.is_empty() {
+            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        }
+        self.cheats = patches;
+        supported
+    }
+
+    /// The session's enabled cheat patches.
+    #[must_use]
+    pub fn cheats(&self) -> &top_cheats::Patches {
+        &self.cheats
+    }
+
+    /// Apply this field's cheat RAM writes at the current cut. Called
+    /// at the start of every field run; a no-op when cheats are off.
+    /// A write that changes RAM counts as an outside write, so a
+    /// cheated run never claims stock integrity.
+    pub(crate) fn apply_cheats_at_cut(&mut self) {
+        if self.cheats.ram_is_empty() {
+            return;
+        }
+        if self.system.apply_cheats_field(&self.cheats) {
+            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        }
     }
 }
 

@@ -221,12 +221,17 @@ impl Driven {
 pub struct LinearRom<'a> {
     bytes: &'a [u8],
     mask: u32,
+    cheats: Option<&'a top_cheats::Patches>,
 }
 
 impl<'a> LinearRom<'a> {
     #[must_use]
     pub const fn new(bytes: &'a [u8], mask: u32) -> Self {
-        Self { bytes, mask }
+        Self {
+            bytes,
+            mask,
+            cheats: None,
+        }
     }
 
     #[must_use]
@@ -239,8 +244,13 @@ impl<'a> LinearRom<'a> {
         }
         let [high, low] = [beat.addr, beat.addr + 1]
             .map(|addr| self.bytes.get((addr & self.mask) as usize).copied());
-        let data = u16::from_be_bytes([high.unwrap_or(0), low.unwrap_or(0)]);
         let mask = u16::from_be_bytes([high.map_or(0, |_| 0xff), low.map_or(0, |_| 0xff)]);
+        let mut bytes = [high.unwrap_or(0), low.unwrap_or(0)];
+        if let Some(word) = self.cheats.and_then(|patches| patches.rom_word(beat.addr)) {
+            let replaced = (word & mask) | (u16::from_be_bytes(bytes) & !mask);
+            bytes = replaced.to_be_bytes();
+        }
+        let data = u16::from_be_bytes(bytes);
         Driven::from_word(beat, data, mask)
     }
 }
@@ -515,6 +525,9 @@ pub struct Cartridge {
     /// Mega Net UART registers and both byte queues.
     meganet: Option<MemBlock>,
     xband_game: Option<Box<Cartridge>>,
+    /// Session cheat patches consulted on ROM reads. Empty unless the
+    /// host enabled cheats; never serialized (see top-cheats).
+    cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
@@ -624,12 +637,32 @@ impl Cartridge {
             megasd_tracks: Box::new([]),
             meganet,
             xband_game: None,
+            cheats: top_cheats::Patches::new(),
         })
     }
 
     #[must_use]
     pub const fn board(&self) -> Board {
         self.config.board
+    }
+
+    /// Install the session's enabled cheat patches. Only the ROM part
+    /// is consulted here, on cartridge reads; the session applies the
+    /// RAM part itself. Passing an empty set restores the stock read
+    /// path. The patches also go to a nested XBAND game cartridge,
+    /// whose reads sit behind the same connector pins.
+    pub fn set_cheats(&mut self, patches: top_cheats::Patches) {
+        if let Some(game) = &mut self.xband_game {
+            game.set_cheats(patches);
+        } else {
+            self.cheats = patches;
+        }
+    }
+
+    /// The installed cheat patches, empty when cheats are off.
+    #[must_use]
+    pub fn cheats(&self) -> &top_cheats::Patches {
+        &self.cheats
     }
 
     /// MD+ intent and diagnostic status for explicit `MegaSD` profiles.
@@ -1043,6 +1076,12 @@ impl Cartridge {
         self.device_window.clone()
     }
 
+    /// Whether ROM reads can be affected by an active cheat.
+    #[must_use]
+    pub fn rom_patched(&self) -> bool {
+        !self.cheats.rom_is_empty() || self.xband_game.as_deref().is_some_and(Self::rom_patched)
+    }
+
     /// Borrow immutable storage for a ROM-only beat at this bus address.
     /// Keep the entire parallel-save window on the device path even while
     /// disabled. A latch write can change either lane there at its effect
@@ -1052,6 +1091,7 @@ impl Cartridge {
         (addr < APERTURE && !self.device_window().contains(&addr)).then_some(LinearRom {
             bytes: &self.rom,
             mask: self.config.board.rom_mask,
+            cheats: (!self.cheats.rom_is_empty()).then_some(&self.cheats),
         })
     }
 
@@ -1278,14 +1318,15 @@ impl Cartridge {
         if serial.1 != 0 {
             return serial;
         }
-        let hi = self.read_byte(addr);
-        let lo = self.read_byte(addr + 1);
+        let replacement = (!self.cheats.rom_is_empty())
+            .then(|| self.cheats.rom_word(addr))
+            .flatten()
+            .map(u16::to_be_bytes);
+        let hi = self.read_byte(addr, replacement.map(|bytes| bytes[0]));
+        let lo = self.read_byte(addr + 1, replacement.map(|bytes| bytes[1]));
         (
             u16::from_be_bytes([hi.unwrap_or(0), lo.unwrap_or(0)]),
-            u16::from_be_bytes([
-                if hi.is_some() { 0xff } else { 0 },
-                if lo.is_some() { 0xff } else { 0 },
-            ]),
+            u16::from_be_bytes([hi.map_or(0, |_| 0xff), lo.map_or(0, |_| 0xff)]),
         )
     }
 
@@ -1348,10 +1389,10 @@ impl Cartridge {
         (enabled && p.aperture(addr)).then_some((p, writable))
     }
 
-    fn read_byte(&self, addr: u32) -> Option<u8> {
+    fn read_byte(&self, addr: u32, replacement: Option<u8>) -> Option<u8> {
         if let Some(mem) = &self.paprium {
             return self.scalars.paprium.read(addr, mem, || {
-                self.mapped_rom(addr & self.config.board.rom_mask)
+                self.mapped_rom(addr & self.config.board.rom_mask, replacement)
             });
         }
         if let Some((p, _)) = self.parallel(addr) {
@@ -1373,7 +1414,7 @@ impl Cartridge {
                 .then(|| {
                     self.rom
                         .get((addr & self.config.board.rom_mask) as usize)
-                        .copied()
+                        .map(|&byte| replacement.unwrap_or(byte))
                 })
                 .flatten();
         }
@@ -1389,21 +1430,21 @@ impl Cartridge {
                 .mapper
                 .rom_index(self.config.board.mapper, addr, self.rom.len())?
                 & self.config.board.rom_mask;
-        self.mapped_rom(index)
+        self.mapped_rom(index, replacement)
     }
 
-    fn mapped_rom(&self, index: u32) -> Option<u8> {
+    fn mapped_rom(&self, index: u32, replacement: Option<u8>) -> Option<u8> {
         let index = index as usize;
         self.writable
             .as_ref()
             .and_then(|m| m.get(index))
-            .or_else(|| self.rom.get(index).copied())
+            .or_else(|| self.rom.get(index).map(|&byte| replacement.unwrap_or(byte)))
     }
 
     fn indirect_read(&self) -> Option<u8> {
         let addr = self.scalars.transport.indirect & 0x7fff_ffff;
         match addr {
-            0..=0x00ff_ffff => self.mapped_rom(addr),
+            0..=0x00ff_ffff => self.mapped_rom(addr, None),
             0x0100_0000..=0x0107_ffff if matches!(self.config.board.save, Save::Parallel(_)) => {
                 self.save.as_ref()?.get((addr - 0x0100_0000) as usize)
             }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 mod audio;
 mod bram;
+mod cheats;
 #[cfg(all(test, unix))]
 mod config_edits;
 mod controls;
@@ -386,6 +387,9 @@ struct Running {
     diagnostic_run: crate::diagnostic_log::Run,
     diagnostic_media: crate::diagnostic_log::Media,
     diagnostic_sha1: Option<String>,
+    /// SHA-1 of the primary cartridge bytes, for per-game files keyed
+    /// by hash (cheats). None for a disc-only boot.
+    rom_sha1: Option<String>,
     no_disc: bool,
     linked: bool,
     patched: Option<std::sync::Arc<Vec<u8>>>,
@@ -457,6 +461,7 @@ enum Pending {
     ExportBram(PathBuf),
     Events,
     Palette(bool),
+    Cheats,
     Save(SlotNumber),
     Load(SlotNumber),
     Debug(debugger::Command),
@@ -466,6 +471,7 @@ struct Desktop<I = SdlInput> {
     database_online: std::sync::Arc<std::sync::atomic::AtomicBool>,
     hack_browser: Option<hack_browser::Browser>,
     game: Option<Running>,
+    cheats: cheats::State,
     performance: Option<performance::History>,
     recording: Option<top_runtime::performance::recording::Recorder>,
     last_present: Option<Instant>,
@@ -598,6 +604,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             )),
             hack_browser: None,
             game: None,
+            cheats: cheats::State::default(),
             launch_id: 0,
             performance: None,
             recording: None,

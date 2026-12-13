@@ -514,6 +514,11 @@ impl Driver<'_> {
         self.session.edit_palette(edit).map_err(CommandError::Debug)
     }
 
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> Reply {
+        self.set_rewinding(false);
+        Reply::Cheats(self.session.set_cheats(patches))
+    }
+
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
         self.session
             .presenter_session()
@@ -591,6 +596,7 @@ impl Driver<'_> {
                     self.session.native_capture().map(|f| Box::new(f.into())),
                 ));
             }
+            Command::SetCheats(patches) => return Ok(self.set_cheats(patches)),
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
             Command::Performance(open) => {
