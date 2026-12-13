@@ -84,7 +84,7 @@
 //! the same parallel pin wiring. Retention requires no battery. Sonic 3 has a
 //! documented FM1208S board variant (`171-6658A`) with ROM in the lower 2 MiB and
 //! FRAM above it; note a capacity discrepancy between \[24\] (which reported 2 KiB ×
-//! 8-bit) and the RetroShock `171-6658A` physical PCB inspection (\[25\]) / Ramtron
+//! 8-bit) and the `RetroShock` `171-6658A` physical PCB inspection (\[25\]) / Ramtron
 //! FM1208S datasheet (\[26\]) (512 × 8-bit, 4 Kbit; see
 //! crates/top-cart/src/board.rs §5.3 and
 //! [U-0161]). Preserve
@@ -98,7 +98,7 @@
 //! ([U-0010], \[5\], \[7\]).
 //!
 //!
-//! 2. **Loader-policy boundary and NeedsProfile triggers.**
+//! 2. **Loader-policy boundary and `NeedsProfile` triggers.**
 //!
 //! A passive Mega Drive cartridge never parses its own ROM header (`$100–$1FF`);
 //! address decode, save wiring, and bank registers are fixed PCB properties
@@ -121,7 +121,7 @@
 //!    whose hardware remains unresolved.
 //!
 //!
-//! 3. **NeedsProfile trigger classes.**
+//! 3. **`NeedsProfile` trigger classes.**
 //!
 //! In `crates/top-cart/src/board.rs` (`Board::select`) and
 //! `crates/top-cart/src/image.rs` (`Header::parallel_save`), an image without an
@@ -155,7 +155,7 @@
 //! **Survey of shipped retail wirings and header declarations**
 //!
 //! Cross-referencing Eke-Eke's v1 and v2 serial EEPROM documents (\[27\], \[28\]),
-//! RetroShock physical PCB inspections (\[25\]), and crates/top-cart/src/lib.rs
+//! `RetroShock` physical PCB inspections (\[25\]), and crates/top-cart/src/lib.rs
 //! (\[41\], \[9\], \[10\]):
 //!
 //!
@@ -238,9 +238,9 @@
 //! Documented canonical ranges (\[34\], `official` for the devkit convention):
 //! - `$3E0000–$3FFFFF` (128 KiB: last two 64 KiB sectors of a 4 MiB cart — default
 //!   recommendation),
-//! - `$3D0000–$3EFFFF` (128 KiB: compatible with MegaWiFi, reserving `$3F0000–$3FFFFF`),
+//! - `$3D0000–$3EFFFF` (128 KiB: compatible with `MegaWiFi`, reserving `$3F0000–$3FFFFF`),
 //! - `$1E0000–$1FFFFF` (128 KiB on a 2 MiB cart),
-//! - `$7D0000–$7EFFFF` (128 KiB on an 8 MiB `Flatmap64` / MegaWiFi 64M cart),
+//! - `$7D0000–$7EFFFF` (128 KiB on an 8 MiB `Flatmap64` / `MegaWiFi` 64M cart),
 //! - `$002000–$005FFF` (16 KiB: bottom-boot sectors 1–2 of `M29W640FB`, leaving
 //!   sector 0 `$0000–$1FFF` for vectors/boot code).
 //!
@@ -248,7 +248,7 @@
 //! AMD-compatible chip implementing CFI, and names two example NOR parts:
 //! - **Micron `M29W640FB`** (8 MiB / 64 Mbit bottom-boot: `8 × 8 KiB` sectors at
 //!   `$000000–$00FFFF`, followed by `127 × 64 KiB` sectors up to `$7FFFFF`, used on
-//!   Krikzz FlashKit carts),
+//!   Krikzz `FlashKit` carts),
 //! - **Spansion/Cypress `S29GL032A90TFIR3`** (4 MiB / 32 Mbit top-boot: `63 × 64 KiB`
 //!   sectors followed by `8 × 8 KiB` sectors at `$3F0000–$3FFFFF`).
 //!
@@ -293,7 +293,7 @@
 //! 6. **`T-5740` product family (Pier Solar).**
 //!
 //! - **Scope:** In the No-Intro 2026-11-14 Mega Drive database (\[40\]), the product
-//!   prefix `T-5740` belongs exclusively to WaterMelon's *Pier Solar and the Great
+//!   prefix `T-5740` belongs exclusively to `WaterMelon`'s *Pier Solar and the Great
 //!   Architects* (five 8 MiB releases: `T-574013-00`, `T-574016-01`, `T-574023-00`,
 //!   `T-574023-01`, `T-574023-02`). No 1988–1998 licensed title uses `T-5740`.
 //! - **Save device alignment with crates/top-cart/src/lib.rs:** As documented in
@@ -313,7 +313,7 @@
 //!
 //! 7. **Decision table for `SEGA SSF` / `SEGA SSF2` / `SEGA MEGASD` and > 4 MiB.**
 //!
-//! Full banking analysis, MegaSD vs Mega EverDrive comparison, and capacity-overflow
+//! Full banking analysis, `MegaSD` vs Mega `EverDrive` comparison, and capacity-overflow
 //! rules follow in **§3**. Each row below separates the **loader policy choice**
 //! from the **underlying hardware evidence and confidence**:
 //!
@@ -337,7 +337,7 @@
 //! so `SEGA MEGAWIFI` simply follows the "any other `sys`" rows above (`len <= 4 MiB`
 //! → linear; `4 MiB < len <= 8 MiB` with `$1A4 == $007FFFFF` and `$1B0–$1B1` not `"RA"` →
 //! `Flatmap64`; else `len <= 32 MiB` → `Ssf`; `> 32 MiB` → bounded compatibility policy (§6.2)). The
-//! MegaWiFi cartridge UART window (`$A130C0–$A130CF`) and fitted NOR descriptor
+//! `MegaWiFi` cartridge UART window (`$A130C0–$A130CF`) and fitted NOR descriptor
 //! are tracked separately in [U-0266].
 //!
 //!
@@ -362,28 +362,28 @@
 //!```
 //!
 //! Note: crates/top-cart/src/lib.rs (\[41\], citing its `K4`) also lists a `10M` mapper ID among
-//! Mega EverDrive PRO's internal firmware IDs, with no public documentation of its
+//! Mega `EverDrive` PRO's internal firmware IDs, with no public documentation of its
 //! register or selection rules ([U-0163]).
 //! No loader selection rule reaches it, so it is out of scope for `top-cart`.
 //!
 //!
 //!
-//! 9. **Terraonion MegaSD reference behaviour.**
+//! 9. **Terraonion `MegaSD` reference behaviour.**
 //!
 //! Terraonion's official **`MEGA SD DEV MANUAL REV.2`** (\[18\]) and
 //! **`MegaSD_user_manual.pdf`** (\[31\]) are the authoritative primary sources for
-//! MegaSD hardware modes. Terraonion's firmware binaries and full release notes
+//! `MegaSD` hardware modes. Terraonion's firmware binaries and full release notes
 //! are gated behind a hardware serial-number login on Terraonion's support portal
 //! (\[32\]), so undocumented firmware heuristics cannot be verified directly and are
 //! marked `unknown` below rather than guessed.
 //!
 //! 1. **Header-based detection (\[18\] — `official`):**
 //!    - **`SEGA MEGASD`** (space-padded to 16 bytes at `$100–$10F`): activates
-//!      **ROM + Mega-CD Mode 1** hardware access. MegaSD loads the ROM (at
+//!      **ROM + Mega-CD Mode 1** hardware access. `MegaSD` loads the ROM (at
 //!      `$000000–$3FFFFF`), loads the CD BIOS matching the disc's security sector
 //!      (defaulting to EU if absent) at `$400000`, PRG RAM window at `$402000`,
 //!      Word RAM at `$600000`, and CD ASIC registers at `$A12000`.
-//!    - **`SEGA SSF2`** (at `$100–$10F`): activates the **MegaSD Enhanced SSF2**
+//!    - **`SEGA SSF2`** (at `$100–$10F`): activates the **`MegaSD` Enhanced SSF2**
 //!      bank-switching mapper.
 //!    - **Standard `SEGA MEGA DRIVE` / `SEGA GENESIS` + `.cue` in same folder:**
 //!      activates the MD+ command overlay (`$03F7F6–$03FFFF`, opened by a single
@@ -392,11 +392,11 @@
 //!      `MegaSD_DEV_Manual.pdf` Rev. 2 (\[18\]) or `MegaSD_user_manual.pdf` (\[31\]).
 //!      Community firmware summaries (\[32\], \[33\], `single-source`, lower confidence)
 //!      record that **Firmware `1.05 R02`** added support for *Demons of Asteborg*
-//!      (~15 MiB), confirming that MegaSD's firmware loader contains additional
+//!      (~15 MiB), confirming that `MegaSD`'s firmware loader contains additional
 //!      title/header handling beyond the published Rev. 2 DEV manual, but its
 //!      exact detection rules are unpublished (`unknown`). Plutiedev (\[36\],
 //!      `single-source` on this point) states that `SEGA SSF` enables the mapper on
-//!      Mega EverDrive, MegaSD, and BlastEm, without giving MegaSD's register width
+//!      Mega `EverDrive`, `MegaSD`, and `BlastEm`, without giving `MegaSD`'s register width
 //!      or size limit. The *Astebros* demo (~15.5 MiB) declares `SEGA DOA` together
 //!      with the SGDK `RA F8 20 $200000–$20FFFF` header (read from the corpus image
 //!      during review, 2026-12-04); §2.5 sends it to the general > 4 MiB rule
@@ -429,19 +429,19 @@
 //!      - **MD+ overlay ID reconciliation (\[18\] p. 2):** \[18\] specifies `$03F7F6 =
 //!        $4241` (`"BA"`) and `$03F7F8 = $5445` (`"TE"`), which actually spell
 //!        `"BATE"` even though \[18\]'s prose contains a typo saying *"they form the
-//!        word 'RATE'"* — explaining why `crates/top-cart/src/lib.rs` observes `"BATE"` on MegaSD
-//!        vs `"RATE"` on Mega EverDrive PRO.
+//!        word 'RATE'"* — explaining why `crates/top-cart/src/lib.rs` observes `"BATE"` on `MegaSD`
+//!        vs `"RATE"` on Mega `EverDrive` PRO.
 //!      - **MD+ file/DMA commands `$1C–$21` (\[18\] pp. 4–5):** Added in Firmware
-//!        1.04; command `$1D` can DMA file bytes directly into MegaSD's physical
+//!        1.04; command `$1D` can DMA file bytes directly into `MegaSD`'s physical
 //!        ROM space (`$000000–$7FFFFF`, 8 MiB physical offset), and \[18\] explicitly
 //!        directs developers to use the SSF2 extended mapper to access data stored
 //!        beyond `$400000`.
 //!
 //! 3. **Defaults for unannotated images > 4 MiB (`unknown`):**
 //!    - Neither `MegaSD_DEV_Manual.pdf` Rev. 2 (\[18\]), `MegaSD_user_manual.pdf`
-//!      (\[31\]), nor the Terraonion product page (\[17\]) documents what MegaSD's
+//!      (\[31\]), nor the Terraonion product page (\[17\]) documents what `MegaSD`'s
 //!      loader does with an unannotated > 4 MiB ROM (standard `SEGA MEGA DRIVE` /
-//!      `SEGA GENESIS` header, > 4 MiB). Community notes confirm MegaSD runs
+//!      `SEGA GENESIS` header, > 4 MiB). Community notes confirm `MegaSD` runs
 //!      *Super Street Fighter II* (5 MiB) and *Demons of Asteborg* (~15 MiB as of
 //!      FW `1.05 R02`, \[32\]), showing an undocumented > 4 MiB / > 8 MiB path
 //!      exists, but its default threshold, bank-register width, and size limit are
@@ -457,16 +457,16 @@
 //!    - **Standard ROMs with `RA` SRAM or serial EEPROM headers (\[31\], \[17\]):**
 //!      The product page (\[17\]) and user manual (\[31\]) advertise automatic SRAM
 //!      and EEPROM save support per game, but **neither document specifies how
-//!      MegaSD resolves ambiguous `RA E8 40` EEPROM headers** or malformed `RA`
-//!      ranges. Whether MegaSD uses an internal checksum/serial table, header
+//!      `MegaSD` resolves ambiguous `RA E8 40` EEPROM headers** or malformed `RA`
+//!      ranges. Whether `MegaSD` uses an internal checksum/serial table, header
 //!      heuristics, or both is **unpublished (`unknown`)**.
 //!
 //!
 //!
-//! 10. **MegaSD vs Mega EverDrive PRO/X7 and the `SEGA SSF` clash.**
+//! 10. **`MegaSD` vs Mega `EverDrive` PRO/X7 and the `SEGA SSF` clash.**
 //!
 //! Krikzz's public documentation (\[14\], \[15\], \[16\], \[29\], \[30\]) provides a
-//! verifiable contrast to MegaSD:
+//! verifiable contrast to `MegaSD`:
 //!
 //!
 //!```text
@@ -497,7 +497,7 @@
 //! Mapping an SGDK `SEGA SSF` + `RA` image to `Mapper::EverDrivePro` breaks
 //! `$A130F1` SRAM enable and wraps any ROM above 16 MiB. Conversely, Krikzz's own
 //! `SSF-FS` documentation (\[29\]) explicitly specifies that the same `SEGA SSF`
-//! binary runs on both Mega EverDrive PRO (SD-backed cache + bank-31 backup RAM)
+//! binary runs on both Mega `EverDrive` PRO (SD-backed cache + bank-31 backup RAM)
 //! and emulators (regular SSF banking + `$A130F1` bit 0 / `$200000` backup RAM) by
 //! detecting the environment at startup. Defaulting `SEGA SSF` (≤ 32 MiB, with or
 //! without `RA`) to `Mapper::Ssf` therefore serves SGDK, *Overdrive 2*, and
@@ -507,14 +507,14 @@
 //!
 //! **3.4 Default rule for images > 4 MiB and capacity-overflow policy**
 //!
-//! 1. **Documented Terraonion MegaSD strings (\[18\], `official`):**
+//! 1. **Documented Terraonion `MegaSD` strings (\[18\], `official`):**
 //!    `SEGA SSF2` (`len <= 8 MiB`) → `Mapper::MegaSdSsf2`; `SEGA MEGASD`
-//!    (`len <= 4 MiB`) → `Mapper::MegaSdWritable`. Do **not** adopt MegaSD's
+//!    (`len <= 4 MiB`) → `Mapper::MegaSdWritable`. Do **not** adopt `MegaSD`'s
 //!    undocumented > 8 MiB or unannotated > 4 MiB behaviour because Terraonion has
 //!    not published it (`unknown`).
 //! 2. **`SEGA SSF` (`len <= 32 MiB`, with or without `RA`):**
 //!    **Loader policy:** select `Mapper::Ssf` (mapper evidence: \[2\] `official`;
-//!    header-clash rationale: \[35\], \[36\], \[29\]). EverDrive extended mappers stay
+//!    header-clash rationale: \[35\], \[36\], \[29\]). `EverDrive` extended mappers stay
 //!    explicit-only.
 //! 3. **Any other system string (including `SEGA MEGA DRIVE`, `SEGA GENESIS`,
 //!    `SEGA DOA`, and `SEGA MEGAWIFI`) with `len > 4 MiB`:**
@@ -538,14 +538,14 @@
 //!
 //! 11. **Default rule for > 4 MiB images and capacity overflow.**
 //!
-//! 1. **Documented Terraonion MegaSD strings (\[18\], `official`):**
+//! 1. **Documented Terraonion `MegaSD` strings (\[18\], `official`):**
 //!    `SEGA SSF2` (`len <= 8 MiB`) → `Mapper::MegaSdSsf2`; `SEGA MEGASD`
-//!    (`len <= 4 MiB`) → `Mapper::MegaSdWritable`. Do **not** adopt MegaSD's
+//!    (`len <= 4 MiB`) → `Mapper::MegaSdWritable`. Do **not** adopt `MegaSD`'s
 //!    undocumented > 8 MiB or unannotated > 4 MiB behaviour because Terraonion has
 //!    not published it (`unknown`).
 //! 2. **`SEGA SSF` (`len <= 32 MiB`, with or without `RA`):**
 //!    **Loader policy:** select `Mapper::Ssf` (mapper evidence: \[2\] `official`;
-//!    header-clash rationale: \[35\], \[36\], \[29\]). EverDrive extended mappers stay
+//!    header-clash rationale: \[35\], \[36\], \[29\]). `EverDrive` extended mappers stay
 //!    explicit-only.
 //! 3. **Any other system string (including `SEGA MEGA DRIVE`, `SEGA GENESIS`,
 //!    `SEGA DOA`, and `SEGA MEGAWIFI`) with `len > 4 MiB`:**
@@ -588,7 +588,7 @@
 //!    for otherwise valid nonempty images through 128 MiB, including small/partial images.
 //!    See crates/top-cart/src/mapper.rs §6.
 //!    For `sys == "SEGA SSF"`, `len <= 32 MiB` still selects `Mapper::Ssf`.
-//!    Applies with or without `RA`; EverDrive extended mappers stay explicit-only.
+//!    Applies with or without `RA`; `EverDrive` extended mappers stay explicit-only.
 //! 4. Any other `sys` (including `SEGA DOA` and `SEGA MEGAWIFI`), when
 //!    `len > 4 MiB`:
 //!    - `len <= 8 MiB`, `$1A4–$1A7 == $007FFFFF`, and `$1B0–$1B1` is not `"RA"` →
@@ -599,8 +599,8 @@
 //!      `Flatmap64` with saves disabled under rule 6;
 //!    - else `len <= 32 MiB` → `Mapper::Ssf`;
 //!    - else → rule 3's bounded compatibility profile or refusal.
-//!    When `len <= 4 MiB` → existing logic (`Mapper::Linear`, or the
-//!    `SF-001/002/004` mappers).
+//!      When `len <= 4 MiB` → existing logic (`Mapper::Linear`, or the
+//!      `SF-001/002/004` mappers).
 //! 5. Save selection, after the mapper:
 //!    - valid parallel `RA` → as today;
 //!    - `RA` with `$1B2 ∈ {$E8, $A8}`, `$1B3 == $40`, and range **exactly**
@@ -644,7 +644,7 @@
 //! - [U-0018] — generic loader-policy and > 32 MiB open questions.
 //! - [U-0161] — SRAM/FRAM capacity, aperture and unverified bad-RA PCBs.
 //! - [U-0162] — per-title EEPROM chip/wiring disputes and reset.
-//! - [U-0163] — EverDrive model/firmware map.
+//! - [U-0163] — `EverDrive` model/firmware map.
 //! - [U-0164] — Lock-On and J-Cart.
 //! - [U-0167] — flash-cart command matrix.
 //! - [U-0168] — Pier Solar SPI part and protection handshake.
@@ -687,9 +687,9 @@
 //!
 //! 16. PRO usage, modes, restrictions and ROM suffixes | [Krikzz, Mega EverDrive PRO user manual](https://krikzz.com/pub/support/mega-everdrive/pro-series/mega-ed-pro-manual.pdf), pp. 2–3, 12–13; ref: mega-ed-pub@7064f45:edio/README.md:1–13 | `official`
 //!
-//! 17. Terraonion MegaSD interface evidence | [Terraonion MegaSD product and DEV manual](https://terraonion.com/en/product/megasd/index.html); ref: Genesis-Plus-GX@2499cd3:core/cart_hw/megasd.c:77–101, 150–343, 479–971; ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:537–575 | `official` for product scope, `single-source` for driver behavior
+//! 17. Terraonion `MegaSD` interface evidence | [Terraonion MegaSD product and DEV manual](https://terraonion.com/en/product/megasd/index.html); ref: Genesis-Plus-GX@2499cd3:core/cart_hw/megasd.c:77–101, 150–343, 479–971; ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:537–575 | `official` for product scope, `single-source` for driver behavior
 //!
-//! 18. Terraonion MegaSD DEV manual Rev. 2 | Terraonion, *MEGA SD DEV MANUAL REV.2* (`https://downloads.terraonion.com/public/MegaSD_DEV_Manual.pdf`, 9 pp.; Wayback snapshot `20230314184450`), MD+ commands `$10–$21`, `SEGA MEGASD` Mode 1, `SEGA SSF2` enhanced mapper | `official`
+//! 18. Terraonion `MegaSD` DEV manual Rev. 2 | Terraonion, *MEGA SD DEV MANUAL REV.2* (`https://downloads.terraonion.com/public/MegaSD_DEV_Manual.pdf`, 9 pp.; Wayback snapshot `20230314184450`), MD+ commands `$10–$21`, `SEGA MEGASD` Mode 1, `SEGA SSF2` enhanced mapper | `official`
 //!
 //! 19. Lock-on decode and patch overlay | [Plutiedev, Sonic & Knuckles Lock-on](https://plutiedev.com/lockon); [sanni cartridge reader, MD support](https://github.com/sanni/cartreader/blob/master/Cart_Reader/MD.ino), lock-on path; G2 | `single-source` for full physical forwarding; independent agreement on patch window
 //!
@@ -697,13 +697,13 @@
 //!
 //! 21. Pier Solar mapper and protection approximation | ref: PicoDrive@91a378c:pico/carthw/carthw.c:310–498 | `single-source`
 //!
-//! 22. SPI model and phase behavior | ref: PicoDrive@91a378c:pico/carthw/eeprom_spi.c:43–359 | `single-source`
+//! 22. SPI model and phase behavior | ref: `PicoDrive@91a378c:pico/carthw/eeprom_spi.c:43–359` | `single-source`
 //!
-//! 23. CFI NOR parts and layouts, T-5740 SPI EEPROM board | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/flash_cfi.c, flash_cfi.h, md_cart.c (CFI and T-5740 selection), eeprom_spi.h | `single-source`
+//! 23. CFI NOR parts and layouts, T-5740 SPI EEPROM board | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/flash_cfi.c, `flash_cfi.h`, `md_cart.c` (CFI and T-5740 selection), `eeprom_spi.h` | `single-source`
 //!
 //! 24. FM1208S Sonic 3 variant and FM1808 part behaviours | [Sonic 3 FeRAM adapter](https://test.hackaday.io/project/13425-sonic-3-feram-adapter/discussion-173644); [Radio 2005-11, Japanese Sonic 3 PCB tracing, fig. 9](https://tehnoarhiv.cc/ra/2005-11.pdf); [Ramtron FM1808 data sheet](https://www.tme.eu/Document/c5908833f432af44bdcf17ff6a3c32df/fm1808ds_r3_1.pdf), AC characteristics | `single-source` for mapped board details, `official` for FM1808
 //!
-//! 25. Sonic 3 `171-6658A` physical PCB inspection (`512 × 8` FRAM) | RetroShock, *Mega Drive / Genesis PCB Preservation Project* (`http://retroshock.bplaced.net/mdg_pcb.html` and `http://retroshock.bplaced.net/downloads/megadriv.xml`, 2015-04-04, `sonic3`) | `hw-measured`
+//! 25. Sonic 3 `171-6658A` physical PCB inspection (`512 × 8` FRAM) | `RetroShock`, *Mega Drive / Genesis PCB Preservation Project* (`http://retroshock.bplaced.net/mdg_pcb.html` and `http://retroshock.bplaced.net/downloads/megadriv.xml`, 2015-04-04, `sonic3`) | `hw-measured`
 //!
 //! 26. Ramtron `FM1208S` 4-Kbit (`512 × 8`) organization | Ramtron International, *FM1208S 4Kb Nonvolatile FRAM* datasheet (512 × 8-bit parallel FRAM) | `official`
 //!
@@ -713,13 +713,13 @@
 //!
 //! 29. Krikzz, *SSF-FS README* (`https://github.com/krikzz/mega-ed-pub/blob/afcca4b5eb2b46360125cf05fd492c09592704cb/ssf-fs/README.md`, added in `006cca4`, revised in `afcca4b`, 2026-12-04; documentation README only) | `official` for README statements
 //!
-//! 30. Krikzz, Official *Mega EverDrive PRO* (`https://krikzz.com/pub/support/mega-everdrive/pro-series/firmware/changelog.txt`, through `mega-pro-fw-v26.1202`, incl. `MEGAOS-V4.11`, `MEGAOS-V4.20`, and `megapro-fw-v24.1129`) & *X-series* (`https://krikzz.com/pub/support/mega-everdrive/x3x5x7/OS/changelist.txt`) firmware changelogs | `official` (`single-source` for specific title DB entries)
+//! 30. Krikzz, Official *Mega `EverDrive` PRO* (`https://krikzz.com/pub/support/mega-everdrive/pro-series/firmware/changelog.txt`, through `mega-pro-fw-v26.1202`, incl. `MEGAOS-V4.11`, `MEGAOS-V4.20`, and `megapro-fw-v24.1129`) & *X-series* (`https://krikzz.com/pub/support/mega-everdrive/x3x5x7/OS/changelist.txt`) firmware changelogs | `official` (`single-source` for specific title DB entries)
 //!
-//! 31. Terraonion, *MegaSD User Manual* (`MegaSD_user_manual.pdf`, archived 2022-04-30 from `downloads.terraonion.com`) | `official`
+//! 31. Terraonion, *`MegaSD` User Manual* (`MegaSD_user_manual.pdf`, archived 2022-04-30 from `downloads.terraonion.com`) | `official`
 //!
-//! 32. MD Nomad / Japanese MegaSD firmware overview (`mdnomad.com`, covering FW `1.05 R02` *Demons of Asteborg* & serial-gated support portal) | `single-source` (lower confidence, community summary)
+//! 32. MD Nomad / Japanese `MegaSD` firmware overview (`mdnomad.com`, covering FW `1.05 R02` *Demons of Asteborg* & serial-gated support portal) | `single-source` (lower confidence, community summary)
 //!
-//! 33. RetroGamingBanter MegaSD firmware `1.06 R12` notes | `single-source` (lower confidence, community summary)
+//! 33. `RetroGamingBanter` `MegaSD` firmware `1.06 R12` notes | `single-source` (lower confidence, community summary)
 //!
 //! 34. Jesús Alonso (`doragasu`), *SGDK Flash Save Manager README* (`https://github.com/Stephane-D/SGDK/blob/394ceb05e28f86d29725397a4c58cf7b99fe63a4/src/ext/flash-save/README.md`, commit `394ceb0`, 2026-01-29) | `official` (devkit/hardware author)
 //!

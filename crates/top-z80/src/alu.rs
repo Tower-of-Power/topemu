@@ -114,16 +114,16 @@
 //! because those instructions modify flags. The prefix is still not an
 //! interrupt boundary (§5.4).
 //!
-//! The pinned SingleStepTests files `dd 37`, `dd 3f`, `fd 37` and `fd 3f`
+//! The pinned `SingleStepTests` files `dd 37`, `dd 3f`, `fd 37` and `fd 3f`
 //! (885 vectors that fail a core which keeps the pre-prefix `Q`) expect
 //! this cleared-`Q` result. They agree with the netlist. They are not a
 //! second measurement, and they are not exceptions (§21 T-1). A core that
 //! preserves `Q` across `DD`/`FD` is wrong for Zilog silicon.
 //!
-//! **NEC NMOS does not use `Q`.** On μPD780 / D780C, `SCF`/`CCF` always
+//! **NEC NMOS does not use `Q`.** On `μPD780` / D780C, `SCF`/`CCF` always
 //! copy `YF` from bit 5 of `A` and `XF` from bit 3 of `A`, whether or not
 //! the previous instruction modified flags (Banks, same page; confirmed by
-//! ZjoyKiLer on stardot for NEC NMOS, while Zilog NMOS and Zilog CMOS
+//! `ZjoyKiLer` on stardot for NEC NMOS, while Zilog NMOS and Zilog CMOS
 //! matched each other on the Q rule). A prefix that clears `Q` therefore
 //! does not change the NEC result. The older MAME split, `(F|A)&$28` for
 //! Zilog/SGS/Sharp and `(F&A)&$28` for NEC (GPGX `z80.c:27-30` at

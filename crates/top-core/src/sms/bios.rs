@@ -12,7 +12,7 @@
 //! | Export v1.3 (Snail Maze) | 8 KiB | Probes Card, Cart, Expansion. See below. |
 //! | v2.0 | 8 KiB | Checks for variation in the first 513 bytes. Skips header, region and checksum. |
 //! | v2.4 Hang On/Safari Hunt, v3.4 Hang On, v4.4 Missile Defense 3-D | 128 KiB | Validate signature, export region and checksum. All three mishandle the size-$2 checksum range. Built-in game if no slot qualifies. |
-//! | Export Alex Kidd / Sonic | 128 / 256 KiB | Both validate signature, region and checksum, including size $2. The catalogue places Alex Kidd in late VA3 PAL model 1, most Master System II and the Brazilian revised model 1 sold as Master System II. It places Sonic in Master System II. MacDonald identifies an actual SMS2 running Alex Kidd and an SMS running Snail Maze, without specifying PCB revisions. \[1] §4, lines 263–265 (hw-measured for those hand-offs) |
+//! | Export Alex Kidd / Sonic | 128 / 256 KiB | Both validate signature, region and checksum, including size $2. The catalogue places Alex Kidd in late VA3 PAL model 1, most Master System II and the Brazilian revised model 1 sold as Master System II. It places Sonic in Master System II. `MacDonald` identifies an actual SMS2 running Alex Kidd and an SMS running Snail Maze, without specifying PCB revisions. \[1] §4, lines 263–265 (hw-measured for those hand-offs) |
 //! | Korean Gam*Boy II Alex Kidd | 128 KiB | Accepts a slot with any non-$FF byte among its first 16. |
 //! | GG | None or 1 KiB | The catalogue identifies BIOS-less VA0, early VA1 with the disabling jumper, and later BIOS-equipped units including Majesco. TMSS probes $02 for GG mode, checks the signature, skips region and checksum, and blanks the display on failure. |
 //! | MD with PBC | PLA bootstrap | At cartridge entry the reported values are HL $E001, SP $DFFF and R $04. Stack activity also affects $DFFF and $E000 (the $C000 mirror). The reports differ on the byte left at $C000. \[11], [U-0442] (single-source for entry values) |
@@ -21,7 +21,7 @@
 //!
 //! ##### BIOS hash catalogue
 //!
-//! Sizes and SHA-256 values were computed from the single uncompressed member of each No-Intro `[BIOS]` archive in the owner's *Sega - Master System - Mark III* and *Sega - Game Gear* sets on 2026-12-07. The final two rows come from the Game Gear set. Both sets list the same TecToy menu digest. The USA prototype title omits its version; its member CRC32 ($72BEC693) identifies v1.0 in the [SMS Power! system ROM index](https://www.smspower.org/Games/SegaMasterSystemRom-SMS).
+//! Sizes and SHA-256 values were computed from the single uncompressed member of each No-Intro `[BIOS]` archive in the owner's *Sega - Master System - Mark III* and *Sega - Game Gear* sets on 2026-12-07. The final two rows come from the Game Gear set. Both sets list the same `TecToy` menu digest. The USA prototype title omits its version; its member CRC32 ($72BEC693) identifies v1.0 in the [SMS Power! system ROM index](https://www.smspower.org/Games/SegaMasterSystemRom-SMS).
 //!
 //! | §3.1 revision | No-Intro title | Bytes | SHA-256 |
 //! |---|---|---:|---|

@@ -183,7 +183,7 @@
 //! relative to the last physical RAM write are unsettled. \[G1, G7, G13]
 //!
 //! The gate-array level-1 enable is bit 1 of the sub interrupt mask.
-//! GPGX and MiSTer latch a level-1 request only if enabled at completion
+//! GPGX and `MiSTer` latch a level-1 request only if enabled at completion
 //! and clear pending level 1 when masked or acknowledged. Treat those
 //! as comparison semantics for pending-state tests. Test masked finish,
 //! mask then unmask before acknowledgment, and reset with pending IRQ.
@@ -243,7 +243,7 @@
 //! Use Mega CD ticks for scheduling. One sub-CPU clock is 80 ns or four nominal
 //! 50 MHz master ticks. Krikzz's trace notes record four vector word
 //! reads, stamp and dot reads, and a destination read-modify-write per
-//! four-dot group. MiSTer's accompanying capture shows the graphics and
+//! four-dot group. `MiSTer`'s accompanying capture shows the graphics and
 //! sub-CPU accesses on the Word RAM buses. GPGX interprets the nominal
 //! uncontended access as 3 sub clocks (240 ns). The factor of 4 in front
 //! of that 3 at the cited line is GPGX's cycle unit, four counts per sub
@@ -321,56 +321,56 @@
 //! - **Nominal timing and visibility.** GPGX clocks lines using the formula
 //!   above. jgenesis estimates `3V × (4 + 2H + floor(H/4))` sub clocks
 //!   and writes the image on the first processing tick. ares uses a
-//!   period proportional to `5H` for each line. BlastEm advances through
+//!   period proportional to `5H` for each line. `BlastEm` advances through
 //!   individual fetches and writes and separately estimates GRON/IRQ using
-//!   `V × (13 + 2DOT + 9 × (H + DOT − 1))` sub clocks. BlastEm's
+//!   `V × (13 + 2DOT + 9 × (H + DOT − 1))` sub clocks. `BlastEm`'s
 //!   transcription drops both the AND and SHR terms visible on p. 53.
 //!   Compare aligned and unaligned runs against the Sega and GPGX
 //!   slopes before assigning a deadline. \[G8–G9, G13–G14] Ref: jgenesis@c00da91e:backend/segacd-core/src/graphics.rs:272–328;
 //!   ref: ares@1875ec6ec4:ares/md/mcd/gpu.cpp:3–16,101–114;
-//!   ref: BlastEm@1935a96634f8:cd_graphics.c:175–249,311–351.
-//! - **Rotation handedness.** GPGX, ares, BlastEm and MiSTer use the given
+//!   ref: `BlastEm@1935a96634f8:cd_graphics.c:175–249,311–351`.
+//! - **Rotation handedness.** GPGX, ares, `BlastEm` and `MiSTer` use the given
 //!   source-coordinate transform, with code 1 mapping `(x,y)` to
 //!   `(m−y,x)`. jgenesis swaps the code 1 and 3 sample mappings.
 //!   Sega labels them 90° and 270°. Use an asymmetric stamp to establish
 //!   the actual orientation and flip order. \[G4] Ref: ares@1875ec6ec4:
 //!   ares/md/mcd/gpu.cpp:64–82; ref: jgenesis@c00da91e:
 //!   backend/segacd-core/src/graphics.rs:503–519.
-//! - **Stamp zero and 32×32 low bits.** GPGX, ares, BlastEm and jgenesis
-//!   test the index after masking in 32×32 mode. Current MiSTer HDL tests
+//! - **Stamp zero and 32×32 low bits.** GPGX, ares, `BlastEm` and jgenesis
+//!   test the index after masking in 32×32 mode. Current `MiSTer` HDL tests
 //!   the original eleven bits for zero while dropping the two low bits for
 //!   the art address. Entries 1–3 can distinguish these rules. \[G4] Ref:
 //!   ares@1875ec6ec4:ares/md/mcd/gpu.cpp:35–70; ref:
 //!   MiSTer@a3a3da81:rtl/MCD/ASIC.vhd:2024–2025,2132–2157;
 //!   ref: jgenesis@c00da91e:backend/segacd-core/src/graphics.rs:478–501.
 //! - **Active registers.** Sega marks TVBA write-only. Krikzz's lab
-//!   describes the live pointer and BlastEm increments the visible TVBA
-//!   word on line progress. MiSTer reads a stored base and keeps an
+//!   describes the live pointer and `BlastEm` increments the visible TVBA
+//!   word on line progress. `MiSTer` reads a stored base and keeps an
 //!   internal cursor. ares reads a base and jgenesis returns zero for
 //!   the TVBA address. Map-base readback is also disputed. Sega prints
 //!   mode-specific masks. ares readback always clears register bits 6:0
 //!   and returns bits 15:7 from the stored base, for every size. jgenesis
 //!   keeps the stored base readable for all sizes. \[G1–G2, G12–G13] Ref:
-//!   BlastEm@1935a96634f8:cd_graphics.c:162–166; ref:
+//!   `BlastEm@1935a96634f8:cd_graphics.c:162–166`; ref:
 //!   MiSTer@a3a3da81:rtl/MCD/ASIC.vhd:1076,1189–1191,2029–2055;
 //!   ref: ares@1875ec6ec4:ares/md/mcd/io-internal.cpp:135–177;
 //!   ref: jgenesis@c00da91e:backend/segacd-core/src/graphics.rs:160–196.
 //! - **Byte writes.** Sega's p. 21 table permits byte access at
 //!   `$FF8058`, `$FF805C` and `$FF8060`. The documented controls in
 //!   those registers occupy their low bytes. jgenesis duplicates a byte
-//!   onto both data lanes for word-only registers. MiSTer honors
+//!   onto both data lanes for word-only registers. `MiSTer` honors
 //!   separate strobes for map base, image base and H, and uses the
 //!   bus word for V and TVBA. Exact lane behaviour needs a probe.
 //!   \[G1, G11, G13] Ref: jgenesis@c00da91e:backend/segacd-core/src/graphics.rs:200–237;
 //!   ref: MiSTer@a3a3da81:rtl/MCD/ASIC.vhd:1036–1077.
-//! - **Starting and stopping.** BlastEm ignores a start while busy.
+//! - **Starting and stopping.** `BlastEm` ignores a start while busy.
 //!   GPGX and jgenesis restart. ares rejects a start in 1M mode, while
 //!   the GPGX update code only halts in 2M when main owns Word RAM. jgenesis
 //!   defers actual V count changes until completion. ares decrements a
 //!   narrow V count on each line and can wrap if it starts at zero.
 //!   Neither H=0 nor V=0 has a confirmed generic completion or IRQ rule.
-//!   \[G7, G10, G13] Ref: BlastEm@1935a96634f8:cd_graphics.c:335–352; ref:
-//!   GPGX@2499cd3e:core/cd_hw/gfx.c:604–671,674–709; ref:
+//!   \[G7, G10, G13] Ref: `BlastEm@1935a96634f8:cd_graphics.c:335–352`; ref:
+//!   `GPGX@2499cd3e:core/cd_hw/gfx.c:604–671,674–709`; ref:
 //!   jgenesis@c00da91e:backend/segacd-core/src/graphics.rs:272–328; ref:
 //!   ares@1875ec6ec4:ares/md/mcd/gpu.cpp:3–16,101–114.
 //!
@@ -398,15 +398,15 @@
 //!
 //! 1. **G1** — [Sega Mega-CD Hardware Manual v1.0](https://segaretro.org/images/5/51/Mega-CD_Hardware_Manual.pdf), §3-8 pp. 35-54. Registers, map/image geometry, trace format, completion; `official`.
 //! 2. **G2** — Hardware manual pp. 35-36, 48-51; GPGX `gfx.c:604-644` at `2499cd3e`; jgenesis `graphics.rs:424-448` at `c00da91e`. Effective map masks; `consensus`.
-//! 3. **G3** — Hardware manual pp. 39-41; BlastEm `cd_graphics.c:12-55,184-205` at `1935a96634f8`; MiSTer `ASIC.vhd:2003-2055,2167-2168` at `a3a3da81`; jgenesis `fixedpoint.rs:3-36`. 24-bit accumulator arithmetic `consensus`; delta methods U-0234.
-//! 4. **G4** — Hardware manual pp. 36-37, 42, 48-51; GPGX `gfx.c:375-412,507-563`; BlastEm `cd_graphics.c:56-104`; MiSTer `ASIC.vhd:2103-2157`; ares `gpu.cpp:35-73` at `1875ec6ec4`. Entry fields/packing `official`; flip-then-rotate `consensus`.
+//! 3. **G3** — Hardware manual pp. 39-41; `BlastEm` `cd_graphics.c:12-55,184-205` at `1935a96634f8`; `MiSTer` `ASIC.vhd:2003-2055,2167-2168` at `a3a3da81`; jgenesis `fixedpoint.rs:3-36`. 24-bit accumulator arithmetic `consensus`; delta methods U-0234.
+//! 4. **G4** — Hardware manual pp. 36-37, 42, 48-51; GPGX `gfx.c:375-412,507-563`; `BlastEm` `cd_graphics.c:56-104`; `MiSTer` `ASIC.vhd:2103-2157`; ares `gpu.cpp:35-73` at `1875ec6ec4`. Entry fields/packing `official`; flip-then-rotate `consensus`.
 //! 5. **G5** — Hardware manual pp. 22-23, 54; GPGX `gfx.c:359-371`, ares `gpu.cpp:86-93`. Priority modes 0-2 `official`, mode 3 prohibited; mode-3 result `single-source` per implementation.
-//! 6. **G6** — Hardware manual pp. 37-38, 41, 52-54; GPGX `gfx.c:567-595,646-653,738-745`; MiSTer `ASIC.vhd:2160-2213`. Image packing, spill, edge nibbles `official`; 18-bit destination `consensus`.
+//! 6. **G6** — Hardware manual pp. 37-38, 41, 52-54; GPGX `gfx.c:567-595,646-653,738-745`; `MiSTer` `ASIC.vhd:2160-2213`. Image packing, spill, edge nibbles `official`; 18-bit destination `consensus`.
 //! 7. **G7** — Hardware manual pp. 19-21, 30, 35, 39, 41; [Sega technical bulletins](https://segaretro.org/images/2/2e/Sega-CD_Technical_Bulletins.pdf), translated rotation notes p. 8. GRON, V count, IRQ1; `official`.
 //! 8. **G8** — [Krikzz lab trace notes](https://github.com/krikzz/MEGA-PRO/blob/20c883bc043da2cfed0a5c3a1c93275140283504/mcd-verificator/notes/asic-render.txt); [MiSTer graphics + sub-CPU Word RAM capture](https://github.com/MiSTer-devel/MegaCD_MiSTer/blob/a3a3da81d04b22533def34f26eb9d748be9d2d0c/docs/mcd%20logs/graphics_operations_and_68k_wordram_access.jpg); corrected ownership probe (GPGX issue 461). `hw-measured` for those runs.
 //! 9. **G9** — GPGX `gfx.c:658-671` at `2499cd3e`; hardware-author report (issue 461). Timing model `single-source`.
-//! 10. **G10** — GPGX `gfx.c:603-672,674-753`, `scd.c:1481-1488,1550-1556,2366-2380`; MiSTer `ASIC.vhd:1992-2002,2215-2219`. Start/handoff/pending-IRQ comparison semantics; `single-source` each.
-//! 11. **G11** — Hardware manual pp. 21-22, 56-57; ares `gpu.cpp:117-126`; jgenesis `graphics.rs:142-157`; MiSTer `ASIC.vhd:789-805,1985-2002`. Power-on values `official`; reset-edge effects `unknown`.
+//! 10. **G10** — GPGX `gfx.c:603-672,674-753`, `scd.c:1481-1488,1550-1556,2366-2380`; `MiSTer` `ASIC.vhd:1992-2002,2215-2219`. Start/handoff/pending-IRQ comparison semantics; `single-source` each.
+//! 11. **G11** — Hardware manual pp. 21-22, 56-57; ares `gpu.cpp:117-126`; jgenesis `graphics.rs:142-157`; `MiSTer` `ASIC.vhd:789-805,1985-2002`. Power-on values `official`; reset-edge effects `unknown`.
 //! 12. **G12** — mcd-verificator `asic.c:9-16,120-145` at `20c883bc`: TVBA live-pointer lab account; `single-source`.
 //! 13. **G13** — exact timing/latching/start/zero-size edges: U-0021, U-0024; `unknown`.
 //! 14. **G14** — [Hardware manual p. 53 graphics-operation-time figure](https://segaretro.org/images/5/51/Mega-CD_Hardware_Manual.pdf#page=60): 80 ns unit, x3 access terms, /192 refresh term `official`; the positive minimum reconstruction is an inference (visible minus signs quoted in the notes).

@@ -37,7 +37,7 @@
 //! | R4 | D2:0 provide A13:11 of pattern table except Graphics II, where D2 supplies A13. | \[1] §§2.2.5, 2.4.2 (`official`) |
 //! | R5, R6 | R5 D6:0 provide sprite attribute table A13:7. R6 D2:0 provide sprite pattern table A13:11. | \[1] §§2.2.6–7 (`official`) |
 //! | R7 | D7:4 text foreground. D3:0 backdrop/border and text background. Colour zero passes to the next visible plane. With every plane transparent and external video disabled, output black. | \[1] §§2.2.8–9, 2.4 and table 2-3 (`official`) |
-//! The DRAM organisation bit controls row/column multiplexing. With 16 KiB physically fitted, selecting 4 KiB organisation need not mirror addresses every 4 KiB. On MacDonald's SC-3000H, reading with the opposite setting permuted addresses. The reported column AD0…6 carry VA0…5,VA12 in 4 KiB mode and VA0…6 in 16 KiB mode. Row AD0…6 carry VA6…11,VA13 and VA7…13 respectively. Apply the same mapping at read and write. \[3] §2.1 (MacDonald’s 9929A pin mapping, `hw-measured` on that machine), \[1] §2.2.2 (`official` for register meaning).
+//! The DRAM organisation bit controls row/column multiplexing. With 16 KiB physically fitted, selecting 4 KiB organisation need not mirror addresses every 4 KiB. On `MacDonald`'s SC-3000H, reading with the opposite setting permuted addresses. The reported column AD0…6 carry VA0…5,VA12 in 4 KiB mode and VA0…6 in 16 KiB mode. Row AD0…6 carry VA6…11,VA13 and VA7…13 respectively. Apply the same mapping at read and write. \[3] §2.1 (MacDonald’s 9929A pin mapping, `hw-measured` on that machine), \[1] §2.2.2 (`official` for register meaning).
 //! ### Sprites, status and interrupt
 //!
 //! * 32 four-byte records in priority order (lowest index in front). Bytes give Y, X, pattern, and colour/control. Y stores the first visible line minus one ($FF starts at line 0). $D0 ends processing before that record. Attribute D7 subtracts 32 from X. D3:0 supply one colour for set bits. Transparent colour and clear pattern bits pass the pixel underneath. \[1] §§2.4, 2.4.5 (`official`).
@@ -149,15 +149,15 @@
 //!
 //! # References
 //!
-//! 1. TI: https://peacockmedia.software/tms/TMS9918datasheet.pdf
-//! 2. SC service: https://manuals.plus/m/4b9d3d135ea75460aa97ebe3b9a98b7b377636a762f8f276589c4dc070de717d.pdf
-//! 3. Young: https://github.com/cbmeeks/TMS9918/blob/master/tms9918a.txt
-//! 4. SC notes: https://github.com/franckverrot/EmulationResources/blob/master/consoles/sms-gg/Sega%20SC-3000%20hardware%20notes.txt
-//! 5. VDP model: https://github.com/mamedev/mame/blob/14a711c3e117/src/devices/video/tms9928a.cpp
-//! 6. ADAM measurements: https://www.colecoadam.net/newsletters/This%20Week%20with%20My%20Coleco%20ADAM%20-%20Collection%20by%20Rich%20Drushel%20%28incomplete%29.pdf#page=162
-//! 7. Timing reconstruction: https://map.grauw.nl/articles/vdp-vram-timing/vdp-timing-2.html
-//! 8. VATT: https://www.msx.org/forum/msx-talk/development/vatt-vram-access-timing-tester?page=12
-//! 9. MSX results: https://aoineko.org/msxgl/index.php?title=VRAM_access_timing
+//! 1. TI: <https://peacockmedia.software/tms/TMS9918datasheet.pdf>
+//! 2. SC service: <https://manuals.plus/m/4b9d3d135ea75460aa97ebe3b9a98b7b377636a762f8f276589c4dc070de717d.pdf>
+//! 3. Young: <https://github.com/cbmeeks/TMS9918/blob/master/tms9918a.txt>
+//! 4. SC notes: <https://github.com/franckverrot/EmulationResources/blob/master/consoles/sms-gg/Sega%20SC-3000%20hardware%20notes.txt>
+//! 5. VDP model: <https://github.com/mamedev/mame/blob/14a711c3e117/src/devices/video/tms9928a.cpp>
+//! 6. ADAM measurements: <https://www.colecoadam.net/newsletters/This%20Week%20with%20My%20Coleco%20ADAM%20-%20Collection%20by%20Rich%20Drushel%20%28incomplete%29.pdf#page=162>
+//! 7. Timing reconstruction: <https://map.grauw.nl/articles/vdp-vram-timing/vdp-timing-2.html>
+//! 8. VATT: <https://www.msx.org/forum/msx-talk/development/vatt-vram-access-timing-tester?page=12>
+//! 9. MSX results: <https://aoineko.org/msxgl/index.php?title=VRAM_access_timing>
 //!
 //!
 //! [U-0406]: archived source

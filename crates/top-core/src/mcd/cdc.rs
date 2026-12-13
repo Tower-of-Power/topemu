@@ -88,7 +88,7 @@
 //! with a Mode 1 boot disc. Exact block and interrupt phase for each silicon
 //! and control transition remain U-0210.
 //!
-//! Clearing DECEN releases a pending /DECI immediately: K test_cdc.c:274–278 expects IFSTAT DECI to read inactive right after CTRL0 is written with DECEN clear, and test_cdc_new.c:1270–1274 checks the same after turning the decoder off (**single-source**, author's expectations).
+//! Clearing DECEN releases a pending /DECI immediately: K `test_cdc.c:274–278` expects IFSTAT DECI to read inactive right after CTRL0 is written with DECEN clear, and `test_cdc_new.c:1270–1274` checks the same after turning the decoder off (**single-source**, author's expectations).
 //!
 //! The 16 KiB SRAM is a wrapping byte array, independent of PRG/Word RAM. Physical address is the low 14 bits of a byte pointer. Retain 16-bit register state. WA advances as bytes arrive when writing is enabled. Software must stop writing before relying on WA readback. PT identifies the minute byte at raw offset 12. In the playable profile, the block-end report sets PT to the reported capture's SRAM start plus 12. It uses the block just written in capture-only mode and the preceding capture in streaming P/Q mode, as described above. In a continuous stream the interval from PT to PT+2351 contains bytes 12..2351 of the reported sector then sync bytes 0..11 **of the following sector**. Seven whole blocks would require 16464 bytes. If the consumer falls behind, data is overwritten without FIFO backpressure. For ordinary Mode 1 payload transfer start DAC at PT+4, for XA at PT+12. S §§11.8–11.10, **official** for register and pointer meanings. Installed capacity G cdc.c:514–571 and A cdc.cpp:29–41, **consensus**. PT and WA are separately programmable. Do not derive the live WA from PT at CPU read time. Software must clear DECEN or WRRQ before writing WA, and WA readback is meaningful only after one of them is cleared (S §11.10, **official**).
 //!
@@ -108,7 +108,7 @@
 //! | 7 Word RAM | Initial address = register × 8 modulo 256 KiB in 2M mode or 128 KiB in the sub-owned 1M bank. Word width and odd-length results as for PRG. In 2M mode the main owner blocks DMA. Re-evaluate ownership on handoff. |
 //! ```
 //!
-//! H pp.26–27, **official** for routing and word staging; K test_cdc_new.c:411–565,566–772,788–970, **single-source** for exact test expectations; G cdc.c:250–380 and scd.c:117–150, **single-source** for ownership waits. DMA address readback advances in eight-bus-byte units. Programmed destination selects/resets the gate transfer circuit; host reads do not advance that register. K test_cdc_new.c:700–772, H p.27. Mid-transfer ownership and unaligned residual address bits need U-0211.
+//! H pp.26–27, **official** for routing and word staging; K `test_cdc_new.c:411–565,566–772,788–970`, **single-source** for exact test expectations; G cdc.c:250–380 and scd.c:117–150, **single-source** for ownership waits. DMA address readback advances in eight-bus-byte units. Programmed destination selects/resets the gate transfer circuit; host reads do not advance that register. K `test_cdc_new.c:700–772`, H p.27. Mid-transfer ownership and unaligned residual address bits need U-0211.
 //!
 //! The playable profile uses DAC as a byte address for all destinations.
 //! The RAM gate pairs consecutive source bytes and writes complete destination
@@ -132,7 +132,7 @@
 //! ```
 //!
 //!
-//! **Bus captures (hw-measured).** In the published traces, measure the horizontal distance between adjacent like edges on CDC_HRD and divide by one full S68K_CLK period in the same image. In the Word RAM capture, recurring byte strobes are 4 sub clocks apart (about 199/49.8 pixels), with longer gaps. PRG shows repeated intervals of 4 and 7 sub clocks (~199 and ~348 pixels). PCM has a sustained run of 20 sub clocks (~995 pixels); the sub-host burst shows 4 (~208/52 pixels). At nominal 12.5 MHz those intervals are 320, 560 and 1600 ns. These traces measure the CDC side of the gate; each byte strobe need not coincide with a RAM write or a CPU read. Use the individual traces to compare startup, stalls and burst shape. Logic captures, dma_wordram.jpg, dma_prgram.jpg, dma_pcm.jpg, dma_sub_read.jpg <https://github.com/MiSTer-devel/MegaCD_MiSTer/tree/a3a3da81d04b22533def34f26eb9d748be9d2d0c/docs/mcd%20logs>
+//! **Bus captures (hw-measured).** In the published traces, measure the horizontal distance between adjacent like edges on `CDC_HRD` and divide by one full `S68K_CLK` period in the same image. In the Word RAM capture, recurring byte strobes are 4 sub clocks apart (about 199/49.8 pixels), with longer gaps. PRG shows repeated intervals of 4 and 7 sub clocks (~199 and ~348 pixels). PCM has a sustained run of 20 sub clocks (~995 pixels); the sub-host burst shows 4 (~208/52 pixels). At nominal 12.5 MHz those intervals are 320, 560 and 1600 ns. These traces measure the CDC side of the gate; each byte strobe need not coincide with a RAM write or a CPU read. Use the individual traces to compare startup, stalls and burst shape. Logic captures, `dma_wordram.jpg`, `dma_prgram.jpg`, `dma_pcm.jpg`, `dma_sub_read.jpg` <https://github.com/MiSTer-devel/MegaCD_MiSTer/tree/a3a3da81d04b22533def34f26eb9d748be9d2d0c/docs/mcd%20logs>
 //!
 //!
 //! # Known unknowns
@@ -145,10 +145,10 @@
 //!
 //! 1. **S** — Sanyo LC8950 manual as amended by Appendix E for LC8951, §§10-12.6, Appendix E pp. 104-108; `official` where the notes say so.
 //! 2. **H** — Sega Mega-CD Hardware Manual v1.0, pp. 26-27 and register chapter; **F** — Sanyo LC7883, serial-control mode and attenuation table; **SDM** — Sega Mega-CD Software Development Manual, register chapter; **MM** — Mega-CD Maintenance Manual (export rev. A), CD-board/host interface; **TB** — Sega-CD Technical Bulletins.
-//! 3. **G** — [Genesis Plus GX `core/cd_hw`](https://github.com/ekeeke/Genesis-Plus-GX/tree/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0/core/cd_hw) at `2499cd3e3d`; **B** — BlastEm at `1935a96634f8`; **A** — [ares `ares/md/mcd`](https://github.com/ares-emulator/ares/tree/1875ec6ec4942e162b1ac84ed482dc8d960ed69f/ares/md/mcd) at `1875ec6ec4`.
+//! 3. **G** — [Genesis Plus GX `core/cd_hw`](https://github.com/ekeeke/Genesis-Plus-GX/tree/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0/core/cd_hw) at `2499cd3e3d`; **B** — `BlastEm` at `1935a96634f8`; **A** — [ares `ares/md/mcd`](https://github.com/ares-emulator/ares/tree/1875ec6ec4942e162b1ac84ed482dc8d960ed69f/ares/md/mcd) at `1875ec6ec4`.
 //! 4. **K** — [mcd-verificator](https://github.com/krikzz/MEGA-PRO/tree/20c883bc043da2cfed0a5c3a1c93275140283504/mcd-verificator/src) at `20c883bc`; `single-source` author expectations, not fresh console runs.
 //! 5. **E** — [ECMA-130, second edition](https://ecma-international.org/publications-and-standards/standards/ecma-130/), recording format and error coding; `official` for sector formats.
-//! 6. CDC bus captures (Word RAM, PRG-RAM, PCM, sub read) in the MegaCD_MiSTer logic-analyser archive at `a3a3da81` (URL in the notes); `hw-measured` for those traces.
+//! 6. CDC bus captures (Word RAM, PRG-RAM, PCM, sub read) in the `MegaCD_MiSTer` logic-analyser archive at `a3a3da81` (URL in the notes); `hw-measured` for those traces.
 use super::gate::{Port, Unknown, merge};
 use crate::cdrom::edc;
 use top_bus::CycleReq;

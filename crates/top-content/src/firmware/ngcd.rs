@@ -15,7 +15,7 @@
 //!
 //! ## 8. Firmware inventory and region rows
 //!
-//! Firmware SHA-1 is over the file bytes. The paired MAME and NeoCD stock names
+//! Firmware SHA-1 is over the file bytes. The paired MAME and `NeoCD` stock names
 //! below were confirmed as exact 16-bit byte-order aliases by hashing both byte
 //! layouts. The canonical firmware identity should be derived from the
 //! normalized image and include the selected board and guest configuration
@@ -46,7 +46,7 @@
 //! `5992277debadeb64d1c1c64b0a92d9293eaf7e4a`) supplies the LSPC sprite
 //! vertical zoom lookup for every board and every system firmware. MAME lists
 //! it in both CD sets. Geolith's front/top configuration gets it from
-//! `neocdz.zip` even though the BIOS comes from `neocd.zip`. NeoCD synthesizes
+//! `neocdz.zip` even though the BIOS comes from `neocd.zip`. `NeoCD` synthesizes
 //! its table. Require the hashed image for the proposed profile with no
 //! inferred substitute. \[4], the evidence index below, \[1], \[8], \[9]
 //! (consensus for the CD LSPC lookup and M-NGCD policy for its input image).
@@ -75,7 +75,7 @@
 //! ```
 //!
 //! **Corpus verification.** Members were verified against the hashes above.
-//! Universe BIOS CD 3.2 and 3.3 were verified. Late-top and SMKDan 0.07 remain
+//! Universe BIOS CD 3.2 and 3.3 were verified. Late-top and `SMKDan` 0.07 remain
 //! unqualified. the evidence index below, [U-0714].
 //!
 //! # Known unknowns
@@ -132,34 +132,34 @@
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:184-253`.
 //!
 //! 10. G-reg,
-//!    [G-reg](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L983-L1286)
-//!    — `ref:
+//!     [G-reg](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L983-L1286)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:983-1286`.
 //!
 //! 11. G-reset,
-//!    [G-reset](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L482-L536)
-//!    — `ref:
+//!     [G-reset](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L482-L536)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:482-536`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:732-756`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1982-2072`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_z80.c:233-242`.
 //!
 //! 12. F-reg,
-//!    [F-reg](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L3351-L3580)
-//!    — `ref:
+//!     [F-reg](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L3351-L3580)
+//!     — `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:3351-3580`.
 //!
 //! 13. Universe,
-//!    [Universe](https://consolemods.org/wiki/Neo_Geo:UNIVERSE_BIOS_(UniBIOS))
+//!     [Universe](https://consolemods.org/wiki/Neo_Geo:UNIVERSE_BIOS_(UniBIOS))
 //!
 //! 14. Country straps, [Country
-//!    straps](https://www.neogeocdworld.info/medias/pdf/mod_krau.pdf#page=1)
+//!     straps](https://www.neogeocdworld.info/medias/pdf/mod_krau.pdf#page=1)
 //!
 //! 15. Boards,
-//!    [Boards](https://wiki.neogeodev.org/index.php?title=CD_hardware_versions&oldid=8764)
+//!     [Boards](https://wiki.neogeodev.org/index.php?title=CD_hardware_versions&oldid=8764)
 //!
 //! 16. Distribution, [Distribution](https://en.wikipedia.org/wiki/Neo_Geo_CD)
 //!

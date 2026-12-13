@@ -19,7 +19,7 @@
 //! The interrupt level determines priority and SR masking. The vector number is
 //! the byte supplied at acknowledge, with a handler pointer found at four times
 //! that number in the selected vector table. CD boards route video sources to
-//! the following levels/vectors. NeoCD reports probing SR in the handlers, and
+//! the following levels/vectors. `NeoCD` reports probing SR in the handlers, and
 //! MAME explicitly substitutes video vectors in CPU space. \[1], \[2], \[3],
 //! \[4] (consensus for levels and vectors of the four modeled sources).
 //!
@@ -32,12 +32,12 @@
 //! ```
 //!
 //! \[5], \[6], \[1], \[7], \[2], \[8], \[3] (consensus on $FF0002 masks with
-//! NeoCD and VBlank mask with NeoCD/FBNeo, single-source (Geolith) for masked
-//! VBlank replay, timer gate and acknowledge side effects). Preserve all bits
-//! of the VBlank mask register for stack save/restore. NeoCD additionally
-//! requires $FF0004 & $0300 == $0300 for the raster IRQ and drops masked VBlank
-//! edges. FBNeo and MAME generally favor communication over decoder when both
-//! are pending and model a third level-2 source at $17 → $5C. NeoCD also favors
+//! `NeoCD` and `VBlank` mask with NeoCD/FBNeo, single-source (Geolith) for masked
+//! `VBlank` replay, timer gate and acknowledge side effects). Preserve all bits
+//! of the `VBlank` mask register for stack save/restore. `NeoCD` additionally
+//! requires $FF0004 & $0300 == $0300 for the raster IRQ and drops masked `VBlank`
+//! edges. `FBNeo` and MAME generally favor communication over decoder when both
+//! are pending and model a third level-2 source at $17 → $5C. `NeoCD` also favors
 //! communication. Geolith favors decoder. MAME connects a third-source callback
 //! at the consumer, with no corresponding assertion found in its temporary CD
 //! device. Geolith logs writes acknowledging bit 3/$5C and bit 2/$60 without
@@ -52,7 +52,7 @@
 //! acknowledges also clear their presented levels in Geolith. This permits
 //! testing the difference between taking an interrupt and writing its board
 //! acknowledge. The CPU-space access is separate from an ordinary memory access
-//! to $FFFFFx. \[5], \[1], \[6], \[3], [U-0704] (single-source (Geolith) for
+//! to $`FFFFFx`. \[5], \[1], \[6], \[3], [U-0704] (single-source (Geolith) for
 //! pending and software status lifetimes).
 //!
 //! # Behaviour and quirks
@@ -120,21 +120,21 @@
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/timergroup.cpp:165-214`.
 //!
 //! 10. F-IRQ,
-//!    [F-IRQ](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L1825-L1899)
-//!    — `ref:
+//!     [F-IRQ](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L1825-L1899)
+//!     — `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:1825-1899`,
-//!    `ref:
+//!     `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:4718-4740`,
-//!    `ref:
+//!     `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:5195-5217`.
 //!
 //! 11. M-CD,
-//!    [M-CD](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/shared/megacdcd.cpp#L1224-L1256)
-//!    — `ref:
+//!     [M-CD](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/shared/megacdcd.cpp#L1224-L1256)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1117-1141`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1160-1173`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1224-1256`.
 //!
 //! [U-0704]: archived source

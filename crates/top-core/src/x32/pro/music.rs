@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega EverDrive PRO MD+ audio: overlay key, command queue and resident PCM.
+//! Mega `EverDrive` PRO MD+ audio: overlay key, command queue and resident PCM.
 //!
 //! # Used in
 //!
-//! Mega EverDrive PRO on 32X/32X CD compositions (see [`super`]); the
+//! Mega `EverDrive` PRO on 32X/32X CD compositions (see [`super`]); the
 //! standalone MD PRO transport in `top-cart` implements the same register
 //! contract. MD+ uses a CUE attached to the cartridge. The desktop passes
 //! it on the bootable slot path \[1] (`mega-cd-32x.cpp:62–79`); the fork
@@ -20,7 +20,7 @@
 //!
 //! A word write of `$CD54` to cart offset `$03F7FA` opens the overlay; any
 //! other word there closes it. Commands are queued and processed at most
-//! one per VBlank before emitting audio. Resident PCM is played at
+//! one per `VBlank` before emitting audio. Resident PCM is played at
 //! 44,100 Hz stereo.
 //!
 //! # Register / port map
@@ -47,7 +47,7 @@
 //!    can **also** update the underlying bank if writable, including the
 //!    direct port exception in `crate::x32cd::ram_cart` \[1]
 //!    (`mega-32x.cpp:74–91`, `everdrive-pro.cpp:1359–1360,1521–1536,1572–1579`).
-//! 2. **Command processing.** At each VBlank assertion, process at most one
+//! 2. **Command processing.** At each `VBlank` assertion, process at most one
 //!    command before emitting audio; promote the waiting command without an
 //!    idle gap. Busy tracks command execution independently of music
 //!    playback \[1] (`vdp/main.cpp:134–150`, `mega-32x.cpp:114–117`,
@@ -77,7 +77,7 @@
 //!    directives have no effect in this parser \[1][2]
 //!    (`mdp.hpp:41–94`, `README-CD32X.md:138–140`).
 //! 5. **Playback.** Read whole signed 16-bit little-endian stereo pairs at
-//!    44,100 Hz. The fork budgets pairs per VBlank at 59.923 Hz NTSC or
+//!    44,100 Hz. The fork budgets pairs per `VBlank` at 59.923 Hz NTSC or
 //!    49.701 Hz PAL, carrying the fraction; divide samples by 32,768. A
 //!    short final block is padded with silence even on repeat, with
 //!    position reset for the next block. The per-frame command latency,
@@ -92,7 +92,7 @@
 //!    emulated-time timer; those ports alone provide neither this player
 //!    nor the EDIO service (see [`super::edio`]).
 //! 7. **Tests.** Use an authored mixed CUE with a dummy track 1 and short
-//!    stereo tones. Submit play 2, stop and play 3 before VBlank; expect
+//!    stereo tones. Submit play 2, stop and play 3 before `VBlank`; expect
 //!    play 2 then silence, followed by continuation of 2 on resume. Verify
 //!    busy across close/reopen, repeat padding, data-track silence and
 //!    restore mid-command.
@@ -105,11 +105,11 @@
 //!
 //! # References
 //!
-//! 1. MicroNut99, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
+//! 1. `MicroNut99`, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
 //!    (F): `cartridge/board/mdp.hpp` (M), `cartridge/board/everdrive-pro.cpp`
 //!    (E), `cartridge/board/mega-32x.cpp` (X), `vdp/main.cpp`, and
 //!    `desktop-ui/emulator/mega-cd-32x.cpp` (D). Single-source (F).
-//! 2. MicroNut99, [`README-CD32X.md` at 9a7010074fad](https://github.com/MicroNut99/ares_android/blob/9a7010074fadf85f4297e5fb06b016402beb278e/README-CD32X.md)
+//! 2. `MicroNut99`, [`README-CD32X.md` at 9a7010074fad](https://github.com/MicroNut99/ares_android/blob/9a7010074fadf85f4297e5fb06b016402beb278e/README-CD32X.md)
 //!    (R), line numbers.
 //!
 //! [U-0821]: archived source

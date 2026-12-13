@@ -86,7 +86,7 @@
 //! # Known unknowns
 //!
 //! - U-0213 — gate subcode publication timing rides on the synthesized P/Q here (`crate::mcd::cdd`).
-//! - U-0571 — CHD RW vs RW_RAW subcode layouts (see `chd`).
+//! - U-0571 — CHD RW vs `RW_RAW` subcode layouts (see `chd`).
 //!
 //! # References
 //!

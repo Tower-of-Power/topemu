@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega EverDrive PRO on 32X and 32X CD (emulator-only profiles).
+//! Mega `EverDrive` PRO on 32X and 32X CD (emulator-only profiles).
 //!
 //! # Used in
 //!
-//! 32X and 32X CD compositions with an explicit Mega EverDrive PRO board,
+//! 32X and 32X CD compositions with an explicit Mega `EverDrive` PRO board,
 //! alongside the ordinary empty cartridge slot. These profiles are
 //! **emulator-only**: they model the pinned fork's behaviour (single-source
 //! F \[1] unless marked otherwise); a pass means “the code is right” against
@@ -12,7 +12,7 @@
 //! cartridge peripherals (MD+ music in [`music`], SD files in [`edio`])
 //! share a mount. Bus delivery, ADEN/RV gating and SH-2 RV reading are in
 //! `crate::x32cd::ram_cart`; the general composition is in
-//! `crate::x32cd`. This profile does not inherit the SsfWide8 SRAM exception
+//! `crate::x32cd`. This profile does not inherit the `SsfWide8` SRAM exception
 //! (`crates/top-core/src/x32/map.rs:175–194` in the cited revision).
 //!
 //! # Overview
@@ -56,7 +56,7 @@
 //!    the explicit profile (single-source Tower, cited revision).
 //! 2. **Write gating and C.** W=1 and an unlocked slot are both required
 //!    for ordinary data writes; each strobe updates its byte. C=1
-//!    immediately removes bootability; clearing C reasserts CART_IN only if
+//!    immediately removes bootability; clearing C reasserts `CART_IN` only if
 //!    the mounted image was bootable \[1][2]
 //!    (`everdrive-pro.cpp:1572–1581,1648–1651`, `cartridge.hpp:10–12`,
 //!    `bus/inline.hpp:3–29,73–94`, `README-CD32X.md:60–61`). The README
@@ -156,7 +156,7 @@
 //!    `crates/top-cart/src/identify.rs:425–433,529–540` in the cited
 //!    revision). Further limits there: the SSF header rule at that size
 //!    selects standard SSF; the 32X session had no MD+ pack argument; the
-//!    MegaSD importer rejected mixed BIN sets, data tracks and explicit
+//!    `MegaSD` importer rejected mixed BIN sets, data tracks and explicit
 //!    gaps, and the audio alone exceeded its 256 MiB resident cap
 //!    (`board.rs:371–400`, `settings.rs:1053–1094`, `disc/import.rs:319–326`,
 //!    `disc/mdplus.rs:253–286`, `disc/budget.rs:11–20`). No M92 or FPGA
@@ -174,10 +174,10 @@
 //!    the first pending command, reads zero data and permits write-through
 //!    (see [`music`]). Tower's FIFO had different empty/status bits and an
 //!    emulated-time timer; those ports alone provide neither the EDIO file
-//!    service nor the PRO music player. The MegaSD player
+//!    service nor the PRO music player. The `MegaSD` player
 //!    (`crates/top-cart/src/megasd.rs`) and pack importer
 //!    (`crates/top-content/src/disc/mdplus.rs`) supply track metadata,
-//!    resident PCM and clocked playback, but MegaSD has BATE,
+//!    resident PCM and clocked playback, but `MegaSD` has BATE,
 //!    firmware-specific fades and CUE loop directives with provisional
 //!    timing in HACK-0020; it requires a linear MD board without the PRO
 //!    transport or save device, and desktop pairing skips 32X. Keep the
@@ -203,11 +203,11 @@
 //!
 //! # References
 //!
-//! 1. MicroNut99, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
+//! 1. `MicroNut99`, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
 //!    (F). `everdrive-pro.cpp` (E), `mdp.hpp` (M), `edio.hpp` (I) and
 //!    `mega-32x.cpp` (X) are under `cartridge/board/`; paths start at
 //!    `ares/md/` unless prefixed `/`.
-//! 2. MicroNut99, [`README-CD32X.md` at 9a7010074fad](https://github.com/MicroNut99/ares_android/blob/9a7010074fadf85f4297e5fb06b016402beb278e/README-CD32X.md)
+//! 2. `MicroNut99`, [`README-CD32X.md` at 9a7010074fad](https://github.com/MicroNut99/ares_android/blob/9a7010074fadf85f4297e5fb06b016402beb278e/README-CD32X.md)
 //!    (R), line numbers.
 //! 3. Tower of Power, cited revision `e93a1ff85a6e910c04ff0369644759b294ee16ff`
 //!    (see `crate::x32cd::ram_cart` references for Tower paths).

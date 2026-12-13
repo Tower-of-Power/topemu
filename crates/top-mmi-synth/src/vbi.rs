@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `LaserDisc` VBI 24-bit biphase painter per `crates/top-content/src/mmi/mod.rs note 12.
+//! `LaserDisc` VBI 24-bit biphase painter per `crates/top-content/src/mmi/mod.rs` note 12.
 //!
 //! Only the full `910 × 525` raster carries VBI (`crates/top-content/src/mmi/mod.rs` notes 5-8 and 12).
 //! Rows are fixed at array indices `15/16` (Field A, 1-based lines 16/17) and
@@ -23,10 +23,10 @@ pub const VBI_REQUIRED_WIDTH: u32 = 910;
 /// Required picture height for VBI extraction (`crates/top-content/src/mmi/mod.rs` notes 5-8 and 12).
 pub const VBI_REQUIRED_HEIGHT: u32 = 525;
 
-/// Fixed first row of Field B on the full `910 × 525` raster (`crates/top-content/src/mmi/mod.rs notes 5-8).
+/// Fixed first row of Field B on the full `910 × 525` raster (`crates/top-content/src/mmi/mod.rs` notes 5-8).
 pub const FIELD_B_START_ROW: u32 = 263;
 
-/// Fixed zero-based VBI array rows on the `910 × 525` raster (`crates/top-content/src/mmi/mod.rs note 12).
+/// Fixed zero-based VBI array rows on the `910 × 525` raster (`crates/top-content/src/mmi/mod.rs` note 12).
 pub const SPEC_VBI_ROWS: VbiRows = VbiRows {
     field_b_start: FIELD_B_START_ROW,
     field_a_primary: 15,
@@ -35,7 +35,7 @@ pub const SPEC_VBI_ROWS: VbiRows = VbiRows {
     field_b_secondary: 279,
 };
 
-/// CAV picture-stop VBI code (`$82CFFF`), cited by `crates/top-content/src/mmi/mod.rs note 12
+/// CAV picture-stop VBI code (`$82CFFF`), cited by `crates/top-content/src/mmi/mod.rs` note 12
 /// and `crates/top-core/src/mld/transport.rs` §4.
 pub const VBI_CAV_STOP: u32 = 0x82_CFFF;
 
@@ -111,7 +111,7 @@ pub enum VbiRowPattern {
     #[default]
     Empty,
     /// Valid 24-bit biphase code. Bit 23 (`0x80_0000`) must be set so bit 0
-    /// provides the rising sync key expected by `crates/top-content/src/mmi/mod.rs note 12.
+    /// provides the rising sync key expected by `crates/top-content/src/mmi/mod.rs` note 12.
     Code(u32),
     /// Valid rising sync trigger followed by equal high-high halves on bit 1
     /// (invalidates the row so the reader falls back to the secondary row).
@@ -184,7 +184,7 @@ impl PictureVbi {
 }
 
 /// Paints a single VBI scanline into an RGB24 row slice of the full `910`-pixel
-/// raster width (`crates/top-content/src/mmi/mod.rs note 12).
+/// raster width (`crates/top-content/src/mmi/mod.rs` note 12).
 ///
 /// # Panics
 ///

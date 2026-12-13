@@ -151,13 +151,13 @@
 //! Tower adopted MD projection         505       5856 (17.87%)       5877 (17.94%)          -32737..+32737
 //! ```
 //!
-//! - **BlastEm 1.0.0** \[11\] clears the low five working bits of each
+//! - **`BlastEm` 1.0.0** \[11\] clears the low five working bits of each
 //!   carrier; multi-carrier sums limit to −8176…+8160 (intermediate limits
 //!   on three/four-carrier routes), a single carrier reaches −8192, DAC
 //!   gives −8192…+8128. The discrete model adds sign-dependent ±112
 //!   working-unit offset, scales each enabled side by 79/120 truncated,
 //!   sums six voices; a masked side retains a sign pedestal and 1/60
-//!   leakage; the clean variant uses zero offset and 2/3 gain. BlastEm's
+//!   leakage; the clean variant uses zero offset and 2/3 gain. `BlastEm`'s
 //!   PSG adds unipolar channels, max swing 2340 counts each (32767/14
 //!   truncated); source/master gains default 0 dB; default 3390 Hz
 //!   first-order low-pass passes DC with small direction-dependent
@@ -190,7 +190,7 @@
 //!
 //! #### Controlled check of the Aero Fighters 2 finding
 //!
-//! In BlastEm's official 1.0.0 Linux binary (NTSC md1va3, default 48 kHz
+//! In `BlastEm`'s official 1.0.0 Linux binary (NTSC md1va3, default 48 kHz
 //! stereo recorder), an authored test panned CH6 to both sides, wrote FF
 //! while disabled, enabled DAC, then held bytes 80, FF, 81, 7F, 00, 80 in
 //! turn (~0.43 s per level): initial/final settled values 435, plateaus
@@ -201,7 +201,7 @@
 //! carriers, MUL 1, TL 0, AR 31, no decay, block 2, FNUM 128, stereo pan)
 //! gave seconds 1–2 min/max −5091/+5807 vs −5091/+5810 before the integer
 //! low-pass. Both are software observations on the release binary.
-//! The enabled-FF excursion above midpoint is 5351 counts in BlastEm and
+//! The enabled-FF excursion above midpoint is 5351 counts in `BlastEm` and
 //! 1016 in reference 649 Tower (ratio **5.267**, matching slopes
 //! 32×79/120 = 21.0667 vs 32×3/24 = 4 PCM counts per nine-bit step; at
 //! midpoint Tower averages six positive pedestals to 96, FF adds
@@ -209,13 +209,13 @@
 //! Tower). For the demo's DAC music (mean per channel over frames
 //! [48000,96000) subtracted), AC standard deviations are 48.70 in the old
 //! Tower capture, **47.23** after complete-frame reconstruction, 244.78
-//! in BlastEm and 265.35 in ares (ratios 5.18 and 5.62 to the
+//! in `BlastEm` and 265.35 in ares (ratios 5.18 and 5.62 to the
 //! reconstruction; a residual is allowed for different resamplers/passband
 //! responses). Reference 649 also matched the first 218,061 DAC bytes
-//! between Tower and BlastEm. The gap is Tower's former absolute MD
+//! between Tower and `BlastEm`. The gap is Tower's former absolute MD
 //! projection (an explicit ×32 pin-average software choice, single 100%
 //! gain after averaging at VA3, DC-passing FM path, FM/PSG ratio fixing
-//! only relative midband balance): adopt the BlastEm slope above,
+//! only relative midband balance): adopt the `BlastEm` slope above,
 //! retaining the die-derived transfer including the disabled-DAC latch
 //! and sign pedestals. Tower's DAC register is in `top-opn2` registers,
 //! its pin transfer in `top-opn2` synthesis.
@@ -224,7 +224,7 @@
 //!
 //! Factory FM family per board is in the `top-opn2` crate header. Analogue
 //! paths (provenance: factory preset binds chip to board; schematic gives
-//! topology/nominal values; an MDFourier recording gives an empirical
+//! topology/nominal values; an `MDFourier` recording gives an empirical
 //! response for one unit/jack; keep levels visible and expose chip-only
 //! output until characterized) \[3\]\[10\]:
 //!
@@ -232,7 +232,7 @@
 //!   component-level fits and controlled stock sweeps (published level
 //!   and preamp clipping vary with signal/volume for VA2).
 //! - VA1 (Japan): stock headphone sweep A-MD1JJVA1; compare to US VA3
-//!   headphone via MDFourier §5.1. VA3: separate stereo headphone and
+//!   headphone via `MDFourier` §5.1. VA3: separate stereo headphone and
 //!   mono AV fits (A-MD1UTVA3, A-MD1UTVA3-AV; AV ~3 dB higher near 30 Hz,
 //!   <1 dB difference above 17 kHz after alignment).
 //! - VA4 (PAL-G) and VA6.5: PAL-G service drawing/parts list (5.6 nF C45/
@@ -310,7 +310,7 @@
 //!    (±32737 before expansion).
 //! 4. One filtered PSG source at 1000 milli-levels, FM muted at stem
 //!    controls: expect 3595 counts at 100%, 1797 at 50%. Repeat the
-//!    MDFourier 500 Hz/1 kHz pair analysis within 1% of the model's
+//!    `MDFourier` 500 Hz/1 kHz pair analysis within 1% of the model's
 //!    original ratios 1.166/1.182; exercise a non-100% preset and Custom
 //!    separately; drive MD + expansion above/below each rail and verify
 //!    cancellation before the final clamp; remeasure the

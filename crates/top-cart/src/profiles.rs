@@ -143,8 +143,8 @@
 //! 2. **Guest-side startup detection in `SSF-FS` (\[29\], `official`):** Krikzz's
 //!    `SSF-FS` README documents that a guest program using the SSF-FS interface
 //!    automatically detects at initialization whether it is running on a Mega
-//!    EverDrive PRO (selecting SD-backed bank caching and Extended-SSF bank-31
-//!    backup RAM), an older Mega EverDrive (selecting regular bank switching with
+//!    `EverDrive` PRO (selecting SD-backed bank caching and Extended-SSF bank-31
+//!    backup RAM), an older Mega `EverDrive` (selecting regular bank switching with
 //!    Extended-SSF bank-31 backup RAM), or an emulator (selecting regular SSF bank
 //!    switching and `$A130F1` bit-0 / `$200000` backup RAM). This is the **guest
 //!    program probing the cartridge**, not the loader probing the guest.
@@ -160,8 +160,8 @@
 //! - Eke-Eke, *Serial EEPROM emulation* v1 (\[27\], July 2007) and *Serial EEPROMs
 //!   in Sega Genesis / Mega Drive cartridges* v2 (\[28\], 2010-09-30) — static
 //!   per-game tables.
-//! - RetroShock physical PCB preservation XML & board index (\[25\]).
-//! - Krikzz Mega EverDrive PRO manual (\[16\]), Extended-SSF documentation (\[14\],
+//! - `RetroShock` physical PCB preservation XML & board index (\[25\]).
+//! - Krikzz Mega `EverDrive` PRO manual (\[16\]), Extended-SSF documentation (\[14\],
 //!   \[15\]), `SSF-FS` README (\[29\]), and official PRO/X firmware changelogs
 //!   (\[30\]) — selects the save/EEPROM configuration statically before game launch
 //!   via header, internal title database, and the manual "Rom Configuration"
@@ -212,13 +212,13 @@
 //!   product code `GM G-4060  -00`, header save declaration `RA E8 40
 //!   $200001–$200001` (verified from corpus image header), CRC32 `F8288DE1`,
 //!   SHA-1 `80FC2A6A6B8B943F781598094F3B5A5FE4F05EDE`.
-//! - **Cited evidence (\[30\], `single-source`):** Krikzz's official Mega EverDrive
+//! - **Cited evidence (\[30\], `single-source`):** Krikzz's official Mega `EverDrive`
 //!   PRO `MEGAOS-V4.20` (2024-02-27) changelog states: *"7) EEPROM save type
 //!   assigned for 'Turma da Monica na Terra dos Monstros'"*.
 //! - **Why no CSV row is needed:** No physical Tectoy cartridge PCB photograph or
-//!   IC teardown was found in RetroShock (\[25\]), Black Falcon Games (\[37\]), or the
+//!   IC teardown was found in `RetroShock` (\[25\]), Black Falcon Games (\[37\]), or the
 //!   other inspected sources; equivalence with Sega `171-6111A` / `Part::X24c01` /
-//!   `Wiring::Sega` (confirmed by RetroShock `wboymw` for *Wonder Boy in Monster
+//!   `Wiring::Sega` (confirmed by `RetroShock` `wboymw` for *Wonder Boy in Monster
 //!   World*, `G-4060-00`) is inferred from the shared Westone codebase, `G-4060-00`
 //!   serial, `RA E8 40 $200001–$200001` header, and `MEGAOS-V4.20`. Because the
 //!   §2.1 default for exact `RA E8 40 $200001–$200001` already selects
@@ -253,11 +253,11 @@
 //! as its own row sharing a `disagreement_group` id in
 //! board-profiles.csv:
 //!
-//! 1. ***NBA Jam: Tournament Edition* (`DG-NBAJAMTE`, `670125 REV 2`):** RetroShock
+//! 1. ***NBA Jam: Tournament Edition* (`DG-NBAJAMTE`, `670125 REV 2`):** `RetroShock`
 //!    physical PCB (`nbajamte`, \[25\], `hw-measured`) and GPGX (\[9\]) specify
 //!    **512 × 8 (`At24c04`, `role=exception`)**; Eke-Eke v1/v2 (\[27\], \[28\]) and
 //!    jgenesis (\[10\]) specify **256 × 8 (`X24c02`, `role=reference`)**.
-//! 2. ***College Slam* (`DG-COLLSLAM`, `670127 REV 1`):** RetroShock's physical
+//! 2. ***College Slam* (`DG-COLLSLAM`, `670127 REV 1`):** `RetroShock`'s physical
 //!    `670127 REV 1` inspection (`collslam`, \[25\], `hw-measured`) records
 //!    **`256 × 8` (`X24c02`)**, whereas GPGX (\[9\]) specifies **`24C65` (8 KiB
 //!    Mode 3)** and Eke-Eke v1/v2 (\[27\], \[28\]) specify **`24C64` (8 KiB Mode 3)**.
@@ -274,7 +274,7 @@
 //!    all rows carry `role=unresolved` (tracked in [U-0162]).
 //! 5. ***Micro Machines 2: Turbo Tournament* (`DG-MICROMC2`):** Eke-Eke v1/v2
 //!    (\[27\], \[28\]) and jgenesis (\[10\]) specify **`24C08` (1 KiB, blank init `$FF`,
-//!    J-Cart)**; GPGX (\[9\]) specifies **`24C16` (2 KiB, J-Cart)**; RetroShock
+//!    J-Cart)**; GPGX (\[9\]) specifies **`24C16` (2 KiB, J-Cart)**; `RetroShock`
 //!    (`micromc2`, \[25\]) lists PCB `SR16V4-1` with Mask ROM only (no J-Cart/EEPROM)
 //!    for the same ROM SHA-1. All three rows carry `role=unresolved` (tracked in
 //!    [U-0162]).
@@ -287,7 +287,7 @@
 //!    decodes `$200000` (already recorded in crates/top-cart/src/lib.rs D4 and
 //!    tracked in [U-0162]).
 //! 8. ***Sonic the Hedgehog 3* (`DG-SONIC3-EU`, `DG-SONIC3-US`, `DG-SONIC3-JP`,
-//!    `171-6658A`, Ramtron `FM1208S`):** RetroShock physical PCB (`sonic3`, \[25\])
+//!    `171-6658A`, Ramtron `FM1208S`):** `RetroShock` physical PCB (`sonic3`, \[25\])
 //!    and the Ramtron `FM1208S` datasheet (\[26\]) confirm **512 × 8-bit (4 Kbit,
 //!    `role=exception`)**, whereas `crates/top-cart/src/lib.rs` \[24\] reported **2 KiB × 8-bit
 //!    (`role=reference`)** (tracked in [U-0161]).
@@ -353,9 +353,9 @@
 //!
 //! 16. PRO usage, modes, restrictions and ROM suffixes | [Krikzz, Mega EverDrive PRO user manual](https://krikzz.com/pub/support/mega-everdrive/pro-series/mega-ed-pro-manual.pdf), pp. 2–3, 12–13; ref: mega-ed-pub@7064f45:edio/README.md:1–13 | `official`
 //!
-//! 17. Terraonion MegaSD interface evidence | [Terraonion MegaSD product and DEV manual](https://terraonion.com/en/product/megasd/index.html); ref: Genesis-Plus-GX@2499cd3:core/cart_hw/megasd.c:77–101, 150–343, 479–971; ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:537–575 | `official` for product scope, `single-source` for driver behavior
+//! 17. Terraonion `MegaSD` interface evidence | [Terraonion MegaSD product and DEV manual](https://terraonion.com/en/product/megasd/index.html); ref: Genesis-Plus-GX@2499cd3:core/cart_hw/megasd.c:77–101, 150–343, 479–971; ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:537–575 | `official` for product scope, `single-source` for driver behavior
 //!
-//! 18. Terraonion MegaSD DEV manual Rev. 2 | Terraonion, *MEGA SD DEV MANUAL REV.2* (`https://downloads.terraonion.com/public/MegaSD_DEV_Manual.pdf`, 9 pp.; Wayback snapshot `20230314184450`), MD+ commands `$10–$21`, `SEGA MEGASD` Mode 1, `SEGA SSF2` enhanced mapper | `official`
+//! 18. Terraonion `MegaSD` DEV manual Rev. 2 | Terraonion, *MEGA SD DEV MANUAL REV.2* (`https://downloads.terraonion.com/public/MegaSD_DEV_Manual.pdf`, 9 pp.; Wayback snapshot `20230314184450`), MD+ commands `$10–$21`, `SEGA MEGASD` Mode 1, `SEGA SSF2` enhanced mapper | `official`
 //!
 //! 19. Lock-on decode and patch overlay | [Plutiedev, Sonic & Knuckles Lock-on](https://plutiedev.com/lockon); [sanni cartridge reader, MD support](https://github.com/sanni/cartreader/blob/master/Cart_Reader/MD.ino), lock-on path; G2 | `single-source` for full physical forwarding; independent agreement on patch window
 //!
@@ -363,13 +363,13 @@
 //!
 //! 21. Pier Solar mapper and protection approximation | ref: PicoDrive@91a378c:pico/carthw/carthw.c:310–498 | `single-source`
 //!
-//! 22. SPI model and phase behavior | ref: PicoDrive@91a378c:pico/carthw/eeprom_spi.c:43–359 | `single-source`
+//! 22. SPI model and phase behavior | ref: `PicoDrive@91a378c:pico/carthw/eeprom_spi.c:43–359` | `single-source`
 //!
-//! 23. CFI NOR parts and layouts, T-5740 SPI EEPROM board | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/flash_cfi.c, flash_cfi.h, md_cart.c (CFI and T-5740 selection), eeprom_spi.h | `single-source`
+//! 23. CFI NOR parts and layouts, T-5740 SPI EEPROM board | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/flash_cfi.c, `flash_cfi.h`, `md_cart.c` (CFI and T-5740 selection), `eeprom_spi.h` | `single-source`
 //!
 //! 24. FM1208S Sonic 3 variant and FM1808 part behaviours | [Sonic 3 FeRAM adapter](https://test.hackaday.io/project/13425-sonic-3-feram-adapter/discussion-173644); [Radio 2005-11, Japanese Sonic 3 PCB tracing, fig. 9](https://tehnoarhiv.cc/ra/2005-11.pdf); [Ramtron FM1808 data sheet](https://www.tme.eu/Document/c5908833f432af44bdcf17ff6a3c32df/fm1808ds_r3_1.pdf), AC characteristics | `single-source` for mapped board details, `official` for FM1808
 //!
-//! 25. Sonic 3 `171-6658A` physical PCB inspection (`512 × 8` FRAM) | RetroShock, *Mega Drive / Genesis PCB Preservation Project* (`http://retroshock.bplaced.net/mdg_pcb.html` and `http://retroshock.bplaced.net/downloads/megadriv.xml`, 2015-04-04, `sonic3`) | `hw-measured`
+//! 25. Sonic 3 `171-6658A` physical PCB inspection (`512 × 8` FRAM) | `RetroShock`, *Mega Drive / Genesis PCB Preservation Project* (`http://retroshock.bplaced.net/mdg_pcb.html` and `http://retroshock.bplaced.net/downloads/megadriv.xml`, 2015-04-04, `sonic3`) | `hw-measured`
 //!
 //! 26. Ramtron `FM1208S` 4-Kbit (`512 × 8`) organization | Ramtron International, *FM1208S 4Kb Nonvolatile FRAM* datasheet (512 × 8-bit parallel FRAM) | `official`
 //!
@@ -379,13 +379,13 @@
 //!
 //! 29. Krikzz, *SSF-FS README* (`https://github.com/krikzz/mega-ed-pub/blob/afcca4b5eb2b46360125cf05fd492c09592704cb/ssf-fs/README.md`, added in `006cca4`, revised in `afcca4b`, 2026-12-04; documentation README only) | `official` for README statements
 //!
-//! 30. Krikzz, Official *Mega EverDrive PRO* (`https://krikzz.com/pub/support/mega-everdrive/pro-series/firmware/changelog.txt`, through `mega-pro-fw-v26.1202`, incl. `MEGAOS-V4.11`, `MEGAOS-V4.20`, and `megapro-fw-v24.1129`) & *X-series* (`https://krikzz.com/pub/support/mega-everdrive/x3x5x7/OS/changelist.txt`) firmware changelogs | `official` (`single-source` for specific title DB entries)
+//! 30. Krikzz, Official *Mega `EverDrive` PRO* (`https://krikzz.com/pub/support/mega-everdrive/pro-series/firmware/changelog.txt`, through `mega-pro-fw-v26.1202`, incl. `MEGAOS-V4.11`, `MEGAOS-V4.20`, and `megapro-fw-v24.1129`) & *X-series* (`https://krikzz.com/pub/support/mega-everdrive/x3x5x7/OS/changelist.txt`) firmware changelogs | `official` (`single-source` for specific title DB entries)
 //!
-//! 31. Terraonion, *MegaSD User Manual* (`MegaSD_user_manual.pdf`, archived 2022-04-30 from `downloads.terraonion.com`) | `official`
+//! 31. Terraonion, *`MegaSD` User Manual* (`MegaSD_user_manual.pdf`, archived 2022-04-30 from `downloads.terraonion.com`) | `official`
 //!
-//! 32. MD Nomad / Japanese MegaSD firmware overview (`mdnomad.com`, covering FW `1.05 R02` *Demons of Asteborg* & serial-gated support portal) | `single-source` (lower confidence, community summary)
+//! 32. MD Nomad / Japanese `MegaSD` firmware overview (`mdnomad.com`, covering FW `1.05 R02` *Demons of Asteborg* & serial-gated support portal) | `single-source` (lower confidence, community summary)
 //!
-//! 33. RetroGamingBanter MegaSD firmware `1.06 R12` notes | `single-source` (lower confidence, community summary)
+//! 33. `RetroGamingBanter` `MegaSD` firmware `1.06 R12` notes | `single-source` (lower confidence, community summary)
 //!
 //! 34. Jesús Alonso (`doragasu`), *SGDK Flash Save Manager README* (`https://github.com/Stephane-D/SGDK/blob/394ceb05e28f86d29725397a4c58cf7b99fe63a4/src/ext/flash-save/README.md`, commit `394ceb0`, 2026-01-29) | `official` (devkit/hardware author)
 //!

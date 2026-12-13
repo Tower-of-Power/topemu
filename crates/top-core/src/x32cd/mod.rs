@@ -317,7 +317,7 @@
 //!    `mdconsole.cpp:891–907,910–926,929–959`). Keep firmware identities,
 //!    machine region and board diagnostics separate from a disc's advertised
 //!    territory; carry over catalog auto ranks for Model 1/2,
-//!    explicit-only candidates and integrated models, and LaserActive
+//!    explicit-only candidates and integrated models, and `LaserActive`
 //!    refusal; a matching slot does not certify board or title; do not reject
 //!    an auxiliary Mode 1 data disc just because its boot area would not
 //!    boot on that machine; a Mode 1 BIOS can be mapped without being
@@ -347,7 +347,7 @@
 //!    images and filtered disc lists (Japanese default v1.00G has a
 //!    menu-specific rationale); all three are marked non-working \[4]
 //!    (`mdconsole.cpp:696–753,890–965,998–1001`). D `sega-32x.md:628–649`
-//!    \[5] reports a homebrew disc reaching SH output on ares and PicoDrive
+//!    \[5] reports a homebrew disc reaching SH output on ares and `PicoDrive`
 //!    and stopping at the CD player in MAME 0.288 — single-source software
 //!    evidence without a complete firmware-hash set for a matrix cell; no
 //!    cross-region or revision sweep was performed.

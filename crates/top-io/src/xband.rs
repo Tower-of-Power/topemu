@@ -4,7 +4,7 @@
 //! # Used in
 //!
 //! Mega Drive / Genesis controller port 2, with Catapult's Genesis
-//! client. The Dih Shin and QTronix Genesis firmware revisions in the
+//! client. The Dih Shin and `QTronix` Genesis firmware revisions in the
 //! archive for this protocol; no reviewed build was identified as a
 //! Brazilian Mega Net 2 keyboard or client (see the XBAND cartridge in
 //! `crates/top-cart/src/xband.rs`).
@@ -34,7 +34,7 @@
 //! ```
 //!
 //! The canonical raw nibble sequence is **C, 3, 6, 9** for the Dih Shin
-//! and QTronix Genesis firmware revisions. See behaviour note 1.
+//! and `QTronix` Genesis firmware revisions. See behaviour note 1.
 //!
 //! # Behaviour and quirks
 //!
@@ -47,10 +47,10 @@
 //!    Genesis keyboard firmwares agree on that sequence, and earlier Dih
 //!    Shin and Samsung development sources use the same ordering
 //!    (`official (vendor source)` for firmware behavior \[1]\[3]\[4]\[5]).
-//!    This agrees with the project's single-source BlastEm baseline \[6].
+//!    This agrees with the project's single-source `BlastEm` baseline \[6].
 //!    The host compares the four samples against an ID taken from its
 //!    loaded keymap, one nibble per byte. The archived OS also defines a
-//!    value of `$030C0609`, consistent with the older SpritesMind
+//!    value of `$030C0609`, consistent with the older `SpritesMind`
 //!    observation \[7]; that value does not establish which keymap a
 //!    specific retail ROM loads. Actual retail client compatibility
 //!    remains U-0594. The vendor protocol describes settling on the order
@@ -129,11 +129,11 @@
 //! 3. Dih Shin Genesis keyboard firmware `catakybd.SRC.CES.1.0` in
 //!    `MiscCatapult.zip`, and `Keyboard.zip` `GenesisDihShin/catakybd.SRC`
 //!    (`official (vendor source)`).
-//! 4. QTronix Genesis keyboard firmware `catakybd.SRC` in `Keyboard.zip`
+//! 4. `QTronix` Genesis keyboard firmware `catakybd.SRC` in `Keyboard.zip`
 //!    (`official (vendor source)`).
 //! 5. Samsung development keyboard firmware `catakybd.SRC.V1` in
 //!    `MiscCatapult.zip` (`official (vendor source)`).
-//! 6. BlastEm baseline at `b9db24172309d3d56456bc649d1e25cfbce1ff95`,
+//! 6. `BlastEm` baseline at `b9db24172309d3d56456bc649d1e25cfbce1ff95`,
 //!    `io.c` (single-source): [BlastEm `io.c#l1722`](https://www.retrodev.com/repos/blastem/file/b9db24172309d3d56456bc649d1e25cfbce1ff95/io.c#l1722).
 //! 7. [SpritesMind discussion](https://gendev.spritesmind.net/forum/viewtopic.php?start=15&t=2556)
 //!    (single-source); public compilation at

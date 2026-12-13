@@ -29,7 +29,7 @@
 //! Both owner projects package those files with IPL. This supports a
 //! high-confidence family probe plus a separate loader diagnostic, with
 //! board-specific minimum boot requirements still [U-0716]. \[1], \[2]
-//! (**single-source (NeoGeoDev)**), Desk `neo-geo-cd.md:26-43` and Hong Kong 97
+//! (**single-source (`NeoGeoDev`)**), Desk `neo-geo-cd.md:26-43` and Hong Kong 97
 //! `docs/verification.md:26-29` (**single-source (owner, emulator-measured)**),
 //! FMV player `Makefile:55-70` and Hong Kong 97 `tools/mkipl.py:31-44`,
 //! `tools/mkdisc.py:57-76`.

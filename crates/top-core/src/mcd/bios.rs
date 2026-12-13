@@ -117,10 +117,10 @@
 //! hardware profile (Model 1 in M1). Catalog status and the BIOS's model class
 //! are session metadata, under the adopted M1d identity decision in
 //! `crates/top-content/src/firmware.rs`. M1 extends the catalog in `top-content` from one SHA-1
-//! per region to every Mega-CD, Sega CD, Multi-Mega, CDX, WonderMega,
-//! X'Eye and LaserActive BIOS revision in the owner's No-Intro set. Each
+//! per region to every Mega-CD, Sega CD, Multi-Mega, CDX, `WonderMega`,
+//! X'Eye and `LaserActive` BIOS revision in the owner's No-Intro set. Each
 //! entry gives region, model class (Model 1, Model 2, CDX/Multi-Mega,
-//! WonderMega, WonderMega M2/X'Eye, LaserActive) and revision label.
+//! `WonderMega`, `WonderMega` M2/X'Eye, `LaserActive`) and revision label.
 //!
 //! - Region comes from the console board, as in Mode 1. A BIOS whose region
 //!   differs from the board is refused (`CdLoadError::BiosRegionMismatch`).

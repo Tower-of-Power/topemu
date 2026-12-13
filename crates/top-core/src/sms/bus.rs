@@ -12,7 +12,7 @@
 //!
 //! #### 1.2 Memory control ($3E, write)
 //!
-//! A zero enables each implemented function. Bits 7 through 2 denote expansion, cartridge, card, internal WRAM, BIOS and controller I/O respectively. Bits 1 and 0 have no reported effect in MacDonald's tests. The cold latch is unresolved in [U-0441]. \[1] §4, \[7] (single-source for revision-specific observations).
+//! A zero enables each implemented function. Bits 7 through 2 denote expansion, cartridge, card, internal WRAM, BIOS and controller I/O respectively. Bits 1 and 0 have no reported effect in `MacDonald`'s tests. The cold latch is unresolved in [U-0441]. \[1] §4, \[7] (single-source for revision-specific observations).
 //!
 //! | System | Effective bits and slot arbitration |
 //! |---|---|
@@ -35,10 +35,10 @@
 //! | Korean SMS | Exact $3E/$3F writes | Same gated pad mirrors as SMS2 | $FF. MAME associates this decode with Korean Bubble Bobble. `ref: mame@14a711c:src/mame/sega/sms.cpp:326-341` (single-source) |
 //! | Japanese SMS | Exact $3E/$3F writes | Gated pad reads at $C0/$DC and $C1/$DD only. Exact $F0/$F1 writes and $F2 reads/writes independent of pad gate. | Exact control and pad decode agree (consensus). MAME uses $FF. GPGX takes its unused-port path, which models the last fetch for SMS1-class hardware (single-source each). `ref: mame@14a711c:src/mame/sega/sms.cpp:344-363`, `ref: Genesis-Plus-GX@2499cd3:core/memz80.c:238-243,468-484,584-609` |
 //! | Mark III | No memory or pin control | Select peripheral register by low three bits in $C0–$FF (mask $C7, matches $C0–$C7). The fitted expansion has priority for each read/write offset it claims. Otherwise even/odd reads select pads and writes are ignored. FM assignments in §6.2. | $FF in MAME. `ref: mame@14a711c:src/mame/sega/sms.cpp:299-309`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:735-760` (single-source) |
-//! | Native GG demo | Exact $00–$06 (§5) and $3E write. Ignore all other low writes. | Exact $C0/$DC and $C1/$DD pad/EXT reads. | $FF. Demo selects MAME's exact control decode. MAME flags native $3E itself as uncertain and reports a G-LOC failure with control mirrors enabled. MacDonald instead maps even/odd writes throughout $07–$3F. \[1] §3, `ref: mame@14a711c:src/mame/sega/sms.cpp:366-395`, [U-0443] (single-source each) |
+//! | Native GG demo | Exact $00–$06 (§5) and $3E write. Ignore all other low writes. | Exact $C0/$DC and $C1/$DD pad/EXT reads. | $FF. Demo selects MAME's exact control decode. MAME flags native $3E itself as uncertain and reports a G-LOC failure with control mirrors enabled. `MacDonald` instead maps even/odd writes throughout $07–$3F. \[1] §3, `ref: mame@14a711c:src/mame/sega/sms.cpp:366-395`, [U-0443] (single-source each) |
 //! | GG SMS mode | Provisional exact $3E/$3F writes. No native Start, link or stereo access at $00–$06. | Same four exact pad addresses | $FF. MAME's exact writes differ from \[1] §3's even/odd writes across $00–$3F. [U-0443] (unknown) |
 //! | MD with PBC | Even/odd writes memory/I/O control | Same four exact pad reads, writes ignored | $FF. \[1] §3 lines 228–243 (single-source) |
-//! | Bare MD in /M3 mode | Same even/odd writes | Same four exact pad reads, writes ignored | MacDonald reports zero or unstable data at $00–$3F and other unclaimed addresses. \[1] §3 lines 211–226 (single-source) |
+//! | Bare MD in /M3 mode | Same even/odd writes | Same four exact pad reads, writes ignored | `MacDonald` reports zero or unstable data at $00–$3F and other unclaimed addresses. \[1] §3 lines 211–226 (single-source) |
 //!
 //! **PROFILES1 project choice (reference 480).** Export NTSC SMS1 starts its bus latch at $FF. Each Z80 opcode fetch or memory read replaces it with the byte read. Unclaimed port reads and reads of gated-off pads return that latch. I/O cycles and writes leave it alone. For `IN A,(n)`, the operand fetch makes the result n. The other PROFILES1 boards return $FF on unclaimed port reads. The byte driven during indirect and block input on SMS1 remains [U-0440] (unknown).
 //! ## Sega mapper bus contract (demo)
@@ -60,7 +60,7 @@
 //!
 //! Select on the low eight I/O address bits. For a bare SG or early II, $00–3F has no base device, writes to $40–7F reach the PSG, reads/writes at $80–BF select VDP data (even) or status/control (odd), and reads at $C0–FF select the pads by A0. $7F, $BE/$BF and $DC/$DD are convenient canonical addresses. Writes to the pad area have no base latch. The $DE mirror of $DC was exercised on an SG-1000 II. A keyboard expansion changes peripheral routing. \[3] lines 193–219, 225–241 (`single-source`), \[9] (`hw-measured` for the tested mirror, `single-source` for full decode). The narrower $DC–DF model in the driver misses schematic mirrors.
 //!
-//! SC strobes are independent. A7 low selects PSG on writes, A6 low selects VDP (A0 selects port), A5 low selects PPI (A1:A0 select A/B/C/control). Thus $00–1F selects all three, $20–3F sound+video, $40–5F sound+PPI, $60–7F sound, $80–9F video+PPI, $A0–BF video, $C0–DF PPI, $E0–FF none onboard. A write reaches each selected device. A simultaneous VDP/PPI read can have both side effects and electrical contention. PSG never drives the read bus. MacDonald observed refresh-related read residue with his test cartridge. A universal AND or constant value is [U-0521]. \[1] §2-9 (`official`), \[2] §4 (`hw-measured` for that board and cartridge).
+//! SC strobes are independent. A7 low selects PSG on writes, A6 low selects VDP (A0 selects port), A5 low selects PPI (A1:A0 select A/B/C/control). Thus $00–1F selects all three, $20–3F sound+video, $40–5F sound+PPI, $60–7F sound, $80–9F video+PPI, $A0–BF video, $C0–DF PPI, $E0–FF none onboard. A write reaches each selected device. A simultaneous VDP/PPI read can have both side effects and electrical contention. PSG never drives the read bus. `MacDonald` observed refresh-related read residue with his test cartridge. A universal AND or constant value is [U-0521]. \[1] §2-9 (`official`), \[2] §4 (`hw-measured` for that board and cartridge).
 //!
 //!
 //! [U-0521]: archived source

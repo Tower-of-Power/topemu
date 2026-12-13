@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //!
-//! Mega LD (LaserActive with the Sega PAC). Registers follow
+//! Mega LD (`LaserActive` with the Sega PAC). Registers follow
 //! [`super::bridge`]; display-mode eligibility is in [`super::video`] §1;
 //! the transport cursor is in [`super::transport`]. Keep the two signed
 //! areas (digital and analog) separate until both have closed the same
@@ -13,7 +13,7 @@
 //! # Overview
 //!
 //! Both sources are signed 16-bit stereo at 44,100 pairs/s. Digital is zero
-//! off an audio track or outside play. RawAudio (the MMI analog stream) may
+//! off an audio track or outside play. `RawAudio` (the MMI analog stream) may
 //! sound on data tracks. Apply display-mode eligibility first: I01 mode 0
 //! (game only) takes digital and bypasses gain; mode 1 takes digital when
 //! I0D.4 is clear, analog when set; modes 2/3 take both. See [`super::video`]

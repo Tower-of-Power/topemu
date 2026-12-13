@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MD+ P1 pack import — host import contract for MegaSD MD+ soundpacks.
+//! MD+ P1 pack import — host import contract for `MegaSD` MD+ soundpacks.
 //!
 //! # Used in
 //!
-//! Mega Drive / Genesis with the explicit MegaSD MD+ profile
+//! Mega Drive / Genesis with the explicit `MegaSD` MD+ profile
 //! (`crates/top-cart/src/megasd.rs`). This describes host import policy for
 //! the documented input subset, not additional hardware evidence.
 //! `import_cue` remains the MSU-MD/Mega CD entry point and its REM tags
@@ -49,17 +49,17 @@
 //!    a track-play command. Absence of a directive is `Inherit`; `REM
 //!    LOOP` forces offset zero. This method does not define sector-range
 //!    `$1B` interaction. Firmware selection and command timing belong to
-//!    the MegaSD device in `crates/top-cart/src/megasd.rs`.
+//!    the `MegaSD` device in `crates/top-cart/src/megasd.rs`.
 //! 2. **Fail-closed boundaries.** U-0532: repeated directives (even
 //!    identical), alternate case/internal spacing, quoted directives,
 //!    missing TRACK, malformed/out-of-range offsets, additional indices,
 //!    explicit gaps, flags and data tracks are refused. Ordinary C1
 //!    indentation, trailing whitespace and line endings are still
 //!    accepted. U-0533: per-track BIN and mixed BIN/WAV sets are refused
-//!    because their acceptance by MegaSD is unconfirmed. Multiple WAV
+//!    because their acceptance by `MegaSD` is unconfirmed. Multiple WAV
 //!    members are supported. The C1 initial virtual 150-sector gap is a
 //!    storage coordinate convention, excluded from every track's program
-//!    extent; this does not assert MegaSD pregap playback behavior.
+//!    extent; this does not assert `MegaSD` pregap playback behavior.
 //!    Explicit pregap/index interactions remain refused. See
 //!    `validate_rem` and `validate_sheet`.
 //! 3. **Accessors.** [`MdPlusPack::toc`] exposes the shared immutable
@@ -113,7 +113,7 @@
 //!    MD+. Full track validation, hashing and resident import occur only
 //!    after an actual pack/disc association is selected, never merely
 //!    because an unrelated CUE/BIN is nearby. This is host selection
-//!    policy, not hardware behavior; it does not change MegaSD's
+//!    policy, not hardware behavior; it does not change `MegaSD`'s
 //!    device-launcher naming convention. Implemented in
 //!    `companion_cue`/`audio_only_candidate` in
 //!    `crates/top-runtime/src/megasd.rs`.
@@ -125,12 +125,12 @@
 //!   refuses those shapes fail-closed (note 2).
 //! - [U-0533] — Per-track BIN acceptance and corpus coverage remain
 //!   unconfirmed; per-track/mixed BIN sets are refused.
-//! - [U-0531] — MegaSD identification, reset and error details:
+//! - [U-0531] — `MegaSD` identification, reset and error details:
 //!   `crates/top-cart/src/megasd.rs`.
 //!
 //! # References
 //!
-//! 1. Terraonion, *MEGA SD DEV MANUAL REV.2* and *MegaSD Instruction
+//! 1. Terraonion, *MEGA SD DEV MANUAL REV.2* and *`MegaSD` Instruction
 //!    Manual*, references 1–2 in `crates/top-cart/src/megasd.rs`
 //!    (`official` for the loop directives, uncompressed-audio contract
 //!    and launcher layout).

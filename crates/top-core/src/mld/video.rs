@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //!
-//! Mega LD (LaserActive with the Sega PAC). Registers follow
+//! Mega LD (`LaserActive` with the Sega PAC). Registers follow
 //! [`super::bridge`]; the transport cursor and stops are in
 //! [`super::transport`]; disc-sound levels are in [`super::audio`]. Geometry
 //! is in integer samples and lines, zero-based origins. Inclusive ranges

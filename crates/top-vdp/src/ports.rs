@@ -49,7 +49,7 @@
 //!
 //! The longwords are Plutiedev's command page (`https://plutiedev.com/vdp-commands`, fetched 2026-11-29) and they match this bit layout: read CRAM is `$00000020`, which is CD3 = 1 and CD1 CD0 = `00`, code `1000` (0x08), not `0010`. Genesis Plus GX decodes a data-port read with `code & 0x1F` and has cases for 0x00 (VRAM), 0x04 (VSRAM), 0x08 (CRAM) and 0x0C (the 8-bit VRAM read). Its writes use `code & 0x0F`, so bit 4 (CD4) is ignored for the destination. ares sets an internal "command ready" flag from CD4 OR CD0; that flag is not a destination select. What else CD4 does, beyond "a read with CD4 set is invalid, and a write ignores CD4", is `unknown` (Nemesis's FIFO ROM).
 //!
-//! **Invalid read.** A data-port read whose code is not one of the four read rows does not complete. Exodus's author reports hardware tests: the CPU waits on that read, and a reset does not recover it; only a power cycle does. BlastEm freezes the CPU into the debugger on the same codes. Genesis Plus GX's comment says the same ("normally locks VDP, hard reset required") but the code only logs and returns. ares logs and completes the read. Implement the lock-up. Confidence: `hw-measured` as reported by the Exodus author, not re-run for this spec; `consensus` of Exodus, BlastEm and the Genesis Plus GX comment. ares is the outlier, not the rule.
+//! **Invalid read.** A data-port read whose code is not one of the four read rows does not complete. Exodus's author reports hardware tests: the CPU waits on that read, and a reset does not recover it; only a power cycle does. `BlastEm` freezes the CPU into the debugger on the same codes. Genesis Plus GX's comment says the same ("normally locks VDP, hard reset required") but the code only logs and returns. ares logs and completes the read. Implement the lock-up. Confidence: `hw-measured` as reported by the Exodus author, not re-run for this spec; `consensus` of Exodus, `BlastEm` and the Genesis Plus GX comment. ares is the outlier, not the rule.
 //!
 //! **Invalid write.** No RAM is updated. Genesis Plus GX still charges a FIFO entry two slots when CD2 and CD1 are both 0, and one slot otherwise, even though the entry stores nothing. That slot cost is `single-source`. Do not treat an invalid write as a free no-op, and do not treat it as a VRAM write.
 //!
@@ -64,7 +64,7 @@
 //! | Data-port write | cleared |
 //! | Status read (control-port read) | cleared |
 //!
-//! Status read clears the latch in ares, BlastEm, Genesis Plus GX and Exodus. `consensus`. BlastEm's control-port read clears the two-word command latch together with the sprite overflow and collision flags.
+//! Status read clears the latch in ares, `BlastEm`, Genesis Plus GX and Exodus. `consensus`. `BlastEm`'s control-port read clears the two-word command latch together with the sprite overflow and collision flags.
 //!
 //! The address does not increment on a control write. It increments when a data-port read or write is accepted, and when a DMA beat completes.
 //!
@@ -72,7 +72,7 @@
 //!
 //! Kabuto measured a collision: if the 68000 writes the control port in the window after a VRAM data read but before the VDP has finished the *next* prefetch and the increment, a register-shaped write is combined (AND) with the address, either before or after the increment, and that mangled value is what gets written as the register number and data. The register write still happens, because the top two bits already selected it. `hw-measured`. The exact cycle window is a new unknown; the FIFO test ROM is the oracle.
 //!
-//! CRAM and VSRAM are word devices. Their address is the byte address shifted right by 1, and only the low bits are decoded (CRAM: 6 bits, 64 entries; VSRAM: enough bits for the populated words, nominally 40). A CRAM or VSRAM read returns the stored word in the low bits and fills the unused high bits from bus residue (BlastEm keeps the previous FIFO word's unused bits). `single-source` for the residue source; the fact that unused bits are not driven by the RAM is `consensus`.
+//! CRAM and VSRAM are word devices. Their address is the byte address shifted right by 1, and only the low bits are decoded (CRAM: 6 bits, 64 entries; VSRAM: enough bits for the populated words, nominally 40). A CRAM or VSRAM read returns the stored word in the low bits and fills the unused high bits from bus residue (`BlastEm` keeps the previous FIFO word's unused bits). `single-source` for the residue source; the fact that unused bits are not driven by the RAM is `consensus`.
 //!
 //! ### FIFO
 //!
@@ -94,9 +94,9 @@
 //!
 //! So one VRAM word costs two slots. CRAM, VSRAM, and VRAM while the 128 KiB map is selected, cost one slot per word: the whole word is written in that slot. Kabuto measured the resulting throughput; see DMA.
 //!
-//! The entry is not eligible on the slot in which it was pushed. BlastEm waits 3 slots (`FIFO_LATENCY` 3). ares loads a latency of 2 and can pop on the second later slot. Both are tuned to Nemesis's FIFO test ROM. **Divergence.** The test ROM is the authority; until it is run, implement the BlastEm delay of 3 slots and tag the test `single-source`.
+//! The entry is not eligible on the slot in which it was pushed. `BlastEm` waits 3 slots (`FIFO_LATENCY` 3). ares loads a latency of 2 and can pop on the second later slot. Both are tuned to Nemesis's FIFO test ROM. **Divergence.** The test ROM is the authority; until it is run, implement the `BlastEm` delay of 3 slots and tag the test `single-source`.
 //!
-//! Refresh slots do not pop the FIFO. A refresh slot also blocks a 68k→VDP DMA *source* read on the immediately following slot. ares does this on every line: the refresh tick sets a flag that is still set when the next tick decides whether to fetch. BlastEm's inactive-line path passes the real slot into that test, so the slot after a refresh is skipped there too. BlastEm's active-line path passes a sentinel of −1, and the test treats −1 as "not after a refresh", so the active line does not apply the block. Kabuto measured the fast path skipping two internal cycles, five times a line, at each refresh. The block stands (`consensus` of ares, BlastEm's inactive path, and Kabuto). The −1 sentinel is a BlastEm active-path quirk, not a second rule. The source read itself is not limited to `~` slots; see DMA.
+//! Refresh slots do not pop the FIFO. A refresh slot also blocks a 68k→VDP DMA *source* read on the immediately following slot. ares does this on every line: the refresh tick sets a flag that is still set when the next tick decides whether to fetch. `BlastEm`'s inactive-line path passes the real slot into that test, so the slot after a refresh is skipped there too. `BlastEm`'s active-line path passes a sentinel of −1, and the test treats −1 as "not after a refresh", so the active line does not apply the block. Kabuto measured the fast path skipping two internal cycles, five times a line, at each refresh. The block stands (`consensus` of ares, `BlastEm`'s inactive path, and Kabuto). The −1 sentinel is a `BlastEm` active-path quirk, not a second rule. The source read itself is not limited to `~` slots; see DMA.
 //!
 //! Empty and full, as seen in the status register, track this queue. Empty means no entry is waiting. Full means a push would stall. The flags update when the push or the pop happens, not at the end of the line.
 //!
@@ -116,7 +116,7 @@
 //!
 //! Armed by CD5 on the second command word, when DMA is enabled and the type is 00 or 01. The VDP requests the 68000 bus immediately (bus request), and the 68000 grants it at the end of its current bus cycle. The 68000 is held off the bus until the length count reaches 0. It is not held for the FIFO to finish draining: the last words can still be in the FIFO after the bus is released. Kabuto (the transfer "ends" while the FIFO still has data, which is why his slow-transfer formula has a negative constant term). `hw-measured`.
 //!
-//! While the bus is held, the VDP reads one source word into a holding latch on each slot that is not a refresh and not the slot after a refresh, provided the FIFO has room for it (after the startup delay below). That read is a 68000-bus read. It is not a VRAM slot, and it is not limited to the `~` cells. The FIFO pop that writes the destination is a separate step and stays on external slots, subject to the pop latency above. ares fetches on the non-refresh tick and pushes the latched word into the FIFO when the FIFO is not full. Phase matters for a direct-colour DMA: the source word is prefetched, and the CRAM write happens when the FIFO pops, 2 or 3 slots later depending on the latency divergence. Averages already match either way. The slot-after-refresh block is the rule in the FIFO section; BlastEm's active-line sentinel that skips the block is the quirk noted there, not a reason to drop the block.
+//! While the bus is held, the VDP reads one source word into a holding latch on each slot that is not a refresh and not the slot after a refresh, provided the FIFO has room for it (after the startup delay below). That read is a 68000-bus read. It is not a VRAM slot, and it is not limited to the `~` cells. The FIFO pop that writes the destination is a separate step and stays on external slots, subject to the pop latency above. ares fetches on the non-refresh tick and pushes the latched word into the FIFO when the FIFO is not full. Phase matters for a direct-colour DMA: the source word is prefetched, and the CRAM write happens when the FIFO pops, 2 or 3 slots later depending on the latency divergence. Averages already match either way. The slot-after-refresh block is the rule in the FIFO section; `BlastEm`'s active-line sentinel that skips the block is the quirk noted there, not a reason to drop the block.
 //!
 //! Source byte address = (SA23–SA1 as defined above) × 2. Only SA16–SA1 increment; they wrap inside 16 bits. SA23–SA17 stay put. The read is a normal 68000-space word read (ROM, RAM, or anything else decoded there). Kabuto measured the same rate for ROM and for RAM on the boards he tried; he was not sure he had tried the fast clock-select modes.
 //!
@@ -129,7 +129,7 @@
 //! | CRAM | 1 | One palette entry per beat. A beat during active display is a CRAM dot. |
 //! | VSRAM | 1 | One scroll word per beat. Addresses past the populated VSRAM do not wrap into VRAM. |
 //!
-//! Startup: the bus is taken at once, but the first source read waits a few slots. BlastEm waits 3 slot-times and comments that a logic-analyser capture of a direct-colour demo looked like 4, while 4 failed Nemesis's FIFO wait-state test. ares loads a preload of 7 on the second command word, commented as tuned to the same demos. **Divergence.** The FIFO test ROM plus a direct-colour DMA capture decide. Until then, 3 slots is the value that has been checked against the wait-state test (`single-source`).
+//! Startup: the bus is taken at once, but the first source read waits a few slots. `BlastEm` waits 3 slot-times and comments that a logic-analyser capture of a direct-colour demo looked like 4, while 4 failed Nemesis's FIFO wait-state test. ares loads a preload of 7 on the second command word, commented as tuned to the same demos. **Divergence.** The FIFO test ROM plus a direct-colour DMA capture decide. Until then, 3 slots is the value that has been checked against the wait-state test (`single-source`).
 //!
 //! Kabuto's measured cost, on top of the 68000 instructions around the transfer, in 68000 clocks (`hw-measured`):
 //!
@@ -144,7 +144,7 @@
 //!
 //! #### Fill
 //!
-//! The Mode 5 contract for 64 KiB VRAM, CRAM and VSRAM fills follows BlastEm
+//! The Mode 5 contract for 64 KiB VRAM, CRAM and VSRAM fills follows `BlastEm`
 //! under the 2026-12-09
 //! CLEAN-ROOM rule (`docs/process/CLEAN-ROOM.md`). Each rule is
 //! `single-source (BlastEm)` at
@@ -198,7 +198,7 @@
 //! **Control writes during a running fill.** The 68000 can write the control
 //! port while the fill runs. The first command half sets the low address and
 //! code bits and restores the latched high address bits. The second half replaces
-//! the high address bits and completes the live code. In BlastEm, a register
+//! the high address bits and completes the live code. In `BlastEm`, a register
 //! write with the command latch clear also updates the low address and code
 //! bits before applying the register value. Register `$0F` supplies the
 //! increment on each subsequent beat. A generated beat takes its address
@@ -216,7 +216,7 @@
 //! write clears the running flag before checking for FIFO room. With CD5 clear,
 //! the running flag stays set and the queued entries take priority over fill
 //! beats until the FIFO is empty. In both cases the CPU can enqueue as soon as
-//! there is room. For a full FIFO, BlastEm advances the VDP in 16-master-clock
+//! there is room. For a full FIFO, `BlastEm` advances the VDP in 16-master-clock
 //! (H40) or 20-master-clock (H32) steps until a slot frees up. The CPU port handler
 //! accounts for that wait to the next 68000 clock boundary. The CPU need only wait
 //! for enqueue, and the memory write follows at ordinary FIFO latency. The push
@@ -258,7 +258,7 @@
 //!
 //! **ares comparison.** Upstream ares latches the data from the next FIFO
 //! position when a CRAM/VSRAM entry retires, and uses that latch for generated
-//! beats. It uses the live command target for those beats. BlastEm samples the
+//! beats. It uses the live command target for those beats. `BlastEm` samples the
 //! next-push slot on each generated CRAM/VSRAM beat and uses the last push's
 //! target. The two FIFO positions can coincide when the retiring entry is the
 //! only one queued. In ares, clearing M1 also leaves a pending fill intact, and
@@ -279,7 +279,7 @@
 //!
 //! **Which command starts it.** Register `$17` = `11` (bits 7–6) selects copy. The copy starts on the second control word when that word has CD5 = 1 (with register `$01` bit 4 set, as for every DMA) **and CD4 = 1**. CD3–CD0 are not used: the destination is always VRAM. Sega documents exactly one form: first word CD1 CD0 = `00` plus destination A13–A0, second word `1 1 0 0 0 0 A15 A14` in bits 7–0. That is code `110000`, longword `$000000C0` for destination 0. Sega Technical Overview 1.00, "VRAM COPY" register page (p. 45): second `$C00004` word `1 1 0 0 0 0 DA15 DA14`. The Mega Drive/32X Address Checker Spec in the Genesis Technical Bulletins lists the same lower word for copy (`CD5 CD4 CD3 CD2` = `1 1 0 0`, hex `C`). The Genesis Software Manual's copy page has the same layout, but its OCR has lost the bits. Confidence: `official` for code `110000`.
 //!
-//! Do not gate the copy on the VRAM-write code. A copy issued with the documented longword has CD1 CD0 = `00` (the read prefix), and a VRAM-write code (`100001`) has CD4 = 0. Code `110001` (CD4 set, write bits set) also copies. Evidence: Nuked-MD sim, three copies of four bytes. Code `110000` made four VRAM writes. Code `100001` made none. Code `110001` made four. Exodus (`exodus-linux@07fe89d:Devices/315-5313/S315-5313_General.cpp:2673–2682`) states that hardware tests showed CD0–CD3 ignored and the target always VRAM. Genesis Plus GX (`vdp_ctrl.c:3166–3171`) copies only when CD4 is set and ignores CD0–CD3. Confidence: `hw-measured` (Exodus's report, and die analysis) for "CD4 must be set; CD3–CD0 ignored". BlastEm (TODO at `vdp.c:1337`), ares (`DMA::copy`) and jgenesis (`progress_vram_copy_dma`) copy whatever the code is; they are the outliers.
+//! Do not gate the copy on the VRAM-write code. A copy issued with the documented longword has CD1 CD0 = `00` (the read prefix), and a VRAM-write code (`100001`) has CD4 = 0. Code `110001` (CD4 set, write bits set) also copies. Evidence: Nuked-MD sim, three copies of four bytes. Code `110000` made four VRAM writes. Code `100001` made none. Code `110001` made four. Exodus (`exodus-linux@07fe89d:Devices/315-5313/S315-5313_General.cpp:2673–2682`) states that hardware tests showed CD0–CD3 ignored and the target always VRAM. Genesis Plus GX (`vdp_ctrl.c:3166–3171`) copies only when CD4 is set and ignores CD0–CD3. Confidence: `hw-measured` (Exodus's report, and die analysis) for "CD4 must be set; CD3–CD0 ignored". `BlastEm` (TODO at `vdp.c:1337`), ares (`DMA::copy`) and jgenesis (`progress_vram_copy_dma`) copy whatever the code is; they are the outliers.
 //!
 //! **CD4 = 0 with type copy.** Exodus and the Genesis Plus GX comment say the VDP locks up hard and needs a power cycle. In the die model the copy wrote nothing, and the next copy and the next data-port write worked normally. **Divergence**, U-0300. Implement "no VRAM write". Record the event as a hardware-lint observation (as for the `$17` hazard in prior discussion F3). Do not model a lock-up until a console settles it.
 //!
@@ -296,12 +296,12 @@
 //!
 //! ### 128 KiB mode
 //!
-//! Register `$01` bit 7 selects a different DRAM address scramble, intended for two 64 KiB chips. A retail Mega Drive has one 64 KiB chip, except the Teradrive, which has 128 KiB (SEGAChips revision table). With one chip:
+//! Register `$01` bit 7 selects a different DRAM address scramble, intended for two 64 KiB chips. A retail Mega Drive has one 64 KiB chip, except the Teradrive, which has 128 KiB (`SEGAChips` revision table). With one chip:
 //!
 //! - A word write stores only the low byte. The high byte goes to the missing chip.
 //! - A word read returns the low byte in both lanes.
 //! - Address bit 0 of a CPU/DMA word write is ignored. That is the address-pin behaviour. It is not the same question as a byte write at an odd address in 64 KiB mode, which is the sprite-cache TODO in phase 1.
-//! - Address bit 16 is decoded for nametables, scroll, sprites and the DMA destination. For the horizontal scroll table, ares takes that bit from `$0D` bit 6. BlastEm and Genesis Plus GX mask `$0D` to six bits, so in those cores scroll A16 stays 0. `single-source` for bit 6 as the source of scroll A16. The other base registers already name their own high bit as A16 in the register map.
+//! - Address bit 16 is decoded for nametables, scroll, sprites and the DMA destination. For the horizontal scroll table, ares takes that bit from `$0D` bit 6. `BlastEm` and Genesis Plus GX mask `$0D` to six bits, so in those cores scroll A16 stays 0. `single-source` for bit 6 as the source of scroll A16. The other base registers already name their own high bit as A16 in the register map.
 //! - Throughput of VRAM writes matches CRAM (one slot per word).
 //!
 //! Kabuto's remap, from a 128 KiB-mode write address `a` to the 64 KiB byte that actually changes on a Model 1:
@@ -334,7 +334,7 @@
 //! | bits | effect on the boards he measured |
 //! |---|---|
 //! | 0 | None he could use. |
-//! | 1 | No immediate picture effect. Overdrive 1 fails to boot; a Mega EverDrive enters a CRAM DMA loop at startup. |
+//! | 1 | No immediate picture effect. Overdrive 1 fails to boot; a Mega `EverDrive` enters a CRAM DMA loop at startup. |
 //! | 2 | None he could use. |
 //! | 3 | DMA crashes. A debug build hung after about four word writes to VSRAM. Separately reported, by a wiki note he cites, as vertical streaks that look like a stuck 68k→CRAM DMA. |
 //! | 4 | None he could use. |

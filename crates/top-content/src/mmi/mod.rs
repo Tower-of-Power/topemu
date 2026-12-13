@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //!
-//! Mega LD (LaserActive with the Sega PAC) media sets. The transport that
+//! Mega LD (`LaserActive` with the Sega PAC) media sets. The transport that
 //! plays an admitted side is `top-core`'s `mld` transport; the QON/QOI2
 //! writer used for synthetic fixtures is the dev-only `top-mmi-synth` crate.
 //! **Profile** below marks admission, diagnostic and identity decisions for
@@ -14,7 +14,7 @@
 //! # Overview
 //!
 //! An `.mmi` is a ZIP archive (ZIP64 for large sizes/offsets) whose root
-//! member `MediaInfo.json` describes the set. RawVideo **must be stored**,
+//! member `MediaInfo.json` describes the set. `RawVideo` **must be stored**,
 //! permitting random access inside QON; no separate manifest or index file
 //! is needed. ZIP member lookup in the pin ignores case; it can extract
 //! stored or deflated members \[1] (`zip.hpp:11–81,86–170,178–205`,
@@ -162,7 +162,7 @@
 //!    consult external siblings. A full-length BIN over 256 MiB is
 //!    admissible. Neither ZIP offsets nor the virtual 7,500-sector lead-in
 //!    (`cdrom.hpp:114–116,167,227`) belongs in an ABA-based analog address.
-//! 10. **RawAudio alignment.** Headerless signed 16-bit little-endian L then
+//! 10. **`RawAudio` alignment.** Headerless signed 16-bit little-endian L then
 //!     R, 44,100 pairs/s. Let B be the number of **video** lead-in pictures.
 //!     The first active analog pair is at index
 //!     `skip = floor(B × 44100 × 1001 / 30000)`. At address (ABA `a`, pair
@@ -228,7 +228,7 @@
 //!     Manifest/side — missing/malformed root JSON, duplicate keys, wrong
 //!     system, absent or ambiguous sides, invalid types, negative or
 //!     overflowing counts; Unsupported stream — unknown stream type
-//!     (report spelling), ambiguous roles, compressed RawVideo, unsupported
+//!     (report spelling), ambiguous roles, compressed `RawVideo`, unsupported
 //!     format/channels, interframe dependency; Video index — bad magic or
 //!     dimensions, region-sum mismatch, truncated index, invalid flags,
 //!     overflowing or out-of-member length/offset, overlapping records;
@@ -257,13 +257,13 @@
 //!     declared in the manifest still fails validation. Fold ASCII letters
 //!     only when looking up ZIP member names and checking collisions.
 //!     Before staging payloads, cap a side's sum of uncompressed CUE BINARY
-//!     lengths at `(450000 − 150 − 1) × 2352` bytes and cap RawAudio at
+//!     lengths at `(450000 − 150 − 1) × 2352` bytes and cap `RawAudio` at
 //!     `4 × (skip + 450000 × 588)` bytes, where `skip` is the lead-in pair
 //!     count of note 10; the limits apply to declared lengths for stored
 //!     and deflated members. The pin indexes the three regions independently
 //!     of the digital TOC and clamps picture lookup in lead-out
 //!     (single-source (ares) \[1] `megald.cpp:95–117,2584–2596,2801–2813`).
-//!     **Profile:** require RawAudio coverage as above;
+//!     **Profile:** require `RawAudio` coverage as above;
 //!     `framesInActiveRegion` need only be positive and satisfy the region
 //!     sum — it need not span the digital duration or align with the last
 //!     sector (a 3 + 30 + 2 picture side may accompany a 30-minute digital
@@ -275,7 +275,7 @@
 //!     digests: (1) canonical digital TOC, sectors and effective subcode
 //!     (`disc-canon-v1`, `crates/top-content/src/disc/mod.rs`) plus the media
 //!     digest over each raw sector followed by packed subcode; (2) complete
-//!     uncompressed RawAudio member including skipped material, plus
+//!     uncompressed `RawAudio` member including skipped material, plus
 //!     normalized `mld-analog-v1` identity and the digest over each
 //!     normalized group followed by its zero subcode, including tail
 //!     silence; (3) complete stored QON member including header, index and
@@ -325,7 +325,7 @@
 //! 2. QON/QOI2 authors in the pin, `thirdparty/qon/qon.h` (Q) and
 //!    `thirdparty/qon/qoi2.h` (P) at
 //!    [99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98).
-//! 3. MukiEX, [MiSTer MegaCD converter `main.c:61–85`](https://github.com/MukiEX/MegaCD_MiSTer/blob/1d812165429f7914c734f17ce4e3c947e668225a/tools/mmidsc/src/main.c#L61-L85)
+//! 3. `MukiEX`, [MiSTer MegaCD converter `main.c:61–85`](https://github.com/MukiEX/MegaCD_MiSTer/blob/1d812165429f7914c734f17ce4e3c947e668225a/tools/mmidsc/src/main.c#L61-L85)
 //!    (single-source per reader).
 //! 4. Tower of Power, [ADR-0017][adr17] (identity and replay contract).
 //!

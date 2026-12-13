@@ -116,7 +116,7 @@
 //! 1. **H** — Sega *Mega-CD Hardware Manual* v1.0, printed pages (gate-array evidence key, `crates/top-core/src/mcd/gate.rs` References).
 //! 2. **K** — mcd-verificator, `hw-measured` for the cases it asserts (gate-array References).
 //! 3. Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/scd.c`, `libretro/libretro.c` (`single-source` where noted).
-//! 4. BlastEm at `1935a96634f89ff43ee43bcdbeb1d7257c70afdb`, `segacd.c`.
+//! 4. `BlastEm` at `1935a96634f89ff43ee43bcdbeb1d7257c70afdb`, `segacd.c`.
 //! 5. ares at `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`, `ares/md/mcd/`.
 //! 6. Gate-array and disc-boot contracts now in `crates/top-core/src/mcd/gate.rs` and `crates/top-core/src/mcd/mod.rs` (their citations and confidence apply).
 use super::{CdIsland, CdRegion, Island, MdCd, System, gate::Unknown};

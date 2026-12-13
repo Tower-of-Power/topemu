@@ -12,13 +12,13 @@
 //! Toshiba T9N13BF / TC6158AF, FJ3002 or FQ8007 \[11]. Revision deltas are
 //! mostly unsettled (U-0003, U-0004).
 //!
-//! Chipset per board, from the SEGAChips revision table. Photos exist for some rows (`hw-measured` identity); the behavioural notes are `single-source` unless a second source is named.
+//! Chipset per board, from the `SEGAChips` revision table. Photos exist for some rows (`hw-measured` identity); the behavioural notes are `single-source` unless a second source is named.
 //!
 //! | boards | VDP silicon | note |
 //! |---|---|---|
 //! | MD1 VA0–VA3 | YM7101 | Discrete. EDCLK is a separate circuit (VA0 discrete, VA1 315-5339, VA2 315-5345, VA3 inside the arbiter). |
 //! | MD1 VA4–VA6.8 | YM7101 or FC1001 | FC1001 is the YM7101 on a thinner process. VA5 arbiter is 315-5402 (TMSS disputed, `U-0011`). VA6+ arbiter is 315-5433. |
-//! | MD1 VA7, MD2 VA0–VA1.8, VA3, CDX, Wondermega, Nomad (FF1004), Mega Jet, LaserActive, Mega PC | FC1004 or FF1004 | VDP, arbiter, I/O, FM and TMSS in one ASIC. FM is the YM3438 cell. |
+//! | MD1 VA7, MD2 VA0–VA1.8, VA3, CDX, Wondermega, Nomad (FF1004), Mega Jet, `LaserActive`, Mega PC | FC1004 or FF1004 | VDP, arbiter, I/O, FM and TMSS in one ASIC. FM is the YM3438 cell. |
 //! | MD2 VA2 / VA2.3 | Toshiba T9N13BF or TC6158AF | Discrete YM2612 beside the ASIC. TC6158AF is reported to have broken shadow/highlight. `single-source`. `U-0004`. |
 //! | MD2 VA4, Genesis 3 VA1 | FJ3002 | 68000 and Z80 integrated. 128 KiB remap is the Genesis 3 formula above. |
 //! | Genesis 3 VA2, Pico, clones | FQ8007 | Same class as FJ3002 for the purposes of this spec. Differences are `U-0004`. |
@@ -155,7 +155,7 @@
 //!    with CD4 set is invalid and locks the data port (hw-measured lock-up as
 //!    reported \[7], consensus code map \[3][10]). Further CD4 effects are
 //!    U-0116. A control write during the VRAM-read prefetch window can be
-//!    ANDed with the address (hw-measured \[2]; window U-0112).
+//!    `ANDed` with the address (hw-measured \[2]; window U-0112).
 //! 8. **Rendering (render.rs).** Priority is high sprite, high A, high B, low
 //!    sprite, low A, low B, backdrop (consensus \[2][8]). Sprite caps are
 //!    64/16/256 in H32 and 80/20/320 in H40; the count cap sets SOVR, pixel-cap
@@ -172,7 +172,7 @@
 //!    non-linear ladder; Mode 5 normal uses even taps, shadow `L[c]` and
 //!    highlight `L[c+7]` over `0, 29, 52, 70, 87, 101, 116, 130, 144, 158, 172,
 //!    187, 206, 228, 255` (0-951 mV), Mode 4 `0, 99, 162, 255`
-//!    (hw-measured, TmEE \[18]; coarse cross-check \[21]; U-0106).
+//!    (hw-measured, `TmEE` \[18]; coarse cross-check \[21]; U-0106).
 //! 10. **128 KiB and debug (ports.rs).** On a 64 KiB board a 128 KiB word write
 //!     stores only the low byte at Kabuto's Model 1 remap; Genesis 3 uses
 //!     `a XOR 1` (hw-measured \[2]). Debug bits 6, 7 and 8 force planes on MD1
@@ -198,7 +198,7 @@
 //!
 //! | quantity | value | confidence |
 //! |---|---|---|
-//! | NTSC master clock | 53 693 175 Hz | `consensus` (every cycle-accurate core; the integer BlastEm, ares and Exodus all schedule against) |
+//! | NTSC master clock | 53 693 175 Hz | `consensus` (every cycle-accurate core; the integer `BlastEm`, ares and Exodus all schedule against) |
 //! | PAL master clock | 53 203 424 Hz | `consensus` |
 //! | 68000 clock | master / 7 | `official` (Genesis Software Manual, system timing) and `consensus` |
 //! | Z80 clock | master / 15 | `consensus` |
@@ -242,7 +242,7 @@
 //! | `$C0001C` | W word; selector-15 read unresolved | Debug / test data port. Register-0 writes are specified below; selector-15 readback remains U-0003. See Debug register. |
 //! | `$C00018` | W word | Debug-register selector, bits 11–8; see Debug register. A read is not selector read-back. |
 //!
-//! The Genesis Software Manual marks `$C0000A`, `$C0000C` and `$C0000E` as prohibited. Accurate cores still treat `$C0000A` as the HV port. Treat the manual as `official` and the mirror as `consensus` of ares, BlastEm and Exodus; do not invent further mirrors.
+//! The Genesis Software Manual marks `$C0000A`, `$C0000C` and `$C0000E` as prohibited. Accurate cores still treat `$C0000A` as the HV port. Treat the manual as `official` and the mirror as `consensus` of ares, `BlastEm` and Exodus; do not invent further mirrors.
 //!
 //! Kabuto observed bus residue on word reads of `$C00018` / `$C0001C` in
 //! his tested context (`hw-measured`), not a universal absence of debug readback.
@@ -307,7 +307,7 @@
 //!
 //! Bits 5–1 are byte-address bits A15–A11. The table is `$800`-aligned. In H40, bit 1 (A11) must be written 0, so the table is `$1000`-aligned; the fetch hardware ignores that bit in H40. Bit 6 is A16 in 128 KiB mode.
 //!
-//! The die model shows why: in H40, address bit A11 of a window fetch comes from the row counter, not from the register, because an H40 window row is 128 bytes. In H32 it comes from register bit 1. The layout is in Planes and the window. Nuked-MD sim, gate equations read and pixel output (`hw-measured`, die analysis); BlastEm masks the base with `$F000`/`$F800`, ares drops the same bit (`consensus`).
+//! The die model shows why: in H40, address bit A11 of a window fetch comes from the row counter, not from the register, because an H40 window row is 128 bytes. In H32 it comes from register bit 1. The layout is in Planes and the window. Nuked-MD sim, gate equations read and pixel output (`hw-measured`, die analysis); `BlastEm` masks the base with `$F000`/`$F800`, ares drops the same bit (`consensus`).
 //!
 //! #### `$04` — plane B nametable
 //!
@@ -364,7 +364,7 @@
 //!
 //! #### `$0D` — horizontal scroll table
 //!
-//! Bits 5–0 are byte-address bits A15–A10 (`$400`-aligned). That is the 64 KiB map, and it is what BlastEm fetches (`(register & 0x3F) << 10`) and what Genesis Plus GX stores (`(d << 10) & 0xFC00`). In 128 KiB mode, ares also takes bit 6 as scroll-table A16 (`data.bit(0,6) << 9` on a word address). BlastEm and Genesis Plus GX mask that bit off. The 64 KiB statement stays. Bit 6 as A16 is `single-source` (ares). See 128 KiB mode.
+//! Bits 5–0 are byte-address bits A15–A10 (`$400`-aligned). That is the 64 KiB map, and it is what `BlastEm` fetches (`(register & 0x3F) << 10`) and what Genesis Plus GX stores (`(d << 10) & 0xFC00`). In 128 KiB mode, ares also takes bit 6 as scroll-table A16 (`data.bit(0,6) << 9` on a word address). `BlastEm` and Genesis Plus GX mask that bit off. The 64 KiB statement stays. Bit 6 as A16 is `single-source` (ares). See 128 KiB mode.
 //!
 //! #### `$0E` — pattern generator A16
 //!
@@ -389,7 +389,7 @@
 //! That prohibition is programming advice, not a hardware exception. Both
 //! scroll planes share the register; the window has its own layout.
 //!
-//! **Evidence for prohibited settings.** `Plane-tests` below is TmEE's
+//! **Evidence for prohibited settings.** `Plane-tests` below is `TmEE`'s
 //! 2017-04-28 report explicitly testing all combinations. It corrects Kabuto's
 //! earlier recollection about vertical `10`. Adopt its results as `single-source`:
 //! the post does not identify a board or publish a named-hardware run log.
@@ -424,7 +424,7 @@
 //! `((VSZ * 32) OR 31) AND (4095 >> s)`. Horizontal `10` overrides
 //! that derivation and sets `Y = 0`. Confidence: `official` for base bits
 //! (manual, plane-base registers); `single-source` for prohibited aliases and
-//! the 8 KiB truncation (`Plane-tests`, TmEE and Mask of Destiny, 2017-04-28).
+//! the 8 KiB truncation (`Plane-tests`, `TmEE` and Mask of Destiny, 2017-04-28).
 //!
 //! | R10 | VSZ | HSZ | s | X | Y | Effective cells / row rule | Evidence |
 //! |---|---|---|---:|---|---|---|---|
@@ -534,11 +534,11 @@
 //!
 //! **Latch.** `$11` and `$12` are copied into internal latches once per line, when internal H reaches `0x148` (H40) or `0x108` (H32), two pixels before the V-counter increment. A write takes effect for the fetches of the next line. It is not sampled per cell. Mode 4 has no window; the `$12` latch is gated by the Mode 5 bit there.
 //!
-//! Confidence: `hw-measured` (die analysis). The test and the latch point are read from Nuked-MD's gate equations. The test cases above were also simulated, with the pixel output decoded, in H40 and H32. A mid-line write was not simulated. `consensus` with BlastEm (`window_h_latch`/`window_v_latch` loaded at the line change; OR of the two ranges), ares (`Window::begin` latch per line; OR) and Genesis Plus GX (`window_clip`: full line when the vertical test passes, WHP beyond the width fills the line).
+//! Confidence: `hw-measured` (die analysis). The test and the latch point are read from Nuked-MD's gate equations. The test cases above were also simulated, with the pixel output decoded, in H40 and H32. A mid-line write was not simulated. `consensus` with `BlastEm` (`window_h_latch`/`window_v_latch` loaded at the line change; OR of the two ranges), ares (`Window::begin` latch per line; OR) and Genesis Plus GX (`window_clip`: full line when the vertical test passes, WHP beyond the width fills the line).
 //!
 //! #### `$13`, `$14` — DMA length
 //!
-//! `$13` is bits 7–0, `$14` is bits 15–8, of an unsigned 16-bit count. Zero means 65 536, not zero. The count is in words for 68k→VDP DMA and for fill, and in bytes for copy. See DMA. The official manual describes all three as words; the byte-sized copy count is emulator `consensus` (BlastEm, ares) checked against the FIFO test suite, not a sentence in the manual.
+//! `$13` is bits 7–0, `$14` is bits 15–8, of an unsigned 16-bit count. Zero means 65 536, not zero. The count is in words for 68k→VDP DMA and for fill, and in bytes for copy. See DMA. The official manual describes all three as words; the byte-sized copy count is emulator `consensus` (`BlastEm`, ares) checked against the FIFO test suite, not a sentence in the manual.
 //!
 //! #### `$15`, `$16`, `$17` — DMA source and type
 //!
@@ -577,7 +577,7 @@
 //!
 //! Confidence for the H40 rows: `hw-measured` twice, by Exodus's logic analyser and by die analysis, which agree to the pixel. Kabuto's 13 left and 14 right border pixels and his stretch "24 pixels after the right edge, 10 after the last rendered pixel" agree as well.
 //!
-//! The sync region's 314 master clocks are Exodus's subdivided run (15, 2, 15, 2, 15, 2, 13 EDCLK ticks at the dividers in the Timing.cpp header comment). Implement that budget. ares approximates the same stretch as 17 slots whose EDCLK pattern sums to 332 master clocks while the counter is in external `0xE6`–`0xF6`. Applied naively on top of a 211-step counter that is otherwise 16 master clocks per step, that code sums to 3436, which is not 3420. **Divergence.** The line length to hit is 3420. BlastEm does hit 3420: 210 slots, 17 of them replaced by the stretched costs `19,20,20,20,18,20,20,20,18,20,20,20,18,20,20,20,19` (those 17 sum to 332, and 210×16 − 17×16 + 332 = 3420).
+//! The sync region's 314 master clocks are Exodus's subdivided run (15, 2, 15, 2, 15, 2, 13 EDCLK ticks at the dividers in the Timing.cpp header comment). Implement that budget. ares approximates the same stretch as 17 slots whose EDCLK pattern sums to 332 master clocks while the counter is in external `0xE6`–`0xF6`. Applied naively on top of a 211-step counter that is otherwise 16 master clocks per step, that code sums to 3436, which is not 3420. **Divergence.** The line length to hit is 3420. `BlastEm` does hit 3420: 210 slots, 17 of them replaced by the stretched costs `19,20,20,20,18,20,20,20,18,20,20,20,18,20,20,20,19` (those 17 sum to 332, and 210×16 − 17×16 + 332 = 3420).
 //!
 //! H32. The first three columns are the die model's and are the ones to implement. The last two are Exodus's table, kept because they disagree:
 //!
@@ -1012,7 +1012,7 @@
 //!
 //! Internal V is 9 bits. It increments by 1 when internal H takes the V-increment transition in the table above, except when the current value is the end of a range below, in which case the next line's value is the start of the following range (the jump).
 //!
-//! External V is the high byte of `$C00008`. The mapping depends on interlace (Exodus, and the same packing is what BlastEm returns):
+//! External V is the high byte of `$C00008`. The mapping depends on interlace (Exodus, and the same packing is what `BlastEm` returns):
 //!
 //! | mode (`$0C` bits 2–1) | external bit i (i = 1..7) | external bit 0 |
 //! |---|---|---|
@@ -1076,7 +1076,7 @@
 //!
 //! PAL, two models, neither confirmed on a console:
 //!
-//! | mode | Exodus, odd flag clear | Exodus, odd flag set | BlastEm and ares |
+//! | mode | Exodus, odd flag clear | Exodus, odd flag set | `BlastEm` and ares |
 //! |---|---|---|---|
 //! | PAL V28 | active maximum `0x101`, jump to `0x1CA`. 312 lines. The non-interlace jump is `0x102` → `0x1CA` (313). | one line at `0x1C9`, then `0x1CA`–`0x1FF`. 313 lines. | always the non-interlace jump. 313 lines on both fields. ares `frameHeight` is 313. |
 //! | PAL V30 | active maximum `0x109`, jump to `0x1D2`. 312 lines. Non-interlace is `0x10A` → `0x1D2` (313). | one line at `0x1D1`, then `0x1D2`–`0x1FF`. 313 lines. | always 313. |
@@ -1121,7 +1121,7 @@
 //!
 //! Horizontal: an 8-bit counter. On each line, at the V-increment H position, if the line is one that decrements, the counter decrements. If it decrements from 0, horizontal-pending is set and the counter is loaded from register `$0A`. So `$0A` = 0 fires every such line, 1 fires every second line, and so on. The manual's "just before the line" matches this: the interrupt is for the *next* line's scroll and registers; the line it fires on is already being fetched.
 //!
-//! While the line is in vertical blank, the counter is reloaded from `$0A` and does not decrement and does not set pending. ares does this when its vblank flag is set. BlastEm does it whenever the line state is not ACTIVE. Exodus does it when the hint-advance V counter is greater than `vblankSetPoint`, and otherwise decrements or, at 0, reloads and sets pending. The effect (reload, no decrement, no pending, so the next frame's first active lines obey `$0A`) is `consensus`. The exact boundary — active-versus-not, vblank flag, or `> vblankSetPoint`, and what the border lines do — is `unknown`. Implement the reload on every line that is not an active picture line and not the `0x1FF` prefetch line. The test ROM sweeps `$0A` and records which lines actually fire.
+//! While the line is in vertical blank, the counter is reloaded from `$0A` and does not decrement and does not set pending. ares does this when its vblank flag is set. `BlastEm` does it whenever the line state is not ACTIVE. Exodus does it when the hint-advance V counter is greater than `vblankSetPoint`, and otherwise decrements or, at 0, reloads and sets pending. The effect (reload, no decrement, no pending, so the next frame's first active lines obey `$0A`) is `consensus`. The exact boundary — active-versus-not, vblank flag, or `> vblankSetPoint`, and what the border lines do — is `unknown`. Implement the reload on every line that is not an active picture line and not the `0x1FF` prefetch line. The test ROM sweeps `$0A` and records which lines actually fire.
 //!
 //! While the vertical border is held open by the V28/V30 trick, this reload does not happen at the top of the frame. Kabuto.
 //!
@@ -1151,7 +1151,7 @@
 //! | 9 | EMPT | FIFO has no word waiting. |
 //! | 15–10 | — | Bus residue. |
 //!
-//! Reading status clears COL, SOVR, and the command latch. The latch clear is `consensus` (ares, BlastEm, Genesis Plus GX, Exodus). See Command port.
+//! Reading status clears COL, SOVR, and the command latch. The latch clear is `consensus` (ares, `BlastEm`, Genesis Plus GX, Exodus). See Command port.
 //!
 //! The manual's SOVR sentence says "over 17 sprites in 32-cell mode and over 21 in 40-cell mode". The count caps the hardware enforces are 16 and 20 sprites. The manual is counting the sprite that does *not* fit (the 17th, the 21st). The pixel caps are 256 and 320. `official` for the bit's existence. `hw-measured` (Nemesis sprite tests, Kabuto's phase-1 limit) for the numbers 16/20 and 256/320.
 //!
@@ -1161,7 +1161,7 @@
 //!
 //! - Exodus ORs the flag with "display not enabled", and the comment says hardware tests confirmed the flag is forced set whenever the display is disabled (`S315-5313_General.cpp` around the vblank update, re-read at `08f388f77040`).
 //! - ares reports `vblank() || !displayEnable()` at `io.cpp:157`, and the same line is in upstream `ares@1875ec6`. Its `displayEnable()` is the latched bit AND NOT vblank, so the expression is "vblank, or the display-enable latch is clear".
-//! - BlastEm sets bit 3 when the line is not active or the display-enable bit is clear.
+//! - `BlastEm` sets bit 3 when the line is not active or the display-enable bit is clear.
 //! - Genesis Plus GX ORs bit 3 when register `$01` bit 6 is clear, immediately, on top of the ordinary vblank bit.
 //!
 //! The manual describes bit 3 as vertical blank and does not mention the force. MAME's `315_5313` was not in the local tree and was not re-read; `U-0001` records an older claim that MAME does not force the bit. That claim is unreconfirmed here. Confidence of the force itself: the Exodus author attributes it to hardware tests (`hw-measured` as reported, not re-run here) and the other three cores agree (`consensus`). Confidence that every manual diagram is silent: `official` for what the manual says, which is not the same as a measurement that the bit stays clear.
@@ -1186,17 +1186,17 @@
 //! |---|---|---|---|
 //! | 1 | NTSC line is 3420 master clocks in H32 and in normal H40; H40 has 420 pixels, H32 has 342. | Exodus `S315-5313_Timing.cpp` section tables; Kabuto clock paragraph | `hw-measured` |
 //! | 2 | H40 has 210 memory slots and H32 has 171, in the pattern expanded in the slot tables. | Kabuto, "Memory access pattern" | `hw-measured` |
-//! | 3 | One slot is two pixels; a refresh slot is not an external slot; the slot after a refresh is not a DMA source slot. | Kabuto; BlastEm `is_refresh` / `run_dma_src`; ares `tick` | `hw-measured` for the refresh itself, `consensus` for "the next slot is not a source read" |
-//! | 4 | FIFO is 4 deep; a 64 KiB VRAM word takes two slots; CRAM, VSRAM and 128 KiB VRAM take one. | Kabuto DMA-speed section; BlastEm `external_slot`; ares `FIFO::run` | `hw-measured` |
+//! | 3 | One slot is two pixels; a refresh slot is not an external slot; the slot after a refresh is not a DMA source slot. | Kabuto; `BlastEm` `is_refresh` / `run_dma_src`; ares `tick` | `hw-measured` for the refresh itself, `consensus` for "the next slot is not a source read" |
+//! | 4 | FIFO is 4 deep; a 64 KiB VRAM word takes two slots; CRAM, VSRAM and 128 KiB VRAM take one. | Kabuto DMA-speed section; `BlastEm` `external_slot`; ares `FIFO::run` | `hw-measured` |
 //! | 5 | Address increments when the word is pushed, not when it is written. | Kabuto, "The VDP ports" | `hw-measured` |
-//! | 6 | 68k→VDP DMA holds the 68000 bus from the second command word until the length hits 0, and the FIFO may still be draining after the release. | Kabuto; BlastEm control-port write; ares `DMA::synchronize` | `hw-measured` |
-//! | 7 | A 64 KiB VRAM fill writes the data-port word as a normal word, then its high byte once per length beat at address XOR 1. | BlastEm `external_slot` fill phase; Kabuto byte-lane note | `consensus` |
-//! | 8 | Copy moves one byte per length beat, two slots, no 68000 bus. | BlastEm copy branch; ares `DMA::copy` | `consensus` |
+//! | 6 | 68k→VDP DMA holds the 68000 bus from the second command word until the length hits 0, and the FIFO may still be draining after the release. | Kabuto; `BlastEm` control-port write; ares `DMA::synchronize` | `hw-measured` |
+//! | 7 | A 64 KiB VRAM fill writes the data-port word as a normal word, then its high byte once per length beat at address XOR 1. | `BlastEm` `external_slot` fill phase; Kabuto byte-lane note | `consensus` |
+//! | 8 | Copy moves one byte per length beat, two slots, no 68000 bus. | `BlastEm` copy branch; ares `DMA::copy` | `consensus` |
 //! | 9 | Fast DMA costs about `2.4N+5.6` 68000 clocks, slow DMA `max(2.4N+5.6, 4.7N−6)`. The 2.4 is an empirical fit, not a slot count. Kabuto's fast path loses 10 slots a line (five refresh pairs). | Kabuto | `hw-measured` for the formulas; the inactive sixth refresh is a separate row |
 //! | 10 | External H is internal H >> 1. H40 values are `0x00`–`0xB6` then `0xE4`–`0xFF`, with `0xB6` and `0xE4` one pixel long. H32 values are `0x00`–`0x93` then `0xE9`–`0xFF`, two pixels each. | Exodus internal ranges; Kabuto external summary | `hw-measured` |
 //! | 11 | V blank sets at internal V `0x0E0` (V28) or `0x0F0` (V30) and clears at `0x1FF`. | Kabuto; Exodus; ares `vblankcheck` | `hw-measured` |
-//! | 12 | Non-interlace: NTSC V28 is 262 lines, PAL V28 and PAL V30 are 313, active lines 224 or 240. NTSC interlace is 262/263. PAL interlace field length is not settled (Exodus 312/313 with a TODO; BlastEm and ares always 313). | Kabuto picture-size; Exodus line counts and the PAL interlace TODO | `hw-measured` for non-interlace and for NTSC 262/263; `unknown` for PAL interlace |
-//! | 13 | Interlace external-V bit packing is the three-row table in this spec. | Exodus `GetHVCounter`; BlastEm `get_ext_vcounter` | `consensus` |
+//! | 12 | Non-interlace: NTSC V28 is 262 lines, PAL V28 and PAL V30 are 313, active lines 224 or 240. NTSC interlace is 262/263. PAL interlace field length is not settled (Exodus 312/313 with a TODO; `BlastEm` and ares always 313). | Kabuto picture-size; Exodus line counts and the PAL interlace TODO | `hw-measured` for non-interlace and for NTSC 262/263; `unknown` for PAL interlace |
+//! | 13 | Interlace external-V bit packing is the three-row table in this spec. | Exodus `GetHVCounter`; `BlastEm` `get_ext_vcounter` | `consensus` |
 //! | 14 | Interrupts are auto-vectors 6, 4 and 2. | manual, interrupt section | `official` |
 //! | 15 | Vertical IPL is 28 SC (H32, 140 master clocks, 20 68000 clocks) or 40 SC (H40, 162 master clocks, 162/7 68000 clocks) after horizontal sync clears. Horizontal IPL leads horizontal sync by 74 SC (370 master clocks) or 78 SC (312 master clocks). The pending-bit H positions are the event table, and the SC counts are the distance to those positions. | Exodus timing header, captures of 2012-11-02; H40's extra 2 master clocks are the `0x1ED` MCLK/5 pixel | `hw-measured` for the SC counts and the H positions; the master-clock totals are arithmetic on Exodus's per-pixel dividers |
 //! | 16 | Sprite caps are 64/16/256 (H32) and 80/20/320 (H40). The count cap (16/20) sets SOVR. Whether the pixel cap sets SOVR is unknown. | manual (with the 17/21 wording); Kabuto phases; GPGX sets the flag at count == max; Exodus leaves a dot-overflow TODO; ares never sets the flag | `hw-measured` for the caps; `consensus` for count-cap SOVR; `unknown` for pixel-cap SOVR |
@@ -1204,28 +1204,28 @@
 //! | 18 | Priority order is high sprite, high A, high B, low sprite, low A, low B, backdrop. Transparent pixels keep the cell priority for shadow/highlight. | ares `DAC::pixel` and `Layer::patternFetch`; Kabuto S/H | `consensus` |
 //! | 19 | Shadow/highlight operators are sprite colours `0x3E` and `0x3F`, and low-nibble 14 forces normal. | Kabuto; ares `DAC::pixel` | `hw-measured` |
 //! | 20 | CRAM dots are invisible in blanking, and the first visible H40 opportunity is display X = −3. | Kabuto | `hw-measured` |
-//! | 21 | Display-disabled, and deep vertical blank, use the inactive column: former rendering slots become external, and slot 6 becomes a refresh (6/5 refreshes, 204/166 external, 198/161 DMA source). The border is forced a few pixels early. Kabuto's fast path loses 10 slots, not 12. The `0x1FF` line stays on the active column when the display is on. | Kabuto border and "other cycles are access slots"; Exodus inactive-line select; ares slot-6 refresh; BlastEm inactive external; GPGX 198/161 | `hw-measured` for the border and for "refresh continues"; `consensus` of implementations for slot 6 as the extra refresh; Kabuto's 10-slot figure is the dissent |
-//! | 22 | Status bit 3 is vertical blank OR display disabled. Mid-line timing of that OR, the manual's silence, and MAME are still `U-0001`. | Exodus hardware-test comment; ares `io.cpp:157` (same at upstream `1875ec6`); BlastEm `vdp_status`; GPGX status read; manual status diagram; `U-0001` | implement the OR. `hw-measured` as reported by Exodus, `consensus` of the four cores. `unknown` for mid-line and for MAME |
+//! | 21 | Display-disabled, and deep vertical blank, use the inactive column: former rendering slots become external, and slot 6 becomes a refresh (6/5 refreshes, 204/166 external, 198/161 DMA source). The border is forced a few pixels early. Kabuto's fast path loses 10 slots, not 12. The `0x1FF` line stays on the active column when the display is on. | Kabuto border and "other cycles are access slots"; Exodus inactive-line select; ares slot-6 refresh; `BlastEm` inactive external; GPGX 198/161 | `hw-measured` for the border and for "refresh continues"; `consensus` of implementations for slot 6 as the extra refresh; Kabuto's 10-slot figure is the dissent |
+//! | 22 | Status bit 3 is vertical blank OR display disabled. Mid-line timing of that OR, the manual's silence, and MAME are still `U-0001`. | Exodus hardware-test comment; ares `io.cpp:157` (same at upstream `1875ec6`); `BlastEm` `vdp_status`; GPGX status read; manual status diagram; `U-0001` | implement the OR. `hw-measured` as reported by Exodus, `consensus` of the four cores. `unknown` for mid-line and for MAME |
 //! | 23 | 128 KiB mode on a 64 KiB board stores the low byte only, at Kabuto's remap; Genesis 3 uses `a XOR 1`. | Kabuto | `hw-measured` |
 //! | 24 | Debug register bits 6, 7 and 8 force planes as in the bit table, on MD1. | Kabuto | `hw-measured` |
-//! | 25 | TC6158AF shadow/highlight is broken. | SEGAChips `Models.md` | `single-source` |
+//! | 25 | TC6158AF shadow/highlight is broken. | `SEGAChips` `Models.md` | `single-source` |
 //! | 26 | Power-on VRAM, CRAM, VSRAM and the sprite cache are undefined. | `U-0010` | `unknown` |
 //! | 27 | Register `$17` bit 7 clear, followed by a VRAM address command, can crash the machine. | Kabuto | `hw-measured` |
-//! | 28 | FIFO pop delay is 3 slots (BlastEm) or 2 (ares). | BlastEm `FIFO_LATENCY`; ares `FIFO::write` | divergence, test ROM decides |
-//! | 29 | DMA source-read startup delay is 3 slots (BlastEm, FIFO wait test) or a preload of 7 (ares, direct-colour demos). | BlastEm control write; ares second command word | divergence |
+//! | 28 | FIFO pop delay is 3 slots (`BlastEm`) or 2 (ares). | `BlastEm` `FIFO_LATENCY`; ares `FIFO::write` | divergence, test ROM decides |
+//! | 29 | DMA source-read startup delay is 3 slots (`BlastEm`, FIFO wait test) or a preload of 7 (ares, direct-colour demos). | `BlastEm` control write; ares second command word | divergence |
 //! | 30 | NTSC V30 counter runs `0x000`–`0x1FF` with no jump, so VINT is once per 512 lines (about 30.7 Hz). Whether the picture stays 262 lines is unsettled. | Kabuto progression cell; Exodus NTSC V30 comment, marked unconfirmed, which also states the slower VINT | `hw-measured` for the counter and therefore the interrupt period; `unknown` for the picture |
-//! | 31 | CRAM read is code `1000` (longword `$00000020`). Code `1100` is an 8-bit VRAM read. Code `0010` cannot be issued. Invalid reads lock the data port. CD4 does not select a write target. | Plutiedev command longwords; GPGX `code & 0x1F` / `code & 0x0F`; Exodus lock-up report; BlastEm debugger freeze | `hw-measured` for the lock-up as reported by Exodus; `consensus` for the code map |
-//! | 32 | A status read clears the two-word command latch. | ares, BlastEm, GPGX, Exodus control-port read | `consensus` |
-//! | 33 | HINT reload-from-`$0A` with no decrement and no pending covers blank lines. The exact V threshold differs. | ares `vtick`; BlastEm `vdp_advance_line`; Exodus hint-advance block | `consensus` for the effect; `unknown` for the boundary |
+//! | 31 | CRAM read is code `1000` (longword `$00000020`). Code `1100` is an 8-bit VRAM read. Code `0010` cannot be issued. Invalid reads lock the data port. CD4 does not select a write target. | Plutiedev command longwords; GPGX `code & 0x1F` / `code & 0x0F`; Exodus lock-up report; `BlastEm` debugger freeze | `hw-measured` for the lock-up as reported by Exodus; `consensus` for the code map |
+//! | 32 | A status read clears the two-word command latch. | ares, `BlastEm`, GPGX, Exodus control-port read | `consensus` |
+//! | 33 | HINT reload-from-`$0A` with no decrement and no pending covers blank lines. The exact V threshold differs. | ares `vtick`; `BlastEm` `vdp_advance_line`; Exodus hint-advance block | `consensus` for the effect; `unknown` for the boundary |
 //! | 34 | Sprite tiles are column-major (`tile + x·height + y`); H flip and V flip mirror the whole sprite. | Nuked-MD sim (picture and VRAM trace); every core | `hw-measured` (die analysis); `consensus` |
-//! | 35 | Window: OR of the vertical and horizontal tests; `(c ≥ WHP) == RIGT`, `(r < WVP) != DOWN`; column −1 never horizontally windowed; registers latched once per line at H `0x148`/`0x108`. | Nuked-MD gate equations and sim; BlastEm, ares, GPGX | `hw-measured` (die analysis); `consensus` |
-//! | 36 | Window nametable rows are 64 entries (H40) or 32 (H32), 32 rows, no scroll. | Nuked-MD gate equations and sim; BlastEm, ares, GPGX | `hw-measured` (die analysis); `consensus` |
+//! | 35 | Window: OR of the vertical and horizontal tests; `(c ≥ WHP) == RIGT`, `(r < WVP) != DOWN`; column −1 never horizontally windowed; registers latched once per line at H `0x148`/`0x108`. | Nuked-MD gate equations and sim; `BlastEm`, ares, GPGX | `hw-measured` (die analysis); `consensus` |
+//! | 36 | Window nametable rows are 64 entries (H40) or 32 (H32), 32 rows, no scroll. | Nuked-MD gate equations and sim; `BlastEm`, ares, GPGX | `hw-measured` (die analysis); `consensus` |
 //! | 37 | Left window with fine-scrolled plane A: the first `f` pixels after the boundary repeat the next two-cell column. | Nuked-MD sim; ares; GPGX | `hw-measured` (die analysis); `consensus` |
 //! | 38 | Interlace mode 2 sprite Y: 10 bits, bias 256 against the doubled line. | Nuked-MD sim; GPGX; ares | `hw-measured` (die analysis); `consensus` |
 //! | 39 | Phase 3 for line `L`: slots 175–209 less E17 of row `L − 1` plus slots 1–4, 6, 10 of row `L` (H40); 143–169 less E14, plus the same six (H32). It starts during the last 17 active pixels of line `L − 1`. | Nuked-MD sim; Kabuto slot table | `hw-measured` |
 //! | 40 | The active/inactive column switches at internal H `0x14F` (H40) / `0x10F` (H32), slot 179 / 147. The first blank row has four sprite fetches (slots 175–178 / 143–146), and the line-511 burst starts at slot 179 / 147 of the `0x1FE` row. | Nuked-MD sim; Kabuto's four fetches | `hw-measured` (die analysis, NTSC V28 only) |
 //! | 41 | Inactive lines (deep blank and display off) have six H40 refreshes (slot 6 added) and five H32 refreshes. | Nuked-MD sim; four cores | `hw-measured` (die analysis); `consensus` |
-//! | 42 | H32 dot X column as tabled; H40 dot column reproduced. H32 burst is `~ ~ s×14 ~ s×12 ~` in the die model and BlastEm, and the slot table follows it since #169; Kabuto has 13/13. | Nuked-MD sim; BlastEm `hslot` 145; Kabuto | `hw-measured` (die analysis) for the column; divergence on E14 (`U-0301`) |
+//! | 42 | H32 dot X column as tabled; H40 dot column reproduced. H32 burst is `~ ~ s×14 ~ s×12 ~` in the die model and `BlastEm`, and the slot table follows it since #169; Kabuto has 13/13. | Nuked-MD sim; `BlastEm` `hslot` 145; Kabuto | `hw-measured` (die analysis) for the column; divergence on E14 (`U-0301`) |
 //! | 43 | VRAM copy starts on CD5 with CD4 set; CD3–CD0 ignored; target VRAM. The documented form is code `110000`. | Sega TO p. 45; Address Checker §5.2; Exodus hardware-test comment; GPGX; Nuked-MD sim | `official` for the code; `hw-measured` for the gating |
 //! | 44 | Copy with CD4 clear: lock-up (Exodus, GPGX comment) versus no write and no lock-up (die model). | as stated | divergence, `U-0300` |
 //! | 45 | NTSC V30: no VSYNC, no vertical blanking, 240 active + 272 border lines on a 512-line raster. | Nuked-MD sim; Exodus comment | `hw-measured` (die analysis) for the VDP outputs; the television picture stays `U-0100` |
@@ -1235,35 +1235,35 @@
 //! | 49 | Each RGB channel has an on-die 17-tap non-linear DAC ladder (15 Mode 5 taps + 2 Mode 4 taps). Mode 5 Normal uses even taps `L[2c]`, Shadow `L[c]`, Highlight `L[c+7]` (`0, 29, 52, 70, 87, 101, 116, 130, 144, 158, 172, 187, 206, 228, 255` from `0`–`951 mV`; Mode 4 `0, 99, 162, 255`). | `TmEE`; `Plutiedev-ramp`; `SEGAChips-DAC` (three identical DAC blocks only) | `hw-measured` (`TmEE`; coarse independent cross-check in claim 50; fine-resolution and per-board checks open in `U-0106`) |
 //! | 50 | `SpritesMind-4.7V` (0.0–4.7 V, 0.1 V resolution, VDP R and G pins) scales to `0, 27, 49, 71, 87, 103, 119, 130, 146, 157, 174, 190, 206, 228, 255`. That is −3 to +3 against `TmEE`, within half a reading step at 14 of 15 taps, and +0.066 V at index 6. `Plutiedev-ramp` notes per-component and per-revision variation without numbers. | `SpritesMind-4.7V`; `Plutiedev-ramp` warning | `hw-measured` (coarse) for the 4.7 V table; `single-source` for the variation note (`U-0106` per channel and per load, `U-0004` per ASIC or revision) |
 //! | 51 | R10 size codes and shared A/B setting; `10` prohibited in the programmer interface. | Genesis Software Manual, printed p. 16, §13; Sega Technical Overview 1.00, §4, SCROLL SIZE | `official` |
-//! | 52 | All 16 Mode-5 plane-size aliases in the new R10 table, including `$20` row mask `$5F`, horizontal `10` row-zero repetition, and oversized-table truncation. | `Plane-tests`, TmEE 2017-04-28 11:22; base-bit explanation, Mask of Destiny 17:44; mathematical address restatement above | `single-source`; named-revision confirmation remains U-0105 |
+//! | 52 | All 16 Mode-5 plane-size aliases in the new R10 table, including `$20` row mask `$5F`, horizontal `10` row-zero repetition, and oversized-table truncation. | `Plane-tests`, `TmEE` 2017-04-28 11:22; base-bit explanation, Mask of Destiny 17:44; mathematical address restatement above | `single-source`; named-revision confirmation remains U-0105 |
 //! | 53 | Debug register selection through `$C00018`; register-0 PSG selectors 11–10 are inactive when bit 9 is clear; bit 9 enables selected-volume override. | `Debug-doc`, general remarks and bits 11–9; Kabuto, Debug register bits | `single-source`; exact audio levels and selector reset remain U-0003 |
 //! | 54 | Debug bits 0, 2, 4, 15 are not established no-ops; exact mechanisms of bits 1, 3, 5 and transient/revision effects remain unresolved. | Kabuto v1.5, Debug register bits / Debug register write glitches; `Debug-VA5` coarse observations; U-0003 | `unknown` for omitted effects; HACK-0011 is a project fallback, not a hardware claim |
 //!
-//! `genvdp.txt` (Charles MacDonald) was not retrieved. The mirrors tried on 2026-11-29 returned 404 or timed out (`techno-junk.org` via the RHDN mirror and via the Wayback Machine). Register bits that the manual's OCR no longer shows clearly were taken from Plutiedev and checked against ares. Where those three could be compared, they agree on the Mode 5 map used above. MacDonald's text is still a required cross-check for the implementer once a copy is on disk; it is not cited as if it had been read.
+//! `genvdp.txt` (Charles `MacDonald`) was not retrieved. The mirrors tried on 2026-11-29 returned 404 or timed out (`techno-junk.org` via the RHDN mirror and via the Wayback Machine). Register bits that the manual's OCR no longer shows clearly were taken from Plutiedev and checked against ares. Where those three could be compared, they agree on the Mode 5 map used above. `MacDonald`'s text is still a required cross-check for the implementer once a copy is on disk; it is not cited as if it had been read.
 //!
 //! Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0` was read for this revision, for the quantities in the `GPGX` citation line. Its VDP is scanline-scheduled (emulator census) and is still the wrong oracle for slot order. MAME's `315_5313.cpp` was not in the local `mame-for-ai` tree and was not fetched. MAME is cited only through `U-0001`, and that side was not re-checked.
 //!
 //!
 //! ## Divergences
 //!
-//! - **Status bit 3 while the display is off.** The steady-state rule is adopted: the bit is set in vertical blank or while the display is disabled. Exodus attributes the force to hardware tests. ares, BlastEm and Genesis Plus GX agree. Left open in `U-0001`: the manual never says this, MAME was not re-read, and a mid-line toggle is latched in ares (off-to-on waits for an empty FIFO, and that wait is marked precautionary) and immediate in Genesis Plus GX.
-//! - **Inactive refresh count.** The active line has five H40 refreshes (slots 38, 70, 102, 134, 166) and four H32 refreshes. The inactive line adds slot 6 in all four cores. Kabuto measured 10 slots lost on the fast path, which is five pairs and no sixth refresh. Implement the sixth. The test ROM can overturn it. This is not "BlastEm has six refreshes on the active line".
-//! - **H40 master clocks if ares's stretch is counted naively.** 3436 versus the measured 3420. BlastEm's 17 stretched slots on a 210-slot line do sum to 3420. Implement 3420.
-//! - **FIFO latency.** 3 slots (BlastEm) versus 2 (ares).
-//! - **DMA startup.** 3 slots (BlastEm, matches the FIFO wait-state test by that author's note) versus preload 7 (ares, direct-colour demos).
-//! - **DMA source phase.** ares prefetches the source word on non-refresh slots and pops the FIFO on external slots. BlastEm's active line calls the source read with a slot sentinel of −1, which skips the post-refresh block; its inactive line does not. The block stays. The phase under the 2-versus-3 pop latency is what a direct-colour capture has to separate.
-//! - **CRAM/VSRAM fill.** BlastEm reads the next-push ring slot on each generated beat and uses the last FIFO push's target. ares latches the next FIFO position at retirement and uses the live target. See the fill contract.
+//! - **Status bit 3 while the display is off.** The steady-state rule is adopted: the bit is set in vertical blank or while the display is disabled. Exodus attributes the force to hardware tests. ares, `BlastEm` and Genesis Plus GX agree. Left open in `U-0001`: the manual never says this, MAME was not re-read, and a mid-line toggle is latched in ares (off-to-on waits for an empty FIFO, and that wait is marked precautionary) and immediate in Genesis Plus GX.
+//! - **Inactive refresh count.** The active line has five H40 refreshes (slots 38, 70, 102, 134, 166) and four H32 refreshes. The inactive line adds slot 6 in all four cores. Kabuto measured 10 slots lost on the fast path, which is five pairs and no sixth refresh. Implement the sixth. The test ROM can overturn it. This is not "`BlastEm` has six refreshes on the active line".
+//! - **H40 master clocks if ares's stretch is counted naively.** 3436 versus the measured 3420. `BlastEm`'s 17 stretched slots on a 210-slot line do sum to 3420. Implement 3420.
+//! - **FIFO latency.** 3 slots (`BlastEm`) versus 2 (ares).
+//! - **DMA startup.** 3 slots (`BlastEm`, matches the FIFO wait-state test by that author's note) versus preload 7 (ares, direct-colour demos).
+//! - **DMA source phase.** ares prefetches the source word on non-refresh slots and pops the FIFO on external slots. `BlastEm`'s active line calls the source read with a slot sentinel of −1, which skips the post-refresh block; its inactive line does not. The block stays. The phase under the 2-versus-3 pop latency is what a direct-colour capture has to separate.
+//! - **CRAM/VSRAM fill.** `BlastEm` reads the next-push ring slot on each generated beat and uses the last FIFO push's target. ares latches the next FIFO position at retirement and uses the live target. See the fill contract.
 //! - **NTSC V30 picture.** Counter progression is agreed (no jump, `0x000`–`0x1FF`), and VINT therefore fires once per 512 lines. Kabuto's frame is still a 262-line television picture with a taller active area. Exodus's "no sync, renderer desynchronised" is unconfirmed in Exodus's own comment. The picture is the open half. The interrupt period is not.
-//! - **PAL interlace field length.** Exodus 312 (odd flag clear) and 313 (odd flag set), with the author's own TODO. BlastEm and ares stay on 313 for both fields. Not adopted as fact.
-//! - **Plane-size codes other than the six legal ones.** Superseded for Mode 5 / 64 KiB by `Plane-tests` (all combinations, `single-source`). Kabuto's earlier recollection that vertical `10` is always 32 rows misses the width-32 non-contiguous alias; TmEE's later explicit test resolves that discrepancy. Named-revision confirmation and extended modes remain U-0105.
+//! - **PAL interlace field length.** Exodus 312 (odd flag clear) and 313 (odd flag set), with the author's own TODO. `BlastEm` and ares stay on 313 for both fields. Not adopted as fact.
+//! - **Plane-size codes other than the six legal ones.** Superseded for Mode 5 / 64 KiB by `Plane-tests` (all combinations, `single-source`). Kabuto's earlier recollection that vertical `10` is always 32 rows misses the width-32 non-contiguous alias; `TmEE`'s later explicit test resolves that discrepancy. Named-revision confirmation and extended modes remain U-0105.
 //! - **Pixel-cap SOVR.** Count-cap SOVR is adopted. Exodus asks whether a dot overflow sets the same flag. ares never sets it. Unknown.
 //! - **Fast H32 line length.** Kabuto 2736. Exodus EDCLK-input converter 2795. Both carried.
-//! - **Column −1 VSRAM.** Late boards: column 0's pair (BlastEm). Early boards: AND, zero, or unstable AND, varying by console. ares always ANDs words 38 and 39. The late-board rule is the default.
+//! - **Column −1 VSRAM.** Late boards: column 0's pair (`BlastEm`). Early boards: AND, zero, or unstable AND, varying by console. ares always ANDs words 38 and 39. The late-board rule is the default.
 //! - **Phase-1 scan placement.** Rate is two sprites per slot (Kabuto and ares). Start is +6 slots and the mid-burst hole splits the list 34/46 (Kabuto). ares starts at +4 and has scanned 38 sprites by that hole.
-//! - **HINT reload boundary.** The reload-and-do-not-decrement effect is in ares, BlastEm and Exodus. The V threshold they use is not the same.
-//! - **H32 sprite-burst external slot.** Kabuto's string `~ ~ s×13 ~ s×13 ~` puts E14 at slot 156 (X = 265). The die model and BlastEm put it at slot 157 (internal H `0x123`, X = 267). The table uses slot 157 since #169; Kabuto's slot is noted on the slot-156 row. U-0301.
-//! - **Copy with CD4 clear.** Exodus and the Genesis Plus GX comment: hard lock-up. Die model: no write, VDP keeps working. BlastEm, ares and jgenesis: copy anyway. U-0300.
-//! - **Window split sampling.** The earlier text said per cell. The die model, BlastEm and ares latch `$11`/`$12` once per line. Settled for per line.
+//! - **HINT reload boundary.** The reload-and-do-not-decrement effect is in ares, `BlastEm` and Exodus. The V threshold they use is not the same.
+//! - **H32 sprite-burst external slot.** Kabuto's string `~ ~ s×13 ~ s×13 ~` puts E14 at slot 156 (X = 265). The die model and `BlastEm` put it at slot 157 (internal H `0x123`, X = 267). The table uses slot 157 since #169; Kabuto's slot is noted on the slot-156 row. U-0301.
+//! - **Copy with CD4 clear.** Exodus and the Genesis Plus GX comment: hard lock-up. Die model: no write, VDP keeps working. `BlastEm`, ares and jgenesis: copy anyway. U-0300.
+//! - **Window split sampling.** The earlier text said per cell. The die model, `BlastEm` and ares latch `$11`/`$12` once per line. Settled for per line.
 //! - **H32 picture position.** Die model: active `0x01A`–`0x119`, left border from `0x00C` (14 pixels). Exodus: active `0x018`–`0x117`, left border from `0x00B` (13 pixels). The die value is adopted, because it matches Exodus in H40 to the pixel and is the one the H32 CRAM-dot column needs. Sync, the H blank flag and the counter agree. U-0304.
 //! - **H blank clear, H40.** Exodus places the status change at internal `0x00B.5`. Kabuto places the external-counter observation at `0x05`→`0x06`. Those are the same instant described at two resolutions.
 //! - **VDP DAC ramp (`TmEE` 0–951 mV vs `SpritesMind-4.7V` 0.0–4.7 V) and per-component / per-revision variation.** `TmEE`'s millivolt table (`0, 29, 52, 70, 87, 101, 116, 130, 144, 158, 172, 187, 206, 228, 255`) and `SpritesMind-4.7V`'s 0.1 V-resolution table (`0, 27, 49, 71, 87, 103, 119, 130, 146, 157, 174, 190, 206, 228, 255`) agree on the 15-tap shared-ladder topology and S-curve shape, differing by −3 to +3 on the 0–255 scale. That is within 0.1 V rounding on 4.7 V everywhere except index 6, which is 0.066 V off. They are not averaged. `TmEE` is adopted because it is the finer measurement, covers all 17 taps and three channels, and was taken at the encoder input. Separately, `Plutiedev-ramp` warns that ramps can differ slightly per RGB component and per VDP revision, whereas `TmEE` published one combined curve across the MD1 and MD2 boards he tested. Bench cross-check and per-channel confirmation stay in U-0106; per-ASIC revision differences belong to U-0004.
@@ -1279,7 +1279,7 @@
 //! | Slot order, external-slot X, FIFO full/empty timing, read prefetch, DMA startup | Nemesis FIFO, on hardware and against this spec's tables | `hw-measured` |
 //! | Fill first word, fill byte lane, copy byte lane, CRAM/VSRAM fill source | Nemesis FIFO | `hw-measured` |
 //! | DMA 68000-clock formulas | Self-measuring ROM: length sweep, HV timestamps, compare to `2.4N+5.6` and `4.7N−6`. Do not add 5.6 again on top of a model that already has startup. | `hw-measured` if it matches Kabuto |
-//! | Inactive DMA source slots | Same ROM, display off and deep VBlank separately, H40 and H32. Four-core expectation: 198 and 161 source words a line. Kabuto's fast path: 10 slots lost (200 H40 if the only difference is the sixth refresh). | `unknown` until the count; the adopted default is the four-core map |
+//! | Inactive DMA source slots | Same ROM, display off and deep `VBlank` separately, H40 and H32. Four-core expectation: 198 and 161 source words a line. Kabuto's fast path: 10 slots lost (200 H40 if the only difference is the sixth refresh). | `unknown` until the count; the adopted default is the four-core map |
 //! | Sprite caps, count-cap SOVR, X = 0 mask, H32 and H40. Pixel-cap SOVR is recorded, not assumed. Phase-1 window: a SAT rewrite in the slot between the 23-sprite and 11-sprite runs leaves the first 34 sprites alone. | Nemesis sprite | `hw-measured` for the caps and the mask; `unknown` for pixel-cap SOVR until the ROM says |
 //! | Direct-colour CRAM dots at the external-slot X column | Direct-colour DMA captures (census §2.1). No packaged golden. | `hw-measured` via capture |
 //! | HV counter, both regions, V28/V30, both interlace modes, the single-pixel H40 values | Self-measuring ROM reading `$C00008` in a tight loop | `hw-measured` once it matches the tables |
@@ -1307,13 +1307,13 @@
 //! | Copy command code | Code `110000` and `110001` copy; `100001` does not write. A CD4-clear copy does not lock the test harness (lint event). | `official` + die analysis; `U-0300` |
 //! | NTSC V30 outputs | No VSYNC; no blanked line; 240 drawn + 272 border lines per 512-line field | `hw-measured` (die analysis) |
 //!
-//! A test that encodes BlastEm's 3-slot FIFO delay or ares's preload of 7 must be tagged `single-source`, not `hw-measured`. A test that encodes "bit 3 follows vertical blank only" contradicts this spec. A test that encodes the inactive sixth refresh is the adopted default and is `consensus`, not `hw-measured`, until the slot-count ROM agrees with it.
+//! A test that encodes `BlastEm`'s 3-slot FIFO delay or ares's preload of 7 must be tagged `single-source`, not `hw-measured`. A test that encodes "bit 3 follows vertical blank only" contradicts this spec. A test that encodes the inactive sixth refresh is the adopted default and is `consensus`, not `hw-measured`, until the slot-count ROM agrees with it.
 //!
 //! ## What was not in the sources
 //!
-//! - Charles MacDonald's `genvdp.txt` and `smstech.txt` were not opened. See the citation note.
+//! - Charles `MacDonald`'s `genvdp.txt` and `smstech.txt` were not opened. See the citation note.
 //! - Nuked-MD was not reduced in the 2026-11-29 pass. The VDP model is gate-level (`vdp.h` starts from flip-flops), and using it as a number source without a simulation trace would be invention. The 2026-11-30 VDP-Q revision ran that simulation trace (`Nuked-MD sim`). Every number taken from the model comes from a trace or from a gate equation read in `vdp.c`, never from a guess about the netlist.
-//! - SEGAChips `VDP/FSM.md`, `CRAM.md` and `BGLogic.md` are die floorplans with almost no English behaviour. They were not used for timings. `MDRevisions/Models.md` was used for the chipset table.
+//! - `SEGAChips` `VDP/FSM.md`, `CRAM.md` and `BGLogic.md` are die floorplans with almost no English behaviour. They were not used for timings. `MDRevisions/Models.md` was used for the chipset table.
 //! - No test ROM was executed for this spec.
 //!
 //! # Known unknowns
@@ -1368,7 +1368,7 @@
 //! 1. `manual` — Genesis Software Manual, Sega, scan transcribed as `archived project notes/references/text/segaretro-mega-drive-official/genesissoftwaremanual.txt`. OCR is poor; bit positions were taken from the diagrams that are still legible and from Plutiedev's register reference, which matches those diagrams.
 //! 2. `Kabuto` — *SEGA Mega Drive / Genesis hardware notes*, mirror `https://plutiedev.com/mirror/kabuto-hardware-notes`, the text extracted for this spec. Hardware notes from Overdrive 2, 2017-04-19 public text.
 //! 3. `Plutiedev` — `https://plutiedev.com/vdp-registers` and `https://plutiedev.com/vdp-commands`, both fetched 2026-11-29.
-//! 4. `Plane-tests` — [SpritesMind, *Titan's Mega Drive tech docs including Debug Register*, page 2](https://gendev.spritesmind.net/forum/viewtopic.php?t=2604&start=15), fetched 2026-12-07: Kabuto, 2017-04-27 12:26 (`$22` use in Overdrive 2) and 20:31 (recollection); Mask of Destiny, 2017-04-27 20:54 (explicitly a hypothesis); TmEE, **2017-04-28 11:22** (all 16 combinations tested, plus the non-contiguous vertical alias); Mask of Destiny, 2017-04-28 17:44 (base address bits). Cite the later test, not the earlier hypothesis, for the table. Board/revision and exact test-program run are not identified: `single-source`.
+//! 4. `Plane-tests` — [SpritesMind, *Titan's Mega Drive tech docs including Debug Register*, page 2](https://gendev.spritesmind.net/forum/viewtopic.php?t=2604&start=15), fetched 2026-12-07: Kabuto, 2017-04-27 12:26 (`$22` use in Overdrive 2) and 20:31 (recollection); Mask of Destiny, 2017-04-27 20:54 (explicitly a hypothesis); `TmEE`, **2017-04-28 11:22** (all 16 combinations tested, plus the non-contiguous vertical alias); Mask of Destiny, 2017-04-28 17:44 (base address bits). Cite the later test, not the earlier hypothesis, for the table. Board/revision and exact test-program run are not identified: `single-source`.
 //! 5. `Debug-doc` — [Plutiedev, *VDP debug port*](https://plutiedev.com/vdp-debug), fetched 2026-12-07, general remarks and register-0 §§bits 8–6, 11–9, 14–12. `single-source` documentation; does not establish a per-die matrix.
 //! 6. `Debug-VA5` — [SpritesMind, *VDP Debug Register — $C0001C*](https://gendev.spritesmind.net/forum/viewtopic.php?t=1206), tristanseifert, 2012-07-27 07:06, named Model 1 VA5 NTSC, with/without Sega CD. `hw-measured` only for the coarse effects explicitly observed there, not the later exact phase/PSG interpretation.
 //! 7. `Exodus` — `exodus-linux@ec0056151f3ff1c334d09ee375abb30a68fdfec5:Devices/315-5313/`. The timing header comments cite logic-analyser captures of 2012-11-02 and 2012-11-03. Lines re-read for the 2026-11-29 revision were `exodus@08f388f77040af28d16d44fdfbddb73252953161`. The spec pin differs from that tree by a comment and by spacing in the general and rendering units; those units behave the same.
@@ -1382,12 +1382,12 @@
 //! 15. `Address Checker` — *Mega Drive/32X Address Checker Spec*, §5.2 "VDP Address Set Value Table", in `genesistechnicalbulletins.txt` of the same folder.
 //! 16. `jgenesis` — `jsgroth/jgenesis@c00da91eaf406d7bef8775a498646b2e2db51d6c`, `backend/genesis-components/src/vdp.rs`.
 //! 17. `Exodus@07fe89d` — `exodus-linux@07fe89d6071f87c66cd763a227a9229534edaa6d:Devices/315-5313/S315-5313_General.cpp`, read for the copy code only.
-//! 18. `TmEE` — Tiido Priimägi (`TmEE`). Primary posts on SpritesMind, all fetched 2026-12-04: `https://gendev.spritesmind.net/forum/viewtopic.php?t=2188` ("MD VDP color levels"; `p27350`, 2015-10-20, the 8-bit Mode 5 table and the models and channels tested; `p27361`, 2015-10-21, the millivolt list, the probe point, the noise and the test ROMs) and `https://gendev.spritesmind.net/forum/viewtopic.php?t=2189` ("SMS and SMS mode output levels"; `p27367`, 2015-10-22, the Mode 4 levels on MD1 and MD2 with a 952 mV peak; `p37497`–`p37498`, 2022, the loaded and unloaded output). The consolidated 17-tap table with the die-shot description is NESdev `https://forums.nesdev.org/viewtopic.php?p=233530` (`t=18403`, 2019-02-03, fetched 2026-12-04).
+//! 18. `TmEE` — Tiido Priimägi (`TmEE`). Primary posts on `SpritesMind`, all fetched 2026-12-04: `https://gendev.spritesmind.net/forum/viewtopic.php?t=2188` ("MD VDP color levels"; `p27350`, 2015-10-20, the 8-bit Mode 5 table and the models and channels tested; `p27361`, 2015-10-21, the millivolt list, the probe point, the noise and the test ROMs) and `https://gendev.spritesmind.net/forum/viewtopic.php?t=2189` ("SMS and SMS mode output levels"; `p27367`, 2015-10-22, the Mode 4 levels on MD1 and MD2 with a 952 mV peak; `p37497`–`p37498`, 2022, the loaded and unloaded output). The consolidated 17-tap table with the die-shot description is `NESdev` `https://forums.nesdev.org/viewtopic.php?p=233530` (`t=18403`, 2019-02-03, fetched 2026-12-04).
 //! 19. `Plutiedev-ramp` — `https://plutiedev.com/vdp-color-ramp` (fetched 2026-12-04). It carries 8-bit Mode 5 and Mode 4 tables identical to `TmEE`'s, without naming a source, so it is not an independent measurement. It states the normal/shadow/highlight indexing, describes the ladder taps as evenly spaced, and adds a warning, placed under Mode 4, that ramps can vary slightly per component and per VDP revision.
 //! 20. `SEGAChips-DAC` — `emu-russia/SEGAChips` `VDP/RGB_DAC.md` (commit `c4b90308`, 2022-07-15) and `VDP/Revisions.md`, fetched 2026-12-04. Documentation pages, not code. `RGB_DAC.md` is two unannotated micrographs: a die overview and a strip with three identical blocks beside five pads. It has no text, labels or voltages. `Revisions.md` lists YM7101 rev C, D and E and FC1001 rev C. (`VDP/RGB.md` is the RGB encoder, not the DAC.)
-//! 21. `SpritesMind-4.7V` — 15 levels from 0.0 to 4.7 V, read to 0.1 V by Eke (`p10063`, 2010-01-08) from HardWareMan's oscilloscope records (`p10040`, 2010-01-07). The capture was DC-coupled, taken directly at the VDP's R and G pins in an RGB-connected console. Thread order suggests it was `TmEE`'s S/H test ROM (`p10034`), but the post does not say so. Source: `https://gendev.spritesmind.net/forum/viewtopic.php?f=22&t=519&start=82` (page 6 of "Megadrive video timings"; posts `p10034`–`p10040` are on the previous page). Eke reposted the table in `t=2188` `p27358`. All fetched 2026-12-04. The console model is not stated.
+//! 21. `SpritesMind-4.7V` — 15 levels from 0.0 to 4.7 V, read to 0.1 V by Eke (`p10063`, 2010-01-08) from `HardWareMan`'s oscilloscope records (`p10040`, 2010-01-07). The capture was DC-coupled, taken directly at the VDP's R and G pins in an RGB-connected console. Thread order suggests it was `TmEE`'s S/H test ROM (`p10034`), but the post does not say so. Source: `https://gendev.spritesmind.net/forum/viewtopic.php?f=22&t=519&start=82` (page 6 of "Megadrive video timings"; posts `p10034`–`p10040` are on the previous page). Eke reposted the table in `t=2188` `p27358`. All fetched 2026-12-04. The console model is not stated.
 //!
-//! `genvdp.txt` (Charles MacDonald) was not retrieved, and MAME `315_5313.cpp` was not re-read for this move; MAME is cited only through U-0001. RasterScroll, GameTechWiki and other DAC leads were not adopted as sources beyond the TmEE, Plutiedev-ramp, SEGAChips-DAC and SpritesMind-4.7V entries above.
+//! `genvdp.txt` (Charles `MacDonald`) was not retrieved, and MAME `315_5313.cpp` was not re-read for this move; MAME is cited only through U-0001. `RasterScroll`, `GameTechWiki` and other DAC leads were not adopted as sources beyond the `TmEE`, Plutiedev-ramp, SEGAChips-DAC and SpritesMind-4.7V entries above.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;

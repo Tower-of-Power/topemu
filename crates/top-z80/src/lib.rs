@@ -247,7 +247,7 @@
 //! The Sega manuals' "Z80 @4MHz" (Genesis Software Manual front matter) is a
 //! rounded nominal figure; the ÷15 value above is what every core and the
 //! board clock tree implement. Confidence `consensus`. (One recorded
-//! variant: BlastEm uses a PAL master of 53,203,395 Hz, 29 Hz below the
+//! variant: `BlastEm` uses a PAL master of 53,203,395 Hz, 29 Hz below the
 //! GPGX figure above (`1935a96:genesis.c:27`) — a 0.5 ppm difference, noted
 //! for completeness; this spec keeps 53,203,424 Hz.)
 //!
@@ -264,7 +264,7 @@
 //! | `$4000–$5FFF` | 8 KB window | YM2612: `$4000` addr port bank 0, `$4001` data bank 0, `$4002` addr bank 1, `$4003` data bank 1; decode is `address & 3`, mirrored through the whole window | W selects/writes; R returns YM status (all four offsets read status in ares/GPGX `fm_read`) |
 //! | `$6000–$60FF` | 256 B | Bank register (write-only serial, §12) | W: shift in `data & 1`; R: `$FF` (undecoded read — jgenesis returns `$FF` with a "what should this do?" TODO; Exodus reports hardware tests showing these reads return all-ones, supporting `$FF` over a flat `$00`; treat as open, §17) |
 //! | `$6100–$7EFF` | — | Undecoded | R: `$FF`; W: ignored (cores) — hardware truth `unknown`, §20 D-7 |
-//! | `$7F00–$7F1F` | 32 B | VDP window (maps to 68000 `$C00000` byte lane): `$7F00–03` data port, `$7F04–07` control/status, `$7F08–0B` HV counter (mirrored at `$7F0C–0F`), `$7F11` PSG write (decode width diverges: GPGX accepts only the odd addresses `$7F11/13/15/17`, BlastEm accepts the whole `$7F10–$7F17` range — §20 D-7 note; interim mandate: odd addresses only), `$7F1C–1D` VDP debug/test in GPGX path | R/W via 68000 bus → penalty §14.3; PSG is write-only |
+//! | `$7F00–$7F1F` | 32 B | VDP window (maps to 68000 `$C00000` byte lane): `$7F00–03` data port, `$7F04–07` control/status, `$7F08–0B` HV counter (mirrored at `$7F0C–0F`), `$7F11` PSG write (decode width diverges: GPGX accepts only the odd addresses `$7F11/13/15/17`, `BlastEm` accepts the whole `$7F10–$7F17` range — §20 D-7 note; interim mandate: odd addresses only), `$7F1C–1D` VDP debug/test in GPGX path | R/W via 68000 bus → penalty §14.3; PSG is write-only |
 //! | `$7F20–$7FFF` | — | Invalid | Cores: R `$FF`, W ignored (jgenesis) / routed to VDP decode then lockup handler (GPGX). Divergence §20 D-7 |
 //! | `$8000–$FFFF` | 32 KB | Bank window into 68000 space: 68000 address = `(bank << 15) \| (Z80addr & $7FFF)` (§12) | R/W via 68000 bus → penalty §14.3, DMA rule §14.4 |
 //!
@@ -319,7 +319,7 @@
 //! into 6000H serially, byte units, using the LSB"); identical shift
 //! implementations in ares (`1875ec6:ares/md/apu/bus.cpp:28`), GPGX
 //! (`gen_zbank_w` at `2499cd3:core/genesis.c:561-564`, inserting at bit 23
-//! of a pre-shifted address — same net mapping), BlastEm
+//! of a pre-shifted address — same net mapping), `BlastEm`
 //! (`1935a96:genesis.c` `z80_write_bank_reg`) and jgenesis
 //! (`Z80BankRegister::write_bit` at `c00da91:…/bus.rs:50-52`).
 //! Confidence `consensus` + `official` for complete 9-write sequences.
@@ -354,7 +354,7 @@
 //! | 68000 address | Name | Write semantics | Read semantics |
 //! |---|---|---|---|
 //! | `$A11100` (word; byte at `$A11100`) | Z80 BUSREQ / BUSACK status | The control bit is on data line **D8**: bit 8 of a word access, equivalently bit 0 of a byte access at the **even** address `$A11100`. `1` = request the Z80 bus (assert BUSREQ), `0` = release. Other bits ignored. | Bit 8 (word) / bit 0 (byte at `$A11100`): `1` = Z80 owns its bus (running or in reset-release), `0` = bus granted to the 68000. Other bits: open bus (68K prefetch residue — games depend on it: jgenesis `bus.rs:469-476`, GPGX prefetch merge in `mem68k.c` BUSACK read). |
-//! | `$A11200` (word; byte at `$A11200`) | Z80 RESET | Bit 8 of word / bit 0 of byte at the even address (D8): `0` = assert Z80 reset, `1` = release. | Writes only in practice; reads return open bus in GPGX and Exodus. BlastEm instead returns `!RESET` in bit 0 of the even byte — divergence, §20 D-8 note. |
+//! | `$A11200` (word; byte at `$A11200`) | Z80 RESET | Bit 8 of word / bit 0 of byte at the even address (D8): `0` = assert Z80 reset, `1` = release. | Writes only in practice; reads return open bus in GPGX and Exodus. `BlastEm` instead returns `!RESET` in bit 0 of the even byte — divergence, §20 D-8 note. |
 //!
 //! Both registers accept byte or word accesses (Sega SW manual p. 76:
 //! "Access to $A11100 can also be by byte"). All four checked cores decode
@@ -362,7 +362,7 @@
 //! the address is even (`2499cd3:core/mem68k.c:652-671`) and its byte BUSACK
 //! read is likewise even-only (`mem68k.c:337-350`); ares drops any access
 //! that does not assert the upper data lane (`1875ec6:ares/md/cpu/
-//! io.cpp:158-168`); BlastEm's byte BUSACK read matches the even address
+//! io.cpp:158-168`); `BlastEm`'s byte BUSACK read matches the even address
 //! and returns open bus at `$A11101` (`1935a96:genesis.c:1571-1586`), and
 //! its word writes forward the high byte (`genesis.c:1440-1446`); Exodus
 //! maps both registers with data-line mapping `[08]`
@@ -371,7 +371,7 @@
 //! bit 8 for word accesses and bit 0 for byte accesses at that same even
 //! address (`c00da91:…/bus.rs:469-476,593-599` — an earlier draft of this
 //! spec misread that code as decoding the odd byte; the address matched is
-//! the even one). Odd-byte (`$A11101`/`$A11201`) writes diverge: BlastEm
+//! the even one). Odd-byte (`$A11101`/`$A11201`) writes diverge: `BlastEm`
 //! accepts them (its mask ignores address bit 0, `genesis.c:1388`), while
 //! GPGX, ares and jgenesis ignore them (§20 D-8). The common software form
 //! `move.b #1,$A11100` therefore works under this decode; a core built to
@@ -426,7 +426,7 @@
 //!   resynchronise Z80 time to a multiple of 15 mclk at this edge (GPGX
 //!   `((cycles + 14) / 15) * 15`), an artefact of mclk accounting that a
 //!   core must reproduce only in aggregate phase, not as a Z80-visible
-//!   stall. Divergence: BlastEm adds one full Z80 clock between BUSREQ
+//!   stall. Divergence: `BlastEm` adds one full Z80 clock between BUSREQ
 //!   release and resumed execution (`1935a96:z80_util.c` `z80_clear_busreq`,
 //!   "at least a 1 Z80 cycle delay") — record under U-0005 with the other
 //!   arbiter-phase questions; E-4 can distinguish a 1-T offset.
@@ -485,8 +485,8 @@
 //!
 //! | Effect | Mandated value | Evidence |
 //! |---|---|---|
-//! | Z80 stall | **+3 T** (45 mclk) added to the accessing instruction, on top of its normal cycles. Applies to all bank-window accesses and to `$7Fxx` reads; for `$7Fxx` **writes** GPGX, ares and jgenesis also charge it, while BlastEm charges nothing (its direct-VDP write path adds no stall) — divergence §20 D-9; mandate: charge +3 T on writes too. | jgenesis `record_z80_68k_bus_access`: `z80_mclk_cycles += 3 * Z80_DIVIDER`, comment "stalled for on average 3 Z80 cycles" (`c00da91:…/timing.rs:149-152`); GPGX `z80_request_68k_bus_access`: `Z80.cycles += (3 * 15)` = 45 mclk, citing an average wait-states document (`2499cd3:core/memz80.c:111-112`, called for `$7F` reads and writes at `memz80.c:130-139,187-194`); ares `readExternal/writeExternal` do `step(3)` (3 APU clocks) before the access (`1875ec6:ares/md/apu/bus.cpp:36,59`); BlastEm charges the same +3 T on bank accesses and `$7F` reads (`1935a96:genesis.c:1794,1832,1270`) but not on direct `$7Fxx` writes (`genesis.c:1163-1189`). |
-//! | 68000 stall | **56–68 mclk (8–9.7 68000 cycles)** charged to the 68000 for each such Z80 access — quote the range, not a single figure | BlastEm charges **8 68000 cycles = 56 mclk**, described in its source as an estimate from a logic-analyser capture of bus-grant timing (`1935a96:genesis.c:1794-1798,1832-1836,1270-1274`). ares charges 68 mclk (`1875ec6:ares/md/apu/bus.cpp:38,61`); jgenesis alternates 9/10 cycles (≈66 mclk average, `timing.rs:158-166`). GPGX charges nothing in its scanline scheduler. The 56 vs 68 spread is unresolved (§20 D-9); an implementation must pick one value in the range and document it — lockstep between implementations requires the same pick. |
+//! | Z80 stall | **+3 T** (45 mclk) added to the accessing instruction, on top of its normal cycles. Applies to all bank-window accesses and to `$7Fxx` reads; for `$7Fxx` **writes** GPGX, ares and jgenesis also charge it, while `BlastEm` charges nothing (its direct-VDP write path adds no stall) — divergence §20 D-9; mandate: charge +3 T on writes too. | jgenesis `record_z80_68k_bus_access`: `z80_mclk_cycles += 3 * Z80_DIVIDER`, comment "stalled for on average 3 Z80 cycles" (`c00da91:…/timing.rs:149-152`); GPGX `z80_request_68k_bus_access`: `Z80.cycles += (3 * 15)` = 45 mclk, citing an average wait-states document (`2499cd3:core/memz80.c:111-112`, called for `$7F` reads and writes at `memz80.c:130-139,187-194`); ares `readExternal/writeExternal` do `step(3)` (3 APU clocks) before the access (`1875ec6:ares/md/apu/bus.cpp:36,59`); `BlastEm` charges the same +3 T on bank accesses and `$7F` reads (`1935a96:genesis.c:1794,1832,1270`) but not on direct `$7Fxx` writes (`genesis.c:1163-1189`). |
+//! | 68000 stall | **56–68 mclk (8–9.7 68000 cycles)** charged to the 68000 for each such Z80 access — quote the range, not a single figure | `BlastEm` charges **8 68000 cycles = 56 mclk**, described in its source as an estimate from a logic-analyser capture of bus-grant timing (`1935a96:genesis.c:1794-1798,1832-1836,1270-1274`). ares charges 68 mclk (`1875ec6:ares/md/apu/bus.cpp:38,61`); jgenesis alternates 9/10 cycles (≈66 mclk average, `timing.rs:158-166`). GPGX charges nothing in its scanline scheduler. The 56 vs 68 spread is unresolved (§20 D-9); an implementation must pick one value in the range and document it — lockstep between implementations requires the same pick. |
 //! | Data width | The transfer is one byte on the byte lane selected by the 68000 address bit 0 (even address → upper lane byte, odd → lower lane byte). A Z80 write replicates its byte value as needed by the target's byte-lane write; word-wide targets (VDP) receive the byte duplicated into both lanes (`data<<8|data` in ares `writeExternal`; GPGX `vdp_68k_data_w(data<<8|data)`). | ares `bus.cpp:45-49,68-72`; GPGX `membnk.c` VDP write. |
 //! | Work-RAM read prohibition | Z80 **writes** to `$E00000–$FFFFFF` (68K work RAM) succeed; Z80 **reads** from it do not return RAM data. Mandated value `$FF`: GPGX routes such reads to its unused handler returning `$FF` ("Z80 can ONLY write to 68k RAM, not read it", `2499cd3:core/genesis.c:102-112`, `core/membnk.c:50-56`); ares' `readExternal` excludes the RAM range and returns its `$FF` initial (`1875ec6:ares/md/apu/bus.cpp:40-55`); Exodus forces undriven bus bits to 1 based on hardware tests (`08f388f:Devices/MD1600IO/MDBusArbiter.cpp:403-412`). **BlastEm diverges: it returns `$00`** for unhandled bank reads (`1935a96:genesis.c:1818-1821`). Hardware value class: open-bus-like, exact byte `unknown` (§17, N-02). | `consensus` that reads fail and return `$FF` (three sources, one citing hardware tests); BlastEm `$00` recorded as divergence; exact byte `unknown`. |
 //!
@@ -576,7 +576,7 @@
 //!   models — GPGX asserts `Z80.irq_state` whenever the VINT flag sets,
 //!   separately from `reg[1]&0x20` gating of `m68k_set_irq(6)`,
 //!   `2499cd3:core/system.c:498-510`; jgenesis ties the line purely to
-//!   "scanline == first VBlank line", `vdp.rs:1901-1908`). Whether VDP
+//!   "scanline == first `VBlank` line", `vdp.rs:1901-1908`). Whether VDP
 //!   register bits can mask the Z80 INT on hardware was `unknown` (N-03);
 //!   one lead now exists: Exodus states that hardware tests show "the INT
 //!   line is always asserted, regardless of the state of the vertical
@@ -589,7 +589,7 @@
 //!   = 228 Z80 T) as `consensus`; no source supports that number, and it
 //!   contradicted the GPGX assert/clear points quoted in the same section.
 //!   The competing values on record are:
-//!   - **≈171.5 T (2,573 mclk)** — BlastEm's fixed pulse length, commented
+//!   - **≈171.5 T (2,573 mclk)** — `BlastEm`'s fixed pulse length, commented
 //!     in its source as a measured value ("measured value is ~171.5 Z80
 //!     clocks", `1935a96:genesis.c:33`, applied at `genesis.c:458,463`).
 //!     Confidence: `hw-measured` as reported by that one source
@@ -604,15 +604,15 @@
 //!     increment point (`08f388f:Devices/315-5313/
 //!     S315-5313_Ports.cpp:458-484`). Confidence: `single-source`
 //!     (structural; no numeric mclk span published).
-//!   Interim mandate: implement the GPGX shape (assert with the VBlank
-//!   flag at `vint_cycle`, deassert at end of that line; ≈176 T), because
-//!   it ties the pulse to the VDP flag edge the VDP spec owns, and record
-//!   the BlastEm measured value as the alternative an E-3 hardware run
-//!   must arbitrate. True duration: `unknown` → N-06 (§22). The Sega sound
-//!   manual's OCR reads "16ms period and 64ms length" — the period is the
-//!   frame period (≈16.7 ms NTSC); the length figure matches neither
-//!   candidate precisely (≈48–49 µs for 171–177 T) and is not used.
-//! - **Phase within the line:** asserted together with the VBlank flag
+//!     Interim mandate: implement the GPGX shape (assert with the `VBlank`
+//!     flag at `vint_cycle`, deassert at end of that line; ≈176 T), because
+//!     it ties the pulse to the VDP flag edge the VDP spec owns, and record
+//!     the `BlastEm` measured value as the alternative an E-3 hardware run
+//!     must arbitrate. True duration: `unknown` → N-06 (§22). The Sega sound
+//!     manual's OCR reads "16ms period and 64ms length" — the period is the
+//!     frame period (≈16.7 ms NTSC); the length figure matches neither
+//!     candidate precisely (≈48–49 µs for 171–177 T) and is not used.
+//! - **Phase within the line:** asserted together with the `VBlank` flag
 //!   (after the last active line's rendering; GPGX runs both CPUs to
 //!   `vint_cycle` (770/788 mclk into the line, H32/H40) before asserting —
 //!   the flag/IRQ point is offset from line start; a VDP spec owns the
@@ -667,7 +667,7 @@
 //! ## 16. 68000 access to Z80 space while the Z80 runs
 //!
 //! \[B-10] The contract (Sega SW manual p. 76: "When accessing the Z80
-//! memory from the 68000, first \[stop] the Z80 by using BusReq"; sound
+//! memory from the 68000, first \[stop] the Z80 by using `BusReq`"; sound
 //! manual §II.B handshake):
 //!
 //! - While the Z80 is RUNNING (not granted), 68000 reads of `$A00000–
@@ -725,7 +725,7 @@
 //! | Case | Mandated value | Confidence |
 //! |---|---|---|
 //! | Z80 reads undecoded area in its own map (`$6100–$7EFF`, `$6000` read, `$7F20+` where not lockup) | `$FF` | `consensus` (ares returns `$00` for wholly undecoded reads at `apu/bus.cpp:13-14` — divergence D-7; GPGX `z80_unused_r` and jgenesis return `$FF`. Spec picks `$FF`: the Z80 data bus has pull-ups in the MD design as reflected by two of three cores; E-ROMs must confirm. Note ares' `$00` applies to its catch-all, while its *external* open reads return `$FF`.) |
-//! | Z80 bank-window read of a 68000 address no chip decodes (incl. work-RAM reads, §14.3) | `$FF` (open) | `consensus` that it is not RAM data (GPGX/ares `$FF`; Exodus forces undriven bits to 1 per hardware tests); BlastEm returns `$00` here — divergence recorded in §14.3; exact byte `single-source`-grade (jgenesis TODO explicitly questions whether it should be "Z80 open bus" instead of flat `$FF`). |
+//! | Z80 bank-window read of a 68000 address no chip decodes (incl. work-RAM reads, §14.3) | `$FF` (open) | `consensus` that it is not RAM data (GPGX/ares `$FF`; Exodus forces undriven bits to 1 per hardware tests); `BlastEm` returns `$00` here — divergence recorded in §14.3; exact byte `single-source`-grade (jgenesis TODO explicitly questions whether it should be "Z80 open bus" instead of flat `$FF`). |
 //! | 68000 read of `$A0xxxx` while Z80 running; unused bits of `$A11100` read | 68000 open bus = last 68000 prefetch word/byte residue (games observably depend on the `$A11100` unused bits: Time Killers / Indy Heat proto per jgenesis comment) | `consensus`. |
 //! | Interrupt bus float (IM 0 vector byte, IM 2 low byte) | `$FF` | `consensus` (§15.1). |
 //!
@@ -836,9 +836,9 @@
 //!     the DMA completes, then completes with the normal penalty; nothing
 //!     is dropped (\[B-07\], section 14.4, [U-0006]).
 //! 24. **VDP vertical interrupt.** The Z80's only MD interrupt source,
-//!     asserted with the VBlank flag regardless of the 68000 VINT enable,
+//!     asserted with the `VBlank` flag regardless of the 68000 VINT enable,
 //!     with no acknowledge; the bus floats to $FF so IM 0 and IM 1 both take
-//!     RST $38. Duration is unsettled (about 171.5 T measured in BlastEm
+//!     RST $38. Duration is unsettled (about 171.5 T measured in `BlastEm`
 //!     against about 176 T derived from GPGX); the GPGX shape is the interim
 //!     mandate (\[B-08\], section 15.1, [U-0099]).
 //! 25. **NMI on MD.** Not wired; three cores and manual silence agree
@@ -868,13 +868,13 @@
 //! | A-05 | DD/FD redirect HL→IX/IY, (HL)→(IX+d), H/L→IXh/IXl except with (IX+d) operand; EX DE,HL / EXX / ED-HL exempt; JP (HL)→JP (IX) | Sean Young §§3.2–3.3; ares `registers.hpp` HL/H/L macros at `1875ec6` | `consensus` |
 //! | A-06 | Q latch: set iff previous instruction modified flags; POP AF does not set it; SCF/CCF set it; interrupt/reset clear it. A DD or FD opcode fetch clears it (§3.3). In SST vectors `q` is 8-bit (the written F byte or 0); boolean and byte forms give identical SCF/CCF results (§3) | Patrik Rak 2012; Banks, Undocumented Flags; Tony Brewer, stardot 2026-04-10, p=481595 (DD/FD); SST `q` fields at `ebe1875` agree | `hw-measured` (Zilog NMOS Q rule and the prefix clear on the netlist / one Zilog CPU); `single-source` for FD and CCF as Brewer's assumption |
 //! | A-07 | Default YF/XF = bits 5/3 of result (high byte for 16-bit ops) | Sean Young §§2.3, 4.6; ares algorithms at `1875ec6` | `consensus` |
-//! | A-08 | SCF/CCF YF/XF = Q-dependent OR-with-A rule on Zilog NMOS and Zilog CMOS (§3.3). NEC NMOS always copies Y/X from A; Q is ignored. MAME's NEC `(F&A)` formula is not that rule | Banks, Undocumented Flags; ZjoyKiLer, stardot (Zilog NMOS and CMOS match; NEC is the always-from-A rule); §20 D-1 | `hw-measured` on the CPUs those reports name; which MD board has which die is U-0094 |
+//! | A-08 | SCF/CCF YF/XF = Q-dependent OR-with-A rule on Zilog NMOS and Zilog CMOS (§3.3). NEC NMOS always copies Y/X from A; Q is ignored. MAME's NEC `(F&A)` formula is not that rule | Banks, Undocumented Flags; `ZjoyKiLer`, stardot (Zilog NMOS and CMOS match; NEC is the always-from-A rule); §20 D-1 | `hw-measured` on the CPUs those reports name; which MD board has which die is U-0094 |
 //! | A-09 | BIT flag rules incl. WZH source for (HL) and address-high source for (IX+d) | Sean Young §4.1; ares `instructions.cpp:70-75`; GPGX `z80.c:1220` at `2499cd3` | `consensus` |
-//! | A-10 | LD A,I/R: PF←IFF2; NMOS interrupt-after glitch clears PF (P latch); CMOS immune | ares `z80.hpp:20-21` code comment + `instructions.cpp` LD_r_r2 + `z80.cpp:84,101`; GPGX `z80.c:39-42` TODO at `2499cd3`; Sean Young §5.3 (IFF copy behaviour) | `consensus` (glitch existence), vendor scope `single-source` |
+//! | A-10 | LD A,I/R: PF←IFF2; NMOS interrupt-after glitch clears PF (P latch); CMOS immune | ares `z80.hpp:20-21` code comment + `instructions.cpp` `LD_r_r2` + `z80.cpp:84,101`; GPGX `z80.c:39-42` TODO at `2499cd3`; Sean Young §5.3 (IFF copy behaviour) | `consensus` (glitch existence), vendor scope `single-source` |
 //! | A-11 | Block-instruction flag rules §3.6 incl. repeat-only PF/HF correction, PC bits 13/11 X/Y override on taken repeats, and I/O port order (IN pre-decrement, OUT post-decrement — Sean Young §4.4 states the reverse and is treated as an erratum; ZEXALL does not test I/O) | Sean Young §§4.2–4.3, 4.5 (flags), §4.4 (port order, contradicted); ares `instructions.cpp:111-157,272-346,455-495,516-608` at `1875ec6`; GPGX `z80.c` INI/OUTI macros at `2499cd3`; jgenesis `io.rs` at `c00da91`; SST/z80 `ports` arrays at `ebe1875`; ZEXALL block tests at `8f71d41` | `consensus` |
 //! | A-12 | Interrupts accepted between block iterations (PC−=2 re-execution) | Sean Young §§4.5, 5.5; Zilog manual block descriptions | `consensus` |
 //! | A-13 | OUT (C),0 outputs $00 NMOS / $FF CMOS (ED 71) | GPGX `z80.c:41-42` at `2499cd3`; ares executing code `instructions.cpp:565-567` at `1875ec6`; Sean Young §3.4 (value 0, no variant) | `consensus` |
-//! | A-14 | WZ update table §4 (incl. LDI/LDD leave WZ unchanged; block-I/O snapshot: IN-forms BC-before, OUT-forms BC-after; `IN A,(n)` is a 16-bit increment) | boo_boo MEMPTR, 2006-03-29, redcode wiki MEMPTR (the `IN A,(n)` add, `hw-measured`); ares and GPGX for the rest of the table at the pinned revs; SST `wz` fields | `hw-measured` for `IN A,(n)`; `consensus` for the rest of the table |
+//! | A-14 | WZ update table §4 (incl. LDI/LDD leave WZ unchanged; block-I/O snapshot: IN-forms BC-before, OUT-forms BC-after; `IN A,(n)` is a 16-bit increment) | `boo_boo` MEMPTR, 2006-03-29, redcode wiki MEMPTR (the `IN A,(n)` add, `hw-measured`); ares and GPGX for the rest of the table at the pinned revs; SST `wz` fields | `hw-measured` for `IN A,(n)`; `consensus` for the rest of the table |
 //! | A-15 | CB space incl. undocumented SLL (CB 30–37) | Sean Young §3.1; ares `instructionCB` SLL dispatch at `1875ec6` | `consensus` |
 //! | A-16 | Prefix runs: last DD/FD wins; no interrupt mid-run or mid-instruction | Sean Young §§3.7, 5.5 (hardware-tested with EI-shadow method) | `hw-measured` (reported) / `consensus` |
 //! | A-17 | DDCB/FDCB register-copy forms; BIT encodings collapse; 23/20 T; R+2 total | Sean Young §§3.5–3.6; ares `instructionCBd` at `1875ec6`; SST/z80 `dd cb __` files at `ebe1875` | `consensus` |
@@ -895,12 +895,12 @@
 //! |---|---|---|---|
 //! | B-01 | Master 53,693,175/53,203,424 Hz; Z80 = ÷15; 68K = ÷7; 3,420 mclk/line | GPGX `system.h:64-66` + `genesis.c:271` at `2499cd3`; ares `apu.cpp:70` at `1875ec6`; jgenesis `timing.rs:8` at `c00da91` | `consensus` |
 //! | B-02 | Z80 memory map §11 incl. RAM mirror $2000–3FFF, YM $4000–5FFF (&3), bank $6000, VDP $7F00, window $8000+ | Sega SW manual p. 2, pp. 76–78; Sega sound manual p. 1; ares `apu/bus.cpp`, GPGX `memz80.c`, jgenesis Z80 bus impl. at pinned revs | `official` + `consensus` |
-//! | B-03 | Bank protocol: serial shift at $6000, bit0 only, write order A15→A23, bank=0 at system reset, reads don't shift (complete 9-write sequences; partial-sequence semantics diverge — D-12) | Sega SW manual p. 78; sound manual p. 1; ares `apu/bus.cpp:28`, GPGX `genesis.c:561-564`, BlastEm `z80_write_bank_reg`, jgenesis `bus.rs:50-52` at pinned revs; contra Exodus staging model `MDBusArbiter.cpp:562-575` | `official` + `consensus` (full sequences); partial sequences `unknown` → D-12 |
-//! | B-04 | $A11100 BUSREQ/BUSACK (bit on D8: word bit8 / byte bit0 at the even address $A11100; write 1=req, read 1=Z80-owns), $A11200 RESET (D8, 0=assert); RESET also resets YM2612, not PSG | Sega SW manual p. 76; sound manual p. 2; GPGX `mem68k.c:337-350,652-671`, ares `cpu/io.cpp:158-168`, BlastEm `genesis.c:1388,1440-1446,1571-1586`, Exodus `Sega Mega Drive 1600.xml:315-316`, jgenesis `bus.rs:469-476,593-599` at pinned revs | `official` + `consensus` |
+//! | B-03 | Bank protocol: serial shift at $6000, bit0 only, write order A15→A23, bank=0 at system reset, reads don't shift (complete 9-write sequences; partial-sequence semantics diverge — D-12) | Sega SW manual p. 78; sound manual p. 1; ares `apu/bus.cpp:28`, GPGX `genesis.c:561-564`, `BlastEm` `z80_write_bank_reg`, jgenesis `bus.rs:50-52` at pinned revs; contra Exodus staging model `MDBusArbiter.cpp:562-575` | `official` + `consensus` (full sequences); partial sequences `unknown` → D-12 |
+//! | B-04 | $A11100 BUSREQ/BUSACK (bit on D8: word bit8 / byte bit0 at the even address $A11100; write 1=req, read 1=Z80-owns), $A11200 RESET (D8, 0=assert); RESET also resets YM2612, not PSG | Sega SW manual p. 76; sound manual p. 2; GPGX `mem68k.c:337-350,652-671`, ares `cpu/io.cpp:158-168`, `BlastEm` `genesis.c:1388,1440-1446,1571-1586`, Exodus `Sega Mega Drive 1600.xml:315-316`, jgenesis `bus.rs:469-476,593-599` at pinned revs | `official` + `consensus` |
 //! | B-05 | BUSREQ grants at M-cycle boundary; release/reset resync behaviour | Zilog manual Fig. 8 (CPU side); core quantisations §13.2 (ares `apu.hpp:24-29`, GPGX `gen_zbusreq_w`, jgenesis instruction-granular) — hardware phase itself unmeasured | `consensus` (model), phase `unknown` → U-0005 |
-//! | B-06 | Bank/$7F access: Z80 +3 T (incl. $7F writes, contra BlastEm), 68K 56–68 mclk stolen, byte-lane transfer, work-RAM write-only from Z80 (reads $FF, contra BlastEm $00) | jgenesis `timing.rs:149-166`, GPGX `memz80.c` (`3*15`), ares `apu/bus.cpp:36-72`, BlastEm `genesis.c:1163-1189,1270-1274,1794-1798,1818-1821,1832-1836` at pinned revs; GPGX comment cites community average measurement; BlastEm cites logic-analyser estimate | Z80 stall `consensus` as average; 68K stall range `single-source` ×2 (56 measured-estimate vs 68); per-phase truth `unknown` → U-0005 |
+//! | B-06 | Bank/$7F access: Z80 +3 T (incl. $7F writes, contra `BlastEm`), 68K 56–68 mclk stolen, byte-lane transfer, work-RAM write-only from Z80 (reads $FF, contra `BlastEm` $00) | jgenesis `timing.rs:149-166`, GPGX `memz80.c` (`3*15`), ares `apu/bus.cpp:36-72`, `BlastEm` `genesis.c:1163-1189,1270-1274,1794-1798,1818-1821,1832-1836` at pinned revs; GPGX comment cites community average measurement; `BlastEm` cites logic-analyser estimate | Z80 stall `consensus` as average; 68K stall range `single-source` ×2 (56 measured-estimate vs 68); per-phase truth `unknown` → U-0005 |
 //! | B-07 | During VDP DMA, Z80 bank access stalls to DMA end, then completes (no loss) | GPGX `memz80.c` DMA branch, jgenesis `timing.rs:140-156`, ares `apu/bus.cpp:37` at pinned revs | `consensus` (outcome), duration `unknown` → U-0006 |
-//! | B-08 | Z80 INT = VDP VBlank pulse (duration unsettled: ≈171.5 T BlastEm measured vs ≈175.5–176.7 T GPGX-derived; interim mandate GPGX shape), no acknowledge, float $FF ⇒ IM0≡RST38 | Sega sound manual p. 1; BlastEm `genesis.c:33,458,463`, GPGX `vdp_ctrl.c:57-58` + `system.c:492-520`, Exodus `S315-5313_Ports.cpp:458-484`, jgenesis `vdp.rs:1901-1908`, GPGX `genesis.c:568-572` (irq callback −1) at pinned revs | Source/phase `consensus`; duration `unknown` → N-06; mask-by-VDP-register `single-source` lead (Exodus hardware tests, N-03) |
+//! | B-08 | Z80 INT = VDP `VBlank` pulse (duration unsettled: ≈171.5 T `BlastEm` measured vs ≈175.5–176.7 T GPGX-derived; interim mandate GPGX shape), no acknowledge, float $FF ⇒ IM0≡RST38 | Sega sound manual p. 1; `BlastEm` `genesis.c:33,458,463`, GPGX `vdp_ctrl.c:57-58` + `system.c:492-520`, Exodus `S315-5313_Ports.cpp:458-484`, jgenesis `vdp.rs:1901-1908`, GPGX `genesis.c:568-572` (irq callback −1) at pinned revs | Source/phase `consensus`; duration `unknown` → N-06; mask-by-VDP-register `single-source` lead (Exodus hardware tests, N-03) |
 //! | B-09 | NMI not wired on MD | Negative evidence §15.2: jgenesis `bus.rs:937-940`; no `setNMI` caller in ares `ares/md/` at `1875ec6`; GPGX MD path drives INT only; manuals silent | `consensus` |
 //! | B-10 | 68K→Z80-space: gated on grant, byte-only (word read duplicates, word write = high byte only), +1 68K cycle per access, running-state reads open/dropped | Sega SW manual p. 76; ares `bus/inline.hpp:34-40,96-101`, jgenesis `bus.rs:450-462,574-587` + `timing.rs:170-174`, GPGX `mem68k.c` z80 handlers at pinned revs | `official` + `consensus` |
 //! | B-11 | Open-bus values §17 table | ares/jgenesis/GPGX handlers at pinned revs; `$A11100` unused-bits dependence (Time Killers) per jgenesis `bus.rs:473-475` | `consensus`, exact Z80-side byte → U-0012 |
@@ -911,7 +911,7 @@
 //! Where references disagree. Each item states the spec's interim mandate
 //! (so two implementers build the same thing) and where the question lives.
 //!
-//! - **SingleStepTests pin encoding (X1b).** The default generator emits a
+//! - **`SingleStepTests` pin encoding (X1b).** The default generator emits a
 //!   one-T memory strobe and places the refresh address on the bus during
 //!   the M1 refresh phases (§21 T-1). Compare the extract through this
 //!   sampling convention. All 1,604,000 pinned traces agree on the observable
@@ -921,7 +921,7 @@
 //!   generator options and v1 vectors, JSMoo/ares lineage).
 //! - **D-1 SCF/CCF vendor variants.** Zilog NMOS and Zilog CMOS use the
 //!   §3.3 Q rule (pattern A). Banks measured it on Zilog NMOS and
-//!   second-sources; ZjoyKiLer confirmed Zilog CMOS matches Zilog NMOS and
+//!   second-sources; `ZjoyKiLer` confirmed Zilog CMOS matches Zilog NMOS and
 //!   that NEC NMOS is the other stable rule: `YF` and `XF` always copied
 //!   from `A`, so `Q` does not participate
 //!   (<https://github.com/hoglet67/Z80Decoder/wiki/Undocumented-Flags>;
@@ -958,7 +958,7 @@
 //!   GPGX grants 68K access only at `zstate==3` (busreq ∧ reset-released)
 //!   and its status read keys off the same state; ares' `busgrantedCPU() =
 //!   resLine & busreqLatch` also reads "not granted" (bit=1) in reset.
-//!   BlastEm and Exodus agree with the ares/GPGX reading (Exodus drives the
+//!   `BlastEm` and Exodus agree with the ares/GPGX reading (Exodus drives the
 //!   BUSACK bit from `reset || !busreq || !grant`), so the mandate now has
 //!   four sources against jgenesis alone. The
 //!   Sega startup flow never polls in the in-reset∧busreq state, so no
@@ -974,7 +974,7 @@
 //!   reaches those handlers, so a banked `$A0xxxx` access freezes the Z80.
 //!   (An earlier draft of this item claimed GPGX's `$A0` handlers were the
 //!   68K-side ones rather than a lockup; that was a misreading and is
-//!   withdrawn — §14.6 and this item now agree.) BlastEm does **not**
+//!   withdrawn — §14.6 and this item now agree.) `BlastEm` does **not**
 //!   lock up: bank targets with no native pointer fall through to a `$00`
 //!   read return, and writes are dropped (`1935a96:genesis.c:196-200,
 //!   1804-1821,1839-1853`). ares excludes `$A0` from external reads
@@ -989,7 +989,7 @@
 //!   tests showing `$6000`-window reads return all-ones, supporting $FF
 //!   over $00 for the Z80 side. $7F20–$7FFF is
 //!   ignore (jgenesis) vs lockup-routed (GPGX). PSG write decode width
-//!   also diverges here: GPGX accepts only odd `$7F11/13/15/17`, BlastEm
+//!   also diverges here: GPGX accepts only odd `$7F11/13/15/17`, `BlastEm`
 //!   the whole `$7F10–$7F17` range (§11). *Mandate:* $FF reads,
 //!   ignored writes, no lockup except §14.6 regions; PSG writes on odd
 //!   addresses only. → N-02.
@@ -998,17 +998,17 @@
 //!   address. Ares drops accesses that do not assert the upper lane
 //!   (commented "unconfirmed"); GPGX and jgenesis decode the even byte;
 //!   Exodus maps data line `[08]`. Odd-byte writes ($A11101/$A11201) are
-//!   accepted only by BlastEm (mask ignores address bit 0) and ignored by
+//!   accepted only by `BlastEm` (mask ignores address bit 0) and ignored by
 //!   GPGX/ares/jgenesis. Reads of `$A11200` return open bus (GPGX/Exodus)
-//!   or `!RESET` in bit 0 (BlastEm). *Mandate:* decode the even byte,
+//!   or `!RESET` in bit 0 (`BlastEm`). *Mandate:* decode the even byte,
 //!   ignore the odd byte, `$A11200` reads open (all low impact: known
 //!   software uses word writes of `$0100`/`$0000` or byte writes at the
 //!   even address).
-//! - **D-9 68000 stall accounting for Z80 bank accesses.** BlastEm steals
+//! - **D-9 68000 stall accounting for Z80 bank accesses.** `BlastEm` steals
 //!   8 cycles (56 mclk, logic-analyser estimate); ares steals 68 mclk;
 //!   jgenesis 9–10 cycles; GPGX's scanline
 //!   scheduler does not model the 68000-side steal at all (its 68000 runs
-//!   to fixed cycle budgets). BlastEm also charges no Z80-side penalty on
+//!   to fixed cycle budgets). `BlastEm` also charges no Z80-side penalty on
 //!   direct `$7Fxx` writes, where GPGX/ares/jgenesis charge +3 T (§14.3).
 //!   Observable in tight 68000 loops racing a DAC
 //!   driver. *Mandate:* charge the 68000 — pick and document one value in
@@ -1032,7 +1032,7 @@
 //!   9-write sequences; different after 4-write or 10-write sequences.
 //!   *Mandate:* shift model; E-1 records partial sequences against both.
 //!   → [U-0125]; settled by E-1 on hardware.
-//! - **D-13 Z80 VINT pulse duration (§15.1).** ≈171.5 T (BlastEm,
+//! - **D-13 Z80 VINT pulse duration (§15.1).** ≈171.5 T (`BlastEm`,
 //!   reported measured) vs ≈175.5–176.7 T (GPGX, derived from
 //!   `vint_cycle` + end-of-line clear) vs Exodus's sub-line structural
 //!   span. The earlier 228 T (full-scanline) figure had no source and is
@@ -1169,7 +1169,7 @@
 //! |---|---|---|---|---|
 //! | E-1 | Bank protocol (§12) | Z80 writes known patterns via 9-write sequences for banks covering A15/A23 extremes + mis-ordered/partial (4-write, 10-write) sequences, 68000 verifies which 32 KB appeared | Window contents match `(bank<<15)` mapping for complete 9-write sequences; partial (4-write) and over-long (10-write) sequences are **recorded and compared against both** the shift model (§12) and the Exodus staging/commit model (D-12) — this ROM decides between them, it does not assume the shift result | B-03 (full sequences `consensus` — regression gate); D-12 partial sequences |
 //! | E-2 | RAM mirror + granted-access byte/word rules (§§11, 16) | 68000 (granted) writes bytes/words to $A00000/$A08000 aliases, Z80 reads back via $0000/$2000; word-write single-byte check | Mirror aliases agree; word write changed exactly one byte (high) | B-02/B-10 |
-//! | E-3 | INT duration/phase & IM0 float (§15) | Z80 IM1 handler timestamps entry/exit against a free-running counter loop; second run in IM0; third in IM2 with I-page | Measured LOW duration arbitrates the candidates in §15.1 (≈171.5 T BlastEm vs ≈175.5–176.7 T GPGX-derived — the earlier 228 T expectation is withdrawn); IM0 and IM1 handlers both land at $38; IM2 vectors via $FF slot | B-08, D-13 → N-06; N-03 (if register masking tested) |
+//! | E-3 | INT duration/phase & IM0 float (§15) | Z80 IM1 handler timestamps entry/exit against a free-running counter loop; second run in IM0; third in IM2 with I-page | Measured LOW duration arbitrates the candidates in §15.1 (≈171.5 T `BlastEm` vs ≈175.5–176.7 T GPGX-derived — the earlier 228 T expectation is withdrawn); IM0 and IM1 handlers both land at $38; IM2 vectors via $FF slot | B-08, D-13 → N-06; N-03 (if register masking tested) |
 //! | E-4 | BUSREQ/RESET handshake timing (§13) | 68000 poll-loop counts (HV-counter-timestamped) from BUSREQ write to bit8=0, across Z80 instructions of length 4–23 T; in-reset poll sample | Grant latency ≤1 M-cycle + arbiter sync (vs instruction-quantised expectation); D-5 readback bit observed | B-05, D-5 → feeds U-0005 |
 //! | E-5 | Bank access during VDP DMA (§14.4) | Start long 68K→VRAM DMA; Z80 sweeps bank writes at phases across the DMA; 68000 checks data integrity + completion order | No lost/corrupted writes; Z80 completion delayed ≥ DMA remainder | U-0006 |
 //! | E-6 | Bank reset scope + RAM retention (§§12, 16, 18) | Set non-zero bank, pulse Z80 RESET only vs system reset; check bank + RAM | Z80-reset preserves bank & RAM; system reset zeroes bank | B-03/B-12 detail |
@@ -1178,7 +1178,7 @@
 //!
 //! Existing public ROMs that overlap (from the test-ROM census; none is a
 //! substitute for E-1…E-8): the 240p Test Suite's MD build (Z80 RAM hardware
-//! test in its Mega CD-attached menu, census §2), MDFourier (audio-path
+//! test in its Mega CD-attached menu, census §2), `MDFourier` (audio-path
 //! only — exercises YM/PSG through the Z80 but asserts nothing about this
 //! spec), and the modern-homebrew wave's DAC drivers as *workload* tests
 //! (census §5b). The census §6 gap 7 remains the charter for the E-series:
@@ -1228,7 +1228,7 @@
 //! - [U-0096] — Whether any VDP register bit can mask the Z80 INT line on hardware.
 //! - [U-0097] — BUSREQ misuse on hardware: RAM corruption/desynchronisation envelope, and the in-reset BUSACK readback distinction.
 //! - [U-0098] — Z80 power-on register values beyond AF/SP = $FFFF.
-//! - [U-0099] — Z80 VINT pulse duration: about 171.5 T (BlastEm) against about 175.5-176.7 T (GPGX-derived).
+//! - [U-0099] — Z80 VINT pulse duration: about 171.5 T (`BlastEm`) against about 175.5-176.7 T (GPGX-derived).
 //! - [U-0125] — Bank-register partial and over-long write sequences: shift model against Exodus' staging/commit model.
 //! - [U-0123] — Cross-CPU form of the reset-between-grant-and-effect gap (referenced from `state.rs` section 1.2).
 //! - [U-0240] — Which bytes land, and which architectural updates survive, when a normal reset is recognised after a Z80 write strobe has already been asserted.
@@ -1244,14 +1244,14 @@
 //! 7. jgenesis authors, jgenesis at `c00da91eaf406d7bef8775a498646b2e2db51d6c` (`cpu/z80-emu/`, `backend/genesis-core/`).
 //! 8. Eke-Eke, Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0` (`core/z80/`, `core/memz80.c`, `core/membnk.c`, `core/genesis.c`, `core/mem68k.c`, `core/system.c`).
 //! 9. nukeykt, Nuked-MD at `594ca2a494104df559a907db7c8f5602a93b2078` (`z80.c`, `t84c00.c`, `arbiter.c`).
-//! 10. SingleStepTests contributors, z80 at `ebe1875d48f374bcfd4b505d8eb8ee751568b5f7` (ares-derived vectors with bus-cycle records; not an independent oracle for ares behaviour).
+//! 10. `SingleStepTests` contributors, z80 at `ebe1875d48f374bcfd4b505d8eb8ee751568b5f7` (ares-derived vectors with bus-cycle records; not an independent oracle for ares behaviour).
 //! 11. Frank D. Cringle, ZEXDOC/ZEXALL at `8f71d418bae69a476a5a0e5c6e122c8801b8d9f4` (expected CRCs measured on a real Z80; the independent Part A gate).
 //! 12. Tony Brewer, [Z80 Special Reset](https://github.com/redcode/Z80/wiki/Z80-Special-Reset) (tests by Dave Stevenson on a modified MTX Plus+, Zilog/Mostek/SGS NMOS and CMOS, 2014, revised through 2025); U.S. patent 4,486,827 for the special-reset function.
-//! 13. David Banks, [Undocumented Flags](https://github.com/hoglet67/Z80Decoder/wiki/Undocumented-Flags) (verified Q rule and NEC variants, with ZjoyKiLer on the protocol-decoder thread); Patrik Rak, [World of Spectrum thread 41704](https://www.worldofspectrum.org/forums/discussion/41704/scf-ccf-flags-new-discovery), 2012.
+//! 13. David Banks, [Undocumented Flags](https://github.com/hoglet67/Z80Decoder/wiki/Undocumented-Flags) (verified Q rule and NEC variants, with `ZjoyKiLer` on the protocol-decoder thread); Patrik Rak, [World of Spectrum thread 41704](https://www.worldofspectrum.org/forums/discussion/41704/scf-ccf-flags-new-discovery), 2012.
 //! 14. Tony Brewer, [stardot post p=481595](https://stardot.org.uk/forums/viewtopic.php?p=481595#p481595), 2026-04-10 (DD/FD prefix clears Q; DD+SCF confirmed on one Zilog CPU, FD/CCF by assumption).
 //! 15. Floh, [Z80 instruction timing](https://floooh.github.io/2021/12/06/z80-instruction-timing.html), 2021-12-06 (visual6502 half-cycle traces: EX (SP),rr bus order, opcode-fetch timing).
-//! 16. boo_boo, [MEMPTR measurements](https://github.com/redcode/Z80/wiki/MEMPTR), 2006-03-29 (WZ update rules, hw-measured).
-//! 17. Michael Pavone, BlastEm at `1935a96` (`genesis.c` VINT pulse comment, bank register, bus stalls, `z80_util.c` release delay), cited inline.
+//! 16. `boo_boo`, [MEMPTR measurements](https://github.com/redcode/Z80/wiki/MEMPTR), 2006-03-29 (WZ update rules, hw-measured).
+//! 17. Michael Pavone, `BlastEm` at `1935a96` (`genesis.c` VINT pulse comment, bank register, bus stalls, `z80_util.c` release delay), cited inline.
 //! 18. Exodus contributors, `08f388f` (`MDBusArbiter.cpp`, `S315-5313_Ports.cpp`, `Sega Mega Drive 1600.xml`), cited inline, including its hardware-test leads for the unmasked INT line and $6000 reads.
 //! 19. Tower of Power, the independent timing extract kept in `docs/specs/md/z80.extract.json`; `tools/spec_extract_check.py` validates its Table B figures against section 9.4 above.
 //!

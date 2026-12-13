@@ -15,7 +15,7 @@
 //! 384-input-clock frame (32,552.083333... Hz nominal), scale them by
 //! per-channel ENV and PAN, sum per side, and clamp once per frame. The
 //! implementation contract (C1-C8) anchors every open edge to Genesis Plus
-//! GX (**G**), with ares (**A**) and BlastEm (**B**) as comparison; strict
+//! GX (**G**), with ares (**A**) and `BlastEm` (**B**) as comparison; strict
 //! mode stops where C6 says so. The held frame level enters the canonical
 //! 48 kHz stream by exact time-weighted (box) averaging in
 //! `crates/top-audio/src/pcm.rs`.
@@ -142,7 +142,7 @@
 //! bus beats within a longword transfer and asks for more than 30 µs after
 //! switching global sound before touching PCM RAM. The documentation does
 //! not predict whether each too-early write is delayed, dropped or replaces a
-//! pending write. BlastEm offers a comparison model with one pending byte,
+//! pending write. `BlastEm` offers a comparison model with one pending byte,
 //! an active write opportunity every 16 PCM input clocks and an earlier
 //! opportunity during suspend. It applies parameter writes immediately.
 //! The fetched address, accepted write address, bank capture and result of a
@@ -153,16 +153,16 @@
 //! their wave arrays to zero. That is an emulator initialization choice for
 //! external RAM. Reset PAN and CHOFF, retained RAM on warm reset and reset
 //! scope are unresolved. GPGX models PAN=`$FF` and all channels off. ares
-//! models PAN=0 and all channels off. MiSTer models PAN=`$FF` and all
+//! models PAN=0 and all channels off. `MiSTer` models PAN=`$FF` and all
 //! channel-off bits clear. \[P8, P12]
 //!
 //! ### Digital mix and board audio
 //!
 //! `$FF` is the loop marker and is not a sample. Seven bits give the
-//! magnitude. The sign-bit reading shared by GPGX, ares, BlastEm, jgenesis,
-//! MiSTer and MAME is: bit 7 set means positive. Under that reading both
+//! magnitude. The sign-bit reading shared by GPGX, ares, `BlastEm`, jgenesis,
+//! `MiSTer` and MAME is: bit 7 set means positive. Under that reading both
 //! `$00` and `$80` are zero, `$7F` is −127 and `$FE` is +126.
-//! PicoDrive inverts the sign. The same figure draws a scale of 0, 127 and
+//! `PicoDrive` inverts the sign. The same figure draws a scale of 0, 127 and
 //! 253. That scale is not a second official definition of the sign bit.
 //! Reconciling it is U-0231.
 //! \[P5, P9]
@@ -170,8 +170,8 @@
 //! The documented datapath multiplies the wave byte by ENV, then by the
 //! side's PAN value, then adds or subtracts into the sum, then limits.
 //! The diagram does not print a shift count. Its channel product is wider
-//! than the 16-bit sum. GPGX, ares and BlastEm arithmetically shift a
-//! signed product by 5. jgenesis, MAME, MiSTer and PicoDrive shift the
+//! than the 16-bit sum. GPGX, ares and `BlastEm` arithmetically shift a
+//! signed product by 5. jgenesis, MAME, `MiSTer` and `PicoDrive` shift the
 //! magnitude product by 5 and then apply the sign. For ENV=31 and
 //! PAN=`$01`, the magnitude path yields 0 for both `$81` and `$01`.
 //! The signed shift yields 0 for `$81` and −1 for `$01`. That pair is
@@ -179,7 +179,7 @@
 //! \[P9]
 //!
 //! The limiter prose names the endpoints `$FFFF` and `$0000`. That is
-//! not the wording of a signed clamp to −32768…32767. GPGX and BlastEm
+//! not the wording of a signed clamp to −32768…32767. GPGX and `BlastEm`
 //! clamp a signed sum to that range once per frame. Use the clamp only as
 //! that comparison profile. The shift, the rail codes and the saturation
 //! order are U-0231.
@@ -212,7 +212,7 @@
 //! reference rule in `CLEAN-ROOM.md`:
 //! Genesis Plus GX (**G**, `core/cd_hw/pcm.c` and `scd.c` at `2499cd3e`) is
 //! the contract, ares (**A**, `ares/md/mcd/pcm.cpp` at archived ares reference
-//! `f14ca405`) and BlastEm (**B**, `rf5c164.c` at `1935a966`) are the
+//! `f14ca405`) and `BlastEm` (**B**, `rf5c164.c` at `1935a966`) are the
 //! comparison. Every adopted row keeps its unknown. Strict mode stops where
 //! the table says so. The non-strict profiles (`msu-md-physical-nonstrict-v3`,
 //! `mcd-cd-boot-nonstrict-v3`) use the adopted behaviour, and both profile
@@ -392,7 +392,7 @@
 //!   folds images into the audible band, for example a 10 kHz tone's image
 //!   at 42.55 kHz folds to 5.45 kHz at about −14 dB. The box mean attenuates
 //!   that image to about −32 dB. The filter choice is ours (ADR-0005 allows
-//!   it). G uses band-limited steps (blip_buf), `pcm.c:191–192`.
+//!   it). G uses band-limited steps (`blip_buf`), `pcm.c:191–192`.
 //! - **Level.** PCM and CD-DA enter the expansion sum at unity: 16-bit
 //!   full scale in, 16-bit full scale out, added to the MD mix before the
 //!   single final saturation that `MdMixer` already performs. G's defaults
@@ -469,10 +469,10 @@
 //! - **Marker and start order.** ares and GPGX use the loop sample in the
 //!   marker frame, clear the fraction, and leave the address at the target
 //!   until the following slot. MAME re-reads on that slot and then adds FD
-//!   before the next sample. BlastEm retains
+//!   before the next sample. `BlastEm` retains
 //!   the previous sample on the marker slot and loads LS on the next slot.
 //!   jgenesis preserves incremented fractional bits across the loop jump and
-//!   preloads the initial sample on enable. MiSTer reloads before the second
+//!   preloads the initial sample on enable. `MiSTer` reloads before the second
 //!   fetch and advances on that channel slot. Test consecutive markers and
 //!   differing samples on either side of the target. Each disputed result is
 //!   `single-source`. See P5, P12 and ref: BlastEm@1935a96634f8:rf5c164.c:94–136;
@@ -480,22 +480,22 @@
 //!   ref: MiSTer@a3a3da81:rtl/MCD/PCM.vhd:228–269.
 //! - **Global off and readback.** Historical Krikzz clocking test expects
 //!   nonzero address values after globally suspending with channels enabled.
-//!   GPGX and ares freeze enabled-channel pointers while off. MiSTer
+//!   GPGX and ares freeze enabled-channel pointers while off. `MiSTer`
 //!   periodically reloads ST in global-off slots. For individually disabled
-//!   channels, ares/GPGX rebase on CHOFF or ST write, BlastEm can wait for a
+//!   channels, ares/GPGX rebase on CHOFF or ST write, `BlastEm` can wait for a
 //!   channel slot, and jgenesis reads ST directly. Run the historical test on
 //!   hardware before using its values as a golden. \[P8, P11–P12]
-//! - **Pan, truncation and DAC.** Official PAN is low nibble left. BlastEm
-//!   routes that nibble right. jgenesis, MAME, MiSTer and PicoDrive shift
-//!   the magnitude, then apply the sign. GPGX, ares and BlastEm shift a
+//! - **Pan, truncation and DAC.** Official PAN is low nibble left. `BlastEm`
+//!   routes that nibble right. jgenesis, MAME, `MiSTer` and `PicoDrive` shift
+//!   the magnitude, then apply the sign. GPGX, ares and `BlastEm` shift a
 //!   signed product. Neither shift is printed on the diagram. ares
 //!   reduces precision and amplitude with post-clamp bit shifts, while
 //!   MAME's RF5C164 device preserves 16-bit precision and still clamps.
-//!   MAME's related RF5C68 takes a separate 10-bit path. PicoDrive negates
+//!   MAME's related RF5C68 takes a separate 10-bit path. `PicoDrive` negates
 //!   a sample whose sign bit is set. \[P9] Ref: BlastEm@1935a96634f8:
 //!   rf5c164.c:152–168,187–199; ref: ares@1875ec6ec4:ares/md/mcd/pcm.cpp:33–45;
 //!   ref: MAME@812ca344:src/devices/sound/rf5c68.cpp:64–70,137–196.
-//! - **Access.** ares and GPGX allow CPU wave reads while sounding. BlastEm
+//! - **Access.** ares and GPGX allow CPU wave reads while sounding. `BlastEm`
 //!   returns `$FF` and jgenesis returns zero during sound-on. jgenesis
 //!   exposes a synthesized enabled mask at CHOFF and zero for unused
 //!   offsets. The chip manual documents no such CHOFF readback. GPGX
@@ -533,20 +533,20 @@
 //! 1. **P1** — Sega Mega-CD Hardware Manual pp. 14-15, 19-20; Sega technical bulletins, translated PCM notes p. 7. CPU aperture, mirroring, low lane; `official`.
 //! 2. **P2** — [Sega RF5C164 appendix](https://github.com/MiSTer-devel/MegaCD_MiSTer/blob/a3a3da81d04b22533def34f26eb9d748be9d2d0c/docs/MCDHardware_Manual_PCM_Sound_Source.pdf), §§4-1-4-4 pp. 6-10. Chip map and fields `official`; CHOFF 0=play/1=stop is `consensus`, not printed.
 //! 3. **P3** — RF5C164 appendix §§4-3, 4-8; Sega PCM frequency bulletin and PAL conversion notes. Fractional step and 12.5 MHz source; `official`.
-//! 4. **P4** — RF5C164 appendix §§4-5, 4-8, 7; BlastEm `rf5c164.c:27-51,73-204` at `1935a96634f8`; GPGX `pcm.c:40-48,215` at `2499cd3e`; jgenesis `rf5c164.rs:10-19` at `c00da91e`. Divide-by-384 frame and clock slots; `consensus`.
-//! 5. **P5** — RF5C164 appendix §§4-3, 4-9; GPGX `pcm.c:135-176` and ares `pcm.cpp:18-40` at `1875ec6ec4`. Marker re-read `official`; sign polarity `consensus` of GPGX/ares/BlastEm/jgenesis/MiSTer/MAME (PicoDrive inverts).
+//! 4. **P4** — RF5C164 appendix §§4-5, 4-8, 7; `BlastEm` `rf5c164.c:27-51,73-204` at `1935a96634f8`; GPGX `pcm.c:40-48,215` at `2499cd3e`; jgenesis `rf5c164.rs:10-19` at `c00da91e`. Divide-by-384 frame and clock slots; `consensus`.
+//! 5. **P5** — RF5C164 appendix §§4-3, 4-9; GPGX `pcm.c:135-176` and ares `pcm.cpp:18-40` at `1875ec6ec4`. Marker re-read `official`; sign polarity `consensus` of GPGX/ares/BlastEm/jgenesis/MiSTer/MAME (`PicoDrive` inverts).
 //! 6. **P6** — RF5C164 appendix §4-7 p. 12; mcd-verificator `pcm.c:154-157,309-318` at `20c883bc`. Integer readback and five-cycle guidance; `official`.
 //! 7. **P7** — Sega technical bulletin #2 (correction of appendix p. 11), translated PCM notes pp. 7-8; appendix §§4-5-4-7, 7; hardware manual p. 62. Access/spacing rules; `official`. Bulletin #2 supersedes the 16/384/48 appendix row.
-//! 8. **P8** — GPGX `pcm.c:51-70`; ares `pcm.cpp:122-126` at `1875ec6ec4`; MiSTer `PCM.vhd:112-124,218-225` at `a3a3da81`. Shared reset fields `consensus`; differing PAN/mask/RAM retention `unknown`.
-//! 9. **P9** — RF5C164 appendix §§1, 3, 4-3, 4-8; jgenesis `rf5c164.rs:172-200` and MiSTer `PCM.vhd:245-269` (magnitude shift); GPGX `pcm.c:162-185` (signed shift). Multiply/pan/limit labels `official`; `>>5` and signed saturation are comparison profiles.
-//! 10. **P10** — BlastEm `rf5c164.c:56-91,118-148,178-185,232-239`; GPGX `pcm.c:399-427`. Pending-write model and bank-vs-DMA order `single-source` each; initial DMA cursor is the CD-drive destination-4 contract.
+//! 8. **P8** — GPGX `pcm.c:51-70`; ares `pcm.cpp:122-126` at `1875ec6ec4`; `MiSTer` `PCM.vhd:112-124,218-225` at `a3a3da81`. Shared reset fields `consensus`; differing PAN/mask/RAM retention `unknown`.
+//! 9. **P9** — RF5C164 appendix §§1, 3, 4-3, 4-8; jgenesis `rf5c164.rs:172-200` and `MiSTer` `PCM.vhd:245-269` (magnitude shift); GPGX `pcm.c:162-185` (signed shift). Multiply/pan/limit labels `official`; `>>5` and signed saturation are comparison profiles.
+//! 10. **P10** — `BlastEm` `rf5c164.c:56-91,118-148,178-185,232-239`; GPGX `pcm.c:399-427`. Pending-write model and bank-vs-DMA order `single-source` each; initial DMA cursor is the CD-drive destination-4 contract.
 //! 11. **P11** — GPGX `scd.c:526-537,645-652`, `pcm.c:358-396`; ares `bus-internal.cpp`, `pcm.cpp:48-62`; jgenesis `rf5c164.rs:227-246,275-304`. CPU bus visibility divergences; `single-source` each.
 //! 12. **P12** — open digital edges, U-0022; `unknown`.
 //! 13. **P13** — Sega Mega-CD Maintenance Manual Export Rev A, §2 block diagram and sub-board schematic (Model 1 signal path via LC7881); `official`.
 //! 14. **P14** — [Sega CD II / Mega CD II Service Manual 002 and supplements](https://consolemods.org/wiki/images/2/27/Model_2_Sega_CD_Service_Manual_and_Supplements.pdf), specifications/schematic/parts (Model 2: IC202 LC78815M PCM, IC201 LC7883KM CD-DA); `official`.
 //! 15. **P15** — [jgenesis changelog](https://github.com/jsgroth/jgenesis/blob/c00da91eaf406d7bef8775a498646b2e2db51d6c/CHANGELOG.md) (7.97 kHz PCM low-pass option); MAME `megacd.cpp:304-307` at `812ca344`; GPGX `pcm.c:187-189`, `libretro.c:1041-1042` (100% mix defaults). `single-source` each.
 //! 16. **P16** — P13-P15 and [MDFourier](https://junkerhq.net/MDFourier/) recording index: no calibrated per-board gain/filter table located; `unknown`.
-//! 17. CLEAN-ROOM reference rule (`docs/process/CLEAN-ROOM.md`): GPGX `core/cd_hw/{pcm.c,scd.c}` at `2499cd3e` is the contract; ares at archived `f14ca405` and BlastEm at `1935a966` are the comparison set for the C1-C8 choices. ADR-0005 §4 (canonical 48 kHz audio) and ADR-0002 §3.2 (same-time sampling) govern C1/C7.
-//! Mega CD uses the shared RF5C164 device and keeps its bus and clock scheduling here.
+//! 17. CLEAN-ROOM reference rule (`docs/process/CLEAN-ROOM.md`): GPGX `core/cd_hw/{pcm.c,scd.c}` at `2499cd3e` is the contract; ares at archived `f14ca405` and `BlastEm` at `1935a966` are the comparison set for the C1-C8 choices. ADR-0005 §4 (canonical 48 kHz audio) and ADR-0002 §3.2 (same-time sampling) govern C1/C7.
+//!     Mega CD uses the shared RF5C164 device and keeps its bus and clock scheduling here.
 pub use top_audio::rf5c164::CONTRACT_VERSION;
 pub(super) use top_audio::rf5c164::{FRAME_EDGES, Pcm};
