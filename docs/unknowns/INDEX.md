@@ -20,6 +20,8 @@ U-0820 through U-0823 cover [32X CD RAM carts](../specs/32xcd/ram-carts.md) (ref
 
 U-0860 through U-0870 cover [Mega LD](../specs/mld/pac-bridge.md) (reference 791, 2026-12-12). U-0860..U-0919 are reserved for M-MLD.
 
+U-0920 through U-0923 cover the [M14 music editor](../adr/0018-music-editor.md). U-0920..U-0959 are reserved for M14.
+
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|
 | [U-0001](U-0001-md-vdp-display-disabled-status.md) | md | MD VDP status | What VBlank/status-bit transitions does the MD VDP actually produce while the display is disabled, on the same board and boot sequence? | high — boot-critical poll loops on MD and 32X |
@@ -389,6 +391,10 @@ U-0860 through U-0870 cover [Mega LD](../specs/mld/pac-bridge.md) (reference 791
 | [U-0868](U-0868-mld-key.md) | mld | Video key and faders | How do border, equal colours, intensity and near-black transitions affect the key and two transfer curves? | medium — keying errors can hide parts of the HUD |
 | [U-0869](U-0869-mld-audio.md) | mld | Disc audio transfer | What are the true relative delay, gain, mute persistence, fade and overload behaviour of each stem? | medium — mute and gain errors can mask one sound source |
 | [U-0870](U-0870-mld-media.md) | mld | MMI qualification | Which capture and tool versions reproduce region counts, field order, EFM boundaries and VBI codes? | high — misaligned streams can break boot or stop detection |
+| [U-0920](U-0920-topsound-dac-jitter.md) | md | topsound DAC | How much can DAC service slip under bank switching, DMA and BUSREQ? | high — sets the DAC and L2 driver budget |
+| [U-0921](U-0921-topsound-z80-ym-spacing.md) | md | topsound YM strobes | What YM write gaps are reliable when issued by the Z80? | high — sets the compiler's write schedule |
+| [U-0922](U-0922-ngcd-music-disc-boot.md) | ngcd | music disc boot | What minimum authored disc contents boot the music player on stock firmware? | high — gates standalone disc export |
+| [U-0923](U-0923-echo-ewf-pcm-rate.md) | md | Echo EWF | Which PCM rate applies to the targeted release? | medium — determines exported sample pitch and duration |
 
 ## Reading notes
 
