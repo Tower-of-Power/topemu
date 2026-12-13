@@ -102,6 +102,38 @@ fn rom_only_cheat_marks_session_integrity_even_after_removal() {
     assert!(session.cheats().is_empty());
 }
 
+#[test]
+fn svp_board_reports_rom_cheats_unsupported_but_ram_supported() {
+    let mut rom = idle();
+    rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+    let irom = [0; 2048];
+    let settings = MdSettings::default();
+    let mut session = settings
+        .load(&rom, Format::Auto, Box::new([]), &irom, NonZeroU64::MIN)
+        .unwrap();
+
+    let patches = top_cheats::Patches::from_patches([
+        top_cheats::Patch::RomWord {
+            address: 0x100,
+            value: 0x4e71,
+        },
+        top_cheats::Patch::RamWord {
+            address: 0xff_0010,
+            value: 0xabcd,
+        },
+    ]);
+    assert_eq!(
+        session.set_cheats(patches),
+        top_cheats::Support {
+            rom: false,
+            ram: true,
+        }
+    );
+    // retain_supported stripped the ROM patch; the RAM patch remains.
+    assert!(session.cheats().rom_is_empty());
+    assert!(!session.cheats().ram_is_empty());
+}
+
 fn run_check(rom: &[u8], pal: bool, fields: u64) {
     let mut system = load(rom, pal, 1);
     let mut session = NativeSession::new(load(rom, pal, 2));
