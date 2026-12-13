@@ -8,6 +8,7 @@ pub mod content;
 pub mod diagnostics;
 mod driver;
 mod events;
+pub mod gdb;
 pub use top_content::firmware;
 mod bram_backup;
 pub mod input;
