@@ -324,6 +324,48 @@ pub enum LastWriter {
     },
 }
 
+/// Who admitted a debug mutation transaction (A0-mut, docs/debug-mutation.md §5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MutationOrigin {
+    UserEdit,
+    RegisterPoke,
+    PaletteEdit,
+    Freeze,
+    GdbWrite,
+    FutureLua,
+}
+
+/// One changed physical or resolved-logical byte range of a mutation
+/// transaction, in the submitted space. `before`/`after` are the stored
+/// (post-masking) images; their lengths are equal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MutationChange {
+    pub space: AddressSpace,
+    pub address: u64,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+/// One atomic admitted mutation transaction in the bounded transcript.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranscriptEntry {
+    pub seq: u64,
+    pub cut: Time,
+    pub epoch: u64,
+    pub origin: MutationOrigin,
+    pub changes: Vec<MutationChange>,
+}
+
+/// A retained transcript with its eviction counters and head state.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TranscriptView {
+    pub entries: Vec<TranscriptEntry>,
+    pub lost_entries: u64,
+    pub lost_bytes: u64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DebugError {
     InvalidCondition { offset: usize },
@@ -639,4 +681,46 @@ pub trait Probe {
         value: u64,
         at: Time,
     ) -> Result<(), DebugError>;
+
+    /// Admit one memory-edit transaction between runs (A0-mut §2/§3).
+    /// A transaction whose post-masking image equals storage is an
+    /// `Ok` no-op: no epoch, outside-write or transcript movement.
+    ///
+    /// # Errors
+    /// Returns the §2 refusal for a gated, non-canonical, oversized or
+    /// inadmissible target, applying nothing.
+    fn edit_memory(
+        &mut self,
+        _space: AddressSpace,
+        _address: u64,
+        _bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Undo the newest changing entry, at the same cut and epoch, after
+    /// an exact value-match check (A0-mut §5.2). The undo is itself a
+    /// recorded transaction.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when no head may be undone or the stored
+    /// image has drifted, applying nothing.
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Redo an entry produced by an undo, under the same head, cut,
+    /// epoch and value-match rules as [`Self::undo_mutation`].
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when no redo head exists or the stored
+    /// image has drifted, applying nothing.
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The bounded mutation transcript, when this probe keeps one.
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        None
+    }
 }

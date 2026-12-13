@@ -11,7 +11,9 @@ mod chips;
 pub(crate) use chips::ticks_per_second;
 mod debugger;
 pub(crate) use debugger::M68kPhaseRegisters;
-pub use debugger::PeekError;
+pub use debugger::{
+    DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugWriteMemoryError, PeekError,
+};
 mod decode;
 
 pub(crate) const VDP_FAULT_SOURCE: top_bus::SourceId =

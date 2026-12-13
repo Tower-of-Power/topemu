@@ -500,6 +500,72 @@ fn a_refused_load_keeps_the_resume_keys_and_an_accepted_load_drops_them() {
     }
 }
 
+#[test]
+fn debug_write_memory_boundary_prefetch_refill_and_straddle() {
+    use crate::md::{DebugMemorySpace, DebugMemoryWrite, DebugWriteMemoryError};
+    // Park the 68000 at a genuine Boundary x Running cut (the session
+    // run loop's own parks are mid-instruction).
+    let park = |pc: u32| -> System<Md> {
+        let mut md = machine();
+        let mut regs = crate::md::initial_main();
+        regs.au = pc.wrapping_add(4);
+        regs.ird = 0x60fe;
+        regs.irc = 0x0000;
+        md.machine.sys.island.main =
+            top_m68000::M68000::from_registers(crate::md::MAIN_CONFIG, regs, 0);
+        md
+    };
+    // Refill: poking the opcode word at pc re-derives ir/ird/irc.
+    let mut md = park(0xff_1000);
+    assert_eq!(md.main_debug_pc(), 0xff_1000);
+    let _ = md
+        .machine
+        .sys
+        .island
+        .board
+        .work
+        .write(0x1000, &[0x4e, 0x71, 0x60, 0xfe]);
+    let changes = md
+        .debug_write_memory(&[DebugMemoryWrite {
+            space: DebugMemorySpace::WorkRam,
+            address: 0x1000,
+            bytes: alloc::vec![0x70],
+        }])
+        .unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(md.main_registers().ird, 0x7071);
+    assert_eq!(md.main_registers().irc, 0x60fe);
+    assert_eq!(md.debug_epoch(), 1);
+    // Straddle: at pc = $A03FFE (Z80 RAM held by the 68000), window
+    // bytes 2..4 land on the YM port at $A04000 and are unreadable
+    // storage, so an aliased poke of the mirrored sound-RAM byte
+    // refuses the whole batch atomically.
+    let mut md = park(0xa0_3ffe);
+    md.machine.sys.island.board.state.busack.level = 1;
+    md.machine.sys.island.board.state.busreq.level = 1;
+    md.machine.sys.island.board.state.reset[1].level = 0;
+    let _ = md.machine.sys.island.board.sound.set(0x1ffe, 0x60);
+    let _ = md.machine.sys.island.board.sound.set(0x1fff, 0xfe);
+    let result = md.debug_write_memory(&[DebugMemoryWrite {
+        space: DebugMemorySpace::SoundRam,
+        address: 0x1ffe,
+        bytes: alloc::vec![0x61],
+    }]);
+    assert_eq!(result, Err(DebugWriteMemoryError::Unavailable));
+    assert_eq!(md.machine.sys.island.board.sound.bytes()[0x1ffe], 0x60);
+    assert_eq!(md.debug_epoch(), 0);
+    // An unrelated poke outside pc..pc+4 succeeds in the same park,
+    // even though the window itself is unreadable.
+    let changes = md
+        .debug_write_memory(&[DebugMemoryWrite {
+            space: DebugMemorySpace::SoundRam,
+            address: 0x1000,
+            bytes: alloc::vec![0x42],
+        }])
+        .unwrap();
+    assert_eq!(changes.len(), 1);
+}
+
 // Replace the chunk `tag` of the File image `into` with the same chunk of
 // `from`. Each chunk carries its own checksum, so the result is well formed.
 fn transplant(into: &mut [u8], from: &[u8], tag: [u8; 4]) {
