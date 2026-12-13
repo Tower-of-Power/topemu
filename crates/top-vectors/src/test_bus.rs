@@ -111,7 +111,7 @@ pub struct BusConfig {
     port_inputs: Vec<Port>,
     inputs: Vec<InputChange>,
     /// The byte a Z80 interrupt acknowledge reads. Open bus on the Mega
-    /// Drive (`z80.md` §15); fixtures set others to exercise IM 0 decode.
+    /// Drive (crates/top-z80/src/lib.rs §15); fixtures set others to exercise IM 0 decode.
     acknowledge: u8,
     drop_rmw_write: BTreeSet<u32>,
 }
@@ -482,7 +482,7 @@ impl TestBus {
     #[allow(clippy::cast_possible_truncation)] // E phase is modulo ten.
     fn nominal(&self, req: CycleReq, grant: u64) -> u16 {
         let base = if self.corpus(req.master) == Corpus::M68000 && req.kind == CycleKind::Iack {
-            // m68000.md §3.1 and §9: free-running divide-by-ten, 9–18 clocks.
+            // crates/top-m68000/src/engine.rs §3.1 and §9: free-running divide-by-ten, 9–18 clocks.
             // `placeholder` (U-0085, U-0059): the end is on the first E
             // falling edge at least nine clocks after grant.
             let phase =

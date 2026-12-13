@@ -76,7 +76,7 @@ pub(crate) fn md_select(
     }
     let select = map.select(address);
     if slot == CartridgeSlot::PagedRam {
-        // 32xcd/ram-carts.md §2. Keep the physical Main address on the route
+        // crates/top-core/src/x32cd/ram_cart.rs. Keep the physical Main address on the route
         // so the CD BIOS shortcut cannot consume a translated PCB access.
         if (0xa1_3000..=0xa1_30ff).contains(&address) && select == Select::Host {
             return if req.kind.is_write() && (!map.aden || map.rv) {
@@ -93,7 +93,7 @@ pub(crate) fn md_select(
             };
         }
     }
-    // 32xcd/system.md §2: neither high ROM window supplies data on pure disc,
+    // crates/top-core/src/x32cd/mod.rs register map: neither high ROM window supplies data on pure disc,
     // even with ADEN set. RV cannot redirect a vacant window to CD.
     if slot == CartridgeSlot::Empty
         && (matches!(select, Select::Cartridge(_))
@@ -107,7 +107,7 @@ pub(crate) fn md_select(
         && (0x88_0000..=0x8f_ffff).contains(&address)
     {
         // The fixed 32X CD ROM window is read-only. The banked window
-        // forwards writes to the selected child (32xcd/system.md §2).
+        // forwards writes to the selected child (crates/top-core/src/x32cd/mod.rs register map).
         MdSelect::X32(Select::Float)
     } else {
         MdSelect::X32(select)
@@ -348,7 +348,7 @@ pub(super) fn validate<const SCI_LINK: bool>(
 #[cfg(test)]
 #[test]
 fn pcb_rv_gates_only_the_paged_board_and_keeps_the_cd_low() {
-    // Single-source F, 32xcd/ram-carts.md §2.
+    // Single-source F, crates/top-core/src/x32cd/ram_cart.rs.
     for aden in [false, true] {
         for rv in [false, true] {
             let mut map = Map::POWER;

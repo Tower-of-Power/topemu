@@ -15,9 +15,9 @@ The two numbers are different boundaries, not a rounding of one measurement. An 
 
 ## What the references say
 
-- **docs/specs/md/m68000.md §6.2.3 and §9 item 9** — All 55,606 address-error records in `SingleStepTests/m68000@64b2531` have 54 CPU clocks after the logged 4-clock `re` or `we`, with 8 idle clocks before the first stack write and 2 idle clocks between the last two reads. Precise Moira (`67e7a46`, address errors enabled) takes 58 clocks from execution start for an odd `MOVE.W (A0),D0` with no earlier bus cycle (4 + 54). UM Table 8-14 prints `50(4/7)`. The manual does not say which 4 clocks it omits. Confidence: `consensus` for the 54-clock oracle boundary. The silicon boundary is `unknown`.
+- **crates/top-m68000/src/engine.rs §6.2.3 and §9 item 9** — All 55,606 address-error records in `SingleStepTests/m68000@64b2531` have 54 CPU clocks after the logged 4-clock `re` or `we`, with 8 idle clocks before the first stack write and 2 idle clocks between the last two reads. Precise Moira (`67e7a46`, address errors enabled) takes 58 clocks from execution start for an odd `MOVE.W (A0),D0` with no earlier bus cycle (4 + 54). UM Table 8-14 prints `50(4/7)`. The manual does not say which 4 clocks it omits. Confidence: `consensus` for the 54-clock oracle boundary. The silicon boundary is `unknown`.
 - **docs/research/reviews/spec-m68000-review-sol.md** — All 6,948 sampled address faults had 54 clocks after the logged four-clock `re/we`. "Define the oracle boundary explicitly and resolve the silicon boundary independently." The review used no physical Mega Drive.
-- **docs/specs/md/m68000.md §6.2.3** — The 8-clock `nnnn` before the first stack write is the difference the spec identifies between 50 and 54. That identification is an account of the corpus, not a scope trace.
+- **crates/top-m68000/src/engine.rs §6.2.3** — The 8-clock `nnnn` before the first stack write is the difference the spec identifies between 50 and 54. That identification is an account of the corpus, not a scope trace.
 
 ## How it could be settled
 
@@ -27,4 +27,4 @@ A cycle-counted test ROM: odd word read, then timestamp the handler entry agains
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/m68000.md` §9 item 9): an implementation checked against SingleStepTests must produce 54. The silicon number is not claimed.
+Spec interim (`crates/top-m68000/src/lib.rs` §9 item 9): an implementation checked against SingleStepTests must produce 54. The silicon number is not claimed.

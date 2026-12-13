@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Admission-time VBI extraction per media-mmi.md §4.
+//! Admission-time VBI extraction per crates/top-content/src/mmi/mod.rs note 12.
 
 use std::ops::Range;
 

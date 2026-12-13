@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Mega LD Sega PAC, modelled at the PD6103A interface (ADR-0017).
+//!
+//! The hardware contracts live in the submodule headers: the register
+//! bridge in [`bridge`], LaserDisc transport and stops in [`transport`],
+//! field acceptance/projection/keying in [`video`], and disc-sound routing
+//! in [`audio`]. The MMI media format is documented in `top-content`'s
+//! `mmi` module.
 mod audio;
 pub(crate) use audio::Levels;
 mod bridge;

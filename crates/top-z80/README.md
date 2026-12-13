@@ -3,7 +3,7 @@
 `microprogram.json` declares the opcode forms and paths. The generator walks
 the compiled graph and compares its traces with the independent
 [Z80 extract](../../docs/specs/md/z80.extract.json). Its checked-in output is
-`src/tables.rs`. The [Z80 spec](../../docs/specs/md/z80.md) defines the
+`src/tables.rs`. The [Z80 spec](src/lib.rs) defines the
 instruction effects implemented by the action families.
 
 ## Editing a form

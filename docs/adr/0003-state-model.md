@@ -27,7 +27,7 @@
   `docs/research/reviews/stack-review-fable.md` §3 and §5;
   `docs/research/reviews/stack-review-astra.md` (savestates);
   `prototypes/p1-scheduler/REPORT.md` (savestate section);
-  `docs/specs/md/m68000.md` §1.2, §2.2; `docs/specs/md/z80.md` §1.1, §1.2;
+  `crates/top-m68000/src/lib.rs` §1.2, §2.2; `crates/top-z80/src/lib.rs` §1.1, §1.2;
   U-0010; `tools/arch_lint.py`; the crates under `crates/`.
 - Companion: ADR-0004 (CPU core form). The two were written together and
   refer to each other.
@@ -356,8 +356,8 @@ point. A snapshot may be taken whenever `run` has returned.
 | every master's `now`, its continuation (§6.2): position, latches, temporaries, counters, `seq` | the core's scalars | ADR-0002 §5 (1, 2); ADR-0004 §2 |
 | a sample that is due or taken and not yet used: its edge and the value seen | the core's scalars | ADR-0004 §2.3 |
 | the edge count of each edge-sensitive input that the core has accepted (`accepted`) | the core's scalars | ADR-0004 §2.3 |
-| prefetch queue `IRC`/`IR`/`IRD`, `Tpend`, interrupt latches, `stopped`, `halted`, the retained attributes of a faulted access | 68000 scalars | `m68000.md` §2.2; ADR-0004 §3 |
-| `WZ`, `Q`, `P`, EI delay, HALT latch, prefix state, `IFF1/2`, `IM` | Z80 scalars | `z80.md` §1.1 |
+| prefetch queue `IRC`/`IR`/`IRD`, `Tpend`, interrupt latches, `stopped`, `halted`, the retained attributes of a faulted access | 68000 scalars | crates/top-m68000/src/state.rs §2.2; ADR-0004 §3 |
+| `WZ`, `Q`, `P`, EI delay, HALT latch, prefix state, `IFF1/2`, `IM` | Z80 scalars | crates/top-z80/src/state.rs §1.1 |
 | SH-2 instruction step, pending write-back value and destination, time ledgers | SH-2 scalars | ADR-0004 §6 |
 | transaction records: state, latched target, address, data, `grant`, `sample` and whether it was consumed, `effect`, `end` or open, charge, retained read data and status | composition scalars, one per master and per hold-engine beat | ADR-0002 §4.2, §4.3 |
 | master records: Running, Posted, Granted, Dormant | composition scalars | ADR-0002 §3.1, §5.1 |
@@ -951,8 +951,8 @@ published frontiers, the map-epoch counter, host media handles.
 ## 9. Power-on contents
 
 Hardware state at power-on is undefined and its distribution is `unknown`
-(U-0010). The CPU specs leave registers undefined too (`m68000.md` §1.2:
-`D0–D7`, `A0–A6`, `USP`; `z80.md` §1.2: all but `AF` and `SP`).
+(U-0010). The CPU specs leave registers undefined too (crates/top-m68000/src/state.rs §1.2:
+`D0–D7`, `A0–A6`, `USP`; crates/top-z80/src/state.rs §1.2: all but `AF` and `SP`).
 
 **Every undefined value comes from one function, and the function is
 frozen.** All arithmetic is modulo 2^64.
@@ -997,7 +997,7 @@ fill(seed, id, o)  = byte (o mod 8) of word(seed, id, o div 8), most significant
   A `Durable` block for which the host has no data takes its spec's
   erased value where one exists (an EEPROM or flash reads `$FF`), else
   the fill.
-- **Defined values win.** `z80.md` §1.2 measures `AF = SP = $FFFF` and
+- **Defined values win.** crates/top-z80/src/state.rs §1.2 measures `AF = SP = $FFFF` and
   leaves the other registers undefined, permitting either zeros or `$FF`
   bytes if applied consistently. This project takes zeros. That is a
   project choice within what the spec permits, not a hardware claim.

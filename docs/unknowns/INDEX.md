@@ -14,11 +14,11 @@ U-0240 was filed from the Z80 spec review (ZQ) on 2026-11-30.
 U-0300 through U-0303 were filed from the VDP implementation questions (VDP-Q, prior discussion and reference 164) on 2026-11-30. U-0304 was filed from the VDP-H40 reconciliation the same day.
 U-0400 through U-0411 and U-0440 through U-0459 were filed from the SMS specs. U-0480 through U-0489 were filed from the YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07. U-0490 was filed from the round-3 rework of that spec the same day. U-0550 through U-0552 were filed from the Mega CD disc-boot spec (cd-boot.md) on 2026-12-10, U-0570 and U-0571 from the disc-media spec (disc-media.md) the same day. U-0590 through U-0592 were filed from the Mega Net spec (`crates/top-cart/src/meganet.rs`) on 2026-12-10. U-0412 through U-0439 and U-0460 through U-0479 are unused. U-0593 through U-0598 were filed from the MD keyboard survey on 2026-12-11. U-0599 was filed from the reference 681 review the same day. U-0700 through U-0714 were filed from the Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11. U-0715 through U-0729 were filed from the Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11; U-0730 through U-0739 were filed from the Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) the same day. U-0745 through U-0754 were filed from the YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) the same day. U-0700..U-0759 are reserved for M-NGCD.
 
-U-0800 through U-0808 cover [32X CD composition](../specs/32xcd/system.md) (reference 792, 2026-12-12).
+U-0800 through U-0808 cover [32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12).
 
-U-0820 through U-0823 cover [32X CD RAM carts](../specs/32xcd/ram-carts.md) (reference 798, 2026-12-12).
+U-0820 through U-0823 cover [32X CD RAM carts](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs) (reference 798, 2026-12-12).
 
-U-0860 through U-0870 cover [Mega LD](../specs/mld/pac-bridge.md) (reference 791, 2026-12-12). U-0860..U-0919 are reserved for M-MLD.
+U-0860 through U-0870 cover [Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12). U-0860..U-0919 are reserved for M-MLD.
 
 U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md). U-0920..U-0959 are reserved for M14.
 

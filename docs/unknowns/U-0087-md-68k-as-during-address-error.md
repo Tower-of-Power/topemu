@@ -15,9 +15,9 @@ Memory and VDP writes need a data strobe, so either answer commits no write. An 
 
 ## What the references say
 
-- **docs/specs/md/m68000.md §9 item 2** — SingleStepTests README (`SingleStepTests/m68000@64b2531:README.md:8`) says the cycle still happens and "AS just isn't asserted, so the results aren't committed." FX68K (`fx68k@0602ee4:fx68k.sv:2393-2410`) drives `rAS <= 0` on S0 and suppresses only `/UDS` and `/LDS`. MC68000UM §6.3.10 says the cycle is aborted and does not say whether `/AS` pulses. Confidence: `single-source` on each side; silicon waveform `unknown`.
+- **crates/top-m68000/src/lib.rs §9 item 2** — SingleStepTests README (`SingleStepTests/m68000@64b2531:README.md:8`) says the cycle still happens and "AS just isn't asserted, so the results aren't committed." FX68K (`fx68k@0602ee4:fx68k.sv:2393-2410`) drives `rAS <= 0` on S0 and suppresses only `/UDS` and `/LDS`. MC68000UM §6.3.10 says the cycle is aborted and does not say whether `/AS` pulses. Confidence: `single-source` on each side; silicon waveform `unknown`.
 - **docs/research/reviews/spec-m68000-review-sol.md, errata item 2** — FX68K `fx68k.sv:2393-2414` reproduces the "AS without the error guard" side. "The corpus has abstract fault transactions without pin samples, so it cannot settle the waveform."
-- **docs/specs/md/m68000.md §6.2.4** — `/UDS` and `/LDS` are suppressed when `A0` is set on a word or long cycle (`fx68k.sv:2402-2410`). That part is the specified software-visible rule and is not this question.
+- **crates/top-m68000/src/group0.rs §6.2.4** — `/UDS` and `/LDS` are suppressed when `A0` is set on a word or long cycle (`fx68k.sv:2402-2410`). That part is the specified software-visible rule and is not this question.
 
 ## How it could be settled
 
@@ -27,4 +27,4 @@ Logic-analyser capture of `/AS`, `/UDS`, and `/LDS` on a real MC68000 (and a MC6
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/m68000.md` §9 item 2 and §6.2.4): suppress `/UDS` and `/LDS` and do not commit a write. Do not treat either `/AS` story as measured. Software tests must not depend on the pin.
+Spec interim (`crates/top-m68000/src/lib.rs` §9 item 2 and §6.2.4): suppress `/UDS` and `/LDS` and do not commit a write. Do not treat either `/AS` story as measured. Software tests must not depend on the pin.

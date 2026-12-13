@@ -15,7 +15,7 @@ An extra data read is not free on a Mega Drive: a VDP or I/O location changes st
 
 ## What the references say
 
-- **docs/specs/md/m68000.md §5.3.8 and §9 item 5** — MAME (`mame@460cd42:m68000-sip.cpp` `movem_l_ais_list_ip`), ares (`ares@1875ec6:ares/component/processor/m68000/instructions.cpp:770-792`), and a review sample of 171 trailing-read sequences in `SingleStepTests/m68000@64b2531` put the extra word at `ea + count*size` (at `ea` when the mask is empty). Precise-default Moira (`Moira@67e7a46:MoiraExec_cpp.h:3586-3612`) reads the first address twice on a nonempty `.L` mask. A switch in that core moves the extra read to the end. Confidence: `consensus` of MAME, ares, and the MAME-derived corpus for the trailing read. Hardware is `unknown`. The corpus is not silicon.
+- **crates/top-m68000/src/execute/control.rs §5.3.8 and §9 item 5** — MAME (`mame@460cd42:m68000-sip.cpp` `movem_l_ais_list_ip`), ares (`ares@1875ec6:ares/component/processor/m68000/instructions.cpp:770-792`), and a review sample of 171 trailing-read sequences in `SingleStepTests/m68000@64b2531` put the extra word at `ea + count*size` (at `ea` when the mask is empty). Precise-default Moira (`Moira@67e7a46:MoiraExec_cpp.h:3586-3612`) reads the first address twice on a nonempty `.L` mask. A switch in that core moves the extra read to the end. Confidence: `consensus` of MAME, ares, and the MAME-derived corpus for the trailing read. Hardware is `unknown`. The corpus is not silicon.
 - **docs/research/reviews/spec-m68000-review-sol.md, errata item 5** — The default precise Moira executable confirms the duplicate first read. ares shows the trailing-read position. "Keep MAME's order as a specified choice and label remaining hardware uncertainty."
 
 ## How it could be settled
@@ -26,4 +26,4 @@ A test ROM that points `MOVEM.L` at a location with a visible read side effect (
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/m68000.md` §5.3.8): until it is measured, implement the MAME order. One extra 16-bit read immediately past the last transferred word. On `(An)+` that extra read does not add another `+2` to `An`.
+Spec interim (`crates/top-m68000/src/lib.rs` §5.3.8): until it is measured, implement the MAME order. One extra 16-bit read immediately past the last transferred word. On `(An)+` that extra read does not add another `+2` to `An`.

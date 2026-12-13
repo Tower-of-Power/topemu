@@ -1,4 +1,66 @@
 // SPDX-License-Identifier: MPL-2.0
+//! # Z80 index prefixes: DD/FD redirection and prefix sequencing
+//!
+//! Spec sections 5.3 and 5.4. The other opcode spaces are in `actions.rs`.
+//! ### 5.3 DD / FD spaces (index prefixes)
+//!
+//! A `DD` byte makes the following instruction behave as if `HL` were `IX`;
+//! `FD` likewise with `IY` (Sean Young §§3.2–3.3) [A-05]:
+//!
+//! - Any use of the 16-bit `HL` pair (in `LD HL,nn`, `ADD HL,rr`,
+//!   `INC/DEC HL`, `PUSH/POP HL`, `EX (SP),HL`, `LD (nn),HL`, `LD HL,(nn)`,
+//!   `JP (HL)`, `LD SP,HL`) becomes the index register instead.
+//! - Any use of `(HL)` becomes `(IX+d)` / `(IY+d)`; the signed displacement
+//!   byte `d` is inserted in the instruction stream immediately after the
+//!   opcode byte (for `DD CB`, after the `DD CB` pair — §5.5).
+//! - Accesses to `H`/`L` become `IXh`/`IXl` (resp. `IYh`/`IYl`) — **except**
+//!   when the same instruction also uses the `(IX+d)` memory operand, in
+//!   which case `H`/`L` refer to the true HL halves (e.g. `DD 66` =
+//!   `LD H,(IX+d)`, `DD 74` = `LD (IX+d),H` with true H). `EX DE,HL`, `EXX`,
+//!   and all `ED`-space instructions that name HL are **not** redirected.
+//!   `JP (HL)` under prefix is `JP (IX)` — a register jump, no displacement.
+//! - An instruction that uses none of HL/H/L/(HL) executes unchanged apart
+//!   from the prefix cost (e.g. `DD 00` = `NOP` preceded by a wasted prefix).
+//! - Timing: each prefix byte costs one extra M1 fetch (4 T) on top of the
+//!   base instruction, *except* that instructions whose base form uses
+//!   `(HL)` absorb the displacement fetch into the totals of Table B's
+//!   indexed column (19 T loads/ALU, 23 T `INC/DEC (IX+d)`, etc., §9.4).
+//!   Chained prefixes (`DD DD … FD …`) each cost 4 T and each increment `R`;
+//!   only the last determines IX vs IY.
+//! - `R` accounting: see §8 — a single `DD`/`FD` before an instruction
+//!   raises the instruction's total R increment to 2 (3+ prefix bytes: one
+//!   per byte). The SST/z80 files prefixed `dd `/`fd ` cover every second
+//!   byte including no-op-prefix cases; implementers must not special-case
+//!   "meaningless" prefixes away, because their cycles and R increments are
+//!   observable.
+//!
+//! ### 5.4 Prefix sequencing and interrupts
+//!
+//! `DD`/`FD` are prefix state for register meaning, not a separate
+//! instruction and not an interrupt boundary (Sean Young §5.5, §3.7)
+//! \[A-16]. For the `Q` latch only, each `DD` or `FD` opcode fetch acts as
+//! an instruction that does not modify flags and clears `Q` (§3.3). That
+//! does not leave prefix state pending, and it does not open an interrupt
+//! window.
+//!
+//! - In a run of `DD`/`FD` bytes the last one wins; any `CB`/`ED`/base byte
+//!   consumes and clears the prefix state. The consuming instruction,
+//!   including `EX DE,HL` (`EB`), `EXX` and every `ED` opcode, does not
+//!   leave the prefix for a later instruction. `EB` under `DD`/`FD`
+//!   exchanges the real `DE` and `HL` (Sean Young v0.91 §3.2: "Any usage of
+//!   HL is treated as an access to IX (except EX DE,HL and EXX and the ED
+//!   prefixed instructions that use HL)"). The prefix still costs one M1
+//!   (4 T) and one extra `R` increment. `EB` modifies no flags, so it also
+//!   leaves `Q` clear by the ordinary rule. Confidence: `consensus` (Young
+//!   §3.2 plus this section; ZEXALL's prefix and exchange tests). The
+//!   pinned `dd eb` / `fd eb` files are not in prior discussion's failure list.
+//! - Interrupts (maskable and, by the same reasoning, non-maskable) are
+//!   **never** accepted in the middle of a prefix run, nor between a prefix
+//!   and its instruction, nor in the middle of any instruction. Acceptance
+//!   happens only at instruction boundaries (§7.3). Consequently prefix
+//!   state never needs to survive an interrupt in the architectural model;
+//!   a core that samples interrupts per-T-state must suppress sampling from
+//!   the first prefix M1 until the consuming instruction retires.
 use crate::{Space, Z80};
 
 pub(super) const fn hi(word: u16) -> u8 {

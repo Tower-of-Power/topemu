@@ -3,7 +3,7 @@
 
 - System / chip: `md` / main 68000 bus, Z80 bridge, arbiter and board decode.
 - Status: draft, revised 2026-11-30 against `docs/research/reviews/spec-bus-review-grok.md`.
-- Tracking: S28 / #28. Mega Drive 16-bit mode only. Device internals belong to [68000](m68000.md), [Z80](z80.md), [VDP](vdp.md) and the add-on specs. Scheduling follows [ADR-0002](../../adr/0002-timebase-and-scheduling.md).
+- Tracking: S28 / #28. Mega Drive 16-bit mode only. Device internals belong to [68000](../../../crates/top-m68000/src/lib.rs), [Z80](../../../crates/top-z80/src/lib.rs), [VDP](vdp.md) and the add-on specs. Scheduling follows [ADR-0002](../../adr/0002-timebase-and-scheduling.md).
 
 ## Claims, citations and confidence
 
@@ -44,7 +44,7 @@ observe the duplicate if their write enable fires. A longword makes two word
 beats and each is decoded separately, in the order given by the CPU spec.
 An odd word or longword address faults in the CPU before the target receives a
 strobed transfer. An interrupt acknowledge uses the function-code path and
-the CPU spec's /VPA timing. [68000 §§3.1, 7](m68000.md), MC68000UM §§5.1,
+the CPU spec's /VPA timing. [68000 §§3.1, 7](../../../crates/top-m68000/src/engine.rs), MC68000UM §§5.1,
 5.4, `official`.
 
 For one 68000 beat, first-eligible /DTACK gives four CPU clocks (28 MCLK,
@@ -54,7 +54,7 @@ A floating data lane on an acknowledged read is sampled normally. An
 unacknowledged beat remains in the CPU wait loop. The base board's /BERR is
 inactive, so neither an address range hole nor an unready device raises a
 bus error by itself. A stalled 68000 has no instruction boundary at which
-to take an interrupt. [68000 §§3.1, 7.4](m68000.md), FC `md.c:145-155`,
+to take an interrupt. [68000 §§3.1, 7.4](../../../crates/top-m68000/src/engine.rs), FC `md.c:145-155`,
 CM §1, `official` for CPU timing, `hw-measured` for observed hangs,
 `single-source` for this modeled board wiring.
 
@@ -81,14 +81,14 @@ responder, as exemplified by FC `arbiter.c:268-280,531-536`,
 | `$A10100–$A10FFF` | Outside I/O select. | Open wait. FC `arbiter.c:680-682`, IO. |
 | `$A11000–$A110FF` | Development memory mode. Write D8 at even byte or word. 0 selects ROM, 1 selects DRAM development mode. | Base; read floats. The control's effect is board-dependent. Sega p. 76 `official`, B `genesis.c:1430-1434,1580-1583`, K note 3. |
 | `$A11100–$A111FF` | Z80 BUSREQ write and BUSACK read. All word addresses in the page select the same control in FC and G. | Base, D8 only. Odd reads float and odd writes are ignored in the baseline. Sega p. 76 `official` at canonical address, FC `arbiter.c:670-682`, G `mem68k.c:337-355,652-661`. |
-| `$A11200–$A112FF` | Z80 RESET, same select granularity as BUSREQ. | Base, D8 write. Baseline reads float and odd writes are ignored. Sega p. 76 `official`, G `mem68k.c:663-671`, [Z80 §20 D-5](z80.md). |
+| `$A11200–$A112FF` | Z80 RESET, same select granularity as BUSREQ. | Base, D8 write. Baseline reads float and odd writes are ignored. Sega p. 76 `official`, G `mem68k.c:663-671`, [Z80 §20 D-5](../../../crates/top-z80/src/lib.rs). |
 | `$A11300–$A113FF` | Unused control page. | Base, float/discard. FC `arbiter.c:531-536,670-682`, B `genesis.c:1430-1434,1580-1584`. |
 | `$A11400–$A11FFF` | Outside control decode. | Open wait. FC `arbiter.c:682-684`, B `genesis.c:1430-1434,1590-1592`. |
 | `$A12000–$A120FF` | Expansion /FDC. | Baseline without a responder is float/discard. Attached hardware supplies driven bits and any additional readiness. FC `arbiter.c:531-536,684`, B `genesis.c:1881-1884,1954-1958`. |
 | `$A12100–$A12FFF` | Outside /FDC. | Open wait on bare MD. FC `arbiter.c:684-686`; J's CD register aperture is wider. |
 | `$A13000–$A130FF` | Cartridge /TIME. | Baseline float/discard unless a cartridge or adapter responds. FC `arbiter.c:531-536,686`, B `genesis.c:1881-1884,1954-1958`. |
 | `$A13100–$A13FFF` | Outside /TIME. | Open wait on bare MD. FC `arbiter.c:684-686`; J's mapper-write dispatch is wider. |
-| `$A14000–$A14003`, `$A14100–$A14101` | TMSS signature and boot source, conditional on ASIC and transfer size. | Base when recognized; open wait for the canonical accesses on boards without TMSS. See [TMSS](#io-width-version-and-tmss). FC, VA5, B `genesis.c:1885-1901,1944-1988`, [68000 §7.4](m68000.md). |
+| `$A14000–$A14003`, `$A14100–$A14101` | TMSS signature and boot source, conditional on ASIC and transfer size. | Base when recognized; open wait for the canonical accesses on boards without TMSS. See [TMSS](#io-width-version-and-tmss). FC, VA5, B `genesis.c:1885-1901,1944-1988`, [68000 §7.4](../../../crates/top-m68000/src/engine.rs). |
 | `$A14004–$A140FF`, `$A14102–$A14FFF` | Other addresses in TMSS pages. | Open wait baseline. Exact FC acknowledgement of the rest of `$A140xx` by arbiter versus security circuit requires a trace, see [U-0141](../../unknowns/U-0141-md-asic-decode-dtack-edges.md). FC `arbiter.c:675`, `tmss.c:44-52`, B `genesis.c:1885-1901`. |
 | `$A15000–$BFFFFF` | Reserved, cartridge/add-on may decode a subset. Includes `$A151xx` 32X controls, `$A152xx` 32X VDP controls, `$A153xx` 32X palette; TD has other overrides. | Open wait on bare MD. CM §1, IO, Sega 32X Hardware Manual §3.1 Fig. 3.1. |
 | `$C00000–$DFFFFF` | VDP / PSG window with sparse decode. | See VDP table. CM §1.1 `hw-measured`, B `genesis.c:1044-1053,1191-1233`. |
@@ -98,14 +98,14 @@ The upper half of the aperture repeats the local Z80 map. After masking bit 15,
 use the following decode for a **granted** cycle. A word read duplicates one byte
 and a word write forwards U once. Byte accesses forward the addressed byte,
 including odd addresses. Each successful beat occupies the bridge once.
-[Z80 §16](z80.md), CM §§1, 2.1–2.3, G `mem68k.c:141-224` and J
+[Z80 §16](../../../crates/top-z80/src/lib.rs), CM §§1, 2.1–2.3, G `mem68k.c:141-224` and J
 `bus.rs:451-462,574-587` (`consensus`).
 
 | Offset in `$A00000` aperture after masking | Read | Write |
 |---|---|---|
 | `$0000–$3FFF` | Z80 RAM byte, mask to 13 bits. | Same. TD has a distinct 16 KiB RAM. |
 | `$4000–$5FFF` | YM status/register read according to YM variant and low two address bits. | YM port, low two address bits. |
-| `$6000–$60FF` | Z80 floating byte. | Serial bank bit D0. See [Z80 §12](z80.md) and [U-0125](../../unknowns/U-0125-md-z80-bank-partial-sequence.md). |
+| `$6000–$60FF` | Z80 floating byte. | Serial bank bit D0. See [Z80 §12](../../../crates/top-z80/src/lib.rs) and [U-0125](../../unknowns/U-0125-md-z80-bank-partial-sequence.md). |
 | `$6100–$7EFF` | Z80 floating byte. Baseline `$FF`. | Ignored. |
 | `$7F00–$7FFF` | Open wait, attempted return to the occupied main bus. | Open wait. A denied bridge access never invokes this inner decode. CM §§1, 2.2 `hw-measured`, G `mem68k.c:153-160,199-203`. |
 
@@ -234,11 +234,11 @@ words. There is no per-instruction synthesized constant for this.
 | Fully populated cartridge or work RAM | All requested lanes. An 8-bit cart or partially decoded mapper may leave one lane floating. | Sega pp. 4–5 and cartridge pinout, `official`. Device supplies mask. |
 | Empty cartridge/expansion, `$A113xx`, unused I/O tail and unclaimed /TIME or /FDC | Baseline float on both lanes. | B `genesis.c:351-358,1580-1584,1881-1884`, G `mem68k.c:43-63`; CM §1 observes prefetched high half with zero low in the empty expansion range, board-specific. |
 | `$A111xx` word or even byte | Replace D8 in residue with BUSACK value (0 when accessible, 1 otherwise). Odd byte is L residue. | G `mem68k.c:337-355`, J `bus.rs:469-476`, CM §2.2. G/J agree for other bits floating. CM's zero low byte remains a divergence. |
-| `$A110xx`, `$A112xx` | Baseline float. | Sega p. 76 describes write-only registers. B uses RESET readback on D8. G and [Z80 §20 D-5](z80.md). |
-| `$A0xxxx` when bridge denied | Both lanes float and there is no device side effect, including `$7Fxx` aliases. | CM §2.2, B `genesis.c:1494-1517`, [Z80 §17](z80.md). CM observes U residue and L = 0. B duplicates the selected residue byte for a word. Preserve the disagreement in the selected board policy. |
-| Granted bridge to an undecoded Z80 byte | Z80 provides its own float value; baseline `$FF` per [Z80 §17](z80.md), duplicated for a word. | [U-0095](../../unknowns/U-0095-md-z80-open-bus-exact-byte.md), G `mem68k.c:153-160,170-173`. |
+| `$A110xx`, `$A112xx` | Baseline float. | Sega p. 76 describes write-only registers. B uses RESET readback on D8. G and [Z80 §20 D-5](../../../crates/top-z80/src/lib.rs). |
+| `$A0xxxx` when bridge denied | Both lanes float and there is no device side effect, including `$7Fxx` aliases. | CM §2.2, B `genesis.c:1494-1517`, [Z80 §17](../../../crates/top-z80/src/lib.rs). CM observes U residue and L = 0. B duplicates the selected residue byte for a word. Preserve the disagreement in the selected board policy. |
+| Granted bridge to an undecoded Z80 byte | Z80 provides its own float value; baseline `$FF` per [Z80 §17](../../../crates/top-z80/src/lib.rs), duplicated for a word. | [U-0095](../../unknowns/U-0095-md-z80-open-bus-exact-byte.md), G `mem68k.c:153-160,170-173`. |
 | VDP status; VDP debug/unused read | Status is `(status AND $03FF) OR (R AND $FC00)`. Debug/unused read is `R` on either word alias. | K and CM §1.1, `hw-measured` for prefetch residue and intermittent `$FFFF` on the VDP. |
-| Z80 bank-window read with no driven byte, including work RAM reads | Z80-side profile float. Baseline `$FF`. Teradrive also has a reported 68000-side `$FFFF` float. | [Z80 §§14,17](z80.md), CM §2.3, [Teradrive float report](https://gendev.spritesmind.net/forum/viewtopic.php?p=36742), [U-0095](../../unknowns/U-0095-md-z80-open-bus-exact-byte.md). |
+| Z80 bank-window read with no driven byte, including work RAM reads | Z80-side profile float. Baseline `$FF`. Teradrive also has a reported 68000-side `$FFFF` float. | [Z80 §§14,17](../../../crates/top-z80/src/lib.rs), CM §2.3, [Teradrive float report](https://gendev.spritesmind.net/forum/viewtopic.php?p=36742), [U-0095](../../unknowns/U-0095-md-z80-open-bus-exact-byte.md). |
 
 A deterministic fallback for baseline 68000 float is the last
 completed **CPU prefetch** bus word, observed from the already completed
@@ -261,7 +261,7 @@ Keep cartridge/expansion timing, 68000 work-RAM refresh, and VDP VRAM
 refresh as three distinct mechanisms. The first two qualify CPU-bus
 readiness. The third consumes VDP memory slots. In the table below,
 `C` = one 68000 clock = 7 MCLK, `T` = one Z80 clock = 15 MCLK
-([ADR-0002 §2](../../adr/0002-timebase-and-scheduling.md), [Z80 §10](z80.md)).
+([ADR-0002 §2](../../adr/0002-timebase-and-scheduling.md), [Z80 §10](../../../crates/top-z80/src/lib.rs)).
 
 | Mechanism | Trigger and scope | Cost and limits |
 |---|---|---|
@@ -309,7 +309,7 @@ wait. Expose it as a board latch where supported. [U-0005](../../unknowns/U-0005
    triggering 68000 beat may still occupy the bus. The 68000 completes its
    granted cycle (including any RMW reservation), signals /BG, and the
    recipient takes ownership only once the bus can be acquired and /BGACK
-   is asserted. Motorola MC68000UM §5.2, [68000 §3.1](m68000.md), and the
+   is asserted. Motorola MC68000UM §5.2, [68000 §3.1](../../../crates/top-m68000/src/engine.rs), and the
    VDP's participation in FC `fc1004.c:168-184`. `official` for CPU
    protocol, `single-source` for the die-model inference.
 2. While the VDP owns the bus, no new 68000 beat starts. Treat this as
@@ -333,7 +333,7 @@ wait. Expose it as a board latch where supported. [U-0005](../../unknowns/U-0005
    a granted CPU VDP beat waits on FIFO/data readiness, leave the
    Z80 request pending. Z80 private work can run until it reaches
    such a beat. Complete the pending access after release with normal
-   bridge costs, exactly once. K and [Z80 §14.4](z80.md) B-07,
+   bridge costs, exactly once. K and [Z80 §14.4](../../../crates/top-z80/src/lib.rs) B-07,
    G `memz80.c:95-112`, J `timing.rs:137-166`. K's rare corruption
    report for RAM-source DMA versus Z80 ROM access is a lead, not
    part of the deterministic baseline
@@ -359,11 +359,11 @@ during DMA establishes neither such a phase reset nor its absence.
 transition. Read D8 = 1 until the Z80 grants, then 0 while the 68000
 is allowed to access the aperture. Write D8 = 1 to request the
 bus and 0 to release it. Write D8 = 0 to assert Z80 RESET and 1 to
-release it ([Z80 §13](z80.md)). Per Zilog, the Z80 samples the
+release it ([Z80 §13](../../../crates/top-z80/src/lib.rs)). Per Zilog, the Z80 samples the
 request at the last T of its current M-cycle and surrenders the bus
 at the boundary. Once granted, no further Z80 bus cycle, refresh
 or interrupt acknowledge starts until release. The baseline transition
-at the M-cycle boundary follows [Z80 §13.2](z80.md); the board's request
+at the M-cycle boundary follows [Z80 §13.2](../../../crates/top-z80/src/lib.rs); the board's request
 synchronizer, grant visibility and release delay remain
 [U-0005](../../unknowns/U-0005-md-bus-arbiter-waits-refresh-dma.md).
 Do not grant at the end of the whole instruction. Use D8 = 1 during
@@ -374,12 +374,12 @@ charge one +1 C latency per bridge beat, making it 5 C (35 MCLK,
 neither a Z80 memory side effect nor a fiction that an aperture
 access automatically waits for BUSACK. Sega p. 76, Zilog User Manual
 Fig. 8 (`official`), CM §2.2, G `mem68k.c:141-224`, J
-`timing.rs:170-174`, [Z80 §§13,16](z80.md). B
+`timing.rs:170-174`, [Z80 §§13,16](../../../crates/top-z80/src/lib.rs). B
 `genesis.c:1494-1497` charges +1 C on denied reads too, so exact
 denied access timing is open. On cold reset the Z80 and YM are held
 reset, request deasserted, bank zero and Z80 RAM unspecified. Reset
 control while running preserves the bank and RAM in the baseline
-([Z80 §§16,18](z80.md), [U-0010](../../unknowns/U-0010-md-power-on-undefined-state.md)).
+([Z80 §§16,18](../../../crates/top-z80/src/lib.rs), [U-0010](../../unknowns/U-0010-md-power-on-undefined-state.md)).
 See [U-0097](../../unknowns/U-0097-md-busreq-misuse-on-hardware.md)
 for real hardware effects of contention or illegal sequences.
 
@@ -393,7 +393,7 @@ control word. Work RAM writes use the selected lane; work RAM reads
 give Z80 open bus in the baseline. A banked access whose main-bus
 address falls in `$A00000–$A0FFFF` must not recurse into this bridge.
 The baseline is an open wait: the Z80 does not complete the beat.
-That is the [Z80 D-6](z80.md) mandate, `single-source` from G's bank
+That is the [Z80 D-6](../../../crates/top-z80/src/lib.rs) mandate, `single-source` from G's bank
 lockup handlers (`genesis.c:79-87`). It is not a Charles MacDonald
 measurement. CM's lockup note is a 68000 access of `$A07F00–$A07FFF`
 (and the bit-15 mirror) while the sound bus is granted. J returns
@@ -401,7 +401,7 @@ measurement. CM's lockup note is a 68000 access of `$A07F00–$A07FFF`
 unhandled bank read and drops the write. If a board measurement shows
 a completed read, follow that value and retire the open wait. The
 Z80's local RAM, normal YM and bank-latch accesses stay on the sound
-bus. Sega pp. 78–79, CM §2.3, [Z80 §§11–14,17](z80.md),
+bus. Sega pp. 78–79, CM §2.3, [Z80 §§11–14,17](../../../crates/top-z80/src/lib.rs),
 G `memz80.c:95-112,115-204`, G `genesis.c:101-113`.
 Use the Z80 spec's float policy for the sound bus.
 
@@ -429,7 +429,7 @@ outside the stated `a` domain. These numbers are `hw-measured` for
 the reported run and do not establish a per-board timetable.
 [U-0005](../../unknowns/U-0005-md-bus-arbiter-waits-refresh-dma.md).
 
-For baseline lockstep follow [Z80 §14.3](z80.md): keep the +3 T
+For baseline lockstep follow [Z80 §14.3](../../../crates/top-z80/src/lib.rs): keep the +3 T
 (45 MCLK, 135 ticks) surcharge on both reads and writes. Select
 one 68000 stall profile within the documented 56–68 MCLK spread
 to compare against that model. The concrete main-bus overlap here
@@ -736,9 +736,9 @@ use the general effect path.
 | ROM, expansion, control and bridge float | CM §§1, 2.2 observed a zero low byte on some reads. K observed a full prefetch word or pull-ups on VDP unused reads. B uses prefetch (and duplicates the byte on a denied bridge word). G generally uses prefetch with D8 inserted on BUSACK, while J retains the last read value. | Use per-target masks and a profile residue source, with a prefetch fallback. Carry the CM masks as measurement candidates for the relevant regions, independently of VDP. |
 | /DTACK and holes | CM observed bare `$800000–$9FFFFF` hangs; IO reports that `$B00000–$BFFFFF` hangs without a responder. J returns open data for many unmatched addresses and accepts wider /FDC and /TIME ranges. B/G model more holes as lockups and FC provides 256-byte /FDC and /TIME selects. | Open wait for the explicit bare-board holes. A cartridge or adapter can change the result. A dev-unit acknowledge cannot qualify as retail evidence. |
 | External and RAM refresh | K measures +2 C per qualified 128 C event in the ROM experiment; E observes separate 0–3 C RAM waits. B `genesis.c:520-568,1147-1153` approximates many cycles globally and skips VDP accesses. G's current `core/m68k/m68kcpu.c:302-307,396-397` approximates at an instruction boundary, even though reference 407 originally describes it as absent. J `timing.rs:97-129` applies +2 C external/+3 C RAM from one approximate timer and PC region. | Qualify per bus beat and carry independent timers. Keep actual phase and RAM period open. |
-| Z80 bridge timing and arbitration | K's ROM case yields 2–5 T and about 11 C average. [Z80 §14.3](z80.md) describes fixed +3 T plus a 56–68 MCLK 68000 stall. B uses 56 MCLK as an estimated main-bus overlap and says a new capture is required. ares uses 68 (the Z80 spec's pinned reference). J uses seven 10-C and three 9-C costs per ten accesses. G models +3 T with no explicit reciprocal 68000 surcharge. B skips the normal +3 T on direct `$7Fxx` writes. | For ordinary bank bytes use the 2026-12-09 contract: +3 T includes normal arbitration and the 68000 loses exactly 8 C once, `single-source (BlastEm)`. Do not add a CPU-free-slot search before that cost. Preserve separate bus ends; direct `$7Fxx` target behavior remains under its existing rule. K's phase fit is follow-up confirmation, not an extra charge. |
-| Z80 RESET, BUSACK and denied accesses | Sega p. 76 says the 68000 has access to the Z80 bus at power-on. CM §2.2 observes RESET held and readback 1. G requires requested plus RESET released. B models RESET readback and release delay and charges +1 C to denied reads. [Z80 §§13,16,20](z80.md) describe these competing models. | Follow the Z80 spec's reset-released grant and delayed acknowledgment. Leave the in-reset edge and denied latency open. |
-| Reserve main bus versus holding /DTACK | [Z80 §14.4](z80.md) describes DMA as halting the 68000 by DTACK. The [68000 arbitration protocol](m68000.md) and [VDP DMA spec](vdp.md#dma) specify VDP ownership via /BR and /BGACK. DTACK applies to a separately granted port beat that is waiting for the VDP. | Model ownership and port readiness separately. Both make the 68000 pause, and both can delay a Z80 bridge request. |
+| Z80 bridge timing and arbitration | K's ROM case yields 2–5 T and about 11 C average. [Z80 §14.3](../../../crates/top-z80/src/lib.rs) describes fixed +3 T plus a 56–68 MCLK 68000 stall. B uses 56 MCLK as an estimated main-bus overlap and says a new capture is required. ares uses 68 (the Z80 spec's pinned reference). J uses seven 10-C and three 9-C costs per ten accesses. G models +3 T with no explicit reciprocal 68000 surcharge. B skips the normal +3 T on direct `$7Fxx` writes. | For ordinary bank bytes use the 2026-12-09 contract: +3 T includes normal arbitration and the 68000 loses exactly 8 C once, `single-source (BlastEm)`. Do not add a CPU-free-slot search before that cost. Preserve separate bus ends; direct `$7Fxx` target behavior remains under its existing rule. K's phase fit is follow-up confirmation, not an extra charge. |
+| Z80 RESET, BUSACK and denied accesses | Sega p. 76 says the 68000 has access to the Z80 bus at power-on. CM §2.2 observes RESET held and readback 1. G requires requested plus RESET released. B models RESET readback and release delay and charges +1 C to denied reads. [Z80 §§13,16,20](../../../crates/top-z80/src/lib.rs) describe these competing models. | Follow the Z80 spec's reset-released grant and delayed acknowledgment. Leave the in-reset edge and denied latency open. |
+| Reserve main bus versus holding /DTACK | [Z80 §14.4](../../../crates/top-z80/src/lib.rs) describes DMA as halting the 68000 by DTACK. The [68000 arbitration protocol](../../../crates/top-m68000/src/lib.rs) and [VDP DMA spec](vdp.md#dma) specify VDP ownership via /BR and /BGACK. DTACK applies to a separately granted port beat that is waiting for the VDP. | Model ownership and port readiness separately. Both make the 68000 pause, and both can delay a Z80 bridge request. |
 | DMA first and last edges | [VDP DMA](vdp.md#dma) records 3 startup slots in B (with a capture estimate of 4) and an ares preload of 7. K's slow fit and residue of final FIFO entries constrain effective ownership duration, but do not time each pin edge. K observed equal ROM/RAM transfer rates for the tested case. | Adopt the VDP spec's provisional 3-slot startup and source-slot selection. Finish CPU reservation at final input, subject to the unknown release offset. |
 | TMSS signature/selector | B accepts signature byte writes and reads signature words. G uses word signature writes, lock by signature comparison and boot-select readback. FC models both strobes for signature, independent ROM select, and region-qualified CPU reset output. VA5 shows version nibble 1 on a board with a hanging select register. B maps a broader overlay than G's initial 64 KiB mapped region (`genesis.c:428-443`). | Key by board, strobe and boot mode. FC overlay and reset gating are model evidence only. Do not infer byte-write acceptance, register readback, or automatic re-lock from the conventional unlock sequence. |
 | VDP special writes and read mask | CM §1.1 describes `$18/$1A` writes as inert and `$1C/$1E` as affecting internal state. B `genesis.c:1130-1145,1158-1161` treats the former as debug selection and feeds zero to PSG on an even byte write. [VDP address map](vdp.md#address-map) and CM say an even PSG byte write has no effect. | Preserve the VDP spec's PSG write rule and use CM's observed default for debug/unused access. Debug select/byte handling requires a board trace. |
@@ -779,8 +779,8 @@ transaction traces under ADR-0002.
 | Version, memory mode and TMSS | New board fingerprint with region/disk straps; separate boots for unlocked/locked, correct/wrong signature, word/two-byte writes, signature/selector readback and returns to firmware overlay. Use an instrumented synthetic cartridge and test jump destinations at successive 2 KiB boundaries. Run fixed ROM/RAM timing loops with D8 clear/set. | Identify version independently of lock circuitry. Capture /RESET, /DTACK, /CE0 and address/data around the first VDP access. Nomad/CDX/VA5 and raw latch state `unknown`, documented version bits/unlock procedure `official`. |
 | Cartridge/expansion and RAM refresh | `test_inst_speed` and Sik's `68kbench` are supplementary published baselines from E (reported hardware values `88AD/88AE` for the latter). New probe repeats matched instruction fetch/data loops independently in cart, expansion and RAM, phase-sweeps reads and writes, and inserts VDP or idle intervals at the due edge. Record /AS, /DTACK, memory strobes and MCLK. | Detect the external +2 C/128 C pattern and whether missed windows expire; derive a separate RAM period and phase histogram, checking E's 0–3 C observation. Existing tests set aggregate checks only. |
 | DMA start, release, VDP wait and bus stealing | Nemesis VDP FIFO Testing (census §2.1), plus direct-colour DMA captures and Overdrive 2 (census §3). New probe sweeps transfer length, destination, source in ROM vs RAM, display state and command alignment; record /BR, /BG, /BGACK, /DTACK and first/last data strobes. | Verify CPU bus pause spans source delivery and ends while FIFO may still contain data. Validate against K's total fits where applicable, then distinguish 3/4/7 startup candidates and DMA vs VDP-port wait. Repeat with and without Z80 contenders. |
-| CPU → Z80 bridge | Extend [Z80 E-2/E-4/E-6](z80.md#e-series-md-environment-test-roms-we-must-write-part-b). Sweep BUSREQ across the final T of M-cycles of varying length, poll D8, write the same aperture addresses before/during/after bus grant and reset. | Confirm reset gating, no instruction-length grant rounding, lane forwarding, one 5-C bridge beat per admitted byte/word under the provisional cost, bank and RAM retention. Record denied-cycle cost. |
-| Z80 → main bus | Extend [Z80 E-1/E-5/E-7](z80.md#e-series-md-environment-test-roms-we-must-write-part-b). Sweep the 105-MCLK joint clock phase with repeated Z80 ROM reads and tagged 68000 bus activity, include valid `$7Fxx` writes, banked work RAM writes/readback, and run with DMA plus FIFO stalls. | Compare the K read-phase fit on comparable loops, separate a pending request from an owned beat, detect loss/corruption and time resumed completion. Own-aperture recursion test needs independent reset. Fixed stalls are model regressions. |
+| CPU → Z80 bridge | Extend [Z80 E-2/E-4/E-6](../../../crates/top-z80/src/lib.rs). Sweep BUSREQ across the final T of M-cycles of varying length, poll D8, write the same aperture addresses before/during/after bus grant and reset. | Confirm reset gating, no instruction-length grant rounding, lane forwarding, one 5-C bridge beat per admitted byte/word under the provisional cost, bank and RAM retention. Record denied-cycle cost. |
+| Z80 → main bus | Extend [Z80 E-1/E-5/E-7](../../../crates/top-z80/src/lib.rs). Sweep the 105-MCLK joint clock phase with repeated Z80 ROM reads and tagged 68000 bus activity, include valid `$7Fxx` writes, banked work RAM writes/readback, and run with DMA plus FIFO stalls. | Compare the K read-phase fit on comparable loops, separate a pending request from an owned beat, detect loss/corruption and time resumed completion. Own-aperture recursion test needs independent reset. Fixed stalls are model regressions. |
 | 32X, Mega CD and combined routing | Mars Check Program and mcd-verificator (census §§2.5–2.6) for supported adapter and Mega CD tests. New synthetic test toggles ADEN/RV, probes `MARS`, traces both external quadrants and /CE0,/TIME,/FDC, and compares CD boot, cart boot, CDX integrated and combined configurations. | Verify selected responder and byte strobes, including expansion absent/present and reset-time selection. Register internals and CDX pin latency remain outside these base-bus assertions. |
 
 ## New unknowns
