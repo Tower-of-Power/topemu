@@ -170,6 +170,8 @@ impl NgcdMachine {
             exec.probe(&ProbeEvent::After {
                 master,
                 addr: req.addr,
+                size: req.size,
+                pc: None,
                 kind: req.kind,
                 data,
                 at,

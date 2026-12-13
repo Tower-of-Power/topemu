@@ -86,6 +86,7 @@ impl ViewRequest {
                     })
                     .collect();
                 CpuView {
+                    ram_watch: probe.ram_write_watch(cpu.source),
                     location,
                     listing,
                     registers,
@@ -131,6 +132,7 @@ impl ViewRequest {
 }
 
 struct CpuView {
+    ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
     registers: Result<Vec<Register>, DebugError>,
@@ -203,6 +205,9 @@ impl Probe for View {
     }
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
         self.lengths.get(&space).copied()
+    }
+    fn ram_write_watch(&self, source: SourceId) -> Option<(std::ops::RangeInclusive<u64>, u8)> {
+        self.cpu(source).ok()?.ram_watch.clone()
     }
     fn io_space(&self, source: SourceId) -> Option<AddressSpace> {
         self.ports.get(&source).copied()

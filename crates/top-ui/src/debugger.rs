@@ -95,6 +95,9 @@ pub struct Debugger {
 }
 
 struct WatchEditor {
+    end: String,
+    value: String,
+    action: top_host_api::RuleAction,
     address: String,
     port: bool,
     kind: top_host_api::AccessKind,
@@ -104,6 +107,9 @@ struct WatchEditor {
 impl Default for WatchEditor {
     fn default() -> Self {
         Self {
+            end: String::new(),
+            value: String::new(),
+            action: top_host_api::RuleAction::Stop,
             address: String::new(),
             port: false,
             kind: top_host_api::AccessKind::Write,
@@ -113,6 +119,84 @@ impl Default for WatchEditor {
 }
 
 impl WatchEditor {
+    fn ram_rule(&self, cpu: &DebugCpu, lanes: u8) -> Option<Rule> {
+        use top_host_api::{AccessKind, AccessPhase, AccessSpace};
+        let start = parse_address(&self.address)?;
+        let end = if self.end.trim().is_empty() {
+            start
+        } else {
+            parse_address(&self.end)?
+        };
+        let value = if self.value.trim().is_empty() {
+            None
+        } else {
+            Some(parse_address(&self.value)?)
+        };
+        Some(Rule {
+            source: cpu.source,
+            selector: RuleSelector::Access {
+                space: AccessSpace::Architectural(cpu.space),
+                addresses: start..=end,
+                kind: AccessKind::Write,
+                lanes,
+                phase: AccessPhase::Post,
+                value,
+                status: None,
+                action: self.action,
+            },
+        })
+    }
+
+    fn ram(
+        &mut self,
+        ui: &mut Ui,
+        cpu: &DebugCpu,
+        ram: &std::ops::RangeInclusive<u64>,
+        lanes: u8,
+    ) -> Option<Command> {
+        use top_host_api::RuleAction;
+        ui.weak(format!(
+            "{} RAM · after write · ${:X}–${:X} (hex, inclusive)",
+            cpu.name,
+            ram.start(),
+            ram.end()
+        ));
+        ui.horizontal_wrapped(|ui| {
+            let mut enter = false;
+            for (name, input, hint) in [
+                ("Address", &mut self.address, "$address"),
+                ("Through", &mut self.end, "Optional"),
+                ("Value", &mut self.value, "Any"),
+            ] {
+                let label = ui.label(name);
+                let id = ui.scope_id().with(("RAM watch", name));
+                let submit =
+                    ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.key_pressed(Key::Enter));
+                let edit = ui
+                    .add(
+                        TextEdit::singleline(input)
+                            .id(id)
+                            .hint_text(hint)
+                            .desired_width(80.),
+                    )
+                    .labelled_by(label.id);
+                if submit {
+                    edit.request_focus();
+                    enter = true;
+                }
+            }
+            ui.selectable_value(&mut self.action, RuleAction::Stop, "Stop");
+            ui.selectable_value(&mut self.action, RuleAction::Mark, "Mark");
+            let rule = self.ram_rule(cpu, lanes);
+            let add = ui.add_enabled(rule.is_some(), Button::new("Add watchpoint"));
+            if add.clicked() || enter {
+                return rule.map(Command::SetRule);
+            }
+            None
+        })
+        .inner
+    }
+
     fn show(&mut self, ui: &mut Ui, cpu: &DebugCpu, ports: AddressSpace) -> Option<Command> {
         use top_host_api::{AccessKind, AccessPhase, AccessSpace};
         ui.horizontal_wrapped(|ui| {
@@ -148,6 +232,7 @@ impl WatchEditor {
                         addresses: address..=address,
                         kind: self.kind,
                         lanes: 1,
+                        action: top_host_api::RuleAction::Stop,
                         phase: self.phase,
                         value: None,
                         status: None,
@@ -309,6 +394,17 @@ impl Debugger {
         if result.is_ok() && entered {
             self.breakpoint.clear();
         }
+        if result.is_ok()
+            && let Command::SetRule(Rule {
+                source,
+                selector: RuleSelector::Access { .. },
+            }) = command
+            && view.ram_write_watch(*source).is_some()
+        {
+            self.watch.address.clear();
+            self.watch.end.clear();
+            self.watch.value.clear();
+        }
         self.error = result.err().map(|error| explain(command, error));
     }
 
@@ -423,7 +519,14 @@ impl Debugger {
                 timestamp(probe, hit.at),
                 hit.rule_id,
                 reason(hit),
-                if matches!(hit.detail, StopDetail::Event { .. }) {
+                if matches!(hit.detail, StopDetail::Access { .. }) && hit.at != stop.cut {
+                    format!(
+                        "effect {}  cut {}  {}",
+                        hit.at.edge,
+                        stop.cut.edge,
+                        place(probe, hit)
+                    )
+                } else if matches!(hit.detail, StopDetail::Event { .. }) {
                     format!("{}  cut {}", place(probe, hit), stop.cut.edge)
                 } else {
                     place(probe, hit)
@@ -944,6 +1047,9 @@ impl Debugger {
                 ui.weak("Enter a hexadecimal address or choose a row in the listing.");
             }
         } else {
+            if let Some((ram, lanes)) = probe.ram_write_watch(cpu.source) {
+                cmd = self.watch.ram(ui, cpu, &ram, lanes).or(cmd);
+            }
             if let Some(add) = self.conditional.show(ui, cpu) {
                 cmd = Some(add);
             }
@@ -976,8 +1082,13 @@ impl Debugger {
                     use std::fmt::Write as _;
                     let _ = write!(
                         what,
-                        "  {} matches{}",
+                        "  {} {}{}",
                         status.matches,
+                        if status.matches == 1 {
+                            "match"
+                        } else {
+                            "matches"
+                        },
                         if status.disabled { " · disabled" } else { "" }
                     );
                     if let Some(top_host_api::RuleHitCategory::Unavailable { offset, reason }) =
@@ -1303,7 +1414,6 @@ fn place(probe: &dyn Probe, hit: &DebugStop) -> String {
         value,
         ..
     } = hit.detail
-        && probe.io_space(hit.source).is_some()
     {
         let address = if probe
             .io_space(hit.source)
@@ -1314,11 +1424,19 @@ fn place(probe: &dyn Probe, hit: &DebugStop) -> String {
             address
         };
         let value = value.map_or_else(String::new, |value| format!(" = ${value:02X}"));
-        return format!(
+        let access = format!(
             "{} ${address:X}{value} · {}",
             access_name(probe, space),
             access_timing(kind, phase)
         );
+        if probe.io_space(hit.source).is_some() {
+            return access;
+        }
+        let writer = hit.location.as_ref().map_or_else(
+            || "PC unavailable".to_owned(),
+            |l| format!("PC ${:X}", l.pc),
+        );
+        return format!("{access}  {writer}");
     }
     let name = source_name(probe, hit.source);
     let cpu = probe.cpus().iter().find(|c| c.source == hit.source);
@@ -1377,21 +1495,25 @@ fn describe_rule(probe: &dyn Probe, rule: &Rule) -> String {
             ref addresses,
             kind,
             phase,
+            value,
+            action,
             ..
-        } if probe.io_space(rule.source).is_some() => {
+        } => {
             let label = access_name(probe, space);
             let timing = access_timing(kind, phase);
-            if addresses.start() == addresses.end() {
-                format!("{label} ${:X} · {timing}", addresses.start())
+            let range = if addresses.start() == addresses.end() {
+                format!("${:X}", addresses.start())
             } else {
-                format!(
-                    "{label} ${:X}–${:X} · {timing}",
-                    addresses.start(),
-                    addresses.end()
-                )
-            }
+                format!("${:X}–${:X}", addresses.start(), addresses.end())
+            };
+            let value = value.map_or_else(String::new, |v| format!(" = ${v:02X}"));
+            let action = if action == top_host_api::RuleAction::Mark {
+                "Mark "
+            } else {
+                ""
+            };
+            format!("{action}{label} {range}{value} · {timing}")
         }
-        RuleSelector::Access { .. } => format!("{name}  access"),
     }
 }
 
@@ -1404,6 +1526,20 @@ fn explain(cmd: &Command, error: DebugError) -> String {
         (_, DebugError::InvalidCondition { offset }) => {
             format!("Invalid condition at byte {offset}.")
         }
+        (
+            Command::SetRule(Rule {
+                selector: RuleSelector::Access { .. },
+                ..
+            }),
+            DebugError::Unsupported,
+        ) => "Only post-write watches in 68000 work RAM or Z80 RAM are supported here.".into(),
+        (
+            Command::SetRule(Rule {
+                selector: RuleSelector::Access { .. },
+                ..
+            }),
+            DebugError::InvalidTarget,
+        ) => "Check the address range and value width for this CPU.".into(),
         (_, DebugError::InvalidTarget) => "That address is outside this CPU's space.".into(),
         (_, DebugError::Refused) => {
             "Refused: integrity mode is on. Turn it off to use the debugger.".into()
@@ -1426,41 +1562,36 @@ mod vdp_fixture;
 
 #[cfg(test)]
 #[test]
-fn md_access_stop_keeps_the_instruction_location_and_native_rule_wording() {
-    use top_host_api::{AccessKind, AccessPhase, AccessSpace};
-
+fn md_write_watch_describes_the_range_value_writer_and_both_instants() {
+    use top_host_api::{AccessKind, AccessPhase, AccessSpace, RuleAction};
     let probe = vdp_fixture::Synthetic::default();
     let cpu = probe.cpus()[0];
-    let space = AccessSpace::Architectural(cpu.space);
-    let kind = AccessKind::Write;
-    let phase = AccessPhase::Pre;
-    let address = 0xff_0000;
-    let rule = Rule {
-        source: cpu.source,
-        selector: RuleSelector::Access {
-            space,
-            addresses: address..=address,
-            kind,
-            lanes: 3,
-            phase,
-            value: None,
-            status: None,
-        },
+    let watch = WatchEditor {
+        address: "$ff0000".into(),
+        end: "FF0004".into(),
+        value: "BEEF".into(),
+        action: RuleAction::Mark,
+        ..Default::default()
     };
+    let rule = watch.ram_rule(&cpu, 3).unwrap();
+    assert_eq!(
+        describe_rule(&probe, &rule),
+        "Mark Mega Drive memory $FF0000–$FF0004 = $BEEF · After write"
+    );
     let stop = DebugStop {
-        at: top_host_api::Time::md(0),
+        at: Time::md(99),
         source: cpu.source,
         occurrence: 0,
         rule_id: 1,
-        pending: true,
+        pending: false,
         detail: StopDetail::Access {
-            space,
-            address,
-            kind,
+            space: AccessSpace::Architectural(cpu.space),
+            address: 0xff_0002,
+            kind: AccessKind::Write,
             lanes: 3,
-            phase,
-            value: None,
-            status: None,
+            phase: AccessPhase::Post,
+            value: Some(0xbeef),
+            status: Some(0),
         },
         location: Some(Location {
             pc: 0x104,
@@ -1470,7 +1601,20 @@ fn md_access_stop_keeps_the_instruction_location_and_native_rule_wording() {
         }),
         activity: None,
     };
-    assert_eq!(describe_rule(&probe, &rule), "M68K  access");
-    assert_eq!(reason(&stop), "Access");
-    assert_eq!(place(&probe, &stop), "M68K $000104  33 C0");
+    let mut debugger = Debugger::default();
+    debugger.record_stop(
+        &probe,
+        &StopReason {
+            cut: Time::md(100),
+            stops: vec![stop],
+            device_errors: Vec::new(),
+            step_pending: false,
+            field_target: Time::md(200),
+            field_finalized: false,
+        },
+    );
+    let line = &debugger.log[0];
+    assert!(line.contains("effect 99  cut 100"));
+    assert!(line.contains("$FF0002 = $BEEF"));
+    assert!(line.contains("PC $104"));
 }

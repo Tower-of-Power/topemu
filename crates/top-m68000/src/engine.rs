@@ -697,7 +697,13 @@ impl M68000 {
             bus.probe(&ProbeEvent::After {
                 master: self.cfg.master,
                 addr: req.addr,
-                data: cycle.data,
+                size: req.size,
+                pc: self.st.retiring.then_some(self.st.instr_pc),
+                data: if req.kind.is_write() {
+                    req.data
+                } else {
+                    cycle.data
+                },
                 kind: req.kind,
                 at: cycle.effect,
             });

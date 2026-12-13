@@ -471,6 +471,8 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
                 self.exec.probe(&ProbeEvent::After {
                     master: MASTER,
                     addr: req.addr,
+                    size: req.size,
+                    pc: None,
                     kind: req.kind,
                     data,
                     at: self.at,

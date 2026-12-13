@@ -5498,15 +5498,19 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
     #[inline(always)]
     fn probe(&mut self, event: &ProbeEvent) {
         if Self::OBSERVED {
-            if !X::Obs::BUS_PROBES
-                && matches!(
-                    event,
-                    ProbeEvent::Before { .. }
-                        | ProbeEvent::After { .. }
-                        | ProbeEvent::AddressError { .. }
-                )
-            {
-                return;
+            match event {
+                ProbeEvent::Before { .. } | ProbeEvent::AddressError { .. }
+                    if !X::Obs::BUS_PROBES || X::Obs::WRITES_ONLY =>
+                {
+                    return;
+                }
+                ProbeEvent::After { kind, .. }
+                    if !X::Obs::BUS_PROBES
+                        || (X::Obs::WRITES_ONLY && *kind != CycleKind::Write) =>
+                {
+                    return;
+                }
+                _ => {}
             }
             if X::OBSERVED
                 && X::Obs::MD_EVENTS

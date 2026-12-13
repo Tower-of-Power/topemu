@@ -7,15 +7,16 @@ use top_core::{
     TableKind,
 };
 use top_host_api::{
-    AddressSpace, CpuAccess, CpuActivity, DebugCpu, DebugError, DebugStop, Field, LastWriter,
-    ListingLine, Location, Probe, Register, RegisterChange, Rule, RuleId, RuleSelector, SourceId,
-    StepUnit, StopDetail, StopReason, Time,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
+    DebugError, DebugStop, Field, LastWriter, ListingLine, Location, Probe, Register,
+    RegisterChange, Rule, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
 };
 use top_probe::rules::{Admission, ConditionalRules as Book, RuleObserver, Subscription};
 use top_probe::{
     MdRules, Mux,
     listing::{self, Cpu},
     symbols::Symbols,
+    writes::{WriteObserver, WriteRule},
 };
 
 /// Native debugger driver. Commands use the same machine and output owner as Play.
@@ -76,6 +77,7 @@ pub(crate) struct DebugState {
     palette_locks: [Option<u16>; 64],
     palette_pending: [Option<u16>; 64],
     exec: Inspect<Mux>,
+    writes: Vec<WriteRule>,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
     pub(crate) conditional: Book,
@@ -93,6 +95,7 @@ impl Default for DebugState {
             palette_locks: [None; 64],
             palette_pending: [None; 64],
             exec,
+            writes: Vec::new(),
             ceiling: None,
             rules: BTreeMap::new(),
             conditional: Book::default(),
@@ -104,7 +107,53 @@ impl Default for DebugState {
     }
 }
 
+fn ram_watch(master: SourceId) -> Option<(AddressSpace, core::ops::RangeInclusive<u64>, u8)> {
+    match master {
+        M68K => Some((M68K_SPACE, 0xe0_0000..=0xff_ffff, 3)),
+        Z80 => Some((Z80_SPACE, 0..=0x3fff, 1)),
+        _ => None,
+    }
+}
+
 impl DebugState {
+    fn install_write(&mut self, rule: &Rule) -> Result<RuleId, DebugError> {
+        let RuleSelector::Access {
+            space: AccessSpace::Architectural(space),
+            ref addresses,
+            kind: AccessKind::Write,
+            lanes,
+            phase: AccessPhase::Post,
+            value,
+            status: None,
+            ..
+        } = rule.selector
+        else {
+            return Err(DebugError::Unsupported);
+        };
+        let (expected, ram, mask) = ram_watch(rule.source).ok_or(DebugError::Unsupported)?;
+        if space != expected || !ram.contains(addresses.start()) || !ram.contains(addresses.end()) {
+            return Err(DebugError::Unsupported);
+        }
+        let max = if rule.source == M68K { 0xffff } else { 0xff };
+        if addresses.is_empty()
+            || lanes == 0
+            || lanes & !mask != 0
+            || value.is_some_and(|v| v > max)
+        {
+            return Err(DebugError::InvalidTarget);
+        }
+        let id = self.allocate()?;
+        self.writes.push(WriteRule {
+            id,
+            master: slot(rule.source)?,
+            addresses: addresses.clone(),
+            lanes,
+            value,
+        });
+        self.conditional.track_write(id);
+        Ok(id)
+    }
+
     /// Commit the latest live value per entry before drawing the next field.
     /// Returns the number of CRAM writes performed at this boundary.
     pub(crate) fn apply_pending_palette(&mut self, system: &mut System<Md>) -> usize {
@@ -140,7 +189,7 @@ impl DebugState {
         Ok(id)
     }
     pub(crate) fn has_conditional(&self) -> bool {
-        !self.conditional.is_empty()
+        !self.conditional.is_empty() || !self.writes.is_empty()
     }
     pub(crate) fn reset_rules(&mut self) {
         self.conditional.reset();
@@ -162,6 +211,7 @@ impl DebugState {
         for id in core::mem::take(&mut self.rules).into_keys() {
             self.exec.clear_rule(id);
         }
+        self.writes.clear();
         self.conditional = Book::default();
         self.take_pause();
         self.take_field_pause();
@@ -248,35 +298,36 @@ impl DebugState {
             }
             let entry = system.cut();
             let ceiling = self.ceiling.get_or_insert_with(|| system.slot());
-            let advanced = !self.conditional.is_empty();
-            let outcome = if let Some(journal) = journal.as_deref_mut() {
-                if advanced {
-                    journal.seed_rules(&mut self.conditional);
-                }
-                self.exec.with_observer(
-                    |rules| crate::observe::CaptureJournal(journal.into(), rules),
-                    |exec| {
-                        if advanced {
-                            exec.with_observer(
-                                |base| RuleObserver::new(base, &mut self.conditional),
-                                |exec| {
-                                    system.run_stoppable(
-                                        exec, target, recovery, ceiling, video, audio,
-                                    )
-                                },
-                            )
-                        } else {
-                            system.run_stoppable(exec, target, recovery, ceiling, video, audio)
-                        }
-                    },
-                )
-            } else if advanced {
-                self.exec.with_observer(
-                    |base| RuleObserver::new(base, &mut self.conditional),
-                    |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+            let book = &mut self.conditional;
+            let journal = journal.as_deref_mut();
+            let outcome = if self.writes.is_empty() {
+                run_armed(
+                    &mut self.exec,
+                    book,
+                    journal,
+                    system,
+                    target,
+                    (recovery, ceiling),
+                    (video, audio),
                 )
             } else {
-                system.run_stoppable(&mut self.exec, target, recovery, ceiling, video, audio)
+                self.exec.with_observer(
+                    |base| WriteObserver {
+                        base,
+                        rules: &self.writes,
+                    },
+                    |exec| {
+                        run_armed(
+                            exec,
+                            book,
+                            journal,
+                            system,
+                            target,
+                            (recovery, ceiling),
+                            (video, audio),
+                        )
+                    },
+                )
             };
             let (mut stop, hits) = match outcome {
                 Core::Reached(t) if t == target => return Ok(()),
@@ -310,21 +361,7 @@ impl DebugState {
         if let (StopSite::Observed { kind }, top_probe::MdDebugReason::Event(claim)) =
             (hit.site, hit.reason)
         {
-            let source = match hit.source {
-                top_core::SourceId::Master(id) => SourceId(u32::from(id) + 1),
-                top_core::SourceId::Device(id) => SourceId(u32::from(id)),
-                _ => unreachable!("MD event source"),
-            };
-            return Some(DebugStop {
-                source,
-                at: hit.at,
-                occurrence: hit.occurrence,
-                rule_id: hit.rule_id,
-                pending: false,
-                detail: StopDetail::Event { kind, claim },
-                location: None,
-                activity: None,
-            });
+            return Some(event_stop(&hit, kind, claim));
         }
         let (source, cpu, master) = match hit.source {
             top_core::SourceId::Master(0) => (M68K, Cpu::M68k, MasterSlot::M68000),
@@ -343,24 +380,54 @@ impl DebugState {
             return None;
         }
         let (detail, pc) = match hit.site {
+            StopSite::Probe(ProbeEvent::After { addr, data, pc, .. }) => {
+                let top_probe::MdDebugReason::Write { lanes } = hit.reason else {
+                    unreachable!("only writes subscribe to MD bus probes")
+                };
+                let RuleSelector::Access { space, action, .. } = self.rules[&hit.rule_id].selector
+                else {
+                    unreachable!("write subscription")
+                };
+                if !self.conditional.apply_write(
+                    hit.rule_id,
+                    u16::try_from(source.0).expect("CPU source"),
+                    hit.at,
+                    hit.occurrence,
+                    action,
+                ) {
+                    return None;
+                }
+                (
+                    StopDetail::Access {
+                        space,
+                        address: u64::from(addr),
+                        kind: AccessKind::Write,
+                        lanes,
+                        phase: AccessPhase::Post,
+                        value: Some(u64::from(data)),
+                        status: Some(top_core::CycleStatus::Ok as u32),
+                    },
+                    pc,
+                )
+            }
             StopSite::Probe(ProbeEvent::Insn { pc, .. }) => (
                 StopDetail::Instruction {
                     pc: pc & 0x00ff_ffff,
                 },
-                pc,
+                Some(pc),
             ),
             StopSite::Probe(ProbeEvent::InsnEnd { .. }) => (
                 StopDetail::Step(StepUnit::Instruction { master: source }),
-                if cpu == Cpu::M68k {
+                Some(if cpu == Cpu::M68k {
                     system.main_debug_pc()
                 } else {
                     u32::from(system.sound_registers().pc)
-                },
+                }),
             ),
             StopSite::HandlerEntry {
                 pc, accepted_at, ..
-            } => (StopDetail::HandlerEntry { pc, accepted_at }, pc),
-            _ => unreachable!("MD instruction rule site"),
+            } => (StopDetail::HandlerEntry { pc, accepted_at }, Some(pc)),
+            _ => unreachable!("MD CPU rule site"),
         };
         if self.step.is_some_and(|(id, _)| id == hit.rule_id) {
             self.cancel_step();
@@ -372,7 +439,7 @@ impl DebugState {
             rule_id: hit.rule_id,
             pending: hit.pending,
             detail,
-            location: Some(self.location(system, cpu, master, pc)),
+            location: pc.map(|pc| self.location(system, cpu, master, pc)),
             activity: hit.activity.map(cpu_activity),
         })
     }
@@ -384,6 +451,52 @@ impl DebugState {
             .resolve(cpu, location.pc)
             .map(|(label, offset)| (label.into(), offset));
         location
+    }
+}
+
+// Select the bus subscription once per run. Capture and conditional rules
+// preserve the base observer's compile-time gate in every combination.
+fn run_armed<O>(
+    exec: &mut Inspect<O>,
+    book: &mut Book,
+    journal: Option<&mut crate::Observation>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<top_probe::MdDebugReason>
+where
+    O: top_core::Observer<Reason = Vec<top_core::RuleMatch<top_probe::MdDebugReason>>>
+        + top_core::Rewind<Mark = ()>,
+{
+    let advanced = !book.is_empty();
+    if let Some(journal) = journal {
+        if advanced {
+            journal.seed_rules(book);
+        }
+        exec.with_observer(
+            |rules| crate::observe::CaptureJournal(journal.into(), rules),
+            |exec| {
+                if advanced {
+                    exec.with_observer(
+                        |base| RuleObserver::new(base, book),
+                        |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+                    )
+                } else {
+                    system.run_stoppable(exec, target, recovery, ceiling, video, audio)
+                }
+            },
+        )
+    } else if advanced {
+        exec.with_observer(
+            |base| RuleObserver::new(base, book),
+            |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+        )
+    } else {
+        system.run_stoppable(exec, target, recovery, ceiling, video, audio)
     }
 }
 
@@ -464,6 +577,28 @@ fn reg_name(reg: AddressRegister) -> &'static str {
         AddressRegister::Iy => "IY",
     }
 }
+fn event_stop(
+    hit: &top_core::StopRequest<top_probe::MdDebugReason>,
+    kind: u16,
+    claim: &'static str,
+) -> DebugStop {
+    let source = match hit.source {
+        top_core::SourceId::Master(id) => SourceId(u32::from(id) + 1),
+        top_core::SourceId::Device(id) => SourceId(u32::from(id)),
+        _ => unreachable!("MD event source"),
+    };
+    DebugStop {
+        source,
+        at: hit.at,
+        occurrence: hit.occurrence,
+        rule_id: hit.rule_id,
+        pending: false,
+        detail: StopDetail::Event { kind, claim },
+        location: None,
+        activity: None,
+    }
+}
+
 pub(crate) fn field_stop(rule_id: RuleId, at: Time) -> DebugStop {
     DebugStop {
         source: VDP,
@@ -631,12 +766,15 @@ impl DebugSession {
                 state.exec.break_on_pc(id, master, pc);
                 id
             }
+            RuleSelector::Access { .. } => state.install_write(&rule)?,
             RuleSelector::Conditional {
                 trigger,
                 ref options,
             } => {
                 if state.conditional.full()
-                    && old.is_none_or(|id| state.conditional.status(id).is_none())
+                    && old.is_none_or(|id| {
+                        !matches!(state.rules[&id].selector, RuleSelector::Conditional { .. })
+                    })
                 {
                     return Err(DebugError::QueueFull);
                 }
@@ -672,10 +810,11 @@ impl DebugSession {
                 id
             }
             RuleSelector::Field { .. } if rule.source == VDP => state.allocate()?,
-            _ => return Err(DebugError::Unsupported),
+            RuleSelector::Field { .. } => return Err(DebugError::Unsupported),
         };
         if let Some(old) = old {
             state.rules.remove(&old);
+            state.writes.retain(|rule| rule.id != old);
             state.conditional.remove(old);
             state.exec.clear_rule(old);
         }
@@ -689,6 +828,10 @@ impl DebugSession {
 }
 
 impl Probe for DebugSession {
+    fn ram_write_watch(&self, master: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
+        ram_watch(master).map(|(_, addresses, lanes)| (addresses, lanes))
+    }
+
     fn palette_pixels(&self) -> Option<&top_host_api::PalettePixels> {
         self.admit_debug().ok()?;
         self.palette.as_ref()?.latest.as_deref()
@@ -832,6 +975,7 @@ impl Probe for DebugSession {
         if state.step.is_some_and(|(step, _)| step == id) {
             state.cancel_step();
         } else if state.rules.remove(&id).is_some() {
+            state.writes.retain(|rule| rule.id != id);
             state.conditional.remove(id);
             state.exec.clear_rule(id);
             self.rebuild_reset_mirror();

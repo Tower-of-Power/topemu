@@ -482,6 +482,10 @@ pub enum ProbeEvent {
     After {
         master: MasterId,
         addr: u32,
+        size: Size,
+        /// Originating instruction when known, before the CPU commits the result.
+        pc: Option<u32>,
+        /// Write payload or read result, right-justified as in the request.
         data: u32,
         kind: CycleKind,
         at: u64,
@@ -762,6 +766,8 @@ pub trait Observer {
     /// Subscribe to `Before`, `After` and `AddressError` MD CPU probes. Observers that
     /// only match instructions can omit these independent occurrence buckets.
     const BUS_PROBES: bool = true;
+    /// MD observers interested only in completed writes can omit other bus sites.
+    const WRITES_ONLY: bool = false;
     const MD_EVENTS: bool = false;
     const RULE_EVENTS: bool = false;
     const MD_BYTES: bool = Self::MD_EVENTS;

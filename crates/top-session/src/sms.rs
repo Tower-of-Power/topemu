@@ -1314,6 +1314,7 @@ mod tests {
                     addresses: address..=address,
                     kind,
                     lanes: 1,
+                    action: top_host_api::RuleAction::Stop,
                     phase,
                     value: None,
                     status: None,

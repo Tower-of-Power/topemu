@@ -734,7 +734,18 @@ impl Z80 {
             bus.probe(&ProbeEvent::After {
                 master: self.cfg.master,
                 addr: self.st.req.addr,
-                data: u32::from(res.data),
+                size: self.st.req.size,
+                pc: self
+                    .st
+                    .instruction_active
+                    .then(|| self.debug_location(false))
+                    .flatten()
+                    .map(u32::from),
+                data: if self.st.req.kind.is_write() {
+                    self.st.req.data
+                } else {
+                    u32::from(res.data)
+                },
                 kind: self.st.req.kind,
                 at: res.effect,
             });

@@ -1024,3 +1024,173 @@ fn palette_capture_is_opt_in_matches_presented_raster_and_preserves_state_and_di
         assert_eq!(hash(&mut captured.system), before);
     }
 }
+
+fn ram_watch(
+    source: SourceId,
+    addresses: core::ops::RangeInclusive<u64>,
+    value: Option<u64>,
+    action: top_host_api::RuleAction,
+) -> Rule {
+    use top_host_api::{AccessKind, AccessPhase, AccessSpace};
+    Rule {
+        source,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(if source == M68K {
+                M68K_SPACE
+            } else {
+                Z80_SPACE
+            }),
+            addresses,
+            kind: AccessKind::Write,
+            phase: AccessPhase::Post,
+            lanes: if source == M68K { 3 } else { 1 },
+            value,
+            status: None,
+            action,
+        },
+    }
+}
+
+#[test]
+fn ram_writes_stop_once_at_the_effect_successor_and_continue_like_play() {
+    use top_host_api::{
+        AccessKind, AccessPhase,
+        RuleAction::{Mark, Stop},
+        RuleHitCategory, StopDetail,
+    };
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xff_0040, 0x1234, true);
+    fixture::write(&mut rom, 0xff_0041, 0xa5, false);
+    // LD A,$5A / LD ($3020),A / JR $
+    fixture::sound_boot(&mut rom, &[0x3e, 0x5a, 0x32, 0x20, 0x30, 0x18, 0xfe]);
+    fixture::emit(&mut rom, &[0x60fe]);
+    for capture in [false, true] {
+        let new = |id| DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, id));
+        let mut debug = new(1);
+        let mut uninterrupted = new(2);
+        let sink = || Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        let mut audio = sink();
+        let mut expected = sink();
+        if capture {
+            debug.attach_observation(1).unwrap();
+            debug
+                .set_rule(Rule {
+                    source: M68K,
+                    selector: RuleSelector::Conditional {
+                        trigger: top_host_api::RuleTrigger::Pc(0xff_fffe),
+                        options: top_host_api::RuleOptions::default(),
+                    },
+                })
+                .unwrap();
+        }
+        let watch = ram_watch(M68K, 0xff_0041..=0xff_0041, None, Stop);
+        let main = debug.set_rule(watch).unwrap();
+        let mark = debug
+            .set_rule(ram_watch(M68K, 0xff_0040..=0xff_0042, Some(0x1234), Mark))
+            .unwrap();
+        let miss = debug
+            .set_rule(ram_watch(Z80, 0x3020..=0x3020, Some(0x55), Stop))
+            .unwrap();
+        let sound = debug
+            .set_rule(ram_watch(Z80, 0x301f..=0x3021, Some(0x5a), Stop))
+            .unwrap();
+        for (id, pc, addr, data, mask) in [
+            (main, 0x100, 0xff_0040, 0x1234, 3),
+            (main, 0x108, 0xff_0041, 0xa5, 1),
+            (sound, 2, 0x3020, 0x5a, 1),
+        ] {
+            let stop = next_stop(&mut debug, &mut audio);
+            assert_eq!(stop.stops.len(), 1);
+            let hit = &stop.stops[0];
+            assert_eq!(hit.rule_id, id);
+            assert!(!hit.pending);
+            assert_eq!(stop.cut, Time::md(hit.at.edge + 1));
+            assert_eq!(hit.location.as_ref().unwrap().pc, pc);
+            assert!(matches!(hit.detail, StopDetail::Access {
+                address, lanes, value: Some(value), kind: AccessKind::Write, phase: AccessPhase::Post, ..
+            } if (address, lanes, value) == (addr, mask, data)));
+            let mut direct = fixture::machine(Board::EARLY_NTSC, &rom, 3);
+            let mut slot = direct.slot();
+            assert_eq!(
+                direct.run_until(&mut Play, stop.cut, &mut slot),
+                top_core::RunOutcome::Reached(stop.cut)
+            );
+            assert_eq!(hash(&mut direct), hash(&mut debug.system));
+            let mut byte = [0];
+            let (space, at) = if id == main {
+                (M68K_SPACE, 0xff_0041)
+            } else {
+                (Z80_SPACE, 0x1020)
+            };
+            debug.peek(space, at, &mut byte).unwrap();
+            assert_eq!(byte[0], data.to_le_bytes()[0]);
+        }
+        assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+        assert_eq!(
+            frame(&mut uninterrupted, &mut expected),
+            RunOutcome::FrameDone
+        );
+        assert_eq!(hash(&mut uninterrupted.system), hash(&mut debug.system));
+        assert_eq!(audio.frames, expected.frames);
+        assert_eq!(debug.digests(), uninterrupted.digests());
+        assert_eq!(debug.rule_status(miss).unwrap().matches, 0);
+        let hits = debug.rule_hits();
+        assert_eq!(
+            hits.iter().map(|h| h.rule_id).collect::<Vec<_>>(),
+            [main, mark, main, sound]
+        );
+        assert_eq!(hits[1].category, RuleHitCategory::Mark);
+        assert_eq!(hits[1].at, hits[0].at);
+    }
+}
+
+#[test]
+fn write_marks_do_not_pause_and_invalid_replacements_preserve_the_rule() {
+    use top_host_api::{AccessKind, AccessPhase, RuleAction::Mark};
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xe0_0000, 0x42, false);
+    fixture::emit(&mut rom, &[0x60fe]);
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    let watch = ram_watch(M68K, 0xe0_0000..=0xe0_0000, Some(0x42), Mark);
+    let id = debug.set_rule(watch.clone()).unwrap();
+    for (kind, phase) in [
+        (AccessKind::Read, AccessPhase::Post),
+        (AccessKind::Execute, AccessPhase::Post),
+        (AccessKind::Write, AccessPhase::Pre),
+    ] {
+        let mut bad = watch.clone();
+        if let RuleSelector::Access {
+            kind: k, phase: p, ..
+        } = &mut bad.selector
+        {
+            *k = kind;
+            *p = phase;
+        }
+        assert_eq!(debug.replace_rule(id, bad), Err(DebugError::Unsupported));
+    }
+    for (cpu, address) in [
+        (M68K, 0xc0_0000),
+        (M68K, 0xa1_0000),
+        (Z80, 0x4000),
+        (Z80, 0x7f11),
+    ] {
+        assert_eq!(
+            debug.set_rule(ram_watch(cpu, address..=address, None, Mark)),
+            Err(DebugError::Unsupported)
+        );
+    }
+    assert_eq!(debug.rules(), [(id, watch)]);
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(debug.rule_status(id).unwrap().matches, 1);
+    assert_eq!(debug.rule_hits().len(), 1);
+    debug.clear_rule(id).unwrap();
+    assert!(!debug.armed());
+    assert!(debug.rule_hits().is_empty());
+}
