@@ -25,4 +25,4 @@ Clock a YM2413 from a known reset, enable rhythm on a known operator step, and c
 
 ## Current implementation choice
 
-none yet (no SMS FM code). The spec's steady-state map is the producing-slot table, and the idle sign follows the shared code until a capture says otherwise. Compare both pins on transition rows against the provisional schedule at `single-source` confidence. The missing silicon capture leaves this question open. See the [comparison policy](../specs/sms/ym2413.md#comparison).
+none yet (no SMS FM code). The spec's steady-state map is the producing-slot table, and the idle sign follows the shared code until a capture says otherwise. Compare both pins on transition rows against the provisional schedule at `single-source` confidence. The missing silicon capture leaves this question open. See the `comparison policy` (`crates/top-ym2413/src/lib.rs`).

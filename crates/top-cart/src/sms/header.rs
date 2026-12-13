@@ -1,4 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Sega16-byte header lookup (system §2.2): search $7FF0, $3FF0, then $1FF0 in the payload. This is the project deterministic lookup order. Citations refer to the numbered references in `crates/top-core/src/sms/mod.rs`.
+//!
+//! #### 2.2 Sega header
+//!
+//! Look for the complete 16-byte header at $7FF0, $3FF0, then $1FF0 within the payload. This is the project's deterministic lookup order. The signature is “TMR SEGA”, followed by two reserved bytes, a little-endian 16-bit checksum, four packed decimal product digits in bytes 12–13, then a hexadecimal leading product digit and version in byte 14 (high/low nibble). Byte 15 high nibble identifies SMS Japan/export (3/4) or GG Japan/export/international (5/6/7). The low nibble encodes size: A–F mean 8, 16, 32, 48, 64, 128 KiB, and 0–2 mean 256, 512, 1024 KiB. Firmware use varies by revision (§3.1). \[9] (single-source).
+//!
+//!
 use super::System;
 
 /// Metadata from the first complete Sega header in the specified search order.

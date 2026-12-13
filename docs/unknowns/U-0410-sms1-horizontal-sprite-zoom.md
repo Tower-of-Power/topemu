@@ -9,4 +9,4 @@
 
 **How to settle it.** On an identified 315-5124 place N solid, horizontally separated sprites on one line. Start with N=2: MacDonald predicts both widen, while the occupancy rule predicts neither widens. At N=8 both rules widen the first four, so that case alone is inconclusive. Measure each width at N=1…8. Vary SAT order independently of X and insert inactive SAT entries. Repeat the two-sprite D5 probe, clear status between trials and use a 315-5246 as the full-zoom control.
 
-**Current implementation choice.** Widen the first max(0, N−4) selected sprites on the 315-5124. Double the height of every selected sprite. SMS2 and GG double both dimensions for all selected sprites. The SMS1 width rule remains provisional. [VDP specification](../specs/sms/vdp.md).
+**Current implementation choice.** Widen the first max(0, N−4) selected sprites on the 315-5124. Double the height of every selected sprite. SMS2 and GG double both dimensions for all selected sprites. The SMS1 width rule remains provisional. `VDP specification` (`crates/top-vdp/src/sms/mod.rs`).
