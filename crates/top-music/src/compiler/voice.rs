@@ -176,7 +176,11 @@ impl Voice {
         match self.instrument(song)? {
             Instrument::Fm(fm) => Some(&fm.macros),
             Instrument::Psg(psg) => Some(&psg.macros),
-            Instrument::Dac(_) | Instrument::Ym2413(_) | Instrument::Rhythm(_) => None,
+            Instrument::Dac(_)
+            | Instrument::Pcm(_)
+            | Instrument::Pwm(_)
+            | Instrument::Ym2413(_)
+            | Instrument::Rhythm(_) => None,
         }
     }
 

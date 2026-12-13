@@ -27,6 +27,9 @@ pub fn export(
     region: Option<RenderProfile>,
     options: compiler::Options,
 ) -> Result<Files, Error> {
+    if !song.expansion.is_none() {
+        return Err(Error::Expansion);
+    }
     let song = song_in_region(song, region);
     let compiled = compiler::compile(&song, subsong, options).map_err(Error::Compile)?;
     let dac = compiled.driver.uses_dac();

@@ -6,7 +6,7 @@ pub mod wav;
 
 pub use resample::resample_44100;
 
-use crate::{RenderProfile, Song, System, compiler};
+use crate::{Expansion, RenderProfile, Song, System, compiler};
 use std::fmt;
 use std::num::NonZeroU32;
 pub use top_sound_rig::sms::{OutputSource, SmsChannel};
@@ -14,7 +14,7 @@ use top_sound_rig::{
     BoardRig, EventLog, SoundRig,
     sms::{SmsRig, SmsWrite},
 };
-pub use top_sound_rig::{MdChannel, RATE};
+pub use top_sound_rig::{ExpansionChannel, MdChannel, RATE};
 
 pub type Frame = [i16; 2];
 
@@ -63,6 +63,7 @@ impl std::error::Error for Error {}
 pub struct Renderer {
     events: Events,
     profile: RenderProfile,
+    expansion: Expansion,
     end: u64,
     loop_start: u64,
     passes: u32,
@@ -81,6 +82,7 @@ enum Events {
 pub enum Channel {
     Md(MdChannel),
     Sms(SmsChannel),
+    Expansion(ExpansionChannel),
 }
 
 impl Renderer {
@@ -124,6 +126,7 @@ impl Renderer {
         Ok(Self {
             events,
             profile,
+            expansion: song.expansion,
             end,
             loop_start,
             passes,
@@ -156,19 +159,21 @@ impl Renderer {
     pub fn render_source(&self, channel: Option<Channel>) -> Result<Vec<Frame>, Error> {
         let mut rig = match &self.events {
             Events::Md(events) => {
-                let mut rig = SoundRig::new(events, self.profile.is_pal());
-                rig.solo(match channel {
-                    Some(Channel::Md(source)) => Some(source),
-                    Some(Channel::Sms(_)) => return Err(Error::Stem),
-                    None => None,
-                });
+                let mut rig =
+                    SoundRig::with_expansion(events, self.profile.is_pal(), self.expansion.audio());
+                match channel {
+                    Some(Channel::Md(source)) => rig.solo(Some(source)),
+                    Some(Channel::Expansion(source)) if rig.solo_expansion(source) => (),
+                    Some(_) => return Err(Error::Stem),
+                    None => (),
+                }
                 BoardRig::Md(Box::new(rig))
             }
             Events::Sms(events) => {
                 let mut rig = SmsRig::new(events, self.profile.sms_board().expect("8-bit board"));
                 rig.solo(match channel {
                     Some(Channel::Sms(source)) => Some(source),
-                    Some(Channel::Md(_)) => return Err(Error::Stem),
+                    Some(_) => return Err(Error::Stem),
                     None => None,
                 });
                 BoardRig::Sms(Box::new(rig))

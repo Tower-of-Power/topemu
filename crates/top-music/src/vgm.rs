@@ -7,7 +7,9 @@ use std::{fmt, fmt::Write as _, io, io::Write as _};
 use flate2::{Compression, write::GzEncoder};
 use top_sound_rig::{EventLog, MdWrite, OPN2_SLOT_TICKS, Opn2Part, TimedWrite, ticks_per_second};
 
-use crate::{RenderProfile, Song, compiler};
+use top_sound_rig::expansion::{PcmWrite, PwmPort};
+
+use crate::{Expansion, RenderProfile, Song, compiler};
 
 const HEADER_SIZE: usize = 0x40;
 const VERSION: u32 = 0x171;
@@ -17,6 +19,8 @@ const PSG_FLAGS: u8 = 0x06;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
+    Pcm(PcmWrite),
+    Pwm { port: PwmPort, value: u16 },
     Ym2413 { reg: u8, value: u8 },
     GgStereo(u8),
     Ym2612 { part: Opn2Part, reg: u8, value: u8 },
@@ -181,8 +185,18 @@ pub fn project(
                 Some(op)
             }
             MdWrite::PsgWrite { value } => Some(Operation::Psg(value)),
+            MdWrite::Pcm(write) => Some(Operation::Pcm(write)),
+            MdWrite::Pwm { port, value } => {
+                if value > 0x0fff {
+                    return Err(unsupported(event, "PWM word exceeds twelve bits"));
+                }
+                Some(Operation::Pwm { port, value })
+            }
         };
-        if !matches!(event.write, MdWrite::PsgWrite { .. }) {
+        if matches!(
+            event.write,
+            MdWrite::Opn2Address { .. } | MdWrite::Opn2Data { .. }
+        ) {
             if let Some((previous, rotating)) = last_ym {
                 check_ym_spacing(event, event.tick - previous, rotating)?;
             }
@@ -372,9 +386,15 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
 }
 
 fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
-    let mut bytes = vec![0; HEADER_SIZE];
+    let size = match song.expansion {
+        Expansion::None => HEADER_SIZE,
+        Expansion::MegaCd => 0x70,
+        Expansion::X32 => 0x74,
+    };
+    let mut bytes = vec![0; size];
     let mut position = 0;
-    for index in 0..=projection.operations.len() {
+    let mut index = 0;
+    loop {
         if let Some(point) = projection
             .loop_point
             .filter(|point| point.operation_index == index)
@@ -389,7 +409,16 @@ fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
         };
         wait(&mut bytes, command.sample - position);
         position = command.sample;
+        index += 1;
         match command.operation {
+            Operation::Pcm(PcmWrite::Register { reg, value }) => bytes.extend([0xb1, reg, value]),
+            Operation::Pcm(PcmWrite::Wave { address, value }) => {
+                index = encode_pcm_wave(&mut bytes, projection, index, position, address, value)?;
+            }
+            Operation::Pwm { port, value } => {
+                let [low, high] = value.to_le_bytes();
+                bytes.extend([0xb2, (port as u8) << 4 | high, low]);
+            }
             Operation::Ym2612 { part, reg, value } => {
                 bytes.extend([if part == Opn2Part::A { 0x52 } else { 0x53 }, reg, value]);
             }
@@ -425,8 +454,70 @@ fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
     if song.target.has_opll() {
         put(&mut bytes, 0x10, clock);
     }
-    put(&mut bytes, 0x34, 0x0c);
+    match song.expansion {
+        Expansion::None => (),
+        Expansion::MegaCd => put(&mut bytes, 0x6c, 12_500_000),
+        Expansion::X32 => put(
+            &mut bytes,
+            0x70,
+            u32::try_from((profile.tick_hz() + 3) / 7).map_err(|_| Error::Length)?,
+        ),
+    }
+    put(
+        &mut bytes,
+        0x34,
+        u32::try_from(size - 0x34).map_err(|_| Error::Length)?,
+    );
     Ok(bytes)
+}
+
+fn encode_pcm_wave(
+    bytes: &mut Vec<u8>,
+    projection: &Projection,
+    mut index: usize,
+    position: u32,
+    address: u16,
+    value: u8,
+) -> Result<usize, Error> {
+    let loop_index = projection
+        .loop_point
+        .map_or(projection.operations.len(), |point| point.operation_index);
+    let mut values = vec![value];
+    while index != loop_index {
+        let Some(TimedOperation {
+            sample,
+            operation:
+                Operation::Pcm(PcmWrite::Wave {
+                    address: next,
+                    value,
+                }),
+        }) = projection.operations.get(index)
+        else {
+            break;
+        };
+        if *sample != position || usize::from(*next) != usize::from(address) + values.len() {
+            break;
+        }
+        values.push(*value);
+        index += 1;
+    }
+    if values.len() == 1 {
+        bytes.push(0xc2);
+        bytes.extend(address.to_le_bytes());
+        bytes.push(value);
+    } else {
+        // C1 is the RF5C164 RAM-write data-block type. The C1
+        // command is defined separately for RF5C68.
+        bytes.extend([0x67, 0x66, 0xc1]);
+        bytes.extend(
+            u32::try_from(values.len() + 2)
+                .map_err(|_| Error::Length)?
+                .to_le_bytes(),
+        );
+        bytes.extend(address.to_le_bytes());
+        bytes.extend(values);
+    }
+    Ok(index)
 }
 
 fn put(bytes: &mut [u8], at: usize, value: u32) {

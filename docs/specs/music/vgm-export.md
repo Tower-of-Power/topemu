@@ -59,8 +59,15 @@ exactly 735/882. End the command stream with `66`. [VGM header and commands][vgm
 The MD writer encodes each DAC byte as `52 2A dd` at its projected
 position. An ordinary wait carries the elapsed time. This preserves
 the DAC bytes and their order without a separate bank or playback
-cursor across loops. The MD subset emits no data blocks or stream
-commands.
+cursor across loops. The unexpanded MD subset emits no data blocks or
+stream commands. Game Gear starts with a stereo mask of $FF.
+
+Mega CD uses an RF5C164 clock of 12.5 MHz. Consecutive addressed wave
+loads at the same projected sample may share a type C1 data block.
+A standalone addressed load uses command C2. Command C1 belongs to
+RF5C68. Data blocks never combine writes across the loop marker.
+The 32X clock is the rounded SH-2 rate of the selected MD region.
+[VGM header and commands][vgm]
 
 The MD header occupies 64 bytes. Set both chip clocks from the profile,
 using the nearest integer to MCLK divided by 15 for PSG and by 7 for YM2612.

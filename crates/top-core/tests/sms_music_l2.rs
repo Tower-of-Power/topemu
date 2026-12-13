@@ -174,6 +174,8 @@ fn fixture(target: Target, profile: RenderProfile, banked: bool) -> Song {
         engine: ENGINE,
         render_profile: profile,
         target,
+        expansion: top_music::Expansion::None,
+        pwm_rate: None,
         instruments,
         samples: BTreeMap::new(),
         ext: std::iter::empty().collect(),

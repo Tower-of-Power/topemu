@@ -119,6 +119,13 @@ impl Pcm {
     /// # Panics
     /// Panics if the wave block does not cover the current address.
     pub fn frame(&mut self, wave: &MemBlock) -> u8 {
+        self.frame_selected(wave, u8::MAX)
+    }
+
+    /// Advance all channels, projecting only the selected channels into the mix.
+    /// # Panics
+    /// Panics if the wave block does not cover the current address.
+    pub fn frame_selected(&mut self, wave: &MemBlock, mask: u8) -> u8 {
         let mut sum = [0i32; 2];
         let mut fetches = 0;
         if self.on {
@@ -135,7 +142,7 @@ impl Pcm {
                 } else {
                     c.addr = (c.addr + u32::from(c.fd)) & ADDRESS_MASK;
                 }
-                if b == 255 {
+                if b == 255 || mask & (1 << n) == 0 {
                     continue;
                 }
                 let magnitude = i32::from(b & 127);
