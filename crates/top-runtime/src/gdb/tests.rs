@@ -419,6 +419,12 @@ fn loopback_end_to_end_read_only_session() {
     client.stream.write_all(&[0x03]).unwrap();
     assert_eq!(client.read_reply(), "T02thread:1;");
 
+    assert_eq!(client.roundtrip("C05;200"), "E30");
+    assert_eq!(client.roundtrip("S05;200"), "E30");
+    assert!(m68k::format_register(&[], m68k::REGISTER_COUNT).is_none());
+
+    // Breakpoint left armed must be cleared on detach (`D`).
+    assert_eq!(client.roundtrip("Z0,206,2"), "OK");
     assert_eq!(client.roundtrip("D"), "OK");
     drop(client);
 
@@ -442,6 +448,4 @@ fn loopback_end_to_end_read_only_session() {
     let (mut scratch, mut cache) = reference.hash_tools();
     let play_hash = reference.state_hash(&mut scratch, &mut cache).unwrap();
     assert_eq!(debug_hash, play_hash);
-
-    let _ = M68K_SPACE;
 }

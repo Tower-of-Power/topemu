@@ -76,6 +76,9 @@ pub fn format_registers(registers: &[Register]) -> String {
 /// does not report it. Returns `None` for an out-of-range index.
 #[must_use]
 pub fn format_register(registers: &[Register], index: usize) -> Option<String> {
+    if index >= REGISTER_COUNT {
+        return None;
+    }
     Some(encode_one(registers, index).unwrap_or_else(|| "xxxxxxxx".to_owned()))
 }
 
@@ -99,7 +102,7 @@ pub fn features_read(packet: &str) -> String {
     };
     let xml = TARGET_XML.as_bytes();
     let total = u64::try_from(xml.len()).unwrap_or(u64::MAX);
-    if offset >= total {
+    if offset >= total || length == 0 {
         return "l".to_owned();
     }
     let start = usize::try_from(offset).unwrap_or(xml.len());

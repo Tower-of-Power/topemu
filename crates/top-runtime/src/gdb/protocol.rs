@@ -185,13 +185,17 @@ impl<S: Read + Write> Connection<S> {
                 return Ok(None);
             };
             let Some(expected) = parse_hex_pair(hi, lo) else {
-                self.stream.write_all(b"-")?;
-                self.stream.flush()?;
+                if self.ack_mode {
+                    self.stream.write_all(b"-")?;
+                    self.stream.flush()?;
+                }
                 continue 'outer;
             };
             if checksum(&raw) != expected {
-                self.stream.write_all(b"-")?;
-                self.stream.flush()?;
+                if self.ack_mode {
+                    self.stream.write_all(b"-")?;
+                    self.stream.flush()?;
+                }
                 continue 'outer;
             }
             if self.ack_mode {
@@ -222,13 +226,13 @@ impl<S: Read + Write> Connection<S> {
     /// Propagates stream errors, reports an unexpected end of stream while
     /// waiting for an acknowledgement, and refuses an oversized payload.
     pub fn send_packet(&mut self, payload: &[u8]) -> io::Result<()> {
-        if escape_payload(payload).len() > MAX_PACKET_SIZE {
+        let framed = frame_packet(payload);
+        if framed.len() > MAX_PACKET_SIZE + 4 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "gdb: packet exceeds the maximum packet size",
             ));
         }
-        let framed = frame_packet(payload);
         loop {
             self.stream.write_all(&framed)?;
             self.stream.flush()?;

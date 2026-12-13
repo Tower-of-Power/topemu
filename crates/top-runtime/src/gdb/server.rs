@@ -179,17 +179,14 @@ impl Handler {
     ) -> io::Result<Control> {
         let text = String::from_utf8_lossy(payload).into_owned();
         // Packets that end the session.
-        match text.as_str() {
-            "D" | "D;" => {
-                self.clear_all(session);
-                conn.send_packet(b"OK")?;
-                return Ok(Control::Detach);
-            }
-            "k" => {
-                self.clear_all(session);
-                return Ok(Control::Kill);
-            }
-            _ => {}
+        if text == "D" || text.starts_with("D;") {
+            self.clear_all(session);
+            conn.send_packet(b"OK")?;
+            return Ok(Control::Detach);
+        }
+        if text == "k" {
+            self.clear_all(session);
+            return Ok(Control::Kill);
         }
         if let Some(reply) = self.reply(conn, session, &text)? {
             conn.send_packet(reply.as_bytes())?;
@@ -252,9 +249,15 @@ impl Handler {
             return Ok(Some(self.breakpoint(session, text)));
         }
         if text == "c" || text.starts_with('C') {
+            if text.contains(';') {
+                return Ok(Some("E30".to_owned()));
+            }
             return self.resume(conn, session, false);
         }
         if text == "s" || text.starts_with('S') {
+            if text.contains(';') {
+                return Ok(Some("E30".to_owned()));
+            }
             return self.resume(conn, session, true);
         }
         if text.starts_with('c') || text.starts_with('s') {
