@@ -5,6 +5,7 @@
 //! it. The workspace keeps two things of its own: the stop log, which is a
 //! record of past answers, and the answers of the last stop, which only
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
+mod memory;
 mod view;
 pub use view::{View, ViewRequest};
 
@@ -61,7 +62,7 @@ impl Default for Keys {
 #[derive(Default)]
 struct Snapshot {
     registers: HashMap<(SourceId, &'static str), u64>,
-    memory: HashMap<(AddressSpace, u64), u8>,
+    memory: memory::Bytes,
 }
 
 #[derive(Default)]
@@ -72,6 +73,7 @@ pub struct Debugger {
     /// The memory view's address as typed, per CPU.
     memory: Vec<String>,
     storage: Option<AddressSpace>,
+    memory_windows: memory::Windows,
     watch: WatchEditor,
     /// Available width of the memory column, measured in monospace cells.
     memory_width: Option<f32>,
@@ -410,12 +412,44 @@ impl Debugger {
 
     #[must_use]
     pub fn view_request(&self) -> ViewRequest {
+        self.request_view(true)
+    }
+
+    #[must_use]
+    pub fn memory_view_request(&self) -> ViewRequest {
+        self.request_view(false)
+    }
+
+    fn request_view(&self, cpus: bool) -> ViewRequest {
         ViewRequest {
-            memory: self.memory.clone(),
+            memory: if cpus {
+                self.memory.clone()
+            } else {
+                Vec::new()
+            },
             storage: self.storage,
-            cpus: true,
+            cpus,
             vdp: None,
+            windows: self.memory_windows.requests(),
         }
+    }
+
+    pub fn open_memory_window(&mut self) {
+        self.memory_windows.open();
+    }
+
+    pub fn close_memory_windows(&mut self) {
+        self.memory_windows.close_all();
+    }
+
+    #[must_use]
+    pub fn memory_windows_open(&self) -> bool {
+        self.memory_windows.any_open()
+    }
+
+    pub fn show_memory_windows(&mut self, ui: &mut Ui, view: &View) {
+        let before = (!self.running).then_some(&self.last_stop.memory);
+        self.memory_windows.show(ui, view, before);
     }
 
     pub fn set_running(&mut self, running: bool) {
@@ -448,23 +482,15 @@ impl Debugger {
                 .memory
                 .get(i)
                 .map_or(Some(u64::from(cpu.ram_start)), |text| parse_address(text));
-            let (space, end, _) = memory_bounds(probe, cpu, self.storage);
-            let Some(start) = start.filter(|a| *a <= end) else {
+            let region = memory_bounds(probe, cpu, self.storage);
+            let Some(start) = start else {
                 continue;
             };
-            let last = start
-                .saturating_add(
-                    MEMORY_ROWS * bytes_per_row(self.memory_width.unwrap_or(f32::INFINITY), cpu)
-                        - 1,
-                )
-                .min(end);
-            for address in start..=last {
-                let mut byte = [0];
-                if probe.peek(space, address, &mut byte).is_ok() {
-                    seen.memory.insert((space, address), byte[0]);
-                }
-            }
+            let size = MEMORY_ROWS
+                * bytes_per_row(self.memory_width.unwrap_or(f32::INFINITY), region.digits);
+            region.sample(probe, start, size, &mut seen.memory);
         }
+        self.memory_windows.sample(probe, &mut seen.memory);
         self.last_stop = seen;
         self.running = true;
         // `paused_at` survives a continue: the desktop can observe a pause's
@@ -776,14 +802,15 @@ impl Debugger {
             .collect();
         if !choices.is_empty() {
             let previous = self.storage;
+            let logical = format!("{} memory", cpu.name);
             let name = choices
                 .iter()
                 .find(|&&(id, _)| Some(id) == self.storage)
-                .map_or("Z80 memory", |&(_, name)| name);
+                .map_or(logical.as_str(), |&(_, name)| name);
             egui::ComboBox::from_id_salt("memory space")
                 .selected_text(name)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.storage, None, "Z80 memory");
+                    ui.selectable_value(&mut self.storage, None, &logical);
                     for (id, name) in choices {
                         ui.selectable_value(&mut self.storage, Some(id), name);
                     }
@@ -792,7 +819,7 @@ impl Debugger {
                 self.memory[self.cpu] = if self.storage.is_some() {
                     "0000".into()
                 } else {
-                    format!("{:04X}", cpu.ram_start)
+                    format!("{:0width$X}", cpu.ram_start, width = cpu.address_digits)
                 };
             }
         }
@@ -801,11 +828,12 @@ impl Debugger {
     fn memory_panel(&mut self, ui: &mut Ui, probe: &dyn Probe, cpu: &DebugCpu, glyph: f32) {
         ui.add_space(6.);
         self.memory_space(ui, probe, cpu);
-        let (space, end, digits) = memory_bounds(probe, cpu, self.storage);
+        let region = memory_bounds(probe, cpu, self.storage);
+        let memory::Region { space, end, digits } = region;
         // Sixteen bytes a row where they fit, eight where they do not.
         let width = ui.available_width() / glyph;
         self.memory_width = Some(width);
-        let per_row = bytes_per_row(width, cpu);
+        let per_row = bytes_per_row(width, digits);
         let page = MEMORY_ROWS * per_row;
         let address_id = ui.scope_id().with(("memory address", self.cpu));
         let text = &mut self.memory[self.cpu];
@@ -823,17 +851,7 @@ impl Debugger {
             ui.ctx()
                 .accesskit_node_builder(address_id, |n| n.set_label("Memory address"));
             if let Some(start) = parse_address(text).filter(|a| *a <= end) {
-                if ui.button("Page up").clicked() {
-                    go = Some(start.saturating_sub(page));
-                }
-                if ui.button("Page down").clicked() {
-                    go = Some(
-                        start
-                            .saturating_add(page)
-                            .min(end.saturating_sub(page - 1))
-                            .max(start),
-                    );
-                }
+                go = memory::page_navigation(ui, start, end, page);
             }
             if space == cpu.space && ui.button("RAM").clicked() {
                 go = Some(u64::from(cpu.ram_start));
@@ -846,49 +864,8 @@ impl Debugger {
             ui.label("Not a hexadecimal address in this CPU's space.");
             return;
         };
-        let font = TextStyle::Monospace.resolve(ui.style());
-        let (weak, normal, warn) = colours(ui);
-        for row in (0..MEMORY_ROWS).map_while(|i| start.checked_add(i * per_row)) {
-            if row > end {
-                break;
-            }
-            let mut job = LayoutJob::default();
-            append(&mut job, &font, weak, &format!("{row:0digits$X} "));
-            let mut ascii = String::new();
-            let mut changed = Vec::new();
-            for offset in 0..per_row {
-                let mut byte = [0];
-                // One byte at a time: a row may run off the end of a region.
-                if let Some(address) = row.checked_add(offset).filter(|a| *a <= end)
-                    && probe.peek(space, address, &mut byte).is_ok()
-                {
-                    let differs = !self.running
-                        && self
-                            .last_stop
-                            .memory
-                            .get(&(space, address))
-                            .is_some_and(|before| *before != byte[0]);
-                    if differs {
-                        changed.push(format!("{address:0digits$X}"));
-                    }
-                    let colour = if differs { warn } else { normal };
-                    append(&mut job, &font, colour, &format!(" {:02X}", byte[0]));
-                    ascii.push(if byte[0].is_ascii_graphic() || byte[0] == b' ' {
-                        char::from(byte[0])
-                    } else {
-                        '.'
-                    });
-                } else {
-                    append(&mut job, &font, weak, " --");
-                    ascii.push(' ');
-                }
-            }
-            append(&mut job, &font, weak, &format!("  {ascii}"));
-            let line = ui.add(Label::new(job).extend());
-            if !changed.is_empty() {
-                describe(ui, &line, &format!("{CHANGED}: {}", changed.join(" ")));
-            }
-        }
+        let before = (!self.running).then_some(&self.last_stop.memory);
+        region.render(ui, probe, start, per_row, memory::Group::Byte, before);
     }
 
     fn listing(
@@ -1279,29 +1256,24 @@ fn describe(ui: &Ui, response: &Response, text: &str) {
         .accesskit_node_builder(response.id, |n| n.set_description(text));
 }
 
-fn bytes_per_row(width: f32, cpu: &DebugCpu) -> u64 {
-    if width >= cells(cpu.address_digits + 68) {
-        16
-    } else {
-        8
-    }
+fn bytes_per_row(width: f32, digits: usize) -> u64 {
+    if width >= cells(digits + 68) { 16 } else { 8 }
 }
 
 fn memory_bounds(
     probe: &dyn Probe,
     cpu: &DebugCpu,
     storage: Option<AddressSpace>,
-) -> (AddressSpace, u64, usize) {
-    if let Some((space, end)) =
-        storage.and_then(|space| Some((space, probe.memory_len(space)?.checked_sub(1)?)))
-    {
-        let digits = usize::try_from((u64::BITS - end.leading_zeros()).div_ceil(4))
-            .unwrap()
-            .max(cpu.address_digits);
-        (space, end, digits)
-    } else {
-        (cpu.space, last_address(cpu), cpu.address_digits)
-    }
+) -> memory::Region {
+    let mut region = storage
+        .and_then(|space| memory::Region::find(probe, space))
+        .unwrap_or(memory::Region {
+            space: cpu.space,
+            end: last_address(cpu),
+            digits: cpu.address_digits,
+        });
+    region.digits = region.digits.max(cpu.address_digits);
+    region
 }
 
 fn access_name(probe: &dyn Probe, space: top_host_api::AccessSpace) -> &'static str {

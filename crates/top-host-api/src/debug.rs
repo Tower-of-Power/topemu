@@ -374,6 +374,14 @@ pub trait Probe {
         None
     }
 
+    /// Resolve debugger address text at this cut in a logical CPU space.
+    ///
+    /// # Errors
+    /// The space, expression or operands may be unsupported, invalid or unavailable.
+    fn evaluate_address(&self, _space: AddressSpace, _text: &str) -> Result<u64, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// The distinct I/O address space of a CPU with port instructions.
     fn io_space(&self, _master: SourceId) -> Option<AddressSpace> {
         None
@@ -464,8 +472,9 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if pause is refused.
     fn pause(&mut self) -> Result<Time, DebugError>;
-    /// Copies `out.len()` bytes from `address` with no side effect. A
-    /// refused peek leaves `out` untouched.
+    /// Copies `out.len()` bytes from `address` with no side effect. In a
+    /// physical view, `address` is a zero-based byte offset into storage.
+    /// A refused peek leaves `out` untouched.
     ///
     /// # Errors
     /// Returns an error for unavailable or destructive-only views.
