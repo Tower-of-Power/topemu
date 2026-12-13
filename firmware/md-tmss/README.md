@@ -1,8 +1,10 @@
 # Open Mega Drive TMSS boot ROM
 
 This 2 KiB 68000 program boots a cartridge under the Mega Drive TMSS overlay.
-It draws **TOWER / OF / POWER** with seven project-authored glyphs, checks
-both accepted cartridge headers, and re-locks the VDP before cartridge entry.
+It draws **NOT PRODUCED BY OR / UNDER LICENSE FROM / SEGA ENTERPRISES LTD.**
+in original 8×8 glyphs designed in the style of period licence screens.
+Only **NOT** is slanted and red.
+It checks both accepted cartridge headers and re-locks the VDP before cartridge entry.
 The reset vectors, RAM trampoline, failure path and hand-off follow the
 [behavior specification](../../docs/specs/md/tmss-boot-rom.md).
 

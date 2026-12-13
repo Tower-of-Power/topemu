@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#registers-and-write-protocol
+# spec: crates/top-psg/src/lib.rs
 # test: T1 latch, data byte, ignored data bit 6, persisted selection
 id t1-register-protocol
 chip psg

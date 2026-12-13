@@ -45,9 +45,33 @@ assemble_md firmware/cd-sub.s "$work/cd-sub.bin"
 assemble_md firmware/cd-main.s "$out/doubles/cd-bios.bin"
 assemble_md sub.s "$work/sp.bin"
 assemble_md main.s "$work/ip.bin"
+assemble_md pcb-main.s "$work/pcb-ip.bin"
+assemble_sh firmware/pcb-sh.s "$out/doubles/pcb-master.bin" 0
+assemble_sh firmware/pcb-sh.s "$out/doubles/pcb-slave.bin" 0 --defsym SLAVE=1
 assemble_md main.s "$work/mode1-main.bin" --defsym MODE1=1
 assemble_md cart.s "$out/mode1.32x"
 python3 -B disc.py "$work" "$out"
 
-(cd "$out" && sha1sum --check -) < SHA1SUMS
 python3 -B check.py "$out"
+
+# Same firmware and track geometry as C2. Only the IP, SP and SH program vary.
+assemble_sh sh-payload.s "$work/sh-payload.bin" 0x06000000 --defsym DIFFERENTIAL=1
+variant() {
+    local dir="$out/$1"
+    shift
+    mkdir "$dir"
+    assemble_md sub.s "$work/sp.bin" "$@"
+    assemble_md main.s "$work/ip.bin" --defsym DIFFERENTIAL=1 "$@"
+    python3 -B disc.py "$work" "$dir" --pure-only
+}
+variant same
+variant blocked --defsym BLOCKED=1
+variant hold --defsym VDP_HOLD=1
+# Choose the command phase, then the first poll. The test checks the
+# resulting edge against the timer on the 12.5 MHz Sub grid.
+variant line --defsym LINE_PAD=285 --defsym PREFIX_NOPS=2
+variant early --defsym LINE_PAD=47 --defsym PREFIX_NOPS=0 --defsym TIMER_PAD=45 --defsym POLL_NOPS=1
+variant tie --defsym LINE_PAD=8 --defsym PREFIX_NOPS=1 --defsym TIMER_PAD=45 --defsym POLL_NOPS=1
+variant late --defsym LINE_PAD=40 --defsym PREFIX_NOPS=4 --defsym TIMER_PAD=45 --defsym POLL_NOPS=1
+
+(cd "$out" && sha1sum --check -) < SHA1SUMS

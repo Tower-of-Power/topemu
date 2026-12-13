@@ -658,6 +658,7 @@ impl Media {
                 .map(|disc| Disc::from_toc(disc.toc()))
                 .collect(),
             is_disc_boot: true,
+            ..Media::default()
         }
     }
 
@@ -762,6 +763,7 @@ pub(crate) fn stage(
         board: board_status(&resolved, &drive, notes),
         svp_cartridge_boot: false,
         family: top_content::Family::NeoGeoCd,
+        disc_targets: Vec::new(),
         launch: Launch::Ngcd(Box::new(Media {
             resolved,
             drive,

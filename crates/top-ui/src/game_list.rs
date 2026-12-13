@@ -51,6 +51,14 @@ pub struct LastPlayed {
 pub struct DiscBadge {
     pub label: &'static str,
     pub detail: String,
+    pub mega_cd_pairing: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscTargetChoice {
+    Auto,
+    MegaCd,
+    X32Cd,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,7 +66,11 @@ pub enum DiscChoice {
     Auto,
     File,
     Off,
+    Pair32x,
+    Unpair32x,
 }
+
+pub const REMOVE_MEGA_CD_PAIRING: &str = "Remove Mega CD pairing";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CartridgeDetails {
@@ -95,10 +107,19 @@ impl Game {
         self.catalogue_system == System::GameGear
     }
 
+    pub(crate) fn has_mega_cd_pairing(&self) -> bool {
+        self.details
+            .disc
+            .as_ref()
+            .is_some_and(|badge| badge.mega_cd_pairing)
+    }
+
     fn supports_companion_disc(&self) -> bool {
-        self.catalogue_system == System::MegaDrive
-            && self.details.archive.is_none()
-            && !self.details.xband
+        self.has_mega_cd_pairing()
+            || self.catalogue_system == System::S32x
+            || (self.catalogue_system == System::MegaDrive
+                && self.details.archive.is_none()
+                && !self.details.xband)
     }
 }
 
@@ -112,6 +133,7 @@ pub enum GameListCommand {
     Launch(GameId),
     RemoveFromRecents(GameId),
     Disc(GameId, DiscChoice),
+    DiscTarget(GameId, DiscTargetChoice),
     /// The first-run prompt's button: show the folder picker.
     AddFolder,
     /// The library controls' Refresh button: rescan every folder.
@@ -1185,6 +1207,9 @@ impl GameList {
                     command = Some(GameListCommand::LinkGameGears(*id));
                     ui.close();
                 }
+                if let Some(target) = sidebar::disc_target_actions(ui, game) {
+                    command = Some(GameListCommand::DiscTarget(*id, target));
+                }
                 if game.supports_companion_disc()
                     && let Some(choice) = disc_actions(ui, Some(game))
                 {
@@ -2037,12 +2062,17 @@ pub(crate) fn disc_actions(ui: &mut Ui, game: Option<&Game>) -> Option<DiscChoic
         }
         ui.separator();
     }
-    for (label, choice) in [
-        ("Detect automatically", DiscChoice::Auto),
-        ("Start with CUE…", DiscChoice::File),
-        ("Off", DiscChoice::Off),
+    let s32x = game.is_some_and(|game| game.catalogue_system == System::S32x);
+    let paired = game.is_some_and(Game::has_mega_cd_pairing);
+    let companion = !s32x && !paired;
+    for (visible, label, choice) in [
+        (s32x, "Set up Mega CD pairing…", DiscChoice::Pair32x),
+        (paired, REMOVE_MEGA_CD_PAIRING, DiscChoice::Unpair32x),
+        (companion, "Detect automatically", DiscChoice::Auto),
+        (companion, "Start with CUE…", DiscChoice::File),
+        (companion, "Off", DiscChoice::Off),
     ] {
-        if ui.button(label).clicked() {
+        if visible && ui.button(label).clicked() {
             ui.close();
             return Some(choice);
         }

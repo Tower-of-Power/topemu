@@ -3886,7 +3886,7 @@ fn peer_line_fill_costs_twelve_clocks_and_through_read_has_no_wait() {
 
 struct NoMd;
 impl crate::x32::cooperative::Host for NoMd {
-    fn cart(&self, _: &CycleReq, _: u32, _: u64) -> u32 {
+    fn cart(&mut self, _: &CycleReq, _: u32, _: u64) -> u32 {
         panic!("unexpected cartridge access")
     }
     fn pwm_config(&mut self, _: u64, _: u16, _: [i16; 2], _: Option<u64>) {}

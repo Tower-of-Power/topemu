@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+pac-test-fixtures = ["top-core/pac-test-fixtures"]
 md-bench = []
 x32-bench = ["top-core/native-bench"]
 x32-structural = ["x32-bench", "top-core/x32-bench"]
@@ -21,3 +22,6 @@ top-state = { path = "../top-state" }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+top-mmi-synth = { path = "../top-mmi-synth" }

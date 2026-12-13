@@ -156,11 +156,14 @@ DERIVE_ALLOWED_EXTERNAL = {"syn", "quote", "proc-macro2"}
 # and F8b, ADR-0006 section 3.4). The same edge as a normal or a build
 # dependency still fails: a backend that ships never links the UI.
 TEST_ONLY_WORKSPACE_DEPS: dict[str, set[str]] = {
+    "top-content": {"top-mmi-synth"},
+    "top-session": {"top-mmi-synth"},
     "top-ui": {"top-core", "top-session", "top-test-pattern"},
     "top-gfx-sdl": {"top-ui"},
     "top-libretro-host": {"top-content", "top-core", "top-session"},
     "top-gfx-gl": {"top-ui"},
-    "top-runtime": {"top-core", "top-test-pattern"},
+    "top-app": {"top-core", "top-mmi-synth"},
+    "top-runtime": {"top-core", "top-test-pattern", "top-mmi-synth"},
     "top-platform-sdl": {"top-host-api", "top-test-pattern"},
 }
 
@@ -212,6 +215,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-shader": set(),
     "top-platform-sdl": {"top-gfx", "top-gfx-sdl", "top-runtime", "top-ui"},
     "top-content": {"top-cart"},
+    "top-mmi-synth": set(),
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
                 "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl"},
     # Presentation-only enhancements: never a mutable system (no top-core).
@@ -870,7 +874,7 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
             elif (target["links"] and binding != "wasm-bindgen-shared") or binding in SYSTEM_BINDINGS:
                 # zip's filesystem extractor uses Windows bindings. Zstandard's
                 # Rust backend supplies the symbols without building native code.
-                archive_binding = name in {"top-content", "top-run"} and (
+                archive_binding = name in {"top-content", "top-run", "top-mmi-synth"} and (
                     dep_id in zip_windows_bindings and dep_id not in direct
                     or (binding == "zstd-sys" and dep_id not in direct
                         and "rust-backend" in nodes[dep_id]["features"])

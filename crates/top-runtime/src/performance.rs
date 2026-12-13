@@ -11,6 +11,97 @@ pub mod recording;
 
 pub const STAGES: usize = Stage::ALL.len();
 
+/// Exclusive groups shared by the 32X CD panel and the headless runner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum X32CdGroup {
+    Md,
+    ShMaster,
+    ShSlave,
+    SubCpu,
+    CdDevices,
+    Coordination,
+    XDevices,
+    Output,
+}
+
+impl X32CdGroup {
+    pub const ALL: [Self; 8] = [
+        Self::Md,
+        Self::ShMaster,
+        Self::ShSlave,
+        Self::SubCpu,
+        Self::CdDevices,
+        Self::Coordination,
+        Self::XDevices,
+        Self::Output,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Md => "Mega Drive",
+            Self::ShMaster => Stage::ShMaster.label(),
+            Self::ShSlave => Stage::ShSlave.label(),
+            Self::SubCpu => "Sub CPU",
+            Self::CdDevices => "CD devices",
+            Self::Coordination => "Coordination",
+            Self::XDevices => Stage::XDevices.label(),
+            Self::Output => "Output",
+        }
+    }
+
+    #[must_use]
+    pub const fn stages(self) -> &'static [Stage] {
+        use Stage::{
+            BusDecode, CdDrive, CdStamp, Fm, M68000, MdContext, MdMaterialize, MdTail, Mix,
+            Presentation, Psg, Recovery, Scheduler, ShMaster, ShSlave, Sub68000, Svp, Vdp, Video,
+            XDevices, XDriver, XPair, XPrefix, XScan, Z80,
+        };
+        match self {
+            Self::Md => &[
+                M68000,
+                Z80,
+                Vdp,
+                Fm,
+                Psg,
+                Svp,
+                MdContext,
+                MdTail,
+                MdMaterialize,
+            ],
+            Self::ShMaster => &[ShMaster],
+            Self::ShSlave => &[ShSlave],
+            Self::SubCpu => &[Sub68000],
+            Self::CdDevices => &[CdDrive, CdStamp],
+            Self::Coordination => &[
+                Scheduler, XPrefix, XScan, XDriver, XPair, Recovery, BusDecode,
+            ],
+            Self::XDevices => &[XDevices],
+            Self::Output => &[Video, Mix, Presentation],
+        }
+    }
+
+    /// A group can label one work counter. The raw stages retain their own units.
+    #[must_use]
+    pub const fn work_stage(self) -> Option<Stage> {
+        match self {
+            Self::ShMaster => Some(Stage::ShMaster),
+            Self::ShSlave => Some(Stage::ShSlave),
+            Self::XDevices => Some(Stage::XDevices),
+            Self::SubCpu => Some(Stage::Sub68000),
+            Self::CdDevices => Some(Stage::CdDrive),
+            _ => None,
+        }
+    }
+
+    pub fn sum<T: Copy + std::iter::Sum>(self, stages: &[T; STAGES]) -> T {
+        self.stages()
+            .iter()
+            .map(|&stage| stages[stage as usize])
+            .sum()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Measurement {
     pub wall: [Duration; STAGES],
@@ -280,9 +371,16 @@ fn capture<T>(
 /// uninstrumented thread totals and the actual paced frame interval.
 pub const SAMPLE_PERIOD: u64 = 30;
 
+#[derive(Clone, Copy, Debug)]
+pub struct MldField {
+    pub core: Duration,
+    pub compositor: Duration,
+}
+
 #[derive(Clone, Debug)]
 pub struct LiveFrame {
     pub interval: Option<Duration>,
+    pub mld: Option<MldField>,
     pub idle: Duration,
     pub emulation: Duration,
     pub stages: Option<Measurement>,

@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#tone-channels
+# spec: crates/top-psg/src/lib.rs
 # test: T2 periods 0, 1, 2, 4, 0x20, 0xFE, 0x3FF
 id t2-tone-periods
 chip psg

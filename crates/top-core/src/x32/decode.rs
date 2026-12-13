@@ -45,6 +45,12 @@ pub(crate) fn md_select(
     if let Some(boot) = cd {
         let target = cd_select(boot, address);
         if target != MdSelect::Host {
+            if target == MdSelect::Vacant
+                && let Some((map, CartridgeSlot::PagedRam)) = adapter
+                && (!map.aden || map.rv)
+            {
+                return MdSelect::X32(Select::Cartridge(address));
+            }
             return target;
         }
     }
@@ -69,9 +75,29 @@ pub(crate) fn md_select(
         }
     }
     let select = map.select(address);
+    if slot == CartridgeSlot::PagedRam {
+        // 32xcd/ram-carts.md §2. Keep the physical Main address on the route
+        // so the CD BIOS shortcut cannot consume a translated PCB access.
+        if (0xa1_3000..=0xa1_30ff).contains(&address) && select == Select::Host {
+            return if req.kind.is_write() && (!map.aden || map.rv) {
+                MdSelect::X32(Select::Cartridge(address))
+            } else {
+                MdSelect::Vacant
+            };
+        }
+        if matches!(select, Select::Cartridge(_)) {
+            return if req.kind.is_write() && (0x88_0000..=0x8f_ffff).contains(&address) {
+                MdSelect::Vacant
+            } else {
+                MdSelect::X32(Select::Cartridge(address))
+            };
+        }
+    }
+    // 32xcd/system.md §2: neither high ROM window supplies data on pure disc,
+    // even with ADEN set. RV cannot redirect a vacant window to CD.
     if slot == CartridgeSlot::Empty
         && (matches!(select, Select::Cartridge(_))
-            || address <= 0x3f_ffff
+            || matches!(address, 0..=0x3f_ffff | 0x88_0000..=0x9f_ffff)
             || (select == Select::Host && (0xa1_3000..=0xa1_30ff).contains(&address)))
     {
         MdSelect::Vacant
@@ -316,5 +342,65 @@ pub(super) fn validate<const SCI_LINK: bool>(
         Ok(())
     } else {
         Err(StateError::InvalidScalar)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn pcb_rv_gates_only_the_paged_board_and_keeps_the_cd_low() {
+    // Single-source F, 32xcd/ram-carts.md §2.
+    for aden in [false, true] {
+        for rv in [false, true] {
+            let mut map = Map::POWER;
+            map.aden = aden;
+            map.rv = rv;
+            let classify = |slot, address, kind| {
+                md_select(
+                    address,
+                    &CycleReq {
+                        addr: address,
+                        size: Size::Word,
+                        kind,
+                        ..CycleReq::default()
+                    },
+                    Some(if slot == CartridgeSlot::Inserted {
+                        Boot::Cartridge
+                    } else {
+                        Boot::Disc
+                    }),
+                    Some((&map, slot)),
+                )
+            };
+            let admitted = !aden || rv;
+            for (address, kind) in [
+                (0x40_0000, CycleKind::Fetch),
+                (0x5f_fffe, CycleKind::Write),
+                (0x60_0000, CycleKind::Read),
+                (0x7f_fffe, CycleKind::Write),
+                (0xa1_30f0, CycleKind::Write),
+                (0xa1_30f2, CycleKind::Write),
+            ] {
+                assert_eq!(
+                    classify(CartridgeSlot::PagedRam, address, kind),
+                    if admitted {
+                        MdSelect::X32(Select::Cartridge(address))
+                    } else {
+                        MdSelect::Vacant
+                    }
+                );
+            }
+            assert_eq!(
+                classify(CartridgeSlot::PagedRam, 0, CycleKind::Fetch),
+                MdSelect::CdBios
+            );
+            assert_eq!(
+                classify(CartridgeSlot::PagedRam, 0xa1_30f0, CycleKind::Read),
+                MdSelect::Vacant
+            );
+            assert_eq!(
+                classify(CartridgeSlot::Inserted, 0xa1_30f2, CycleKind::Write),
+                MdSelect::X32(Select::Host)
+            );
+        }
     }
 }

@@ -15,5 +15,13 @@ mod peripheral_tests;
 pub mod peripherals;
 pub mod pipeline;
 mod revision;
+
+/// Revisions of saved SH-2 behaviour, instruction, transfer and DMA continuations.
+pub const CONTINUATION_REVISIONS: [u16; 4] = [
+    revision::BEHAVIOUR_REV,
+    revision::INSTRUCTION_REV,
+    revision::TRANSFER_REV,
+    revision::DMA_REV,
+];
 pub mod serial;
 pub mod ubc;

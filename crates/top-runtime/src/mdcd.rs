@@ -8,6 +8,7 @@
 //! leaves any running session untouched; callers only replace their
 //! session after this returns `Ok`.
 use std::{
+    borrow::Cow,
     fmt::Write as _,
     fs, io,
     io::Read as _,
@@ -24,12 +25,12 @@ use crate::{RuntimeSession, firmware};
 /// replacement session is published and persisted through the regional store.
 #[derive(Clone)]
 pub struct NoDiscMedia {
-    settings: MdSettings,
-    bios: top_core::CdBios,
+    pub(crate) settings: MdSettings,
+    pub(crate) bios: top_core::CdBios,
     strict: bool,
-    discs: Vec<top_core::CdToc>,
+    pub(crate) discs: Vec<top_core::CdToc>,
     titles: Vec<String>,
-    inserted: Option<u32>,
+    pub(crate) inserted: Option<u32>,
     disc_notes: Vec<String>,
     pub name: String,
     pub model: Option<firmware::CdClass>,
@@ -54,7 +55,16 @@ impl NoDiscMedia {
             io::Error::other("The selected machine region has no Mega CD BIOS slot.")
         })?;
         let (bios, dump) = firmware::cd_bios(path, region)?;
-        Ok(Self {
+        Ok(Self::from_bios(settings, bios, &dump, strict))
+    }
+
+    pub(crate) fn from_bios(
+        settings: &MdSettings,
+        bios: top_core::CdBios,
+        dump: &firmware::Dump,
+        strict: bool,
+    ) -> Self {
+        Self {
             settings: settings.clone(),
             bios,
             strict,
@@ -67,7 +77,7 @@ impl NoDiscMedia {
                 str::to_owned,
             ),
             model: dump.cd_revision().map(|cd| cd.model),
-        })
+        }
     }
 
     /// Prepare an ordered disc set through the common container importer.
@@ -89,27 +99,16 @@ impl NoDiscMedia {
     /// # Errors
     /// Reports playlist, discovery or disc-import failures.
     pub fn with_prepared_discs(
-        mut self,
+        self,
         path: &Path,
         options: &top_content::ImportOptions<'_>,
         streaming: &top_content::StreamOptions,
         mut prepared: Option<top_content::ResidentDisc>,
     ) -> io::Result<Self> {
         let paths = disc_set_paths(path)?;
-        let selected = if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("bin"))
-        {
-            fs::canonicalize(
-                companion_cue(path)?.ok_or_else(|| io::Error::other("Raw BIN needs a CUE."))?,
-            )?
-        } else {
-            fs::canonicalize(path)?
-        };
-        let initial = paths.iter().position(|p| *p == selected).unwrap_or(0);
-        self.disc_notes.clear();
+        let selected = disc_image_path(path)?;
+        let initial = initial_disc(&paths, &selected);
         let mut discs = Vec::with_capacity(paths.len());
-        let mut titles = Vec::with_capacity(paths.len());
         for path in paths {
             let disc = if let Some(disc) = prepared.take_if(|_| path == selected) {
                 disc
@@ -117,6 +116,22 @@ impl NoDiscMedia {
                 top_content::stream_disc(&path, options, streaming)
                     .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?
             };
+            discs.push((path, disc));
+        }
+        Ok(self.with_imported_discs(discs, initial))
+    }
+
+    /// Mount the exact ordered set already admitted by the host.
+    #[must_use]
+    pub fn with_imported_discs(
+        mut self,
+        imported: Vec<(PathBuf, top_content::ResidentDisc)>,
+        initial: usize,
+    ) -> Self {
+        self.disc_notes.clear();
+        let mut discs = Vec::with_capacity(imported.len());
+        let mut titles = Vec::with_capacity(imported.len());
+        for (path, disc) in imported {
             let (toc, manifest) = disc.into_parts();
             discs.push(toc);
             self.disc_notes.push(format!(
@@ -132,10 +147,12 @@ impl NoDiscMedia {
                     .into_owned(),
             );
         }
-        self.inserted = u32::try_from(initial).ok();
+        self.inserted = u32::try_from(initial)
+            .ok()
+            .filter(|_| initial < discs.len());
         self.discs = discs;
         self.titles = titles;
-        Ok(self)
+        self
     }
 
     #[must_use]
@@ -166,6 +183,10 @@ impl NoDiscMedia {
 
     #[must_use]
     pub fn status(&self) -> String {
+        self.status_for("Mega CD")
+    }
+
+    pub(crate) fn status_for(&self, system: &str) -> String {
         let id = self.bios.identity();
         let class = match self.model {
             Some(firmware::CdClass::Model1) => " · Model 1",
@@ -183,8 +204,8 @@ impl NoDiscMedia {
             ""
         };
         format!(
-            "Mega CD · {:?} · {} · {}{class}{verified}{}{}",
-            id.region,
+            "{system} · {} · {} · {}{class}{verified}{}{}",
+            cd_region_label(id.region),
             if self.has_discs() {
                 self.titles.join(" / ")
             } else {
@@ -212,13 +233,13 @@ impl NoDiscMedia {
             write!(hash, "{byte:02x}").expect("writing to a string");
         }
         format!(
-            "top: mega-cd {} bios={hash} ({:?}, {}, {:?}) profile={}",
+            "top: mega-cd {} bios={hash} ({}, {}, {:?}) profile={}",
             if self.has_discs() {
                 "disc-boot"
             } else {
                 "no-disc"
             },
-            id.region,
+            cd_region_label(id.region),
             self.model.map_or("Unknown", firmware::CdClass::label),
             id.status,
             if self.strict {
@@ -284,6 +305,50 @@ impl NoDiscMedia {
     }
 }
 
+/// Discover a disc set and resolve the initial slot. A direct BIN selects
+/// its CUE and a playlist starts at its first member.
+///
+/// # Errors
+/// Reports path resolution and disc-set discovery failures.
+pub fn disc_set_selection(path: &Path) -> io::Result<(Vec<PathBuf>, usize)> {
+    let paths = disc_set_paths(path)?;
+    let selected = disc_image_path(path)?;
+    let initial = initial_disc(&paths, &selected);
+    Ok((paths, initial))
+}
+
+fn initial_disc(paths: &[PathBuf], selected: &Path) -> usize {
+    paths.iter().position(|path| path == selected).unwrap_or(0)
+}
+
+/// Canonical path of a disc image or its same-stem CUE when opened as BIN.
+///
+/// # Errors
+/// Reports missing images or CUE sheets and path resolution failures.
+pub fn disc_image_path(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(disc_image_source(path)?)
+}
+
+/// Keep the selected path spelling, resolving a direct BIN to its CUE.
+///
+/// # Errors
+/// Reports an unavailable CUE when opening a BIN.
+pub fn disc_image_source(path: &Path) -> io::Result<Cow<'_, Path>> {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+    {
+        cue_for_bin(path).map(Cow::Owned)
+    } else {
+        Ok(Cow::Borrowed(path))
+    }
+}
+
+fn cue_for_bin(path: &Path) -> io::Result<PathBuf> {
+    companion_cue(path)?
+        .ok_or_else(|| io::Error::other(format!("{} needs a same-stem CUE.", path.display())))
+}
+
 /// Discover an ordered set. M3U order is authoritative; Disc N names sort numerically.
 /// Paths are host metadata; only normalized fingerprints enter machine identity.
 /// # Errors
@@ -292,26 +357,16 @@ pub fn disc_set_paths(path: &Path) -> io::Result<Vec<PathBuf>> {
     let extension =
         |p: &Path, ext: &str| p.extension().is_some_and(|s| s.eq_ignore_ascii_case(ext));
     if extension(path, "bin") {
-        let cue = companion_cue(path)?.ok_or_else(|| {
-            io::Error::other(format!("{} needs a same-stem CUE.", path.display()))
-        })?;
-        return disc_set_paths(&cue);
+        return disc_set_paths(&cue_for_bin(path)?);
     }
     let mut paths = if extension(path, "m3u") {
-        if fs::metadata(path)?.len() > 1024 * 1024 {
-            return Err(io::Error::other("Disc playlist exceeds 1 MiB."));
-        }
-        let text = fs::read_to_string(path)?;
-        let parent = path.parent().unwrap_or(Path::new("."));
-        text.trim_start_matches('\u{feff}')
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && !s.starts_with('#'))
-            .map(|s| parent.join(s))
-            .collect::<Vec<_>>()
+        top_content::read_disc_playlist(path)?
     } else if let Some((prefix, suffix, _)) = disc_number(path) {
         let mut members = Vec::new();
-        for entry in fs::read_dir(path.parent().unwrap_or(Path::new(".")))? {
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        for entry in fs::read_dir(parent.unwrap_or(Path::new(".")))? {
             let entry = entry?;
             let candidate = entry.path();
             if entry.file_type()?.is_file()
@@ -348,16 +403,7 @@ pub fn disc_set_paths(path: &Path) -> io::Result<Vec<PathBuf>> {
     }
     let mut seen = std::collections::HashSet::new();
     for member in &mut paths {
-        if extension(member, "m3u") {
-            return Err(io::Error::other("Nested disc playlists are unsupported."));
-        }
-        // A raw BIN needs its CUE to describe track layout and audio/data kind.
-        if extension(member, "bin") {
-            *member = companion_cue(member)?.ok_or_else(|| {
-                io::Error::other(format!("{} needs a same-stem CUE.", member.display()))
-            })?;
-        }
-        *member = fs::canonicalize(&member)?;
+        *member = disc_image_path(member)?;
         if !seen.insert(member.clone()) {
             return Err(io::Error::other("Duplicate disc playlist member."));
         }
@@ -381,6 +427,16 @@ pub const fn cd_region_key(region: top_core::CdRegion) -> &'static str {
         top_core::CdRegion::Japan => "japan",
         top_core::CdRegion::Usa => "usa",
         top_core::CdRegion::Europe => "europe",
+    }
+}
+
+/// Display name of a regional Mega CD BIOS slot.
+#[must_use]
+pub const fn cd_region_label(region: top_core::CdRegion) -> &'static str {
+    match region {
+        top_core::CdRegion::Japan => "Japan",
+        top_core::CdRegion::Usa => "USA",
+        top_core::CdRegion::Europe => "Europe",
     }
 }
 
@@ -531,14 +587,34 @@ impl MdCdMedia {
         options: &top_content::ImportOptions<'_>,
         streaming: &top_content::StreamOptions,
     ) -> io::Result<Self> {
+        Self::import_checked(settings, cue, bios, options, streaming, |_| Ok(()))
+    }
+
+    /// Import a disc with an additional host check before exposing the media.
+    ///
+    /// # Errors
+    /// Reports an unresolved regional BIOS, import refusal, host check failure or cancellation.
+    pub fn import_checked(
+        settings: &MdSettings,
+        cue: &Path,
+        bios: &Path,
+        options: &top_content::ImportOptions<'_>,
+        streaming: &top_content::StreamOptions,
+        check: impl FnOnce(&top_content::ResidentDisc) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let region = settings.cd_region().ok_or_else(|| {
             io::Error::other("The selected machine region has no Mega CD BIOS slot.")
         })?;
         let (bios, dump) = firmware::cd_bios(bios, region).map_err(|e| {
-            io::Error::other(format!("{region:?} Mega CD BIOS ({}): {e}", bios.display()))
+            io::Error::other(format!(
+                "{} Mega CD BIOS ({}): {e}",
+                cd_region_label(region),
+                bios.display()
+            ))
         })?;
         let disc = top_content::stream_disc(cue, options, streaming)
             .map_err(|error| io::Error::other(format!("Disc import failed: {error}")))?;
+        check(&disc)?;
         let (toc, manifest) = disc.into_parts();
         Ok(Self {
             toc,
@@ -586,6 +662,10 @@ impl MdCdMedia {
 }
 
 impl RuntimeSession for NativeSession<top_core::MdCd> {
+    fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
+        Some(self)
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.behaviour_epoch())
     }
@@ -667,11 +747,7 @@ impl RuntimeSession for NativeSession<top_core::MdCd> {
     fn cd_bram_write(&mut self) -> Option<(u64, Vec<u8>, bool)> {
         let store = top_session::SaveStoreId::CdBram;
         let write = self.save_store_write(store)?.clone();
-        let mut image = self.persisted_save_store(store).to_vec();
-        for page in write.pages() {
-            image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
-        }
-        Some((write.id(), image, write.backup_before_write()))
+        Some(bram_image(&write, self.persisted_save_store(store)))
     }
 
     fn acknowledge_cd_bram(&mut self, id: u64, ack: WriteAck) {
@@ -690,6 +766,11 @@ impl RuntimeSession for NativeSession<top_core::MdCd> {
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_save(id, ack);
     }
+}
+
+pub(crate) fn bram_image(write: &top_session::SaveWrite, persisted: &[u8]) -> (u64, Vec<u8>, bool) {
+    let (id, image) = crate::session::save_image(write, persisted);
+    (id, image, write.backup_before_write())
 }
 
 #[cfg(test)]

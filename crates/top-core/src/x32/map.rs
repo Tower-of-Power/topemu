@@ -3,11 +3,19 @@
 use top_bus::{CycleReq, HackId, Size};
 use top_state::pod_struct;
 
-/// Physical slot sense, independent of the adapter's registers or ROM backing.
+/// Mounted child and its boot strap, independent of the adapter registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CartridgeSlot {
     Empty,
     Inserted,
+    PagedRam,
+    Pro,
+}
+
+impl CartridgeSlot {
+    pub(crate) const fn ram_board(self) -> bool {
+        matches!(self, Self::PagedRam | Self::Pro)
+    }
 }
 
 pub(crate) fn cartridge_aperture(addr: u32, bank: u8) -> Option<u32> {
@@ -298,6 +306,11 @@ impl Encoder {
         }
         masked
     }
+    pub(super) fn reset_sh_irqs(&mut self) {
+        self.mask = [0; 2];
+        self.pending = [0; 2];
+    }
+
     pub(super) fn acknowledge_reset(&mut self, chip: usize) {
         self.pending[chip] &= !Self::VRES;
     }
@@ -399,7 +412,7 @@ impl Encoder {
         }
         let word = (u32::from(self.fm) << 15)
             | (u32::from(aden) << 9)
-            | (u32::from(slot == CartridgeSlot::Empty) << 8)
+            | (u32::from(slot != CartridgeSlot::Inserted) << 8)
             | (u32::from(self.hen) << 7)
             | u32::from(self.mask[cpu]);
         (
@@ -425,7 +438,7 @@ fn cart_sense_uses_the_word_and_high_byte_and_ignores_writes() {
     for aden in [false, true] {
         for slot in [CartridgeSlot::Inserted, CartridgeSlot::Empty] {
             let mut irq = Encoder::POWER;
-            let cart = u32::from(slot == CartridgeSlot::Empty) << 8;
+            let cart = u32::from(slot != CartridgeSlot::Inserted) << 8;
             for cart_write in [0, 0x100] {
                 irq.access_with_slot(
                     &CycleReq {
@@ -594,6 +607,14 @@ pub struct AdapterView {
     pub h_vector: [u8; 4],
 }
 impl Map {
+    pub(crate) fn diagnostic_controls(&self) -> crate::DiagnosticEvent {
+        crate::DiagnosticEvent::Adapter {
+            aden: self.aden,
+            rv: self.rv,
+            bank: self.bank,
+        }
+    }
+
     pub(super) fn inspect(&self) -> AdapterView {
         AdapterView {
             aden: self.aden,

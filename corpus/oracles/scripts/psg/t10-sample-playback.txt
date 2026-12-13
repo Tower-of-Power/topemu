@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#test-plan
+# spec: crates/top-psg/src/lib.rs
 # test: T10 attenuation steps at period 1
 id t10-sample-playback
 chip psg

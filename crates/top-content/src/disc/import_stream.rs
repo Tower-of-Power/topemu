@@ -5,8 +5,8 @@ use std::io::{Seek, SeekFrom};
 use super::{
     ANOMALY_CAP, Anomalies, BuiltTrack, CANCEL_STRIDE, CANON_SCHEMA, CdToc, CueSheet, DECODER,
     DecodedSectors, DiscError, ErrorKind, File, FileKind, ImportOptions, PCM_POLICY, Path, PathBuf,
-    Prepared, Read, ResidentDisc, SECTOR, TRIM_POLICY, allocate, assemble, budget, changed,
-    check_budget, checked, coding, cue, cue_bounds, decode, ensure_running, fill_one, io_at,
+    Prepared, Read, ResidentDisc, SECTOR, TRIM_POLICY, admit_streaming_cue, allocate, assemble,
+    budget, changed, check_budget, checked, coding, cue, decode, ensure_running, fill_one, io_at,
     manifest, normalize, prepare, store_decoded,
 };
 
@@ -143,15 +143,7 @@ fn stream_import(
     let mut prepared = prepare(path, &sheet, options)?;
     let key = stream_key(&cue_bytes, &prepared)?;
     // Raw BINARY extents do not enter the decoded PCM admission term.
-    let bounds = cue_bounds(&sheet)?;
-    check_budget(
-        0,
-        bounds.tracks,
-        bounds.indices,
-        bounds.files,
-        bounds.text_bytes,
-        budget::RESIDENT_CAP,
-    )?;
+    let bounds = admit_streaming_cue(&sheet)?;
     let mut anomalies = Anomalies::default();
     let members = stream_members(path, options, &mut prepared, &bounds, &mut anomalies)?;
     let built = assemble(path, &prepared)?;
@@ -338,8 +330,7 @@ fn hash_stream(
             }
         })
         .collect();
-    let mut canonical = coding::fingerprint_prefix(&built.tracks, built.lead_out)?;
-    let mut media = Sha256::new();
+    let mut hashes = coding::TimelineHasher::new(&built.tracks, built.lead_out)?;
     let mut files = vec![Sha256::new(); prepared.len()];
     let mut evidence = top_core::EvidenceHasher::new(built.lead_out);
     let data_track = built
@@ -361,11 +352,7 @@ fn hash_stream(
             )
         })?;
         let track = &built.tracks[built.tracks.partition_point(|t| t.start <= absolute) - 1];
-        canonical.update([u8::from(track.data)]);
-        canonical.update(frame.raw);
-        canonical.update(frame.subcode);
-        media.update(frame.raw);
-        media.update(frame.subcode);
+        hashes.push(&frame);
         let sector_evidence = crate::disc::stream::cue_track_evidence(track, &widths, absolute);
         evidence.push(sector_evidence);
         if let (Some((start, end)), Some(hasher)) = (data_track, data_hashes.as_mut())
@@ -406,9 +393,10 @@ fn hash_stream(
             file.hash = hash.finalize().into();
         }
     }
+    let (fingerprint, digest) = hashes.finish();
     Ok((
-        canonical.finalize().into(),
-        media.finalize().into(),
+        fingerprint,
+        digest,
         evidence.finish(),
         data_hashes.map_or_else(DataTrackHashes::default, DataTrackHasher::finish),
     ))

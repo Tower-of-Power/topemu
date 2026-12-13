@@ -38,10 +38,12 @@ pub enum Stage {
     Sub68000,
     CdStamp,
     XDevices,
+    ShMaster,
+    ShSlave,
 }
 
 impl Stage {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 35] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -75,6 +77,8 @@ impl Stage {
         Self::Sub68000,
         Self::CdStamp,
         Self::XDevices,
+        Self::ShMaster,
+        Self::ShSlave,
     ];
 
     #[must_use]
@@ -113,13 +117,17 @@ impl Stage {
             Self::Sub68000 => "Sub 68000",
             Self::CdStamp => "Stamp graphics",
             Self::XDevices => "32X devices",
+            Self::ShMaster => "SH master",
+            Self::ShSlave => "SH slave",
         }
     }
 
     #[must_use]
     pub const fn unit(self) -> &'static str {
         match self {
-            Self::M68000 | Self::Z80 => "instructions",
+            Self::M68000 | Self::Z80 | Self::Sub68000 | Self::ShMaster | Self::ShSlave => {
+                "instructions"
+            }
             Self::Video => "dots",
             Self::Vdp => "device edges",
             Self::Fm => "operator slots",
@@ -127,6 +135,8 @@ impl Stage {
             Self::Mix | Self::NgcdMix => "PCM frames",
             Self::LspcRender => "scanlines",
             Self::Svp => "DSP edges",
+            Self::CdDrive => "Sub CDC host reads",
+            Self::XDevices => "DREQ DMA read bytes",
             Self::Scheduler => "bus requests",
             _ => "",
         }
@@ -139,6 +149,14 @@ const _: () = assert!(Stage::ALL.len() <= u64::BITS as usize);
 pub trait Hooks: Copy {
     type Guard;
     const OBSERVED: bool = false;
+    /// Attribute direct SH turns to the individual CPUs and count Sub
+    /// retirements on the combined Play path.
+    const SPLIT_SH: bool = false;
+    /// Specialized Sega PAC window. Other hosts erase both callbacks.
+    const LD: bool = false;
+    fn ld_line_zero(&mut self) -> &mut Option<u64> {
+        unreachable!("only a PAC sink captures the raster latch")
+    }
     fn cause(self) -> top_bus::observe::Cause {
         top_bus::observe::Cause::Device
     }

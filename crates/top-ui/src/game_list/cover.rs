@@ -4,7 +4,7 @@
 //! painter. No file and no texture (frontend.md, "Pictures without a cost
 //! per frame").
 use egui::{
-    Align2, Color32, Mesh, Painter, Rect, Shape, Stroke, StrokeKind, text::LayoutJob, vec2,
+    Align2, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, text::LayoutJob, vec2,
 };
 
 use crate::design::{DARK, radius, space, stroke, text};
@@ -18,8 +18,11 @@ pub fn system_mark(system: &str) -> (Color32, &'static str) {
     use super::System;
     let system = match system {
         "Mega Drive" | "Genesis" => System::MegaDrive,
+        "Mega LD" => System::MegaLd,
         "Neo Geo CD" => System::NeoGeoCd,
         "Mega-CD" | "Mega CD" | "Sega CD" => System::MegaCd,
+        "32X CD" | "Sega - 32X CD" => System::X32Cd,
+        name if name.ends_with("(Sega CD 32X)") || name.ends_with("(Mega-CD 32X)") => System::X32Cd,
         "32X" => System::S32x,
         "Master System" | PBC => System::MasterSystem,
         "Game Gear" => System::GameGear,
@@ -65,20 +68,24 @@ pub fn placeholder(painter: &Painter, rect: Rect, system: &str, title: &str) {
     let room = rect.width() - 2. * space::MD;
     if room < 40. {
         // A thumbnail: the mark alone, in the middle.
-        painter.text(
+        paint_mark(
+            &painter,
             rect.center(),
             Align2::CENTER_CENTER,
             mark,
-            text::semibold((rect.width() * 0.36).clamp(7., text::BASE)),
+            (rect.width() * 0.36).clamp(7., text::BASE),
+            rect.width() - 2. * space::XXS,
             mix(color, DARK.strong, 0.75),
         );
     } else {
         // The mark, large and quiet, in the corner a spine label would be.
-        painter.text(
+        paint_mark(
+            &painter,
             rect.right_bottom() - vec2(space::MD, space::SM),
             Align2::RIGHT_BOTTOM,
             mark,
-            text::semibold((rect.width() * 0.30).clamp(text::LG, 44.)),
+            (rect.width() * 0.30).clamp(text::LG, 44.),
+            room,
             mix(color, DARK.surface, 0.55),
         );
         // At most three lines, elided with an ellipsis: the full title is in the caption below.
@@ -95,6 +102,26 @@ pub fn placeholder(painter: &Painter, rect: Rect, system: &str, title: &str) {
         Stroke::new(stroke::HAIRLINE, DARK.border),
         StrokeKind::Inside,
     );
+}
+
+fn paint_mark(
+    painter: &Painter,
+    position: Pos2,
+    anchor: Align2,
+    mark: &str,
+    font_size: f32,
+    width: f32,
+    ink: Color32,
+) {
+    if width <= 1. {
+        return;
+    }
+    let mut galley = painter.layout_no_wrap(mark.into(), text::semibold(font_size), ink);
+    if galley.size().x > width {
+        let fit = font_size * (width - 1.) / galley.size().x;
+        galley = painter.layout_no_wrap(mark.into(), text::semibold(fit), ink);
+    }
+    painter.galley(anchor.anchor_size(position, galley.size()).min, galley, ink);
 }
 
 fn title_job(title: &str, room: f32) -> LayoutJob {
@@ -120,6 +147,9 @@ mod tests {
             ("Mega Drive", (md, "MD")),
             ("Mega-CD", (mcd, "MCD")),
             ("32X", (s32x, "32X")),
+            ("32X CD", (s32x, "32XCD")),
+            ("Sega - Mega CD & Sega CD (Sega CD 32X)", (s32x, "32XCD")),
+            ("Sega - Mega CD & Sega CD (Mega-CD 32X)", (s32x, "32XCD")),
             ("Master System", (sms, "SMS")),
             ("Mega Drive with Power Base Converter", (sms, "SMS")),
             ("Game Gear", (gg, "GG")),

@@ -461,6 +461,32 @@ impl Cdc {
         (block, passed, corrected)
     }
 
+    pub(super) fn diagnostic_sector(
+        &self,
+        diagnostics: &mut crate::diagnostics::Ring,
+        index: usize,
+        frame: u32,
+        raw: &[u8; 2352],
+    ) {
+        use crate::{DiagnosticEvent, Drive};
+        if index == 0 && self.decoding() {
+            diagnostics.push(DiagnosticEvent::SectorRead {
+                drive: Drive::Cdd,
+                lba: crate::diagnostics::lba(frame),
+            });
+        }
+        if index == 2351 && self.writing() {
+            let no_sync = raw[..12] != [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0];
+            if no_sync || self.status[0] & 1 != 0 {
+                diagnostics.push(DiagnosticEvent::DecoderError {
+                    drive: Drive::Cdd,
+                    lba: crate::diagnostics::lba(frame),
+                    no_sync,
+                });
+            }
+        }
+    }
+
     pub fn expire(&mut self) {
         self.pending &= !32;
         self.status[3] |= 128;

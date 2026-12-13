@@ -25,4 +25,4 @@ Run independent, reset-recoverable byte/word reads with pre/post completion mark
 
 ## Current implementation choice
 
-The spec proposes 68000 lockup and Z80 direct-read $FF, following the referenced Z80 interim policy. No code change or hack. See [PSG spec](../specs/md/psg.md) and R42 review.
+The spec proposes 68000 lockup and Z80 direct-read $FF, following the referenced Z80 interim policy. No code change or hack. See [PSG spec](../../crates/top-psg/src/lib.rs) and R42 review.

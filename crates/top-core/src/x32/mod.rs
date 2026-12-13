@@ -16,6 +16,7 @@ use crate::{
 };
 
 mod debugger;
+pub(crate) use debugger::DebuggerEdge;
 pub use debugger::{
     AdapterView as S32xAdapterView, DreqView as S32xDreqView, EncoderView as S32xEncoderView,
     PwmView as S32xPwmView, S32xDebugView, VdpView as S32xVdpView,
@@ -26,8 +27,10 @@ pub(crate) mod decode;
 mod devices;
 pub(crate) mod dreq;
 mod driver;
+pub(crate) use driver::Serial;
 mod file;
 mod input;
+pub(crate) mod pro;
 mod turn;
 #[cfg(feature = "x32-bench")]
 pub(crate) const CENSUS_QUANTUM: u64 = input::QUANTUM;
@@ -227,6 +230,8 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
     fn scalar_seed(machine: &Self::Machine) -> peer::ProfileScalars<PEER> {
         peer::ProfileScalars {
             turns: machine.x.pair.turns,
+            pro: machine.m.board.pro().map(|p| p.state),
+            cart_read: machine.x.cart_read,
             board: S32xScalars {
                 cooperative: machine.x.cooperative,
                 receiver: machine.x.receiver.snapshot(),
@@ -281,6 +286,44 @@ struct MIsland {
     port: Endpoint<M_MASTERS>,
 }
 
+// A retained high word or an RV decision for the current physical strobe.
+/// The original SH request stays open until the last word is admitted.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CartRead {
+    master: u8,
+    seq: u32,
+    high: Option<u16>,
+    early: Option<u64>,
+    invalid: bool,
+}
+pod_struct!(CartRead {
+    1 => master: u8, 2 => seq: u32, 3 => high: Option<u16>,
+    4 => early: Option<u64>, 5 => invalid: bool,
+});
+
+impl CartRead {
+    fn matches(self, req: &CycleReq) -> bool {
+        self.master == req.master && self.seq == req.seq
+    }
+
+    fn valid(self, cart: Option<top_bus::Transaction>, slot: map::CartridgeSlot, cut: u64) -> bool {
+        slot.ram_board()
+            && (!self.invalid || slot == map::CartridgeSlot::Pro)
+            && cart.is_some_and(|cart| {
+                self.matches(cart.req())
+                    && if let Some(at) = self.early {
+                        self.high.is_none()
+                            && cart.req().size == top_bus::Size::Long
+                            && cart.timing().end.is_none()
+                            && at >= cut
+                    } else {
+                        (self.high.is_some() && cart.req().size == top_bus::Size::Long)
+                            || (self.invalid && cart.timing().end.is_some())
+                    }
+            })
+    }
+}
+
 pub(crate) struct XIsland {
     cooperative: cooperative::State,
     receiver: input::Receiver,
@@ -290,6 +333,257 @@ pub(crate) struct XIsland {
     port: Endpoint<X_MASTERS>,
     sdram_fixture: u32,
     pair: pair::Sh2Pair,
+    cart_read: Option<CartRead>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct InitialVideo(video::IrqRaster, video::RasterPhase);
+
+impl XIsland {
+    pub(crate) fn retirements(&self) -> [u64; 2] {
+        self.pair.benchmark_retirements()
+    }
+
+    pub(crate) fn initial_video(&self) -> InitialVideo {
+        InitialVideo(self.video.irq_raster(), self.video.raster_phase())
+    }
+
+    fn new(pair: pair::Sh2Pair, video: video::Video, map: &map::Map) -> Self {
+        Self {
+            cooperative: cooperative::State::default(),
+            receiver: input::Receiver::new(map.irq, video.irq_raster(), video.raster_phase()),
+            video,
+            pwm: pwm::Pwm::POWER,
+            fifo: dreq::Fifo::POWER,
+            port: Endpoint::new(),
+            sdram_fixture: 0,
+            pair,
+            cart_read: None,
+        }
+    }
+
+    pub(crate) fn blocks(&self, mut f: impl FnMut(&MemBlock)) {
+        self.pair.blocks(&mut f);
+        self.video.pages.iter().for_each(&mut f);
+        f(&self.video.cram);
+    }
+
+    pub(crate) fn blocks_mut(&mut self, mut f: impl FnMut(&mut MemBlock)) {
+        self.pair.blocks_mut(&mut f);
+        self.video.pages.iter_mut().for_each(&mut f);
+        f(&mut self.video.cram);
+    }
+
+    fn install_firmware(
+        pair: &mut pair::Sh2Pair,
+        firmware: S32xFirmware,
+    ) -> (map::Map, Box<[u8; 256]>) {
+        pair.cold_boot([firmware.master, firmware.slave]);
+        let mut map = map::Map::enabled(firmware.overlay.as_slice());
+        map.aden = false;
+        (map, firmware.overlay)
+    }
+
+    pub(crate) fn for_cd(
+        md: &MdMachine,
+        slot: map::CartridgeSlot,
+        firmware: S32xFirmware,
+        play: bool,
+    ) -> (Self, map::Map, Box<[u8; 256]>) {
+        let mut video = video::Video::new(md.md_board().pal);
+        let (at, phase) = md.adapter_raster();
+        video.sync(at, phase);
+        let mut pair = pair::Sh2Pair::with_vectors(false, slot, true);
+        // 32xcd/system.md §3 (single-source): RES high at power, ADEN low.
+        let (map, overlay) = Self::install_firmware(&mut pair, firmware);
+        if !play {
+            // The cartridge cold loader leaves the CPUs held for a RES write.
+            // Here the two ROMs poll ADEN while Main boots the disc.
+            pair.deliver_reset(true, 0).expect("cold SH edge");
+        }
+        let mut x = Self::new(pair, video, &map);
+        x.cooperative.active = play;
+        (x, map, overlay)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cd_fifo(&self) -> dreq::DreqView {
+        if self.cooperative.active {
+            self.cooperative.devices.inspect()
+        } else {
+            self.fifo.inspect()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn play_clock(&self, chip: usize) -> u64 {
+        self.pair.play_clock(chip)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cd_comm(&self) -> [u8; 16] {
+        self.pair.comm.bytes
+    }
+
+    // Sweep the receiving SH clock independently of the 350-tick MD grid.
+    #[cfg(test)]
+    pub(crate) fn receive_res(&mut self, edge: u64) {
+        self.pair.deliver_reset(false, edge).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_sh_pins(&self, resets: [u64; 2], levels: [u8; 2]) {
+        assert_eq!(self.pair.reset_edges(), resets);
+        assert_eq!(self.pair.irq_levels(), levels);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn assert_cold(&self, slot: map::CartridgeSlot) {
+        assert_eq!(self.pair.cartridge_slot, slot);
+        assert_eq!(self.pair.reset_edges(), [1; 2]);
+        assert_eq!(self.pair.boot_len(), [2048, 1024]);
+        assert_eq!(self.pair.comm.bytes, [0; 16]);
+        assert_eq!(self.pair.state().edge(), 0);
+        let fifo = self.fifo.inspect();
+        assert!(!fifo.armed && !fifo.pin && fifo.ready == 0);
+        assert!(self.pwm == pwm::Pwm::POWER);
+    }
+
+    pub(crate) fn capture(&self, md: &MdMachine) -> XScalars {
+        XScalars {
+            cooperative: self.cooperative,
+            receiver: self.receiver.snapshot(),
+            integration: md.pwm_integration(),
+            video: self.video.regs,
+            pwm: self.pwm,
+            fifo: self.fifo,
+            pair: self.pair.state(),
+            cart_read: self.cart_read,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, md: &mut MdMachine, s: &XScalars) {
+        self.video.diagnostics.restored();
+        self.cooperative = s.cooperative;
+        self.receiver = input::Receiver::from_state(&s.receiver);
+        self.fifo = s.fifo;
+        self.pwm = s.pwm;
+        self.video.regs = s.video;
+        self.video.invalidate_calendar();
+        self.rewind_capture();
+        self.pair.load(&s.pair);
+        self.cart_read = s.cart_read;
+        md.restore_pwm(s.integration);
+    }
+}
+
+/// Adapter records linking the shared MD host to the X island.
+#[derive(Clone, Copy)]
+pub(crate) struct XLink {
+    pub(crate) map: map::Map,
+    pub(crate) comm_cycle: top_bus::Transaction,
+    pub(crate) pair_comm_cycle: top_bus::Transaction,
+    pub(crate) sound_cart_end: Option<u64>,
+    pub(crate) irq_edges: [Option<u64>; 3],
+}
+pod_struct!(XLink {
+    1 => map: map::Map, 2 => comm_cycle: top_bus::Transaction,
+    3 => pair_comm_cycle: top_bus::Transaction, 4 => sound_cart_end: Option<u64>,
+    5 => irq_edges: [Option<u64>; 3],
+});
+
+/// Board-only state for 32X CD. The synthetic endpoint harness and
+/// experimental peer turns are never installed in this composition.
+#[derive(Clone, Copy)]
+pub(crate) struct XScalars {
+    cooperative: cooperative::State,
+    receiver: input::State,
+    integration: Option<pwm::Integration>,
+    video: video::Registers,
+    pwm: pwm::Pwm,
+    fifo: dreq::Fifo,
+    pair: pair::PairState,
+    pub(crate) cart_read: Option<CartRead>,
+}
+pod_struct!(XScalars {
+    1 => cooperative: cooperative::State, 2 => receiver: input::State,
+    3 => integration: Option<pwm::Integration>, 4 => video: video::Registers,
+    5 => pwm: pwm::Pwm, 6 => fifo: dreq::Fifo, 7 => pair: pair::PairState,
+    8 => cart_read: Option<CartRead>,
+});
+impl XScalars {
+    pub(crate) const fn edge(&self) -> u64 {
+        self.pair.edge()
+    }
+
+    pub(crate) fn valid_host_state(
+        &self,
+        md: &MdScalars,
+        config: &<MdMachine as Stateful>::Config,
+        sound_cart_end: Option<u64>,
+    ) -> bool {
+        self.integration
+            .is_some_and(|pwm| md.valid_pwm_audio(&pwm, config))
+            && valid_cart_hold(md, &self.pair, sound_cart_end)
+    }
+
+    /// Validate serial continuations, including an in-flight board transfer.
+    pub(crate) fn validate_serial(
+        &self,
+        slot: map::CartridgeSlot,
+        map: &map::Map,
+        sh: &top_bus::Transaction,
+    ) -> Result<(), StateError> {
+        let edge = self.pair.edge();
+        if self
+            .cart_read
+            .is_some_and(|r| !r.valid(self.pair.cart_cycle(), slot, edge))
+            || self.pair.sci_link
+            || self.pair.boot_len() != [2048, 1024]
+            || self.cooperative.active
+            || !self.cooperative.valid(0, cooperative::MainService::CD)
+            || !self.video.valid(edge)
+            || !self.pwm.valid(edge)
+            || !self.fifo.valid(edge)
+            || !self
+                .receiver
+                .valid(edge, self.video.raster_phase(), map.irq.fm)
+            || !self.pair.matches_comm(sh)
+            || self.receiver.fifo_cause.is_some() && self.fifo.deadline().is_none()
+            || self.video.half.is_some()
+                && (sh.phase() != RecordPhase::Granted || !video::long_vdp(sh.req()))
+            || sh.pending_effect().is_some()
+                && video::long_vdp(sh.req())
+                && self.video.half.is_none()
+            || !valid_system_read(map, sh, edge)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        pair::Sh2Pair::validate_profile(&self.pair, None, slot)
+    }
+
+    pub(crate) fn validate_play(
+        &self,
+        service: cooperative::MainService,
+        InitialVideo(raster, phase): InitialVideo,
+    ) -> Result<(), StateError> {
+        let edge = self.pair.edge();
+        if self.cart_read.is_some()
+            || self.pair.sci_link
+            || self.pair.boot_len() != [2048, 1024]
+            || !self.cooperative.active
+            || !self.pair.idle_serial_links()
+            || !self.cooperative.valid(edge, service)
+            || !self.video.valid(edge)
+            || self.video.half.is_some()
+            || !self.pwm.valid(edge)
+            || self.fifo != dreq::Fifo::POWER
+            || !self.receiver.idle(raster, phase)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        self.pair.validate_direct(&self.cooperative.turns)
+    }
 }
 
 /// Independent board event inputs. CMD and VRES have dedicated MD sources.
@@ -318,6 +612,37 @@ pub struct S32xMachine<
     m: MIsland,
     x: XIsland,
     transfers: driver::Transfers,
+}
+
+impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> crate::DiagnosticMachine
+    for S32xMachine<SCI_LINK, GRID, PEER>
+{
+    fn set_diagnostics(&mut self, enabled: bool) {
+        self.m.board.set_diagnostics(enabled);
+        self.x.video.diagnostics.enable(enabled);
+        if enabled {
+            self.x
+                .video
+                .diagnostics
+                .push(self.map.diagnostic_controls());
+            self.x.video.diagnostics.push(crate::DiagnosticEvent::Pwm {
+                running: self.x.pwm.running(),
+            });
+        }
+    }
+
+    fn suspend_diagnostics(&mut self, suspended: bool) {
+        self.m.board.suspend_diagnostics(suspended);
+        self.x.video.diagnostics.suspend(suspended);
+    }
+
+    fn drain_diagnostics(&mut self, sink: &mut dyn FnMut(crate::DiagnosticEvent)) -> u64 {
+        self.x
+            .video
+            .diagnostics
+            .drain(sink)
+            .saturating_add(self.m.board.drain_diagnostics(sink))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -349,37 +674,40 @@ pod_struct!(S32xScalars {
 impl S32xScalars {
     fn valid_pwm(&self, config: &S32xConfig) -> bool {
         let cut = self.pair.edge();
-        let r = &self.pair_comm_cycle;
-        let mid_read = !r.req().kind.is_write()
-            && map::system_long(r.req())
-            && r.pending_effect()
-                .is_some_and(|end| end >= cut && end.saturating_sub(map::SYSTEM_WORD_TICKS) < cut);
         self.pwm.valid(cut)
-            && self.map.sh_read_high.is_some() == mid_read
+            && valid_system_read(&self.map, &self.pair_comm_cycle, cut)
             && self
                 .integration
                 .is_none_or(|p| self.md.valid_pwm_audio(&p, &config.md))
     }
     fn valid_cart(&self) -> bool {
-        let Some(end) = self.sound_cart_end else {
-            return true;
-        };
-        // The cartridge hold survives data consumption and the shorter
-        // MD main-bus overlap, until the Z80 sound cycle retires.
-        end >= self.pair.edge()
-            && end != u64::MAX
-            && self.md.sound_holds_cart_through(end, self.pair.edge())
-            && self
-                .md
-                .cart_cycle()
-                .and_then(|r| r.timing().end)
-                .is_none_or(|md| md == end)
-            && self
-                .pair
-                .cart_cycle()
-                .and_then(|r| r.timing().end)
-                .is_none()
+        valid_cart_hold(&self.md, &self.pair, self.sound_cart_end)
     }
+}
+
+fn valid_system_read(map: &map::Map, record: &top_bus::Transaction, cut: u64) -> bool {
+    let mid_read = !record.req().kind.is_write()
+        && map::system_long(record.req())
+        && record
+            .pending_effect()
+            .is_some_and(|end| end >= cut && end.saturating_sub(map::SYSTEM_WORD_TICKS) < cut);
+    map.sh_read_high.is_some() == mid_read
+}
+
+fn valid_cart_hold(md: &MdScalars, pair: &pair::PairState, sound_cart_end: Option<u64>) -> bool {
+    let Some(end) = sound_cart_end else {
+        return true;
+    };
+    // The cartridge hold survives data consumption and the shorter
+    // MD main-bus overlap, until the Z80 sound cycle retires.
+    end >= pair.edge()
+        && end != u64::MAX
+        && md.sound_holds_cart_through(end, pair.edge())
+        && md
+            .cart_cycle()
+            .and_then(|r| r.timing().end)
+            .is_none_or(|md| md == end)
+        && pair.cart_cycle().and_then(|r| r.timing().end).is_none()
 }
 
 #[derive(Clone)]
@@ -388,11 +716,13 @@ pub struct S32xConfig {
     initial_raster: video::IrqRaster,
     initial_phase: video::RasterPhase,
     cooperative: bool,
+    main_service: cooperative::MainService,
     fast_cartridge_rom: bool,
     corrected_wdt: bool,
     boot_policy: map::BootPolicy,
     md: <MdMachine as Stateful>::Config,
     boot_len: [u32; 2],
+    pro: Option<pro::Config>,
 }
 
 impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
@@ -404,6 +734,8 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
     const VERSION: u16 = if PEER {
         17
     } else if GRID {
+        // Cart SERX includes the endpoint harness. Skip 20 on the next
+        // bump, reserved for the combined board (file::CD_BOARD_VERSION).
         19
     } else {
         14
@@ -418,6 +750,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
     }
 
     fn load_scalars(&mut self, src: &Self::Scalars) {
+        self.x.video.diagnostics.restored();
         self.x.cooperative = src.cooperative;
         self.x.pair.turns = src.turns;
         self.x.receiver = input::Receiver::from_state(&src.receiver);
@@ -439,14 +772,34 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
         self.x.port = src.x;
         self.x.sdram_fixture = src.sdram_fixture;
         self.x.pair.load(&src.pair);
+        self.x.cart_read = src.cart_read;
+        if let Some(pro) = self.m.board.pro_mut() {
+            pro.restore(src.pro.as_ref().expect("validated PRO board"));
+        }
         self.transfers = src.transfers;
     }
 
     fn validate(s: &Self::Scalars, config: &Self::Config) -> Result<(), StateError> {
+        let slot = if let Some(config) = &config.pro {
+            if s.pro.is_none_or(|p| !p.valid(config)) {
+                return Err(StateError::InvalidScalar);
+            }
+            map::CartridgeSlot::Pro
+        } else {
+            if s.pro.is_some() {
+                return Err(StateError::InvalidScalar);
+            }
+            map::CartridgeSlot::Inserted
+        };
         let direct = s.cooperative.active;
+        if s.cart_read
+            .is_some_and(|r| direct || !r.valid(s.pair.cart_cycle(), slot, s.pair.edge()))
+        {
+            return Err(StateError::InvalidScalar);
+        }
         if direct
             && (!config.cooperative
-                || !s.cooperative.valid(s.pair.edge())
+                || !s.cooperative.valid(s.pair.edge(), config.main_service)
                 || s.comm_cycle != top_bus::Transaction::default()
                 || s.pair_comm_cycle != top_bus::Transaction::default()
                 || !s.receiver.idle(config.initial_raster, config.initial_phase))
@@ -503,27 +856,69 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
         if direct {
             s.pair.validate_direct(&s.cooperative.turns)?;
         } else {
-            pair::Sh2Pair::validate_profile(
-                &s.pair,
-                PEER.then_some(&s.turns),
-                map::CartridgeSlot::Inserted,
-            )?;
+            pair::Sh2Pair::validate_profile(&s.pair, PEER.then_some(&s.turns), slot)?;
         }
         s.transfers.validate()
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         self.m.board.blocks(&mut f);
-        self.x.pair.blocks(&mut f);
-        self.x.video.pages.iter().for_each(&mut f);
-        f(&self.x.video.cram);
+        self.x.blocks(&mut f);
+        if let Some(pro) = self.m.board.pro() {
+            f(&pro.ram);
+            f(&pro.sd);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         self.m.board.blocks_mut(&mut f);
-        self.x.pair.blocks_mut(&mut f);
-        self.x.video.pages.iter_mut().for_each(&mut f);
-        f(&mut self.x.video.cram);
+        self.x.blocks_mut(&mut f);
+        if let Some(pro) = self.m.board.pro_mut() {
+            f(&mut pro.ram);
+            f(&mut pro.sd);
+        }
+    }
+
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        Self::describe_instances(w);
+        if self.config.pro.is_some() {
+            w.put(&pro::PATH);
+            pro::VERSION.put(w);
+            pro::State::describe(w);
+            Option::<CartRead>::describe(w);
+        }
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        Self::Scalars::WIRE_LEN
+            + if self.config.pro.is_some() {
+                pro::State::WIRE_LEN + Option::<CartRead>::WIRE_LEN
+            } else {
+                0
+            }
+    }
+
+    fn put_positional<W: Put>(&self, scalars: &Self::Scalars, w: &mut W) {
+        scalars.put(w);
+        if let Some(pro) = scalars.pro {
+            pro.put(w);
+            scalars.cart_read.put(w);
+        }
+    }
+
+    fn get_positional<R: top_state::Get>(
+        &self,
+        scalars: &mut Self::Scalars,
+        r: &mut R,
+    ) -> Result<(), StateError> {
+        scalars.get(r)?;
+        if self.config.pro.is_some() {
+            let mut pro = pro::State::default();
+            pro.get(r)?;
+            scalars.pro = Some(pro);
+            scalars.cart_read.get(r)?;
+        }
+        Ok(())
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -585,6 +980,12 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
             s.turns.put(&mut h);
         }
         f(*b"X32 ", Self::CHUNK, h.finish());
+        if let Some(pro) = s.pro {
+            let mut h = top_state::Xxh64::new(0);
+            pro.put(&mut h);
+            s.cart_read.put(&mut h);
+            f(pro::PATH, pro::PATH, h.finish());
+        }
     }
 }
 
@@ -645,8 +1046,9 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
     where
         X::Obs: crate::Rewind,
     {
-        self.machine.sys.x.video.capture = Some(Box::new(video::Capture::new(self.cut().edge)));
+        let start = self.cut().edge;
         let sys = &mut self.machine.sys;
+        sys.x.begin_capture(start);
         if sys.config.cooperative && !X::OBSERVED && !X::STEPPED {
             sys.m.board.begin_mux_output();
         } else {
@@ -671,14 +1073,11 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
                 | crate::RunOutcome::DeviceStopped { .. }
                 | crate::RunOutcome::UnknownHardware { .. }
         );
-        if committed {
-            self.machine.sys.x.video.capture_until(end);
-        }
-        let mars = self.machine.sys.x.video.capture.take();
-        let missing = mars
-            .zip(md)
-            .filter(|_| committed)
-            .and_then(|(mars, md)| mars.compose(md, composite, layers));
+        let missing =
+            self.machine
+                .sys
+                .x
+                .finish_capture(committed.then_some(end), md, composite, layers);
         (outcome, missing)
     }
 
@@ -700,6 +1099,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
 }
 
 /// Immutable vector overlay and per-CPU boot ROMs supplied by the host.
+#[derive(Clone)]
 pub struct S32xFirmware {
     pub overlay: Box<[u8; 256]>,
     pub master: Box<[u8; 2048]>,
@@ -710,6 +1110,7 @@ enum SerialBoot {
     Empty,
     Diagnostic(BootFixture),
     Firmware(S32xFirmware),
+    ProFirmware(S32xFirmware, Box<pro::Cart>),
 }
 
 impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
@@ -1078,6 +1479,34 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         )
     }
 
+    /// Cold start with a mounted emulator-only Mega `EverDrive` PRO board.
+    ///
+    /// # Errors
+    /// Refuses unsupported FPGA, board media and invalid adapter options.
+    #[allow(clippy::too_many_arguments)] // The existing 32X launch inputs plus board and battery.
+    pub fn load_pro_cartridge(
+        board: Board,
+        image: &Image,
+        tmss: Box<[u8]>,
+        options: MdOptions,
+        firmware: S32xFirmware,
+        instance: NonZeroU64,
+        pro: crate::ProMount,
+        battery: &[u8],
+    ) -> Result<Self, MdLoadError> {
+        let pro = pro::Cart::new(pro, Some(image.bytes().into()), battery, board.pal)
+            .map_err(MdLoadError::MegaEverDrivePro)?;
+        Self::build_serial_config(
+            board,
+            pro::cartridge_image(image),
+            tmss,
+            instance,
+            SerialBoot::ProFirmware(firmware, Box::new(pro)),
+            false,
+            pro::cart_options(options, board.pal),
+        )
+    }
+
     /// Construct the selected SCI board profile with both SH-2s held in reset.
     ///
     /// # Errors
@@ -1186,7 +1615,12 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         let (mut board, _) = MdMachine::build(board, image, tmss_rom, &[], options)?;
         let (at, phase) = board.adapter_raster();
         video.sync(at, phase);
-        let mut pair = pair::Sh2Pair::new(SCI_LINK, map::CartridgeSlot::Inserted);
+        let slot = if matches!(boot, SerialBoot::ProFirmware(..)) {
+            map::CartridgeSlot::Pro
+        } else {
+            map::CartridgeSlot::Inserted
+        };
+        let mut pair = pair::Sh2Pair::new(SCI_LINK, slot);
         pair.cooperative = PEER;
         let (map, overlay, boot_profile) = match boot {
             SerialBoot::Diagnostic(fixture) => {
@@ -1200,16 +1634,21 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 (map, fixture.overlay, 1)
             }
             SerialBoot::Empty => (map::Map::POWER, Box::<[u8]>::default(), 0),
-            SerialBoot::Firmware(firmware) => {
-                let mut map = map::Map::enabled(firmware.overlay.as_slice());
-                map.aden = false;
+            SerialBoot::ProFirmware(firmware, pro) => {
+                let (mut map, overlay) = XIsland::install_firmware(&mut pair, firmware);
+                board.mount_pro(*pro);
                 map.released = false;
-                pair.cold_boot([firmware.master, firmware.slave]);
-                (map, firmware.overlay as Box<[u8]>, 2)
+                (map, overlay as Box<[u8]>, 2)
+            }
+            SerialBoot::Firmware(firmware) => {
+                let (mut map, overlay) = XIsland::install_firmware(&mut pair, firmware);
+                map.released = false;
+                (map, overlay as Box<[u8]>, 2)
             }
         };
         let cooperative = GRID && !SCI_LINK && !PEER && boot_profile == 2 && !boot_policy.strict;
-        let fast_cartridge_rom = cooperative && fast_cartridge_rom;
+        let fast_cartridge_rom =
+            cooperative && fast_cartridge_rom && slot != map::CartridgeSlot::Pro;
         pair.fast_cartridge_rom = fast_cartridge_rom;
         let file = file::Configuration::new::<SCI_LINK, GRID, PEER>(
             pair.boot_media(),
@@ -1218,7 +1657,6 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             corrected_wdt,
             boot_policy,
         );
-        let receiver = input::Receiver::new(map.irq, video.irq_raster(), video.raster_phase());
         let machine = S32xMachine {
             fixture_endpoints: false,
             config: S32xConfig {
@@ -1226,11 +1664,13 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 initial_raster: video.irq_raster(),
                 initial_phase: video.raster_phase(),
                 cooperative,
+                main_service: cooperative::MainService::CARTRIDGE,
                 fast_cartridge_rom,
                 corrected_wdt,
                 boot_policy,
                 md: board.config().clone(),
                 boot_len: pair.boot_len(),
+                pro: board.pro().map(|p| p.config.clone()),
             },
             map,
             comm_cycle: top_bus::Transaction::default(),
@@ -1242,20 +1682,13 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
                 board,
                 port: Endpoint::new(),
             },
-            x: XIsland {
-                cooperative: cooperative::State::default(),
-                receiver,
-                video,
-                pwm: pwm::Pwm::POWER,
-                fifo: dreq::Fifo::POWER,
-                port: Endpoint::new(),
-                sdram_fixture: 0,
-                pair,
-            },
+            x: XIsland::new(pair, video, &map),
             transfers: driver::Transfers::new(),
         };
         let identity = machine.config.fingerprint();
-        let behaviour_epoch = if machine.config.cooperative {
+        let behaviour_epoch = if machine.config.pro.is_some() {
+            41
+        } else if machine.config.cooperative {
             40
         } else if PEER {
             39

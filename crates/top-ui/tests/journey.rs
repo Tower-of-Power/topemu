@@ -1020,7 +1020,7 @@ fn game_list_explains_empty_views() {
     assert!(empty.shows("0 games"));
     empty.image(
         "first run",
-        "548528d87337a585691955a8102d7b2de25209fc334540771858ee95a14b51c1",
+        "f4d6850a976ccb1fb15ba14d4ee4454b2708f19a27fe367c2513b357bc4e3541",
     );
     let click = empty.action(Role::Button, "Add folder…", Action::Click);
     assert_eq!(s.frame(vec![click]).1, Some(GameListCommand::AddFolder));
@@ -1466,7 +1466,7 @@ mod settings {
         let settings = s.picture();
         settings.image(
             "settings",
-            "37d57e19204eaf057223f172ca483b6d1c32929bf26f74f20d1b95b6a258f2f5",
+            "b0b9541cdd905e966e15f27c5e81e62c886ed539a0ee53c8d6418fba632a29de",
         );
         assert!(settings.shows("This game uses global settings."));
         assert!(settings.shows("Applies at next start."));
@@ -1490,7 +1490,7 @@ mod settings {
         let selected = s.picture();
         selected.image(
             "edited",
-            "2f59f7e999726e187909e5b75e3e29f7fde49212bc29a45e4838a5ba824aadb6",
+            "99c97406a9981e08019d8eb4d7ec706e82f6607d32266f9f2b00e8652b19083b",
         );
         assert_eq!(
             selected.node(Role::ComboBox, "Video standard").1.value(),
@@ -1956,6 +1956,8 @@ mod settings {
         CartridgePage {
             xband: None,
             mdplus: None,
+            pcb: None,
+            x32cd_pro: None,
             coprocessor: None,
             sms_family: false,
             supports_enhanced_psg: false,
@@ -2037,6 +2039,32 @@ mod settings {
         let base = s.frame([]);
         s.click(&base, Role::Button, "Choose a cartridge board…");
         assert!(s.frame([]).shows("Modem: XBAND (USA)"));
+    }
+
+    #[test]
+    fn settings_cartridge_page_keeps_the_32x_cd_status_with_a_shared_battery() {
+        let mut s = SettingsScript::new();
+        s.cartridge = Some(CartridgePage {
+            pcb: Some(top_ui::settings::PcbPage {
+                slot: Some(4),
+                protected: false,
+                occupied: true,
+                mounted: false,
+            }),
+            in_use: "32X CD".into(),
+            ..CartridgePage::default()
+        });
+        let base = s.frame([]);
+        s.click(&base, Role::Button, "Choose a cartridge board…");
+        let page = s.frame([]);
+        assert!(page.shows("32X CD"));
+        assert!(page.shows("Battery 4"));
+        s.click(&page, Role::Button, "Clear battery file…");
+        assert!(
+            s.frame([])
+                .shows("Battery 4 is shared by every game using it.")
+        );
+        assert!(s.edits.is_empty());
     }
 
     fn controls(game: bool) -> ControlsPage {

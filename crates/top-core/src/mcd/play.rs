@@ -9,18 +9,24 @@
 //! Exact, Observed, Stepped, Counted, Audit and strict modes stay on the
 //! fine-grained serial path in `mcd/mod.rs`.
 
+#[path = "pac.rs"]
+mod pac;
+use alloc::boxed::Box;
+use pac::pac_irq_deadline;
+pub(super) use pac::{PacCache, join_pac_raster, pac_access};
+
 use core::cmp::Ordering;
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, RecordPhase,
     SampleAt, Size, Stop, Timing, Transaction,
 };
 use top_m68000::Inputs;
-use top_state::MemBlock;
+use top_state::{MemBlock, Stateful};
 use top_time::{DomainTimebase, DriveClock, Time, Timebase};
 
 use super::{
-    Boot, CLOCK, CdBios, CdConfig, CdMachine, Crossing, Frame, FrameSource, MD, MdCd, MediaFault,
-    Stream, Unknown, Window, cdc, cdd,
+    Boot, CLOCK, CdBios, CdConfig, CdMachine, CdPlayView, Crossing, Frame, FrameSource, MD,
+    MediaFault, Stream, Unknown, Window, cdc, cdd,
     gate::{Gate, Port},
     graphics, pcm,
     sub::{self, IPL, Island, Lines, cd},
@@ -33,12 +39,67 @@ use crate::{
 /// One Mega Drive scanline in MD reference ticks (`3420 * 3`, both NTSC and PAL, H32 and H40).
 const LINE_TICKS: u64 = 3420 * 3;
 
-/// Borrowed view of CD-side state passed into `DevicesCdPlay` during a Main Play slice.
-pub(crate) struct CdPlayView<'a> {
-    c: &'a mut Island,
-    dma_latch: &'a mut u16,
-    crossings: &'a mut [Crossing; 3],
-    config: &'a CdConfig,
+pub(crate) fn line_end(md_at: u64) -> u64 {
+    ((md_at / LINE_TICKS) + 1).saturating_mul(LINE_TICKS)
+}
+
+fn main_poll_register(req: &CycleReq, address: u32) -> Option<u32> {
+    let offset = address & 0x3e;
+    (req.master == crate::MasterSlot::M68000 as u8
+        && req.kind == CycleKind::Read
+        && (0xa1_2000..=0xa1_20ff).contains(&address)
+        && matches!(offset, 0x0e | 0x20..=0x2e))
+    .then_some(offset)
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct CommPoll {
+    register: u32,
+    before: u64,
+}
+
+/// A checked prefix of Sub execution containing only private PRG reads.
+struct SubReadAhead {
+    retired: u64,
+    until: u64,
+    cpu: top_m68000::Scalars,
+    cycle: Transaction,
+    lines: Lines,
+}
+
+/// The disposition of a crossing lives for a whole slice, across any
+/// number of MD exits. Only pending grants at slice entry and outer posts
+/// force a Sub sync. An inline grant stays inline until the next slice.
+pub(crate) struct PlaySlice {
+    pub md_end: u64,
+    pub cd_end: u64,
+    pub cut: Time,
+    forced: u8,
+    previous_poll: Option<u32>,
+    probed: bool,
+    sub_ahead: Option<SubReadAhead>,
+}
+
+impl PlaySlice {
+    pub(crate) fn next_sync(&self, cd: &CdPlayView<'_>) -> Option<u64> {
+        (0..3)
+            .filter(|&i| self.forced & (1 << i) != 0)
+            .filter_map(|i| cd.crossings[i].cycle.pending_effect())
+            .min()
+    }
+
+    pub(crate) fn grant_post(
+        &mut self,
+        cd: &mut CdPlayView<'_>,
+        md: &MdMachine,
+        t: &DomainTimebase,
+        at: u64,
+        window: &mut Window,
+        post: (CycleReq, u32),
+    ) {
+        cd.grant_post(md, t, at, window, post);
+        self.forced |= 1 << post.0.master;
+    }
 }
 
 impl CdPlayView<'_> {
@@ -80,7 +141,7 @@ impl CdPlayView<'_> {
     }
 
     /// Returns whether this Main-side CD crossing can be granted and resolved
-    /// directly inside `DevicesCdPlay` without forcing an early Sub sync.
+    /// directly inside the MD window without forcing an early Sub sync.
     fn can_inline_crossing(&self, req: &CycleReq, address: u32) -> bool {
         // Keep rare Z80-bridged CD crossings on the outer sync path.
         if req.master == crate::MasterSlot::Z80 as u8 {
@@ -104,11 +165,11 @@ impl CdPlayView<'_> {
                         && !self.c.gate.ifl2
                         && !req.kind.is_write()
                 }
-                // Word RAM status, COMM flags, and command/status mailbox reads:
-                // resolved at slice granularity without forcing a per-poll Sub sync.
-                2 | 0x0e | 0x10..=0x2e => !req.kind.is_write(),
-                // CDC mode/host reads (4, 8), stopwatch (0x0c), writes, and reserved:
-                // force early sync or error handling on the outer path.
+                // Word RAM status and Main's command mailbox.
+                2 | 0x10..=0x1e => !req.kind.is_write(),
+                // Sub's flags and status can change within a slice. Catch Sub
+                // up before reading them, as for live CDC state or the stopwatch.
+                // Other writes and reserved accesses also use the outer path.
                 _ => false,
             };
         }
@@ -124,42 +185,25 @@ impl CdPlayView<'_> {
         &mut self,
         req: CycleReq,
         address: u32,
-        at: u64,
         base: (Timing, u32),
     ) -> Option<Timing> {
-        if !self.can_inline_crossing(&req, address) {
-            return None;
-        }
-        let (mut timing, charged) = base;
-        let time = DomainTimebase::with_drive(self.config.epoch, self.config.drive);
-        let (select, dtack) = Crossing::for_address(
-            &time,
-            req.master,
-            at,
-            address,
-            self.config.word,
-            self.config.boot,
-        );
-        if let Some(effect) = timing.effect
-            && dtack > effect
-        {
-            let stretch = dtack - effect;
-            timing.effect = Some(dtack);
-            timing.end = timing.end.map(|end| end.saturating_add(stretch));
-            if let SampleAt::At(edge) = timing.sample {
-                timing.sample = SampleAt::At(edge.saturating_add(stretch));
+        let before = if self.can_inline_crossing(&req, address) {
+            None
+        } else {
+            let poll = self.poll?;
+            if base.0.grant >= poll.before
+                || main_poll_register(&req, address) != Some(poll.register)
+                || self
+                    .crossings
+                    .iter()
+                    .any(|c| c.cycle.phase() != RecordPhase::Idle)
+            {
+                return None;
             }
-        }
-        let mut cycle = Transaction::posted(req);
-        assert!(cycle.grant(0, timing, charged));
-        self.crossings[usize::from(req.master)] = Crossing {
-            cycle,
-            address,
-            select,
-            dtack,
-            word: self.c.gate.word,
+            Some(poll.before)
         };
-        Some(timing)
+        let time = DomainTimebase::with_drive(self.config.epoch, self.config.drive);
+        self.grant::<true>(&time, req, address, base, before)
     }
 
     pub(crate) fn resolve_inline_effect(&mut self, master: usize, req: &CycleReq, at: u64) -> u16 {
@@ -211,6 +255,8 @@ impl CdPlayView<'_> {
                 .prg(Port::Main, &local, &mut self.c.ram)
                 .expect("inline PRG RAM access with granted bus"),
         };
+        #[cfg(test)]
+        crate::x32cd::differential::bus("main", at, &local, value.into());
         self.crossings[master] = Crossing::idle();
         value
     }
@@ -218,7 +264,10 @@ impl CdPlayView<'_> {
 
 /// Split-borrow view of all CD peripherals excluding `Island::cpu`, allowing
 /// `SubPlayBus` to catch up CD devices directly inside `M68000::run`.
-struct SubPeripherals<'a> {
+struct SubPeripherals<'a, const PAC: bool> {
+    diagnostics: &'a mut crate::diagnostics::Ring,
+    pac: &'a mut Option<crate::mld::Bridge>,
+    pac_cache: &'a mut Option<Box<PacCache>>,
     md: &'a mut MdMachine,
     config: &'a CdConfig,
     frame_cache: &'a mut Option<(u32, Frame)>,
@@ -238,7 +287,20 @@ struct SubPeripherals<'a> {
     cycle: &'a mut Transaction,
 }
 
-impl SubPeripherals<'_> {
+impl<const PAC: bool> SubPeripherals<'_, PAC> {
+    #[inline]
+    fn access_prg(&mut self, req: &CycleReq) -> u32 {
+        let word = self
+            .gate
+            .prg(Port::Sub, req, self.ram)
+            .expect("Sub PRG RAM access");
+        if req.size == Size::Byte {
+            u32::from(word.to_be_bytes()[(req.addr & 1) as usize])
+        } else {
+            u32::from(word)
+        }
+    }
+
     fn drive_ipl(&mut self, t: &DomainTimebase, at: Time) {
         let level = self.gate.level();
         if self.lines.ipl.level != level {
@@ -393,7 +455,12 @@ impl SubPeripherals<'_> {
                 let result = self
                     .gate
                     .graphics
-                    .effect(self.word, self.gate.word.stamp_priority(), false)
+                    .effect_diagnostic(
+                        self.word,
+                        self.gate.word.stamp_priority(),
+                        false,
+                        self.diagnostics,
+                    )
                     .map_err(|why| (cd(edge), why.into()))?;
                 if result.finished {
                     self.gate.stamp_done();
@@ -586,6 +653,10 @@ impl SubPeripherals<'_> {
             self.cdc.check_mode(i, raw[15])?;
             let was = self.cdc.irq();
             self.cdc.incoming(i, raw, self.buffer, edge);
+            if matches!(i, 0 | 2351) && self.diagnostics.enabled() {
+                self.cdc
+                    .diagnostic_sector(self.diagnostics, i, self.stream.pos, raw);
+            }
             if !was && self.cdc.irq() {
                 self.gate.drive_irq |= 32;
             }
@@ -605,6 +676,9 @@ impl SubPeripherals<'_> {
         t: &DomainTimebase,
         cut: Time,
     ) -> Result<(), (Time, crate::RunFault)> {
+        if PAC {
+            return self.drive_pac(t, cut);
+        }
         while let Some(edge) = self.drive_deadline() {
             if self.config.drive.compare(edge, *t, cut) != Ordering::Less {
                 break;
@@ -656,7 +730,7 @@ impl SubPeripherals<'_> {
             }
             let irq = self
                 .cdd
-                .tick(self.config.media(self.inserted))
+                .tick_diagnostic(self.config.media(self.inserted), self.diagnostics)
                 .map_err(|why| (Time::drive(edge), why.into()))?;
             if delivery.is_some() {
                 self.stream.audio = self.cdd.audio;
@@ -676,16 +750,203 @@ impl SubPeripherals<'_> {
 }
 
 impl CdMachine {
-    fn split_sub(&mut self) -> (&mut top_m68000::M68000, SubPeripherals<'_>) {
-        let CdMachine {
+    /// Entry point for unobserved, non-strict Play mode using line-slice scheduling.
+    pub(super) fn advance_play<const PAC: bool, X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        md_at: u64,
+        target: Time,
+    ) -> Result<(), (Time, crate::RunFault)> {
+        self.publish_pending_cdda(exec);
+        let (md, mut cd) = self.split_port();
+        cd.advance_slices::<PAC, false, _>(
             md,
-            c,
-            config,
-            frame_cache,
-            ..
-        } = self;
+            exec,
+            md_at,
+            target,
+            |md, exec, from, limit, _, port| {
+                let mut cursor = from;
+                exec.md_window(from, limit, |exec, start| {
+                    cursor = md.run_cd::<_, true, PAC>(exec, start, port);
+                });
+                cursor
+            },
+        )
+    }
+}
+
+impl CdPlayView<'_> {
+    /// One CD slice owns the crossing dispositions and the receipt window
+    /// across all MD returns, including X-only changes on the combined board.
+    pub(crate) fn advance_slices<const PAC: bool, const COMBINED: bool, X: Exec>(
+        &mut self,
+        md: &mut MdMachine,
+        exec: &mut Execution<'_, X>,
+        mut md_at: u64,
+        target: Time,
+        mut run: impl FnMut(
+            &mut MdMachine,
+            &mut Execution<'_, X>,
+            u64,
+            u64,
+            u64,
+            crate::md::CdPort<'_, '_, true>,
+        ) -> u64,
+    ) -> Result<(), (Time, crate::RunFault)> {
+        let hooks = exec.exec.hooks();
+        let _scheduler = hooks.scope(Stage::Scheduler);
+        let t = self.config.timebase();
+        let cd_limit = t.align_up(&CLOCK, target);
+        let mut window = Window::default();
+        loop {
+            if md_at >= exec.target && *self.next_sub >= cd_limit {
+                break;
+            }
+            let mut slice = self.next_play_slice(&t, md_at, exec.target, cd_limit, target);
+
+            // Phase 1: Main (MD island) runs first to `md_end` with deferred CD audio mixing.
+            md.set_defer_cd_mix(true);
+            // Re-enter with the same slice after any post. An effect tied
+            // to the exclusive end stays pending until the next slice.
+            let main_res = loop {
+                if md_at >= slice.md_end {
+                    break Ok(());
+                }
+                let sync = slice.next_sync(self);
+                if sync == Some(md_at) {
+                    if let Err(fault) =
+                        self.resolve_due::<PAC, _>(md, exec, &t, md_at, &mut slice, &mut window)
+                    {
+                        break Err(fault);
+                    }
+                    if COMBINED {
+                        // Forced Sub execution may have armed or cancelled
+                        // the timer. Refresh only the bounds, never promote
+                        // inline grants or discard receipts on re-entry.
+                        (slice.md_end, slice.cd_end, slice.cut) =
+                            self.slice_bounds(&t, md_at, exec.target, cd_limit, target);
+                    }
+                    continue;
+                }
+                let limit = sync.map_or(slice.md_end, |eff| eff.min(slice.md_end));
+                md_at = run(
+                    md,
+                    exec,
+                    md_at,
+                    limit,
+                    slice.md_end,
+                    crate::md::CdPort {
+                        window: &mut window,
+                        cd: self,
+                    },
+                );
+                if exec.device_stop.is_some() {
+                    break Ok(());
+                }
+                if let Some(post) = window.post.take() {
+                    slice.grant_post(self, md, &t, md_at, &mut window, post);
+                }
+            };
+            md.set_defer_cd_mix(false);
+            self.poll = None;
+            main_res?;
+            if exec.device_stop.is_some() {
+                // A render fault stops this pass before the PAC audio join.
+                md.flush_cd_audio(hooks);
+                break;
+            }
+
+            // Phase 2: Sub 68000 and CD devices advance to the same cut.
+            self.finish_sub_read_ahead(hooks, &t, slice.sub_ahead.take(), slice.cd_end);
+            self.run_sub_and_devices_to::<PAC, _>(md, exec, &t, slice.cd_end, slice.cut)?;
+
+            if PAC {
+                self.join_raster(md, &t, slice.cut);
+            }
+            // In 32X CD the window ends with the X tail at md_end. PWM
+            // never publishes past the MD sound cursor, so this drains
+            // every queued pulse exactly once, including a sample-free tail.
+            md.flush_cd_audio(hooks);
+        }
+
+        if exec.device_stop.is_none() {
+            self.finish_play::<PAC>(md, hooks, &t, target)?;
+            if PAC {
+                self.join_raster(md, &t, target);
+            }
+            md.flush_cd_audio(hooks);
+        }
+        Ok(())
+    }
+}
+
+impl CdPlayView<'_> {
+    pub(super) fn join_raster(&mut self, md: &mut MdMachine, t: &DomainTimebase, cut: Time) {
+        // The cut is exclusive. No staged LD event survives a successful
+        // join. Tied future changes remain on the device schedules.
+        let changes = &mut self.c.pac_cache.get_or_insert_with(Box::default).audio;
+        debug_assert!(
+            changes
+                .windows(2)
+                .all(|pair| !t.cmp(pair[0].0, pair[1].0).is_gt())
+        );
+        md.join_ld_audio(
+            &mut self.c.pac.as_mut().unwrap().sound.inputs,
+            self.config.drive.0,
+            changes.drain(..).map(|(at, levels)| {
+                let epoch = match at.domain {
+                    top_time::DomainId::Md => super::MD_EPOCH,
+                    top_time::DomainId::Cd => self.config.epoch,
+                    top_time::DomainId::Drive => self.config.drive.0,
+                    top_time::DomainId::Ngcd => unreachable!(),
+                };
+                (at.edge, epoch, levels)
+            }),
+        );
+        join_pac_raster(
+            self.c.pac.as_mut().unwrap(),
+            &mut self.c.pac_cache,
+            &self.config.sides,
+            md,
+            t,
+            cut,
+        );
+    }
+
+    pub(crate) fn finish_play<const PAC: bool>(
+        &mut self,
+        md: &mut MdMachine,
+        hooks: impl Hooks,
+        t: &DomainTimebase,
+        target: Time,
+    ) -> Result<(), (Time, crate::RunFault)> {
+        // Reconcile any drive or stamp deadlines strictly before `target`.
+        let (_, mut periph) = self.split_sub::<PAC>(md);
+        {
+            let _drive = hooks.scope(Stage::CdDrive);
+            periph.drive_before_play(t, target)?;
+        }
+        let osc_limit = t.align_up(&graphics::OSCILLATOR, target);
+        {
+            let _stamp = periph
+                .gate
+                .graphics
+                .active()
+                .then(|| hooks.scope(Stage::CdStamp));
+            periph.advance_stamp_play(t, osc_limit)?;
+        }
+        Ok(())
+    }
+
+    fn split_sub<'a, const PAC: bool>(
+        &'a mut self,
+        md: &'a mut MdMachine,
+    ) -> (&'a mut top_m68000::M68000, SubPeripherals<'a, PAC>) {
         let Island {
+            diagnostics,
             cpu,
+            pac,
+            pac_cache,
             cdc,
             buffer,
             wave,
@@ -700,13 +961,16 @@ impl CdMachine {
             lines,
             gate,
             cycle,
-        } = c;
+        } = &mut *self.c;
         (
             cpu,
             SubPeripherals {
+                diagnostics,
                 md,
-                config,
-                frame_cache,
+                pac,
+                pac_cache,
+                config: self.config,
+                frame_cache: self.frame_cache,
                 cdc,
                 buffer,
                 wave,
@@ -725,66 +989,33 @@ impl CdMachine {
         )
     }
 
-    /// Entry point for unobserved, non-strict Play mode using line-slice scheduling.
-    pub(super) fn advance_play<X: Exec>(
-        &mut self,
-        exec: &mut Execution<'_, X>,
-        mut md_at: u64,
+    pub(crate) fn next_play_slice(
+        &self,
+        t: &DomainTimebase,
+        md_at: u64,
+        exec_target: u64,
+        cd_limit: u64,
         target: Time,
-    ) -> Result<(), (Time, crate::RunFault)> {
-        let hooks = exec.exec.hooks();
-        let _scheduler = hooks.scope(Stage::Scheduler);
-        self.publish_pending_cdda(exec);
-        let t = DomainTimebase::with_drive(self.config.epoch, self.config.drive);
-        let cd_limit = t.align_up(&CLOCK, target);
-        let mut window = Window::default();
-
-        loop {
-            if md_at >= exec.target && self.next_sub >= cd_limit {
-                break;
+    ) -> PlaySlice {
+        let mut forced = 0;
+        for (i, cross) in self.crossings.iter().enumerate() {
+            if cross.cycle.pending_effect().is_some() {
+                forced |= 1 << i;
             }
-            let (md_end, cd_end, slice_cut) =
-                self.next_play_slice(&t, md_at, exec.target, cd_limit, target);
-
-            // Phase 1: Main (MD island) runs first to `md_end` with deferred CD audio mixing.
-            self.md.set_defer_cd_mix(true);
-            let main_res = self.run_main_slice(exec, &t, &mut md_at, md_end, cd_limit, &mut window);
-            self.md.set_defer_cd_mix(false);
-            main_res?;
-            if exec.device_stop.is_some() {
-                self.md.flush_cd_audio(hooks);
-                break;
-            }
-
-            // Phase 2: Sub 68000 and CD devices advance to the same cut.
-            self.run_sub_and_devices_to(exec, &t, cd_end, slice_cut)?;
-
-            // Phase 3: Mix and emit any 48 kHz samples buffered during this slice.
-            self.md.flush_cd_audio(hooks);
         }
-
-        if exec.device_stop.is_none() {
-            // Reconcile any drive or stamp deadlines strictly before `target`.
-            let (_, mut periph) = self.split_sub();
-            {
-                let _drive = hooks.scope(Stage::CdDrive);
-                periph.drive_before_play(&t, target)?;
-            }
-            let osc_limit = t.align_up(&graphics::OSCILLATOR, target);
-            {
-                let _stamp = periph
-                    .gate
-                    .graphics
-                    .active()
-                    .then(|| hooks.scope(Stage::CdStamp));
-                periph.advance_stamp_play(&t, osc_limit)?;
-            }
-            self.md.flush_cd_audio(hooks);
+        let (md_end, cd_end, cut) = self.slice_bounds(t, md_at, exec_target, cd_limit, target);
+        PlaySlice {
+            md_end,
+            cd_end,
+            cut,
+            forced,
+            previous_poll: None,
+            probed: false,
+            sub_ahead: None,
         }
-        Ok(())
     }
 
-    fn next_play_slice(
+    fn slice_bounds(
         &self,
         t: &DomainTimebase,
         md_at: u64,
@@ -795,9 +1026,7 @@ impl CdMachine {
         if md_at >= exec_target {
             return (exec_target, cd_limit, target);
         }
-        let mut md_end = ((md_at / LINE_TICKS) + 1)
-            .saturating_mul(LINE_TICKS)
-            .min(exec_target);
+        let mut md_end = line_end(md_at).min(exec_target);
         let (mut cd_end, mut slice_cut) = if md_end == exec_target {
             (cd_limit, target)
         } else {
@@ -806,7 +1035,7 @@ impl CdMachine {
         };
         // A running Sub timer cuts the line short when it expires inside this slice.
         if let Some(timer_cd) = self.c.gate.deadline()
-            && timer_cd > self.next_sub
+            && timer_cd > *self.next_sub
             && timer_cd < cd_end
         {
             let timer_md = t.align_up(&MD, cd(timer_cd));
@@ -819,157 +1048,232 @@ impl CdMachine {
         (md_end, cd_end, slice_cut)
     }
 
-    /// Run MD from `*md_at` to `slice_md`, handling forced early syncs whenever
-    /// `DevicesCdPlay` posts a crossing that must synchronize with Sub/CD devices.
-    #[allow(clippy::too_many_lines)] // Main-slice loop with forced early sync and crossing grant.
-    fn run_main_slice<X: Exec>(
+    /// Settle the entire due group before another start. A coincident Sub
+    /// sample sees the old drive if any request in the group writes.
+    pub(crate) fn resolve_due<const PAC: bool, X: Exec>(
         &mut self,
+        md: &mut MdMachine,
         exec: &mut Execution<'_, X>,
         t: &DomainTimebase,
-        md_at: &mut u64,
-        slice_md: u64,
-        cd_limit: u64,
+        at: u64,
+        slice: &mut PlaySlice,
         window: &mut Window,
     ) -> Result<(), (Time, crate::RunFault)> {
-        // Any crossing already pending at slice entry (e.g., carried across a cut)
-        // is tracked in `sync_mask` so it resolves cleanly at its effect edge.
-        let mut sync_mask = 0u8;
-        for (i, cross) in self.crossings.iter().enumerate() {
-            if cross.cycle.pending_effect().is_some() {
-                sync_mask |= 1 << i;
+        let md_time = Time::md(at);
+        let has_write = (0..3).any(|i| {
+            slice.forced & (1 << i) != 0
+                && self.crossings[i].cycle.pending_effect() == Some(at)
+                && self.crossings[i].cycle.req().kind.is_write()
+        });
+        // A Sub receiver samples Main writes strictly after their drive edge.
+        // Cap the strict successor at the exclusive slice end so a tied
+        // Sub edge remains pending for the next slice.
+        let sync_cd = if has_write {
+            t.align_after(&CLOCK, md_time)
+        } else {
+            t.align_up(&CLOCK, md_time)
+        }
+        .min(slice.cd_end);
+        self.poll = None;
+        if !PAC {
+            let main_slot = crate::MasterSlot::M68000 as usize;
+            let register = if slice.forced == 1 << main_slot {
+                let main = self.crossings[main_slot];
+                main_poll_register(main.cycle.req(), main.address)
+            } else {
+                None
+            };
+            if !slice.probed
+                && let Some(register) = register
+                && slice.previous_poll == Some(register)
+            {
+                // Starting at the previous sample also excludes same-value writes.
+                slice.probed = true;
+                let (before, ahead) = self.comm_poll_bound(md, t, slice, exec.exec.hooks());
+                if at < before {
+                    self.poll = Some(CommPoll { register, before });
+                    slice.sub_ahead = ahead;
+                }
             }
+            slice.previous_poll = register;
+        }
+        // Forced early sync: catch Sub + CD devices up to Main's effect edge.
+        if self.poll.is_none() {
+            self.finish_sub_read_ahead(exec.exec.hooks(), t, slice.sub_ahead.take(), sync_cd);
+            self.run_sub_and_devices_to::<PAC, _>(md, exec, t, sync_cd, md_time)?;
         }
 
-        loop {
-            if *md_at >= slice_md {
-                return Ok(());
-            }
-
-            let next_sync = (0..3)
-                .filter(|&i| sync_mask & (1 << i) != 0)
-                .filter_map(|i| self.crossings[i].cycle.pending_effect())
-                .min();
-
-            if next_sync == Some(*md_at) {
-                let at = *md_at;
-                let md_time = Time::md(at);
-                let has_write = (0..3).any(|i| {
-                    sync_mask & (1 << i) != 0
-                        && self.crossings[i].cycle.pending_effect() == Some(at)
-                        && self.crossings[i].cycle.req().kind.is_write()
-                });
-                // A Sub receiver samples Main writes strictly after their drive edge.
-                let sync_cd = if has_write {
-                    t.align_after(&CLOCK, md_time)
-                } else {
-                    t.align_up(&CLOCK, md_time)
+        let owned_before = self.c.gate.word.main_blocked();
+        let edge = t
+            .align_after(&graphics::OSCILLATOR, md_time)
+            .saturating_sub(1);
+        for write in [false, true] {
+            for i in 0..3 {
+                if slice.forced & (1 << i) == 0 {
+                    continue;
                 }
-                .min(cd_limit);
-                // Forced early sync: catch Sub + CD devices up to Main's effect edge.
-                self.run_sub_and_devices_to(exec, t, sync_cd, md_time)?;
-
-                let owned_before = self.c.gate.word.main_blocked();
-                let edge = t
-                    .align_after(&graphics::OSCILLATOR, md_time)
-                    .saturating_sub(1);
-                for write in [false, true] {
-                    for i in 0..3 {
-                        if sync_mask & (1 << i) == 0 {
-                            continue;
-                        }
-                        let cross = self.crossings[i];
-                        let req = *cross.cycle.req();
-                        if cross.cycle.pending_effect() != Some(at) || req.kind.is_write() != write
-                        {
-                            continue;
-                        }
-                        let value = self
-                            .main_effect(cross, edge, false)
-                            .map_err(|why| (md_time, why.into()))?;
-                        window.effects[i] = Some((req, value));
-                        self.crossings[i] = Crossing::idle();
-                        sync_mask &= !(1 << i);
-                    }
+                let cross = self.crossings[i];
+                let req = *cross.cycle.req();
+                if cross.cycle.pending_effect() != Some(at) || req.kind.is_write() != write {
+                    continue;
                 }
-                if !owned_before && self.c.gate.word.main_blocked() {
-                    self.c
-                        .gate
-                        .graphics
-                        .release(t.align_up(&graphics::OSCILLATOR, md_time));
-                }
-                self.wake_word(t, md_time)?;
-                self.c.drive_ipl(t, md_time);
-                continue;
-            }
-
-            let limit = next_sync.map_or(slice_md, |eff| eff.min(slice_md));
-            let reached = {
-                let mut view = CdPlayView {
-                    c: &mut self.c,
-                    dma_latch: &mut self.dma_latch,
-                    crossings: &mut self.crossings,
-                    config: &self.config,
-                };
-                let mut at = *md_at;
-                exec.md_window(at, limit, |exec, from| {
-                    at = self.md.run_cd_play(exec, from, window, &mut view);
-                });
-                at
-            };
-            *md_at = reached;
-            if exec.device_stop.is_some() {
-                return Ok(());
-            }
-
-            if let Some((req, address)) = window.post.take() {
-                let (mut timing, charged) = self.md.cd_timing(&req, reached);
-                let (mut select, mut dtack) = Crossing::for_address(
-                    t,
-                    req.master,
-                    reached,
-                    address,
-                    self.config.word,
-                    self.config.boot,
-                );
-                if self.config.boot.word_ram(address)
-                    && !self.c.gate.word.main_blocked()
-                    && let Some(end) = self.c.gate.graphics.occupied_until()
-                    && select < end
+                let value = self
+                    .main_effect::<PAC>(cross, edge, false)
+                    .map_err(|why| (md_time, why.into()))?;
+                #[cfg(test)]
                 {
-                    (select, dtack) =
-                        Crossing::release_edges(t, req.master, cd(self.config.word.select(end)));
-                }
-                if let Some(effect) = timing.effect
-                    && dtack > effect
-                {
-                    let stretch = dtack - effect;
-                    timing.effect = Some(dtack);
-                    timing.end = timing.end.map(|end| end.saturating_add(stretch));
-                    if let SampleAt::At(edge) = timing.sample {
-                        timing.sample = SampleAt::At(edge.saturating_add(stretch));
+                    if req.addr == 0xa1_2020 && self.poll.is_none() {
+                        crate::x32cd::differential::record(
+                            "sync",
+                            *self.next_sub,
+                            req.addr,
+                            u32::from(self.c.gate.level()),
+                        );
                     }
+                    crate::x32cd::differential::bus("main", at, &req, value.into());
                 }
-                let mut cycle = Transaction::posted(req);
-                assert!(cycle.grant(0, timing, charged));
-                let slot = usize::from(req.master);
-                self.crossings[slot] = Crossing {
-                    cycle,
-                    address,
-                    select,
-                    dtack,
-                    word: self.c.gate.word,
-                };
-                sync_mask |= 1 << slot;
-                window.grant = Some((req, timing));
+                window.effects[i] = Some((req, value));
+                self.crossings[i] = Crossing::idle();
+                slice.forced &= !(1 << i);
             }
+        }
+        self.finish_crossings::<PAC>(t, md_time, owned_before, true)
+    }
+
+    /// Earliest MD edge where a Sub write could change a repeated COMM read.
+    /// The lookahead executes only private reads, stops before any other bus
+    /// request, and saves the resulting private prefix only at a normal bound.
+    fn comm_poll_bound(
+        &mut self,
+        md: &mut MdMachine,
+        t: &DomainTimebase,
+        slice: &PlaySlice,
+        hooks: impl Hooks,
+    ) -> (u64, Option<SubReadAhead>) {
+        let cur = *self.next_sub;
+        let end_md = slice.md_end;
+        // The drive's own edge can precede its aligned Sub interrupt edge.
+        let end_md = self.c.cdd.deadline().map_or(end_md, |edge| {
+            end_md.min(t.align_up(&MD, Time::drive(edge)))
+        });
+        let end = t.align_up(&CLOCK, Time::md(end_md)).min(slice.cd_end);
+        let c = &self.c;
+        if c.gate.graphics.active()
+            || c.cdc.next.is_some()
+            || c.cdc.grant.is_some()
+            || c.stream.next.is_some()
+            || c.stream.fade.is_some()
+            || c.gate.drive_irq != 0
+            || c.gate.deadline().is_some_and(|at| at <= cur)
+            || self
+                .next_drive_irq_cd::<false>(t)
+                .is_some_and(|at| at <= cur)
+        {
+            return (0, None);
+        }
+        let bound = self.next_sub_event_cd::<false>(t, cur, end);
+        if cur >= bound {
+            return (0, None);
+        }
+        if c.can_skip() {
+            return (t.align_up(&MD, cd(bound)).min(end_md), None);
+        }
+        let level = c.gate.level();
+        let lines = c.lines;
+        if !c.gate.released
+            || c.gate.requested
+            || c.gate.granted
+            || lines.awaiting_release
+            || lines.stopped
+            || lines.reset.level != 0
+            || lines.decided != lines.reset.edge_id
+            || lines.ipl.level != level
+            || lines.ipl.taps[0] != level
+            || lines.ipl.seen != level
+        {
+            return (0, None);
+        }
+
+        let cycle = c.cycle;
+        if cycle.phase() != RecordPhase::Idle && !sub_prg_read(cycle.req()) {
+            return (0, None);
+        }
+        let inputs = Inputs {
+            reset: lines.reset,
+            ipl: lines.ipl.sample(t, &IPL, cur),
+        };
+        let saved = c.cpu_image();
+        let (cpu, mut periph) = self.split_sub::<false>(md);
+        if let Some(effect) = cycle.pending_effect() {
+            if effect >= bound {
+                return (t.align_up(&MD, cd(bound)).min(end_md), None);
+            }
+            let data = periph.access_prg(cycle.req());
+            assert!(periph.cycle.apply_effect(data, CycleStatus::Ok));
+        }
+        let mut port = SubPlayBus::<false, true, _> {
+            hooks,
+            retired: 0,
+            periph,
+            t: *t,
+            floor: cur,
+            bound,
+            held: false,
+            error: None,
+        };
+        let stop = cpu.run(
+            &mut port,
+            &inputs,
+            Limit {
+                until: bound,
+                steps: u32::MAX,
+            },
+        );
+        let ahead = (stop == Stop::Bound && port.bound == bound).then(|| {
+            let mut image = saved;
+            cpu.save_scalars(&mut image);
+            SubReadAhead {
+                retired: port.retired,
+                until: bound,
+                cpu: image,
+                cycle: *port.periph.cycle,
+                lines: *port.periph.lines,
+            }
+        });
+        cpu.load_scalars(&saved);
+        *port.periph.cycle = cycle;
+        *port.periph.lines = lines;
+        (t.align_up(&MD, cd(port.bound)).min(end_md), ahead)
+    }
+
+    fn finish_sub_read_ahead(
+        &mut self,
+        hooks: impl Hooks,
+        t: &DomainTimebase,
+        ahead: Option<SubReadAhead>,
+        target: u64,
+    ) {
+        // A Main effect before the end of the proof can redirect Sub. Keep the
+        // original state in that case and catch up to the effect normally.
+        if let Some(ahead) = ahead
+            && ahead.until <= target
+        {
+            hooks.work(Stage::Sub68000, ahead.retired);
+            self.c.cpu.load_scalars(&ahead.cpu);
+            self.c.cycle = ahead.cycle;
+            self.c.lines = ahead.lines;
+            self.c.lines.ipl.advance(t, &IPL, cd(ahead.until - 4));
+            self.c.drive_ipl(t, cd(ahead.until));
+            *self.next_sub = ahead.until;
         }
     }
 
     /// Advance Sub 68000 and all CD-side devices (drive/CDD, CDC, PCM, timer, stamp)
     /// up to `(target_cd, target_cut)`.
     #[allow(clippy::too_many_lines)] // Ordered Sub + CD device catch-up state machine.
-    fn run_sub_and_devices_to<X: Exec>(
+    pub(crate) fn run_sub_and_devices_to<const PAC: bool, X: Exec>(
         &mut self,
+        md: &mut MdMachine,
         exec: &mut Execution<'_, X>,
         t: &DomainTimebase,
         target_cd: u64,
@@ -978,15 +1282,15 @@ impl CdMachine {
         let hooks = exec.exec.hooks();
         let osc_limit = t.align_up(&graphics::OSCILLATOR, target_cut);
         loop {
-            let cur = self.next_sub;
+            let cur = *self.next_sub;
             if cur >= target_cd {
                 break;
             }
 
             // Deliver any drive IRQ events strictly before `cur`.
-            if self.next_drive_irq_cd(t).is_some_and(|e| e <= cur) {
+            if self.next_drive_irq_cd::<PAC>(t).is_some_and(|e| e <= cur) {
                 let _drive = hooks.scope(Stage::CdDrive);
-                let (_, mut periph) = self.split_sub();
+                let (_, mut periph) = self.split_sub::<PAC>(md);
                 periph.drive_before_play(t, cd(cur))?;
             }
 
@@ -995,14 +1299,14 @@ impl CdMachine {
             if self.c.gate.graphics.active() {
                 let step_osc = cur.saturating_add(1).min(osc_limit);
                 let step_cd = cur.saturating_add(4).min(target_cd);
-                let (_, mut periph) = self.split_sub();
+                let (_, mut periph) = self.split_sub::<PAC>(md);
                 periph.advance_cdc_and_stamp_play(hooks, t, step_cd, step_osc)?;
             }
 
             // Commit any CDC DMA beat due at or before `cur` if DTEI could fire now.
             if self.c.cdc.dtei_irq_edge().is_some_and(|e| e <= cur) {
                 let step_cd = cur.saturating_add(4).min(target_cd);
-                let (_, mut periph) = self.split_sub();
+                let (_, mut periph) = self.split_sub::<PAC>(md);
                 if periph.cdc.destination() == 4 {
                     let _pcm = hooks.scope(Stage::Mix);
                     periph.advance_pcm_and_cdc_wave_play(t, step_cd, step_cd)?;
@@ -1014,29 +1318,47 @@ impl CdMachine {
 
             // Resolve a pending Sub bus cycle whose effect is due at `cur`.
             if self.c.cycle.pending_effect() == Some(cur) {
-                self.catch_up_for_sub_cycle_effect(t, cur)?;
+                self.catch_up_for_sub_cycle_effect::<PAC>(md, t, cur)?;
+                let req = *self.c.cycle.req();
                 let cdda_before = self.c.stream.held;
                 let pcm_before = self.c.pcm.held;
                 let owned_before = self.c.gate.word.main_blocked();
-                let sub_rank = MdCd::master_rank(self, sub::SUB);
+                let sub_rank = crate::Md::master_rank(md, sub::SUB);
                 self.c
-                    .effect(exec, cur, false, sub_rank, &self.config)
+                    .effect::<PAC, _>(exec, cur, false, sub_rank, self.config)
                     .map_err(|why| (cd(cur), why.into()))?;
+                count_host_read::<PAC>(hooks, &req);
+                #[cfg(test)]
+                {
+                    let mut cycle = self.c.cycle;
+                    if let Some(result) = cycle.retire() {
+                        crate::x32cd::differential::bus(
+                            "sub",
+                            cur,
+                            self.c.cycle.req(),
+                            result.data,
+                        );
+                    }
+                }
                 if !owned_before && self.c.gate.word.main_blocked() {
                     self.c.gate.graphics.release(cur);
                 }
                 if self.c.stream.held != cdda_before {
-                    self.md
-                        .change_cdda_deferred(cur, self.config.epoch, self.c.stream.held);
+                    md.change_cdda_deferred(cur, self.config.epoch, self.c.stream.held);
                 }
                 if self.c.pcm.held != pcm_before {
-                    self.md
-                        .change_pcm_deferred(cur, self.config.epoch, self.c.pcm.held);
+                    md.change_pcm_deferred(cur, self.config.epoch, self.c.pcm.held);
                 }
             }
 
             // Tick gate-array timer and drive IRQ latches at `cur`.
+            #[cfg(test)]
+            let expires = self.c.gate.deadline() == Some(cur);
             self.c.gate.tick(cur);
+            #[cfg(test)]
+            if expires {
+                crate::x32cd::differential::record("timer", cur, 0, self.c.gate.level().into());
+            }
             self.c.drive_ipl(t, cd(cur));
 
             // Update Sub bus grant and reset pins at `cur`.
@@ -1060,20 +1382,20 @@ impl CdMachine {
             }
 
             // Compute next internal CD deadline inside `(cur, target_cd]` that can wake or interrupt Sub.
-            let next_event = self.next_sub_event_cd(t, cur, target_cd);
+            let next_event = self.next_sub_event_cd::<PAC>(t, cur, target_cd);
 
             // Fast skip cases when Sub cannot execute instructions in `[cur, next_event)`.
             let phase = self.c.cycle.phase();
             let pending_eff = self.c.cycle.pending_effect();
             if phase == RecordPhase::Granted && self.c.cycle.timing().end.is_none() {
                 // Check whether Word RAM ownership changed outside `main_effect` (e.g. test hook).
-                if !self.c.gate.word.sub_wait(self.c.cycle.req().addr) {
-                    self.wake_word(t, cd(cur))?;
+                if !self.c.gate.word.sub_wait::<PAC>(self.c.cycle.req().addr) {
+                    self.wake_word::<PAC>(t, cd(cur))?;
                     continue;
                 }
                 // Stalled on 2M Word RAM while Main owns it: cannot move until Main writes DMNA.
                 self.c.lines.ipl.advance(t, &IPL, cd(next_event - 4));
-                self.next_sub = next_event;
+                *self.next_sub = next_event;
                 continue;
             }
             if let Some(eff) = pending_eff
@@ -1086,7 +1408,7 @@ impl CdMachine {
                 } else {
                     self.c.lines.ipl.advance(t, &IPL, cd(jump - 4));
                 }
-                self.next_sub = jump;
+                *self.next_sub = jump;
                 continue;
             }
             let ipl_settled = self.c.lines.ipl.seen == self.c.gate.level()
@@ -1102,19 +1424,19 @@ impl CdMachine {
             {
                 // Held in reset: skip straight to `next_event`.
                 self.c.skip(t, next_event - 4);
-                self.next_sub = next_event;
+                *self.next_sub = next_event;
                 continue;
             }
             if self.c.gate.granted && reset_settled && ipl_settled && phase == RecordPhase::Idle {
                 // Bus granted to Main (`SBRQ` or reset): Sub is paused at current PC.
                 self.c.lines.ipl.advance(t, &IPL, cd(next_event - 4));
-                self.next_sub = next_event;
+                *self.next_sub = next_event;
                 continue;
             }
             if self.c.can_skip() && reset_settled && self.c.gate.drive_irq == 0 {
                 // Dormant in `STOP` with no pending IRQ.
                 self.c.skip(t, next_event - 4);
-                self.next_sub = next_event;
+                *self.next_sub = next_event;
                 continue;
             }
 
@@ -1129,8 +1451,10 @@ impl CdMachine {
                 let held = wants_bus && self.c.gate.granted;
                 let step_end = cur.saturating_add(4);
                 let (stop, err) = {
-                    let (cpu, periph) = self.split_sub();
-                    let mut port = SubPlayBus {
+                    let (cpu, periph) = self.split_sub::<PAC>(md);
+                    let mut port = SubPlayBus::<PAC, false, _> {
+                        hooks,
+                        retired: 0,
                         periph,
                         t: *t,
                         floor: cur,
@@ -1157,7 +1481,7 @@ impl CdMachine {
                 }
                 self.c.lines.stopped = (self.c.lines.stopped && wants_bus)
                     || (stop == Stop::Dormant && !self.c.cpu.held_in_reset());
-                self.next_sub = step_end;
+                *self.next_sub = step_end;
                 continue;
             }
 
@@ -1169,8 +1493,10 @@ impl CdMachine {
                 ipl: self.c.lines.ipl.sample(t, &IPL, cur),
             };
             let (stop, final_bound, err) = {
-                let (cpu, periph) = self.split_sub();
-                let mut port = SubPlayBus {
+                let (cpu, periph) = self.split_sub::<PAC>(md);
+                let mut port = SubPlayBus::<PAC, false, _> {
+                    hooks,
+                    retired: 0,
                     periph,
                     t: *t,
                     floor: cur,
@@ -1198,7 +1524,7 @@ impl CdMachine {
                     let reached = final_bound.max(cur.saturating_add(4)).min(next_event);
                     self.c.lines.ipl.advance(t, &IPL, cd(reached - 4));
                     self.c.drive_ipl(t, cd(reached));
-                    self.next_sub = reached;
+                    *self.next_sub = reached;
                 }
                 Stop::Dormant => {
                     let at = self.c.cpu.now().max(cur);
@@ -1206,7 +1532,7 @@ impl CdMachine {
                     self.c.lines.stopped = !self.c.cpu.held_in_reset();
                     let reached = at.saturating_add(4).min(next_event);
                     self.c.lines.ipl.advance(t, &IPL, cd(reached - 4));
-                    self.next_sub = reached;
+                    *self.next_sub = reached;
                 }
                 Stop::Blocked => {
                     // Either stalled on 2M Word RAM (`end: None`), or a straddling/special
@@ -1217,27 +1543,32 @@ impl CdMachine {
                         next_event
                     };
                     self.c.lines.ipl.advance(t, &IPL, cd(reached - 4));
-                    self.next_sub = reached;
+                    *self.next_sub = reached;
                 }
             }
         }
 
         // End-of-slice catch-up for all CD devices to `(target_cd, target_cut)`.
-        let (_, mut periph) = self.split_sub();
+        let (_, mut periph) = self.split_sub::<PAC>(md);
         periph.catch_up_devices_play(hooks, t, target_cd, target_cd, osc_limit, target_cut)?;
         Ok(())
     }
 
     /// Earliest CD clock edge strictly inside `(cur, target_cd]` where a timer,
     /// drive IRQ, or CDC DTEI IRQ needs to interrupt Sub.
-    fn next_sub_event_cd(&self, t: &DomainTimebase, cur: u64, target_cd: u64) -> u64 {
+    fn next_sub_event_cd<const PAC: bool>(
+        &self,
+        t: &DomainTimebase,
+        cur: u64,
+        target_cd: u64,
+    ) -> u64 {
         let mut bound = target_cd;
         if let Some(timer) = self.c.gate.deadline()
             && timer > cur
         {
             bound = bound.min(timer);
         }
-        if let Some(drive_irq_cd) = self.next_drive_irq_cd(t)
+        if let Some(drive_irq_cd) = self.next_drive_irq_cd::<PAC>(t)
             && drive_irq_cd > cur
         {
             bound = bound.min(drive_irq_cd);
@@ -1265,7 +1596,16 @@ impl CdMachine {
 
     /// Next CD clock edge at which `drive_before` can raise a Sub IRQ (CDD 75 Hz
     /// tick / subcode publication, or CDC monitor / block-end status).
-    fn next_drive_irq_cd(&self, t: &DomainTimebase) -> Option<u64> {
+    fn next_drive_irq_cd<const PAC: bool>(&self, t: &DomainTimebase) -> Option<u64> {
+        if PAC {
+            return pac_irq_deadline(
+                self.c.pac.as_ref().unwrap(),
+                &self.c.cdd,
+                &self.c.cdc,
+                &self.c.stream,
+            )
+            .map(|edge| t.align_after(&CLOCK, Time::drive(edge)));
+        }
         let drive_edge = self.c.cdd.deadline();
         let decoder_edge = if !self.c.stream.audio
             && self.c.cdc.decoding()
@@ -1292,8 +1632,9 @@ impl CdMachine {
             .map(|edge| t.align_up(&CLOCK, Time::drive(edge)))
     }
 
-    fn catch_up_for_sub_cycle_effect(
+    fn catch_up_for_sub_cycle_effect<const PAC: bool>(
         &mut self,
+        md: &mut MdMachine,
         t: &DomainTimebase,
         edge: u64,
     ) -> Result<(), (Time, crate::RunFault)> {
@@ -1301,9 +1642,14 @@ impl CdMachine {
         if matches!(req.kind, CycleKind::Iack | CycleKind::Pin) {
             return Ok(());
         }
-        let (_, mut periph) = self.split_sub();
-        let address = req.addr & 0xf_ffff;
+        let (_, mut periph) = self.split_sub::<PAC>(md);
+        let address = crate::mld::sub_address::<PAC>(req.addr);
         match address {
+            address if PAC && crate::mld::WINDOW.contains(&address) => {
+                // The PAC transport will need to catch up before a deferred
+                // register access can sample or change it.
+                periph.drive_before_play(t, cd(edge))?;
+            }
             0..=0x7ffff => {
                 if periph.cdc.destination() == 5 {
                     periph.advance_cdc_play(t, edge)?;
@@ -1363,11 +1709,25 @@ impl CdMachine {
     }
 }
 
+fn sub_prg_read(req: &CycleReq) -> bool {
+    req.addr & 0xf_ffff < 0x80000 && matches!(req.kind, CycleKind::Read | CycleKind::Fetch)
+}
+
+// Count strobes once at effect, whether the grant crossed a slice or
+// completed inline. A Sub host read is separate from CDC destination DMA.
+fn count_host_read<const PAC: bool>(hooks: impl Hooks, req: &CycleReq) {
+    if !req.kind.is_write() && crate::mld::sub_address::<PAC>(req.addr) & !1 == 0xf8008 {
+        hooks.work(Stage::CdDrive, 1);
+    }
+}
+
 /// Fast Sub 68000 bus port for Play line slices. Completes eligible cycles
 /// strictly before `bound` inline via `Access::Done`, and parks straddling or
 /// stalled cycles in `periph.cycle` so state invariants hold at every cut.
-struct SubPlayBus<'a> {
-    periph: SubPeripherals<'a>,
+struct SubPlayBus<'a, const PAC: bool, const LOOKAHEAD: bool, H> {
+    hooks: H,
+    retired: u64,
+    periph: SubPeripherals<'a, PAC>,
     t: DomainTimebase,
     floor: u64,
     bound: u64,
@@ -1375,7 +1735,7 @@ struct SubPlayBus<'a> {
     error: Option<(Time, crate::RunFault)>,
 }
 
-impl SubPlayBus<'_> {
+impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> SubPlayBus<'_, PAC, LOOKAHEAD, H> {
     fn grant_deferred(
         &mut self,
         req: &CycleReq,
@@ -1400,7 +1760,7 @@ impl SubPlayBus<'_> {
 
     fn word_ram_timing(&mut self, req: &CycleReq, at: u64, clocks: u32) -> (bool, u64) {
         let mode = self.periph.gate.word;
-        let wait = mode.sub_wait(req.addr);
+        let wait = mode.sub_wait::<PAC>(req.addr);
         self.periph.lines.word_mode = mode;
         if wait {
             self.periph.lines.arbitration = None;
@@ -1424,13 +1784,29 @@ impl SubPlayBus<'_> {
     }
 }
 
-impl Bus for SubPlayBus<'_> {
+impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> Bus for SubPlayBus<'_, PAC, LOOKAHEAD, H> {
     const OBSERVED: bool = false;
     const COUNT_STEPS: bool = false;
+
+    fn instruction_retired(&mut self, _: u64) {
+        // The private-read proof can be discarded. Only publish its count
+        // if finish_sub_read_ahead actually adopts the resulting CPU image.
+        if LOOKAHEAD {
+            if H::SPLIT_SH {
+                self.retired += 1;
+            }
+        } else if H::SPLIT_SH {
+            self.hooks.work(Stage::Sub68000, 1);
+        }
+    }
 
     #[inline]
     #[allow(clippy::too_many_lines)] // Exhaustive Sub 68000 address-space dispatch.
     fn cycle(&mut self, req: &CycleReq) -> Access {
+        if LOOKAHEAD && !sub_prg_read(req) {
+            self.bound = self.bound.min(req.request.edge.max(self.floor));
+            return Access::Posted;
+        }
         let phase = self.periph.cycle.phase();
         if phase == RecordPhase::Granted {
             debug_assert_eq!(self.periph.cycle.req(), req);
@@ -1464,6 +1840,7 @@ impl Bus for SubPlayBus<'_> {
                     return self.grant_deferred(req, at, clocks, Some(base_end), false);
                 }
                 let level = u8::try_from((req.addr >> 1) & 7).unwrap();
+                self.periph.diagnostics.sub_iack(level);
                 let vector = self.periph.gate.iack(level);
                 self.bound = base_end;
                 return Access::Done(Cycle {
@@ -1478,7 +1855,7 @@ impl Bus for SubPlayBus<'_> {
             _ => {}
         }
 
-        let address = req.addr & 0xf_ffff;
+        let address = crate::mld::sub_address::<PAC>(req.addr);
 
         // Hot path 1: PRG RAM ($00000..$7FFFF)
         if address < 0x80000 {
@@ -1501,16 +1878,7 @@ impl Bus for SubPlayBus<'_> {
                     }
                 }
             }
-            let word = self
-                .periph
-                .gate
-                .prg(Port::Sub, req, self.periph.ram)
-                .expect("Sub PRG RAM access");
-            let data = if req.size == Size::Byte {
-                u32::from(word.to_be_bytes()[(req.addr & 1) as usize])
-            } else {
-                u32::from(word)
-            };
+            let data = self.periph.access_prg(req);
             return Access::Done(Cycle {
                 grant: at,
                 sample: SampleAt::None,
@@ -1546,6 +1914,8 @@ impl Bus for SubPlayBus<'_> {
             }
             let (wait, end) = self.word_ram_timing(req, at, clocks);
             if wait {
+                #[cfg(test)]
+                crate::x32cd::differential::record("blocked", at, req.addr, req.data);
                 return self.grant_deferred(req, at, clocks, None, true);
             }
             if end >= self.bound {
@@ -1563,6 +1933,8 @@ impl Bus for SubPlayBus<'_> {
                     return Access::Posted;
                 }
             };
+            #[cfg(test)]
+            crate::x32cd::differential::bus("sub", end, req, word.into());
             if woke_irq || self.periph.gate.drive_irq != 0 {
                 self.bound = end;
             }
@@ -1587,6 +1959,26 @@ impl Bus for SubPlayBus<'_> {
         }
 
         let word = match address {
+            address if PAC && crate::mld::WINDOW.contains(&address) => {
+                // Leave incoming bus data sourced from the Sub's IRC at
+                // the effect edge, as with PCM's un-driven upper lane.
+                if !req.kind.is_write() && !req.strobes().1 {
+                    self.bound = base_end;
+                    return self.grant_deferred(req, at, clocks, Some(base_end), false);
+                }
+                // Match the deferred path so the PAC transport can sample
+                // and apply changes at the same effect edge.
+                if let Err(err) = self.periph.drive_before_play(&self.t, cd(base_end)) {
+                    self.error = Some(err);
+                    return Access::Posted;
+                }
+                let first = self.periph.config.drive.align_up(self.t, cd(base_end));
+                let value = self.periph.access_pac(req, first, cd(base_end));
+                if req.kind.is_write() && req.strobes().1 || self.periph.gate.drive_irq != 0 {
+                    self.bound = base_end;
+                }
+                value
+            }
             0xe0000..=0xeffff => {
                 match super::bram::access(self.periph.bram, self.periph.bram_generation, req, false)
                 {
@@ -1662,6 +2054,7 @@ impl Bus for SubPlayBus<'_> {
                             return Access::Posted;
                         }
                     };
+                count_host_read::<PAC>(self.hooks, req);
                 if !was && self.periph.cdc.irq() {
                     self.periph.gate.latch_cdc_irq();
                 }
@@ -1709,6 +2102,7 @@ impl Bus for SubPlayBus<'_> {
                     }
                 };
                 if address & 0x1fe == 0x34 && req.kind.is_write() {
+                    self.periph.cdd.note_fader(self.periph.diagnostics);
                     self.periph.stream.fade =
                         if self.periph.stream.gain == self.periph.cdd.gain_target {
                             None
@@ -1716,7 +2110,9 @@ impl Bus for SubPlayBus<'_> {
                             first.checked_next_multiple_of(DriveClock::SAMPLE_EDGES)
                         };
                 }
-                if self.periph.gate.drive_irq != 0 {
+                if self.periph.gate.drive_irq != 0
+                    || PAC && req.kind.is_write() && matches!(address & 0x1fe, 0x36 | 0x4a)
+                {
                     self.bound = base_end;
                 }
                 res
@@ -1776,9 +2172,14 @@ impl Bus for SubPlayBus<'_> {
                     let cdda_before = self.periph.stream.held;
                     self.periph.pcm.reset(self.periph.wave);
                     self.periph.cdc.peripheral_reset();
-                    self.periph
-                        .cdd
-                        .reset(self.periph.config.media(self.periph.inserted));
+                    if PAC {
+                        let at = self.periph.config.drive.align_up(self.t, cd(base_end));
+                        self.periph.reset_pac_drive(at);
+                    } else {
+                        self.periph
+                            .cdd
+                            .reset(self.periph.config.media(self.periph.inserted));
+                    }
                     *self.periph.stream = Stream::power();
                     if self.periph.pcm.held != pcm_before {
                         self.periph.md.change_pcm_deferred(
@@ -1827,13 +2228,21 @@ impl Bus for SubPlayBus<'_> {
                 }
                 let owned_before = self.periph.gate.word.main_blocked();
                 let level_before = self.periph.gate.level();
-                let res = match self.periph.gate.register(Port::Sub, off, req, base_end) {
-                    Ok(w) => w,
-                    Err(why) => {
-                        self.error = Some((cd(base_end), why.into()));
-                        return Access::Posted;
-                    }
-                };
+                let res =
+                    match self
+                        .periph
+                        .gate
+                        .register_sub::<PAC>(off, req, base_end, self.periph.pac)
+                    {
+                        Ok(w) => w,
+                        Err(why) => {
+                            self.error = Some((cd(base_end), why.into()));
+                            return Access::Posted;
+                        }
+                    };
+                if off == 2 && req.kind.is_write() && self.periph.diagnostics.enabled() {
+                    self.periph.gate.note_word_ram(self.periph.diagnostics);
+                }
                 if !owned_before && self.periph.gate.word.main_blocked() {
                     self.periph.gate.graphics.release(base_end);
                     if self.periph.gate.graphics.active()
@@ -1872,6 +2281,8 @@ impl Bus for SubPlayBus<'_> {
         } else {
             u32::from(word)
         };
+        #[cfg(test)]
+        crate::x32cd::differential::bus("sub", base_end, req, data);
         Access::Done(Cycle {
             grant: at,
             sample: SampleAt::None,

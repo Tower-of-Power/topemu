@@ -27,6 +27,8 @@ include!("playback_tests.rs");
 include!("data_folders_tests.rs");
 include!("sms_gg_tests.rs");
 
+#[path = "mld_tests.rs"]
+mod mld;
 #[path = "ngcd_tests.rs"]
 mod ngcd;
 include!("guest_tests.rs");

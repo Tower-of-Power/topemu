@@ -76,13 +76,39 @@ pub struct ShellStatus<'a> {
 
 impl ShellStatus<'_> {
     pub(super) fn rewind_supported(&self) -> bool {
-        self.cd.is_none_or(|disc| disc.ngcd)
+        self.cd.is_none_or(|disc| disc.kind.supports_rewind())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiscKind {
+    MegaCd,
+    X32Cd { exact: bool },
+    MegaLd,
+    NeoGeoCd,
+}
+
+impl DiscKind {
+    #[must_use]
+    pub const fn supports_rewind(self) -> bool {
+        !matches!(self, Self::MegaCd | Self::X32Cd { .. })
+    }
+
+    pub(super) const fn debugger_notice(self) -> &'static str {
+        match self {
+            Self::MegaCd => "Rewind, run-ahead and debugger unavailable.",
+            Self::X32Cd { exact: true } => "Rewind and run-ahead unavailable.",
+            Self::X32Cd { exact: false } => "The 32X CD debugger requires Exact.",
+            Self::MegaLd => "Mega LD debugger unavailable.",
+            Self::NeoGeoCd => "Neo Geo CD debugger unavailable.",
+        }
     }
 }
 
 #[derive(Debug)]
 pub struct DiscReading {
-    pub ngcd: bool,
+    pub kind: DiscKind,
+    pub video_fault: bool,
     pub tray: Option<(bool, u32, u32)>,
     pub titles: Vec<String>,
     pub short: String,
@@ -417,10 +443,23 @@ fn media_chips(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
         let label = match disc.tray {
             Some((true, _, _)) => "Tray open".into(),
             Some((false, count, index)) if count == index => "No disc".into(),
+            Some((false, _, index)) if disc.kind == DiscKind::MegaLd => disc
+                .titles
+                .get(index as usize)
+                .unwrap_or(&disc.short)
+                .clone(),
             Some((false, count, index)) if count > 1 => format!("Disc {}", index + 1),
             _ => disc.short.clone(),
         };
         chip(out, label, &disc.detail, Tone::Primary);
+        if disc.video_fault {
+            chip(
+                out,
+                "LaserDisc video unavailable",
+                "The requested LaserDisc picture could not be decoded.",
+                Tone::Warning,
+            );
+        }
     }
     if let Some((reading, warning)) = status.mdplus {
         let tone = if warning {
@@ -512,7 +551,8 @@ mod mdplus_tests {
     #[test]
     fn closed_empty_tray_overrides_the_original_disc_title() {
         let disc = DiscReading {
-            ngcd: false,
+            kind: DiscKind::MegaCd,
+            video_fault: false,
             tray: Some((false, 2, 2)),
             titles: vec!["Game".into()],
             short: "Game".into(),
@@ -532,7 +572,8 @@ mod mdplus_tests {
     #[test]
     fn mdplus_chip_uses_warning_tone_and_preserves_the_plain_reason() {
         let reading = DiscReading {
-            ngcd: false,
+            kind: DiscKind::MegaCd,
+            video_fault: false,
             tray: None,
             titles: Vec::new(),
             short: "MD+ · MegaSD 1.04".into(),

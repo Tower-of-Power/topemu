@@ -51,6 +51,18 @@ pub trait Stateful {
     /// Rejects scalar combinations that the configuration cannot execute.
     fn validate(scalars: &Self::Scalars, config: &Self::Config) -> Result<(), StateError>;
 
+    /// Validate the state at the public cut carried by the snapshot.
+    ///
+    /// # Errors
+    /// Rejects invalid scalars or a cut inconsistent with them.
+    fn validate_cut(
+        scalars: &Self::Scalars,
+        config: &Self::Config,
+        _cut: top_time::Time,
+    ) -> Result<(), StateError> {
+        Self::validate(scalars, config)
+    }
+
     /// Visits all blocks in stable (path, key) order.
     fn blocks<F: FnMut(&MemBlock)>(&self, f: F);
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F);

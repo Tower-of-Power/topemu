@@ -443,7 +443,7 @@ fn tmss_differential() {
     rejected(OPEN_TMSS_ROM);
 }
 #[test]
-fn tmss_neutral_frame() {
+fn tmss_notice_frame() {
     let mut md = boot(OPEN_TMSS_ROM, A, false, 1);
     let mut trace = Inspect::trace(Trace::default(), TableKind::Fast);
     trace_to(&mut md, &mut trace, 3 * 2_000_000);
@@ -462,6 +462,7 @@ fn tmss_neutral_frame() {
         origin: 0,
         active_start: md.video_active_area().0.start,
         white: [0; 3],
+        red: false,
         lines: 0,
     };
     assert_eq!(
@@ -469,11 +470,12 @@ fn tmss_neutral_frame() {
         RunOutcome::Reached(end)
     );
     assert!(frame.white.iter().all(|n| *n > 0));
+    assert!(frame.red);
     assert_eq!(end.edge - start, 3 * 3420 * 262);
     assert_eq!(frame.lines, 263); // The field boundary splits one raster row.
     assert_eq!(
         alloc::format!("{:x}", frame.digest.finalize()),
-        "20eca8e58b0bfe0796a7f828b2ead9b08ac30621cfdf49acf82ab56d306e0bfc"
+        "bfa676c377040dc56a0382781cb539626a599737cabd1d646bbb163585c27da2"
     );
 }
 
@@ -490,16 +492,25 @@ fn open_image_layout_and_branding() {
     let offset = usize::try_from(halt).unwrap();
     assert_eq!(image[offset..offset + 2], [0x60, 0xfe]);
 
-    let mut non_protocol = *image;
-    for constant in [b"SEGA", b" SEG"] {
-        let mut matches = image.windows(4).enumerate().filter(|(_, w)| *w == constant);
+    let mut remaining = *image;
+    let notice = concat!(
+        "|}~ produced by or",
+        "under license from",
+        "sega enterprises ltd{"
+    )
+    .as_bytes(); // '|}~' indexes the red NOT tiles and '{' indexes the period.
+    for allowed in [b"SEGA".as_slice(), b" SEG", notice] {
+        let mut matches = image
+            .windows(allowed.len())
+            .enumerate()
+            .filter(|(_, w)| *w == allowed);
         let at = matches.next().unwrap().0;
         assert!(matches.next().is_none());
-        non_protocol[at..at + 4].fill(0);
+        remaining[at..at + allowed.len()].fill(0);
     }
     for word in [b"sega".as_slice(), b"licen", b"trademark", b"copyright"] {
         assert!(
-            !non_protocol
+            !remaining
                 .windows(word.len())
                 .any(|w| w.eq_ignore_ascii_case(word))
         );
@@ -517,6 +528,7 @@ struct Frame {
     origin: u64,
     active_start: u16,
     white: [usize; 3],
+    red: bool,
     lines: usize,
 }
 impl top_bus::av::FrameSink for Frame {
@@ -529,7 +541,8 @@ impl top_bus::av::FrameSink for Frame {
         }
         for (i, code) in codes.iter().enumerate() {
             self.digest.update(code.0.to_be_bytes());
-            if code.0 & 0xeee == 0 {
+            let colour = code.0 & 0xeee;
+            if colour == 0 {
                 continue;
             }
             let x = (span.start - self.origin + i as u64 * u64::from(span.period))
@@ -537,13 +550,18 @@ impl top_bus::av::FrameSink for Frame {
                 .unwrap()
                 / 24;
             let row = usize::from(span.raster) / 8;
-            assert_eq!(code.0 & 0xeee, 0xeee);
             assert!(
                 (80..248).contains(&x) && matches!(row, 11 | 13 | 15),
                 "pixel {x},{}",
                 span.raster
             );
-            self.white[(row - 11) / 2] += 1;
+            if row == 11 && (88..112).contains(&x) {
+                assert_eq!(colour, 0x44e);
+                self.red = true;
+            } else {
+                assert_eq!(colour, 0xeee);
+                self.white[(row - 11) / 2] += 1;
+            }
         }
     }
 }

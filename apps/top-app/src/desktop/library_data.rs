@@ -348,9 +348,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         } else {
             Vec::new()
         };
+        let mut paired_hash = false;
         let hashes_changed = self.library_data.drain_hashes(&visible, |id, local| {
             library.set_cartridge_hashes(id, local.hashes, local.has_saves);
+            paired_hash |= crate::pairing::Mode1::exists(&self.config.settings, &local.save_key);
         });
+        if paired_hash {
+            self.publish_library();
+        }
         root_changed || indexes_changed || hashes_changed
     }
 }

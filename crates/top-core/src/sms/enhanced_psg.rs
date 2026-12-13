@@ -247,7 +247,7 @@ mod tests {
             assert_eq!(audio.mono_level(), 144 * i32::from(polarity));
             audio.advance_through(next, [0, 1], false, 0);
             let pcm = audio.output.as_ref().unwrap();
-            let scaled = |level: i64, elapsed: u64| {
+            let scaled = |level: i64, elapsed: u64| -> i16 {
                 (level * i64::try_from(elapsed).unwrap() * 32767
                     / (i64::try_from(next - first).unwrap() * 48000))
                     .try_into()

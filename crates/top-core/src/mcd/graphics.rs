@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Stamp engine comparison model, from docs/specs/mcd/graphics.md (G1–G10).
-use super::{CLOCK, CdMachine, WordRamProfile, cd, gate::Unknown};
+use super::{CLOCK, CdPlayView, WordRamProfile, cd, gate::Unknown};
 use crate::{Composition, Exec, Execution};
 use core::num::NonZeroU32;
 use top_bus::{CycleReq, Size};
@@ -223,6 +223,27 @@ impl Graphics {
         Ok(())
     }
 
+    pub(super) fn effect_diagnostic(
+        &mut self,
+        ram: &mut MemBlock,
+        pm: u8,
+        strict: bool,
+        diagnostics: &mut crate::diagnostics::Ring,
+    ) -> Result<Effect, Unknown> {
+        let first = diagnostics.enabled()
+            && self
+                .job
+                .is_some_and(|j| j.row == 0 && j.phase == Phase::Vector && j.vector_word == 0);
+        let effect = self.effect(ram, pm, strict)?;
+        if first {
+            diagnostics.push(crate::DiagnosticEvent::Stamp { active: true });
+        }
+        if effect.finished {
+            diagnostics.push(crate::DiagnosticEvent::Stamp { active: false });
+        }
+        Ok(effect)
+    }
+
     #[allow(clippy::too_many_lines)] // One transition per stamp sequencer phase.
     pub fn effect(&mut self, ram: &mut MemBlock, pm: u8, strict: bool) -> Result<Effect, Unknown> {
         let mut job = self.job.expect("granted stamp beat");
@@ -410,7 +431,7 @@ pub(super) const OSCILLATOR: top_time::ClockDef = top_time::ClockDef {
     ..CLOCK
 };
 
-impl CdMachine {
+impl CdPlayView<'_> {
     pub(super) fn stamp_deadline(&self) -> Option<u64> {
         self.c
             .gate
@@ -418,7 +439,7 @@ impl CdMachine {
             .deadline(self.c.gate.word.main_blocked(), self.config.word)
     }
 
-    pub(super) fn stamp_start<X: Exec>(
+    pub(super) fn stamp_start<const PAC: bool, X: Exec>(
         &mut self,
         #[allow(unused_variables)] exec: &mut Execution<'_, X>,
         time: &DomainTimebase,
@@ -428,9 +449,13 @@ impl CdMachine {
             return Ok(());
         }
         let sub = &self.c.cycle;
-        let sub_end = sub
-            .pending_effect()
-            .filter(|&end| end > edge && matches!(sub.req().addr & 0xf_ffff, 0x80000..=0xbffff));
+        let sub_end = sub.pending_effect().filter(|&end| {
+            end > edge
+                && matches!(
+                    crate::mld::sub_address::<PAC>(sub.req().addr),
+                    0x80000..=0xbffff
+                )
+        });
         let main_end = self
             .crossings
             .iter()
@@ -454,13 +479,15 @@ impl CdMachine {
 
     pub(super) fn stamp_effect<X: Exec>(
         &mut self,
+        md: &crate::MdMachine,
         exec: &mut Execution<'_, X>,
         edge: u64,
     ) -> Result<(), Unknown> {
-        let result = self.c.gate.graphics.effect(
+        let result = self.c.gate.graphics.effect_diagnostic(
             &mut self.c.word,
             self.c.gate.word.stamp_priority(),
             self.config.strict,
+            &mut self.c.diagnostics,
         )?;
         if result.finished {
             self.c.gate.stamp_done();
@@ -484,12 +511,13 @@ impl CdMachine {
                 data: u32::from(result.stored.unwrap_or(0)),
                 ..CycleReq::default()
             };
-            super::observe(
+            super::observe::<false, _>(
                 exec,
                 &req,
                 cd(edge),
                 u32::from(result.sampled),
-                super::MdCd::master_rank(self, MASTER),
+                crate::Md::master_rank(md, MASTER),
+                None,
             );
         }
         #[cfg(feature = "serial-measurement")]

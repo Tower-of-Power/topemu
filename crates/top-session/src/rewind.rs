@@ -103,7 +103,7 @@ pub(crate) struct Ring<P = crate::SealedField> {
 }
 
 impl<P: RewindPicture> Ring<P> {
-    fn new(byte_limit: usize, field_limit: usize) -> Self {
+    pub(crate) fn new(byte_limit: usize, field_limit: usize) -> Self {
         Self {
             entries: VecDeque::new(),
             cursor: Cursor::default(),
@@ -123,6 +123,14 @@ impl<P: RewindPicture> Ring<P> {
         self.hidden = 0;
         self.memory_limited = false;
         self.fork();
+    }
+
+    pub(crate) fn usage(&self) -> (usize, usize, bool) {
+        (
+            self.entries.len(),
+            self.payload_bytes(),
+            self.memory_limited,
+        )
     }
 
     pub(crate) const fn payload_bytes(&self) -> usize {
@@ -172,7 +180,7 @@ impl<P: RewindPicture> Ring<P> {
         self.memory_limited |= self.entries.len() - self.hidden < self.field_limit;
     }
 
-    fn capture<C: Composition>(
+    pub(crate) fn capture<C: Composition>(
         &mut self,
         system: &mut System<C>,
         scratch: &mut Scratch<C::Machine>,
@@ -238,7 +246,7 @@ impl<P: RewindPicture> Ring<P> {
         }))
     }
 
-    fn accept(&mut self, result: RewindResult) -> bool {
+    pub(crate) fn accept(&mut self, result: RewindResult) -> bool {
         if !Arc::ptr_eq(&result.tag.branch, &self.branch) {
             return false;
         }
@@ -256,6 +264,49 @@ impl<P: RewindPicture> Ring<P> {
         self.bytes -= raw.len() - result.packed.len();
         entry.payload = Payload::Packed(result.packed, raw.len());
         true
+    }
+
+    pub(crate) fn latest_capture(&self) -> Option<RewindCapture> {
+        let entry = self.entries.back()?;
+        let Payload::Raw(raw) = &entry.payload else {
+            return None;
+        };
+        Some(RewindCapture {
+            tag: Tag {
+                branch: Arc::clone(&self.branch),
+                cut: entry.cut,
+            },
+            raw: Arc::clone(raw),
+        })
+    }
+
+    pub(crate) fn ends_at(&self, cut: Time) -> bool {
+        self.entries.back().is_some_and(|entry| entry.cut == cut)
+    }
+
+    pub(crate) fn available(&self, cut: Time) -> usize {
+        (self.entries.len() - self.hidden - usize::from(self.ends_at(cut))).min(self.field_limit)
+    }
+
+    /// Validate the reconstruction and its consumer before truncating history.
+    pub(crate) fn restore_cut(
+        &mut self,
+        cut: Time,
+        fields: usize,
+        load: impl FnOnce(&[u8]) -> Result<(), StateError>,
+    ) -> Result<(u64, Option<Arc<P>>), StateError> {
+        if fields == 0 || fields > self.available(cut) {
+            return Err(StateError::Invalid);
+        }
+        let target = self.entries.len() - usize::from(self.ends_at(cut)) - fields;
+        load(&self.restore(target)?)?;
+        let entry = &self.entries[target];
+        let restored = (entry.index, entry.picture.clone());
+        for entry in self.entries.drain(target + 1..) {
+            self.bytes -= entry.len();
+        }
+        self.fork();
+        Ok(restored)
     }
 
     fn restore(&self, target: usize) -> Result<Vec<u8>, StateError> {

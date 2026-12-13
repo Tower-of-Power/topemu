@@ -267,6 +267,7 @@ impl Stateful for NgcdMachine {
     }
 
     fn load_scalars(&mut self, s: &NgcdScalars) {
+        self.diagnostics.restored();
         self.main.load_scalars(&s.board.main);
         self.sound.load_scalars(&s.board.sound);
         self.controls = s.board.controls;

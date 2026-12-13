@@ -49,8 +49,15 @@ pub(super) fn access<const GRID: bool>(
         result
     } else if pwm::Pwm::md(req) || pwm::Pwm::sh(req) {
         let old = state.pwm.programming();
+        let logging = state.video.diagnostics.enabled();
+        let was_running = logging && state.pwm.running();
         let result = state.pwm.access(req, at, sampled);
         if req.kind.is_write() && req.addr & 15 < 4 {
+            if logging && was_running != state.pwm.running() {
+                state.video.diagnostics.push(crate::DiagnosticEvent::Pwm {
+                    running: !was_running,
+                });
+            }
             if GRID && old != state.pwm.programming() {
                 state
                     .receiver
@@ -66,7 +73,11 @@ pub(super) fn access<const GRID: bool>(
         result
     } else {
         let before = state.fifo.request_state();
+        let rv = map.rv;
         let result = state.fifo.access(req, &mut map.rv, at);
+        if rv != map.rv {
+            state.video.diagnostics.rv_toggle();
+        }
         if GRID && state.fifo.request_state() != before {
             state.receiver.fifo_cause = state.fifo.deadline().is_some().then_some(input::Cause {
                 at,

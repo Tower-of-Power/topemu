@@ -373,59 +373,46 @@ impl DebugState {
             pending: hit.pending,
             detail,
             location: Some(self.location(system, cpu, master, pc)),
-            activity: hit.activity.map(|a| CpuActivity {
-                access: a.access.map(|x| CpuAccess {
-                    address: x.address,
-                    kind: x.kind,
-                    pending: x.pending,
-                }),
-                address_registers: a
-                    .address_registers
-                    .into_iter()
-                    .map(|r| RegisterChange {
-                        name: reg_name(r.register),
-                        before: r.before,
-                        after: r.after,
-                    })
-                    .collect(),
-                exception_vector: a.exception_vector,
-                interrupt_accepted: a.interrupt_accepted,
-            }),
+            activity: hit.activity.map(cpu_activity),
         })
     }
 
     fn location(&self, system: &System<Md>, cpu: Cpu, master: MasterSlot, pc: u32) -> Location {
-        let mask = if cpu == Cpu::M68k { 0xff_ffff } else { 0xffff };
-        let pc = pc & mask;
-        let mut bytes = Vec::new();
-        // A Z80 prefix train may wrap the PC. Stop once we have examined
-        // its whole address space. Doubling keeps the total decode work linear.
-        let limit = if cpu == Cpu::M68k { 16 } else { 65_536 };
-        let mut end = 16;
-        let complete = loop {
-            let from = u32::try_from(bytes.len()).unwrap();
-            bytes.extend(
-                (from..end).map_while(|offset| system.debug_byte(master, (pc + offset) & mask)),
-            );
-            if let Some(row) = listing::decode(cpu, pc, &bytes) {
-                let length = row.bytes.len();
-                bytes.truncate(length);
-                break true;
-            }
-            if bytes.len() < end as usize || end == limit {
-                break false;
-            }
-            end *= 2;
-        };
-        Location {
-            pc,
-            bytes,
-            complete,
-            label: self
-                .symbols
-                .resolve(cpu, pc)
-                .map(|(label, offset)| (label.into(), offset)),
+        let mut location = decode_location(cpu, pc, |at| system.debug_byte(master, at));
+        location.label = self
+            .symbols
+            .resolve(cpu, location.pc)
+            .map(|(label, offset)| (label.into(), offset));
+        location
+    }
+}
+
+pub(crate) fn decode_location(cpu: Cpu, pc: u32, peek: impl Fn(u32) -> Option<u8>) -> Location {
+    let mask = if cpu == Cpu::M68k { 0xff_ffff } else { 0xffff };
+    let pc = pc & mask;
+    let mut bytes = Vec::new();
+    // A Z80 prefix train may wrap the PC. Stop once we have examined
+    // its whole address space. Doubling keeps the total decode work linear.
+    let limit = if cpu == Cpu::M68k { 16 } else { 65_536 };
+    let mut end = 16;
+    let complete = loop {
+        let from = u32::try_from(bytes.len()).unwrap();
+        bytes.extend((from..end).map_while(|offset| peek((pc + offset) & mask)));
+        if let Some(row) = listing::decode(cpu, pc, &bytes) {
+            let length = row.bytes.len();
+            bytes.truncate(length);
+            break true;
         }
+        if bytes.len() < end as usize || end == limit {
+            break false;
+        }
+        end *= 2;
+    };
+    Location {
+        pc,
+        bytes,
+        complete,
+        label: None,
     }
 }
 
@@ -443,6 +430,27 @@ fn completed<R>(
     }
 }
 const A: [&str; 8] = ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"];
+pub(crate) fn cpu_activity(a: top_core::MasterActivity) -> CpuActivity {
+    CpuActivity {
+        access: a.access.map(|x| CpuAccess {
+            address: x.address,
+            kind: x.kind,
+            pending: x.pending,
+        }),
+        address_registers: a
+            .address_registers
+            .into_iter()
+            .map(|r| RegisterChange {
+                name: reg_name(r.register),
+                before: r.before,
+                after: r.after,
+            })
+            .collect(),
+        exception_vector: a.exception_vector,
+        interrupt_accepted: a.interrupt_accepted,
+    }
+}
+
 fn reg_name(reg: AddressRegister) -> &'static str {
     match reg {
         AddressRegister::Main(i) => A[usize::from(i)],
@@ -456,7 +464,7 @@ fn reg_name(reg: AddressRegister) -> &'static str {
         AddressRegister::Iy => "IY",
     }
 }
-fn field_stop(rule_id: RuleId, at: Time) -> DebugStop {
+pub(crate) fn field_stop(rule_id: RuleId, at: Time) -> DebugStop {
     DebugStop {
         source: VDP,
         at,
@@ -876,39 +884,16 @@ impl Probe for DebugSession {
     }
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
         self.admit_debug()?;
-        let mut regs = Vec::new();
-        let mut add = |name, bits, value| regs.push(Register { name, bits, value });
         match master {
-            M68K => {
-                let r = self.system.main_registers();
-                for (n, v) in ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"]
-                    .into_iter()
-                    .zip(r.d)
-                {
-                    add(n, 32, v.into());
-                }
-                for (n, v) in A.into_iter().zip(r.a) {
-                    add(n, 32, v.into());
-                }
-                for (n, v) in [
-                    ("USP", r.usp),
-                    ("SSP", r.ssp),
-                    ("A7", if r.sr & 0x2000 != 0 { r.ssp } else { r.usp }),
-                    ("AU", r.au),
-                ] {
-                    add(n, 32, v.into());
-                }
-                for (n, v) in [("SR", r.sr), ("IRD", r.ird), ("IRC", r.irc)] {
-                    add(n, 16, v.into());
-                }
-                if self.system.debug_location(MasterSlot::M68000).is_some() {
-                    add("PC", 24, self.system.main_debug_pc().into());
-                }
-            }
-            Z80 => return Ok(z80_registers(self.system.sound_registers())),
-            _ => return Err(DebugError::Unsupported),
+            M68K => Ok(m68k_registers(
+                self.system.main_registers(),
+                self.system
+                    .debug_location(MasterSlot::M68000)
+                    .map(|_| self.system.main_debug_pc()),
+            )),
+            Z80 => Ok(z80_registers(self.system.sound_registers())),
+            _ => Err(DebugError::Unsupported),
         }
-        Ok(regs)
     }
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
         Err(DebugError::Unsupported)
@@ -921,7 +906,32 @@ impl Probe for DebugSession {
 
 pub(crate) mod sms;
 
-fn z80_registers(r: top_core::Z80Registers) -> Vec<Register> {
+pub(crate) fn m68k_registers(r: top_core::M68kRegisters, pc: Option<u32>) -> Vec<Register> {
+    let mut regs = Vec::new();
+    let mut add = |name, bits, value| regs.push(Register { name, bits, value });
+    for (n, v) in ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"]
+        .into_iter()
+        .zip(r.d)
+        .chain(A.into_iter().zip(r.a))
+        .chain([
+            ("USP", r.usp),
+            ("SSP", r.ssp),
+            ("A7", if r.sr & 0x2000 != 0 { r.ssp } else { r.usp }),
+            ("AU", r.au),
+        ])
+    {
+        add(n, 32, v.into());
+    }
+    for (n, v) in [("SR", r.sr), ("IRD", r.ird), ("IRC", r.irc)] {
+        add(n, 16, v.into());
+    }
+    if let Some(pc) = pc {
+        add("PC", 24, pc.into());
+    }
+    regs
+}
+
+pub(crate) fn z80_registers(r: top_core::Z80Registers) -> Vec<Register> {
     let mut regs = Vec::new();
     let mut add = |name, bits, value| regs.push(Register { name, bits, value });
     for (n, v) in [("A", r.a), ("F", r.f), ("I", r.i), ("R", r.r), ("IM", r.im)] {

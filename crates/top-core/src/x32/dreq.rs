@@ -4,7 +4,7 @@ use top_bus::{AdapterObservation as Unknown, CycleReq, Size};
 use top_state::pod_struct;
 use top_time::SH2_TICKS;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fifo {
     metadata: [u16; 4],
     count: u16,

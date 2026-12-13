@@ -36,6 +36,15 @@ fn cartridge_board(
             .cartridge_board()
             .key
             .clone_into(&mut page.selected);
+        if family == Family::S32x {
+            page.choices
+                .push((top_runtime::pro::KEY.into(), top_runtime::pro::LABEL.into()));
+            if launch::pro_selected(config, key) {
+                page.selected = top_runtime::pro::KEY.into();
+                page.in_use = top_runtime::pro::LABEL.into();
+                return;
+            }
+        }
         (page.in_use, page.problem) = match settings.board_in_use(bytes, Format::Auto) {
             Ok(board) => {
                 page.coprocessor = (board.mapper == top_session::CartMapper::Svp)
@@ -205,6 +214,31 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 _ => {}
             },
+            SettingsEdit::PcbSelection {
+                game,
+                slot,
+                protect,
+            } => {
+                if let Err(error) = self.set_pcb_selection(&game, slot, protect) {
+                    self.report(error);
+                }
+            }
+            SettingsEdit::PcbSlotFile { slot, clear } => {
+                if let Some(slot) = top_session::PcbSlot::new(slot) {
+                    let saves = self
+                        .folders
+                        .path(top_ui::settings::DataFolder::Saves, &self.config.settings);
+                    if let Err(error) = top_runtime::x32cd::erase_pcb_slot(
+                        &saves,
+                        top_session::PcbCapacity::Mib16,
+                        slot,
+                        clear,
+                    ) {
+                        self.report(error);
+                    }
+                    self.cartridge_page = None;
+                }
+            }
             SettingsEdit::CartridgeBoard { game, choice } => {
                 if choice == AUTO_BOARD {
                     self.config.settings.game_boards.remove(&game);
@@ -217,6 +251,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         false
     }
+    fn set_pcb_selection(&mut self, game: &str, slot: Option<u8>, protect: bool) -> io::Result<()> {
+        let Some(source) = self
+            .known
+            .get(game)
+            .filter(|_| launch::x32cd_game_key(game))
+        else {
+            return Ok(());
+        };
+        let paths = top_runtime::mdcd::disc_set_paths(&source.path)?;
+        let previous = self.config.settings.game_options.clone();
+        let slot = slot.and_then(top_session::PcbSlot::new);
+        for path in paths {
+            crate::disc_target::Member::new(&path, None).set_pcb(
+                &mut self.config.settings,
+                slot,
+                protect,
+            );
+        }
+        if let Err(error) = self.config.save() {
+            self.config.settings.game_options = previous;
+            return Err(error);
+        }
+        self.cartridge_page = None;
+        Ok(())
+    }
+
     pub(super) fn set_cartridge_system(&mut self, game: &str, choice: String) -> io::Result<()> {
         let Some(source) = self.known.get(game).cloned() else {
             return Ok(());
@@ -273,7 +333,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.cartridge_page = None;
             return;
         };
-        if launch::ngcd::game_key(&key) {
+        if launch::ngcd::game_key(&key) || launch::mld::is_game_key(&key) {
             self.cartridge_page = None;
             return;
         }
@@ -283,6 +343,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.refresh_single_cartridge_page(key);
     }
 
+    #[allow(clippy::too_many_lines)] // Build the selected cartridge or disc page from one revision.
     fn refresh_single_cartridge_page(&mut self, key: String) {
         let config = &self.config.settings;
         let system = launch::system_choice(config, &key);
@@ -313,7 +374,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut family = None;
         self.cartridge_sms_board = None;
         if path.member.is_none() && launch::disc_launch_path(&path.path) {
-            page.in_use = "Mega CD".into();
+            let x32cd = launch::x32cd_game_key(&key);
+            page.in_use = if x32cd { "32X CD" } else { "Mega CD" }.into();
+            if x32cd {
+                let pro = launch::pro_selected(config, &key);
+                page.x32cd_pro = Some(pro);
+                if pro {
+                    page.in_use = top_runtime::pro::LABEL.into();
+                } else {
+                    page.pcb = Some(self.pcb_page(&path.path));
+                }
+            }
             self.cartridge_page = Some((key, revision, page, Some(Family::MegaDrive)));
             return;
         }
@@ -341,6 +412,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     });
                     if resolution.family == Family::MegaDrive && !launch.pbc {
                         page.mdplus = Some(mdplus_reading(mdplus, mdplus_firmware));
+                    } else if resolution.family == Family::S32x
+                        && launch::pro_selected(config, &key)
+                    {
+                        page.mdplus = Some(mdplus_reading(mdplus, ""));
                     }
                     let pbc = launch.pbc.then(|| launch::PbcStart::new(config, &key));
                     if resolution.family != Family::MegaDrive || system.is_some() {
@@ -379,6 +454,34 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             },
         }
         self.cartridge_page = Some((key, revision, page, family));
+    }
+
+    fn pcb_page(&self, path: &std::path::Path) -> top_ui::settings::PcbPage {
+        let config = &self.config.settings;
+        let pcb = top_runtime::mdcd::disc_set_paths(path)
+            .ok()
+            .and_then(|paths| {
+                paths
+                    .first()
+                    .and_then(|path| crate::disc_target::Member::new(path, None).pcb(config))
+            });
+        let saves = self
+            .folders
+            .path(top_ui::settings::DataFolder::Saves, config);
+        let battery =
+            pcb.map(|pcb| top_runtime::x32cd::pcb_slot_path(&saves, pcb.capacity, pcb.slot));
+        let occupied = battery.as_ref().is_some_and(|path| path.exists());
+        let mounted = battery.is_some()
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.pcb_path == battery);
+        top_ui::settings::PcbPage {
+            slot: pcb.map(|pcb| pcb.slot.number()),
+            protected: pcb.is_some_and(|pcb| pcb.write_protected),
+            occupied,
+            mounted,
+        }
     }
 
     fn refresh_xband_cartridge_page(&mut self, key: &str) -> bool {
@@ -481,6 +584,7 @@ fn mdplus_reading(pack: Option<&str>, firmware: &str) -> (String, String) {
     let pack = match pack {
         Some("off") => "MD+ music is off.",
         Some(path) => path,
+        None if firmware.is_empty() => "No MD+ pack selected.",
         None => "Ask when a pack is found.",
     };
     (pack.into(), firmware.into())

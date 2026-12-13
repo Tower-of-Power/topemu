@@ -1809,3 +1809,98 @@ fn hosted_picture(slot: top_ui::game_list::MediaSlot) -> egui::ColorImage {
     }
     image
 }
+
+#[test]
+fn mega_ld_library_and_open_tray_gallery() {
+    use top_ui::{
+        game_list::System,
+        shell::{DiscKind, DiscReading},
+    };
+    let mut gallery = gallery();
+    gallery.window = Some([1920, 1080]);
+    let mut games = library();
+    games.push(Game {
+        id: GameId(100),
+        title: "Synthetic Mega LD".into(),
+        details: CartridgeDetails {
+            code: Some("TOP-LD-01".into()),
+            header_name: Some("Synthetic Mega LD".into()),
+            file: Some("Synthetic Mega LD.mmi".into()),
+            ..Default::default()
+        },
+        sha1: None,
+        system: Some("Mega LD".into()),
+        catalogue_system: System::MegaLd,
+        region: Some("USA".into()),
+        size_bytes: Some(12 * 1024 * 1024),
+        last_played: None,
+    });
+    gallery.shell.library.set_games(games);
+    gallery.shell.library.view.system = System::MegaLd;
+    let list = gallery.settled(ShellModel::default());
+    list.node(Role::Button, "Sega - Mega LD (LaserActive), 1 game");
+    list.node(Role::Button, "Synthetic Mega LD");
+    list.dump("mega-ld-library");
+
+    let disc = DiscReading {
+        kind: DiscKind::MegaLd,
+        video_fault: false,
+        tray: Some((true, 2, 0)),
+        titles: vec!["Side A".into(), "Side B".into()],
+        short: "Mega LD".into(),
+        detail: "Mega LD · LaserActive".into(),
+    };
+    let mut model = running(&EMPTY);
+    model.status.cd = Some(&disc);
+    let board = BoardReading {
+        short: "Mega LD",
+        full: "Mega LD · LaserActive · Sega PAC",
+        source: BoardSource::Explicit,
+    };
+    model.status.board = Some(&board);
+    let bar = gallery.settled(model);
+    bar.node(Role::Label, "Tray open");
+    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    for _ in 0..10 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let menu = gallery.see().frame(model, [], |_, _| {});
+    menu.node(Role::MenuItem, "Close tray");
+    menu.node(Role::MenuItem, "No disc");
+    assert!(
+        menu.tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Mega LD (no disc)"))
+    );
+    let flip = menu
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Flip side"))
+        .unwrap()
+        .0;
+    gallery.frame(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: flip,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+        |_, _| {},
+    );
+    for _ in 0..10 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let sides = gallery.see().frame(model, [], |_, _| {});
+    assert!(sides.node(Role::MenuItem, "Side A ✓").1.is_disabled());
+    sides.dump("mega-ld-tray");
+    let chosen = gallery.frame(model, [sides.click(Role::MenuItem, "Side B")], |_, _| {});
+    assert!(
+        chosen
+            .output
+            .commands
+            .contains(&top_ui::shell::ShellCommand::CdDisc(1))
+    );
+}

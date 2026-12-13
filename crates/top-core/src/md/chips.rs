@@ -395,6 +395,7 @@ impl TimingState {
 /// Reusable capture staging, lent to the MD only while it runs.
 pub struct MdOutput {
     pub(crate) palette: Option<Vec<PixelCode>>,
+    pub(crate) ld: Option<alloc::boxed::Box<crate::mld::Tracks>>,
     pub(super) md_transparency: bool,
     pub(crate) spans: Vec<(Span, usize)>,
     pub(crate) codes: Vec<PixelCode>,
@@ -427,9 +428,12 @@ pub(super) struct PendingCdAudio {
 pub(super) enum CdMixMode {
     Immediate,
     Deferred,
+    /// CD and 32X producers settle independently of the MD audio cursor.
+    Combined,
 }
 
 pub(super) struct Chips {
+    pub(super) diagnostics: crate::diagnostics::Ring,
     #[cfg(feature = "serial-measurement")]
     pub work: Option<Vec<crate::measurement::Measurement>>,
     pub vdp: Ports,
@@ -438,6 +442,8 @@ pub(super) struct Chips {
     pub mix: MdAudioMix,
     pub psg: Psg,
     pub cart: Media,
+    pub(super) pro: Option<alloc::boxed::Box<crate::x32::pro::Cart>>,
+    pub(super) pcb_ram_cart: Option<alloc::boxed::Box<crate::x32cd::ram_cart::PcbRamCart>>,
     pub svp: Option<Svp<'static>>,
     pub timing: TimingState,
     interrupts: [InterruptLine; 2],
@@ -462,9 +468,11 @@ pub(super) struct Chips {
     pub cdda: Option<(top_audio::PcmInput, top_time::Epoch)>,
     pub pcm: Option<(top_audio::PcmInput, top_time::Epoch)>,
     pub expansion: Expansion,
-    /// Play-only Mega CD line-slice audio staging: never saved or hashed.
+    /// Expansion audio staging between settled cuts: never saved or hashed.
     pub(super) cd_mix_mode: CdMixMode,
     pub(super) pending_cd_audio: Vec<PendingCdAudio>,
+    /// Staged by the PAC dot sink, consumed at the next joint cut.
+    pub(super) ld_zero: Option<u64>,
 }
 
 impl Chips {
@@ -483,6 +491,7 @@ impl Chips {
             Media::Pbc(media) => media.pad,
         };
         let mut chips = Self {
+            diagnostics: crate::diagnostics::Ring::default(),
             #[cfg(feature = "serial-measurement")]
             work: None,
             vdp: Ports::new(vdp_config(board), 0),
@@ -491,6 +500,8 @@ impl Chips {
             mix: MdAudioMix::VA3,
             psg: Psg::power_on(PSG_CONFIG),
             cart,
+            pcb_ram_cart: None,
+            pro: None,
             svp,
             timing: TimingState::new(),
             interrupts: [InterruptLine::LOW; 2],
@@ -516,6 +527,7 @@ impl Chips {
             expansion: Expansion::Cdda,
             cd_mix_mode: CdMixMode::Immediate,
             pending_cd_audio: Vec::new(),
+            ld_zero: None,
         };
         if chips.cart.native().is_none() {
             chips.vdp.enable_pbc();
@@ -582,7 +594,12 @@ impl Chips {
 
     pub fn refresh_deadlines(&mut self) {
         self.pending_cd_audio.clear();
-        self.cd_mix_mode = CdMixMode::Immediate;
+        self.ld_zero = None;
+        if self.cd_mix_mode == CdMixMode::Combined {
+            self.pwm_events.clear();
+        } else {
+            self.cd_mix_mode = CdMixMode::Immediate;
+        }
         self.refresh_override_stop();
         self.refresh_io();
         self.gun_attached = self.io.has_light_gun();
@@ -594,16 +611,33 @@ impl Chips {
     }
 
     pub(super) fn sound_to(&mut self, hooks: impl Hooks, at: u64) {
+        if self.pro.is_some() {
+            self.sound_to_board::<_, true>(hooks, at);
+        } else {
+            self.sound_to_board::<_, false>(hooks, at);
+        }
+    }
+
+    pub(super) fn sound_to_board<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
+        if self.cd_mix_mode == CdMixMode::Combined {
+            // A lagging expansion may publish an event while the MD already
+            // has base frames past that edge. PWM retains its own cursor.
+            if at > self.timing.audio.at() {
+                self.mix_before::<H, PRO>(hooks, at);
+            }
+            return;
+        }
         while self.pwm_events.front().is_some_and(|e| e.at <= at) {
             let e = self.pwm_events.pop_front().unwrap();
             let tick = e.at.max(self.timing.audio.at());
-            self.sound_before(hooks, tick);
+            self.mix_before::<H, PRO>(hooks, tick);
             self.apply_pulse(e, tick);
         }
-        self.sound_before(hooks, at);
+        self.mix_before::<H, PRO>(hooks, at);
     }
 
-    fn sound_before(&mut self, hooks: impl Hooks, at: u64) {
+    #[allow(clippy::too_many_lines)] // Keep the sample loop in audio grid order.
+    fn mix_before<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
         #[cfg(feature = "serial-measurement")]
         if let Some(work) = &mut self.work {
             let period = u64::from(top_opn2::SLOT_TICKS);
@@ -639,17 +673,31 @@ impl Chips {
             } else {
                 frame_sum
             };
-            let psg_level = self
-                .output
-                .as_ref()
-                .map_or(0, |_| stems.psg_level(next, self.mix.psg_enabled, filter));
-            if self.cd_mix_mode == CdMixMode::Deferred {
+            let psg_level = if self.output.is_some() || self.cd_mix_mode == CdMixMode::Combined {
+                stems.psg_level(next, self.mix.psg_enabled, filter)
+            } else {
+                0
+            };
+            let pro = if PRO {
+                self.pro
+                    .as_deref()
+                    .expect("mounted PRO")
+                    .pcm(next)
+                    .map(i32::from)
+            } else {
+                [0; 2]
+            };
+            if matches!(self.cd_mix_mode, CdMixMode::Deferred | CdMixMode::Combined) {
                 let (index, base) =
                     MdMixer::sample_projected_base(mixer, psg_level, self.mix, fm_sum, *projection);
                 self.pending_cd_audio.push(PendingCdAudio {
                     tick: next,
                     index,
-                    base,
+                    base: if PRO {
+                        core::array::from_fn(|i| base[i] + i64::from(pro[i]))
+                    } else {
+                        base
+                    },
                     pcm: None,
                     cdda: None,
                 });
@@ -673,7 +721,11 @@ impl Chips {
                     mixer,
                     // History advances with the chips even when PCM is discarded.
                     psg_level,
-                    expansion,
+                    if PRO {
+                        core::array::from_fn(|i| expansion[i] + pro[i])
+                    } else {
+                        expansion
+                    },
                     self.mix,
                     fm_sum,
                     *projection,
@@ -744,7 +796,15 @@ impl Chips {
     /// Clocks and samples the dots that start before `until`, in order.
     /// Returns false once a dot has stopped the machine. The failing dot
     /// stays the next one, and its start is the stop's instant.
-    fn render_dots(&mut self, hooks: impl Hooks, until: u64) -> bool {
+    fn render_dots<H: Hooks>(&mut self, hooks: H, until: u64) -> bool {
+        if self.pro.is_some() {
+            self.render_board_dots::<H, true>(hooks, until)
+        } else {
+            self.render_board_dots::<H, false>(hooks, until)
+        }
+    }
+
+    fn render_board_dots<H: Hooks, const PRO: bool>(&mut self, hooks: H, until: u64) -> bool {
         if self.error.is_some() {
             return false;
         }
@@ -752,10 +812,15 @@ impl Chips {
         if self.cart.native().is_none() {
             return self.clock_pbc_dots(hooks, until);
         }
+        self.render_md_dots::<H, PRO>(hooks, until)
+    }
+
+    fn render_md_dots<H: Hooks, const PRO: bool>(&mut self, hooks: H, until: u64) -> bool {
         let hacks = self.video_hacks;
         let first = self.timing.next_dot;
-        let mut sink = Dots {
+        let mut sink = Dots::<H, PRO> {
             hooks,
+            pro: if PRO { self.pro.as_deref_mut() } else { None },
             #[cfg(feature = "serial-measurement")]
             work: self.work.as_mut(),
             timing: &mut self.timing,
@@ -763,7 +828,13 @@ impl Chips {
             output: self.output.as_mut(),
             observation: &mut self.observation,
         };
-        if let Err(error) = self.vdp.sample_dots(hacks, first, until, &mut sink) {
+        let result = self.vdp.sample_dots(hacks, first, until, &mut sink);
+        if H::LD
+            && let Some(at) = *sink.hooks.ld_line_zero()
+        {
+            self.ld_zero = Some(at);
+        }
+        if let Err(error) = result {
             self.error = Some((self.timing.next_dot, error));
             return false;
         }
@@ -772,8 +843,9 @@ impl Chips {
 
     #[cold]
     fn clock_pbc_dots<H: Hooks>(&mut self, hooks: H, until: u64) -> bool {
-        let mut sink = Dots {
+        let mut sink = Dots::<H, false> {
             hooks,
+            pro: None,
             #[cfg(feature = "serial-measurement")]
             work: self.work.as_mut(),
             timing: &mut self.timing,
@@ -976,26 +1048,50 @@ impl Chips {
         queries.scalar("chips.gun_frontier", value)
     }
 
-    pub(super) fn render_tail(&mut self, hooks: impl Hooks, to: u64) {
-        self.render_before(hooks, to);
+    pub(super) fn before_board_samples<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
+        self.render_before::<H, PRO>(hooks, at);
+        if self.cart.native().is_none() {
+            // D2: the old PSG values clock through this edge; a coincident
+            // VDP dot supplies the value observed by the byte strobe.
+            self.sound_to_board::<H, false>(hooks, at);
+            if self.error.is_none() && self.timing.next_dot == at {
+                self.clock_pbc_dots(hooks, at.saturating_add(1));
+            }
+        }
     }
 
-    fn render_before(&mut self, hooks: impl Hooks, at: u64) {
+    pub(super) fn advance_board<H: Hooks, const PRO: bool>(&mut self, hooks: H, to: u64) {
+        self.render_before::<_, PRO>(hooks, to);
+        self.sound_to_board::<H, PRO>(hooks, to);
+        // Cursor-only catch-up belongs to the scheduler cut. Intermediate FM
+        // and PSG accesses need samples, but cannot observe MD+ cursor state.
+        if matches!(self.expansion, Expansion::MegaSd(_))
+            && let Some(cart) = self.cart.native_mut()
+        {
+            cart.advance_megasd_pcm(to.saturating_sub(1));
+        }
+    }
+
+    pub(super) fn render_tail<H: Hooks, const PRO: bool>(&mut self, hooks: H, to: u64) {
+        self.render_before::<_, PRO>(hooks, to);
+    }
+
+    fn render_before<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
         if self.gun_attached {
-            self.render_gun_before(hooks, at);
+            self.render_gun_before::<H, PRO>(hooks, at);
         } else if self.timing.next_dot < at {
-            self.render_dots(hooks, at);
+            self.render_board_dots::<H, PRO>(hooks, at);
         }
     }
 
     /// `render_before` with a gun attached: batch the dots up to each
     /// possible target and clock the target dots one at a time.
     #[inline(never)]
-    fn render_gun_before(&mut self, hooks: impl Hooks, at: u64) {
+    fn render_gun_before<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
         while self.timing.next_dot < at {
             let edge = self.gun_frontier().min(at);
             if self.timing.next_dot < edge {
-                if !self.render_dots(hooks, edge) {
+                if !self.render_board_dots::<H, PRO>(hooks, edge) {
                     break;
                 }
             } else if !self.clock_dot(hooks, self.timing.next_dot) {
@@ -1164,8 +1260,9 @@ impl Chips {
 
 /// The composition's side of each dot: the interim Z80 INT pulse, the DMA
 /// source beat, the hypotheses seen, the dot clock and the frame sink.
-struct Dots<'a, H> {
+struct Dots<'a, H, const PRO: bool> {
     hooks: H,
+    pro: Option<&'a mut crate::x32::pro::Cart>,
     #[cfg(feature = "serial-measurement")]
     work: Option<&'a mut Vec<crate::measurement::Measurement>>,
     timing: &'a mut TimingState,
@@ -1174,8 +1271,14 @@ struct Dots<'a, H> {
     observation: &'a mut u16,
 }
 
-impl<H: Hooks> DotSink for Dots<'_, H> {
+impl<H: Hooks, const PRO: bool> DotSink for Dots<'_, H, PRO> {
     const SPANS: bool = true;
+    const BACKDROP: bool = H::LD;
+    fn backdrop(&mut self, backdrop: bool) {
+        if let Some(track) = self.output.as_mut().and_then(|o| o.ld.as_mut()) {
+            track.backdrop.push(u8::from(backdrop));
+        }
+    }
     fn pbc_slot(
         &mut self,
         at: u64,
@@ -1244,7 +1347,7 @@ impl<H: Hooks> DotSink for Dots<'_, H> {
     }
 
     fn raster_before(&self, raster: &top_vdp::Raster) -> Option<(obs::RasterPosition, obs::Irq)> {
-        (H::OBSERVED && raster.observation_transition_due())
+        ((H::OBSERVED || PRO) && raster.observation_transition_due())
             .then(|| (raster.observed_position(), raster.observed_irq()))
     }
 
@@ -1333,13 +1436,21 @@ impl<H: Hooks> DotSink for Dots<'_, H> {
     }
 }
 
-impl<H: Hooks> Dots<'_, H> {
+impl<H: Hooks, const PRO: bool> Dots<'_, H, PRO> {
     fn ticked(
         &mut self,
         raster: &top_vdp::Raster,
         at: u64,
         before: Option<(obs::RasterPosition, obs::Irq)>,
     ) {
+        if PRO
+            && let Some(cart) = self.pro.as_deref_mut()
+            && let Some((old, _)) = before
+            && !old.blank
+            && raster.observed_position().blank
+        {
+            cart.vblank(at);
+        }
         if H::OBSERVED
             && let Some((old, irq)) = before
         {
@@ -1380,6 +1491,12 @@ impl<H: Hooks> Dots<'_, H> {
                 }
             }
             pending(self.hooks, Time::md(at), irq, raster.observed_irq());
+        }
+        if H::LD {
+            let pos = raster.observed_position();
+            if pos.h == 0x1e9 && pos.v == 0xe8 {
+                *self.hooks.ld_line_zero() = Some(at);
+            }
         }
         let previous = self.timing.int.level;
         if raster.z80_vint_edge() {
@@ -1503,6 +1620,19 @@ fn port<H: Hooks>(
 }
 
 impl Chips {
+    pub(super) fn diagnostic_vdp_mode(&mut self) {
+        let raster = self.vdp.raster();
+        let [_, r1, r12] = raster.observed_position().mode;
+        self.diagnostics.changed(
+            crate::diagnostics::Signal::Vdp,
+            crate::DiagnosticEvent::VdpMode {
+                h40: raster.width() == top_vdp::Width::H40,
+                interlace: (r12 >> 1) & 3,
+                display: r1 & 64 != 0,
+            },
+        );
+    }
+
     fn control_effect<H: Hooks>(&mut self, hooks: H, req: &CycleReq, time: Time) {
         let at = time.edge;
         let before = H::OBSERVED.then(|| {
@@ -1513,6 +1643,12 @@ impl Chips {
         });
         let word = bus_word(req);
         let result = self.vdp.write_control(word);
+        if matches!(result, Control::Register)
+            && matches!((word >> 8) & 31, 1 | 12)
+            && self.diagnostics.enabled()
+        {
+            self.diagnostic_vdp_mode();
+        }
         if H::OBSERVED
             && let Some((before, irq_before)) = before
         {
@@ -1675,16 +1811,8 @@ impl Devices<3> for Chips {
         self.timing.dma.held || !self.vdp.bus_request()
     }
 
-    fn before_samples(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
-        self.render_before(hooks, at);
-        if self.cart.native().is_none() {
-            // D2: the old PSG values clock through this edge; a coincident
-            // VDP dot supplies the value observed by the byte strobe.
-            self.sound_to(hooks, at);
-            if self.error.is_none() && self.timing.next_dot == at {
-                self.clock_pbc_dots(hooks, at.saturating_add(1));
-            }
-        }
+    fn before_samples(&mut self, hooks: impl Hooks, at: u64) {
+        self.before_board_samples::<_, false>(hooks, at);
     }
 
     fn change<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>) {
@@ -1775,15 +1903,11 @@ impl Devices<3> for Chips {
         }
     }
 
-    fn advance(&mut self, hooks: impl crate::profile::Hooks, to: u64) {
-        self.render_before(hooks, to);
-        self.sound_to(hooks, to);
-        // Cursor-only catch-up belongs to the scheduler cut. Intermediate FM
-        // and PSG accesses need samples, but cannot observe MD+ cursor state.
-        if matches!(self.expansion, Expansion::MegaSd(_))
-            && let Some(cart) = self.cart.native_mut()
-        {
-            cart.advance_megasd_pcm(to.saturating_sub(1));
+    fn advance(&mut self, hooks: impl Hooks, to: u64) {
+        if self.pro.is_some() {
+            self.advance_board::<_, true>(hooks, to);
+        } else {
+            self.advance_board::<_, false>(hooks, to);
         }
     }
 
@@ -2029,6 +2153,16 @@ impl Devices<3> for Chips {
                     if cart.xband_offline_status(local) {
                         self.cart_hack_firing = Some(HackId::XbandOffline);
                     }
+                    if local.kind.is_write()
+                        && self.diagnostics.enabled()
+                        && (0xa1_30f2..=0xa1_30ff).contains(&local.addr)
+                        && local.strobes().1
+                    {
+                        self.diagnostics.push(crate::DiagnosticEvent::MapperBank {
+                            register: (local.addr.to_le_bytes()[0] & 15) >> 1,
+                            data: local.data.to_le_bytes()[0],
+                        });
+                    }
                     cart.apply_with_sram_report(local, time)
                 } else {
                     false
@@ -2245,6 +2379,12 @@ impl Devices<3> for Chips {
     }
 
     fn host_reset(&mut self, _: u64) {
+        if let Some(cart) = self.pro.as_deref_mut() {
+            cart.reset();
+        }
+        if let Some(cart) = self.pcb_ram_cart.as_mut() {
+            cart.pages = crate::x32cd::ram_cart::PcbRamCart::RESET_PAGES;
+        }
         if super::pbc::WARM_RESET_Z80_ONLY && self.cart.native().is_none() {
             return;
         }

@@ -12,7 +12,7 @@ use super::error::{DiscError, ErrorKind};
 use super::model::{BuiltDisc, BuiltTrack, IndexPoint};
 
 const INITIAL_PREGAP: u32 = 150;
-const LEAD_OUT_LIMIT: u32 = 450_000;
+pub(crate) const LEAD_OUT_LIMIT: u32 = 450_000;
 
 pub(crate) struct PlannedFile {
     pub token: String,

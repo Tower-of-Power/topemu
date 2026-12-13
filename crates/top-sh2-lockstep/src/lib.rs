@@ -191,6 +191,7 @@ impl Hyp {
             external_vectors: false,
             odd_vectors: [64, 65, 66, 67, 68, 69, 70, 71],
             manual_reset: false,
+            warm_restart_vectors: false,
             watchdog_pin: false,
             external_break: false,
             serial_link: false,

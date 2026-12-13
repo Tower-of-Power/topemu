@@ -46,7 +46,7 @@ synthesizes a Mode 1 BCD header, raises decoder pending and buffers
 data if write request is set. Service never increments the PAC cursor.
 A coincident service observes position before the pair tick in the pin.
 
-**PAC delivery contract** (ADR-0017,
+**PAC delivery contract** ([ADR-0017](../../adr/0017-mega-ld-composition.md#one-position-separate-delivery),
 [nominal schedule](../mcd/cd-drive.md#scheduling-contract) and the existing
 [input cadence](../../../crates/top-core/src/mcd/mod.rs#L1093-L1128),
 project choice). Keep the pin's service count for seek dwell. For stream

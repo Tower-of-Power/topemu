@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub use top_core::profile;
+pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};
 pub use top_probe::{listing::Cpu as SymbolCpu, symbols::Symbols};
 mod board_choice;
 mod debug;
@@ -19,8 +20,12 @@ mod mars;
 mod mars_debug;
 mod sh_listing;
 pub use mars_debug::{SH_MASTER, SH_SLAVE};
+pub use mdcd::{SUB_68K, SUB_68K_SPACE, WORD_RAM_SPACE};
+pub use settings::X32CD_PROFILE_KEY;
 mod md;
 mod mdcd;
+pub mod mld;
+pub use mld::MldSession;
 mod ngcd;
 mod ngcd_video;
 pub use mars::S32xView;
@@ -34,9 +39,13 @@ pub use top_core::ngcd::{
     CdSpeed, HARDCORE_PROTECTION_NOTICE, NgcdOptions, ProtectionMode, SPEED_QUALIFICATION_LABEL,
     is_speed_available, native_only_reason, qualified_speeds,
 };
-pub use top_core::{CD_BRAM_LEN, S32x, S32xFirmware};
+pub use top_core::{
+    CD_BRAM_LEN, PcbCapacity, PcbConfig, PcbSlot, S32x, S32xCdFirmware, S32xCdProfile, S32xFirmware,
+};
 mod x32_video;
-pub use x32_video::{S32xLayers, run_s32x_field};
+pub use x32_video::{S32X_VIDEO_VIEW_KEY, S32xLayers, run_s32x_field, run_s32xcd_field};
+mod x32cd;
+pub use x32cd::{X32CdAv, X32CdCapture, X32CdCheckpoint, X32CdField, X32CdRunError};
 mod memory;
 mod observe;
 mod persistence;
@@ -52,7 +61,9 @@ pub use top_core::sms::{ScContact, SgSessionIdentity, Sms, SmsBios, SmsBoard, Sm
 
 pub use effects::EffectJournal;
 pub use observe::{Admit, Observation, ObservationFact, ObservationView};
-pub use persistence::{GgPairBootError, SavePage, SaveStoreId, SaveWrite, WriteAck};
+pub use persistence::{
+    GgPairBootError, PcbBatteryWrite, SavePage, SaveStoreId, SaveWrite, WriteAck,
+};
 pub use rewind::{RewindCapture, RewindResult};
 pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
 mod run_ahead;
@@ -65,15 +76,16 @@ mod video;
 pub use board_choice::{
     AUTO_BOARD, BOARD_CHOICES, BoardChoice, board_choice, describe_board, select_board, short_board,
 };
+pub use settings::ProCdContent;
 pub use settings::{
     GUN_CROSSHAIR_KEY, GUN_SHOT_MARKER_KEY, INTERLACE_KEY, MD_EA_TAP, MD_MEGA_MOUSE, MD_PS2_HIGH,
     MD_PS2_LOW, MD_SATURN_KEYBOARD, MD_SEGA_MOUSE, MD_TEAM_PLAYER, MD_TEN_KEY, MD_XBAND_KEYBOARD,
     MdSettings, MegaSdContent, MegaSdFirmware, Mode1Content, PAD_KEYS, PbcLaunch, SMS_3D_DEFAULT,
     SMS_3D_KEY, SMS_ANAGLYPH_COLOUR_KEY, SMS_APERTURE_KEY, SMS_GLASSES_KEY, SMS_PADDLE, SMS_PHASER,
     SMS_PORT_KEYS, SMS_SPORTS_PAD, SMS_SWAP_EYES_KEY, SVP_CLOCK_KEY, SmsSettings, TMSS_KEY,
-    X32_FAST_CARTRIDGE_ROM_KEY, XbandSaveImages, fired_video_hack_titles, md_keyboard_device,
-    md_port_choice, sms_3d_option, sms_anaglyph_colour_option, sms_glasses_option,
-    sms_swap_eyes_option, svp_clock_option,
+    X32_FAST_CARTRIDGE_ROM_KEY, X32CdMode1Content, XbandSaveImages, fired_video_hack_titles,
+    md_keyboard_device, md_port_choice, sms_3d_option, sms_anaglyph_colour_option,
+    sms_glasses_option, sms_swap_eyes_option, svp_clock_option,
 };
 pub use system::{MdCdStaging, MdStaging, MountedMedia, SessionSystem};
 pub use top_core::cartridge::{Format, Header, Image, Territories, header_from_prefix};
@@ -139,6 +151,27 @@ where
     next_index: u64,
     field_info: Option<FieldInfo>,
     digests: Option<FrameDigests>,
+}
+
+impl<C: Composition> top_core::DiagnosticMachine for NativeSession<C>
+where
+    System<C>: SessionSystem + top_core::DiagnosticMachine,
+{
+    fn set_diagnostics(&mut self, enabled: bool) {
+        self.system.set_diagnostics(enabled);
+    }
+
+    fn suspend_diagnostics(&mut self, suspended: bool) {
+        self.system.suspend_diagnostics(suspended);
+    }
+
+    fn drain_diagnostics(&mut self, sink: &mut dyn FnMut(top_core::DiagnosticEvent)) -> u64 {
+        self.system.drain_diagnostics(sink)
+    }
+
+    fn diagnostic_drive(&self) -> Option<top_core::DriveStatus> {
+        self.system.diagnostic_drive()
+    }
 }
 
 impl<C: Composition> NativeSession<C>

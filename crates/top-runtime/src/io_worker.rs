@@ -2,7 +2,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -14,27 +14,42 @@ use std::{
 mod ngcd_card;
 use ngcd_card::{CardConflict, ProfileCard};
 
+enum SaveSource {
+    None,
+    Regular,
+    ProfileCard,
+    Pcb(usize),
+}
+
 pub(crate) struct SaveWorker {
     requests: Sender<Job>,
     pub(crate) replies: Receiver<Reply>,
     join: thread::JoinHandle<()>,
+    pub(crate) pcb: bool,
 }
 
 pub(crate) type Image = (u64, Vec<u8>);
-type Job = (Image, Vec<(PathBuf, Vec<u8>)>, bool);
+enum Job {
+    Full(Image, Vec<(PathBuf, Vec<u8>)>, bool),
+    Pcb(top_session::PcbBatteryWrite),
+}
 pub(crate) type Reply = (u64, io::Result<()>);
 
 impl SaveWorker {
     pub(crate) fn start(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
-        Self::start_impl(path, true, false, atomic_replace)
+        Self::start_impl(path, SaveSource::Regular, atomic_replace)
     }
 
     pub(crate) fn start_profile_card(path: PathBuf) -> io::Result<(Self, Option<Vec<u8>>)> {
-        Self::start_impl(path, true, true, atomic_replace)
+        Self::start_impl(path, SaveSource::ProfileCard, atomic_replace)
+    }
+
+    pub(crate) fn start_pcb(path: PathBuf, capacity: usize) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::Pcb(capacity), atomic_replace)
     }
 
     pub(crate) fn start_writing(path: PathBuf) -> io::Result<Self> {
-        Self::start_impl(path, false, false, atomic_replace).map(|(worker, _)| worker)
+        Self::start_impl(path, SaveSource::None, atomic_replace).map(|(worker, _)| worker)
     }
 
     #[cfg(test)]
@@ -42,64 +57,74 @@ impl SaveWorker {
         path: PathBuf,
         replace: impl FnMut(&Path, &[u8]) -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Option<Vec<u8>>)> {
-        Self::start_impl(path, true, false, replace)
+        Self::start_impl(path, SaveSource::Regular, replace)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_pcb_with(
+        path: PathBuf,
+        capacity: usize,
+        replace: impl FnMut(&Path, &[u8]) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<(Self, Option<Vec<u8>>)> {
+        Self::start_impl(path, SaveSource::Pcb(capacity), replace)
     }
 
     fn start_impl(
         path: PathBuf,
-        read_initial: bool,
-        profile_card: bool,
+        source: SaveSource,
         mut replace: impl FnMut(&Path, &[u8]) -> io::Result<()> + Send + 'static,
     ) -> io::Result<(Self, Option<Vec<u8>>)> {
         let (initial_tx, initial_rx) = mpsc::sync_channel(0);
         let (requests, jobs) = mpsc::channel::<Job>();
         let (results, replies) = mpsc::channel();
         let core = thread::current();
+        let pcb = matches!(source, SaveSource::Pcb(_));
         let join = thread::Builder::new()
             .name("top-save-io".into())
             .spawn(move || {
                 let mut card = None;
-                let initial = if profile_card {
-                    ProfileCard::open(&path).map(|(store, bytes)| {
+                // Keep the lock across atomic replacement of the battery file.
+                let mut _pcb_lock = None;
+                let mut pcb_image = None;
+                let initial = match source {
+                    SaveSource::None => Ok(None),
+                    SaveSource::Regular => read_optional(&path),
+                    SaveSource::ProfileCard => ProfileCard::open(&path).map(|(store, bytes)| {
                         card = Some(store);
                         bytes
-                    })
-                } else if read_initial {
-                    read_optional(&path)
-                } else {
-                    Ok(None)
+                    }),
+                    SaveSource::Pcb(capacity) => lock_pcb(&path).and_then(|lock| {
+                        _pcb_lock = Some(lock);
+                        let initial = read_pcb(&path, capacity)?;
+                        // Own a normalized image on the worker. Requests send
+                        // only guest-written pages, including on retry.
+                        let mut image = initial.clone().unwrap_or_default();
+                        image.resize(capacity, 0xff);
+                        pcb_image = Some(image);
+                        Ok(initial)
+                    }),
                 };
                 let initial = initial.map_err(|error| at_path(&path, error));
                 let ready = initial.is_ok();
                 if initial_tx.send(initial).is_err() || !ready {
                     return;
                 }
-                for ((id, bytes), extra, backup) in jobs {
-                    // No-disc launches may have a fresh data root. Create
-                    // the battery directory on the first write, including
-                    // headless launches which do not stage desktop folders.
-                    let result = path
-                        .parent()
-                        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
-                        .and_then(fs::create_dir_all)
-                        .and_then(|()| {
-                            extra
-                                .into_iter()
-                                .try_for_each(|(path, bytes)| {
-                                    replace(&path, &bytes).map_err(|e| at_path(&path, e))
-                                })
-                                .and_then(|()| {
-                                    if backup {
-                                        crate::bram_backup::preserve(&path, &bytes)?;
-                                    }
-                                    if let Some(card) = &mut card {
-                                        card.replace(&path, &bytes)
-                                    } else {
-                                        replace(&path, &bytes)
-                                    }
-                                })
-                        })
-                        .map_err(|e| at_path(&path, e));
+                for job in jobs {
+                    let (id, result) = match job {
+                        Job::Full((id, bytes), extra, backup) => (
+                            id,
+                            write_full(&path, &bytes, extra, backup, card.as_mut(), &mut replace),
+                        ),
+                        Job::Pcb(write) => {
+                            let image = pcb_image.as_mut().expect("PCB save worker");
+                            for page in write.pages {
+                                image[page.offset..page.offset + page.bytes.len()]
+                                    .copy_from_slice(&page.bytes);
+                            }
+                            (write.id, replace(&path, image))
+                        }
+                    };
+                    let result = result.map_err(|e| at_path(&path, e));
                     if results.send((id, result)).is_err() {
                         break;
                     }
@@ -113,6 +138,7 @@ impl SaveWorker {
                     requests,
                     replies,
                     join,
+                    pcb,
                 },
                 bytes,
             )),
@@ -133,14 +159,18 @@ impl SaveWorker {
         extra: Vec<(PathBuf, Vec<u8>)>,
     ) -> io::Result<()> {
         self.requests
-            .send((image, extra, false))
+            .send(Job::Full(image, extra, false))
             .map_err(worker_gone)
     }
 
     pub(crate) fn write_bram(&self, image: Image, backup: bool) -> io::Result<()> {
         self.requests
-            .send((image, Vec::new(), backup))
+            .send(Job::Full(image, Vec::new(), backup))
             .map_err(worker_gone)
+    }
+
+    pub(crate) fn write_pcb(&self, write: top_session::PcbBatteryWrite) -> io::Result<()> {
+        self.requests.send(Job::Pcb(write)).map_err(worker_gone)
     }
 
     pub(crate) fn close(self) -> io::Result<()> {
@@ -149,6 +179,61 @@ impl SaveWorker {
             .join()
             .map_err(|_| io::Error::other("save worker panicked"))
     }
+}
+
+fn write_full(
+    path: &Path,
+    bytes: &[u8],
+    extra: Vec<(PathBuf, Vec<u8>)>,
+    backup: bool,
+    card: Option<&mut ProfileCard>,
+    mut replace: impl FnMut(&Path, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    // No-disc launches may have a fresh data root.
+    fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    for (path, image) in extra {
+        replace(&path, &image).map_err(|error| at_path(&path, error))?;
+    }
+    if backup {
+        crate::bram_backup::preserve(path, bytes)?;
+    }
+    if let Some(card) = card {
+        card.replace(path, bytes)
+    } else {
+        replace(path, bytes)
+    }
+}
+
+pub(crate) fn lock_pcb(path: &Path) -> io::Result<File> {
+    fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("ram.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|error| {
+        if error.kind() == io::ErrorKind::WouldBlock {
+            io::Error::new(
+                error.kind(),
+                "This RAM cartridge battery is already mounted.",
+            )
+        } else {
+            error
+        }
+    })?;
+    Ok(lock)
+}
+
+fn read_pcb(path: &Path, capacity: usize) -> io::Result<Option<Vec<u8>>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::new();
+    file.take(capacity as u64).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {

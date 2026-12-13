@@ -67,11 +67,50 @@ runtime_rewind!(
     top_session::NgcdSession::integrity_mode
 );
 
+impl RuntimeRewind for top_session::mld::MldSession {
+    fn integrity_mode(&self) -> bool {
+        self.active_integrity_claim().is_some()
+    }
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        self.configure_rewind(bytes, fields)
+    }
+    fn disable_rewind(&mut self) {
+        self.disable_rewind();
+    }
+    fn rewind_available(&self) -> usize {
+        self.rewind_available()
+    }
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        self.rewind_storage()
+    }
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        Ok(self.take_rewind_capture())
+    }
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        self.accept_rewind(result)
+    }
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        self.rewind(fields)
+    }
+}
+
 /// Session services that the core thread needs in addition to the portable
 /// core contract. The cut and constant tick rate describe one clock domain
 /// during forward execution. A successful load can move to an earlier cut.
 /// This driver accepts software video and duplicate frames.
 pub trait RuntimeSession {
+    fn mld(&mut self) -> Option<&mut top_session::mld::MldSession> {
+        None
+    }
+
+    fn mld_status(&self) -> Option<crate::mld::Status> {
+        None
+    }
+
+    fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
+        None
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         None
     }
@@ -85,6 +124,9 @@ pub trait RuntimeSession {
     }
 
     fn native_capture(&mut self) -> Option<top_host_api::FrameRef<'_>> {
+        None
+    }
+    fn video_view_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
         None
     }
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
@@ -219,6 +261,16 @@ pub trait RuntimeSession {
         None
     }
 
+    fn pcb_battery_pending(&self) -> bool {
+        false
+    }
+
+    fn pcb_battery_write(&mut self) -> Option<top_session::PcbBatteryWrite> {
+        None
+    }
+
+    fn acknowledge_pcb_battery(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn acknowledge_save_ram(&mut self, _id: u64, _ack: WriteAck) {}
 
     fn detach_save_card(&mut self) {}
@@ -278,6 +330,10 @@ impl StateSink for StateBytes {
 }
 
 impl RuntimeSession for DebugSession {
+    fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
+        Some(self)
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.behaviour_epoch())
     }
@@ -365,6 +421,10 @@ impl RuntimeSession for DebugSession {
 impl<const PEER: bool> RuntimeSession
     for top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>
 {
+    fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
+        Some(self)
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.behaviour_epoch())
     }
@@ -539,7 +599,7 @@ impl RuntimeSession for top_session::SmsSession {
     }
 }
 
-fn save_image(write: &top_session::SaveWrite, persisted: &[u8]) -> (u64, Vec<u8>) {
+pub(crate) fn save_image(write: &top_session::SaveWrite, persisted: &[u8]) -> (u64, Vec<u8>) {
     let mut image = persisted.to_vec();
     for page in write.pages() {
         image[page.offset..page.offset + page.bytes.len()].copy_from_slice(&page.bytes);
@@ -548,6 +608,10 @@ fn save_image(write: &top_session::SaveWrite, persisted: &[u8]) -> (u64, Vec<u8>
 }
 
 impl RuntimeSession for top_session::NgcdSession {
+    fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
+        Some(self)
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.replay_identity().behaviour_epoch)
     }

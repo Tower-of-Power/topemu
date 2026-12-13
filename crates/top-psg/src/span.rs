@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{NOISE_FLIP_VISITS, Psg};
 
-// Powers of the linear white-noise transition. Zero reseeding is handled
-// before applying powers. Each column is the image of a single input bit.
+/// Powers of the same linear white-noise transitions as `Psg::shift_noise`
+/// (Sega 16-stage taps \[2]\[4], TI 15-stage taps \[2]\[3]\[13], numbered in
+/// the crate header). Zero reseeding precedes the linear transition.
+/// Each column is the image of a single input bit.
 type Map = [u16; 16];
 
 const fn apply(map: &Map, mut value: u16) -> u16 {
@@ -109,9 +111,12 @@ impl Psg {
         }
     }
 
-    // Enter just after a noise compare. Each cycle compares the three
-    // tones then noise. The first visit publishes the previous four
-    // compares; the second samples the newly published noise-source sign.
+    /// Fold stable groups just after a noise compare. Each group visits
+    /// the three tones and then noise. The first visit publishes the
+    /// previous four comparisons and the second samples the new source
+    /// sign (single-source \[4], see the crate header). Count its rising
+    /// edges, including any from a live period decrease at the first
+    /// compare, to preserve the same phase as the per-clock path.
     fn complete_cycles(&mut self, cycles: u64) {
         let rate = usize::from(self.st.regs.noise_ctrl & 3);
         let source = if rate == 3 { 2 } else { 1 };
@@ -173,6 +178,9 @@ impl Psg {
         self.st.noise_delay = [self.st.lfsr & 0x4000 != 0; 3];
     }
 
+    /// Advance the same rising-edge sequence as the per-clock path. After
+    /// reseeding if needed, periodic feedback recirculates over 15 or
+    /// 16 stages \[2]\[4]\[13]. White feedback uses the linear transition.
     fn advance_noise(&mut self, mut shifts: u64) {
         if shifts == 0 {
             return;

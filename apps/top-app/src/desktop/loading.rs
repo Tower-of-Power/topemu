@@ -9,18 +9,24 @@ use std::{
 };
 
 use top_content::Source;
-use top_runtime::input::InputProvider;
+use top_runtime::{config::Config, input::InputProvider};
 
 use super::Desktop;
-use crate::{launch, load_error::Problem};
+use crate::{launch, load_error::Problem, load_trace::Trace};
 
 type Result = std::result::Result<launch::Staged, launch::Refusal>;
+type WorkResult = std::result::Result<Prepared, launch::Refusal>;
+
+enum Prepared {
+    Game(Box<launch::Staged>),
+    Mode1Edit(launch::mode1::Edit),
+}
 
 pub(super) struct Load {
     source: Source,
     settings: Arc<top_runtime::config::Config>,
     trace: crate::load_trace::Trace,
-    receive: mpsc::Receiver<Result>,
+    receive: mpsc::Receiver<WorkResult>,
 }
 
 impl Load {
@@ -28,7 +34,7 @@ impl Load {
         source: Source,
         settings: Arc<top_runtime::config::Config>,
         trace: crate::load_trace::Trace,
-        prepare: impl FnOnce() -> Result + Send + 'static,
+        prepare: impl FnOnce() -> WorkResult + Send + 'static,
     ) -> io::Result<Self> {
         let (send, receive) = mpsc::channel();
         thread::Builder::new()
@@ -44,7 +50,7 @@ impl Load {
         })
     }
 
-    fn poll(&self) -> Option<Result> {
+    fn poll(&self) -> Option<WorkResult> {
         match self.receive.try_recv() {
             Ok(result) => Some(result),
             Err(mpsc::TryRecvError::Empty) => None,
@@ -173,11 +179,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     launch::stage_game_traced(&config, &folders, &owned, fallback, &trace)?;
                 if let Some(game) = xband_game {
                     staged.insert_xband(&config, &folders, &game)?;
-                    return Ok(staged);
+                    return Ok(Prepared::Game(Box::new(staged)));
                 }
                 let _companions = trace.step("companion_discovery");
                 staged.discover();
-                Ok(staged)
+                Ok(Prepared::Game(Box::new(staged)))
             },
         )?);
         Ok(())
@@ -187,11 +193,6 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         &mut self,
         disc: Option<(Source, launch::ngcd::Choice, top_content::DiscFamily)>,
     ) -> io::Result<()> {
-        self.begin_launch();
-        let trace = crate::load_trace::Trace::start();
-        self.load_trace = trace.clone();
-        let config = Arc::new(self.config.settings.clone());
-        let folders = self.folders.clone();
         let (source, imported, family) = disc.map_or_else(
             || {
                 (
@@ -202,13 +203,73 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             },
             |(source, imported, family)| (source, Some(imported), family),
         );
+        self.request_disc(source, move |config, folders, source, trace| {
+            launch::stage_selected_disc(config, folders, source, imported, family, trace)
+        })
+    }
+
+    pub(super) fn request_mld_player(&mut self, japan: bool) -> io::Result<()> {
+        self.request_disc(
+            Source::file(launch::mld::PLAYER),
+            move |config, folders, source, trace| {
+                let region = if japan {
+                    top_session::CdRegion::Japan
+                } else {
+                    top_session::CdRegion::Usa
+                };
+                launch::mld::stage(config, folders, source, Some(region), trace)
+            },
+        )
+    }
+
+    pub(super) fn request_mega_cd_retry(&mut self, source: Source) -> io::Result<()> {
+        self.save_disc_target(&source, top_ui::game_list::DiscTargetChoice::MegaCd)?;
+        self.request_disc(source, |config, folders, source, trace| {
+            launch::stage_disc(config, folders, source, trace, true)
+        })
+    }
+
+    fn request_disc(
+        &mut self,
+        source: Source,
+        prepare: impl FnOnce(&Config, &crate::folders::Folders, &Source, &Trace) -> Result
+        + Send
+        + 'static,
+    ) -> io::Result<()> {
+        self.request_preparation(source, move |config, folders, source, trace| {
+            prepare(config, folders, source, trace).map(|staged| Prepared::Game(Box::new(staged)))
+        })
+    }
+
+    pub(super) fn request_mode1_edit(
+        &mut self,
+        source: Source,
+        selection: Option<std::path::PathBuf>,
+    ) -> io::Result<()> {
+        self.request_preparation(source, move |config, folders, source, _| {
+            launch::mode1::prepare_edit(config, folders, source, selection.as_deref())
+                .map(Prepared::Mode1Edit)
+        })
+    }
+
+    fn request_preparation(
+        &mut self,
+        source: Source,
+        prepare: impl FnOnce(&Config, &crate::folders::Folders, &Source, &Trace) -> WorkResult
+        + Send
+        + 'static,
+    ) -> io::Result<()> {
+        self.begin_launch();
+        let trace = crate::load_trace::Trace::start();
+        self.load_trace = trace.clone();
+        let config = Arc::new(self.config.settings.clone());
+        let folders = self.folders.clone();
+        let owned = source.clone();
         self.loading = Some(Load::start(
-            source.clone(),
+            source,
             config.clone(),
             trace.clone(),
-            move || {
-                launch::stage_selected_disc(&config, &folders, &source, imported, family, &trace)
-            },
+            move || prepare(&config, &folders, &owned, &trace),
         )?);
         Ok(())
     }
@@ -231,7 +292,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             return false;
         };
         self.loading = None;
-        if let Err(error) = self.finish_open(result) {
+        let result = match result {
+            Ok(Prepared::Game(staged)) => self.finish_open(Ok(*staged)),
+            Ok(Prepared::Mode1Edit(edit)) => {
+                let result = self.apply_mode1_edit(&edit);
+                self.load_trace.finish(if result.is_ok() {
+                    "pairing_updated"
+                } else {
+                    "pairing_failed"
+                });
+                result
+            }
+            Err(error) => self.finish_open(Err(error)),
+        };
+        if let Err(error) = result {
             self.report(error);
         }
         true
@@ -288,6 +362,59 @@ mod desktop_tests {
     use top_gfx_sdl::SdlBackend;
     use top_platform_sdl::SdlInput;
     use top_runtime::config::ConfigFile;
+
+    #[test]
+    fn mode1_pairing_is_saved_and_unpaired_from_the_desktop_worker() {
+        let scratch = Scratch::new("mode1-edit");
+        let mut app = desktop(&scratch);
+        launch::no_disc_tests::x32cd_bios(&mut app.config.settings, &scratch.0);
+        let media = scratch.0.join("original");
+        std::fs::create_dir(&media).unwrap();
+        let rom = media.join("cart.32x");
+        let cartridge = launch::mars_fixture::cartridge();
+        std::fs::write(&rom, &cartridge).unwrap();
+        let (disc, _) = crate::disc_target::tests::cue(&media, "Companion", false);
+        let source = Source::file(&rom);
+        app.request_mode1_edit(source.clone(), Some(disc.clone()))
+            .unwrap();
+        finish(&mut app);
+        assert!(app.game.is_none(), "pairing saves the choice for Play");
+        let config_path = scratch.0.join("config.toml");
+        let moved = scratch.0.join("moved");
+        std::fs::rename(&media, &moved).unwrap();
+        let relocated_rom = moved.join("cart.32x");
+        app.request_open(&relocated_rom).unwrap();
+        finish(&mut app);
+        assert!(app.game.as_ref().unwrap().cd.as_ref().unwrap().x32cd);
+        let saved = ConfigFile::open(config_path.clone()).unwrap();
+        let mut pairs = crate::pairing::Mode1::entries(&saved.settings);
+        let (_, pair) = pairs.next().unwrap();
+        let relocated = Source::file(&relocated_rom);
+        assert!(pair.matches(&relocated));
+        assert!(!pair.matches(&source));
+        assert!(pairs.next().is_none());
+        std::fs::create_dir(&media).unwrap();
+        let mut replacement = cartridge;
+        replacement.extend([0xa5, 0x5a]);
+        std::fs::write(&rom, replacement).unwrap();
+        assert!(!app.stage(&source).unwrap().is_x32cd());
+        let running = app.game.as_ref().unwrap().id;
+        std::fs::remove_file(moved.join(disc.file_name().unwrap())).unwrap();
+        app.request_open(&relocated_rom).unwrap();
+        finish(&mut app);
+        assert_eq!(app.game.as_ref().unwrap().id, running);
+        assert!(app.dialog.is_some());
+        app.request_mode1_edit(relocated, None).unwrap();
+        finish(&mut app);
+        let saved = ConfigFile::open(config_path).unwrap();
+        assert_eq!(crate::pairing::Mode1::entries(&saved.settings).count(), 0);
+        app.request_open(&relocated_rom).unwrap();
+        finish(&mut app);
+        let standalone = app.game.as_ref().unwrap();
+        assert_ne!(standalone.id, running);
+        assert!(standalone.cd.is_none());
+        app.close().unwrap();
+    }
 
     #[test]
     fn queued_loads_switch_refuse_and_cancel_transactionally() {

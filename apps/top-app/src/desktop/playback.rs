@@ -188,7 +188,11 @@ impl Desktop {
         if let Some(game) = &mut self.game {
             game.playback.update(
                 |buttons| {
-                    buttons.pad_rewind = pad_rewind && (game.cd.is_none() || game.ngcd);
+                    buttons.pad_rewind = pad_rewind
+                        && (game
+                            .cd
+                            .as_ref()
+                            .is_none_or(|cd| cd.reading.kind.supports_rewind()));
                     if !accepts_holds {
                         buttons.shell = Holds::default();
                     }

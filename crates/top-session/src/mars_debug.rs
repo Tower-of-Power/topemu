@@ -11,7 +11,7 @@ use top_host_api::{
 
 pub const SH_MASTER: SourceId = SourceId(3);
 pub const SH_SLAVE: SourceId = SourceId(4);
-const CPUS: [DebugCpu; 2] = [
+pub(crate) const CPUS: [DebugCpu; 2] = [
     DebugCpu {
         source: SH_MASTER,
         name: "SH-2 master",
@@ -27,7 +27,7 @@ const CPUS: [DebugCpu; 2] = [
         ram_start: 0x0600_0000,
     },
 ];
-fn chip(source: SourceId) -> Result<u8, DebugError> {
+pub(crate) fn chip(source: SourceId) -> Result<u8, DebugError> {
     match source {
         SH_MASTER => Ok(3),
         SH_SLAVE => Ok(4),
@@ -35,41 +35,60 @@ fn chip(source: SourceId) -> Result<u8, DebugError> {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Breakpoints {
+    source: fn(u8) -> Option<SourceId>,
     rules: BTreeMap<RuleId, Rule>,
-    step: Option<(RuleId, SourceId)>,
+    step: Option<(RuleId, StepUnit)>,
     next: RuleId,
+    pub(crate) writers: Option<crate::mdcd::WordWriters>,
 }
 impl Observer for Breakpoints {
     const ENABLED: bool = true;
-    const RULE_EVENTS: bool = true;
+    const BUS_PROBES: bool = false;
     type Reason = Vec<RuleMatch<StopDetail>>;
     fn event(&mut self, _: u8, _: &top_core::Event) {}
-    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
-    fn probe(&mut self, p: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
-        if resumed {
-            return Flow::Continue;
+    fn apply(&mut self, storage: u16, effect: &top_core::Apply) {
+        if storage == top_core::Storage::CdWordRam as u16
+            && let Some(writers) = &mut self.writers
+        {
+            writers.apply(effect);
         }
+    }
+
+    fn probe(&mut self, p: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
         let matches = match *p {
-            ProbeEvent::Insn { master, pc, .. } => self
-                .rules
-                .iter()
-                .filter(|(_, r)| {
-                    r.source.0 == u32::from(master)
-                        && r.selector == RuleSelector::Instruction { pc }
-                })
-                .map(|(&id, _)| RuleMatch {
-                    rule_id: id,
-                    reason: StopDetail::Instruction { pc },
-                })
-                .collect::<Vec<_>>(),
-            ProbeEvent::InsnEnd { master, .. } => self
+            ProbeEvent::Insn { master, pc, .. } => {
+                let Some(source) = (self.source)(master) else {
+                    return Flow::Continue;
+                };
+                let pc = if matches!(master, 0 | 7) {
+                    pc & 0x00ff_ffff
+                } else {
+                    pc
+                };
+                if let Some(writers) = &mut self.writers {
+                    writers.pc(source, pc);
+                }
+                self.rules
+                    .iter()
+                    .filter(|(_, r)| {
+                        r.source == source && r.selector == RuleSelector::Instruction { pc }
+                    })
+                    .map(|(&id, _)| RuleMatch {
+                        rule_id: id,
+                        reason: StopDetail::Instruction { pc },
+                    })
+                    .collect::<Vec<_>>()
+            }
+            ProbeEvent::InsnEnd { master, .. } | ProbeEvent::HandlerEntry { master, .. } => self
                 .step
-                .filter(|(_, src)| src.0 == u32::from(master))
-                .map(|(id, master)| RuleMatch {
+                .filter(|(_, unit)| {
+                    matches!(unit, StepUnit::Instruction { master: src }
+                    if Some(*src) == (self.source)(master))
+                })
+                .map(|(id, unit)| RuleMatch {
                     rule_id: id,
-                    reason: StopDetail::Step(StepUnit::Instruction { master }),
+                    reason: StopDetail::Step(unit),
                 })
                 .into_iter()
                 .collect(),
@@ -83,64 +102,174 @@ impl Observer for Breakpoints {
     }
 }
 impl Rewind for Breakpoints {
-    type Mark = ();
-    fn mark(&mut self) {}
-    fn rewind(&mut self, (): &()) {}
+    type Mark = Option<crate::mdcd::WordWriterMark>;
+
+    fn mark(&mut self) -> Self::Mark {
+        self.writers.as_ref().map(crate::mdcd::WordWriters::mark)
+    }
+
+    fn rewind(&mut self, mark: &Self::Mark) {
+        if let Some((writers, mark)) = self.writers.as_mut().zip(mark.as_ref()) {
+            writers.rewind(mark);
+        }
+    }
 }
-pub(crate) struct MarsDebugger<const PEER: bool> {
+
+pub(crate) struct MarsDebugger<M: top_state::Stateful> {
     pub(crate) exec: Inspect<Breakpoints>,
-    pub(crate) ceiling: Option<Slot<S32xMachine<false, true, PEER>>>,
+    pub(crate) ceiling: Option<Slot<M>>,
 }
-impl<const PEER: bool> Default for MarsDebugger<PEER> {
+
+impl<const PEER: bool> Default for MarsDebugger<S32xMachine<false, true, PEER>> {
     fn default() -> Self {
-        let mut exec = Inspect::trace(Breakpoints::default(), TableKind::Fast);
+        Self::new(TableKind::Fast, |id| Some(SourceId(u32::from(id))))
+    }
+}
+
+impl<M: top_state::Stateful> MarsDebugger<M> {
+    pub(crate) fn new(table: TableKind, source: fn(u8) -> Option<SourceId>) -> Self {
+        let mut exec = Inspect::trace(
+            Breakpoints {
+                source,
+                rules: BTreeMap::new(),
+                step: None,
+                next: 0,
+                writers: None,
+            },
+            table,
+        );
         exec.stopping = true;
         Self {
             exec,
             ceiling: None,
         }
     }
-}
-impl<const PEER: bool> MarsDebugger<PEER> {
+
     pub(crate) fn reset_timeline(&mut self) {
         self.exec.obs.step = None;
+        self.exec.obs.writers = None;
         self.exec.invalidate_history();
     }
 
-    pub(crate) fn armed(&self) -> bool {
-        !self.exec.obs.rules.is_empty() || self.exec.obs.step.is_some()
+    pub(crate) fn detach(&mut self) {
+        self.reset_timeline();
+        self.exec.obs.rules.clear();
     }
+
+    pub(crate) fn armed(&self) -> bool {
+        !self.exec.obs.rules.is_empty() || self.step_pending()
+    }
+
+    pub(crate) fn step_pending(&self) -> bool {
+        self.exec.obs.step.is_some()
+    }
+
+    pub(crate) fn finish_field(&mut self, reason: &mut StopReason) {
+        if let Some((id, StepUnit::Field)) = self.exec.obs.step {
+            let _ = self.clear_rule(id);
+            reason.stops.push(crate::debug::field_stop(id, reason.cut));
+        }
+        reason.step_pending = self.step_pending();
+        reason.field_finalized = true;
+    }
+
+    pub(crate) fn rules(&self) -> Vec<(RuleId, Rule)> {
+        self.exec
+            .obs
+            .rules
+            .iter()
+            .map(|(&id, rule)| (id, rule.clone()))
+            .collect()
+    }
+
+    pub(crate) fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        if !matches!(rule.selector, RuleSelector::Instruction { .. }) {
+            return Err(DebugError::Unsupported);
+        }
+        let obs = &mut self.exec.obs;
+        obs.next += 1;
+        obs.rules.insert(obs.next, rule);
+        Ok(obs.next)
+    }
+
+    pub(crate) fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+        if !self.exec.obs.rules.contains_key(&id) {
+            return Err(DebugError::UnknownRule);
+        }
+        let next = self.set_rule(rule)?;
+        self.clear_rule(id)?;
+        Ok(next)
+    }
+
+    pub(crate) fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        let exec = &mut self.exec;
+        if exec.obs.step.is_some_and(|(step, _)| step == id) {
+            exec.obs.step = None;
+        } else if exec.obs.rules.remove(&id).is_none() {
+            return Err(DebugError::UnknownRule);
+        }
+        exec.invalidate_rule(id);
+        Ok(())
+    }
+
+    pub(crate) fn step(&mut self, unit: StepUnit) -> RuleId {
+        let exec = &mut self.exec;
+        if let Some((old, _)) = exec.obs.step.take() {
+            exec.invalidate_rule(old);
+        }
+        exec.obs.next += 1;
+        exec.obs.step = Some((exec.obs.next, unit));
+        exec.obs.next
+    }
+
     pub(crate) fn stop(
         &mut self,
         cut: Time,
         target: Time,
         hits: Vec<top_core::StopRequest<StopDetail>>,
     ) -> StopReason {
-        let mut reason = crate::system::stopped(cut, target);
         self.exec.resume.replace(&hits);
+        let mut reason = crate::system::stopped(cut, target);
+        self.project_stops(&mut reason, hits);
+        reason
+    }
+
+    pub(crate) fn project_stops(
+        &mut self,
+        reason: &mut StopReason,
+        hits: Vec<top_core::StopRequest<StopDetail>>,
+    ) {
         for hit in hits {
             let top_core::SourceId::Master(id) = hit.source else {
                 continue;
             };
+            let Some(source) = (self.exec.obs.source)(id) else {
+                continue;
+            };
             if self.exec.obs.step.is_some_and(|(id, _)| id == hit.rule_id) {
-                self.exec.obs.step = None;
-                self.exec.invalidate_rule(hit.rule_id);
+                let _ = self.clear_rule(hit.rule_id);
             }
+            let detail = match hit.site {
+                top_core::StopSite::HandlerEntry {
+                    pc, accepted_at, ..
+                } => StopDetail::HandlerEntry { pc, accepted_at },
+                _ => hit.reason,
+            };
             reason.stops.push(DebugStop {
-                source: SourceId(u32::from(id)),
+                source,
                 at: hit.at,
                 occurrence: hit.occurrence,
                 rule_id: hit.rule_id,
                 pending: hit.pending,
-                detail: hit.reason,
+                detail,
                 location: None,
-                activity: None,
+                activity: hit.activity.map(crate::debug::cpu_activity),
             });
         }
-        reason.step_pending = self.exec.obs.step.is_some();
-        reason
+        reason.step_pending = self.step_pending();
     }
 }
+
 impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true, PEER>> {
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
@@ -149,45 +278,24 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         self.staging.debugger.armed()
     }
     fn rules(&self) -> Vec<(RuleId, Rule)> {
-        self.staging
-            .debugger
-            .exec
-            .obs
-            .rules
-            .iter()
-            .map(|(&id, r)| (id, r.clone()))
-            .collect()
+        self.staging.debugger.rules()
     }
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         if self.integrity_mode() {
             return Err(DebugError::Refused);
         }
         chip(rule.source)?;
-        if !matches!(rule.selector, RuleSelector::Instruction { .. }) {
-            return Err(DebugError::Unsupported);
-        }
-        let obs = &mut self.staging.debugger.exec.obs;
-        obs.next += 1;
-        obs.rules.insert(obs.next, rule);
-        Ok(obs.next)
+        self.staging.debugger.set_rule(rule)
     }
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
-        if !self.staging.debugger.exec.obs.rules.contains_key(&id) {
-            return Err(DebugError::UnknownRule);
+        if self.integrity_mode() {
+            return Err(DebugError::Refused);
         }
-        let next = self.set_rule(rule)?;
-        self.clear_rule(id)?;
-        Ok(next)
+        chip(rule.source)?;
+        self.staging.debugger.replace_rule(id, rule)
     }
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
-        let exec = &mut self.staging.debugger.exec;
-        if exec.obs.step.is_some_and(|(n, _)| n == id) {
-            exec.obs.step = None;
-        } else if exec.obs.rules.remove(&id).is_none() {
-            return Err(DebugError::UnknownRule);
-        }
-        exec.invalidate_rule(id);
-        Ok(())
+        self.staging.debugger.clear_rule(id)
     }
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         if self.integrity_mode() {
@@ -197,13 +305,7 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
             return Err(DebugError::Unsupported);
         };
         chip(master)?;
-        let exec = &mut self.staging.debugger.exec;
-        if let Some((old, _)) = exec.obs.step.take() {
-            exec.invalidate_rule(old);
-        }
-        exec.obs.next += 1;
-        exec.obs.step = Some((exec.obs.next, master));
-        Ok(exec.obs.next)
+        Ok(self.staging.debugger.step(unit))
     }
     fn pause(&mut self) -> Result<Time, DebugError> {
         Ok(self.cut())
@@ -212,33 +314,10 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         let chip = usize::from(chip(source)? - 3);
         let view = self.system.inspect_32x();
         let regs = view.sh[chip].regs;
-        let names = [
-            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13",
-            "R14", "R15",
-        ];
-        Ok(names
-            .into_iter()
-            .zip(regs.r)
-            .chain([
-                ("PC", regs.pc),
-                ("SR", regs.sr),
-                ("PR", regs.pr),
-                ("GBR", regs.gbr),
-                ("VBR", regs.vbr),
-                ("MACH", regs.mach),
-                ("MACL", regs.macl),
-            ])
-            .map(|(name, v)| Register {
-                name,
-                value: u64::from(v),
-                bits: 32,
-            })
-            .chain(view.sh_private_clocks.map(|clocks| Register {
-                name: "Local tick",
-                value: clocks[chip],
-                bits: 64,
-            }))
-            .collect())
+        Ok(sh_registers(
+            regs,
+            view.sh_private_clocks.map(|clocks| clocks[chip]),
+        ))
     }
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         let master = chip(SourceId(space.0))?;
@@ -276,22 +355,9 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         let master = chip(source)?;
-        Ok((0..rows)
-            .map_while(|i| {
-                let address = pc.checked_add(u32::try_from(i).ok()?.checked_mul(2)?)?;
-                let bytes = [
-                    self.system.debug_sh_byte(master, address)?,
-                    self.system.debug_sh_byte(master, address.checked_add(1)?)?,
-                ];
-                Some(ListingLine {
-                    pc: address,
-                    bytes: bytes.to_vec(),
-                    text: crate::sh_listing::instruction(address, u16::from_be_bytes(bytes)),
-                    label: None,
-                    target: None,
-                })
-            })
-            .collect())
+        Ok(sh_listing(pc, rows, |address| {
+            self.system.debug_sh_byte(master, address)
+        }))
     }
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
         Err(DebugError::Unsupported)
@@ -299,4 +365,54 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+}
+
+pub(crate) fn sh_registers(regs: top_core::Sh2Registers, clock: Option<u64>) -> Vec<Register> {
+    let names = [
+        "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13",
+        "R14", "R15",
+    ];
+    names
+        .into_iter()
+        .zip(regs.r)
+        .chain([
+            ("PC", regs.pc),
+            ("SR", regs.sr),
+            ("PR", regs.pr),
+            ("GBR", regs.gbr),
+            ("VBR", regs.vbr),
+            ("MACH", regs.mach),
+            ("MACL", regs.macl),
+        ])
+        .map(|(name, v)| Register {
+            name,
+            value: u64::from(v),
+            bits: 32,
+        })
+        .chain(clock.map(|value| Register {
+            name: "Local tick",
+            value,
+            bits: 64,
+        }))
+        .collect()
+}
+
+pub(crate) fn sh_listing(
+    pc: u32,
+    rows: usize,
+    peek: impl Fn(u32) -> Option<u8>,
+) -> Vec<ListingLine> {
+    (0..rows)
+        .map_while(|i| {
+            let address = pc.checked_add(u32::try_from(i).ok()?.checked_mul(2)?)?;
+            let bytes = [peek(address)?, peek(address.checked_add(1)?)?];
+            Some(ListingLine {
+                pc: address,
+                bytes: bytes.to_vec(),
+                text: crate::sh_listing::instruction(address, u16::from_be_bytes(bytes)),
+                label: None,
+                target: None,
+            })
+        })
+        .collect()
 }

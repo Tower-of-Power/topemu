@@ -188,7 +188,7 @@ are applied in index order. Disabling further changes leaves the
 per-output settings intact (R:296–321,2210–2255). No corresponding
 MD or PCM gain is established here.
 
-**Routed level contract** (ADR-0017,
+**Routed level contract** ([ADR-0017](../../adr/0017-mega-ld-composition.md#audio-before-saturation),
 project choice). For each stem and output channel form one exact rational
 product and truncate **once toward zero**. A muted or disabled stem gives zero.
 

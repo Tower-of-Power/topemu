@@ -113,6 +113,7 @@ pub struct NgcdConfig {
 }
 
 pub struct NgcdMachine {
+    diagnostics: crate::diagnostics::Ring,
     config: NgcdConfig,
     main: M68000,
     sound: Z80,
@@ -891,6 +892,7 @@ impl System<Ngcd> {
         fingerprint.copy_from_slice(&digest.finalize()[..16]);
         let mut machine = Synced::new(
             NgcdMachine {
+                diagnostics: crate::diagnostics::Ring::default(),
                 config: NgcdConfig {
                     profile,
                     discs,

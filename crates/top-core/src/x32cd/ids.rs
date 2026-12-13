@@ -82,7 +82,16 @@ impl CombinedMaster {
     }
 }
 
+pub(super) const fn session_source(id: u8) -> Option<u8> {
+    if (id as usize) < SESSION_IDS.len() {
+        Some(CombinedMaster(id).session_source())
+    } else {
+        None
+    }
+}
+
 /// The origin of an SH transfer survives both the DREQ read and the destination store.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct DmaOrigin {
     pub(crate) master: CombinedMaster,
@@ -90,6 +99,7 @@ pub(crate) struct DmaOrigin {
     pub(crate) beat: u8,
 }
 
+#[cfg(test)]
 impl DmaOrigin {
     pub(crate) const fn sh(chip: usize, channel: u8, beat: u8) -> Self {
         let slot = [MasterSlot::MasterDmac, MasterSlot::SlaveDmac][chip] as u8;
@@ -99,6 +109,14 @@ impl DmaOrigin {
             beat,
         }
     }
+}
+
+pub(crate) const fn is_sh_dma(master: u8) -> bool {
+    master
+        == LocalMaster::Mx(MasterSlot::MasterDmac as u8)
+            .combined()
+            .id()
+        || master == LocalMaster::Mx(MasterSlot::SlaveDmac as u8).combined().id()
 }
 
 pub(crate) fn cd_reservation(mut grant: Reservation) -> Reservation {

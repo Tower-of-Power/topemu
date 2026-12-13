@@ -4,13 +4,17 @@ use super::*;
 use core::cell::Cell;
 
 #[derive(Default)]
-struct Memory {
+struct TestMemory<const PRO: bool> {
     captures: Cell<u32>,
     words: alloc::vec::Vec<(u32, u64)>,
     backing: u32,
+    rv: bool,
 }
-impl PlayPort for Memory {
+type Memory = TestMemory<false>;
+
+impl<const PRO: bool> PlayPort for TestMemory<PRO> {
     const OBSERVED: bool = false;
+    const PRO_CART: bool = PRO;
     fn instruction(&mut self, _: u32, _: u64) {
         unreachable!()
     }
@@ -28,13 +32,17 @@ impl PlayPort for Memory {
     }
     fn release_pwm(&mut self) {}
     fn admit(&mut self, _: Operand, _: u64, _: bool, _: bool, _: bool) -> Admission {
-        Admission::Word(6)
+        if PRO && self.rv {
+            Admission::InvalidCartridge
+        } else {
+            Admission::Word(6)
+        }
     }
     fn effect(&mut self, op: Operand, at: u64, _: bool) -> u32 {
         self.words.push((op.address, at));
         self.backing
     }
-    fn sdram(&mut self, op: Operand) -> u32 {
+    fn sdram(&mut self, op: Operand, _: u64, _: bool) -> u32 {
         if op.kind.is_write() {
             self.backing = op.data;
         }
@@ -103,6 +111,52 @@ fn cart_fill_reads_eight_ascending_words_then_charges_one_tail() {
     }
     cpu.play_turn(&mut p, &mut bus, 61 * TICK, 62 * TICK, true);
     assert_eq!(cpu.s.retired, 1);
+}
+
+#[test]
+fn pro_rv_invalid_word_and_bytes_survive_a_cut_during_the_two_clocks() {
+    use top_state::{Pod, Put, Stateful};
+
+    #[derive(Default)]
+    struct Bytes(alloc::vec::Vec<u8>);
+    impl Put for Bytes {
+        fn put(&mut self, data: &[u8]) {
+            self.0.extend_from_slice(data);
+        }
+    }
+
+    for (addr, size, expected) in [
+        (0x2200_0000, Size::Word, 0xffff),
+        (0x2200_0000, Size::Byte, 0xff),
+        (0x2200_0001, Size::Byte, 0xff),
+    ] {
+        let (mut cpu, mut p) = machine(0);
+        cpu.s.word = if size == Size::Byte { 0x6010 } else { 0x6011 };
+        p.begin(read(addr, size), Phase::Execute);
+        let mut bus = TestMemory::<true> {
+            rv: true,
+            ..TestMemory::default()
+        };
+        assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, TICK, true), TICK);
+        assert_eq!((cpu.s.now, p.owed, cpu.s.operand), (2 * TICK, 2, 0));
+        assert!(p.matches_cpu(&cpu.s, TICK));
+        assert!(bus.words.is_empty());
+
+        let mut scalars = cpu.s;
+        cpu.save_scalars(&mut scalars);
+        let mut bytes = Bytes::default();
+        p.put(&mut bytes);
+        let (mut restored, mut continuation) = machine(0);
+        restored.load_scalars(&scalars);
+        continuation.get(&mut bytes.0.as_slice()).unwrap();
+        bus.rv = false;
+        restored.play_turn(&mut continuation, &mut bus, TICK, 2 * TICK + 1, true);
+        assert_eq!(restored.s.values[0], expected);
+        assert!(
+            bus.words.is_empty(),
+            "invalid read must skip the normal effect"
+        );
+    }
 }
 
 #[test]

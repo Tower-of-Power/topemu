@@ -72,6 +72,9 @@ impl Mode {
     pub const fn stamp_priority(self) -> u8 {
         self.priority
     }
+    pub const fn sub_bank_select(self) -> bool {
+        self.main_bank
+    }
     pub fn main_blocked(self) -> bool {
         !self.split && self.sub_owner
     }
@@ -80,16 +83,41 @@ impl Mode {
     pub fn can_start_stamp(self, strict: bool) -> bool {
         !self.split && (self.sub_owner || !strict)
     }
-    pub fn sub_wait(self, addr: u32) -> bool {
-        !self.split && !self.sub_owner && matches!(addr & 0xfffff, 0x80000..=0xbffff)
+    #[allow(clippy::inline_always)] // Keep the board-specialized mask in the grant path.
+    #[inline(always)]
+    pub fn sub_wait<const PAC: bool>(self, addr: u32) -> bool {
+        !self.split
+            && !self.sub_owner
+            && matches!(crate::mld::sub_address::<PAC>(addr), 0x80000..=0xbffff)
     }
     pub fn access(self, port: Port, req: &CycleReq, ram: &mut MemBlock) -> Result<u16, Unknown> {
-        let address = req.addr as usize;
+        let (physical, dot) = self.mapping(port, req.addr)?;
+        if dot {
+            return self.dot(req, ram, physical);
+        }
+        let old = u16::from_be_bytes([ram.bytes()[physical], ram.bytes()[physical + 1]]);
+        if req.kind.is_write() {
+            assert!(ram.set16(physical, merge(old, req)));
+        }
+        Ok(old)
+    }
+    pub(super) fn peek(self, port: Port, address: u32, ram: &MemBlock) -> Option<u8> {
+        let (physical, dot) = self.mapping(port, address).ok()?;
+        let lane = (address & 1) as usize;
+        Some(if dot {
+            (ram.bytes()[physical] >> (4 * (1 - lane))) & 15
+        } else {
+            ram.bytes()[physical + lane]
+        })
+    }
+
+    fn mapping(self, port: Port, address: u32) -> Result<(usize, bool), Unknown> {
+        let address = address as usize;
         let offset = address & 0x3fffe;
         let physical = if self.split {
             let bank = usize::from(self.main_bank != (port == Port::Sub));
             if port == Port::Sub && address & 0x40000 == 0 {
-                return self.dot(req, ram, interleave(bank, offset / 2));
+                return Ok((interleave(bank, offset / 2), true));
             }
             let packed = if port == Port::Main && offset >= 0x20000 {
                 cell(offset - 0x20000)
@@ -106,12 +134,42 @@ impl Mode {
             }
             offset
         };
-        let old = u16::from_be_bytes([ram.bytes()[physical], ram.bytes()[physical + 1]]);
-        if req.kind.is_write() {
-            assert!(ram.set16(physical, merge(old, req)));
-        }
-        Ok(old)
+        Ok((physical, false))
     }
+
+    /// The physical bytes actually written, even when the new value equals the old byte.
+    pub(super) fn written_bytes(
+        self,
+        port: Port,
+        req: &CycleReq,
+        old: u16,
+    ) -> [Option<(usize, u8)>; 2] {
+        let Ok((offset, dot)) = self.mapping(port, req.addr) else {
+            return [None; 2]; // An unavailable Main view does not apply the write.
+        };
+        let merged = merge(old, req);
+        let [hi, lo] = merged.to_be_bytes();
+        let (upper, lower) = req.strobes();
+        if dot {
+            let [old_hi, old_lo] = old.to_be_bytes();
+            let hi_write = upper && self.dot_writes(hi, old_hi);
+            let lo_write = lower && self.dot_writes(lo, old_lo);
+            let packed = (if hi_write { hi & 15 } else { old_hi }) << 4
+                | if lo_write { lo & 15 } else { old_lo };
+            [(hi_write || lo_write).then_some((offset, packed)), None]
+        } else {
+            [
+                upper.then_some((offset, hi)),
+                lower.then_some((offset + 1, lo)),
+            ]
+        }
+    }
+
+    fn dot_writes(self, src: u8, dst: u8) -> bool {
+        let nibble = src & 15;
+        !(self.priority == 1 && dst != 0 || self.priority == 2 && nibble == 0)
+    }
+
     pub fn dma_address(self, address: usize) -> Option<usize> {
         if self.split {
             Some(interleave(usize::from(!self.main_bank), address & 0x1fffe))
@@ -129,10 +187,10 @@ impl Mode {
             let [hi, lo] = merge(old, req).to_be_bytes();
             let dot = |src: u8, dst: u8| {
                 let nibble = src & 15;
-                if self.priority == 1 && dst != 0 || self.priority == 2 && nibble == 0 {
-                    dst
-                } else {
+                if self.dot_writes(src, dst) {
                     nibble
+                } else {
+                    dst
                 }
             };
             assert!(ram.set(physical, dot(hi, packed >> 4) << 4 | dot(lo, packed & 15)));

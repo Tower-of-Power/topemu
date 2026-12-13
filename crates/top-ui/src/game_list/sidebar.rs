@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod content;
+pub(super) use content::disc_target_actions;
 mod viewer;
 
 use egui::{

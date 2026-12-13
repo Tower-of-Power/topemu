@@ -59,6 +59,41 @@ pub struct S32xDebugView {
     pub md_transaction: top_bus::Transaction,
     pub sh_transaction: top_bus::Transaction,
 }
+impl super::XIsland {
+    pub(crate) fn debug_sh_registers(&self) -> [top_sh7604::Scalars; 2] {
+        self.pair.inspect()
+    }
+
+    pub(crate) fn debug_sh_storage(
+        &self,
+        md: &crate::MdMachine,
+        at: u64,
+        master: u8,
+        address: u32,
+    ) -> Option<u8> {
+        let chip = usize::from(master.checked_sub(3)?);
+        if chip >= 2 {
+            return None;
+        }
+        if let Some(byte) = self.pair.cached_byte(chip, address) {
+            return Some(byte);
+        }
+        if let Some(offset) = super::pair::cart_offset(address, self.pair.cartridge_slot) {
+            let req = top_bus::CycleReq {
+                master,
+                addr: address,
+                size: top_bus::Size::Byte,
+                kind: top_bus::CycleKind::Read,
+                ..Default::default()
+            };
+            return md
+                .peek_sh_cart(&req, offset, at)
+                .ok()
+                .map(|data| data.to_le_bytes()[0]);
+        }
+        self.pair.storage_byte(chip, address)
+    }
+}
 impl<const LINK: bool, const GRID: bool, const PEER: bool>
     System<super::S32xProfile<LINK, GRID, PEER>>
 {
@@ -105,30 +140,8 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
     /// Side-effect-free backing storage for an SH instruction or data listing.
     #[must_use]
     pub fn debug_sh_byte(&self, master: u8, address: u32) -> Option<u8> {
-        let chip = usize::from(master.checked_sub(3)?);
-        if chip >= 2 {
-            return None;
-        }
-        let sys = &self.machine.sys;
-        if let Some(byte) = sys.x.pair.cached_byte(chip, address) {
-            return Some(byte);
-        }
-        if let Some(offset) = super::pair::cart_offset(address, sys.x.pair.cartridge_slot) {
-            let req = top_bus::CycleReq {
-                master,
-                addr: address,
-                size: top_bus::Size::Byte,
-                kind: top_bus::CycleKind::Read,
-                ..Default::default()
-            };
-            return sys
-                .m
-                .board
-                .read_sh_cart(&req, offset, self.cut().edge)
-                .ok()
-                .map(|data| data.to_le_bytes()[0]);
-        }
-        sys.x.pair.storage_byte(chip, address)
+        let m = &self.machine.sys;
+        m.x.debug_sh_storage(&m.m.board, self.cut().edge, master, address)
     }
     pub fn run_stoppable<O, R>(
         &mut self,
@@ -265,7 +278,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             .future
             .iter()
             .chain(&announced)
-            .map(|hit| hit.cut)
+            .map(|hit| hit.cut.edge)
             .fold(target.edge, u64::min);
         let mut discovery = self.probe_pass(exec, from, ceiling, Pass::Armed, self.receipts.irq_at);
         if let Some(error) = discovery.audit_error {
@@ -324,7 +337,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         // reach it. This also handles a rule armed after its commit.
         discovery.hits.retain(|hit| match hit.site {
             StopSite::Probe(ProbeEvent::InsnEnd { .. }) | StopSite::HandlerEntry { .. } => {
-                hit.cut <= cut.edge
+                hit.cut.edge <= cut.edge
             }
             _ => true,
         });
@@ -344,7 +357,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             .retain(&discovery.boundaries, discovery.irq_at, cut);
         let activity = if cut.edge > from
             && ties.iter().any(|hit| {
-                hit.cut == cut.edge
+                hit.cut.edge == cut.edge
                     && hit.at.edge.checked_add(1) == Some(cut.edge)
                     && matches!(hit.source, SourceId::Master(_))
                     && !matches!(hit.site, StopSite::Observed { .. })
@@ -497,7 +510,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         let mut cut = run
             .requests
             .iter()
-            .map(|hit| hit.cut)
+            .map(|hit| hit.cut.edge)
             .filter(|&cut| cut <= original)
             .min()
             .unwrap_or(original);
@@ -520,7 +533,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                                 },
                                 at,
                                 occurrence,
-                                cut: at.edge + 1,
+                                cut: Time::md(at.edge + 1),
                                 reason,
                                 pending: false,
                             });
@@ -544,12 +557,29 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
     }
 }
 
-#[derive(Default)]
-struct Edge {
+pub(crate) struct DebuggerEdge<const N: usize> {
     md: [crate::MasterActivity; 2],
-    masters: [crate::MasterActivity; 7],
+    masters: [crate::MasterActivity; N],
 }
-impl crate::Exec for Edge {
+impl<const N: usize> Default for DebuggerEdge<N> {
+    fn default() -> Self {
+        Self {
+            md: Default::default(),
+            masters: core::array::from_fn(|_| crate::MasterActivity::default()),
+        }
+    }
+}
+impl<const N: usize> DebuggerEdge<N> {
+    pub(crate) fn into_activities(mut self) -> [crate::MasterActivity; N] {
+        for (activity, md) in self.masters.iter_mut().zip(self.md) {
+            activity.address_registers = md.address_registers;
+            activity.exception_vector = md.exception_vector;
+            activity.interrupt_accepted |= md.interrupt_accepted;
+        }
+        self.masters
+    }
+}
+impl<const N: usize> crate::Exec for DebuggerEdge<N> {
     fn calendar_policy_id(&self) -> Option<core::any::TypeId> {
         Some(core::any::TypeId::of::<Self>())
     }
@@ -573,8 +603,15 @@ impl crate::Exec for Edge {
     fn md_activity(&mut self) -> Option<&mut [crate::MasterActivity; 2]> {
         Some(&mut self.md)
     }
+    fn sub_activity(&mut self) -> Option<&mut crate::MasterActivity> {
+        self.masters.get_mut(usize::from(
+            crate::x32cd::ids::LocalMaster::Mc(crate::mcd::SUB_MASTER)
+                .combined()
+                .id(),
+        ))
+    }
 }
-impl Observer for Edge {
+impl<const N: usize> Observer for DebuggerEdge<N> {
     const ENABLED: bool = true;
     type Reason = ();
     fn event(&mut self, _: u8, _: &top_bus::Event) {}
@@ -650,7 +687,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
                 );
             }
         }
-        let mut activity = Edge::default();
+        let mut activity = DebuggerEdge::<7>::default();
         self.machine.begin_provisional();
         Profile::<LINK, GRID, PEER>::run(
             &mut self.machine.sys,
@@ -661,13 +698,8 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             ),
             edge,
         );
-        for (i, md) in activity.md.into_iter().enumerate() {
-            activity.masters[i].address_registers = md.address_registers;
-            activity.masters[i].exception_vector = md.exception_vector;
-            activity.masters[i].interrupt_accepted |= md.interrupt_accepted;
-        }
         top_state::load(&mut self.machine, saved)?;
         self.machine.sys.x.video.capture = mars;
-        Ok(activity.masters)
+        Ok(activity.into_activities())
     }
 }

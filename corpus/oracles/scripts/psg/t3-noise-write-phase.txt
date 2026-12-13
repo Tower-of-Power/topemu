@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#write-pipeline-phase-reference-profile
+# spec: crates/top-psg/src/lib.rs
 # test: T3 / T6 noise-control write clear and pre-clear sample at every input-clock phase (3de-spec F1)
 # Part 1: the t3-noise-rate3-phase prefix, then the rate-3 -> rate-0 write slipped 0..15 input clocks.
 id t3-noise-write-phase

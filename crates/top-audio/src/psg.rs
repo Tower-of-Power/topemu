@@ -1,5 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PSG projection onto the canonical PCM grid.
+//!
+//! # PSG mixing
+//!
+//! The MD filter applies the canonical audio low-pass and fractional
+//! sample timing to the combined PSG stem, including noise and test output
+//! (ADR-0005 §4, reference \[2] in the crate header). The chip exposes raw
+//! gate transitions separately. A steady 50% carrier above output Nyquist
+//! contributes its mean level. That rate-conversion requirement follows
+//! from the tone model \[1] and allows period-one attenuation writes to
+//! supply a baseband signal.
 
 use top_state::pod_struct;
 
@@ -177,6 +187,11 @@ impl PsgFilter {
 
 /// Unscaled and unmuted contributions across a scheduler cut. The
 /// aggregate remains available for exact playback of older File images.
+/// MACH v3 carries unscaled partial FM pin sums and 64 native per-section
+/// PSG levels. Prior Files retain aggregate history. Newly isolated stems
+/// acquire their full history over 64 native samples. Host mix settings
+/// persist across loads and are outside the File (board mix profiles \[2],
+/// numbered in the crate header).
 #[derive(Clone, Copy)]
 pub struct StemHistory {
     fm: [[i32; 2]; 7],
@@ -197,6 +212,8 @@ impl StemHistory {
         }
     }
 
+    /// Drop muted FM pin sums while preserving the original averaging count.
+    /// In DAC mode the caller attributes channel 6 to the DAC control \[2].
     pub fn finish_fm(&mut self, enabled: u8, total: [i32; 2]) -> [i32; 2] {
         let sums = core::mem::take(&mut self.fm);
         if enabled == 0x7f {
@@ -223,6 +240,7 @@ impl StemHistory {
         self.psg[Self::ring_index(at)] = levels;
     }
 
+    /// Drop muted native sections before filtering (board mix profiles \[2]).
     #[must_use]
     pub fn psg_level(&self, at: u64, enabled: u8, total: &PsgFilter) -> i32 {
         if enabled == 15 {

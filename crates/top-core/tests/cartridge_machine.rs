@@ -2285,7 +2285,7 @@ fn psg_projection_rejects_ultrasonic_carriers_and_preserves_audible_tones() {
                     samples.iter().filter(|s| low_plateau.contains(s)).count() > samples.len() / 3
                 );
             } else {
-                // md/psg.md, Tone channels: the filtered carrier leaves
+                // crates/top-psg/src/lib.rs, tone period: the filtered carrier leaves
                 // half the selected amplitude. Allow one milli-level of error.
                 for sample in samples {
                     assert!(

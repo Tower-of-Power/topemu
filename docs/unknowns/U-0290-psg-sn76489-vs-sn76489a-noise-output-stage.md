@@ -53,7 +53,7 @@ part.
 
 ## Current implementation choice
 
-The spec ([psg.md, Discrete SN76489 and SN76489A](../specs/md/psg.md#discrete-sn76489-and-sn76489a))
+The spec ([Discrete SN76489 and SN76489A](../../crates/top-psg/src/lib.rs))
 uses one discrete profile for both parts: ÷16, period 0 counted as 1024,
 15 stages, white taps on the two lowest stages, and the SN76489A output stage. The SN76489
 differs only by negated output. No hack id.

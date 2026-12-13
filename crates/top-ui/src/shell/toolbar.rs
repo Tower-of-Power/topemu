@@ -59,12 +59,10 @@ fn game_settings_hint(model: ShellModel<'_>, command: ShellCommand) -> Option<&'
         command,
         ShellCommand::OpenGameSettings | ShellCommand::OpenLibraryGameSettings(_)
     )
-    .then(|| match model.status.no_disc {
-        false => GAME_SETTINGS_NEEDS_GAME,
-        true if model.status.cd.is_some_and(|disc| disc.ngcd) => {
-            "A CD player without a disc has no game settings."
-        }
-        true => "A Mega CD without a disc has no game settings.",
+    .then_some(if model.status.no_disc {
+        "A player without a disc has no game settings."
+    } else {
+        GAME_SETTINGS_NEEDS_GAME
     })
 }
 

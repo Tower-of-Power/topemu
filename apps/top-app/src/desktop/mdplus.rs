@@ -38,7 +38,8 @@ impl Mounted {
         }
         Self {
             reading: top_ui::shell::DiscReading {
-                ngcd: false,
+                kind: top_ui::shell::DiscKind::MegaCd,
+                video_fault: false,
                 tray: None,
                 titles: Vec::new(),
                 short: format!(
@@ -83,7 +84,8 @@ impl Mounted {
     pub fn off(sentence: &str) -> Self {
         Self {
             reading: top_ui::shell::DiscReading {
-                ngcd: false,
+                kind: top_ui::shell::DiscKind::MegaCd,
+                video_fault: false,
                 tray: None,
                 titles: Vec::new(),
                 short: "MD+ off".into(),
@@ -135,7 +137,7 @@ pub(super) fn option<'a>(
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn start_mdplus_pairing(&mut self, staged: Staged) -> io::Result<()> {
         self.mdplus_failure = None;
-        if staged.mega_cd().is_some() || staged.ngcd_titles().is_some() {
+        if staged.sega_cd().is_some() || staged.ngcd_titles().is_some() || staged.mld().is_some() {
             return self.switch(staged, None, None);
         }
         if staged.family != top_content::Family::MegaDrive

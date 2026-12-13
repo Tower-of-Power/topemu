@@ -13,7 +13,7 @@ A data byte written without a preceding latch write affects the initially select
 
 ## What the references say
 
-Sega specifies GG power-on silence. [GG PSG manual](https://www.smspower.org/Development/GGOfficialDocs) (official). GPGX's latch-3 report concerns 315-5313A on MD. MAME assigns register 3 and muted levels to its Sega variant. The die-derived MD model clears then seeds its shift register. [MD PSG reset](../specs/md/psg.md#reset), `ref: Genesis-Plus-GX@2499cd3:core/sound/psg.c:119-140`, `ref: mame@14a711c:src/devices/sound/sn76496.cpp:238-258` (single-source per model).
+Sega specifies GG power-on silence. [GG PSG manual](https://www.smspower.org/Development/GGOfficialDocs) (official). GPGX's latch-3 report concerns 315-5313A on MD. MAME assigns register 3 and muted levels to its Sega variant. The die-derived MD model clears then seeds its shift register. [MD PSG reset](../../crates/top-psg/src/lib.rs), `ref: Genesis-Plus-GX@2499cd3:core/sound/psg.c:119-140`, `ref: mame@14a711c:src/devices/sound/sn76496.cpp:238-258` (single-source per model).
 
 ## How it could be settled
 

@@ -505,7 +505,7 @@ fn gaining_md_video_waits_for_grid_and_is_ready_after_queued_adoption() {
     b.effect(req(3, 0x4000, 0), 300);
     let record = open_video(0, 0xa1_5200);
     let ready = |b: &Board, at| {
-        crate::x32::S32xMachine::<false>::md_video_ready(
+        crate::x32::Serial::<true, false>::md_video_ready(
             &md,
             &b.video,
             &record,

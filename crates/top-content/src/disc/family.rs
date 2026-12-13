@@ -14,6 +14,13 @@ pub enum DiscFamily {
     NeoGeoCd,
 }
 
+/// Positive Sega hardware designation evidence from 32X CD system §9.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SegaDiscTargetHint {
+    /// Single-source observation O. Other designations are unknown (U-0807).
+    X32Cd,
+}
+
 /// Media evidence only. The selected firmware still determines bootability.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscIdentification {
@@ -52,6 +59,7 @@ pub enum IsoDiagnostic {
 pub struct DiscEvidence {
     pub identification: DiscIdentification,
     pub diagnostics: Vec<IsoDiagnostic>,
+    pub sega_target_hint: Option<SegaDiscTargetHint>,
 }
 
 /// Probe only normalized data track 1 program sectors, relative to INDEX 01.
@@ -96,6 +104,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
     DiscEvidence {
         identification,
         diagnostics: Vec::new(),
+        sega_target_hint: None,
     }
 }
 
@@ -122,15 +131,15 @@ pub(super) fn identify_blocks(
 ) -> Result<DiscEvidence, DiscError> {
     let mut diagnostics = Vec::new();
     let mut data = DataTrack::new(blocks, &mut read);
-    let sega = data
-        .block(0)
-        .map_err(|error| match error {
-            ProbeError::Malformed => {
-                DiscError::new(ErrorKind::InvalidTimeline, "missing Mode 1 program block")
-            }
-            ProbeError::Read(error) => error,
-        })?
-        .starts_with(SEGA);
+    let sector = data.block(0).map_err(|error| match error {
+        ProbeError::Malformed => {
+            DiscError::new(ErrorKind::InvalidTimeline, "missing Mode 1 program block")
+        }
+        ProbeError::Read(error) => error,
+    })?;
+    let sega = sector.starts_with(SEGA);
+    let sega_target_hint =
+        (sega && &sector[0x100..0x110] == b"SEGA 32X        ").then_some(SegaDiscTargetHint::X32Cd);
     let ngcd = match probe_iso(&mut data, &mut diagnostics) {
         // ADR-0016: only a valid IPL is family evidence. A malformed one stays
         // a diagnostic, and the player can still launch the disc explicitly.
@@ -152,6 +161,7 @@ pub(super) fn identify_blocks(
     Ok(DiscEvidence {
         identification,
         diagnostics,
+        sega_target_hint,
     })
 }
 
@@ -259,4 +269,35 @@ fn valid_record(record: &[u8]) -> bool {
 fn split_byte(bytes: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
     let end = bytes.iter().position(|&byte| byte == separator)?;
     Some((&bytes[..end], &bytes[end + 1..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sega_32x_cd_hint_matches_designation_in_sector_zero_single_source() {
+        for (attribute, designation, expected) in [
+            (SEGA, b"SEGA 32X        ", Some(SegaDiscTargetHint::X32Cd)),
+            (SEGA, b"SEGA GENESIS    ", None),
+            (SEGA, b"SEGA 32X EXTRA  ", None),
+            (&b"SEGADATADISC"[..], b"SEGA 32X        ", None),
+            (&b""[..], b"SEGA 32X        ", None),
+        ] {
+            let mut sector = [0; 2048];
+            sector[..attribute.len()].copy_from_slice(attribute);
+            sector[0x100..0x110].copy_from_slice(designation);
+            sector[0x190] = b'J';
+            let evidence = identify_blocks(1, |_| Ok(sector)).unwrap();
+            assert_eq!(evidence.sega_target_hint, expected);
+            assert_eq!(
+                evidence.identification,
+                if attribute == SEGA {
+                    DiscIdentification::Identified(DiscFamily::Sega)
+                } else {
+                    DiscIdentification::Unidentified
+                }
+            );
+        }
+    }
 }

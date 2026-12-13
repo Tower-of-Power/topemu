@@ -6,8 +6,9 @@ keeps the stimulus scripts and the SHA-256 manifests
 (`corpus/oracles/psg.sha256`, `corpus/oracles/opn2.sha256`).
 
 The traces were produced by clocking the pinned die-derived models named
-in [psg.md](md/psg.md) and [ym2612.md](md/ym2612.md) and recording the
-public results. They are black-box oracles for a later implementation.
+in the [PSG documentation](../../crates/top-psg/src/lib.rs) and
+[`ym2612.md`](md/ym2612.md) and recording the public results. They are
+black-box oracles for a later implementation.
 They are not a transcription of those models.
 
 ## File layout

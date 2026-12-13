@@ -21,6 +21,19 @@ use crate::launch::ngcd;
 pub(crate) const FOLDER: &str = "folder";
 const OPEN_BOOT: &str = "Built-in open boot ROM";
 
+pub(crate) fn x32cd_firmware(
+    config: &Config,
+    default_folder: &Path,
+    settings: &MdSettings,
+) -> Result<(top_session::S32xCdFirmware, Dump), top_runtime::firmware::S32xCdFirmwareError> {
+    let folder = path(config, FOLDER).unwrap_or(default_folder);
+    Folder::scan(folder)
+        .unwrap_or_default()
+        .x32cd_firmware_with_metadata(settings.load_board(), |slot| {
+            path(config, slot.key()).map(Path::to_owned)
+        })
+}
+
 fn builtin_tmss(config: &Config) -> bool {
     config
         .bios
@@ -188,6 +201,7 @@ enum Picker {
     Slot(Slot),
     Sms(SmsBoard),
     Ngcd(ngcd::Slot),
+    Pac(PacSlot),
 }
 
 type Choice = (Picker, io::Result<Option<PathBuf>>);
@@ -267,13 +281,16 @@ impl Settings {
                             .find(|board| board.bios_filename() == Some(key))
                             .map(Picker::Sms)
                     })
-                    .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd));
+                    .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd))
+                    .or_else(|| PacSlot::from_key(key).map(Picker::Pac));
             }
             BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
             BiosEdit::UseFolder(key) => self.store(config, key, None)?,
             BiosEdit::ChooseCandidate(key, path) => {
                 if let Some(slot) = slot(key) {
                     self.choose(config, Picker::Slot(slot), &path)?;
+                } else if let Some(slot) = PacSlot::from_key(key) {
+                    self.choose(config, Picker::Pac(slot), &path)?;
                 }
             }
         }
@@ -290,7 +307,7 @@ impl Settings {
         };
         match picker {
             Picker::Folder => choose_folder(window, finished),
-            Picker::Slot(_) | Picker::Sms(_) | Picker::Ngcd(_) => {
+            Picker::Slot(_) | Picker::Sms(_) | Picker::Ngcd(_) | Picker::Pac(_) => {
                 choose_firmware(window, finished)?;
             }
         }
@@ -313,6 +330,7 @@ impl Settings {
             Picker::Slot(slot) => slot.key(),
             Picker::Sms(board) => board.bios_filename().expect("SMS firmware slot"),
             Picker::Ngcd(slot) => slot.key(),
+            Picker::Pac(slot) => slot.key(),
         };
         let result = match picker {
             Picker::Folder => fs::read_dir(path).map(|_| ()),
@@ -321,6 +339,7 @@ impl Settings {
                 .and_then(|dump| dump.check_cd_supported()),
             Picker::Sms(board) => read_sms_bios(board, path).map(|_| ()),
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
+            Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
         };
         let value = result.and_then(|()| {
             path.to_str()
@@ -353,6 +372,13 @@ impl Settings {
         } else if key == FOLDER || ngcd::Slot::from_key(key).is_some() {
             self.ngcd_status = None;
             self.page = snapshot(&config.settings, &self.default_folder);
+        } else if let Some(slot) = PacSlot::from_key(key) {
+            let folder =
+                Folder::scan(path(&config.settings, FOLDER).unwrap_or(&self.default_folder))
+                    .unwrap_or_default();
+            if let Some(row) = self.page.rows.iter_mut().find(|row| row.key == key) {
+                *row = slot.row(&config.settings, &folder);
+            }
         } else if let Some(board) = SMS_BIOS_BOARDS
             .into_iter()
             .find(|board| board.bios_filename() == Some(key))
@@ -365,6 +391,87 @@ impl Settings {
             self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
         }
         saved
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PacSlot(pub top_session::CdRegion);
+
+impl PacSlot {
+    const ALL: [Self; 2] = [
+        Self(top_session::CdRegion::Usa),
+        Self(top_session::CdRegion::Japan),
+    ];
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|slot| slot.key() == key)
+    }
+
+    fn key(self) -> &'static str {
+        if self.0 == top_session::CdRegion::Japan {
+            "pac_jp"
+        } else {
+            "pac_us"
+        }
+    }
+
+    fn label(self) -> &'static str {
+        if self.0 == top_session::CdRegion::Japan {
+            "Sega PAC BIOS · Japan"
+        } else {
+            "Sega PAC BIOS · USA"
+        }
+    }
+
+    pub(crate) fn resolve(self, config: &Config, dir: &Path) -> io::Result<PathBuf> {
+        path(config, self.key())
+            .map(Path::to_owned)
+            .or_else(|| {
+                Folder::scan(dir)
+                    .ok()?
+                    .detected_sega_pac(self.0)
+                    .map(|dump| dump.path.clone())
+            })
+            .ok_or_else(|| io::Error::other(format!("Choose {} in Settings → BIOS.", self.label())))
+    }
+
+    fn row(self, config: &Config, folder: &Folder) -> BiosRow {
+        let picked = path(config, self.key());
+        let auto = folder.detected_sega_pac(self.0);
+        let selected = picked.or_else(|| auto.map(|dump| dump.path.as_path()));
+        let mut row = BiosRow {
+            key: self.key(),
+            label: self.label(),
+            status: "Missing · Needed to run Mega LD.".into(),
+            detail: "Used by LaserActive with the Sega PAC.".into(),
+            overridden: picked.is_some(),
+            warning: false,
+            alternative_boot: None,
+            candidates: folder
+                .sega_pac_candidates(self.0)
+                .filter(|dump| Some(dump.path.as_path()) != selected)
+                .map(|dump| (dump.path.clone(), file_label(dump)))
+                .collect(),
+        };
+        let report = |dump: &Dump| {
+            format!(
+                "{} · Verified: {}",
+                file_label(dump),
+                dump.revision().unwrap_or("Sega PAC")
+            )
+        };
+        if let Some(path) = picked {
+            match top_runtime::firmware::sega_pac_bios(path, self.0) {
+                Ok((_, dump)) => row.status = report(&dump),
+                Err(error) => {
+                    row.status = format!("Unavailable · {} · {error}", name(path));
+                    row.warning = true;
+                }
+            }
+        } else if let Some(dump) = auto {
+            row.status = report(dump);
+        }
+        row
     }
 }
 
@@ -517,7 +624,11 @@ fn page_with_sms_rows(
             row
         })
         .collect();
+    // Keep the remaining rows intact when editing an ordinary firmware slot.
     rows.extend(sms_rows);
+    if !rows.iter().any(|row| PacSlot::from_key(row.key).is_some()) {
+        rows.extend(PacSlot::ALL.map(|slot| slot.row(config, &folder)));
+    }
     BiosPage {
         folder: dir.display().to_string(),
         folder_overridden: path(config, FOLDER).is_some(),

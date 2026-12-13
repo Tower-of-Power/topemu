@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
-use top_core::{CdFileTools, CdMachine, Md, MdCd, MdFileTools, MdMachine, Slot, System};
+use top_core::{
+    CdFileTools, CdMachine, Md, MdCd, MdFileTools, MdMachine, S32xCd, S32xCdFileTools,
+    S32xCdMachine, Slot, System,
+};
 use top_host_api::{
     CoreSession, FrameRef, StateContext, StateError, StateSink, StateSource, StateToken,
 };
@@ -130,6 +133,9 @@ pub(crate) fn positional_error(error: top_state::StateError) -> StateError {
 
 pub(crate) fn file_error(error: file::Error) -> StateError {
     match error {
+        file::Error::Identity(top_core::PRO_SD_IDENTITY_FIELD) => {
+            StateError::IncompatibleOption(top_core::PRO_SD_IDENTITY_FIELD)
+        }
         file::Error::Capacity => StateError::BufferTooSmall,
         file::Error::OlderFormat(_)
         | file::Error::Newer
@@ -141,6 +147,146 @@ pub(crate) fn file_error(error: file::Error) -> StateError {
         | file::Error::MediaUnavailable(_)
         | file::Error::Continuation(_, _) => StateError::Incompatible,
         _ => StateError::Invalid,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct X32CdStates {
+    file: Option<S32xCdFileTools>,
+    undo: Option<(Slot<S32xCdMachine>, u64)>,
+}
+
+impl X32CdStates {
+    fn tools(&mut self, system: &System<S32xCd>) -> Result<&mut S32xCdFileTools, StateError> {
+        if self.file.is_none() {
+            self.file = Some(system.x32cd_file_tools(2).map_err(file_error)?);
+        }
+        Ok(self.file.as_mut().unwrap())
+    }
+}
+
+impl NativeSession<S32xCd> {
+    #[must_use]
+    pub fn slot_ready(&self) -> bool {
+        self.slot_field().is_some()
+    }
+
+    fn slot_field(&self) -> Option<top_host_api::FieldInfo> {
+        self.field_info
+            .filter(|i| i.complete && i.end == self.cut())
+    }
+
+    /// Encode the completed field as a desktop slot, including its picture.
+    ///
+    /// # Errors
+    /// Refuses a cut without a complete picture or a failed File encode.
+    pub fn save_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        let info = self.slot_field().ok_or(StateError::Invalid)?;
+        let content = self.system.x32cd_identity().1;
+        let thumb = thumbnail(self.staging.picture.frame(&info));
+        let tools = self.staging.states.tools(&self.system)?;
+        encode_slot(
+            info.index,
+            content,
+            label,
+            &thumb,
+            tools.size_bound(),
+            |out, chunks| self.system.save_x32cd_file_with_session(out, tools, chunks),
+        )
+    }
+
+    /// Restore a compatible slot, including the tray and selected disc.
+    ///
+    /// # Errors
+    /// Refuses gated loads, invalid metadata and incompatible Files.
+    pub fn load_slot(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.check_x32cd_load()?;
+        self.stage_live_pcb_battery();
+        let tools = self.staging.states.tools(&self.system)?;
+        let info = metadata(tools.session_chunks(bytes).map_err(file_error)?)?;
+        if info.content != self.system.x32cd_identity().1 {
+            return Err(StateError::Incompatible);
+        }
+        let next = info.field.wrapping_add(1);
+        let mut before = self.system.slot();
+        self.system.save(&mut before).map_err(positional_error)?;
+        self.system
+            .load_x32cd_file(bytes, tools)
+            .map_err(file_error)?;
+        self.staging.states.undo = Some((before, self.next_index));
+        self.next_index = next;
+        self.restore_x32cd_timeline();
+        Ok(())
+    }
+
+    /// Restore the cut before the last successful slot load.
+    ///
+    /// # Errors
+    /// Refuses gated loads, missing undo state and incompatible snapshots.
+    pub fn undo_load(&mut self) -> Result<(), StateError> {
+        self.check_x32cd_load()?;
+        self.stage_live_pcb_battery();
+        let (slot, index) = self
+            .staging
+            .states
+            .undo
+            .as_mut()
+            .ok_or(StateError::Invalid)?;
+        self.system.load(slot).map_err(positional_error)?;
+        self.next_index = *index;
+        self.staging.states.undo = None;
+        self.restore_x32cd_timeline();
+        Ok(())
+    }
+
+    pub(crate) fn save_x32cd_bytes(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<(), StateError> {
+        if ctx != StateContext::File {
+            return Err(StateError::Unsupported);
+        }
+        let tools = self.staging.states.tools(&self.system)?;
+        let mut bytes = vec![0; tools.size_bound()];
+        let used = self
+            .system
+            .save_x32cd_file(&mut bytes, tools)
+            .map_err(file_error)?;
+        sink.write(&bytes[..used])
+    }
+
+    pub(crate) fn load_x32cd_bytes(
+        &mut self,
+        ctx: StateContext,
+        src: StateSource<'_>,
+    ) -> Result<(), StateError> {
+        self.check_x32cd_load()?;
+        let (StateContext::File, StateSource::Bytes(bytes)) = (ctx, src) else {
+            return Err(StateError::Unsupported);
+        };
+        self.stage_live_pcb_battery();
+        let tools = self.staging.states.tools(&self.system)?;
+        self.system
+            .load_x32cd_file(bytes, tools)
+            .map_err(file_error)?;
+        self.staging.states.undo = None;
+        self.restore_x32cd_timeline();
+        Ok(())
+    }
+
+    fn check_x32cd_load(&self) -> Result<(), StateError> {
+        self.integrity_gate.check().map_err(|_| StateError::Refused)
+    }
+
+    fn restore_x32cd_timeline(&mut self) {
+        self.port_movie = None;
+        self.confirm_cartridge_save();
+        self.staging.bram.restore(
+            self.system.export_cd_bram(),
+            self.system.cd_bram_generation(),
+        );
+        self.discard_x32cd_output();
     }
 }
 
@@ -435,7 +581,14 @@ impl NativeSession<MdCd> {
     /// Refuses a missing field or a failed core encode.
     pub fn save_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
         let info = self.slot_field().ok_or(StateError::Invalid)?;
-        let thumb = thumbnail(self.surface.frame(&info));
+        let thumb = if self.system.cd_board() == top_core::CdBoard::SegaPac {
+            self.mld_result().and_then(Result::ok).map_or_else(
+                || alloc::vec![0; WIDTH * HEIGHT * 3],
+                |projection| thumbnail(projection.frame()),
+            )
+        } else {
+            thumbnail(self.surface.frame(&info))
+        };
         let tools = self.staging.states.tools(&self.system)?;
         encode_slot(
             info.index,
@@ -525,6 +678,9 @@ impl NativeSession<MdCd> {
         if let Some(palette) = &mut self.palette {
             palette.reset();
         }
+        if let Some(ld) = &mut self.staging.ld {
+            ld.invalidate();
+        }
         self.staging.partial = None;
         self.field_info = None;
         self.digests = None;
@@ -564,6 +720,17 @@ impl NativeSession<MdCd> {
         src: StateSource<'_>,
     ) -> Result<(), StateError> {
         self.check_load()?;
+        self.decode_cd_bytes(ctx, src)?;
+        self.staging.states.undo = None;
+        self.restored_timeline(true);
+        Ok(())
+    }
+
+    pub(crate) fn decode_cd_bytes(
+        &mut self,
+        ctx: StateContext,
+        src: StateSource<'_>,
+    ) -> Result<(), StateError> {
         let StateSource::Bytes(input) = src else {
             return Err(StateError::Unsupported);
         };
@@ -582,8 +749,6 @@ impl NativeSession<MdCd> {
                     .map_err(positional_error)?;
             }
         }
-        self.staging.states.undo = None;
-        self.restored_timeline(true);
         Ok(())
     }
 }

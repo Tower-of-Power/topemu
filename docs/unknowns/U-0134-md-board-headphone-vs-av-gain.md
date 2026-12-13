@@ -23,4 +23,4 @@ Extend [U-0007](U-0007-md-analog-audio-per-board.md) with matched, absolute-leve
 
 ## Current implementation choice
 
-The spec exposes output-specific routing and transfer parameters. No code change or hack. See [PSG spec](../specs/md/psg.md) and R42 review.
+The spec exposes output-specific routing and transfer parameters. No code change or hack. See [PSG spec](../../crates/top-audio/src/lib.rs) and R42 review.

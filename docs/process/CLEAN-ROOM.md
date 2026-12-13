@@ -7,10 +7,10 @@ documents are **evidence about hardware behaviour**, not a code source.
 
 1. **Research → spec.** A research agent reads references (manuals, die-shot
    analyses, test ROMs, emulator source, FPGA HDL, forum threads) and writes a
-   **behaviour spec** in `docs/specs/<system>/<chip>/…`. A spec describes what
-   the hardware does — registers, timings, edge cases, ordering — in prose,
-   tables and pseudo-code. Every claim carries a citation and a confidence
-   level (below).
+   **behaviour spec**. For new hardware documentation, use the device's
+   source comments as described below. A spec describes what the hardware
+   does — registers, timings, edge cases, ordering — in prose, tables and
+   pseudo-code. Every claim carries a citation and a confidence level (below).
 2. **Spec → code.** An implementation agent writes code from the spec and the
    tests, **without the reference source open**. If the spec is insufficient,
    the implementer files a question against the spec; it does not go read
@@ -18,6 +18,29 @@ documents are **evidence about hardware behaviour**, not a code source.
 
 The same agent may not do stage 1 and stage 2 for the same component in the
 same session.
+
+## Writing hardware documentation
+
+Start the device crate's main source file with a rustdoc module header
+(`//!`), following the [Sega PSG pilot](../../crates/top-psg/src/lib.rs).
+Use the following section order.
+
+1. A title line with the chip name and part numbers.
+2. **Used in** with systems and board revisions.
+3. **Overview** with chip function, clock source and divider, and outputs.
+4. **Register / port map** with a compact ASCII table of reads, writes and bit fields.
+5. **Behaviour and quirks** with numbered notes, numbered citations such
+   as `[3][5]`, and the evidence's confidence level when it is not official.
+6. **Known unknowns** with one line per `U-NNNN` entry.
+7. **References** with numbered titles, authors or publishers, URLs and
+   pinned commits where applicable.
+
+Put details specific to a function, type or constant in its `///` comment,
+using the same citation numbers. Escape the opening bracket of numeric
+citations in Rust comments (for example `\[3]\[5]`) so rustdoc displays
+them as text. Put board routing and mixing evidence in the corresponding
+audio source file. Git records research and review provenance.
+Existing standalone specs can still use the [Markdown template](../specs/TEMPLATE.md).
 
 ## What a spec may and may not contain
 

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::{format, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+    vec::Vec,
+};
 use top_core::{Md, MdCd};
 use top_state::PAGE;
 
@@ -40,7 +44,7 @@ impl SaveWrite {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WriteAck {
     Complete,
-    /// Includes partial writes. The next offer compares the entire image again.
+    /// The store has not acknowledged the image. Retry on the next offer.
     Incomplete,
 }
 
@@ -125,25 +129,55 @@ pub enum SaveStoreId {
     CdBram,
 }
 
+pub(crate) struct CdBramSave {
+    image: SaveRam,
+    generation: u64,
+    missing: bool,
+}
+
+impl CdBramSave {
+    pub(crate) fn new(image: &[u8], generation: u64, missing: bool) -> Self {
+        Self {
+            image: SaveRam::new(image),
+            generation,
+            missing,
+        }
+    }
+
+    pub(crate) fn confirm(&mut self, image: &[u8], generation: u64) {
+        if self.missing && generation != self.generation {
+            self.image.create_pending = true;
+            self.missing = false;
+        }
+        self.generation = generation;
+        self.image.confirm(image);
+    }
+
+    pub(crate) fn restore(&mut self, image: &[u8], generation: u64) {
+        if self.missing && image.iter().any(|&byte| byte != 0) {
+            self.image.create_pending = true;
+            self.missing = false;
+        }
+        self.generation = generation;
+        self.image.backup = true;
+        self.image.confirm(image);
+    }
+
+    fn import(&mut self, image: &[u8], generation: u64) {
+        self.image.create_on_confirmation = true;
+        self.confirm(image, generation);
+    }
+}
+
 impl crate::system::MdCdStaging {
     pub(crate) fn confirm_cd_bram(&mut self, system: &top_core::System<MdCd>) {
-        let generation = system.cd_bram_generation();
-        if self.bram_missing && generation != self.bram_generation {
-            self.bram.create_pending = true;
-            self.bram_missing = false;
-        }
-        self.bram_generation = generation;
-        self.bram.confirm(system.export_cd_bram());
+        self.bram
+            .confirm(system.export_cd_bram(), system.cd_bram_generation());
     }
+
     pub(crate) fn restore_cd_bram(&mut self, system: &top_core::System<MdCd>) {
-        let image = system.export_cd_bram();
-        if self.bram_missing && image.iter().any(|&byte| byte != 0) {
-            self.bram.create_pending = true;
-            self.bram_missing = false;
-        }
-        self.bram_generation = system.cd_bram_generation();
-        self.bram.backup = true;
-        self.bram.confirm(image);
+        self.bram
+            .restore(system.export_cd_bram(), system.cd_bram_generation());
     }
 }
 
@@ -152,21 +186,21 @@ impl NativeSession<MdCd> {
     pub fn persisted_save_store(&self, store: SaveStoreId) -> &[u8] {
         match store {
             SaveStoreId::Cartridge => self.persisted_save(),
-            SaveStoreId::CdBram => &self.staging.bram.persisted,
+            SaveStoreId::CdBram => &self.staging.bram.image.persisted,
         }
     }
 
     pub fn save_store_write(&mut self, store: SaveStoreId) -> Option<&SaveWrite> {
         match store {
             SaveStoreId::Cartridge => self.save_write(),
-            SaveStoreId::CdBram => self.staging.bram.offer(),
+            SaveStoreId::CdBram => self.staging.bram.image.offer(),
         }
     }
 
     pub fn acknowledge_save_store(&mut self, store: SaveStoreId, id: u64, ack: WriteAck) -> bool {
         match store {
             SaveStoreId::Cartridge => self.acknowledge_save(id, ack),
-            SaveStoreId::CdBram => self.staging.bram.acknowledge(id, ack),
+            SaveStoreId::CdBram => self.staging.bram.image.acknowledge(id, ack),
         }
     }
 
@@ -185,9 +219,7 @@ impl NativeSession<MdCd> {
         self.system
             .import_cd_bram(bytes)
             .map_err(|_| top_host_api::StateError::Invalid)?;
-        self.staging.bram = SaveRam::new(bytes);
-        self.staging.bram_generation = self.system.cd_bram_generation();
-        self.staging.bram_missing = false;
+        self.staging.bram = CdBramSave::new(bytes, self.system.cd_bram_generation(), false);
         Ok(())
     }
 
@@ -204,8 +236,9 @@ impl NativeSession<MdCd> {
             .import_cd_bram(bytes)
             .map_err(|_| top_host_api::DebugError::InvalidTarget)?;
         self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
-        self.staging.bram.create_on_confirmation = true;
-        self.staging.confirm_cd_bram(&self.system);
+        self.staging
+            .bram
+            .import(bytes, self.system.cd_bram_generation());
         Ok(())
     }
 
@@ -269,6 +302,171 @@ impl NativeSession<MdCd> {
     #[must_use]
     pub const fn outside_writes(&self) -> u64 {
         self.integrity_gate.outside_writes
+    }
+}
+
+/// Pages move to the battery worker, which owns the full file image.
+pub struct PcbBatteryWrite {
+    pub id: u64,
+    pub pages: Vec<SavePage>,
+}
+
+#[derive(Default)]
+pub(crate) struct PcbBatterySave {
+    pub(crate) live: BTreeSet<usize>,
+    staged: BTreeMap<usize, Vec<u8>>,
+    needs_write: bool,
+    in_flight: Option<u64>,
+    next_id: u64,
+}
+
+impl PcbBatterySave {
+    fn stage(&mut self, bytes: &[u8]) {
+        for page in core::mem::take(&mut self.live) {
+            let offset = page * PAGE;
+            self.staged
+                .insert(offset, bytes[offset..offset + PAGE].to_vec());
+        }
+    }
+
+    fn pending(&self) -> bool {
+        self.needs_write || !self.live.is_empty() || !self.staged.is_empty()
+    }
+}
+
+impl NativeSession<top_core::S32xCd> {
+    pub(crate) fn confirm_cartridge_save(&mut self) {
+        if let Some(save) = &mut self.staging.cartridge_save {
+            save.confirm(self.system.export_save());
+        }
+    }
+
+    #[must_use]
+    pub fn persisted_cartridge_save(&self) -> &[u8] {
+        self.staging
+            .cartridge_save
+            .as_ref()
+            .map_or(&[], |save| &save.persisted)
+    }
+
+    pub fn cartridge_save_write(&mut self) -> Option<&SaveWrite> {
+        self.staging.cartridge_save.as_mut()?.offer()
+    }
+
+    pub fn acknowledge_cartridge_save(&mut self, id: u64, ack: WriteAck) {
+        if let Some(save) = &mut self.staging.cartridge_save {
+            save.acknowledge(id, ack);
+        }
+    }
+
+    pub(crate) fn stage_initial_pcb_battery(&mut self) {
+        if let Some(save) = &mut self.staging.pcb {
+            save.needs_write = true;
+            if let Some(bytes) = self.system.x32cd_pro_battery() {
+                save.live.extend(0..bytes.len() / PAGE);
+                save.stage(bytes);
+            }
+        }
+    }
+
+    // Before any state replacement or speculative run, preserve the
+    // retained bytes without treating the new timeline as a guest write.
+    pub(crate) fn stage_live_pcb_battery(&mut self) {
+        if let Some(save) = &mut self.staging.pcb
+            && !save.live.is_empty()
+            && let Some(bytes) = self
+                .system
+                .x32cd_pcb_battery()
+                .or_else(|| self.system.x32cd_pro_battery())
+        {
+            save.stage(bytes);
+        }
+    }
+
+    #[must_use]
+    pub fn pcb_battery_pending(&self) -> bool {
+        self.staging
+            .pcb
+            .as_ref()
+            .is_some_and(PcbBatterySave::pending)
+    }
+
+    pub fn pcb_battery_write(&mut self) -> Option<PcbBatteryWrite> {
+        let save = self.staging.pcb.as_ref()?;
+        if save.in_flight.is_some() || !save.pending() {
+            return None;
+        }
+        self.stage_live_pcb_battery();
+        let save = self.staging.pcb.as_mut()?;
+        let id = save.next_id;
+        save.in_flight = Some(id);
+        save.next_id = id.wrapping_add(1);
+        save.needs_write = false;
+        let pages = core::mem::take(&mut save.staged)
+            .into_iter()
+            .map(|(offset, bytes)| SavePage { offset, bytes })
+            .collect();
+        Some(PcbBatteryWrite { id, pages })
+    }
+
+    pub fn acknowledge_pcb_battery(&mut self, id: u64, ack: WriteAck) {
+        if let Some(save) = &mut self.staging.pcb
+            && save.in_flight == Some(id)
+        {
+            // The worker has already applied the pages to its image. A retry
+            // republishes that image with any newly retained pages.
+            save.needs_write = ack == WriteAck::Incomplete;
+            save.in_flight = None;
+        }
+    }
+
+    /// Seed the regional store before executing the first field.
+    ///
+    /// # Errors
+    /// Refuses a wrong length or a session that has left the power-on cut.
+    pub fn load_initial_cd_bram(&mut self, bytes: &[u8]) -> Result<(), top_host_api::StateError> {
+        if self.cut() != top_core::Time::md(0) {
+            return Err(top_host_api::StateError::Refused);
+        }
+        self.system
+            .import_cd_bram(bytes)
+            .map_err(|_| top_host_api::StateError::Invalid)?;
+        self.staging.bram = CdBramSave::new(bytes, self.system.cd_bram_generation(), false);
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn export_cd_bram(&self) -> &[u8] {
+        self.system.export_cd_bram()
+    }
+
+    /// # Errors
+    /// Refuses a length other than 8,192 bytes.
+    pub fn import_cd_bram(&mut self, bytes: &[u8]) -> Result<(), top_host_api::DebugError> {
+        self.integrity_gate
+            .check()
+            .map_err(|_| top_host_api::DebugError::Refused)?;
+        self.system
+            .import_cd_bram(bytes)
+            .map_err(|_| top_host_api::DebugError::InvalidTarget)?;
+        self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
+        self.staging
+            .bram
+            .import(bytes, self.system.cd_bram_generation());
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn persisted_cd_bram(&self) -> &[u8] {
+        &self.staging.bram.image.persisted
+    }
+
+    pub fn cd_bram_write(&mut self) -> Option<&SaveWrite> {
+        self.staging.bram.image.offer()
+    }
+
+    pub fn acknowledge_cd_bram(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.staging.bram.image.acknowledge(id, ack)
     }
 }
 

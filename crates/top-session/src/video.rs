@@ -92,7 +92,7 @@ pub const MEASURED: DacProfile = DacProfile {
 const _: () = assert!(1 << MEASURED.tables[0].colour_bits > PixelCode::MD_MODE4);
 
 impl DacProfile {
-    fn table(self, source: SourceId) -> Option<&'static DacTable> {
+    pub(crate) fn table(self, source: SourceId) -> Option<&'static DacTable> {
         self.tables.iter().find(|table| table.source == source)
     }
 }
@@ -137,7 +137,7 @@ pub(crate) fn opening_cut_line<'a>(field: &Field<'a>) -> Option<(&'a Line, Field
     (first.raster == cut.raster && first.origin == field.info.start).then_some((first, cut))
 }
 
-fn colour(table: Option<&DacTable>, code: PixelCode) -> [u8; 4] {
+pub(crate) fn colour(table: Option<&DacTable>, code: PixelCode) -> [u8; 4] {
     if code.0 & (1 << 18) != 0 {
         return [0; 4];
     }

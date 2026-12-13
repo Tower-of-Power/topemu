@@ -72,13 +72,13 @@ ram_code:
 accepted:
         bclr    #0,(%a3)
         jsr     draw.w
-        | Match the setup time of the two screen uploads. A RAM DBRA
-        | here is independent of cartridge refresh and VDP FIFO latency.
-        move.w  #151,%d0
+        | Allow for the palette restore in the hand-off timing budget.
+        move.w  #141,%d0
 settle: dbra    %d0,settle
         move.w  #0x8144,(%a4)
         bsr.s   delay
         move.w  #0x8104,(%a4)
+        jsr     restore_palette.w
         move.b  (%a6),%d0
         andi.b  #15,%d0
         beq.s   enter
@@ -108,15 +108,15 @@ delay:
 
 draw:
         move.l  #0xc0020000,(%a4)
-        move.l  #0x0eee0ee8,(%a5)
+        move.l  #0x0eee044e,(%a5)
         move.l  #0x4c200000,(%a4)
         lea     tiles(%pc),%a0
         move.l  #247,%d6
 9:      move.l  (%a0)+,(%a5)
         dbra    %d6,9b
         lea     lines(%pc),%a1
-        move.l  #0x45940003,%d5
-        moveq   #16,%d1
+        move.l  #0x45960003,%d5     | Row 11, column 11
+        moveq   #17,%d1
 row:    move.l  %d5,(%a4)
         moveq   #0,%d0
 cell:   move.b  (%a1)+,%d0
@@ -125,50 +125,71 @@ cell:   move.b  (%a1)+,%d0
         cmpi.l  #0x47940003,%d5
         beq.s   drawn
         addi.l  #0x01000000,%d5
-        moveq   #18,%d1
-        cmpi.l  #0x46940003,%d5
+        moveq   #17,%d1
+        cmpi.l  #0x46960003,%d5
         beq.s   row
+        subi.l  #0x00020000,%d5    | Row 15, column 10 for the 21-cell line
         moveq   #20,%d1
         bra.s   row
 drawn:  lea     0x078c.w,%a1
+        rts
+
+restore_palette:
+        move.l  #0xc0040000,(%a4)
+        move.w  #0x0ee8,(%a5)
+        move.l  #0x47be0003,(%a4)
         rts
 
 registers:
         .word   0x8004,0x8114,0x8230,0x833c,0x8407,0x856c,0x8600,0x8700
         .word   0x8800,0x8900,0x8aff,0x8b00,0x8c81,0x8d37,0x8e00,0x8f01
         .word   0x9001,0x9100,0x9200,0x93ff,0x94ff,0x9500,0x9600,0x9780
-lines:  | ASCII lowercase maps directly to our tile indices; zero is blank.
-        .space  7
-        .ascii  "tower"
-        .space  5
-        .space  9
-        .ascii  "of"
-        .space  8
-        .space  7
-        .ascii  "power"
-        .space  9
+lines:  | Lowercase ASCII indexes the uppercase tiles; tile $20 is blank.
+        .byte   0x7c,0x7d,0x7e     | Slanted red N, O and T
+        .ascii  " produced by or"
+        .ascii  "under license from"
+        .ascii  "sega enterprises ltd"
+        .byte   0x7b               | Period tile
         .even
+
+| Expand each authored 1-bpp row to eight VDP pixels.
+        .macro  glyph tile,r0,r1,r2,r3,r4,r5,r6,r7,colour=1
+        .org    tiles+32*(\tile-0x61)
+        .irp    row,\r0,\r1,\r2,\r3,\r4,\r5,\r6,\r7
+        .set    .Lbits,\row
+        .set    .Lpixels,0
+        .rept   8
+        .set    .Lpixels,(.Lpixels<<4)+(((.Lbits>>7)&1)*\colour)
+        .set    .Lbits,.Lbits<<1
+        .endr
+        .long   .Lpixels
+        .endr
+        .endm
+
 tiles:
-        .org    tiles+32*(101-0x61)  | E
-        .long   0x00000000,0x01111100,0x01000000,0x01000000
-        .long   0x01111000,0x01000000,0x01000000,0x01111100
-        .org    tiles+32*(102-0x61)  | F
-        .long   0x00000000,0x01111100,0x01000000,0x01000000
-        .long   0x01111000,0x01000000,0x01000000,0x01000000
-        .org    tiles+32*(111-0x61)  | O
-        .long   0x00000000,0x00111000,0x01101100,0x01000100
-        .long   0x01000100,0x01000100,0x01101100,0x00111000
-        .org    tiles+32*(112-0x61)  | P
-        .long   0x00000000,0x01111000,0x01000100,0x01000100
-        .long   0x01111000,0x01000000,0x01000000,0x01000000
-        .org    tiles+32*(114-0x61)  | R
-        .long   0x00000000,0x01111000,0x01000100,0x01000100
-        .long   0x01111000,0x01010000,0x01001000,0x01000100
-        .org    tiles+32*(116-0x61)  | T
-        .long   0x00000000,0x01111100,0x00010000,0x00010000
-        .long   0x00010000,0x00010000,0x00010000,0x00010000
-        .org    tiles+32*(119-0x61)  | W
-        .long   0x00000000,0x01000100,0x01000100,0x01000100
-        .long   0x01010100,0x01010100,0x01101100,0x00101000
+        | One blank top row, six-pixel bodies, and paired vertical strokes.
+        glyph   0x61,0,0x3c,0x66,0x66,0x7e,0x66,0x66,0x66 | A
+        glyph   0x62,0,0x7c,0x66,0x66,0x7c,0x66,0x66,0x7c | B
+        glyph   0x63,0,0x3e,0x60,0x60,0x60,0x60,0x60,0x3e | C
+        glyph   0x64,0,0x7c,0x66,0x66,0x66,0x66,0x66,0x7c | D
+        glyph   0x65,0,0x7e,0x60,0x60,0x7c,0x60,0x60,0x7e | E
+        glyph   0x66,0,0x7e,0x60,0x60,0x7c,0x60,0x60,0x60 | F
+        glyph   0x67,0,0x3e,0x60,0x60,0x6e,0x66,0x66,0x3e | G
+        glyph   0x69,0,0x3c,0x18,0x18,0x18,0x18,0x18,0x3c | I
+        glyph   0x6c,0,0x60,0x60,0x60,0x60,0x60,0x60,0x7e | L
+        glyph   0x6d,0,0x66,0x7e,0x7e,0x66,0x66,0x66,0x66 | M
+        glyph   0x6e,0,0x66,0x76,0x76,0x7e,0x6e,0x6e,0x66 | N
+        glyph   0x6f,0,0x3c,0x66,0x66,0x66,0x66,0x66,0x3c | O
+        glyph   0x70,0,0x7c,0x66,0x66,0x7c,0x60,0x60,0x60 | P
+        glyph   0x72,0,0x7c,0x66,0x66,0x7c,0x6c,0x66,0x66 | R
+        glyph   0x73,0,0x3e,0x60,0x60,0x3c,0x06,0x06,0x7c | S
+        glyph   0x74,0,0x7e,0x18,0x18,0x18,0x18,0x18,0x18 | T
+        glyph   0x75,0,0x66,0x66,0x66,0x66,0x66,0x66,0x3c | U
+        glyph   0x79,0,0x66,0x66,0x66,0x3c,0x18,0x18,0x18 | Y
+        glyph   0x7b,0,0,0,0,0,0,0x60,0x60                 | .
+        | Lean the tops right and the bottoms left within each tile.
+        glyph   0x7c,0,0x33,0x3b,0x76,0x7e,0x6e,0xdc,0xcc,2 | N
+        glyph   0x7d,0,0x1e,0x33,0x66,0x66,0x66,0xcc,0x78,2 | O
+        glyph   0x7e,0,0x3f,0x0c,0x18,0x18,0x18,0x30,0x30,2 | T
         .org    tiles+992
         .org    2048

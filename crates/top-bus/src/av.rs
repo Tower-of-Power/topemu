@@ -320,25 +320,31 @@ impl Field<'_> {
     /// ADR-0005 §6, VID2. A partial field has no canonical digest.
     #[must_use]
     pub fn digest(&self) -> Option<u64> {
-        use top_state::{Pod, Put, Xxh64};
+        let mut h = top_state::Xxh64::new(0);
+        self.write_vid2(&mut h)?;
+        Some(h.finish())
+    }
 
+    /// Append the full canonical byte stream, including its tag, to a
+    /// composition's evidence (ADR-0017). Discard the sink on failure.
+    pub fn write_vid2(&self, h: &mut impl top_state::Put) -> Option<()> {
+        use top_state::Pod;
         if !self.info.complete {
             return None;
         }
-        let mut h = Xxh64::new(0);
         h.put(b"VID2");
         let parity: u8 = match self.info.parity {
             Parity::Progressive => 0,
             Parity::Even => 1,
             Parity::Odd => 2,
         };
-        parity.put(&mut h);
-        self.info.aligned.put(&mut h);
-        u32::try_from(self.lines.len()).ok()?.put(&mut h);
+        parity.put(h);
+        self.info.aligned.put(h);
+        u32::try_from(self.lines.len()).ok()?.put(h);
         for line in self.lines {
-            (self.source as u8).put(&mut h);
-            line.raster.put(&mut h);
-            line.span_count.put(&mut h);
+            (self.source as u8).put(h);
+            line.raster.put(h);
+            line.span_count.put(h);
             let first = line.first_span as usize;
             let end = first.checked_add(line.span_count as usize)?;
             for span in self.spans.get(first..end)? {
@@ -363,14 +369,14 @@ impl Field<'_> {
                 }
             }
         }
-        u32::try_from(self.select.len()).ok()?.put(&mut h);
+        u32::try_from(self.select.len()).ok()?.put(h);
         for run in self.select {
-            run.raster.put(&mut h);
-            run.start.put(&mut h);
-            run.len.put(&mut h);
-            (run.pass as u8).put(&mut h);
+            run.raster.put(h);
+            run.start.put(h);
+            run.len.put(h);
+            (run.pass as u8).put(h);
         }
-        Some(h.finish())
+        Some(())
     }
 }
 

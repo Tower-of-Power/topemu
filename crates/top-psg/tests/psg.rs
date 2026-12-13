@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Spec-table tests for the PSG (docs/specs/md/psg.md).
+//! Spec-table tests for the PSG (crates/top-psg/src/lib.rs).
 use std::cmp::Ordering;
 use top_bus::{CycleKind, CycleReq, Device, LineSink, Response, Target};
 use top_psg::{Psg, PsgConfig, Variant};

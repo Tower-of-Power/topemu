@@ -94,7 +94,11 @@ fn power(toc: &CdMedia, pal: bool, phase: u64, boot: Boot, id: u64) -> crate::Sy
         &[],
         None,
         NonZeroU64::new(id).unwrap(),
-        (boot, alloc::vec::Vec::new(), None),
+        (
+            boot,
+            super::super::DiscSet::Cd(alloc::vec::Vec::new()),
+            None,
+        ),
     )
     .unwrap();
     s.machine.sys.md.set_audio_mix(top_audio::MdAudioMix {

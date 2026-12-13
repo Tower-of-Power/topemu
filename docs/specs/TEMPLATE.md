@@ -1,4 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
+Existing standalone specs use this template. For new hardware documentation,
+see [Writing hardware documentation](../process/CLEAN-ROOM.md#writing-hardware-documentation).
+
 # Spec — <system>/<chip>: <short title>
 
 Behaviour spec written under the two-stage clean-room pipeline

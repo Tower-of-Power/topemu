@@ -38,6 +38,7 @@ const CONFIG: Config = Config {
     external_vectors: false,
     resample_vector: false,
     manual_reset: true,
+    warm_restart_vectors: false,
     watchdog_pin: false,
     serial_link: true,
     external_break: false,

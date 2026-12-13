@@ -30,7 +30,7 @@ Model 1 VA3 headphone specimen. The 500 Hz and 1 kHz MDFourier pairs
 independently give a 12-fold reduction in the former PSG gain. The third
 pair and two other boards quantify the limits of this fit. The spec
 records the stimulus, amplitudes, method and confidence.
-[Baseline relative level](../specs/md/psg.md#baseline-relative-level).
+[Baseline relative level](../../crates/top-audio/src/lib.rs).
 
 Absolute output voltage, DAC-to-jack transfer, connector load, broadband
 filters and expansion gains remain open. The [stereo preset table](../specs/md/audio-mix-profiles.md)
@@ -71,7 +71,7 @@ found in the inspected sources. Those board measurements remain open.
 |---|---|---|
 | DAC versus one FM channel | Equal driven code gives equal excursion. DAC FF is +254 against a positive FM ceiling of +255. | `consensus`, [YM transfer and independent references](../specs/md/ym2612.md#channel-level-in-canonical-pcm) |
 | Passband gain into canonical 48 kHz signed PCM | Use BlastEm VA3's slope of 316/15 counts per channel step. The next MD projection scales the reference FM and PSG levels by 79/15 together. | `single-source (BlastEm)` for digital gain, [controlled check](../specs/md/ym2612.md#controlled-check-of-the-aero-fighters-2-finding) |
-| Volts per code at a loaded jack, DC coupling, broadband response and clipping by revision | Open. Isolate FM, DAC and PSG on the same board, connector, load and fixed capture gain. Include midpoint, both polarities and a passband tone. | `unknown`, [board tests](../specs/md/psg.md#test-plan) |
+| Volts per code at a loaded jack, DC coupling, broadband response and clipping by revision | Open. Isolate FM, DAC and PSG on the same board, connector, load and fixed capture gain. Include midpoint, both polarities and a passband tone. | `unknown`, [board tests](../../crates/top-audio/src/lib.rs) |
 
 New machines implement that reference scale with MACH v6; old Files retain
 their selected raw-slot or complete-frame ×32 projection. The

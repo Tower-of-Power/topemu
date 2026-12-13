@@ -13,10 +13,15 @@ extern crate alloc;
 extern crate self as top_core;
 
 mod cdrom;
+mod diagnostics;
 mod exec;
 pub mod iso9660;
 mod mcd;
 mod md;
+mod mld;
+pub use mld::{
+    LdFormat, LdLine, LdMix, LdRegion, LdRegions, LdRun, LdSide, LdVideo, PictureKey, SegaPacBios,
+};
 pub mod ngcd;
 pub mod profile;
 pub mod sms;
@@ -26,19 +31,25 @@ pub use cdrom::{
 };
 pub use mcd::{
     CD_BIOS_LEN, CD_BOOT_NONSTRICT_PROFILE, CD_BRAM_LEN, CdBios, CdBiosError, CdBiosIdentity,
-    CdBiosStatus, CdBramError, CdCartridgeConflict, CdFileTools, CdLoadError, CdMachine, CdMedia,
-    CdModel, CdRegion, CdSector, CdToc, CdTrack, Frame, FrameSource, MSU_MD_NONSTRICT_PROFILE,
-    MdCd, MediaFault, Mode1Config, Mode2Config, PCM_CONTRACT_VERSION, SectorKind, WordRamProfile,
-    check_cartridge_conflict,
+    CdBiosStatus, CdBoard, CdBramError, CdCartridgeConflict, CdFileTools, CdLoadError, CdMachine,
+    CdMedia, CdModel, CdRegion, CdSector, CdToc, CdTrack, Frame, FrameSource,
+    MSU_MD_NONSTRICT_PROFILE, MdCd, MediaFault, Mode1Config, Mode2Config, PCM_CONTRACT_VERSION,
+    PictureVbi, SectorKind, VbiEntry, VbiField, VbiTable, WordRamProfile, check_cartridge_conflict,
 };
 #[cfg(feature = "serial-measurement")]
 pub mod measurement;
 #[cfg(feature = "x32-bench")]
 pub mod structural;
 mod x32;
-#[allow(dead_code)] // Installed by the combined driver in a later cut.
 mod x32cd;
+pub use x32cd::file::S32xCdFileTools;
+pub use x32cd::ram_cart::{PcbCapacity, PcbConfig, PcbSlot};
+pub use x32cd::{
+    DiscAcceptance, Machine as S32xCdMachine, Profile as S32xCdProfile, S32xCd, S32xCdFirmware,
+    S32xCdMode1Config,
+};
 
+pub use diagnostics::{DiagnosticEvent, DiagnosticMachine, Drive, DriveState, DriveStatus};
 pub use exec::{
     AddressRegister, ArbiterId, AuditDeclaration, AuditError, BusCounters, Composition, Counters,
     Exec, Execution, Inspect, IssuedAccess, MasterActivity, MasterCounters, MasterSlot, Play,
@@ -56,16 +67,22 @@ pub use md::{
     VideoObservations, application_rank, cartridge_ticks_per_ms,
 };
 pub use top_bus::{
-    AdapterObservation, Apply, AudioStem, CycleKind, DreqChannel, Event, Flow, Observer,
-    ProbeEvent, Reservation, SourceId,
+    AdapterObservation, Apply, AudioStem, Class as ApplyClass, CycleKind, CycleStatus, DreqChannel,
+    Event, Flow, Observer, ProbeEvent, Reservation, SourceId,
 };
-pub use top_sh7604::decode as sh2_decode;
+pub use top_sh7604::{decode as sh2_decode, isa::Registers as Sh2Registers};
 pub use top_state::{
     Cursor, DeltaSink, HashCache, MemClass, MemId, PAGE, Pending, Scratch, Slot, StateError,
     StateHash, ack,
 };
 pub use top_time::Time;
 pub use top_z80::Registers as Z80Registers;
+#[doc(hidden)]
+pub use x32::pro::SD_IDENTITY_FIELD as PRO_SD_IDENTITY_FIELD;
+pub use x32::pro::{
+    Battery as ProBattery, FpgaModel as ProFpgaModel, Mount as ProMount, MusicPack as ProMusicPack,
+    ProLoadError, SdFile as ProSdFile, Track as ProTrack, VirtualSd as ProVirtualSd,
+};
 pub use x32::{
     BootFixture, S32x, S32xAdapterView, S32xBufferedView, S32xDebugView, S32xDreqView,
     S32xEncoderView, S32xFileTools, S32xFillView, S32xFirmware, S32xIrq, S32xMachine, S32xPeer,

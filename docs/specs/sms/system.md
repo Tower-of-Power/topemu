@@ -385,7 +385,7 @@ Hardware evidence uses the project labels official, hw-measured, consensus, sing
 [3D glasses]: https://www.smspower.org/Development/3DGlasses
 [CPU]: ../md/z80.md#12-reset-and-power-on-state
 [NMI]: ../md/z80.md#72-non-maskable-interrupt-nmi
-[PSG]: ../md/psg.md
+[PSG]: ../../../crates/top-psg/src/lib.rs
 
 [U-0440]: ../../unknowns/U-0440-sms-port-open-bus-and-3f-readback.md
 [U-0441]: ../../unknowns/U-0441-sms-port-3e-bits-0-1-and-slot-priority.md

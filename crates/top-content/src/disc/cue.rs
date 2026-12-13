@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use super::error::{DiscError, ErrorKind};
 use super::model::TextRecord;
 
-const MAX_TEXT: u64 = 1024 * 1024;
+pub(super) const MAX_TEXT: u64 = 1024 * 1024;
 const MAX_LINES: usize = 16_384;
 const MAX_LINE: usize = 4096;
 const MAX_PATH: usize = 1024;
@@ -1002,8 +1002,31 @@ pub fn cue_bin_members(path: &Path) -> Result<Vec<PathBuf>, DiscError> {
         .collect())
 }
 
+/// Paths to watch for repairs to a CUE whose media could not be probed.
+/// A missing member contributes the directory where lookup stopped.
+///
+/// # Errors
+/// Returns an error if the sheet cannot be read or parsed.
+pub fn cue_watch_paths(path: &Path) -> Result<Vec<PathBuf>, DiscError> {
+    let mut paths = Vec::new();
+    for file in load_sheet(path)?.files {
+        let _ = resolve_member_with(path, &file.path, |entry| paths.push(entry.to_owned()));
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}
+
 /// Resolve a CUE path token against the sheet's parent. Rejects escapes.
 pub(crate) fn resolve_member(cue: &Path, token: &str) -> Result<PathBuf, DiscError> {
+    resolve_member_with(cue, token, |_| {})
+}
+
+fn resolve_member_with(
+    cue: &Path,
+    token: &str,
+    mut watch: impl FnMut(&Path),
+) -> Result<PathBuf, DiscError> {
     let parent = match cue.parent() {
         Some(path) if !path.as_os_str().is_empty() => path,
         _ => Path::new("."),
@@ -1013,6 +1036,7 @@ pub(crate) fn resolve_member(cue: &Path, token: &str) -> Result<PathBuf, DiscErr
     let parts = lexical(cue, token)?;
     let mut current = root.clone();
     for part in &parts {
+        watch(&current);
         let name = pick_component(cue, token, &current, part)?;
         current.push(&name);
         if fs::symlink_metadata(&current)
@@ -1042,13 +1066,14 @@ pub(crate) fn resolve_member(cue: &Path, token: &str) -> Result<PathBuf, DiscErr
             io_at(cue, "stat member", &error)
         }
     })?;
+    watch(&current);
     if !meta.is_file() {
         return Err(io_msg(cue, token, "open", "not a regular file"));
     }
     Ok(current)
 }
 
-fn lexical(cue: &Path, token: &str) -> Result<Vec<String>, DiscError> {
+pub(super) fn lexical(cue: &Path, token: &str) -> Result<Vec<String>, DiscError> {
     if token.is_empty() || token.as_bytes().contains(&0) {
         return Err(DiscError::new(
             ErrorKind::TextEncoding,

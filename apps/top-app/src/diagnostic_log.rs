@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Desktop-only, bounded text logs. The active writer is shared with the
 //! console, and each write is immediately available to attach to a report.
+mod events;
+#[cfg(test)]
+#[path = "diagnostic_log/tests.rs"]
+mod headless_tests;
+mod periodic;
+
 use std::{
     collections::HashMap,
     fmt,
@@ -13,7 +19,10 @@ use std::{
 
 use sha2::{Digest, Sha256};
 use top_content::Source;
-use top_runtime::{Command, Event, Status};
+use top_runtime::{
+    Command, Event, Status,
+    diagnostics::{Entry as RuntimeEntry, Sink, Stamp},
+};
 
 const PREFIX: &str = "Tower of Power diagnostic log";
 const MAX_BYTES: u64 = 20_000_000;
@@ -24,6 +33,13 @@ const TRUNCATED: &str = "[Detail limit reached]\n";
 #[derive(Clone)]
 pub(crate) struct Log(Arc<Mutex<Writer>>);
 
+#[derive(Clone, Copy)]
+enum DetailMode {
+    Header,
+    Events,
+    Resumed,
+}
+
 struct Writer {
     file: File,
     bytes: u64,
@@ -31,6 +47,10 @@ struct Writer {
     capped: bool,
     active: bool,
     redactor: Redactor,
+    started: Instant,
+    detail_mode: DetailMode,
+    stamp: Stamp,
+    summary: events::Summary,
 }
 
 #[derive(Default)]
@@ -143,20 +163,50 @@ impl Writer {
         if !self.active || self.capped {
             return;
         }
-        let line = self.redactor.redact(message.to_string());
+        let text = self.redactor.redact(message.to_string());
+        if matches!(self.detail_mode, DetailMode::Header) {
+            self.write_detail(&text, TRUNCATED);
+            return;
+        }
+        let ms = self.stamp.emulated_ms;
+        let tenths = self.started.elapsed().as_millis() / 100;
+        let prefix = format!(
+            "[f {} | {:02}:{:02}.{:03} | +{:02}:{:02}.{}] ",
+            self.stamp.field,
+            ms / 60_000,
+            ms / 1000 % 60,
+            ms % 1000,
+            tenths / 600,
+            tenths / 10 % 60,
+            tenths % 10,
+        );
+        let marker = format!("{prefix}{TRUNCATED}");
+        for line in text.lines() {
+            self.write_detail(&format!("{prefix}{line}"), &marker);
+            if self.capped {
+                break;
+            }
+        }
+    }
+
+    fn write_detail(&mut self, text: &str, marker: &str) {
+        // Reserve enough for a later marker even if its timestamp grows.
+        const MARKER_RESERVE: u64 = 128;
         let remaining = self.detail_limit - self.bytes;
-        if line.len() as u64 + 1 + TRUNCATED.len() as u64 > remaining {
-            let _ = self.file.write_all(TRUNCATED.as_bytes());
-            self.bytes += TRUNCATED.len() as u64;
+        if text.len() as u64 + 1 + MARKER_RESERVE > remaining {
+            if self.file.write_all(marker.as_bytes()).is_ok() {
+                self.bytes += marker.len() as u64;
+            }
             self.capped = true;
-        } else if writeln!(self.file, "{line}").is_err() {
+        } else if writeln!(self.file, "{text}").is_err() {
             self.capped = true;
         } else {
-            self.bytes += line.len() as u64 + 1;
+            self.bytes += text.len() as u64 + 1;
         }
     }
 
     fn footer(&mut self, footer: fmt::Arguments<'_>) -> io::Result<()> {
+        self.flush_events();
         self.active = false;
         self.file.set_len(self.bytes)?;
         self.file.seek(io::SeekFrom::Start(self.bytes))?;
@@ -167,6 +217,7 @@ impl Writer {
         self.file.set_len(self.bytes)?;
         self.file.seek(io::SeekFrom::Start(self.bytes))?;
         self.active = true;
+        self.detail_mode = DetailMode::Resumed;
         Ok(())
     }
 }
@@ -177,6 +228,16 @@ impl Log {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .detail(message);
+    }
+
+    pub fn runtime_sink(&self) -> Sink {
+        let log = self.clone();
+        Box::new(move |stamp: Stamp, entry: RuntimeEntry| {
+            log.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .runtime_entry(stamp, entry);
+        })
     }
 
     pub fn command(&self, tag: u64, command: &Command) {
@@ -227,6 +288,14 @@ impl Log {
                 if !matches!(change, top_runtime::Discontinuity::Slip { .. }) =>
             {
                 self.detail(format_args!("Runtime: {change:?}"));
+            }
+            Event::SaveFailed(error) => self.detail(format_args!("Save failed: {error}")),
+            Event::RewindCaptureFailed(error) => {
+                self.detail(format_args!("Rewind capture failed: {error:?}"));
+            }
+            Event::InputFailed(error) => self.detail(format_args!("Input failed: {error:?}")),
+            Event::HardwareFrameUnsupported => {
+                self.detail(format_args!("Runtime stopped: unsupported hardware frame"));
             }
             Event::GuestDiagnostic(diagnostic) => {
                 self.detail(format_args!("Guest diagnostic: {diagnostic:?}"));
@@ -358,7 +427,65 @@ pub(crate) struct Media {
     pub region: Option<String>,
     pub firmware: Vec<Firmware>,
     pub discs: Vec<Disc>,
+    pub mld: Option<MldMedia>,
     pub is_disc_boot: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct MldMedia {
+    manifest: Option<[u8; 32]>,
+    set: Option<[u8; 32]>,
+    sides: Vec<MldSide>,
+}
+
+#[derive(Clone)]
+struct MldSide {
+    identity: [u8; 32],
+    vbi: [u8; 32],
+    regions: top_content::mmi::VideoRegions,
+    indexing: std::time::Duration,
+}
+
+impl MldMedia {
+    pub fn from_set(media: Option<&top_content::mmi::MmiSet>) -> Self {
+        let Some(media) = media else {
+            return Self::default();
+        };
+        Self {
+            manifest: Some(media.manifest.sha256),
+            set: Some(media.identity()),
+            sides: media
+                .sides()
+                .iter()
+                .map(|side| MldSide {
+                    identity: side.identity(),
+                    vbi: side.vbi_table_hash(),
+                    regions: side.video.regions(),
+                    indexing: side.vbi_indexing_time(),
+                })
+                .collect(),
+        }
+    }
+
+    fn write(&self, log: &Log) {
+        let Some((manifest, set)) = self.manifest.zip(self.set) else {
+            log.detail(format_args!("Mega LD media: empty tray"));
+            return;
+        };
+        log.detail(format_args!(
+            "Mega LD media validated | sides {} | set {} | manifest {}",
+            self.sides.len(),
+            hex(&set[..8]),
+            hex(&manifest[..8]),
+        ));
+        for (number, side) in self.sides.iter().enumerate() {
+            log.detail(format_args!(
+                "  Side {}: {} lead-in / {} active / {} lead-out pictures | VBI index {:.2} ms | side {} | VBI {}",
+                number + 1, side.regions.lead_in, side.regions.active, side.regions.lead_out,
+                side.indexing.as_secs_f64() * 1000., hex(&side.identity[..8]), hex(&side.vbi[..8]),
+            ));
+        }
+    }
 }
 
 pub(crate) enum Firmware {
@@ -445,7 +572,9 @@ impl Media {
                 }
             }
         }
-        if self.discs.is_empty() {
+        if let Some(media) = &self.mld {
+            media.write(log);
+        } else if self.discs.is_empty() {
             log.detail(format_args!("Disc track layout: none"));
         } else {
             log.detail(format_args!("Disc track layout (absolute frames):"));
@@ -465,6 +594,7 @@ impl Media {
 
 pub(crate) struct Run {
     timestamp: u64,
+    started: Instant,
     pub path: Option<PathBuf>,
     log: Option<Log>,
     last: Option<(Instant, Status)>,
@@ -490,6 +620,7 @@ impl Run {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs(),
+            started: Instant::now(),
             path: None,
             log: None,
             last: None,
@@ -512,7 +643,6 @@ impl Run {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .resume()?;
-            log.detail(format_args!("Diagnostic logging enabled again"));
             log.clone()
         } else {
             fs::create_dir_all(directory)?;
@@ -539,6 +669,10 @@ impl Run {
                 capped: false,
                 active: true,
                 redactor: Redactor::home(),
+                started: self.started,
+                detail_mode: DetailMode::Header,
+                stamp: Stamp::default(),
+                summary: events::Summary::default(),
             })));
             log.detail(format_args!("{PREFIX}"));
             if let Some(key) = key {
@@ -549,6 +683,10 @@ impl Run {
                 self.timestamp
             ));
             header(&log);
+            log.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .detail_mode = DetailMode::Events;
             prune(directory, &path, MAX_FILES);
             self.path = Some(path);
             self.log = Some(log.clone());
@@ -577,8 +715,8 @@ impl Run {
             if previous.cd_tray != status.cd_tray {
                 log.detail(format_args!("Disc tray: {:?}", status.cd_tray));
             }
-            if previous.audio.band != status.audio.band {
-                log.detail(format_args!("Audio band: {:?}", status.audio.band));
+            if previous.save_failures > 0 && status.save_failures == 0 {
+                log.detail(format_args!("Save recovered"));
             }
             if previous.fired_video_hacks != status.fired_video_hacks {
                 log.detail(format_args!("Hacks fired: {:#x}", status.fired_video_hacks));
@@ -597,15 +735,10 @@ impl Run {
             && let Some(log) = &self.log
         {
             self.video_mode = Some(mode);
-            let scan = if progressive {
-                "progressive"
-            } else {
-                "interlaced"
-            };
-            log.detail(format_args!(
-                "Video output: {} × {}, {scan}",
-                frame.width, frame.height
-            ));
+            log.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .note_video(frame.width, frame.height, progressive);
         }
     }
 
@@ -687,6 +820,10 @@ mod tests {
             capped: false,
             active: true,
             redactor: Redactor::new("/home/example".into(), None),
+            started: Instant::now(),
+            detail_mode: DetailMode::Header,
+            stamp: Stamp::default(),
+            summary: events::Summary::default(),
         };
         writer.detail(format_args!("source: /home/example/games/game.md"));
         writer.detail(format_args!("{}", "x".repeat(900)));
@@ -707,6 +844,58 @@ mod tests {
                 .unwrap()
                 .contains("Run summary")
         );
+    }
+
+    #[test]
+    fn diagnostic_ranges_audio_and_health_share_the_event_timeline() {
+        use top_runtime::{
+            AudioBand, AudioStatus,
+            diagnostics::{DiagnosticEvent, Drive, Entry},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut run = Run::new();
+        let status = Status::default();
+        let log = run
+            .enable(dir.path(), "Synthetic", None, &status, |_| {})
+            .unwrap();
+        let emit = log.runtime_sink();
+        let stamp = |field, emulated_ms| Stamp { field, emulated_ms };
+        for (field, lba) in (1..=3).zip(2475..=2477) {
+            emit(
+                stamp(field, field * 17),
+                Entry::Core(DiagnosticEvent::SectorRead {
+                    drive: Drive::Cdd,
+                    lba,
+                }),
+            );
+        }
+        emit(stamp(3, 51), Entry::AudioBand(AudioBand::PitchChanging));
+        emit(stamp(4, 68), Entry::AudioBand(AudioBand::Recovering));
+        emit(stamp(5, 85), Entry::AudioBand(AudioBand::PitchChanging));
+        emit(
+            stamp(6, 102),
+            Entry::Health {
+                speed: 0.975,
+                p50: Some(std::time::Duration::from_millis(6)),
+                p99: Some(std::time::Duration::from_millis(11)),
+                audio: AudioStatus {
+                    fill: 700,
+                    target: 800,
+                    capacity: 3200,
+                    underruns: 2,
+                    ..AudioStatus::default()
+                },
+                drive: None,
+            },
+        );
+        run.finish(&status, "closed").unwrap();
+        let log = fs::read_to_string(run.path.unwrap()).unwrap();
+        assert_eq!(log.matches("CDC read LBA").count(), 1);
+        assert!(log.contains("[f 6 | 00:00.102 | +"));
+        assert!(log.contains("CDC read LBA 2475–2477 (3 sectors) in 0.03 s"));
+        assert!(log.contains("Audio band: PitchChanging ×2 in"));
+        assert!(log.contains("Health: speed 97.5% | frame p50/p99 6.00/11.00 ms | audio queue 700/3200 frames (target 800) | underruns 2"));
     }
 
     #[test]

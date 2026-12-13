@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{CLOCK, CdConfig, CdMachine, CdScalars, MD, MdCd, MdMachine, System};
+use super::{Bridge, CLOCK, CdBoard, CdConfig, CdMachine, CdScalars, MD, MdCd, MdMachine, System};
 use crate::Composition;
 use top_state::file::{
     self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy, Medium,
@@ -16,15 +16,25 @@ impl FileMachine for CdMachine {
         }
         let t = DomainTimebase::with_drive(config.epoch, config.drive);
         if !t.is_live(cut)
-            || s.board
-                .cdd
-                .deadline()
-                .into_iter()
-                .chain(s.board.stream.next)
-                .chain(s.board.stream.fade)
-                .chain(s.board.cdc.valid_until)
-                .min()
-                .is_some_and(|edge| config.drive.compare(edge, t, cut).is_lt())
+            || if let Some(pac) = &s.pac {
+                pac.deadline()
+            } else {
+                s.board.cdd.deadline()
+            }
+            .into_iter()
+            .chain(s.board.stream.next)
+            .chain(s.board.stream.fade)
+            .chain(s.board.cdc.valid_until)
+            .min()
+            .is_some_and(|edge| config.drive.compare(edge, t, cut).is_lt())
+            || s.pac.as_ref().is_some_and(|pac| {
+                pac.transport
+                    .picture_at
+                    .is_some_and(|edge| config.drive.compare(edge, t, cut).is_gt())
+                    || pac.transport.raster_at.is_some_and(|edge| {
+                        !t.is_live(Time::md(edge)) || t.cmp(Time::md(edge), cut).is_gt()
+                    })
+            })
             || t.cmp(super::cd(s.board.pcm.next), cut).is_lt()
             || t.align_up(&CLOCK, cut) != s.board.next_sub
             || s.board
@@ -38,17 +48,39 @@ impl FileMachine for CdMachine {
         Self::validate(s, config)?;
         MdMachine::validate_image(&s.md, &config.md, Time::md(t.align_up(&MD, cut)))
     }
+    fn visit_configured<V: Visitor>(&self, s: &mut CdScalars, v: &mut V) -> Result<(), Error> {
+        Self::visit(s, v)?;
+        if self.config.board == CdBoard::SegaPac {
+            v.instance(
+                Bridge::TAG,
+                &Schema {
+                    tag: Bridge::TAG,
+                    version: Bridge::VERSION,
+                    previous: None,
+                },
+                s.pac.as_mut().ok_or(StateError::InvalidScalar)?,
+            )?;
+        }
+        Ok(())
+    }
+
     fn visit<V: Visitor>(s: &mut CdScalars, v: &mut V) -> Result<(), Error> {
         MdMachine::visit_cd(&mut s.md, v)?;
-        s.cpu.visit_file(*b"CSUB", v)?;
+        s.visit_expansion(v)
+    }
+}
+
+impl CdScalars {
+    pub(crate) fn visit_expansion<V: Visitor>(&mut self, v: &mut V) -> Result<(), Error> {
+        self.cpu.visit_file(*b"CSUB", v)?;
         v.instance(
             *b"MCD ",
             &Schema {
-                tag: Self::CHUNK,
-                version: Self::VERSION,
+                tag: CdMachine::CHUNK,
+                version: CdMachine::VERSION,
                 previous: None,
             },
-            &mut s.board,
+            &mut self.board,
         )
     }
 }
@@ -61,15 +93,15 @@ impl CdConfig {
     }
 
     fn profile_identity(&self) -> &'static [u8] {
-        if self.strict {
+        if self.strict && self.board == CdBoard::MegaCd {
             b"strict"
         } else {
-            self.boot.profile().as_bytes()
+            self.profile().as_bytes()
         }
     }
 
     #[allow(clippy::too_many_lines)] // One field per bound hardware/profile contract.
-    fn with_identity<T>(
+    pub(crate) fn with_identity<T>(
         &self,
         f: impl FnOnce(&Identity<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
@@ -105,6 +137,12 @@ impl CdConfig {
                 fields.push(IdentityField {
                     name: "Mega CD expansion base",
                     bytes: &expansion_base,
+                });
+            }
+            if self.board == CdBoard::SegaPac {
+                fields.push(IdentityField {
+                    name: "Mega CD board",
+                    bytes: b"Sega PAC",
                 });
             }
             let behaviour = super::BEHAVIOUR_EPOCH.to_be_bytes();
@@ -327,11 +365,11 @@ fn old_profiles_are_refused_with_identity_error_without_mutation() {
     use top_state::file::{Identity, IdentityField};
     assert_eq!(
         super::MSU_MD_NONSTRICT_PROFILE,
-        "msu-md-physical-nonstrict-v12"
+        "msu-md-physical-nonstrict-v14"
     );
     assert_eq!(
         super::CD_BOOT_NONSTRICT_PROFILE,
-        "mcd-cd-boot-nonstrict-v12"
+        "mcd-cd-boot-nonstrict-v14"
     );
     let board = crate::Board::EARLY_NTSC;
     let mode1 = System::power_on_cd(
@@ -357,8 +395,8 @@ fn old_profiles_are_refused_with_identity_error_without_mutation() {
     )
     .unwrap();
     for (mut system, old_profile) in alloc::vec![
-        (mode1, "msu-md-physical-nonstrict-v11"),
-        (mode2, "mcd-cd-boot-nonstrict-v11"),
+        (mode1, "msu-md-physical-nonstrict-v13"),
+        (mode2, "mcd-cd-boot-nonstrict-v13"),
     ] {
         let mut tools = system.cd_file_tools().unwrap();
         let mut bytes = alloc::vec![0; tools.size_bound()];

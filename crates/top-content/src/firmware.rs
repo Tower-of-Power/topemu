@@ -4,11 +4,13 @@
 pub mod ngcd;
 
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
 };
+use top_core::{CdRegion, SegaPacBios};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Slot {
@@ -134,6 +136,29 @@ struct Known {
     revision: &'static str,
     cd: Option<CdRevision>,
 }
+
+// Authored M6 C2 firmware doubles (testroms/32xcd/SHA1SUMS).
+const C2_CD_SHA1: &str = "c552d45a2cf0dcf85d3ad915a1b961eed9ef3f16";
+const C2_MARS: &[Known] = &[
+    Known {
+        slot: Slot::Mars68k,
+        sha1: "d7cb40d0fd468f359136970cd18c1e30340498b2",
+        cd: None,
+        revision: "Test image (32X CD 68000)",
+    },
+    Known {
+        slot: Slot::MarsMaster,
+        sha1: "37d58b1a9ceffc30860c7adb17afb825a6bc25d8",
+        cd: None,
+        revision: "Test image (32X CD SH-2 master)",
+    },
+    Known {
+        slot: Slot::MarsSlave,
+        sha1: "8d5c7aaca635b5b6f5c96da3f690340eddc66321",
+        cd: None,
+        revision: "Test image (32X CD SH-2 slave)",
+    },
+];
 
 // Digest and length metadata only. Each row cites its dump catalog.
 // Confidence: single-source (catalog identification).
@@ -452,6 +477,7 @@ pub struct Dump {
     pub size: u64,
     pub sha1: String,
     known: Option<Known>,
+    pac: Option<SegaPacBios>,
 }
 
 impl Dump {
@@ -462,11 +488,15 @@ impl Dump {
             .iter()
             .find(|entry| entry.slot.size() == size && entry.sha1 == hash)
             .copied();
+        let pac = known
+            .filter(|row| row.cd.is_some_and(|cd| cd.model == CdClass::LaserActive))
+            .and_then(|_| SegaPacBios::identify(Sha256::digest(bytes).into()));
         Self {
             path,
             size,
             sha1: hash,
             known,
+            pac,
         }
     }
 
@@ -483,14 +513,14 @@ impl Dump {
     }
 
     /// # Errors
-    /// Refuses firmware requiring unemulated `LaserDisc` hardware.
+    /// Refuses Sega PAC firmware in the ordinary Mega CD profile.
     pub fn check_cd_supported(&self) -> io::Result<()> {
         if self
             .cd_revision()
             .is_some_and(|cd| cd.selection == CdSelection::Refused)
         {
             return Err(io::Error::other(
-                "The LaserActive BIOS needs its LaserDisc player, which isn't emulated. Choose another BIOS in Settings → BIOS.",
+                "The LaserActive BIOS requires the Sega PAC profile. Choose another BIOS for Mega CD.",
             ));
         }
         Ok(())
@@ -583,6 +613,20 @@ impl Folder {
         (unique_size && candidates.next().is_none()).then_some(first)
     }
 
+    /// Exact, region-matched Sega PAC firmware choices, including alternate revisions.
+    pub fn sega_pac_candidates(&self, region: CdRegion) -> impl Iterator<Item = &Dump> {
+        self.dumps
+            .iter()
+            .filter(move |dump| dump.pac.is_some_and(|pac| pac.region() == region))
+    }
+
+    /// The preferred regional BIOS, or the alternate if it is the only one available.
+    #[must_use]
+    pub fn detected_sega_pac(&self, region: CdRegion) -> Option<&Dump> {
+        self.sega_pac_candidates(region)
+            .min_by_key(|dump| !dump.pac.is_some_and(SegaPacBios::preferred))
+    }
+
     /// An explicit choice wins, even if its file is currently unavailable.
     /// Only SVP can fall back to a file beside the cartridge.
     #[must_use]
@@ -621,11 +665,19 @@ fn cd_bios_with_catalog(
     region: top_core::CdRegion,
     catalog: &[Known],
 ) -> io::Result<(top_core::CdBios, Dump)> {
-    let slot = Slot::for_cd(region);
-    let bytes = read_image(open_image(path)?, slot.size())?;
-    let dump = Dump::identify(path.to_owned(), &bytes, catalog);
-    dump.validate_slot(slot)?;
+    let (bytes, dump) = read_cd_image(path, catalog)?;
+    dump.validate_slot(Slot::for_cd(region))?;
     dump.check_cd_supported()?;
+    make_cd_bios(bytes, region, &dump).map(|bios| (bios, dump))
+}
+
+fn read_cd_image(path: &Path, catalog: &[Known]) -> io::Result<(Vec<u8>, Dump)> {
+    let bytes = read_image(open_image(path)?, top_core::CD_BIOS_LEN as u64)?;
+    let dump = Dump::identify(path.to_owned(), &bytes, catalog);
+    Ok((bytes, dump))
+}
+
+fn make_cd_bios(bytes: Vec<u8>, region: CdRegion, dump: &Dump) -> io::Result<top_core::CdBios> {
     let status = if dump.revision().is_some() {
         top_core::CdBiosStatus::Verified
     } else {
@@ -637,42 +689,209 @@ fn cd_bios_with_catalog(
         top_core::CdModel::Model1,
         status,
     )
-    .map(|bios| (bios, dump))
     .map_err(|error| io::Error::other(format!("CD BIOS rejected: {error:?}")))
+}
+
+/// Read a verified Sega PAC BIOS for the given NTSC region.
+///
+/// # Errors
+/// Refuses unreadable files, unknown or mismatched firmware, and PAL slots.
+pub fn sega_pac_bios(path: &Path, region: CdRegion) -> io::Result<(top_core::CdBios, Dump)> {
+    let (bytes, dump) = read_cd_image(path, CATALOG)?;
+    let pac = dump.pac.ok_or_else(|| {
+        io::Error::other(format!("Unrecognized Sega PAC BIOS (SHA-1 {}).", dump.sha1))
+    })?;
+    if pac.region() != region {
+        let label = |region| match region {
+            CdRegion::Japan => "Japan",
+            CdRegion::Usa => "USA",
+            CdRegion::Europe => "Europe",
+        };
+        return Err(io::Error::other(format!(
+            "This is the {} Sega PAC BIOS. The selected region is {}.",
+            label(pac.region()),
+            label(region)
+        )));
+    }
+    let bios = top_core::CdBios::new(
+        bytes.into_boxed_slice(),
+        region,
+        top_core::CdModel::Model1,
+        top_core::CdBiosStatus::Verified,
+    )
+    .map_err(|error| io::Error::other(format!("Sega PAC BIOS rejected: {error:?}")))?;
+    Ok((bios, dump))
+}
+
+fn read_mars_image<const N: usize>(
+    slot: Slot,
+    label: &str,
+    path: Option<&Path>,
+    fixture: bool,
+) -> io::Result<Box<[u8; N]>> {
+    let path = path
+        .ok_or_else(|| io::Error::other(format!("Choose the {label} BIOS in Settings → BIOS.")))?;
+    let (bytes, dump) = slot
+        .read_and_identify(path)
+        .map_err(|error| io::Error::other(format!("{label} BIOS ({}): {error}", path.display())))?;
+    let authored = fixture
+        && C2_MARS
+            .iter()
+            .any(|image| image.slot == slot && image.sha1 == dump.sha1);
+    if dump.revision().is_none() && !authored {
+        return Err(io::Error::other(format!(
+            "Unrecognized {label} BIOS SHA-1 {:x} ({}).",
+            Sha1::digest(&bytes),
+            path.display()
+        )));
+    }
+    bytes
+        .into_boxed_slice()
+        .try_into()
+        .map_err(|_| io::Error::other("Invalid adapter BIOS size"))
 }
 
 /// Read and identify the three distinct adapter ROMs before creating the machine.
 /// # Errors
 /// Names the missing slot, unreadable file or unidentified image.
 pub fn mars_bios(paths: &[Option<PathBuf>; 3]) -> io::Result<top_core::S32xFirmware> {
-    fn read<const N: usize>(
-        slot: Slot,
-        label: &str,
-        path: Option<&Path>,
-    ) -> io::Result<Box<[u8; N]>> {
-        let path = path.ok_or_else(|| {
-            io::Error::other(format!("Choose the {label} BIOS in Settings → BIOS."))
-        })?;
-        let (bytes, dump) = slot.read_and_identify(path).map_err(|error| {
-            io::Error::other(format!("{label} BIOS ({}): {error}", path.display()))
-        })?;
-        if dump.revision().is_none() {
-            return Err(io::Error::other(format!(
-                "Unrecognized {label} BIOS SHA-1 {:x} ({}).",
-                Sha1::digest(&bytes),
-                path.display()
-            )));
-        }
-        bytes
-            .into_boxed_slice()
-            .try_into()
-            .map_err(|_| io::Error::other("Invalid adapter BIOS size"))
-    }
+    read_mars_set(paths, false).map_err(|(_, error)| error)
+}
+
+fn read_mars_set(
+    paths: &[Option<PathBuf>; 3],
+    fixture: bool,
+) -> Result<top_core::S32xFirmware, (Slot, io::Error)> {
     Ok(top_core::S32xFirmware {
-        overlay: read(Slot::Mars68k, "32X 68000 (M)", paths[0].as_deref())?,
-        master: read(Slot::MarsMaster, "32X SH-2 master", paths[1].as_deref())?,
-        slave: read(Slot::MarsSlave, "32X SH-2 slave", paths[2].as_deref())?,
+        overlay: read_mars_image(Slot::Mars68k, "32X 68000 (M)", paths[0].as_deref(), fixture)
+            .map_err(|e| (Slot::Mars68k, e))?,
+        master: read_mars_image(
+            Slot::MarsMaster,
+            "32X SH-2 master",
+            paths[1].as_deref(),
+            fixture,
+        )
+        .map_err(|e| (Slot::MarsMaster, e))?,
+        slave: read_mars_image(
+            Slot::MarsSlave,
+            "32X SH-2 slave",
+            paths[2].as_deref(),
+            fixture,
+        )
+        .map_err(|e| (Slot::MarsSlave, e))?,
     })
+}
+
+/// Firmware preflight is independent of the title's advertised territories.
+#[derive(Debug)]
+pub enum S32xCdFirmwareError {
+    Missing(Slot),
+    InvalidDump {
+        slot: Slot,
+        source: io::Error,
+    },
+    UnsupportedBoard,
+    RegionMismatch {
+        expected: CdRegion,
+        actual: CdRegion,
+    },
+}
+
+impl Folder {
+    /// Resolve each role once, retaining explicit choices and catalog auto ranks.
+    /// A valid set does not establish that the disc will boot (32xcd/system.md §5).
+    ///
+    /// # Errors
+    /// Identifies missing or invalid slots, incompatible boards and wrong regions.
+    pub fn x32cd_firmware(
+        &self,
+        board: top_core::Board,
+        override_path: impl Fn(Slot) -> Option<PathBuf>,
+    ) -> Result<top_core::S32xCdFirmware, S32xCdFirmwareError> {
+        self.x32cd_firmware_with_metadata(board, override_path)
+            .map(|(firmware, _)| firmware)
+    }
+
+    /// Resolve the firmware and return the CD catalog entry for launch status.
+    ///
+    /// # Errors
+    /// Identifies missing or invalid slots, incompatible boards and wrong regions.
+    pub fn x32cd_firmware_with_metadata(
+        &self,
+        board: top_core::Board,
+        override_path: impl Fn(Slot) -> Option<PathBuf>,
+    ) -> Result<(top_core::S32xCdFirmware, Dump), S32xCdFirmwareError> {
+        self.load_x32cd_firmware(board, override_path, false)
+    }
+
+    /// Resolve 32X CD firmware for a runner or test that opts into the authored C2 doubles.
+    ///
+    /// # Errors
+    /// Identifies missing or invalid slots, incompatible boards and wrong regions.
+    pub fn x32cd_firmware_with_c2_doubles(
+        &self,
+        board: top_core::Board,
+        override_path: impl Fn(Slot) -> Option<PathBuf>,
+    ) -> Result<top_core::S32xCdFirmware, S32xCdFirmwareError> {
+        self.load_x32cd_firmware(board, override_path, true)
+            .map(|(firmware, _)| firmware)
+    }
+
+    fn load_x32cd_firmware(
+        &self,
+        board: top_core::Board,
+        override_path: impl Fn(Slot) -> Option<PathBuf>,
+        allow_c2: bool,
+    ) -> Result<(top_core::S32xCdFirmware, Dump), S32xCdFirmwareError> {
+        use S32xCdFirmwareError::{InvalidDump, Missing, UnsupportedBoard};
+        let region = CdRegion::from_board(board).ok_or(UnsupportedBoard)?;
+        let resolve = |slot| {
+            self.resolve(slot, override_path(slot).as_deref(), None)
+                .ok_or(Missing(slot))
+        };
+        let slot = Slot::for_cd(region);
+        let path = resolve(slot)?;
+        let (bytes, dump) =
+            read_cd_image(&path, CATALOG).map_err(|source| InvalidDump { slot, source })?;
+        check_x32cd_cd(&dump, region, allow_c2)?;
+        let cd =
+            make_cd_bios(bytes, region, &dump).map_err(|source| InvalidDump { slot, source })?;
+        let paths = [
+            Some(resolve(Slot::Mars68k)?),
+            Some(resolve(Slot::MarsMaster)?),
+            Some(resolve(Slot::MarsSlave)?),
+        ];
+        let adapter = read_mars_set(&paths, allow_c2)
+            .map_err(|(slot, source)| InvalidDump { slot, source })?;
+        Ok((top_core::S32xCdFirmware { cd, adapter }, dump))
+    }
+}
+
+fn check_x32cd_cd(
+    dump: &Dump,
+    expected: CdRegion,
+    allow_c2: bool,
+) -> Result<(), S32xCdFirmwareError> {
+    if !allow_c2 && dump.sha1 == C2_CD_SHA1 {
+        return Err(S32xCdFirmwareError::InvalidDump {
+            slot: Slot::for_cd(expected),
+            source: io::Error::other("This Mega CD BIOS is a 32X CD test image."),
+        });
+    }
+    dump.check_cd_supported()
+        .map_err(|source| S32xCdFirmwareError::InvalidDump {
+            slot: Slot::for_cd(expected),
+            source,
+        })?;
+    if let Some(known) = dump.known
+        && let Some(actual) = [CdRegion::Japan, CdRegion::Usa, CdRegion::Europe]
+            .into_iter()
+            .find(|&r| Slot::for_cd(r) == known.slot)
+        && actual != expected
+    {
+        return Err(S32xCdFirmwareError::RegionMismatch { expected, actual });
+    }
+    Ok(())
 }
 
 fn image_size(path: &Path) -> io::Result<u64> {
@@ -753,6 +972,7 @@ mod tests {
                     size: slot.size(),
                     sha1: entry.sha1.into(),
                     known: Some(*entry),
+                    pac: None,
                 };
                 assert_eq!(dump.validate_slot(slot).is_ok(), slot == entry.slot);
             }
@@ -775,6 +995,39 @@ mod tests {
             }),
         });
         dump
+    }
+
+    #[test]
+    fn sega_pac_selection_is_region_specific_and_prefers_the_owner_defaults() {
+        let folder = Folder {
+            dumps: [
+                ("us-1.02", SegaPacBios::Usa102),
+                ("jp-1.05", SegaPacBios::Japan105),
+                ("us-1.04", SegaPacBios::Usa104),
+                ("jp-1.02", SegaPacBios::Japan102),
+            ]
+            .into_iter()
+            .map(|(name, row)| {
+                let mut dump = forged(name, CdSelection::Refused, Slot::for_cd(row.region()));
+                dump.pac = Some(row);
+                dump
+            })
+            .collect(),
+        };
+        for row in [SegaPacBios::Usa104, SegaPacBios::Japan102] {
+            let region = row.region();
+            assert_eq!(folder.sega_pac_candidates(region).count(), 2);
+            assert_eq!(folder.detected_sega_pac(region).unwrap().pac, Some(row));
+            assert!(folder.detected(Slot::for_cd(region)).is_none());
+        }
+        assert!(folder.detected_sega_pac(CdRegion::Europe).is_none());
+        let only_alternate = Folder {
+            dumps: folder.dumps.into_iter().take(1).collect(),
+        };
+        assert_eq!(
+            only_alternate.detected_sega_pac(CdRegion::Usa).unwrap().pac,
+            Some(SegaPacBios::Usa102)
+        );
     }
 
     #[test]
@@ -892,7 +1145,7 @@ mod tests {
         let dump = forged("laseractive", CdSelection::Refused, Slot::CdUsa);
         assert_eq!(
             dump.check_cd_supported().unwrap_err().to_string(),
-            "The LaserActive BIOS needs its LaserDisc player, which isn't emulated. Choose another BIOS in Settings → BIOS."
+            "The LaserActive BIOS requires the Sega PAC profile. Choose another BIOS for Mega CD."
         );
         let dir = std::env::temp_dir().join(format!("top-laseractive-{}", std::process::id()));
         fs::create_dir(&dir).unwrap();
@@ -908,6 +1161,109 @@ mod tests {
         forged("cdx", CdSelection::Explicit, Slot::CdUsa)
             .check_cd_supported()
             .unwrap();
+    }
+
+    #[test]
+    fn x32cd_resolves_all_four_roles_and_never_substitutes_a_bad_override() {
+        use S32xCdFirmwareError::{InvalidDump, Missing, UnsupportedBoard};
+        let scratch =
+            Scratch(std::env::temp_dir().join(format!("top-x32cd-fw-{}", std::process::id())));
+        fs::create_dir(&scratch.0).unwrap();
+        let board = top_core::Board::EARLY_NTSC;
+        let mut overlay = [0; 256];
+        overlay[0x70..0x74].copy_from_slice(&[0, 0xff, 0, 0]);
+        // Authored vectors and sleep loop from the session test catalog.
+        let mut master = [0; 2048];
+        master[..14].copy_from_slice(&[0, 0, 0, 8, 6, 3, 0xf0, 0, 0, 0x1b, 0xaf, 0xfd, 0, 9]);
+        let cd = vec![0; top_core::CD_BIOS_LEN];
+        let files = [
+            (Slot::CdUsa, cd.as_slice()),
+            (Slot::Mars68k, &overlay[..]),
+            (Slot::MarsMaster, &master[..]),
+            (Slot::MarsSlave, &master[..1024]),
+        ];
+        let dir = &scratch.0;
+        let path = |slot: Slot| dir.join(slot.key());
+        let load = || {
+            Folder::scan(dir).unwrap().x32cd_firmware(board, |slot| {
+                (slot == Slot::CdUsa && path(slot).exists()).then(|| path(slot))
+            })
+        };
+        for (slot, bytes) in files {
+            assert!(matches!(load(), Err(Missing(role)) if role == slot));
+            fs::write(path(slot), bytes).unwrap();
+        }
+        let set = load().unwrap();
+        assert_eq!(set.cd.identity().region, CdRegion::Usa);
+        assert_eq!(set.cd.identity().status, top_core::CdBiosStatus::Candidate);
+        assert_eq!(set.disc_acceptance(), top_core::DiscAcceptance::Unverified);
+        let folder = Folder::scan(dir).unwrap();
+        for (slot, _) in files {
+            let result = folder.x32cd_firmware(board, |role| {
+                if role == slot {
+                    Some(path(if slot == Slot::Mars68k {
+                        Slot::MarsSlave
+                    } else {
+                        Slot::Mars68k
+                    }))
+                } else {
+                    (role == Slot::CdUsa).then(|| path(role))
+                }
+            });
+            assert!(matches!(result, Err(InvalidDump { slot: bad, .. }) if bad == slot));
+        }
+        fs::write(path(Slot::MarsMaster), [0xa5; 2048]).unwrap();
+        assert!(matches!(
+            folder.x32cd_firmware(board, |slot| Some(path(slot))),
+            Err(InvalidDump {
+                slot: Slot::MarsMaster,
+                ..
+            })
+        ));
+        let domestic_pal = top_core::Board {
+            pal: true,
+            overseas: false,
+            ..board
+        };
+        assert!(matches!(
+            folder.x32cd_firmware(domestic_pal, |_| None),
+            Err(UnsupportedBoard)
+        ));
+    }
+
+    #[test]
+    fn x32cd_distinguishes_wrong_region_from_refused_dump() {
+        let japan = forged("jp", CdSelection::Automatic(0), Slot::CdJapan);
+        assert!(matches!(
+            check_x32cd_cd(&japan, CdRegion::Usa, false),
+            Err(S32xCdFirmwareError::RegionMismatch {
+                expected: CdRegion::Usa,
+                actual: CdRegion::Japan
+            })
+        ));
+        let pac = forged("pac", CdSelection::Refused, Slot::CdUsa);
+        assert!(matches!(
+            check_x32cd_cd(&pac, CdRegion::Usa, false),
+            Err(S32xCdFirmwareError::InvalidDump {
+                slot: Slot::CdUsa,
+                source,
+            }) if source.to_string().contains("LaserActive")
+        ));
+    }
+
+    #[test]
+    fn x32cd_cd_firmware_double_requires_opt_in() {
+        let mut dump = forged("test BIOS", CdSelection::Explicit, Slot::CdUsa);
+        dump.known = None;
+        dump.sha1 = C2_CD_SHA1.into();
+        assert!(matches!(
+            check_x32cd_cd(&dump, CdRegion::Usa, false),
+            Err(S32xCdFirmwareError::InvalidDump {
+                slot: Slot::CdUsa,
+                ..
+            })
+        ));
+        assert!(check_x32cd_cd(&dump, CdRegion::Usa, true).is_ok());
     }
 
     #[test]

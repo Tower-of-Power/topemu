@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::{
+    disc_target::tests::cue,
+    launch::{
+        no_disc_tests::x32cd_bios,
+        tests::{command, state},
+    },
+    load_error::ProblemKind,
+};
+use std::fs;
+use top_runtime::{Command, MonotonicClock, RuntimeOptions, config::ConfigFile};
+use top_ui::settings::DataFolder;
+
+fn cart_with_sram() -> Vec<u8> {
+    let mut cart = vec![0; 0x400];
+    cart[..8].copy_from_slice(&[0, 0xff, 0xff, 0, 0, 0, 2, 0]);
+    cart[0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+    cart[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\x00\x20\x00\x01\x00\x20\x00\x03");
+    // Enable SRAM, write one byte and leave the other byte from the battery alone.
+    let words: [u16; 9] = [0x13fc, 1, 0x00a1, 0x30f1, 0x13fc, 0xa5, 0x0020, 1, 0x60fe];
+    for (out, word) in cart[0x200..].as_chunks_mut::<2>().0.iter_mut().zip(words) {
+        *out = word.to_be_bytes();
+    }
+    cart
+}
+
+#[test]
+fn mode1_pairing_relaunches_after_relocation_and_keeps_three_batteries_independent() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = Folders::legacy(root.path().to_owned());
+    let config_path = root.path().join("config.toml");
+    let mut config = ConfigFile::open(config_path.clone()).unwrap();
+    x32cd_bios(&mut config.settings, root.path());
+    let media = root.path().join("original");
+    let discs = media.join("discs");
+    fs::create_dir_all(&discs).unwrap();
+    let rom = media.join("cart.32x");
+    fs::write(&rom, cart_with_sram()).unwrap();
+    cue(&discs, "A", false);
+    cue(&discs, "B", true);
+    let playlist = discs.join("tray.m3u");
+    fs::write(&playlist, "B.cue\nA.cue\n").unwrap();
+
+    let plain = super::super::stage(&config.settings, root.path(), &rom).unwrap();
+    fs::create_dir_all(plain.files.save.parent().unwrap()).unwrap();
+    fs::write(&plain.files.save, [0x27, 0x53]).unwrap();
+    let battery = top_runtime::x32cd::pcb_slot_path(
+        &folders.path(DataFolder::Saves, &config.settings),
+        top_session::PcbCapacity::Mib16,
+        top_session::PcbSlot::new(1).unwrap(),
+    );
+    fs::create_dir_all(battery.parent().unwrap()).unwrap();
+    fs::write(&battery, [0x90]).unwrap();
+    let edit = prepare_edit(
+        &config.settings,
+        &folders,
+        &Source::file(&rom),
+        Some(&playlist),
+    )
+    .unwrap();
+    let pair = edit.pair.unwrap();
+    assert_eq!(pair.members()[0].path, Path::new("discs/B.cue"));
+    Mode1::write(&mut config.settings, &edit.key, Some(&pair)).unwrap();
+    config.save().unwrap();
+    drop(config);
+
+    let config = ConfigFile::open(config_path).unwrap();
+    let config = &config.settings;
+    // Once paired, changes to the chooser's playlist do not change the tray.
+    fs::write(&playlist, "A.cue\nB.cue\n").unwrap();
+    let staged = super::super::stage(config, root.path(), &rom).unwrap();
+    assert_eq!(staged.sega_cd().unwrap().disc_titles(), ["B", "A"]);
+    assert_eq!(staged.files.save, plain.files.save);
+    assert!(staged.pcb_path().is_none());
+    let Launch::X32Cd(launch) = &staged.launch else {
+        panic!("expected Mode 1")
+    };
+    let bram = &launch.bram;
+    let mut running = staged
+        .spawn(MonotonicClock::default(), RuntimeOptions::default())
+        .unwrap();
+    command(
+        &mut running,
+        Command::ImportCdBram(vec![0x42; top_core::CD_BRAM_LEN]),
+    );
+    for _ in 0..2 {
+        command(&mut running, Command::RunField);
+    }
+    assert!(running.runtime.status().slot_ready);
+    let captured = state(&mut running);
+    running.runtime.shutdown().unwrap();
+    assert_eq!(fs::read(&plain.files.save).unwrap(), [0xa5, 0x53]);
+    assert_eq!(fs::read(bram).unwrap(), [0x42; top_core::CD_BRAM_LEN]);
+    assert_eq!(fs::read(battery).unwrap(), [0x90]);
+
+    let moved = root.path().join("relocated");
+    fs::rename(&media, &moved).unwrap();
+    let reopened = super::super::stage(config, root.path(), &moved.join("cart.32x")).unwrap();
+    assert_eq!(reopened.mode1_slot_dir(), staged.mode1_slot_dir());
+    assert_eq!(reopened.sega_cd().unwrap().disc_titles(), ["B", "A"]);
+    let mut running = reopened
+        .spawn(MonotonicClock::default(), RuntimeOptions::default())
+        .unwrap();
+    assert!(matches!(
+        command(&mut running, Command::Load(captured)),
+        top_runtime::Reply::Done
+    ));
+    running.runtime.shutdown().unwrap();
+
+    // Re-pair an individually renamed disc. The new paths keep the old state identity.
+    let moved_discs = moved.join("discs");
+    fs::rename(moved_discs.join("B.cue"), moved_discs.join("Renamed.cue")).unwrap();
+    fs::write(moved_discs.join("tray.m3u"), "Renamed.cue\nA.cue\n").unwrap();
+    let mut config = config.clone();
+    let moved_cart = Source::file(moved.join("cart.32x"));
+    let edit = prepare_edit(
+        &config,
+        &folders,
+        &moved_cart,
+        Some(&moved_discs.join("tray.m3u")),
+    )
+    .unwrap();
+    Mode1::write(&mut config, &edit.key, edit.pair.as_ref()).unwrap();
+    let repaired = super::super::stage_game(&config, &folders, &moved_cart, None).unwrap();
+    assert_eq!(repaired.mode1_slot_dir(), staged.mode1_slot_dir());
+    config
+        .game_options
+        .get_mut(&edit.key)
+        .unwrap()
+        .insert(top_session::X32CD_PROFILE_KEY.into(), "exact".into());
+    let exact = super::super::stage_game(&config, &folders, &moved_cart, None).unwrap();
+    assert!(!exact.x32cd_play());
+    assert_ne!(exact.mode1_slot_dir(), repaired.mode1_slot_dir());
+}
+
+#[test]
+fn mode1_pairing_reports_the_member_that_is_missing_or_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = Folders::legacy(root.path().to_owned());
+    let mut config = Config::default();
+    let rom = root.path().join("cart.32x");
+    let cart = cart_with_sram();
+    fs::write(&rom, &cart).unwrap();
+    let (a, _) = cue(root.path(), "A", false);
+    let (_, b_bin) = cue(root.path(), "B", true);
+    let playlist = root.path().join("tray.m3u");
+    fs::write(&playlist, "A.cue\nB.cue\n").unwrap();
+    let edit = prepare_edit(&config, &folders, &Source::file(&rom), Some(&playlist)).unwrap();
+    Mode1::write(&mut config, &edit.key, edit.pair.as_ref()).unwrap();
+    let refusal = || {
+        super::super::stage(&config, root.path(), &rom)
+            .err()
+            .unwrap()
+            .problem
+            .kind
+    };
+    fs::remove_file(&b_bin).unwrap();
+    assert_eq!(
+        refusal(),
+        ProblemKind::X32CdPairing(PairingProblem::Disc {
+            number: 2,
+            kind: ErrorKind::MissingMember,
+        })
+    );
+    let (_, replacement) = cue(root.path(), "B", false);
+    assert_eq!(replacement, b_bin);
+    assert_eq!(
+        refusal(),
+        ProblemKind::X32CdPairing(PairingProblem::Disc {
+            number: 2,
+            kind: ErrorKind::IdentityMismatch,
+        })
+    );
+    fs::remove_file(a).unwrap();
+    assert_eq!(
+        refusal(),
+        ProblemKind::X32CdPairing(PairingProblem::Disc {
+            number: 1,
+            kind: ErrorKind::MissingMember,
+        })
+    );
+    fs::remove_file(&rom).unwrap();
+    assert_eq!(
+        refusal(),
+        ProblemKind::X32CdPairing(PairingProblem::CartridgeMissing)
+    );
+    let mut changed = cart;
+    changed[0x3ff] = 1;
+    fs::write(&rom, changed).unwrap();
+    assert_eq!(
+        refusal(),
+        ProblemKind::X32CdPairing(PairingProblem::CartridgeMismatch)
+    );
+    let problem = super::super::stage(&config, root.path(), &rom)
+        .err()
+        .unwrap()
+        .problem;
+    assert!(
+        problem
+            .summary
+            .contains(top_ui::game_list::REMOVE_MEGA_CD_PAIRING)
+    );
+}

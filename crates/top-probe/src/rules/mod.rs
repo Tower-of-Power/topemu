@@ -534,17 +534,20 @@ impl<O: Observer<Reason = Matches>> Observer for RuleObserver<'_, O> {
             kind: InputKind::Interrupt | InputKind::Reset,
             ..
         } = *event
+            && let Some(start) = book.history.starts.get_mut(usize::from(master))
         {
-            book.history.starts[usize::from(master)] = None;
+            *start = None;
         }
         let result = self.base.probe(event, resumed);
         let ProbeEvent::Insn { master, at, .. } = *event else {
             return result;
         };
+        let Some(source) = cpu_source(master) else {
+            return result;
+        };
         let Flow::Stop(mut hits) = result else {
             return result;
         };
-        let source = cpu_source(master).expect("MD CPU");
         let mut fact = ObservationFact::new(
             "",
             0,

@@ -33,7 +33,7 @@ target=x86_64-pc-windows-gnu
 archive="Tower-of-Power-$version-windows-x86_64.zip"
 staging=$(mktemp -d "${TMPDIR:-/tmp}/top-windows.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
-export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$staging/target}
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/tower-windows-target}
 
 # cmake-rs selects CMAKE_SYSTEM_NAME=Windows from Cargo's target. SDL and
 # the other native dependencies use these target-specific MinGW tools.

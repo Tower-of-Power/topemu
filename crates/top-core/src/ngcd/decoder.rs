@@ -379,6 +379,10 @@ impl Decoder {
         self.publish_with_overlay(incoming, ram, None).0
     }
 
+    pub(super) fn diagnostic_error(&self) -> Option<bool> {
+        (self.stat0 & 0x21 != 0).then_some(self.stat0 & 0x20 != 0)
+    }
+
     pub(super) fn word(&self, ram: &MemBlock, address: u16) -> [u8; 2] {
         [address, address.wrapping_add(1)].map(|byte| ram.bytes()[usize::from(byte & self.mask())])
     }

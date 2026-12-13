@@ -3,7 +3,7 @@
 
 **Why it matters.** Direct boot and replay need reproducible defaults. Early sound and arbitrary readback depend on power history.
 
-**Evidence.** [SC-3000H observations](https://github.com/franckverrot/EmulationResources/blob/master/consoles/sms-gg/Sega%20SC-3000%20hardware%20notes.txt) §4 report audible cold-start tone and short-cycle retention (`hw-measured` for that board). The [discrete PSG survey](../specs/md/psg.md#discrete-sn76489-and-sn76489a) records conflicting software defaults (`single-source` each). [TI VDP manual](https://peacockmedia.software/tms/TMS9918datasheet.pdf) §2.1.7 defines only a subset of reset state (`official`).
+**Evidence.** [SC-3000H observations](https://github.com/franckverrot/EmulationResources/blob/master/consoles/sms-gg/Sega%20SC-3000%20hardware%20notes.txt) §4 report audible cold-start tone and short-cycle retention (`hw-measured` for that board). The [discrete PSG survey](../../crates/top-psg/src/lib.rs) records conflicting software defaults (`single-source` each). [TI VDP manual](https://peacockmedia.software/tms/TMS9918datasheet.pdf) §2.1.7 defines only a subset of reset state (`official`).
 
 **How to settle it.** With synthetic reset code capture first reads of RAM, VDP buffer and status and analog PSG output before initialization. Repeat with controlled discharge time. Compare bare data writes and noise restart timing. Record board and part markings.
 

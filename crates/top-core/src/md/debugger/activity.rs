@@ -147,10 +147,38 @@ fn change(activity: &mut MasterActivity, register: AddressRegister, before: u32,
     }
 }
 
+pub(crate) struct M68kPhaseRegisters(top_m68000::Registers, Option<u8>);
+
+impl M68kPhaseRegisters {
+    pub(crate) fn sample(cpu: &top_m68000::M68000) -> Self {
+        Self(cpu.registers(), cpu.exception_vector())
+    }
+
+    pub(crate) fn record(self, cpu: &top_m68000::M68000, activity: &mut MasterActivity) {
+        let Self(before, exception) = self;
+        let after = cpu.registers();
+        if let Some(vector) = cpu.exception_vector()
+            && Some(vector) != exception
+        {
+            activity.exception_vector = Some(vector);
+        }
+        for (reg, (old, new)) in (0u8..).zip(before.a.into_iter().zip(after.a)) {
+            change(activity, AddressRegister::Main(reg), old, new);
+        }
+        change(activity, AddressRegister::UserSp, before.usp, after.usp);
+        change(
+            activity,
+            AddressRegister::SupervisorSp,
+            before.ssp,
+            after.ssp,
+        );
+    }
+}
+
 /// Two adjacent Exact phases can change the same register in opposite directions.
 /// Preserve each writeback, including the first phase of the following instruction.
 pub(in crate::md) enum PhaseRegisters {
-    Main(top_m68000::Registers, Option<u8>),
+    Main(M68kPhaseRegisters),
     Sound(top_z80::Registers),
 }
 
@@ -161,7 +189,7 @@ impl PhaseRegisters {
         sound: &top_z80::Z80,
     ) -> Option<Self> {
         match i {
-            0 => Some(Self::Main(main.registers(), main.exception_vector())),
+            0 => Some(Self::Main(M68kPhaseRegisters::sample(main))),
             1 => Some(Self::Sound(sound.state().regs)),
             _ => None,
         }
@@ -174,25 +202,7 @@ impl PhaseRegisters {
         activity: &mut MasterActivity,
     ) {
         match self {
-            Self::Main(before, exception) => {
-                let after = main.registers();
-                let vector = main.exception_vector();
-                if let Some(vector) = vector
-                    && Some(vector) != exception
-                {
-                    activity.exception_vector = Some(vector);
-                }
-                for (reg, (old, new)) in (0u8..).zip(before.a.into_iter().zip(after.a)) {
-                    change(activity, AddressRegister::Main(reg), old, new);
-                }
-                change(activity, AddressRegister::UserSp, before.usp, after.usp);
-                change(
-                    activity,
-                    AddressRegister::SupervisorSp,
-                    before.ssp,
-                    after.ssp,
-                );
-            }
+            Self::Main(before) => before.record(main, activity),
             Self::Sound(before) => {
                 let after = sound.state().regs;
                 for (reg, old, new) in [

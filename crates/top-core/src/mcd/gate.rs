@@ -159,6 +159,17 @@ impl Gate {
         }
     }
 
+    /// PAC bridge spec §5, using the gate state before the incoming cycle.
+    #[allow(clippy::verbose_bit_mask)] // Test the two control pins together.
+    pub fn pac_reset_selected(&self, req: &CycleReq) -> bool {
+        self.requested
+            && !self.released
+            && self.wp == 0xff
+            && self.bank == 0
+            && req.strobes().1
+            && req.data & 3 == 0
+    }
+
     /// Hardware manual pp. 56–57. A word with the same low bits as a
     /// control byte is a different bus operation and breaks the sequence.
     pub fn main_write(&mut self, req: &CycleReq, edge: u64) {
@@ -275,10 +286,23 @@ impl Gate {
         24 + u32::from(level)
     }
 
+    pub(super) const fn h_vector(&self) -> u16 {
+        self.vector
+    }
+
+    pub(super) fn debug_main_prg(&self, address: u32, ram: &MemBlock) -> Option<u8> {
+        self.granted
+            .then(|| ram.bytes()[self.main_prg_offset(address)])
+    }
+
+    fn main_prg_offset(&self, address: u32) -> usize {
+        usize::from(self.bank) * 0x20000 + (address as usize & 0x1ffff)
+    }
+
     pub fn prg(&self, port: Port, req: &CycleReq, ram: &mut MemBlock) -> Result<u16, Unknown> {
         let address = match port {
             Port::Main if !self.granted => return Err(Unknown::PrgContention),
-            Port::Main => usize::from(self.bank) * 0x20000 + (req.addr as usize & 0x1ffff),
+            Port::Main => self.main_prg_offset(req.addr),
             Port::Sub => req.addr as usize & 0x7ffff,
         };
         let offset = address & !1;
@@ -287,6 +311,45 @@ impl Gate {
             assert!(ram.set16(offset, merge(old, req)));
         }
         Ok(old)
+    }
+
+    pub(super) fn note_control(&self, diagnostics: &mut crate::diagnostics::Ring) {
+        diagnostics.changed(
+            crate::diagnostics::Signal::SubCpu,
+            crate::DiagnosticEvent::SubCpu {
+                reset: !self.released,
+                busreq: self.requested,
+                granted: self.granted,
+            },
+        );
+    }
+
+    pub(super) fn note_word_ram(&self, diagnostics: &mut crate::diagnostics::Ring) {
+        diagnostics.changed(
+            crate::diagnostics::Signal::WordRam,
+            crate::DiagnosticEvent::WordRam {
+                mode: self.word.status(Port::Sub),
+            },
+        );
+    }
+
+    #[allow(clippy::inline_always)] // Keep the ordinary Sub register path free of a PAC call.
+    #[inline(always)]
+    pub fn register_sub<const PAC: bool>(
+        &mut self,
+        offset: u32,
+        req: &CycleReq,
+        edge: u64,
+        pac: &mut Option<crate::mld::Bridge>,
+    ) -> Result<u16, Unknown> {
+        if PAC
+            && offset == 2
+            && req.kind.is_write()
+            && self.word.sub_bank_select() != (req.data & 1 != 0)
+        {
+            pac.as_mut().unwrap().word_switch = false;
+        }
+        self.register(Port::Sub, offset, req, edge)
     }
 
     /// The caller selects the port and word offset. Read data remains in physical lanes.

@@ -133,6 +133,14 @@ impl<B: GfxBackend> Presenter<B> {
                 }
                 (true, ticket)
             }
+            Some((FramePacket::Blank, ticket)) => {
+                let previous = self.picture.take();
+                let changed = previous.is_some();
+                if let Some(frame) = previous {
+                    frames.recycle(frame);
+                }
+                (changed, ticket)
+            }
             Some((_, ticket)) => (false, ticket),
             None => (false, None),
         }

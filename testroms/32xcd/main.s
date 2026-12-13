@@ -76,8 +76,39 @@ wait_slave:
     clr.l COMM
     clr.l COMM+4
 
+.ifdef LINE_PAD
+    move.w #LINE_PAD,d1
+line_delay:
+    dbra d1,line_delay
+    .rept PREFIX_NOPS
+    nop
+    .endr
+.endif
     move.w #STREAM_CMD,GATE+0x10
+.ifdef BLOCKED
+    move.w #160,d1
+hold_bank:
+    dbra d1,hold_bank
+.endif
     move.b #2,GATE+3
+.ifdef VDP_HOLD
+    | 512-word memory-to-VRAM DMA from work RAM, display blanked.
+    lea 0xc00004,a2
+    move.w #0x8114,(a2)
+    move.w #0x8f02,(a2)
+    move.l #0x93009402,(a2)
+    move.l #0x95009600,(a2)
+    move.w #0x977f,(a2)
+    move.l #0x40000080,(a2)
+.endif
+.ifdef TIMER_PAD
+    move.w #TIMER_PAD,d1
+timer_delay:
+    dbra d1,timer_delay
+    .rept POLL_NOPS
+    nop
+    .endr
+.endif
 wait_sub:
     cmpi.w #STREAM_CMD,GATE+0x20
     bne.s wait_sub
@@ -94,7 +125,19 @@ wait_receiver:
     move.b #4,DREQ+1                | 68S=1, RV=0
     lea WORD_RAM,a0
     lea FIFO,a1
+.ifdef DIFFERENTIAL
+    | Queue a full group before allowing the master to enable DMA.
+    .rept 4
+    move.w (a0)+,(a1)
+    .endr
+    move.w #1,COMM+12
+drained:
+    cmpi.w #2,COMM+12
+    bne.s drained
+    moveq #STREAM_WORDS/4-2,d0
+.else
     moveq #STREAM_WORDS/4-1,d0
+.endif
 pump:
     btst #7,DREQ+1
     bne.s pump
@@ -110,6 +153,11 @@ wait_producer:
 wait_dma:
     cmpi.w #DMA_DONE,COMM+10
     bne.s wait_dma
+.ifdef DIFFERENTIAL
+    move.w COMM+12,d1
+    cmp.w WORD_RAM,d1
+    bne.w fail
+.endif
     move.l COMM,d0
     move.l d0,MAILBOX+12
     cmp.l expected_sum(pc),d0

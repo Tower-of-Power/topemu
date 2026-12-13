@@ -5,7 +5,7 @@
 //! `caps().probe` is false, `probe()` returns `None`, and the rewind /
 //! run-ahead helpers report unavailability instead of silently no-oping.
 //! Memory import is likewise unavailable; named RAM is read-only here.
-use alloc::{boxed::Box, vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::{InputEvent, MdCd, PortId, System};
@@ -23,6 +23,128 @@ use crate::{
     settings::{APERTURE_KEY, DAC_PROFILE_KEY},
     system::stopped,
 };
+
+pub const SUB_68K: top_host_api::SourceId = top_host_api::SourceId(8);
+pub const SUB_68K_SPACE: top_host_api::AddressSpace = top_host_api::AddressSpace(5);
+pub const WORD_RAM_SPACE: top_host_api::AddressSpace = top_host_api::AddressSpace(6);
+
+pub(crate) const SUB_CPU: top_host_api::DebugCpu = top_host_api::DebugCpu {
+    source: SUB_68K,
+    name: "Sub 68000",
+    space: SUB_68K_SPACE,
+    address_digits: 6,
+    ram_start: 0,
+};
+
+/// Last writers observed during contiguous armed execution. The per-call
+/// journal is committed at the returned cut and rewound with provisional runs.
+pub(crate) struct WordWriters {
+    from: Time,
+    pcs: [Option<u32>; 3],
+    retained: BTreeMap<u32, top_host_api::AppliedWrite>,
+    journal: Vec<(u32, top_host_api::AppliedWrite)>,
+}
+
+pub(crate) struct WordWriterMark {
+    pcs: [Option<u32>; 3],
+    len: usize,
+}
+
+impl WordWriters {
+    pub(crate) fn new(from: Time) -> Self {
+        Self {
+            from,
+            pcs: [None; 3],
+            retained: BTreeMap::new(),
+            journal: Vec::new(),
+        }
+    }
+
+    fn cpu(source: top_host_api::SourceId) -> Option<usize> {
+        match source {
+            crate::debug::M68K => Some(0),
+            crate::debug::Z80 => Some(1),
+            SUB_68K => Some(2),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pc(&mut self, source: top_host_api::SourceId, pc: u32) {
+        if let Some(cpu) = Self::cpu(source) {
+            self.pcs[cpu] = Some(pc);
+        }
+    }
+
+    pub(crate) fn apply(&mut self, effect: &top_core::Apply) {
+        use top_host_api::{AppliedWrite, SourceId, WriterOrigin};
+        if effect.class != top_core::ApplyClass::Change
+            || effect.status != top_core::CycleStatus::Ok
+        {
+            return;
+        }
+        let top_core::SourceId::Master(master) = effect.source else {
+            return;
+        };
+        let Some(source) = top_core::S32xCd::debugger_source(master) else {
+            return;
+        };
+        let source = SourceId(u32::from(source));
+        let origin = if let Some(cpu) = Self::cpu(source) {
+            self.pcs[cpu].map_or(WriterOrigin::Unknown, |pc| WriterOrigin::Instruction { pc })
+        } else {
+            // Each CD engine applies at most one beat on its own edge.
+            WriterOrigin::Dma {
+                beat: effect.at.edge,
+            }
+        };
+        self.journal.push((
+            effect.addr,
+            AppliedWrite {
+                origin,
+                source,
+                lanes: 1,
+                value: u64::from(effect.written),
+                at: effect.at,
+            },
+        ));
+    }
+
+    pub(crate) fn mark(&self) -> WordWriterMark {
+        WordWriterMark {
+            pcs: self.pcs,
+            len: self.journal.len(),
+        }
+    }
+
+    pub(crate) fn rewind(&mut self, mark: &WordWriterMark) {
+        self.pcs = mark.pcs;
+        self.journal.truncate(mark.len);
+    }
+
+    pub(crate) fn retain(&mut self) {
+        self.retained.extend(self.journal.drain(..));
+    }
+
+    pub(crate) fn last_writer(&self, offset: u32, through: Time) -> top_host_api::LastWriter {
+        use top_host_api::LastWriter;
+        self.retained.get(&offset).map_or(
+            LastWriter::UnknownBeforeCoverage {
+                from: self.from,
+                through,
+            },
+            |&write| LastWriter::Covered {
+                from: self.from,
+                through,
+                write,
+            },
+        )
+    }
+}
+
+pub(crate) const fn cd_ticks_per_second(pal: bool) -> NonZeroU64 {
+    let md_hz = if pal { 53_203_424 } else { 53_693_175 };
+    NonZeroU64::new(md_hz * 3).unwrap()
+}
 
 impl NativeSession<MdCd> {
     #[must_use]
@@ -110,7 +232,7 @@ impl NativeSession<MdCd> {
         Ok(Self::configured_media(system, settings, fingerprint))
     }
 
-    fn configured_media(
+    pub(crate) fn configured_media(
         mut system: System<MdCd>,
         mut settings: MdSettings,
         fingerprint: [u8; 32],
@@ -124,6 +246,7 @@ impl NativeSession<MdCd> {
         if crop_active {
             surface.set_active_area(Some(system.video_active_area()));
         }
+        let ld = system.cd_board() == top_core::CdBoard::SegaPac;
         Self {
             staging: Box::new(system.staging(fingerprint)),
             system,
@@ -137,17 +260,21 @@ impl NativeSession<MdCd> {
                 name: "Tower of Power".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
-                systems: vec!["mcd".into()],
-                content_types: vec![
-                    "bin".into(),
-                    "md".into(),
-                    "gen".into(),
-                    "smd".into(),
-                    "cue".into(),
-                    "iso".into(),
-                    "chd".into(),
-                    "m3u".into(),
-                ],
+                systems: vec![if ld { "mld" } else { "mcd" }.into()],
+                content_types: if ld {
+                    vec!["mmi".into()]
+                } else {
+                    vec![
+                        "bin".into(),
+                        "md".into(),
+                        "gen".into(),
+                        "smd".into(),
+                        "cue".into(),
+                        "iso".into(),
+                        "chd".into(),
+                        "m3u".into(),
+                    ]
+                },
             },
             caps: SessionCaps {
                 probe: false,
@@ -177,13 +304,7 @@ impl NativeSession<MdCd> {
 
     #[must_use]
     pub fn ticks_per_second(&self) -> NonZeroU64 {
-        const PAL: NonZeroU64 = NonZeroU64::new(53_203_424 * 3).unwrap();
-        const NTSC: NonZeroU64 = NonZeroU64::new(53_693_175 * 3).unwrap();
-        if self.system.md_board().pal {
-            PAL
-        } else {
-            NTSC
-        }
+        cd_ticks_per_second(self.system.md_board().pal)
     }
 
     #[must_use]
@@ -287,8 +408,16 @@ impl CoreSession for NativeSession<MdCd> {
     fn av_info(&self) -> AvInfo {
         let lines = if self.system.md_board().pal { 313 } else { 262 };
         AvInfo {
-            width: self.surface.width(),
-            height: self.surface.height(),
+            width: if self.staging.ld.is_some() {
+                if self.crop_active { 1280 } else { 1495 }
+            } else {
+                self.surface.width()
+            },
+            height: if self.staging.ld.is_some() {
+                if self.crop_active { 224 } else { 262 }
+            } else {
+                self.surface.height()
+            },
             max_width: u32::from(crate::system::LINE_TICKS / 6),
             max_height: u32::from(RASTER_ROWS) * 2,
             aspect: ASPECT,
@@ -415,6 +544,7 @@ impl CoreSession for NativeSession<MdCd> {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One field transaction through capture, evidence and delivery.
     fn run_frame<'frame>(
         &'frame mut self,
         ctl: RunControl,
@@ -426,6 +556,12 @@ impl CoreSession for NativeSession<MdCd> {
         self.field_info = None;
         let cut = self.cut();
         let partial = self.staging.partial.take();
+        if let Some(ld) = &mut self.staging.ld {
+            ld.begin(ctl.phase == top_host_api::ExecutionPhase::Speculative);
+            if partial.is_none() {
+                self.staging.output.start_ld_field();
+            }
+        }
         let Some(interval) = partial
             .map(|(interval, _)| interval)
             .or_else(|| self.system.predict_field())
@@ -461,17 +597,40 @@ impl CoreSession for NativeSession<MdCd> {
         }
         pcm.complete &= self.system.audio_position() == pcm.first + pcm.frames.len() as u64;
         let mut metadata = self.system.field_info(self.next_index, interval);
-        metadata.complete &= !core::mem::take(&mut self.staging.missing_prefix);
+        let missing_prefix = core::mem::take(&mut self.staging.missing_prefix);
+        metadata.complete &= !missing_prefix;
         let field = video.finish(metadata);
         self.next_index = self.next_index.wrapping_add(1);
         let mut info = project(&field, projected);
         info.complete &= pcm.complete;
-        self.digests = field
-            .digest()
-            .zip(pcm.digest())
-            .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+        if let Some(ld) = &mut self.staging.ld {
+            ld.finish(
+                &field,
+                self.staging.output.ld_video(&field),
+                pcm.digest().filter(|_| !missing_prefix),
+                ctl,
+                crate::mld::Settings {
+                    dac: self.profile,
+                    active: self.crop_active,
+                    h40: self.system.video_columns() == 40,
+                },
+            );
+        } else {
+            self.digests = field
+                .digest()
+                .zip(pcm.digest())
+                .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+        }
         let view = (info, field.spans.len(), field.codes.len());
-        if ctl.video {
+        if ctl.phase == top_host_api::ExecutionPhase::Retained {
+            self.staging.saves.confirm(self.system.export_save());
+            self.staging.confirm_cd_bram(&self.system);
+        }
+        if let Some(ld) = &self.staging.ld {
+            if let Some(frame) = ld.frame() {
+                out.video = VideoOut::Software(frame);
+            }
+        } else if ctl.video {
             let (last, first) = self.system.video_field_rows(info.parity);
             self.surface.set_md_raster_order(last, first);
             self.surface.resolve(
@@ -495,10 +654,6 @@ impl CoreSession for NativeSession<MdCd> {
                 rate: PCM_RATE,
                 frames: &pcm.frames,
             });
-        }
-        if ctl.phase == top_host_api::ExecutionPhase::Retained {
-            self.staging.saves.confirm(self.system.export_save());
-            self.staging.confirm_cd_bram(&self.system);
         }
         self.capture.view = Some(view);
         stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
@@ -547,6 +702,13 @@ impl CoreSession for NativeSession<MdCd> {
             "mcd_profile".into(),
             self.mounted_media().profile.unwrap_or("strict").into(),
         ));
+        if self.staging.ld.is_some() {
+            report.options.push(("mld_evidence".into(), "MLD1".into()));
+            report.options.push((
+                "mld_compositor".into(),
+                alloc::format!("{}", crate::mld::COMPOSITOR_REVISION),
+            ));
+        }
         report
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {

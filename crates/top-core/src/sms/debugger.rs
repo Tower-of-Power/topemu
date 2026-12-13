@@ -165,7 +165,7 @@ impl System<Sms> {
         let mut announced = match_announced(exec, &self.receipts.boundaries, target.edge, &entry);
         let horizon = announced
             .iter()
-            .map(|hit| hit.cut)
+            .map(|hit| hit.cut.edge)
             .fold(target.edge, u64::min);
         self.machine.begin_provisional();
         let mut run = Execution::new(exec, horizon, &TABLE);

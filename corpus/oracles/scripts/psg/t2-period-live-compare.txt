@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#tone-channels
+# spec: crates/top-psg/src/lib.rs
 # test: T2 / T6 live compare, 8 then 4 then 12
 id t2-period-live-compare
 chip psg

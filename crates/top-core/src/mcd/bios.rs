@@ -11,10 +11,10 @@ use super::{CdToc, WordRamProfile};
 pub const CD_BIOS_LEN: usize = 131_072;
 
 /// Non-strict physical Mega CD playable profile identity (mode1-attachment.md).
-pub const MSU_MD_NONSTRICT_PROFILE: &str = "msu-md-physical-nonstrict-v12";
+pub const MSU_MD_NONSTRICT_PROFILE: &str = "msu-md-physical-nonstrict-v14";
 
 /// Disc-boot profile identity, including the line-slice Play scheduler contract.
-pub const CD_BOOT_NONSTRICT_PROFILE: &str = "mcd-cd-boot-nonstrict-v12";
+pub const CD_BOOT_NONSTRICT_PROFILE: &str = "mcd-cd-boot-nonstrict-v14";
 
 /// Regional Mega CD / Sega CD hardware slot corresponding to the MD board straps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +47,14 @@ pub enum CdModel {
     #[default]
     Model1 = 0,
     Model2 = 1,
+}
+
+/// Physical board fitted to the Mega CD attachment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CdBoard {
+    #[default]
+    MegaCd,
+    SegaPac,
 }
 
 /// Catalog provenance of a supplied CD BIOS image.
@@ -242,6 +250,7 @@ pub enum CdLoadError {
     },
     CartridgeConflict(CdCartridgeConflict),
     InvalidProfile,
+    IncompatibleBiosBoard,
     MissingDiscFingerprint,
 }
 

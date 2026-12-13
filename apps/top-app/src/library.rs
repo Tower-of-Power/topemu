@@ -46,6 +46,8 @@ pub(crate) struct Listed {
     pub family: Option<Family>,
     pub pbc: bool,
     pub disc: Option<ListedDisc>,
+    #[serde(default)]
+    pub disc_members: Vec<crate::disc_target::Member>,
     pub xband_compatible: bool,
     #[serde(with = "cache::Details")]
     pub details: CartridgeDetails,
@@ -55,8 +57,31 @@ pub(crate) struct Listed {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) enum ListedDisc {
     MegaCd,
+    X32Cd,
     NeoGeoCd,
+    MegaLd,
     Ambiguous,
+}
+
+impl Listed {
+    pub fn title(&self) -> String {
+        if self.disc == Some(ListedDisc::MegaLd)
+            && let Some(title) = &self.details.header_name
+        {
+            return title.clone();
+        }
+        self.source.title()
+    }
+
+    pub fn resolved_disc(&self, config: &Config) -> Option<ListedDisc> {
+        if self.disc == Some(ListedDisc::MegaCd)
+            && crate::disc_target::uses_32x_cd(&self.disc_members, config)
+        {
+            Some(ListedDisc::X32Cd)
+        } else {
+            self.disc
+        }
+    }
 }
 
 /// One folder's part of a scan.
@@ -108,7 +133,7 @@ fn scan_with(folders: &[PathBuf], stop: &AtomicBool, open: Open<'_>, discs: bool
             if stop.load(Ordering::Relaxed) {
                 return None;
             }
-            if discs || !crate::launch::ngcd::disc_extension(&path) {
+            if discs || !disc_scan_path(&path) {
                 let found = inspect(&path, stop, open, &options, None);
                 summary.games += found.games.len();
                 result.games.extend(found.games);
@@ -141,7 +166,8 @@ fn inspect(
     cached: Option<&FileEntry>,
 ) -> FileEntry {
     let stamp = Stamp::read(path);
-    let disc = crate::launch::ngcd::disc_extension(path);
+    let mmi = crate::launch::mld::is_mmi(path);
+    let disc = disc_scan_path(path);
     if let Some(cached) = cached
         && stamp.is_some()
         && cached.stamp == stamp
@@ -163,30 +189,32 @@ fn inspect(
         build: cache::CLASSIFIER.into(),
         ..FileEntry::default()
     };
-    if disc {
-        let cancelled = || stop.load(Ordering::Relaxed);
-        let probe =
-            top_content::probe_disc_file(path, &top_content::ImportOptions::cancelling(&cancelled));
-        if let Ok(probe) = probe {
-            if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
-            {
-                found.dependencies = probe
-                    .members
-                    .into_iter()
-                    .map(cache::Dependency::new)
-                    .collect();
-            }
-            if let Some(game) = list_disc(
-                path,
-                stamp.map_or(0, |stamp| stamp.size),
-                probe.evidence.identification,
-            ) {
+    if mmi {
+        match top_content::mmi::MediaInfo::probe(path) {
+            Ok(info) => {
+                let mut game = listed(
+                    Source::file(path),
+                    stamp.map_or(0, |stamp| stamp.size),
+                    None,
+                    None,
+                );
+                game.disc = Some(ListedDisc::MegaLd);
+                game.details.header_name = Some(info.name);
+                game.details.code = info.catalog_id;
+                game.region = info.region_code.map(|code| match code.as_str() {
+                    "U" => "USA".into(),
+                    "J" => "Japan".into(),
+                    _ => code,
+                });
                 found.games.push(game);
             }
+            Err(_) => found.stamp = None,
+        }
+    } else if disc {
+        if let Ok(game) = inspect_disc(path, stop, &mut found) {
+            found.games.extend(game);
         } else {
-            // A missing CUE member or transient I/O failure can recover.
+            // A missing set or CUE member or transient I/O failure can recover.
             found.stamp = None;
         }
     } else {
@@ -211,21 +239,112 @@ fn inspect(
     found
 }
 
-fn list_disc(
+fn disc_scan_path(path: &Path) -> bool {
+    crate::launch::mld::is_mmi(path)
+        || crate::launch::ngcd::disc_extension(path)
+        || crate::disc_target::is_playlist(path)
+}
+
+fn inspect_disc(
     path: &Path,
-    size: u64,
-    identification: top_content::DiscIdentification,
-) -> Option<Listed> {
+    stop: &AtomicBool,
+    found: &mut FileEntry,
+) -> io::Result<Option<Listed>> {
     use top_content::{DiscFamily, DiscIdentification};
-    let disc = match identification {
-        DiscIdentification::Identified(DiscFamily::Sega) => ListedDisc::MegaCd,
-        DiscIdentification::Identified(DiscFamily::NeoGeoCd) => ListedDisc::NeoGeoCd,
-        DiscIdentification::Ambiguous { .. } => ListedDisc::Ambiguous,
-        _ => return None,
+
+    let cancelled = || stop.load(Ordering::Relaxed);
+    let options = top_content::ImportOptions::cancelling(&cancelled);
+    let size = found.stamp.map_or(0, |stamp| stamp.size);
+    let playlist = crate::disc_target::is_playlist(path);
+    let primary = if playlist {
+        None
+    } else {
+        let canonical = fs::canonicalize(path)?;
+        let evidence = probe_disc(&canonical, &options, &mut found.dependencies)?;
+        Some((canonical, evidence))
     };
     let mut game = listed(Source::file(path), size, None, None);
-    game.disc = Some(disc);
-    Some(game)
+    if let Some((canonical, evidence)) = &primary {
+        game.disc = match evidence.identification {
+            DiscIdentification::Identified(DiscFamily::Sega) => Some(ListedDisc::MegaCd),
+            DiscIdentification::Identified(DiscFamily::NeoGeoCd) => Some(ListedDisc::NeoGeoCd),
+            DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
+            _ => None,
+        };
+        if game.disc != Some(ListedDisc::MegaCd) {
+            return Ok(game.disc.map(|_| game));
+        }
+        game.disc_members.push(crate::disc_target::Member::new(
+            canonical,
+            evidence.sega_target_hint,
+        ));
+        if let Some(parent) = canonical.parent() {
+            // Adding a numbered sibling changes the set without changing this image.
+            found
+                .dependencies
+                .push(cache::Dependency::new(parent.to_owned()));
+        }
+    }
+
+    let paths = match top_runtime::mdcd::disc_set_paths(path) {
+        Ok(paths) => paths,
+        Err(_) if primary.is_some() => return Ok(Some(game)),
+        Err(error) => return Err(error),
+    };
+    let mut sega = false;
+    for member in paths {
+        if primary.as_ref().is_some_and(|(path, _)| *path == member) {
+            continue;
+        }
+        let evidence = match probe_disc(&member, &options, &mut found.dependencies) {
+            Ok(evidence) => evidence,
+            Err(error) if playlist => return Err(error),
+            Err(_) => {
+                // A healthy numbered disc keeps its row. Watch the broken
+                // sibling's inputs so a repair can refresh the set's hint.
+                if member
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
+                    && let Ok(paths) = top_content::cue_watch_paths(&member)
+                {
+                    found
+                        .dependencies
+                        .extend(paths.into_iter().map(cache::Dependency::new));
+                }
+                continue;
+            }
+        };
+        if playlist
+            && matches!(
+                evidence.identification,
+                DiscIdentification::Identified(DiscFamily::NeoGeoCd)
+                    | DiscIdentification::Ambiguous { .. }
+            )
+        {
+            return Ok(None);
+        }
+        sega |= evidence.identification == DiscIdentification::Identified(DiscFamily::Sega);
+        game.disc_members.push(crate::disc_target::Member::new(
+            &member,
+            evidence.sega_target_hint,
+        ));
+    }
+    if playlist && !sega {
+        return Ok(None);
+    }
+    game.disc = Some(ListedDisc::MegaCd);
+    Ok(Some(game))
+}
+
+fn probe_disc(
+    path: &Path,
+    options: &top_content::ImportOptions<'_>,
+    dependencies: &mut Vec<cache::Dependency>,
+) -> io::Result<top_content::DiscEvidence> {
+    dependencies.push(cache::Dependency::new(path.to_owned()));
+    let probe = top_content::probe_disc_file(path, options).map_err(io::Error::other)?;
+    dependencies.extend(probe.members.into_iter().map(cache::Dependency::new));
+    Ok(probe.evidence)
 }
 
 #[derive(Default)]
@@ -403,6 +522,7 @@ fn listed(source: Source, size: u64, family: Option<Family>, raw: Option<&[u8; 0
         family,
         pbc: false,
         disc: None,
+        disc_members: Vec::new(),
         xband_compatible: family == Some(Family::MegaDrive)
             && raw.is_some_and(top_content::xband_compatible),
         details,
@@ -1028,6 +1148,137 @@ pub(crate) fn hotkey_rows(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn numbered_disc_row_survives_a_broken_sibling_and_tracks_its_repair() {
+        use crate::disc_target::tests::cue;
+
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        fs::create_dir(&media).unwrap();
+        let (first, _) = cue(&media, "Set (Disc 1)", false);
+        let (second, second_bin) = cue(&media, "Set (Disc 2)", true);
+        let nested = media.join("Tracks");
+        fs::create_dir(&nested).unwrap();
+        let repaired = nested.join("Enhanced.bin");
+        let bytes = fs::read(&second_bin).unwrap();
+        fs::remove_file(second_bin).unwrap();
+        fs::write(
+            &second,
+            "FILE \"tracks/ENHANCED.BIN\" BINARY\n TRACK 01 MODE1/2352\n INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+
+        let stop = AtomicBool::new(false);
+        let options = ScanOptions::default();
+        let config = Config::default();
+        let row = inspect(&first, &stop, &open, &options, None);
+        assert!(row.stamp.is_some());
+        assert!(row.dependencies.iter().all(cache::Dependency::unchanged));
+        assert_eq!(
+            row.games[0].resolved_disc(&config),
+            Some(ListedDisc::MegaCd)
+        );
+        assert_eq!(inspect(&first, &stop, &open, &options, Some(&row)), row);
+        assert!(
+            inspect(&second, &stop, &open, &options, None)
+                .games
+                .is_empty()
+        );
+
+        let refusal = crate::launch::stage(&config, dir.path(), &first)
+            .err()
+            .unwrap();
+        assert!(refusal.problem.summary.contains("MissingMember"));
+        assert!(refusal.problem.summary.contains("ENHANCED.BIN"));
+
+        assert!(row.dependencies.iter().all(cache::Dependency::unchanged));
+        fs::write(repaired, bytes).unwrap();
+        assert!(
+            row.dependencies
+                .iter()
+                .any(|dependency| !dependency.unchanged())
+        );
+        let refreshed = inspect(&first, &stop, &open, &options, Some(&row));
+        assert_eq!(
+            refreshed.games[0].resolved_disc(&config),
+            Some(ListedDisc::X32Cd)
+        );
+    }
+
+    #[test]
+    fn sega_32x_cd_library_cache_preserves_hint_and_applies_persisted_choice() {
+        use crate::disc_target::tests::cue;
+        use std::{collections::BTreeMap, sync::Arc};
+        use top_runtime::config::ConfigFile;
+        use top_ui::game_list::DiscTargetChoice;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Sega - Mega CD & Sega CD (Mega-CD 32X)");
+        fs::create_dir(&root).unwrap();
+        let (ordinary, _) = cue(&root, "Ordinary", false);
+        let (first, _) = cue(&root, "Combined (Disc 1)", false);
+        let (second, _) = cue(&root, "Combined (Disc 2)", true);
+        let playlist = root.join("Combined.m3u");
+        fs::write(&playlist, "Combined (Disc 1).cue\nCombined (Disc 2).bin\n").unwrap();
+        let stop = AtomicBool::new(false);
+        let options = ScanOptions::default();
+        let rows = [&ordinary, &first, &second, &playlist].map(|path| {
+            let scanned = inspect(path, &stop, &open, &options, None);
+            assert_eq!(scanned.games.len(), 1);
+            (path.clone(), Arc::new(scanned))
+        });
+        let config_path = dir.path().join("settings.toml");
+        let mut config = ConfigFile::open_desktop(config_path.clone()).unwrap();
+        let files = BTreeMap::from(rows);
+        let cache_path = dir.path().join("library.json");
+        cache::write(&cache_path, &files, std::slice::from_ref(&root)).unwrap();
+        let (cached, _) = cache::read(&cache_path, &[root]).unwrap();
+        let row = |path| &cached[path].games[0];
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        crate::launch::no_disc_tests::x32cd_bios(&mut config.settings, dir.path());
+        assert_eq!(
+            row(&ordinary).resolved_disc(&config.settings),
+            Some(ListedDisc::MegaCd)
+        );
+        for path in [&first, &second, &playlist] {
+            assert_eq!(
+                row(path).resolved_disc(&config.settings),
+                Some(ListedDisc::X32Cd)
+            );
+            let staged =
+                crate::launch::stage_game(&config.settings, &folders, &row(path).source, None)
+                    .unwrap();
+            assert!(staged.is_x32cd());
+        }
+
+        for member in &row(&playlist).disc_members {
+            member.set_choice(&mut config.settings, DiscTargetChoice::MegaCd);
+        }
+        config.save().unwrap();
+        drop(config);
+        let mut config = ConfigFile::open_desktop(config_path).unwrap();
+        for path in [&first, &second, &playlist] {
+            assert_eq!(
+                row(path).resolved_disc(&config.settings),
+                Some(ListedDisc::MegaCd)
+            );
+            let staged =
+                crate::launch::stage_game(&config.settings, &folders, &row(path).source, None)
+                    .unwrap();
+            assert!(!staged.is_x32cd());
+        }
+        row(&ordinary).disc_members[0].set_choice(&mut config.settings, DiscTargetChoice::X32Cd);
+        assert_eq!(
+            row(&ordinary).resolved_disc(&config.settings),
+            Some(ListedDisc::X32Cd)
+        );
+        row(&ordinary).disc_members[0].set_choice(&mut config.settings, DiscTargetChoice::Auto);
+        assert_eq!(
+            row(&ordinary).resolved_disc(&config.settings),
+            Some(ListedDisc::MegaCd)
+        );
+    }
+
     use super::*;
 
     use top_runtime::input::{RowOverride, assign, default_bindings, effective};
@@ -1383,6 +1634,7 @@ pub(crate) mod tests {
                     family: Some(Family::S32x),
                     pbc: false,
                     disc: None,
+                    disc_members: Vec::new(),
                     xband_compatible: false,
                     source: Source::file(dir.join("other.32x")),
                     size: 0x200,
@@ -1393,6 +1645,7 @@ pub(crate) mod tests {
                     family: Some(Family::MegaDrive),
                     pbc: false,
                     disc: None,
+                    disc_members: Vec::new(),
                     xband_compatible: false,
                     source: Source::file(dir.join("sub/game.md")),
                     size: 0x200,
@@ -1747,6 +2000,7 @@ pub(crate) mod tests {
                 family: Some(Family::MegaDrive),
                 pbc: false,
                 disc: None,
+                disc_members: Vec::new(),
                 xband_compatible: false,
                 source: Source::file(dir.join(name)),
                 size: image.len() as u64,
@@ -1759,6 +2013,7 @@ pub(crate) mod tests {
             family: Some(Family::MegaDrive),
             pbc: false,
             disc: None,
+            disc_members: Vec::new(),
             xband_compatible: false,
             source: Source::file(dir.join("big.bin")),
             size: 64 << 20,
@@ -1769,6 +2024,7 @@ pub(crate) mod tests {
             family: Some(Family::S32x),
             pbc: false,
             disc: None,
+            disc_members: Vec::new(),
             xband_compatible: false,
             source: Source::file(dir.join("x32.bin")),
             size: x32.len() as u64,
@@ -1838,6 +2094,7 @@ pub(crate) mod tests {
                     family: Some(Family::MegaDrive),
                     pbc: false,
                     disc: None,
+                    disc_members: Vec::new(),
                     xband_compatible: false,
                     source: Source::file(dir.join("big.bin")),
                     size: 64 << 20,
@@ -1848,6 +2105,7 @@ pub(crate) mod tests {
                     family: Some(Family::MegaDrive),
                     pbc: false,
                     disc: None,
+                    disc_members: Vec::new(),
                     xband_compatible: false,
                     source: Source::file(dir.join("small.bin")),
                     size: 0x400,
