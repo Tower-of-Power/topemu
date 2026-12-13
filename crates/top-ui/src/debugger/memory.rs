@@ -451,7 +451,23 @@ pub(super) struct Windows {
 
 impl Windows {
     pub fn open(&mut self) {
-        self.open.push((self.next_id, Window::default()));
+        self.push(Window::default());
+    }
+
+    pub fn open_at(&mut self, space: AddressSpace, start: u64) {
+        self.push(Window {
+            request: Some(Request {
+                space,
+                start,
+                expression: None,
+                selected: Some(start),
+            }),
+            ..Window::default()
+        });
+    }
+
+    fn push(&mut self, window: Window) {
+        self.open.push((self.next_id, window));
         self.next_id += 1;
     }
 

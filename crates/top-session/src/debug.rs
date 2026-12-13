@@ -1311,10 +1311,10 @@ impl Probe for DebugSession {
         interleaved: bool,
     ) -> Option<top_host_api::SourceView> {
         self.admit_debug().ok()?;
-        if master != M68K || self.is_pbc() {
+        if self.is_pbc() {
             return None;
         }
-        source::view(self, pc, interleaved)
+        source::view(self, master, pc, interleaved)
     }
     fn rule_status(&self, id: RuleId) -> Option<top_host_api::RuleStatus> {
         self.staging.debug.conditional.status(id)

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{DebugSession, DebugState, M68K};
+use super::{DebugSession, DebugState, SourceId, slot};
 use alloc::{format, string::String, vec::Vec};
 use core::ops::Range;
 use top_core::MasterSlot;
 use top_host_api::{
     DebugError, ListingLine, Probe, Rule, RuleId, RuleSelector, SourceRow, SourceView,
 };
-use top_probe::MdRules;
+use top_probe::{MdRules, listing::Cpu};
 
 const CONTEXT_LINES: u32 = 6;
 const MAX_DISPLAY_CHARS: usize = 512;
@@ -25,10 +25,11 @@ pub(super) fn install_rule(
     else {
         return Err(DebugError::Unsupported);
     };
-    if rule.source != M68K || *line == 0 {
+    let master = slot(rule.source).map_err(|_| DebugError::InvalidTarget)?;
+    if *line == 0 {
         return Err(DebugError::InvalidTarget);
     }
-    let table = state.symbols.source_lines();
+    let table = state.symbols.source_lines_for(symbol_cpu(master));
     let path = table.resolve_file(file).ok_or(DebugError::InvalidTarget)?;
     let (actual, ranges) = table
         .code_at_or_after(path, *line)
@@ -36,11 +37,9 @@ pub(super) fn install_rule(
     *file = path.into();
     *bound_line = Some(actual);
     let pcs = ranges.iter().map(|range| range.start).collect::<Vec<_>>();
-    if let Some((&id, _)) = state
-        .source_rule_pcs
-        .iter()
-        .find(|&(id, prior)| Some(*id) != old && *prior == pcs)
-    {
+    if let Some((&id, _)) = state.source_rule_pcs.iter().find(|&(id, prior)| {
+        Some(*id) != old && *prior == pcs && state.rules[id].source == rule.source
+    }) {
         return if old.is_none() {
             Ok((id, false))
         } else {
@@ -48,17 +47,23 @@ pub(super) fn install_rule(
         };
     }
     let id = state.allocate()?;
-    state.exec.break_on_pcs(id, MasterSlot::M68000, &pcs);
+    state.exec.break_on_pcs(id, master, &pcs);
     state.source_rule_pcs.insert(id, pcs);
     Ok((id, true))
 }
 
 pub(super) fn view(
     session: &DebugSession,
+    source: SourceId,
     pc: Option<u32>,
     interleaved: bool,
 ) -> Option<SourceView> {
-    let table = session.staging.debug.symbols.source_lines();
+    let master = slot(source).ok()?;
+    let table = session
+        .staging
+        .debug
+        .symbols
+        .source_lines_for(symbol_cpu(master));
     if !table.has_data() {
         return None;
     }
@@ -88,7 +93,7 @@ pub(super) fn view(
                     && let Some((actual, ranges)) = code
                     && actual == line
                 {
-                    (row.listing, row.listing_truncated) = listing(session, ranges);
+                    (row.listing, row.listing_truncated) = listing(session, source, ranges);
                 }
                 lines.push(row);
             }
@@ -118,12 +123,16 @@ fn display_text(text: &str) -> String {
     shown
 }
 
-fn listing(session: &DebugSession, ranges: &[Range<u32>]) -> (Vec<ListingLine>, bool) {
+fn listing(
+    session: &DebugSession,
+    source: SourceId,
+    ranges: &[Range<u32>],
+) -> (Vec<ListingLine>, bool) {
     let mut listing = Vec::new();
     for range in ranges.iter().take(MAX_LISTING_ROWS) {
         let budget = MAX_LISTING_ROWS - listing.len();
         let end = range.end.max(range.start + 1);
-        let Ok(rows) = session.listing(M68K, range.start, budget + 1) else {
+        let Ok(rows) = session.listing(source, range.start, budget + 1) else {
             continue;
         };
         // At the bus wrap the decoder resumes at zero. End this range there.
@@ -136,4 +145,12 @@ fn listing(session: &DebugSession, ranges: &[Range<u32>]) -> (Vec<ListingLine>, 
         }
     }
     (listing, ranges.len() > MAX_LISTING_ROWS)
+}
+
+fn symbol_cpu(master: MasterSlot) -> Cpu {
+    if master == MasterSlot::Z80 {
+        Cpu::Z80
+    } else {
+        Cpu::M68k
+    }
 }

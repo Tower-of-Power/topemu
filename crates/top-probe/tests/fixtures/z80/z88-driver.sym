@@ -1,0 +1,2 @@
+again                           = $0002 ; addr, local, , , , z88-driver.asm:5
+entry                           = $0000 ; addr, public, , , , z88-driver.asm:3

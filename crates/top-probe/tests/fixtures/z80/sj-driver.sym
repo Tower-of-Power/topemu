@@ -1,0 +1,2 @@
+banked: EQU 0x00008100
+start: EQU 0x00000100
