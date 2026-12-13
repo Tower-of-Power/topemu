@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Review R3h: one test per row of `docs/specs/md/svp.md`, written from the
+//! Review R3h: one test per row of the SVP header in `crates/top-svp/src/lib.rs`, written from the
 //! spec text and its check values. Each test name starts with the spec
 //! section it pins. Tests whose expectation is a model choice for an open
 //! question carry the unknown's id in their name (`u0190_…`), and the

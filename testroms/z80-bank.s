@@ -62,7 +62,7 @@ run_z80:
 2:
     rts
 
-| Z80 byte encodings from docs/specs/md/z80.md. No second assembler needed.
+| Z80 byte encodings from crates/top-z80/src/lib.rs. No second assembler needed.
 | Identical launch, setup instruction and mailbox protocol for all cases.
 .macro z80_program address, reads
     .byte 0xf3                   | DI

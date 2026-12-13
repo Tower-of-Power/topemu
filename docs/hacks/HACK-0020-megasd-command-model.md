@@ -44,7 +44,7 @@
 - Evidence that would settle it: run `testroms/megasd` on named 1.03/1.04
   cartridges; trace reset, busy/read/write edges, undefined opcodes, serial
   bytes and invalid requests. Extend it for range endpoints and fade edges.
-- References: `docs/specs/md/megasd-mdplus.md`, U-0531 and U-0532. These choices
+- References: `crates/top-cart/src/megasd.rs`, U-0531 and U-0532. These choices
   are implementation policy with confidence `unknown`, not hardware facts.
 
 ## P3 PCM and mixer hypotheses (U-0532)

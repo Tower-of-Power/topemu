@@ -629,6 +629,9 @@ impl<const N: usize> Observer for DebuggerEdge<N> {
             }
             ProbeEvent::After {
                 master, addr, kind, ..
+            }
+            | ProbeEvent::AfterWithStatus {
+                master, addr, kind, ..
             } => {
                 self.masters[usize::from(master)].access = Some(crate::IssuedAccess {
                     address: addr,

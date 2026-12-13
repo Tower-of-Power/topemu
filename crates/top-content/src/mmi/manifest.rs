@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MediaInfo.json and the Mega LD profile in media-mmi.md §1.
+//! MediaInfo.json and the Mega LD profile in crates/top-content/src/mmi/mod.rs notes 1-4.
 
 use std::collections::BTreeSet;
 use std::fmt;

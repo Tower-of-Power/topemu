@@ -77,6 +77,42 @@ enum Op {
 }
 
 impl Op {
+    /// Canonical instruction encoding (crate header, note 3). Each row is
+    /// the high byte of a 16-bit first word plus low-byte fields (hex unless
+    /// written as bit fields). `j` is bit 8 (RAM bank), `pp` the pointer in
+    /// the bank, `d`/`s` register selectors, `a` a direct RAM offset, `i`
+    /// an immediate, `0` the canonical zero bit/nibble. Other fixed-field
+    /// values and unallocated encodings have no established silicon meaning
+    /// and decode as `Unresolved` (U-0190). Slots are issue/fetch slots for
+    /// homogeneous program storage before external-port contention (H =
+    /// measured/specified class, E = model-based exact count,
+    /// `single-source`):
+    ///
+    /// ```text
+    /// High      Low          Operation                                          Words Slots
+    /// 00        dddd ssss    LD d,s (0000 NOP, 0065 RET)                        1     1E (PC +1, see slots())
+    /// 02-03     dddd mmpp    LD d,(ri)                                          1     1E
+    /// 04-05     ssss mmpp    LD (ri),s                                          1     1E
+    /// 06-07     aaaaaaaa     LD AH,RAMj[a]                                      1     1E
+    /// 08        dddd 0000    LDI d,next word                                    2     2E
+    /// 0A-0B     dddd mmpp    LD d,((ri))                                        1     3H (AH/external prog-data)
+    /// 0C-0D     0000 mmpp    LDI (ri),next word                                 2     2H
+    /// 0E-0F     aaaaaaaa     LD RAMj[a],AH                                      1     1H
+    /// 12-13     dddd 00pp    LD d,ri zero-extended                              1     1E
+    /// 14-15     ssss 00pp    LD ri,s low byte only                              1     1E
+    /// 18-1F     iiiiiiii     LDI ri,imm8 (bits 10:8 select r0-r7)               1     1H
+    /// 37        nnqq mmpp    MPYS, RAM1 ptr 4+q, RAM0 ptr p                     1     1E
+    /// 48-49     cccc 0000    CALL cond,next word (push PC after extension)      2     2E both paths
+    /// 4A        dddd 0000    LD d,program[AH]                                   1     3E
+    /// 4C-4D     cccc 0000    BRA cond,next word (consume target either path)    2     2H both paths
+    /// 90-91     cccc 0ooo    MOD cond,op                                        1     1H tested MOD
+    /// 94        0000 oooo    MOD F,op (unconditional flag action)               1     1E
+    /// 97        nnqq mmpp    MPYA                                               1     1H
+    /// B7        nnqq mmpp    MLD                                                1     1E
+    /// ```
+    ///
+    /// Sources: N §2.4, svpdev assembler encoders (crate header ref. \[10\]),
+    /// ares `instructions.cpp` (`consensus` canonical shared forms).
     #[allow(clippy::verbose_bit_mask)] // Fixed instruction fields follow the encoding table.
     fn decode(opcode: u16) -> Self {
         let [hi, lo] = opcode.to_be_bytes();
@@ -187,6 +223,26 @@ impl Op {
         }
     }
 
+    /// Issue slots below. A PC write through LD costs one extra slot
+    /// (including RET) in the P/M count oracles; A assigns no separate cost
+    /// (`single-source` per model). A 3-slot program-data read includes the
+    /// extra discarded speculative fetch (crate header, note 9). ALU forms
+    /// (high-byte bases 20 SUB, 60 CMP, 80 ADD, A0 AND, C0 OR, E0 EOR plus
+    /// the offset below; result A op source, CMP flags from A−source and
+    /// preserves A; A/P operands 32-bit, all others in bits 31:16 with zero
+    /// low bits; wrap at 32 bits for OP=0; N/Z from the result — `consensus`
+    /// for N/Z, no complete hardware L/OV/OP/MAC-overflow matrix known):
+    ///
+    /// ```text
+    /// Offset  Low          Source                                  Words Slots
+    /// +00     0000 ssss    Register s                                1     1E
+    /// +02+j   0000 mmpp    RAMj via (ri)                             1     1H measured ptr form
+    /// +06+j   aaaaaaaa     RAMj[a]                                   1     1E
+    /// +08     00000000     Next program word                         2     2E
+    /// +0A+j   0000 mmpp    Program word via ((ri))                   1     3H external prog-data
+    /// +12+j   000000pp     Zero-extended pointer register            1     1E
+    /// +18     iiiiiiii     Zero-extended immediate byte              1     1E
+    /// ```
     const fn slots(self) -> u8 {
         let read = match self.form() {
             Operand::Extension => 2,
@@ -238,6 +294,14 @@ impl From<Request> for Blocked {
     }
 }
 
+/// Program-fetch clocks per slot by region (crate header, note 9):
+/// IRAM (`< $0400`) and IROM (`>= $FC00` in the supplied-IROM mapping) take
+/// one DSP clock per slot; cartridge ROM — and the HACK-0010 cartridge
+/// overlay of the missing IROM range — take five (`hw-measured` ~216 ns
+/// external MPYA ≈ five clocks at the measured rate, nominal inference;
+/// IRAM long runs approach one clock per slot). Fetch source and data
+/// source are charged separately; do not scale mixed-region operations by
+/// one blanket ROM cycle.
 fn fetch_clocks(address: u16, cartridge_boot: bool) -> u8 {
     if address < 0x0400 || (address >= 0xfc00 && !cartridge_boot) {
         1
@@ -687,6 +751,26 @@ impl Svp<'_> {
         }
     }
 
+    /// First indirection (crate header, note 1). Modifier `mm` decoding
+    /// (r0–r2/r4–r6 at RB any; r3/r7 short form at RB=0):
+    ///
+    /// ```text
+    /// mm  Ordinary pointers           r3/r7 (RB=0)
+    /// 0   Use offset unchanged        Bank offset 0
+    /// 1   Use, then +1 mod 256 (+!)   Bank offset 1
+    /// 2   Use, then -1 RPL wrap (-)   Bank offset 2
+    /// 3   Use, then +1 RPL wrap (+)   Bank offset 3
+    /// ```
+    ///
+    /// `mm` is normative, not the mnemonic (N's `+!` is T's `++`, N's `+`
+    /// is T's modulo `+!`). With RPL≠0 only the low RPL bits change on the
+    /// updating forms; stores use plain wrap when `Config::store_rpl` is
+    /// off (`unknown` on silicon). At RB≠0 short addressing is unresolved
+    /// unless `Config::ignore_rb` (U-0190): `opcode` rejects those forms
+    /// as unresolved. `((ri))` double indirection: see `Phase::Speculate`
+    /// in `clock_edge` — the RAM cell selects a program word, the cell
+    /// itself increments modulo 65,536; nonzero ordinary modifiers are
+    /// unresolved (`valid_double`: short pointers or modifier 0 only).
     fn indirect(&mut self, encoded: u8, store: bool) -> usize {
         let pointer = usize::from((encoded & 3) | ((encoded & 16) >> 2));
         let modifier = (encoded >> 2) & 3;
@@ -710,6 +794,31 @@ impl Svp<'_> {
         bank + usize::from(offset)
     }
 
+    /// Condition for CALL/BRA/MOD: bit 8 is the expected value F, bits 7:4
+    /// the selector (`hw-measured` tested conditions). Selectors:
+    ///
+    /// ```text
+    /// Sel  Meaning
+    /// 0    Always for F=0; F=1 unresolved (HF tentatively always, A never,
+    ///      F model always; Config::condition_zero, U-0191)
+    /// 1    Reserved, no taken action in test
+    /// 2,3  USR0/USR1 (ST bits 10/11, the input pins) equals F — A instead
+    ///      tests ST bits 5/6 under those names; do not carry over A's naming
+    /// 4-7  L, Z, OV, N equals F
+    /// 8-A  MAME-disassembler DIOF/GPI2/GPI3 names; any action unknown
+    /// B-F  No verified meaning
+    /// ```
+    ///
+    /// MOD ops when the condition passes (2/3/6/7 update N/Z from A,
+    /// `consensus` wrapping result): 0/1 ROR/ROL in the MAME disassembler
+    /// (carry/count/effect `unknown`), 2 arithmetic-right-shift A by one
+    /// (sign copied to bit 31), 3 left-shift A by one (0 into bit 0),
+    /// 4/5 INC/DEC in the disassembler (scale/flags `unknown`), 6 NEG
+    /// (`$80000000` maps to itself under wrap), 7 ABS of signed A (same
+    /// minimum-integer case). Unimplemented MOD variants decode
+    /// `Unresolved` (U-0190). `MOD F` (high byte `94`): low nibble 2/3
+    /// clears/sets L, 4/5 IE, 8/9 OP, E/F all three; 0,1,6,7,A–D have no
+    /// established meaning (`hw-measured` tested actions).
     fn condition(&self) -> Option<bool> {
         let [hi, lo] = self.s.pipe.opcode.to_be_bytes();
         let expected = hi & 1 != 0;
@@ -802,6 +911,14 @@ impl Svp<'_> {
         self.nz(self.s.a);
     }
 
+    /// MAC order (MPYA/MPYS/MLD): combine the incoming accumulator with
+    /// the product of the **previous** X/Y first (MLD clears A and sets Z,
+    /// clears N; all three then clear L/OV in this model — A clears L/OV
+    /// only for MLD, F clears them for all MAC forms, silicon flag
+    /// coverage open, U-0191). Then load X from the selected RAM0 word
+    /// and Y from RAM1, applying both pointer modifiers once; the next
+    /// instruction sees the new product. Pipelined multiply is `official`
+    /// \[1\]; ordering and N/Z behaviour are `consensus`.
     fn mac(&mut self, mac: Mac) {
         let old = self.product();
         self.s.a = match mac {

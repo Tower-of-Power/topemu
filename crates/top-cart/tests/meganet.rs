@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega Net UART register model (docs/specs/md/meganet.md). The access
+//! Mega Net UART register model (`crates/top-cart/src/meganet.rs`). The access
 //! sequences are the cartridge's, as cited there; no ROM is used.
 // Byte-wide test patterns and register values are truncated on purpose.
 #![allow(clippy::cast_possible_truncation)]

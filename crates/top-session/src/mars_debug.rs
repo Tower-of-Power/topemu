@@ -44,7 +44,7 @@ pub(crate) struct Breakpoints {
 }
 impl Observer for Breakpoints {
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = false;
+    const BUS_PROBES: u8 = top_core::bus_probes::NONE;
     type Reason = Vec<RuleMatch<StopDetail>>;
     fn event(&mut self, _: u8, _: &top_core::Event) {}
     fn apply(&mut self, storage: u16, effect: &top_core::Apply) {

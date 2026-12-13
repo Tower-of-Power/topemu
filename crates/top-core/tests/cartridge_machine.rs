@@ -2225,7 +2225,7 @@ fn psg_noise_sources_match_exact_with_sinks() {
 #[test]
 fn psg_projection_rejects_ultrasonic_carriers_and_preserves_audible_tones() {
     // Use the canonical MD output level from md/audio-mix-profiles.md.
-    // Subtract the idle YM2612 pedestal (md/ym2612.md, Reference outputs).
+    // Subtract the idle YM2612 pedestal (top-opn2 header note 7; top-audio canonical level).
     // Express the PSG tolerances in filtered milli-levels before conversion.
     const IDLE_FM_PCM: i64 = 505;
     let psg_pcm = |milli_level: i64| milli_level * 2_588_593 / 720_000;

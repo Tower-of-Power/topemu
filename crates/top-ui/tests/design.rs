@@ -2136,7 +2136,7 @@ fn music_hardware_preview_transport() {
     )) {
         assert_eq!(
             format!("{:x}", Sha256::digest(&enabled.pixels)),
-            "66ad6b57fe47a19ed8b1cab2f42df97a6c1a323070c426af81f363942fb95c6e"
+            "237eb208f0ae0704cb6b27a7788b754af95fdabc54740fee5391ac51fa896130"
         );
     }
     assert!(music.hardware_preview());

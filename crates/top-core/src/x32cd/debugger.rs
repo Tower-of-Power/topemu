@@ -571,7 +571,10 @@ fn ordered_stops<R>(
 ) -> Vec<crate::StopRequest<R>> {
     let mut stops = flatten(hits, |hit| {
         activity(hit).or_else(|| match hit.site {
-            StopSite::Probe(ProbeEvent::After { addr, kind, .. }) => Some(crate::MasterActivity {
+            StopSite::Probe(
+                ProbeEvent::After { addr, kind, .. }
+                | ProbeEvent::AfterWithStatus { addr, kind, .. },
+            ) => Some(crate::MasterActivity {
                 access: Some(crate::IssuedAccess {
                     address: addr,
                     kind,

@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — medium — undefined transfers
-- Source keys and contract — [composition §7](../specs/32xcd/system.md#7-word-ram-to-sh-dma)
+- Source keys and contract — [composition §7](../../crates/top-core/src/x32cd/mod.rs (note 12))
 
 ## Question
 

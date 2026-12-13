@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — medium — library classification
-- Source keys and contract — [composition §9](../specs/32xcd/system.md#9-identification)
+- Source keys and contract — [composition §9](../../crates/top-core/src/x32cd/mod.rs (note 14))
 
 ## Question
 

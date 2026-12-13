@@ -1173,7 +1173,7 @@ mod tests {
         (req, route)
     }
 
-    // Composition contract from 32xcd/system.md §2 (single-source, ares).
+    // Composition contract from crates/top-core/src/x32cd/mod.rs register map (single-source, ares).
     #[allow(clippy::too_many_lines)] // Keep the address matrix with its initiators and map bits.
     #[test]
     fn boot_first_matrix_keeps_both_vectors_and_gate_on_their_own_devices() {

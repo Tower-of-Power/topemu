@@ -4,8 +4,8 @@
 //! # Used in
 //!
 //! Mega Drive + 32X cartridge composition (this module) and the 32XCD
-//! composition in `crates/top-core/src/x32cd/` (its own spec remains in
-//! `docs/specs/32xcd/system.md`). SH-2 instruction execution, cache, on-chip
+//! composition in `crates/top-core/src/x32cd/` (its composition contract is
+//! the header of `crates/top-core/src/x32cd/mod.rs`). SH-2 instruction execution, cache, on-chip
 //! peripherals, exception entry and DMAC programming are in
 //! `crates/top-sh7604/src/lib.rs` and its module headers; this header defines
 //! the board-side inputs and bus devices those cores see.
@@ -673,7 +673,7 @@ impl XIsland {
         let (at, phase) = md.adapter_raster();
         video.sync(at, phase);
         let mut pair = pair::Sh2Pair::with_vectors(false, slot, true);
-        // 32xcd/system.md §3 (single-source): RES high at power, ADEN low.
+        // crates/top-core/src/x32cd/mod.rs notes 6-7 (single-source): RES high at power, ADEN low.
         let (map, overlay) = Self::install_firmware(&mut pair, firmware);
         if !play {
             // The cartridge cold loader leaves the CPUs held for a RES write.

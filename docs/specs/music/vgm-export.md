@@ -25,7 +25,7 @@ between consecutive YM strobes and at least thirteen after a rotating
 register write. If a loop consumes an intro selection before its first
 address strobe, replay must inherit the same selection. A trace must
 end before the declared song cut.
-[YM2612 write capture](../md/ym2612.md#write-capture-and-busy)
+[YM2612 write capture](../../../crates/top-opn2/src/lib.rs)
 
 Project absolute song-relative times onto the 44,100 Hz sample grid
 before taking differences. Round to the nearest sample, with exact

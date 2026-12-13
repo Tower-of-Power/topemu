@@ -10,7 +10,7 @@
 //! | YM parts A/B | $B0–$B6 | Feedback, algorithm, pan and modulation |
 //! | PSG | $80/$A0/$C0, $E0, $90/$B0/$D0/$F0 | Tone period, noise mode, attenuation |
 //!
-//! Register semantics follow docs/specs/md/ym2612.md and crates/top-psg/src/lib.rs.
+//! Register semantics follow crates/top-opn2/src/lib.rs and crates/top-psg/src/lib.rs.
 //! The player dispatches the YM register/data pair at player.s:31–53 and
 //! PSG bytes at player.s:61–72; see [`crate::driver`] for all slot offsets.
 use super::{Write, fm_a};

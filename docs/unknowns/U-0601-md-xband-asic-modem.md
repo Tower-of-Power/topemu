@@ -16,7 +16,7 @@
   of dial-tone energy (`single-source` for the cartridge).
   The archived Genesis sources describe the fixed and low Fred register
   pairs and provide disjoint paths for exposing the top game and
-  restoring OS windows. [Register map and references](../specs/md/xband.md#fred-register-interface).
+  restoring OS windows. [Register map and references](../../crates/top-cart/src/xband.rs).
 - **How to settle it** — Record the PCB and Rockwell part markings,
   power-on and software-reset reads, the first transmit-empty edge
   and subsequent dial-tone polling. Repeat with a line simulator and

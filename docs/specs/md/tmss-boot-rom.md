@@ -3,7 +3,7 @@
 
 - System / component: `md` / 2,048-byte internal TMSS boot ROM (and clean-room open replacement firmware)
 - Status: draft (stage 1 research → spec; revised 2026-12-06 against prior discussion review)
-- Scope: Externally observable behaviour, memory mapping, hardware initialisation, timing milestones, authoritative hand-off contract, revision differences, divergences, clean-room replacement constraints, and differential acceptance test for the 2,048-byte Mega Drive / Genesis TradeMark Security System (TMSS) boot ROM. Bus decode, VDP slot rules, I/O registers, PSG, and Z80 arbitration details live in [MD bus spec](../../../crates/top-core/src/md/board.rs), [vdp.md](vdp.md), [MD I/O spec](../../../crates/top-io/src/lib.rs), [cartridge spec](../../../crates/top-cart/src/lib.rs), [PSG](../../../crates/top-psg/src/lib.rs), [m68000.md](m68000.md), and [z80.md](z80.md).
+- Scope: Externally observable behaviour, memory mapping, hardware initialisation, timing milestones, authoritative hand-off contract, revision differences, divergences, clean-room replacement constraints, and differential acceptance test for the 2,048-byte Mega Drive / Genesis TradeMark Security System (TMSS) boot ROM. Bus decode, VDP slot rules, I/O registers, PSG, and Z80 arbitration details live in [MD bus spec](../../../crates/top-core/src/md/board.rs), [vdp.md](vdp.md), [MD I/O spec](../../../crates/top-io/src/lib.rs), [cartridge spec](../../../crates/top-cart/src/lib.rs), [PSG](../../../crates/top-psg/src/lib.rs), [crates/top-m68000/src/lib.rs](../../../crates/top-m68000/src/lib.rs), and [crates/top-z80/src/lib.rs](../../../crates/top-z80/src/lib.rs).
 
 ## Claims, citations and confidence
 
@@ -24,7 +24,7 @@ Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `hw-measu
 | `VA` | `ref: emu-russia/SEGAChips@1b378b45c8f0a88501ba593cc480dc5159149a8d:MDRevisions/Models.md`; `VA5` observations in [MD bus spec](../../../crates/top-core/src/md/board.rs) (`TmEE` thread `t=2191`). `single-source` (photographed board identities `hw-measured`). |
 | `TK` | `wurthless-elektroniks/sega-tmss-killer-attiny85` (`readme.md`, hardware `/VRES` bypass tests on MD1 VA6 `315-5433` and MD2 VA1.8 `315-5660`/`FC1004`). `hw-measured` scoped strictly to those two tested boards. |
 | `TD` | `mikepavone/teradrive_tmss_disassembly` (`teradrive_tmss.s68`, 4 KiB TeraDrive boot/TMSS ROM). `single-source` (TeraDrive contrast only). |
-| `MC` | Motorola *MC68000 User's Manual* (MC68000UM), §8 instruction execution times and [m68000.md](m68000.md). `official`. |
+| `MC` | Motorola *MC68000 User's Manual* (MC68000UM), §8 instruction execution times and [crates/top-m68000/src/lib.rs](../../../crates/top-m68000/src/lib.rs). `official`. |
 | `PL` | Sik / Plutiedev, [ROM Header](https://plutiedev.com/rom-header) and [Hardware Issues](https://plutiedev.com/hardware-issues). `consensus` for header conventions, `single-source` for hardware notes. |
 
 ---
@@ -69,7 +69,7 @@ The steps below define the observable bus transactions and state transitions of 
 
 ### Step 0: Vector table (`$0000–$00FF`) and ROM metadata area (`$0100–$01FF`)
 
-1. **68000 reset state**: On reset release, the 68000 clears `T`, sets Supervisor mode (`S = 1`), and sets Interrupt Priority Mask = 7 (`SR ← (old_SR & $001F) | $2700`, masking all maskable interrupts). Cold power-on CCR (`X, N, Z, V, C`) is unspecified on silicon, and warm reset preserves the prior CCR ([m68000.md §1.2](m68000.md#12-power-on-and-external-reset-state), `official` / `consensus`).
+1. **68000 reset state**: On reset release, the 68000 clears `T`, sets Supervisor mode (`S = 1`), and sets Interrupt Priority Mask = 7 (`SR ← (old_SR & $001F) | $2700`, masking all maskable interrupts). Cold power-on CCR (`X, N, Z, V, C`) is unspecified on silicon, and warm reset preserves the prior CCR ([crates/top-m68000/src/state.rs §1.2](../../../crates/top-m68000/src/state.rs), `official` / `consensus`).
 2. **Vector table (`$0000–$00FF`, 64 big-endian longwords)** (`ROM`, `single-source`):
    - Vector 0 (`$0000–$0003`): Initial Supervisor Stack Pointer (`SSP` / `A7`) = **`$00FFFF00`**.
    - Vector 1 (`$0004–$0007`): Initial Program Counter (`PC`) pointing to the ROM's boot entry point inside `$000200–$0007FF`.
@@ -133,7 +133,7 @@ All accesses in Step 2 occur in strict order while interrupts remain masked (`IP
    - Writes 4 bytes in order to **`$C00011`**: **`$9F`**, **`$BF`**, **`$DF`**, **`$FF`** (Tone 0, Tone 1, Tone 2, and Noise attenuation = 15 / silent), leaving the PSG command latch targeting Noise attenuation (`ROM`, `single-source`; PSG attenuation format per [PSG](../../../crates/top-psg/src/lib.rs), `official`).
 
 **Subsystems explicitly NOT touched by the TMSS boot ROM** (`ROM`, `single-source`):
-- **Z80 and Z80 control (`$A00000–$A0FFFF`, `$A11100`, `$A11200`)**: Although the ROM's startup constant table loads Z80/YM base addresses into registers during Step 1, it **never reads or writes** `$A11100` (Z80 BUSREQ), `$A11200` (Z80 RESET), `$A00000–$A01FFF` (Z80 RAM), `$A06000` (Z80 bank register), or **`$A04000–$A04003`** (YM2612 / YM3438). The Z80 remains in its power-on reset state (`/ZRES` asserted, BUSREQ deasserted, Z80 bank `0`, Z80 RAM and FM chip untouched) ([MD bus spec](../../../crates/top-core/src/md/board.rs), [z80.md](z80.md), `consensus` for cold-reset Z80 state).
+- **Z80 and Z80 control (`$A00000–$A0FFFF`, `$A11100`, `$A11200`)**: Although the ROM's startup constant table loads Z80/YM base addresses into registers during Step 1, it **never reads or writes** `$A11100` (Z80 BUSREQ), `$A11200` (Z80 RESET), `$A00000–$A01FFF` (Z80 RAM), `$A06000` (Z80 bank register), or **`$A04000–$A04003`** (YM2612 / YM3438). The Z80 remains in its power-on reset state (`/ZRES` asserted, BUSREQ deasserted, Z80 bank `0`, Z80 RAM and FM chip untouched) ([MD bus spec](../../../crates/top-core/src/md/board.rs), [crates/top-z80/src/lib.rs](../../../crates/top-z80/src/lib.rs), `consensus` for cold-reset Z80 state).
 - **Controller / serial I/O ports (`$A10003–$A1001F`)**: Never read or written. Only `$A10001` (Version) is read (`ROM`, `single-source`).
 - **Development memory mode (`$A11000`)**: Never written (`ROM`, `single-source`).
 - **Work RAM (`$FF0000–$FFFFFF`)**: **Not cleared.** Only the 128-byte trampoline (`$FFC000–$FFC07F`) and up to 8 bytes of stack (`$FFFEF8–$FFFEFF` on pass; 4 bytes `$FFFEFC–$FFFEFF` on failure) are written during boot (`ROM`, `single-source`).
@@ -206,7 +206,7 @@ Immediately after disabling display, still executing from Work RAM (`ROM`, `sing
 
 ## 3. Authoritative hand-off state and timing contract
 
-This section is the **single authoritative contract** for the complete machine state and timing at **`T_handoff`** — defined precisely as the master-clock timestamp immediately after the 68000 completes the transfer to cartridge initial `PC` (`cart_pc`) with `$A14101` bit 0 == `1` and both initial cartridge prefetch words (`cart_pc` and `cart_pc + 2`) fetched from cartridge `/CE0`, with the first cartridge opcode loaded in `IRD` ready to execute (zero cartridge instructions executed yet; [m68000.md §2.2](m68000.md#22-required-micro-architectural-state-for-cycleprefetch-accuracy)). Sections §6 and §7 reference this table directly and introduce no conflicting rules.
+This section is the **single authoritative contract** for the complete machine state and timing at **`T_handoff`** — defined precisely as the master-clock timestamp immediately after the 68000 completes the transfer to cartridge initial `PC` (`cart_pc`) with `$A14101` bit 0 == `1` and both initial cartridge prefetch words (`cart_pc` and `cart_pc + 2`) fetched from cartridge `/CE0`, with the first cartridge opcode loaded in `IRD` ready to execute (zero cartridge instructions executed yet; [crates/top-m68000/src/state.rs §2.2](../../../crates/top-m68000/src/state.rs)). Sections §6 and §7 reference this table directly and introduce no conflicting rules.
 
 All state values below apply on a TMSS board (`Version & $0F != 0`, valid Form 1 or Form 2 header). Evidence: `ROM` + `MC` + [vdp.md](vdp.md) + [MD bus spec](../../../crates/top-core/src/md/board.rs) (`single-source` for ROM-derived register/memory contents; `official` / `consensus` for hardware semantics).
 
@@ -287,7 +287,7 @@ Every row below is an analytical uncontended calculation from `ROM` + `MC` + [vd
 
 | Phase | Nominal uncontended 68000 clocks | Citation & confidence | Notes |
 |---|---:|---|---|
-| Reset vector fetch (`M0`) | 40 | `MC` Table 8-14 (`official`) | Six supervisor-program reads + 16 idle clocks ([m68000.md §1.2](m68000.md#12-power-on-and-external-reset-state)). |
+| Reset vector fetch (`M0`) | 40 | `MC` Table 8-14 (`official`) | Six supervisor-program reads + 16 idle clocks ([crates/top-m68000/src/state.rs §1.2](../../../crates/top-m68000/src/state.rs)). |
 | Version check + initial `$A14000` unlock (`M1`) | 136 | `ROM` + `MC` (`single-source` calculated) | 114 clocks if `Version & $0F == 0`. |
 | Status clear + `USP=0` + `R$00–R$17` writes (`M2`) | 748 | `ROM` + `MC` (`single-source` calculated) | — |
 | VRAM DMA Fill trigger + busy wait (`M3`) | ~156,986 | `ROM` + `MC` + [vdp.md](vdp.md#dma) (`single-source` calculated) | `28` trigger clocks + `65,537` VRAM slot uses (`2` initial word + `65,535` fill beats) at `204` inactive external slots / `3,420`-MCLK H40 line (`≈ 321.26` lines = `1,098,709` MCLK ≈ `156,958` 68k clocks), excluding startup and poll-loop phase alignment. |

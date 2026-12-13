@@ -15,8 +15,8 @@ The software manual's protocol is nine writes, bit 0 only, A15 first through A23
 
 ## What the references say
 
-- **docs/specs/md/z80.md §20 D-12 and claim B-03** — ares, Genesis Plus GX, BlastEm, and jgenesis shift on every write (`ares` `apu/bus.cpp:28`, Genesis Plus GX `genesis.c:561-564`, BlastEm `z80_write_bank_reg`, jgenesis `bus.rs:50-52`, pinned revisions in that spec). Exodus stages bits and commits the visible bank on the ninth write (`08f388f:Devices/MD1600IO/MDBusArbiter.cpp:562-575`). Confidence: `official` plus `consensus` for a complete nine-write sequence (Sega software manual p. 78, sound manual p. 1, and those four cores). Partial sequences are `unknown`.
-- **docs/specs/md/z80.md §22** — The spec's N-02 list does not include this protocol. D-12's "N-02 family" tag was a filing hint, not a claim that the questions are the same. Reads of `$6000` do not shift, in the specified full-sequence rule.
+- **crates/top-z80/src/lib.rs §20 D-12 and claim B-03** — ares, Genesis Plus GX, BlastEm, and jgenesis shift on every write (`ares` `apu/bus.cpp:28`, Genesis Plus GX `genesis.c:561-564`, BlastEm `z80_write_bank_reg`, jgenesis `bus.rs:50-52`, pinned revisions in that spec). Exodus stages bits and commits the visible bank on the ninth write (`08f388f:Devices/MD1600IO/MDBusArbiter.cpp:562-575`). Confidence: `official` plus `consensus` for a complete nine-write sequence (Sega software manual p. 78, sound manual p. 1, and those four cores). Partial sequences are `unknown`.
+- **crates/top-z80/src/lib.rs §22** — The spec's N-02 list does not include this protocol. D-12's "N-02 family" tag was a filing hint, not a claim that the questions are the same. Reads of `$6000` do not shift, in the specified full-sequence rule.
 
 ## How it could be settled
 
@@ -26,4 +26,4 @@ Test E-1 from the Z80 spec, scored without assuming either model: write 4 times 
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/z80.md` §20 D-12): the shift model. Every write shifts immediately. E-1 records partial sequences against both models and is allowed to overturn the interim.
+Spec interim (`crates/top-z80/src/lib.rs` §20 D-12): the shift model. Every write shifts immediately. E-1 records partial sequences against both models and is allowed to overturn the interim.
