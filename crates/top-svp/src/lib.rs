@@ -11,7 +11,7 @@
 //! Loader autodetection conventions (the `SV` bytes at `$1C8` in G \[14\],
 //! title/signature matches in A/P/M \[11\]\[12\]\[13\]) are loader policy,
 //! `single-source` each, not hardware behaviour. Agreement among
-//! PicoDrive, MAME's SVP board and Genesis Plus GX often traces to the
+//! `PicoDrive`, MAME's SVP board and Genesis Plus GX often traces to the
 //! same research and does not count as independent corroboration.
 //!
 //! # Overview
@@ -115,7 +115,7 @@
 //! configuration and a blind access selects its direction's configuration).
 //! Baseline pin map: ST5 puts EXT0/EXT1 in memory mode, ST6 EXT2/EXT3,
 //! EXT4 always memory mode — Tasco final guides \[2\] +
-//! MegaDrive_MiSTer decode \[16\], two separately derived sources, both
+//! `MegaDrive_MiSTer` decode \[16\], two separately derived sources, both
 //! still `single-source` evidence; A/P/M accept either pin for all four
 //! (identical under retail `$0020`/`$0060` use) \[9\] (U-0192):
 //!
@@ -497,7 +497,7 @@
 //! 11. ares authors, [ares at 1875ec6ec4942e162b1ac84ed482dc8d960ed69f](https://github.com/ares-emulator/ares/tree/1875ec6ec4942e162b1ac84ed482dc8d960ed69f).
 //!     DSP files under `ares/component/processor/ssp1601/`, board
 //!     `ares/md/cartridge/board/svp.cpp`.
-//! 12. PicoDrive authors, [PicoDrive at 91a378c503e3ae7fa1966b19b55b18f234b98f60](https://github.com/libretro/picodrive).
+//! 12. `PicoDrive` authors, [PicoDrive at 91a378c503e3ae7fa1966b19b55b18f234b98f60](https://github.com/libretro/picodrive).
 //!     DSP and board files under `pico/carthw/svp/`, selection `pico/carthw.cfg`.
 //! 13. MAME contributors, [MAME at 812ca3447c89fea656da0767368123609b712b0d](https://github.com/mamedev/mame/tree/812ca3447c89fea656da0767368123609b712b0d).
 //!     DSP/disassembler `src/devices/cpu/ssp1601/ssp1601.cpp` and
@@ -508,10 +508,10 @@
 //! 15. jgenesis authors, [jgenesis at c00da91eaf406d7bef8775a498646b2e2db51d6c](https://github.com/jgenesis-revs/jgenesis).
 //!     Board `backend/genesis-components/src/svp.rs`, decoder
 //!     `backend/genesis-components/src/svp/ssp1601.rs`.
-//! 16. MegaDrive_MiSTer authors, [MegaDrive_MiSTer at 1b3f21f4dc958a3e133c40e1828ba531b87a56f9](https://github.com/MiSTer-devel/MegaDrive_MiSTer).
+//! 16. `MegaDrive_MiSTer` authors, [MegaDrive_MiSTer at 1b3f21f4dc958a3e133c40e1828ba531b87a56f9](https://github.com/MiSTer-devel/MegaDrive_MiSTer).
 //!     `rtl/SVP/SSP160x.vhd` and `rtl/SVP/SVP.vhd`. FPGA model, `single-source`
 //!     where it differs.
-//! 17. SpritesMind contributors, [SVP research thread](https://gendev.spritesmind.net/forum/viewtopic.php?t=2570)
+//! 17. `SpritesMind` contributors, [SVP research thread](https://gendev.spritesmind.net/forum/viewtopic.php?t=2570)
 //!     (game command protocol, DRAM handshake words) and notaz,
 //!     [SVP /DTACK discussion](https://gendev.spritesmind.net/forum/viewtopic.php?p=35460)
 //!     (routing /DTACK through a 32X adapter makes *Virtua Racing* run),

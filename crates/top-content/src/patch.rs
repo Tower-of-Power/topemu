@@ -51,12 +51,12 @@
 //!    metadata precede actions. Integers use seven payload bits per byte,
 //!    high bit marking the last byte; each continuation adds the next
 //!    place value before decoding further digits. An action's low two
-//!    bits select SourceRead, TargetRead, SourceCopy or TargetCopy; its
-//!    remaining bits plus one give the length. SourceRead uses the current
-//!    output position; TargetRead consumes patch literals. Copy actions
+//!    bits select `SourceRead`, `TargetRead`, `SourceCopy` or `TargetCopy`; its
+//!    remaining bits plus one give the length. `SourceRead` uses the current
+//!    output position; `TargetRead` consumes patch literals. Copy actions
 //!    move their own initially-zero cursor by a signed relative offset
 //!    (low bit is sign, remaining bits magnitude), then advance it while
-//!    copying. TargetCopy reads already-emitted bytes, including overlap.
+//!    copying. `TargetCopy` reads already-emitted bytes, including overlap.
 //!    Metadata is skipped without interpretation. Three little-endian
 //!    CRC32 values cover source, target and patch; the patch CRC excludes
 //!    only its own four bytes. Actions must produce exactly the target
@@ -369,7 +369,7 @@ fn relative(cursor: usize, encoded: u64) -> Result<usize, PatchError> {
     .ok_or(PatchError::OffsetOverflow)
 }
 
-/// BPS \[2]: SourceRead at the output position, TargetRead literals,
+/// BPS \[2]: `SourceRead` at the output position, `TargetRead` literals,
 /// SourceCopy/TargetCopy through their own signed-relative cursors (the
 /// target cursor must precede the output position, so overlap reads
 /// already-emitted bytes). Metadata is skipped uninterpreted; actions

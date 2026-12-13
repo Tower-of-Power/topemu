@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega EverDrive PRO EDIO: bounded virtual SD file service.
+//! Mega `EverDrive` PRO EDIO: bounded virtual SD file service.
 //!
 //! # Used in
 //!
-//! Mega EverDrive PRO on 32X/32X CD compositions (see [`super`]). The host
+//! Mega `EverDrive` PRO on 32X/32X CD compositions (see [`super`]). The host
 //! prepares bytes once; neither port access nor restore opens a path.
 //! Single-source (F) unless marked otherwise.
 //!
@@ -107,7 +107,7 @@
 //!
 //! # References
 //!
-//! 1. MicroNut99, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
+//! 1. `MicroNut99`, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
 //!    (F): `cartridge/board/edio.hpp` (I) and
 //!    `cartridge/board/everdrive-pro.cpp` (E), paths under `ares/md/`.
 //!

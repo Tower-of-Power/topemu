@@ -48,7 +48,7 @@ fn test_tempdir() -> TempDir {
     tempfile::tempdir_in(base).expect("create tempdir under target dir")
 }
 
-/// Minimal test-only QOI2 decoder following `crates/top-content/src/mmi/mod.rs notes 5-8.
+/// Minimal test-only QOI2 decoder following `crates/top-content/src/mmi/mod.rs` notes 5-8.
 /// Returns decoded RGB24 bytes and a 7-bit bitmask of observed opcode classes:
 /// - bit 0: `00..=3F` index
 /// - bit 1: `40..=7F != 6A` short delta
@@ -182,7 +182,7 @@ fn self_check_decode_qoi2_rgb24(
     Ok((out, op_mask))
 }
 
-/// Minimal test-only VBI biphase row decoder following `crates/top-content/src/mmi/mod.rs note 12 (exact integer rationals).
+/// Minimal test-only VBI biphase row decoder following `crates/top-content/src/mmi/mod.rs` note 12 (exact integer rationals).
 fn self_check_decode_vbi_row_exact(row_rgb: &[u8]) -> u32 {
     let w = u64::from(VBI_REQUIRED_WIDTH);
     let x_start = (w * 15) / 100;
@@ -227,7 +227,7 @@ fn self_check_decode_vbi_row_exact(row_rgb: &[u8]) -> u32 {
     code
 }
 
-/// Independent floating-point check of the same `crates/top-content/src/mmi/mod.rs note 12 VBI formula.
+/// Independent floating-point check of the same `crates/top-content/src/mmi/mod.rs` note 12 VBI formula.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

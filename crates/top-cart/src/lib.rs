@@ -40,8 +40,8 @@
 //! need profile selection or an unresolved diagnostic rather than speculative RAM.
 //! This selection order is project policy. Companion
 //! crates/top-cart/src/board.rs documents the default loader policy per
-//! header declaration, the > 4 MiB banking catalog (including Terraonion MegaSD
-//! and Mega EverDrive PRO/X7), and the secondary known-exceptions table
+//! header declaration, the > 4 MiB banking catalog (including Terraonion `MegaSD`
+//! and Mega `EverDrive` PRO/X7), and the secondary known-exceptions table
 //! (board-profiles.csv).
 //! [U-0018]
 //! tracks the remaining open fallback and > 32 MiB questions.
@@ -70,17 +70,17 @@
 //! (\[2\]). Both are reasons to test undriven cycles using the bus specification.
 //!
 //!
-//! 2. **Sega Channel, TeraDrive and SVP boundaries.**
+//! 2. **Sega Channel, `TeraDrive` and SVP boundaries.**
 //!
 //! - Sega Channel is an add-on cartridge/receiver with downloadable program
 //!   storage. Its downloaded image and physical adapter are different media
 //!   profiles. The reviewed GPGX source contains a commented stub that passes
 //!   through the bus. It is no register-level reference (\[10\]).
-//! - TeraDrive combines a PC and Mega Drive with cartridge support. The
+//! - `TeraDrive` combines a PC and Mega Drive with cartridge support. The
 //!   PC/MD sharing and boot logic belong to the machine configuration.
-//!   BlastEm’s TeraDrive hardware notes describe boot firmware probing both
+//!   BlastEm’s `TeraDrive` hardware notes describe boot firmware probing both
 //!   cartridge/expansion ranges for nonempty data and looking for a
-//!   shifted Sega signature. This is TeraDrive boot software behavior (\[11\]).
+//!   shifted Sega signature. This is `TeraDrive` boot software behavior (\[11\]).
 //! - SVP implementation is E2.10. Preserve cartridge ROM at
 //!   `$000000–$1FFFFF`, shared DRAM `$300000–$31FFFF` and aliases through
 //!   `$37FFFF`, cell-arranged windows `$390000–$39FFFF` and
@@ -135,7 +135,7 @@
 //!
 //! 10. Sega Channel device preservation record and stub | [Video Game History Foundation, Sega Channel recovery](https://gamehistory.org/segachannel/); ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:2581–2590 | `single-source`
 //!
-//! 11. TeraDrive machine identity and cartridge | [BlastEm TeraDrive hardware notes](https://www.retrodev.com/blastem/trac/wiki/TeradriveHardwareNotes), TMSS Firmware; [MAME's TeraDrive machine definition](https://github.com/mamedev/mame/blob/master/src/mame/pc/teradrive.cpp) | `single-source`
+//! 11. `TeraDrive` machine identity and cartridge | [BlastEm TeraDrive hardware notes](https://www.retrodev.com/blastem/trac/wiki/TeradriveHardwareNotes), TMSS Firmware; [MAME's TeraDrive machine definition](https://github.com/mamedev/mame/blob/master/src/mame/pc/teradrive.cpp) | `single-source`
 //!
 //! 12. SVP bus hooks | archived project notes `knowledge/platforms/sega-mega-drive-svp.md`, “External memory” and “68000-side registers,” citing notaz SVP documentation and ares | `single-source` for unverified hooks
 //!

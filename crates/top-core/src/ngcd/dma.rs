@@ -59,7 +59,7 @@
 //! to one of these regions, then resolves A2 independently and reads from
 //! program DRAM indexed by the low 21 bits of A1. Source words read forward
 //! from RAM as it exists at that iteration, including prior writes by an
-//! overlapping copy. NeoCD and MAME route reads through more of the ordinary
+//! overlapping copy. `NeoCD` and MAME route reads through more of the ordinary
 //! memory map. Successful Geolith transfers leave the programmed A1, A2 and
 //! count intact. \[6], \[7], \[8], [U-0708] (single-source (Geolith) for region
 //! restrictions and operand writeback).
@@ -86,7 +86,7 @@
 //!    `floor((decoder byte-count + 1) / 2)` when that limit is nonzero. Source
 //!    addressing wraps across the 64 KiB decoder buffer. If the limit computes
 //!    zero, Geolith uses the programmed count. The optional $400-word limit and
-//!    BIOS length rewrite are excluded. NeoCD and FBNeo have their own length
+//!    BIOS length rewrite are excluded. `NeoCD` and `FBNeo` have their own length
 //!    workarounds. The MAME CD device rejects an unarmed transfer, a disabled
 //!    output, or a request whose source plus length exceeds its decoder buffer.
 //!    \[6], \[11], \[7], \[9], \[12], [U-0710] (single-source (Geolith)).
@@ -97,7 +97,7 @@
 //!    count and sets the decoder transfer-end flag. Clear board busy last. This
 //!    callback sets a decoder flag without asserting a new level-2 interrupt.
 //!    Decoder sector-ready and drive communication IRQs remain separate.
-//!    NeoCD's end handler lacks the transfer-end flag and MAME sets its modeled
+//!    `NeoCD`'s end handler lacks the transfer-end flag and MAME sets its modeled
 //!    transfer status while suppressing a separate completion IRQ. \[6], \[13],
 //!    \[14], \[15], \[12], [U-0704], [U-0709] (single-source (Geolith) for
 //!    completion flag/IRQ ordering).
@@ -182,43 +182,43 @@
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:2949-3216`.
 //!
 //! 10. Sanyo,
-//!    [Sanyo](https://manuals.plus/m/c5322c995be37ddadc75e13c9a77ad19dd309b20a266f3ba92178bd677830de1)
-//!    — LC8953, ENN3411B, pp. 1, 5–6 and 8. Manufacturer datasheet, independent
-//!    of Neo Geo CD board wiring.
+//!     [Sanyo](https://manuals.plus/m/c5322c995be37ddadc75e13c9a77ad19dd309b20a266f3ba92178bd677830de1)
+//!     — LC8953, ENN3411B, pp. 1, 5–6 and 8. Manufacturer datasheet, independent
+//!     of Neo Geo CD board wiring.
 //!
 //! 11. G-sector,
-//!    [G-sector](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L232-L237)
-//!    — `ref:
+//!     [G-sector](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L232-L237)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:232-237`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1759-1824`.
 //!
 //! 12. M-CD,
-//!    [M-CD](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/shared/megacdcd.cpp#L1224-L1256)
-//!    — `ref:
+//!     [M-CD](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/shared/megacdcd.cpp#L1224-L1256)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1117-1141`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1160-1173`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1224-1256`.
 //!
 //! 13. G-DMA-end,
-//!    [G-DMA-end](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_lc8951.c#L236-L248)
-//!    — `ref:
+//!     [G-DMA-end](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_lc8951.c#L236-L248)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_lc8951.c:236-248`.
 //!
 //! 14. N-DMA-end,
-//!    [N-DMA-end](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/lc8951.cpp#L376-L382)
-//!    — `ref:
+//!     [N-DMA-end](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/lc8951.cpp#L376-L382)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/lc8951.cpp:376-382`.
 //!
 //! 15. M-IRQ,
-//!    [M-IRQ](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L862-L863)
-//!    — `ref:
+//!     [M-IRQ](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L862-L863)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:862-863`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:938-945`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:1006-1067`.
 //!
 //! [U-0708]: archived source

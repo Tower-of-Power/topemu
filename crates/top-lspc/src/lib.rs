@@ -18,7 +18,7 @@
 //! (`crates/top-core/src/ngcd/board.rs`) owns board decode, clock selection,
 //! upload DMA, and IRQ routing. The video interfaces are timestamped register
 //! and palette strobes, sprite and fix RAM transactions, CD graphics ownership
-//! and display latches, the L0 lookup, raster output, and separate VBlank and
+//! and display latches, the L0 lookup, raster output, and separate `VBlank` and
 //! timer events.
 //!
 //! ## 0. Scope and provenance
@@ -30,7 +30,7 @@
 //! NEO-OFC interfaces with sprite DRAM on CD boards. CDZ's NEO-GRZ integrates
 //! the serializer, buffers, fast VRAM, palette RAM and L0 lookup. Use
 //! functional interfaces across these assemblies. \[1], \[2], \[3], \[4], \[5]
-//! (single-source (NeoGeo Development Wiki) for chip assignments).
+//! (single-source (`NeoGeo` Development Wiki) for chip assignments).
 //!
 //! ```text
 //! Source                           Revision inspected
@@ -76,7 +76,7 @@
 //! ```
 //!
 //! Map evidence includes \[10] Hardware pp. 15–18 (official for the fix and
-//! ordinary sprite entries), \[12], “Active lists” (single-source (NeoGeo
+//! ordinary sprite entries), \[12], “Active lists” (single-source (`NeoGeo`
 //! Development Wiki)), and `ref:
 //! Geolith@b165a0df:src/geo_lspc.c:441-470,779-963` (single-source (Geolith)
 //! for its evaluation and access).
@@ -100,7 +100,7 @@
 //! for word data reads in that range as an open-bus stand-in. Geolith's direct
 //! read there indexes past allocated VRAM, so it supplies no stable read value.
 //! MAME mirrors the upper zone every $0800 words and prefetches on address
-//! loads and data writes. NeoCD prefetches too, and its dropped-write behaviour
+//! loads and data writes. `NeoCD` prefetches too, and its dropped-write behaviour
 //! was taken from Geolith. \[10] Hardware pp. 6–8 (official for word access and
 //! the bank-crossing rule), \[13], `ref:
 //! Geolith@b165a0df:src/geo_lspc.c:441-470`, `ref:
@@ -114,9 +114,9 @@
 //! Geolith@b165a0df:src/geo_cd.c:1549-1557,1690-1721` (single-source (Geolith))
 //! and \[13]. The demo accepts an even-byte write by duplicating the byte in
 //! both halves and drops odd-byte writes (consensus). A CD byte read returns
-//! $FF on either lane (single-source (Geolith)). NeoCD and MAME return the high
-//! half on the even lane with the odd lane unmapped. FBNeo also reads the even
-//! byte and decodes the upper word aliases. NeoCD leaves the upper word-read
+//! $FF on either lane (single-source (Geolith)). `NeoCD` and MAME return the high
+//! half on the even lane with the odd lane unmapped. `FBNeo` also reads the even
+//! byte and decodes the upper word aliases. `NeoCD` leaves the upper word-read
 //! aliases unmapped. SNK documents word transfers. For CD address mirrors
 //! outside the eight named word ports use the board decoder from the NGCD board
 //! module (`crates/top-core/src/ngcd/board.rs`). `ref:
@@ -150,7 +150,7 @@
 //! This is a Geolith simplification, not a hardware claim: only software that
 //! ignores SNK's 12/16-cycle spacing depends on it. CD slot phase, missed-write
 //! behaviour and stale-read values remain [U-0730] (unknown). \[12]
-//! (single-source (NeoGeo Development Wiki)), `ref:
+//! (single-source (`NeoGeo` Development Wiki)), `ref:
 //! Geolith@b165a0df:src/geo_lspc.c:441-470,977-1046` (single-source (Geolith)).
 //! ## 2. Sprites
 //!
@@ -212,7 +212,7 @@
 //! column order. Under horizontal flip, the tap positions stay fixed and source
 //! column `p` becomes `15−p`. A transparent kept tap still advances X. Hence
 //! H=$3 keeps positions 2, 4, 8, 12, which fetch columns 13, 11, 7, 3 when
-//! flipped. NeoCD instead reverses the compressed output, which differs on
+//! flipped. `NeoCD` instead reverses the compressed output, which differs on
 //! asymmetric patterns. \[15], `ref:
 //! Geolith@b165a0df:src/geo_lspc.c:75-93,927-957`, `ref:
 //! MAME@7713cf71:src/mame/snk/neogeo_spr.cpp:272-274,390-455`, `ref:
@@ -248,8 +248,8 @@
 //! sprite pixel at the same X. Pen zero leaves that pixel intact. Opaque fix
 //! pens cover all sprites. SNK assigns 96 slots per line and describes higher
 //! priority sprites being lost at overflow. Its numbered table ends at 380.
-//! MAME's parser covers 0–380 and skips height zero. NeoCD visits 1–381 and
-//! also skips height zero in its indexed evaluator. FBNeo disables its sprite
+//! MAME's parser covers 0–380 and skips height zero. `NeoCD` visits 1–381 and
+//! also skips height zero in its indexed evaluator. `FBNeo` disables its sprite
 //! limiter by default and its optional limiter calculates a whole-screen
 //! cutoff. Follow Geolith for the demo's range and eligibility. \[10] Hardware
 //! pp. 4, 18 and “Performance of Neo-Geo/MVS”, PDF p. 108 (official for the
@@ -266,12 +266,12 @@
 //! information populate a write-side sprite buffer. On N the other buffer is
 //! read out and cleared. The wiki calls its detailed parser schedule a draft.
 //! MAME writes parity lists at the start of the corresponding emulated line and
-//! draws from those lists. NeoCD writes parity lists while building sprites for
+//! draws from those lists. `NeoCD` writes parity lists while building sprites for
 //! N+2, and draws from its indexed candidates. Geolith combines evaluation and
 //! sprite fetching at the N−2 event, writes palette indices to alternating
 //! buffers, and leaves the list words in VRAM untouched. Use Geolith for demo
 //! CPU-visible list words and deadline tests. Keep the pending buffers and
-//! their phase in state. \[12] (single-source (NeoGeo Development Wiki) for
+//! their phase in state. \[12] (single-source (`NeoGeo` Development Wiki) for
 //! staging, unknown for the exact CD slots), `ref:
 //! MAME@7713cf71:src/mame/snk/neogeo_spr.cpp:293-314,462-526`, `ref:
 //! neocd_libretro@b1e04c73:src/timergroup.cpp:104-160`, `ref:
@@ -289,7 +289,7 @@
 //! animation counter and load the programmed speed. Otherwise decrement the
 //! divider. Speed S therefore gives a period of S+1 fields after the next
 //! reload. Initialize both counters and speed to zero. Tick at line 8, cycle 29
-//! (§5). MAME ticks on VSync start. NeoCD ticks with VBlank. FBNeo gates its
+//! (§5). MAME ticks on `VSync` start. `NeoCD` ticks with `VBlank`. `FBNeo` gates its
 //! sequencer on the disable bit. \[10] Hardware pp. 6–7 (official for
 //! controls), \[17], `ref:
 //! Geolith@b165a0df:src/geo_lspc.c:472-505,513-521,883-919,965-974,1017-1019`,
@@ -335,7 +335,7 @@
 //! index $000 as the video reference. Software normally stores $8000 there.
 //! Vertical blank forces blank DAC input. Represent blank and sync separately
 //! from indexed active pixels. \[10] Hardware pp. 1, 8, 19 (official for
-//! capacity and backdrop), \[21], \[22] (single-source (NeoGeo Development
+//! capacity and backdrop), \[21], \[22] (single-source (`NeoGeo` Development
 //! Wiki) for the output reference), `ref:
 //! Geolith@b165a0df:src/geo_lspc.c:383-439,885-887`, `ref:
 //! FBNeo@c6e0c699:src/burn/drv/neogeo/neo_run.cpp:376-377` (consensus for bank
@@ -363,17 +363,17 @@
 //!
 //! **Bank and lane contract.** Pre-strobe boot selection is Geolith bank 0. The
 //! odd byte strobes $3A000F and $3A001F select Geolith banks 1 and 0,
-//! respectively, irrespective of the data byte. SNK, NeoCD and the wiki use the
+//! respectively, irrespective of the data byte. SNK, `NeoCD` and the wiki use the
 //! opposite numbering for the two stores. Seed both banks through the strobes
 //! in fixtures to expose selection independently of names. Word writes to the
 //! palette aperture update the full entry. On a palette byte write, Geolith CD
 //! chooses the lane from the **word index** parity: even indices replace the
 //! high half, odd indices replace the low half. The CPU address's low bit still
-//! chooses the returned lane on a byte read. NeoCD merges the byte using
+//! chooses the returned lane on a byte read. `NeoCD` merges the byte using
 //! address parity. The wiki describes a byte replicated into both lanes on the
 //! shared cartridge interface. The demo follows Geolith's lane rule and flags
 //! CD verification in [U-0734]. Geolith's word-index lane choice contradicts
-//! 68000 byte addressing, NeoCD and the wiki, so it is an emulator shortcut
+//! 68000 byte addressing, `NeoCD` and the wiki, so it is an emulator shortcut
 //! rather than a documented CD-chip quirk; ADR-0016 must keep it out of
 //! accuracy claims. `ref: Geolith@b165a0df:src/geo_lspc.c:400-439,513-521`,
 //! `ref: Geolith@b165a0df:src/geo_cd.c:1621-1639,1649-1652,1723-1725`, `ref:
@@ -389,13 +389,13 @@
 //! select the active bank at the output event. A palette word changed after
 //! sprite preparation and before output therefore affects that prepared
 //! sprite's colour. Subsequent changes affect the next sampled line, with the
-//! first affected line for a bank change depending on the layer. NeoCD builds
+//! first affected line for a bank change depending on the layer. `NeoCD` builds
 //! sprites in resolved colour two lines ahead and can preserve an earlier
 //! sprite colour. The wiki describes palette accesses taking the output bus
 //! during active display and briefly displaying the accessed colour as snow.
 //! The CD ASIC's DAC sampling phase and contention window remain unknown. Demo
 //! output uses the Geolith whole-line sample and omits the transient bus
-//! artefact. \[21], \[22] (single-source (NeoGeo Development Wiki) for the
+//! artefact. \[21], \[22] (single-source (`NeoGeo` Development Wiki) for the
 //! hardware account), `ref:
 //! Geolith@b165a0df:src/geo_lspc.c:383-439,557-599,885-887,947-987,1028-1035`,
 //! `ref: neocd_libretro@b1e04c73:src/timergroup.cpp:123-157`, `ref:
@@ -434,7 +434,7 @@
 //! reported 14 dots after /HSYNC rises. The table labels the nominal line
 //! intervals. The demo aperture is the 320×224 rectangle, with no frontend
 //! overscan crop baked into guest coordinates. The \[22] account and \[24]
-//! support the geometry (single-source (NeoGeo Development Wiki) for exact
+//! support the geometry (single-source (`NeoGeo` Development Wiki) for exact
 //! sync/porch definitions). Geolith runs its render event on lines 8–247 and
 //! precharges sprite lines at 6 and 7. Its libretro frontend defaults to a
 //! 304×224 crop. Removing the left/right crop while keeping the default
@@ -448,7 +448,7 @@
 //! demo, and the 3-bit animation counter in 2–0. Geolith changes V from
 //! `$0F8+n` to the next value at cycle 712 on each physical line, wrapping $1FF
 //! to $0F8. MAME maps its screen line zero to V=$100 and derives the read from
-//! its current screen line. NeoCD uses the same $100 offset as MAME. A screen
+//! its current screen line. `NeoCD` uses the same $100 offset as MAME. A screen
 //! origin at V=$100 is eight lines later than the origin in this spec. Geolith
 //! and the wiki make bit 3 zero for NTSC. SNK's manual reverses that polarity.
 //! SNK describes adding 16 displayed lines above and below plus 16 blanking
@@ -462,9 +462,9 @@
 //! for the demo counter phase and conflicting flag).
 //!
 //! Geolith exposes 59.599484 Hz across its CD profiles, equivalent to
-//! 24,167,829 / 405,504 fields per second on this geometry. FBNeo uses a
-//! 6,041,957 Hz CD pixel rate, and the current NeoCD clock constants use
-//! 24,168,000 Hz master (~59.599905 fields/s). NeoCD records ~59.5983 VBlank
+//! 24,167,829 / 405,504 fields per second on this geometry. `FBNeo` uses a
+//! 6,041,957 Hz CD pixel rate, and the current `NeoCD` clock constants use
+//! 24,168,000 Hz master (~59.599905 fields/s). `NeoCD` records ~59.5983 `VBlank`
 //! interrupts per second in a ten-minute stopwatch count with no board revision
 //! identified. MAME uses 24 MHz master (~59.185606 fields/s). For all four
 //! initial boards use a 24,168,000 Hz master, 6,042,000 Hz pixel clock
@@ -480,21 +480,21 @@
 //! neocd_libretro@b1e04c73:src/neogeocd.cpp:215-225`, `ref:
 //! MAME@7713cf71:src/mame/snk/neogeo.h:32-36`, `ref:
 //! MAME@7713cf71:src/mame/snk/neogeocd.cpp:1082-1097` (single-source (Geolith)
-//! for the chosen exact rate, single-source (neocd_libretro) for the
+//! for the chosen exact rate, single-source (`neocd_libretro`) for the
 //! board-unspecified count).
 //! ### 5.2 Timer and event phase
 //!
 //! MODE bits 4–7 are independent controls. Bit 4 permits IRQ on expiry. Bit 5
 //! loads the live counter on a write to TIMERLOW after both halves of the
-//! reload word have been assembled. Bit 6 reloads once per field during VBlank,
+//! reload word have been assembled. Bit 6 reloads once per field during `VBlank`,
 //! and bit 7 reloads on expiry even with bit 4 clear. TIMERHIGH by itself only
 //! changes the reload latch. The live counter advances once per dot. In Geolith
 //! it is a 32-bit unsigned downcounter that expires when a decrement produces
 //! zero. A nonzero reload R therefore expires on the Rth decrement, including
 //! in repeat mode. A zero load wraps and takes 2^32 decrements to expire.
 //! Without repeat, the zero result also wraps on the next decrement. MAME and
-//! NeoCD schedule R+1 dots and SNK gives N−1 for a period of N dots and advises
-//! against zero. FBNeo masks reload bit 31 and adds eight dot units to its
+//! `NeoCD` schedule R+1 dots and SNK gives N−1 for a period of N dots and advises
+//! against zero. `FBNeo` masks reload bit 31 and adds eight dot units to its
 //! relative write delay. The demo takes Geolith's convention and tests R=1, R=0
 //! and $FFFFFFFF separately. Also load immediately when a MODE write raises bit
 //! 6 while the **readable** V count is $1F0 or higher, as Geolith does. \[10]
@@ -525,15 +525,15 @@
 //! 712      1424                  Advance readable V. The physical line ends after cycle 767.
 //! ```
 //!
-//! MAME schedules VBlank IRQ on V=$1F0 at master tick 58 and the reload on that
-//! line at 1146. NeoCD uses V=$1F0, dots 14 and 285 respectively. SNK places
-//! the reload in the first VBlank line. The precise CD edges are [U-0735].
-//! $3C000C write bit 1 clears timer pending and bit 2 clears VBlank pending.
+//! MAME schedules `VBlank` IRQ on V=$1F0 at master tick 58 and the reload on that
+//! line at 1146. `NeoCD` uses V=$1F0, dots 14 and 285 respectively. SNK places
+//! the reload in the first `VBlank` line. The precise CD edges are [U-0735].
+//! $3C000C write bit 1 clears timer pending and bit 2 clears `VBlank` pending.
 //! Both can be cleared in one write. In Geolith CD bit 0 also clears the
-//! level-3 line shared by timer and reset. The demo sends VBlank as level 1
+//! level-3 line shared by timer and reset. The demo sends `VBlank` as level 1
 //! with vector byte offset $68 and timer as level 3 with offset $64. The vector
 //! offsets alone do not identify the CPU IRQ levels. Geolith latches a pending
-//! VBlank when the CD mask prevents delivery and forwards it when the mask
+//! `VBlank` when the CD mask prevents delivery and forwards it when the mask
 //! opens. Its interrupt acknowledge also clears the delivered line. the NGCD
 //! board module (`crates/top-core/src/ngcd/board.rs`) owns mask, acknowledge
 //! and vector routing outside the LSPC. \[10] Hardware p. 7 (official for
@@ -567,7 +567,7 @@
 //! 4r. Successive bytes contribute pen bits **1, 0, 3, 2**. Bit 0 of each byte
 //! contributes to the leftmost pixel of that half, and bit 7 to the rightmost.
 //! This order describes data arriving at the graphics RAM interface. MAME
-//! swizzles bytes on transfer for its renderer. FBNeo decodes \[0,1,2,3] from
+//! swizzles bytes on transfer for its renderer. `FBNeo` decodes \[0,1,2,3] from
 //! an internal store whose bytes are paired in reverse guest order. Its word
 //! transfers write little-endian pairs and its byte transfers invert address
 //! bit zero. The owner's native FMV encoder and Hong Kong 97 asset notes use
@@ -609,13 +609,13 @@
 //! selects the same storage and byte widths but bypasses those CPU permission
 //! checks, even with its DMA Length Limit option off. DMA to palette RAM routes
 //! to the normal word-write interface. Geolith does not gate sprite or fix
-//! fetches with the upload-request latches. MAME and FBNeo hide the
-//! corresponding layer while the CPU has the bus, and NeoCD's source records
+//! fetches with the upload-request latches. MAME and `FBNeo` hide the
+//! corresponding layer while the CPU has the bus, and `NeoCD`'s source records
 //! sprite disappearance on an unidentified real board but does not model it in
 //! its renderer. Use Geolith's independent request and display latches for the
 //! demo. Exact contention and DMA permissions remain [U-0737]. the NGCD board
 //! module (`crates/top-core/src/ngcd/board.rs`) supplies the selected transfer
-//! target and timestamped writes. \[20], \[1] (single-source (NeoGeo
+//! target and timestamped writes. \[20], \[1] (single-source (`NeoGeo`
 //! Development Wiki) for the physical switch), `ref:
 //! Geolith@b165a0df:src/geo_cd.c:651-736,1288-1425`, `ref:
 //! Geolith@b165a0df:src/geo_lspc.c:977-994`, `ref:
@@ -631,7 +631,7 @@
 //! and the consequent buffer swap, while the usual output and clear of the
 //! selected buffer still runs. This permits an already prepared line to drain
 //! and the other buffer to retain its indices until the selector advances
-//! again. The fix gate takes effect at the next line-output event. NeoCD draws
+//! again. The fix gate takes effect at the next line-output event. `NeoCD` draws
 //! black with video disabled and explicitly tracks whether a future sprite line
 //! is ready. MAME lacks the three independent display gates in its CD rendering
 //! path and uses bus ownership instead. For the demo follow Geolith's
@@ -672,23 +672,23 @@
 //! ## 8. ADR-0016 decisions and outstanding evidence
 //!
 //! - Bind the exact board clock and supported display standard to profile
-//!    identity. Keep H/V geometry and host crop as separate parameters.
+//!   identity. Keep H/V geometry and host crop as separate parameters.
 //!
 //! - Assign an exclusive scheduler boundary to the annotated cycle slots. Order
-//!    CPU and DMA writes, timer decrement/reload, line sample, V increment, and
-//!    IRQ assertion/acknowledge for simultaneous edges.
+//!   CPU and DMA writes, timer decrement/reload, line sample, V increment, and
+//!   IRQ assertion/acknowledge for simultaneous edges.
 //!
 //! - Preserve the two prepared sprite buffers, bank-qualified indices, buffer
-//!    selector, raster phase, animation divider and live timer state across
-//!    save/restore. Assign ownership of graphics latches and pending IRQs
-//!    between the LSPC and CD board composition. Bind L0 firmware by hash.
+//!   selector, raster phase, animation divider and live timer state across
+//!   save/restore. Assign ownership of graphics latches and pending IRQs
+//!   between the LSPC and CD board composition. Bind L0 firmware by hash.
 //!
 //! - Choose how the demo's Geolith timing and unresolved CD access behaviours
-//!    are represented in accuracy claims. The unknowns below propose
-//!    independent board probes and name the current contract for each one.
+//!   are represented in accuracy claims. The unknowns below propose
+//!   independent board probes and name the current contract for each one.
 //!
 //! No CD-board-specific capture of palette snow, fast VRAM slots, or gate
-//! recovery was found in the SNK manual, NeoGeo Development Wiki articles, four
+//! recovery was found in the SNK manual, `NeoGeo` Development Wiki articles, four
 //! emulator trees, desk platform notes or owner-project verification records.
 //! The Toshiba datasheet specifies a 128K×8 mask ROM for the TC531001 (official
 //! for capacity). The LSPC lookup addressing comes from the video evidence in
@@ -697,22 +697,22 @@
 //! Local corroboration was read at these revisions:
 //!
 //! - archived project notes `7928a1d1da4e0d0620e85539629aee9c7418306f`,
-//!    `knowledge/platforms/neo-geo-cd.md:49-65` and
-//!    `knowledge/platforms/neo-geo.md:216-245`. The latter covers the
-//!    direction-dependent MODE register. Also inspected the archived `Sprites`,
-//!    `Sprite_shrinking`, `Sprite_graphics_format`, `Fix_layer`,
-//!    `Fix_graphics_format`, `Memory_mapped_registers` and `Palettes` wiki
-//!    articles against their online counterparts.
+//!   `knowledge/platforms/neo-geo-cd.md:49-65` and
+//!   `knowledge/platforms/neo-geo.md:216-245`. The latter covers the
+//!   direction-dependent MODE register. Also inspected the archived `Sprites`,
+//!   `Sprite_shrinking`, `Sprite_graphics_format`, `Fix_layer`,
+//!   `Fix_graphics_format`, `Memory_mapped_registers` and `Palettes` wiki
+//!   articles against their online counterparts.
 //!
 //! - Owner FMV player `0fc8cef97b705b71084c2ef0189ed3e093791dff`,
-//!    `tools/encode_native_stream.py:245-257`, `src/main.asm:775-809` and
-//!    `docs/benchmarks.md:19-34`. The upload loop requests and releases the
-//!    sprite bus around the batch. The benchmark uses MAME CDZ.
+//!   `tools/encode_native_stream.py:245-257`, `src/main.asm:775-809` and
+//!   `docs/benchmarks.md:19-34`. The upload loop requests and releases the
+//!   sprite bus around the batch. The benchmark uses MAME CDZ.
 //!
 //! - Owner Hong Kong 97 port `bf74576a5fc2f258d3ff4b73f6f3f0464b020cb4`,
-//!    `docs/assets.md:8-28`, `src/neogeo/main.c:159-170` and
-//!    `docs/verification.md:19-42`. The port exercises the CD video path in
-//!    MAME.
+//!   `docs/assets.md:8-28`, `src/neogeo/main.c:159-170` and
+//!   `docs/verification.md:19-42`. The port exercises the CD video path in
+//!   MAME.
 //!
 //! # Known unknowns
 //!
@@ -720,7 +720,7 @@
 //! - [U-0730] — CPU VRAM access slots on CD
 //! - [U-0733] — CD sprite range, zero filler and undocumented heights
 //! - [U-0732] — CD sprite list and fix fetch deadlines
-//! - [U-0735] — CD raster counter, VBlank and animation phase
+//! - [U-0735] — CD raster counter, `VBlank` and animation phase
 //! - [U-0734] — CD palette byte lanes and output arbitration
 //! - [U-0739] — CD PAL flag, aperture and timer gating
 //! - [U-0736] — Raster timer terminal count and reload races
@@ -743,13 +743,13 @@
 //! 6. Geolith,
 //!    [Geolith](https://github.com/libretro/geolith-libretro/tree/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)
 //!
-//! 7. NeoCD,
+//! 7. `NeoCD`,
 //!    [NeoCD](https://github.com/libretro/neocd_libretro/tree/b1e04c738cb48a1dae0574b8877f6a116d270ca1)
 //!
 //! 8. MAME,
 //!    [MAME](https://github.com/mamedev/mame/tree/7713cf7196a5f412c206117ce2c0d01320e5379f)
 //!
-//! 9. FBNeo,
+//! 9. `FBNeo`,
 //!    [FBNeo](https://github.com/finalburnneo/FBNeo/tree/c6e0c6995e71524e90757740645c857257cefd44)
 //!
 //! 10. SNK, [SNK](https://www.neogeodev.org/NG.pdf)
@@ -757,55 +757,55 @@
 //! 11. VRAM, [VRAM](https://wiki.neogeodev.org/index.php/VRAM)
 //!
 //! 12. Rendering,
-//!    [Rendering](https://wiki.neogeodev.org/index.php?title=Rendering_logic&oldid=9273)
+//!     [Rendering](https://wiki.neogeodev.org/index.php?title=Rendering_logic&oldid=9273)
 //!
 //! 13. Registers,
-//!    [Registers](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
+//!     [Registers](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
 //!
 //! 14. Sprites,
-//!    [Sprites](https://wiki.neogeodev.org/index.php?title=Sprites&oldid=8486)
+//!     [Sprites](https://wiki.neogeodev.org/index.php?title=Sprites&oldid=8486)
 //!
 //! 15. Shrinking,
-//!    [Shrinking](https://wiki.neogeodev.org/index.php?title=Sprite_shrinking&oldid=9276)
+//!     [Shrinking](https://wiki.neogeodev.org/index.php?title=Sprite_shrinking&oldid=9276)
 //!
 //! 16. L0, [L0](https://wiki.neogeodev.org/index.php?title=L0_ROM&oldid=9277)
 //!
 //! 17. Animation,
-//!    [Animation](https://wiki.neogeodev.org/index.php/Auto_animation)
+//!     [Animation](https://wiki.neogeodev.org/index.php/Auto_animation)
 //!
 //! 18. Fix, [Fix](https://wiki.neogeodev.org/index.php/Fix_layer)
 //!
 //! 19. Fix format, [Fix
-//!    format](https://wiki.neogeodev.org/index.php?title=Fix_graphics_format&oldid=5713)
+//!     format](https://wiki.neogeodev.org/index.php?title=Fix_graphics_format&oldid=5713)
 //!
 //! 20. DRAM, [DRAM](https://wiki.neogeodev.org/index.php?title=DRAM&oldid=4931)
 //!
 //! 21. Palettes, [Palettes](https://wiki.neogeodev.org/index.php/Palettes)
 //!
 //! 22. Display timing, [Display
-//!    timing](https://wiki.neogeodev.org/index.php/Display_timing)
+//!     timing](https://wiki.neogeodev.org/index.php/Display_timing)
 //!
 //! 23. Colors,
-//!    [Colors](https://wiki.neogeodev.org/index.php?title=Colors&oldid=6144)
+//!     [Colors](https://wiki.neogeodev.org/index.php?title=Colors&oldid=6144)
 //!
 //! 24. Frame size, [Frame
-//!    size](https://wiki.neogeodev.org/index.php?title=Frame_size&oldid=5568)
+//!     size](https://wiki.neogeodev.org/index.php?title=Frame_size&oldid=5568)
 //!
 //! 25. Clock, [Clock](https://wiki.neogeodev.org/index.php/Clock)
 //!
 //! 26. Video PLL, [Video
-//!    PLL](https://wiki.neogeodev.org/index.php?title=Video_PLL&oldid=5281)
+//!     PLL](https://wiki.neogeodev.org/index.php?title=Video_PLL&oldid=5281)
 //!
 //! 27. Framerate,
-//!    [Framerate](https://wiki.neogeodev.org/index.php?title=Framerate&oldid=5921)
+//!     [Framerate](https://wiki.neogeodev.org/index.php?title=Framerate&oldid=5921)
 //!
 //! 28. Timer, [Timer](https://wiki.neogeodev.org/index.php/Timer_interrupt)
 //!
 //! 29. Sprite format, [Sprite
-//!    format](https://wiki.neogeodev.org/index.php?title=Sprite_graphics_format&oldid=9316)
+//!     format](https://wiki.neogeodev.org/index.php?title=Sprite_graphics_format&oldid=9316)
 //!
 //! 30. Toshiba,
-//!    [Toshiba](https://www.alldatasheet.com/datasheet-pdf/pdf/115078/TOSHIBA/TC531001.html)
+//!     [Toshiba](https://www.alldatasheet.com/datasheet-pdf/pdf/115078/TOSHIBA/TC531001.html)
 //!
 //! [U-0731]: archived source
 //! [U-0730]: archived source

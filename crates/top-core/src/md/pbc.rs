@@ -35,7 +35,7 @@
 //!
 //! ### Z80 bus contract
 //!
-//! The project places compatibility-port decoding in the host bus arbiter/system ASIC model. Dispatch each Z80 I/O strobe once, as a byte, to the MD VDP data/control interface, PSG or I/O chip according to the table below. The VDP latches successive control bytes low then high. Each data access transfers one byte and advances the VDP address once. Do not duplicate it across lanes or call the native 68000 word-port handler. The word-access rule in `MD Mode 4` (`crates/top-vdp/src/mode4.rs`) applies when the 68000 selects the picture mode with the host still in native bus mode. The precise split of decode and byte steering inside each host is `U-0502` (`docs/unknowns/U-0502-pbc-byte-routing.md`). MacDonald §3, Genesis port map \[7], `SMS system decode` (`crates/top-core/src/sms/mod.rs`), `VDP comparison` (`crates/top-vdp/src/sms/mod.rs`) (`single-source` for observable byte operations).
+//! The project places compatibility-port decoding in the host bus arbiter/system ASIC model. Dispatch each Z80 I/O strobe once, as a byte, to the MD VDP data/control interface, PSG or I/O chip according to the table below. The VDP latches successive control bytes low then high. Each data access transfers one byte and advances the VDP address once. Do not duplicate it across lanes or call the native 68000 word-port handler. The word-access rule in `MD Mode 4` (`crates/top-vdp/src/mode4.rs`) applies when the 68000 selects the picture mode with the host still in native bus mode. The precise split of decode and byte steering inside each host is `U-0502` (`docs/unknowns/U-0502-pbc-byte-routing.md`). `MacDonald` §3, Genesis port map \[7], `SMS system decode` (`crates/top-core/src/sms/mod.rs`), `VDP comparison` (`crates/top-vdp/src/sms/mod.rs`) (`single-source` for observable byte operations).
 //!
 //! Use the SMS address windows and the fitted media's mapper from `system §§1–2` (`crates/top-core/src/sms/mod.rs`). After handoff $0000–$3FFF, $4000–$7FFF and $8000–$BFFF are the three media windows. $C000–$DFFF and $E000–$FFFF alias the same 8 KiB work RAM when enabled. On a Sega mapper, writes to $FFFC–$FFFF reach the mapper as well as enabled RAM. Writes to $DFFC–$DFFF only reach RAM. Native MD sound-CPU banking and the 68000 peripheral map have no role in these transactions. `System §§1.1–2.3` (`crates/top-core/src/sms/mod.rs`) (`consensus` for the windows, RAM mirror and Sega mapper strobes), board routing \[2] (`single-source`).
 //!
@@ -60,10 +60,10 @@
 //!
 //! | Software | Behavior and source |
 //! |---|---|
-//! | F-16 Fighting Falcon | Gameplay selects a legacy video mode and goes black. A running CPU with a black raster is a distinct outcome from failure to fetch the card. Compatibility catalogue \[3], MacDonald §13 \[1] |
-//! | Bart vs. the Space Mutants | Palette corruption when software expects a VRAM write with code bit 1 set. MacDonald §13 \[1] |
-//! | Cosmic Spacehead, Micro Machines, Fantastic Dizzy | Extended-height dependence is reported for all three. Cosmic Spacehead additionally uses a first control byte to change the live address. These make separate probes. MacDonald §13 \[1], compatibility catalogue \[3], `U-0500` (`docs/unknowns/U-0500-pbc-extended-height.md`) |
-//! | Ys (Japanese release) | Missing SMS1 name-table mirroring affects the status display. Exercise R2.D0 with distinguishable tile rows. MacDonald §13 \[1], board compatibility notes \[2] |
+//! | F-16 Fighting Falcon | Gameplay selects a legacy video mode and goes black. A running CPU with a black raster is a distinct outcome from failure to fetch the card. Compatibility catalogue \[3], `MacDonald` §13 \[1] |
+//! | Bart vs. the Space Mutants | Palette corruption when software expects a VRAM write with code bit 1 set. `MacDonald` §13 \[1] |
+//! | Cosmic Spacehead, Micro Machines, Fantastic Dizzy | Extended-height dependence is reported for all three. Cosmic Spacehead additionally uses a first control byte to change the live address. These make separate probes. `MacDonald` §13 \[1], compatibility catalogue \[3], `U-0500` (`docs/unknowns/U-0500-pbc-extended-height.md`) |
+//! | Ys (Japanese release) | Missing SMS1 name-table mirroring affects the status display. Exercise R2.D0 with distinguishable tile rows. `MacDonald` §13 \[1], board compatibility notes \[2] |
 //! | Alien Syndrome, Bomber Raid, Great Volleyball, Montezuma’s Revenge, Penguin Land, Shanghai, Tennis Ace, Where in the World Is Carmen Sandiego?, Wonder Boy in Monster Land | Reported controller incompatibilities on export hardware with an MD pad. Compare both pad types before attributing input failure to the converter. Controller catalogue \[3], `MD pad behavior` (`crates/top-io/src/pad.rs`) |
 //! | 4 PAK All Action, Street Fighter II, Alien 3 | Reported respectively to return to the menu on selection, enter two-player play, and have an unspecified incompatibility. The catalogue establishes no common mechanism. Compatibility catalogue \[3] |
 //!
@@ -94,14 +94,14 @@
 //!
 //! # References
 //!
-//! 1. cm: https://www.smspower.org/uploads/Development/msvdp-20021112.txt
-//! 2. board: https://consolemods.org/wiki/Genesis:Master_System_Games_Info
-//! 3. games: https://consolemods.org/wiki/Master_System:Game_Incompatibilites
-//! 4. pla: https://www.smspower.org/forums/14084-PowerBaseConverterInfo
-//! 5. pins: https://www.plutiedev.com/cartridge-slot
-//! 6. signals: https://gendev.spritesmind.net/forum/viewtopic.php?t=1712
-//! 7. ports: https://www.smspower.org/uploads/Development/smstech-20021112.txt
-//! 8. trace: https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#95841
+//! 1. cm: <https://www.smspower.org/uploads/Development/msvdp-20021112.txt>
+//! 2. board: <https://consolemods.org/wiki/Genesis:Master_System_Games_Info>
+//! 3. games: <https://consolemods.org/wiki/Master_System:Game_Incompatibilites>
+//! 4. pla: <https://www.smspower.org/forums/14084-PowerBaseConverterInfo>
+//! 5. pins: <https://www.plutiedev.com/cartridge-slot>
+//! 6. signals: <https://gendev.spritesmind.net/forum/viewtopic.php?t=1712>
+//! 7. ports: <https://www.smspower.org/uploads/Development/smstech-20021112.txt>
+//! 8. trace: <https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#95841>
 //!
 //!
 //! [U-0002]: archived source

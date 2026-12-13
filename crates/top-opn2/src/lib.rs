@@ -170,7 +170,7 @@
 //!    Sound Software Manual recommends any port and swaps the flag labels
 //!    in its status diagram, while the 1991 Software Development Manual
 //!    requires `$4000` for reliable busy \[4\] (`official`, both, divergence
-//!    D1 in the notes below). BlastEm uses the same decode split with a
+//!    D1 in the notes below). `BlastEm` uses the same decode split with a
 //!    225,000-slot decay, ymfm returns immediate zero from non-live ports
 //!    and rejects mismatched data banks, and GPGX's wrapper returns zero
 //!    immediately at offsets 1–3 on the discrete profile \[12\]\[13\]\[14\]
@@ -352,11 +352,11 @@
 //!    (U-0086, digits in the unknowns index). CSM trigger split: the
 //!    die-derived YM3438 model and FC1004 gate model pulse CSM on Timer A
 //!    overflow **or** the load edge (sampled into a pulse held to the next
-//!    slot 2, ORed with the manual key per operator; contiguous pulses or
+//!    slot 2, `ORed` with the manual key per operator; contiguous pulses or
 //!    a held manual key make no new phase reset; the marker also ORs TL×8
 //!    into raw EG even with the manual key high), while Nemesis's discrete
 //!    YM2612 measurements follow Timer A overflow only, keep the manual
-//!    key and the CSM flag as two flags ORed together (manual high masks
+//!    key and the CSM flag as two flags `ORed` together (manual high masks
 //!    CSM edges; holding Timer A at `0x3FF` then releasing the manual key
 //!    leaves the operator on) \[1\]\[2\]\[6\]. Mode `10` is CSM and mode
 //!    `11` is not on both accounts. Use overflow-only for the discrete
@@ -380,7 +380,7 @@
 //!     (board paths, schematic values, empirical-fit method); the chip
 //!     family per board is in "Used in" above. A factory preset binds the
 //!     documented chip to that board, a schematic supplies topology and
-//!     nominal values, and an MDFourier recording supplies an empirical
+//!     nominal values, and an `MDFourier` recording supplies an empirical
 //!     response for a specific unit and jack — keep those provenance
 //!     levels visible.
 //!
@@ -396,7 +396,7 @@
 //! last timer flag read during an asserted read strobe, uses its internal
 //! TEST output at `$2C.7:6=11` vs external pin at `01`, and updates its
 //! diagnostic channel latch in DAC test, where Nuked-OPN2 holds the normal
-//! latch; BlastEm schedules its initial counter reload on an enable edge
+//! latch; `BlastEm` schedules its initial counter reload on an enable edge
 //! \[12\] — variant hypotheses except where gate/waveform evidence
 //! identifies the part), D7 LFO rates (note 4).
 //!
@@ -449,7 +449,7 @@
 //!     [VA1](https://consolemods.org/wiki/images/9/9e/Sega_Genesis_Model_2_VA1_Service_Manual.pdf),
 //!     [VA3](https://gamesx.com/files/SEGA_Genesis_model2_VA3_Service_ManualOCR.pdf);
 //!     Sega MD2 supplement lists the separate YM2612 for the Toshiba board.
-//! 11. ConsoleMods, [board comparison](https://consolemods.org/wiki/Genesis:Motherboard_Differences)
+//! 11. `ConsoleMods`, [board comparison](https://consolemods.org/wiki/Genesis:Motherboard_Differences)
 //!     and [audio output comparison](https://consolemods.org/wiki/Genesis:Audio_Output_Comparison)
 //!     (`hw-measured` recorded specimens, `single-source` generalizations).
 //! 12. Michael Pavone, [BlastEm at 1935a96634f8](https://www.retrodev.com/repos/blastem/file/1935a96634f8/ym2612.c)
@@ -462,7 +462,7 @@
 //! 15. Exodus authors, [Exodus at 08f388f77040](https://github.com/Exodus-Emu/Exodus),
 //!     `Devices/YM2612/YM2612.cpp` (a core following measured edges, not the
 //!     measurement).
-//! 16. Eke and Sauraen, SpritesMind pin-capture and resistor-string analyses
+//! 16. Eke and Sauraen, `SpritesMind` pin-capture and resistor-string analyses
 //!     in the Nemesis thread pp. 28+ and
 //!     [ladder discussion](https://gendev.spritesmind.net/forum/viewtopic.php?t=386&start=705)
 //!     (`hw-measured` for duty and ladder mechanism per \[1\] C9 evidence);

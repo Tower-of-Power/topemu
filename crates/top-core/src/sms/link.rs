@@ -39,7 +39,7 @@
 //!    pin. Preserve the underlying parallel latches across mode switches.
 //! 4. Each endpoint frames and samples independently. Use a low start bit,
 //!    eight data bits LSB first and one high stop. For a selected nominal
-//!    baud b, use one revisioned table of nominal dividers and sample phases for all four selectors. Schedule half-bit n at origin + ceil(n × ticks_per_second /
+//!    baud b, use one revisioned table of nominal dividers and sample phases for all four selectors. Schedule half-bit n at origin + ceil(n × `ticks_per_second` /
 //!    (2b)), using integer arithmetic. Start RX on a delivered falling edge,
 //!    validate low at half-bit 1, sample data at 3,5,…,17 and stop at 19.
 //!    A false start returns to idle. TX changes on whole-bit boundaries.

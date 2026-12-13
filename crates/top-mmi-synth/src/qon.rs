@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! QON1 indexed video container writer per `crates/top-content/src/mmi/mod.rs notes 5-8.
+//! QON1 indexed video container writer per `crates/top-content/src/mmi/mod.rs` notes 5-8.
 //!
 //! Layout (all multibyte integers unsigned little-endian):
 //! - `0..4`: ASCII `qon1`

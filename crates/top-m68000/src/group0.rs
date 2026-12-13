@@ -23,7 +23,7 @@
 //! | Path and observed cases | FX | SST (MAME generator) |
 //! |---|---|---|
 //! | 4,445 postincrement operand reads, including first-operand CMPM.W and CMPM.L | No increment of the faulting register | Already advanced by **two** bytes |
-//! | 632 DBcc speculative target reads | PC = P+2, counter unchanged | PC = P+4, counter unchanged |
+//! | 632 `DBcc` speculative target reads | PC = P+2, counter unchanged | PC = P+4, counter unchanged |
 //! | 762 JSR target reads with An/PC displacement or index | PC = P+2, no push | PC = P+4, no push |
 //! | 306 indexed An/PC MOVEM loads | PC = P+4 | PC = P+8 |
 //! | 83 predecrement MOVE.W stores described above | I/N = 1 | I/N = 0 |

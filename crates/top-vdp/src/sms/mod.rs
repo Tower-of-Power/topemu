@@ -82,10 +82,10 @@
 //!
 //! - **Display-enable polarity and IRQ selection.** \[6] §7 in the April copy labels R1.D6 as blank-on-one and R1.D5 as line enable. Sega's bit tables and the interrupt section of the same document resolve both: one enables display, R1.D5 enables frame IRQ, and R0.D4 enables line IRQ. \[1] p. 15, \[2] p. 21 (`official`).
 //! - **Sprite totals.** The GG manual overview says sixteen sprites, but its SAT diagrams and priority description explicitly number sprites 0–63 and discard the ninth eligible one per line. Use 64 SAT entries and eight per line. Likewise \[6] §10 calls collision “bit 6” once. The status diagrams put collision at D5 and overflow at D6. \[2] pp. 14, 16, 30–33, \[1] pp. 7–9 (`official`).
-//! - **Legacy palette and GG ASIC identity.** The April document tentatively names 315-5378 as VDP. Sega identifies that part as the system controller. MacDonald's later palette tests and the SMS Power! reports distinguish real GG legacy CRAM behaviour from the fixed-palette approximation in ares. \[13], \[14], \[44], [U-0404], and Sega *GG EU Maintenance Manual* §§7-2, 7-3 (`official` for part identity).
+//! - **Legacy palette and GG ASIC identity.** The April document tentatively names 315-5378 as VDP. Sega identifies that part as the system controller. `MacDonald`'s later palette tests and the SMS Power! reports distinguish real GG legacy CRAM behaviour from the fixed-palette approximation in ares. \[13], \[14], \[44], [U-0404], and Sega *GG EU Maintenance Manual* §§7-2, 7-3 (`official` for part identity).
 //! - **Line-counter endpoint.** Sega's SMS programming table calls RA values $C0–FF inactive for a 192-line picture. The SMS demo follows \[6] §12 and predicts a terminal underflow for $C0. Both give no underflow for $FF on ordinary steady-state 192-line output. Test $BF/$C0/$C1 across the boundary and distinguish the pin from the V value read later in an ISR. \[1] p. 18 (`official`), \[6] §12 (`single-source`), [U-0401] (`unknown` for contested edge).
 //! - **Height and counter endpoints.** The switched-SMS2 PAL 240 sequence jumps to $D2. The pinned ares model subtracts 56 at the break, predicting $D3 and a final $00. For PAL the measured table above takes precedence. For NTSC 240 the published $06 endpoint and nominal 262 total cannot both describe one sample per line. \[6] §11 (`hw-measured` within its PAL test), \[47], [U-0402].
-//! - **Programming margins and bus action.** The SMS manual discourages mixed reads/writes. The GG manual even describes a dummy read to advance between writes. FluBBa tests sharing of address and buffer directly. Observe the actual byte sequence at safe spacing first, then test overrun separately. \[1] pp. 12–13, \[2] pp. 18–19 (`official`), \[18] (`single-source`), [U-0400].
+//! - **Programming margins and bus action.** The SMS manual discourages mixed reads/writes. The GG manual even describes a dummy read to advance between writes. `FluBBa` tests sharing of address and buffer directly. Observe the actual byte sequence at safe spacing first, then test overrun separately. \[1] pp. 12–13, \[2] pp. 18–19 (`official`), \[18] (`single-source`), [U-0400].
 //!
 //!
 //! ### Test expectations and public golden candidates
@@ -94,13 +94,13 @@
 //!
 //! | Public test | Observable | Strength / limitation |
 //! |---|---|---|
-//! | FluBBa, SMS VDP Test \[18] (also SMS Power! release \[19]) | Control-pair abort, code 00/01/10/11, buffer echo, wrap, mirrors, counters, IRQ/status and sprite cases. Its two visual columns probe R8 latch and name-table base changes during a line. | `single-source` for README expectations. benryves's real GG run \[20] of the 2009-02-26 version is `hw-measured` for those recorded failures, including the scroll-column offset and native TH test. Do not expect every GG result to pass an SMS threshold. |
-//! | Charles MacDonald, V counter test / Bock's vctestresults.txt \[15] | Request each height, compare V sequence, stable output and interrupt behaviour across region/VDP types. | `hw-measured` for Bock's named SMS1 NTSC/PAL, SMS2 PAL/modified NTSC and GG runs. The post explicitly confirms 192-line fallback on SMS1 and NTSC 240 failure. The disputed NTSC endpoint remains open. |
+//! | `FluBBa`, SMS VDP Test \[18] (also SMS Power! release \[19]) | Control-pair abort, code 00/01/10/11, buffer echo, wrap, mirrors, counters, IRQ/status and sprite cases. Its two visual columns probe R8 latch and name-table base changes during a line. | `single-source` for README expectations. benryves's real GG run \[20] of the 2009-02-26 version is `hw-measured` for those recorded failures, including the scroll-column offset and native TH test. Do not expect every GG result to pass an SMS threshold. |
+//! | Charles `MacDonald`, V counter test / Bock's vctestresults.txt \[15] | Request each height, compare V sequence, stable output and interrupt behaviour across region/VDP types. | `hw-measured` for Bock's named SMS1 NTSC/PAL, SMS2 PAL/modified NTSC and GG runs. The post explicitly confirms 192-line fallback on SMS1 and NTSC 240 failure. The disputed NTSC endpoint remains open. |
 //! | sverx, SMS Test Suite \[21] | Revision detector reads D5 for two solid sprites separated first in Y and then in X. Only the X=0/15 case distinguishes partial from full zoom. Colour bars, grid and single-line stripes exercise DAC steps and the handheld's visible aperture. | `single-source` for detector and visual expectations. Compare each visual pattern to a capture from the board under test. |
 //! | sverx, leftmost-pixels scroll test \[22] | Independently alter both palette-zero entries, backdrop and the tile at $2000, with column mask off. Inspect the first seven pixels. | `single-source` for the expected selection rule. Author notes overscan hid five pixels on his TV. |
 //! | sverx, VDP timing test \[30] | Active-display VRAM transfers with differing waits and start phases, notably twin-ASIC GG at 26 clocks. Read back the pattern. | `single-source` for general thresholds. A mismatch on one cartridge/ASIC/phase does not determine the lost address or a universal safe minimum. |
 //! | TMS9918 Color Test Program \[13] and Mode 3 tests \[36] | Fixed SMS legacy colour indices, programmable GG palette, and multicolour block selection on SMS/GG/SG. | `single-source` for exact expected pixels unless accompanied by a matching board capture. |
-//! | TmEE, COLOR.SMS measurement post \[31] | Four constant component levels on SMS1, SMS2 and MD SMS mode. | `hw-measured` for the four published voltages at the stated probe points. The report alone does not calibrate every board or channel. |
+//! | `TmEE`, COLOR.SMS measurement post \[31] | Four constant component levels on SMS1, SMS2 and MD SMS mode. | `hw-measured` for the four published voltages at the stated probe points. The report alone does not calibrate every board or channel. |
 //!
 //! Useful synthetic cases derived from the spec (inherited confidence):
 //!
@@ -133,60 +133,60 @@
 //!
 //! # References
 //!
-//! 1. SMS: https://www.smspower.org/Development/SMSOfficialDocs
-//! 2. GG: https://www.smspower.org/Development/GGOfficialDocs
-//! 3. GG parts: https://www.ifixit.com/Document/HhPKrB4axecYsnAL/Sega-Game-Gear-Europe-Rev-A-Maintenance-Manual.pdf
-//! 4. GG VA1: https://www.ifixit.com/Document/VQRSr36oDeI4kqNs/Sega-Game-Gear_va1-service_manual.pdf
-//! 5. TI: https://peacockmedia.software/tms/TMS9918datasheet.pdf
-//! 6. CM: https://github.com/franckverrot/EmulationResources/blob/master/consoles/sms-gg/Sega%20Master%20System%20VDP%20documentation.txt
-//! 7. Later CM: https://supersoniqs.com/wp-content/uploads/2009/11/franky-9.pdf#page=20
-//! 8. Revisions: https://www.smspower.org/Development/SMS1SMS2VDPs
-//! 9. Regs: https://www.smspower.org/Development/VDPRegisters
-//! 10. Modes: https://www.smspower.org/Development/Modes
-//! 11. Pal: https://www.smspower.org/Development/Palette
-//! 12. GGVDP: https://www.smspower.org/Development/GGVDP
-//! 13. GGcol: https://www.smspower.org/forums/8224-TMS9918ColorsForSMSVDP
-//! 14. GGnotes: https://www.smspower.org/forums/1716-GameGearStuff
-//! 15. Vtest: https://www.smspower.org/forums/1489-VCounterStuff
-//! 16. Zoom: https://www.smspower.org/forums/14795-NoEffectBitsOnVDPRegisters
-//! 17. Pins: https://www.smspower.org/Development/PeripheralPorts
-//! 18. Test: https://github.com/FluBBaOfWard/SmsVdpTest/blob/490c00b38c83012dee5a7a582097f080c210a3e7/README.md
-//! 19. TestRelease: https://www.smspower.org/Homebrew/SMSVDPTest-SMS
-//! 20. GGtest: https://www.smspower.org/forums/10695-SMSVDPTester
-//! 21. Suite: https://github.com/sverx/SMSTestSuite
-//! 22. Seam: https://www.smspower.org/forums/15653-CommunityEffortRequestHelpDiscoverHowTheVDPHandlesTheLeftmostPixelsWhenScrolling
-//! 23. Slots: https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#95841
-//! 24. GG blank: https://www.smspower.org/forums/10695-SMSVDPTester?start=50#133818
-//! 25. VRAM timing: https://www.smspower.org/forums/11689-VRAMTiming
-//! 26. SMS2 blank: https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#96219
-//! 27. SMS2 slots: https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#96236
-//! 28. SMS trace: https://www.smspower.org/forums/8161-SMSDisplayTiming#37142
-//! 29. IRQ test: https://github.com/FluBBaOfWard/SmsVdpTest/blob/490c00b38c83012dee5a7a582097f080c210a3e7/testmain.asm#L3357-L3365
-//! 30. GGwait: https://www.smspower.org/forums/15852-PhantasyStarOnEverdriveGlitches?start=50
-//! 31. DAC: https://gendev.spritesmind.net/forum/viewtopic.php?t=2189#p27367
-//! 32. Blue: https://www.smspower.org/forums/18235-NotesMeasuresNonlinearBlueOnSegaMasterSystem1OtherFindingsByBfbiii
-//! 33. LCD: https://www.smspower.org/Development/GGLCD
-//! 34. Scale: https://www.smspower.org/forums/9562-GameGearSMSModeVideoScaling
-//! 35. Aperture: https://www.smspower.org/forums/17116-SMSTestSuite?start=200
-//! 36. Mode3test: https://www.smspower.org/forums/14551-CallForTestTms9918Mode3OnGgSmsSg
-//! 37. Port-A: https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/io.cpp#L35-L105
-//! 38. Port-M: https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L707-L953
-//! 39. Masks: https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1012-L1149
-//! 40. Map-A: https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/background.cpp#L80-L119
-//! 41. Legacy: https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1179-L1256
-//! 42. Sprites-A: https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/sprite.cpp#L33-L60
-//! 43. Sprites-M: https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1261-L1326
-//! 44. Palette-A: https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/dac.cpp#L29-L56
-//! 45. Palette-M: https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1852-L1895
-//! 46. ZoomTest: https://github.com/sverx/SMSTestSuite/blob/985bc04fef6f3dc3c3450fbc84242676f241d316/main.c#L671-L698
-//! 47. Counter-A: https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/io.cpp#L1-L29
-//! 48. Clock: https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/mame/sega/sms.cpp#L529-L603
-//! 49. IO-GX: https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0/core/io_ctrl.c#L497-L522
-//! 50. Collision-M: https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1366-L1387
-//! 51. Reset-M: https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L2050-L2076
-//! 52. Reset-A: https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/vdp.cpp#L199-L215
-//! 53. PBC-GX: https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0/core/vdp_ctrl.c#L919-L960
-//! 54. PBC-data: https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0/core/vdp_ctrl.c#L2634-L2685
+//! 1. SMS: <https://www.smspower.org/Development/SMSOfficialDocs>
+//! 2. GG: <https://www.smspower.org/Development/GGOfficialDocs>
+//! 3. GG parts: <https://www.ifixit.com/Document/HhPKrB4axecYsnAL/Sega-Game-Gear-Europe-Rev-A-Maintenance-Manual.pdf>
+//! 4. GG VA1: <https://www.ifixit.com/Document/VQRSr36oDeI4kqNs/Sega-Game-Gear_va1-service_manual.pdf>
+//! 5. TI: <https://peacockmedia.software/tms/TMS9918datasheet.pdf>
+//! 6. CM: <https://github.com/franckverrot/EmulationResources/blob/master/consoles/sms-gg/Sega%20Master%20System%20VDP%20documentation.txt>
+//! 7. Later CM: <https://supersoniqs.com/wp-content/uploads/2009/11/franky-9.pdf#page=20>
+//! 8. Revisions: <https://www.smspower.org/Development/SMS1SMS2VDPs>
+//! 9. Regs: <https://www.smspower.org/Development/VDPRegisters>
+//! 10. Modes: <https://www.smspower.org/Development/Modes>
+//! 11. Pal: <https://www.smspower.org/Development/Palette>
+//! 12. GGVDP: <https://www.smspower.org/Development/GGVDP>
+//! 13. `GGcol`: <https://www.smspower.org/forums/8224-TMS9918ColorsForSMSVDP>
+//! 14. `GGnotes`: <https://www.smspower.org/forums/1716-GameGearStuff>
+//! 15. Vtest: <https://www.smspower.org/forums/1489-VCounterStuff>
+//! 16. Zoom: <https://www.smspower.org/forums/14795-NoEffectBitsOnVDPRegisters>
+//! 17. Pins: <https://www.smspower.org/Development/PeripheralPorts>
+//! 18. Test: <https://github.com/FluBBaOfWard/SmsVdpTest/blob/490c00b38c83012dee5a7a582097f080c210a3e7/README.md>
+//! 19. `TestRelease`: <https://www.smspower.org/Homebrew/SMSVDPTest-SMS>
+//! 20. `GGtest`: <https://www.smspower.org/forums/10695-SMSVDPTester>
+//! 21. Suite: <https://github.com/sverx/SMSTestSuite>
+//! 22. Seam: <https://www.smspower.org/forums/15653-CommunityEffortRequestHelpDiscoverHowTheVDPHandlesTheLeftmostPixelsWhenScrolling>
+//! 23. Slots: <https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#95841>
+//! 24. GG blank: <https://www.smspower.org/forums/10695-SMSVDPTester?start=50#133818>
+//! 25. VRAM timing: <https://www.smspower.org/forums/11689-VRAMTiming>
+//! 26. SMS2 blank: <https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#96219>
+//! 27. SMS2 slots: <https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#96236>
+//! 28. SMS trace: <https://www.smspower.org/forums/8161-SMSDisplayTiming#37142>
+//! 29. IRQ test: <https://github.com/FluBBaOfWard/SmsVdpTest/blob/490c00b38c83012dee5a7a582097f080c210a3e7/testmain.asm#L3357-L3365>
+//! 30. `GGwait`: <https://www.smspower.org/forums/15852-PhantasyStarOnEverdriveGlitches?start=50>
+//! 31. DAC: <https://gendev.spritesmind.net/forum/viewtopic.php?t=2189#p27367>
+//! 32. Blue: <https://www.smspower.org/forums/18235-NotesMeasuresNonlinearBlueOnSegaMasterSystem1OtherFindingsByBfbiii>
+//! 33. LCD: <https://www.smspower.org/Development/GGLCD>
+//! 34. Scale: <https://www.smspower.org/forums/9562-GameGearSMSModeVideoScaling>
+//! 35. Aperture: <https://www.smspower.org/forums/17116-SMSTestSuite?start=200>
+//! 36. Mode3test: <https://www.smspower.org/forums/14551-CallForTestTms9918Mode3OnGgSmsSg>
+//! 37. Port-A: <https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/io.cpp#L35-L105>
+//! 38. Port-M: <https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L707-L953>
+//! 39. Masks: <https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1012-L1149>
+//! 40. Map-A: <https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/background.cpp#L80-L119>
+//! 41. Legacy: <https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1179-L1256>
+//! 42. Sprites-A: <https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/sprite.cpp#L33-L60>
+//! 43. Sprites-M: <https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1261-L1326>
+//! 44. Palette-A: <https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/dac.cpp#L29-L56>
+//! 45. Palette-M: <https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1852-L1895>
+//! 46. `ZoomTest`: <https://github.com/sverx/SMSTestSuite/blob/985bc04fef6f3dc3c3450fbc84242676f241d316/main.c#L671-L698>
+//! 47. Counter-A: <https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/io.cpp#L1-L29>
+//! 48. Clock: <https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/mame/sega/sms.cpp#L529-L603>
+//! 49. IO-GX: <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0/core/io_ctrl.c#L497-L522>
+//! 50. Collision-M: <https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L1366-L1387>
+//! 51. Reset-M: <https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L2050-L2076>
+//! 52. Reset-A: <https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ms/vdp/vdp.cpp#L199-L215>
+//! 53. PBC-GX: <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0/core/vdp_ctrl.c#L919-L960>
+//! 54. PBC-data: <https://github.com/ekeeke/Genesis-Plus-GX/blob/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0/core/vdp_ctrl.c#L2634-L2685>
 //!
 //! [U-0002]: archived source
 //! [U-0106]: archived source
@@ -209,7 +209,7 @@
 //!
 //! ### Evidence index
 //!
-//! Manuals are cited by printed page or section. \[1] is Sega's *Software Reference Manual for Sega Mark III / Master System*. \[2] is Sega's *Game Gear Hardware Reference Manual*, Rev. 1. \[5] is TI's *TMS9918A/9928A/9929A Video Display Processors Data Manual*. TI numbers describe the parent VDP. \[6] is Charles MacDonald's April 2002 text. \[7] is the later account reproduced in the *Franky* manual. Test expectations are tied to the linked publication, particularly where a chip fails one of them.
+//! Manuals are cited by printed page or section. \[1] is Sega's *Software Reference Manual for Sega Mark III / Master System*. \[2] is Sega's *Game Gear Hardware Reference Manual*, Rev. 1. \[5] is TI's *TMS9918A/9928A/9929A Video Display Processors Data Manual*. TI numbers describe the parent VDP. \[6] is Charles `MacDonald`'s April 2002 text. \[7] is the later account reproduced in the *Franky* manual. Test expectations are tied to the linked publication, particularly where a chip fails one of them.
 //!
 //! Pinned implementation evidence (each key used above identifies the listed source span):
 //!

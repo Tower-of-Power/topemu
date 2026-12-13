@@ -22,8 +22,8 @@
 //! ### 5.1 Three observable checks
 //!
 //! 1. **Drive recognition.** The firmware asks TOC report `$7`. Geolith and
-//!    NeoCD reply with payload first byte `$02`, irrespective of sector
-//!    evidence. FBNeo returns `$0F` for Twinkle Star Sprites and `$02`
+//!    `NeoCD` reply with payload first byte `$02`, irrespective of sector
+//!    evidence. `FBNeo` returns `$0F` for Twinkle Star Sprites and `$02`
 //!    otherwise. Its source mentions `$02`, `$05`, `$0E` and `$0F` as accepted
 //!    values. MAME's temporary controller lacks a dedicated report `$7` branch.
 //!    Native generation of the code from the disc, and the operations behind
@@ -51,7 +51,7 @@
 //!    disc-supplied 68000 logic following the flags and region byte and treats
 //!    a nonzero result as failure. The reported `track XX+3` does not identify
 //!    a reproducible LBA rule. Art of Fighting 3 is the worked example for the
-//!    flag and callback path. **Single-source (NeoGeoDev)** for the BIOS
+//!    flag and callback path. **Single-source (`NeoGeoDev`)** for the BIOS
 //!    algorithm. Independent historical patch reports support the failure
 //!    symptoms. Exact extents, ECC switch, region/mode values and
 //!    additional-sector mapping are [U-0727]. \[1], \[2], \[3].
@@ -59,9 +59,9 @@
 //! 3. **Game-side checks after boot.** The game can stop later, including in
 //!    attract mode. Geolith simulates a rising data-track position index in
 //!    report `$2`: `min(99, 1 + floor(data_lba / 300))` for its zero-based disc
-//!    LBA, encoded as BCD. FBNeo contains the same four-second calculation on
+//!    LBA, encoded as BCD. `FBNeo` contains the same four-second calculation on
 //!    the image-position branch before the first track address. Its other
-//!    branch returns index 1. NeoCD reads the represented index and contains a
+//!    branch returns index 1. `NeoCD` reads the represented index and contains a
 //!    comment with a different example formula. Exact physical index origins,
 //!    reached values and other game-side checks are still [U-0728]. The
 //!    position-index workaround is emulator behaviour. The reported auxiliary
@@ -79,7 +79,7 @@
 //!
 //! TOP-SPD on the CDZ is the firmware with the documented advanced boot check.
 //! Original FRONT-SP1 and TOP-SP1 generally accept ordinary properly mastered
-//! CD-Rs. NeoCD patches recognition branches in all three families. This
+//! CD-Rs. `NeoCD` patches recognition branches in all three families. This
 //! establishes that its emulator needs accommodations in those paths, and
 //! leaves the scope of any factory front/top recognition check unresolved. A
 //! game-side check runs in the title's program and can be affected by BIOS and

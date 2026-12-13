@@ -12,7 +12,7 @@
 //! right” against that model and gives no assurance the board works on
 //! hardware \[1] (`README-CD32X.md:275–288`). The general 32X CD composition
 //! (boot select, reset fan-out, firmware handoff, synchronization) is in
-//! [`super`] (`mod.rs`); the Mega EverDrive PRO profile is in
+//! [`super`] (`mod.rs`); the Mega `EverDrive` PRO profile is in
 //! `crate::x32::pro`. Every cited row is **single-source** for the named
 //! fork implementation unless marked otherwise; fork accounts of console
 //! tests are reports only, with no new hardware measurements. Arithmetic
@@ -38,7 +38,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Disc first.** A PCB or PRO slot without a launcher leaves CART_IN
+//! 1. **Disc first.** A PCB or PRO slot without a launcher leaves `CART_IN`
 //!    released. SH CART reads 1 even though storage is present. Main boots
 //!    CD at `$000000–$3FFFFF`; the SH boot ROMs follow the firmware handoff
 //!    in [`super`]. Main selects the cart at `$400000–$7FFFFF`, including
@@ -65,7 +65,7 @@
 //!    `$880000–$8FFFFF` and read/write access to the 1 MiB quarter selected
 //!    by BK at `$900000–$9FFFFF`. BK selects within the current map; it
 //!    cannot itself select a physical page beyond 4 MiB.
-//! 2. **Cartridge first.** With CART_IN asserted, Main selects the cart
+//! 2. **Cartridge first.** With `CART_IN` asserted, Main selects the cart
 //!    low. ADEN=0 passes accesses through. ADEN=1 reserves `$00–$FF` for
 //!    the adapter and gates the rest on RV as above. With RV=1 direct Main
 //!    writes at `$000100–$07FFFF` bypass storage except
@@ -100,7 +100,7 @@
 //!      (`bus-internal.cpp:6–12,39–65`, `sh7604.cpp:58–102,136–144`,
 //!      `thread.cpp:83–95`, `mega-32x.cpp:5–10,38`, `board.hpp:24–26`,
 //!      `ram-cart.cpp:21–98`, `README-CD32X.md:281`).
-//!    - **RV=1, Mega EverDrive PRO only.** Fix the word at entry, charge two
+//!    - **RV=1, Mega `EverDrive` PRO only.** Fix the word at entry, charge two
 //!      SH clocks and return it even if RV falls during the delay; skip the
 //!      normal charge and board read, including the PRO overlap bookkeeping
 //!      (`crate::x32::pro`). A long spanning a transition can therefore
@@ -214,13 +214,13 @@
 //!
 //! # References
 //!
-//! 1. MicroNut99, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
+//! 1. `MicroNut99`, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
 //!    (F), default settings without diagnostic overrides. `mega-32x.cpp` (X),
 //!    `ram-cart.cpp` (P), `everdrive-pro.cpp` (E), `mdp.hpp` (M) and
 //!    `edio.hpp` (I) are under `cartridge/board/`; `bus-internal.cpp` (B) and
 //!    `sh7604.cpp` (S) under `m32x/`; paths start at `ares/md/` unless
 //!    prefixed `/` for the repository root.
-//! 2. MicroNut99, [`README-CD32X.md` at 9a7010074fad](https://github.com/MicroNut99/ares_android/blob/9a7010074fadf85f4297e5fb06b016402beb278e/README-CD32X.md)
+//! 2. `MicroNut99`, [`README-CD32X.md` at 9a7010074fad](https://github.com/MicroNut99/ares_android/blob/9a7010074fadf85f4297e5fb06b016402beb278e/README-CD32X.md)
 //!    (R), line numbers.
 //! 3. Tower of Power at `e93a1ff85a6e910c04ff0369644759b294ee16ff`, paths from
 //!    repository root (single-source): `crates/top-core/src/x32cd/driver.rs:23–42,65–92`,

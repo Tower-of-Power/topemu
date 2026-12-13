@@ -103,7 +103,7 @@
 //! emulator filter definition, not measured 32X component values.
 //!
 //! The input rate is `Fp=F_SH2/Q`, with `F_SH2=3*F_MD_master/7`, using the
-//! selected region's clock. For C=1047 use the actual F_SH2/1046, not rounded
+//! selected region's clock. For C=1047 use the actual `F_SH2/1046`, not rounded
 //! 22,000 Hz. Produce one stereo input frame per period, including held
 //! values on underrun. Host sample times follow an accumulated fractional
 //! Fp/Fhost phase, not a per-video-frame sample-count estimate. (\[1]
@@ -232,9 +232,9 @@
 //! | Source | Difference from A; disposition |
 //! |---|---|
 //! | \[2] / development guidance | W−1 unsigned duty and W=0 positive extreme versus \[1]'s signed raw W with DC removal. Retain official register documentation, adopt \[1] for audio, explicitly test W=0 and the 2047/2048 discontinuity. |
-//! | PicoDrive | Decrements W modulo 4096 on enqueue, clamps the resulting count to P, scales with a fixed-point divisor P+1 and subtracts 32768. Its ordinary full-width swing is about twice \[1]'s. Maps its period buffer to host samples by fixed-point index selection, without \[1]'s cubic/DC chain. Adopt none of these differences (P cited above). |
+//! | `PicoDrive` | Decrements W modulo 4096 on enqueue, clamps the resulting count to P, scales with a fixed-point divisor P+1 and subtracts 32768. Its ordinary full-width swing is about twice \[1]'s. Maps its period buffer to host samples by fixed-point index selection, without \[1]'s cubic/DC chain. Adopt none of these differences (P cited above). |
 //! | MAME | Writes raw words at consumption into a 12-bit R2R DAC abstraction with per-side route gain 0.4. No period-normalized signed S/Q and explicit PWM DC-removal chain in this device; therefore its DAC gain 0.4 is not interchangeable with \[1]'s normalization. Its routing callback is FIFO-to-destination, which also differs in prohibited configurations. Adopt A (M cited above). |
-//! | Genesis Plus \[8] | No PWM code or advertised 32X branch found in inspected upstream. No reconstruction/gain evidence and no consensus vote. A similarly named frontend using PicoDrive would be P evidence, not an independent \[8] model. |
+//! | Genesis Plus \[8] | No PWM code or advertised 32X branch found in inspected upstream. No reconstruction/gain evidence and no consensus vote. A similarly named frontend using `PicoDrive` would be P evidence, not an independent \[8] model. |
 //! | Gens/GS II | No PWM implementation found in inspected source tree. No reconstruction/gain evidence; do not attribute older Gens/GS behaviour to it. |
 //! | jgenesis | Clamps raw unsigned W to P and maps to [−1,+1], without \[2]'s W−1. Offers cubic Hermite or windowed-sinc resampling and an optional MD low-pass on PWM. Its conversion includes a note questioning DC treatment. Adopt \[1], not this blend (J cited above). |
 //!
@@ -301,7 +301,7 @@
 //! preserving PWM registers, held widths, queues and timer/DREQ phase. A migrated
 //! save can therefore have a short audio transient. Fresh power starts zeroed;
 //! current-format save/load is sample-exact. The 32X behaviour epoch is 18.
-//! MD, PBC, Mode 1, CD-DA and MegaSD source policies are unchanged.
+//! MD, PBC, Mode 1, CD-DA and `MegaSD` source policies are unchanged.
 //!
 //! # Known unknowns
 //!
@@ -326,7 +326,7 @@
 //! 4. Sega, Technical Information MAR-41-R8, item 20, printed p. 6; also
 //!    [Technical Bulletin #20](https://drive.google.com/file/d/115e1_AHz_BEnB_wQE3F4iLS_gVo5TizM/view),
 //!    indexed in [Exodus TechDocs](https://techdocs.exodusemulator.com/Console/SegaMegaDrive/Documentation.html).
-//! 5. PicoDrive contributors, [PicoDrive at 91a378c503](https://github.com/notaz/picodrive/blob/91a378c503e3ae7fa1966b19b55b18f234b98f60/pico/32x/pwm.c):
+//! 5. `PicoDrive` contributors, [PicoDrive at 91a378c503](https://github.com/notaz/picodrive/blob/91a378c503e3ae7fa1966b19b55b18f234b98f60/pico/32x/pwm.c):
 //!    `pwm.c:25–45,60–65,94–110,233–263,270–399`.
 //! 6. MAME contributors, [MAME at 1e890da911](https://github.com/mamedev/mame/blob/1e890da911532ce47aa63b52fd9e0321c3f7d863/src/mame/shared/mega32x.cpp):
 //!    `src/mame/shared/mega32x.cpp:763–837,856–893,1687–1688`.

@@ -6,7 +6,7 @@
 //!
 //! ### Mode 4
 //!
-//! Mode 4 is the SMS-compatible picture mode. It is selected when register `$01` bit 2 is clear and register `$00` bit 2 is set. The rest of the console stays a Mega Drive: the CPU is a 68000, the port is 16-bit, and the Z80 is still the Z80. The native 68000 interface expects word accesses. For Z80 byte ports with /M3 asserted, see the PBC bus contract (`docs/specs/sms/pbc.md`). DMA-specific registers cannot be written (register number > `$0A` is ignored). Kabuto did not test whether a DMA that was armed before the switch still runs. `unknown`.
+//! Mode 4 is the SMS-compatible picture mode. It is selected when register `$01` bit 2 is clear and register `$00` bit 2 is set. The rest of the console stays a Mega Drive: the CPU is a 68000, the port is 16-bit, and the Z80 is still the Z80. The native 68000 interface expects word accesses. For Z80 byte ports with /M3 asserted, see the PBC bus contract (`crates/top-core/src/md/pbc.rs`). DMA-specific registers cannot be written (register number > `$0A` is ignored). Kabuto did not test whether a DMA that was armed before the switch still runs. `unknown`.
 //!
 //! What Mode 4 changes, at the level this spec requires:
 //!
@@ -28,7 +28,7 @@
 //!
 //! `Y` is a sprite-Y fetch (two Y entries per fetch, 32 of them implied). This is a reconstruction from the TMS9918 timing and from border garbage, not a logic-analyser capture. Confidence `single-source`.
 //!
-//! **Native 68000 session.** R0.M4 and R1.M5 select the picture independently of the motherboard bus mode. Setting R1.M5 again selects Mode 5 with its retained registers. The MD word-port contract and register retention are described in Registers and Kabuto's [hardware notes, Mode 4](https://plutiedev.com/mirror/kabuto-hardware-notes) (`hw-measured` for retention, `single-source` for native mode selection and colour packing). The Genesis Mode 4 VRAM capture (`docs/specs/sms/pbc.md`) supplies relative active-line slot positions (`hw-measured` on the captured configuration). Neither source establishes the native CPU strobe phase at a mid-line switch.
+//! **Native 68000 session.** R0.M4 and R1.M5 select the picture independently of the motherboard bus mode. Setting R1.M5 again selects Mode 5 with its retained registers. The MD word-port contract and register retention are described in Registers and Kabuto's [hardware notes, Mode 4](https://plutiedev.com/mirror/kabuto-hardware-notes) (`hw-measured` for retention, `single-source` for native mode selection and colour packing). The Genesis Mode 4 VRAM capture (`crates/top-core/src/md/pbc.rs`) supplies relative active-line slot positions (`hw-measured` on the captured configuration). Neither source establishes the native CPU strobe phase at a mid-line switch.
 //!
 //! HACK-0013 (`docs/hacks/HACK-0013-native-md-mode4-timing.md`) applies the PBC fetch rotation and 192-line progressive H32 picture to this native selection. It keeps native word transfers, status reads and interrupt delivery. Native output interprets the retained CRAM word in Mode 4 packing and selects the measured four-level DAC. The colour observed immediately after a native switch without a CRAM rewrite, fetch-latch contents at entry and exit, service of outstanding transfers, and the approximation of retained H40 with 256 pixels are `unknown` or incomplete. U-0002 records the measurement needed.
 //!

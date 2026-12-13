@@ -18,8 +18,8 @@
 //! The catalog holds all 28 known Mega CD BIOS revisions (131,072 bytes
 //! each) by SHA-1, slot (USA/Europe/Japan), model class and selection rank.
 //! Rank 1 in each region is the historical default image, so existing users
-//! keep the same BIOS and machine identity. LaserActive images are refused
-//! (their PAC needs an unemulated LaserDisc player); CDX, WonderMega and
+//! keep the same BIOS and machine identity. `LaserActive` images are refused
+//! (their PAC needs an unemulated `LaserDisc` player); CDX, `WonderMega` and
 //! beta images boot only on explicit choice, on the Model 1 board profile,
 //! with the model shown in session status. Unknown-hash images of the right
 //! size stay `Candidate` and boot only by explicit choice. The catalog table
@@ -85,7 +85,7 @@
 //! ```
 //!
 //! The slot follows No-Intro's region label, not the header's region byte.
-//! *LaserActive (USA) (v1.02)* carries a Japanese header region byte (O). The
+//! *`LaserActive` (USA) (v1.02)* carries a Japanese header region byte (O). The
 //! *Asia* revision is a Japan-slot image.
 //!
 //! ### 1.2 Model class
@@ -114,7 +114,7 @@
 //!    hash or a refused one.
 //!
 //! An explicit choice always wins (`Folder::resolve` rule). An explicit
-//! LaserActive choice is refused at preflight with its own message (§3.1).
+//! `LaserActive` choice is refused at preflight with its own message (§3.1).
 //!
 //!
 //! ## 3. Launch contract
@@ -131,7 +131,7 @@
 //! 1. Machine region has a CD slot. Otherwise: "The selected machine region has no Mega CD BIOS slot."
 //! 2. A BIOS resolves (§1.3). Otherwise the existing "Choose Mega CD BIOS ·
 //!    <region> in Settings → BIOS."
-//! 3. The BIOS is not refused. LaserActive: "The LaserActive BIOS needs its LaserDisc player, which isn't emulated. Choose another BIOS in Settings → BIOS."
+//! 3. The BIOS is not refused. `LaserActive`: "The `LaserActive` BIOS needs its `LaserDisc` player, which isn't emulated. Choose another BIOS in Settings → BIOS."
 //! 4. The BRAM file, if present, has the right length (`crates/top-core/src/mcd/bram.rs` §3).
 //!    Otherwise: "<path> is <n> bytes; Mega CD backup RAM must be 8,192
 //!    bytes."
@@ -189,7 +189,7 @@
 //!
 //! - **Firmware names** in the frontend system directory:
 //!   `bios_CD_U.bin`, `bios_CD_E.bin`, `bios_CD_J.bin`. These are G's names
-//!   (`libretro/libretro.c:3416–3418`), so existing RetroArch setups work.
+//!   (`libretro/libretro.c:3416–3418`), so existing `RetroArch` setups work.
 //!   An unknown hash logs a warning and boots as `Candidate`. A missing
 //!   file names the expected path, like the 32X firmware message.
 //! - **No content.** Set `RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME`. Loading
@@ -297,7 +297,7 @@
 //! are rejected for MD+. Full track validation, hashing and resident import occur
 //! only after an actual pack/disc association is selected, never merely because
 //! an unrelated CUE/BIN is nearby. This is host selection policy, not hardware
-//! behavior; it does not change MegaSD's device-launcher naming convention.
+//! behavior; it does not change `MegaSD`'s device-launcher naming convention.
 //!
 //! # Known unknowns
 //!

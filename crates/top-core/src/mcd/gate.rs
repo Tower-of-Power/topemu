@@ -291,7 +291,7 @@
 //! handler entries, while polling for IFL2 clear before every request
 //! can deliver all writes. This supports one pending request latch, with
 //! clear on Sub's acknowledge rather than handler return. Sega does
-//! not require VBlank to generate this source. The latency still needs
+//! not require `VBlank` to generate this source. The latency still needs
 //! a trace with Main write, Sub IPL and Sub IACK in the same capture.
 //! (H pp. 30, 56 `official`; K 819–865, 1168–1226 `single-source`;
 //! M `ASIC.vhd:523–552` and G `mem68k.c:684–707` `consensus` for
@@ -705,14 +705,14 @@
 //! 2. **S1** — Sega [Mega-CD Maintenance Manual, Export Rev A](https://gamesx.com/wiki/lib/exe/fetch.php?media=schematics%3Amega-cd_maintenance_manual_export_august_1992_rev_a.pdf), block diagram and Main Board IC2 sheets.
 //! 3. **S2** — Sega CD II / Mega CD II Service Manual 002, General Specifications; and Additional Information, digital oscillator and model differences.
 //! 4. **K** — [mcd-verificator](https://github.com/krikzz/MEGA-PRO/tree/b1a419411663b32a8f118205fbf1838804b96f66/mcd-verificator) at `b1a4194`, `readme.txt:1-11`, `src/test_std.c` (line ranges in the notes); published hardware-derived assertions, retagged `single-source` absent a run log.
-//! 5. **B** — OrionNavattan BUSREQ/STOP tests and schematic interpretation, Genesis Plus GX issue 520 comments (URLs in the notes); `hw-measured` for the reported runs.
+//! 5. **B** — `OrionNavattan` BUSREQ/STOP tests and schematic interpretation, Genesis Plus GX issue 520 comments (URLs in the notes); `hw-measured` for the reported runs.
 //! 6. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/{scd.c,scd.h,gfx.c,cd_cart.c}` and `core/mem68k.c`.
 //! 7. **J** — jgenesis at `c00da91eaf406d7bef8775a498646b2e2db51d6c`, `backend/segacd-core/src/{bus,memory,wordram,font}.rs`.
 //! 8. **A** — ares at `1875ec6ec4942e162b1ac84ed482dc8d960ed69f`, `ares/md/mcd/{bus-external,bus-internal,io-external,io-internal,mcd,timer,irq}.cpp`.
-//! 9. **M/L** — MegaCD_MiSTer at `a3a3da81d04b22533def34f26eb9d748be9d2d0c`, `rtl/MCD/ASIC.vhd`; and its [logic-analyser capture archive](https://github.com/MiSTer-devel/MegaCD_MiSTer/tree/a3a3da81d04b22533def34f26eb9d748be9d2d0c/docs/mcd%20logs).
+//! 9. **M/L** — `MegaCD_MiSTer` at `a3a3da81d04b22533def34f26eb9d748be9d2d0c`, `rtl/MCD/ASIC.vhd`; and its [logic-analyser capture archive](https://github.com/MiSTer-devel/MegaCD_MiSTer/tree/a3a3da81d04b22533def34f26eb9d748be9d2d0c/docs/mcd%20logs).
 //! 10. **P** — Sik, [Mode 1 Sub-CPU guide](https://plutiedev.com/subcpu-in-mode1) and [LED guide](https://plutiedev.com/megacd-leds).
 //! 11. **D** — archived project notes, Sega CD platform notes ("32X CD (CD32X) combo notes", "Main/Sub gateway").
-//! 12. **Pi** — PicoDrive at `91a378c503e3ae7fa1966b19b55b18f234b98f60`, `pico/cd/{memory.c,cell_map.c}`.
+//! 12. **Pi** — `PicoDrive` at `91a378c503e3ae7fa1966b19b55b18f234b98f60`, `pico/cd/{memory.c,cell_map.c}`.
 //! 13. **Ma** — MAME at `812ca3447c89fea656da0767368123609b712b0d`, `src/mame/sega/megacd.cpp`.
 //! 14. Sega [Technical Bulletins and Software Supplement](https://segaretro.org/images/2/2e/Sega-CD_Technical_Bulletins.pdf); 32X Technical Bulletins #13 and #33 (section 9).
 //! 15. ADR-0002 timebase and scheduling (`docs/adr/0002-timebase-and-scheduling.md`), referenced as ADR-0002 in the notes.

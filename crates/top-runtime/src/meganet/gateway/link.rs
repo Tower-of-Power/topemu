@@ -5,9 +5,9 @@
 //! Frames carry at most 127 payload bytes. The checksum is the 16-bit sum
 //! of length, sequence and all payload bytes; the cartridge sends it low
 //! byte first and the gateway sends it high byte first. Valid frames and
-//! duplicates are ACKed and delivered only once; valid empty cartridge
-//! frames are ACKed and dropped without starting an exchange. Bad frames
-//! are NAKed and ten bad frames end the call without accepting a new one.
+//! duplicates are `ACKed` and delivered only once; valid empty cartridge
+//! frames are `ACKed` and dropped without starting an exchange. Bad frames
+//! are `NAKed` and ten bad frames end the call without accepting a new one.
 //! Server frames are nonempty, stop-and-wait, with ten attempts and ten
 //! seconds per ACK. One reader recognizes ACK and NAK bytes outside frames
 //! and can ACK incoming frames while an HTTP request is pending

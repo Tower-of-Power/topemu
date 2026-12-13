@@ -17,7 +17,7 @@
 //! FF1004), MD2 VA2/VA2.3 (Toshiba T9N13BF / TC6158AF), MD2 VA4 and Genesis 3
 //! VA1 (FJ3002), Genesis 3 VA2 (FQ8007), Nomad (FF1004), and CDX/Multi-Mega
 //! and Wondermega/X'Eye with a cartridge inserted (FC1004, bypassed with no
-//! cartridge). MD1 VA0-VA4 have no TMSS. The Sega TeraDrive 4 KiB ROM is a
+//! cartridge). MD1 VA0-VA4 have no TMSS. The Sega `TeraDrive` 4 KiB ROM is a
 //! different contract and out of scope. Detail and per-revision evidence are
 //! in section 4.1 below.
 //!
@@ -72,7 +72,7 @@
 //!    vs floating bus \[3][4]); byte RMW works under both (consensus).
 //!    Decode and /DTACK edges are U-0141.
 //! 3. **Signature and lockout.** Only aligned word writes to both signature
-//!    words unlock in the die model \[3]; BlastEm also accepts bytes
+//!    words unlock in the die model \[3]; `BlastEm` also accepts bytes
 //!    (divergence, U-0141). Locked VDP access stalls missing /DTACK on the
 //!    conventional profile \[4][5][6][8]; the die model gates the reset by
 //!    the overseas strap \[3] (U-0011).
@@ -91,7 +91,7 @@
 //!    ports $A10003-$A1001F, development mode and Work RAM (outside the
 //!    trampoline and stack) are not touched.
 //! 6. **Hand-off contract.** Section 3 is the single authoritative state at
-//!    T_handoff (cartridge initial PC with both prefetch words fetched and
+//!    `T_handoff` (cartridge initial PC with both prefetch words fetched and
 //!    zero cartridge instructions executed), including the exact CPU
 //!    registers (SR = $2704, D2 preserved), the 65,400 untouched Work RAM
 //!    bytes, VDP/DMA/FIFO state (data-port code VRAM write at $C7BE), PSG
@@ -112,7 +112,7 @@
 //! ### 1.1 Internal ROM size and `$000000` overlay
 //!
 //! - **Physical ROM size**: The TMSS mask boot ROM embedded in standalone Mega Drive / Genesis ASICs is **2,048 bytes (`$0000–$07FF`, 1,024 big-endian 16-bit words)** (`FC` `tmss.c:31,109`, `ROM`, `G` `genesis.c:49`, `A` `cpu.cpp:14`, `consensus`).
-//! - **Overlay range and mirroring**: When the internal boot overlay is active, reads in the low external `/CE0` window (`$000000–$3FFFFF`) are answered by the TMSS ROM rather than the cartridge slot, and external cartridge `/CE0` is suppressed (`FC` `tmss.c:55-57,106-112`, `single-source` die-derived; `consensus` for `$000000` overlay across `G`, `B`, `A`, `M`). In `FC`, the ROM array is indexed by `A10–A1`, repeating every 2,048 bytes across `/CE0`. For emulator decode-width divergences above `$0007FF`, see §4.2 and bus.md §Divergences (`docs/specs/md/bus.md`).
+//! - **Overlay range and mirroring**: When the internal boot overlay is active, reads in the low external `/CE0` window (`$000000–$3FFFFF`) are answered by the TMSS ROM rather than the cartridge slot, and external cartridge `/CE0` is suppressed (`FC` `tmss.c:55-57,106-112`, `single-source` die-derived; `consensus` for `$000000` overlay across `G`, `B`, `A`, `M`). In `FC`, the ROM array is indexed by `A10–A1`, repeating every 2,048 bytes across `/CE0`. For emulator decode-width divergences above `$0007FF`, see §4.2 and bus.md §Divergences (`crates/top-core/src/md/board.rs`).
 //! - **Hardware qualifiers for enabling the overlay**: In the `FC` die model (`tmss.c:55-57`), the TMSS ROM overlay is enabled only when **both** cartridge presence (`/CART` low) and Mega Drive 16-bit mode (`/M3` high) hold. When `/CART` is high (no cartridge inserted, e.g. Mega CD or CDX CD boot) or `/M3` is low (Master System / Power Base Converter mode), the overlay is forced off and `/CE0` passes through to the external bus (`single-source` die-derived; consistent with `TK` and CD/SMS boot behaviour).
 //!
 //! ### 1.2 ROM/cartridge switch register (`$A14100–$A14101`)
@@ -122,19 +122,19 @@
 //!   - `D0 = 0`: Internal TMSS boot ROM mapped at `$000000`; cartridge `/CE0` suppressed.
 //!   - `D0 = 1`: External cartridge mapped at `$000000`; internal TMSS boot ROM disengaged.
 //!   - Switching is **reversible** at any time by writing `0` or `1` to `D0` from code outside `/CE0` (e.g. Work RAM at `$FF0000–$FFFFFF`) (`FC` `tmss.c:51-57`, `ROM`, `G` `genesis.c:428-443`, `B` `genesis.c:1951-1958`, `consensus`).
-//! - **Readback and RMW bus cycle**: The canonical TMSS ROM updates `$A14101` bit 0 using 68000 memory bit-set / bit-clear operations at odd address `$A14101`, which execute an indivisible **read-modify-write** byte transaction (`ROM`, `single-source`; `MC` §8, `official`). In `FC` (`tmss.c:46-66,106-112`), `$A14101` asserts `/DTACK` on both reads and writes without exposing a dedicated select-bit read mux (`single-source` die-derived; bus.md (`docs/specs/md/bus.md`), U-0141). Because setting or clearing bit 0 forces the written bit regardless of the byte sampled during the read phase, the ROM operates identically whether `$A14101` reads back the select latch (`G` `genesis.c:445-453`) or floats (`FC`) (`consensus`).
+//! - **Readback and RMW bus cycle**: The canonical TMSS ROM updates `$A14101` bit 0 using 68000 memory bit-set / bit-clear operations at odd address `$A14101`, which execute an indivisible **read-modify-write** byte transaction (`ROM`, `single-source`; `MC` §8, `official`). In `FC` (`tmss.c:46-66,106-112`), `$A14101` asserts `/DTACK` on both reads and writes without exposing a dedicated select-bit read mux (`single-source` die-derived; bus.md (`crates/top-core/src/md/board.rs`), U-0141). Because setting or clearing bit 0 forces the written bit regardless of the byte sampled during the read phase, the ROM operates identically whether `$A14101` reads back the select latch (`G` `genesis.c:445-453`) or floats (`FC`) (`consensus`).
 //!
 //! ### 1.3 Security signature register (`$A14000–$A14003`)
 //!
-//! - **Address and strobe**: Two 16-bit word latches at `$A14000` (expected `$5345` = ASCII `"SE"`) and `$A14002` (expected `$4741` = ASCII `"GA"`), written by software as a 32-bit big-endian longword `"SEGA"` (`$53454741`) to `$A14000` (`Sega` p. 82 `official`; `FC` `tmss.c:32-33,45,59-64`, `ROM`, `consensus`). `FC` requires both `/UDS` and `/LDS` (aligned word accesses); `B` also accepts byte writes (bus.md (`docs/specs/md/bus.md`), U-0141).
+//! - **Address and strobe**: Two 16-bit word latches at `$A14000` (expected `$5345` = ASCII `"SE"`) and `$A14002` (expected `$4741` = ASCII `"GA"`), written by software as a 32-bit big-endian longword `"SEGA"` (`$53454741`) to `$A14000` (`Sega` p. 82 `official`; `FC` `tmss.c:32-33,45,59-64`, `ROM`, `consensus`). `FC` requires both `/UDS` and `/LDS` (aligned word accesses); `B` also accepts byte writes (bus.md (`crates/top-core/src/md/board.rs`), U-0141).
 //! - **Unlock and re-lock**: Writing `$5345` to `$A14000` and `$4741` to `$A14002` sets the security match latch and unlocks VDP access. Writing any non-matching pair (the boot ROM writes `$00000000` to `$A14000`) clears the match latch and **re-locks** the VDP (`ROM`, `FC` `tmss.c:36-41`, `G` `genesis.c:394-425`, `consensus`).
-//! - **Lockout mechanism**: On the conventional locked-access emulator profile (`G`, `B`, `A`, `E`, `top-core` baseline in bus.md (`docs/specs/md/bus.md`)), any VDP access while locked stalls the 68000 (missing `/DTACK`). In the `FC` die model (`tmss.c:36-43`, `fc1004.c:87-89`), a VDP-range access while the match latch is `0` captures lockout into a flip-flop that asserts `/HALT` and `/RESET` to the 68000 **only when the overseas/export strap (`ext_jap == 1`) is active**, suppressing lockout on domestic/Japan (`ext_jap == 0`) (`single-source` die-derived; per-revision lockout behaviour is U-0011).
+//! - **Lockout mechanism**: On the conventional locked-access emulator profile (`G`, `B`, `A`, `E`, `top-core` baseline in bus.md (`crates/top-core/src/md/board.rs`)), any VDP access while locked stalls the 68000 (missing `/DTACK`). In the `FC` die model (`tmss.c:36-43`, `fc1004.c:87-89`), a VDP-range access while the match latch is `0` captures lockout into a flip-flop that asserts `/HALT` and `/RESET` to the 68000 **only when the overseas/export strap (`ext_jap == 1`) is active**, suppressing lockout on domestic/Japan (`ext_jap == 0`) (`single-source` die-derived; per-revision lockout behaviour is U-0011).
 //!
 //! ### 1.4 State at power-on and reset
 //!
 //! | Event | `$A14101` bit 0 (overlay) | `$A14000–$A14003` (VDP security) | Evidence & confidence |
 //! |---|---|---|---|
-//! | Power-on / cold reset (`/MRES`, `/SRES`) | Cleared to `0` → TMSS boot ROM mapped at `$000000` (when `/CART` low and `/M3` high). | Security match latch cleared (`dff1 = 0`, VDP locked until `"SEGA"` is written). Raw power-on contents of the two 16-bit signature word registers (`l1`, `l2`) before any CPU write are `unknown` (bus.md (`docs/specs/md/bus.md`), U-0011); only the boot ROM's explicit `$00000000` write sets them to zero. | `FC` `tmss.c:36-37,51`, `G` `genesis.c:308-335`, `A` `cpu.cpp:115-118` (`consensus` for overlay-on and locked match state; `unknown` for raw signature word power-on values). |
+//! | Power-on / cold reset (`/MRES`, `/SRES`) | Cleared to `0` → TMSS boot ROM mapped at `$000000` (when `/CART` low and `/M3` high). | Security match latch cleared (`dff1 = 0`, VDP locked until `"SEGA"` is written). Raw power-on contents of the two 16-bit signature word registers (`l1`, `l2`) before any CPU write are `unknown` (bus.md (`crates/top-core/src/md/board.rs`), U-0011); only the boot ROM's explicit `$00000000` write sets them to zero. | `FC` `tmss.c:36-37,51`, `G` `genesis.c:308-335`, `A` `cpu.cpp:115-118` (`consensus` for overlay-on and locked match state; `unknown` for raw signature word power-on values). |
 //! | Soft reset (`/VRES`, front-panel Reset button or cartridge pin B27) | **Preserved** on the two hardware-tested boards (`315-5433` MD1 VA6 and `315-5660`/`FC1004` MD2 VA1.8), so Reset skips the TMSS screen after boot and `/VRES`-pulsing cartridges (*Micro Machines (USA)*) keep the cartridge mapped. Untested on Toshiba, `FJ3002`, and `FQ8007`. | **Preserved** in the `FC` die model (`tmss.c:36-37`, reset only on `ext_sres`) and `G` (`hard_reset` guard). Unmeasured on real `315-5433`, Toshiba, `FJ3002`, and `FQ8007`. | `TK` (`hw-measured` for `$A14101` on `315-5433` and `FC1004` only), `G` reference 350 (`single-source`), `FC` (`single-source` die-derived); per-ASIC `/VRES` and 68000 `RESET` instruction scope tracked in U-0341. |
 //!
 //! *(Emulator note: `crates/top-core/src/md/board.rs` (`BoardState::host_reset`) currently resets both `signature` and `boot_internal` on `host_reset`, matching a cold `/MRES` reset; separating `/VRES` soft reset from `/MRES` cold reset is tracked in U-0341.)*
@@ -147,7 +147,7 @@
 //!
 //! ### Step 0: Vector table (`$0000–$00FF`) and ROM metadata area (`$0100–$01FF`)
 //!
-//! 1. **68000 reset state**: On reset release, the 68000 clears `T`, sets Supervisor mode (`S = 1`), and sets Interrupt Priority Mask = 7 (`SR ← (old_SR & $001F) | $2700`, masking all maskable interrupts). Cold power-on CCR (`X, N, Z, V, C`) is unspecified on silicon, and warm reset preserves the prior CCR (m68000.md §1.2 (`docs/specs/md/m68000.md`), `official` / `consensus`).
+//! 1. **68000 reset state**: On reset release, the 68000 clears `T`, sets Supervisor mode (`S = 1`), and sets Interrupt Priority Mask = 7 (`SR ← (old_SR & $001F) | $2700`, masking all maskable interrupts). Cold power-on CCR (`X, N, Z, V, C`) is unspecified on silicon, and warm reset preserves the prior CCR (m68000.md §1.2 (`crates/top-m68000/src/lib.rs`), `official` / `consensus`).
 //! 2. **Vector table (`$0000–$00FF`, 64 big-endian longwords)** (`ROM`, `single-source`):
 //!    - Vector 0 (`$0000–$0003`): Initial Supervisor Stack Pointer (`SSP` / `A7`) = **`$00FFFF00`**.
 //!    - Vector 1 (`$0004–$0007`): Initial Program Counter (`PC`) pointing to the ROM's boot entry point inside `$000200–$0007FF`.
@@ -211,7 +211,7 @@
 //!    - Writes 4 bytes in order to **`$C00011`**: **`$9F`**, **`$BF`**, **`$DF`**, **`$FF`** (Tone 0, Tone 1, Tone 2, and Noise attenuation = 15 / silent), leaving the PSG command latch targeting Noise attenuation (`ROM`, `single-source`; PSG attenuation format per PSG (`crates/top-psg/src/lib.rs`), `official`).
 //!
 //! **Subsystems explicitly NOT touched by the TMSS boot ROM** (`ROM`, `single-source`):
-//! - **Z80 and Z80 control (`$A00000–$A0FFFF`, `$A11100`, `$A11200`)**: Although the ROM's startup constant table loads Z80/YM base addresses into registers during Step 1, it **never reads or writes** `$A11100` (Z80 BUSREQ), `$A11200` (Z80 RESET), `$A00000–$A01FFF` (Z80 RAM), `$A06000` (Z80 bank register), or **`$A04000–$A04003`** (YM2612 / YM3438). The Z80 remains in its power-on reset state (`/ZRES` asserted, BUSREQ deasserted, Z80 bank `0`, Z80 RAM and FM chip untouched) (bus.md (`docs/specs/md/bus.md`), z80.md (`docs/specs/md/z80.md`), `consensus` for cold-reset Z80 state).
+//! - **Z80 and Z80 control (`$A00000–$A0FFFF`, `$A11100`, `$A11200`)**: Although the ROM's startup constant table loads Z80/YM base addresses into registers during Step 1, it **never reads or writes** `$A11100` (Z80 BUSREQ), `$A11200` (Z80 RESET), `$A00000–$A01FFF` (Z80 RAM), `$A06000` (Z80 bank register), or **`$A04000–$A04003`** (YM2612 / YM3438). The Z80 remains in its power-on reset state (`/ZRES` asserted, BUSREQ deasserted, Z80 bank `0`, Z80 RAM and FM chip untouched) (bus.md (`crates/top-core/src/md/board.rs`), z80.md (`crates/top-z80/src/lib.rs`), `consensus` for cold-reset Z80 state).
 //! - **Controller / serial I/O ports (`$A10003–$A1001F`)**: Never read or written. Only `$A10001` (Version) is read (`ROM`, `single-source`).
 //! - **Development memory mode (`$A11000`)**: Never written (`ROM`, `single-source`).
 //! - **Work RAM (`$FF0000–$FFFFFF`)**: **Not cleared.** Only the 128-byte trampoline (`$FFC000–$FFC07F`) and up to 8 bytes of stack (`$FFFEF8–$FFFEFF` on pass; 4 bytes `$FFFEFC–$FFFEFF` on failure) are written during boot (`ROM`, `single-source`).
@@ -269,7 +269,7 @@
 //! 6. **Executes software busy-wait delay in Work RAM**:
 //!    - Calls a nested busy-wait loop resident in Work RAM (`$FFC000–$FFC07F`, touching stack `$FFFEF8–$FFFEFB`) that runs **61 outer × 38,351 inner iterations** (`2,339,411` inner steps) while the licence message is visible (`ROM`, `single-source`).
 //!    - **Calculated uncontended duration** (`ROM` + `MC`, `single-source` calculated): **`23,395,498` 68000 clocks** (`163,768,486` MCLK) — **`≈ 3.050 s` (`≈ 182.8` frames)** on NTSC (`53,693,175` Hz, `896,040` MCLK/frame) and **`≈ 3.078 s` (`≈ 153.0` frames)** on PAL (`53,203,424` Hz, `1,070,460` MCLK/frame), before Work RAM refresh waits.
-//!    - **Work RAM refresh effect**: Because the delay loop executes from Work RAM (`$E00000–$FFFFFF`), real hardware adds board-dependent Work RAM DRAM refresh waits (0–3 C alignment-dependent waits observed by Eke, period unverified; bus.md (`docs/specs/md/bus.md`), U-0005, `unknown`).
+//!    - **Work RAM refresh effect**: Because the delay loop executes from Work RAM (`$E00000–$FFFFFF`), real hardware adds board-dependent Work RAM DRAM refresh waits (0–3 C alignment-dependent waits observed by Eke, period unverified; bus.md (`crates/top-core/src/md/board.rs`), U-0005, `unknown`).
 //! 7. **Disables display**: Writes register word **`$8104`** to **`$C00004`** (`R$01 = $04`: Display OFF, V-int OFF, DMA OFF, V28, Mode 5), again preserving the VDP data-port code (`VRAM write`) and address (`$C7BE`).
 //!
 //! ### Step 6: VDP re-lock and cartridge hand-off
@@ -284,9 +284,9 @@
 //!
 //! ## 3. Authoritative hand-off state and timing contract
 //!
-//! This section is the **single authoritative contract** for the complete machine state and timing at **`T_handoff`** — defined precisely as the master-clock timestamp immediately after the 68000 completes the transfer to cartridge initial `PC` (`cart_pc`) with `$A14101` bit 0 == `1` and both initial cartridge prefetch words (`cart_pc` and `cart_pc + 2`) fetched from cartridge `/CE0`, with the first cartridge opcode loaded in `IRD` ready to execute (zero cartridge instructions executed yet; m68000.md §2.2 (`docs/specs/md/m68000.md`)). Sections §6 and §7 reference this table directly and introduce no conflicting rules.
+//! This section is the **single authoritative contract** for the complete machine state and timing at **`T_handoff`** — defined precisely as the master-clock timestamp immediately after the 68000 completes the transfer to cartridge initial `PC` (`cart_pc`) with `$A14101` bit 0 == `1` and both initial cartridge prefetch words (`cart_pc` and `cart_pc + 2`) fetched from cartridge `/CE0`, with the first cartridge opcode loaded in `IRD` ready to execute (zero cartridge instructions executed yet; m68000.md §2.2 (`crates/top-m68000/src/lib.rs`)). Sections §6 and §7 reference this table directly and introduce no conflicting rules.
 //!
-//! All state values below apply on a TMSS board (`Version & $0F != 0`, valid Form 1 or Form 2 header). Evidence: `ROM` + `MC` + crates/top-vdp/src/lib.rs + bus.md (`docs/specs/md/bus.md`) (`single-source` for ROM-derived register/memory contents; `official` / `consensus` for hardware semantics).
+//! All state values below apply on a TMSS board (`Version & $0F != 0`, valid Form 1 or Form 2 header). Evidence: `ROM` + `MC` + crates/top-vdp/src/lib.rs + bus.md (`crates/top-core/src/md/board.rs`) (`single-source` for ROM-derived register/memory contents; `official` / `consensus` for hardware semantics).
 //!
 //! ### 3.1 68000 CPU state at `T_handoff`
 //!
@@ -330,7 +330,7 @@
 //! | **VDP registers `R$00–R$12`, `R$17`** | `R$00=$04`, `R$01=$04`, `R$02=$30`, `R$03=$3C`, `R$04=$07`, `R$05=$6C`, `R$06=$00`, `R$07=$00`, `R$08=$00`, `R$09=$00`, `R$0A=$FF`, `R$0B=$00`, `R$0C=$81`, `R$0D=$37`, `R$0E=$00`, `R$0F=$02`, `R$10=$01`, `R$11=$00`, `R$12=$00`, `R$17=$80`. | **Exact match** |
 //! | **VDP DMA counters (`R$13–R$16`)** | Programmed values in Step 2: `R$13=$FF`, `R$14=$FF`, `R$15=$00`, `R$16=$00`. Live counters after `$FFFF`-byte fill: `R$13=$00`, `R$14=$00`; internal source counter `R$15`/`R$16` = **`$FF`/`$FF`** in cores implementing crates/top-vdp/src/lib.rs §Fill source increment (65,535 increments from `$0000`), or `$00`/`$00` if unincremented. | **Exact match** on both live DMA length (`$00/$00`) and live DMA source counter (`R$15/$16`) against the original ROM in the same emulator. |
 //! | **VDP command port & FIFO** | Command latch = **clear** (`false`); DMA active = **`false`**; FIFO = **empty**; data-port code = **`000001` (VRAM write)**; data-port address = **`$C7BE`** (preserved across `$8144` and `$8104` register writes per crates/top-vdp/src/lib.rs §Command port). | **Exact match** (including data-port code `0x01` and address `$C7BE`; see §6.2). |
-//! | **VDP status & pending IRQs (side-effect-free inspection)** | Inspect internal VDP state directly (do **not** issue a bus read of `$C00004`). Undriven bits `15–10` (bus residue) are excluded. Static/latched status bits: `EMPT` (bit 9) = `1`, `FULL` (bit 8) = `0`, `VINT` pending (bit 7) = **`1`** (set on VBlank during the ~3 s boot and never acknowledged because `IE0=0` and `IPL=7`, per crates/top-vdp/src/lib.rs §Interrupts), `SOVR` (bit 6) = `0`, `COL` (bit 5) = `0`, `VBL` (bit 3) = **`1`** (forced `1` while display is disabled per crates/top-vdp/src/lib.rs §Status register), `DMA` (bit 1) = `0`, `PAL` (bit 0) = region strap. Internal pending flags (`vint_pending`, `hint_pending`, `ext_pending`) depend on the cold-boot VDP raster/counter reset phase (U-0010); under the pinned `top-core` profile (`crates/top-vdp/src/lib.rs:145-166,290-301` at `5a794c3d`), `Raster::new` starts at `v = 0` with `reload_counter = 0`, so the first active-line advance sets horizontal pending (`pending |= 2`) even while display is disabled, writing `$FF` to `R$0A` changes only the reload register, and the boot ROM never acknowledges level 4 — yielding **`vint_pending = true`, `hint_pending = true`, `ext_pending = false`**. Dynamic timing-phase bits: `HBL` (bit 2) and `ODD` (bit 4). | **Exact side-effect-free differential match** against the original ROM under the same seed and profile on status bits `{9,8,7,6,5,3,1,0}` (mask `$03EB`) and on `{vint_pending, hint_pending, ext_pending}` (expected `{true, true, false}` on the pinned `top-core` profile). Bits `{4,2}` (`ODD`, `HBL`) and H/V counters match exactly when `T_handoff_delta == 0`, and are verified via the §3.4 `±140 MCLK` timing bound when `T_handoff_delta != 0`. |
+//! | **VDP status & pending IRQs (side-effect-free inspection)** | Inspect internal VDP state directly (do **not** issue a bus read of `$C00004`). Undriven bits `15–10` (bus residue) are excluded. Static/latched status bits: `EMPT` (bit 9) = `1`, `FULL` (bit 8) = `0`, `VINT` pending (bit 7) = **`1`** (set on `VBlank` during the ~3 s boot and never acknowledged because `IE0=0` and `IPL=7`, per crates/top-vdp/src/lib.rs §Interrupts), `SOVR` (bit 6) = `0`, `COL` (bit 5) = `0`, `VBL` (bit 3) = **`1`** (forced `1` while display is disabled per crates/top-vdp/src/lib.rs §Status register), `DMA` (bit 1) = `0`, `PAL` (bit 0) = region strap. Internal pending flags (`vint_pending`, `hint_pending`, `ext_pending`) depend on the cold-boot VDP raster/counter reset phase (U-0010); under the pinned `top-core` profile (`crates/top-vdp/src/lib.rs:145-166,290-301` at `5a794c3d`), `Raster::new` starts at `v = 0` with `reload_counter = 0`, so the first active-line advance sets horizontal pending (`pending |= 2`) even while display is disabled, writing `$FF` to `R$0A` changes only the reload register, and the boot ROM never acknowledges level 4 — yielding **`vint_pending = true`, `hint_pending = true`, `ext_pending = false`**. Dynamic timing-phase bits: `HBL` (bit 2) and `ODD` (bit 4). | **Exact side-effect-free differential match** against the original ROM under the same seed and profile on status bits `{9,8,7,6,5,3,1,0}` (mask `$03EB`) and on `{vint_pending, hint_pending, ext_pending}` (expected `{true, true, false}` on the pinned `top-core` profile). Bits `{4,2}` (`ODD`, `HBL`) and H/V counters match exactly when `T_handoff_delta == 0`, and are verified via the §3.4 `±140 MCLK` timing bound when `T_handoff_delta != 0`. |
 //! | **VRAM `$0000–$0C1F`** (3,104 B) | All `$00` (tiles `$00–$60`). | **Exact byte-for-byte match** |
 //! | **VRAM `$0C20–$0FFF`** (992 B) | 31 tiles (`$61–$7F`). | **Excepted** (original glyphs) |
 //! | **VRAM `$1000–$C593`** (46,484 B) | All `$00` (includes Plane A rows 0–10 and row 11 cols 0–9). | **Exact byte-for-byte match** |
@@ -365,7 +365,7 @@
 //!
 //! | Phase | Nominal uncontended 68000 clocks | Citation & confidence | Notes |
 //! |---|---:|---|---|
-//! | Reset vector fetch (`M0`) | 40 | `MC` Table 8-14 (`official`) | Six supervisor-program reads + 16 idle clocks (m68000.md §1.2 (`docs/specs/md/m68000.md`)). |
+//! | Reset vector fetch (`M0`) | 40 | `MC` Table 8-14 (`official`) | Six supervisor-program reads + 16 idle clocks (m68000.md §1.2 (`crates/top-m68000/src/lib.rs`)). |
 //! | Version check + initial `$A14000` unlock (`M1`) | 136 | `ROM` + `MC` (`single-source` calculated) | 114 clocks if `Version & $0F == 0`. |
 //! | Status clear + `USP=0` + `R$00–R$17` writes (`M2`) | 748 | `ROM` + `MC` (`single-source` calculated) | — |
 //! | VRAM DMA Fill trigger + busy wait (`M3`) | ~156,986 | `ROM` + `MC` + crates/top-vdp/src/lib.rs (`single-source` calculated) | `28` trigger clocks + `65,537` VRAM slot uses (`2` initial word + `65,535` fill beats) at `204` inactive external slots / `3,420`-MCLK H40 line (`≈ 321.26` lines = `1,098,709` MCLK ≈ `156,958` 68k clocks), excluding startup and poll-loop phase alignment. |
@@ -379,7 +379,7 @@
 //!
 //! #### Timing acceptance criterion and rationale
 //!
-//! Because exact elapsed MCLK on real silicon and inside `top-core` depends on external-window refresh (bus.md (`docs/specs/md/bus.md`)), Work RAM DRAM refresh (U-0005), VDP DMA-fill startup/poll phase, and FIFO slot alignment — all of which shift by a handful of 68000 clocks when clean-room instructions have different pre-delay boundaries — the acceptance gate uses an **explicit bounded differential tolerance** measured inside the **same pinned `top-core` configuration and seed**:
+//! Because exact elapsed MCLK on real silicon and inside `top-core` depends on external-window refresh (bus.md (`crates/top-core/src/md/board.rs`)), Work RAM DRAM refresh (U-0005), VDP DMA-fill startup/poll phase, and FIFO slot alignment — all of which shift by a handful of 68000 clocks when clean-room instructions have different pre-delay boundaries — the acceptance gate uses an **explicit bounded differential tolerance** measured inside the **same pinned `top-core` configuration and seed**:
 //!
 //! - **Total boot duration**: `|T_handoff(replacement) - T_handoff(original)| <= 140 MCLK` (**±20 68000 CPU clocks**, ≈ 2.6 µs, `< 0.041` of one H40 scanline, `< 0.000085%` of the ~165M-MCLK boot) on both NTSC and PAL, for both Cart A (`"SEGA"`) and Cart B (`" SEGA"`).
 //! - **Visible display duration**: `|(T_disp_off - T_disp_on)(replacement) - (T_disp_off - T_disp_on)(original)| <= 140 MCLK` (±20 68000 CPU clocks).
@@ -394,25 +394,25 @@
 //!
 //! | Hardware / revision | ASIC / chipset | TMSS boot ROM & lockout behaviour | Evidence & confidence |
 //! |---|---|---|---|
-//! | **MD1 VA0–VA4** | `315-5308`/`315-5364` + `315-5309` | **No TMSS**, Version nibble `0`, no boot ROM, `$A14000`/`$A14101` unmapped (open wait). | `VA`, bus.md (`docs/specs/md/bus.md`) (`consensus`). |
+//! | **MD1 VA0–VA4** | `315-5308`/`315-5364` + `315-5309` | **No TMSS**, Version nibble `0`, no boot ROM, `$A14000`/`$A14101` unmapped (open wait). | `VA`, bus.md (`crates/top-core/src/md/board.rs`) (`consensus`). |
 //! | **MD1 VA5** | `315-5402` | Transitional part; Version nibble `1` reported on two variants: one tested unit shows no TMSS screen and hangs on `$A14100`, another reportedly shows TMSS only when strapped overseas. | `VA`, `VA5`, U-0011 (`hw-measured` for single unit / `single-source`). |
-//! | **MD1 VA6 / VA6.5 / VA6.8** | `315-5433` | First widespread TMSS ASIC; Version nibble `1`, 2 KiB internal boot ROM; `/VRES` confirmed to preserve `$A14101` on MD1 VA6 (`TK`). *(Kabuto reports an early pre-TMSS VA6 unit; select by actual ASIC/profile.)* | `VA`, `TK` (`hw-measured` for VA6 `/VRES` selector retention), bus.md (`docs/specs/md/bus.md`) (`single-source`). |
+//! | **MD1 VA6 / VA6.5 / VA6.8** | `315-5433` | First widespread TMSS ASIC; Version nibble `1`, 2 KiB internal boot ROM; `/VRES` confirmed to preserve `$A14101` on MD1 VA6 (`TK`). *(Kabuto reports an early pre-TMSS VA6 unit; select by actual ASIC/profile.)* | `VA`, `TK` (`hw-measured` for VA6 `/VRES` selector retention), bus.md (`crates/top-core/src/md/board.rs`) (`single-source`). |
 //! | **MD1 VA7; MD2 VA0, VA1, VA1.8, VA3** | `FC1004` / `FF1004` | 2 KiB internal TMSS ROM; Version nibble `1`; `/VRES` confirmed to preserve `$A14101` on MD2 VA1.8 (`TK`). In `FC`, the **boot ROM overlay runs regardless of region strap** (`ext_jap`), while the **VDP lockout CPU-reset gate is qualified by `ext_jap == 1` (overseas/export)** and suppressed on domestic/Japan (`ext_jap == 0`). | `FC` `tmss.c:36-57`, `md.c:419-428` (`single-source` die-derived), `TK` (`hw-measured` for VA1.8 `/VRES` selector retention), `VA`. |
 //! | **MD2 VA2 / VA2.3** | Toshiba `T9N13BF` / `TC6158AF` + discrete YM2612 | TMSS present; exact ROM byte identity, strobe decode, and `/VRES` retention unverified. | `VA`, U-0011, U-0340, U-0341 (`single-source` / `unknown`). |
 //! | **MD2 VA4; Genesis 3 VA1 / VA2** | `FJ3002` (VA4 / Gen3 VA1), `FQ8007` (Gen3 VA2) | TMSS present (displays licence screen and rejects cartridges lacking `"SEGA"` header). Whether VSRAM is larger than 80 bytes on later revisions remains `unknown` in crates/top-vdp/src/lib.rs and U-0012; if an optional 128-byte VSRAM profile is configured, the canonical 20-longword clear loop leaves bytes `$50–$7F` untouched. Exact ROM byte identity and `/VRES` retention on `FJ3002`/`FQ8007` remain unverified. | `VA`, U-0012, U-0340, U-0341 (`single-source` / `unknown`). |
-//! | **Sega Nomad** | `FF1004` | Standalone handheld with TMSS (same ASIC family as MD2); no physical Reset button and no CD expansion slot. Exact ROM hash unverified. | `VA`, `PL`, bus.md (`docs/specs/md/bus.md`), U-0142, U-0340 (`single-source`). |
-//! | **Sega CDX / Multi-Mega; Wondermega / X'Eye** | `FC1004` + integrated Mega CD | With a cartridge inserted (`/CART` low), FC1004 runs the standard MD TMSS boot ROM. With no cartridge inserted (`/CART` high), FC1004 bypasses the TMSS ROM overlay (`w31 = 1`) and boots the Mega CD BIOS at `$000000`. | `VA`, `FC` `tmss.c:55-57`, bus.md (`docs/specs/md/bus.md`), U-0142 (`single-source`). |
+//! | **Sega Nomad** | `FF1004` | Standalone handheld with TMSS (same ASIC family as MD2); no physical Reset button and no CD expansion slot. Exact ROM hash unverified. | `VA`, `PL`, bus.md (`crates/top-core/src/md/board.rs`), U-0142, U-0340 (`single-source`). |
+//! | **Sega CDX / Multi-Mega; Wondermega / X'Eye** | `FC1004` + integrated Mega CD | With a cartridge inserted (`/CART` low), FC1004 runs the standard MD TMSS boot ROM. With no cartridge inserted (`/CART` high), FC1004 bypasses the TMSS ROM overlay (`w31 = 1`) and boots the Mega CD BIOS at `$000000`. | `VA`, `FC` `tmss.c:55-57`, bus.md (`crates/top-core/src/md/board.rs`), U-0142 (`single-source`). |
 //! | **Genesis vs Mega Drive (US / PAL / JP)** | `315-5433`, `FC1004`, etc. | Existing emulators (`G`, `A`, `B`) share the single 2 KiB ROM (`md-tmss-us.bin`) across US, PAL, and Japanese TMSS profiles, with regional differences driven by hardware straps (`$A10001` bits 7–6, `ext_jap`). Per-ASIC/per-region byte identity across all standalone consoles has not been proven → U-0340. | `G`, `A`, `FC`, `ROM`, U-0340 (`consensus` for emulator single-image choice; `unknown` for unproven ASICs). |
-//! | **Sega TeraDrive (out of scope)** | Discrete MD1 + IBM 286 switch | **Completely different 4 KiB TMSS/init ROM**: uses TeraDrive bus switches (`$AE0001–$AE0003`, `$AF1162–$AF1167`), asserts Z80 BUSREQ/RESET and uploads Z80 programs, decodes its own licence string, and runs on a Version-0 MD bus where `$A14000` gates 286 access rather than VDP lockout. | `TD`, bus.md (`docs/specs/md/bus.md`) (`single-source`). |
+//! | **Sega `TeraDrive` (out of scope)** | Discrete MD1 + IBM 286 switch | **Completely different 4 KiB TMSS/init ROM**: uses `TeraDrive` bus switches (`$AE0001–$AE0003`, `$AF1162–$AF1167`), asserts Z80 BUSREQ/RESET and uploads Z80 programs, decodes its own licence string, and runs on a Version-0 MD bus where `$A14000` gates 286 access rather than VDP lockout. | `TD`, bus.md (`crates/top-core/src/md/board.rs`) (`single-source`). |
 //!
 //! ### 4.2 Summary of source and emulator divergences
 //!
 //! | Topic | Observed divergence | Spec choice & tracking |
 //! |---|---|---|
-//! | **Boot ROM size & mapping above `$0007FF`** | MegaDrive Wiki prose says "4 KB" while its own `D1` loads 2 KiB (`$0800`). `FC` mirrors 2 KiB across `/CE0` (`A10–A1`); `G` mirrors 2 KiB across `$000000–$00FFFF`; `B` mirrors across allocated cartridge ROM chunks; `M` loads a 16 KiB `tmss_usa.bin` (`CRC 5f5e64eb`, `SHA-1 453fca4e1db6fae4a10657c4451bccbb71955628`) at `$000000–$003FFF` and returns `$FFFF` above `$003FFF`. | Canonical mask ROM is 2,048 bytes (`consensus`); follow `top-core` / `FC` 2 KiB repeat across `/CE0`. MAME 16 KiB layout tracked in U-0340. |
+//! | **Boot ROM size & mapping above `$0007FF`** | `MegaDrive` Wiki prose says "4 KB" while its own `D1` loads 2 KiB (`$0800`). `FC` mirrors 2 KiB across `/CE0` (`A10–A1`); `G` mirrors 2 KiB across `$000000–$00FFFF`; `B` mirrors across allocated cartridge ROM chunks; `M` loads a 16 KiB `tmss_usa.bin` (`CRC 5f5e64eb`, `SHA-1 453fca4e1db6fae4a10657c4451bccbb71955628`) at `$000000–$003FFF` and returns `$FFFF` above `$003FFF`. | Canonical mask ROM is 2,048 bytes (`consensus`); follow `top-core` / `FC` 2 KiB repeat across `/CE0`. MAME 16 KiB layout tracked in U-0340. |
 //! | **`$A14101` readback** | `G` returns the select bit; `FC` acknowledges reads without a select-bit read mux (floating bus). | Replacement uses byte RMW or explicit write so it works identically under both; hardware decode stays in U-0141. |
 //! | **`$A14000` lockout & region gating** | `G`, `B`, `A`, `E`, and `top-core` baseline hang the CPU (missing `/DTACK`) on locked VDP access regardless of region; `FC` asserts `/HALT`+`/RESET` only when `ext_jap == 1` (overseas/export). `B` accepts byte writes to `$A14000–$A14003`; `FC` and `A` require word writes. | Replacement always writes aligned longword (`2` word writes) to `$A14000`; lockout-profile differences stay in U-0011 and U-0141. |
-//! | **Display delay duration** | `D1`, `D2`, and MegaDrive Wiki comments informally state "~2.5 seconds", whereas the actual `61 × 38,351` loop takes `23,395,498` uncontended 68000 clocks (`≈ 3.050 s` NTSC / `3.078 s` PAL before Work RAM refresh). | Follow the calculated cycle count and differential timing oracle against `md-tmss-us.bin` (§3.4). |
+//! | **Display delay duration** | `D1`, `D2`, and `MegaDrive` Wiki comments informally state "~2.5 seconds", whereas the actual `61 × 38,351` loop takes `23,395,498` uncontended 68000 clocks (`≈ 3.050 s` NTSC / `3.078 s` PAL before Work RAM refresh). | Follow the calculated cycle count and differential timing oracle against `md-tmss-us.bin` (§3.4). |
 //! | **DMA Fill `R$15`/`R$16` increment** | `B` and `A` increment `R$15`/`R$16` on every fill beat (`$0000 → $FFFF` after `$FFFF` beats; crates/top-vdp/src/lib.rs §Fill); cores that omit the increment leave `$00`/`$00`. | Differential test runs both ROMs in the same emulator and asserts exact match on `R$15`/`R$16` (§3.3). |
 //! | **Soft reset (`/VRES`) retention** | `FC` (`tmss.c:36-37,51`) and `G` (`hard_reset`) preserve `$A14101` and `$A14000` across `/VRES`; `TK` confirms `$A14101` retention on `315-5433` and `FC1004`; `top-core` `host_reset` currently clears both. | Tracked in U-0341. |
 //!
@@ -537,7 +537,7 @@
 //! - U-0086 — 68000 `RESET` instruction peripheral scope.
 //! - U-0098 — Z80 power-on state left untouched by TMSS.
 //! - U-0141 — TMSS page decode, byte/word strobes, readback, and `/DTACK` edges.
-//! - U-0142 — Nomad, CDX/Multi-Mega, and TeraDrive boot/bus differences.
+//! - U-0142 — Nomad, CDX/Multi-Mega, and `TeraDrive` boot/bus differences.
 //! - U-0170 — I/O chip Version nibble and power-on state.
 //!
 //! # References
@@ -547,7 +547,7 @@
 //!
 //! 1. ``Sega`` — Sega, *Genesis Software Manual* (Rev. 02/24/92), p. 82 (startup security sequence) and ROM header specification (pp. 83–84), archived project notes `segaretro-mega-drive-official/genesissoftwaremanual.txt`; *Genesis Technical Overview 1.00*, pp. 4–10, 72–76; *Genesis Technical Bulletins* (address map `$A14000` security write-only word). `official`.
 //!
-//! 2. ``ROM`` — Agreement of two independent public disassemblies of the canonical 2,048-byte boot ROM (`MD5 d3293ebaaa7f4eb2a6766b68a0fb4609` / `SHA-1 3f50b76b0529db7f79c396b5e808cc0786ffc311`): `D1` (Tristan Seifert, MegaDrive Wiki `TMSS_Disassembly.zip`, 2012-07-04, loaded length `$0800`) and `D2` (Kelsey Boey, `WinFutureX/md-tmss@0dbbe69e98e043a88146c7895db67f180c220181:tmss.asm`). Used strictly to derive externally observable behaviour; no code, identifiers, text, or artwork copied. `single-source` (one canonical firmware image).
+//! 2. ``ROM`` — Agreement of two independent public disassemblies of the canonical 2,048-byte boot ROM (`MD5 d3293ebaaa7f4eb2a6766b68a0fb4609` / `SHA-1 3f50b76b0529db7f79c396b5e808cc0786ffc311`): `D1` (Tristan Seifert, `MegaDrive` Wiki `TMSS_Disassembly.zip`, 2012-07-04, loaded length `$0800`) and `D2` (Kelsey Boey, `WinFutureX/md-tmss@0dbbe69e98e043a88146c7895db67f180c220181:tmss.asm`). Used strictly to derive externally observable behaviour; no code, identifiers, text, or artwork copied. `single-source` (one canonical firmware image).
 //!
 //! 3. ``FC`` — `ref: Nuked-MD@594ca2a494104df559a907db7c8f5602a93b2078:tmss.c:31-74,106-112`, `fc1004.c:45-108`, `md.c:419-430`. Gate-level FC1004 TMSS model derived from die photographs (`single-source`, die-derived).
 //!
@@ -561,13 +561,13 @@
 //!
 //! 8. ``E`` — `ref: exodus-linux@ec0056151f3ff1c334d09ee375abb30a68fdfec5:Devices/MD1600IO/MDBusArbiter.cpp:598-615,1029-1035`. `single-source`.
 //!
-//! 9. ``VA`` — `ref: emu-russia/SEGAChips@1b378b45c8f0a88501ba593cc480dc5159149a8d:MDRevisions/Models.md`; `VA5` observations in [bus.md](bus.md#board-profiles) (`TmEE` thread `t=2191`). `single-source` (photographed board identities `hw-measured`).
+//! 9. ``VA`` — `ref: emu-russia/SEGAChips@1b378b45c8f0a88501ba593cc480dc5159149a8d:MDRevisions/Models.md`; `VA5` observations in `crates/top-core/src/md/board.rs` (board profiles) (`TmEE` thread `t=2191`). `single-source` (photographed board identities `hw-measured`).
 //!
 //! 10. ``TK`` — `wurthless-elektroniks/sega-tmss-killer-attiny85` (`readme.md`, hardware `/VRES` bypass tests on MD1 VA6 `315-5433` and MD2 VA1.8 `315-5660`/`FC1004`). `hw-measured` scoped strictly to those two tested boards.
 //!
-//! 11. ``TD`` — `mikepavone/teradrive_tmss_disassembly` (`teradrive_tmss.s68`, 4 KiB TeraDrive boot/TMSS ROM). `single-source` (TeraDrive contrast only).
+//! 11. ``TD`` — `mikepavone/teradrive_tmss_disassembly` (`teradrive_tmss.s68`, 4 KiB `TeraDrive` boot/TMSS ROM). `single-source` (`TeraDrive` contrast only).
 //!
-//! 12. ``MC`` — Motorola *MC68000 User's Manual* (MC68000UM), §8 instruction execution times and [m68000.md](m68000.md). `official`.
+//! 12. ``MC`` — Motorola *MC68000 User's Manual* (MC68000UM), §8 instruction execution times and `crates/top-m68000/src/lib.rs`. `official`.
 //!
 //! 13. ``PL`` — Sik / Plutiedev, [ROM Header](https://plutiedev.com/rom-header) and [Hardware Issues](https://plutiedev.com/hardware-issues). `consensus` for header conventions, `single-source` for hardware notes.
 //!
@@ -646,7 +646,7 @@
 //! A19 and A20 are ignored. Equivalently, the valid 32-byte blocks are at
 //! `$C00000`, `$C80000`, `$D00000`, `$D80000` plus multiples of
 //! `$100` from `$0000` through `$FF00`. All other addresses in the
-//! VDP window yield an open wait. This is the \[2\]/BlastEm board decode
+//! VDP window yield an open wait. This is the \[2\]/`BlastEm` board decode
 //! (`hw-measured` / `single-source`). The \[16\] map agrees on the four outer
 //! banks (`genesis.c:81-99`). Use low five address bits for the next table.
 //!
@@ -859,7 +859,7 @@
 //! `unknown`, not `hw-measured`, and say so in the trace
 //! ([U-0005],
 //! [U-0059]).
-//! Do not ship it as the hardware rule. BlastEm's counter skips the penalty
+//! Do not ship it as the hardware rule. `BlastEm`'s counter skips the penalty
 //! on VDP accesses and on the whole I/O chunk, which includes the Z80
 //! aperture, and it adds the stolen clocks back into the counter. jgenesis
 //! charges from the instruction PC's region and resets the counter while
@@ -970,7 +970,7 @@
 //! address falls in `$A00000–$A0FFFF` must not recurse into this bridge.
 //! The baseline is an open wait: the Z80 does not complete the beat.
 //! That is the Z80 D-6 mandate, `single-source` from G's bank
-//! lockup handlers (`genesis.c:79-87`). It is not a Charles MacDonald
+//! lockup handlers (`genesis.c:79-87`). It is not a Charles `MacDonald`
 //! measurement. \[2\]'s lockup note is a 68000 access of `$A07F00–$A07FFF`
 //! (and the bit-15 mirror) while the sound bus is granted. \[17\] returns
 //! `$FF` and records that the access should lock. \[15\] returns `$00` on an
@@ -1010,7 +1010,7 @@
 //! one 68000 stall profile within the documented 56–68 MCLK spread
 //! to compare against that model. The concrete main-bus overlap here
 //! is 56 MCLK (8 C, 168 ticks), matching B
-//! `genesis.c:1270-1274,1794-1798,1832-1836`. BlastEm marks those eight
+//! `genesis.c:1270-1274,1794-1798,1832-1836`. `BlastEm` marks those eight
 //! clocks as an estimate of the gap between 68000 /BG low and Z80 /MREQ
 //! high, and says a new capture is still required. It is a
 //! `single-source` fallback. Kabuto's measured average on the tested
@@ -1073,7 +1073,7 @@
 //! External-source VDP DMA blocks a pending bank access until release | Wait to DMA end, carrying pending wait across slices | Wait while the main bus is busy, including VDP blocking | Wait for the VDP request to be released, then obtain BG | `consensus` for deferred completion without dropping the pending access; exact release phase follows the existing VDP profile
 //!```
 //!
-//! BlastEm is selected for the **numerical bank-access model**: it explicitly
+//! `BlastEm` is selected for the **numerical bank-access model**: it explicitly
 //! accounts for both CPUs and has bounded per-byte service. GPGX corroborates
 //! its Z80 cost but omits the corresponding ordinary-ROM CPU steal. The
 //! inspected Exodus bridge describes ownership more explicitly, but its CPU
@@ -1116,7 +1116,7 @@
 //!    byte. The 68000 may reacquire between distinct accesses; do not retain
 //!    ownership for a POP, a sample pair, a channel's block or a whole PCM
 //!    loop. Both bytes pay their own 3 T / 8 C. No additional read-after-read
-//!    cycle is selected: BlastEm marks that idea as a TODO, not behavior
+//!    cycle is selected: `BlastEm` marks that idea as a TODO, not behavior
 //!    (`consensus` transaction boundaries, \[6\] 143–155, \[7\] 1786–1845,
 //!    \[8\] 648–707 and Z80 1461–1468; numerical terms as above).
 //! 5. **VDP hold.** Keep a request pending while external-source DMA or an
@@ -1383,7 +1383,7 @@
 //!
 //! 1. [Genesis Technical Overview 1.00](https://segaretro.org/images/1/18/GenesisTechnicalOverview.pdf), pp. 4–10 (address map), 72–78 (version, I/O, memory mode, Z80 controls), 78–79 (Z80 map and bank register), and DMA section, pp. 37–42. `official`.
 //!
-//! 2. Charles MacDonald, [Sega Genesis hardware notes](https://www.neperos.com/article/picov96e5792f069), §§1–1.3, 2.1–2.3. `hw-measured` where it reports a hardware result, otherwise `single-source`.
+//! 2. Charles `MacDonald`, [Sega Genesis hardware notes](https://www.neperos.com/article/picov96e5792f069), §§1–1.3, 2.1–2.3. `hw-measured` where it reports a hardware result, otherwise `single-source`.
 //!
 //! 3. Kabuto, [hardware notes](https://plutiedev.com/mirror/kabuto-hardware-notes), “The bus system”, “The VDP ports”, “DMA speed”, and notes 1–3. `hw-measured` for stated measurements. Recollections and causal hypotheses are `single-source`.
 //!
@@ -1403,7 +1403,7 @@
 //!
 //! 11. [SEGAChips board and ASIC inventories](https://github.com/emu-russia/SEGAChips/blob/main/MDRevisions/Models.md), [chip part numbers](https://github.com/emu-russia/SEGAChips/blob/main/chips.md), and Sega [VA5/VA6 main schematic](https://retrosix.wiki/uploads/Mega%20Drive%20Schematic%20%28VA6.5%29-1.pdf). `official` for the schematic, `single-source` for inventory entries without a board photo or schematic.
 //!
-//! 12. TmEE, [315-5402 board observations](https://gendev.spritesmind.net/forum/viewtopic.php?t=2191), 2015-10-24. `hw-measured` for the tested unit's version and lockup, `single-source` for the second die and regional generalization.
+//! 12. `TmEE`, [315-5402 board observations](https://gendev.spritesmind.net/forum/viewtopic.php?t=2191), 2015-10-24. `hw-measured` for the tested unit's version and lockup, `single-source` for the second die and regional generalization.
 //!
 //! 13. Mask of Destiny, [Teradrive Hardware Notes](https://www.retrodev.com/blastem/trac/wiki/TeradriveHardwareNotes), “68K Memory Map” and “Bus switch registers”, and [earlier notes](https://www.plutiedev.com/mirror/teradrive-hardware-info). `hw-measured` where an observation is reported, `single-source` for the compiled address map.
 //!

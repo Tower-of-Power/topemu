@@ -16,7 +16,7 @@
 //! Full track validation, hashing and resident import occur only after an
 //! actual pack/disc association is selected, never merely because an
 //! unrelated CUE/BIN is nearby. This is host selection policy, not hardware
-//! behavior; it does not change MegaSD's device-launcher naming convention
+//! behavior; it does not change `MegaSD`'s device-launcher naming convention
 //! (`crates/top-content/src/disc/mdplus.rs`, behaviour note 7).
 use crate::mdcd::CartridgeLaunch;
 use std::{

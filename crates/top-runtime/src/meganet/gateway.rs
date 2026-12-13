@@ -18,7 +18,7 @@
 //! 16-bit sum of length, sequence and all payload bytes. The cartridge
 //! sends it low byte first and the gateway sends it high byte first. The
 //! gateway ACKs valid frames and duplicates, delivering each payload only
-//! once. Valid empty cartridge frames are ACKed and dropped without
+//! once. Valid empty cartridge frames are `ACKed` and dropped without
 //! starting an exchange. The gateway NAKs bad frames and ends the call
 //! after ten bad frames without accepting a new one. Server frames are
 //! nonempty and use stop-and-wait, with ten attempts and ten seconds per
@@ -33,7 +33,7 @@
 //! `response` ID, base64 `data` and boolean `hangup`. For each subsequent
 //! request, the gateway combines queued cartridge payloads, passes the
 //! previous state and supplies the ID of the latest nonempty response
-//! whose frames were all ACKed. Empty responses leave that ID unchanged.
+//! whose frames were all `ACKed`. Empty responses leave that ID unchanged.
 //! There is one request in flight at a time. Each exchange has a 30 s
 //! timeout, matching the reference bridge. Network errors and HTTP 5xx
 //! responses permit three retries with backoff. The cartridge may time
@@ -61,12 +61,12 @@
 //! 2. **Framing** is in `link.rs`: frames up to 127 bytes, 16-bit checksum
 //!    over length, sequence and payload, low byte first from the
 //!    cartridge and high byte first from the gateway; valid frames and
-//!    duplicates are ACKed and delivered once, empty valid frames are
-//!    dropped, bad frames are NAKed and ten bad frames end the call.
+//!    duplicates are `ACKed` and delivered once, empty valid frames are
+//!    dropped, bad frames are `NAKed` and ten bad frames end the call.
 //! 3. **Exchange relay.** One request in flight at a time; each subsequent
 //!    request combines queued cartridge payloads, passes the previous
 //!    signed `state`, and supplies the ID of the latest nonempty response
-//!    whose frames were all ACKed. Empty responses leave that ID
+//!    whose frames were all `ACKed`. Empty responses leave that ID
 //!    unchanged. Network errors and HTTP 5xx permit three retries with
 //!    backoff under a 30 s timeout; exhausted retries or a Worker hang-up
 //!    end the call. See `run` and `exchange`.

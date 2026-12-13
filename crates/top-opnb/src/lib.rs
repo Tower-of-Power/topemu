@@ -46,7 +46,7 @@
 //! CD-DA stereo source frame                 Independent of YM clock  44,100 Hz                   588 frames per sector at 75 audio sectors per second. `ref: Geolith@b165a0d:src/geo_cd.c:232-234,276-287,1827-1865`, `ref: neocd_libretro@b1e04c7:src/audio.h:21-26`, `ref: FBNeo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:1-9,5283-5286` (consensus)
 //! ```
 //!
-//! MAME models 24 MHz master and 8 MHz YM. neocd_libretro uses 24.168 MHz
+//! MAME models 24 MHz master and 8 MHz YM. `neocd_libretro` uses 24.168 MHz
 //! master and a separate nominal 8 MHz YM. Geolith schedules one
 //! medium-fidelity YM update per 72 Z80 clocks with Z80 at master ÷ 6 and
 //! reports the AES rate for CD. Its 405,504-master-clock field at 59.599484 Hz
@@ -79,13 +79,13 @@
 //!
 //! Port reads leave status flags alone. The high address byte is ignored for
 //! $04–$07. **Baseline** decodes these four exact low bytes. The wiki describes
-//! a broader $0C peripheral select mask. FBNeo's CD path also selects exact low
+//! a broader $0C peripheral select mask. `FBNeo`'s CD path also selects exact low
 //! bytes and supplies its default zero for a $07 read. Exact CD PCB aliases
 //! beyond $04–$07 remain in [U-0745]. The table's port assignment and defined
 //! status bits are official (\[1], Data Bus Control and Status Read). Geolith
 //! and MAME agree on the decoded low byte (consensus for these four ports). The
 //! SSG readback exceptions are the Geolith/ymfm choice (single-source
-//! (Geolith)). neocd_libretro reads the low eight bits of the shared address
+//! (Geolith)). `neocd_libretro` reads the low eight bits of the shared address
 //! even when B selected, but gives $00 for $0E/$0F. The shared write address
 //! includes a bank bit, replaced by either address port. Data only commits if
 //! the data port belongs to the selected bank. Successive data writes may use
@@ -146,7 +146,7 @@
 //! missed writes when software violates the waits. These minima describe the
 //! programming interface, while busy duration and write acceptance are distinct
 //! observables. \[1], “Functional Overview (1)” (official), \[6] (single-source
-//! (NeoGeo Development Wiki)).
+//! (`NeoGeo` Development Wiki)).
 //!
 //! Geolith accepts bank-matched writes at the strobe without busy gating.
 //! Address writes have no modeled busy effect. Each matched data write adds 192
@@ -154,7 +154,7 @@
 //! up to 144 clocks. An isolated accepted write therefore remains busy until
 //! the second subsequent FM update. Phase at the strobe matters. MAME's ymfm
 //! wrapper instead replaces the busy deadline with strobe time plus 192 input
-//! clocks. Its expiry is independent of audio update cadence. neocd_libretro
+//! clocks. Its expiry is independent of audio update cadence. `neocd_libretro`
 //! has a busy read helper but the YM2610 write path never arms it.
 //! **Compatibility baseline** uses Geolith's observation rule and defers the
 //! hardware acceptance window to [U-0745]. `ref:
@@ -192,7 +192,7 @@
 //!
 //! Cold reset clears timer flags, suspends expiry and starts audio generators
 //! in their reset state. On CD the sound reset at $FF0183 also resets the chip
-//! in Geolith and neocd_libretro. Geolith initializes its selected address at
+//! in Geolith and `neocd_libretro`. Geolith initializes its selected address at
 //! creation, then resets synthesis and status without clearing the wrapper busy
 //! countdown or changing the selected address on subsequent chip resets. Keep
 //! reset-visible residue explicit in traces. [U-0745]. `ref:
@@ -442,7 +442,7 @@
 //! clocks each. The shared noise advances every 64 × max(1,N) chip clocks.
 //! Start the 17-bit noise shift register at 1 in the reference model, shift
 //! right and insert old bit 0 XOR old bit 3 into bit 16. The output is bit 0.
-//! For a channel its tone and noise gates are ANDed. A disabled generator
+//! For a channel its tone and noise gates are `ANDed`. A disabled generator
 //! contributes a logical high to that gate. With both disabled, programmed
 //! amplitude supplies a constant level. The SSG model runs the envelope one
 //! step every 32 × max(1,E) chip clocks, taking 32 steps for a ramp. Geolith
@@ -450,7 +450,7 @@
 //! wiki's SSG page uses 8 MHz ÷ 2 in formulas whose definitions of tone and
 //! envelope divider double these nominal frequencies. Use the 8 MHz ÷ 4
 //! effective YM2149 input and the resulting absolute rates above.
-//! neocd_libretro uses a different zero-envelope-period convention relative to
+//! `neocd_libretro` uses a different zero-envelope-period convention relative to
 //! period 1 and resets its envelope count on shape writes. \[8], `ref:
 //! Geolith@b165a0d:src/ymfm/ymfm_ssg.c:166-235,254-297,321-329`, `ref:
 //! Geolith@b165a0d:src/ymfm/ymfm_opn.c:773-775`, `ref:
@@ -554,7 +554,7 @@
 //! Geolith@b165a0d:src/geo_cd.c:1370-1378,1403-1409,2015-2018`, `ref:
 //! MAME@7713cf7:src/mame/snk/neogeocd.cpp:976-979` (single-source per memory
 //! model). \[2] documents a multiplexed address/data bus, with six periods of
-//! 12 input clocks per slot and six voice slots per pass (single-source (NeoGeo
+//! 12 input clocks per slot and six voice slots per pass (single-source (`NeoGeo`
 //! Development Wiki) for bus timing).
 //! ### 4.2 Nibble decoder and gain
 //!
@@ -614,8 +614,8 @@
 //! clear sequence is a voice mask followed by $00, or by the desired persistent
 //! mask. Key-on in Geolith neither clears a flag nor tests it to decide whether
 //! to restart. In Geolith/ymfm the end is latched even during a mask. Removing
-//! the mask can thus expose an end that occurred while masked. neocd_libretro
-//! and FBNeo suppress the latch at a masked end. The die-derived model holds
+//! the mask can thus expose an end that occurred while masked. `neocd_libretro`
+//! and `FBNeo` suppress the latch at a masked end. The die-derived model holds
 //! the flag clear while masked. The wiki also reports that failing to clear a
 //! pending flag inhibits sound on a subsequent key-on. Adopt the Geolith
 //! observable status and playback behaviour pending [U-0748]. The owner's FMV
@@ -659,13 +659,13 @@
 //! end flag after a deliberate start are unknown. [U-0749] records the missing
 //! pin evidence. \[11], Desk CD lines 13–24, \[12], \[13] and \[14]
 //! (single-source for the physical descriptions). MAME's CD driver maps space 0
-//! only, which supports the absent-memory interpretation. Geolith CD and FBNeo
+//! only, which supports the absent-memory interpretation. Geolith CD and `FBNeo`
 //! CD instead point both sample spaces at the same PCM allocation.
-//! neocd_libretro passes the RAM as A only and its default source build omits B
+//! `neocd_libretro` passes the RAM as A only and its default source build omits B
 //! handling. The board-specific scope of M-NGCD is A-only PCM playback. No
 //! ADPCM-B playback, pin or flag semantics are required for I-NG-OPNB1. Fixed
 //! core behaviour until [U-0749] is settled: a B start produces no output and
-//! does not set the B end flag. This departs from Geolith and FBNeo, which
+//! does not set the B end flag. This departs from Geolith and `FBNeo`, which
 //! alias PCM RAM into the B space. `ref:
 //! MAME@7713cf7:src/mame/snk/neogeocd.cpp:976-979,1112-1116`, `ref:
 //! MAME@7713cf7:src/devices/sound/ymopn.cpp:166-215`, `ref:
@@ -710,7 +710,7 @@
 //! Those ratios alone cannot give relative amplitude per digital count. The DAC
 //! references, SSG source impedance and input loading matter. The schematic has
 //! no user-programmable gain stage or common CD-DA mute switch in the summing
-//! network. \[17] R42–R53, AC3–AC7 (single-source (NeoGeo Development Wiki),
+//! network. \[17] R42–R53, AC3–AC7 (single-source (`NeoGeo` Development Wiki),
 //! [U-0750] for calibrated gain and response).
 //! ### 6.2 CD-DA routing, mute and transitions
 //!
@@ -754,7 +754,7 @@
 //! an equivalent observation from the timestamped CD-DA source per the drive
 //! spec. Use the raw CD source sample, before board gain, resampling or mixing.
 //! \[25], `ref: Geolith@b165a0d:src/geo_cd.c:1046-1053,1834-1864`
-//! (single-source (NeoGeo Development Wiki) for hardware format, single-source
+//! (single-source (`NeoGeo` Development Wiki) for hardware format, single-source
 //! (Geolith) for cache behaviour).
 //! ### 6.3 Deterministic 48 kHz projection proposal
 //!
@@ -819,7 +819,7 @@
 //! **Geolith with its bundled ymfm port is the primary reference for observable
 //! digital chip behaviour at native sample cadence.** Upstream ymfm and MAME's
 //! vendored C++ ymfm are the same lineage, so agreement across these three
-//! counts as one implementation for confidence. neocd_libretro and FBNeo
+//! counts as one implementation for confidence. `neocd_libretro` and `FBNeo`
 //! descend from the older MAME FM family and provide a second lineage where
 //! they agree with ymfm. Use Yamaha for published semantics and prefer board
 //! evidence for physical connections, including the absence of B sample RAM.
@@ -891,24 +891,24 @@
 //! ### 7.3 ADR-0016 decisions and open evidence
 //!
 //! - Choose chip and host timeline ratios for each board after resolving the
-//!    system clock evidence. Specify CPU writes and reads, timers, DRAM fetches
-//!    and audio edges at equal time, and the origin of the native and 48 kHz
-//!    intervals. [U-0745], [U-0752], [U-0753].
+//!   system clock evidence. Specify CPU writes and reads, timers, DRAM fetches
+//!   and audio edges at equal time, and the origin of the native and 48 kHz
+//!   intervals. [U-0745], [U-0752], [U-0753].
 //!
 //! - Decide crate ownership for shared arithmetic versus the OPNB-specific
-//!    timing and output. Adopt the sample-level Geolith/ymfm FM baseline and
-//!    decide when OPNB pin fidelity takes precedence, with focused tests for
-//!    CSM, pitch writes and ADPCM-A flags. [U-0746], [U-0748], [U-0754].
+//!   timing and output. Adopt the sample-level Geolith/ymfm FM baseline and
+//!   decide when OPNB pin fidelity takes precedence, with focused tests for
+//!   CSM, pitch writes and ADPCM-A flags. [U-0746], [U-0748], [U-0754].
 //!
 //! - Set the initial board audio gain/filter profile, CD-DA transport gate and
-//!    serialization. Later calibrations need distinct identities. [U-0747],
-//!    [U-0750], [U-0751].
+//!   serialization. Later calibrations need distinct identities. [U-0747],
+//!   [U-0750], [U-0751].
 //!
 //! - Specify missing-memory handling for the NGCD profile without adding
-//!    ADPCM-B playback to its implementation milestone. [U-0749], [U-0753].
+//!   ADPCM-B playback to its implementation milestone. [U-0749], [U-0753].
 //!
 //! - Fix the SSG centering/DC policy and the integer order of its 2/3 scaling
-//!    before goldens are frozen (§3, §6).
+//!   before goldens are frozen (§3, §6).
 //!
 //! This spec filed U-0745..U-0754; U-0755..U-0759 stay reserved for it.
 //!
@@ -951,70 +951,70 @@
 //! 9. DRAM, [DRAM](https://wiki.neogeodev.org/index.php?title=DRAM&oldid=4931)
 //!
 //! 10. ADPCM codecs, [ADPCM
-//!    codecs](https://wiki.neogeodev.org/index.php?title=ADPCM_codecs&oldid=6478)
+//!     codecs](https://wiki.neogeodev.org/index.php?title=ADPCM_codecs&oldid=6478)
 //!
 //! 11. ADPCM,
-//!    [ADPCM](https://wiki.neogeodev.org/index.php?title=ADPCM&oldid=9253)
+//!     [ADPCM](https://wiki.neogeodev.org/index.php?title=ADPCM&oldid=9253)
 //!
 //! 12. NEO-VOC, [NEO-VOC](https://wiki.neogeodev.org/index.php/NEO-VOC)
 //!
 //! 13. NEO-YSA,
-//!    [NEO-YSA](https://wiki.neogeodev.org/index.php?title=NEO-YSA&oldid=5507)
+//!     [NEO-YSA](https://wiki.neogeodev.org/index.php?title=NEO-YSA&oldid=5507)
 //!
 //! 14. NEO-YSA2,
-//!    [NEO-YSA2](https://wiki.neogeodev.org/index.php?title=NEO-YSA2&oldid=8117)
+//!     [NEO-YSA2](https://wiki.neogeodev.org/index.php?title=NEO-YSA2&oldid=8117)
 //!
 //! 15. Yamaha YM3016, [Yamaha
-//!    YM3016](https://bitsavers.trailing-edge.com/components/yamaha/1990_Yamaha_LSI_Condensed_Catalog.pdf#page=34)
+//!     YM3016](https://bitsavers.trailing-edge.com/components/yamaha/1990_Yamaha_LSI_Condensed_Catalog.pdf#page=34)
 //!
 //! 16. YM3016,
-//!    [YM3016](https://wiki.neogeodev.org/index.php?title=YM3016&oldid=5693)
+//!     [YM3016](https://wiki.neogeodev.org/index.php?title=YM3016&oldid=5693)
 //!
 //! 17. Front schematic, [Front
-//!    schematic](https://wiki.neogeodev.org/images/e/ef/Cd-ana-2_audio_schem.png)
+//!     schematic](https://wiki.neogeodev.org/images/e/ef/Cd-ana-2_audio_schem.png)
 //!
 //! 18. Front PCB, [Front
-//!    PCB](https://wiki.neogeodev.org/index.php?title=CD-ANA-2_board&oldid=5393)
+//!     PCB](https://wiki.neogeodev.org/index.php?title=CD-ANA-2_board&oldid=5393)
 //!
 //! 19. Top PCB, [Top
-//!    PCB](https://wiki.neogeodev.org/index.php?title=NEO-CDA_board&oldid=6225)
+//!     PCB](https://wiki.neogeodev.org/index.php?title=NEO-CDA_board&oldid=6225)
 //!
 //! 20. CDM3-2,
-//!    [CDM3-2](https://wiki.neogeodev.org/index.php?title=NEO-CDM3-2_board&oldid=5318)
+//!     [CDM3-2](https://wiki.neogeodev.org/index.php?title=NEO-CDM3-2_board&oldid=5318)
 //!
 //! 21. CDM4-1,
-//!    [CDM4-1](https://wiki.neogeodev.org/index.php?title=NEO-CDM4-1_board&oldid=5319)
+//!     [CDM4-1](https://wiki.neogeodev.org/index.php?title=NEO-CDM4-1_board&oldid=5319)
 //!
 //! 22. CDZ, [CDZ](https://wiki.neogeodev.org/index.php?title=CDZ&oldid=4971)
 //!
 //! 23. CD drive, [CD drive](https://wiki.neogeodev.org/index.php/CD_drive)
 //!
 //! 24. CD register map, [CD register
-//!    map](https://wiki.neogeodev.org/index.php?title=Memory_mapped_registers&oldid=9288)
+//!     map](https://wiki.neogeodev.org/index.php?title=Memory_mapped_registers&oldid=9288)
 //!
 //! 25. CD samples, [CD
-//!    samples](https://wiki.neogeodev.org/index.php?title=Reading_CDDA_sound_levels&oldid=8302)
+//!     samples](https://wiki.neogeodev.org/index.php?title=Reading_CDDA_sound_levels&oldid=8302)
 //!
 //! 26. Geolith,
-//!    [Geolith](https://github.com/libretro/geolith-libretro/tree/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)
+//!     [Geolith](https://github.com/libretro/geolith-libretro/tree/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)
 //!
-//! 27. neocd_libretro,
-//!    [neocd_libretro](https://github.com/libretro/neocd_libretro/tree/b1e04c738cb48a1dae0574b8877f6a116d270ca1)
+//! 27. `neocd_libretro`,
+//!     [neocd_libretro](https://github.com/libretro/neocd_libretro/tree/b1e04c738cb48a1dae0574b8877f6a116d270ca1)
 //!
 //! 28. MAME,
-//!    [MAME](https://github.com/mamedev/mame/tree/7713cf7196a5f412c206117ce2c0d01320e5379f)
+//!     [MAME](https://github.com/mamedev/mame/tree/7713cf7196a5f412c206117ce2c0d01320e5379f)
 //!
-//! 29. FBNeo,
-//!    [FBNeo](https://github.com/finalburnneo/FBNeo/tree/c6e0c6995e71524e90757740645c857257cefd44)
+//! 29. `FBNeo`,
+//!     [FBNeo](https://github.com/finalburnneo/FBNeo/tree/c6e0c6995e71524e90757740645c857257cefd44)
 //!
 //! 30. ymfm,
-//!    [ymfm](https://github.com/aaronsgiles/ymfm/tree/7c14828549bcfc0fde5347aa32518eb25386d68b)
+//!     [ymfm](https://github.com/aaronsgiles/ymfm/tree/7c14828549bcfc0fde5347aa32518eb25386d68b)
 //!
 //! 31. YM2608-LLE,
-//!    [YM2608-LLE](https://github.com/nukeykt/YM2608-LLE/tree/7a2aca7b6830b96e48e3a4e1a40d15525993fa60)
+//!     [YM2608-LLE](https://github.com/nukeykt/YM2608-LLE/tree/7a2aca7b6830b96e48e3a4e1a40d15525993fa60)
 //!
 //! 32. Nuked-OPNB,
-//!    [Nuked-OPNB](https://github.com/nukeykt/Nuked-OPNB/tree/9d38c79294390401349b1be65fe46de6c8e04b1e)
+//!     [Nuked-OPNB](https://github.com/nukeykt/Nuked-OPNB/tree/9d38c79294390401349b1be65fe46de6c8e04b1e)
 //!
 //! [U-0752]: archived source
 //! [U-0745]: archived source

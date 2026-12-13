@@ -110,7 +110,7 @@
 //! else it resets) is in §13.
 //!
 //! - **D-3 Which Z80 silicon is in which MD board.** Console5's board
-//!   photos (TechWiki, retrieved 2026-11-30) name a discrete Z80 on these
+//!   photos (`TechWiki`, retrieved 2026-11-30) name a discrete Z80 on these
 //!   revisions. `Z08400` is Zilog's NMOS series and `Z84C00` is the CMOS
 //!   series (Zilog Z8400/Z84C00 product specification; cpu-world lists
 //!   `Z0840004PSC` as NMOS).
