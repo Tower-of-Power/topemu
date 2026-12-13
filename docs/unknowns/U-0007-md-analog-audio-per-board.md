@@ -56,7 +56,7 @@ inspection reports it on every PWM period.
 
 ## 32X reconstruction reference (2026-12-09)
 
-The [PWM output contract](../specs/32x/pwm.md) selects ares
+The [PWM output contract](../../crates/top-audio/src/pwm.rs) selects ares
 (single-source) for the next implementation: period-rate signed sample levels,
 DC removal and cubic resampling, with unity normalized PWM stream gain
 (32768 PCM units per normalized unit). This is an explicit emulator baseline,

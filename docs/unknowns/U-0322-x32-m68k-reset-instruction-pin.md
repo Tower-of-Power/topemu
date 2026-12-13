@@ -14,7 +14,7 @@ The instruction can occur while both SH CPUs are running. Confusing its external
 
 ## What the references say
 
-Our MD scheduler reports both pin edges through MdExt::reset_pin. That software hook establishes an observation point only. The [board reset spec](../specs/32x/system.md) and U-0205 describe other reset sources. The adapter response to this instruction is unknown.
+Our MD scheduler reports both pin edges through MdExt::reset_pin. That software hook establishes an observation point only. The [board reset spec](../../crates/top-core/src/x32/mod.rs) and U-0205 describe other reset sources. The adapter response to this instruction is unknown.
 
 ## How it could be settled
 
