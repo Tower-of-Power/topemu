@@ -23,9 +23,9 @@
 //!
 //! Known unknowns: U-0449 tracks relative FM gain on the Japanese board.
 //!
-//! References: [SMS system, §§4–6](../../../docs/specs/sms/system.md),
-//! [SG/SC system](../../../docs/specs/sg1000/system.md),
-//! [YM2413](../../../docs/specs/sms/ym2413.md), and the previous board feed
+//! References: `SMS system, §§4–6` (`crates/top-core/src/sms/mod.rs`),
+//! `SG/SC system` (`crates/top-core/src/sms/mod.rs`),
+//! `YM2413` (`crates/top-ym2413/src/lib.rs`), and the previous board feed
 //! in `128aff7:crates/top-core/src/sms/audio.rs:150–275`.
 
 mod fm;

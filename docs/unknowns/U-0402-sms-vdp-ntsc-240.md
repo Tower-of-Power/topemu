@@ -11,4 +11,4 @@
 
 **How to settle it.** Log $7E once per HSYNC with an external line index for several repetitions, including any IRQ at wrap. Vary entry phase. Record sync, LCD line drive on GG, and recovery after restoring 192. Identify die and oscillator on each capture.
 
-**Current implementation choice.** For demo NTSC 240, run the provisional 262-line low-byte sequence through $05 and withhold a stable new picture. Use a frame IRQ at the wrap on SMS2. Hold the native GG LCD image. The test target is the observed failure to produce a stable new picture. Endpoint and recovery on hardware remain open. [VDP specification](../specs/sms/vdp.md).
+**Current implementation choice.** For demo NTSC 240, run the provisional 262-line low-byte sequence through $05 and withhold a stable new picture. Use a frame IRQ at the wrap on SMS2. Hold the native GG LCD image. The test target is the observed failure to produce a stable new picture. Endpoint and recovery on hardware remain open. `VDP specification` (`crates/top-vdp/src/sms/mod.rs`).

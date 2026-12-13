@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0453 — 3D shutter and Rapid Fire timing
 
-Filed 2026-12-07 for the [SMS/GG system spec](../specs/sms/system.md).
+Filed 2026-12-07 for the `SMS/GG system spec` (`crates/top-core/src/sms/mod.rs`).
 
 ## Question
 
@@ -17,7 +17,7 @@ Writes at $FFF8–$FFFB latch the eye and also reach enabled WRAM. [3D Glasses](
 
 ### Polarity lead (2026-12-09)
 
-The [system spec](../specs/sms/system.md) currently maps bit 0 = 0 to
+The `system spec` (`crates/top-core/src/sms/mod.rs`) currently maps bit 0 = 0 to
 right and bit 0 = 1 to left (`single-source`; not hardware-confirmed).
 In the owner report supplied for the Swap eyes task (2026-12-09), *OutRun
 3-D* produced no perceived depth with red-left/blue-right paper glasses in
