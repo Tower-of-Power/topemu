@@ -184,7 +184,7 @@ Add an action next to `open_cd` (`headless.rs` `Action`):
   use. `bram` present: that file is read at launch and written back
   through the same offer path.
 - On success print one line, like `open_cd` does:
-  `top: mega-cd no-disc bios=<sha256> (<region>, <model class>, <Verified|Candidate>) profile=<id>`.
+  `topemu: mega-cd no-disc bios=<sha256> (<region>, <model class>, <Verified|Candidate>) profile=<id>`.
 - The existing `run_cd` debug entry keeps its ROM requirement. Add an
   equivalent `run_mega_cd(bios, fields)` for the M1e trace runs.
 

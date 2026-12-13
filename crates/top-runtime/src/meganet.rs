@@ -311,7 +311,10 @@ impl Modem {
     /// A modem that dials a gateway URL or TCP address and logs to standard error.
     #[must_use]
     pub fn new(server: String) -> Self {
-        Self::with_log(server, Box::new(|line| eprintln!("top: meganet: {line}")))
+        Self::with_log(
+            server,
+            Box::new(|line| eprintln!("topemu: meganet: {line}")),
+        )
     }
 
     #[must_use]

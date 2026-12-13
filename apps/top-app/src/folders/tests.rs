@@ -56,6 +56,26 @@ fn product_directories_keep_using_existing_data_until_the_new_directory_exists()
 }
 
 #[test]
+fn product_directories_keep_a_legacy_folder_with_settings_over_an_empty_new_one() {
+    let scratch = tempfile::tempdir().unwrap();
+    let current = scratch.path().join("TopEmu");
+    let legacy = scratch.path().join("Tower of Power");
+    let resolve = || product_directory(scratch.path(), "Tower of Power").unwrap();
+
+    fs::create_dir_all(legacy.join("Config")).unwrap();
+    fs::write(legacy.join("folders.toml"), "").unwrap();
+    // An override that points into the new folder creates it while the
+    // legacy folder still holds the settings.
+    fs::create_dir_all(current.join("Saves")).unwrap();
+    assert_eq!(resolve(), legacy);
+
+    fs::create_dir_all(current.join("Config")).unwrap();
+    fs::write(current.join("Config").join("layout-v1"), "1\n").unwrap();
+    assert_eq!(resolve(), current);
+    assert!(legacy.join("folders.toml").is_file());
+}
+
+#[test]
 fn legacy_documents_locator_keeps_its_root_override() {
     let scratch = tempfile::tempdir().unwrap();
     let documents = scratch.path().join("Documents");

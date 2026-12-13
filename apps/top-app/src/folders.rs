@@ -374,13 +374,21 @@ fn set_bios(config: &mut Config, path: Option<&Path>) -> io::Result<()> {
 
 pub(crate) fn product_directory(parent: &Path, legacy_name: &str) -> io::Result<PathBuf> {
     let current = parent.join(DataFolder::Root.name());
-    if !current.try_exists()? {
-        let legacy = parent.join(legacy_name);
-        if legacy.is_dir() {
-            return Ok(legacy);
-        }
+    let legacy = parent.join(legacy_name);
+    if !legacy.is_dir() {
+        return Ok(current);
+    }
+    // The new folder can appear while the legacy one is still in use, for
+    // example when a folder override points into it. Keep the legacy folder
+    // until the new one holds settings of its own.
+    if !current.try_exists()? || (holds_settings(&legacy) && !holds_settings(&current)) {
+        return Ok(legacy);
     }
     Ok(current)
+}
+
+fn holds_settings(root: &Path) -> bool {
+    root.join("folders.toml").is_file() || root.join("Config").join("layout-v1").is_file()
 }
 
 fn documents_root(

@@ -629,8 +629,8 @@ pub fn create_canvas(window: &Window, renderer: Option<&CStr>) -> io::Result<Win
     let canvas = sdl3::render::create_renderer(handle, renderer).map_err(io::Error::other)?;
     match configure_vsync(&canvas) {
         Ok(0) => {}
-        Ok(interval) => eprintln!("top: renderer started with vsync interval {interval}"),
-        Err(error) => eprintln!("top: renderer vsync unavailable: {error}"),
+        Ok(interval) => eprintln!("topemu: renderer started with vsync interval {interval}"),
+        Err(error) => eprintln!("topemu: renderer vsync unavailable: {error}"),
     }
     Ok(canvas)
 }
