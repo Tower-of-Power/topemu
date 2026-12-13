@@ -6,9 +6,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use top_music::{RenderProfile, Song, compiler};
+use top_music::{Song, System, compiler};
 use top_runtime::editor_audio::{
-    EditorGeneration, EventLog, HardwarePreview, first_sample, sample_tick,
+    EditorEvents, EditorGeneration, HardwarePreview, first_sample_hz, sample_tick_hz,
 };
 use top_ui::music::{Action, Music, Play, Position};
 
@@ -25,8 +25,7 @@ pub(super) struct DesktopMusic {
 }
 
 struct Schedule {
-    events: Arc<EventLog>,
-    pal: bool,
+    events: EditorEvents,
     end: u64,
     loop_tick: Option<u64>,
     field_ticks: u64,
@@ -54,19 +53,40 @@ struct PreviewRequest {
 
 impl Schedule {
     fn new(song: &Song, subsong: usize) -> Result<Self, compiler::Error> {
-        let compiled = compiler::compile(song, subsong, compiler::Options::default())?;
-        let field_ticks = song.render_profile.field_mclk() * 3;
-        Ok(Self {
-            events: Arc::new(compiled.events),
-            pal: song.render_profile == RenderProfile::Pal,
-            end: compiled.driver.end_time(),
-            loop_tick: compiled
-                .driver
-                .loop_tick()
-                .map(|field| field as u64 * field_ticks),
-            field_ticks,
-            rows: compiled.rows,
-        })
+        let profile = song.render_profile;
+        let field_ticks = profile.field_ticks();
+        let options = compiler::Options::default();
+        if song.target == System::Md {
+            let compiled = compiler::compile(song, subsong, options)?;
+            Ok(Self {
+                events: EditorEvents::Md(Arc::new(compiled.events), profile.is_pal()),
+                end: compiled.driver.end_time(),
+                loop_tick: compiled
+                    .driver
+                    .loop_tick()
+                    .map(|field| field as u64 * field_ticks),
+                field_ticks,
+                rows: compiled.rows,
+            })
+        } else {
+            let compiled = compiler::sms::compile(song, subsong, options)?;
+            let board = profile.sms_board().ok_or(compiler::Error::Target)?;
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::Sms(Arc::new(compiled.events), board),
+                field_ticks,
+                rows: compiled.rows,
+            })
+        }
+    }
+
+    fn first_sample(&self, tick: u64) -> u64 {
+        first_sample_hz(tick, self.events.tick_hz())
+    }
+
+    fn sample_tick(&self, sample: u64) -> u64 {
+        sample_tick_hz(sample, self.events.tick_hz())
     }
 
     fn cut(&self, mode: Play, at: Position) -> io::Result<Cut> {
@@ -84,7 +104,7 @@ impl Schedule {
                 .ok_or_else(|| {
                     io::Error::other("The playback sequence does not reach that position")
                 })?;
-            start = first_sample(self.rows[index].1 as u64 * self.field_ticks, self.pal);
+            start = self.first_sample(self.rows[index].1 as u64 * self.field_ticks);
             if mode == Play::Pattern {
                 restart = start;
                 end = self.rows[index + 1..]
@@ -110,13 +130,13 @@ impl Schedule {
 
     fn position(&self, cut: &Cut, delivered: u64) -> Position {
         let sample = cut.start + delivered;
-        let end = first_sample(cut.end, self.pal);
+        let end = self.first_sample(cut.end);
         let tick = if sample < end {
-            sample_tick(sample, self.pal)
+            self.sample_tick(sample)
         } else if let Some(start) = cut.loop_tick {
-            start + (sample_tick(sample, self.pal) - cut.end) % (cut.end - start)
+            start + (self.sample_tick(sample) - cut.end) % (cut.end - start)
         } else if end > cut.restart {
-            sample_tick(cut.restart + (sample - end) % (end - cut.restart), self.pal)
+            self.sample_tick(cut.restart + (sample - end) % (end - cut.restart))
         } else {
             cut.end.saturating_sub(1)
         };
@@ -325,12 +345,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             Action::Audition(note, channel, instrument) => {
                 if let Some(song) = self.music.scene.audition(note, channel, instrument) {
                     let schedule = Schedule::new(&song, 0).map_err(io::Error::other)?;
-                    let generation = EditorGeneration::from_ticks(
-                        schedule.events,
-                        schedule.pal,
-                        schedule.end,
-                        None,
-                    )?;
+                    let generation =
+                        EditorGeneration::from_events(schedule.events, schedule.end, None)?;
                     let volume = self.config.settings.master_volume;
                     self.enter_editor_audio()?.audition(generation, volume)?;
                 }
@@ -371,7 +387,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             cut.start = schedule
                 .cut(Play::Cursor, at)
                 .map_or(cut.start, |cursor| cursor.start)
-                .min(first_sample(cut.end, schedule.pal).saturating_sub(1));
+                .min(schedule.first_sample(cut.end).saturating_sub(1));
         }
         self.music.preview_pending = None;
         if hardware {
@@ -379,7 +395,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             let request = PreviewRequest {
                 song: self.music.scene.song().clone(),
                 subsong: at.subsong,
-                pal: schedule.pal,
+                pal: self.music.scene.song().render_profile.is_pal(),
                 end: cut.end,
                 loop_tick: cut.loop_tick,
                 reply,
@@ -426,13 +442,9 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             self.music.preview_pending = Some(receive);
         } else {
             let looping = self.music.scene.looping();
-            let generation = EditorGeneration::from_ticks(
-                schedule.events.clone(),
-                schedule.pal,
-                cut.end,
-                cut.loop_tick,
-            )?
-            .with_restart(cut.restart)?;
+            let generation =
+                EditorGeneration::from_events(schedule.events.clone(), cut.end, cut.loop_tick)?
+                    .with_restart(cut.restart)?;
             let audio = self.enter_editor_audio()?;
             audio.set_loop(looping)?;
             audio.play(generation, cut.start)?;

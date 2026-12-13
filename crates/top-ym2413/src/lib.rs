@@ -350,6 +350,15 @@ impl Rhythm {
     }
 }
 
+/// Voice whose signal is currently present on the multiplexed output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OutputSource {
+    /// Zero-based melody channel.
+    Melody(u8),
+    /// Bass drum, snare, tom, cymbal or high-hat in that order.
+    Rhythm(u8),
+}
+
 /// The complete YM2413 image, including pending bus writes and all in-flight
 /// pipeline values. Its [`top_state::Pod`] encoding supports mid-sample saves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -405,6 +414,29 @@ impl Ym2413 {
     /// Present a data strobe in the current operator step.
     pub fn write_data(&mut self, data: u8) {
         self.bus.write(true, data);
+    }
+
+    /// Source of the pins that the next call to `clock` returns.
+    #[must_use]
+    pub fn output_source(&self) -> Option<OutputSource> {
+        // The returned pins were produced on the preceding step, three
+        // slots after the driving operator entered the output pipeline.
+        let slot = (self.step + STEPS - 4) % STEPS;
+        let rhythm = self.rhythm.older();
+        if carrier(slot) && (slot < 12 || !rhythm) {
+            return u8::try_from(CHANNEL[usize::from(slot)])
+                .ok()
+                .map(OutputSource::Melody);
+        }
+        let drum = match slot {
+            2 | 15 => 0,
+            6 | 16 => 1,
+            1 | 14 => 2,
+            7 | 17 => 3,
+            0 | 13 => 4,
+            _ => return None,
+        };
+        rhythm.then_some(OutputSource::Rhythm(drum))
     }
 
     /// Advance one operator step and return the pin pair latched at entry.

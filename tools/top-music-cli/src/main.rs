@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use top_music::{
-    RenderProfile, Song, compiler,
+    RenderProfile, Song, System, compiler,
     driver::{DAC_TAIL, Tick, Write},
     format::load_song,
-    render::{MdChannel, Options, RATE, Renderer, resample_44100, wav},
+    render::{
+        Channel, MdChannel, Options, OutputSource, RATE, Renderer, SmsChannel, resample_44100, wav,
+    },
     rom, vgm,
 };
 
@@ -37,6 +39,51 @@ const STEMS: [(&str, MdChannel); 11] = [
     ("psg3", MdChannel::Psg3),
     ("noise", MdChannel::Noise),
 ];
+
+fn stems_for(target: System) -> Vec<(&'static str, Channel)> {
+    if target == System::Md {
+        return STEMS
+            .into_iter()
+            .map(|(name, source)| (name, Channel::Md(source)))
+            .collect();
+    }
+    let mut stems = ["psg1", "psg2", "psg3", "noise"]
+        .into_iter()
+        .zip(0..)
+        .map(|(name, index)| (name, Channel::Sms(SmsChannel::Psg(index))))
+        .collect::<Vec<_>>();
+    if target.has_opll() {
+        let n = if target == System::SmsFmRhythm { 6 } else { 9 };
+        stems.extend(
+            [
+                "fm1", "fm2", "fm3", "fm4", "fm5", "fm6", "fm7", "fm8", "fm9",
+            ]
+            .into_iter()
+            .take(n)
+            .zip(0..)
+            .map(|(name, index)| {
+                (
+                    name,
+                    Channel::Sms(SmsChannel::Fm(OutputSource::Melody(index))),
+                )
+            }),
+        );
+    }
+    if target == System::SmsFmRhythm {
+        stems.extend(
+            ["bass-drum", "snare", "tom", "cymbal", "hi-hat"]
+                .into_iter()
+                .zip(0..)
+                .map(|(name, index)| {
+                    (
+                        name,
+                        Channel::Sms(SmsChannel::Fm(OutputSource::Rhythm(index))),
+                    )
+                }),
+        );
+    }
+    stems
+}
 
 fn numeric<T: std::str::FromStr>(arg: &OsStr, value: &OsStr) -> Result<T, String> {
     value
@@ -118,11 +165,12 @@ fn render(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<d
         engine: song.engine,
     };
     format.validate_frame_count(rate.output_count(renderer.frame_count()))?;
+    let channels = stems_for(song.target);
     if let Some(dir) = &stems {
         create_dir_all(dir)?;
         let stem_dir = dir.canonicalize()?;
         if parent_directory(&output).canonicalize()? == stem_dir
-            && STEMS
+            && channels
                 .iter()
                 .any(|(name, _)| output.file_name() == Some(OsStr::new(&format!("{name}.wav"))))
         {
@@ -131,7 +179,7 @@ fn render(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<d
     }
     write_output(&output, &renderer, format, None)?;
     if let Some(dir) = stems {
-        for (name, channel) in STEMS {
+        for (name, channel) in channels {
             write_output(
                 &dir.join(format!("{name}.wav")),
                 &renderer,
@@ -147,9 +195,9 @@ fn write_output(
     path: &Path,
     renderer: &Renderer,
     format: wav::Format,
-    channel: Option<MdChannel>,
+    channel: Option<Channel>,
 ) -> Result<(), Box<dyn Error>> {
-    let frames = renderer.render(channel)?;
+    let frames = renderer.render_source(channel)?;
     let frames = match format.rate {
         wav::Rate::Hz48000 => frames,
         wav::Rate::Hz44100 => resample_44100(&frames),
@@ -250,6 +298,26 @@ fn write_atomic(
 fn check(song: &Song) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
     for index in 0..song.subsongs.len() {
+        if song.target != System::Md {
+            match compiler::sms::compile(song, index, compiler::Options::default()) {
+                Ok(compiled) => {
+                    let peak = compiled.fields.iter().map(Vec::len).max().unwrap_or(0);
+                    let capacity = compiler::sms::capacity(compiled.profile);
+                    println!("subsong {index}");
+                    println!("  budget: {peak}/{capacity} peak sound strobes per field");
+                    println!("  conflicts: none");
+                    match compiled.loop_field {
+                        Some(field) => println!("  loop point: field {field}"),
+                        None => println!("  loop point: none"),
+                    }
+                }
+                Err(error) => {
+                    eprintln!("subsong {index}: {error}");
+                    status = ExitCode::FAILURE;
+                }
+            }
+            continue;
+        }
         match compiler::compile(song, index, compiler::Options::default()) {
             Ok(compiled) => {
                 let driver = compiled.driver;

@@ -9,7 +9,7 @@ use top_music::{
 };
 
 use super::{
-    Action, CHANNEL_NAMES, Music,
+    Action, Music,
     history::{EditorMetadata, Patch},
 };
 use crate::design::{self, Button, DARK, Toggle, space, text};
@@ -61,21 +61,23 @@ pub(super) fn instrument_name(song: &top_music::Song, id: Id) -> Option<&str> {
 }
 
 impl Music {
-    pub(super) fn effect_slots(&self) -> [usize; top_music::CHANNELS] {
+    pub(super) fn effect_slots(&self) -> Vec<usize> {
         let saved = self
             .song()
             .ext
             .get("editor")
             .and_then(|v| v.get("effect_columns"))
             .and_then(Value::as_array);
-        std::array::from_fn(|ch| {
-            saved
-                .and_then(|cols| cols.get(ch))
-                .and_then(Value::as_integer)
-                .and_then(|count| usize::try_from(count).ok())
-                .filter(|n| (1..=4).contains(n))
-                .unwrap_or(1)
-        })
+        (0..self.song().target.channel_names().len())
+            .map(|ch| {
+                saved
+                    .and_then(|cols| cols.get(ch))
+                    .and_then(Value::as_integer)
+                    .and_then(|count| usize::try_from(count).ok())
+                    .filter(|n| (1..=4).contains(n))
+                    .unwrap_or(1)
+            })
+            .collect()
     }
 
     pub(super) fn set_effect_slots(&mut self, channel: usize, delta: isize, now: Instant) {
@@ -90,8 +92,9 @@ impl Music {
             "effect_columns".into(),
             Value::Array(
                 counts
+                    .into_iter()
                     .map(|n| Value::Integer(i64::try_from(n).unwrap()))
-                    .into(),
+                    .collect(),
             ),
         );
         self.commit_patch(
@@ -157,7 +160,7 @@ impl Music {
             .add(
                 Button::ghost(&format!(
                     "Audition · {}",
-                    CHANNEL_NAMES[self.audition_channel(id)]
+                    self.song().target.channel_names()[self.audition_channel(id)]
                 ))
                 .small(),
             )
@@ -165,7 +168,34 @@ impl Music {
         if audition.clicked() {
             audition.request_focus();
         }
-        let mut patch = self.song().instruments[&id].clone();
+        let patch = self.song().instruments[&id].clone();
+        if matches!(patch, Instrument::Ym2413(_))
+            && ui
+                .add(Button::ghost("Duplicate instrument").small())
+                .clicked()
+        {
+            if let Some(new) = (0..=u8::MAX)
+                .map(Id)
+                .find(|id| !self.song().instruments.contains_key(id))
+            {
+                self.commit_patch(
+                    Patch {
+                        instrument: Some((new, Some(patch))),
+                        ..Patch::default()
+                    },
+                    false,
+                    now,
+                );
+                self.instrument = Some(new);
+            } else {
+                self.status("All instrument IDs are in use");
+            }
+            return;
+        }
+        self.edit_instrument(ui, id, patch, now);
+    }
+
+    fn edit_instrument(&mut self, ui: &mut Ui, id: Id, mut patch: Instrument, now: Instant) {
         let mut editor = self.editor_metadata();
         let key = format!("{:02X}", id.0);
         instrument_header(ui, id, &key, &mut patch, &mut editor);
@@ -213,6 +243,13 @@ impl Music {
                     "Noise",
                     0..=7,
                 );
+            }
+            Instrument::Ym2413(patch) => opll_controls(ui, patch),
+            Instrument::Rhythm(patch) => {
+                ui.horizontal(|ui| {
+                    ui.label("Rhythm volume");
+                    number(ui, &mut patch.volume, 0..=15, "Rhythm volume");
+                });
             }
             Instrument::Dac(dac) => {
                 if ui.add(Button::secondary("Import WAV…").small()).clicked() {
@@ -346,6 +383,29 @@ fn instrument_header(ui: &mut Ui, id: Id, key: &str, patch: &mut Instrument, edi
             ui.horizontal_wrapped(|ui| fm_parameters(ui, fm));
         }
     });
+}
+
+fn opll_controls(ui: &mut Ui, patch: &mut top_music::Ym2413Instrument) {
+    ui.horizontal(|ui| {
+        ui.label("Preset");
+        number(ui, &mut patch.preset, 0..=15, "YM2413 preset");
+        ui.label("Volume");
+        number(ui, &mut patch.volume, 0..=15, "YM2413 volume");
+    });
+    if patch.preset == 0 {
+        let bytes = patch
+            .custom
+            .get_or_insert([1, 1, 16, 0, 0xf4, 0xf4, 0x24, 0x24]);
+        ui.label("Shared custom patch");
+        for (reg, byte) in bytes.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(format!("Register ${reg:02X}"));
+                number(ui, byte, 0..=255, "Custom patch byte");
+            });
+        }
+    } else {
+        patch.custom = None;
+    }
 }
 
 fn number<N: egui::emath::Numeric>(

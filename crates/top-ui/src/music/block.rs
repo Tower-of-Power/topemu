@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{ops::RangeInclusive, time::Instant};
 
-use top_music::{CHANNELS, Note, Row, format};
+use top_music::{Note, Row, format};
 
 use super::{Music, edit};
 
@@ -67,7 +67,12 @@ impl Music {
             {
                 self.status(format!(
                     "{} row {index:02X}. {error}",
-                    super::CHANNEL_NAMES[channel]
+                    self.song()
+                        .target
+                        .channel_names()
+                        .get(channel)
+                        .copied()
+                        .unwrap_or("Channel")
                 ));
                 return false;
             }
@@ -129,7 +134,8 @@ impl Music {
     }
 
     pub(super) fn paste_text(&mut self, text: &str, now: Instant) {
-        if text.is_empty() || text.len() > 256 * CHANNELS * 32 {
+        let channels = self.song().target.channel_names().len();
+        if text.is_empty() || text.len() > 256 * channels * 32 {
             return;
         }
         let block: Result<Vec<Vec<Row>>, _> = text
@@ -137,7 +143,7 @@ impl Music {
             .take(256)
             .map(|line| {
                 line.split('\t')
-                    .take(CHANNELS)
+                    .take(channels)
                     .map(|field| toml::Value::String(field.to_owned()).try_into())
                     .collect()
             })
@@ -171,7 +177,7 @@ impl Music {
             }
             for (offset, source) in line.iter().enumerate() {
                 let ch = dest_channels.start() + offset;
-                if ch >= CHANNELS {
+                if ch >= self.song().target.channel_names().len() {
                     break;
                 }
                 let row = if mix {

@@ -52,7 +52,7 @@ pub(super) fn pitch_ratio(pitch: i32) -> u64 {
     }
 }
 
-fn hz_q16(pitch: i32) -> u64 {
+pub(super) fn hz_q16(pitch: i32) -> u64 {
     (pitch_ratio(pitch) * 440 * 65_536) / (RATIO[9] << 4)
 }
 
@@ -168,7 +168,7 @@ impl Voice {
         self.last_pitch = None;
     }
 
-    fn instrument<'a>(&self, song: &'a Song) -> Option<&'a Instrument> {
+    pub(super) fn instrument<'a>(&self, song: &'a Song) -> Option<&'a Instrument> {
         self.patch.and_then(|id| song.instruments.get(&id))
     }
 
@@ -176,7 +176,7 @@ impl Voice {
         match self.instrument(song)? {
             Instrument::Fm(fm) => Some(&fm.macros),
             Instrument::Psg(psg) => Some(&psg.macros),
-            Instrument::Dac(_) => None,
+            Instrument::Dac(_) | Instrument::Ym2413(_) | Instrument::Rhythm(_) => None,
         }
     }
 
@@ -305,6 +305,8 @@ impl Voice {
         if self.patch != Some(id) || self.volume.is_none() {
             self.volume = Some(match &song.instruments[&id] {
                 Instrument::Psg(psg) => psg.volume,
+                Instrument::Ym2413(opll) => opll.volume,
+                Instrument::Rhythm(drum) => drum.volume,
                 _ => 127,
             });
         }
@@ -378,11 +380,7 @@ impl Voice {
         borrow: bool,
         writes: &mut Vec<Write>,
     ) {
-        self.pitch_now = (self.base_pitch
-            + self.pitch_offset
-            + i32::from(self.lane(song, MacroTarget::Arp).unwrap_or(0)) * SEMITONE
-            + i32::from(self.lane(song, MacroTarget::Pitch).unwrap_or(0)))
-        .clamp(0, MAX_PITCH);
+        self.update_pitch(song);
         match self.instrument(song) {
             Some(Instrument::Fm(fm)) if self.active => {
                 let pitch = fm_pitch(self.pitch_now, song.render_profile.mclk_hz());
@@ -415,6 +413,22 @@ impl Voice {
             _ if channel >= 6 => self.emit_psg(song, channel, borrow, writes),
             _ => {}
         }
+        self.finish_tick(song);
+    }
+
+    pub(super) fn update_pitch(&mut self, song: &Song) {
+        self.pitch_now = (self.base_pitch
+            + self.pitch_offset
+            + i32::from(self.lane(song, MacroTarget::Arp).unwrap_or(0)) * SEMITONE
+            + i32::from(self.lane(song, MacroTarget::Pitch).unwrap_or(0)))
+        .clamp(0, MAX_PITCH);
+    }
+
+    pub(super) fn key_consumed(&mut self) {
+        self.key_on = false;
+    }
+
+    pub(super) fn finish_tick(&mut self, song: &Song) {
         self.key_on = false;
         if self.active {
             if let Some(lanes) = self.macros(song) {

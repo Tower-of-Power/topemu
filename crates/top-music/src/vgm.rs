@@ -17,6 +17,8 @@ const PSG_FLAGS: u8 = 0x06;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
+    Ym2413 { reg: u8, value: u8 },
+    GgStereo(u8),
     Ym2612 { part: Opn2Part, reg: u8, value: u8 },
     Psg(u8),
 }
@@ -83,7 +85,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn unsupported(event: &TimedWrite, reason: &'static str) -> Error {
+fn unsupported<W>(event: &TimedWrite<W>, reason: &'static str) -> Error {
     Error::Unsupported {
         tick: event.tick,
         seq: event.seq,
@@ -219,24 +221,139 @@ pub fn project(
     })
 }
 
+/// Project an 8-bit board log onto VGM’s 44.1 kHz wait grid.
+///
+/// # Errors
+/// Returns diagnostics for nonrepresentable strobes or loop boundaries.
+pub fn project_sms(
+    log: &EventLog<top_sound_rig::sms::SmsWrite>,
+    profile: RenderProfile,
+    end_tick: u64,
+    loop_tick: Option<u64>,
+) -> Result<Projection, Error> {
+    use top_sound_rig::sms::{Board, SmsWrite};
+    let board = profile
+        .sms_board()
+        .ok_or(Error::Compile(compiler::Error::Target))?;
+    let hz = profile.tick_hz();
+    let total_samples = sample(end_tick, hz)?;
+    let loop_sample = if let Some(tick) = loop_tick {
+        let start = sample(tick, hz)?;
+        if tick >= end_tick || start == total_samples {
+            return Err(Error::Loop);
+        }
+        Some(start)
+    } else {
+        None
+    };
+    let mut operations = Vec::new();
+    let mut loop_index = 0;
+    let mut selected = None;
+    let mut last_ym = None;
+    let mut first_loop_ym = None;
+    let mut fm_enabled = false;
+    for event in log.as_slice() {
+        if event.tick >= end_tick {
+            return Err(unsupported(event, "strobe at or after the song end"));
+        }
+        let in_loop = loop_tick.is_some_and(|start| event.tick >= start);
+        let operation = match event.write {
+            SmsWrite::PsgWrite { value } => Some(Operation::Psg(value)),
+            SmsWrite::GgStereo { value } if board == Board::GameGear => {
+                Some(Operation::GgStereo(value))
+            }
+            SmsWrite::FmControl { value: 3 } if board.has_fm() => {
+                fm_enabled = true;
+                None
+            }
+            SmsWrite::Ym2413Address { .. } | SmsWrite::Ym2413Data { .. } if fm_enabled => {
+                let address = matches!(event.write, SmsWrite::Ym2413Address { .. });
+                if let Some((tick, gap)) = last_ym
+                    && event.tick - tick < gap
+                {
+                    return Err(unsupported(event, "YM2413 strobe violates its bus wait"));
+                }
+                last_ym = Some((event.tick, (if address { 12 } else { 84 }) * 45));
+                if in_loop {
+                    first_loop_ym.get_or_insert((event, if address { None } else { selected }));
+                }
+                match event.write {
+                    SmsWrite::Ym2413Address { reg } => {
+                        selected = Some(reg);
+                        None
+                    }
+                    SmsWrite::Ym2413Data { value } => {
+                        let reg = selected.filter(|reg| matches!(reg, 0..=7 | 0x0e | 0x10..=0x18 | 0x20..=0x28 | 0x30..=0x38))
+                            .ok_or_else(|| unsupported(event, "YM2413 data without a supported address"))?;
+                        Some(Operation::Ym2413 { reg, value })
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            _ => {
+                return Err(unsupported(
+                    event,
+                    "unsupported 8-bit audio port or FM routing",
+                ));
+            }
+        };
+        if let Some(operation) = operation {
+            operations.push(TimedOperation {
+                sample: sample(event.tick, hz)?,
+                operation,
+            });
+            if !in_loop {
+                loop_index = operations.len();
+            }
+        }
+    }
+    if let (Some(start), Some((first, input)), Some((last, gap))) =
+        (loop_tick, first_loop_ym, last_ym)
+        && (end_tick - last + (first.tick - start) < gap || input.is_some() && input != selected)
+    {
+        return Err(unsupported(
+            first,
+            "loop changes YM2413 selection or violates its bus wait",
+        ));
+    }
+    Ok(Projection {
+        operations,
+        total_samples,
+        loop_point: loop_sample.map(|sample| LoopPoint {
+            operation_index: loop_index,
+            sample,
+        }),
+    })
+}
+
 /// Compile a zero-based subsong and return VGM bytes or their gzip representation.
 ///
 /// # Errors
 /// Returns compiler, projection, metadata or compression diagnostics.
 pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Error> {
-    let compiled =
-        compiler::compile(song, subsong, compiler::Options::default()).map_err(Error::Compile)?;
     let profile = song.render_profile;
-    let loop_tick = compiled
-        .driver
-        .loop_tick()
-        .map(|field| field as u64 * profile.field_mclk() * 3);
-    let projection = project(
-        &compiled.events,
-        profile,
-        compiled.driver.end_time(),
-        loop_tick,
-    )?;
+    let opts = compiler::Options::default();
+    let projection = if song.target == crate::System::Md {
+        let compiled = compiler::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let loop_tick = compiled
+            .driver
+            .loop_tick()
+            .map(|field| field as u64 * profile.field_ticks());
+        project(
+            &compiled.events,
+            profile,
+            compiled.driver.end_time(),
+            loop_tick,
+        )?
+    } else {
+        let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
+        project_sms(
+            &compiled.events,
+            profile,
+            compiled.end_time(),
+            compiled.loop_time(),
+        )?
+    };
     let vgm = encode(&projection, song)?;
     match format {
         Format::Vgm => Ok(vgm),
@@ -271,6 +388,8 @@ fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
                 bytes.extend([if part == Opn2Part::A { 0x52 } else { 0x53 }, reg, value]);
             }
             Operation::Psg(value) => bytes.extend([0x50, value]),
+            Operation::GgStereo(value) => bytes.extend([0x4f, value]),
+            Operation::Ym2413 { reg, value } => bytes.extend([0x51, reg, value]),
         }
     }
     wait(&mut bytes, projection.total_samples - position);
@@ -280,13 +399,25 @@ fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
     offset(&mut bytes, 0x04)?;
     bytes[..4].copy_from_slice(b"Vgm ");
     put(&mut bytes, 0x08, VERSION);
-    let mclk = u32::try_from(song.render_profile.mclk_hz()).map_err(|_| Error::Length)?;
-    put(&mut bytes, 0x0c, (mclk + 7) / 15);
+    let profile = song.render_profile;
+    let clock = u32::try_from(profile.chip_hz()).map_err(|_| Error::Length)?;
+    put(&mut bytes, 0x0c, clock);
     put(&mut bytes, 0x18, projection.total_samples);
-    bytes[0x28..0x2a].copy_from_slice(&PSG_FEEDBACK.to_le_bytes());
-    bytes[0x2a] = PSG_SHIFT_WIDTH;
-    bytes[0x2b] = PSG_FLAGS;
-    put(&mut bytes, 0x2c, (mclk + 3) / 7);
+    let (feedback, width, flags) = match song.target {
+        crate::System::Gg => (PSG_FEEDBACK, PSG_SHIFT_WIDTH, 0x02),
+        crate::System::Sg1000 => (0x000c, 17, 0x05),
+        _ => (PSG_FEEDBACK, PSG_SHIFT_WIDTH, PSG_FLAGS),
+    };
+    bytes[0x28..0x2a].copy_from_slice(&feedback.to_le_bytes());
+    bytes[0x2a] = width;
+    bytes[0x2b] = flags;
+    if song.target == crate::System::Md {
+        let mclk = u32::try_from(profile.mclk_hz()).map_err(|_| Error::Length)?;
+        put(&mut bytes, 0x2c, (mclk + 3) / 7);
+    }
+    if song.target.has_opll() {
+        put(&mut bytes, 0x10, clock);
+    }
     put(&mut bytes, 0x34, 0x0c);
     Ok(bytes)
 }
@@ -338,13 +469,21 @@ fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
         song.engine
     )
     .expect("writing to a String succeeds");
+    let (system, japanese) = match song.target {
+        crate::System::Md => ("Sega Mega Drive / Genesis", "セガ メガドライブ"),
+        crate::System::Sms | crate::System::SmsFm | crate::System::SmsFmRhythm => {
+            ("Sega Master System", "")
+        }
+        crate::System::Gg => ("Sega Game Gear", ""),
+        crate::System::Sg1000 => ("Sega SG-1000", ""),
+    };
     let fields = [
         field("title")?,
         field("title_ja")?,
         field("game")?,
         field("game_ja")?,
-        "Sega Mega Drive / Genesis",
-        "セガ メガドライブ",
+        system,
+        japanese,
         field("author")?,
         field("author_ja")?,
         field("date")?,

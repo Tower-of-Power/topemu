@@ -24,7 +24,7 @@ pub(super) fn pattern(sub: &Subsong, order: usize, channel: usize) -> &[Row] {
 }
 
 pub(super) fn row_count(sub: &Subsong, order: usize) -> usize {
-    (0..top_music::CHANNELS)
+    (0..sub.patterns.len())
         .map(|channel| pattern(sub, order, channel).len())
         .max()
         .unwrap_or(1)

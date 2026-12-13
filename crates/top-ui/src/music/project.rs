@@ -7,13 +7,17 @@ use std::{
     time::{Duration, Instant},
 };
 use top_music::{
-    ENGINE, FmInstrument, Id, Instrument, Operator, PsgInstrument, RenderProfile, Row, SCHEMA,
-    Song, Subsong, System, format,
+    ENGINE, FmInstrument, Id, Instrument, Operator, PsgInstrument, RenderProfile, RhythmInstrument,
+    Row, SCHEMA, Song, Subsong, System, Ym2413Instrument, format,
 };
 
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(15);
 
 pub(super) fn blank(rows: usize) -> Song {
+    blank_for(rows, System::Md, RenderProfile::Ntsc)
+}
+
+pub(super) fn blank_for(rows: usize, target: System, render_profile: RenderProfile) -> Song {
     let operator = Operator {
         detune: 0,
         multiplier: 1,
@@ -27,11 +31,12 @@ pub(super) fn blank(rows: usize) -> Song {
         release: 8,
         ssg_eg: 0,
     };
-    Song {
+    let channels = target.channel_names().len();
+    let mut song = Song {
         version: SCHEMA,
         engine: ENGINE,
-        render_profile: RenderProfile::Ntsc,
-        target: System::Md,
+        render_profile,
+        target,
         instruments: [
             (
                 Id(0),
@@ -62,11 +67,31 @@ pub(super) fn blank(rows: usize) -> Song {
         subsongs: vec![Subsong {
             speed: 6,
             grooves: BTreeMap::new(),
-            orders: vec![[Id(0); top_music::CHANNELS]],
-            patterns: std::array::from_fn(|_| [(Id(0), vec![Row::default(); rows])].into()),
+            orders: vec![vec![Id(0); channels]],
+            patterns: (0..channels)
+                .map(|_| [(Id(0), vec![Row::default(); rows])].into())
+                .collect(),
         }],
         ext: std::iter::empty().collect(),
+    };
+    if target != System::Md {
+        song.instruments.remove(&Id(0));
+        if target.has_opll() {
+            song.instruments.insert(
+                Id(0),
+                Instrument::Ym2413(Ym2413Instrument {
+                    preset: 1,
+                    volume: 12,
+                    custom: None,
+                }),
+            );
+        }
+        if target == System::SmsFmRhythm {
+            song.instruments
+                .insert(Id(2), Instrument::Rhythm(RhythmInstrument { volume: 12 }));
+        }
     }
+    song
 }
 
 pub(super) struct Project {

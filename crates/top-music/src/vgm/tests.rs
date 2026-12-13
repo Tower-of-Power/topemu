@@ -351,8 +351,8 @@ fn psg_note_and_release_export_the_expected_operations() {
     instrument.macros.clear();
     let sub = &mut song.subsongs[0];
     sub.speed = 1;
-    sub.orders = vec![[Id(0); crate::CHANNELS]];
-    sub.patterns = std::array::from_fn(|_| [(Id(0), vec![Row::default(); 2])].into());
+    sub.orders = vec![vec![Id(0); crate::CHANNELS]];
+    sub.patterns = vec![[(Id(0), vec![Row::default(); 2])].into(); crate::CHANNELS];
     let rows = sub.patterns[6].get_mut(&Id(0)).unwrap();
     rows[0].note = Note::Pitch(57);
     rows[0].instrument = Some(Id(2));

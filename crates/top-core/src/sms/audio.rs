@@ -186,6 +186,7 @@ impl Audio {
         let mut feed = SmsAudioFrontEnd {
             psg: &mut self.psg,
             fm: self.fm.as_mut(),
+            fm_solo: None,
             mixer: &mut self.mixer,
             effects: self.enhanced.as_deref_mut(),
             hz: self.tick_rate,

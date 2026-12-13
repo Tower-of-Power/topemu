@@ -4,7 +4,7 @@
 use top_state::pod_struct;
 use top_ym2413::{CLOCKS_PER_STEP, STEPS, Ym2413};
 
-use super::Z;
+use super::{OutputSource, Z};
 
 const SLOT_TICKS: u64 = CLOCKS_PER_STEP as u64 * Z;
 // In rhythm mode up to six melody and ten percussion slots can drive
@@ -48,18 +48,21 @@ impl Fm {
         }
     }
 
-    pub(super) fn advance_through(&mut self, to: u64) {
+    pub(super) fn advance_through(&mut self, to: u64, solo: Option<OutputSource>) {
         while to.saturating_sub(self.last_edge) >= SLOT_TICKS {
             self.last_edge += SLOT_TICKS;
+            let include = solo.is_none_or(|source| self.chip.output_source() == Some(source));
             let [mo, ro] = self.chip.clock();
             // The inactive pin carries the shared sign pedestal. The
             // active pin's excursion from it is the signed signal. One
             // code contributes one milli-level to the digital board mix (U-0449, provisional).
-            self.partial += if mo.abs() >= ro.abs() {
-                mo - ro
-            } else {
-                ro - mo
-            };
+            if include {
+                self.partial += if mo.abs() >= ro.abs() {
+                    mo - ro
+                } else {
+                    ro - mo
+                };
+            }
             if self.chip.step() == 0 {
                 self.level = core::mem::take(&mut self.partial);
             }

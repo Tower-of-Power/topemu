@@ -35,9 +35,10 @@ pub fn export(
     pack(&compiled.driver, &mut data, options.host_reserve)?;
     data.resize(data.len().next_multiple_of(2), 0);
     let blob = data.split_off(BLOB_START);
-    let (region, region_letter) = match song.render_profile {
-        RenderProfile::Ntsc => ("NTSC", b'U'),
-        RenderProfile::Pal => ("PAL", b'E'),
+    let (region, region_letter) = if song.render_profile.is_pal() {
+        ("PAL", b'E')
+    } else {
+        ("NTSC", b'U')
     };
     let include = format!(
         "| SPDX-License-Identifier: 0BSD\n\

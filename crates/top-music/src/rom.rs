@@ -67,6 +67,9 @@ pub fn export(
     subsong: usize,
     region: Option<RenderProfile>,
 ) -> Result<Vec<u8>, Error> {
+    if song.target != crate::System::Md {
+        return Err(Error::Compile(compiler::Error::Target));
+    }
     let song = song_in_region(song, region);
     let compiled =
         compiler::compile(&song, subsong, compiler::Options::default()).map_err(Error::Compile)?;
@@ -102,9 +105,10 @@ fn shell(song: &Song, dac: bool) -> Vec<u8> {
     let title = title(song);
     rom[0x120..0x150].copy_from_slice(&title);
     rom[0x150..0x180].copy_from_slice(&title);
-    rom[0x1f0..0x1f2].copy_from_slice(match song.render_profile {
-        RenderProfile::Ntsc => b"JU",
-        RenderProfile::Pal => b"E ",
+    rom[0x1f0..0x1f2].copy_from_slice(if song.render_profile.is_pal() {
+        b"E "
+    } else {
+        b"JU"
     });
 
     rom
