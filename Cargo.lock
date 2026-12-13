@@ -3014,6 +3014,8 @@ dependencies = [
 name = "top-audio"
 version = "0.1.0"
 dependencies = [
+ "top-opn2",
+ "top-psg",
  "top-state",
  "top-time",
 ]
@@ -3089,6 +3091,7 @@ dependencies = [
  "top-opnb",
  "top-psg",
  "top-sh7604",
+ "top-sound-rig",
  "top-state",
  "top-svp",
  "top-time",
@@ -3357,6 +3360,15 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "librashader",
+]
+
+[[package]]
+name = "top-sound-rig"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-opn2",
+ "top-psg",
 ]
 
 [[package]]

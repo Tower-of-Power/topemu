@@ -2,6 +2,9 @@
 use crate::profile::{Hooks, Stage};
 use alloc::vec::Vec;
 
+pub(crate) use top_audio::md::ticks_per_second;
+pub(super) use top_audio::md::{FM_CONFIG, PSG_CONFIG};
+use top_audio::md::{MdAudioFrontEnd, MdAudioHooks, MdAudioStage, POWER_ON_PROJECTION};
 use top_audio::{FmReconstruction, MdAudioMix, MdMixer, MdProjection, PsgFilter, StemHistory};
 use top_bus::observe::{self as obs, Detail, ObservationFact};
 use top_bus::{
@@ -60,10 +63,6 @@ pub(super) const IO_PATH: [u8; 4] = *b"IO  ";
 pub(super) const FM_PATH: [u8; 4] = *b"FM  ";
 pub(super) const PSG_PATH: [u8; 4] = *b"PSG ";
 
-pub(crate) const fn ticks_per_second(pal: bool) -> u64 {
-    3 * if pal { 53_203_424 } else { 53_693_175 }
-}
-
 pub(super) const fn vdp_config(board: Board) -> top_vdp::Config {
     top_vdp::Config {
         region: if board.pal {
@@ -116,11 +115,6 @@ pub(super) fn io_config(board: Board, disk_present: bool) -> top_io::Config {
         effect_ticks: 0,
     }
 }
-
-pub(super) const FM_CONFIG: top_opn2::Config = top_opn2::Config::YM2612;
-pub(super) const PSG_CONFIG: top_psg::PsgConfig = top_psg::PsgConfig {
-    variant: top_psg::Variant::SegaVdp,
-};
 
 #[derive(Clone, Copy)]
 pub(super) struct Dma {
@@ -379,7 +373,7 @@ impl TimingState {
             audio: MdMixer::power_on(),
             psg_filter: PsgFilter::SILENT,
             fm_reconstruction: FmReconstruction::POWER,
-            projection: MdProjection::Reference,
+            projection: POWER_ON_PROJECTION,
             stems: StemHistory::EMPTY,
             debug_selector: 0,
             hacks: 0,
@@ -473,6 +467,29 @@ pub(super) struct Chips {
     pub(super) pending_cd_audio: Vec<PendingCdAudio>,
     /// Staged by the PAC dot sink, consumed at the next joint cut.
     pub(super) ld_zero: Option<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct AudioProfile<H>(H);
+
+impl<H: Hooks> MdAudioHooks for AudioProfile<H> {
+    type Guard = H::Guard;
+
+    fn scope(self, stage: MdAudioStage) -> Self::Guard {
+        self.0.scope(audio_stage(stage))
+    }
+
+    fn work(self, stage: MdAudioStage, count: u64) {
+        self.0.work(audio_stage(stage), count);
+    }
+}
+
+const fn audio_stage(stage: MdAudioStage) -> Stage {
+    match stage {
+        MdAudioStage::Mix => Stage::Mix,
+        MdAudioStage::Fm => Stage::Fm,
+        MdAudioStage::Psg => Stage::Psg,
+    }
 }
 
 impl Chips {
@@ -636,7 +653,6 @@ impl Chips {
         self.mix_before::<H, PRO>(hooks, at);
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the sample loop in audio grid order.
     fn mix_before<H: Hooks, const PRO: bool>(&mut self, hooks: H, at: u64) {
         #[cfg(feature = "serial-measurement")]
         if let Some(work) = &mut self.work {
@@ -654,43 +670,47 @@ impl Chips {
                 });
             }
         }
-        let _mix = hooks.scope(Stage::Mix);
-        let mut next = self.pcm_next;
-        while next < at {
-            hooks.work(Stage::Mix, 1);
-            self.advance_sound(hooks, next);
-            let TimingState {
-                audio: mixer,
-                psg_filter: filter,
-                stems,
-                fm_reconstruction: reconstruction,
-                projection,
-                ..
-            } = &mut self.timing;
-            let frame_sum = reconstruction.finish(self.mix.fm_enabled);
-            let fm_sum = if *projection == MdProjection::RawSlots {
-                stems.finish_fm(self.mix.fm_enabled, mixer.fm_sum())
-            } else {
-                frame_sum
-            };
-            let psg_level = if self.output.is_some() || self.cd_mix_mode == CdMixMode::Combined {
-                stems.psg_level(next, self.mix.psg_enabled, filter)
-            } else {
-                0
-            };
+        let Self {
+            fm,
+            psg,
+            mix,
+            hz,
+            pcm_next,
+            timing,
+            output,
+            pro,
+            expansion,
+            pcm,
+            cdda,
+            cart,
+            cd_mix_mode,
+            pending_cd_audio,
+            ..
+        } = self;
+        let mut audio = MdAudioFrontEnd {
+            fm,
+            psg,
+            mixer: &mut timing.audio,
+            filter: &mut timing.psg_filter,
+            stems: &mut timing.stems,
+            reconstruction: &mut timing.fm_reconstruction,
+            projection: timing.projection,
+            mix: *mix,
+            next_tick: pcm_next,
+            hz: *hz,
+        };
+        let project_psg = output.is_some() || *cd_mix_mode == CdMixMode::Combined;
+        audio.advance_before(at, project_psg, AudioProfile(hooks), |next, index, base| {
             let pro = if PRO {
-                self.pro
-                    .as_deref()
+                pro.as_deref()
                     .expect("mounted PRO")
                     .pcm(next)
                     .map(i32::from)
             } else {
                 [0; 2]
             };
-            if matches!(self.cd_mix_mode, CdMixMode::Deferred | CdMixMode::Combined) {
-                let (index, base) =
-                    MdMixer::sample_projected_base(mixer, psg_level, self.mix, fm_sum, *projection);
-                self.pending_cd_audio.push(PendingCdAudio {
+            if matches!(cd_mix_mode, CdMixMode::Deferred | CdMixMode::Combined) {
+                pending_cd_audio.push(PendingCdAudio {
                     tick: next,
                     index,
                     base: if PRO {
@@ -702,84 +722,34 @@ impl Chips {
                     cdda: None,
                 });
             } else {
-                let expansion = match &mut self.expansion {
+                let expansion = match expansion {
                     Expansion::Cdda => {
-                        let pcm = self
-                            .pcm
+                        let pcm = pcm
                             .as_mut()
                             .map_or([0; 2], |(pcm, epoch)| pcm.sample(next, *epoch));
-                        let cdda = self
-                            .cdda
+                        let cdda = cdda
                             .as_mut()
                             .map_or([0; 2], |(input, epoch)| input.sample(next, *epoch));
                         core::array::from_fn(|i| cdda[i] + pcm[i])
                     }
-                    Expansion::Pwm(pwm) => pwm.sample(next, self.hz == ticks_per_second(true)),
-                    Expansion::MegaSd(toc) => Self::megasd_sample(&mut self.cart, toc, next),
+                    Expansion::Pwm(pwm) => pwm.sample(next, *hz == ticks_per_second(true)),
+                    Expansion::MegaSd(toc) => Self::megasd_sample(cart, toc, next),
                 };
-                let (index, sample) = MdMixer::sample_projected_mix(
-                    mixer,
-                    // History advances with the chips even when PCM is discarded.
-                    psg_level,
+                let sample = MdMixer::mix_expansion(
+                    base,
                     if PRO {
                         core::array::from_fn(|i| expansion[i] + pro[i])
                     } else {
                         expansion
                     },
-                    self.mix,
-                    fm_sum,
-                    *projection,
                 );
-                if let Some(out) = &mut self.output {
+                if let Some(out) = output {
                     if out.audio.is_empty() {
                         out.first = index;
                     }
                     out.audio.push(sample);
                 }
             }
-            next = mixer.next_tick(self.hz);
-        }
-        self.pcm_next = next;
-        self.advance_sound(hooks, at);
-    }
-
-    fn advance_sound(&mut self, hooks: impl Hooks, to: u64) {
-        let TimingState {
-            audio: mixer,
-            psg_filter: filter,
-            stems,
-            fm_reconstruction: reconstruction,
-            projection,
-            ..
-        } = &mut self.timing;
-        let fm = &mut self.fm;
-        let psg = &mut self.psg;
-        mixer.advance_to(to, |ticks, mixer| {
-            let fm_scope = hooks.scope(Stage::Fm);
-            fm.advance_channels(ticks, |source, pins| {
-                hooks.work(Stage::Fm, 1);
-                reconstruction.slot(source, pins);
-                if *projection == MdProjection::RawSlots {
-                    stems.fm_slot(source, pins);
-                    mixer.fm_slot(pins);
-                } else {
-                    mixer.fm_slot([0; 2]);
-                }
-            });
-            drop(fm_scope);
-            let mut sample_tick = mixer.at();
-            let tail = filter.advance(mixer.at(), to, |step| {
-                let _psg = hooks.scope(Stage::Psg);
-                hooks.work(Stage::Psg, step);
-                psg.advance_master_ticks(step);
-                let levels = psg.channel_levels_milli();
-                sample_tick += step;
-                stems.psg_sample(sample_tick, levels);
-                levels.into_iter().sum()
-            });
-            let _psg = hooks.scope(Stage::Psg);
-            hooks.work(Stage::Psg, tail);
-            psg.advance_master_ticks(tail);
         });
     }
 
@@ -2403,6 +2373,10 @@ impl Devices<3> for Chips {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "audio_parity_tests.rs"]
+mod audio_parity_tests;
 
 #[test]
 fn hl_pending_uses_the_line_sinks_time_and_only_real_transitions() {

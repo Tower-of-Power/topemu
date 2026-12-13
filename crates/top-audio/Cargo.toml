@@ -11,5 +11,7 @@ description = "Deterministic board audio mix and canonical sample grid."
 workspace = true
 
 [dependencies]
+top-opn2 = { path = "../top-opn2" }
+top-psg = { path = "../top-psg" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
