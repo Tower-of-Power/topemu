@@ -17,8 +17,9 @@ use std::{
     time::Duration,
 };
 
+use top_sound_rig::SoundRig;
 pub use top_sound_rig::{EventLog, SAMPLE_RATE};
-use top_sound_rig::{SoundRig, sample_tick};
+pub use top_sound_rig::{sample_tick, ticks_per_second};
 
 use super::{
     AudioFamily, AudioOutput, MasterVolume,
@@ -37,20 +38,60 @@ const REFILL_WAIT: Duration = Duration::from_millis(2);
 pub struct EditorGeneration {
     log: Arc<EventLog>,
     pal: bool,
-    end: u64,
+    end_tick: u64,
+    loop_tick: Option<u64>,
+    restart: u64,
 }
 
 impl EditorGeneration {
     /// # Errors
     /// The end must fit within the selected clock's tick domain.
     pub fn new(log: Arc<EventLog>, pal: bool, end: u64) -> io::Result<Self> {
-        if sample_tick(end, pal) == u64::MAX {
+        let tick = sample_tick(end, pal);
+        if tick == u64::MAX {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "editor end exceeds the tick domain",
             ));
         }
-        Ok(Self { log, pal, end })
+        Self::from_ticks(log, pal, tick, None)
+    }
+
+    /// Use the same half-open source windows as the offline renderer.
+    /// # Errors
+    /// The loop must start before the end.
+    pub fn from_ticks(
+        log: Arc<EventLog>,
+        pal: bool,
+        end_tick: u64,
+        loop_tick: Option<u64>,
+    ) -> io::Result<Self> {
+        if loop_tick.is_some_and(|start| start >= end_tick) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty editor loop",
+            ));
+        }
+        Ok(Self {
+            log,
+            pal,
+            end_tick,
+            loop_tick,
+            restart: 0,
+        })
+    }
+
+    /// Restart a pattern cut with the same power-on replay context.
+    /// # Errors
+    /// Returns an error if the cursor is outside this generation.
+    pub fn with_restart(mut self, cursor: u64) -> io::Result<Self> {
+        self.check_cursor(cursor)?;
+        self.restart = cursor;
+        Ok(self)
+    }
+
+    fn end(&self) -> u64 {
+        first_sample(self.end_tick, self.pal)
     }
 
     fn rig(&self) -> SoundRig<Arc<EventLog>> {
@@ -58,7 +99,7 @@ impl EditorGeneration {
     }
 
     fn check_cursor(&self, cursor: u64) -> io::Result<()> {
-        if cursor > self.end {
+        if cursor > self.end() {
             Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "editor cursor exceeds the generation end",
@@ -89,6 +130,7 @@ impl EditorAudio {
         volume: MasterVolume,
         block_frames: usize,
     ) -> io::Result<(Self, AudioOutput)> {
+        debug_assert!((1..=CAPACITY).contains(&block_frames));
         let ring = Arc::new(Ring::new(CAPACITY));
         let output = AudioOutput::new(
             ring.clone(),
@@ -134,13 +176,25 @@ impl EditorAudio {
         self.request(Command::Stop)
     }
 
-    /// Set whether reaching the exclusive end resets to sample zero. This
+    /// Set whether reaching the exclusive end repeats the loop window. This
     /// affects future rendering. Frames already queued play out in order.
     /// A zero-length generation always stays silent.
     /// # Errors
     /// Returns an error if the worker exited.
     pub fn set_loop(&mut self, enabled: bool) -> io::Result<()> {
         self.request(Command::Loop(enabled))
+    }
+
+    /// Canonical frames delivered since the last start or seek.
+    #[must_use]
+    pub fn frames_delivered(&self) -> u64 {
+        self.ring.frames_delivered()
+    }
+
+    /// Whether this cut has finished rendering and drained its queue.
+    #[must_use]
+    pub fn drained(&self) -> bool {
+        Ring::mode(self.ring.gate()) == DRAINING && self.ring.observed_fill() == 0
     }
 
     /// Change device gain and mute independently of the canonical frames.
@@ -183,52 +237,80 @@ enum Command {
     Loop(bool),
 }
 
+/// First canonical sample at or after a reference tick.
+#[must_use]
+pub fn first_sample(tick: u64, pal: bool) -> u64 {
+    u64::try_from(
+        (u128::from(tick) * u128::from(SAMPLE_RATE)).div_ceil(u128::from(ticks_per_second(pal))),
+    )
+    .unwrap_or(u64::MAX)
+}
+
 struct Playback {
     generation: EditorGeneration,
     rig: SoundRig<Arc<EventLog>>,
-    next: u64,
+    source_tick: u64,
+    output_tick: u64,
     seek_to: u64,
 }
 
 impl Playback {
     fn reset(&mut self, cursor: u64) {
         self.rig = self.generation.rig();
-        self.next = 0;
-        self.seek_to = cursor;
+        self.source_tick = 0;
+        self.output_tick = 0;
+        self.seek_to = self
+            .generation
+            .end_tick
+            .min(sample_tick(cursor, self.generation.pal));
     }
 
-    fn render(&mut self, count: u64, emit: impl FnMut(u64, [i16; 2])) {
-        self.next += count;
-        self.rig
-            .render_until(sample_tick(self.next, self.generation.pal), emit);
+    fn render(&mut self, end: u64, emit: impl FnMut(u64, [i16; 2])) {
+        self.rig.replay_window(self.source_tick..end, emit);
+        self.output_tick += end - self.source_tick;
+        self.source_tick = end;
+    }
+
+    fn block_end(&self, block_frames: usize) -> u64 {
+        let pal = self.generation.pal;
+        let next = first_sample(self.output_tick, pal);
+        self.source_tick
+            .saturating_add(sample_tick(next + block_frames as u64, pal) - self.output_tick)
+            .min(self.generation.end_tick)
+    }
+
+    fn active(&self, looping: bool) -> bool {
+        self.source_tick < self.generation.end_tick
+            || (looping && self.generation.end() > self.generation.restart)
     }
 
     fn render_step(&mut self, ring: &Ring, looping: bool, block_frames: usize) {
-        let end = self.generation.end;
-        if self.next < self.seek_to {
-            self.render(
-                (self.seek_to - self.next).min(block_frames as u64),
-                |_, _| {},
-            );
+        if self.source_tick == self.generation.end_tick {
+            if let Some(start) = self.generation.loop_tick {
+                self.source_tick = start;
+                self.seek_to = start;
+            } else {
+                self.reset(self.generation.restart);
+            }
+        }
+        let end = self.block_end(block_frames);
+        if self.source_tick < self.seek_to {
+            self.render(end.min(self.seek_to), |_, _| {});
             return;
         }
-        if self.next == end {
-            self.reset(0);
-        }
-        let count = (end - self.next).min(block_frames as u64);
-        if !looping && self.next + count == end {
-            ring.set_mode(DRAINING);
-        }
         let mut writer = ring.writer();
-        self.render(count, |_, pcm| {
+        self.render(end, |_, pcm| {
             assert!(
                 writer.push(pcm),
                 "editor block exceeded reserved ring space"
             );
         });
         drop(writer);
-        let mode = Ring::mode(ring.gate());
-        if (mode == PRIMING && ring.fill() >= PRIME_FRAMES) || (looping && mode == DRAINING) {
+        if !looping && end == self.generation.end_tick {
+            ring.set_mode(DRAINING);
+        } else if matches!(Ring::mode(ring.gate()), PRIMING | DRAINING)
+            && ring.fill() >= PRIME_FRAMES
+        {
             ring.unmute();
         }
     }
@@ -238,11 +320,9 @@ fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
     let mut playback: Option<Playback> = None;
     let mut looping = false;
     loop {
-        let active = playback
-            .as_mut()
-            .filter(|p| p.next < p.generation.end || (looping && p.generation.end > 0));
+        let active = playback.as_mut().filter(|p| p.active(looping));
         let request = if let Some(p) = active {
-            if p.next < p.seek_to || CAPACITY - ring.fill() >= block_frames {
+            if CAPACITY - ring.fill() >= block_frames {
                 match receiver.try_recv() {
                     Ok(request) => request,
                     Err(TryRecvError::Disconnected) => break,
@@ -265,10 +345,17 @@ fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
         let result = match request.command {
             Command::Play(generation, seek_to) => {
                 ring.flush(PRIMING);
+                let seek_to = generation
+                    .end_tick
+                    .min(sample_tick(seek_to, generation.pal));
+                if seek_to == generation.end_tick && !looping {
+                    ring.set_mode(DRAINING);
+                }
                 playback = Some(Playback {
                     rig: generation.rig(),
                     generation,
-                    next: 0,
+                    source_tick: 0,
+                    output_tick: 0,
                     seek_to,
                 });
                 Ok(())
@@ -284,6 +371,9 @@ fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
                     p.generation.check_cursor(cursor)?;
                     ring.flush(PRIMING);
                     p.reset(cursor);
+                    if p.seek_to == p.generation.end_tick && !looping {
+                        ring.set_mode(DRAINING);
+                    }
                     Ok(())
                 },
             ),
@@ -293,11 +383,14 @@ fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
                 Ok(())
             }
             Command::Loop(enabled) => {
+                if enabled && ring.observed_fill() == 0 && Ring::mode(ring.gate()) == DRAINING {
+                    ring.set_mode(PRIMING);
+                }
                 looping = enabled;
                 if !enabled
                     && playback
                         .as_ref()
-                        .is_some_and(|p| p.next == p.generation.end)
+                        .is_some_and(|p| p.source_tick == p.generation.end_tick)
                 {
                     ring.set_mode(DRAINING);
                 }

@@ -248,6 +248,23 @@ pub fn choose_firmware(
     choose_file(window, &[], finished)
 }
 
+/// Choose a tracker project with the native file picker.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_song(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "TopEmu song",
+            pattern: "topsong",
+        }],
+        finished,
+    )
+}
+
 fn choose_file(
     window: &Window,
     filters: &[sdl3::dialog::DialogFileFilter],

@@ -32,6 +32,8 @@ pub enum UiEvent {
         repeat: bool,
         modifiers: Modifiers,
     },
+    /// Physical keypad divide or multiply, for the tracker octave.
+    MusicOctave(i8),
     /// A controller button already translated to a UI key by the platform.
     PadKey {
         key: Key,
@@ -102,6 +104,7 @@ impl UiEvent {
                 repeat: false,
                 modifiers,
             },
+            Self::MusicOctave(_) => unreachable!("host-only keypad events are filtered"),
             Self::ModifiersChanged(m) => Event::ModifiersChanged(m),
             Self::PointerMoved(pos) => Event::PointerMoved(point(pos)),
             Self::MouseMoved([x, y]) => Event::MouseMoved(egui::vec2(x, y)),
@@ -321,13 +324,14 @@ impl UiBridge {
             .ctx
             .data(|data| data.get_temp::<bool>(source))
             .unwrap_or_default();
-        raw.events.extend(events.into_iter().map(|event| {
+        raw.events.extend(events.into_iter().filter_map(|event| {
             match &event {
+                UiEvent::MusicOctave(_) => return None,
                 UiEvent::PadKey { pressed: true, .. } => pad = true,
                 UiEvent::Key { pressed: true, .. } | UiEvent::PointerMoved(_) => pad = false,
                 _ => {}
             }
-            event.into_egui(ppp)
+            Some(event.into_egui(ppp))
         }));
         self.ctx.data_mut(|data| data.insert_temp(source, pad));
         let output = self.ctx.run_ui(raw, draw);

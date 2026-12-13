@@ -91,7 +91,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// The UI holds the keyboard and the pad, so neither reaches the game.
     pub(super) fn ui_owns_input(&self) -> bool {
-        self.settings_window.is_open()
+        self.music.active
+            || self.shell.background_game
+            || self.settings_window.is_open()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
             || self.dialog.is_some()

@@ -155,6 +155,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return Ok(());
             }
         };
+        self.close_music_scene();
+        self.shell.background_game = false;
         if let Err(error) = self.leave_editor_audio() {
             self.report(format!("Could not restore game audio: {error}"));
         }

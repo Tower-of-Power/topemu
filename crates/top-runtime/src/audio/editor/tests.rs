@@ -27,7 +27,7 @@ fn tone(freq: u8, pal: bool, end: u64) -> EditorGeneration {
 fn direct(generation: &EditorGeneration) -> Vec<[i16; 2]> {
     let mut frames = Vec::new();
     SoundRig::new(generation.log.as_ref(), generation.pal).render_until(
-        sample_tick(generation.end, generation.pal),
+        generation.end_tick,
         |_, frame| {
             frames.push(frame);
         },
@@ -152,4 +152,72 @@ fn shutdown_joins_without_a_consumer_and_flushes_the_full_ring() {
     let mut frames = [[1; 2]; 16];
     output.pull(&mut frames);
     assert_eq!(frames, [[0; 2]; 16]);
+}
+
+#[test]
+fn song_loop_pcm_matches_offline_across_fractional_wraps() {
+    use top_music::{Id, RenderProfile, compiler, format, render};
+
+    let mut song = format::read_song(include_str!(
+        "../../../../top-music/tests/fixtures/groove.topsong"
+    ))
+    .unwrap();
+    song.subsongs[0].patterns[9].get_mut(&Id(1)).unwrap()[3].effects[0]
+        .as_mut()
+        .unwrap()
+        .value = 1;
+    for profile in [RenderProfile::Ntsc, RenderProfile::Pal] {
+        song.render_profile = profile;
+        let compiled = compiler::compile(&song, 0, compiler::Options::default()).unwrap();
+        let start = compiled.driver.loop_tick().unwrap() as u64 * profile.field_mclk() * 3;
+        assert!(start > 0);
+        let events = Arc::new(compiled.events);
+        let expected = render::Renderer::new(
+            &song,
+            0,
+            render::Options {
+                loops: NonZeroU32::new(4).unwrap(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .render(None)
+        .unwrap();
+        for block_size in [17, 256, 511] {
+            let (mut worker, _output) =
+                EditorAudio::spawn_with_block_size(MasterVolume::default(), block_size).unwrap();
+            let generation = EditorGeneration::from_ticks(
+                events.clone(),
+                profile == RenderProfile::Pal,
+                compiled.driver.end_time(),
+                Some(start),
+            )
+            .unwrap();
+            worker.set_loop(true).unwrap();
+            worker.play(generation, 0).unwrap();
+            assert!(
+                collect(&worker.ring, expected.len(), 631) == expected,
+                "{profile:?} block {block_size}"
+            );
+        }
+    }
+}
+
+#[test]
+fn device_gain_is_applied_after_canonical_pcm() {
+    let generation = tone(9, false, LONG_PLAYBACK);
+    let mut canonical = direct(&generation);
+    canonical.truncate(1024);
+    let volume = MasterVolume::new(40, false);
+    let expected: Vec<_> = canonical
+        .iter()
+        .map(|&frame| frame.map(|sample| volume.sample(sample, AudioFamily::MegaDrive)))
+        .collect();
+    let (mut worker, mut output) = EditorAudio::spawn(volume).unwrap();
+    worker.play(generation, 0).unwrap();
+    wait_for_fill(&worker.ring, CAPACITY);
+    let mut device = vec![[0; 2]; expected.len()];
+    output.pull(&mut device);
+    assert_ne!(canonical, expected);
+    assert_eq!(device, expected);
 }

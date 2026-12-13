@@ -27,6 +27,7 @@ mod library_scan_tests;
 mod library_view;
 mod loading;
 mod mdplus;
+mod music;
 mod performance;
 mod playback;
 mod presentation;
@@ -202,6 +203,7 @@ impl shutdown::Shutdown for Desktop {
         // Flush any debounced edits and wait for older snapshots before writing
         // the final one.
         let config = self.config.save();
+        self.close_music_scene();
         self.audio.shutdown();
         let close = Desktop::close(self);
         self.library_data.finish_hashes();
@@ -545,6 +547,7 @@ struct Desktop<I = SdlInput> {
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
     integer_scaling: bool,
     audio: audio::DesktopAudio,
+    music: music::DesktopMusic,
     audio_config: AudioConfig,
     rewind_controller: Option<Control>,
     input: I,
@@ -604,6 +607,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_viewers: top_ui::vdp::Viewers::default(),
             events: top_ui::events::Viewer::default(),
             settings_window: SettingsWindow::default(),
+            music: music::DesktopMusic::new(
+                folders
+                    .path(DataFolder::Root, &config.settings)
+                    .join("untitled.topsong.autosave"),
+            ),
             controls_layout: input::Layout::default(),
             input_profile: None,
             input_profile_port: 0,
@@ -742,6 +750,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_disc();
         changed |= self.poll_mdplus();
         changed |= self.poll_xband_file();
+        changed |= self.poll_music_file();
         changed |= self.poll_hacks();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
@@ -821,6 +830,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.report(error);
             }
         }
+        self.handle_music(window);
         let shell = if self.ui_owns_input() {
             self.shell.release_playback_keys();
             playback::Holds::default()
@@ -948,6 +958,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .step(command == ShellCommand::VolumeUp),
                 );
             }
+            ShellCommand::OpenMusic => self.open_music(),
+            ShellCommand::ReturnToGame => self.shell.background_game = false,
             ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,

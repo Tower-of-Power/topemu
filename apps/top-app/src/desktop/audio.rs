@@ -105,7 +105,6 @@ impl DesktopAudio {
 
 impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     /// Music mode enters here and uses the returned transport for live edits.
-    #[expect(dead_code, reason = "The Music mode entry point arrives in M14-6")]
     pub(super) fn enter_editor_audio(&mut self) -> io::Result<&mut SdlEditorAudio> {
         let game = self
             .game
@@ -113,6 +112,10 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             .and_then(|game| game.audio_owner.as_mut());
         self.audio
             .enter_editor(game, self.config.settings.master_volume)
+    }
+
+    pub(super) fn editor_audio(&mut self) -> Option<&mut SdlEditorAudio> {
+        self.audio.editor.as_mut()
     }
 
     pub(super) fn leave_editor_audio(&mut self) -> io::Result<()> {

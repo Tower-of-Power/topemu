@@ -46,7 +46,7 @@ impl RenderProfile {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Id(pub u8);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -212,7 +212,8 @@ pub struct SampleLoop {
     pub end: u32,
 }
 
-pub(crate) fn compatible(instrument: &Instrument, channel: usize) -> bool {
+#[must_use]
+pub fn compatible(instrument: &Instrument, channel: usize) -> bool {
     match instrument {
         Instrument::Fm(_) => channel < 6,
         Instrument::Psg(_) => channel >= 6,
