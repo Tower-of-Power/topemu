@@ -29,7 +29,7 @@ the row is `consensus`.
 | **G** | ref: Genesis Plus GX@`2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/{scd.c,cdd.c,cdc.c,cd_cart.c}`, `core/{genesis.c,loadrom.c,mem68k.c}` and `libretro/libretro.c`. Same commit as GA's G key. |
 | **B** | ref: BlastEm@`1935a96634f89ff43ee43bcdbeb1d7257c70afdb` (libretro mirror), `{segacd.c,cdd_mcu.c,lc8951.c,genesis.c}`. Same commit as CD's B key. |
 | **A** | ref: ares (archived ares reference fork)@`f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`, `ares/md/mcd/{mcd.cpp,cdd.cpp,cdc.cpp}`. The fork does not change these files' Mega CD behaviour for the rows cited. GA/CD cite upstream ares@`1875ec6e`. |
-| **TM** | [tmss-boot-rom.md](../md/tmss-boot-rom.md) §1.1 and [MD bus spec](../../../crates/top-core/src/md/board.rs) for the MD side of `/CART`. |
+| **TM** | crates/top-core/src/md/board.rs (`crates/top-core/src/md/board.rs`) §1.1 and [MD bus spec](../../../crates/top-core/src/md/board.rs) for the MD side of `/CART`. |
 | **O** | Observation on corpus images by this research task, hashes only (§2). Records stored bytes, not hardware behaviour. |
 
 MAME was not inspected for this file. Its Mega CD rows in GA remain the

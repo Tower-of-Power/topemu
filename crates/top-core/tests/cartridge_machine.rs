@@ -207,7 +207,7 @@ fn justifier_latches_target_dot_in_unobserved_play_and_exact() {
     assert_eq!(&play.work_ram()[..2], &[10, 0x4c]);
 }
 
-/// crates/top-io/src/lib.rs "Light guns" and vdp.md "HV counter latch": blue selection,
+/// `crates/top-io/src/lib.rs` "Light guns" and crates/top-vdp/src/lib.rs "HV counter latch": blue selection,
 /// acquisition and /HL must reach the ordinary VDP IRQ and HV paths. The
 /// optical instant remains the configurable single-source U-0014 model.
 #[test]
@@ -280,8 +280,8 @@ fn justifier_irq_reads_aim_with_latch_enabled_and_live_hv_without_it() {
     }
 }
 
-/// crates/top-io/src/lib.rs "Pointer and beam contract" with two receptive guns on one H40
-/// line. vdp.md "Pixel coordinates": display X = internal H - $01A in H40
+/// `crates/top-io/src/lib.rs` "Pointer and beam contract" with two receptive guns on one H40
+/// line. crates/top-vdp/src/lib.rs "Pixel coordinates": display X = internal H - $01A in H40
 /// as in H32, and the external H byte is internal H >> 1. An odd and an
 /// even X expose a hit one dot late or early.
 #[test]

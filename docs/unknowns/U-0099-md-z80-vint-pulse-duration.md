@@ -7,7 +7,7 @@
 
 ## Question
 
-How long is the Z80 interrupt line held low (or high, whichever the board uses for assert) around vertical blank? The candidates on record are about 171.5 T-states, about 175.5–176.7 T-states, and Exodus's structural span from the F-flag point to the next V-counter increment. Whether a VDP register can suppress the line at all is [U-0096](U-0096-md-z80-int-masked-by-vdp.md).
+How long is the Z80 interrupt line held low (or high, whichever the board uses for assert) around vertical blank? The candidates on record are about 171.5 T-states, about 175.5–176.7 T-states, and Exodus's structural span from the F-flag point to the next V-counter increment. Whether a VDP register can suppress the line at all is [U-0096](U-0096-md-z80-int-masked-by-crates/top-vdp/src/lib.rs).
 
 ## Why it matters
 
@@ -33,7 +33,7 @@ blank line, and negates it at the next V-counter increment (H = `$10A` in
 H32, `$14A` in H40). That is Exodus's structural span. It lasts 265 H32
 dots or 329 H40 dots, which is 2,650 or 2,632 master clocks: the same
 176.7 T and 175.5 T as the Genesis Plus GX shape below. No VDP register
-masks the line ([U-0096](U-0096-md-z80-int-masked-by-vdp.md)). No hack is
+masks the line ([U-0096](U-0096-md-z80-int-masked-by-crates/top-vdp/src/lib.rs)). No hack is
 registered: the choice is the spec interim, and E-3 can still move it to
 171.5 T (`crates/top-vdp/src/lib.rs`, `z80_vint_edge` and `z80_vint_end`;
 `crates/top-core/src/md/chips.rs`, `Dots::ticked`).

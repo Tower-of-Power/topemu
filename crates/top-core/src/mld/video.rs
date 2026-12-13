@@ -120,7 +120,7 @@
 //!    measured universal calibration. Tests: mark the H40 active origin at
 //!    normal `x=15` and H32 at `x=0`.
 //! 5. **Backdrop key.** Resolve MD layers and intensity first
-//!    (`docs/specs/md/vdp.md`). Use the resulting pixel's origin even if a
+//!    (`crates/top-vdp/src/lib.rs`). Use the resulting pixel's origin even if a
 //!    solid tile has the same RGB or palette index as the backdrop; a
 //!    sprite shadow/highlight operator that reveals the underlying pixel
 //!    retains that pixel's origin. Apply intensity to the VDP colour before

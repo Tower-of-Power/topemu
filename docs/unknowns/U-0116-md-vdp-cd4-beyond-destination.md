@@ -15,9 +15,9 @@ An earlier reading treated CD4 as a write selector. The revised spec rejected th
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, command word** — Genesis Plus GX decodes a data-port read with `code & 0x1F` (cases 0x00 VRAM, 0x04 VSRAM, 0x08 CRAM, 0x0C the 8-bit VRAM read) and decodes writes with `code & 0x0F`, so bit 4 is ignored for the destination. ares sets an internal "command ready" flag from CD4 OR CD0; that flag is not a destination select. Confidence: `consensus` of those decode rules that CD4 does not retarget a write. Further effects `unknown`.
+- **crates/top-vdp/src/lib.rs, command word** — Genesis Plus GX decodes a data-port read with `code & 0x1F` (cases 0x00 VRAM, 0x04 VSRAM, 0x08 CRAM, 0x0C the 8-bit VRAM read) and decodes writes with `code & 0x0F`, so bit 4 is ignored for the destination. ares sets an internal "command ready" flag from CD4 OR CD0; that flag is not a destination select. Confidence: `consensus` of those decode rules that CD4 does not retarget a write. Further effects `unknown`.
 - **docs/research/reviews/spec-vdp-review-muse.md, V-02c** — Exodus write decode uses the low 4 bits; read decode uses the low 5 bits, so a read with CD4 set falls into the invalid/lock-up range. BlastEm dispatches writes on `cd & 0xF`. "CD4's hardware effect should be treated as `unknown` pending the Nemesis FIFO ROM, not as a write selector." The spec adopted that split.
-- **docs/specs/md/vdp.md, revision note** — "CD4 makes a write" was removed as a divergence because the re-read showed it does not.
+- **crates/top-vdp/src/lib.rs, revision note** — "CD4 makes a write" was removed as a divergence because the re-read showed it does not.
 
 ## How it could be settled
 
@@ -27,4 +27,4 @@ Nemesis's VDP FIFO Testing ROM on hardware. The spec's command-code test row alr
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/vdp.md`, command word): a read with CD4 set locks the data port. A write ignores CD4 and uses the low four bits. No further effect is specified.
+Spec interim (`crates/top-vdp/src/lib.rs`, command word): a read with CD4 set locks the data port. A write ignores CD4 and uses the low four bits. No further effect is specified.

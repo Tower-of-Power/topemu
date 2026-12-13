@@ -24,7 +24,7 @@ scroll values. A VRAM-only test misses this behavior.
 - Upstream ares latches the next FIFO position's word when a CRAM/VSRAM entry
   retires, and uses that latch for the generated beats. Confidence is
   `single-source (ares)` for that comparison.
-- The [VDP fill contract](../specs/md/vdp.md#fill) cites both pinned revisions
+- The VDP fill contract (`crates/top-vdp/src/ports.rs`) cites both pinned revisions
   and their line ranges. The spec review
   identifies the Nemesis FIFO ROM as a hardware oracle.
 
@@ -34,7 +34,7 @@ Nemesis's VDP FIFO Testing ROM, on hardware, scored for the fill byte lane and f
 
 ## Current implementation choice
 
-Adopt [the BlastEm contract](../specs/md/vdp.md#fill) under the 2026-12-09
+Adopt the BlastEm contract (`crates/top-vdp/src/ports.rs`) under the 2026-12-09
 [CLEAN-ROOM rule](../process/CLEAN-ROOM.md). The initiating FIFO entry writes
 its own word. Every generated CRAM/VSRAM beat uses the full residual word at
 the next-push index. Tower implements the contract since reference 688 (prior discussion).

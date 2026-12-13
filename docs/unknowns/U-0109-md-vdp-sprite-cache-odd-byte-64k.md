@@ -15,7 +15,7 @@ The two rules read as if they contradict if they are collapsed into one sentence
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, new unknowns item 11** — "Kabuto left this as a TODO. It is not the 128 KiB rule that a word write ignores address bit 0." Confidence: `unknown`.
+- **crates/top-vdp/src/lib.rs, new unknowns item 11** — "Kabuto left this as a TODO. It is not the 128 KiB rule that a word write ignores address bit 0." Confidence: `unknown`.
 - **docs/research/reviews/spec-vdp-review-muse.md** — "`$05` (sprite table) correctly decodes A16 into the cache compare in 64 KiB mode, but the Sprite cache paragraph then says odd-address behaviour is open (Kabuto TODO) while the 128 KiB paragraph asserts bit 0 is ignored for CPU/DMA writes. Both can be true (address-pin vs cache-compare)." The review asked for the two to stay separate. It did not measure the odd byte.
 
 ## How it could be settled
@@ -26,4 +26,4 @@ A self-measuring ROM in 64 KiB mode: byte-write each byte of a sprite-table entr
 
 The registered [HACK-0006](../hacks/HACK-0006-odd-sprite-cache-write.md) records the interim output and the measurement needed for removal.
 
-Spec interim (`docs/specs/md/vdp.md`, new unknowns item 11, and the review's separation): keep the 64 KiB odd-byte case open. Do not implement it by reusing the 128 KiB word-write rule.
+Spec interim (`crates/top-vdp/src/lib.rs`, new unknowns item 11, and the review's separation): keep the 64 KiB odd-byte case open. Do not implement it by reusing the 128 KiB word-write rule.

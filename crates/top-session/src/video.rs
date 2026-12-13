@@ -35,7 +35,7 @@ pub const PLACEHOLDER: DacProfile = DacProfile {
     tables: &[],
 };
 
-// docs/specs/md/vdp.md#video-dac-output-levels: published 8-bit Mode 5
+// crates/top-vdp/src/ports/render.rs (§Video DAC output levels): published 8-bit Mode 5
 // levels under stock board load (TmEE, hw-measured).
 const MODE_5_LEVELS: [u8; 15] = [
     0, 29, 52, 70, 87, 101, 116, 130, 144, 158, 172, 187, 206, 228, 255,

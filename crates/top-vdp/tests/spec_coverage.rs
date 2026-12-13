@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Coverage added by review R3g1. Every expectation below is read from
-//! `docs/specs/md/vdp.md`; the section is named on each test. Tests that pin
+//! `crates/top-vdp/src/lib.rs` and `crates/top-vdp/src/slots.rs`; the
+//! section is named on each test. Tests that pin
 //! a `single-source` or `consensus` default say so.
 use std::num::NonZeroU64;
 use top_state::{Form, MachineIdentity, Scratch, Stateful, Synced, decode, encode, size_bound};
@@ -9,7 +10,21 @@ use top_vdp::{
     Region, Width,
 };
 
-const SPEC: &str = include_str!("../../../docs/specs/md/vdp.md");
+const SLOTS: &str = include_str!("../src/slots.rs");
+fn spec_text() -> &'static str {
+    static SPEC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SPEC.get_or_init(|| {
+        SLOTS
+            .lines()
+            .map(|line| {
+                line.strip_prefix("//! ")
+                    .or_else(|| line.strip_prefix("//!"))
+                    .unwrap_or(line)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
 
 fn config(region: Region, pal_interlace: PalInterlace, level4_ack: Level4Ack) -> Config {
     Config {
@@ -190,7 +205,7 @@ fn line_kind_tracks_v_through_the_frame() {
 fn h40_external_slot_display_x_column() {
     // Slot schedule, external-slot table: slot E at display X; X = 0 is the
     // first active pixel, internal H 0x01A (Horizontal sections).
-    let table = SPEC
+    let table = spec_text()
         .split_once("| E | slot | display X (derived) | visibility |")
         .unwrap()
         .1;

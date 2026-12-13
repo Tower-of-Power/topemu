@@ -41,10 +41,10 @@
 //!
 //! References
 //!
-//! 1. `docs/specs/md/vdp.md:1001,1173`, bus DMA source and CRAM behavior.
+//! 1. `crates/top-vdp/src/ports.rs` (§DMA), bus DMA source and CRAM behavior.
 //! 2. `crates/top-core/src/md/board.rs:356–375`, `crates/top-z80/src/lib.rs:1359–1382`.
-//! 3. `crates/top-core/src/md/board.rs:182–196`, `docs/specs/md/tmss-boot-rom.md:317–345`.
-//! 4. `docs/specs/md/vdp.md:1158–1168`, Sega Technical Overview 1.00 p. 45
+//! 3. `docs/specs/md/bus.md:182–196`, `crates/top-core/src/md/board.rs` (§§1, 4).
+//! 4. `crates/top-vdp/src/ports.rs` (§Copy), Sega Technical Overview 1.00 p. 45
 //!    and the copy-command measurements.
 use alloc::vec::Vec;
 use top_bus::guest::{

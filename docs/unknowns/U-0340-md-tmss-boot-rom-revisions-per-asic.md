@@ -4,7 +4,7 @@
 - System: `md`
 - Component: TMSS boot ROM
 - Impact: **medium** — determines whether one open replacement profile covers all TMSS Mega Drive / Genesis hardware revisions or per-ASIC variants exist
-- Filed: 2026-12-06, from `docs/specs/md/tmss-boot-rom.md`
+- Filed: 2026-12-06, from `crates/top-core/src/md/board.rs`
 
 ## Question
 

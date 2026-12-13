@@ -54,7 +54,7 @@ is subtracted from each later result. For an even number of valid samples the
 lower median is used. The decoder also exposes raw timings and whether the
 calibration row succeeded. The uncertainties include start/end quantization,
 port access latency, and any probe-specific polling delay. The hardware
-timing basis is the [VDP H32 counter spec](../docs/specs/md/vdp.md#horizontal-counter)
+timing basis is the VDP H32 counter spec (`crates/top-vdp/src/lib.rs`)
 (`hw-measured`) and the [bus spec](../crates/top-core/src/md/board.rs) (TMSS startup and
 Z80 control, `official` at the canonical addresses).
 
@@ -157,7 +157,7 @@ across repeated active lines.
   two rules.
 
 The steady-state rule and the competing mid-line models are documented in
-the [VDP status spec](../docs/specs/md/vdp.md#status-register) (`consensus`
+the VDP status spec (`crates/top-vdp/src/lib.rs`) (`consensus`
 for steady state, `unknown` for the exact mid-line effects).
 
 ## Game-like performance workloads (ROM 4, test 1)
