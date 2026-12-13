@@ -10,10 +10,9 @@ Every hardware or existing-code statement cites a local TopEmu file with exact
 was opened for this document and no new hardware measurement is claimed.
 
 This extends [ADR-0013](adr/0013-debugger-stop-and-replay.md) (§§1–3, 6),
-the A0-obs conventions in
-`/home/pmanrique/code/tower-of-power-emulator/docs/design/debug-observation.md`
-(read-only reference), and the existing session palette-edit and RAM-import
-paths cited below.
+the archived A0-obs observation contract (implemented across
+`crates/top-host-api/src/observe.rs` and `crates/top-session/src/observe.rs`),
+and the existing session palette-edit and RAM-import paths cited below.
 
 ## 1. Scope, layer boundaries, non-goals, clean-room notice
 
@@ -107,7 +106,8 @@ The pipeline, in order. Any step may refuse; a refusal at any step applies
 3. **Validate the whole transaction before writing anything** (§3 spaces
    and masking; §4 register admissibility; prefetch readability). Validation
    computes the complete before/after image per change, including any
-   prefetch refill (§4.1), using only side-effect-free reads.
+   prefetch refill (§4.1.1) and any aliased prefetch-window re-derivation
+   (§4.1.2), using only side-effect-free reads.
 4. **Drop no-op components.** A component whose post-masking value equals
    the current stored value is not a change. **If every component is a
    no-op, the transaction succeeds as `Ok(())` and changes nothing: no
@@ -132,8 +132,10 @@ session count it, `crates/top-session/src/memory.rs:36-40`):
 
 - **`debug_epoch` increments by 1.** `debug_epoch` is a `System` field
   (`crates/top-core/src/exec.rs:2129-2134`), not machine state; it already
-  increments on decode, import, save import, MegaSD-relevant exchanges and
-  CRAM debug writes (`crates/top-core/src/md/machine.rs:2021,2113,2364,2386,2624,2724`).
+  increments on decode, import, save import, MegaNet exchanges
+  (`meganet_exchange`), CRAM debug writes, and slot load
+  (`crates/top-core/src/md/machine.rs:2021,2113,2364,2386,2624,2724` and
+  `crates/top-core/src/exec.rs:2468`).
   B6 must batch a multi-component transaction behind a single epoch
   increment (a core primitive that applies the transaction and bumps once),
   not one increment per component.
@@ -224,7 +226,7 @@ Byte offsets into backing storage, resolved with no bus behaviour at all.
 | `VRAM` | `MemBlock` key 1 (`crates/top-vdp/src/ports.rs:226`) | 65,536 B | Yes, raw bytes |
 | `CRAM` | `MemBlock` key 2 (`crates/top-vdp/src/ports.rs:227`) | 128 B (64 words) | Yes, word-masked (§3.3) |
 | `VSRAM` | `MemBlock` key 3 (`crates/top-vdp/src/ports.rs:230`) | 80 B (40 words) | Yes, word-masked (§3.3) |
-| `SRAM` | Cartridge SRAM image (`debug_cart_sram`, `crates/top-session/src/debug.rs:1122-1125`); absent ⇒ `Unavailable` | device-sized | Yes, when fitted. Battery-backed bytes are machine state from the cut onward and reach durable export only through the normal field-confirmation path (ADR-0013 §6); the poke itself fabricates no durable write. |
+| `SRAM` | Cartridge SRAM image (`debug_cart_sram`, `crates/top-session/src/debug.rs:1122-1125`); absent ⇒ `Unavailable` | device-sized | Yes, when parallel SRAM is fitted (`debug_cart_sram` exposes parallel SRAM only, `crates/top-cart/src/lib.rs:932-939`; flash and EEPROM saves already report `Unavailable` at `crates/top-session/src/debug.rs:1122-1125`). Battery-backed bytes are machine state from the cut onward and reach durable export only through the normal field-confirmation path (ADR-0013 §6); the poke itself fabricates no durable write. |
 | `ROM` | Cartridge image (`crates/top-session/src/debug.rs:1112-1115`) | — | **Refused** (`Refused`), unless a future explicit patch-overlay design admits one. Read-only peeks keep working. |
 
 Lane order (existing facet documentation): "VRAM and cached SAT words use
@@ -351,14 +353,16 @@ encode exactly that distinction in `has_selected_form`
 Register file as projected today (`m68k_registers`,
 `crates/top-session/src/debug.rs:1567-1590`): `D0..D7`, `A0..A6`, `USP`,
 `SSP`, active `A7`, `AU`, `SR`, `IRD`, `IRC`, and `PC` when a location is
-known (`crates/top-session/src/debug.rs:1583-1588`). The architectural
-fields are `d[8]`, `a[7]`, `usp`, `ssp`, `sr`, `au`, `ird`, `irc`
-(`crates/top-m68000/src/state.rs:32-43`); internally the active stack
-pointer lives in `a[7]` and the inactive one in `inactive_sp`
-(`crates/top-m68000/src/state.rs:169-173`), selected by `SR.S`
-(`SUPERVISOR = 0x2000`, `crates/top-m68000/src/state.rs:11`; the read
-projection picks `ssp`/`usp` by the same bit,
-`crates/top-m68000/src/state.rs:47-61` and
+known (`crates/top-session/src/debug.rs:1583-1588`). `Registers`
+(`crates/top-m68000/src/state.rs:32-43`) is the read-only snapshot (`d[8]`,
+`a[7]`, `usp`, `ssp`, `sr`, `au`, `ird`, `irc`; no separate `ir`); internally
+the engine's `Scalars` (`crates/top-m68000/src/state.rs:169-177`) stores
+`a[8]` (with active SP at `a[7]`), `inactive_sp`, and a separate `ir`
+register distinct from `ird` (projected into `ird` at `Boundary` by
+`registers()`, `crates/top-m68000/src/engine.rs:292-299`). `a[7]`/`inactive_sp`
+are swapped by `SR.S` (`SUPERVISOR = 0x2000`,
+`crates/top-m68000/src/state.rs:11`; the read projection picks `ssp`/`usp`
+by the same bit, `crates/top-m68000/src/state.rs:47-61` and
 `crates/top-session/src/debug.rs:1577`).
 
 **Admissibility table** — `Position`
@@ -455,35 +459,61 @@ contract (design choice, built on that verified invariant):
    24 bits at `crates/top-m68000/src/engine.rs:425`),
    `instr_pc = pc`. No other scalar moves: `announced`, `stop_pending`,
    `retiring`, `trace`, `pending`/`inl`/`polled_ipl` and the selected-form
-   fields stay exactly as they were (at `Boundary` the form is already
-   cleared — `clear_phase` at `crates/top-m68000/src/engine.rs:457-469`
-   runs on the way into `Boundary`).
+   fields stay exactly as they were (at `Boundary`, `has_selected_form` is
+   already false purely because `pos == Position::Boundary` at
+   `crates/top-m68000/src/state.rs:264-266`; `clear_phase` at
+   `crates/top-m68000/src/engine.rs:457-469` clears phase latches while
+   canonical saves zero a copy of unselected form fields at
+   `crates/top-m68000/src/engine.rs:1254-1258`).
 5. **Direct `IRD`/`IRC`/`AU` pokes are refused in B6 v1** (`Refused`).
    They are exposed read-only in the register projection
    (`crates/top-session/src/debug.rs:1578,1583`) for inspection, but
    writing one alone would desynchronise the prefetch triple
-   (`ir`→`ird` shift at `crates/top-m68000/src/engine.rs:836-838`,
-   `irc` load at `crates/top-m68000/src/engine.rs:839-841`, `au += 2` on
-   `ADV` at `crates/top-m68000/src/engine.rs:842-849`) with no
-   architectural instruction to blame. Architectural PC pokes (§4.1.1)
-   keep the triple coherent by construction; a future design that needs
-   raw prefetch pokes must specify its own refill invariants.
+   (`irc`→`ir` prefetch shift at `crates/top-m68000/src/engine.rs:836-838`,
+   `ir`→`ird` decode load via `LOAD_IRD` at
+   `crates/top-m68000/src/engine.rs:639,1149-1151`, `irc` load at
+   `crates/top-m68000/src/engine.rs:839-841`, `au += 2` on `ADV` at
+   `crates/top-m68000/src/engine.rs:842-849`) with no architectural
+   instruction to blame. Architectural PC pokes (§4.1.1) keep the triple
+   coherent by construction; a future design that needs raw prefetch
+   pokes must specify its own refill invariants.
 
 #### 4.1.2 Memory pokes that alias the prefetch window
 
 A memory poke admitted in the same transaction (or any earlier one) that
 changes bytes at `pc..pc+4` does not retroactively change the already
-prefetched `ir`/`irc`. Contract (design choice): after applying a
-transaction, if the 68000 stands at `Boundary`×`Running`, the core
-**re-derives** `ir`/`ird`/`irc` from the post-transaction storage image
-at the current PC (same `debug_storage_byte` reads as §4.1.1; `au` and
-`instr_pc` already describe that PC and do not move). Re-derivation
-cannot fail for a pure memory poke — the window was readable when it was
-prefetched and a poke changes bytes, not mappings (mapper ports are
-refused, §3.2) — and for a PC poke it is prevalidated in step 3 above.
+prefetched `ir`/`irc`. Contract (design choice):
+
+1. **Scope:** Prefetch re-derivation runs **only** when the 68000 stands
+   at `Boundary`×`Running` *and* at least one resolved target byte of the
+   transaction aliases the 4-byte window `pc..pc+4` (24-bit wrapped per
+   byte: `(pc + i) & 0xff_ffff` for `i in 0..4`). Note that `WORK_RAM`
+   and `Z80_RAM` physical pokes can alias `M68K_SPACE` addresses inside
+   that window (`$FF0000..$FFFFFF` and `$A00000..$A0FFFF`), whereas an
+   unrelated memory poke that does not touch `pc..pc+4` never reads or
+   touches prefetch and succeeds even if PC currently points into a
+   device-port or open-bus region.
+2. **Prevalidation in §2 step 3 (before writing anything):** Whenever a
+   transaction aliases `pc..pc+4` at `Boundary`×`Running` (and does not
+   also poke PC, which already validates its new window in §4.1.1 step 3),
+   validation computes the full 4-byte post-transaction image of
+   `pc..pc+4` side-effect-free — taking the transaction's post-write
+   byte for each aliased offset and `debug_storage_byte` for each
+   non-aliased offset in `pc..pc+4`. If any non-aliased byte in
+   `pc..pc+4` is unreadable (`PeekError::DevicePort` for cartridge/device
+   ports at `crates/top-core/src/md/debugger.rs:58-60,76` or
+   `PeekError::Unmapped` at `crates/top-core/src/md/debugger.rs:75`),
+   refuse the **entire transaction** atomically with
+   `DebugError::Unavailable` and apply nothing.
+3. **Post-apply re-derivation:** Once prevalidated and applied, update
+   `ir = ird = word(pc)` and `irc = word(pc+2)` from the
+   post-transaction image (`au` and `instr_pc` already describe that PC
+   and do not move).
+
 A conforming B6 implementation therefore never leaves stale prefetch
-behind an admitted poke; the transcript (§5) records the memory change
-only, the refill being a derived consequence, not a separate change.
+behind an admitted poke, and never fails partway after mutating storage;
+the transcript (§5) records the memory change only, the refill being a
+derived consequence, not a separate change.
 
 ### 4.2 The Z80
 
@@ -500,15 +530,18 @@ own register snapshot likewise excludes `wz`/`q`/`ei`/`p`
 `Open`, `InCycle`, `Finish`, `Reset`, `HaltSample`, `EndBoundary`),
 overlaid by the `busack`, `halt`, `special_reset_pending` and
 `instruction_active` scalars (`crates/top-z80/src/state.rs:231-241`).
-"Boundary" below means `Pos::Boundary && !busack &&
-!instruction_active`; `debug_location` uses the same
-not-active/not-owed test to present `regs.pc`
-(`crates/top-z80/src/state.rs:286-292`).
+`debug_location` (`crates/top-core/src/md/debugger.rs:270-273` →
+`crates/top-z80/src/state.rs:286-292`) uses a receipts-based
+not-active/not-owed test to present `regs.pc` (it does not inspect
+`busack`). A0-mut defines its plain pokable boundary as
+`Pos::Boundary && !busack && !special_reset_pending &&
+!instruction_active && !halt`.
 
 | Position (canonical cut) | Architectural pokes (below) | PC poke |
 |---|---|---|
-| `Boundary` (not busack, not active) | **Admitted** | **Admitted** (§4.2.1) unless `halt` |
-| `Boundary` with `halt = true` | **Admitted** except PC (a HALT-dummy boundary; `begin_fetch` routes halted CPUs to the halt form, `crates/top-z80/src/engine.rs:522-528`) | Refused `Unavailable` |
+| `Boundary` (not busack, not reset-pending, not active, not halt) | **Admitted** | **Admitted** (§4.2.1) |
+| `Boundary` with `halt = true` (not busack, not reset-pending, not active) | **Admitted** except PC (a HALT-dummy boundary; `begin_fetch` routes halted CPUs to the halt form, `crates/top-z80/src/engine.rs:522-528`) | Refused `Unavailable` |
+| `Boundary` with `instruction_active = true` | Refused `Unavailable` (an instruction is still active; no clean boundary for register pokes) | Refused `Unavailable` |
 | `HaltSample` | **Admitted** except PC (dormant HALT sampling: `crates/top-z80/src/state.rs:424-426,434-443`; each sample advances `R`, `crates/top-z80/src/engine.rs:203-217`) | Refused `Unavailable` |
 | `EndBoundary` | Refused `Unavailable` (a sample is already taken and owed to `end_boundary`, `crates/top-z80/src/engine.rs:193-197`; poking `IFF1`/`IM` would race the pending acceptance decision at `crates/top-z80/src/engine.rs:990-1022`) | Refused |
 | `Pre`/`Start`/`Open`/`InCycle`/`Finish` | Refused `Unavailable` (mid-instruction; decode/latches selected, `crates/top-z80/src/state.rs:453-461`) | Refused |
@@ -553,11 +586,12 @@ just `regs.pc := value` plus `instruction_pc := value` (keeping
 `debug_location` coherent, `crates/top-z80/src/state.rs:286-292`). Any
 16-bit value is admitted — the fetch is a real bus cycle when execution
 resumes and reads whatever the bus returns; A0-mut invents no readability
-requirement. The poke changes **nothing else**: `halt` (refused above
-when set), `wz`, `q`, `ei`, `p`, `iff1`, `iff2`, `im` and
-`instruction_active` all keep their values, so a halted or
-interrupt-pending CPU keeps its exact pending semantics and merely
-fetches elsewhere afterwards. Unlike the 68000, a memory poke to the
+requirement. The poke changes **nothing else**: `halt` (PC pokes while
+halted are refused above), `wz`, `q`, `ei`, `p`, `iff1`, `iff2`, `im` and
+`instruction_active` all keep their values, so an interrupt-pending
+(non-halted) CPU keeps its exact pending semantics and fetches from the
+poked PC unless redirected by an accepted interrupt (a halted CPU's PC
+poke is refused above). Unlike the 68000, a memory poke to the
 bytes at the next PC needs no refill either — the fetch happens after
 the poke, in execution order.
 
@@ -603,8 +637,8 @@ A0-obs journal caps):
 |---|---|
 | Retained entries | **1024** |
 | Retained payload | **256 KiB**, weighing each memory byte 2 (before+after) and each register change 8 |
-| Single transaction | at most **4096 changed bytes** (before-side) — larger requests are refused `InvalidTarget` and the caller splits them. 4096 matches the state page size (`PAGE`, `crates/top-state/src/memory.rs:5`) used by the existing host-mirror import path. |
-| Eviction | Oldest entries first, only when the *next* entry would exceed a cap. Evicted entries are counted in `lost_entries` + `lost_bytes` (exact integers, surfaced to the UI); a transcript with `lost > 0` must report the gap, never present itself as complete. Eviction never touches the newest entry (a single entry always fits: 4096 bytes × 2 = 8 KiB ≪ cap). |
+| Single entry / transaction | Caller-submitted transactions are capped at **4096 changed bytes** (before-side) — larger caller requests are refused `InvalidTarget` and the caller splits them. 4096 matches the state page size (`PAGE`, `crates/top-state/src/memory.rs:5`) used by the existing host-mirror import path. A field-boundary freeze application (§6) may reassert more than 4096 bytes across its lock table; when it does, the logger splits its transcript record into chunks of at most **4096 changed bytes** per entry sharing that boundary's `cut` and post-apply `epoch` (with monotonically increasing `seq`). Every transcript entry therefore has at most 4096 changed bytes. |
+| Eviction | Oldest entries first, only when the *next* entry would exceed a cap. Evicted entries are counted in `lost_entries` + `lost_bytes` (exact integers, surfaced to the UI); a transcript with `lost > 0` must report the gap, never present itself as complete. Eviction never touches the newest entry (every single entry always fits: 4096 bytes × 2 = 8 KiB ≪ 256 KiB cap). |
 
 Allocation failure while recording refuses the transaction *before*
 application (§2 step 3 reserves the entry), so a recorded change and an
@@ -754,12 +788,15 @@ Rules:
   per-dot work is added anywhere. This is the §7 zero-disabled-cost
   obligation applied to locks.
 - **Counting.** Registration counts nothing. Each field-boundary
-  application that changes at least one stored byte is **one**
-  transaction for accounting (`epoch += 1`, `outside_writes += 1`,
-  §2.1) whose transcript entry (`origin` per entry; a batch with mixed
-  origins records one sub-change group per origin) carries the actual
-  before/after bytes — including when a freeze reasserts a byte the
-  guest just rewrote. An application that finds storage already equal
+  application that changes at least one stored byte performs **one**
+  accounting update for the entire boundary batch (`epoch += 1`,
+  `outside_writes += 1`, §2.1) and appends transcript entries grouped by
+  `origin` (`PaletteEdit` vs `Freeze`), carrying the actual before/after
+  bytes — including when a freeze reasserts a byte the guest just rewrote.
+  When a batch's changed bytes exceed 4096, the logger splits it into
+  chunks of at most 4096 changed bytes per transcript entry sharing that
+  boundary's `cut` and post-apply `epoch` (§5.1) — one entry in the
+  common ≤4096-byte case. An application that finds storage already equal
   to the frozen image changes nothing: no epoch, no `outside_writes`,
   no transcript entry (the §2 no-op rule, per batch). This supersedes
   both the admission-time increment in `edit_palette`
@@ -834,6 +871,10 @@ Play when the feature is off):
   open/float, every MMIO/VDP-port/YM/PSG/control alias, device-port
   addresses — machine bytes, epoch, `outside_writes`, transcript and
   resume keys all unchanged (§2, §3.2).
+- [ ] Masking & mirrors (§3.3): CRAM byte/word pokes truncate via
+  `& 0x0eee` and keep both CRAM storage and the derived `palette[]` mirror
+  coherent; VSRAM byte/word pokes truncate via `& 0x03ff`, clearing
+  `0xfc00` bits while preserving non-zero stored low 10 bits.
 - [ ] No-op rule: identical bytes, masked-identical CRAM/VSRAM words
   (§3.3), and mixed transactions with one real + one no-op component —
   epoch/`outside_writes`/transcript move exactly per §2 (0 or 1), never
@@ -869,34 +910,45 @@ Play when the feature is off):
 - [ ] 68000 table (§4.1): poke `D0..D7`, `A0..A6`, `USP`, `SSP`, `A7`,
   `SR` at `Boundary`×`Running`/`Stopped`/`Halted` visible in the next
   register projection exactly (active-SP rule, `SR` masking, supervisor
-  swap incl. a combined SR+A7+USP+SSP transaction in pinned order).
+  swap incl. a combined SR+A7+USP+SSP transaction in pinned order); poking
+  `SR.TRACE` triggers a trace exception on the *next* instruction and never
+  retroactively for the just-retired instruction.
 - [ ] 68000 refusals: every poke at `Pre`/`Start`/`InCycle`/`Finish`,
-  and all pokes at `Boundary`×`InReset`; direct `IRD`/`IRC`/`AU` pokes
-  refused `Refused` at every position.
-- [ ] 68000 PC poke: even in-range PC at `Boundary`×`Running` resumes at
-  the new PC with `ir`/`irc`/`au`/`instr_pc` coherent (execute one
-  instruction and compare against a machine poked only by loading a
-  savestate with those registers); odd PC, PC `> 0xffffff`, PC into
-  unmapped/device-port space refused atomically (`InvalidTarget`/
-  `Unavailable`); PC = `0xFFFFFE` wrap case per §4.1.1 step 2; a memory
-  poke aliasing `pc..pc+4` re-derives prefetch (§4.1.2) — next fetch
-  sees poked bytes.
+  all pokes at `Boundary`×`InReset`, PC pokes refused `Unavailable` at
+  `Boundary`×`Stopped` and `Boundary`×`Halted`, and direct `IRD`/`IRC`/`AU`
+  pokes refused `Refused` at every position.
+- [ ] 68000 PC poke & aliased prefetch (§4.1.1–§4.1.2): even in-range PC
+  at `Boundary`×`Running` resumes at the new PC with
+  `ir`/`irc`/`au`/`instr_pc` coherent (execute one instruction and compare
+  against a machine poked only by loading a savestate with those
+  registers); odd PC, PC `> 0xffffff`, PC into unmapped/device-port space
+  refused atomically (`InvalidTarget`/`Unavailable`); PC = `0xFFFFFE` wrap
+  case per §4.1.1 step 2; a memory poke aliasing `pc..pc+4` prevalidates
+  all 4 bytes of `pc..pc+4` in §2 step 3 (refusing the entire transaction
+  atomically with `Unavailable` if any non-aliased byte is unreadable)
+  and re-derives prefetch so the next fetch sees poked bytes, while an
+  unrelated memory poke outside `pc..pc+4` succeeds even when PC lies in
+  an unreadable/device-port region.
 - [ ] Z80 table (§4.2): architectural pokes at plain `Boundary` and
-  `HaltSample` (except PC); refusals at `Pre`/`Start`/`Open`/
-  `InCycle`/`Finish`/`EndBoundary`/`Reset`, with `busack` overlay and
-  with `special_reset_pending`; `IM = 3` refused `InvalidTarget`;
+  `HaltSample` (except PC); refusals at `Pos::Boundary` with
+  `instruction_active = true`, `Pre`/`Start`/`Open`/`InCycle`/`Finish`/
+  `EndBoundary`/`Reset`, with `busack` overlay and with
+  `special_reset_pending`; `IM = 3` refused `InvalidTarget`; `R` poke
+  writes all 8 bits and subsequent refresh increments preserve bit 7;
   `IFF1` poke takes effect without setting `ei` (interrupt accepted at
   the next boundary iff `iff1 && !ei`); direct `wz`/`q`/`ei`/`p` pokes
   refused; Z80 PC poke fetches from the new PC on resume with
-  `halt`/`wz`/`q`/`ei` behaviour unchanged.
+  `wz`/`q`/`ei` behaviour unchanged.
 - [ ] Freezes (§6): RAM/VRAM/CRAM/VSRAM/SRAM freeze reasserts guest-
   overwritten bytes at the next boundary application and only then;
   empty-table run is instruction-identical to baseline (§7.1); palette
   lock + pending precedence preserved; a no-change application counts
-  nothing (epoch/`outside_writes`/transcript); caps refuse with
-  `QueueFull`; lifecycle: cleared on load/power-on/integrity-on,
-  persisted across guest reset and rewind, historical transcript on
-  load/rewind.
+  nothing (epoch/`outside_writes`/transcript); boundary reassertion
+  exceeding 4096 changed bytes splits into ≤4096-byte transcript entries
+  sharing the boundary `cut`/`epoch` while bumping `debug_epoch` and
+  `outside_writes` once; caps refuse with `QueueFull`; lifecycle: cleared
+  on load/power-on/integrity-on, persisted across guest reset and rewind,
+  historical transcript on load/rewind.
 - [ ] Palette regression: existing `edit_palette` flows keep working,
   with counting now per §6 (no admission-time increment; no epoch bump
   for an identical CRAM word through apply or direct poke).
