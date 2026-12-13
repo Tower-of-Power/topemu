@@ -26,3 +26,4 @@ for mode in plain dac; do
 done
 cd "$out"
 sha256sum -c "$src/runtime.sha256"
+bash "$src/../sms-sound/build-runtime.sh" "$out"
