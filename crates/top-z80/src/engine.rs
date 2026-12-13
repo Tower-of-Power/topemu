@@ -1,4 +1,304 @@
 // SPDX-License-Identifier: MPL-2.0
+//! # Z80 engine timing: interrupts, HALT, BUSREQ sampling, R and machine cycles
+//!
+//! Spec sections 7, 8 and 9.1-9.2. Tables A and B are in the crate
+//! header (`lib.rs`, sections 9.3-9.4).
+//! ## 7. Interrupts, HALT, NMI, reset sequencing
+//!
+//! ### 7.1 Maskable interrupt (INT) — modes and timing
+//!
+//! INT is **level-sensitive, active low**: it is honoured at an instruction
+//! boundary iff `IFF1=1` at sampling time (and no EI-delay is in force, and
+//! the CPU is not in a bus-acknowledge state) \[A-19]. On acceptance: R is
+//! incremented by 1 (in addition to the increments the response itself
+//! causes — net effect is exactly +1 for the acknowledge as accounted in the
+//! totals below), `IFF1←0`, `IFF2←0`, HALT latch cleared, `Q←0`, and if the
+//! `P` latch is set the NMOS PF-clearing glitch applies (§3.5). For a response that pushes PC (IM 1, IM 2, or an injected RST/CALL), PC is pushed
+//! exactly as it stands at the acceptance boundary (the address of the next
+//! instruction; from HALT, the address after the HALT opcode — §7.4). No
+//! additional increment is applied on interrupt exit, from HALT or otherwise:
+//! the SST `76.json` vectors finish HALT with `PC = opcode address + 1` in
+//! every case, and that stored value is what gets pushed.
+//!
+//! | Mode | Response | Total T (acceptance through handler entry) | Bus/vector behaviour |
+//! |---|---|---|---|
+//! | IM 0 | Execute the instruction placed on the data bus during the special M1+IORQ acknowledge cycle (which carries 2 automatic wait states). Usually `RST n`. | (executed instruction's T) + 2. For an RST: 13 T. For a multi-byte instruction (e.g. CALL): its normal T + 2, fetched from the bus/continuation bytes with continuation bytes read from memory (UM008011-0816, IM 0 instruction entry). | Upper address bits during acknowledge: I register is *not* used. Vector byte is entirely device-supplied. |
+//! | IM 1 | `RST $38` regardless of bus value and I. | 13 T. | Bus value ignored. |
+//! | IM 2 | Read 16-bit handler address from `(I<<8) \| bus_byte`, low byte first; jump there. | 19 T (7 acknowledge + 6 push + 6 vector-read in Zilog's accounting). | **The low bit of the table address is the bus byte's bit 0 as supplied — it is NOT forced to 0.** Zilog's manual (p. 20, Fig. 17) claims bit 0 must be 0; Sean Young §5.2 reports hardware tests with bus `$FF` reading from `…$FF`, not `…$FE`. Spec follows the hardware test \[A-20]. |
+//!
+//! Decomposition for a bus-cycle core (ares accounting, which reproduces
+//! the totals): IM 0/1:
+//! internal wait 6 T total around the executed RST's own push sequence
+//! (push = two 3-T writes; RST internal 1 T) summing to 13 T; IM 2: wait
+//! 7 T + push (6 T) + two vector reads (3 T each) = 19 T; NMI: wait 5 T +
+//! push (6 T) = 11 T. A core that sums M-cycles (§9.1) with these added
+//! internal cycles matches SST-adjacent interrupt expectations and Zilog's
+//! published totals (Zilog manual pp. 19–20; Sean Young §5.1–5.2).
+//!
+//! What the interrupting device puts on the bus on the Mega Drive, per mode,
+//! is specified in §15 (it is `$FF` from open bus, which is why IM 0 and
+//! IM 1 coincide there).
+//!
+//! ### 7.2 Non-maskable interrupt (NMI)
+//!
+//! NMI is **negative-edge-sensitive**: a high→low transition is latched and
+//! honoured at the next instruction boundary regardless of IFF1/IFF2/IM
+//! \[A-21]. On acceptance: R+1 (netted in the 11 T total), PC pushed,
+//! `PC←$0066`, `IFF1←0`, **`IFF2` is unchanged** (Zilog's manual and some
+//! secondary docs imply IFF1 is first copied to IFF2; Sean Young §5.3
+//! reports a direct hardware test — nested NMI with IFF2 sampled in the
+//! inner handler — proving no copy occurs), HALT cleared, Q/P handling as
+//! §7.1. `RETN` (and every ED RET-form, §5.6) pops PC and copies IFF2→IFF1.
+//!
+//! Total: 11 T. NMI has priority over INT if both are pending at the same
+//! boundary. BUSREQ has priority over NMI (Zilog manual, BUSREQ pin
+//! description): a bus request at the boundary is granted first and the
+//! latched NMI is taken after the bus is released (§7.5).
+//!
+//! **Mega Drive: NMI is not wired.** See §15.2 for the confirmation evidence;
+//! the core must still implement NMI for generic-core reuse (other hosts may
+//! wire it). Note the SST/z80 v1 vectors do **not** exercise interrupts at
+//! all — the schema has no INT/NMI input and no file triggers one — so
+//! interrupt acceptance is covered only by the T-3 custom vectors (§21).
+//!
+//! ### 7.3 Acceptance points and the EI/DI shadow
+//!
+//! \[A-22]
+//!
+//! - Interrupts are sampled only at instruction boundaries: after the final
+//!   M-cycle of an instruction retires, before the next opcode fetch. Never
+//!   mid-instruction, never mid-prefix-run (§5.4), and — for repeating block
+//!   instructions — after *each iteration* (§3.6).
+//! - After `EI`: the boundary immediately following EI does **not** accept a
+//!   maskable interrupt; the next boundary does. (This is what makes
+//!   `EI; RET` safe.) The delay is one *instruction*, not one M-cycle, and
+//!   applies through prefix runs: `EI; DD 21 …` still defers past the whole
+//!   `LD IX,nn`. `DI` takes effect immediately at its own boundary
+//!   (IFFs already clear when the next boundary samples).
+//! - INT must still be low at the sampling edge. Because the MD interrupt
+//!   source holds INT low for ≈171–177 T (§15), a one-instruction EI
+//!   shadow never loses the interrupt there; on a generic host with a short
+//!   INT pulse it can, correctly.
+//! - HALT exit uses the same rules (§7.4).
+//!
+//! ### 7.4 HALT
+//!
+//! Executing `HALT` (4 T) sets the HALT latch; PC has already advanced past
+//! the HALT opcode. While halted the CPU repeats a 4-T M1 dummy cycle
+//! (data read and ignored, refresh address driven, R incremented once per
+//! dummy M1) with the HALT output active \[A-23]. Exit conditions, sampled
+//! at each dummy M1's final T-state:
+//!
+//! - INT low with IFF1=1 (and no EI shadow — EI cannot execute while
+//!   halted, so the shadow is whatever it was when HALT executed; HALT
+//!   after EI: the first dummy boundary is subject to the shadow, in
+//!   practice the interrupt arrives later anyway);
+//! - an NMI edge;
+//! - RESET (clears HALT without pushing PC or jumping to a handler).
+//!
+//! On interrupt exit, the PC as it stands — already past the HALT opcode —
+//! is pushed unchanged, so the handler returns to the instruction after
+//! HALT. (An earlier draft of this section also said PC is "incremented once
+//! more before being pushed"; that sentence contradicted the stored-PC model
+//! and the vectors, and is withdrawn: pushing HALT+2 would return one byte
+//! past the next instruction.) If IFF1=0 and no NMI ever arrives, HALT never
+//! exits — on the Mega Drive with NMI unwired, `DI; HALT` hangs the sound
+//! CPU until a Z80 reset or bus request; that hang is correct behaviour, not
+//! a core bug. ares accounts HALT as 1 T per dummy iteration in its
+//! instruction-stepped scheduler (`instruction()` returns `wait(1)` when
+//! halted, `instruction.cpp:5-7`) while jgenesis/GPGX count a 4-T NOP per
+//! iteration; the *architectural* contract is the 4-T M1 repeat with R
+//! incrementing per repeat — implementations must keep R and bus refresh
+//! visible per dummy M1 even if their scheduler quantises time differently.
+//!
+//! ### 7.5 BUSREQ from the CPU's side
+//!
+//! (Generic Z80 behaviour; MD wiring in §14.) BUSREQ (active low) is sampled
+//! at the rising edge of the last T-state of *any* M-cycle. If active, the
+//! CPU tri-states address/data/control at the next clock edge and asserts
+//! BUSACK; the grant latency is therefore bounded by the M-cycle in progress, including
+//! its waits (4 T for an ordinary unstretched M1, 7 T for IM 1 acknowledge).
+//! While BUSACK is asserted the CPU executes nothing, R does not increment,
+//! refresh stops, and neither INT nor NMI is accepted (a pending NMI edge
+//! stays latched). On BUSREQ release the CPU resumes with the next M-cycle
+//! (Zilog manual pp. 11–12, Fig. 8) \[A-24].
+//!
+//! ## 8. The R register and refresh
+//!
+//! \[A-25] (Sean Young §6.1; Zilog manual p. 9: refresh occupies T3/T4 of
+//! every M1, with `I` on the high address byte and `R` on the low 7 bits):
+//!
+//! - R bits 6–0 increment by 1 at every M1 cycle; bit 7 is never changed by
+//!   incrementing. `LD R,A` loads all 8 bits; `LD A,R` reads the current
+//!   value (i.e. after the increment caused by its own M1 fetches — an
+//!   `LD A,R` is two M1 cycles, so the value read reflects both increments;
+//!   in instruction terms: the instruction increments R by 2 before the read
+//!   completes, and tests must use final-state R).
+//! - Increment count per executed instruction = number of opcode-fetch M1
+//!   cycles: 1 for base instructions; 2 for any instruction with exactly one
+//!   of {CB, ED, DD, FD} involved or two prefix bytes consumed (including
+//!   DDCB/FDCB, which is exactly 2 despite being 4 bytes); +1 per additional
+//!   chained DD/FD byte; +1 when an interrupt (INT any mode, or NMI) is
+//!   accepted; repeating block instructions add 2 per iteration.
+//! - During HALT, each dummy M1 adds 1. During BUSACK, 0.
+//! - Reset forces R←0 (all 8 bits). Power-on R is undefined (implementations
+//!   §1.2).
+//!
+//! Note the asymmetry that traps implementers: a *stray* prefix byte that is
+//! immediately consumed by a non-HL instruction (e.g. `DD 00`) still counts
+//! its M1 — R rises by 2 for the pair and time rises by 8 T.
+//!
+//! ## 9. Timing model — building a bus-cycle core
+//!
+//! ### 9.1 Machine-cycle alphabet
+//!
+//! Every instruction is a sequence of these M-cycles; a bus-cycle core steps
+//! exactly this alphabet and charges external wait states per bus cycle.
+//! T-counts include no external WAIT (on the Mega Drive there is no WAIT
+//! source for Z80 RAM; external-bus accesses are handled by the Part B
+//! penalty/stall rules instead, §12, §14) [A-26]:
+//!
+//! | M-cycle kind | T | Bus activity | Notes |
+//! |---|---|---|---|
+//! | Opcode fetch (M1) | 4 | Read at PC, PC++; refresh (IR on address bus, RFSH) during T3–T4 | Every opcode/prefix byte fetch is one M1. Interrupt-acknowledge replaces the data-read with IORQ+M1 and adds 2 automatic TW (accounted in §7 totals). |
+//! | Operand fetch | 3 | Read at PC, PC++ | Immediate and displacement bytes, and the final DDCB/FDCB opcode. CB and ED second opcode bytes are M1 fetches (§§5, 8). |
+//! | Memory read | 3 | Read at address | Data reads incl. (HL), stack pops (each byte), vector reads. |
+//! | Memory write | 3 | Write at address | Data writes incl. stack pushes (each byte). |
+//! | I/O read / write | 4 | Access at 16-bit port address | Includes the 1 automatic TW Zilog inserts in every I/O cycle (manual p. 10, Fig. 7). |
+//! | Internal operation | 3, 4, or 5 as a separate M-cycle (§9.2) | No bus | Address computation, 16-bit ALU halves and condition evaluation. Other internal T-states extend a bus M-cycle (§9.2). |
+//!
+//! Worked decomposition (validates the alphabet against Table B totals):
+//! `LD (IX+d),n` = M1(DD) 4 + M1(op) 4 + operand(d) 3 + operand(n) 3 +
+//! internal 2 + write 3 = 19 T. `IN A,(n)` = M1 4 + operand 3 + I/O read
+//! 4 = 11 T. `CALL nn` = M1 4 + operand 3 + operand 3 + internal 1 +
+//! push 3 + push 3 = 17 T. `LDIR` iteration that repeats = ED M1 4 +
+//! opcode M1 4 + read 3 + write 3 + internal 2 + repeat-internal 5 = 21 T;
+//! final iteration omits the 5 = 16 T.
+//!
+//! ### 9.2 Internal-cycle additions (per instruction, beyond bus cycles)
+//!
+//! These are the non-bus T counts a bus-cycle core must insert (taken from
+//! the reference cores' `wait()` accounting, cross-checked so that
+//! alphabet sums equal Table B; "—" = none):
+//!
+//! | Instruction | Internal T | Where |
+//! |---|---|---|
+//! | `INC/DEC rr` (16-bit, incl. IX/IY/SP) | 2 | after M1 |
+//! | `LD SP,HL/IX/IY` | 2 (prefixed total 10 = 4+4+2) | after M1 |
+//! | `ADD/ADC/SBC HL,rr` (16-bit ALU) | 4 + 3 in two internal M-cycles (7 total) | between M1 and completion |
+//! | `CALL nn` taken; `CALL cc` taken | 1 | after operand fetch, before pushes |
+//! | `RET cc` | 1 | before condition test completes (paid taken or not) |
+//! | `JR cc,e` / `JR e` taken; `DJNZ` taken | 5 | after displacement fetch |
+//! | `DJNZ` (always) | 1 | B decrement, before displacement use |
+//! | `RST n` | 1 | before pushes |
+//! | `PUSH qq` | 1 | before the two writes |
+//! | `EX (SP),rr` | 1 + 2 around the writes (reads 3+3, internal 1, writes 3+3, trailing 2) | totals 19/23 T |
+//! | `(IX+d)` displacement address computation | 5 (indexed loads/ALU) — folded into the 19 T indexed totals; `LD (IX+d),n` uses 2 instead (deferral: displacement internal overlaps the `n` fetch; net totals identical) | after displacement fetch |
+//! | `INC/DEC (HL)`, `INC/DEC (IX+d)`, CB `(HL)`/`(IX+d)` read-modify-write | 1 | between read and write |
+//! | `RLD/RRD` | 4 | between read and write |
+//! | Block single-step (`LDI` family) | 2 (transfer), 5 (compare) | after the write for transfer, after the read for compare |
+//! | Block repeat extra (taken) / `INIR` etc. | 5 | before PC−=2 re-fetch; total repeating iteration 21 T |
+//! | `IN r,(C)` / `OUT (C),r` transfer setup | **none** — 12 T = M1 4 + M1 4 + I/O 4 exactly (SST pin traces for `ED 40/41` show no internal T; do not insert one) |
+//! | Block I/O transfer setup | 1 | `INI/IND`: between the opcode fetches and the I/O read; `OUTI/OUTD`: before the `(HL)` memory read |
+//! | `LD A,I / LD A,R / LD I,A / LD R,A` | 1 | the 9th T (2 M1 = 8 + 1) |
+//! | Interrupt acceptance | §7.1 decomposition | — |
+//!
+//! #### Machine-cycle boundaries for the internal runs
+//!
+//! Each item between commas is one M-cycle. BUSREQ samples on its last T
+//! (§7.5). These partitions follow the instruction timing boxes in Zilog
+//! UM008011-0816, *Z80 Instruction Description* (`official` for documented
+//! encodings). Index-half and SLL aliases inherit the corresponding register
+//! or memory partition (§5, `consensus` for total time, `single-source` for
+//! the inferred partition). In the indexed CB family the five-T cycle reads
+//! the final opcode and contains two internal T. The four-T cycle after it
+//! reads the operand and contains one internal T.
+//!
+//! | Family | Internal T and BUSREQ boundary |
+//! |---|---|
+//! | INC/DEC rr, LD SP,rr | Extend opcode M1 to 6 T. |
+//! | LD I/R transfers, PUSH, RST, RET cc, DJNZ, block I/O | Extend opcode M1 to 5 T. BUSREQ can intervene before the following operand or stack access. |
+//! | ADD/ADC/SBC rr,ss | Separate internal cycles of 4, 3 T after opcode M1. |
+//! | Taken JR/DJNZ | Separate 5-T cycle after displacement read. |
+//! | Taken CALL | High immediate-byte read extends to 4 T. |
+//! | EX (SP),rr | Second read extends to 4 T and last write extends to 5 T. Writes are high address then low address (below). |
+//! | Indexed memory address calculation | Separate 5-T cycle after displacement, except immediate store (immediate read extends to 5 T) and indexed CB (above). |
+//! | Memory INC/DEC and CB memory operations including BIT | Operand read extends to 4 T. |
+//! | RLD/RRD | Separate 4-T cycle between operand read and write. |
+//! | Block transfer / compare | Transfer write extends to 5 T. Compare has a separate 5-T internal cycle after its read. |
+//! | Block repeat | Separate 5-T cycle after the single-step sequence, including repeated block I/O. Each iteration ends at an interrupt boundary. |
+//! | Ordinary port IN/OUT | I/O cycle is 4 T including automatic wait. No separate internal cycle. |
+//!
+//! INI/IND use M1(4), M1(5), port read(4), memory write(3). The Zilog
+//! timing box for INI prints 4,5,3,4 despite describing the port read
+//! first. Bus order and port duration follow §3.6 and the manual's Fig. 7
+//! (`consensus`). OUTI/OUTD use 4,5,3,4 in memory-read/port-write order.
+//! For interrupt entry and HALT see §7 and the response rows in the extract.
+//!
+//! #### `EX (SP),rr` bus order
+//!
+//! Unprefixed `EX (SP),HL` is five M-cycles, 19 T, with no external waits
+//! (Zilog UM008007-0715 and the instruction-description timing box,
+//! `official`). Zilog's lumping is M1 of 4, a 3 T read, a 4 T second read,
+//! a 3 T write and a 5 T last write. The external strobes inside that
+//! lumping, from the visual6502 half-cycle trace published by Floh on
+//! 6 December 2021
+//! (<https://floooh.github.io/2021/12/06/z80-instruction-timing.html>,
+//! section "EX (SP),HL"), are:
+//!
+//! | T | Bus |
+//! |---|---|
+//! | 1–4 | Opcode fetch of `E3`. |
+//! | 5–7 | Memory read at `SP`. `WZL` takes that byte at the end of T7. |
+//! | 8–10 | Memory read at `SP+1`. `WZH` takes that byte at the end of T10. `WZ` is then the word that was on the stack. |
+//! | 11 | No `/MREQ`. On that trace, `SP` becomes `SP+1` in the second half of T11. |
+//! | 12–14 | Memory write of the register pair's high byte to `SP+1`. `/WR` is active in T13. On that trace, `SP` returns to its original value on that write edge. |
+//! | 15–17 | Memory write of the low byte to the original `SP`. `/WR` is active in T16. |
+//! | 18–19 | No `/MREQ`. The register pair is replaced by `WZ` during T18. |
+//!
+//! Reads are low address then high address. Writes are high address and
+//! high byte first, then low address and low byte. Retired `SP` equals the
+//! `SP` at the start. `WZ` at retirement is the word that was read (§4).
+//!
+//! `DD E3` and `FD E3` are the same body after one extra 4 T prefix M1,
+//! 23 T total, with `IX` or `IY` in place of `HL`.
+//!
+//! Confidence of the M-cycle lengths: `official`. Confidence of the address
+//! order and of which byte moves on which write: `hw-measured` (die
+//! analysis of the visual6502 netlist; Floh notes the decapped die may be a
+//! Z8400 and that the netlist disagrees with production parts on other
+//! undocumented corners). The same high-then-low write order is in all
+//! 1,000 vectors of each of `e3.json`, `dd e3.json` and `fd e3.json` at
+//! SingleStepTests/z80@ebe1875. Those vectors agree with the die trace, so
+//! they are not exceptions (CLEAN-ROOM: an exception is for a die model
+//! that disagrees with generated vectors). One ares revision inserts the
+//! internal waits in the same places but writes the low address first.
+//! That call order is not the pin order. A core follows the trace above.
+//!
+//! The intermediate `SP` bump is visible on that one published trace and
+//! is not a separate final-state field (retirement `SP` is unchanged). A
+//! cycle-exact core that can be observed mid-instruction uses this bump.
+//! It was not re-measured on a Mega Drive logic analyser.
+//!
+//! #### Opcode length before the last-T sample
+//!
+//! Some M1 cycles are 5 T or 6 T because of internal work after the opcode
+//! byte is known (§9.2 rows that extend opcode M1). BUSREQ is sampled on
+//! the last T of the M-cycle, and that edge moves when the M-cycle grows
+//! (ADR-0004, `FromEnd(1)`; ADR-0002 §4.2, the sample is its own phase and
+//! is not retaken). The composition therefore has to know the opcode byte
+//! before it publishes that sample. The byte is on the data bus by the end
+//! of T2 of an M1 fetch (Floh's opcode-fetch trace: the instruction
+//! register loads in the second half of T2), which is before the last T of
+//! a 4, 5 or 6 T M1.
+//!
+//! Under ADR-0007 §3,
+//! the composition supplies the byte at the bus effect and the sample edge
+//! for the unextended cycle. The core decodes the byte, charges the
+//! extension as internal clocks, and moves the sample and M-cycle end by
+//! those clocks. The core therefore supplies the final sample edge for
+//! scheduling. Retries retain the result and its timing, and the bus
+//! becomes free at the end of the unextended record.
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, Finish, InputKind, Limit, Master, ProbeEvent,
     SampleAt, SampleState, Sampled, Size, Stop, Timing,

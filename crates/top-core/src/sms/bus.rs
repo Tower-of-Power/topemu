@@ -265,7 +265,7 @@ fn address(req: &CycleReq) -> u16 {
 }
 
 fn cycle_timing(board: SmsBoard, req: &CycleReq) -> (Timing, u32) {
-    // Shared Z80 cycle lengths (ADR-0004 §4 and z80.md §9). Use the
+    // Shared Z80 cycle lengths (ADR-0004 §4 and crates/top-z80/src/lib.rs §9). Use the
     // scheduler's provisional effect convention (U-0120), with a byte
     // supplied before the last-T sample for data-timed Fetch and Iack.
     let nominal = match req.kind {

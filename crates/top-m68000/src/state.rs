@@ -1,4 +1,83 @@
 // SPDX-License-Identifier: MPL-2.0
+//! # MC68000 state: registers, reset and byte lanes
+//!
+//! Spec sections 1.2 and 2 (see the crate header in `lib.rs`). The
+//! `Scalars` state in this module carries the micro-architectural latches
+//! listed here; the engine in `engine.rs` consumes them.
+//! ### 1.2 Power-On and External Reset State
+//!
+//! When both external `/RESET` and `/HALT` are asserted (held low for ≥100 ms on cold power-up or ≥10 CPU clocks on warm reset; ≥132 clocks if a `RESET` instruction could be in flight), upon deassertion the MC68000 executes the Group 0 Reset sequence (`MC68000UM §5.5, §6.3.1`; `ref: fx68k@0602ee4:fx68k.sv:539-545,1970-1972`; `ref: mame@460cd42:src/devices/cpu/m68000/m68000-sip.cpp` `state_reset_ip`):
+//!
+//! 1. Warm reset writes `SR ← (old_SR & $001F) | $2700`. That clears `T`, sets `S`, sets `I2–I0 = 7`, and **keeps the previous CCR** (`X, N, Z, V, C`). It is not a literal store of `$2700` when the CCR was nonzero (`consensus`: `ref: mame@3a471a0:src/devices/cpu/m68000/m68000-sip.cpp` reset state; `MC68000UM §6.3.1`). Cold power-on is a different case: FX68K clears the CCR (`ref: fx68k@0602ee4:fx68kAlu.sv:443-444`) and the UM calls the power-on CCR unaffected or undefined. This spec does not pick one cold value.
+//! 2. `D0–D7`, `A0–A6`, and `USP` are **not modified** by reset (undefined at cold power-up; preserved across warm reset).
+//! 3. `STOPPED` and `HALTED` states are cleared; `Tpend` and `intPend` latches are cleared; `prevNmi` is cleared. The E-clock divider is free-running. FX68K clears that divider on power-up (`ref: fx68k@0602ee4:fx68k.sv:468-504`). The E-clock phase at the clock on which `/RESET` and `/HALT` are released is **unknown** (related: `U-0059`).
+//! 4. Reset bus sequence. UM Table 8-14 times RESET as **`40(6/0)`**, from the sample on which `/RESET` and `/HALT` are both negated until the first instruction starts (`official`, `MC68000UM` Table 8-14 note). The six supervisor-program reads below are 24 clocks. The other **16 clocks are idle**, and they are not one interval:
+//!    - **8 clocks** are the microcode setup (`rstp3`–`rstp6`), carried forward from the original draft's microcode reading.
+//!    - The other **8 clocks** are whatever startup and synchronizer idle is required to make 24 + 16 = 40. This revision did not re-time that split on a core. It is not "4–8 clocks".
+//!    - Read supervisor-program word at `$000000` → `SSP[31:16]` (4 clocks, `FC = 110`).
+//!    - Read supervisor-program word at `$000002` → `SSP[15:0]` (4 clocks, `FC = 110`).
+//!    - Read supervisor-program word at `$000004` → `PC[31:16]` (4 clocks, `FC = 110`).
+//!    - Read supervisor-program word at `$000006` → `PC[15:0]` (4 clocks, `FC = 110`).
+//!    - These six reads are supervisor **program**. They are not the §6 `nV` / `nv` tokens, which are supervisor **data** vector fetches.
+//!    - If the loaded `PC` is odd, an Address Error occurs during the first instruction prefetch (which, being a Group 0 exception inside Reset processing, causes an immediate **Double Bus Fault** → `HALTED`).
+//!    - Prefetch word at `PC` → `IRC`, transfer `IRC → IR` (`np`, 4 clocks, `FC = 110`).
+//!    - Prefetch word at `PC + 2` → `IRC`, transfer `IR → IRD` (`np`, 4 clocks, `FC = 110`), advance internal `PC` to `PC + 2` (next prefetch address `AU = PC + 4`), begin executing `IRD`.
+//!
+//! Note: On Mega Drive with TMSS enabled (VA6+), the initial vectors at `$000000–$000007` are served from the TMSS boot ROM rather than the cartridge. Vector reads during Reset use **Supervisor Program** space (`FC = 110`), whereas all other exception vector fetches use **Supervisor Data** space (`FC = 101`) (`ref: mame@460cd42:src/devices/cpu/m68000/m68000-sip.cpp` `state_reset_ip` vs `trap6`; `MC68000UM Table 6-1`).
+//!
+//! ---
+//!
+//! ## 2. Programmer's Model & Internal Micro-Architectural State
+//!
+//! ### 2.1 Architectural Registers
+//!
+//! | Register | Width | Description |
+//! |---|---|---|
+//! | `D0–D7` | 32-bit | General-purpose data registers. Byte (`.B`) operations read/write bits `7:0` and preserve bits `31:8`. Word (`.W`) operations read/write bits `15:0` and preserve bits `31:16`. Long (`.L`) operations read/write all 32 bits. |
+//! | `A0–A6` | 32-bit | Address registers. Full 32 bits are maintained internally and pushed or pulled on the stack. Byte operations on `An` are illegal. A word-sized **source** is not the same thing as a word-sized **write**. `ADDA.W` / `SUBA.W` sign-extend the source, then add or subtract the full 32-bit `An` (CCR unchanged). `MOVEA.W` and `MOVEM.W` sign-extend the loaded word into the whole `An`. `ADDQ.W` / `SUBQ.W` to `An` add or subtract a positive quick immediate (`1..8`; an encoded `0` means `8`) to the full 32-bit register; `.W` and `.L` are the same 32-bit operation and the CCR is unchanged. `MULU` / `MULS` / `DIVU` / `DIVS` write all 32 bits of `Dn` even though the source operand is 16 bits. |
+//! | `A7` (`USP` / `SSP`) | 32-bit | Active stack pointer. When `SR.S = 0`, `A7` aliases `USP` (User Stack Pointer). When `SR.S = 1`, `A7` aliases `SSP` (Supervisor Stack Pointer). Switching `SR.S` swaps the active `A7` bank immediately. |
+//! | `PC` | 32-bit internal, 24-bit external | Program Counter. All PC-relative, branch, and stack-push arithmetic is 32-bit (e.g., upper byte bits `31:24` are preserved across `BSR`/`JSR`/exception stacking and `RTS`/`RTE`). When placed on the external address bus, only bits `23:1` (plus `A0` decoded into `/UDS`/`/LDS`) are driven; bits `31:24` are truncated on bus access. |
+//! | `SR` | 16-bit | Status Register (system byte `15:8`, user CCR `7:0`). Unimplemented bits (`14, 12, 11, 7, 6, 5`) always read as `0` and ignore writes (mask `$A71F`). |
+//!
+//! #### Status Register (`SR`) Bit Layout
+//!
+//! | Bit | Name | Access | Meaning |
+//! |---|---|---|---|
+//! | 15 | `T` | Supervisor | Trace enable. When `1` at the start of an instruction, a Trace exception (vector 9) is taken immediately upon completion of that instruction (unless superseded by a Group 0 or higher-priority exception; see §6.1). |
+//! | 14 | `0` | — | Unimplemented on MC68000 (reads `0`, writes ignored). |
+//! | 13 | `S` | Supervisor | Supervisor mode (`1` = Supervisor, `0` = User). |
+//! | 12–11 | `00` | — | Unimplemented on MC68000 (reads `0`, writes ignored). |
+//! | 10–8 | `I2–I0` | Supervisor | Interrupt Priority Mask (`0–7`). A stable level `1–6` is accepted when it is greater than `I`. Level `7` is accepted on a rising edge even when `I` is already `7`, and a level `7` that is still present is accepted again by the level comparison once `I` drops below `7` (§6.3). The Mega Drive main CPU cannot produce level 7. |
+//! | 7–5 | `000` | — | Unimplemented (reads `0`, writes ignored). |
+//! | 4 | `X` | User (CCR) | Extend flag (multi-precision arithmetic carry/borrow and shift-out). |
+//! | 3 | `N` | User (CCR) | Negative flag (MSB of result). |
+//! | 2 | `Z` | User (CCR) | Zero flag (`1` when result is zero; `ADDX`/`SUBX`/`NEGX`/`ABCD`/`SBCD`/`NBCD` only clear `Z` if nonzero and never set `Z`). |
+//! | 1 | `V` | User (CCR) | Two's-complement signed overflow flag. |
+//! | 0 | `C` | User (CCR) | Carry / borrow flag. |
+//!
+//! ### 2.2 Required Micro-Architectural State (for Cycle/Prefetch Accuracy)
+//!
+//! To build a bus-cycle-exact micro-op core, the CPU state must also track:
+//!
+//! - **`IRC` (16-bit)**: Instruction prefetch input buffer (holds the most recently fetched program word).
+//! - **`IR` (16-bit)**: Current instruction register awaiting decode (loaded from `IRC`).
+//! - **`IRD` (16-bit)**: Currently executing decoded instruction register (loaded from `IR`; pushed into Group 0 exception stack frames and supplies bits `15:5` of the Group 0 SSW).
+//! - **`PC` / `AU` (32-bit)**: Internal program counter tracking the next word to prefetch. In steady state at instruction start for an opcode located at address `P`: `IRD = mem[P]`, `IRC = mem[P + 2]`, and the next prefetch address is `P + 4` (this is why MAME's `m_au` and `SingleStepTests/m68000`'s `pc` field sit at `P + 4`).
+//! - **`e_counter` (0..9)**: Free-running modulo-10 CPU-clock counter driving the `E` clock (`0..5` low, `6..9` high).
+//! - **`ipl_raw`, `ipl_latched` (0..7), `prev_nmi`, `int_pend`, `inl` (0..7)**: 2-clock `/IPL` synchronizer/debouncer, pending interrupt latch, and latched interrupt level (`inl`).
+//! - **`trace_pend` (`Tpend`)**: Latched from `SR.T` at the start of each instruction.
+//! - **`stopped`, `halted`**: `STOP` wait state and Double Bus Fault `HALT` state.
+//! - **`in_group0_exception`**: Flag tracking active Reset / Address Error / Bus Error processing; any Address Error or Bus Error while `true` triggers an immediate Double Bus Fault (`halted = true`).
+//!
+//! ### 2.3 Endianness, Byte Lanes, and Alignment
+//!
+//! - **Big-endian**: Multi-byte values store the most significant byte at the lowest address (`addr` = MSB, `addr + 1` = LSB for words; `addr` = bits `31:24`, `addr + 3` = bits `7:0` for longs).
+//! - **16-bit bus byte lanes** (`MC68000UM Table 3-1`; `ref: fx68k@0602ee4:fx68k.sv:1761-1788`):
+//!   - **Word access** (must have `A0 = 0`): `/UDS = 0`, `/LDS = 0`; `D15–D8` = even byte (`addr`), `D7–D0` = odd byte (`addr + 1`).
+//!   - **Even byte access** (`A0 = 0`): `/UDS = 0`, `/LDS = 1`; data transferred on `D15–D8`.
+//!   - **Odd byte access** (`A0 = 1`): `/UDS = 1`, `/LDS = 0`; data transferred on `D7–D0`.
+//!   - **Byte write replication**: On a byte write, the MC68000 drives the same 8-bit value onto **both** `D15–D8` and `D7–D0` (`(val << 8) | val`), while asserting only `/UDS` (even) or `/LDS` (odd). (Mega Drive hardware with 16-bit word-only decode, such as VDP data/control ports `$C00000–$C00007`, observes this duplicated 16-bit word on byte writes!)
+//! - **Alignment**: Any word or longword data access or instruction fetch with `A0 = 1` triggers an **Address Error** (vector 3) before committing the bus transfer. Byte accesses to any even or odd address are always aligned and never cause an Address Error. Longword accesses consist of two separate 16-bit word bus cycles; if the base address is odd, Address Error fires on the first word cycle.
 #![allow(clippy::cast_possible_truncation)]
 
 use top_bus::{AsyncIn, CycleStatus, Received, Sampled};

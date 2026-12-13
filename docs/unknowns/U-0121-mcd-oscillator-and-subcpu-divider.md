@@ -15,7 +15,7 @@ The scheduler's CD domain is one edge of this oscillator. With a 50 MHz assumpti
 
 ## What the references say
 
-- **docs/specs/md/m68000.md §1.1** — Mega CD sub-CPU master oscillator "50.000000 MHz (Mega CD crystal)", CPU clock "`50 MHz / 4` = 12.500000 MHz", both tagged `official` in that table. The E clock is then `CLK/10` = 1.250 MHz, also tagged `official`. No board measurement or service-manual page is cited in the cell.
+- **crates/top-m68000/src/lib.rs §1.1** — Mega CD sub-CPU master oscillator "50.000000 MHz (Mega CD crystal)", CPU clock "`50 MHz / 4` = 12.500000 MHz", both tagged `official` in that table. The E clock is then `CLK/10` = 1.250 MHz, also tagged `official`. No board measurement or service-manual page is cited in the cell.
 - **docs/adr/0002-timebase-and-scheduling.md §2.2** — The sub-68000 row is 4 edges per clock, level `placeholder`: "12.5 MHz appears in a desk note and the roadmap; the 50 MHz ÷ 4 derivation is a lead. The cited material holds no board measurement." The frequency row is "Mega CD oscillator | 50 MHz | `placeholder` (lead, no board measurement)." The cross-domain ratios in that section are labelled consequences of placeholders.
 - **docs/adr/0002-timebase-and-scheduling.md §14** — Files this pair as an unknown. The conflict with the 68000 spec's `official` tag is the reason it cannot be closed by quoting that table.
 - **Sega CD II / Mega CD II additional information** (`official` for the printed sentence) — The digital-oscillator line reads “XTAL OSC 50MHz”.

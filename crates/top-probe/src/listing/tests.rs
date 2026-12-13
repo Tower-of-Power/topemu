@@ -137,7 +137,7 @@ fn operands_extensions_and_labels() {
 
 // The round trip above proves which form a word selects, not how the form is
 // printed. These rows were encoded by hand from the MC68000PRM and Zilog
-// UM0080 operand fields (m68000.md §§4–5, z80.md §§5, 7–9), so a wrong
+// UM0080 operand fields (crates/top-m68000/src/lib.rs §§4–5, crates/top-z80/src/lib.rs §§5, 7–9), so a wrong
 // operand order, register field or table text fails here.
 #[test]
 fn hand_encoded_listings() {
