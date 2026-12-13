@@ -180,6 +180,7 @@ impl Island {
         }
         self.pcm
             .access(req, edge, strict, self.cpu.registers().irc, &mut self.wave)
+            .map_err(|_| Unknown::PcmWave)
     }
 
     fn drive_register(
@@ -211,7 +212,7 @@ impl Island {
     }
 
     fn check_gate_write(&self, address: u32, req: &CycleReq) -> Result<(), Unknown> {
-        // cd-boot.md §14.1: only the odd byte's interval phase remains
+        // `crates/top-core/src/mcd/gate.rs` §14.1: only the odd byte's interval phase remains
         // diagnostic; word and even-byte reloads are measured.
         if address == 0xf8031 && req.size == Size::Byte && req.kind.is_write() {
             return Err(Unknown::TimerPhase);

@@ -13,10 +13,12 @@
 
 extern crate alloc;
 
+pub mod expansion;
 pub mod sms;
 
 use alloc::{boxed::Box, vec::Vec};
 use core::{borrow::Borrow, ops::Range};
+use expansion::{PcmFeed, PcmWrite, PwmFeed, PwmPort};
 pub use top_audio::RATE as SAMPLE_RATE;
 use top_audio::md::{FM_CONFIG, MdAudioFrontEnd, POWER_ON_PROJECTION, PSG_CONFIG};
 use top_audio::{FmReconstruction, MdAudioMix, MdMixer, PsgFilter, StemHistory};
@@ -39,6 +41,11 @@ pub enum Opn2Part {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MdWrite {
+    Pcm(PcmWrite),
+    Pwm {
+        port: PwmPort,
+        value: u16,
+    },
     Opn2Address {
         part: Opn2Part,
         reg: u8,
@@ -131,6 +138,38 @@ pub enum MdChannel {
     Noise,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MdExpansion {
+    #[default]
+    None,
+    MegaCd,
+    X32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExpansionChannel {
+    Pcm(u8),
+    PwmLeft,
+    PwmRight,
+}
+
+enum ExpansionFeed {
+    Pcm(PcmFeed),
+    Pwm(PwmFeed, [bool; 2]),
+}
+
+impl ExpansionFeed {
+    fn sample(&mut self, at: u64) -> [i32; 2] {
+        match self {
+            Self::Pcm(feed) => feed.sample(at),
+            Self::Pwm(feed, [left, right]) => {
+                let [l, r] = feed.sample(at);
+                [l * i32::from(*left), r * i32::from(*right)]
+            }
+        }
+    }
+}
+
 /// Power-on YM2612 and Sega VDP PSG, with the VA3 reference mix.
 pub struct SoundRig<L> {
     log: L,
@@ -138,6 +177,7 @@ pub struct SoundRig<L> {
 }
 
 struct Chips {
+    expansion: Option<Box<ExpansionFeed>>,
     fm: Opn2,
     psg: Psg,
     mixer: MdMixer,
@@ -152,9 +192,21 @@ struct Chips {
 impl<L: Borrow<EventLog>> SoundRig<L> {
     #[must_use]
     pub fn new(log: L, pal: bool) -> Self {
+        Self::with_expansion(log, pal, MdExpansion::None)
+    }
+
+    #[must_use]
+    pub fn with_expansion(log: L, pal: bool, expansion: MdExpansion) -> Self {
         Self {
             log,
             chips: Chips {
+                expansion: match expansion {
+                    MdExpansion::None => None,
+                    MdExpansion::MegaCd => Some(Box::new(ExpansionFeed::Pcm(PcmFeed::new(pal, 0)))),
+                    MdExpansion::X32 => {
+                        Some(Box::new(ExpansionFeed::Pwm(PwmFeed::new(pal), [true; 2])))
+                    }
+                },
                 fm: Opn2::new(FM_CONFIG),
                 psg: Psg::power_on(PSG_CONFIG),
                 mixer: MdMixer::power_on(),
@@ -177,6 +229,13 @@ impl<L: Borrow<EventLog>> SoundRig<L> {
     pub fn solo(&mut self, channel: Option<MdChannel>) {
         let mix = &mut self.chips.mix;
         *mix = MdAudioMix::VA3;
+        match self.chips.expansion.as_deref_mut() {
+            Some(ExpansionFeed::Pcm(feed)) => {
+                feed.set_mask(if channel.is_some() { 0 } else { u8::MAX });
+            }
+            Some(ExpansionFeed::Pwm(_, mask)) => *mask = [channel.is_none(); 2],
+            None => (),
+        }
         if let Some(channel) = channel {
             let source = channel as u8;
             let first_psg = MdChannel::Psg1 as u8;
@@ -187,6 +246,24 @@ impl<L: Borrow<EventLog>> SoundRig<L> {
                 0
             };
         }
+    }
+
+    /// Solo an expansion source. Returns false if the installed expansion
+    /// does not provide it. Change the selection before replay for stem export.
+    pub fn solo_expansion(&mut self, source: ExpansionChannel) -> bool {
+        match (self.chips.expansion.as_deref_mut(), source) {
+            (Some(ExpansionFeed::Pcm(feed)), ExpansionChannel::Pcm(n)) if n < 8 => {
+                feed.set_mask(1 << n);
+            }
+            (Some(ExpansionFeed::Pwm(_, mask)), ExpansionChannel::PwmLeft) => *mask = [true, false],
+            (Some(ExpansionFeed::Pwm(_, mask)), ExpansionChannel::PwmRight) => {
+                *mask = [false, true];
+            }
+            _ => return false,
+        }
+        self.chips.mix.fm_enabled = 0;
+        self.chips.mix.psg_enabled = 0;
+        true
     }
 
     /// Apply writes and emit indexed stereo frames over the half-open interval
@@ -242,10 +319,18 @@ impl Chips {
             next_tick: &mut self.next_tick,
             hz: self.hz,
         };
-        let mut frame = |_, index, base| emit(index, MdMixer::mix_expansion(base, [0; 2]));
+        let mut advance =
+            |audio: &mut MdAudioFrontEnd<'_>, expansion: &mut Option<Box<ExpansionFeed>>, tick| {
+                audio.advance_before(tick, true, (), |at, index, base| {
+                    let add = expansion
+                        .as_deref_mut()
+                        .map_or([0; 2], |feed| feed.sample(at));
+                    emit(index, MdMixer::mix_expansion(base, add));
+                });
+            };
         for event in events {
             let tick = start + (event.tick - source_start);
-            audio.advance_before(tick, true, (), &mut frame);
+            advance(&mut audio, &mut self.expansion, tick);
             match event.write {
                 MdWrite::Opn2Address { part, reg } => {
                     audio.fm.write(
@@ -262,9 +347,19 @@ impl Chips {
                         .write(if part == Opn2Part::A { 1 } else { 3 }, value);
                 }
                 MdWrite::PsgWrite { value } => audio.psg.write(value),
+                MdWrite::Pcm(write) => {
+                    if let Some(ExpansionFeed::Pcm(feed)) = self.expansion.as_deref_mut() {
+                        feed.write_md(tick, write);
+                    }
+                }
+                MdWrite::Pwm { port, value } => {
+                    if let Some(ExpansionFeed::Pwm(feed, _)) = self.expansion.as_deref_mut() {
+                        feed.write_word(tick, port, value, false);
+                    }
+                }
             }
         }
-        audio.advance_before(end, true, (), frame);
+        advance(&mut audio, &mut self.expansion, end);
     }
 }
 

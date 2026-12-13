@@ -1,6 +1,131 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host manifest. Guest-visible identity is the canonical fingerprint, not
-//! these paths or codec names.
+//! Host manifest and guest-visible disc identity: synthesized subcode
+//! (`pq-position-v1`), the canonical fingerprint (`disc-canon-v1`), and the
+//! fail-closed determinism rules that bind them into machine identity.
+//!
+//! # Used in
+//!
+//! Every imported disc (resident or streaming, CUE/ISO/CHD): the core
+//! sees the timeline and sectors this manifest describes, and savestate /
+//! replay / netplay identity binds the complete canonical fingerprint —
+//! never source paths, codec names or encoded source hashes alone.
+//!
+//! # Overview
+//!
+//! Guest-visible identity is the canonical fingerprint, not these paths or
+//! codec names. Stored/virtual origin, container codec, source path,
+//! titles, source hashes and tool versions are provenance outside the hash:
+//! equivalent WAV/FLAC or raw/cooked inputs share identity only if all
+//! canonical fields and bytes agree. If provenance ever changes
+//! guest-visible behaviour, the canonical schema must be extended before
+//! implementation. States hold transport/cursors, held sample, fader and
+//! filter state, packet/DMA and clock continuations — never codec objects
+//! or the soundtrack itself.
+//!
+//! # Behaviour and quirks
+//!
+//! ## Synthesized subcode `pq-position-v1`
+//!
+//! For every resident sector produce exactly 96 packed symbols (sync symbols are
+//! not part of `CdSector.subcode`). Use H3's format: bit 7 P, bit 6 Q, bits 5..0
+//! R–W. R–W are zero with `synthesized/missing` provenance, not recovered CD+G.
+//! P is 1 for a virtual pregap, for stored INDEX 00, and for POSTGAP. P is 0 for
+//! program sectors (INDEX 01 and later), including the zero pairs that pad a final
+//! partial audio sector. There is no end-of-file pause inserted between tracks
+//! sharing a FILE. Stored INDEX 00 may contain sound; retain it and keep P at 1.
+//!
+//! Construct 12 Q bytes: CONTROL/ADR (ADR=1), BCD track, BCD current index, relative
+//! minute/second/frame, zero separator, absolute minute/second/frame, then CRC high
+//! and low. CONTROL bits: PRE=1, DCP=2, data=4, four-channel=0. INDEX 00 counts down
+//! as INDEX01-a; indices >=01 use a-INDEX01 (do not reset at INDEX 02). Absolute
+//! MSF is a, with no second bias. For a virtual pregap before stored INDEX 00,
+//! use the upcoming track/index 00 and the same countdown. POSTGAP retains the
+//! preceding track's last index and continuing relative time, while P is one.
+//! CRC is the CRC-16 of ECMA-130: polynomial 0x1021, initial zero, MSB first over
+//! the first 10 bytes, then bitwise complement, transmitted high byte first. Pack
+//! Q bits MSB first through the 96 symbols. Example Q header at track 2 AUDIO INDEX 01 a=1300 is
+//! `01 02 01 00 00 00 00 00 17 25` before CRC (all time fields BCD).
+//!
+//! These are synthesized position fields for this subset, not a measured gate
+//! publication law. Lead-in TOC Q, supplied subchannels, error/erasure flags,
+//! CD+G and Q ADR 2/3 are outside v1. Keep absence explicit. Do not invent good
+//! physical error evidence. U-0213 still governs sync-slot/IRQ6 timing.
+//!
+//!
+//! ## Canonical fingerprint `disc-canon-v1`
+//!
+//! Hash actual guest-visible content with SHA-256 over this exact byte stream;
+//! integers are unsigned little-endian, no struct padding or platform `usize`:
+//!
+//! 1. ASCII `TOP-CD-CANON` followed by one NUL; u32 schema=1; u32 first absolute
+//!    frame (0); u32 exclusive lead-out; u32 track count.
+//! 2. Tracks in number order: u8 track number; u8 CONTROL, where CONTROL is the
+//!    PRE/DCP/data value in `0..7` (PRE=1, DCP=2, data=4), not the Q-channel
+//!    CONTROL/ADR byte; u32 absolute start, the timeline track start (the first
+//!    sector of that track, including a virtual pregap, so `a=0` for track 1);
+//!    u32 INDEX01; u32 index count. For each represented index in number order:
+//!    u8 index number, u32 absolute position. Include a synthesized INDEX 00 for
+//!    the initial 150-sector gap and for any virtual pregap when the CUE has no
+//!    explicit INDEX 00. An explicit INDEX 00 stays at the stored-gap start, which
+//!    remains after a virtual PREGAP rather than moving to the virtual-pregap start.
+//! 3. u32 sector count (=lead-out-first). For each sector in absolute order:
+//!    u8 sector kind (0=audio, 1=Mode 1), 2352 raw/PCM bytes, 96 packed symbols.
+//!
+//! Gaps, control flags, later indices, padding and lead-out therefore affect
+//! identity. Stored/virtual origin, container codec, source path, title, source
+//! hash and tool versions are provenance outside this hash: equivalent WAV/FLAC
+//! or raw/cooked inputs can share identity only if all canonical fields/bytes
+//! agree. Keep a versioned provenance record containing encoded SHA-256, declared/
+//! probed formats, extents, gap origins, all conversion-policy versions, effective
+//! trim/counts, decoder/compiler/target/options/math versions and anomalies.
+//! No normalized source names enter guest state. If provenance ever changes
+//! guest-visible behavior, extend the canonical schema before implementation.
+//!
+//! `CdToc::with_sectors` currently hashes only sector/subcode bytes. That digest
+//! alone is insufficient for this contract; C1/C2 adapt the mounted descriptor
+//! and state boundary to bind the complete fingerprint, not just reuse its name.
+//!
+//!
+//! ## Determinism and acceptance
+//!
+//! State/replay/netplay identity binds the complete canonical disc, cartridge and
+//! patch identity, actual regional BIOS hash, MD firmware, board/model/region,
+//! clock phases/ratios and hypothesis profile. Validate before mutating live state.
+//! One bit of decoded PCM/layout/subcode difference fails closed; matching encoded
+//! MP3 hashes are insufficient. No lossy-audio exemption or digest tolerance.
+//! States hold transport/cursors, held sample, fader/filter, packet/DMA and clock
+//! continuations, never codec objects or the soundtrack itself.
+//!
+//! **MP3 cross-platform normalization is unqualified** until a full x86-64/ARM64
+//! byte-equality run covers pinned scalar builds, OS/math/compiler settings,
+//! tagged/untagged CBR/VBR, mono/stereo, alternate rates, truncation and invalid tags.
+//! Local playback is permitted with the label and fail-closed identity. A shared
+//! canonical artifact can preserve identity but cannot qualify the MP3 decoder.
+//! Rerun after dependency/math/normalizer changes, including same-ISA OS changes.
+//!
+//! C1/C2 acceptance uses authored generators, not copied media: independently
+//! calculate the worked timelines, asymmetric endian/channel patterns, cooked/raw
+//! equivalence, Q countdown/CRC, final extents, packet-split invariant FIR counts,
+//! WAV/FLAC equality where lossless, exact MP3 pinned expectations, cap boundaries,
+//! allocation failure/cancellation and pre-mutation identity rejection. Fixture
+//! reader agreement alone is insufficient. No implementation or parity tests were
+//! performed by this documentation task.
+//!
+//!
+//! C2 qualification and the resolved dependency/feature/license audit are recorded
+//! in `crates/top-content/src/disc/decode.rs`. No hardware claim
+//! is added by this implementation. The ordinary C1 cancellation points remain;
+//! compressed import additionally checks packet boundaries, every 64 validated
+//! MPEG frames and the sector-placement stride. No GUI is required for qualification.
+//!
+//! # Known unknowns
+//!
+//! - U-0213 — gate publication timing (sync slot, IRQ6) for the synthesized symbols (`crate::mcd::cdd`).
+//!
+//! # References
+//!
+//! 1. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-core/src/mcd/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
+//! 2. **CRC** — ECMA-130 CRC-16 (polynomial `0x1021`, initial zero, MSB first, transmitted complemented high byte first), as stated in the subcode note.
 
 /// `disc-canon-v1`.
 pub const CANON_SCHEMA: &str = "disc-canon-v1";

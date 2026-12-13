@@ -90,6 +90,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 status.slot_ready || status.cut.edge == 0,
             );
         }
+        self.sync_cheats();
+        let mut cheat_actions = Vec::new();
         let record_toggle = std::rc::Rc::new(std::cell::Cell::new(false));
         let mut panel = self.performance_panel(fullscreen, status.as_ref(), record_toggle.clone());
         let slots = self.game.as_ref().map_or([None; SLOT_COUNT], |game| {
@@ -205,9 +207,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .filter(|_| self.show_debugger)
                 .map(|game| (&mut self.debugger, &game.view as &dyn top_host_api::Probe));
             pointer_down = ui.input(|input| input.pointer.primary_down());
-            output = self
-                .shell
-                .show_with_panels(ui, model, workspace, Some(&mut panel));
+            let cheat_panel = &mut self.cheats.panel;
+            let mut draw_cheats = |ui: &mut top_ui::Ui| {
+                cheat_actions = cheat_panel.show(ui);
+            };
+            output = self.shell.show_with_panels(
+                ui,
+                model,
+                workspace,
+                Some(&mut panel),
+                Some(&mut draw_cheats),
+            );
             self.vdp_viewers.pick_picture(
                 ui,
                 output.video_rect,
@@ -420,6 +430,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.report(error);
         }
         self.presenter.shot_marker = gun.marker;
+        self.cheat_actions(std::mem::take(&mut cheat_actions));
         if record_toggle.get() {
             output
                 .commands

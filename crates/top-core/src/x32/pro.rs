@@ -1,6 +1,224 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega `EverDrive` PRO emulator profile (32xcd/ram-carts.md §§2, 4–6).
-//! The mapper and the two independent cartridge peripherals share a mount.
+//! Mega EverDrive PRO on 32X and 32X CD (emulator-only profiles).
+//!
+//! # Used in
+//!
+//! 32X and 32X CD compositions with an explicit Mega EverDrive PRO board,
+//! alongside the ordinary empty cartridge slot. These profiles are
+//! **emulator-only**: they model the pinned fork's behaviour (single-source
+//! F \[1] unless marked otherwise); a pass means “the code is right” against
+//! that model and gives no assurance on physical hardware \[2]
+//! (`README-CD32X.md:275–288`). The mapper and the two independent
+//! cartridge peripherals (MD+ music in [`music`], SD files in [`edio`])
+//! share a mount. Bus delivery, ADEN/RV gating and SH-2 RV reading are in
+//! `crate::x32cd::ram_cart`; the general composition is in
+//! `crate::x32cd`. This profile does not inherit the SsfWide8 SRAM exception
+//! (`crates/top-core/src/x32/map.rs:175–194` in the cited revision).
+//!
+//! # Overview
+//!
+//! Eight consecutive 512 KiB windows address 32 physical banks (16 MiB);
+//! keep the low 19 bits of the cart offset within the selected bank.
+//! Initially window `n` selects bank `n`. A remap affects both SH views and
+//! Main. The controls are write-only; apply the bus-delivery rules of
+//! `crate::x32cd::ram_cart` first \[1]
+//! (`everdrive-pro.cpp:69–79,1351–1357,1615–1667,1684–1694`,
+//! `mega-32x.cpp:95–112`).
+//!
+//! # Register / port map
+//!
+//! ```text
+//! CTRL0  $A130F0   window 0, cart $000000-$07FFFF
+//! CTRL1-7 $A130F2/F4/F6/F8/FA/FC/FE  windows 1-7, covering $080000-$3FFFFF
+//! CTRL0 bits: P D15 (any-change permit), X D14 (32X flag), W D13 (storage
+//!             write enable), L D12 (LED), C D11 (release CART_IN),
+//!             bank D4-D0. X and L have no observed mapping effect
+//! MD+ key    $03F7FA (cart offset), RATE $03F7F6/F8, busy $03F7FE
+//! EDIO      word ports $A130D0-$A130DF (see edio module)
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Extended SSF registers.** CTRL0 requires P (D15) for **any** change;
+//!    it latches X, W, L, C and bank D4–D0 \[1][2]
+//!    (`everdrive-pro.cpp:69–79,1621–1651,1684–1709`, `README-CD32X.md:47–50`).
+//!    CTRL1–7: window `n` begins at `n × $80000`; a word or odd byte sets
+//!    D4–D0, an even byte alone does nothing; W and P do not gate these
+//!    registers \[1] (`everdrive-pro.cpp:1621–1646`). CTRL0 byte edge: no
+//!    lane test in this handler and Main duplicates byte data on both
+//!    halves, so either byte address with bit 7 set can program control and
+//!    bank together, while an ordinary byte 1 at F1 has no effect \[1]
+//!    (`m68000/memory.cpp:33–45`, `cpu/bus.cpp:7–10`,
+//!    `everdrive-pro.cpp:52–53,1621–1639`). Tower already had five-bit PRO
+//!    banks, W, a 512 KiB bank 31 and swapped aperture, but its low-byte
+//!    write could remap window 0 without P and its high-only write could
+//!    not set CTRL0; the Mode 1 conflict check refuses this mapper outside
+//!    the explicit profile (single-source Tower, cited revision).
+//! 2. **Write gating and C.** W=1 and an unlocked slot are both required
+//!    for ordinary data writes; each strobe updates its byte. C=1
+//!    immediately removes bootability; clearing C reasserts CART_IN only if
+//!    the mounted image was bootable \[1][2]
+//!    (`everdrive-pro.cpp:1572–1581,1648–1651`, `cartridge.hpp:10–12`,
+//!    `bus/inline.hpp:3–29,73–94`, `README-CD32X.md:60–61`). The README
+//!    reports no C effect on the console, whereas the fork changes the
+//!    live bus select (U-0821).
+//! 3. **Boot, reset and persistence.** All rows reset X and L to zero and
+//!    restore the identity map \[1][2]
+//!    (`everdrive-pro.cpp:1285–1329,1339–1349,1669–1695`,
+//!    `mega-cd-32x.cpp:45–84`, `README-CD32X.md:42–45,62–65,74–77`):
+//!
+//!    ```text
+//!    Attachment                    Power/reset                     Storage
+//!    Disc first, no launcher       W=1, C=1, non-bootable          load and save
+//!                                  (shared slot); reset keeps      whole shared slot
+//!                                  contents
+//!    Bootable slot + launcher/ROM  W=0, C=0, cart low; a launcher  load slot, refill
+//!                                  may start the attached CD by    banks 0-29 with the
+//!                                  software                        test pattern, place
+//!                                  program from offset zero;
+//!                                  repeat on reset; save whole slot
+//!    Standalone PRO image          W=0, C=0; load program at zero; start with pattern,
+//!                                  no menu refill on reset         then program, then
+//!                                  per-game save in bank 31; only
+//!                                  this 512 KiB bank is exported
+//!    ```
+//!
+//!    The initial fill pattern starts at word `$5A5A` and advances by
+//!    `$9E37` modulo 65,536 per physical word. The refill skips banks 30
+//!    and 31; program placement still covers complete big-endian words up
+//!    to 16 MiB, so an overlapping program can overwrite them. Guest write
+//!    protection does not prevent this staging. The README's report of a
+//!    256 KiB OS save file is distinct from both emulator file sizes \[1]
+//!    (`everdrive-pro.cpp:1285–1329,1339–1349`,
+//!    `README-CD32X.md:62–65`).
+//! 4. **Fork loader identification.** The fork's ordinary 32X loader infers
+//!    PRO for a `SEGA SSF` prefix at `$100` without detected SRAM or EEPROM.
+//!    The desktop can instead put an SSF image in the shared PRO slot even
+//!    with a save declaration. For a CD attachment it requires the selected
+//!    PRO; without CD, a sibling `mega-pro.rbf` also triggers that path.
+//!    The CD hint is device `C` in the header at `$190` \[1]
+//!    (`mia/medium/mega-32x.cpp:45–62,98–123`, `mega-32x.cpp:66–121,154–168`).
+//!    A shared launcher needs at least `$200` bytes; the frontend looks for
+//!    the FPGA file and a same-stem `.cue` beside it; the fork identifies
+//!    configurations by digest, allows a model override file and falls back
+//!    to SSF for unknown configurations; it does not execute a bitstream
+//!    \[1][2] (`mega-cd-32x.cpp:62–79`, `everdrive-pro.cpp:191–218,1250–1252`,
+//!    `README-CD32X.md:90–107`).
+//! 5. **Concurrent accesses (destructive overlap).** With ADEN=1, RV=0, W=1
+//!    and protection off, a Main write elsewhere can overwrite the last
+//!    SH-read cart word with the Main data if the accesses are within 1 µs
+//!    (work RAM, CD and VDP writes are examples; /TIME writes are excluded).
+//!    Writes at most 1 µs apart form a burst; an ordinary SH cart read
+//!    within the burst or its 1 µs margins returns zero and replaces the
+//!    addressed word with the last write data. The read checks the recorded
+//!    interval even if W has since changed. This interval is a software
+//!    approximation, separate from the RV=1 response in
+//!    `crate::x32cd::ram_cart` \[1] (`bus/inline.hpp:73–135`,
+//!    `cartridge.hpp:29`, `everdrive-pro.cpp:10–20,81–87,1509–1518,1596–1612`).
+//! 6. **Snapshots.** The fork saves RAM, banks, X/W/L/C and the recent read
+//!    and disturbance history, restoring the live C selection; that list
+//!    omits the MD+ player and EDIO file transactions — Tower also needs
+//!    deterministic restore for those (bind media identity and save the
+//!    queue, playback cursor and fraction, paused selection, mapper and
+//!    contention state, FIFO bytes, partial transfers, file position and
+//!    mutable card data). No hardware state format is implied \[1]
+//!    (`everdrive-pro.cpp:1697–1710`).
+//! 7. **Targeted feature check O** (single-source, 2026-12-12). One
+//!    owner-supplied R-Type Leo 32X MD+FX V27 set is a **32X cartridge with
+//!    PRO MD+ audio and a separate M92 FPGA dependency**; it supplies no
+//!    bootable CD32X data track. Only SHA-1 identifies the material
+//!    (SHA-1s: cartridge `40be0f7e04bb26dcaa7551f3df7e68fd7ac8b3f2`, CUE
+//!    `f3e6ba467577c35759a81532f5b6ee38f82f3f06`, data track
+//!    `cbe29e0bd725ef1194f8c47619dd42078e841de2`, first audio member
+//!    `9b47a56485f14bdc3600294faf1181e26ec75170`, FPGA configuration
+//!    `b97c69dda97fd905129e92978daa588e20feca56`; no media in the repo): the
+//!    cartridge is 12,058,624 bytes (exactly 23 half-MiB banks) with SSF
+//!    header at `$100`, save declaration at `$1B0`, no C in the device
+//!    field, and a 32X module with both SH entry addresses in SDRAM; its
+//!    CUE is MODE1/2352 track 1 then WAVE audio 2–19 with an explicit
+//!    two-second pregap before 2; the data track is 150 identical-fill
+//!    sectors with no Sega disc signature or boot program; all 18 WAVs are
+//!    44.1 kHz 16-bit stereo PCM totalling 391,318,416 audio bytes; and a
+//!    local digest comparison matched the R-Type Leo M92 configuration
+//!    `$0209` \[1][2] (`everdrive-pro.cpp:183`, `README-CD32X.md:107–124`).
+//!    The static check found MD+/EverDrive/missing-M92 diagnostics and two
+//!    MD+ key occurrences paired with its port, but cannot establish which
+//!    instructions execute. The matching model provides a bank-26 picture,
+//!    input and sound interface; the fork uses a separate host board model
+//!    for live play, and plain SSF plus music cannot supply that device
+//!    \[1] (`everdrive-pro.cpp:174–183,191–218,1264–1265,1458,1543`,
+//!    `m92fx_board.h:28–43,67,111–136`). Tower result: no partial launch
+//!    with MD+ — the only exposed MD+ device refused the 32X family before
+//!    pack import or emulation (“MD+ music requires a Mega Drive
+//!    cartridge”), no frame ran, and cartridge-only progress was not tested
+//!    (single-source Tower `apps/top-app/src/main.rs:95–115`,
+//!    `headless.rs:365–395,578–610,1435–1462`,
+//!    `crates/top-cart/src/identify.rs:425–433,529–540` in the cited
+//!    revision). Further limits there: the SSF header rule at that size
+//!    selects standard SSF; the 32X session had no MD+ pack argument; the
+//!    MegaSD importer rejected mixed BIN sets, data tracks and explicit
+//!    gaps, and the audio alone exceeded its 256 MiB resident cap
+//!    (`board.rs:371–400`, `settings.rs:1053–1094`, `disc/import.rs:319–326`,
+//!    `disc/mdplus.rs:253–286`, `disc/budget.rs:11–20`). No M92 or FPGA
+//!    configuration loader existed in Tower's application or crate sources
+//!    (search terms `M92`, `m92`, `mega-pro.rbf`). Never use O as a
+//!    regression fixture.
+//! 8. **Reuse and divergences.** Krikzz's **official** five-bit PRO,
+//!    word writes, P/W/C, bank-31 backup and separate guest SSF-FS caching
+//!    are recorded in `crates/top-cart/src/mapper.rs` §3; its emulator-only
+//!    precedent (fixed slot 0, eight-bit banks, special native SRAM window)
+//!    is not inherited by this profile. Tower's PRO transport already had
+//!    RATE, key, busy, command/acknowledge and a writable buffer, with an
+//!    additional command replacing the pending one as in the PRO reference
+//!    design K9 (**official**, `crates/top-cart/src/lib.rs`); the fork keeps
+//!    the first pending command, reads zero data and permits write-through
+//!    (see [`music`]). Tower's FIFO had different empty/status bits and an
+//!    emulated-time timer; those ports alone provide neither the EDIO file
+//!    service nor the PRO music player. The MegaSD player
+//!    (`crates/top-cart/src/megasd.rs`) and pack importer
+//!    (`crates/top-content/src/disc/mdplus.rs`) supply track metadata,
+//!    resident PCM and clocked playback, but MegaSD has BATE,
+//!    firmware-specific fades and CUE loop directives with provisional
+//!    timing in HACK-0020; it requires a linear MD board without the PRO
+//!    transport or save device, and desktop pairing skips 32X. Keep the
+//!    [`music`] semantics separate when reusing PCM facilities.
+//! 9. **Tests.** Cross P, W, C, byte lanes, protection and RV; verify bank
+//!    31, remapping bank 0 elsewhere, direct window-0 suppression,
+//!    port write-through, invalid SH responses, the overlap interval and
+//!    both launch/reset paths. Check mirrored addresses, both byte lanes
+//!    and RV changes during each kind of read; restore during the two-clock
+//!    delay and verify both the pending word and the next clock sample.
+//!    Present each profile choice as a visible emulator-only **board** in
+//!    per-game settings and running status; keep the ordinary empty slot
+//!    available; no title-specific switch or hack. Write synthetic tests
+//!    first, tagged single-source (F).
+//!
+//! # Known unknowns
+//!
+//! - [U-0821] — PRO byte lanes, C, window 0 and contention.
+//! - [U-0822] — Firmware-specific MD+, SD and backup behaviour.
+//! - [U-0823] — EDIO full-card replies, position and partial writes
+//!   (see [`edio`]).
+//! - [U-0820] — Physical PCB behaviour (see `crate::x32cd::ram_cart`).
+//!
+//! # References
+//!
+//! 1. MicroNut99, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
+//!    (F). `everdrive-pro.cpp` (E), `mdp.hpp` (M), `edio.hpp` (I) and
+//!    `mega-32x.cpp` (X) are under `cartridge/board/`; paths start at
+//!    `ares/md/` unless prefixed `/`.
+//! 2. MicroNut99, [`README-CD32X.md` at 9a7010074fad](https://github.com/MicroNut99/ares_android/blob/9a7010074fadf85f4297e5fb06b016402beb278e/README-CD32X.md)
+//!    (R), line numbers.
+//! 3. Tower of Power, cited revision `e93a1ff85a6e910c04ff0369644759b294ee16ff`
+//!    (see `crate::x32cd::ram_cart` references for Tower paths).
+//! 4. Krikzz, [Extended-SSF v2](https://krikzz.com/pub/support/mega-everdrive/x3x5x7/dev/extended_ssf-v2.txt)
+//!    and the PRO reference design (`crates/top-cart/src/lib.rs`, K9)
+//!    (**official** for those designs).
+//!
+//! [U-0820]: archived source
+//! [U-0821]: archived source
+//! [U-0822]: archived source
+//! [U-0823]: archived source
 
 mod edio;
 mod music;
@@ -33,7 +251,7 @@ impl FpgaModel {
     /// Recognize the known M92 bitstream without loading it as an executable.
     #[must_use]
     pub fn from_sha1(sha1: [u8; 20]) -> Self {
-        // 32xcd/ram-carts.md §7, observation O.
+        // crates/top-core/src/x32/pro.rs note 7, observation O.
         const M92: [u8; 20] = [
             0xb9, 0x7c, 0x69, 0xdd, 0xa9, 0x7f, 0xd9, 0x05, 0x12, 0x9e, 0x92, 0x97, 0x8d, 0xaa,
             0x58, 0x8e, 0x20, 0xfe, 0xca, 0x56,
@@ -502,7 +720,7 @@ mod tests {
         }
     }
 
-    // Single-source F, ram-carts.md §§2, 4.
+    // Single-source F, crates/top-core/src/x32cd/ram_cart.rs §§2, 4.
     #[test]
     fn pro_ctrl0_protection_and_all_windows_reset() {
         let program = program();

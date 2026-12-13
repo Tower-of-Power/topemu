@@ -25,4 +25,4 @@ First, read the Nuked-MD sprite line-buffer write enables against the display co
 
 ## Current implementation choice
 
-none yet. `docs/specs/md/vdp.md` phase 3 keeps "the buffer was cleared to 0 during phase 4 of the previous line" and gives the start time. An implementation that composites line `L` after line `L − 1`'s last pixel has left the buffer reproduces every published observation.
+none yet. `crates/top-vdp/src/lib.rs` phase 3 keeps "the buffer was cleared to 0 during phase 4 of the previous line" and gives the start time. An implementation that composites line `L` after line `L − 1`'s last pixel has left the buffer reproduces every published observation.

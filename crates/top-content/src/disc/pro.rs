@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Resident CUE audio for the 32X PRO model (ram-carts.md §5).
+//! Resident CUE audio for the 32X PRO model (crates/top-core/src/x32/pro/music.rs).
 
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};

@@ -15,7 +15,7 @@ In Mode 2 the BIOS restarts at `$000000` after a reset and re-initializes the Su
 
 ## What the references say
 
-- **Mega-CD Hardware Manual** (`official`) — Documents power-on initial register values and the Main forced gate-array reset sequence (gate-array.md §3). No legible page in the inspected copy says what `/VRES` does to the CD unit.
+- **Mega-CD Hardware Manual** (`official`) — Documents power-on initial register values and the Main forced gate-array reset sequence (`crates/top-core/src/mcd/gate.rs` §3). No legible page in the inspected copy says what `/VRES` does to the CD unit.
 - **G `genesis.c:276–282`** — Resets CD hardware only on hard reset, with a comment that FRES is asserted only at power-on.
 - **B `genesis.c:2106–2121`** — Soft reset resets the 68000, Z80 and YM2612. It does not touch the Sega CD context.
 - **A `mcd.cpp:207–227`** — `power(reset=true)` resets the Sub CPU, IO registers, CDC, timer, GPU, PCM and drive. It keeps only the level-4 vector latch.
@@ -28,4 +28,4 @@ On a Model 1 and a Model 2: a Mode 1 test cartridge starts a Sub loop that incre
 
 ## Current implementation choice
 
-Spec [cd-boot.md §4](../specs/mcd/cd-boot.md#4-power-on-and-reset) adopts the G/B consensus: the front-panel reset resets the MD side only. No code yet. No hack is registered.
+Spec [`crates/top-core/src/mcd/mod.rs` §4](../../crates/top-core/src/mcd/mod.rs) adopts the G/B consensus: the front-panel reset resets the MD side only. No code yet. No hack is registered.

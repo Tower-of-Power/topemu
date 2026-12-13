@@ -112,3 +112,9 @@ over the nominal Z80 path. `jitter` is the largest absolute write error
 relative to the schedule anchored at the first marker. Set
 `TOP_MD_SOUND_TRACE=1` and add `--test-threads=1` after the Cargo separator
 to print every observed and scheduled edge in fixture order.
+
+
+The runtime build also assembles the Mode 1 cartridge shell, its
+[Sub CPU program](mode1-sub.s), and the [32X host and master players](32x/host.md).
+The 32X player requires the SH-2 target of GNU Binutils 2.44. The two
+expansion outputs use the same 0BSD notice as the MD player.

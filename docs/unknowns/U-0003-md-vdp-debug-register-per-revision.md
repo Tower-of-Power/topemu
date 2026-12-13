@@ -4,7 +4,7 @@
 - Component: MD VDP debug/test ports `$C00018` / `$C0001C`
 - Impact: **high** — reference 364 records one Aftermarket normal-play debug stop;
   Overdrive 2 also exercises electrical and phase-dependent behaviour.
-- Status: narrowed 2026-12-07; [the spec](../specs/md/vdp.md#debug-register)
+- Status: narrowed 2026-12-07; the spec (`crates/top-vdp/src/ports.rs`)
   defines register-0 subset `$7FC0`, neutral selector settings, strict
   boundaries and HACK-0011.
 

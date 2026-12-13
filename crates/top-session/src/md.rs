@@ -232,6 +232,7 @@ impl NativeSession<Md> {
             next_index: 0,
             field_info: None,
             digests: None,
+            cheats: top_cheats::Patches::new(),
             port_movie: None,
         }
     }
@@ -498,6 +499,7 @@ impl CoreSession for NativeSession<Md> {
         ctl: RunControl,
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
+        self.apply_cheats_at_cut();
         if let Some(run_ahead) = &mut self.staging.run_ahead {
             run_ahead.published = false;
         }

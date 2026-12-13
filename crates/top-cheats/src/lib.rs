@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Cheat code decoding and the deterministic patch engine.
+//!
+//! # Overview
+//! A cheat device of the period does one of two things. A Game Genie sits
+//! between the console and the cartridge and substitutes bytes on ROM
+//! reads that match an address (and, on the 8-bit device, an expected
+//! "compare" byte). A Pro Action Replay (PAR) writes chosen RAM bytes again
+//! on every field, so a game cannot overwrite them for long. This crate
+//! decodes the public code formats for the Mega Drive family and the
+//! Master System family into plain patches, and applies those patches at
+//! two fixed points chosen by the session layer:
+//!
+//! * ROM patches are consulted on the cartridge read path
+//!   (`Patches::rom_word` / `Patches::rom_byte`), at the ROM-byte stage
+//!   after device, overlay and save selection. The linear ROM sampler
+//!   checks the same logical address. The Play kernel leaves cartridge
+//!   reads to that sampler while ROM patches are active.
+//!   Sessions with an empty patch set skip the lookup.
+//! * RAM patches are written once per field, at the start of the field,
+//!   before the guest runs (`Patches::ram_writes`). The session applies
+//!   them through the same page-import barrier it uses for host memory
+//!   mirrors, so state hashing, rewind and run-ahead see ordinary RAM.
+//!
+//! # State, rewind, run-ahead and replays
+//! Cheats are session state, never savestate state. Nothing in this crate
+//! is serialized into a state image, so no savestate identity changes. A
+//! loaded state restores guest RAM and the session then reapplies the
+//! currently enabled RAM patches on the next field; ROM patches are a
+//! read overlay and are unaffected by loads. Rewind restores earlier RAM
+//! and the next retained field reapplies the current list, which is the
+//! same behaviour as the physical PAR hardware. Run-ahead fields are
+//! speculative: RAM patches apply inside them exactly as in retained
+//! fields, and the discarded speculation discards the writes with it.
+//! A replay or movie recorded with cheats enabled only reproduces with
+//! the same cheat list enabled. The session keeps the enabled patch
+//! set as its own state (the games index asks for enabled codes to be
+//! "record[ed] in session state") and counts installing any non-empty
+//! set, ROM-only included, as an outside write in its integrity gate,
+//! so a cheated run never claims stock integrity.
+//!
+//! # Code formats
+//! * Mega Drive Game Genie: eight symbols `XXXX-XXXX` over the alphabet
+//!   `ABCDEFGHJKLMNPRSTVWXYZ0123456789`, five bits each. The forty bits
+//!   are a fixed permutation of a 24-bit address and a 16-bit replacement
+//!   word. There is no compare byte.
+//! * Master System / Game Gear Game Genie: six or nine hex digits
+//!   `ABC-DEF` / `ABC-DEF-GHI`. `AB` is the replacement byte, `CDE` the
+//!   low twelve address bits, `F` the high address nibble exclusive-ored
+//!   with `0xF`. The optional `G..I` group carries the compare byte in
+//!   digits `G` and `I`: the byte `(G << 4) | I` rotated right by two and
+//!   exclusive-ored
+//!   with `0xBA`. Digit `H` is a check ("cloak") nibble; it is parsed
+//!   but not enforced (see unknowns).
+//! * Master System / Game Gear PAR: eight hex digits `00AAAAVV`. The
+//!   first byte is ignored, `AAAA` is a Z80 address, `VV` the byte
+//!   written there every field.
+//! * Mega Drive PAR and raw codes on any system: `ADDRESS:VALUE` in hex
+//!   (an `=` separator is also accepted). A two-digit value writes one
+//!   RAM byte; a four-digit value writes one RAM word (big-endian on the
+//!   Mega Drive, little-endian on the Master System).
+//!
+//! # Quirks
+//! 1. Mega Drive Game Genie patches a whole aligned 16-bit word. The
+//!    code address is a cartridge address; a patch outside the mapped
+//!    ROM window simply never matches a read.
+//! 2. Master System Game Genie addresses are Z80 logical addresses. A
+//!    patch matches a ROM read only when the compare byte, if the code
+//!    carries one, equals the byte the cartridge would have driven.
+//!    This is how the hardware avoids patching the wrong ROM bank.
+//! 3. Decoding accepts any well-formed address; [`validate`] is the
+//!    range gate. The panel runs it before a code can be enabled and
+//!    the patch assembly runs it again, so an out-of-range patch
+//!    never applies. A word patch whose second byte would leave its
+//!    RAM region is refused whole, at validation and again at apply.
+//!
+//! # Known unknowns
+//! * The exact cloak-nibble rule for the 8-bit Game Genie check digit
+//!   `H` is described inconsistently in public notes, so this crate does
+//!   not reject a code whose check digit does not match any published
+//!   rule. The compare byte itself is unaffected. Recorded as
+//!   `docs/unknowns/U-0963-sms-game-genie-cloak.md`.
+//! * Encrypted Mega Drive PAR codes (a later Datel variant) are not
+//!   decoded; only the raw address:value form is. The games index stores
+//!   codes as opaque strings, so such a code fails validation with a
+//!   clear message instead of applying wrongly.
+//!
+//! # References
+//! Confidence levels follow `docs/process/CLEAN-ROOM.md`.
+//! * B. Westley, "lamp.c" header (1993), westley.org/hqx/lamp.c: the
+//!   Mega Drive Game Genie bit permutation and the worked example
+//!   `SCRA-BJX0` = address `0x009C76`, value `0x5478` (high: primary
+//!   period document, and the permutation reproduces the example).
+//! * "How the Game Genie Worked", cheatarcade.com: independent statement
+//!   of the same Mega Drive example and alphabet (medium: secondary
+//!   summary, agrees with the primary source).
+//! * SMS Power development wiki, "Game Genie" and "Pro Action Replay"
+//!   pages: the 8-bit code layout, address formula and PAR layout
+//!   (medium: retrieved as indexed text, truncated mid-formula for the
+//!   cloak digit; the address and PAR parts are complete and agree
+//!   with Pan Docs).
+//! * Pan Docs (gbdev), "Gamegenie/Shark Cheats": the shared 8-bit
+//!   Game Genie digit layout and compare-byte rotation and XOR mask
+//!   (high for the Game Boy device; the Master System device sharing
+//!   the layout is corroborated by SMS Power).
+//! * Tower-of-Power/games, `cheats/README.md` and
+//!   `schema/cheats-v1.schema.json`: the index code kinds
+//!   (`game-genie`, `par`, `ram`) and the `ADDRESS:VALUE` raw example
+//!   (high: this project's own schema).
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+use core::fmt;
+
+/// The console family a code was written for. The 32X and Mega CD use
+/// [`System::MegaDrive`] for codes that address Mega Drive memory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum System {
+    MegaDrive,
+    MasterSystem,
+}
+
+/// A code kind, named as the games index names it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Kind {
+    GameGenie,
+    Par,
+    Ram,
+}
+
+impl Kind {
+    /// The games-index string for this kind.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::GameGenie => "game-genie",
+            Self::Par => "par",
+            Self::Ram => "ram",
+        }
+    }
+
+    /// Parse a games-index kind string.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "game-genie" => Some(Self::GameGenie),
+            "par" => Some(Self::Par),
+            "ram" => Some(Self::Ram),
+            _ => None,
+        }
+    }
+}
+
+/// One decoded patch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Patch {
+    /// Replace the 16-bit word read from ROM `address` (Mega Drive).
+    RomWord { address: u32, value: u16 },
+    /// Replace the byte read from ROM `address` (Master System). The
+    /// patch applies only when `compare` is `None` or equals the byte
+    /// the cartridge would have driven.
+    RomByte {
+        address: u32,
+        value: u8,
+        compare: Option<u8>,
+    },
+    /// Write one byte to RAM `address` every field.
+    RamByte { address: u32, value: u8 },
+    /// Write one 16-bit word to RAM `address` every field, in the
+    /// system's native byte order.
+    RamWord { address: u32, value: u16 },
+}
+
+/// Why a code could not be decoded. Messages are written for display
+/// beside the code entry field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DecodeError {
+    Empty,
+    WrongLength,
+    BadCharacter(char),
+    BadHexDigit(char),
+    MissingSeparator,
+    AddressTooWide,
+    ValueTooWide,
+    OddAddress,
+    OutOfRange(&'static str),
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("Enter a code."),
+            Self::WrongLength => f.write_str("The code has the wrong number of characters."),
+            Self::BadCharacter(c) => {
+                write!(f, "The character '{c}' is not used by this code format.")
+            }
+            Self::BadHexDigit(c) => write!(f, "The character '{c}' is not a hex digit."),
+            Self::MissingSeparator => {
+                f.write_str("Write the code as ADDRESS:VALUE, for example FF0000:00FF.")
+            }
+            Self::AddressTooWide => f.write_str("The address has too many digits."),
+            Self::ValueTooWide => {
+                f.write_str("The value must be one or two hex digits (byte), or four (word).")
+            }
+            Self::OddAddress => f.write_str("A word code needs an even address."),
+            Self::OutOfRange(range) => write!(f, "The address is outside {range}."),
+        }
+    }
+}
+
+/// Which patch kinds a session can apply. A session without a
+/// cartridge (a disc-only Mega CD boot) can still support RAM patches.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Support {
+    pub rom: bool,
+    pub ram: bool,
+}
+
+impl Support {
+    pub const FULL: Self = Self {
+        rom: true,
+        ram: true,
+    };
+    pub const NONE: Self = Self {
+        rom: false,
+        ram: false,
+    };
+
+    #[must_use]
+    pub const fn is_none(self) -> bool {
+        !self.rom && !self.ram
+    }
+}
+
+/// The alphabet of Mega Drive Game Genie codes, in value order.
+const MD_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPRSTVWXYZ0123456789";
+
+/// Names of the forty code bits in code order (most significant bit of
+/// each symbol first). Uppercase names are address bits, in the order
+/// `A` (most significant) to `X`; lowercase names are data bits, `a` to
+/// `p`. This is the published permutation; see the module references.
+const MD_BIT_NAMES: &[u8; 40] = b"ijklmnopIJKLMNOPABCDEFGHdefghabcQRSTUVWX";
+
+/// Decode one code for `system` written in the `kind` format.
+///
+/// # Errors
+/// Returns a displayable error for any malformed code.
+pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeError> {
+    let code = code.trim();
+    if code.is_empty() {
+        return Err(DecodeError::Empty);
+    }
+    match (system, kind) {
+        (System::MegaDrive, Kind::GameGenie) => decode_md_game_genie(code),
+        (System::MasterSystem, Kind::GameGenie) => decode_sms_game_genie(code),
+        (System::MasterSystem, Kind::Par) => decode_sms_par(code),
+        // Mega Drive PAR codes are published in the raw
+        // address:value form, so both kinds share the raw decoder.
+        (System::MegaDrive, Kind::Par) | (_, Kind::Ram) => decode_raw(system, code),
+    }
+}
+
+/// Check a decoded patch against the address map it will run on.
+/// Decoding accepts any well-formed code; this is the range gate the
+/// panel applies before a code can be enabled.
+///
+/// # Errors
+/// Returns the range the address falls outside of.
+pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
+    let in_ram = |address: u32, last: u32| -> bool {
+        match system {
+            System::MegaDrive => {
+                (0x00FF_0000..=last).contains(&address) && last <= 0x00FF_FFFF
+                    || (0x00A0_0000..=last).contains(&address) && last <= 0x00A0_1FFF
+            }
+            System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
+        }
+    };
+    match (system, patch) {
+        (System::MegaDrive, Patch::RomWord { address, .. }) => {
+            if address % 2 != 0 {
+                return Err(DecodeError::OddAddress);
+            }
+            if address >= 0x0040_0000 {
+                return Err(DecodeError::OutOfRange("the cartridge window"));
+            }
+            Ok(())
+        }
+        (System::MasterSystem, Patch::RomByte { address, .. }) => {
+            if address >= 0xC000 {
+                return Err(DecodeError::OutOfRange("the ROM window"));
+            }
+            Ok(())
+        }
+        (_, Patch::RamByte { address, .. }) => {
+            if in_ram(address, address) {
+                Ok(())
+            } else {
+                Err(DecodeError::OutOfRange("RAM"))
+            }
+        }
+        (_, Patch::RamWord { address, .. }) => {
+            // Both bytes must land in one RAM region: a word at a
+            // region's last byte would otherwise half-apply.
+            let last = address
+                .checked_add(1)
+                .ok_or(DecodeError::OutOfRange("RAM"))?;
+            if in_ram(address, last) {
+                Ok(())
+            } else {
+                Err(DecodeError::OutOfRange("RAM"))
+            }
+        }
+        // A patch kind decoded for the other family.
+        _ => Err(DecodeError::OutOfRange("this system's memory")),
+    }
+}
+
+fn decode_md_game_genie(code: &str) -> Result<Patch, DecodeError> {
+    let mut named = [(0u8, 0u8); 40];
+    let mut count = 0usize;
+    for c in code.chars() {
+        if c == '-' || c.is_whitespace() {
+            continue;
+        }
+        let upper = c.to_ascii_uppercase();
+        let Some(value) = MD_ALPHABET
+            .iter()
+            .position(|&symbol| char::from(symbol) == upper)
+        else {
+            return Err(DecodeError::BadCharacter(c));
+        };
+        if count >= 8 {
+            return Err(DecodeError::WrongLength);
+        }
+        let value = u8::try_from(value).unwrap_or(0);
+        for step in 0..5 {
+            named[count * 5 + step] = (MD_BIT_NAMES[count * 5 + step], value >> (4 - step) & 1);
+        }
+        count += 1;
+    }
+    if count != 8 {
+        return Err(DecodeError::WrongLength);
+    }
+    let bit = |name: u8| -> u32 {
+        u32::from(
+            named
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(0, |(_, b)| *b),
+        )
+    };
+    let mut address = 0u32;
+    for name in b"ABCDEFGHIJKLMNOPQRSTUVWX" {
+        address = address << 1 | bit(*name);
+    }
+    let mut value = 0u32;
+    for name in b"abcdefghijklmnop" {
+        value = value << 1 | bit(*name);
+    }
+    if address % 2 != 0 {
+        return Err(DecodeError::OddAddress);
+    }
+    Ok(Patch::RomWord {
+        address,
+        value: u16::try_from(value).unwrap_or(0),
+    })
+}
+
+fn hex_digits(code: &str) -> Result<[u8; 9], DecodeError> {
+    let mut digits = [0u8; 9];
+    let mut count = 0usize;
+    for c in code.chars() {
+        if c == '-' || c.is_whitespace() {
+            continue;
+        }
+        if count >= 9 {
+            return Err(DecodeError::WrongLength);
+        }
+        digits[count] = c.to_digit(16).map_or_else(
+            || Err(DecodeError::BadHexDigit(c)),
+            |v| Ok(u8::try_from(v).unwrap_or(0)),
+        )?;
+        count += 1;
+    }
+    if count != 6 && count != 9 {
+        return Err(DecodeError::WrongLength);
+    }
+    // Short codes carry no compare. The caller checks the length.
+    Ok(digits)
+}
+
+fn decode_sms_game_genie(code: &str) -> Result<Patch, DecodeError> {
+    let digit_count = code
+        .chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .count();
+    let digits = hex_digits(code)?;
+    let value = digits[0] << 4 | digits[1];
+    let low = u32::from(digits[2]) << 8 | u32::from(digits[3]) << 4 | u32::from(digits[4]);
+    let address = low | u32::from(digits[5] ^ 0xF) << 12;
+    let compare = if digit_count == 9 {
+        let packed = digits[6] << 4 | digits[8];
+        Some(packed.rotate_right(2) ^ 0xBA)
+    } else {
+        None
+    };
+    Ok(Patch::RomByte {
+        address,
+        value,
+        compare,
+    })
+}
+
+fn decode_sms_par(code: &str) -> Result<Patch, DecodeError> {
+    let mut digits = [0u8; 8];
+    let mut count = 0usize;
+    for c in code.chars() {
+        if c == '-' || c.is_whitespace() {
+            continue;
+        }
+        if count >= 8 {
+            return Err(DecodeError::WrongLength);
+        }
+        digits[count] = c.to_digit(16).map_or_else(
+            || Err(DecodeError::BadHexDigit(c)),
+            |v| Ok(u8::try_from(v).unwrap_or(0)),
+        )?;
+        count += 1;
+    }
+    if count != 8 {
+        return Err(DecodeError::WrongLength);
+    }
+    let address = u32::from(digits[2]) << 12
+        | u32::from(digits[3]) << 8
+        | u32::from(digits[4]) << 4
+        | u32::from(digits[5]);
+    Ok(Patch::RamByte {
+        address,
+        value: digits[6] << 4 | digits[7],
+    })
+}
+
+fn hex_text(text: &str) -> &str {
+    let text = text.trim();
+    text.strip_prefix("0x")
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text)
+}
+
+fn parse_hex(text: &str, too_wide: DecodeError) -> Result<u32, DecodeError> {
+    if text.is_empty() {
+        return Err(DecodeError::WrongLength);
+    }
+    let mut value: u32 = 0;
+    for c in text.chars() {
+        let digit = c.to_digit(16).ok_or(DecodeError::BadHexDigit(c))?;
+        value = value
+            .checked_mul(16)
+            .and_then(|v| v.checked_add(digit))
+            .ok_or(too_wide)?;
+    }
+    Ok(value)
+}
+
+fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
+    let (address, value) = code
+        .split_once([':', '='])
+        .ok_or(DecodeError::MissingSeparator)?;
+    let address_text = hex_text(address);
+    let value_text = hex_text(value);
+    // A Master System address is exactly four digits: `1C000` must
+    // not silently alias into the 16-bit map. A Mega Drive address
+    // is at most six.
+    let address_ok = match system {
+        System::MegaDrive => !address_text.is_empty() && address_text.len() <= 6,
+        System::MasterSystem => address_text.len() == 4,
+    };
+    if !address_ok {
+        return Err(
+            if system == System::MasterSystem && address_text.len() < 4 {
+                DecodeError::WrongLength
+            } else {
+                DecodeError::AddressTooWide
+            },
+        );
+    }
+    let address = parse_hex(address_text, DecodeError::AddressTooWide)?;
+    let value = parse_hex(value_text, DecodeError::ValueTooWide)?;
+    match value_text.len() {
+        1..=2 => Ok(Patch::RamByte {
+            address,
+            value: u8::try_from(value).map_err(|_| DecodeError::ValueTooWide)?,
+        }),
+        4 => Ok(Patch::RamWord {
+            address,
+            value: u16::try_from(value).map_err(|_| DecodeError::ValueTooWide)?,
+        }),
+        _ => Err(DecodeError::ValueTooWide),
+    }
+}
+
+/// A named code as the user keeps it: the original text plus its enable
+/// flag. The patch is decoded from the text on demand, so the stored
+/// form stays exactly what the user typed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UserCheat {
+    pub name: alloc::string::String,
+    pub kind: Kind,
+    pub code: alloc::string::String,
+    pub enabled: bool,
+}
+
+/// The enabled patches of one session, split by application point.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Patches {
+    rom_words: Vec<(u32, u16)>,
+    rom_bytes: Vec<(u32, u8, Option<u8>)>,
+    ram: Vec<Patch>,
+}
+
+impl Patches {
+    /// An empty set. Sessions start here and pay nothing for it.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Build the enabled set from decoded patches in list order. Later
+    /// patches win over earlier ones at the same ROM address.
+    #[must_use]
+    pub fn from_patches(patches: impl IntoIterator<Item = Patch>) -> Self {
+        let mut set = Self::new();
+        for patch in patches {
+            match patch {
+                Patch::RomWord { address, value } => set.rom_words.push((address, value)),
+                Patch::RomByte {
+                    address,
+                    value,
+                    compare,
+                } => set.rom_bytes.push((address, value, compare)),
+                ram @ (Patch::RamByte { .. } | Patch::RamWord { .. }) => set.ram.push(ram),
+            }
+        }
+        set
+    }
+
+    /// True when nothing is enabled. The hot paths test this first and
+    /// skip every lookup when it is true.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rom_words.is_empty() && self.rom_bytes.is_empty() && self.ram.is_empty()
+    }
+
+    /// True when no ROM patch can match a cartridge read.
+    #[must_use]
+    pub fn rom_is_empty(&self) -> bool {
+        self.rom_words.is_empty() && self.rom_bytes.is_empty()
+    }
+
+    /// True when no RAM patch applies on a field. Callers skip the
+    /// per-field RAM work entirely then.
+    #[must_use]
+    pub fn ram_is_empty(&self) -> bool {
+        self.ram.is_empty()
+    }
+
+    /// Discard kinds the running composition cannot apply.
+    pub fn retain_supported(&mut self, support: Support) {
+        if !support.rom {
+            self.rom_words.clear();
+            self.rom_bytes.clear();
+        }
+        if !support.ram {
+            self.ram.clear();
+        }
+    }
+
+    /// The replacement word for a ROM read at `address`, if a patch
+    /// targets it. Call only when [`Self::rom_is_empty`] is false.
+    #[must_use]
+    pub fn rom_word(&self, address: u32) -> Option<u16> {
+        self.rom_words
+            .iter()
+            .rev()
+            .find(|(target, _)| *target == address)
+            .map(|(_, value)| *value)
+    }
+
+    /// The replacement byte for a ROM read at `address`, if a patch
+    /// targets it and its compare byte matches `current`.
+    #[must_use]
+    pub fn rom_byte(&self, address: u32, current: u8) -> Option<u8> {
+        self.rom_bytes
+            .iter()
+            .rev()
+            .find(|(target, _, compare)| {
+                *target == address && compare.is_none_or(|expected| expected == current)
+            })
+            .map(|(_, value, _)| *value)
+    }
+
+    /// The RAM writes for one field, in list order.
+    #[must_use]
+    pub fn ram_writes(&self) -> &[Patch] {
+        &self.ram
+    }
+}
+
+/// A guest memory the engine can write, in the system's own addressing.
+pub trait Memory {
+    /// Write one byte at a system address. Addresses outside RAM are
+    /// ignored by the implementation.
+    fn write_byte(&mut self, address: u32, value: u8);
+
+    /// Write a whole word's bytes, or none of them. The default
+    /// writes byte by byte; a bounded region overrides it so a word
+    /// at the region's last byte is skipped whole instead of
+    /// half-applying or wrapping to offset zero.
+    fn write_word(&mut self, address: u32, bytes: [u8; 2]) {
+        self.write_byte(address, bytes[0]);
+        self.write_byte(address.wrapping_add(1), bytes[1]);
+    }
+}
+
+/// Apply one field of RAM patches to `memory`. Word writes use the
+/// system's native byte order.
+pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
+    for patch in patches.ram_writes() {
+        match *patch {
+            Patch::RamByte { address, value } => memory.write_byte(address, value),
+            Patch::RamWord { address, value } => {
+                let bytes = match system {
+                    System::MegaDrive => value.to_be_bytes(),
+                    System::MasterSystem => value.to_le_bytes(),
+                };
+                memory.write_word(address, bytes);
+            }
+            Patch::RomWord { .. } | Patch::RomByte { .. } => {}
+        }
+    }
+}

@@ -1,6 +1,714 @@
 // SPDX-License-Identifier: MPL-2.0
-//! One MD host with independent 32X and Mega CD links.
-//! See docs/design/32xcd-composition.md, D1–D8.
+//! 32X CD system composition — one MD host with independent 32X and Mega CD links.
+//!
+//! # Used in
+//!
+//! `32xcd` (Mega Drive + Mega CD + 32X) in both boot modes. **Main** is the
+//! MD 68000, **Sub** the CD 68000; master and slave are the two SH-2s.
+//! Mode 2 means CD boot, Mode 1 means cartridge boot with CD attached;
+//! these names are independent of CD sector format. The MD bus spec
+//! (`crates/top-core/src/md/board.rs`) owns base decoding, arbitration and residue;
+//! the 32X system (`crates/top-core/src/x32/mod.rs`) owns the adapter, SH
+//! apertures, DREQ and interrupts; the CD gate array, CD boot and Mode 1
+//! specs (`crates/top-core/src/mcd/gate.rs`, `crates/top-core/src/mcd/mod.rs`,
+//! `crates/top-core/src/mcd/mod.rs`) own CD banking, grants and local resets. This
+//! module resolves which board sees a cycle, which firmware runs, which
+//! reset reaches which board, and when shared effects and output become
+//! visible. It narrows U-0058. Per M6 D1–D9, ares decides composition and
+//! 32X behaviour \[1]; Genesis Plus GX decides CD device behaviour \[2].
+//! D2 deliberately retains CD line slices in Play. Each emulator observation
+//! is **single-source** for that emulator unless marked **consensus**; D and
+//! S are single-source reports, including when D summarizes S \[5][6]. No
+//! new console measurements. Provenance includes the published boot listing
+//! in the 32XDK manual edition \[7]; no binary firmware was inspected here.
+//!
+//! # Overview
+//!
+//! Resolve boot select **before** trying a vector, linear ROM, bank, Word
+//! RAM or DMA shortcut. In A \[1], bootability selects the low quadrant. A
+//! configured 32X supplies the adapter even with no child image; SH CART
+//! senses the child image separately. A non-bootable backup cartridge
+//! requires separate evidence (§8; U-0806).
+//!
+//! # Register / port map
+//!
+//! ```text
+//! SH $20004000  CART word bit 8 (= even byte bit 0); ADEN word bit 9
+//! $A10001       version (bit 5 clear in this composition), disk attached
+//! $A12000-$A120FF  CD gate array (cartridge side of the adapter I/O range)
+//! $A12006       H-INT low-word latch (only this address programs it)
+//! $A130EC-$A130EF, $A15100, $A15106  MARS id / adapter control / DREQ control
+//! $A15100       adapter control low byte: ADEN bit 0, RES bit 1, FM bit 15
+//! $A15104       bank bits 1-0 (selects the MiB for $900000-$9FFFFF)
+//! $A15106       DREQ control: RV bit 0, 68S bit 2
+//! $A15110/$A15112  DREQ0 count (words; low two bits cleared, 0 = 65536) / data
+//! $A15120       _CD_ publish (two words); SH $20004020
+//! COMM          $A151xx / SH $20004000-$2000402F (ready tokens at 0 and 4)
+//! ```
+//!
+//! Evidence: R pp. 15, 21–23 (official \[7]), A `m32x/io-external.cpp:1–41,
+//! 176–224` \[1].
+//!
+//! ```text
+//! Address/signal          Pure disc, empty adapter   Mode 1, bootable 32X cart
+//! SH $20004000            CART=1                     CART=0
+//! $000000-$3FFFFF         CD base B=0 (every ADEN/RV) cartridge-side rules,
+//!                                                   incl. reset vectors
+//! $400000-$7FFFFF         cartridge side, no storage CD base B=$400000
+//! B+$000000-$01FFFF /     BIOS $020000 / PRG 128 KiB  BIOS $400000 / PRG
+//! B+$020000-$03FFFF       at $020000                   $420000; repeat pair
+//!                                                   every $40000 to B+$1FFFFF
+//! B+$200000-$3FFFFF       Word RAM $200000            Word RAM $600000;
+//!                                                   repeat every $40000
+//! ```
+//!
+//! Evidence: R pp. 17–18, 28 (official \[7]) for CART; H pp. 5–8 (official
+//! \[8]) for B and primary windows; H pp. 16–19 (official) for 1M cell
+//! mapping; A `bus/inline.hpp:1–32,66–94`,
+//! `cartridge/cartridge.cpp:14–37,78–90`, `mega-32x.cpp:5–16`,
+//! `m32x/io-internal.cpp:4–22` \[1]; P `32x/32x.c:127–131`,
+//! `32x/memory.c:2383–2409` \[3]. In 2M Word RAM require Main ownership; in
+//! 1M the lower half is linear and the upper half cell-mapped on Main's
+//! bank \[1] (`mcd/bus-external.cpp:17–46,63–87`). `$A10001` and
+//! `$A12000–$A120FF` report disk attached and the gate array even if the
+//! tray is empty; version bit 5 clear; gate mirror period `$40` in A \[1]
+//! (`cpu/io.cpp:5–15`, `mcd/io-external.cpp:1–22,68–73`). The table describes
+//! external selects after any MD boot overlay. For CD-first boot keep the
+//! TMSS bypass of `crates/top-core/src/mcd/mod.rs` §3; A has a separate TMSS read
+//! override ahead of the low select when configured, even for CD \[1]
+//! (`cpu/cpu.cpp:107–123`, `bus/inline.hpp:3–12`). Preserve normal MD, Z80,
+//! VDP and work RAM targets elsewhere. In the I/O range A offers the access
+//! to cartridge/adapter, CD, then MD in order \[1]
+//! (`bus/inline.hpp:34–63,96–123`, `mega-32x.cpp:52–62`).
+//!
+//! ```text
+//! Adapter/H-INT: ADEN RV  Mode1 low $00-$FF   Mode1 $100-$3FFFFF  $880000-8FFFFF / $900000-9FFFFF
+//! 0           -   child               child              no response
+//! 1           0   32X vector ROM,     no response        512 KiB / selected 1 MiB
+//!                 writable H-INT
+//! 1           1   same 32X overlay    native child       no response
+//! ```
+//!
+//! Evidence \[1]: `mega-32x.cpp:22–50`, `m32x/bus-external.cpp:1–41,65–71`,
+//! `m32x/io-external.cpp:201–212`; R pp. 15–16, 22–23, 75 (official \[7]) for
+//! the windows. The fixed high window reads; the banked window also forwards
+//! writes. Bank bits 1–0 at `$A15104` select the MiB. On pure disc neither
+//! high window supplies data even when enabled. RV never redirects either
+//! window to CD. An external SH ROM read waits while RV=1 \[1]
+//! (`m32x/bus-internal.cpp:12–22`); P deliberately keeps native ROM mapped
+//! \[3] (`32x/memory.c:2383–2409`). Keep the existing CPU/DMA distinction at
+//! native RV holes in `crates/top-core/src/x32/map.rs`.
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **CD vector.** B+`$70/$72` follows the CD aperture and mirrors. Only
+//!    `$A12006` programs the low word. In pure disc, writing `$70`/`$72`
+//!    cannot program a hidden 32X vector; in Mode 1 the CD copy at `$400070`
+//!    cannot redirect the Main autovector at `$70`. A returns `$FFFF` high
+//!    and initializes low to `$FFFF`; G at this pin writes **both** words to
+//!    ones on hard reset. Tower's existing CD policy uses the BIOS high word
+//!    and diagnoses a distinguishing synthetic ROM in strict mode; keep that
+//!    device distinction separate from responder selection. H p. 58
+//!    (official \[8]) for the latch; A `mcd/bus-external.cpp:1–9,51–62`,
+//!    `mcd/io-external.cpp:32–35,127–130`, `mcd/mcd.cpp:207–217` \[1]; G
+//!    `cd_hw/scd.c:1801–1807` \[2]; `crates/top-core/src/mcd/mod.rs` §2. Physical
+//!    high word and byte writes unknown, U-0222.
+//! 2. **32X vector.** Only a selected, enabled cartridge low page directs
+//!    `$70–$73` to the adapter's independent four writable bytes; disable
+//!    exposes the cartridge again \[1]
+//!    (`m32x/bus-external.cpp:1–8,33–42`, `mega-32x.cpp:22–50`). M installs
+//!    absolute CD handlers at `$70`, `$020000` and `$200000` in its CD
+//!    device — insufficient evidence for a relocated Mode 1 map \[4]
+//!    (`megacd.cpp:1709–1750`).
+//! 3. **Both modes: adapter windows.** ADEN enables draw RAM at
+//!    `$840000–$85FFFF` and its zero-suppressing overwrite alias at
+//!    `$860000–$87FFFF`; Main needs FM=0 and an available draw page.
+//!    System/COMM/PWM occupy defined offsets in `$A15100–$A1517F`, VDP
+//!    `$A15180–$A1518B`, palette `$A15200–$A153FF`. A gates external memory
+//!    on ADEN but applies no blanket ADEN check to I/O; preserve
+//!    device-specific FM and busy checks. R pp. 15–16, 21–27, 36–45
+//!    (official \[7]) for locations; A `m32x/bus-external.cpp:1–15,44–63`,
+//!    `m32x/io-external.cpp:1–170,271–383` \[1]. Pre-enable response unknown,
+//!    U-0201.
+//! 4. **Other MD initiators — Z80.** The bank selects a 32 KiB Main page for
+//!    `$8000–$FFFF`; preserve the low 15 bits, byte parity and originating
+//!    master. Thus bank `$40` reaches Word RAM on pure disc and native
+//!    cartridge space in Mode 1, where bank `$C0` reaches Word RAM. A passes
+//!    external and `$A1xxxx` accesses through the same map, seeding external
+//!    reads with zero versus Main's prefetch. R pp. 73, 76 and Sega MAR-41-R8
+//!    items 15, 22 (official \[7]) warn about lockup on adapter writes and
+//!    transient bank accesses; A's forwarded write is no proof of safety
+//!    \[1] (`apu/bus.cpp:1–76`, `cpu/bus.cpp:1–15`). See U-0206.
+//! 5. **Other MD initiators — VDP DMA.** Each external source word takes the
+//!    same live select with both lanes. In Mode 1 RV=1 exposes native
+//!    cartridge data, including at `$200000` if backed; on pure disc that
+//!    address remains CD. Only admitted Word RAM DMA reads get A's one-read
+//!    lag (return the previous latch, then capture the current word); G
+//!    instead skips the first destination and shortens the transfer in the
+//!    selected Word RAM quadrant. Neither is a reason to delay a Main load
+//!    \[1][2] (`vdp/dma.cpp:1–18`, `bus/bus.hpp:13`,
+//!    `mcd/bus-external.cpp:17–46`; G `vdp_ctrl.c:885–899`). First word and
+//!    end state unknown, U-0021; combined pin-level priority unknown, U-0800.
+//! 6. **Reset fan-out.** Use the **A button action** for the composed
+//!    reference \[1] (`system/system.cpp:67–72,179–195`,
+//!    `mcd/io-external.cpp:72–110`, `m32x/io-external.cpp:176–191`). Keep an
+//!    actual VRES request and software reset writes distinct in traces;
+//!    neither a software reset of Sub nor an adapter RES write means a
+//!    second button press.
+//!
+//!    ```text
+//!    Event              MD                     CD / 32X
+//!    Cold power         init bus, Main, Z80,   Sub held, PRG 0, Main owns 2M
+//!                       FM, VDP, PSG; SP/PC    Word RAM, vector latch all
+//!                       at 0/4 through §2      ones, comms cleared; G control/
+//!                                              memory words 2/1. 32X: clear
+//!                                              SDRAM/draw/display/palette/
+//!                                              COMM/DREQ/PWM; SHs from own
+//!                                              ROMs; ADEN=0, RES=1, REN=1,
+//!                                              RV=FM=0
+//!    Front reset (A)    restart Main, bus,     CD: Sub into halt, reset I/O,
+//!                       Z80, FM; retain work/  counters, LEDs, comms, CDC,
+//!                       Z80 RAM; skip VDP/PSG  timer, graphics, PCM, drive;
+//!                       init                   clear CDC/PCM RAM; keep PRG,
+//!                                              Word RAM, BRAM, CD H-INT;
+//!                                              IRQ group cleared whole only
+//!                                              on cold power. 32X: repower
+//!                                              both SHs, reset IRQ state,
+//!                                              clear adapter/memories except
+//!                                              saved 32X H-INT; no VRES found
+//!    VRES (documented)  Main restarts          CD retained in G (reset only at
+//!                                              cold power). 32X: both SHs level
+//!                                              14 vector 71; each clears its
+//!                                              request at $20004014; hot path
+//!                                              with ADEN/RES still set
+//!    Adapter RES        Main continues; same   32X: 0 restarts/holds both SHs,
+//!    $A15101 bit 1     write updates ADEN      resets SH IRQ; 1 permits
+//!                                              execution; A does not clear
+//!                                              SDRAM/FIFO/COMM/PWM here
+//!    Main SRES          Main continues          CD: 0 holds Sub, requests bus;
+//!    $A12001 bit 0                             release starts via PRG 0/4
+//!                                              subject to SBRQ bit 1; SBRQ
+//!                                              alone halts without
+//!                                              re-vectoring; G pulses CPU
+//!                                              reset on release, A queues on
+//!                                              assertion. No 32X reset/flush
+//!    Sub RES0           no reset                CD keeps executing; G resets
+//!    $FF8001 bit 0 = 0                         CDC/CDD/graphics/PCM/timer/
+//!                                              stopwatch/Sub IRQ/peripherals,
+//!                                              keeps ownership/mailboxes/
+//!                                              vector/persistent RAM, ready
+//!                                              reads one immediately; A resets
+//!                                              only the drive path. No 32X reset
+//!    ```
+//!
+//!    Evidence: H pp. 55–57 (official \[8]) for ownership; A
+//!    `system/system.cpp:179–195`, `cpu/cpu.cpp:30–38,107–123`,
+//!    `vdp/vdp.cpp:124–149`, `mcd/mcd.cpp:207–239`, `cdc.cpp:388–396`,
+//!    `pcm.cpp:122–126`, `cdd.cpp:714–727`, `mcd.hpp:82–98`,
+//!    `mcd/io-external.cpp:5–21,100–109`, `m32x/m32x.hpp:215–246`,
+//!    `m32x/m32x.cpp:46–66`, `m32x/vdp.cpp:13–30`, `m32x/pwm.cpp:70–90`,
+//!    `m32x/sh7604.cpp:16–18,117–137`, `bus/bus.cpp:16–18`,
+//!    `apu/apu.cpp:82–99` \[1]; G `cd_hw/scd.c:1789–1856,833–841,
+//!    1185–1196,1858–1900`, `mem68k.c:710–750,1043–1075`, `genesis.c:276–289`
+//!    \[2]; R pp. 29, 71, 83–87 and TB #33 (official \[7][9]); P
+//!    `32x/32x.c:241–249` \[3]. H pp. 7–8, 56 (official) for SRES; H
+//!    pp. 20–22 (official) describes RES0 at about 100 ms instead. R p. 21
+//!    (official) for adapter RES.
+//! 7. **SH restart detail.** A takes cold PC/SP from ROM offsets 0 and 4,
+//!    warm pair from 8 and 12; both front reset and a low RES write select
+//!    warm restart. Cache, on-chip DMA and timers are reinitialized even
+//!    when the adapter FIFO survives; a subsequent push/pop updates the two
+//!    DREQ0 inputs (§10). Restart through RES preserves the SH scheduling
+//!    clock \[1] (`m32x/bus-internal.cpp:1–9`, `m32x/sh7604.cpp:117–137`,
+//!    `sh2.cpp:32–64`, `exceptions.cpp:1–15`, `thread.cpp:60–64`). A's
+//!    initial REN is a model value; the physical edge remains U-0201. Keep
+//!    `crates/top-core/src/mcd/mod.rs` §4 for reset *inside* the CD: Main's forced
+//!    gate initialization (word `$FF00` at `$A12002`, then bytes 3, 2, 0 at
+//!    `$A12001`) targets Sub functions including refresh, interrupts and
+//!    timers; A recognizes a sequence but leaves ordinary CD handling
+//!    incomplete (H pp. 56–57, official \[8]; A `mcd/io-external.cpp:72–105`).
+//!    Retained state and outstanding grant/transfer behaviour on physical
+//!    reset unknown: U-0801, U-0205, U-0550, U-0220.
+//! 8. **Firmware handoff.** (1) *CD firmware:* Main starts in the CD BIOS,
+//!    initializes MD, uploads the CD system and boot programs into PRG RAM
+//!    and releases Sub; Sub firmware reads the system area, transfers the
+//!    initial program (IP) to Main and runs the loaded system program (SP)
+//!    on Sub; IP/SP are disc software (B pp. 30–31, F §§3-3, 18–19, official
+//!    \[8]). (2) *Disc software:* in the documented homebrew path the SP
+//!    loads a Sub application, which puts Main code into Word RAM and
+//!    returns it; Main runs that code and probes MARS; the file loader and
+//!    mailbox protocol are application choices. The 32X 68000 BIOS is a
+//!    vector ROM in the firmware set but outside the pure-disc low select,
+//!    and does not initialize the adapter on behalf of the IP \[5][1]
+//!    (`sega-32x.md:613–625,628–635,642–649`, `m32x/m32x.cpp:17–29`,
+//!    `bus/inline.hpp:3–13`, `mega-32x.cpp:22–36`). (3) *Main enables 32X:*
+//!    the reported sequence sets ADEN with RES low, waits about 10 ms,
+//!    clears the two ready fields, releases both SHs with ADEN still high,
+//!    and establishes FM=0; initialize display resources and check for
+//!    SDRAM failure (`SDER`); the delay is a software example; master
+//!    initializes bus and SDRAM; with CART=1 both boot ROMs take the CD
+//!    branch and the cartridge security check/`SQER` path is outside it
+//!    (R pp. 81–84, official \[7]; D `sega-32x.md:597–618` \[5]; S lines
+//!    44–61, 65–83 \[6]). (4) *Main stages and signals:* write big-endian
+//!    longwords in the normal draw page, then publish `_CD_` across the two
+//!    words starting at `$A15120` (SH `$20004020`); keep the page stable for
+//!    both boot ROMs. Offsets below are from Main `$840000` / SH `$24000000`
+//!    \[6] (S lines 65–83; D `sega-32x.md:608–618` \[5]; R pp. 17–18, 25,
+//!    33, 81–82, official \[7], for windows and the CD signal):
+//!
+//!    ```text
+//!    Offset   Meaning
+//!    $18,$1C  SDRAM destination (example $06000000), byte length
+//!    $20,$24  master and slave initial PC
+//!    $28,$2C  master and slave VBR
+//!    $38      first payload longword (do not pack directly after field 6)
+//!    ```
+//!
+//!    (5) *Entry:* master takes FM, confirms ownership, copies longwords
+//!    from the page to SDRAM, publishes `M_OK` at COMM byte offset 0,
+//!    installs its VBR and enters its program; slave waits for `_CD_` then
+//!    `M_OK`, takes entry/VBR from the same page, publishes `S_OK` at
+//!    offset 4 (`$A15124`/`$20004024`) and enters; Main waits for both and
+//!    clears the fields for application startup (a wait for that clear can
+//!    be in the SH application; preserve separate word accesses) (R
+//!    pp. 81–82, official \[7]; S lines 56–83 \[6]; A
+//!    `m32x/io-external.cpp:81–84,271–275`, `m32x/io-internal.cpp:73–78,
+//!    237–243`, `m32x/sh7604.cpp:199–211,227–232` \[1]).
+//!    **Length boundary.** D `sega-32x.md:608–612` \[5] reports a `$1FFE0`
+//!    byte limit; the master listing in R (32XDK edition pp. 93–94)
+//!    indicates a **copy ceiling** (single-source for that listing): for a
+//!    positive multiple of four, copying ends at the earlier of requested
+//!    length and ceiling with the same ready path; its end test follows a
+//!    longword transfer, so zero or nonmultiples of four would run to the
+//!    ceiling; no up-front reject is shown. A 128 KiB page has only
+//!    `$20000 − $38 = $1FFC8` contiguous bytes (R pp. 41–45, official \[7]);
+//!    the last `$18` bytes of a ceiling-sized copy are beyond that span; A
+//!    aliases the next read addresses to page start (`m32x/bus-internal.cpp:
+//!    24–29` \[1]). Use aligned in-page fixtures. Stock ROM variants, edge
+//!    results and any COMM8 checksum implied by Fig. 5.2 unknown, U-0802. Do
+//!    not synthesize an acknowledgement, checksum or payload in the host.
+//!    **Mode 1.** The cartridge starts Main, which enables the adapter and
+//!    must survive the low-page remap; with CART=0 the SH boot ROMs use
+//!    cartridge security, initial data and entry fields; the same ready
+//!    tokens apply; no disc IP, SP or `_CD_` is required to start the SHs;
+//!    cartridge code can upload its own Sub program or call the mapped BIOS
+//!    (R pp. 75, 81–84 and B pp. 29–31, official \[7][8]; D
+//!    `sega-32x.md:2753–2773` \[5]). P can substitute SH firmware and adjusts
+//!    a delay specifically for the cartridge-with-CD case — keep that timing
+//!    out of stock-firmware tests \[3] (`32x/memory.c:2224–2236,2274–2307`).
+//! 9. **BIOS and region acceptance.** Rows are resolved machine regions,
+//!    columns known regional CD BIOS slots; each cell gives **pure disc /
+//!    Mode 1**. “Select” admits a catalog-eligible image to preflight;
+//!    “Mismatch” is a typed configuration diagnostic. **All hardware boot
+//!    outcomes remain unknown**, including the diagonal, U-0803. Project
+//!    policy from M6 D8, `docs/specs/mcd/bios-catalog-launch.md` §§1, 3 and
+//!    `crates/top-core/src/mcd/mod.rs`:
+//!
+//!    ```text
+//!    Machine        Japan BIOS         USA BIOS           Europe BIOS
+//!    NTSC-J         Select / Select    Mismatch           Mismatch
+//!    NTSC-U         Mismatch           Select / Select    Mismatch
+//!    PAL Europe     Mismatch           Mismatch           Select / Select
+//!    ```
+//!
+//!    Require a regional 128 KiB CD BIOS and the 32X vector, master and
+//!    slave images in both modes (reference sizes 128 KiB, 256 bytes, 2 KiB
+//!    and 1 KiB in that order \[1][4]: A `mcd/mcd.cpp:39–51`, M
+//!    `mdconsole.cpp:891–907,910–926,929–959`). Keep firmware identities,
+//!    machine region and board diagnostics separate from a disc's advertised
+//!    territory; carry over catalog auto ranks for Model 1/2,
+//!    explicit-only candidates and integrated models, and LaserActive
+//!    refusal; a matching slot does not certify board or title; do not reject
+//!    an auxiliary Mode 1 data disc just because its boot area would not
+//!    boot on that machine; a Mode 1 BIOS can be mapped without being
+//!    executed. Reference behaviour: A (disc) selects a preferred region
+//!    among disc candidates (§12), otherwise the first, using the Mega CD
+//!    firmware list in US/Japan/Europe order; the combined loader rejects an
+//!    empty BIOS and supplies the same three adapter resources in every
+//!    region, with no region challenge or BIOS-byte comparison — firmware
+//!    execution remains necessary \[1] (`desktop-ui/emulator/emulator.cpp:
+//!    40–60`, `mega-cd.cpp:13–20`, `mega-cd-32x.cpp:48–91,151–155`,
+//!    `mia/system/mega-cd-32x.cpp:14–35`). A (Mode 1): cartridge territory at
+//!    `$1F0` (letters or bit codes, with a special case and three-region
+//!    fallback) determines selection before opening the companion; a
+//!    CD-capable cart requires CD firmware; failure to load the companion
+//!    can leave an empty tray \[1] (`mia/medium/mega-32x.cpp:123–149`,
+//!    `desktop-ui/emulator/mega-32x.cpp:46–99,122–127`). G uses the CD region
+//!    heuristic (§12) or cartridge country codes and user override, requires
+//!    a regional BIOS file and positive load size, and does model-name
+//!    checks; missing BIOS fails CD boot; optional MD cartridge attachment
+//!    depends on add-on selection, media and BIOS success; no SH acceptance
+//!    result \[2] (`loadrom.c:400–441,719–784,1050–1076,1114–1118,1155–1161`,
+//!    `system.h:49–68`). P requests regional firmware from the frontend and
+//!    also asks for a companion ROM; CD without either fails; optional
+//!    substitute 32X boot ROMs make success weaker evidence \[3] (`media.c:
+//!    239–256,287–333`, `32x/memory.c:2224–2236,2274–2307`). M's US, European
+//!    and Japanese drivers select regional firmware sets, common adapter
+//!    images and filtered disc lists (Japanese default v1.00G has a
+//!    menu-specific rationale); all three are marked non-working \[4]
+//!    (`mdconsole.cpp:696–753,890–965,998–1001`). D `sega-32x.md:628–649`
+//!    \[5] reports a homebrew disc reaching SH output on ares and PicoDrive
+//!    and stopping at the CD player in MAME 0.288 — single-source software
+//!    evidence without a complete firmware-hash set for a matrix cell; no
+//!    cross-region or revision sweep was performed.
+//! 10. **Synchronization (A's cooperative schedule, single-source).** An
+//!     offer means the target may run; it is neither an interrupt nor a
+//!     fixed maximum lag \[1] (`system/system.cpp:78–84,92–98,85–91,99–105`,
+//!     `desktop-ui/emulator/mega-32x.cpp:59–89`):
+//!
+//!     ```text
+//!     Composition                    Main full-offer reload (Main CPU clocks)
+//!     MD or MD + CD                  0 (every wait)
+//!     MD + 32X cartridge             14
+//!     MD + CD + 32X, either mode     10
+//!     ```
+//!
+//!     Advance each participant in frequency-scaled local clocks. During
+//!     ordinary execution resume a live target while strictly behind the
+//!     caller, rechecking after return; equal clocks do not switch. Power
+//!     starts Main and seeds clocks with distinct registration IDs, so an
+//!     oscillator tie need not compare equal. A full pass visits
+//!     registration order; among add-ons this is master, slave, PWM, then
+//!     CD; a target can itself offer another turn before that pass finishes
+//!     \[1] (`thread.cpp:48–64,72–96`, `scheduler.cpp:16–22,43–67`,
+//!     `system.cpp:179–195`, `m32x.cpp:46–54`, `sh7604.cpp:117–119`,
+//!     `pwm.cpp:70–72`, `mcd.cpp:207–209`). Main runs at MD master ÷7;
+//!     charge idle and waits including whole stolen cycles; at a wait offer
+//!     Z80, cartridge, FM, MD VDP in that order; if due reload the full
+//!     counter and offer all participants; start at zero; drop overshoot on
+//!     reload; idle alone never dispatches (e.g. consecutive four-clock
+//!     waits after reload 10 check at 4, 8, 12 with the full offer at 12; a
+//!     blocked bus can add one-clock waits) \[1] (`cpu.hpp:88`, `cpu.cpp:
+//!     75–96,107–110`, `cpu/bus.cpp:1–15`, `m68000/memory.cpp:1–51`). Return
+//!     to Main: Z80, cartridge, FM, VDP, PSG and PWM offer Main as they
+//!     advance; PWM's unit is its current period \[1] (`apu.cpp:57–63`,
+//!     `cartridge.cpp:73–76`, `opn2.cpp:25–37`, `vdp/main.cpp:1–4`,
+//!     `vdp/psg.cpp:31–42`, `pwm.cpp:60–71`). Sub is one 12.5 MHz participant
+//!     advancing graphics, the 384-clock CDC/CDD/timer/PCM service, six-clock
+//!     CDC DMA opportunities and fractional 44.1 kHz audio service; a wait
+//!     then offers Main, idle only advances; halted service waits 16 Sub
+//!     clocks so devices progress while the CPU is held; a denied 2M Sub
+//!     write retries in seven-clock waits unless halted \[1] (`mcd.cpp:
+//!     120–122,174–209`, `mcd.hpp:76–80`, `bus-internal.cpp:82–90`). Each SH
+//!     runs at three times Main frequency; at charged steps debit two
+//!     counters initially zero; offer peer first when due (reload 10 **SH**
+//!     clocks), then Main (50 **SH** clocks), dropping overshoot; a
+//!     reset-held turn can advance 1,000 SH clocks; ordinary COMM/FIFO
+//!     synchronization requests shorten a recompiled run but do not force an
+//!     immediate switch in the interpreter; forced retries such as RV can
+//!     expire the corresponding recompiler counter and charge pending
+//!     clocks \[1] (`m32x.hpp:45–47,71–74`, `sh7604.cpp:16–18,86–168`,
+//!     `bus-internal.cpp:12–21`, `io-internal.cpp:64–78,237–243`).
+//! 11. **Visibility.** The Sub can write status and return Word RAM; Main
+//!     sees the results when its reads execute after those effects — a
+//!     mailbox read does not itself run Sub; SHs cannot read that mailbox,
+//!     so Main must perform a distinct adapter write; its COMM write updates
+//!     selected lanes directly; SH COMM reads sample before requesting
+//!     peer/Main service, writes request before updating; an SH FIFO read
+//!     requests Main service before consuming; no direct Sub ↔ SH turn or
+//!     automatic end-of-line publication was found in these paths \[1]
+//!     (`mcd/io-internal.cpp:206–214,244–258`, `mcd/io-external.cpp:50–65,
+//!     112–121,145–159`, `mcd/bus-external.cpp:17–46`,
+//!     `m32x/io-external.cpp:251–275`, `m32x/io-internal.cpp:64–78,237–243`).
+//!     **Deliberate difference:** G runs Main then Sub to line or earlier
+//!     timer boundaries \[2] (`cd_hw/scd.c:1902–1969`); P invokes its CD CPU
+//!     pair and conditionally catches up SHs on polling \[3] (`32x/32x.c:
+//!     646–657`); M chooses the Sub for its scheduling quantum \[4]
+//!     (`mdconsole.cpp:696–753`). M6 D2 retains G-style line slices on the CD
+//!     side and A's 10-clock Main cadence for 32X, so a Sub reply may miss a
+//!     refill opportunity; compare the first differing effect (note 15).
+//!     Physical timing unknown, U-0804.
+//! 12. **Word RAM → SH DMA.** (1) *Stage:* in 2M mode Main grants Word RAM
+//!     by DMNA at `$A12002` bit 1; Sub writes `$080000–$0BFFFF` or arranges
+//!     CDC delivery, then returns ownership with RET at `$FF8002` bit 0; in
+//!     1M use the Sub linear bank at `$0C0000–$0DFFFF` and exchange banks;
+//!     Main reads its own linear window (§Register map). Commands go
+//!     Main → Sub at gate offsets `$10–$1F`, status Sub → Main at
+//!     `$20–$2F`; establish ownership as well as readiness (H pp. 7–8,
+//!     16–25, 26–27, 55–58, official \[8]; A `cdc-transfer.cpp:1–25`,
+//!     `bus-internal.cpp:16–42,82–123`, `io-internal.cpp:206–214,244–258`,
+//!     `io-external.cpp:50–65,112–121,145–159` \[1]). (2) *Pump:* neither Sub
+//!     nor CDC has an SH SDRAM or FIFO destination; Main reads the granted
+//!     data and writes words to `$A15112`; program `$A15110` in words (low
+//!     two bits cleared, zero encodes 65,536), enable 68S at `$A15106` bit 2
+//!     and check FULL bit 7 before each four-word group; source/destination
+//!     metadata alone moves nothing (H pp. 7–8, 26–27, R pp. 23–24, 32–33,
+//!     85–86 and Supplement 1 §2, official \[8][7]; D `sega-cd.md:215–228`,
+//!     `sega-32x.md:747–756` \[5]). (3) *Receive:* arm one SH channel 0 for
+//!     external DREQ0, fixed word source `$20004012`, incrementing aligned
+//!     SDRAM destination and a separate DMAC count; producer completion
+//!     clears 68S on the last accepted write; queued words can remain, so
+//!     confirm consumer completion separately (R p. 67, 85–86 and
+//!     Supplement 1 §2, official \[7]; A `sh7604.cpp:48–52`,
+//!     `dma.cpp:1–34,61–75`, `io-external.cpp:245–262` \[1]; P
+//!     `32x/memory.c:404–427` \[3], **consensus** on producer decrement).
+//!     **Reference versus documented FIFO:** `crates/top-core/src/x32/dreq.rs`
+//!     (DREQ0) describes two four-word blocks; P triggers on groups of four
+//!     \[3] (`32x/memory.c:404–427`); M alternates blocks and defers a full
+//!     write \[4] (`../shared/mega32x.cpp:425–439,496–535`). For the ares
+//!     boundary use one eight-word queue: A drops inactive/full pushes,
+//!     asserts both SH DREQ0 inputs on nonempty after a push or pop, and
+//!     returns incoming data on empty; explicitly disabling an active
+//!     transfer waits one Main clock if Main is executing, then flushes and
+//!     clears both requests; natural count exhaustion skips that flush \[1]
+//!     (`m32x.hpp:236–246`, `io-external.cpp:33–40,208–224,245–262`,
+//!     `io-internal.cpp:31–38,64–71`). Physical abort and multiple consumers
+//!     unknown, U-0203 and U-0056. **TB #13 p. 1, official \[9]:** Sega warns
+//!     the fetch timing of Word RAM to VRAM **capture DMA** with CD gives
+//!     undefined data; keep that warning specific to the named operation —
+//!     it supplies neither a corruption pattern nor a prohibition on
+//!     CPU-fed DREQ0 or the framebuffer boot copy; preserve the ordinary MD
+//!     VDP source model (note 5). Exact affected cycles and values unknown,
+//!     U-0805.
+//! 13. **Persistence and control panel.** Internal BRAM is the CD unit's
+//!     8 KiB store on the Sub low lane at `$FE0000–$FEFFFF` with four
+//!     aliases; it survives reset; Main has no direct window (A
+//!     `mcd.cpp:39–43,79–82,114–118,207–227`, `bus-internal.cpp:51–56,
+//!     130–133` \[1]; G `cd_hw/scd.c:399–431,1789–1900` \[2], **consensus**
+//!     on storage and retention). A/ `mia/system/mega-cd-32x.cpp:25–40`
+//!     prepares formatted defaults before loading its save. Tower keeps
+//!     `crates/top-core/src/mcd/bram.rs` §§1–3 unchanged, including one store
+//!     per CD BIOS region shared across standalone CD and both tower modes;
+//!     keep game cartridge saves and optional expansion cartridge data
+//!     separate. **TB #33 p. 1, official \[9]:** set RV=1 before the CD boot
+//!     ROM backup cartridge call (with RV=0 the routine cannot access the
+//!     cartridge); reset during logo, title or demo returns to the CD
+//!     control panel; set RV=1 before returning, including with ADEN=1.
+//!     These are software obligations — do not have the host silently change
+//!     RV on reset; CD-ROM software is exempt from the RV=1 SH VRES
+//!     workaround required of ROM cartridge software; this gives no RV
+//!     requirement for internal BRAM. G installs a 512 KiB backup cartridge
+//!     in CD boot and disables it for Mode 1; its low-lane ID, data and
+//!     write-enable windows begin at `$400001`, `$600001`, `$700001` \[2]
+//!     (`cd_hw/cd_cart.c:42–174,179–244`). A's pure-disc frontend supplies no
+//!     child cartridge \[1] (`mega-cd-32x.cpp:151–155`). No combined backup
+//!     cartridge select or CART result is established by those two cases;
+//!     keep it out of the empty-slot fixture. Unknown, U-0806 and U-0223.
+//! 14. **Identification.** Work in **sector-zero user-data offsets** after
+//!     container and track decoding (`crates/top-content/src/disc/stream.rs` §1). A
+//!     raw Mode 1 sector has 16 bytes before that payload (P `media.c:
+//!     218–245` \[3], G `cd_hw/cdd.c:610–635` \[2], **consensus**). Keep the
+//!     Sega family, target hint and region evidence independent.
+//!
+//!     ```text
+//!     $000-$00F disc attribute  SEGADISCSYSTEM = Sega system disc;
+//!                               SEGADATADISC = data disc; neither
+//!                               identifies a 32X (F pp. 18-19, official [8])
+//!     $010/$020/$030/$040       volume/system/IP/SP descriptors: names and
+//!                               boot-program location, size, entry and
+//!                               work-space; no 32X flag specified (F, official)
+//!     $100-$10F                 hardware designation: MD/Genesis listed by
+//!                               F pp. 20-21; a padded SEGA 32X here on a
+//!                               Sega disc is positive target evidence in
+//!                               observation O below (single-source)
+//!     $180/$190/$1F0            product/version, I/O, territory (F,
+//!                               official); a C in a cartridge device list
+//!                               is a CD hint in A, not a pure-disc
+//!                               requirement [1]
+//!                                (mia/medium/mega-32x.cpp:42-50,101-110,175-182)
+//!     ```
+//!
+//!     **O, single-source.** One Mode 1 raw track (CHD SHA-1
+//!     `672776292563c691e5dbf76d216946292b72d195`, first 2,048 user bytes
+//!     SHA-1 `a54ca19d8e9391c22e63790fb00430e73b74691a`; no media in the
+//!     repo) has the system-disc identifier coexisting
+//!     with a generic system name, the 32X designation at `$100`,
+//!     joystick-only I/O and US territory; the IP starts at `$800` with size
+//!     `$800`, SP at `$1000` with size `$7000`; the US boot fingerprint below
+//!     matches. S lines 14–23 \[6] describe the same program offsets/sizes in
+//!     a homebrew boot block with multi-region metadata; the descriptors
+//!     alone do not discriminate; no title, code or sector contents are
+//!     needed for this test. Reference readers: A uses a selected combined
+//!     system with the ordinary CD reader, checks the Sega prefix then
+//!     system/boot-disc identifiers, and tests CRC32 starting at `$200` for
+//!     Japanese (340 bytes, `4571F623`), European (1,390, `6FFB4732`) and US
+//!     (1,412, `F361AB57`) boot areas — unknown boot gives all three
+//!     candidates, and no 32X discriminator was found in this reader; the
+//!     cartridge path uses the device list above \[1]
+//!     (`mia/medium/mega-cd.cpp:38–61,82–90`, `mega-cd-32x.cpp:48–91`,
+//!     `mega-32x.cpp:59–80`). G and P use the Sega system signature in their
+//!     direct-image paths and byte `$20B` as a region heuristic (`$64`
+//!     Europe, `$A1` Japan, otherwise USA); G also recognizes raw sector
+//!     sync; G has no combined target in the inspected system list; P sets
+//!     empty-cart state when a CD loads without ROM and can activate 32X on
+//!     ADEN; no disc-specific 32X header gate found \[2][3] (G `cdd.c:
+//!     602–635`, `loadrom.c:1050–1073`, `system.h:49–60`; P `media.c:
+//!     218–256,436–447`, `32x/memory.c:1217–1259,1278–1291,1326–1338`). M uses
+//!     explicit combined drivers with a CD drive and cartridge slot (§9);
+//!     no disc-header target check found \[4] (`mdconsole.cpp:696–753`); its
+//!     two SH status reads leave CART clear even for the empty case, and
+//!     enabling the adapter installs low ROM and vector handlers without an
+//!     empty-slot branch \[4] (`../shared/mega32x.cpp:605–647,1151–1163,
+//!     1194–1205`); this divergence alone does not diagnose the reported
+//!     boot failure. **M6 D9 policy:** classify the observed designation as
+//!     a 32X CD hint within the Sega family; keep evidence and per-game
+//!     override across raw files, cached scans, playlists and tray changes;
+//!     do not require a filename, product list, I/O marker or code search.
+//!     Other designations, hybrid fallback and negative coverage unknown,
+//!     U-0807.
+//! 15. **Picture and sound.** *Picture:* the MD raster supplies base pixels
+//!     and backdrop; the CD graphics unit writes Word RAM and contributes no
+//!     independent video plane. A samples the 32X front page after the MD
+//!     active blocks on each rendered line. Disabled or out-of-height 32X
+//!     leaves MD unchanged; otherwise 32X wins over MD backdrop, and over MD
+//!     artwork with priority 0 it wins for through bit 1, with priority 1
+//!     for through bit 0; indexed modes use palette bit 15, direct color the
+//!     pixel's. Changing FM controls draw-page access independently of this
+//!     priority (R pp. 39–51 and H pp. 41–53, official \[7][8]; A
+//!     `vdp/main.cpp:180–191,246–257`, `m32x/vdp.cpp:33–84`,
+//!     `m32x/m32x.cpp:69–84`, `mcd/gpu.cpp:13–30,84–106` \[1]). Retain
+//!     `crates/top-core/src/x32/video.rs` for placement and native layers.
+//!     *Sound:* the levels below describe A's streams at the mixer boundary,
+//!     **single-source**, with Fmd the regional MD master frequency; they
+//!     specify contributions, not measured output voltages; keep G's CD
+//!     device semantics when deriving inputs to this mix \[1].
+//!
+//!     ```text
+//!     Source     Rate and level before stream resampling (A evidence)
+//!     YM2612     stereo at Fmd/(7x144); divide signed samples by 32768;
+//!                first-order 20 Hz high-pass, 2840 Hz low-pass
+//!                (opn2/opn2.cpp:10-15,24-37)
+//!     PSG        mono at Fmd/(15x16); level n gives 2^(-n/3) for 0-14,
+//!                15 silent; average four amplitudes x 0.625; same filters
+//!                as FM (vdp/psg.cpp:1-8,17-49)
+//!     RF5C164    stereo at 12,500,000/384 Hz; each signed magnitude x
+//!     PCM        envelope x side pan shifted right 5 before summing;
+//!                saturate each sum to s16, arithmetic shift right 2, clear
+//!                four low bits, divide by 32768; range -0.25 to 8176/32768
+//!                (mcd/pcm.cpp:1-6,18-46)
+//!     CD-DA      44,100 Hz stereo, silent outside audio playback; scale
+//!                signed input by current fader/16384 with truncation,
+//!                shift right 1, normalize by 32768; initial coefficient
+//!                16384 gives half scale; move one unit toward target after
+//!                each sample; optional de-emphasis (mcd/cdd.cpp:176-195,
+//!                287-288; cdd-dac.cpp:3-41; io-internal.cpp:278-283)
+//!     PWM        stereo at (3xFmd/7)/period; period is the 12-bit cycle
+//!                minus one with wrap, minimum 1; cycle 1 inhibits
+//!                consumption; route held signed 12-bit samples, divide by
+//!                period, remove DC, locally limit each side to +-1
+//!                (m32x/pwm.cpp:12-62,92-96; crates/top-audio/src/pwm.rs)
+//!     ```
+//!
+//!     A filters each stream and cubic-resamples to the output rate; at
+//!     input rates at least twice the output rate add anti-alias low-pass
+//!     before resampling; wait for one pending frame on **every** stream;
+//!     sum one frame from each in stereo, duplicating PSG to both sides; no
+//!     source-count divisor; at default unity volume and centered balance
+//!     clamp each sum to [−1,+1] **after all five contributions** (local PCM
+//!     saturation and PWM limiting still apply); the desktop also supports
+//!     mute, master volume applied before the clamp, and balance \[1]
+//!     (`ares/node/audio/stream.cpp:11–30,103–128`, `stream.hpp:38–47`,
+//!     `desktop-ui/program/platform.cpp:1–22,197–233`,
+//!     `desktop-ui/settings/settings.hpp:55–56`). G mixes PCM and CD-DA with
+//!     a combined FM/PSG stream \[2] (`system.c:203–246`); P adds PCM, CD
+//!     audio and PWM into the wide buffer before 16-bit output \[3]
+//!     (`sound/sound.c:589–619`); M uses device routes including 0.50 for MD
+//!     PSG/FM/CD PCM and 1.00 for 32X at the speaker inputs \[4]
+//!     (`megadriv.cpp:866–884`, `megacd.cpp:305–306`, `mdconsole.cpp:447–448,
+//!     482–483,517–518`). These gains have different input scales; physical
+//!     relative levels and overload unknown, U-0808 and U-0007. No mechanism
+//!     inferred for U-0081; achievement identity U-0084 is independent of
+//!     the content hint.
+//! 16. **Test expectations** (project checks; each inherits its section's
+//!     evidence level; authored fixtures; keep observations on stock
+//!     firmware separate and bind them to firmware/media hashes):
+//!     *Decode:* distinct sentinels in BIOS, cartridge, PRG, Word RAM and
+//!     both vector latches; probe MARS before enable and CART as byte and
+//!     word on each SH; exercise all ADEN/RV combinations with Main, Z80
+//!     and DMA; only the cartridge low page changes vector provider; check
+//!     the DMA latch independently of CPU data. *Reset:* assert button,
+//!     VRES request, adapter RES, SRES and RES0 separately with a pending
+//!     PRG grant and partially filled FIFO; compare retained RAM, both
+//!     vectors, IRQ state, counts and first fetches with note 6; record
+//!     disputed same-edge results without a hardware golden. *Boot:* no
+//!     preloaded SDRAM; trace CD BIOS → IP/SP → staging → both ready tokens
+//!     → both entry sentinels; check VBR and payload digest; for Mode 1
+//!     verify cartridge entry and the high CD window without a CD token;
+//!     separate missing firmware, launcher mismatch, BIOS rejection and
+//!     application failure. *Visibility:* run one line with a Sub reply and
+//!     RET near a timer edge, Main polling and a stalled SH consumer; trace
+//!     offer order, first observed status, grant, first data read, accepted
+//!     pushes, DREQ and last DMAC write; compare A and Play at the first
+//!     divergence; pause after 1, 4 and 8 pushes, test abort versus natural
+//!     completion and compare the final delivered checksum in both modes.
+//!     *Storage/detection:* one regional BRAM image survives resets/mode
+//!     changes; preserve independent cartridge saves; field-only synthetic
+//!     headers, absent/contradictory hints, raw/cooked offsets, playlist
+//!     changes and override retention. *Output:* cross backdrop, through
+//!     and priority bits in each display mode; isolate each audio source,
+//!     then combine all five — at unity gain, normalized contributions
+//!     +0.8, +0.5 and −0.4 on one channel with others silent expect +0.9
+//!     within projection precision, detecting premature subtotal clipping;
+//!     repeat across a CD sector edge and restore.
+//!
+//! # Known unknowns
+//!
+//! - [U-0800] — Combined pin-level select priority.
+//! - [U-0801] — Reset fan-out retained state and outstanding transfers.
+//! - [U-0802] — Boot length ceiling edges and COMM8 checksum.
+//! - [U-0803] — Regional BIOS/boot outcomes (all cells, incl. diagonal).
+//! - [U-0804] — Cooperative visibility timing vs physical hardware.
+//! - [U-0805] — TB #13 capture-DMA affected cycles/values.
+//! - [U-0806] — Combined backup-cartridge select/CART result.
+//! - [U-0807] — Other disc designations and hybrid fallback.
+//! - [U-0808] — Relative audio levels and overload.
+//! - [U-0201] — x32 pre-enable decode; SH initial REN edge.
+//! - [U-0203], [U-0056] — DREQ count edge, abort and multiple consumers.
+//! - [U-0021] — Word RAM DMA first word/end state; U-0205, U-0550,
+//!   U-0220 — reset retention; U-0222 — CD H-INT high word/byte writes;
+//!   U-0223 — backup-RAM high lane/cart; U-0206 — Z80 writes to adapter
+//!   windows; U-0007 — MD analog audio per board; U-0058 — combined
+//!   interaction narrowing this module records.
+//!
+//! # References
+//!
+//! 1. ares contributors, [ares reference at f14ca4059b788](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558)
+//!    (A), `ares/md/`; A/ paths start at the repository root. Inclusive
+//!    ranges; single-source unless marked consensus.
+//! 2. Eke-Eke, [Genesis Plus GX at 2499cd3e3d](https://github.com/ekeeke/Genesis-Plus-GX/tree/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0)
+//!    (G), `core/` paths.
+//! 3. notaz, [PicoDrive at 91a378c503e3](https://github.com/notaz/picodrive/tree/91a378c503e3ae7fa1966b19b55b18f234b98f60)
+//!    (P), `pico/` paths.
+//! 4. MAME contributors, [MAME at 55479d2b9976](https://github.com/mamedev/mame/tree/55479d2b9976f4116860f10cd951eeeda89597f9)
+//!    (M), `src/mame/sega/` paths.
+//! 5. Archived project notes at `7928a1d1da4e0d0620e85539629aee9c7418306f`
+//!    (D), `knowledge/platforms/` (`sega-32x.md`, `sega-cd.md`); D/ starts at
+//!    the repository root (single-source reports, archived).
+//! 6. full-throttle-32xcd at `dd5d4ec4b034ffabec8f87f24a7717c39f0ff913`
+//!    (S), `docs/design/s1-boot-design.md`, firmware analysis and homebrew
+//!    observations (single-source).
+//! 7. Sega, 32X Hardware Manual MAR-32-R4-072294 (R), printed pages; the
+//!    32XDK-edition master ROM listing (pp. 93–94) is single-source for
+//!    that listing.
+//! 8. Sega, Mega-CD Hardware Manual v1.0 (H) pp. 5–27, 41–58; BIOS Manual
+//!    v2.00 (B) pp. 29–31; Disc Format Specifications v2.00 (F) §§3-3, pp.
+//!    18–21 (official).
+//! 9. Sega, [32X Technical Bulletin #13](https://drive.google.com/file/d/1z8JABipS0ibNQlEle68WB0sg6emqkavF/view)
+//!    and [#33](https://drive.google.com/file/d/1QCZoLXwDU6gc0bS8I5OptI2UOu_ceLux/view),
+//!    each p. 1 (official); catalogue at
+//!    <https://techdocs.exodusemulator.com/Console/SegaMegaDrive/Documentation.html#32x-documentation>.
+//!
+//! [U-0800]: archived source
+//! [U-0801]: archived source
+//! [U-0802]: archived source
+//! [U-0803]: archived source
+//! [U-0804]: archived source
+//! [U-0805]: archived source
+//! [U-0806]: archived source
+//! [U-0807]: archived source
+//! [U-0808]: archived source
+//! [U-0201]: archived source
+//! [U-0203]: archived source
+//! [U-0056]: archived source
+//! [U-0021]: archived source
+//! [U-0205]: archived source
+//! [U-0550]: archived source
+//! [U-0220]: archived source
+//! [U-0222]: archived source
+//! [U-0223]: archived source
+//! [U-0206]: archived source
+//! [U-0007]: archived source
+//! [U-0058]: archived source
 
 mod debugger;
 mod driver;
@@ -42,7 +750,7 @@ pub struct S32xCdFirmware {
     pub adapter: S32xFirmware,
 }
 
-/// Matching firmware does not certify the mounted disc (32xcd/system.md §5).
+/// Matching firmware does not certify the mounted disc (crates/top-core/src/x32cd/mod.rs note 9).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscAcceptance {
     Unverified,

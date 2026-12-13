@@ -77,7 +77,7 @@ pub(super) const fn vdp_config(board: Board) -> top_vdp::Config {
 }
 
 pub(super) fn io_config(board: Board, disk_present: bool) -> top_io::Config {
-    // Baseline FC1004 protocol constants, io.md and U-0013/U-0014/U-0171.
+    // Baseline FC1004 protocol constants, crates/top-io/src/lib.rs and U-0013/U-0014/U-0171.
     top_io::Config {
         identity: top_io::Identity {
             overseas: board.overseas,
@@ -89,7 +89,7 @@ pub(super) fn io_config(board: Board, disk_present: bool) -> top_io::Config {
         port_lines: [None; 3],
         pullup: [[0; 7]; 3],
         pad: top_io::PadTiming {
-            // PADPC's first-rise deadline (io.md) also expires during continuous polling.
+            // PADPC's first-rise deadline (crates/top-io/src/lib.rs) also expires during continuous polling.
             origin: top_io::TimeoutOrigin::FirstRise,
             timeout: u32::try_from(ticks_per_second(board.pal) * 18 / 10_000)
                 .expect("1.8 ms in MD ticks"),
@@ -1943,7 +1943,11 @@ impl Devices<3> for Chips {
         // This descriptor is cached across latch writes. Certify the stable
         // ROM on either side of the overlay; linear_rom itself can also
         // certify the closed overlay dynamically at each bus effect.
-        let device = if cart.board().megasd.is_some() {
+        let device = if cart.rom_patched() {
+            // The kernel samples raw backing. Route cartridge beats, including
+            // translated expansion apertures, through the patch-aware sampler.
+            0..u32::MAX
+        } else if cart.board().megasd.is_some() {
             0x03_f7f6..0x04_0000
         } else {
             cart.device_window()

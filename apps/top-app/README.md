@@ -102,7 +102,7 @@ in the transform; moving outside the active picture is offscreen. Justifier relo
 a free key starting with L for old configs where R belongs to Rewind). Conflicting assignments move the
 key between actions. The current shortcut is shown in Input. Menacer uses left click for trigger/A, right click for A, middle click
 for B, Enter for Start and C for C. Trigger and A share the Menacer's input bit
-([I/O spec](../../docs/specs/md/io.md#light-guns)). Justifier uses left click for
+([I/O spec](../../crates/top-io/src/gun.rs)). Justifier uses left click for
 trigger and Enter or right click for Start. These are the default bindings. Enter (Start) and C (Menacer C) yield to any hotkey
 assigned to that key. The
 device profile can assign keyboard or gamepad buttons to gun controls. With two Justifiers, the mouse

@@ -21,7 +21,7 @@ Subcode Q drives the drive's position reports and CONTROL bits (pre-emphasis, da
 
 - **MAME, [chdman documentation](https://docs.mamedev.org/tools/chdman.html#createcd)** (`official` for chdman options) — documents `createcd` and `extractcd` options. It does not define the byte layout of `RW` or `RW_RAW` subcode.
 - **C — `chd` crate 0.4.0** (`inspected`, dependency) — with `want_subcode`, returns the 96 stored bytes per unit verbatim. It does not interpret `SUBTYPE`.
-- **disc-media.md §1.2, "Subcode" row** — says `RW`/`RW_RAW` mean the CHD carries subcode, "deinterleaved to the packed form DC uses". It has no citation for which value has which layout.
+- **`crates/top-content/src/disc/chd.rs` §1.2, "Subcode" row** — says `RW`/`RW_RAW` mean the CHD carries subcode, "deinterleaved to the packed form DC uses". It has no citation for which value has which layout.
 
 No primary source for the layouts was found. The names are suggestive only.
 

@@ -185,6 +185,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             self.report(format!("Event capture refused: {error:?}"));
                         }
                     }
+                    (Some(Pending::Cheats), Ok(Reply::Cheats(support))) => {
+                        self.cheat_support(support);
+                    }
                     (Some(Pending::Palette(modified)), Ok(_)) => {
                         game.refresh = true;
                         if modified && !std::mem::replace(&mut game.palette_notice_seen, true) {

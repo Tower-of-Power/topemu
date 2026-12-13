@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic programs derived from docs/specs/md/svp.md. Comments mark
+//! Synthetic programs derived from the SVP header in crates/top-svp/src/lib.rs. Comments mark
 //! model-dependent expectations, including E-class timing and host lanes.
 
 extern crate std;

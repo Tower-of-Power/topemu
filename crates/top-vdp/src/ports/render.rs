@@ -1,5 +1,197 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Stable-width Mode 5 fetch pipeline. Slot numbers start at the H fetch.
+//! Stable-width Mode 5 fetch pipeline: planes and the window, sprites,
+//! shadow/highlight, video DAC levels, blanking and display-disabled
+//! behaviour. Slot numbers start at the H fetch. Crate-level behaviour
+//! notes, the claim index and references are in
+//! `crates/top-vdp/src/lib.rs`.
+//!
+//! ### Rendering
+//!
+//! Mode 5 draws two scrolling planes, a window that replaces plane A in a rectangle, a sprite layer, and a backdrop. The DAC sees one colour index per pixel, then applies shadow/highlight, then blanking.
+//!
+//! #### Planes and the window
+//!
+//! A nametable entry is one word:
+//!
+//! ```
+//! bit 15     priority
+//! bits 14–13 palette
+//! bit 12     vertical flip
+//! bit 11     horizontal flip
+//! bits 10–0  tile index
+//! ```
+//!
+//! A tile is 8×8 pixels, 32 bytes, in four rows of 4 bytes. In Mode 5 each byte is two pixels, high nibble on the left. The colour is the 4-bit nibble. Palette and priority come from the nametable word, not from the tile. Vertical flip exchanges rows; horizontal flip exchanges pixels inside the row. In interlace mode 2 a cell is 8×16 pixels and the tile index addresses that taller cell; the line inside the cell uses the extra vertical bit.
+//!
+//! Horizontal scroll is a pair of 10-bit words per selected line: plane A, then plane B, at the `$0D` base, two words apart. The line index is masked as in register `$0B`. The value is the number of pixels the plane is shifted; the low 4 bits select the pixel inside the first tile, and the rest select the column. The leftmost partial column is why the schedule fetches a column at index −1.
+//!
+//! Vertical scroll is 10 bits in VSRAM, plane A in even words and plane B in odd words, read as a pair. Whole-plane mode uses words 0 and 1 for the entire frame. Per-column mode uses pair `n` for the 16-pixel column `n` (up to 16 pairs in H32, 20 in H40). The column-−1 partial cell does **not** use pair `n` for a later column.
+//!
+//! H40, the partial column. BlastEm splits by board. On MD2 VA4 and later (its VSRAM population larger than the minimum) the partial column uses VSRAM pair 0, the same value as column 0. On earlier boards the comment says the value varies by console: a stable AND of the two latched words, always zero, or an unstable AND, and the code implements the AND for now. ares always ANDs the last two words of the 40-word VSRAM (words 38 and 39) and cites Wing of Wor / Gynoug. That unconditional AND is the wrong default for a late board. Implement the late-board rule: the partial column uses column 0's VSRAM pair. The early-board AND / zero / unstable-AND split is `unknown` and per die (`U-0003` / `U-0012`, and new unknowns). Exodus's fork of this AND differs from `08f388f` by a comment and by spacing around a constant; the operation is the same, so the fork is not a behaviour change.
+//!
+//! H32. ares uses 0. BlastEm uses 0 and comments that this is supposed to be true and that the H40 tests were not repeated in H32. `single-source` until that H32 test. Implement 0.
+//!
+//! VSRAM population is 40 words (80 bytes) on the boards the manual describes: 20 columns × 2 planes in H40. Whether any revision has a different population is `U-0012`. A read of an unpopulated word returns whatever that RAM does; do not define it as zero. `unknown`, same entry.
+//!
+//! The window uses the same pixel format and its own nametable, selected per two-cell column by the test under `$11`/`$12`.
+//!
+//! **Window nametable layout.** A window row is 64 entries (128 bytes) in H40 and 32 entries (64 bytes) in H32, whatever `$10` says. There are 32 rows. The entry for cell column `x` (0–39 or 0–31) and cell row `y` is at `base + 2·(y·64 + x)` (H40) or `base + 2·(y·32 + x)` (H32), with `y` = internal V bits 7–3. In interlace mode 2 that row index still comes from the counter, so a window row is one 8 × 16 cell. The window is never scrolled. Neither `$0D`/`$0B` horizontal scroll nor VSRAM moves it, and it starts at cell 0 at display X = 0. Plane B is unaffected and keeps scrolling under it. Confidence: `hw-measured` by die analysis (Nuked-MD gate equations for the address; simulated pixel output with a row-coded window nametable: row 1 column 0 showed entry 64 in H40 and entry 32 in H32, and a plane-A fine scroll of 3 did not move the window). `consensus` with BlastEm (64/32-word line offset, no scroll term), ares (`hmask` 63/31, `hscroll` and `vscroll` 0) and Genesis Plus GX (`ntwb | (line >> 3) << (6 + H40)`).
+//!
+//! **Window edge with a left window and fine-scrolled plane A.** When the window is on the left (RIGT = 0, 0 < WHP < width) and plane A's fine horizontal scroll `f = hscroll mod 16` is not 0, the first `f` pixels after the window boundary are not plane A's true pixels. They repeat the same `f` pixel positions of the **next** two-cell column, the first full plane-A column after the window. If the boundary is display X `B = 16·WHP`, the plane pixel that should appear at X = `B + i` (for `0 ≤ i < f`) is plane pixel `B + i − hscroll`; the hardware shows plane pixel `B + i − hscroll + 16`. From X = `B + f` onward plane A is correct. A right-side window (RIGT = 1) has no such artefact: plane A is correct up to the boundary and is cut there. Confidence: `hw-measured` by die analysis (Nuked-MD sim: WHP = 5, plane-A scroll 3, a plane pattern that encodes the plane X in each pixel; X = 80–82 showed plane pixels 93–95 instead of 77–79, and X = 83 onward was correct; same in H32). `consensus` with ares (`Layer`: "repeats next column" when the previous column was windowed and fine scroll is non-zero) and Genesis Plus GX ("window bug": the partial column takes `nt[index]` instead of `nt[index − 1]` when plane A starts after the window). The earlier text called this the "first window cell" and rated it `single-source`; both were wrong.
+//!
+//! Plane priority at a pixel, after transparency (nibble 0 is absent):
+//!
+//! 1. Sprite, priority 1, nibble ≠ 0
+//! 2. Plane A or window, priority 1, nibble ≠ 0
+//! 3. Plane B, priority 1, nibble ≠ 0
+//! 4. Sprite, priority 0, nibble ≠ 0
+//! 5. Plane A or window, priority 0, nibble ≠ 0
+//! 6. Plane B, priority 0, nibble ≠ 0
+//! 7. Backdrop
+//!
+//! A plane cell's priority bit is remembered for a transparent pixel as well. Shadow/highlight reads that bit. The pixel is still transparent for the list above.
+//!
+//! #### Sprites
+//!
+//! 80 sprites in H40, 64 in H32. Each is 8 bytes (4 words) at the `$05` base:
+//!
+//! | word | bits |
+//! |---|---|
+//! | 0 | bits 9–0: Y. In interlace mode 2, Y is 10 bits. |
+//! | 1 | bits 11–10: width in tiles minus 1 (0–3 → 1–4). bits 9–8: height in tiles minus 1. bits 6–0: link. |
+//! | 2 | same packing as a nametable word (priority, palette, flips, tile). |
+//! | 3 | bits 8–0: X. |
+//!
+//! Y and X are stored with a bias of 128: a sprite with Y = 128 starts on the first active line, a sprite with X = 128 starts on the first active pixel. Interlace mode 2 doubles the height in pixels (each tile row is 16 pixels) and uses the extra Y bit.
+//!
+//! **Interlace mode 2 Y.** Y is compared as a 10-bit number against the doubled line, and the bias is 256: the sprite's first row is doubled line `Y − 256`. Doubled line `d` is shown on field line `d >> 1` of the field whose odd flag equals `d & 1`. A sprite with Y = 256 starts on doubled line 0, one with Y = 257 starts on doubled line 1, and a sprite with Y = 128 is 128 doubled lines above the top of the screen, not on line 0. Cells are 8 × 16, so a tile index addresses 64 bytes and a sprite of height `h` covers `16·h` doubled lines. Confidence: `hw-measured` by die analysis (Nuked-MD sim, interlace mode 2, both fields decoded: Y = 296 drew on field line 20 in both fields, Y = 257 drew on lines 0–7 of one field and 1–8 of the other, Y = 128 did not appear). `consensus` with Genesis Plus GX (`parse_satb_m5_im2` compares 10-bit Y against `((line + 0x81) << 1) + odd`) and ares (`Sprite`, `y = (129 + vcounter) << 1 | field` against `y & 1023`).
+//!
+//! **Tile order inside a sprite.** Tiles are column-major. The tile at column `x` (0 … width−1, left to right) and row `y` (0 … height−1, top to bottom) of an unflipped sprite is `tile + x·height + y`. Horizontal flip mirrors the whole sprite: column `x` on screen shows stored column `width−1−x`, and each tile's pixels are mirrored. Vertical flip mirrors the whole sprite: row `y` on screen shows stored row `height−1−y`, and each tile's rows are mirrored. Both flips do both. An unflipped sprite's tiles are fetched left to right; the fetch order under horizontal flip was not traced, only the picture. Confidence: `hw-measured` by die analysis (Nuked-MD sim: a 4 × 3 sprite with a different colour per tile and corner markers per tile, drawn unflipped, H, V and HV; and the VRAM-bus trace, where a 4 × 4 sprite on its row 16 fetched tiles +2, +6, +10, +14). The column-major rule matches every core and the manual's sprite diagram (`consensus`). The flip rows Tiido reported for a Y changed after phase 1 (see phase 2) are a different case and stay `single-source`.
+//!
+//! The link is an index of the next sprite to test. Link 0 ends the scan. A link at or past the population (64 or 80) ends the scan. The hardware walks at most 64 (H32) or 80 (H40) links per line, so a cycle in the list does not hang the VDP; it can select the same sprite more than once, which does not change the picture unless the debug register is involved.
+//!
+//! Four phases, Kabuto (`hw-measured`):
+//!
+//! 1. **Two lines before the line is shown.** Walk the linked list using the cached Y and size. Keep the first 20 (H40) or 16 (H32) sprites whose Y range covers the line. The rate is two sprites per slot, which is one sprite per pixel: Kabuto's "VDP cycle" in this paragraph is the two-pixel cycle, not a pixel and not a 68000 clock. The previous draft swapped that rate with the window length (two sprites per pixel for 40 pixels). The window is 40 slots on H40, which tests 80 sprites, the walk limit. It starts 6 slots after the first sprite-pattern fetch of the `s×23` burst and does not scan the external slot between `s×23` and `s×11`. A sprite-table write in that slot does not affect the first 34 sprites and does affect the 46 after them, which is 17 scan slots (34 sprites) already done when the hole arrives. The other 12 slots of the 40 are after that burst. ares also checks two sprites per call and calls it 40 times on an H40 line with the display on, but it starts on the fifth sprite-pattern slot (4 slots after the first fetch, not 6) and has scanned 38 sprites by the hole. **Divergence** on the start and on the 34-versus-38 split. Implement Kabuto's 6-slot start and the 34/46 split. The sprite ROM's rewrite-during-that-slot result is the test. H32 walks at most 64 sprites, so 32 slots at the same rate; Kabuto puts the 64 in parentheses next to the 80 and states the 40-cycle figure for the H40 walk. ares calls the scan 32 times on an H32 line with the display on. No sprites are checked while the display is disabled (Kabuto, and ares returns immediately). The result is a 20-deep (or 16-deep) shift register of sprite indices. The cache is write-through: a VRAM write whose address matches the sprite table updates the cached Y or size/link word. Moving register `$05` does not rebuild the cache. The cache compare includes A16 even in 64 KiB mode. A byte write at an odd VRAM address in 64 KiB mode is a separate question from address bit 0 in 128 KiB mode, and Kabuto left the cache side of it as a TODO. `unknown`. See 128 KiB mode.
+//!
+//! 2. **One line before.** For each index kept in phase 1, fetch X and the tile word (`S` slots). Unused slots fetch sprite 0 and discard it. Y and size are read from the cache again. The row inside the sprite is `(line − Y) mod 32`, added to the tile address. If software changes Y after phase 1, the sprite is still drawn, using that 5-bit row, so a sprite looks 32 pixels tall and repeating. Vertical flip, per Tiido via Kabuto: height 1 shows rows 0,1,2,3 each flipped; height 2 shows 1,0,3,2; height 3 shows 2,1,0,3; height 4 shows 3,2,1,0. Kabuto did not re-test height 1. `single-source` for the flip order.
+//!
+//! 3. **The 40 (H40) or 32 (H32) `s` slots that end just before the line is shown.** Phase 3 for display line `L` uses slots 175–197 and 199–209 (H40), or the 26 `s` slots of 143–169 (H32, every slot except E14), of the table row of line `L − 1`. That is the burst after E16 (E13 in H32). It then uses slots 1, 2, 3, 4, 6 and 10 of the row of line `L`. That makes 23 + 11 + 6 = 40, or 26 + 6 = 32. In time it starts at display X ≈ 303 (H40) or 239 (H32) of line `L − 1`, which is during the last 17 active pixels of that line, not in blanking. It crosses the V-counter increment, runs through the right border, horizontal blank and sync, and ends at slot 10, display X ≈ −27 of line `L`, in the left blanking. The old wording, "horizontal blank of the line being shown", meant this window loosely. Confidence: `hw-measured` by die analysis (Nuked-MD sim: tile addresses fetched in the burst and in slots 1–10 belong to the same sprite row, the row of line `L`). The slot positions are Kabuto's table (`hw-measured`), with the H32 mid-burst slot as in U-0301. For each phase-2 slot, fetch `width` tile rows (`s` slots) and composite them into a 320-pixel (H40) or 256-pixel (H32) line buffer. The buffer cell is 7 bits: 4 colour, 2 palette, 1 priority. Nibble 0 does not overwrite an earlier sprite. Later sprites lose to earlier ones regardless of priority. The buffer was cleared to 0 during phase 4 of the previous line. Slots past the last real sprite still fetch, and the data is discarded. Fetching past slot 20 reads addresses that are not a real cache entry; Kabuto saw slots 32–39 alias onto slots 0–7 because the index is 5 bits.
+//!
+//! 4. **The line itself.** The line buffer is a third plane in the priority list. It is shifted out 8 pixels at a time. The cell is cleared as it is displayed (Kabuto's best fit: clear on the 7th pixel of each group of 8). The buffer is not read and not cleared during vertical blank or while the display is disabled.
+//!
+//! **Sprite mask.** (H32: see the note at the end of this paragraph.) If a phase-3 slot has X = 0 and the previous slot that was read had X ≠ 0, no further sprite pixels are composited on this line. Fetches still happen. The mask clears at the start of the next line. A line whose first sprites have X = 0 is masked only when the previous line used every pattern slot and the last of those belonged to a sprite with X ≠ 0. Unused slots at the end of a short line behave as X = 0, so a real sprite with X ≠ 0 followed by the padding masks the rest. Kabuto did not test H32. The die model applies the same rule in H32 (Nuked-MD sim, H32 and H40 side by side: an X = 0 sprite after an X ≠ 0 sprite hid the next sprite on its lines; an X = 0 sprite first on a line hid nothing; X = 1 is an ordinary off-screen sprite). H32 masking is therefore `hw-measured` by die analysis and `consensus` with ares. The Nemesis sprite-masking ROM on a console is the confirmation (U-0110).
+//!
+//! **Caps.** Phase 1 keeps at most 16 (H32) or 20 (H40) sprites. Phase 3 fetches at most 32 or 40 tile rows (256 or 320 pixels). The count cap sets SOVR. Whether the pixel cap also sets it is `unknown`; see Status register. Sprites with an index ≥ 80 have no cache row: phase 1 reuses the previous sprite's Y/size/link with bits falling to 0, and can enqueue an index ≥ 80. Kabuto could not make the resulting picture repeatable. `unknown` past "indices ≥ 80 are not ordinary sprites".
+//!
+//! In H32 the cached Y/size/link of sprites 64–79 is left over from the last H40 frame. Phase 1 will still follow a link into that range. Phase 2 then fetches X and the pattern from sprites 0–15. Kabuto, from Tiido. `single-source`.
+//!
+//! The line immediately before the first active line is internal line 511. Phases 1–3 run for it so that line 0's sprites exist. It is not normally visible. The line after the last active line (224 in V28) only gets four pattern fetches before the prefetch for line 511 resets the sprite index. Forcing those pixels on with the debug register shows at most those four, unless the mask rule above preserves them. Kabuto. The die model places those four fetches at slots 175–178 (H40) or 143–146 (H32) of the last active row, and the line-511 burst from slot 179 (147) of the `0x1FE` row; see Slot schedule, *Where the schedule switches*. By Kabuto's phase-1 placement (six slots after the burst starts, slot 181 in H40), line 0's phase 1 runs after the switch to the active column. Phase 1 reads the sprite cache, not VRAM, so the bus trace cannot show it directly; line 0's sprites are drawn, so it ran. Line 0's phase 2 and phase 3 run on the `0x1FF` row.
+//!
+//! #### Shadow and highlight
+//!
+//! When register `$0C` bit 3 is set, the colour index from the priority list is drawn in one of three analog gains: shadow, normal, highlight. The CRAM word is not modified. The gain is chosen as follows (Kabuto, and the same decisions are in ares's pixel function):
+//!
+//! - Start from the planes. If either plane cell that covers this pixel has priority 1, start at normal. If both have priority 0, start at shadow. This uses the cell's priority bit even when that plane's nibble is 0.
+//! - If the winning pixel is a sprite:
+//!   - Colour index `0x3F` (palette 3, colour 15): do not draw the sprite; force shadow on whatever is behind.
+//!   - Colour index `0x3E` (palette 3, colour 14): do not draw the sprite; if the pixel was normal, make it highlight; if it was shadow, make it normal.
+//!   - Colour index `0x0E`, `0x1E` or `0x2E`: draw the sprite, and force normal. The test Kabuto deduced is "low nibble = 14", without checking the palette. That is why palettes 0–2 colour 14 also suppress shadow.
+//!   - Any other sprite colour: draw it. If the sprite cell has priority 1, force at least normal (a high-priority sprite is not shadowed). If it has priority 0, keep the plane-derived gain, so a low-priority sprite is shadowed exactly when both planes are low priority.
+//!
+//! Shadow and highlight do not apply a separate analog amplifier or a digital `>> 1` shift. They select lower or upper taps on the same 17-tap on-die RGB DAC ladder that produces normal and Mode 4 colours; see Video DAC output levels. Do not ship a `>> 1` shift and call it measured.
+//!
+//! #### Video DAC output levels
+//!
+//! Each of the three RGB channels has an on-die tapped-resistor DAC. `TmEE` describes it from die shots as a resistive strip between the analog supply and analog ground, tapped along its length, each tap switched by one of 17 transistors under 17 logic signals; `Plutiedev-ramp` describes the taps as evenly spaced. `SEGAChips-DAC` publishes two unannotated micrographs titled "RGB DAC" that show three identical blocks beside five bond pads. That page has no text, so reading the pads as AVDD, R, G, B and AVSS is ours, not the source's. The ladder exposes **17 discrete voltage taps** per channel: 15 ordered taps for Mode 5 (`L[0]` through `L[14]`, covering normal, shadow and highlight) plus 2 dedicated intermediate taps for Mode 4 (Master System compatibility). In a stock console the response is non-linear — steeper at the dark and bright ends and compressed through the middle — rather than a uniform linear step (`TmEE`, `Plutiedev-ramp`, `SpritesMind-4.7V`).
+//!
+//! The curve is a property of the VDP under the board's load, not of the ladder alone. In 2022 `TmEE` and Eke reported that the unloaded VDP output is roughly linear, and that the compression comes from the DAC's high output impedance driving the board's voltage dividers, which all measured models share (`TmEE`, SpritesMind `t=2189`, posts `p37497`–`p37498`). The table below is the stock-load output. A board with a different load (another divider or encoder, an RGB amplifier mod) can bend it differently; that is open in U-0106.
+//!
+//! **Mode 5 tap indexing.** For a 3-bit CRAM component `c ∈ 0..=7` (CRAM bus nibble `2c`: `0, 2, 4, 6, 8, A, C, E`), the DAC selects one of the 15 Mode 5 taps `L[0..=14]`:
+//!
+//! - **Normal:** `L[2c]` (even taps: `0, 2, 4, 6, 8, 10, 12, 14`).
+//! - **Shadow:** `L[c]` (lower eight taps: `0..=7`).
+//! - **Highlight:** `L[c + 7]` (upper eight taps: `7..=14`).
+//!
+//! Consequences of the shared ladder: shadow `c = 7` and highlight `c = 0` drive the exact same tap (`L[7]`, ~50.8 % of peak); shadow on even `c = 2k` (`0, 2, 4, 6`) drives the same tap as normal `k` (`0, 1, 2, 3`); highlight on odd `c = 2k − 7` (`1, 3, 5, 7`) drives the same tap as normal `k` (`4, 5, 6, 7`); and highlight `c = 7` drives `L[14]`, identical to normal `c = 7` (peak white does not exceed normal white).
+//!
+//! **Complete 17-tap measurement (`TmEE`).** Measured by Tiido Priimägi (`TmEE`) in 2015 with test ROMs that show the 8 normal, 8 shadow and 8 highlight levels. The readings are in millivolts at the board RGB voltage-divider output before the video encoder, relative to the lowest output level rather than ground, taken at the centre of a noisy trace. His earlier readings at the VDP pins differed from these by ±1 8-bit level. He found the same levels on MD1, several MD2 ASICs and the ASIC shared by MD2 and Genesis 3, and on all three channels (`TmEE`, SpritesMind `t=2188` posts `p27350` and `p27361`; Mode 4 levels from `t=2189` post `p27367`). The 17 taps are consolidated in NESdev `t=18403#p233530` (2019). Identical 8-bit values, without attribution, are on `Plutiedev-ramp`:
+//!
+//! | DAC tap | Mode 5 index | measured (mV) | reported ratio | `mV / 951` | published 8-bit | modes using tap |
+//! |---:|---:|---:|---:|---:|---:|---|
+//! | 0 | 0 | 0 | 0.000 | 0.0000 | 0 | Normal `0`, Shadow `0`, Mode 4 `0` |
+//! | 1 | 1 | 108 | 0.113 | 0.1136 | 29 | Shadow `1` |
+//! | 2 | 2 | 192 | 0.202 | 0.2019 | 52 | Normal `1`, Shadow `2` |
+//! | 3 | 3 | 261 | 0.274 | 0.2744 | 70 | Shadow `3` |
+//! | 4 | 4 | 324 | 0.341 | 0.3407 | 87 | Normal `2`, Shadow `4` |
+//! | 5 | — | 368 | 0.387 | 0.3870 | 99 | Mode 4 `1` |
+//! | 6 | 5 | 378 | 0.397 | 0.3975 | 101 | Shadow `5` |
+//! | 7 | 6 | 432 | 0.454 | 0.4543 | 116 | Normal `3`, Shadow `6` |
+//! | 8 | 7 | 483 | 0.508 | 0.5079 | 130 | Shadow `7`, Highlight `0` |
+//! | 9 | 8 | 537 | 0.565 | 0.5647 | 144 | Normal `4`, Highlight `1` |
+//! | 10 | 9 | 588 | 0.618 | 0.6183 | 158 | Highlight `2` |
+//! | 11 | — | 604 | 0.634 | 0.6351 | 162 | Mode 4 `2` |
+//! | 12 | 10 | 642 | 0.675 | 0.6751 | 172 | Normal `5`, Highlight `3` |
+//! | 13 | 11 | 699 | 0.735 | 0.7350 | 187 | Highlight `4` |
+//! | 14 | 12 | 768 | 0.807 | 0.8076 | 206 | Normal `6`, Highlight `5` |
+//! | 15 | 13 | 849 | 0.893 | 0.8927 | 228 | Highlight `6` |
+//! | 16 | 14 | 951 | 1.000 | 1.0000 | 255 | Normal `7`, Highlight `7`, Mode 4 `3` |
+//!
+//! Arithmetic note on `TmEE`'s table: at Mode 5 index 2 (`192 mV`), `192 / 951 = 0.20189…`, which `TmEE` printed rounded to `0.202` and scaled to `round(0.202 × 255) = 52` (also the value published by `Plutiedev-ramp`), whereas direct `round(192 × 255 / 951) = 51`. At Mode 4 tap 11 (`604 mV`), `TmEE`'s SMS-mode measurement (`t=2189`) had a `952 mV` peak (`604 / 952 = 0.6345 → 0.634`), and both ratios round to `162`. All other 15 entries match `round(mV × 255 / 951)` identically. The ratio column is not a uniform rounding of `mV / 951` either: taps 1 and 14 print `0.113` and `0.807` against `0.1136` and `0.8076`, which does not change their 8-bit values.
+//!
+//! **Tap 2 carries 52, not 51.** The profile uses the published 8-bit column, which is `round(reported ratio × 255)` at all 17 taps, and does not recompute from millivolts. Reasons: (1) `TmEE` published the 8-bit table first (`p27350`, "derived from hardware measurements") and the millivolt list a day later (`p27361`), so the millivolt list is not shown to be the sole input of the 8-bit table; (2) the 51/52 difference (0.48/255) is below the ±1-level uncertainty the author states for his own readings; (3) 52 is the value every downstream source carries, so a profile that says 51 would look like a disagreement where there is none. An implementer hard-codes the 15 + 2 published values and does not derive them from the millivolt column.
+//!
+//! **Mode 5 CRAM lookup and source comparison.** The table below lists `TmEE` / `Plutiedev-ramp` alongside a second, independent 0.0–4.7 V measurement (`SpritesMind-4.7V`: an oscilloscope capture at the VDP's R and G output pins in a working console, which is before the board divider but under its load, read to 0.1 V; scaled here as `round(V / 4.7 × 255)`). Do **not** average the two tables:
+//!
+//! | CRAM nibble | `c` | Normal (`TmEE`, mV / 8-bit) | Shadow (`TmEE`, mV / 8-bit) | Highlight (`TmEE`, mV / 8-bit) | `SpritesMind-4.7V` (N / S / H, 8-bit) |
+//! |---|---:|---|---|---|---|
+//! | `0` | 0 | 0 mV / **0** | 0 mV / **0** | 483 mV / **130** | 0 / 0 / 130 (0.0 / 0.0 / 2.4 V) |
+//! | `2` | 1 | 192 mV / **52** | 108 mV / **29** | 537 mV / **144** | 49 / 27 / 146 (0.9 / 0.5 / 2.7 V) |
+//! | `4` | 2 | 324 mV / **87** | 192 mV / **52** | 588 mV / **158** | 87 / 49 / 157 (1.6 / 0.9 / 2.9 V) |
+//! | `6` | 3 | 432 mV / **116** | 261 mV / **70** | 642 mV / **172** | 119 / 71 / 174 (2.2 / 1.3 / 3.2 V) |
+//! | `8` | 4 | 537 mV / **144** | 324 mV / **87** | 699 mV / **187** | 146 / 87 / 190 (2.7 / 1.6 / 3.5 V) |
+//! | `A` | 5 | 642 mV / **172** | 378 mV / **101** | 768 mV / **206** | 174 / 103 / 206 (3.2 / 1.9 / 3.8 V) |
+//! | `C` | 6 | 768 mV / **206** | 432 mV / **116** | 849 mV / **228** | 206 / 119 / 228 (3.8 / 2.2 / 4.2 V) |
+//! | `E` | 7 | 951 mV / **255** | 483 mV / **130** | 951 mV / **255** | 255 / 130 / 255 (4.7 / 2.4 / 4.7 V) |
+//!
+//! Every entry of `SpritesMind-4.7V` is within −3 to +3 of `TmEE` on the 0–255 scale. Scaling `TmEE`'s ratios to 4.7 V and rounding to 0.1 V reproduces 14 of the 15 readings. The exception is Mode 5 index 6 (normal 3, shadow 6): the scaled value is 2.134 V, but the reading is 2.2 V, 0.066 V higher and just outside half a reading step (+3/255). The two measurements are independent: different people and instruments, five years apart, and different probe points (VDP pin against divider output, which `TmEE` found to differ by ±1 level). They agree on the 15-level shared-ladder topology and the curve shape, to within about ±3/255. That makes `SpritesMind-4.7V` a coarse cross-check of `TmEE`: it confirms the shape, but not the individual values below its resolution. It covers R and G only. Both sources were directly retrieved on 2026-12-04.
+//!
+//! **Projection policy (DAC voltage to displayed RGB).** This is a project presentation decision, not a hardware claim. The 8-bit values above map the black-referenced level `V / V_max` linearly onto 8-bit sRGB code values, using the published column (`round(reported ratio × 255)`; see *Tap 2 carries 52* above). The VDP's analog RGB output is treated as a gamma-encoded video signal, the same as sRGB code values, which is `top-gfx`'s composition space (frontend plan Q27). Black is level 0 and peak white is 255. No black-level offset or encoder gain is modelled. No extra display gamma or CRT phosphor transform is baked into the DAC table; monitor transfer curves belong to shaders and final presentation (ADR-0005 §3.2, §8.1).
+//!
+//! **Confidence and die/revision scope.**
+//!
+//! - **TmEE 17-tap table and shared-ladder S/H indexing:** `hw-measured` (`TmEE`). The shape and topology are cross-checked by an independent coarse measurement (`SpritesMind-4.7V`, 0.1 V). The individual values are not cross-checked below about ±3/255, and blue is covered only by `TmEE`'s statement that all channels match. `Plutiedev-ramp` states the indexing (normal every other value, shadow the first eight, highlight the last eight) which agrees with the `NSHs` column of `TmEE`'s 2019 table. `SEGAChips-DAC` shows three identical DAC blocks and no more.
+//! - **Die/revision scope and per-component caveat:** `TmEE` reported identical curves across the MD1 (315-5313 / YM7101) and MD2 ASIC boards he measured and across R, G and B, but published one combined table without per-VA, per-die, instrument or termination-load records. `Plutiedev-ramp` carries an explicit warning under Mode 4 stating that *"ramps can be slightly different per component, and again this differs per VDP revision, so consider this information outdated"* without publishing replacement numbers. Per-die and per-board variations across YM7101 rev C/D/E, FC1001, FC1004, FF1004, Toshiba T9N13BF / TC6158AF, FJ3002 and FQ8007 (plus board voltage dividers and video encoders CXA1145 / CXA1645 / MB3514 / KA2195D) are therefore unsettled and belong to U-0004, while bench cross-checking and per-channel verification remain open in U-0106 (and 32X mux relative levels in U-0334).
+//!
+//! #### Blanking, the left column, and CRAM dots
+//!
+//! Blanking is applied after the palette lookup. A CRAM dot that falls in a blanked pixel is not visible. Kabuto.
+//!
+//! Register `$00` bit 5 replaces the leftmost 8 active pixels with the backdrop, after the planes have been drawn.
+//!
+//! A CRAM write uses the CRAM for the CPU at the same time the DAC wants it for the pixel at that slot. The pixel shows the write data, or a corrupted mix, for one pixel, and for a second pixel when another CRAM write is already the next FIFO entry (the dot stretches). ares draws the dot at internal-H×2+1 and, if the FIFO still has a CRAM write or a refresh collides, holds it for the next pixel. Kabuto places the first *visible* dot opportunity at display X = −3, which is external slot E1. Dots on E0 and on E17 are in blanking and are invisible. The 15 mid-tile slots and the two end-of-line slots are the ones captures show. Implement the dot on the external slot that performs the CRAM write, at the X in the anchor table. In internal-H terms the dot leaves the DAC two pixels after the slot starts (slot at `h`, dot at `h + 2`), in both modes, with X = 0 at `0x01A`. Confidence of the X coordinates: the anchor is `hw-measured`, the other X values are derived from it.
+//!
+//! Mid-line register writes take effect at the next slot that reads that register, not at the next line, except where a latch is documented:
+//!
+//! - The horizontal mode (register `$0C` bits 7 and 0) is sampled per pixel for the clock, and sampling it mid-line is the hazardous case in Slot schedule.
+//! - Display enable is sampled per slot for "is this slot external?".
+//! - The window registers `$11` and `$12` are latched once per line at internal H `0x148` (H40) or `0x108` (H32). A mid-line write applies from the next line. The earlier text said "sampled per cell"; the die model and three cores latch per line.
+//! - Horizontal-scroll mode and the scroll base are read at the `H` slot.
+//! - Backdrop is read per pixel.
+//!
+//! There is no general "registers latch at horizontal blank" rule. The manual's diagram that suggests the horizontal interrupt is the moment settings change is the software convention, not a hardware latch.
+//!
+//! #### Display disabled
+//!
+//! Register `$01` bit 6 clear:
+//!
+//! - The border-force stage is on, so the DAC outputs the backdrop. It turns on and off a few pixels early, and the pixels fetched on the bus at that moment leak through as garbage. Kabuto.
+//! - Sprite pixels are forced off as well.
+//! - The slot table's inactive column applies, including the extra refresh at slot 6 (see the confidence note there). Deep vertical blank uses that same column while the display is still enabled. Turning the display off is not required for a full-line DMA during deep blank.
+//! - Phase 1 does not scan, and phase 3 does not composite. Missing an `S` slot (because the display was off when that slot arrived) masks later sprites on that line. Missing an `s` slot delays the sprite fetch and reduces how many tiles fit. Missing the `H` slot reuses the previous line's scroll. Kabuto. He also notes that the number of access slots lost to a disabled display is not exactly the same for phase 1 and phase 3, which is his own reason not to treat "every non-refresh cycle is an access slot" as slot-accurate for the scan.
+//!
+//! Disabling the display only in the border is the case that preserves the active picture, at the cost of sprite slots. Disabling it mid-picture breaks both planes and sprites.
+//!
 use super::Ports;
 use crate::{Access, Line, Raster, Width};
 use crate::{Control, Region};
@@ -94,7 +286,7 @@ pod_struct!(Pipeline {
 /// Pixels of the current line still undisplayed when phase 3 of the next
 /// line begins. The first `s` slot of the tail burst (H40 slot 175, H32 slot
 /// 143) starts at display X = 301 / 237, so the groups at
-/// 296–319 / 232–255 have not all been cleared yet. vdp.md § Sprites says
+/// 296–319 / 232–255 have not all been cleared yet. crates/top-vdp/src/lib.rs § Sprites says
 /// phase 3 composites into a buffer that phase 4 of the previous line has
 /// already cleared, so those three groups are set aside for the display.
 const HELD: usize = 24;
@@ -288,7 +480,7 @@ impl Ports {
     fn height(&self) -> u16 {
         if self.raster.interlace() == 3 { 16 } else { 8 }
     }
-    /// Sprite Y is 9 bits, and 10 in interlace mode 2 (vdp.md § Sprites).
+    /// Sprite Y is 9 bits, and 10 in interlace mode 2 (crates/top-vdp/src/lib.rs § Sprites).
     fn y_mask(&self) -> u16 {
         if self.height() == 16 { 1023 } else { 511 }
     }
@@ -1137,7 +1329,7 @@ impl Ports {
         }
     }
 
-    // overlay-audio §4: CRAM dots and generated fill key as backdrop.
+    // crates/top-core/src/mld/video.rs note 5: CRAM dots and generated fill key as backdrop.
     // No DAC signal has no marker.
     fn ld_backdrop(&self, code: PixelCode) -> bool {
         code.0 & (1 << 18) == 0
@@ -1898,7 +2090,7 @@ impl Ports {
         // Phase 4 (shift out and clear) runs on every line outside vertical
         // blank. V blank clears on 0x1FE→0x1FF, so line 511 clears what
         // phase 3 left for the first blank line before line 0 composites;
-        // the border hides it (vdp.md § Sprites, phase 4; § Vertical counter).
+        // the border hides it (crates/top-vdp/src/lib.rs § Sprites, phase 4; § Vertical counter).
         // Only the first and seventh pixel of a group touch the buffer.
         if matches!(x & 7, 0 | 6) && (active || (display && x < width && line == 511)) {
             self.shift_sprites(usize::from(x), usize::from(width));

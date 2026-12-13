@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! M1c integration gates, pcm.md C9. All wave/program bytes are synthetic.
+//! M1c integration gates, `crates/top-core/src/mcd/pcm.rs` C9. All wave/program bytes are synthetic.
 extern crate std;
 use super::*;
 use crate::{Inspect, Play, RunOutcome, Silent};
@@ -177,7 +177,7 @@ fn r5_same_edge_parameter_write_is_after_frame_sample() {
     }
 }
 
-/// Reset scope and PAN use the single-source (G) profile, pcm.md C4/U-0220.
+/// Reset scope and PAN use the single-source (G) profile, `crates/top-core/src/mcd/pcm.rs` C4/U-0220.
 #[test]
 fn r6_res0_clears_live_pcm_sres_and_front_reset_retain_it() {
     let mut a = power(false, 1);
@@ -293,7 +293,7 @@ fn r8_strict_accesses_replay_before_effect() {
     }
 }
 
-/// Bank capture at each beat is single-source (G), pcm.md C5.
+/// Bank capture at each beat is single-source (G), `crates/top-core/src/mcd/pcm.rs` C5.
 #[test]
 fn r9_dma_captures_bank_at_each_effect_while_other_bank_plays() {
     let mut a = power(false, 1);
@@ -440,7 +440,7 @@ fn state_validation_rejects_bad_pcm_continuations() {
     );
 }
 
-/// The zero-extended word read is single-source (G), pcm.md C5/U-0230.
+/// The zero-extended word read is single-source (G), `crates/top-core/src/mcd/pcm.rs` C5/U-0230.
 #[test]
 fn r7_sub_bus_effects_select_the_low_lane_once() {
     let mut a = power(false, 1);
@@ -741,7 +741,7 @@ fn r7_even_byte_open_bus_and_ignored_write_through_the_sub_cpu() {
     }
 }
 
-/// cd-boot.md §4.1 (single-source G): a real Sub RES0 cycle survives exclusive cuts.
+/// `crates/top-core/src/mcd/gate.rs` §4.1 (single-source G): a real Sub RES0 cycle survives exclusive cuts.
 #[test]
 fn authored_res0_grant_effect_file_restore_matches_exact() {
     use super::mode1_tests::{Trace, move_b, move_b_imm, move_w_imm};
@@ -886,4 +886,74 @@ fn reconstructed_fm_and_pcm_mix_with_exact_replay() {
         aa.0
     );
     assert_eq!(tests::digest(&mut a), tests::digest(&mut b));
+}
+
+#[test]
+fn sound_rig_pcm_matches_core_wave_and_register_strobes() {
+    use top_sound_rig::expansion::{PcmFeed, PcmWrite};
+
+    for (pal, phase) in [(false, 0), (false, 551), (true, 1_000_000)] {
+        let mut core = power_phase(pal, phase, 1);
+        let epoch = core.machine.sys.config.epoch;
+        let mut audio = Audio::default();
+        let mut exec = Inspect::trace(Silent, TableKind::Exact);
+        let hz = top_audio::md::ticks_per_second(pal);
+        let mut feed = PcmFeed::new(pal, phase);
+        let mut expected = Vec::new();
+        let mut index = 0;
+        let mut grid = |before, feed: &mut PcmFeed| {
+            while top_audio::grid_tick(index, hz) < before {
+                let frame = feed.sample(top_audio::grid_tick(index, hz));
+                expected.push((index, top_audio::MdMixer::mix_expansion([0; 2], frame)));
+                index += 1;
+            }
+        };
+        // Banked wave loads, loop-marker reload, stereo panning and a write on
+        // the frame edge. The core receives actual Sub bus strobes.
+        let writes = [
+            (16, 7, 0x81),
+            (32, 0x1000, 0xfe),
+            (48, 0x1001, 0x30),
+            (64, 0x1002, 0xff),
+            (80, 7, 0xc0),
+            (96, 0, 200),
+            (112, 1, 0x6f),
+            (128, 3, 8),
+            (144, 5, 0x10),
+            (160, 6, 0x10),
+            (176, 8, 0xfe),
+            (3072, 1, 0xf6),
+            (9216, 7, 0x40),
+            (12288, 7, 0xc0),
+        ];
+        for (edge, reg, value) in writes {
+            let time = cd(edge);
+            assert_eq!(
+                core.run_cd_with_sinks(&mut exec, time, &mut core.slot(), &mut (), &mut audio),
+                RunOutcome::Reached(time)
+            );
+            inject(&mut core, request(reg, value, true), edge);
+            grid(epoch.md_ceiling(edge), &mut feed);
+            let write = if reg >= 0x1000 {
+                PcmWrite::Wave {
+                    address: u16::try_from(reg).unwrap(),
+                    value,
+                }
+            } else {
+                PcmWrite::Register {
+                    reg: u8::try_from(reg).unwrap(),
+                    value,
+                }
+            };
+            feed.write(edge, write);
+        }
+        let end = cd(20_001);
+        assert_eq!(
+            core.run_cd_with_sinks(&mut exec, end, &mut core.slot(), &mut (), &mut audio),
+            RunOutcome::Reached(end)
+        );
+        grid(epoch.md_ceiling(20_001), &mut feed);
+        assert!(audio.0.iter().any(|&(_, [l, r])| l != r));
+        assert_eq!(audio.0, expected, "pal={pal}, phase={phase}");
+    }
 }

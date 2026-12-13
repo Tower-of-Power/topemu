@@ -15,9 +15,9 @@ BlastEm leaves a TODO for "CD bit 4 clear during copy" and for a DMA whose code 
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, DMA copy** — "Copy is a VRAM operation. A copy aimed at CRAM or VSRAM is not defined." Confidence: `unknown`.
+- **crates/top-vdp/src/lib.rs, DMA copy** — "Copy is a VRAM operation. A copy aimed at CRAM or VSRAM is not defined." Confidence: `unknown`.
 - **Same spec** — "A VRAM *read* code with CD5 set can start a DMA. Kabuto: it sometimes crashes and sometimes does not, depending on timing. Do not define a successful read-DMA." Confidence: `hw-measured` only for "unstable" (one author). The outcome as a function of timing is `unknown`.
-- **docs/specs/md/vdp.md, new unknowns item 13** — BlastEm's TODOs are the core side of the same gap. No second hardware source is cited.
+- **crates/top-vdp/src/lib.rs, new unknowns item 13** — BlastEm's TODOs are the core side of the same gap. No second hardware source is cited.
 
 ## How it could be settled
 
@@ -27,4 +27,4 @@ A self-measuring ROM with a heartbeat in save RAM: arm a read-code DMA and a CRA
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/vdp.md`, DMA copy and read-code DMA): do not define a successful read-DMA. Do not define a successful copy to CRAM or VSRAM. Do not invent a clean no-op either.
+Spec interim (`crates/top-vdp/src/lib.rs`, DMA copy and read-code DMA): do not define a successful read-DMA. Do not define a successful copy to CRAM or VSRAM. Do not invent a clean no-op either.

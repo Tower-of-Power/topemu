@@ -142,7 +142,7 @@ struct BootTrace {
 impl Observer for BootTrace {
     type Reason = ();
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = false;
+    const BUS_PROBES: u8 = top_bus::bus_probes::NONE;
 
     fn event(&mut self, _: u8, event: &Event) {
         match *event {

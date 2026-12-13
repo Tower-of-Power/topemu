@@ -26,5 +26,5 @@
   progressively shorter TH/TR intervals. Check labels against a clear
   unit photo or the original manual.
 - **Current implementation choice** — The ten-byte model is documented in
-  the [MD I/O spec](../specs/md/io.md#other-keyboard-connections). No new
+  the [MD I/O spec](../../crates/top-io/src/keyboard.rs). No new
   attachment or hack in this research change.

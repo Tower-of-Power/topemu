@@ -2,7 +2,7 @@
 //! Unit and self-consistency tests for `top-mmi-synth`.
 //!
 //! Includes minimal test-only QOI2 and VBI self-check decoders to verify that
-//! synthesized fixtures obey `docs/specs/mld/media-mmi.md` independently.
+//! synthesized fixtures obey `crates/top-content/src/mmi/mod.rs` independently.
 
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -48,7 +48,7 @@ fn test_tempdir() -> TempDir {
     tempfile::tempdir_in(base).expect("create tempdir under target dir")
 }
 
-/// Minimal test-only QOI2 decoder following `docs/specs/mld/media-mmi.md` §2.
+/// Minimal test-only QOI2 decoder following `crates/top-content/src/mmi/mod.rs notes 5-8.
 /// Returns decoded RGB24 bytes and a 7-bit bitmask of observed opcode classes:
 /// - bit 0: `00..=3F` index
 /// - bit 1: `40..=7F != 6A` short delta
@@ -182,7 +182,7 @@ fn self_check_decode_qoi2_rgb24(
     Ok((out, op_mask))
 }
 
-/// Minimal test-only VBI biphase row decoder following `media-mmi.md` §4 (exact integer rationals).
+/// Minimal test-only VBI biphase row decoder following `crates/top-content/src/mmi/mod.rs note 12 (exact integer rationals).
 fn self_check_decode_vbi_row_exact(row_rgb: &[u8]) -> u32 {
     let w = u64::from(VBI_REQUIRED_WIDTH);
     let x_start = (w * 15) / 100;
@@ -227,7 +227,7 @@ fn self_check_decode_vbi_row_exact(row_rgb: &[u8]) -> u32 {
     code
 }
 
-/// Independent floating-point check of the same `media-mmi.md` §4 VBI formula.
+/// Independent floating-point check of the same `crates/top-content/src/mmi/mod.rs note 12 VBI formula.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -794,7 +794,7 @@ fn ecma130_mode1_sector_passes_edc_and_rspc_syndromes() {
 
 #[test]
 fn digital_cue_timeline_matches_disc_content_worked_examples() {
-    // Worked example 1 from docs/specs/mcd/disc-content.md:
+    // Worked example 1 from `crates/top-content/src/disc/timeline.rs`:
     // 1000-sector Mode 1 data track 1 + separate 100-sector audio track 2 with
     // PREGAP 00:02:00 and POSTGAP 00:00:10 -> Track 2 INDEX 01 = 1300, lead-out = 1410.
     let tracks = vec![
@@ -895,7 +895,7 @@ fn two_side_reversed_preset_self_consistency_qon_vbi_and_manifest() {
     assert_eq!(media[1]["sequenceNo"], 1);
     assert!(media[1]["format"].as_str().unwrap().ends_with("CAV"));
 
-    // Q3 stream format & channels declarations match media-mmi.md §1 table.
+    // Q3 stream format & channels declarations match crates/top-content/src/mmi/mod.rs notes 1-4 table.
     for medium in media {
         let streams = medium["streams"].as_array().unwrap();
         assert_eq!(streams[0]["type"], "RawVideo");

@@ -3,7 +3,7 @@
 
 - System — `32x` and `32xcd`
 - Impact — medium, music sequencing and file-backed saves
-- Pins and contract — [RAM carts §§4–7](../specs/32xcd/ram-carts.md)
+- Pins and contract — [RAM carts §§4–7](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs)
 
 ## Question
 
@@ -19,7 +19,7 @@ can be reopened. An oversized save export can include unrelated memory.
 
 ## What the references say
 
-K9 in [cartridge.md](../specs/md/cartridge.md) describes a replaceable
+K9 in [cartridge spec](../../crates/top-cart/src/lib.rs) describes a replaceable
 pending word (**official** for the reference design). M 116–204 drops
 the third command and processes one per VBlank. R 138–146 leaves the
 disc alias, gain and latency unresolved. I 78–130 acknowledges directory
@@ -42,5 +42,5 @@ and bank 31 markers after a return to the menu and cold restart.
 C9b uses the fork's MD+ command subset, CUE numbering, and EDIO ports in
 the explicit PRO board. The command queue, playback cursor, SD bytes, and
 in-flight EDIO transactions are saved. The bounded card uses the capacity
-rule in [RAM carts §6](../specs/32xcd/ram-carts.md#6-sd-files-and-existing-tower-support).
+rule in [RAM carts §6](../../crates/top-core/src/x32/pro/edio.rs).
 Hardware confirmation is open.

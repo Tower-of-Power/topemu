@@ -2,7 +2,7 @@
 
 - System: `md`
 - Component: MD VDP (slots, window, sprites, V30 outputs)
-- Impact: **medium** — claims 34–46 of `vdp.md` now rest on a die-derived simulation rather than a console
+- Impact: **medium** — claims 34–46 of `crates/top-vdp/src/lib.rs` now rest on a die-derived simulation rather than a console
 - Source keys: see *What the references say* (confidence per `docs/process/CLEAN-ROOM.md`).
 
 ## Question
@@ -15,7 +15,7 @@ Do real consoles (YM7101 on an MD1, and a later integrated ASIC) reproduce the r
 
 ## What the references say
 
-- **Nuked-MD sim** — see `docs/specs/md/vdp.md`, citation `Nuked-MD sim`, and claims 34–46.
+- **Nuked-MD sim** — see `crates/top-vdp/src/lib.rs`, citation `Nuked-MD sim`, and claims 34–46.
 - **Kabuto** — agrees on the overlapping H40 points listed above. It is silent on the window, interlace mode 2 and NTSC V30 outputs.
 - **BlastEm, ares, Genesis Plus GX** — agree with the die model on the window, sprite order and flip, the interlace mode 2 bias, the sixth inactive refresh, and (BlastEm) the H32 burst slot.
 

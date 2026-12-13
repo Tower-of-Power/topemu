@@ -4,7 +4,7 @@
 - Component: MD VDP plane size
 - Impact: **high** — reference 364 records 13 normal-play stops (12 USA, 1 Aftermarket)
 - Status: narrowed, 2026-12-07; all 16 static Mode-5 / 64 KiB combinations
-  now have adopted expectations in [the spec](../specs/md/vdp.md#10--plane-size).
+  now have adopted expectations in the spec (`crates/top-vdp/src/lib.rs`).
 
 ## Question
 

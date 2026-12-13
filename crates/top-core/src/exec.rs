@@ -1699,8 +1699,13 @@ impl<X: Exec> Execution<'_, X> {
             let Flow::Stop(reason) = (self.match_probe)(obs, event, resumed) else {
                 return;
             };
-            let post =
-                shared || matches!(event, ProbeEvent::After { .. } | ProbeEvent::Accept { .. });
+            let post = shared
+                || matches!(
+                    event,
+                    ProbeEvent::After { .. }
+                        | ProbeEvent::AfterWithStatus { .. }
+                        | ProbeEvent::Accept { .. }
+                );
             let cut = at
                 .edge
                 .saturating_add(u64::from(post))
@@ -1778,7 +1783,9 @@ fn probe_fields(event: ProbeEvent) -> (u8, u64, usize, bool) {
         ProbeEvent::AddressError { attempted, .. } => {
             (attempted.master, attempted.request.edge, 4, true)
         }
-        ProbeEvent::After { master, at, .. } => (master, at, 5, false),
+        ProbeEvent::After { master, at, .. } | ProbeEvent::AfterWithStatus { master, at, .. } => {
+            (master, at, 5, false)
+        }
         ProbeEvent::HandlerEntry { master, at, .. } => (master, at, 6, true),
     }
 }
@@ -2036,7 +2043,13 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         }
         let site = probe_site(event, master.id(), accepted_at);
         let shared = history.last_commit == Some(edge);
-        let post = shared || matches!(event, ProbeEvent::After { .. } | ProbeEvent::Accept { .. });
+        let post = shared
+            || matches!(
+                event,
+                ProbeEvent::After { .. }
+                    | ProbeEvent::AfterWithStatus { .. }
+                    | ProbeEvent::Accept { .. }
+            );
         let cut = if post || commit.is_some_and(|c| c >= edge) {
             let through = Time {
                 edge: edge.max(commit.unwrap_or(edge)),
@@ -2629,7 +2642,7 @@ pub(crate) fn flatten<R>(
 pub(crate) fn site_order(site: StopSite) -> u8 {
     match site {
         StopSite::Observed { .. }
-        | StopSite::Probe(ProbeEvent::After { .. })
+        | StopSite::Probe(ProbeEvent::After { .. } | ProbeEvent::AfterWithStatus { .. })
         | StopSite::Application { .. } => 0,
         StopSite::Probe(ProbeEvent::InsnEnd { .. }) => 1,
         StopSite::Probe(ProbeEvent::Accept { .. }) => 2,

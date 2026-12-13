@@ -21,7 +21,7 @@ pass a game smoke test while breaking synchronization, replay and savestates.
 
 ## What the references say
 
-See [megasd-mdplus.md](../specs/md/megasd-mdplus.md) keys D/U/S/C/A.
+See `crates/top-cart/src/megasd.rs` keys D/U/S/C/A.
 D pp. 3–7 (`official`) defines fade duration in 75 audio sectors per second,
 playback status 0/1, busy high-byte polling, sector loop units, direct-WAV
 sample loop units and 44.1 kHz/16-bit/stereo input. It gives no cycle counts,
@@ -49,7 +49,7 @@ hypotheses listed at the end of this entry.
 P1 host import now supports the documented loop directives, while refusing
 repeated or noncanonical directives, invalid offsets, explicit gaps, extra
 indices and flags. These refusals do not resolve the hardware questions above;
-see [MD+ pack import policy](../specs/md/mdplus-pack-import.md). No timing,
+see [MD+ pack import policy](../../crates/top-content/src/disc/mdplus.rs). No timing,
 mixing or playback hypothesis is introduced.
 
 P2 uses [HACK-0020](../hacks/HACK-0020-megasd-command-model.md) for a finite

@@ -15,7 +15,7 @@ The effect is real: the register write still happens, because the top two bits a
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, control port** — Kabuto measured the collision. A register-shaped write is ANDed with the address, either before or after the increment. Confidence: `hw-measured` for the effect, one author. "The exact cycle window is" open. The FIFO test ROM is the oracle named by the spec.
+- **crates/top-vdp/src/lib.rs, control port** — Kabuto measured the collision. A register-shaped write is ANDed with the address, either before or after the increment. Confidence: `hw-measured` for the effect, one author. "The exact cycle window is" open. The FIFO test ROM is the oracle named by the spec.
 - **docs/research/reviews/spec-vdp-review-muse.md** — Mid-line effects, including the control-write-during-prefetch AND window, "were only checked for internal consistency and against Kabuto's prose; no source settles them."
 
 ## How it could be settled
@@ -26,4 +26,4 @@ Nemesis's VDP FIFO Testing ROM on hardware, with the control write swept against
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/vdp.md`, control port): the AND is a real hazard. The register write still happens. The window width, and whether the AND is before or after the increment, are not chosen.
+Spec interim (`crates/top-vdp/src/lib.rs`, control port): the AND is a real hazard. The register write still happens. The window width, and whether the AND is before or after the increment, are not chosen.

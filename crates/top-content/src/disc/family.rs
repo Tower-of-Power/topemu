@@ -45,7 +45,7 @@
 //! selection. The resolver classifies media and does not execute either BIOS.
 //! Current code `crates/top-content/src/classify.rs:26-52,83-93` at `c08cb917`
 //! is a prefix probe, not a substitute for this resolver. Mega CD boot contract
-//! — the Mega CD boot spec (`docs/specs/mcd/cd-boot.md`), \[3] §§8–9, M-NGCD
+//! — the Mega CD boot spec (`crates/top-core/src/mcd/bios.rs`), \[3] §§8–9, M-NGCD
 //! plan (ADR-0016 scope).
 //!
 //! # Known unknowns

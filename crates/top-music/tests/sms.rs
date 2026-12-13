@@ -177,6 +177,14 @@ fn profile_pcm_goldens_and_vgm_headers() {
                 .any(|op| matches!(op.operation, vgm::Operation::Psg(_)))
         );
         if target == "gg" {
+            assert_eq!(
+                projection.operations.first(),
+                Some(&vgm::TimedOperation {
+                    sample: 0,
+                    operation: vgm::Operation::GgStereo(0xff),
+                })
+            );
+            assert_eq!(vgm[0x40..0x42], [0x4f, 0xff]);
             assert!(
                 projection
                     .operations

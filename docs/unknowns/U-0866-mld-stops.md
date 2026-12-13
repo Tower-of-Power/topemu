@@ -3,7 +3,7 @@
 
 - System — `mld`
 - Impact — high
-- Source keys and contract — [ld-drive](../specs/mld/ld-drive.md) and P0
+- Source keys and contract — [ld-drive](../../crates/top-core/src/mld/transport.rs) and P0
 
 ## Question
 

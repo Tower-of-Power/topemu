@@ -64,4 +64,7 @@ pub struct MediaFile {
 pub struct GameCheat {
     pub name: String,
     pub kind: String,
+    /// The code strings from the index entry, in order. A cheat may
+    /// need several codes at once; they are enabled as one unit.
+    pub codes: Vec<String>,
 }

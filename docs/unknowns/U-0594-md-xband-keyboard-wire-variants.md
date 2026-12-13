@@ -12,9 +12,9 @@
   BlastEm agrees (`single-source`). The SpritesMind analysis reports the
   reverse order for the first two nibbles (`single-source`). The vendor
   client loads its expected ID from the keymap. See the
-  [XBAND keyboard spec](../specs/md/xband-keyboard.md).
+  [XBAND keyboard spec](../../crates/top-io/src/xband.rs).
 - **USA client observation** — In a cold Tower run of the private
-  [USA XBAND and Mortal Kombat pair](../specs/md/xband.md#built-in-game-keys-and-their-storage),
+  [USA XBAND and Mortal Kombat pair](../../crates/top-cart/src/xband.rs) (behaviour note 14),
   the client sampled `C,3,6,9`, then read a type-`00` packet carrying
   an injected `1C` and wrote `FF` back on port 2
   (`single-source`, emulator observation).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Aligned, file-backed `RawAudio` frames per media-mmi.md §3.
+//! Aligned, file-backed `RawAudio` frames per crates/top-content/src/mmi/mod.rs notes 9-11.
 
 use std::io::{BufReader, Read};
 

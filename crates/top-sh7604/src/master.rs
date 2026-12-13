@@ -66,7 +66,7 @@ pub struct Config {
     /// U-0044. Board allows manual reset when NMI is low at release.
     pub manual_reset: bool,
     /// Board selects vectors 8/12 on subsequent external resets, independently
-    /// of NMI and on-chip register retention (32xcd/system.md §3).
+    /// of NMI and on-chip register retention (crates/top-core/src/x32cd/mod.rs notes 6-7).
     pub warm_restart_vectors: bool,
     /// U-0041. WDTOVF is routed to a board input.
     pub watchdog_pin: bool,

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CHANNELS: usize = 10;
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 pub const ENGINE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -20,6 +20,53 @@ pub enum System {
     #[serde(rename = "sms-fm-rhythm")]
     SmsFmRhythm,
 }
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Expansion {
+    #[default]
+    None,
+    MegaCd,
+    X32,
+}
+
+impl Expansion {
+    #[must_use]
+    pub const fn audio(self) -> top_sound_rig::MdExpansion {
+        match self {
+            Self::None => top_sound_rig::MdExpansion::None,
+            Self::MegaCd => top_sound_rig::MdExpansion::MegaCd,
+            Self::X32 => top_sound_rig::MdExpansion::X32,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    #[must_use]
+    pub const fn channel_names(self) -> &'static [&'static str] {
+        match self {
+            Self::None => &[],
+            Self::MegaCd => &[
+                "PCM1", "PCM2", "PCM3", "PCM4", "PCM5", "PCM6", "PCM7", "PCM8",
+            ],
+            Self::X32 => &["PWM L", "PWM R"],
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "Mega Drive",
+            Self::MegaCd => "Mega Drive + Mega CD",
+            Self::X32 => "Mega Drive + 32X",
+        }
+    }
+}
+
+pub const DEFAULT_PWM_RATE: u32 = 22_050;
 
 const MD_NAMES: &[&str] = &[
     "FM1", "FM2", "FM3", "FM4", "FM5", "FM6", "PSG1", "PSG2", "PSG3", "Noise",
@@ -86,6 +133,7 @@ impl System {
                 }
             }
             Instrument::Dac(_) => matches!(self, Self::Md) && channel == 5,
+            Instrument::Pcm(_) | Instrument::Pwm(_) => false,
             Instrument::Ym2413(_) => {
                 self.has_opll()
                     && channel >= 4
@@ -197,6 +245,10 @@ pub struct Song {
     pub engine: u32,
     pub render_profile: RenderProfile,
     pub target: System,
+    #[serde(default, skip_serializing_if = "Expansion::is_none")]
+    pub expansion: Expansion,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pwm_rate: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub instruments: BTreeMap<Id, Instrument>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -204,6 +256,75 @@ pub struct Song {
     pub subsongs: Vec<Subsong>,
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     pub ext: toml::Table,
+}
+
+impl Song {
+    #[must_use]
+    pub const fn layout(&self) -> Layout {
+        Layout {
+            target: self.target,
+            expansion: self.expansion,
+        }
+    }
+
+    #[must_use]
+    pub const fn channel_names(&self) -> &'static [&'static str] {
+        self.layout().channel_names()
+    }
+
+    #[must_use]
+    pub const fn compatible(&self, instrument: &Instrument, channel: usize) -> bool {
+        self.layout().compatible(instrument, channel)
+    }
+
+    #[must_use]
+    pub const fn volume_max(&self, channel: usize) -> u8 {
+        self.layout().volume_max(channel)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub target: System,
+    pub expansion: Expansion,
+}
+
+impl Layout {
+    #[must_use]
+    pub const fn channel_names(self) -> &'static [&'static str] {
+        match self.expansion {
+            Expansion::None => self.target.channel_names(),
+            Expansion::MegaCd => &[
+                "FM1", "FM2", "FM3", "FM4", "FM5", "FM6", "PSG1", "PSG2", "PSG3", "Noise", "PCM1",
+                "PCM2", "PCM3", "PCM4", "PCM5", "PCM6", "PCM7", "PCM8",
+            ],
+            Expansion::X32 => &[
+                "FM1", "FM2", "FM3", "FM4", "FM5", "FM6", "PSG1", "PSG2", "PSG3", "Noise", "PWM L",
+                "PWM R",
+            ],
+        }
+    }
+
+    #[must_use]
+    pub const fn compatible(self, instrument: &Instrument, channel: usize) -> bool {
+        if channel < self.target.channel_names().len() {
+            return self.target.compatible(instrument, channel);
+        }
+        channel < self.channel_names().len()
+            && matches!(
+                (self.expansion, instrument),
+                (Expansion::MegaCd, Instrument::Pcm(_)) | (Expansion::X32, Instrument::Pwm(_))
+            )
+    }
+
+    #[must_use]
+    pub const fn volume_max(self, channel: usize) -> u8 {
+        if matches!(self.expansion, Expansion::MegaCd) && channel >= CHANNELS {
+            255
+        } else {
+            self.target.volume_max(channel)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -269,6 +390,8 @@ pub enum Instrument {
     Fm(FmInstrument),
     Psg(PsgInstrument),
     Dac(DacInstrument),
+    Pcm(DacInstrument),
+    Pwm(DacInstrument),
     Ym2413(Ym2413Instrument),
     Rhythm(RhythmInstrument),
 }
@@ -333,6 +456,16 @@ pub struct PsgInstrument {
 pub struct DacInstrument {
     pub sample: Id,
     pub root_note: u8,
+}
+
+impl Instrument {
+    #[must_use]
+    pub const fn sample_patch(&self) -> Option<DacInstrument> {
+        match self {
+            Self::Dac(patch) | Self::Pcm(patch) | Self::Pwm(patch) => Some(*patch),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]

@@ -1070,7 +1070,7 @@ fn hold_waits_for_the_main_reservation_only() {
 }
 
 // Normal handoff, including the clock-grid gap after the committed main
-// beat, is inside the three extra T (bus.md amendment reference 600). An outward
+// beat, is inside the three extra T (crates/top-core/src/md/board.rs amendment reference 600). An outward
 // cartridge select may add its own wait after the bridge has opened.
 fn bank_timing<const N: usize>(
     board: &BoardState<N>,
@@ -1945,6 +1945,13 @@ pub(super) struct Scheduling<const N: usize> {
     deferred_resets: u8,
     deferred_cpus: u8,
 }
+
+impl<const N: usize> Scheduling<N> {
+    pub(super) fn invalidate_decode(&mut self) {
+        self.policy = None;
+    }
+}
+
 impl<const N: usize> Default for Scheduling<N> {
     fn default() -> Self {
         Self {
@@ -5365,7 +5372,8 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
     for Port<'_, '_, E, X, N, SLOT>
 {
     const OBSERVED: bool = X::OBSERVED;
-    const ACCESS_PROBES: bool = X::OBSERVED && X::Obs::BUS_PROBES;
+    const ACCESS_PROBES: bool = X::OBSERVED && X::Obs::BUS_PROBES != top_bus::bus_probes::NONE;
+    const ACCESS_PROBE_STATUS: bool = X::Obs::BUS_PROBES & top_bus::bus_probes::READ != 0;
     const INSTRUCTION_BYTES: bool = X::OBSERVED && X::Obs::MD_BYTES;
     const STACK_BOUNDARIES: bool = X::OBSERVED && X::Obs::STACK_BOUNDARIES;
     fn stack_boundary(&mut self, event: obs::StackBoundary) {
@@ -5527,23 +5535,57 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
         self.exec.last_commit[self.i] = at;
     }
 
+    #[allow(clippy::inline_always)] // Keep legacy write probes on their existing event path.
+    #[inline(always)]
+    fn completed_probe(&mut self, event: ProbeEvent, status: CycleStatus) {
+        if let ProbeEvent::After {
+            master,
+            addr,
+            size,
+            pc,
+            data,
+            kind,
+            at,
+        } = event
+        {
+            self.probe(&ProbeEvent::AfterWithStatus {
+                master,
+                addr,
+                size,
+                pc,
+                data,
+                status,
+                kind,
+                at,
+            });
+        } else {
+            self.probe(&event);
+        }
+    }
+
     #[allow(clippy::inline_always)] // Keep the CPU probe kind visible to the collector.
     #[inline(always)]
     fn probe(&mut self, event: &ProbeEvent) {
         if Self::OBSERVED {
+            use top_bus::bus_probes;
+            let probes = X::Obs::BUS_PROBES;
             match event {
                 ProbeEvent::Before { .. } | ProbeEvent::AddressError { .. }
-                    if !X::Obs::BUS_PROBES || X::Obs::WRITES_ONLY =>
+                    if probes & bus_probes::ALL == 0 =>
                 {
                     return;
                 }
-                ProbeEvent::After { kind, .. }
-                    if !X::Obs::BUS_PROBES
-                        || (X::Obs::WRITES_ONLY
-                            && *kind != CycleKind::Write
-                            && !(X::Obs::MD_RAM_WRITES && kind.is_write())) =>
+                ProbeEvent::After { kind, .. } | ProbeEvent::AfterWithStatus { kind, .. }
+                    if probes & bus_probes::ALL == 0 =>
                 {
-                    return;
+                    let subscribed = (probes & bus_probes::WRITE != 0 && *kind == CycleKind::Write)
+                        || (probes & bus_probes::READ != 0
+                            && matches!(kind, CycleKind::Read | CycleKind::RmwRead))
+                        || (probes & bus_probes::RMW_WRITE != 0 && *kind == CycleKind::RmwWrite)
+                        || (X::Obs::MD_RAM_WRITES && kind.is_write());
+                    if !subscribed {
+                        return;
+                    }
                 }
                 _ => {}
             }

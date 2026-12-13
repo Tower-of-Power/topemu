@@ -5,7 +5,7 @@
 //!
 //! #### 2.1 Image and board selection (demo policy)
 //!
-//! Keep the entire input. Use a 64-bit length and checked host offsets that can represent the full payload. A raw input is all payload, including any 512-byte tail. Only skip a 512-byte prefix when the caller identifies a copier container with that explicit header length, or a supported container parser verifies its format and payload bounds. A size remainder, filename or incidental signature alone never removes bytes. Hash the entire extracted payload, in order, before mapping, without padding, mirroring or header-based clipping. A declared container too short for its header is a format error. Project vision, `cartridge policy` (`docs/specs/md/cartridge.md`).
+//! Keep the entire input. Use a 64-bit length and checked host offsets that can represent the full payload. A raw input is all payload, including any 512-byte tail. Only skip a 512-byte prefix when the caller identifies a copier container with that explicit header length, or a supported container parser verifies its format and payload bounds. A size remainder, filename or incidental signature alone never removes bytes. Hash the entire extracted payload, in order, before mapping, without padding, mirroring or header-based clipping. A declared container too short for its header is a format error. Project vision, `cartridge policy` (`crates/top-cart/src/lib.rs`).
 //!
 //! 1. An explicit user board selection wins, followed by an explicit board in the manifest. Each names a supported mapping and optional physical SRAM geometry. Report an unsupported explicit board rather than substituting another.
 //! 2. Next, an optional exception matches SHA-256 of the full payload. Each entry needs a board reference and the particular wiring difference (e.g. serial EEPROM at $8000 instead of parallel SRAM). A title or filename cannot select a board. No game database is required.
@@ -617,6 +617,9 @@ pub struct Cartridge {
     wrap_mask: usize,
     save_key: Option<SaveKey>,
     ram: Option<MemBlock>,
+    /// Session cheat patches consulted on ROM reads. Empty unless the
+    /// host enabled cheats; never serialized (see top-cheats).
+    cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
@@ -685,12 +688,20 @@ impl Cartridge {
             wrap_mask,
             save_key: key,
             ram,
+            cheats: top_cheats::Patches::new(),
         })
     }
 
     #[must_use]
     pub const fn board(&self) -> Board {
         self.board
+    }
+
+    /// Install the session's enabled cheat patches. Only the ROM part
+    /// is consulted here, on payload reads; the session applies the
+    /// RAM part itself.
+    pub fn set_cheats(&mut self, patches: top_cheats::Patches) {
+        self.cheats = patches;
     }
 
     #[must_use]
@@ -771,7 +782,15 @@ impl Cartridge {
                     .mapped_offset(mapper, address, self.payload.len(), self.wrap_mask)
             }
         };
-        self.payload.get(offset).copied().unwrap_or(0xff)
+        let byte = self.payload.get(offset).copied().unwrap_or(0xff);
+        // A Game Genie substitutes this byte when the Z80 address and
+        // the compare byte match. The empty set pays one branch.
+        if !self.cheats.rom_is_empty()
+            && let Some(value) = self.cheats.rom_byte(u32::from(address), byte)
+        {
+            return value;
+        }
+        byte
     }
 
     /// Store to the selected SRAM aperture as decoded before any mapper strobe.

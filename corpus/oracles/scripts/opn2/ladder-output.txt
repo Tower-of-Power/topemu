@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#accumulator-and-dac-multiplexer
+# spec: crates/top-opn2/src/synthesis.rs (accumulate/output_pins; crate header Behaviour note 7)
 id ladder-output
 chip opn2
 mode both

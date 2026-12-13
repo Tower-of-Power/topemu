@@ -174,6 +174,8 @@ fn fixture(target: Target, profile: RenderProfile, banked: bool) -> Song {
         engine: ENGINE,
         render_profile: profile,
         target,
+        expansion: top_music::Expansion::None,
+        pwm_rate: None,
         instruments,
         samples: BTreeMap::new(),
         ext: std::iter::empty().collect(),
@@ -188,7 +190,11 @@ fn fixture(target: Target, profile: RenderProfile, banked: bool) -> Song {
 
 fn check_header(bytes: &[u8], target: Target, banked: bool) {
     if target == Target::Sg1000 {
-        assert_ne!(&bytes[0x1ff0..0x1ff8], b"TMR SEGA");
+        for header in [0x7ff0, 0x3ff0, 0x1ff0] {
+            if let Some(signature) = bytes.get(header..header + 8) {
+                assert_ne!(signature, b"TMR SEGA");
+            }
+        }
     } else {
         assert_eq!(&bytes[0x7ff0..0x7ff8], b"TMR SEGA");
         let region = match target {
@@ -197,12 +203,36 @@ fn check_header(bytes: &[u8], target: Target, banked: bool) {
             _ => 4,
         };
         assert_eq!(bytes[0x7fff] >> 4, region);
+        let (size, end) = match bytes.len() {
+            0x8000 | 0x10_0000 => (0xc, 0x8000),
+            0x10000 => (0xe, bytes.len()),
+            0x20000 => (0xf, bytes.len()),
+            0x40000 => (0, bytes.len()),
+            0x80000 => (1, bytes.len()),
+            len => panic!("unexpected cartridge length {len:#x}"),
+        };
+        assert_eq!(bytes[0x7fff] & 15, size);
         let expected = bytes[..0x7ff0]
             .iter()
-            .chain(&bytes[0x8000..])
+            .chain(&bytes[0x8000..end])
             .fold(0u16, |sum, &byte| sum.wrapping_add(u16::from(byte)));
         assert_eq!(bytes[0x7ffa..0x7ffc], expected.to_le_bytes());
         assert_eq!(bytes.len() > 0xc000, banked);
+    }
+}
+
+fn check_setup(trace: &mut Trace, epoch: u64, target: Target) {
+    let setup: Vec<_> = trace
+        .writes
+        .drain(..trace.writes.partition_point(|&(tick, _)| tick < epoch))
+        .collect();
+    if target == Target::Gg {
+        assert!(matches!(
+            setup.as_slice(),
+            [(_, SmsWrite::GgStereo { value: 0xff })]
+        ));
+    } else {
+        assert!(setup.is_empty());
     }
 }
 
@@ -226,7 +256,12 @@ fn compare(target: Target, profile: RenderProfile, core: SmsBoard, banked: bool)
     );
     let epoch = obs.obs.markers[0];
 
-    let passes = compiled.fields.len() + if banked { 3 } else { 0 };
+    check_setup(&mut obs.obs, epoch, target);
+    let repeat = compiled
+        .loop_field
+        .filter(|_| banked)
+        .map_or(0, |loop_field| compiled.fields.len() - loop_field);
+    let passes = compiled.fields.len() + repeat;
     let end = epoch + passes as u64 * field;
     let cut = Time::md(end);
     assert_eq!(
@@ -252,7 +287,7 @@ fn compare(target: Target, profile: RenderProfile, core: SmsBoard, banked: bool)
         scheduled.extend(
             compiled
                 .events
-                .window(loop_start..loop_start + 3 * field)
+                .window(loop_start..compiled.end_time())
                 .iter()
                 .map(|event| TimedWrite {
                     tick: compiled.end_time() + event.tick - loop_start,

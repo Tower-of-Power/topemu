@@ -1,9 +1,96 @@
 // SPDX-License-Identifier: MPL-2.0
-//! File frames to the absolute timeline.
+//! File frames to the absolute timeline: track extents, virtual and stored
+//! gaps, and the 150-frame bias applied exactly once.
 //!
-//! Track 1's absent pregap and an explicit `PREGAP 00:02:00` are the same
-//! 150-sector gap. A second 150 is not added. CUE index times are file frames
-//! and already exclude that bias.
+//! # Used in
+//!
+//! Host disc import (CUE, ISO and CHD all assemble through this timeline;
+//! CHD gap rules are in `chd.rs`). The drive consumes absolute frames
+//! (`crate::mcd::cdd`); filesystem offsets never do.
+//!
+//! # Overview
+//!
+//! Three coordinates stay distinct: FILE frame `f` (CUE index time, no
+//! bias), signed program LBA `l`, and absolute drive frame `a = l + 150`.
+//! Track 1 INDEX 01 maps to `a = 150` with a single materialized 150-sector
+//! initial gap whether or not `PREGAP 00:02:00` is declared. Audio is
+//! decode/trim/normalized once per FILE, then indexed at sample-pair
+//! offset `588*f`; rate conversion and padding happen once per FILE, not
+//! per track.
+//!
+//! # Behaviour and quirks
+//!
+//! ## Timeline, gaps and length
+//!
+//! Use three different coordinates: FILE frame `f` above; signed program LBA `l`;
+//! and absolute drive frame `a = l + 150`. The present `CdToc` uses `a`, including
+//! the bias (`crates/top-core/src/mcd/cdd.rs`, `CdToc::new`). Convert exactly once at
+//! the host boundary. CUE indices contain no extra 150-frame bias. Sector headers,
+//! Q and CDD reports use the same `a`; filesystem offsets never do.
+//!
+//! For track `t`, let `s` be its INDEX 00 if present, otherwise INDEX 01. Its stored
+//! extent ends at the next track's `s` in the same FILE, or at the member's EOF.
+//! Later INDEX 02–99 subdivide this extent; they never terminate the track. Every
+//! index must be inside its extent; no overlap, backward time or unreferenced prefix
+//! is accepted. The first track in each FILE must have `s=0`. For decoded audio,
+//! decode/trim/normalize the entire FILE once, then use CUE frame `f` at normalized
+//! sample-pair offset `588*f`. Never reset resampling at an index or packet boundary.
+//!
+//! Append, in order, a track's virtual PREGAP, stored INDEX 00..01, stored program
+//! and virtual POSTGAP. The PREGAP and stored gap are additive if both are declared;
+//! record them separately. Track start is the beginning of its first pregap extent;
+//! INDEX 01 is the first program sector. POSTGAP belongs to the preceding track,
+//! retains its last index and advances its relative time. Virtual audio is zero
+//! PCM; virtual data is a Mode 1 zero-payload sector with constructed checksums.
+//!
+//! Track 1 is special: INDEX 01 must map to `a=150`. Require its FILE INDEX 01=0,
+//! no nonempty stored INDEX 00, and absent or exactly `PREGAP 00:02:00`. Both forms
+//! produce the **same single** virtual initial 150-sector gap, `a=\[0,150)` (LBA
+//! \[-150,0)); the explicit directive does not add another gap. Hidden first-track
+//! audio and other initial pregaps are `UnsupportedLayout`, never shifted to fit.
+//! Track 1 start is consequently `a=0`. The 150-sector virtual pregap is
+//! materialized as ordinary timeline sectors (`a=\[0,150)`). There is no further
+//! lead-in: TOC Q and the physical lead-in are not synthesized, and no lead-out
+//! sector body is materialized past the exclusive lead-out point. Lead-out is that
+//! exclusive end of the final postgap. TOC lead-out reports do not grant access to
+//! invented lead-out sectors.
+//!
+//! For audio, let `D` be frames actually decoded through clean EOF, `T` removed by
+//! the trim policy, `N=D-T`, and input rate `R`. The normalized pair count is
+//! `M=ceil(N*44100/R)`; its FILE frame length is `F=ceil(M/588)`. Only the final
+//! partial sector of the FILE is zero-padded. Its final stored extent length is
+//! `F-s_last`, not an estimate from bitrate, file bytes, packet count, duration tags
+//! or FLAC STREAMINFO. Check declared trustworthy counts against actual decode;
+//! truncation/corruption fails instead of producing shortened playable content.
+//! Rate conversion and padding happen once per FILE, not once per track.
+//!
+//! ### Worked examples (project expectations, independently calculable)
+//!
+//! 1. A 1000-sector BINARY data FILE with track 1 INDEX 01=0 is followed by a
+//!    separate 100-sector audio FILE, track 2 PREGAP=00:02:00, INDEX 01=0,
+//!    POSTGAP=00:00:10. Initial gap is `\[0,150)`, data `\[150,1150)`, track 2
+//!    virtual gap `\[1150,1300)`, audio `\[1300,1400)`, postgap `\[1400,1410)`.
+//!    Track 2 INDEX 01 is absolute 1300 = 00:17:25, program LBA 1150. Lead-out
+//!    is 1410 = 00:18:60, LBA 1260. No second 150 is added to the FILE index.
+//! 2. One 900-sector 2352 BINARY FILE: track 1 INDEX 01=0; track 2 INDEX 00=600,
+//!    INDEX 01=750, INDEX 02=825. Track 1 program is absolute `\[150,750)`;
+//!    track 2 stored gap `\[750,900)`, program `\[900,1050)`, INDEX 02 at 975.
+//!    Lead-out=1050 (LBA 900). Sector 899 has track 02/index 00, relative 00:00:01;
+//!    sector 900 has relative zero. Adding track 2 PREGAP=75 inserts `\[750,825)`,
+//!    moves its stored gap to `\[825,975)`, INDEX 01 to 975, INDEX 02 to 1050 and
+//!    lead-out to 1125. The 150 stored sectors are consumed only once in both cases.
+//! 3. Decoded/trimmed mono at 48000 Hz has `N=48001`. Then `M=44101`, `F=76`,
+//!    final-sector padding is `76*588-44101=587` pairs. In a shared audio FILE,
+//!    a final track starting at FILE frame 10 has 66 sectors through EOF. Mono
+//!    duplication changes bytes per pair, never these counts.
+//!
+//!
+//! # Known unknowns
+//!
+//!
+//! # References
+//!
+//! 1. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-core/src/mcd/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
 
 use std::path::Path;
 

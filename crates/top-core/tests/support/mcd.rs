@@ -722,7 +722,7 @@ fn strict_control_edges_name_their_unknowns() {
     use top_bus::Size;
     let mut gate = Gate::POWER;
     let irq = main_req(0xa1_2000, Size::Byte, 1);
-    // cd-boot.md §4.2 (consensus G/B): held writes and release are exact.
+    // `crates/top-core/src/mcd/gate.rs` §4.2 (consensus G/B): held writes and release are exact.
     assert!(gate.requested);
     for value in [0, 2, 3, 1] {
         let req = main_req(0xa1_2001, Size::Byte, value);
@@ -903,9 +903,9 @@ fn res0_cdda_stem_uses_the_drive_domain() {
     assert_eq!(inspect.obs.0, [(expected, [0; 2])]);
 }
 
-/// cd-boot.md §4.1 fan-out (single-source G), using only authored register data.
+/// `crates/top-core/src/mcd/gate.rs` §4.1 fan-out (single-source G), using only authored register data.
 #[test]
-#[allow(clippy::too_many_lines)] // Explicit kept/reset sentinel matrix from cd-boot.md §4.1.
+#[allow(clippy::too_many_lines)] // Explicit kept/reset sentinel matrix from `crates/top-core/src/mcd/gate.rs` §4.1.
 fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
     use top_bus::{CycleKind, Size};
     let mut system = machine(loop_rom(), 1);
@@ -1150,7 +1150,7 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
     );
 }
 
-/// cd-boot.md §4.3: single-source G for the word, consensus for byte aliases.
+/// `crates/top-core/src/mcd/gate.rs` §4.3: single-source G for the word, consensus for byte aliases.
 #[test]
 fn main_flag_word_uses_low_data_and_both_byte_addresses_alias() {
     use top_bus::Size;
@@ -2130,7 +2130,7 @@ fn drive_mailbox_crosses_irq_and_restores_partial_reply() {
         let drive = &mut play.machine.sys.c.cdd;
         let req = CycleReq::default();
         if md == 1_213_333 {
-            // Disc-present TOC reply (cd-boot.md §7.1). RS0 is 9,
+            // Disc-present TOC reply (`crates/top-core/src/mcd/cdd.rs` §7.1). RS0 is 9,
             // including in the packet checksum.
             for (off, data) in [(0x38, 0x904), (0x3a, 1), (0x3c, 3), (0x3e, 0), (0x40, 14)] {
                 assert_eq!(drive.register(off, &req, 0, false), Ok(data));
@@ -2704,7 +2704,7 @@ fn sector_arrives_mid_dma_and_subcode_publication_on_cut_edges() {
     }
 }
 
-/// Reviewer test (reference 329): indexed-port and handshake rules from cd-drive.md,
+/// Reviewer test (reference 329): indexed-port and handshake rules from `crates/top-core/src/mcd/cdd.rs`,
 /// "CDC indexed port" and "Host transfers and interrupts" (S §§10–11.3,
 /// H pp. 26–27, official). The flag values follow the baseline profile.
 #[test]
@@ -2875,7 +2875,7 @@ fn cdc_indexed_port_flags_and_acknowledges() {
 }
 
 /// Reviewer test (reference 329): after one streamed block, the readable decoder
-/// state follows cd-drive.md "Decoder controls, storage and status"
+/// state follows `crates/top-core/src/mcd/cdd.rs` "Decoder controls, storage and status"
 /// (S §§11.8–11.16, official): HEAD or the subheader (SHDREN), PT on the
 /// block's minute byte, WA one block on, and STAT0–3 in the valid window.
 #[test]
@@ -2943,7 +2943,7 @@ fn decoded_block_registers_read_back() {
 }
 
 /// Reviewer test (reference 329): streaming correction of a Mode 1 block with one
-/// bad payload symbol (cd-drive.md, CTRL0/CTRL1/STAT0/STAT3; S §§11.8–11.16,
+/// bad payload symbol (`crates/top-core/src/mcd/cdc.rs`, CTRL0/CTRL1/STAT0/STAT3; S §§11.8–11.16,
 /// official). E01RQ repairs, COWREN writes the repair back to SRAM, CBLK
 /// reports it; without E01RQ the block fails EDC with UCEBLK set.
 #[test]
@@ -3021,7 +3021,7 @@ fn decoder_correction_writes_back_and_reports() {
 }
 
 /// Reviewer test (reference 329): a drive source is captured only through its gate
-/// enable (cd-drive.md "Host transfers and interrupts"; K `test_cdc.c:262–281`
+/// enable (`crates/top-core/src/mcd/cdd.rs` "Host transfers and interrupts"; K `test_cdc.c:262–281`
 /// single-source for the CDC line, applied here to the subcode source).
 #[test]
 fn subcode_irq_needs_ien6_at_the_edge() {
@@ -3370,7 +3370,7 @@ fn maximum_word_dma_switches_banks_after_a_denied_beat() {
     }
 }
 
-/// cd-boot.md §14.1: odd-byte value is consensus; phase follows the
+/// `crates/top-core/src/mcd/gate.rs` §14.1: odd-byte value is consensus; phase follows the
 /// reference and the measured even-byte/word interval restart.
 #[test]
 fn timer_each_write_lane_restarts_repeats_and_zero_stops() {
@@ -3403,7 +3403,7 @@ fn timer_each_write_lane_restarts_repeats_and_zero_stops() {
     }
 }
 
-/// cd-boot.md §14.2, consensus: reset anchors the divider; ordinary
+/// `crates/top-core/src/mcd/gate.rs` §14.2, consensus: reset anchors the divider; ordinary
 /// clears retain it, including either byte lane and every word value.
 #[test]
 fn stopwatch_clears_keep_the_reset_divider_phase_on_both_ports() {

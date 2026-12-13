@@ -3,7 +3,7 @@
 - System: `md`
 - Component: Tec Toy Mega Net cartridge (`Mapper::MegaNet`)
 - Impact: **low** — the program initialises every register it uses
-- Source keys: MN1 ([meganet.md](../specs/md/meganet.md)).
+- Source keys: MN1 ([`crates/top-cart/src/meganet.rs`](../../crates/top-cart/src/meganet.rs)).
 
 ## Question
 

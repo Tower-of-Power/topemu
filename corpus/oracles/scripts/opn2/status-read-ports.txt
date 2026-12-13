@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#host-ports-and-register-map
+# spec: crates/top-opn2/src/lib.rs (Register / port map)
 id status-read-ports
 chip opn2
 mode both

@@ -17,7 +17,7 @@ Overdrive is PAL-only by design and proves rate-sensitive timing exists. No syst
 
 - **docs/research/test-rom-census.md, §6 gap 11 and §3** — Overdrive/Overdrive 2 are PAL/50 Hz only; no dual-rate systematic suite exists (`unknown`).
 - **docs/research/docs-census.md, §9.2** — VA7 integrated VDP 'has broken PAL 50Hz support' (`single-source`, unverified), which would be a rate-dependent ASIC divergence if true.
-- **docs/specs/md/vdp.md** (added 2026-11-29) — Two measurements that are not this scaling question: the NTSC V30 picture versus the free-running counter is [U-0100](U-0100-md-vdp-ntsc-v30-picture.md), and PAL interlace field length is [U-0115](U-0115-md-vdp-pal-interlace-field-length.md). Fast H32 line length is [U-0118](U-0118-md-vdp-fast-h32-line-length.md).
+- **crates/top-vdp/src/lib.rs** (added 2026-11-29) — Two measurements that are not this scaling question: the NTSC V30 picture versus the free-running counter is [U-0100](U-0100-md-vdp-ntsc-v30-picture.md), and PAL interlace field length is [U-0115](U-0115-md-vdp-pal-interlace-field-length.md). Fast H32 line length is [U-0118](U-0118-md-vdp-fast-h32-line-length.md).
 
 ## How it could be settled
 

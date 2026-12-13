@@ -112,7 +112,7 @@ from pathlib import Path
 # special-case code below.
 # --------------------------------------------------------------------------
 
-FOUNDATION = {"top-time", "top-state", "top-bus"}
+FOUNDATION = {"top-time", "top-state", "top-bus", "top-cheats"}
 
 CHIP_CRATES = {
     "top-cart", "top-m68000", "top-z80", "top-sh7604", "top-vdp", "top-opn2", "top-opnb", "top-ym2413",
@@ -173,13 +173,16 @@ TEST_ONLY_WORKSPACE_DEPS: dict[str, set[str]] = {
 # until it is registered.
 ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-time": set(),
+    # Cheat code decoding and patch sets: a no_std leaf owned by no
+    # layer, so the cartridge, core, session and UI can all name it.
+    "top-cheats": set(),
     "top-host-api": {"top-time", "top-bus"},
     "top-test-pattern": {"top-host-api"},
     "top-state": {"top-time", DERIVE_CRATE},
     "top-bus": {"top-time", "top-state"},
     "top-vectors": FOUNDATION | CHIP_CRATES,
     "top-audio": FOUNDATION | {"top-opn2", "top-psg"},
-    "top-sound-rig": {"top-audio", "top-opn2", "top-psg"},
+    "top-sound-rig": {"top-audio", "top-opn2", "top-psg", "top-state", "top-time"},
     "top-music": {"top-sound-rig"},
     "top-music-cli": {"top-music"},
     "top-core": FOUNDATION | CHIP_CRATES | {"top-audio"},
@@ -221,7 +224,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-content": {"top-cart"},
     "top-mmi-synth": set(),
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
-                "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl"},
+                "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl", "top-cheats"},
     # Presentation-only enhancements: never a mutable system (no top-core).
     "top-enhance": FOUNDATION | {"top-probe"},
     # Runtime and above.
@@ -229,7 +232,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
         "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
         "top-sound-rig",
     },
-    "top-ui": {"top-host-api", "top-gfx"},
+    "top-ui": {"top-host-api", "top-gfx", "top-cheats"},
     "top-ffi": FOUNDATION | {
         "top-core", "top-media", "top-probe", "top-session", "top-enhance",
         "top-runtime",
