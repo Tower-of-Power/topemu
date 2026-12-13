@@ -3451,6 +3451,7 @@ version = "0.1.0"
 dependencies = [
  "top-audio",
  "top-opn2",
+ "top-opnb",
  "top-psg",
  "top-state",
  "top-time",
