@@ -226,8 +226,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if !fullscreen
                 && !status_model.integrity
                 && let Some(game) = &self.game
+                && self.debugger.show_memory_windows(ui, &game.view)
             {
-                self.debugger.show_memory_windows(ui, &game.view);
+                self.show_debugger = true;
             }
             if self
                 .hack_browser

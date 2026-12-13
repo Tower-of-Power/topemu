@@ -96,11 +96,15 @@ pub enum PaletteEdit {
     ResetLocks,
 }
 
+mod writers;
+use writers::{WriterObserver, Writers};
+
 pub(crate) struct DebugState {
     palette_locks: [Option<u16>; 64],
     palette_pending: [Option<u16>; 64],
     exec: Inspect<Mux>,
     writes: Vec<WriteRule>,
+    writers: Option<Writers>,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
     source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -122,6 +126,7 @@ impl Default for DebugState {
             palette_pending: [None; 64],
             exec,
             writes: Vec::new(),
+            writers: None,
             ceiling: None,
             rules: BTreeMap::new(),
             source_rule_pcs: BTreeMap::new(),
@@ -284,6 +289,7 @@ impl DebugState {
     }
 
     fn detach(&mut self) {
+        self.writers = None;
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
         self.cancel_step();
@@ -300,6 +306,22 @@ impl DebugState {
     pub(crate) fn armed(&self) -> bool {
         self.step.is_some() || self.rules.len() > self.conditional.len() || self.conditional.armed()
     }
+    #[cfg(test)]
+    pub(crate) fn writer_counts(&self) -> (usize, usize) {
+        let writers = self.writers.as_ref().unwrap();
+        (writers.applications, writers.publications)
+    }
+
+    pub(crate) fn tracking_writers(&self) -> bool {
+        self.writers.is_some()
+    }
+
+    pub(crate) fn reset_writers(&mut self, cut: Time) {
+        if let Some(writers) = &mut self.writers {
+            writers.reset(cut);
+        }
+    }
+
     pub(crate) fn chunked(&self) -> bool {
         self.armed()
             || self.pause.as_ref().is_some_and(|handle| {
@@ -360,6 +382,7 @@ impl DebugState {
     }
 
     #[allow(clippy::too_many_arguments)] // The run borrows the same machine and output in every policy.
+    #[allow(clippy::too_many_lines)] // Keep execution dispatch and the stop/resume loop together.
     pub(crate) fn run(
         &mut self,
         system: &mut System<Md>,
@@ -375,6 +398,19 @@ impl DebugState {
             self.observe_from(system);
             let armed = self.armed();
             if !armed {
+                if let Some(writers) = &mut self.writers {
+                    let outcome = run_writer_trace(
+                        &mut self.exec,
+                        writers,
+                        journal.as_deref_mut(),
+                        system,
+                        target,
+                        (recovery, output),
+                        (video, audio),
+                    );
+                    self.observed_until = Some(system.cut());
+                    return outcome;
+                }
                 if let Some(journal) = journal.as_deref_mut() {
                     let outcome = self.exec.with_observer(
                         |rules| crate::observe::CaptureJournal(journal.into(), rules),
@@ -400,7 +436,19 @@ impl DebugState {
             let ceiling = self.ceiling.get_or_insert_with(|| system.slot());
             let book = &mut self.conditional;
             let journal = journal.as_deref_mut();
-            let outcome = if self.writes.is_empty() {
+            let outcome = if let Some(writers) = &mut self.writers {
+                let outcome = run_writer_armed(
+                    (&mut self.exec, &self.writes, writers),
+                    book,
+                    journal,
+                    system,
+                    target,
+                    (recovery, ceiling),
+                    (video, audio),
+                );
+                retain_writers(writers, &outcome, system.cut());
+                outcome
+            } else if self.writes.is_empty() {
                 run_armed(
                     &mut self.exec,
                     book,
@@ -557,6 +605,71 @@ impl DebugState {
             .resolve(cpu, location.pc)
             .map(|(label, offset)| (label.into(), offset));
         location
+    }
+}
+
+fn run_writer_trace(
+    exec: &mut Inspect<Mux>,
+    writers: &mut Writers,
+    journal: Option<&mut crate::Observation>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> Result<(), StopReason> {
+    let outcome = exec.with_observer(
+        |base| WriterObserver { base, writers },
+        |exec| {
+            exec.stopping = false;
+            if let Some(journal) = journal {
+                exec.with_observer(
+                    |base| crate::observe::CaptureJournal(journal.into(), base),
+                    |exec| system.run_with_output(exec, target, recovery, output, video, audio),
+                )
+            } else {
+                system.run_with_output(exec, target, recovery, output, video, audio)
+            }
+        },
+    );
+    retain_writers(writers, &outcome, system.cut());
+    completed(outcome, system.cut(), target)
+}
+
+fn run_writer_armed(
+    (exec, rules, writers): (&mut Inspect<Mux>, &[WriteRule], &mut Writers),
+    book: &mut Book,
+    journal: Option<&mut crate::Observation>,
+    system: &mut System<Md>,
+    target: Time,
+    slots: (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    sinks: (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<top_probe::MdDebugReason> {
+    exec.with_observer(
+        |base| WriteObserver { base, rules },
+        |exec| {
+            exec.with_observer(
+                |base| WriterObserver { base, writers },
+                |exec| run_armed(exec, book, journal, system, target, slots, sinks),
+            )
+        },
+    )
+}
+
+fn retain_writers<R>(writers: &mut Writers, outcome: &top_core::RunOutcome<R>, cut: Time) {
+    use top_core::RunOutcome as Core;
+    match outcome {
+        Core::Reached(_)
+        | Core::Stopped { .. }
+        | Core::DeviceStopped { .. }
+        | Core::UnknownHardware { .. }
+        | Core::MediaFault { .. } => writers.retain(cut),
+        _ => writers.discard(),
     }
 }
 
@@ -1289,8 +1402,71 @@ impl Probe for DebugSession {
             _ => Err(DebugError::Unsupported),
         }
     }
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        (!self.is_pbc()).then(|| self.staging.debug.tracking_writers())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let cut = self.cut();
+        if enabled {
+            self.staging
+                .debug
+                .writers
+                .get_or_insert_with(|| Writers::new(cut));
+        } else {
+            self.staging.debug.writers = None;
+        }
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        self.last_writer_tracking()?;
+        let master = match space {
+            M68K_SPACE => MasterSlot::M68000,
+            Z80_SPACE => MasterSlot::Z80,
+            WORK_RAM | Z80_RAM => {
+                return (address < self.memory_len(space)?).then_some((space, address));
+            }
+            _ => return None,
+        };
+        let (ram, offset) = self
+            .system
+            .debug_ram_offset(master, u32::try_from(address).ok()?)?;
+        Some((
+            match ram {
+                top_core::MdRam::Work => WORK_RAM,
+                top_core::MdRam::Sound => Z80_RAM,
+            },
+            u64::from(offset),
+        ))
+    }
+
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.admit_debug()?;
+        let (ram, len) = match storage {
+            WORK_RAM if !self.is_pbc() => (top_core::MdRam::Work, 0x1_0000),
+            Z80_RAM if !self.is_pbc() => (top_core::MdRam::Sound, 0x2000),
+            _ => return Err(DebugError::Unsupported),
+        };
+        if offset >= len {
+            return Err(DebugError::InvalidTarget);
+        }
+        let writers = self
+            .staging
+            .debug
+            .writers
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(writers.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
     }
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
         self.admit_debug()?;

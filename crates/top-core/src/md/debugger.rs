@@ -143,6 +143,44 @@ impl System<Md> {
         self.machine.sys.chips.cart.native()?.debug_sram()
     }
 
+    /// Resolve a CPU memory view to its physical RAM byte at the current cut.
+    #[must_use]
+    pub fn debug_ram_offset(
+        &self,
+        master: crate::MasterSlot,
+        address: u32,
+    ) -> Option<(top_bus::MdRam, u16)> {
+        use super::{decode::Target, scheduler::Devices};
+        let limit = match master {
+            crate::MasterSlot::M68000 => 0xff_ffff,
+            crate::MasterSlot::Z80 => 0xffff,
+            _ => return None,
+        };
+        let sys = &self.machine.sys;
+        let board = &sys.island.board;
+        if board.pbc || address > limit {
+            return None;
+        }
+        let req = top_bus::CycleReq {
+            master: master as u8,
+            addr: address,
+            size: top_bus::Size::Byte,
+            ..Default::default()
+        };
+        let route = sys.chips.route(board.route(&req), &req);
+        match route.target {
+            Target::WorkRam => Some((
+                top_bus::MdRam::Work,
+                u16::try_from(route.address & 0xffff).ok()?,
+            )),
+            Target::SoundRam => Some((
+                top_bus::MdRam::Sound,
+                u16::try_from(route.address & 0x1fff).ok()?,
+            )),
+            _ => None,
+        }
+    }
+
     /// One fully driven byte of a CPU's logical storage view at the current cut.
     /// Decoding uses the same bank, boot and device selects as a live request.
     #[must_use]

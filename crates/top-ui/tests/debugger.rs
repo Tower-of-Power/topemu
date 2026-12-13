@@ -554,7 +554,7 @@ fn native_script() {
         native(),
         native(),
         "main",
-        "42acfaeaae7ad7ab9ac597d25599717f9405751d9c698f7284a41b75504c52c8",
+        "452482bb3c1f000977be3f76db0dab0df70627fed4dc700f6d629f3f10d87bd5",
     );
 }
 
@@ -626,7 +626,7 @@ fn changes_since_the_last_stop_are_marked() {
     }
     golden(
         &state,
-        "d7812a0344e131249861578381a7ecdb41804aa3098ef23c06f80a9e7b9c900a",
+        "551c298bfcfd1ae197889e0f2f602d56ade1fec9f9e415a2f340c7b132fdc48e",
     );
     // A row of the listing is a breakpoint toggle. After the BRA.S the
     // listing starts at main again, and its second row is the ADDQ.
@@ -703,7 +703,7 @@ fn a_cpu_that_did_not_stop_shows_the_instruction_its_next_step_retires() {
     check_panels(&state, &oracle, &sound, &Registers::new());
     golden(
         &state,
-        "999802c8640d30adf28861690a5c3fdcbb8748c46f9754956d11aef62374365a",
+        "18666753e5a4d5309792710e79b33c6c70cc128392d21dfe672891db6386dcec",
     );
     // One Z80 step from the keyboard, on the CPU the stop selected. What
     // the 68000 held when the machine left that stop is what its panel
@@ -834,6 +834,65 @@ fn a_long_symbol_keeps_data_rows_on_one_line_and_toggleable() {
         state.node(Role::Button, &row_name).1.toggled(),
         Some(Toggled::False)
     );
+}
+
+#[test]
+fn memory_last_writer_is_selectable_and_opens_the_listing() {
+    let mut session = native();
+    let mut script = UiScript::default();
+    let state = script.frame(&mut session, []);
+    let toggle = state.node(Role::CheckBox, "Track last writer").1;
+    assert_eq!(toggle.toggled(), Some(Toggled::False));
+    script.frame(
+        &mut session,
+        [state.action(Role::CheckBox, "Track last writer", Action::Click)],
+    );
+    assert_eq!(
+        script.commands.last(),
+        Some(&Command::TrackLastWriter(true))
+    );
+
+    script.workspace.open_memory_window();
+    script.memory_frame(&mut session, vec![]);
+    let state = script.memory_frame(&mut session, vec![]);
+    let state = script.memory_click(
+        &mut session,
+        &state,
+        Role::Button,
+        "Select byte at $FF0001, value $00",
+    );
+    state.text("Unknown before tracking started");
+
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let state = script.memory_frame(&mut session, vec![]);
+    let link = &state
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Link
+                && node.label().is_some_and(|label| {
+                    label.starts_with(
+                        "Last written by 68000 at PC $000104 (main+$4) value $02 at tick ",
+                    )
+                })
+        })
+        .expect("last-writer link with symbol, byte value, and effect time")
+        .1;
+    let label = link.label().unwrap();
+    let state = script.memory_click(&mut session, &state, Role::Link, label);
+    let view = script.workspace.view_request().capture(&session);
+    assert_eq!(view.listing(M68K, 0x104, 2).unwrap()[0].pc, 0x104);
+
+    let spaces = script.memory_click(&mut session, &state, Role::ComboBox, "Space");
+    let state = script.memory_click(&mut session, &spaces, Role::Button, "68000 work RAM");
+    let state = script.memory_click(
+        &mut session,
+        &state,
+        Role::Button,
+        "Select byte at $0001, value $02",
+    );
+    state.node(Role::Link, label);
 }
 
 #[test]

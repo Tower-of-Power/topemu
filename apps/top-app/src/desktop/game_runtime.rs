@@ -470,6 +470,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         };
         let command = match &action {
+            debugger::Command::TrackLastWriter(enabled) => Command::TrackLastWriter(*enabled),
             debugger::Command::BreakAtLabel(label) => Command::BreakAtLabel(label.clone()),
             debugger::Command::SetRule(rule) => Command::SetRule(rule.clone()),
             debugger::Command::ReplaceRule(id, rule) => Command::ReplaceRule(*id, rule.clone()),

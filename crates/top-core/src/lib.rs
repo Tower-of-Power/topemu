@@ -68,7 +68,7 @@ pub use md::{
 };
 pub use top_bus::{
     AdapterObservation, Apply, AudioStem, Class as ApplyClass, CycleKind, CycleStatus, DreqChannel,
-    Event, Flow, Observer, ProbeEvent, Reservation, SourceId,
+    Event, Flow, MdRam, MdRamWrite, Observer, ProbeEvent, Reservation, SourceId,
 };
 pub use top_sh7604::{decode as sh2_decode, isa::Registers as Sh2Registers};
 pub use top_state::{

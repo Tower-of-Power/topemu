@@ -32,6 +32,7 @@ pub const NEXT: &str = "Next instruction";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
     BreakAtLabel(String),
+    TrackLastWriter(bool),
     SetRule(Rule),
     ReplaceRule(RuleId, Rule),
     Clear(RuleId),
@@ -373,6 +374,9 @@ impl Debugger {
     /// The session's admission error, also displayed beside the controls.
     pub fn dispatch(&mut self, probe: &mut dyn Probe, cmd: &Command) -> Result<(), DebugError> {
         let result = match cmd {
+            Command::TrackLastWriter(enabled) => {
+                probe.set_last_writer_tracking(*enabled).map(|()| None)
+            }
             Command::BreakAtLabel(name) => probe.break_at_label(name).map(|_| None),
             Command::SetRule(rule) => probe.set_rule(rule.clone()).map(|_| None),
             Command::ReplaceRule(id, rule) => probe.replace_rule(*id, rule.clone()).map(|_| None),
@@ -458,9 +462,17 @@ impl Debugger {
         self.memory_windows.any_open()
     }
 
-    pub fn show_memory_windows(&mut self, ui: &mut Ui, view: &View) {
+    pub fn show_memory_windows(&mut self, ui: &mut Ui, view: &View) -> bool {
         let before = (!self.running).then_some(&self.last_stop.memory);
-        self.memory_windows.show(ui, view, before);
+        if let Some((source, pc)) = self.memory_windows.show(ui, view, before)
+            && let Some(cpu) = view.cpus().iter().position(|cpu| cpu.source == source)
+        {
+            self.cpu = cpu;
+            self.listing_at = Some((source, pc));
+            self.listing_focus.request(pc);
+            return true;
+        }
+        false
     }
 
     pub fn set_running(&mut self, running: bool) {
@@ -730,6 +742,11 @@ impl Debugger {
                     "The machine stopped inside a field. The picture ends at the stop.",
                 );
             }
+            if let Some(mut tracking) = probe.last_writer_tracking()
+                && ui.checkbox(&mut tracking, "Track last writer").changed()
+            {
+                cmd = Some(Command::TrackLastWriter(tracking));
+            }
             if let Some(error) = &self.error {
                 let said = ui.colored_label(ui.visuals().error_fg_color, error);
                 // A refusal is announced without moving the focus to it.
@@ -927,7 +944,7 @@ impl Debugger {
             return;
         };
         let before = (!self.running).then_some(&self.last_stop.memory);
-        region.render(ui, probe, start, per_row, memory::Group::Byte, before);
+        region.render(ui, probe, start, per_row, memory::Group::Byte, before, None);
     }
 
     fn follow_pc(&mut self) {

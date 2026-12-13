@@ -341,24 +341,38 @@ impl NativeSession<Md> {
         if let Some(ring) = &mut self.staging.states.rewind
             && ring.byte_limit == byte_limit
         {
+            let oldest = ring.entries.get(ring.hidden).map(|entry| entry.cut);
             let field_limit = field_limit.min(usize::MAX - 1);
             let increase = field_limit.saturating_sub(ring.field_limit);
             ring.hidden = ring.hidden.saturating_sub(increase);
             ring.field_limit = field_limit;
             ring.trim_length();
+            if oldest.is_some_and(|cut| {
+                ring.entries
+                    .get(ring.hidden)
+                    .is_none_or(|entry| entry.cut.edge > cut.edge)
+            }) {
+                self.staging.debug.reset_writers(self.cut());
+            }
             return true;
         }
+        self.clear_rewind();
         self.staging.states.rewind = Some(Ring::new(byte_limit, field_limit.min(usize::MAX - 1)));
         true
     }
 
     pub fn disable_rewind(&mut self) {
+        self.clear_rewind();
         self.staging.states.rewind = None;
     }
 
     pub(crate) fn clear_rewind(&mut self) {
         if let Some(ring) = &mut self.staging.states.rewind {
+            let evicted = !ring.entries.is_empty();
             ring.clear();
+            if evicted {
+                self.staging.debug.reset_writers(self.cut());
+            }
         }
     }
 
@@ -398,12 +412,21 @@ impl NativeSession<Md> {
         if ring.entries.back().is_some_and(|last| last.cut == cut) {
             return Ok(None);
         }
-        ring.capture(
+        let oldest = ring.entries.get(ring.hidden).map(|entry| entry.cut);
+        let result = ring.capture(
             &mut self.system,
             &mut states.scratch,
             (self.next_index, len),
             picture,
-        )
+        );
+        if oldest.is_some_and(|old| {
+            ring.entries
+                .get(ring.hidden)
+                .is_none_or(|entry| entry.cut.edge > old.edge)
+        }) {
+            self.staging.debug.reset_writers(cut);
+        }
+        result
     }
 
     /// Accept a compressed capture only while its branch and entry are live.
