@@ -1731,7 +1731,7 @@ fn symbol_browser_filters_for_the_selected_cpu_and_activates_actions_from_the_ke
     let state = script.frame(&mut session, []);
     golden(
         &state,
-        "a1d4413fcf25225d320c35b7e506ab59baa9b017847f35cebf01b6dbc669356b",
+        "417a03ea14ba3124b9f082cd3a7a168299f513cf5d4dd00828b7e21701708f6e",
     );
     script.frame(
         &mut session,
