@@ -43,7 +43,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/x32-sdk
-          key: x32-binutils-2.44-v1-${{ runner.os }}-${{ runner.arch }}
+          key: x32-binutils-2.44-v2-${{ runner.os }}-${{ runner.arch }}
 
       - name: Build pinned diagnostic tools
         if: steps.x32-sdk.outputs.cache-hit != 'true'
@@ -52,24 +52,28 @@ jobs:
           curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
           echo 'ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237  binutils.tar.xz' | sha256sum -c -
           tar -xf binutils.tar.xz
-          for arch in m68k sh; do
+          for arch in m68k sh z80; do
             mkdir "$arch-build"
             (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$RUNNER_TEMP/x32-sdk" --disable-nls --disable-gdb --disable-gprofng --disable-werror && make -j2 all-gas all-ld all-binutils && make install-gas install-ld install-binutils)
             rm -rf "$arch-build"
           done
 
-      - name: Assemble the open TMSS boot ROM for native hosts
+      - name: Assemble the open TMSS and TopSound firmware
         env:
           TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
         run: |
           firmware/md-tmss/build.sh "$RUNNER_TEMP/md-tmss.bin"
           test "$(sha256sum "$RUNNER_TEMP/md-tmss.bin" | cut -d' ' -f1)" = "$(cat firmware/md-tmss/sha256)"
+          bash firmware/md-sound/build-runtime.sh "$RUNNER_TEMP/md-sound"
           echo "TOP_X32_SDK=$TOP_X32_SDK" >> "$GITHUB_ENV"
+          echo "TOP_MD_SOUND_RUNTIME=$RUNNER_TEMP/md-sound" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: open-tmss
-          path: ${{ runner.temp }}/md-tmss.bin
+          name: md-firmware
+          path: |
+            ${{ runner.temp }}/md-tmss.bin
+            ${{ runner.temp }}/md-sound/*.bin
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -207,12 +211,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: open-tmss
+          name: md-firmware
           path: ${{ runner.temp }}/firmware
       - run: rustup show
       - run: cargo test --workspace
         env:
           TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/firmware/md-tmss.bin
+          TOP_MD_SOUND_RUNTIME: ${{ runner.temp }}/firmware/md-sound
 
   native-macos:
     needs: linux-checks
@@ -222,9 +227,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: open-tmss
+          name: md-firmware
           path: ${{ runner.temp }}/firmware
       - run: rustup show
       - run: cargo test --workspace
         env:
           TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/firmware/md-tmss.bin
+          TOP_MD_SOUND_RUNTIME: ${{ runner.temp }}/firmware/md-sound

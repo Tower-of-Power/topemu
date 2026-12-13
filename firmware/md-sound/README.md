@@ -1,10 +1,37 @@
-# TopSound VBlank feasibility cart
+# TopSound Mega Drive runtime
 
-The embedded sources and generated stream are original 0BSD material.
-Include [LICENSE](LICENSE) when packaging them. The assembler wrapper and
-the host measurement test are MPL-2.0.
+The [shell](shell.s), [Z80 player](player.s) and feasibility stream are original
+0BSD material. The assembler wrappers and host tests are MPL-2.0.
 
-## Reproduce
+## Standalone cartridge
+
+`top-music export song.topsong --rom out.bin [--subsong N] [--region ntsc|pal]`
+plays one pass of the selected subsong. The export defaults to the song's
+render profile. The cartridge displays `[ext.metadata].title` in its built-in
+font, or `TOPSOUND` if there is no title. Music and samples retain their
+owners' rights. The exported cartridge includes the [0BSD notice](LICENSE)
+at ROM offset `$4000`.
+
+Cargo builds and embeds three fragments, `shell.bin`, `player-plain.bin`
+and `player-dac.bin`. It assembles them using Binutils 2.44 by default.
+On hosts without the cross-assemblers, assemble the fragments on another
+host and set `TOP_MD_SOUND_RUNTIME` to the directory containing them.
+Both paths verify [runtime.sha256](runtime.sha256). The built CLI can
+export with no assembler, firmware files or network access.
+
+```sh
+tools/build-x32-binutils.sh --z80
+firmware/md-sound/build-runtime.sh /path/outside/checkout/md-sound
+export TOP_MD_SOUND_RUNTIME=/path/outside/checkout/md-sound
+RUST_MIN_STACK=67108864 cargo test -p top-core --test md_music_l2 -- --nocapture
+```
+
+For intentional runtime changes, inspect the rebuilt fragments after
+the digest failure and regenerate `runtime.sha256` with
+`LC_ALL=C sha256sum player-dac.bin player-plain.bin shell.bin` from the
+fragment directory. Commit the sources and digests only.
+
+## Reproduce the M14-2 feasibility measurements
 
 From the repository root, with Python 3 and GNU coreutils, use a build
 directory outside the checkout.
@@ -44,7 +71,7 @@ is a scheduled $2B write. Zero slots terminates either stream.
 |---|---|---|
 | 0, 2 | register, data | YM part I or II |
 | 4 | byte | PSG |
-| 5 | next bank | DAC only. Read the bank byte at $FFFF, shift A15–A22 then a zero A23, resume at $8000 |
+| 5 | next bank | DAC only. Read the bank byte from the current window, shift A15–A22 then a zero A23, resume at $8000 |
 | 6 | none | Plain idle slot, or DAC sample without a companion write |
 
 The canonical plain empty tick is `01 00 06`. It waits for the next

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+set -euo pipefail
+out=$(realpath -m "${1:?usage: build-runtime.sh OUTPUT_DIR}")
+src=$(realpath "$(dirname "$0")")
+sdk=${TOP_X32_SDK:-$HOME/.local/opt/top-x32-binutils-2.44}
+export PATH="$sdk/bin:$PATH"
+for tool in z80-elf-as z80-elf-ld m68k-elf-as m68k-elf-ld; do
+    if ! "$tool" --version | grep -Eq ' 2\.44$'; then
+        echo "need $tool 2.44 (tools/build-x32-binutils.sh --z80)" >&2
+        exit 1
+    fi
+done
+
+mkdir -p "$out"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cd "$scratch"
+m68k-elf-as -m68000 -o shell.o "$src/shell.s"
+m68k-elf-ld -Ttext=0 -e 0 --oformat=binary -o "$out/shell.bin" shell.o
+for mode in plain dac; do
+    dac=0
+    if [[ $mode == dac ]]; then dac=1; fi
+    z80-elf-as --defsym EXPORT=1 --defsym DAC="$dac" --defsym STREAM=0x8000 -o player.o "$src/player.s"
+    z80-elf-ld -Ttext=0 -e 0 --oformat=binary -o "$out/player-$mode.bin" player.o
+done
+cd "$out"
+sha256sum -c "$src/runtime.sha256"

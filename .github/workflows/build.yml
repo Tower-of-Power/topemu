@@ -19,7 +19,7 @@ env:
 
 jobs:
   tmss:
-    name: Open TMSS boot ROM
+    name: Open TMSS and TopSound firmware
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
@@ -37,21 +37,21 @@ jobs:
           [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Bad version: $version" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Cache m68k binutils
+      - name: Cache m68k and Z80 binutils
         id: sdk
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/x32-sdk
-          key: x32-binutils-2.44-v1-${{ runner.os }}-${{ runner.arch }}
+          key: md-binutils-2.44-v1-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Build m68k binutils
+      - name: Build m68k and Z80 binutils
         if: steps.sdk.outputs.cache-hit != 'true'
         run: |
           cd "$RUNNER_TEMP"
           curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
           echo 'ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237  binutils.tar.xz' | sha256sum -c -
           tar -xf binutils.tar.xz
-          for arch in m68k sh; do
+          for arch in m68k z80; do
             mkdir "$arch-build"
             (cd "$arch-build" && ../binutils-2.44/configure --target="$arch-elf" --prefix="$RUNNER_TEMP/x32-sdk" --disable-nls --disable-gdb --disable-gprofng --disable-werror && make -j4 all-gas all-ld all-binutils && make install-gas install-ld install-binutils)
             rm -rf "$arch-build"
@@ -63,11 +63,14 @@ jobs:
         run: |
           firmware/md-tmss/build.sh "$RUNNER_TEMP/md-tmss.bin"
           test "$(sha256sum "$RUNNER_TEMP/md-tmss.bin" | cut -d' ' -f1)" = "$(cat firmware/md-tmss/sha256)"
+          bash firmware/md-sound/build-runtime.sh "$RUNNER_TEMP/md-sound"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: open-tmss
-          path: ${{ runner.temp }}/md-tmss.bin
+          name: md-firmware
+          path: |
+            ${{ runner.temp }}/md-tmss.bin
+            ${{ runner.temp }}/md-sound/*.bin
 
   build:
     name: ${{ matrix.os }} ${{ matrix.arch }}
@@ -93,7 +96,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: open-tmss
+          name: md-firmware
           path: ${{ runner.temp }}/firmware
 
       - name: Install rustup (Windows on Arm)
@@ -137,6 +140,7 @@ jobs:
       - name: Build
         env:
           TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/firmware/md-tmss.bin
+          TOP_MD_SOUND_RUNTIME: ${{ runner.temp }}/firmware/md-sound
           # Static CRT so the Windows build needs no Visual C++ runtime.
           RUSTFLAGS: ${{ matrix.os == 'windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo build --locked --release --target ${{ matrix.target }} -p top-app --bin topemu

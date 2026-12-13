@@ -8,6 +8,7 @@ pub mod driver;
 pub mod format;
 mod model;
 pub mod render;
+pub mod rom;
 pub mod vgm;
 pub mod wav_import;
 
