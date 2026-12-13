@@ -387,6 +387,10 @@
 //! strict mode. Do not apply it to a nonzero debug selector, Mode 4, or a
 //! different revision profile without extending U-0003 and the hack's scope.
 //!
+//! Distinguish the current silent `$8015` acceptance (bits 0, 2, 4 and 15
+//! set) from the proposed full-mask strict boundary above; HACK-0011 stays
+//! `proposed` until the implementer gates those bits.
+//!
 //! ##### Debug implementer checklist and vectors
 //!
 //! - Separate selector state, raw register-0 state, rendering effects and PSG
