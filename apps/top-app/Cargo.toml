@@ -2,7 +2,6 @@
 [package]
 name = "top-app"
 version.workspace = true
-build = "../../build.rs"
 edition.workspace = true
 license.workspace = true
 rust-version = "1.95"
@@ -37,6 +36,9 @@ top-ui = { path = "../../crates/top-ui" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 top-gfx-gl = { path = "../../crates/top-gfx-gl" }
+
+[build-dependencies]
+embed-resource = "3"
 
 [dev-dependencies]
 top-mmi-synth = { path = "../../crates/top-mmi-synth" }

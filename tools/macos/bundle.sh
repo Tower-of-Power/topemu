@@ -25,7 +25,8 @@ staging=$(mktemp -d "$parent/.top-bundle.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 app="$staging/$(basename -- "$bundle")"
 
-mkdir -p -- "$app/Contents/MacOS"
+mkdir -p -- "$app/Contents/MacOS" "$app/Contents/Resources"
+install -m 644 -- "$script_dir/../../assets/icon/topemu.icns" "$app/Contents/Resources/topemu.icns"
 install -m 755 -- "$1" "$app/Contents/MacOS/topemu"
 install -m 644 -- "$script_dir/Info.plist" "$app/Contents/Info.plist"
 plutil -insert CFBundleShortVersionString -string "$version" -- "$app/Contents/Info.plist"

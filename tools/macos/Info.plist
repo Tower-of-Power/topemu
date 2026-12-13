@@ -7,6 +7,8 @@
     <string>TopEmu</string>
     <key>CFBundleExecutable</key>
     <string>topemu</string>
+    <key>CFBundleIconFile</key>
+    <string>topemu.icns</string>
     <key>CFBundleIdentifier</key>
     <string>org.topemu.tower-of-power</string>
     <key>CFBundleName</key>
