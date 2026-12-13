@@ -15,7 +15,7 @@ A handler that acknowledges horizontal and expects vertical to stay pending will
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, horizontal interrupt** — "if horizontal and vertical are both pending, ares clears the vertical pending bit on a level-4 acknowledge instead of the horizontal one. The comment names Fatal Rewind as the software that requires it." Confidence: `single-source`. Listed because one core's comment is not a measurement.
+- **crates/top-vdp/src/lib.rs, horizontal interrupt** — "if horizontal and vertical are both pending, ares clears the vertical pending bit on a level-4 acknowledge instead of the horizontal one. The comment names Fatal Rewind as the software that requires it." Confidence: `single-source`. Listed because one core's comment is not a measurement.
 - **docs/research/reviews/spec-vdp-review-muse.md** — The review did not adopt or reject this comment. It is outside the findings that were re-checked against four cores (status-latch clear and blank-line reload were the interrupt-adjacent items, and both were settled the other way).
 
 ## How it could be settled
@@ -26,4 +26,4 @@ A self-measuring ROM: arrange one line where both pending bits are set, execute 
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/vdp.md`, acknowledge quirk): not adopted. A level-4 acknowledge clears the horizontal pending bit. Do not clear vertical pending on that acknowledge unless the ROM says so.
+Spec interim (`crates/top-vdp/src/lib.rs`, acknowledge quirk): not adopted. A level-4 acknowledge clears the horizontal pending bit. Do not clear vertical pending on that acknowledge unless the ROM says so.

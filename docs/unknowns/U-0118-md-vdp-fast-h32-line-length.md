@@ -15,7 +15,7 @@ With register `$0C` bit 7 set and bit 0 clear (H32 selected, and the "fast" / ED
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, fast H32** — Kabuto measured `$0C` = `$80` as 2736 master clocks and wrote that, as far as he knew, this mode does not stretch in the borders the way normal H40 does. He marked the no-stretch claim as uncertain. Confidence: `hw-measured`, one author, for 2736, with his own uncertainty on the stretch.
+- **crates/top-vdp/src/lib.rs, fast H32** — Kabuto measured `$0C` = `$80` as 2736 master clocks and wrote that, as far as he knew, this mode does not stretch in the borders the way normal H40 does. He marked the no-stretch claim as uncertain. Confidence: `hw-measured`, one author, for 2736, with his own uncertainty on the stretch.
 - **Same paragraph** — Exodus's clock converter for RS0 set and RS1 clear totals 2795 master clocks: sync subtotal 253, front-porch subtotal 206, `mclkTicksPerLine = 2795` (`exodus@08f388f77040:Devices/315-5313/S315-5313_Timing.cpp:1772`). Confidence: `single-source` for 2795. Which length a Mega Drive produces is `unknown`.
 - **docs/research/reviews/spec-vdp-review-muse.md, as applied** — "fast-H32 → split Kabuto 2736 / Exodus 2795." The spec kept both and did not adopt 2736 as the line length.
 
@@ -27,4 +27,4 @@ Self-measuring ROM: `$0C` = `$80`, count master clocks (or 68000 clocks, which a
 
 `top-vdp` (prior discussion): fast H32 (`$0C` = `$80`) has no pixel clock; the field driver returns `RenderError::UnknownClock` before emitting a dot.
 
-Spec interim (`docs/specs/md/vdp.md`, fast H32): carry both lengths. Do not schedule the line as 2736 and do not schedule it as 2795 until the count lands.
+Spec interim (`crates/top-vdp/src/lib.rs`, fast H32): carry both lengths. Do not schedule the line as 2736 and do not schedule it as 2795 until the count lands.

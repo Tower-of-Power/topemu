@@ -18,7 +18,7 @@ These four behaviours are documented in forum lists but no single published ROM 
 - **docs/research/test-rom-census.md, §6 gap 8** — documented in forum lists (SpritesMind revision thread) but no published all-in-one ROM (`unknown`).
 - **docs/research/docs-census.md, §9.2** — per-revision chipsets from SEGAChips (`hw-measured`/`single-source` mix); Sega Retro revision page flagged 'needs cleanup' and disagrees in places, conflicts stay `unknown`.
 - **docs/specs/md/z80.md §22 N-02** (added 2026-11-29) — The mechanism of the Z80 open-bus byte (flat `$FF`, a last-driven latch, or per-revision), including work-RAM reads and undecoded reads, is [U-0095](U-0095-md-z80-open-bus-exact-byte.md). This entry keeps the fingerprint question: do those bytes, TAS, VSRAM population, and the VRAM map differ across boards? Which Z80 die is fitted is [U-0094](U-0094-md-z80-silicon-variant-per-board.md).
-- **docs/specs/md/vdp.md, column −1** — Early-board partial-column VSRAM (AND, zero, or unstable AND) and the unconfirmed H32 case are [U-0113](U-0113-md-vdp-column-minus-one-vsram.md). VSRAM population, not that partial-column value, stays here.
+- **crates/top-vdp/src/lib.rs, column −1** — Early-board partial-column VSRAM (AND, zero, or unstable AND) and the unconfirmed H32 case are [U-0113](U-0113-md-vdp-column-minus-one-vsram.md). VSRAM population, not that partial-column value, stays here.
 
 ## How it could be settled
 

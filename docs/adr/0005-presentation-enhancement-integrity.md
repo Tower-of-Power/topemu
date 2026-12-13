@@ -94,7 +94,7 @@ sink, and what the HD compositor needs from the backend primitive. ADR-0003
 accepts, and the probe's shadow memory.
 
 Chip behaviour stays in the chip specs. The MD pipeline follows the
-[VDP rendering spec and its per-claim confidence table](../specs/md/vdp.md#rendering).
+VDP rendering spec and its per-claim confidence table (`crates/top-vdp/src/ports/render.rs`).
 The types, packet formats and gates below are engineering decisions.
 
 **Where the types live.** A chip crate may depend only on `top-time`,
@@ -116,12 +116,12 @@ all say "frame boundary" and leave its definition to this document.
 
 *Failing scenarios.* (a) The session computes the end of the field when the
 run starts. Half-way down, the game selects a clock mode with a shorter
-line (`vdp.md`, Clocks: the fast modes). The field now ends before the
+line (`crates/top-vdp/src/lib.rs`, Clocks: the fast modes). The field now ends before the
 target. ADR-0002 §7.1 has no operation that brings a master back, `Play`
 has no anchor to replay from, and the state the run leaves is some way into
 the next field, with lines of it already drawn that no slot holds
 (ADR-0003 §10). (b) In NTSC V30 the vertical counter runs 512 lines
-without a jump and V blank sets once per 512 lines (`vdp.md`, claim 30;
+without a jump and V blank sets once per 512 lines (`crates/top-vdp/src/lib.rs`, claim 30;
 U-0100). A session that waits for that edge returns from `run_frame` at
 about 30 Hz with two pictures' worth of lines in one "frame", and with a
 raster that never produces the edge it never returns: `retro_run` hangs
@@ -144,7 +144,7 @@ impl<C: Composition> System<C> {
    video timing generator per field, inside vertical blanking of the
    declared aperture, and **not later than the edge at which the field's
    vertical interrupt becomes pending**. For the Mega Drive VDP that is the
-   V-blank-set transition of `vdp.md`, Interrupts. A composition has one
+   V-blank-set transition of `crates/top-vdp/src/lib.rs`, Interrupts. A composition has one
    video timing generator: the 32X takes its sync from the Mega Drive VDP
    `[R]` (for the 32X system spec to confirm) and the Mega CD has no video
    timing, so one device names the edge for all four systems.
@@ -243,7 +243,7 @@ pub struct FieldInfo {
   the aperture are codes like any other.
 
   *Failing scenario.* Revision 1 made the canonical pixel an XRGB8888 word
-  and hashed RGB triples. `vdp.md` says the shadow and highlight gains are
+  and hashed RGB triples. `crates/top-vdp/src/lib.rs` says the shadow and highlight gains are
   `unknown` (U-0106) and forbids shipping a guess as measured. So the
   table that turns nine bits and a gain into 24 is a placeholder. The day
   it is corrected, every video golden, every verified movie and every
@@ -289,7 +289,7 @@ the native and the libretro path share.
   board profile but with no state behind it. It is a presentation
   setting: it is listed, it is not machine identity, and no digest of §6
   depends on it. The default profile is `measured/1`, using the cited
-  Mode 5 table in the [VDP spec](../specs/md/vdp.md#video-dac-output-levels).
+  Mode 5 table in the VDP spec (`crates/top-vdp/src/ports/render.rs`).
   [U-0106](../unknowns/U-0106-md-vdp-shadow-highlight-gain.md) is partially
   settled. The all-black `placeholder/1` remains selectable.
 - **Two grids, both bounded at load.**
@@ -297,7 +297,7 @@ the native and the libretro path share.
     period: one cell per pixel. This is every ordinary field.
   - *Fine grid.* Anything else: cells of 2 master clocks (6 ticks) across
     the aperture. An H40 pixel is 8 master clocks and an H32 pixel is 10
-    (`vdp.md`, Clocks, `hw-measured`), so they are 4 and 5 cells and both
+    (`crates/top-vdp/src/lib.rs`, Clocks, `hw-measured`), so they are 4 and 5 cells and both
     are exact; a span that does not fall on the grid is sampled at each
     cell's centre. The canonical spans are untouched by this.
 
@@ -315,8 +315,8 @@ the native and the libretro path share.
   the field's parity. In an unaligned field a row emitted twice shows the
   later line; a row not emitted keeps what it showed.
   The MD V-counter increment can cut an aligned field inside the final
-  active scanline ([VDP horizontal events](../specs/md/vdp.md#horizontal-counter)
-  and [sections](../specs/md/vdp.md#horizontal-sections), `hw-measured`).
+  active scanline (VDP horizontal events (`crates/top-vdp/src/lib.rs`)
+  and sections (`crates/top-vdp/src/lib.rs`), `hw-measured`).
   The interval opens with the previous picture's tail and closes with
   the current picture's head. If the two fragments fill one aperture row,
   place the tail after the head so the joined row shows each dot's latest
@@ -332,12 +332,12 @@ the native and the libretro path share.
   Complete MD scanlines are captured from slot zero (internal H `0x1E9`).
   The first active dot is at H `0x01A` in both widths. The left border is
   14 dots in H32 and 13 in H40, and the right border is 14 in both (VDP
-  spec, [Horizontal sections](../specs/md/vdp.md#horizontal-sections),
+  spec, Horizontal sections (`crates/top-vdp/src/lib.rs`),
   `hw-measured` by die analysis). Measured from the capture origin, the
   active span is `1470..9150` reference ticks in normal H32 and
   `1206..8886` in normal H40, including stretched sync and back-porch dots.
   Vertically, the crop starts at raster zero and takes 224 or 240 rows
-  for V28 or V30 ([Vertical counter](../specs/md/vdp.md#vertical-counter),
+  for V28 or V30 (Vertical counter (`crates/top-vdp/src/lib.rs`),
   `hw-measured`). The crop uses the nominal mode at the end of the run.
   A mode write during the field can change the captured picture mid-line
   or between lines. The resolver preserves those span positions and
@@ -996,7 +996,7 @@ names its experiment and what happens if it fails.
 
 | gate | experiment | on failure |
 |---|---|---|
-| **C — frame cut** | Fixtures: steady NTSC and PAL, interlace on and off, V28/V30 switches, a fast clock mode entered mid-field, NTSC V30. Require: `aligned` on every steady frame; the same cut times however runs are split; a bounded return in the last fixture. A ROM that samples the pad in its vertical-interrupt handler must see a level submitted at the preceding cut. | Revisit the edge named in `vdp.md`, or adopt the floor rule of §14. |
+| **C — frame cut** | Fixtures: steady NTSC and PAL, interlace on and off, V28/V30 switches, a fast clock mode entered mid-field, NTSC V30. Require: `aligned` on every steady frame; the same cut times however runs are split; a bounded return in the last fixture. A ROM that samples the pad in its vertical-interrupt handler must see a level submitted at the preceding cut. | Revisit the edge named in `crates/top-vdp/src/lib.rs`, or adopt the floor rule of §14. |
 | **V — field form and adapters** | Mixed H32/H40 lines, mid-line colour and priority changes, MD under 32X in both widths, interlace transitions. Compare spans, select track, aspect, parity and callback geometry. Padded pitch, declined formats, dupe and AV flags on ADR-0006's pinned hosts. Measure resolve cost, copies, bytes, p99 frame time on ARM64 and x86-64, and audio drift under interlace cadence. | Narrow the fine grid, or report the cadence, before enabling that geometry. |
 | **A — mix** | Impulses, saturation, channel isolation and long PAL and NTSC sample counts against independently generated references. Split runs at sample edges and restore between them: PCM, indices and state must equal an uninterrupted run on every architecture. | Revise the mixer before any board-fidelity claim. |
 | **L — tap** | Release assembly and allocations of `Play` against a hooks-removed build: no tap code. Canonical digests and state hash equal with the tap on and off. 1× recomposition equal to native on every fixture, including sprite overlap, mid-line pattern writes, masks and shadow/highlight. Cost of `Inspect` with only the tap on, per composition, against `Play`; bytes per field; arena overflows. | Disable packs on a composition that cannot hold 1×, or propose the third instantiation. |
@@ -1061,7 +1061,7 @@ decision:
 
 Other follow-ups, for the orchestrator:
 
-- `vdp.md`: name the field edge and `FIELD_MAX`, with confidence; state
+- `crates/top-vdp/src/lib.rs`: name the field edge and `FIELD_MAX`, with confidence; state
   the aperture.
 - The 32X system spec: the signals the output mux samples and the flags
   of `PixelCode` bits 19–23.

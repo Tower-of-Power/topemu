@@ -15,9 +15,9 @@ Blank lines reload register `$0A` into the horizontal-interrupt counter and do n
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, horizontal interrupt** — ares reloads when its vblank flag is set. BlastEm reloads whenever the line state is not ACTIVE. Exodus reloads when the hint-advance V counter is greater than `vblankSetPoint`, and otherwise decrements or, at 0, reloads and sets pending. Confidence: the effect (reload, no decrement, no pending, so the next frame's first active lines obey `$0A`) is `consensus`. The boundary is `unknown`.
+- **crates/top-vdp/src/lib.rs, horizontal interrupt** — ares reloads when its vblank flag is set. BlastEm reloads whenever the line state is not ACTIVE. Exodus reloads when the hint-advance V counter is greater than `vblankSetPoint`, and otherwise decrements or, at 0, reloads and sets pending. Confidence: the effect (reload, no decrement, no pending, so the next frame's first active lines obey `$0A`) is `consensus`. The boundary is `unknown`.
 - **docs/research/reviews/spec-vdp-review-muse.md, V-11** — An earlier draft tagged the reload as `single-source` (ares). BlastEm reloads whenever state is not ACTIVE, and Exodus's next-HINT prediction restarts from the frame start after blank. The spec promoted the effect to `consensus` and left the threshold open.
-- **docs/specs/md/vdp.md, claim 33** — Same split: `consensus` for the effect, `unknown` for the boundary.
+- **crates/top-vdp/src/lib.rs, claim 33** — Same split: `consensus` for the effect, `unknown` for the boundary.
 
 ## How it could be settled
 
@@ -27,4 +27,4 @@ A self-measuring ROM that sweeps `$0A` and records which lines actually fire, ag
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/vdp.md`, horizontal interrupt): reload on every line that is not an active picture line and is not the `0x1FF` prefetch line. That is a stated choice among the three predicates, not a measurement.
+Spec interim (`crates/top-vdp/src/lib.rs`, horizontal interrupt): reload on every line that is not an active picture line and is not the `0x1FF` prefetch line. That is a stated choice among the three predicates, not a measurement.

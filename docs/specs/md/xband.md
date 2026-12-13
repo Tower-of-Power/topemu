@@ -223,7 +223,7 @@ The program's own conditional write to $A14000 near $000242 can only run
 after control reaches it. The selected board exposes its ordinary ROM at
 reset and honors the console's firmware selection. No retail bus capture
 establishes who supplies the header during TMSS inspection or what should
-execute at $200100 on this unit. [TMSS boot sequence](tmss-boot-rom.md),
+execute at $200100 on this unit. TMSS boot sequence (`crates/top-core/src/md/board.rs`),
 [U-0600](../../unknowns/U-0600-md-xband-reset-tmss.md).
 
 The archived Genesis loader confirms the intended destination at $200100.

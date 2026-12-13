@@ -1,6 +1,6 @@
 # HACK-0007 — H32 sprite masking
 
-- Status: replaced-by-model. See [VDP specification](../specs/md/vdp.md#sprites).
+- Status: replaced-by-model. See VDP specification (`crates/top-vdp/src/ports/render.rs`).
 - Component: `top-vdp`, `HackId::H32SpriteMask`.
 - Affects: Mode 5 software that exercises this case, independent of title.
 - Former symptom with the switch disabled: rendering stops before the affected dot and reports the disabled hypothesis.

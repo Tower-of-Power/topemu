@@ -64,8 +64,8 @@ source or commercial ROM/firmware:
 | Menacer B/A/C/Start active high; TR/TL commands | [io.md, Light guns](../../docs/specs/md/io.md#light-guns), GUN pp. 3–5: `single-source`; PAT: `official` for the described design, retail behavior unresolved |
 | Justifier trigger/Start active low, blue/pink selection and TL high→low arming | [io.md, Light guns](../../docs/specs/md/io.md#light-guns), GUN pp. 8–10 and GG: `single-source` |
 | Falling-edge TH/HL and external IRQ | [io.md, VDP coordination](../../docs/specs/md/io.md#light-guns), MD p. 17: `official` |
-| M3, capture on enabling and recapture on HL | [vdp.md, register $00](../../docs/specs/md/vdp.md#00--mode-set-1): Exodus tests, `hw-measured` for the VDP rule |
-| H40, H/2 and image origin $1A | [vdp.md](../../docs/specs/md/vdp.md), Horizontal counter / Pixel coordinates: `hw-measured` in the documented model |
+| M3, capture on enabling and recapture on HL | crates/top-vdp/src/lib.rs, register $00 (`crates/top-vdp/src/lib.rs`): Exodus tests, `hw-measured` for the VDP rule |
+| H40, H/2 and image origin $1A | `crates/top-vdp/src/lib.rs`, Horizontal counter / Pixel coordinates: `hw-measured` in the documented model |
 | Optical timing, pulse width, tolerances and Menacer reset interpretation | [U-0014](../../docs/unknowns/U-0014-md-light-gun-latch-timing.md): `unknown` |
 
 Menacer receives a long command with TL high/TR low (32 NOPs), a button read

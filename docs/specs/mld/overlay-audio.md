@@ -113,7 +113,7 @@ for deterministic tests (plan D4). Float rounding in the pin can differ.
 | First active VDP sample | 105 | 120 |
 | Normal view start before empirical correction | 105 | 120 |
 | Correction to view start | 0 | −15 |
-| Normal LD interval, end exclusive | [105,1385) | [105,1385) |
+| Normal LD interval, end exclusive | 105,1385) | [105,1385) |
 
 The pin offsets the mixed row by 40 in both cases and then takes a
 viewport at 65, width 1,280 (nominal 320 at ¼ scale). H40 therefore
@@ -125,7 +125,7 @@ empirical (R:3173–3180,3311–3319), with no measured universal calibration.
 ### 4. Key and levels
 
 **Backdrop** (V `dac.cpp:1–55,68–109`, `main.cpp:305–337`, R:3274–3298).
-Resolve [MD layers and intensity](../md/vdp.md) first. Use the resulting
+Resolve [MD layers and intensity (`crates/top-vdp/src/lib.rs`) first. Use the resulting
 pixel's origin even if a solid tile has the same RGB or palette index
 as the backdrop. A sprite shadow/highlight operator that reveals the
 underlying pixel retains that pixel's origin. Apply intensity to the
@@ -135,7 +135,7 @@ positions with no VDP row or before its border origin the pin instead
 supplies zero, without that marker. Do not infer the marker from black.
 
 **Projection choice** ([ADR-0005 §3](../../adr/0005-presentation-enhancement-integrity.md),
-[MD DAC levels](../md/vdp.md#video-dac-output-levels)). Map each three-bit
+MD DAC levels (`crates/top-vdp/src/ports/render.rs`)). Map each three-bit
 component through the selected DAC profile's normal, shadow or highlight
 row (default `measured/1`). A blank with no signal contributes black.
 Keep the marker out of the colour lookup. For pin comparisons record

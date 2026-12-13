@@ -15,7 +15,7 @@ ares always ANDs VSRAM words 38 and 39 and cites Wing of Wor / Gynoug. That unco
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, column −1** — BlastEm splits by board. On MD2 VA4 and later (its VSRAM population larger than the minimum) the partial column uses VSRAM pair 0, the same value as column 0. On earlier boards the comment says the value varies by console: a stable AND of the two latched words, always zero, or an unstable AND, and the code implements the AND for now. ares always ANDs words 38 and 39. Confidence: late-board column 0 is the spec's adopted rule (`single-source`, BlastEm's board split). The early-board three-way split is `unknown` and per die. H32 is 0 in both ares and BlastEm, and BlastEm flags that as unconfirmed (`unknown`).
+- **crates/top-vdp/src/lib.rs, column −1** — BlastEm splits by board. On MD2 VA4 and later (its VSRAM population larger than the minimum) the partial column uses VSRAM pair 0, the same value as column 0. On earlier boards the comment says the value varies by console: a stable AND of the two latched words, always zero, or an unstable AND, and the code implements the AND for now. ares always ANDs words 38 and 39. Confidence: late-board column 0 is the spec's adopted rule (`single-source`, BlastEm's board split). The early-board three-way split is `unknown` and per die. H32 is 0 in both ares and BlastEm, and BlastEm flags that as unconfirmed (`unknown`).
 - **docs/research/reviews/spec-vdp-review-muse.md** — The review's disposition, as applied by the spec, did not adopt ares's unconditional AND. "ares's unconditional column-−1 AND (late boards use column 0)."
 
 ## How it could be settled
@@ -26,4 +26,4 @@ A self-measuring ROM, per board, H40 and H32: program two different VSRAM pairs,
 
 `top-vdp` (prior discussion): the late-board rule. In H40 the partial column uses column 0's pair; in H32 it uses 0. Pinned by `tests/render_spec.rs` (random per-column fields).
 
-Spec interim (`docs/specs/md/vdp.md`, column −1): late boards use column 0's VSRAM pair. Early-board AND / zero / unstable-AND is not chosen. H32 = 0 is unconfirmed and is not a pass condition.
+Spec interim (`crates/top-vdp/src/lib.rs`, column −1): late boards use column 0's VSRAM pair. Early-board AND / zero / unstable-AND is not chosen. H32 = 0 is unconfirmed and is not a pass condition.

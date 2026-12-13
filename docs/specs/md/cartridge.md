@@ -55,7 +55,7 @@ spaces. S1 documents the following layout.
 | Offsets | Field | Consumer |
 |---|---|---|
 | `$000–$0FF` | 68000 vector table. Initial SSP at `$000`, initial PC at `$004`, both longs. | CPU reset and exception cycles. This precedes the metadata header. |
-| `$100–$10F` | System name, e.g. `SEGA MEGA DRIVE` or `SEGA GENESIS` | TMSS boot software on equipped boards accepts either `"SEGA"` at `$100–$103` or `" SEGA"` (leading ASCII space `$20`) at `$100–$104`; see [tmss-boot-rom.md §2 Step 4](tmss-boot-rom.md#step-4-cartridge-sega-header-check-and-failure-path). Flash-cart firmware can use a longer mapper marker such as `SEGA SSF`. |
+| `$100–$10F` | System name, e.g. `SEGA MEGA DRIVE` or `SEGA GENESIS` | TMSS boot software on equipped boards accepts either `"SEGA"` at `$100–$103` or `" SEGA"` (leading ASCII space `$20`) at `$100–$104`; see crates/top-core/src/md/board.rs §2 Step 4 (`crates/top-core/src/md/board.rs`). Flash-cart firmware can use a longer mapper marker such as `SEGA SSF`. |
 | `$110–$11F` | Copyright/licensee and date | Tools and software. |
 | `$120–$14F`, `$150–$17F` | Domestic and export names | Tools and menus. |
 | `$180–$18D` | Type, product identifier and revision. Conventional layout has type at `$180–$181`, separator at `$182`, product at `$183–$18A`, separator at `$18B`, revision at `$18C–$18D`. | Tools, software and profile identification. |

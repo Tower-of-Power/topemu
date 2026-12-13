@@ -538,7 +538,7 @@ For external-source DMA, the VDP is main-bus master. Route each source
 word through the chosen cartridge responder. The VDP's grant, source
 register evolution, length and destination advancement, FIFO and VRAM
 slots follow [S28](bus.md#vdp-external-source-dma-and-the-68000)
-and [VDP DMA](vdp.md#dma). Put the SVP delay at the external source
+and VDP DMA (`crates/top-vdp/src/ports.rs`). Put the SVP delay at the external source
 response, one **DMA source beat**. This is the same class of effect as
 Mega CD Word RAM DMA. It is independent of VDP FIFO delay or a 68000 bus
 cycle. N §4 describes the game programming source `+2` bytes for both

@@ -3,7 +3,7 @@
 
 - System / chip: `md` / main 68000 bus, Z80 bridge, arbiter and board decode.
 - Status: draft, revised 2026-11-30 against `docs/research/reviews/spec-bus-review-grok.md`.
-- Tracking: S28 / #28. Mega Drive 16-bit mode only. Device internals belong to [68000](m68000.md), [Z80](z80.md), [VDP](vdp.md) and the add-on specs. Scheduling follows [ADR-0002](../../adr/0002-timebase-and-scheduling.md).
+- Tracking: S28 / #28. Mega Drive 16-bit mode only. Device internals belong to [68000](m68000.md), [Z80](z80.md), VDP (`crates/top-vdp/src/lib.rs`) and the add-on specs. Scheduling follows [ADR-0002](../../adr/0002-timebase-and-scheduling.md).
 
 ## Claims, citations and confidence
 
@@ -124,13 +124,13 @@ banks (`genesis.c:81-99`). Use low five address bits for the next table.
 | `$08–$0F` | HV counter, V on U and H on L. | Open wait per CM/B. |
 | `$10–$17` | Open wait on PSG reads per CM/B. | One PSG byte from L. Odd byte writes and word writes select it. Even byte writes leave PSG unchanged. |
 | `$18–$1B` | Float. | No ordinary device write effect. BlastEm has a debug select here (see divergences). |
-| `$1C–$1F` | Float. | VDP debug/test write; byte duplication is the G model (`mem68k.c:1492-1495`). See [VDP debug register](vdp.md#debug-register), [U-0003](../../unknowns/U-0003-md-vdp-debug-register-per-revision.md) for revision-dependent effects. |
+| `$1C–$1F` | Float. | VDP debug/test write; byte duplication is the G model (`mem68k.c:1492-1495`). See VDP debug register (`crates/top-vdp/src/ports.rs`), [U-0003](../../unknowns/U-0003-md-vdp-debug-register-per-revision.md) for revision-dependent effects. |
 
 Data/status/HV byte reads do one underlying read, then select U or L.
 Control and data byte replication follows the CPU's duplicate bus data
 and the VDP's word access, evidenced by B `genesis.c:1158-1161,1251-1258`
 and G `mem68k.c:1362–1536`. Waits are from the VDP's ready
-condition, not a fixed VDP surcharge. See [VDP address map, FIFO and DMA](vdp.md)
+condition, not a fixed VDP surcharge. See VDP address map, FIFO and DMA (`crates/top-vdp/src/lib.rs`)
 and K “The VDP ports” (`hw-measured` for the FIFO wait and open data
 observations, `consensus` for the byte replication and repeated read
 ports, CM/B for prohibited accesses).
@@ -267,7 +267,7 @@ readiness. The third consumes VDP memory slots. In the table below,
 |---|---|---|
 | External window periodic delay | K measured a periodic event every 128 C (896 MCLK, 2688 ADR ticks) in the ROM timing experiment, with affected Z80-to-ROM reads. E identifies the cartridge/expansion window as the eligible region. Apply to qualified bus beats in `$000000–$7FFFFF`, including instruction fetches and Z80 bank reads, with overlap decided in the external-window timing profile. | +2 C (14 MCLK, 42 ticks) on a hit. A VDP port write crossing that time did not pay it in K. CPU internal clocks never constitute an external memory access. Start phase, precise collision window, how missed refreshes are consumed, and write/expansion variations need pin traces. K “The bus system” and note 1, E, B Trac #24. |
 | 68000 work-RAM refresh | Separate refresh sequence, affecting addressed RAM throughout `$E00000–$FFFFFF`. E observed alignment-dependent waits. | 0–3 C (0–21 MCLK, 0–63 ticks), as observed by E. No verified period or pulse length across the target boards. The approximately 120 C suggestion in E is a reader's estimate, and the 128 C cart period cannot substitute for it. |
-| VDP VRAM refresh | [VDP slot schedule](vdp.md#slot-schedule) governs this independently of CPU RAM and cart signals. | No blanket 68000 penalty. During external-source DMA the VDP skips source opportunities at its own VRAM refresh and the following slot. K saw no separate periodic CPU-type penalty during DMA. Exact interaction with board refresh remains [U-0005](../../unknowns/U-0005-md-bus-arbiter-waits-refresh-dma.md); count of inactive refresh slots is [U-0114](../../unknowns/U-0114-md-vdp-inactive-line-sixth-refresh.md). K, [VDP DMA](vdp.md#dma). |
+| VDP VRAM refresh | VDP slot schedule (`crates/top-vdp/src/slots.rs`) governs this independently of CPU RAM and cart signals. | No blanket 68000 penalty. During external-source DMA the VDP skips source opportunities at its own VRAM refresh and the following slot. K saw no separate periodic CPU-type penalty during DMA. Exact interaction with board refresh remains [U-0005](../../unknowns/U-0005-md-bus-arbiter-waits-refresh-dma.md); count of inactive refresh slots is [U-0114](../../unknowns/U-0114-md-vdp-inactive-line-sixth-refresh.md). K, VDP DMA (`crates/top-vdp/src/ports.rs`). |
 
 The observed +2 is a CPU wait cost, not a measured refresh pin pulse width.
 Kabuto's measured sentence is that every 128 cycles the next bus access
@@ -319,9 +319,9 @@ wait. Expose it as a board latch where supported. [U-0005](../../unknowns/U-0005
    slot. Apply the source's decode and data policy, including add-on
    routing. It is a VDP-master transfer and does not inherit the four-clock
    68000 instruction bus cycle. Source increment, queue admission and
-   destination commits follow [VDP DMA](vdp.md#dma). Sega DMA section
+   destination commits follow VDP DMA (`crates/top-vdp/src/ports.rs`). Sega DMA section
    (`official` for takeover); K “The bus system” and “DMA speed”,
-   [VDP claim 6](vdp.md#claims-citations-and-confidence) (`hw-measured` for observed stall and release).
+   VDP claim 6 (`crates/top-vdp/src/lib.rs`) (`hw-measured` for observed stall and release).
 3. Release the reservation when the last source word is admitted to the
    FIFO and the length reaches zero, plus any measured release handoff.
    The CPU's next request can proceed after the bus release and its
@@ -345,7 +345,7 @@ open. See [U-0005](../../unknowns/U-0005-md-bus-arbiter-waits-refresh-dma.md),
 [U-0102](../../unknowns/U-0102-md-vdp-fifo-and-dma-startup-delay.md) and
 [U-0120](../../unknowns/U-0120-all-bus-effect-edge.md). For the baseline,
 post on command effect, grant at the first eligible cycle end and run
-the [VDP slot profile](vdp.md#dma) from its own startup trigger, once.
+the VDP slot profile (`crates/top-vdp/src/ports.rs`) from its own startup trigger, once.
 Use the first eligible CPU edge on release. K's fast-path extra CPU cost
 `2.4N + 5.6 C` and slow-path
 `max(2.4N + 5.6, 4.7N − 6) C` for `N` source words are empirical
@@ -738,10 +738,10 @@ use the general effect path.
 | External and RAM refresh | K measures +2 C per qualified 128 C event in the ROM experiment; E observes separate 0–3 C RAM waits. B `genesis.c:520-568,1147-1153` approximates many cycles globally and skips VDP accesses. G's current `core/m68k/m68kcpu.c:302-307,396-397` approximates at an instruction boundary, even though reference 407 originally describes it as absent. J `timing.rs:97-129` applies +2 C external/+3 C RAM from one approximate timer and PC region. | Qualify per bus beat and carry independent timers. Keep actual phase and RAM period open. |
 | Z80 bridge timing and arbitration | K's ROM case yields 2–5 T and about 11 C average. [Z80 §14.3](z80.md) describes fixed +3 T plus a 56–68 MCLK 68000 stall. B uses 56 MCLK as an estimated main-bus overlap and says a new capture is required. ares uses 68 (the Z80 spec's pinned reference). J uses seven 10-C and three 9-C costs per ten accesses. G models +3 T with no explicit reciprocal 68000 surcharge. B skips the normal +3 T on direct `$7Fxx` writes. | For ordinary bank bytes use the 2026-12-09 contract: +3 T includes normal arbitration and the 68000 loses exactly 8 C once, `single-source (BlastEm)`. Do not add a CPU-free-slot search before that cost. Preserve separate bus ends; direct `$7Fxx` target behavior remains under its existing rule. K's phase fit is follow-up confirmation, not an extra charge. |
 | Z80 RESET, BUSACK and denied accesses | Sega p. 76 says the 68000 has access to the Z80 bus at power-on. CM §2.2 observes RESET held and readback 1. G requires requested plus RESET released. B models RESET readback and release delay and charges +1 C to denied reads. [Z80 §§13,16,20](z80.md) describe these competing models. | Follow the Z80 spec's reset-released grant and delayed acknowledgment. Leave the in-reset edge and denied latency open. |
-| Reserve main bus versus holding /DTACK | [Z80 §14.4](z80.md) describes DMA as halting the 68000 by DTACK. The [68000 arbitration protocol](m68000.md) and [VDP DMA spec](vdp.md#dma) specify VDP ownership via /BR and /BGACK. DTACK applies to a separately granted port beat that is waiting for the VDP. | Model ownership and port readiness separately. Both make the 68000 pause, and both can delay a Z80 bridge request. |
-| DMA first and last edges | [VDP DMA](vdp.md#dma) records 3 startup slots in B (with a capture estimate of 4) and an ares preload of 7. K's slow fit and residue of final FIFO entries constrain effective ownership duration, but do not time each pin edge. K observed equal ROM/RAM transfer rates for the tested case. | Adopt the VDP spec's provisional 3-slot startup and source-slot selection. Finish CPU reservation at final input, subject to the unknown release offset. |
+| Reserve main bus versus holding /DTACK | [Z80 §14.4](z80.md) describes DMA as halting the 68000 by DTACK. The [68000 arbitration protocol](m68000.md) and VDP DMA spec (`crates/top-vdp/src/ports.rs`) specify VDP ownership via /BR and /BGACK. DTACK applies to a separately granted port beat that is waiting for the VDP. | Model ownership and port readiness separately. Both make the 68000 pause, and both can delay a Z80 bridge request. |
+| DMA first and last edges | VDP DMA (`crates/top-vdp/src/ports.rs`) records 3 startup slots in B (with a capture estimate of 4) and an ares preload of 7. K's slow fit and residue of final FIFO entries constrain effective ownership duration, but do not time each pin edge. K observed equal ROM/RAM transfer rates for the tested case. | Adopt the VDP spec's provisional 3-slot startup and source-slot selection. Finish CPU reservation at final input, subject to the unknown release offset. |
 | TMSS signature/selector | B accepts signature byte writes and reads signature words. G uses word signature writes, lock by signature comparison and boot-select readback. FC models both strobes for signature, independent ROM select, and region-qualified CPU reset output. VA5 shows version nibble 1 on a board with a hanging select register. B maps a broader overlay than G's initial 64 KiB mapped region (`genesis.c:428-443`). | Key by board, strobe and boot mode. FC overlay and reset gating are model evidence only. Do not infer byte-write acceptance, register readback, or automatic re-lock from the conventional unlock sequence. |
-| VDP special writes and read mask | CM §1.1 describes `$18/$1A` writes as inert and `$1C/$1E` as affecting internal state. B `genesis.c:1130-1145,1158-1161` treats the former as debug selection and feeds zero to PSG on an even byte write. [VDP address map](vdp.md#address-map) and CM say an even PSG byte write has no effect. | Preserve the VDP spec's PSG write rule and use CM's observed default for debug/unused access. Debug select/byte handling requires a board trace. |
+| VDP special writes and read mask | CM §1.1 describes `$18/$1A` writes as inert and `$1C/$1E` as affecting internal state. B `genesis.c:1130-1145,1158-1161` treats the former as debug selection and feeds zero to PSG on an even byte write. VDP address map (`crates/top-vdp/src/lib.rs`) and CM say an even PSG byte write has no effect. | Preserve the VDP spec's PSG write rule and use CM's observed default for debug/unused access. Debug select/byte handling requires a board trace. |
 
 ## Open questions
 

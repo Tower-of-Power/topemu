@@ -1,6 +1,6 @@
 # HACK-0008 — Fine-scroll window sliver
 
-- Status: replaced-by-model. See [VDP specification](../specs/md/vdp.md#planes-and-the-window).
+- Status: replaced-by-model. See VDP specification (`crates/top-vdp/src/ports/render.rs`).
 - Component: `top-vdp`, `HackId::WindowSliver`.
 - Affects: Mode 5 software that exercises this case, independent of title.
 - Former symptom with the switch disabled: rendering stops before the affected dot and reports the disabled hypothesis.

@@ -15,7 +15,7 @@ A one-slot error moves direct-colour dots and the first word of a DMA relative t
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, Divergences** — FIFO latency is 3 slots in BlastEm and 2 in ares. DMA startup is 3 slots in BlastEm, which that author's note says matches a FIFO wait-state test, versus a preload of 7 in ares, cited for direct-colour demos. Confidence: `single-source` on each number. Not adopted as `hw-measured`.
+- **crates/top-vdp/src/lib.rs, Divergences** — FIFO latency is 3 slots in BlastEm and 2 in ares. DMA startup is 3 slots in BlastEm, which that author's note says matches a FIFO wait-state test, versus a preload of 7 in ares, cited for direct-colour demos. Confidence: `single-source` on each number. Not adopted as `hw-measured`.
 - **Same spec, DMA source phase** — ares prefetches the source word on non-refresh slots and pops the FIFO on external slots. BlastEm's active line calls the source read with a sentinel that skips the post-refresh block; its inactive line does not. "The phase under the 2-versus-3 pop latency is what a direct-colour capture has to separate."
 - **docs/research/reviews/spec-vdp-review-muse.md** — Lists FIFO 2-versus-3 and DMA preload 3-versus-7 as true divergences. No test ROM was executed.
 
@@ -41,7 +41,7 @@ shows palette dots on active row 213 in both CD schedulers during a
 display-off palette reload. The row is below the playfield but precedes
 vertical blank. The corrected transfer rate changes the dot spacing.
 The expected positions on a console remain unverified. Keep the
-[ordinary blanking rules](../specs/md/vdp.md#blanking-the-left-column-and-cram-dots)
+ordinary blanking rules (`crates/top-vdp/src/ports/render.rs`)
 pending capture.
 
-Spec interim (`docs/specs/md/vdp.md`, test expectations): neither delay is the default fact. Do not tag a test that hard-codes 3 or 7 as `hw-measured`. The source-read phase stays on the non-refresh slots; the pop latency on top of that phase is the open number.
+Spec interim (`crates/top-vdp/src/lib.rs`, test expectations): neither delay is the default fact. Do not tag a test that hard-codes 3 or 7 as `hw-measured`. The source-read phase stays on the non-refresh slots; the pop latency on top of that phase is the open number.

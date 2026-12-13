@@ -15,8 +15,8 @@ A sprite list whose link chain runs past the walk limit, or left-over H40 cache 
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, sprite caps** — "Sprites with an index ≥ 80 have no cache row: phase 1 reuses the previous sprite's Y/size/link with bits falling to 0, and can enqueue an index ≥ 80. Kabuto could not make the resulting picture repeatable. `unknown` past 'indices ≥ 80 are not ordinary sprites'." Confidence: the reuse-with-bits-falling-to-0 behaviour is Kabuto's report (`hw-measured`, one author); the resulting picture is `unknown` because it was not repeatable in his tests.
-- **docs/specs/md/vdp.md, sprite phases** — Phase 3 fetching past slot 20 reads addresses that are not a real cache entry, and slots 32–39 alias onto slots 0–7 because the index is 5 bits (Kabuto). That alias is about pattern-fetch slots, not about a phase-1 index of 80 or more, and does not settle this question.
+- **crates/top-vdp/src/lib.rs, sprite caps** — "Sprites with an index ≥ 80 have no cache row: phase 1 reuses the previous sprite's Y/size/link with bits falling to 0, and can enqueue an index ≥ 80. Kabuto could not make the resulting picture repeatable. `unknown` past 'indices ≥ 80 are not ordinary sprites'." Confidence: the reuse-with-bits-falling-to-0 behaviour is Kabuto's report (`hw-measured`, one author); the resulting picture is `unknown` because it was not repeatable in his tests.
+- **crates/top-vdp/src/lib.rs, sprite phases** — Phase 3 fetching past slot 20 reads addresses that are not a real cache entry, and slots 32–39 alias onto slots 0–7 because the index is 5 bits (Kabuto). That alias is about pattern-fetch slots, not about a phase-1 index of 80 or more, and does not settle this question.
 
 ## How it could be settled
 
@@ -26,4 +26,4 @@ Self-measuring ROM: build a sprite list whose link chain enqueues an index of 80
 
 `top-vdp` (prior discussion): phase 1 stops at a link of 80 or more, so no index of 80 or more is enqueued. This is a stop, not a model of the undefined rows.
 
-Spec interim (`docs/specs/md/vdp.md`, sprite caps): indices ≥ 80 are not ordinary sprites; phase 1 reuses the previous sprite's Y/size/link with bits falling to 0. No picture is specified past that.
+Spec interim (`crates/top-vdp/src/lib.rs`, sprite caps): indices ≥ 80 are not ordinary sprites; phase 1 reuses the previous sprite's Y/size/link with bits falling to 0. No picture is specified past that.
