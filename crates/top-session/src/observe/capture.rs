@@ -45,8 +45,7 @@ impl<O: top_core::Observer> top_core::Observer for CaptureJournal<'_, O> {
     fn md_ram_write(&mut self, write: top_core::MdRamWrite) {
         self.1.md_ram_write(write);
     }
-    const BUS_PROBES: bool = O::BUS_PROBES;
-    const WRITES_ONLY: bool = O::WRITES_ONLY;
+    const BUS_PROBES: u8 = O::BUS_PROBES;
     const MD_EVENTS: bool = true;
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
     fn event(&mut self, _: u8, _: &top_core::Event) {}

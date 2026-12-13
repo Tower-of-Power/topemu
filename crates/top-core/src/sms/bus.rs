@@ -560,6 +560,7 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
             | ProbeEvent::InsnEnd { master, .. }
             | ProbeEvent::Before { master, .. }
             | ProbeEvent::After { master, .. }
+            | ProbeEvent::AfterWithStatus { master, .. }
             | ProbeEvent::Accept { master, .. } => *master = MASTER,
             ProbeEvent::AddressError { attempted, .. } => attempted.master = MASTER,
         }
@@ -891,7 +892,12 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
     }
 
     fn probe(&mut self, event: &ProbeEvent) {
-        if !self.exec.exec.stopping() || !matches!(event, ProbeEvent::After { .. }) {
+        if !self.exec.exec.stopping()
+            || !matches!(
+                event,
+                ProbeEvent::After { .. } | ProbeEvent::AfterWithStatus { .. }
+            )
+        {
             self.exec.probe(&Self::seat_probe(*event));
         }
     }

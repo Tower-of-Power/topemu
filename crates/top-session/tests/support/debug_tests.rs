@@ -1449,26 +1449,22 @@ fn write_marks_do_not_pause_and_invalid_replacements_preserve_the_rule() {
     let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
     let watch = ram_watch(M68K, 0xe0_0000..=0xe0_0000, Some(0x42), Mark);
     let id = debug.set_rule(watch.clone()).unwrap();
-    for (kind, phase) in [
-        (AccessKind::Read, AccessPhase::Post),
-        (AccessKind::Execute, AccessPhase::Post),
-        (AccessKind::Write, AccessPhase::Pre),
-    ] {
+    for kind in [AccessKind::Read, AccessKind::Write, AccessKind::Execute] {
         let mut bad = watch.clone();
         if let RuleSelector::Access {
             kind: k, phase: p, ..
         } = &mut bad.selector
         {
             *k = kind;
-            *p = phase;
+            *p = AccessPhase::Pre;
         }
         assert_eq!(debug.replace_rule(id, bad), Err(DebugError::Unsupported));
     }
     for (cpu, address) in [
-        (M68K, 0xc0_0000),
-        (M68K, 0xa1_0000),
-        (Z80, 0x4000),
-        (Z80, 0x7f11),
+        (M68K, 0x100),
+        (M68K, 0xc0_0024),
+        (Z80, 0x6100),
+        (Z80, 0x7f12),
     ] {
         assert_eq!(
             debug.set_rule(ram_watch(cpu, address..=address, None, Mark)),
@@ -1487,6 +1483,9 @@ fn write_marks_do_not_pause_and_invalid_replacements_preserve_the_rule() {
     assert!(!debug.armed());
     assert!(debug.rule_hits().is_empty());
 }
+
+#[path = "md_access_tests.rs"]
+mod access;
 
 mod navigation {
     use super::*;

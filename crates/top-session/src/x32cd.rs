@@ -133,7 +133,7 @@ struct DreqReads(u64);
 impl Observer for DreqReads {
     type Reason = Infallible;
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = false;
+    const BUS_PROBES: u8 = top_core::bus_probes::NONE;
 
     fn event(&mut self, master: u8, event: &Event) {
         if System::<S32xCd>::x32cd_is_sh_dma(master)

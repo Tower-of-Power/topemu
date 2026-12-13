@@ -999,7 +999,7 @@ impl M68000 {
 
     fn take_result<B: Bus>(&mut self, bus: &mut B, uop: Uop, req: CycleReq, cycle: top_bus::Cycle) {
         if B::ACCESS_PROBES {
-            bus.probe(&ProbeEvent::After {
+            let event = ProbeEvent::After {
                 master: self.cfg.master,
                 addr: req.addr,
                 size: req.size,
@@ -1011,7 +1011,12 @@ impl M68000 {
                 },
                 kind: req.kind,
                 at: cycle.effect,
-            });
+            };
+            if B::ACCESS_PROBE_STATUS {
+                bus.completed_probe(event, cycle.status);
+            } else {
+                bus.probe(&event);
+            }
         }
         let result = Completed {
             end: cycle.end,

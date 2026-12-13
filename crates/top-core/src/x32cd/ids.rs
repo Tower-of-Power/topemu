@@ -162,6 +162,25 @@ pub(crate) fn cd_probe(event: ProbeEvent, master: CombinedMaster) -> ProbeEvent 
             kind,
             at,
         },
+        ProbeEvent::AfterWithStatus {
+            addr,
+            data,
+            status,
+            size,
+            pc,
+            kind,
+            at,
+            ..
+        } => ProbeEvent::AfterWithStatus {
+            master,
+            size,
+            pc,
+            addr,
+            data,
+            status,
+            kind,
+            at,
+        },
         ProbeEvent::Accept { kind, at, .. } => ProbeEvent::Accept { master, kind, at },
         ProbeEvent::AddressError { attempted, clocks } => ProbeEvent::AddressError {
             attempted: CycleReq {

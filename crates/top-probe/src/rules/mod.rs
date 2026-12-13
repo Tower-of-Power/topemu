@@ -167,9 +167,9 @@ impl ConditionalRules {
             .reserve(LOG.saturating_sub(self.history.log.len()));
         true
     }
-    /// Write rules share the bounded hit journal and its reset epoch. Their
-    /// selectors live in the bus observer, outside the expression engine.
-    pub fn track_write(&mut self, id: RuleId) {
+    /// Access rules share the bounded hit journal and its reset epoch. Their
+    /// selectors live in the access observer, outside the expression engine.
+    pub fn track_access(&mut self, id: RuleId) {
         self.history.status.insert(id, RuleStatus::default());
     }
 
@@ -264,7 +264,7 @@ impl ConditionalRules {
     }
 
     /// Called only on ordered, retained hits after discovery and any replay.
-    pub fn apply_write(
+    pub fn apply_access(
         &mut self,
         id: RuleId,
         source: u16,
@@ -522,8 +522,7 @@ impl<O: Observer<Reason = Matches>> Observer for RuleObserver<'_, O> {
     fn md_ram_write(&mut self, write: top_core::MdRamWrite) {
         self.base.md_ram_write(write);
     }
-    const BUS_PROBES: bool = O::BUS_PROBES;
-    const WRITES_ONLY: bool = O::WRITES_ONLY;
+    const BUS_PROBES: u8 = O::BUS_PROBES;
     const MD_EVENTS: bool = true;
     const MD_BYTES: bool = O::MD_BYTES;
     const RULE_EVENTS: bool = true;
