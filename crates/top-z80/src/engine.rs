@@ -731,7 +731,7 @@ impl Z80 {
             bus.instruction_bytes(self.st.req.addr, &[res.data]);
         }
         if B::ACCESS_PROBES {
-            bus.probe(&ProbeEvent::After {
+            let event = ProbeEvent::After {
                 master: self.cfg.master,
                 addr: self.st.req.addr,
                 size: self.st.req.size,
@@ -748,7 +748,12 @@ impl Z80 {
                 },
                 kind: self.st.req.kind,
                 at: res.effect,
-            });
+            };
+            if B::ACCESS_PROBE_STATUS {
+                bus.completed_probe(event, res.status);
+            } else {
+                bus.probe(&event);
+            }
         }
         self.st.grant_at = cycle.grant;
         self.st.effect_at = Some(cycle.effect);

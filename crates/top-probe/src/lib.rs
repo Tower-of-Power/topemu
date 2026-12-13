@@ -4,6 +4,7 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+pub mod access;
 pub mod expression;
 pub mod listing;
 pub mod rules;
@@ -21,6 +22,7 @@ pub enum MdDebugReason {
     ConditionalPc(Option<expression::Diagnostic<expression::Unavailable>>),
     Event(&'static str),
     KDebugHalt,
+    Access { lanes: u8 },
     InstructionStep,
 }
 
@@ -105,7 +107,7 @@ impl Observer for Mux {
     fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
         self.observe_stack(master, event, bank);
     }
-    const BUS_PROBES: bool = false;
+    const BUS_PROBES: u8 = top_core::bus_probes::NONE;
 
     fn event(&mut self, _: u8, _: &Event) {}
     fn apply(&mut self, _: u16, _: &Apply) {}

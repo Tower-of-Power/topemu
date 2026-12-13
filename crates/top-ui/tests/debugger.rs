@@ -563,7 +563,7 @@ fn native_script() {
         native(),
         native(),
         "main",
-        "89d5ab8ba620f9288f1c612a1ce5c569fd5a40fe526780f33515022a462da6f6",
+        "3ee20a0e281d3babbe9454d94b50b7395c6da0803aa25bd92fb96c6bb0a1f1db",
     );
 }
 
@@ -635,7 +635,7 @@ fn changes_since_the_last_stop_are_marked() {
     }
     golden(
         &state,
-        "71db35e9b04164fdb318d38c7d44e6a1e10b1d6a72d7f266b163d05c821e6285",
+        "98f310a5ae51875e5881fe088efbc4325e44591a75f7d919dec55dfe3ec4d130",
     );
     // A row of the listing is a breakpoint toggle. After the BRA.S the
     // listing starts at main again, and its second row is the ADDQ.
@@ -712,7 +712,7 @@ fn a_cpu_that_did_not_stop_shows_the_instruction_its_next_step_retires() {
     check_panels(&state, &oracle, &sound, &Registers::new());
     golden(
         &state,
-        "b6f23ff9b5ca0a7e206e10a79b811ca24de012a6423348ac92986f19d840dbb0",
+        "0d8b1776029520d789205e3cf5c7c3a5aa0eb3521398036b872732acc90fdb7e",
     );
     // One Z80 step from the keyboard, on the CPU the stop selected. What
     // the 68000 held when the machine left that stop is what its panel
@@ -1295,6 +1295,75 @@ fn md_watchpoint_from_the_keyboard_reports_writer_and_effect() {
                 && s.contains("$FF0000 = $02")
                 && s.contains("PC $104")))
     );
+}
+
+#[test]
+fn md_watchpoint_controls_expose_port_reads_and_instruction_starts() {
+    use top_host_api::{AccessKind, AccessPhase, RuleAction};
+
+    let mut rom = fixture::header();
+    // MOVE.B $A10001,D0 / NOP / BRA.S $
+    fixture::emit(&mut rom, &[0x1039, 0x00a1, 0x0001, 0x4e71, 0x60fe]);
+    let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    let mut script = UiScript::default();
+
+    let mut state = script.frame(&mut session, []);
+    for control in ["Read", "Write", "Execute", "RAM", "Port"] {
+        state.node(Role::Button, control);
+    }
+    for control in ["Read", "Port"] {
+        let click = state.action(Role::Button, control, Action::Click);
+        state = script.frame(&mut session, [click]);
+    }
+    assert!(state.texts().iter().any(|(_, _, value)| {
+        value.is_some_and(|text| text.ends_with("Add one rule per mirror."))
+    }));
+    let focus = state.action(Role::TextInput, "Address", Action::Focus);
+    script.frame(&mut session, [focus]);
+    script.frame(&mut session, [UiEvent::Text("A10001".into())]);
+    script.key(&mut session, Key::Enter);
+    assert!(matches!(
+        session.rules()[0].1.selector,
+        RuleSelector::Access {
+            kind: AccessKind::Read, phase: AccessPhase::Post, ref addresses, ..
+        } if addresses == &(0xa1_0001..=0xa1_0001)
+    ));
+
+    let state = script.frame(&mut session, []);
+    let click = state.action(Role::Button, "Execute", Action::Click);
+    script.frame(&mut session, [click]);
+    let state = script.frame(&mut session, []);
+    assert!(state.find(Role::TextInput, "Value").is_none());
+    assert!(state.contains("Match the PC at instruction start."));
+    let click = state.action(Role::Button, "Mark", Action::Click);
+    let state = script.frame(&mut session, [click]);
+    let focus = state.action(Role::TextInput, "Address", Action::Focus);
+    script.frame(&mut session, [focus]);
+    script.frame(&mut session, [UiEvent::Text("106".into())]);
+    script.key(&mut session, Key::Enter);
+    assert!(matches!(
+        session.rules()[1].1.selector,
+        RuleSelector::Access {
+            kind: AccessKind::Execute,
+            value: None,
+            lanes: 0,
+            action: RuleAction::Mark,
+            ..
+        }
+    ));
+    let stop = until_stop(&mut session);
+    script
+        .workspace
+        .observe(&session, &RunOutcome::Stopped(stop));
+    let state = script.frame(&mut session, []);
+    for expected in ["$A10001 = $A0 · After read", "$106 · Instruction start"] {
+        assert!(
+            state
+                .texts()
+                .iter()
+                .any(|(_, _, value)| { value.is_some_and(|text| text.contains(expected)) })
+        );
+    }
 }
 
 #[test]

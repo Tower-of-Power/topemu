@@ -961,6 +961,7 @@ fn debugger_retains_av_prefix_and_replays_earliest_post_probe() {
     assert_eq!(hash(&mut sys), hash(&mut oracle));
     assert!(exec.obs.seen.iter().all(|p| match *p {
         ProbeEvent::After { at, .. }
+        | ProbeEvent::AfterWithStatus { at, .. }
         | ProbeEvent::Before { at, .. }
         | ProbeEvent::Insn { at, .. } => at < cut.edge,
         _ => true,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MD logical CPU writes. Only this observer subscribes to bus probes.
+//! The write-only observer for MD logical CPU RAM writes.
 //! The CPU supplies the original payload and PC even across an intervening cut.
 
 use crate::{MdDebugReason, Mux};
@@ -29,8 +29,7 @@ impl Observer for WriteObserver<'_> {
     fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
         self.base.md_stack(master, event, bank);
     }
-    const BUS_PROBES: bool = true;
-    const WRITES_ONLY: bool = true;
+    const BUS_PROBES: u8 = top_core::bus_probes::WRITE;
 
     fn event(&mut self, _: u8, _: &Event) {}
     fn apply(&mut self, _: u16, _: &Apply) {}

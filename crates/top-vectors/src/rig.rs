@@ -559,6 +559,7 @@ fn compare_split(expected: &EndState, actual: &EndState) -> Result<(), Differenc
             | ProbeEvent::HandlerEntry { at, .. }
             | ProbeEvent::Before { at, .. }
             | ProbeEvent::After { at, .. }
+            | ProbeEvent::AfterWithStatus { at, .. }
             | ProbeEvent::Accept { at, .. } => at,
             ProbeEvent::AddressError { attempted, .. } => attempted.request.edge,
         },
@@ -1647,7 +1648,7 @@ mod tests {
                     assert_eq!(machine.sys.bus.log.effects[0].end, end);
                     assert!(matches!(
                         machine.sys.bus.log.probes.last(),
-                        Some(ProbeEvent::After { at, .. }) if *at == effect
+                        Some(ProbeEvent::After { at, .. } | ProbeEvent::AfterWithStatus { at, .. }) if *at == effect
                     ));
                     restore_cut(&case, plan, ratio, &mut machine, &mut scratch, sample);
                     run_fetch_to(&mut machine.sys, sample + 1, steps);

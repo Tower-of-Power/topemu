@@ -63,7 +63,7 @@ impl Rewind for MenuReads {
 impl Observer for MenuReads {
     type Reason = ();
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = false;
+    const BUS_PROBES: u8 = top_core::bus_probes::NONE;
 
     fn event(&mut self, master: u8, event: &Event) {
         if master != 0 {

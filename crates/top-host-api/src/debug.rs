@@ -33,6 +33,16 @@ pub enum RuleSelector {
         line: u32,
         bound_line: Option<u32>,
     },
+    /// On stand-alone MD, use the CPU's logical address space for RAM and
+    /// memory-mapped ports. Port rules match the exact issued address. Install
+    /// a rule at each mirror you want to observe. Read and write rules use
+    /// `Post` and report the sampled value or write payload with the bus status.
+    /// Port rules may filter by the numeric [`top_bus::CycleStatus`].
+    ///
+    /// An MD Execute rule also uses `Post`, but observes the instruction
+    /// start at its PC. It uses no bus lanes, value or status; the snapshot's
+    /// `pending` flag describes whether the start is still due at the stop cut.
+    /// MD rejects `Pre` rules as unsupported.
     Access {
         space: AccessSpace,
         addresses: RangeInclusive<u64>,
@@ -476,7 +486,8 @@ pub trait Probe {
         None
     }
 
-    /// Logical RAM range and lane mask accepting post-write Stop and Mark rules.
+    /// MD watchpoint editor support: the logical RAM range and lane mask.
+    /// The same logical CPU space accepts memory-mapped port and Execute rules.
     fn ram_write_watch(&self, _master: SourceId) -> Option<(RangeInclusive<u64>, u8)> {
         None
     }

@@ -529,7 +529,7 @@ mod tests {
     impl Observer for Cdda {
         type Reason = Infallible;
         const ENABLED: bool = true;
-        const BUS_PROBES: bool = false;
+        const BUS_PROBES: u8 = top_bus::bus_probes::NONE;
         fn event(&mut self, _: u8, _: &Event) {}
         fn apply(&mut self, _: u16, _: &Apply) {}
         fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Infallible> {
