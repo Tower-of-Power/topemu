@@ -42,7 +42,7 @@
 //! References
 //!
 //! 1. `crates/top-vdp/src/ports.rs` (§DMA), bus DMA source and CRAM behavior.
-//! 2. `docs/specs/md/bus.md:356–375`, `docs/specs/md/z80.md:1359–1382`.
+//! 2. `crates/top-core/src/md/board.rs:356–375`, `crates/top-z80/src/lib.rs:1359–1382`.
 //! 3. `docs/specs/md/bus.md:182–196`, `crates/top-core/src/md/board.rs` (§§1, 4).
 //! 4. `crates/top-vdp/src/ports.rs` (§Copy), Sega Technical Overview 1.00 p. 45
 //!    and the copy-command measurements.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! R3f coverage audit: io.md rows the PR's protocol tests did not pin.
+//! R3f coverage audit: crates/top-io/src/lib.rs rows the PR's protocol tests did not pin.
 //!
-//! Every expectation below is read from `docs/specs/md/io.md` (section named
+//! Every expectation below is read from `crates/top-io/src/lib.rs` (section named
 //! in each test) or, where the spec leaves a choice open, from the unknown
 //! that records the crate's interim choice. Tests whose only evidence is a
 //! single reference or a recorded choice say so in their name.
@@ -160,7 +160,7 @@ fn single(kind: Accessory, held: u16) -> Attachment {
 
 // ---------------------------------------------------------------- bus / pins
 
-/// io.md "Power-on observations": Data `$7F`, all lines inputs, and the
+/// crates/top-io/src/lib.rs "Power-on observations": Data `$7F`, all lines inputs, and the
 /// low-bit latch is only visible after switching direction. The matrix
 /// baseline (U-0170) is the `MacDonald` dump, so the latch is `$7F`.
 #[test]
@@ -179,7 +179,7 @@ fn power_on_data_latch_appears_on_direction_switch_without_a_write() {
     assert_eq!(r.r(DATA[1], 4), 0x7f, "outputs present the power-on latch");
 }
 
-/// io.md "Bus and pin model": `$A10020–$A100FF` is neither read nor
+/// crates/top-io/src/lib.rs "Bus and pin model": `$A10020–$A100FF` is neither read nor
 /// written. A write there must not reach any register.
 #[test]
 fn alias_space_writes_reach_no_register() {
@@ -196,7 +196,7 @@ fn alias_space_writes_reach_no_register() {
     }
 }
 
-/// io.md "Version and machine identity": bit 4 is reserved and reads 0,
+/// crates/top-io/src/lib.rs "Version and machine identity": bit 4 is reserved and reads 0,
 /// VER is a nibble.
 #[test]
 fn version_reserved_bit_is_zero_for_any_revision_strap() {
@@ -208,7 +208,7 @@ fn version_reserved_bit_is_zero_for_any_revision_strap() {
     }
 }
 
-/// io.md "Scheduling and /HL": the enabled TH contribution of every port
+/// crates/top-io/src/lib.rs "Scheduling and /HL": the enabled TH contribution of every port
 /// and RRDY join one active-low line, high only when all are inactive, with
 /// no new falling edge while another source holds it low.
 #[test]
@@ -240,7 +240,7 @@ fn hl_wired_or_over_all_three_ports_and_rrdy() {
     assert_eq!(r.hl(), [(10, 0), (70, 1), (80, 0), (90, 1)]);
 }
 
-/// io.md "Light guns" and "Scheduling and /HL": the TH pulse is visible on
+/// crates/top-io/src/lib.rs "Light guns" and "Scheduling and /HL": the TH pulse is visible on
 /// the Data register whatever Control bit 7 says, /HL only when it is set,
 /// and setting bit 7 while TH is already low asserts the line at once.
 #[test]
@@ -273,7 +273,7 @@ fn gun_pulse_reaches_hl_only_through_control_bit_7() {
 
 // ---------------------------------------------------------------- UART
 
-/// io.md "Built-in UART": an enabled TX idles high, and SOUT forces TL to
+/// crates/top-io/src/lib.rs "Built-in UART": an enabled TX idles high, and SOUT forces TL to
 /// the UART whatever Control says.
 #[test]
 fn uart_enabled_tx_idles_high_over_an_external_low() {
@@ -362,7 +362,7 @@ fn pad6(r: &mut Rig, held: u16) {
     r.w(DATA[0], 0x40, 1);
 }
 
-/// io.md "3-button and 6-button pads": a repeated level does not advance
+/// crates/top-io/src/lib.rs "3-button and 6-button pads": a repeated level does not advance
 /// the count, nor does a Data write that leaves TH unchanged, nor a read.
 #[test]
 fn six_button_count_ignores_repeated_levels_other_bits_and_reads() {
@@ -386,7 +386,7 @@ fn six_button_count_ignores_repeated_levels_other_bits_and_reads() {
     assert_eq!(r.r(DATA[0], at + 40) & 0x0f, 0);
 }
 
-/// io.md "Mode": Mode held at power-on selects three-button behaviour, kept
+/// crates/top-io/src/lib.rs "Mode": Mode held at power-on selects three-button behaviour, kept
 /// across ordinary reads and timeout resets.
 #[test]
 fn six_button_mode_at_power_stays_three_button_across_timeouts() {
@@ -405,7 +405,7 @@ fn six_button_mode_at_power_stays_three_button_across_timeouts() {
     }
 }
 
-/// io.md "Scheduling and /HL": host button events change inputs at their
+/// crates/top-io/src/lib.rs "Scheduling and /HL": host button events change inputs at their
 /// recorded time, and a sample sees the value strictly before its edge.
 #[test]
 fn pad_event_visible_after_its_edge_only() {
@@ -441,7 +441,7 @@ fn mouse_packet(r: &mut Rig, start: u64) -> [u8; 9] {
     out
 }
 
-/// io.md "Interpretation and delivery" and the Divergences row: overflow is
+/// crates/top-io/src/lib.rs "Interpretation and delivery" and the Divergences row: overflow is
 /// "exceeding the nominal magnitude 255"; the payload is `delta mod 256`
 /// with sign 1 for negative. A sweep over ±255/±256 separates the cases.
 #[test]
@@ -470,7 +470,7 @@ fn mouse_magnitude_sweep_255_and_256_single_source() {
     }
 }
 
-/// io.md "Interpretation and delivery": the `BlastEm` model samples position
+/// crates/top-io/src/lib.rs "Interpretation and delivery": the `BlastEm` model samples position
 /// at the flags acknowledgment and updates the baseline on end. A
 /// transaction aborted before the flags step leaves the motion pending.
 #[test]
@@ -498,7 +498,7 @@ fn mouse_abort_before_flags_keeps_motion_single_source() {
     assert_eq!([p[3], p[5], p[6], p[7], p[8]], [0, 0, 0, 0, 0], "consumed");
 }
 
-/// io.md "Timing comparator": acknowledgment delays are a provenance-tagged
+/// crates/top-io/src/lib.rs "Timing comparator": acknowledgment delays are a provenance-tagged
 /// profile; hardware shows a much slower first acknowledgment. A profile
 /// with a slow first step must be expressible and honoured.
 #[test]
@@ -533,7 +533,7 @@ fn tap_packet(r: &mut Rig, start: u64, count: usize) -> Vec<u8> {
     out
 }
 
-/// io.md "Mode" with "Sega Team Player": a six-button pad held in Mode at
+/// crates/top-io/src/lib.rs "Mode" with "Sega Team Player": a six-button pad held in Mode at
 /// power-on behaves as a three-button pad, so its socket reports type 0
 /// and a two-nibble payload.
 #[test]
@@ -553,7 +553,7 @@ fn team_player_mode_held_six_button_socket_reports_three_button() {
     assert_eq!(p, [0, 0, 0, 1, 15, 15, 15, 15, 15, 15, 15]);
 }
 
-/// io.md "Sega Team Player" mouse payload "as in the standalone mouse": the
+/// crates/top-io/src/lib.rs "Sega Team Player" mouse payload "as in the standalone mouse": the
 /// motion reported in one packet is consumed at its end.
 #[test]
 fn team_player_mouse_motion_consumed_per_packet_single_source() {
@@ -595,7 +595,7 @@ fn team_player_mouse_motion_consumed_per_packet_single_source() {
 
 // ---------------------------------------------------------------- keyboards
 
-/// io.md "Homebrew PS/2": an ordinary device frame on the clock/data pair
+/// crates/top-io/src/lib.rs "Homebrew PS/2": an ordinary device frame on the clock/data pair
 /// with a positive half period. A zero half period is a configuration the
 /// composition can pass; it must not stall `advance`.
 #[test]
@@ -614,7 +614,7 @@ fn ps2_zero_half_period_still_delivers_a_frame() {
     assert_eq!(r.io.next_output_change(), Time::md(u64::MAX));
 }
 
-/// io.md "Homebrew PS/2" with [PS2]: data is sampled on clock falling
+/// crates/top-io/src/lib.rs "Homebrew PS/2" with [PS2]: data is sampled on clock falling
 /// edges; while the host holds the clock low the device produces no clock.
 /// After release the whole frame arrives: start 0, LSB first, odd parity,
 /// stop 1.
@@ -661,7 +661,7 @@ fn keyboard_nibbles(r: &mut Rig, start: u64, count: u64) -> Vec<u8> {
     out
 }
 
-/// io.md "Saturn keyboard" and U-0172 interim: one key event per packet,
+/// crates/top-io/src/lib.rs "Saturn keyboard" and U-0172 interim: one key event per packet,
 /// retained on a partial read that stops before the key code, consumed once
 /// both code nibbles were read even if the trailer is skipped.
 #[test]
@@ -692,7 +692,7 @@ fn saturn_keyboard_event_consumed_once_code_nibbles_read_u0172() {
 
 // ---------------------------------------------------------------- guns
 
-/// io.md "Light guns", Justifier row: TL 1 resets/disables acquisition, TL
+/// crates/top-io/src/lib.rs "Light guns", Justifier row: TL 1 resets/disables acquisition, TL
 /// 0 enables it, and a change of TR selection keeps it armed. Releasing the
 /// command lines to inputs is not a valid arm.
 #[test]
@@ -731,7 +731,7 @@ fn justifier_acquisition_needs_driven_arm_on_the_selected_gun_single_source() {
     assert_eq!(r.hl(), [(15, 0), (55, 1), (215, 0), (255, 1)]);
 }
 
-/// io.md "Pointer and beam contract": an offscreen pointer has no target
+/// crates/top-io/src/lib.rs "Pointer and beam contract": an offscreen pointer has no target
 /// raster event, and a queued pulse survives a scheduler cut and a restore.
 #[test]
 fn menacer_offscreen_has_no_event_and_queued_pulse_survives_restore() {
@@ -782,7 +782,7 @@ fn menacer_offscreen_has_no_event_and_queued_pulse_survives_restore() {
     assert_eq!(r.hl(), [(1_022, 0), (1_062, 1)]);
 }
 
-/// io.md Menacer row: TR low asserts the reset command, and a long command
+/// crates/top-io/src/lib.rs Menacer row: TR low asserts the reset command, and a long command
 /// selects button sensing. Neither state offers a raster target, so the
 /// composition schedules no detection for it (reference 160 F4).
 #[test]
@@ -853,7 +853,7 @@ fn validate_refuses_scalars_from_another_identity() {
     assert!(Io::validate(&r.io.snapshot(), r.io.config()).is_ok());
 }
 
-/// io.md V11/V12: a first TL-low command arms, including a direction-only
+/// crates/top-io/src/lib.rs V11/V12: a first TL-low command arms, including a direction-only
 /// write that drives an existing Data latch. TH and /HL routing do not gate it.
 #[test]
 fn justifier_level_gate_data_control_and_individual_releases_single_source() {

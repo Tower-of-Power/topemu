@@ -33,7 +33,7 @@ gate. Passing that contract still does not prove the Konami PCB.
 - **docs/research/test-rom-census.md, §2.4 and §6 gap 4** — dedicated Menacer/Justifier test ROM: not found; emulator gun support is exercised only through commercial gun games (`unknown`).
 - **docs/research/docs-census.md, §6.12** — Eke-Eke light-gun protocol document (2008), HV-counter latch via TH/INT2, citing the Menacer patent (`single-source` / `consensus` with Genesis Plus GX).
 - **docs/research/docs-census.md, §12** — peripheral timing tolerances `unknown` (shared with the pad/multitap unknown).
-- **Genesis Technical Overview 1.00 p. 17, via docs/specs/md/io.md R43 revision** — the external-interrupt timing diagram places the interrupt and the counter latch at the HL input's falling edge (`official`). The p. 35 "HL goes high" sentence contradicts it. The edge polarity is therefore settled; latch timing, pulse widths, position semantics and acquisition control remain the subjects of this unknown. Whether an edge with IE2 clear stays pending is [U-0173](U-0173-md-vdp-ext-pending-without-ie2.md).
+- **Genesis Technical Overview 1.00 p. 17, via ../../crates/top-io/src/lib.rs R43 revision** — the external-interrupt timing diagram places the interrupt and the counter latch at the HL input's falling edge (`official`). The p. 35 "HL goes high" sentence contradicts it. The edge polarity is therefore settled; latch timing, pulse widths, position semantics and acquisition control remain the subjects of this unknown. Whether an edge with IE2 clear stays pending is [U-0173](U-0173-md-vdp-ext-pending-without-ie2.md).
 - **Eke-Eke, Sega Genesis Lightguns, pp. 8–10, and the introduction** — TL is a level switch (0 enable, 1 disable/reset) and TR is a level select (0 blue, 1 pink). The published traces are Lethal Enforcers' two-write pairs. He states that the notes were not tested on hardware and that he has no information on the gun's internal circuit (`single-source`).
 - **Ben Ryves, 18 and 29 April 2020** — a Light Phaser adaptor implements that level gate with multiplexers and plays both Lethal Enforcers titles on a stock Mega Drive. He credits Eke's notes. This is adaptor evidence, not a Konami PCB trace (`single-source`).
 - **Konami, Lethal Enforcers II Sega CD manual, pp. 3–9** — pad in jack 1, blue gun in jack 2, pink gun chained from the blue gun; trigger, Start, and aim adjust. No TL/TR encoding (`official` for that booklet).
@@ -135,7 +135,7 @@ changing the accurate model.
 
 ## Justifier level gate (2026-12-07)
 
-[docs/specs/md/io.md](../specs/md/io.md#justifier-select-and-acquisition) is the
+[light guns](../../crates/top-io/src/gun.rs) is the
 implementation contract: TL and TR are levels, so Lethal Enforcers II blue
 (`$10 → $30 → $00`) ends armed. That contract does not close this unknown.
 Still unmeasured on a Konami gun: vectors V7 and V11, button readback while

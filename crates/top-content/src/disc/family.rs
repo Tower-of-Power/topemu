@@ -1,5 +1,69 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Family evidence from track one of an admitted disc (ADR-0016).
+//! Neo Geo CD disc-family identification — the one post-import resolver shared by library scan, desktop launch, headless and libretro paths.
+//!
+//! # Used in
+//!
+//! Host disc import for Neo Geo CD and Sega CD family selection. The drive-side
+//! media contract is in `crates/top-core/src/ngcd/drive.rs`.
+//!
+//! # Overview
+//!
+//! A valid ISO 9660 volume and root `IPL.TXT` are the Neo Geo CD signal;
+//! `SEGADISCSYSTEM` marks a Sega CD disc. The resolver classifies media and
+//! does not execute either BIOS.
+//!
+//! # Behaviour and quirks
+//!
+//! ## 6. Disc family identification
+//!
+//! **Project policy.** Run one resolver after opening a normalized disc in the
+//! library, desktop launch, headless and libretro paths. Read logical data
+//! payloads relative to track 1 INDEX 01. A valid ISO 9660 volume and root
+//! `IPL.TXT` are the Neo Geo CD signal. Check directory extents and volume
+//! bounds, strip ISO file-version suffixes for lookup, and recognize the IPL
+//! record shape (8.3 file, bank and hex offset, CR/LF and terminating `$1A`).
+//! Check `ABS.TXT`, `BIB.TXT` and `CPY.TXT` and PVD file references as boot
+//! diagnostics. Their contents or spelling alone cannot identify the platform
+//! or prove protection. The desk's otherwise identical Hong Kong 97 boot fell
+//! through to CD-player mode in MAME 0.285 without the three ancillary entries.
+//! Both owner projects package those files with IPL. This supports a
+//! high-confidence family probe plus a separate loader diagnostic, with
+//! board-specific minimum boot requirements still [U-0716]. \[1], \[2]
+//! (**single-source (NeoGeoDev)**), Desk `neo-geo-cd.md:26-43` and Hong Kong 97
+//! `docs/verification.md:26-29` (**single-source (owner, emulator-measured)**),
+//! FMV player `Makefile:55-70` and Hong Kong 97 `tools/mkipl.py:31-44`,
+//! `tools/mkdisc.py:57-76`.
+//!
+//! Read `SEGADISCSYSTEM` from the Mega CD boot sector payload (at byte 0,
+//! equivalent to raw Mode 1 offset 16). Keep 32X CD composition checks in the
+//! Sega resolver. A generic `.iso`, CUE, CHD, Mode 1 sync and the `CD001`
+//! volume marker establish a container/format only. For a two-signature
+//! conflict, propose a typed ambiguity requiring explicit family selection. For
+//! valid unidentified data, offer explicit launch and let the BIOS decide. An
+//! audio-only disc is neutral and can be presented to the selected CD player
+//! without a game IPL. Booting with an empty drive uses explicit board
+//! selection. The resolver classifies media and does not execute either BIOS.
+//! Current code `crates/top-content/src/classify.rs:26-52,83-93` at `c08cb917`
+//! is a prefix probe, not a substitute for this resolver. Mega CD boot contract
+//! — the Mega CD boot spec (`docs/specs/mcd/cd-boot.md`), \[3] §§8–9, M-NGCD
+//! plan (ADR-0016 scope).
+//!
+//! # Known unknowns
+//!
+//! - [U-0716] — mechanism states and boot
+//!
+//! # References
+//!
+//! 1. IPL file, [IPL
+//!    file](https://wiki.neogeodev.org/index.php?title=IPL_file&oldid=5748)
+//!
+//! 2. Game CD structure, [Game CD
+//!    structure](https://wiki.neogeodev.org/index.php?title=Game_CD_structure&oldid=9271)
+//!
+//! 3. ECMA-119,
+//!    [ECMA-119](https://ecma-international.org/publications-and-standards/standards/ecma-119/)
+//!
+//! [U-0716]: archived source
 use super::{DiscError, ErrorKind, ResidentDisc};
 use top_core::{
     Frame, SectorKind,

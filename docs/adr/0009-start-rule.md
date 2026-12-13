@@ -32,13 +32,13 @@
   and §5; ADR-0008 r3.3, accepted; the scheduler on main at `a504b3b`,
   whose crates are those of `b68dcb8` (`crates/top-core/src/md/`
   `scheduler.rs`, `effects.rs`, `decode.rs`, `mod.rs`, `board.rs`,
-  `chips.rs`; the two engines); `docs/specs/md/bus.md` ("Z80 arbitration
+  `chips.rs`; the two engines); `../../crates/top-core/src/md/board.rs` ("Z80 arbitration
   in both directions", "Scheduler-facing rules"); U-0005, U-0059,
   U-0120.
 
 **Evidence tags.** As in ADR-0002 and ADR-0008. This ADR makes no
 hardware claim. Every timing it uses is the `placeholder` of ADR-0002
-§4.1, U-0120 and `bus.md` as main implements it: a 68000 cycle of four
+§4.1, U-0120 and `../../crates/top-core/src/md/board.rs` as main implements it: a 68000 cycle of four
 clocks with its effect at `end`; a Z80 fetch of four clocks with its
 effect two clocks before its `end`; a Z80 read or write with its effect
 at its `end`; every Z80 cycle with its bus-request sample one clock
@@ -121,7 +121,7 @@ was checked against main at `a504b3b`.
     bound alone (J2) removes 21% to 34% of scheduler entries on the
     four workloads of the model. The whole rule (J3) removes 48% to
     69%. On the two workloads with device traffic, which are the ones
-    that resemble a game: 21% to 26%, and 48% to 51%. If `bus.md`
+    that resemble a game: 21% to 26%, and 48% to 51%. If `../../crates/top-core/src/md/board.rs`
     gives the bridge a handover, J3 falls to 37% to 41% there. In host
     time on `full`, from 1.12 seconds per emulated second on the
     loaded host of R-K12: about 0.05 to 0.08 for J2 and 0.10 to 0.15
@@ -317,7 +317,7 @@ and no lock, so it needs no request to probe with.
 It is valid only on an arbiter that declares that **waiters do not
 inhibit**: a request that has not reached an edge at which it could
 itself be granted changes nothing in the answer to another master's
-request. Main's `placeholder` arbiter has the property (`bus.md`: "A
+request. Main's `placeholder` arbiter has the property (`../../crates/top-core/src/md/board.rs`: "A
 blocked request occupies neither main-bus grant position nor target
 state"; `earliest` in `scheduler.rs` reads reservations and no Posted
 record). On an arbiter that does not declare it, γ(Y, b) = ρ(Y, b): a
@@ -361,7 +361,7 @@ grant on b, at an edge before γ(Y, b).
 release r, γ(Y, b) is at or after r on Y's clock. If X's next start is
 at r, back to back, and r is not an edge at which Y could be granted,
 then that start is before γ(Y, b) wherever Y stands. This rests on the
-one declared property. K's measurement in `bus.md` says the real
+one declared property. K's measurement in `../../crates/top-core/src/md/board.rs` says the real
 bridge waits for one 68000 cycle and then takes the bus. If the spec
 adopts a handover in which a waiting request stops the holder's next
 cycle, main's arbiter stops declaring the property, γ(Y, b) is ρ(Y, b),
@@ -814,7 +814,7 @@ its effect applied (T4).
 - **On the Mega Drive, the Z80.** Its reach of the sound bus is
   `Always`. The 68000's is `Gated` by BUSACK: the map bit that routes
   an aperture address to the sound bus is true only while BUSACK is
-  asserted (`BoardState` in `board.rs`; `bus.md`: "The usable access
+  asserted (`BoardState` in `board.rs`; `../../crates/top-core/src/md/board.rs`: "The usable access
   window is grant plus RESET released"), and BUSACK is a pin the Z80
   drives from its own sample. The DMA claim reads the sound bus only
   while the 68000 owns it (§2.4), so it does not read a Z80 start
@@ -1375,7 +1375,7 @@ watcher, and the starts it follows are not early.
   its predicate reads (§2.4, §7 D5): the main bus, and the sound bus
   while a 68000 aperture cycle owns it. It does not wait for a
   bridged Z80 cycle's tail on the sound bus.
-- **While the hold stands** the 68000 starts nothing (`bus.md`
+- **While the hold stands** the 68000 starts nothing (`../../crates/top-core/src/md/board.rs`
   rule 2), and a beat is never early (T8).
 - **A bridged Z80 cycle** is not closed (T2). It is granted by
   arbitration at an edge at or after γ(Z80, main bus), which is what
@@ -1501,7 +1501,7 @@ its response is not closed.
 
 (o) *A response that reads state another master moves* (T2, §2.5).
 Suppose a later refresh profile kept a counter that a DMA hold
-resets, and a 68000 ROM cycle's wait depended on it (`bus.md` lists
+resets, and a 68000 ROM cycle's wait depended on it (`../../crates/top-core/src/md/board.rs` lists
 refresh state as a resource and leaves this open under U-0005). The
 counter is then an object in the response's footprint. If only cycles
 and holds of the main bus write it, it is witnessed by that bus and
@@ -1918,7 +1918,7 @@ here.
 | `top-core` | `src/md/scheduler.rs`, `src/exec.rs` | in `cycle`: the closed start (T1 to T8), γ by §2.3, the spent test, the `Before` probe emitted for an early grant, and the early refusal that touches nothing. `MasterCounters::early_starts` and the early refusals by cause. `AuditError` gains the floor variants and the promises for ρ, γ and K | J3b |
 | `top-vectors` | `src/test_bus.rs`, `src/rig.rs`, `src/toy.rs`, `examples/m68000/bench.rs` | J2: none, by the default `sample_until`. J3b: §13.2 | J3b |
 | `tools/md-bench` | `src/main.rs` | print the samples taken at or after the shared bound (J2) and `early_starts` (J3b) with the others | J2, J3b |
-| `docs/specs/md/bus.md` | the scheduler-facing rules | J1: the leads and the inputs. J3a: the reach of each master on each bus, δ per address class, the DMA claim with its read set, and a note at the Z80 bridge that the grant floor rests on "waiters do not inhibit" and is the start frontier if the handover says otherwise | J1, J3a |
+| `../../crates/top-core/src/md/board.rs` | the scheduler-facing rules | J1: the leads and the inputs. J3a: the reach of each master on each bus, δ per address class, the DMA claim with its read set, and a note at the Z80 bridge that the grant floor rests on "waiters do not inhibit" and is the start frontier if the handover says otherwise | J1, J3a |
 | `top-time`, `top-state` | | none | |
 
 ### 13.2 Landing order
@@ -2212,7 +2212,7 @@ ADR does not touch.
   new. A test that pinned `posts` as a correctness check has to pin
   `PostedBusy`.
 - **The saving rests on two `placeholder`s.** The grant floor needs an
-  arbiter whose waiters do not inhibit, and K's measurement in `bus.md`
+  arbiter whose waiters do not inhibit, and K's measurement in `../../crates/top-core/src/md/board.rs`
   says the real bridge takes the bus after one 68000 cycle (U-0005).
   The private bound is as long as the lead of a 68000 write, 84 ticks
   with the effect at `end` (U-0120). §14 prices both. Neither can make
@@ -2345,7 +2345,7 @@ ADR does not touch.
   lands.
 - **Assume no request is granted inside a reservation** and derive
   the chain in this ADR. Rejected: it is true of main's arbiter and
-  not of the contract's `Arbiter::wins`, and `bus.md` marks the
+  not of the contract's `Arbiter::wins`, and `../../crates/top-core/src/md/board.rs` marks the
   handover open. γ is asked of the arbiter. Scenario (z).
 - **Keep occupancy in the view and refuse a start near a hook.**
   ADR-0008 §15 rejected the same remedy for the same reason: a hook
@@ -2426,7 +2426,7 @@ at the least a lead can be.
      §14.6. If they are not, the model is wrong again and J3's
      numbers mean nothing yet.
    - *The unknowns.* J3 without the grant floor, the γ = ρ column, is
-     what a handover in `bus.md` would leave (U-0005). If that column
+     what a handover in `../../crates/top-core/src/md/board.rs` would leave (U-0005). If that column
      alone would justify the work, go. If only the grant floor does,
      wait for U-0005.
    - *What an entry costs by then.* R-K12's items 3 and 5 make an

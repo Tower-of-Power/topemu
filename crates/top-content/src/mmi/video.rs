@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! QON admission and indexed picture access per media-mmi.md §2.
+//! QON admission and indexed picture access per crates/top-content/src/mmi/mod.rs notes 5-8.
 
 use std::io::{BufReader, Read};
 use std::ops::Range;

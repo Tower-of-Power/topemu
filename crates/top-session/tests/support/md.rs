@@ -981,7 +981,7 @@ fn tmss_settings_select_the_overlay_at_reset() {
 }
 
 /// Synthetic program only: read the Menacer button nibble and HV latch into
-/// RAM. The eighth receptive line is the requested Y, per io.md (single-source
+/// RAM. The eighth receptive line is the requested Y, per crates/top-io/src/lib.rs (single-source
 /// optical model); no game image is involved.
 #[test]
 fn menacer_host_sample_reaches_beam_and_trigger_and_survives_restore() {

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Single-source F, 32xcd/ram-carts.md §§4–5.
+ * Single-source F, crates/top-core/src/x32/pro.rs and pro/music.rs.
  * PASS at $ff0100 after a bank switch and the MD+ play/stop protocol.
  */
         .text

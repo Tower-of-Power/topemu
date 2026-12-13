@@ -411,7 +411,12 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn probe(&mut self, event: &ProbeEvent) {
-        if !self.exec.stopping() || !matches!(event, ProbeEvent::After { .. }) {
+        if !self.exec.stopping()
+            || !matches!(
+                event,
+                ProbeEvent::After { .. } | ProbeEvent::AfterWithStatus { .. }
+            )
+        {
             self.exec.probe(event);
         }
     }

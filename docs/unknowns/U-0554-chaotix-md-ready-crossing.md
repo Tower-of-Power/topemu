@@ -39,7 +39,7 @@ had reached TE with count zero. Master DMA1 and both slave channels
 were disabled. No guest polling loop could run while the MD scheduler
 retried that grant. These are Tower observations, not hardware timings.
 
-The [bank handoff rule](../specs/md/bus.md#32x-palette-waits-and-bank-handoff)
+The [bank handoff rule](../../crates/top-core/src/md/board.rs)
 keeps the existing timing checks. A [synthetic cartridge](../../testroms/x32/palette_bank.rs)
 puts the Z80 request inside a blocked palette write in both profiles.
 The test checks the first eligible grant, returned byte, six-clock cycle

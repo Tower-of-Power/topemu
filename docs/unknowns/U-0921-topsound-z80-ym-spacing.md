@@ -19,7 +19,7 @@ driver schedule that the editor and ROM can both reproduce.
 ## What the references say
 
 [U-0009](U-0009-md-fm-psg-register-timing-truth.md) tracks wider
-FM/PSG register timing. The [YM2612 spec](../specs/md/ym2612.md)
+FM/PSG register timing. The [YM2612 header in crates/top-opn2/src/lib.rs](../../crates/top-opn2/src/lib.rs)
 documents the address and data latches, rotating register writes and
 BUSY with claim-specific confidence. A Z80 driver spacing envelope is
 still unknown.

@@ -15,10 +15,10 @@ On Mega Drive Model 1 discrete boards (VA0–VA6), which chips does the main 680
 
 ## What the references say
 
-- **docs/specs/md/m68000.md §7.2 and §9 item 8** — On FC1004 / Model 2, Nuked-MD (`Nuked-MD@594ca2a:md.c:104-108`, `fc1004.c:87-89`) shows `o_reset` does not reset internal VDP, PSG, YM3438, I/O, arbiter, or TMSS; those follow `i_sres`. So `RESET` on that ASIC is a 132-clock delay. Confidence: `single-source` (gate-derived model of that ASIC).
+- **crates/top-m68000/src/engine.rs §7.2 and §9 item 8** — On FC1004 / Model 2, Nuked-MD (`Nuked-MD@594ca2a:md.c:104-108`, `fc1004.c:87-89`) shows `o_reset` does not reset internal VDP, PSG, YM3438, I/O, arbiter, or TMSS; those follow `i_sres`. So `RESET` on that ASIC is a 132-clock delay. Confidence: `single-source` (gate-derived model of that ASIC).
 - **Same sections** — On Model 1 discrete boards, `/VRES` goes to the cartridge slot (B27) and the expansion port, and `/MRES` resets VDP/YM2612/I/O/Z80. Whether the `RESET` instruction drives those nets on each VA is "unverified across all board revisions". Neither BlastEm (`genesis.c` passes `reset_handler = NULL`) nor ares (`ares/md/cpu/cpu.cpp`) resets MD peripherals. Confidence: `unknown`.
 - **docs/research/reviews/spec-m68000-review-sol.md, errata item 8** — Moira confirms the 132-clock CPU instruction and one prefetch. "No board reset measurement was made." The 124-clock pin pulse is `official` (MC68000UM §5.5).
-- **docs/specs/md/m68000.md §7.2** — Mega CD sub-CPU `RESET` is described as resetting CDD/CDC/PCM through the gate array (`single-source` / `consensus` of BlastEm `segacd.c` and the Sega CD hardware manual). That sub-CPU path is not the MD1 question.
+- **crates/top-m68000/src/engine.rs §7.2** — Mega CD sub-CPU `RESET` is described as resetting CDD/CDC/PCM through the gate array (`single-source` / `consensus` of BlastEm `segacd.c` and the Sega CD hardware manual). That sub-CPU path is not the MD1 question.
 
 ## How it could be settled
 
@@ -28,4 +28,4 @@ Self-measuring ROM on real MD1 VA0, VA3, and VA6, plus one MD2: write a recognis
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/m68000.md` §7.2): do not reset Mega Drive peripherals on `RESET`. FC1004 is a delay only. The MD1 discrete case is the open half and must not be filled in by copying the ASIC result.
+Spec interim (`crates/top-m68000/src/lib.rs` §7.2): do not reset Mega Drive peripherals on `RESET`. FC1004 is a delay only. The MD1 discrete case is the open half and must not be filled in by copying the ASIC result.

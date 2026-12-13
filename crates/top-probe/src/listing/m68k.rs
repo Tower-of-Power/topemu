@@ -24,7 +24,7 @@ fn immediate(cursor: &mut Cursor<'_>, size: &str) -> Option<String> {
     })
 }
 
-// Addressing modes and brief extensions: m68000.md §§4.1–4.2.
+// Addressing modes and brief extensions: crates/top-m68000/src/lib.rs §§4.1–4.2.
 fn ea(cursor: &mut Cursor<'_>, mode: &str, r: u16, size: &str) -> Option<String> {
     Some(match mode {
         "Dn" => format!("D{r}"),
@@ -67,7 +67,7 @@ const CONDITIONS: [&str; 16] = [
     "T", "F", "HI", "LS", "CC", "CS", "NE", "EQ", "VC", "VS", "PL", "MI", "GE", "LT", "GT", "LE",
 ];
 
-// The `-(An)` mask is reversed (m68000.md §5.3.8). Consecutive registers of one
+// The `-(An)` mask is reversed (crates/top-m68000/src/execute/control.rs §5.3.8). Consecutive registers of one
 // bank print as a range, `D0-D7/A0-A6`, as in the MC68000PRM register lists.
 fn registers(mask: u16, pre: bool) -> String {
     let mask = if pre { mask.reverse_bits() } else { mask };
@@ -155,7 +155,7 @@ pub(super) fn instruction(pc: u32, cursor: &mut Cursor<'_>) -> Option<(&'static 
     let word = cursor.word()?;
     let form = opcode_form(word);
     let text = match form.family {
-        // Only $4AFC is the ILLEGAL instruction (m68000.md §5.2). Other unassigned
+        // Only $4AFC is the ILLEGAL instruction (crates/top-m68000/src/execute/mod.rs §5.2). Other unassigned
         // words and line-A/F words print as data, which reassembles to the same bytes.
         "ILLEGAL" if word == 0x4afc => "ILLEGAL".into(),
         "ILLEGAL" | "lineA" | "lineF" => format!("DC.W ${word:04X}"),

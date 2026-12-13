@@ -1,6 +1,303 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PD6103A transport per ld-drive.md (single-source, ares, with Tower's
-//! separate CDC delivery grid). All times are Drive edges.
+//! Mega LD LaserDisc transport and stops (PD6103A drive model).
+//!
+//! # Used in
+//!
+//! Mega LD (LaserActive with the Sega PAC). Register names and hex values
+//! follow [`super::bridge`]; picture/VBI inputs come from the MMI reader
+//! (`top-content` `mmi` module); field acceptance and the mix are in
+//! [`super::video`] and [`super::audio`]. Inclusive ranges assign
+//! single-source (ares) \[1] unless marked otherwise.
+//!
+//! # Overview
+//!
+//! One cursor serves both the digital CD stream and the analog LaserDisc
+//! picture: a signed sector (LBA) plus a stereo-pair offset 0–587. Playing
+//! consumes one 44,100 Hz pair period per tick, including data tracks; only
+//! an audio track supplies a digital pair. At 588 periods one movement
+//! resolves, the pair offset resets on an in-track landing, and track,
+//! picture and stops are re-evaluated. A repeated sector still consumes 588
+//! periods. Paused and seeking states do not consume them. Muting or
+//! dropping host sound or pictures cannot gate these events \[1]\[2]\[3]
+//! (`cdd.cpp:59–190`, `mcd.cpp:161–182,194–195`). All times below are Drive
+//! edges unless stated.
+//!
+//! ```text
+//! Quantity                    Value
+//! Pairs per sector period     588 (225,792 Drive edges; 384 per pair)
+//! Reference CDD service       every 434 groups of 384 clocks at 12.5 MHz
+//!                             = 166,656 clocks, about 75.0048 Hz
+//! Field rate (official)       60,000/1001 fields/s; 30,000/1001 pictures/s
+//! Sectors per second at 1x    75 (588 pairs per sector)
+//! ```
+//!
+//! # Register / port map
+//!
+//! ```text
+//! ABA/LBA     ABA = LBA + 150. Zero-based CAV picture index for
+//!             nonnegative ABA: round(ABA x 400/1001); reported CAV picture
+//!             is that index + 1. CLV O16-19 decompose the one-based number
+//!             in nominal 30ths. No VBI renumbering.
+//!             ABA:      0  1  2  4  6  7  150 151 152
+//!             CAV pic:  1  1  2  3  3  4  61  61  62
+//! I03 high    0 play (+1/sector) | 1 skip forward (+1, display divisor)
+//!             2 step (periods per +-1) | 3 scan (signed stride magnitude)
+//! I03 low     skip divisor / step periods / scan stride; .3 reverse
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Reference service.** The pin services CDD every 434 groups of 384
+//!    clocks at 12.5 MHz (166,656 clocks, about 75.0048 Hz). The divider
+//!    rolls over even with host clock disabled, but service then does
+//!    nothing. When enabled, deliver a pending CDD reply interrupt first.
+//!    If playing, sample the **current** sector for subcode and its
+//!    interrupt. On data only, present that sector to CDC, subject to
+//!    decoder enable; the pin synthesizes a Mode 1 BCD header, raises
+//!    decoder pending and buffers data if write request is set. Service
+//!    never increments the PAC cursor. A coincident service observes
+//!    position before the pair tick in the pin \[1][2][3]
+//!    (`mcd.cpp:119–147,161–182,194–195`, `cdd.cpp:12–55,302–327`,
+//!    `cdc.cpp:1–44`).
+//! 2. **Tower delivery contract** (project choice, ADR-0017 \[8]). Keep the
+//!    pin's service count for seek dwell. For stream delivery use the exact
+//!    drive grid: 384 edges per pair, 225,792 per sector period. At the
+//!    start of a playing sector period latch the side and ABA for subcode
+//!    and, on data tracks, the whole CDC delivery. Byte `i` of 2,352 arrives
+//!    at offset `96i` edges, starting at zero; byte 2351 is at 225,696. The
+//!    last byte cannot move the head. Finish the pair periods before
+//!    choosing the next sector. A repeated sector creates a fresh delivery.
+//!    A seek or eject invalidates unfinished old delivery. Do not also
+//!    inject the pin's instantaneous block on a CDD service. Use the Mega CD
+//!    drive and gate array (`docs/specs/mcd/cd-drive.md`,
+//!    `docs/specs/mcd/gate-array.md`) for CDC registers, transfer, DMA and
+//!    interrupt masking (CDD level 4, CDC 5, subcode 6); the LD contract
+//!    supplies the sector and schedule. Do not run an additional ordinary
+//!    data-track advance or CD-DA cursor. The pin's approximate service
+//!    period can sample the same sector twice even at 1x; count service
+//!    edges separately from changes of LBA in reference comparisons.
+//! 3. **PAC interrupt timing** (same project contract). At each playing
+//!    sector start on the drive grid, publish the latched subcode and
+//!    request IRQ6 once, on audio and data alike. Request IRQ4 for a pending
+//!    CDD reply on the next enabled service tick, even without a playing
+//!    sector. The pin places both on service ticks \[1][2]
+//!    (`cdd.cpp:12–55,302–327`). If the two schedules coincide, process the
+//!    pending reply first, then the sector publication. These are source
+//!    requests before gate masking. Test: offset the CDD service tick from
+//!    sector start with a reply pending; IRQ4 only at service, IRQ6 only at
+//!    the playing sector start; coincident deadlines give one request per
+//!    source.
+//! 4. **Player model.** One sector per 588 pairs gives 75 sectors/s at 1x.
+//!    The pin derives pictures from whole sectors, presents them at VDP
+//!    raster boundaries and can repeat or select fields \[1][3]
+//!    (`megald.cpp:2494–2523,3121–3151`, `cdd.cpp:176–190`,
+//!    `mcd.hpp:469–478`). Neither a field nor the physical control exchange
+//!    (Pioneer ARP2757 p. 99, official \[4]) advances ABA. Field cadence is
+//!    official: 60,000/1001 fields/s, two fields per picture, hence
+//!    30,000/1001 pictures/s \[5][6]. See field selection in
+//!    [`super::video`].
+//! 5. **Address conversion** \[1][2][7] (`session.hpp:12–78`,
+//!    `megald.cpp:947–1046,2445–2523,2574–2604,2801–2813`,
+//!    `cdd.cpp:649–689`). ABA = LBA + 150. Use nearest integer, ties away
+//!    from zero, for the pin's rounding convention. For nonnegative ABA the
+//!    zero-based picture index is `round(ABA × 400/1001)`. Add one for the
+//!    reported CAV picture, or decompose that **one-based** number in
+//!    nominal 30ths for CLV O16–19. A seek to a picture selects a
+//!    representative sector, so the inverse need not return the original
+//!    ABA. For negative ABA, readback uses index zero; the lead-in lookup
+//!    uses `−round(ABA × 400/1001) − 1`, capped at its last index (this can
+//!    give −1 at ABA −1). At or beyond the active count subtract that count
+//!    and cap at the last lead-out picture. Profile safeguard (plan C2b,
+//!    U-0865) treats negative indices and absent regions as no picture,
+//!    never an out-of-range fetch; the mapping alone does not force the
+//!    mechanism to traverse these regions.
+//! 6. **QON order.** For B lead-in and A active pictures, region-local index
+//!    `k` maps to zero-based QON index `k` in lead-in, `B + k` in active and
+//!    `B + A + k` in lead-out. Lead-in index zero selects the **first**
+//!    stored lead-in picture; the pin does not reverse the index a second
+//!    time when looking up the record \[1]
+//!    (`megald.cpp:95–117,2584–2596,2801–2813`).
+//! 7. **Seek target decode** \[1][2]
+//!    (`megald.cpp:1822–1952,2321–2487`, `cdd.cpp:599–631`). For an LD with a
+//!    digital stream read BCD bytes, most significant first. Trigger,
+//!    staging and failure flags are in [`super::bridge`] §§2–3.
+//!
+//!    ```text
+//!    I06 low 3 bits   Destination
+//!    00, 04           reuse saved destination
+//!    01               I07 digital track index 1 LBA plus I09-0B in M:S:F
+//!                     (4,500M + 75S + F sectors)
+//!    05               same track start without offset
+//!    02               absolute digital M:S:F in I09-0B gives ABA;
+//!                     subtract 150 once for LBA
+//!    06 CAV           I08-0A form picture p;
+//!                     ABA = round((max(1,p) - 1) x 1001/400)
+//!    06 CLV           I08 low nibble then I09-0B give H:M:S:F; count nominal
+//!                     30-frame seconds, multiply by 1001/400, round to ABA
+//!                     (no subtraction of one)
+//!    03, 07           program or cancel a stop, keeping the previous seek
+//!                     destination (note 11)
+//!    ```
+//!
+//!    Track 00 passes LD range validation as first track but the retained
+//!    number remains zero; the later relative seek rejects it when the first
+//!    track is 1 \[1][2] (`megald.cpp:2387–2404,2459–2463`,
+//!    `cdd.cpp:604–614`). Use explicit 01 for normal tests. CLV 00:00:01:00
+//!    targets ABA 75 and reads back 00:00:01:01. CAV 61 targets ABA 150.
+//!    Chapter precedence is unknown (U-0865).
+//! 8. **Seek latency (approximation only)** \[1][2][3][7]
+//!    (`cdd.cpp:12–55,292–300,583–631`, `session.hpp:371–398`,
+//!    `mcd.hpp:364–370`). Let `L` be the signed lead-in LBA decoded from the
+//!    session; for LBA `x` the dimensionless CD radial position is
+//!    `r(x) = sqrt(24² + (58² − 24²) × (x + L) / 344250) / 34` — the sign is
+//!    intentional. In the pin a first valid lead-in Q at record zero gives
+//!    `L = −7350`. Use `floor(20 + 10 × |r(old) − r(target)|)` enabled
+//!    service ticks. Restart the 434-group count, install target sector and
+//!    pair zero immediately, and update track if in range. Seeking ends on
+//!    the last tick, entering the requested play/pause state. Play/pause
+//!    during a seek changes that destination state. No data service on the
+//!    transition tick. Even zero distance costs 20 ticks (about 267 ms). A
+//!    seek request resets the picture-skip base. The first subsequent
+//!    in-track movement clears the extra seek indication even when it
+//!    repeats the picture \[1] (`megald.cpp:610–619,2445–2452,2574–2611`).
+//! 9. **Movement (I03).** Bit 3 selects reverse for step and scan. Each
+//!    column below is the effect of bits 2–0 at a 588-pair boundary. A skip
+//!    divisor counts **picture changes**, a slow-step divisor counts
+//!    **sector periods**, scan entries are **sectors per period** \[1][2]
+//!    (`megald.cpp:1599–1658,2574–2678`, `cdd.cpp:59–174`).
+//!
+//!    ```text
+//!    High nibble/rate   0     1       2   3   4   5   6   7
+//!    0 play, forward    +1    +1      +1  +1  +1  +1  +1  +1
+//!    1 skip, forward +1 1     special 2   4   8   16  30  90 (display divisor)
+//!    2 step, per +-1    still single  2   4   8   16  30  90 (periods)
+//!    3 scan, stride mag 1     2       3   8   14  20  1*  1*  (sectors/period)
+//!    ```
+//!
+//!    - Play reports speed zero. Skip starts forward, admits the first
+//!      post-seek picture and uses a new base when its divisor changes or
+//!      the base index is zero; otherwise admit differences divisible by
+//!      that divisor. Rate 1 toggles the direction indication on new
+//!      candidates but the pin's divisor −1 discards none. A trigger resets
+//!      its base.
+//!    - Still cycles the same sector. Single step advances until the
+//!      candidate differs from the stored picture/region, then returns to
+//!      still (O07=20) before stop tests; I00.0 can retrigger it. Slow step
+//!      counts from zero after movement, with no stride until the threshold.
+//!      Mode 2 silences disc sound \[2] (`cdd.cpp:275–279`).
+//!    - *Search* (6/7) reports 6; the pin leaves a unit stride signed by
+//!      direction. Its notes suggest a burst and jump instead (note 14).
+//!    - Only an in-track landing updates track, sector, picture and
+//!      comparator. A miss enters lead-in for negative proposed LBA,
+//!      lead-out otherwise, without installing that LBA. Do not index the
+//!      TOC by a lead marker. The pin writes A0/AA into a seven-bit track
+//!      field \[1][2]\[3] (`cdd.cpp:167–173`, `mcd.hpp:371`). Physical
+//!      boundary reports remain U-0865.
+//! 10. **Stop programming** \[1][2]
+//!     (`megald.cpp:1837–1848,1942–1951,2257–2319,2508–2523`,
+//!     `cdd.cpp:682–689`). Enter 03/07 or change a parameter there,
+//!     regardless of seek enable. The pin uses **disc format** for either
+//!     selector. Mask I08 to its low nibble for LD stops. I07 is reported
+//!     but does not override the time. CAV picture `p` gives
+//!     `ABA = round((p − 1) × 1001/400)` with no seek clamp, so `p = 0`
+//!     gives ABA −3. CLV uses the video-time conversion of note 7. CD uses
+//!     absolute M:S:F directly as `ABA = 4,500M + 75S + F` without
+//!     subtracting 150 (e.g. 00:02:00 stops at ABA 150). I07=FF disables the
+//!     comparator. Changing repeat alone does not program a fresh address.
+//!     Reprogramming a stop while already stopped can call the stop action
+//!     immediately. See O1A–1F readback in [`super::bridge`].
+//! 11. **Landing order** \[1][2] (`cdd.cpp:152–164`,
+//!     `megald.cpp:2525–2572,2574–2800`). These events are guest-visible
+//!     even with host video off: (1) qualify the picture — unchanged
+//!     candidates (except still), skipped pictures, an already latched hold
+//!     or LD blank can return before VBI; current step speed is resolved
+//!     before testing stops. (2) On a newly accepted CAV picture with
+//!     I0C.7 clear, check both fields in the VBI table (see `super::video`
+//!     and the MMI reader header), regardless of displayed field: either
+//!     `$82CFFF` pauses CDD, marks stopped, sets O07=20 and O09=01 and
+//!     disables the programmed comparator without rewriting O1A–1F; a
+//!     subsequent cancel bit alone does not resume. (3) If still armed, test
+//!     **equality** with the landed ABA even when no picture was accepted —
+//!     a scan can jump over it. I06.7 **at the hit** requests a seek to the
+//!     retained start, leaving the comparator armed; otherwise pause, mark
+//!     stopped, set O07=20 and O09=03, disarm and consume the stop display.
+//!     Thus a coincident eligible VBI hit wins. Neither stop acts in still
+//!     or single step; slow step is eligible. Stopped is distinct from I02
+//!     pause: an effective I00.0 edge can clear the indication and resume
+//!     unless pause is requested, and can seek again if armed; a changed
+//!     valid I03 can also release stop \[1]
+//!     (`megald.cpp:1184–1244,1455–1509,1599–1657`). Do not synthesize
+//!     another hit just from a redraw.
+//! 12. **Tray and side.** Guest open and host removal are distinct \[1][2][3]
+//!     (`megald.cpp:5–55,149–183,1405–1472`, `cdd.cpp:538–581`,
+//!     `mcd.cpp:78–111`, `mega-ld.cpp:12–121`): guest open reports 1 and
+//!     ejects the session, while a host disconnect also drops the medium.
+//!     Connect selects streams and a TOC, initializing the mechanism
+//!     closed. There is no automatic command to play the opposite side. The
+//!     pin clears its analog view on eject, so reopening without
+//!     reconnecting does not prove analog recovery. Project policy extends
+//!     tray events (`docs/specs/mcd/disc-media.md`): record eject,
+//!     insert/select by ordered side identity and close/load in emulated
+//!     order, including order at equal timestamps. While detached, no old
+//!     sector, VBI event or seek completion can arrive. Bind all streams to
+//!     the new side together, require firmware load/play, and keep a held
+//!     image identified with its original side. Never change side by merely
+//!     crossing lead-out. Reset retention remains U-0863.
+//! 13. **Tests (single-source (ares)).** Start playing at ABA 150 with
+//!     picture 61 stored and phase zero: after 587 pairs expect 150, after
+//!     588 expect 151, after 1,176 expect 152, on audio and data. Check each
+//!     delivery's LBA, subcode IRQ, and data-only CDC payload and decoder
+//!     IRQ separately. From that start, 21 lands still at 152, 22 yields
+//!     150,151,151,152 and 33 yields 158,166,174 (pictures 64,67,71). Check
+//!     exact and skipped programmed ABAs, simultaneous stops, cancel before
+//!     versus after the VBI edge and a repeat across a seek. Replay mid-seek
+//!     and eject mid-seek, with video and sound delivery off.
+//! 14. **Divergences.** \[1] `megald.cpp:2534–2552` reports roughly
+//!     130/250/500 ms dwell for 9/100/1,000-picture backward loops; these
+//!     measure visible dwell, not the service countdown. \[2]
+//!     `cdd.cpp:138–145` suggests 0.75 s play and a four-second jump.
+//!     Pioneer ARP2757 p. 91 fig. 8-8 (official \[4]) describes clear scan
+//!     with sync recovery, analog muted and digital −12 dB; its connection
+//!     to I03 remains unknown. \[1] `megald.cpp:2601` appears to assign
+//!     running state during a still test — exclude that side effect from
+//!     the contract. \[1] `megald.cpp:2679–2716` describes latching while
+//!     paused, but \[2] `cdd.cpp:152–190` only advances pictures during
+//!     play; no measured rule for a paused seek follows. BlastEm's standalone
+//!     player has no comparable PAC path (single-source, BlastEm) \[9].
+//!
+//! # Known unknowns
+//!
+//! - [U-0864] — Latency, rates and search.
+//! - [U-0865] — Chapters, boundaries and BCD.
+//! - [U-0866] — Stop ordering and visible field.
+//! - [U-0863] — Reset retention across tray/side events (see [`super::bridge`]).
+//!
+//! # References
+//!
+//! 1. ares contributors, [ares at 99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98),
+//!    `ares/md/mcd/megald.cpp` (R). Inclusive ranges; single-source (ares).
+//! 2. ares contributors, [ares at 99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98),
+//!    `ares/md/mcd/cdd.cpp` (D), same pin.
+//! 3. ares contributors, [ares at 99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98),
+//!    `ares/md/mcd/mcd.cpp`, `cdc.cpp`, `mcd.hpp`, and
+//!    `desktop-ui/emulator/mega-ld.cpp`, same pin.
+//! 4. Pioneer, ARP2757
+//!    pp. 91, 99 (official).
+//! 5. ITU, [Recommendation BT.470-6, Table 1, system M](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.470-6-199811-S%21%21PDF-E.pdf#page=2)
+//!    (official).
+//! 6. SMPTE, [RP 2110-24:2023 §5.2](https://pub.smpte.org/latest/rp2110-24/rp2110-24-2023.pdf#page=6)
+//!    (official).
+//! 7. ares contributors, [ares at 99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98),
+//!    `nall/nall/cd/session.hpp` (S), same pin.
+//! 8. Tower of Power, [ADR-0017][adr17] (project delivery contract).
+//! 9. Michael Pavone, BlastEm standalone LaserDisc player (single-source;
+//!    no comparable PAC path).
+//!
+//! [adr17]: archived source
+//! [U-0863]: archived source
+//! [U-0864]: archived source
+//! [U-0865]: archived source
+//! [U-0866]: archived source
 
 use top_state::pod_struct;
 use top_time::DriveClock;

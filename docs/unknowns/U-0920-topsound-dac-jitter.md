@@ -17,7 +17,7 @@ budget. A delayed DAC byte can change PCM or cross the next VBlank tick.
 
 ## What the references say
 
-The [MD Z80 bus spec](../specs/md/z80.md) documents bank access waits
+The [MD Z80 bus spec](../../crates/top-z80/src/lib.rs) documents bank access waits
 and DMA and BUSREQ arbitration. Its bank stall baseline is consensus
 for average behaviour. Per-phase waits are unknown (see
 [U-0005](U-0005-md-bus-arbiter-waits-refresh-dma.md)). These are bus

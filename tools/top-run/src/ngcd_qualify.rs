@@ -324,7 +324,7 @@ impl QualifyTrace {
 impl Observer for QualifyTrace {
     type Reason = core::convert::Infallible;
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = false;
+    const BUS_PROBES: u8 = top_core::bus_probes::NONE;
 
     fn event(&mut self, _: u8, event: &Event) {
         match *event {
@@ -463,7 +463,7 @@ struct CddaCounter {
 impl Observer for CddaCounter {
     type Reason = core::convert::Infallible;
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = false;
+    const BUS_PROBES: u8 = top_core::bus_probes::NONE;
 
     fn event(&mut self, _: u8, event: &Event) {
         if let Event::NgcdCdda { sample, .. } = event {

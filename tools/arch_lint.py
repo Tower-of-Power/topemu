@@ -179,7 +179,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-bus": {"top-time", "top-state"},
     "top-vectors": FOUNDATION | CHIP_CRATES,
     "top-audio": FOUNDATION | {"top-opn2", "top-psg"},
-    "top-sound-rig": {"top-audio", "top-opn2", "top-psg"},
+    "top-sound-rig": {"top-audio", "top-opn2", "top-psg", "top-state", "top-time"},
     "top-music": {"top-sound-rig"},
     "top-music-cli": {"top-music"},
     "top-core": FOUNDATION | CHIP_CRATES | {"top-audio"},

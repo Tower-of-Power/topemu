@@ -15,4 +15,4 @@ On identified NTSC and PAL boards record MCLK, Z80 clock, /WAIT, /M1, /MREQ, /IO
 
 ## Current implementation choice
 
-Use the regional ratios, zero added waits and ordered byte-service rule in the [PBC timing table](../specs/sms/pbc.md#timing-and-clocks). [HACK-0012](../hacks/HACK-0012-md-pbc-mode4-slot-phase.md) tracks the provisional phase and blanking service.
+Use the regional ratios, zero added waits and ordered byte-service rule in the `PBC timing table` (`crates/top-vdp/src/ports/pbc.rs`). [HACK-0012](../hacks/HACK-0012-md-pbc-mode4-slot-phase.md) tracks the provisional phase and blanking service.

@@ -328,7 +328,7 @@ pub enum HostEventKind {
         dy: i32,
         buttons: u8,
     },
-    /// Saturn adapter key position (io.md), with one make or break per event.
+    /// Saturn adapter key position (crates/top-io/src/lib.rs), with one make or break per event.
     SaturnKey {
         port: u32,
         code: u8,

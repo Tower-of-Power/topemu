@@ -15,10 +15,10 @@ The line is level-sensitive and there is no acknowledge cycle. A handler that re
 
 ## What the references say
 
-- **docs/specs/md/z80.md §15.1, claim B-08, §20 D-13** — BlastEm uses a fixed pulse commented as a measured value, "~171.5 Z80 clocks" (`1935a96:genesis.c:33`, applied at `genesis.c:458,463`), which is 2,573 master clocks. Confidence: `hw-measured` as reported by that one source. The capture is not published with the code, so it is a single-source measurement.
+- **crates/top-z80/src/lib.rs §15.1, claim B-08, §20 D-13** — BlastEm uses a fixed pulse commented as a measured value, "~171.5 Z80 clocks" (`1935a96:genesis.c:33`, applied at `genesis.c:458,463`), which is 2,573 master clocks. Confidence: `hw-measured` as reported by that one source. The capture is not published with the code, so it is a single-source measurement.
 - **Same sections** — Genesis Plus GX asserts at `vint_cycle` = 770 master clocks (H32) or 788 (H40) into the line (`2499cd3:core/vdp_ctrl.c:57-58`, `core/system.c:492-510`) and clears at end of line (`system.c:513-520`), which derives to about 175.5–176.7 T (2,632–2,650 master clocks). Confidence: `single-source`, derived from a VDP timing model, not a direct measurement of the pin.
 - **Same sections** — Exodus asserts at the VDP F-flag set point and negates at the next V-counter increment (`08f388f:Devices/315-5313/S315-5313_Ports.cpp:458-484`). Confidence: `single-source`. No numeric master-clock span is published.
-- **docs/specs/md/z80.md §15.1** — The Sega sound manual's OCR reads "16ms period and 64ms length". The period matches a frame. The length matches neither candidate (about 48–49 µs for 171–177 T) and is not used. The withdrawn 228 T figure had no source.
+- **crates/top-z80/src/lib.rs §15.1** — The Sega sound manual's OCR reads "16ms period and 64ms length". The period matches a frame. The length matches neither candidate (about 48–49 µs for 171–177 T) and is not used. The withdrawn 228 T figure had no source.
 - **docs/research/reviews/spec-z80-review-opus.md** — The review is what withdrew 228 T and required the two remaining candidates to be recorded with confidences. It did not measure the pin.
 
 ## How it could be settled
@@ -38,4 +38,4 @@ registered: the choice is the spec interim, and E-3 can still move it to
 171.5 T (`crates/top-vdp/src/lib.rs`, `z80_vint_edge` and `z80_vint_end`;
 `crates/top-core/src/md/chips.rs`, `Dots::ticked`).
 
-Spec interim (`docs/specs/md/z80.md` §15.1): Genesis Plus GX's shape. Assert with the vertical-blank flag at `vint_cycle`, deassert at the end of that line, about 176 T. Record BlastEm's 171.5 T as the value E-3 has to arbitrate. Do not use 228 T.
+Spec interim (`crates/top-z80/src/lib.rs` §15.1): Genesis Plus GX's shape. Assert with the vertical-blank flag at `vint_cycle`, deassert at the end of that line, about 176 T. Record BlastEm's 171.5 T as the value E-3 has to arbitrate. Do not use 228 T.

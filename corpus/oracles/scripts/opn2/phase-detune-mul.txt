@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#phase-generator-and-lfo
+# spec: crates/top-opn2/src/synthesis.rs (phase_increment; crate header Behaviour note 3)
 id phase-detune-mul
 chip opn2
 mode both

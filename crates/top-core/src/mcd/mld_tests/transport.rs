@@ -486,7 +486,7 @@ fn t2a_last_bcd_track_and_pending_irqs_survive_open() {
     assert_eq!(s.machine.sys.c.gate.drive_irq, 0x60);
 }
 
-// T2b, overlay-audio §§2–4 (single-source, ares). The video table and
+// T2b, crates/top-core/src/mld/video.rs §§2-4 (notes 1-6) (single-source, ares). The video table and
 // digital channel come from the same synthetic CAV side as T2a.
 #[test]
 fn t2b_line_zero_joins_foreign_edges_and_holds_the_accepted_field() {

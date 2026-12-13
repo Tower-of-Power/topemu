@@ -23,7 +23,7 @@ reset, field order or errors can make software believe an operation succeeded.
 
 ## What the references say
 
-See [megasd-mdplus.md](../specs/md/megasd-mdplus.md) source keys D/C/S/T.
+See `crates/top-cart/src/megasd.rs` source keys D/C/S/T.
 D pp. 2–3, 6 (`official`) defines disabled overlay, word-only unlock/command,
 ID words `$4241/$5445`, the version layout and high-byte-zero ready test.
 The ID prose says RATE despite numeric BATE. The serial starts at `$03F80C`

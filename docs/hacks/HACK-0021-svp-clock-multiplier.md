@@ -18,7 +18,7 @@
   frame rate and may break timing-sensitive code.
 - Hypothesis about the real hardware behaviour: none. This is intentionally
   inaccurate and does not exist on real consoles. Baseline timing and its
-  confidence/citations remain in [the SVP spec](../specs/md/svp.md).
+  confidence/citations remain in the SVP header in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs).
 - Evidence that would settle it: this enhancement has no accuracy claim to
   settle. Synthetic programs verify clock scaling, split/save determinism and
   the unchanged 1× hashes. Hardware measurements improve the baseline separately.

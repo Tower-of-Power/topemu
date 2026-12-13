@@ -125,6 +125,7 @@ fn core_frames(log: &EventLog, pal: bool, mix: MdAudioMix, end: u64) -> MdOutput
                 value,
             ),
             MdWrite::PsgWrite { value } => (0xc0_0011, value),
+            MdWrite::Pcm(_) | MdWrite::Pwm { .. } => panic!("unexpected expansion write"),
         };
         let req = CycleReq {
             master: MAIN,

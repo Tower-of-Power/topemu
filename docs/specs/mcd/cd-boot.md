@@ -29,7 +29,7 @@ the row is `consensus`.
 | **G** | ref: Genesis Plus GX@`2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/{scd.c,cdd.c,cdc.c,cd_cart.c}`, `core/{genesis.c,loadrom.c,mem68k.c}` and `libretro/libretro.c`. Same commit as GA's G key. |
 | **B** | ref: BlastEm@`1935a96634f89ff43ee43bcdbeb1d7257c70afdb` (libretro mirror), `{segacd.c,cdd_mcu.c,lc8951.c,genesis.c}`. Same commit as CD's B key. |
 | **A** | ref: ares (archived ares reference fork)@`f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`, `ares/md/mcd/{mcd.cpp,cdd.cpp,cdc.cpp}`. The fork does not change these files' Mega CD behaviour for the rows cited. GA/CD cite upstream ares@`1875ec6e`. |
-| **TM** | crates/top-core/src/md/board.rs (`crates/top-core/src/md/board.rs`) §1.1 and [bus.md](../md/bus.md) for the MD side of `/CART`. |
+| **TM** | crates/top-core/src/md/board.rs (`crates/top-core/src/md/board.rs`) §1.1 and [MD bus spec](../../../crates/top-core/src/md/board.rs) for the MD side of `/CART`. |
 | **O** | Observation on corpus images by this research task, hashes only (§2). Records stored bytes, not hardware behaviour. |
 
 MAME was not inspected for this file. Its Mega CD rows in GA remain the
@@ -102,14 +102,14 @@ Contract for M1:
   unmapped.
 - **Empty slot.** `$400000–$7FFFFF` reads float under the board's
   open-bus profile, and writes are discarded. This is the existing MD
-  baseline for an empty external window (bus.md "Empty
+  baseline for an empty external window (../../../crates/top-core/src/md/board.rs "Empty
   cartridge/expansion", `consensus` B/G). The backup RAM cartridge (GA §8)
   is out of M1 scope.
 - **Cartridge reset.** G resets cartridge hardware only when booting
   from the cartridge (`genesis.c:284–288`). With an empty slot there is
   nothing to reset.
 - **`/DISK`.** The version register reports the disk unit present (bit 5
-  = 0), as already implemented for Mode 1 in H1 (bus.md line 161, Sega
+  = 0), as already implemented for Mode 1 in H1 (../../../crates/top-core/src/md/board.rs line 161, Sega
   p. 72 `official`).
 
 ## 4. Power-on and reset

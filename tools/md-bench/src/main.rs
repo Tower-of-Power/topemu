@@ -199,11 +199,9 @@ fn hold(name: &str, seconds: u64) {
     }
 }
 
-// Two live RAM subscriptions outside the authored full workload's stores.
-fn hold_write_miss(name: &str, seconds: u64, rom: &[u8]) {
-    use top_host_api::{
-        AccessKind, AccessPhase, AccessSpace, Probe, Rule, RuleAction, RuleSelector,
-    };
+// Two live RAM subscriptions outside the authored full workload's data accesses.
+fn hold_access_miss(name: &str, seconds: u64, rom: &[u8], kind: top_host_api::AccessKind) {
+    use top_host_api::{AccessPhase, AccessSpace, Probe, Rule, RuleAction, RuleSelector};
     let mut session = top_session::DebugSession::new(machine(board(name), rom, 1));
     for (source, space, address, lanes) in [
         (top_session::M68K, top_session::M68K_SPACE, 0xff_8000, 3),
@@ -215,7 +213,7 @@ fn hold_write_miss(name: &str, seconds: u64, rom: &[u8]) {
                 selector: RuleSelector::Access {
                     space: AccessSpace::Architectural(space),
                     addresses: address..=address,
-                    kind: AccessKind::Write,
+                    kind,
                     phase: AccessPhase::Post,
                     lanes,
                     value: None,
@@ -262,8 +260,10 @@ fn hold_fixed(name: &str, seconds: u64, rom: &[u8], mode: &str) {
         fn rewind(&mut self, (): &()) {}
     }
 
-    if mode == "write-miss" {
-        hold_write_miss(name, seconds, rom);
+    if mode == "read-miss" {
+        hold_access_miss(name, seconds, rom, top_host_api::AccessKind::Read);
+    } else if mode == "write-miss" {
+        hold_access_miss(name, seconds, rom, top_host_api::AccessKind::Write);
     } else if matches!(mode, "conditional-pc" | "conditional-event") {
         use top_host_api::{ANY_EVENT_SOURCE, Probe, Rule, RuleOptions, RuleSelector, RuleTrigger};
         let mut session = top_session::DebugSession::new(machine(board(name), rom, 1));

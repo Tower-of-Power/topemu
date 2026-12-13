@@ -898,7 +898,7 @@ fn pcm_driver_init() -> Vec<u8> {
     sound
 }
 
-// bus.md bank-access amendment: single-source (BlastEm) timing, not a
+// crates/top-core/src/md/board.rs bank-access amendment: single-source (BlastEm) timing, not a
 // hardware golden. Four bank bytes add 12 T to this authored 214-T loop.
 fn pcm_bank_rom(busy: bool, pop: bool) -> (Vec<u8>, u32) {
     let mut rom = header();

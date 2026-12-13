@@ -44,7 +44,7 @@ impl Observer for Trace {
         {
             let value = data.to_le_bytes()[0];
             let write = match addr.to_le_bytes()[0] {
-                0x7f => SmsWrite::PsgWrite { value },
+                0x7e | 0x7f => SmsWrite::PsgWrite { value },
                 6 => SmsWrite::GgStereo { value },
                 0xf0 => SmsWrite::Ym2413Address { reg: value },
                 0xf1 => SmsWrite::Ym2413Data { value },
@@ -93,11 +93,16 @@ fn sms_family_strobes_and_pcm() {
         (SmsBoard::Sms2ExportPal, Board::SmsPal),
         (SmsBoard::GameGear3155378Ntsc, Board::GameGear),
         (SmsBoard::Sg1000Ntsc, Board::Sg1000),
+        (SmsBoard::Sc3000Ntsc, Board::Sg1000),
+        (SmsBoard::Sc3000Pal, Board::Sc3000Pal),
         (SmsBoard::SmsJapanNtsc, Board::SmsFm),
     ] {
         let mut program = Vec::new();
         for value in [0x9f, 0xbf, 0xdf, 0xff, 0x84, 0x07, 0x92, 0xe4, 0xf5] {
             out(&mut program, 0x7f, value);
+        }
+        for value in [0xa7, 0x06, 0xb5] {
+            out(&mut program, 0x7e, value);
         }
         if board == Board::GameGear {
             out(&mut program, 6, 0x18);
@@ -171,7 +176,7 @@ fn sms_family_strobes_and_pcm() {
         }
         let log = EventLog::new(observer.obs.0).unwrap();
         let mut actual = Vec::new();
-        let mut rig = SmsRig::new(&log, board);
+        let mut rig = SmsRig::with_reset_origin(&log, board, sms.sms_field_origin());
         for tick in cuts {
             rig.render_until(tick, |index, frame| actual.push((index, frame)));
         }

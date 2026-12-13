@@ -26,11 +26,11 @@
 - Evidence that would settle it: sweep the CPU strobes against sync and capture
   VRAM strobes, data and /INT on identified boards. See
   [U-0525](../unknowns/U-0525-sg-vdp-access-phase.md).
-- References: [S-SG-VDP](../specs/sg1000/vdp.md#raster-and-access-windows)
+- References: `S-SG-VDP` (`crates/top-vdp/src/ti.rs`)
   (official transfer bounds), [ADR-0015 Q-17](../adr/0015-sms-gg-family.md#resolutions-q-12-through-q-18)
   (provisional ordering).
 - prior discussion (`tech-debt:hack`).
 
 The provisional DRAM access uses R1.D7 at service completion. Unsupported
 mixed modes use the 2 µs budget of the blanked-display model. See
-[S-SG-VDP implementation conventions](../specs/sg1000/vdp.md#i-sg1b-presentation-and-phase-conventions).
+`S-SG-VDP implementation conventions` (`crates/top-vdp/src/ti.rs`).

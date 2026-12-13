@@ -1,6 +1,383 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MD+ P2 command device, implemented from megasd-mdplus.md §§1–3.
-//! No PCM, codecs, host I/O or time sources. All offsets here are sectors.
+//! Terraonion MegaSD — MD+ cartridge audio interface (device manual Rev. 2).
+//!
+//! # Used in
+//!
+//! Mega Drive / Genesis, as the explicit MegaSD MD+ cartridge-device
+//! profile on a linear board: `Board::megasd = Some(Config)` in
+//! `crate::board`. It is never inferred from a ROM, header or the key
+//! bytes, is not routed through Mode 1/MSU-MD, and cannot be combined
+//! with the older `md_plus` transport flag. This does not redefine the
+//! existing MegaSD mapper profiles (`MegaSdSsf2`, `MegaSdWritable`); see
+//! `crates/top-cart/src/profiles.rs` and `crates/top-cart/src/lib.rs` for
+//! those contracts. Host pack import lives in
+//! `crates/top-content/src/disc/mdplus.rs`; host companion matching in
+//! `crates/top-runtime/src/megasd.rs`.
+//!
+//! # Overview
+//!
+//! No emulator MD+/MegaSD source or FPGA implementation was read. Hack
+//! driver source was read as the software under test; no source is
+//! reproduced here. `official` below means authoritative for Terraonion's
+//! own device. Driver observations are `single-source`, not measurements
+//! of hardware. Page numbers count PDF pages of the DEV manual \[1],
+//! including the cover. No PCM codecs, host I/O or wall-clock time sources
+//! live here; all offsets in this module are sectors, and resident PCM
+//! playback is clocked in emulated reference ticks (behaviour note 10).
+//!
+//! The default-disabled overlay occupies `$03F7F6–$03FFFF`; accesses
+//! otherwise reach ordinary game ROM. Enable it with **one word write** of
+//! `$CD54` to `$03F7FA`; two byte writes do not enable it. Any other value
+//! written to that port closes it and restores ROM visibility (official
+//! \[1] p. 2). See `State::write`.
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Address           Open-overlay function ([1] p. 2, official)
+//! $03F7F6           ID word $4241 (ASCII BA)
+//! $03F7F8           ID word $5445 (ASCII TE)
+//! $03F7FA           Overlay key/control
+//! $03F7FC           Response to previous command, where defined
+//! $03F7FE           Command write / command-completion read
+//! $03F800-$03FFFF   2,048-byte shared parameter/result area
+//!
+//! Version data after command $10 ([1] pp. 2-3, official)
+//! $03F800-$03F805   ASCII MEGASD
+//! $03F806,$03F807,$03F808  version high/low/build bytes (hh.ll Rrr)
+//! $03F809-$03F80B   $00, $FF, $FF
+//! $03F80C           32-bit serial number; printed end address is the
+//!                   malformed 3F800Fh (byte order unverified, U-0531)
+//!
+//! Audio commands ([1] pp. 2-5, official). Word write (opcode<<8)|param;
+//! response at $03F7FC unless shared-area output is specified.
+//! $10  unused; retrieve version/serial block. Response unused.
+//! $11  track $01-$63, play once, stop at end. Response unused.
+//! $12  track $01-$63, play with loop. Response unused.
+//! $13  pause CDDA/WAV. FW<1.04 param unused; since 1.04 fade out for
+//!      param audio sectors at 75 sectors/second. Response unused.
+//! $14  unused; resume CDDA/WAV. Response unused.
+//! $15  set CDDA/WAV volume $00-$FF. Response unused.
+//! $16  unused; get playback status (since 1.04). 0/1 not playing/playing.
+//! $1A  track $01-$63; loop at offset $03F800-$03F803, sectors from
+//!      track start (since 1.04). Response unused.
+//! $1B  0 once / 1 loop; shared u32 start at +$000, end at +$004, loop
+//!      sector at +$008 relative to $03F800; at end stop or restart at
+//!      loop sector (since 1.04). Response unused.
+//! $1F  0 once / 1 loop WAV; shared sample loop offset at +$000; NUL-
+//!      terminated path at +$004, max 1,023 chars + terminator. Zero
+//!      offset loops whole file. 0 open/format error, 1 started.
+//!
+//! Data and file commands ([1] pp. 3-6, official): capability boundary,
+//! not advertised as implemented by this audio device (note 6).
+//! $17  data-sector read; 32-bit LBA at $03F800, incl. pregap (usual 150)
+//! $18  copy last-read 2,048-byte sector to $03F800-$03FFFF
+//! $19  request next CD sector
+//! $1C  open file; path at $03F800 (max 1,023 + NUL); 0 error / 1 success
+//! $1D  read current file: u32 offset +$000 ($FFFFFFFF continues), count
+//!      at +$004, destination at +$008; 0/1. ROM DMA physical offsets
+//!      $000000-$7FFFFF; execute/wait in RAM, interrupts off, no ROM
+//!      access or ROM VDP DMA during transfer (since 1.04)
+//! $1E  directory read: destination at +$000, path at +$004; 0/1. Count
+//!      at destination +0-1, then up to 1,000 64-byte records: 63 bytes
+//!      name/terminator, flags byte (0 file, 1 directory, $FF parent)
+//! $20  read 2,048-byte file block into sector buffer; offset at $03F800
+//! $21  read next file block into sector buffer; transfer with $18
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Identification.** The numeric ID words spell **BATE**. The manual
+//!    prose says "RATE", contradicting its own numeric values; retain the
+//!    numeric values and flag this typo. Do not copy another flashcart's
+//!    identification into the MegaSD profile (official \[1] p. 2 for the
+//!    numeric words; ASCII interpretation is arithmetic). A probe can
+//!    enable the overlay, compare these ID words, issue `$1000`, wait for
+//!    command completion, then inspect the version block and close the
+//!    overlay. This is a proposed test/probe sequence derived from the
+//!    documented ports, not proof that every MD+ hack performs it
+//!    (official \[1] pp. 2–3, 6, for the constituent operations). See
+//!    `State::read`.
+//! 2. **Absence and FM fallback are software policy, not a hardware
+//!    handshake.** The inspected Comix Zone driver \[4] has no ID/version
+//!    probe; its music detour sends a track command and returns instead of
+//!    invoking the original music routine, while non-music commands retain
+//!    the original routine, and its writer opens, sends and closes without
+//!    polling. Therefore a universal "no MegaSD → FM fallback" claim is
+//!    unsupported and must not become an emulator behavior (single-source
+//!    \[4] lines 63–105). Shinobi III \[3] likewise uses open/send/close
+//!    and replaces the original music request with a stop request after
+//!    selecting CDDA; its source does not establish a hardware-detection
+//!    fallback. Twinkle Tale's \[5] optional probe at `$A130D4` is
+//!    explicitly for Mega EverDrive PRO volume adjustment, not MegaSD
+//!    detection. Which owner hacks actually provide FM fallback remains
+//!    U-0531. Missing-device FM behavior is tested per hack, never
+//!    synthesized by the emulator.
+//! 3. **Commands and responses.** Commands require word writes. Response
+//!    data is at `$03F7FC` unless a shared-area output is specified
+//!    (official \[1] p. 2). This model's provisional command timing,
+//!    reset and error policy is HACK-0020 ([`COMMAND_MASTER_CYCLES`],
+//!    confidence `unknown`, not hardware evidence): one command takes 384
+//!    MD master cycles (1,152 reference ticks); busy reads `$0100`, ready
+//!    `$0000`; parameters are captured on submission; busy writes are
+//!    ignored and counted; unsupported and firmware-unavailable commands
+//!    set a sticky opcode diagnostic bit and preserve the shared area and
+//!    playback intent. Unsupported `$1C`–`$1F` return their documented
+//!    error value 0 so a stale playing response cannot masquerade as
+//!    success; other unsupported opcodes retain the previous response
+//!    because their response behaviour is unspecified. Disabling
+//!    HACK-0020 ([`Config::command_model`]) refuses construction before
+//!    guessing reset state. See `State::advance`.
+//! 4. **No stop opcode.** There is no separate stop opcode or track-select
+//!    latch documented: track selection is the parameter of a play
+//!    command. Drivers use `$1300` as stop (and as pause in Comix Zone),
+//!    `$1400` as resume, and Shinobi III uses `$1396` for a 150-sector
+//!    fade. Those are driver conventions; do not infer that pause resets
+//!    the playback cursor (official \[1] pp. 3–5 for the command
+//!    inventory; single-source \[4] lines 32–57 and \[3] stop/fade
+//!    routines). 150/75 = 2 seconds; the 8-bit parameter allows at most
+//!    255/75 = 3.4 seconds in that encoding (official units; bounds are
+//!    arithmetic). The manual does not define volume gain law, initial
+//!    volume, fade curve, post-fade cursor/gain restoration, repeated-play
+//!    restart semantics, invalid tracks or missing media responses for
+//!    `$11/$12`; do not invent a fade-in command (U-0531, U-0532,
+//!    `unknown`, absence in \[1] pp. 2–7). HACK-0020 provisionally uses a
+//!    linear register/255 gain, a linear fade to a cursor-preserving
+//!    pause, retained register volume on resume, and makes `$14` resume
+//!    and `$15` volume cancel an in-progress fade. See [`State::pcm_level`].
+//! 5. **Ready is different from playing.** After command submission the
+//!    ARM is busy; software must send no further command until it
+//!    completes. Read `$03F7FE`: **high byte zero** means command
+//!    processing finished; nonzero means still processing. The manual does
+//!    not prescribe a `$FFFF` busy value or a particular low-byte value.
+//!    The overlay may be closed while a command runs, then reopened to poll
+//!    it (official \[1] p. 6). Command completion is not track completion:
+//!    use `$16` for the documented playing/not-playing response. Busy
+//!    duration in 68000 cycles, time to first sample, command-to-audio
+//!    ordering, result visibility during busy, writes while busy, and
+//!    whether a fade command remains busy through its duration are not
+//!    specified, and no cycle count or instantaneous-completion assumption
+//!    is licensed by the manual (official \[1] pp. 3, 6, for the separate
+//!    interfaces; remaining questions `unknown`, U-0532).
+//! 6. **Data and file commands.** These are part of the vendor interface
+//!    (register map above), even though no use of them was found in the
+//!    inspected music command paths; do not silently advertise them as
+//!    implemented here (official \[1] pp. 3–6; single-source \[3]\[4]\[5]
+//!    for the inspected driver paths). For file commands, `/` separates
+//!    path components; `./` makes paths relative to the loaded ROM
+//!    directory, otherwise they start at SD root. `$1F` requires 44,100 Hz,
+//!    16-bit stereo WAV and uses the ordinary CDDA pause/resume commands
+//!    (official \[1] pp. 4–5). The manual's `$1D` prose prints
+//!    `3F807h–3F80Bh` as a physical ROM-offset byte range despite the
+//!    preceding destination field; do not guess that apparent typo's lane
+//!    semantics. It also documents `$03F808 = $00` as "Transfer to ROM",
+//!    implying a destination-type selector whose other values it never
+//!    defines; treat every other value as undefined (U-0531). Multi-byte
+//!    field endianness, short reads and bus ownership timing also need
+//!    confirmation (U-0531, `unknown`). This device marks these opcodes
+//!    unsupported (note 3) and never invents successful empty results;
+//!    future file support must bind guest paths to an immutable prepared
+//!    virtual SD content manifest, not the live host filesystem, with
+//!    deterministic, restorable cursors and DMA events.
+//! 7. **Soundpack layout.** The original launcher contract is a directory
+//!    containing **one `.MD` ROM**, a `.CUE` and one or more `.BIN`
+//!    files; the ROM basename does not matter. The folder appears as MD+.
+//!    This is a device-launcher convention, not a same-basename ROM/CUE
+//!    requirement (official \[2]). The manual also demonstrates CUE
+//!    `FILE … WAVE` entries, so MD+ audio need not be a monolithic BIN
+//!    (official \[1] p. 7). Track play commands select **CUE track numbers
+//!    1–99**; there is no documented `rom-1.wav`, zero-padding or fixed
+//!    numeric filename lookup rule for these commands. The CUE provides
+//!    the association; `$1F` instead takes an explicit path (official
+//!    \[1] pp. 3–5, 7). MegaSD runs CUE+BIN disc images (whether per-track
+//!    BIN sets are accepted is not pinned in \[2]; treat it as
+//!    unconfirmed) and requires uncompressed CDDA/WAV; \[2] explicitly
+//!    excludes compressed audio ("MP3, FLAC, etc"). OGG support is not
+//!    documented and is outside this uncompressed contract. Do not
+//!    advertise MP3/OGG as MegaSD hardware formats; host transcoding, if
+//!    separately chosen, would be a content-import feature (official
+//!    \[2]; official \[1] p. 5 for WAV restrictions). Since firmware 1.04,
+//!    per-track CUE comments override the code's loop mode and offset;
+//!    they follow the applicable `TRACK` declaration: `REM LOOP` forces
+//!    looping, `REM LOOP n` restarts `n` sectors from track start, and
+//!    `REM NOLOOP` forces no loop (official \[1] pp. 6–7). Do not convert
+//!    sample-offset `$1F` loop fields into sector offsets without
+//!    preserving their units. Conflicting repeated comments, parsing
+//!    case/spacing, invalid offsets, INDEX/pregap interactions and whether
+//!    comments override sector-range `$1B` playback are unspecified
+//!    (`unknown`, U-0532). A soundpack can pair a CUE with audio files,
+//!    leaving the ROM/patch separate; CUE filenames are lookup metadata,
+//!    not a firmware identity test. The host import subset, its fail-closed
+//!    boundaries and the pack fingerprint are in
+//!    `crates/top-content/src/disc/mdplus.rs`.
+//! 8. **Mixing with FM and PSG.** MegaSD adds cartridge audio while the hack
+//!    controls the game's native sound requests: Comix Zone preserves
+//!    non-music requests and substitutes MD+ music, Shinobi III preserves
+//!    the horse-galloping effect while translating other music requests.
+//!    That supports the software need to keep native effects during CDDA
+//!    music; it does not measure relative FM/PSG gain (single-source \[4]
+//!    lines 63–99, \[3]). The user manual's CDDA volume option defaults to
+//!    **80%**, with RF5C164 PCM also defaulting to 80%; it says these mimic
+//!    real Mega CD levels and higher settings may distort. This menu option
+//!    must not be equated to an inferred `$15` register reset value
+//!    (official \[2]). `$15` affects CDDA/WAV, with no documented command
+//!    controlling console FM/PSG (official \[1] p. 3). 44.1 kHz/16-bit/
+//!    stereo is explicitly specified for direct WAV playback (official
+//!    \[1] p. 5). The permitted references do not provide MegaSD DAC rate,
+//!    filtering, gain in dB relative to FM/PSG, clipping arithmetic, output
+//!    delay, seek latency, gapless-loop sample boundaries or PAL/NTSC
+//!    timing effects (U-0532, `unknown`). The 2023 WAV/SFX experiment \[6]
+//!    is not proof of simultaneous independent WAV and CDDA streams: its
+//!    author explicitly had no MegaSD to test it (single-source \[6]).
+//! 9. **Other MegaSD features and profile separation.** The basic
+//!    CD-enhancement mode does **not** expose extra Mega CD hardware. The
+//!    manual separately describes `SEGA MEGASD` Mode 1 and the `SEGA SSF2`
+//!    enhanced mapper. The Mode 1 overlay is available but the vendor
+//!    discourages using it because it interferes with normal CD processing
+//!    (official \[1] pp. 2, 7–8). The enhanced SSF2 profile can expose
+//!    16 KiB odd-byte NV-SRAM as special bank `$80`, or the Mega CD PCM
+//!    chip as bank `$81` in `$380000–$3FFFFF`, with writes gated by W in
+//!    `$A130F0`. PCM registers are odd bytes `$380001–$381FFF` and wave
+//!    memory odd bytes `$382001–$383FFF`. The manual directs `$1D` users to
+//!    this mapper for physical ROM data beyond `$400000` (official \[1]
+//!    pp. 5, 8–9). These capabilities do not establish that ordinary music
+//!    hacks require them. No SRAM/mapper-overlay use was found in the
+//!    inspected music paths; the optional other-cart volume probe is the
+//!    exception already distinguished in note 2. The WAV experiment's
+//!    author expressed interest in replacing effects but reported no
+//!    hardware validation. This is a bounded source survey, not a census of
+//!    every hack (single-source \[3]\[4]\[5]\[6]). Per-title extra-feature
+//!    requirements remain U-0533.
+//! 10. **Composition boundaries (P2/P3).** The device is selected only by
+//!    `Board::megasd = Some(Config)` on a linear board; the older `md_plus`
+//!    transport flag is separate and cannot be combined with this profile,
+//!    and it is never routed through Mode 1/MSU-MD. Project each imported
+//!    track into a CUE-number-indexed slice of [`Track`] (holes are
+//!    zero-length entries), bind that immutable projection with
+//!    [`Config::with_tracks`], and call `install_megasd_tracks` before
+//!    running. [`Track::start_sector`] is copied without rebasing: sector
+//!    zero is the beginning of the resident timeline, including the initial
+//!    virtual 150-sector pregap (track 1 normally starts at 150); `$1B`
+//!    range and loop sectors use that same origin when compared with track
+//!    extents. The configuration binds the pack fingerprint and projection
+//!    digest; the existing machine identity binds ROM bytes. There is no
+//!    host import dependency in core: `top-core` receives and projects the
+//!    immutable metadata through its own API (`install_megasd_audio` in
+//!    `crates/top-core/src/md/machine.rs`). `Cartridge::megasd_state`
+//!    reports command intent and sticky diagnostics;
+//!    `tracks_not_installed` explicitly reports a bound but absent track
+//!    projection, failed play requests increment `invalid_requests`
+//!    alongside it, and it is recomputed from the actual immutable
+//!    attachment on construction, reset, install and savestate load — a
+//!    saved false value cannot hide an absent attachment in a fresh
+//!    machine; reinstall the matching projection to clear it.
+//!    `advance_to`/`next_output_change` use emulated reference ticks.
+//!    State includes pending command parameters and its completion edge,
+//!    shared data, selection, absolute sector range/loop, CUE provenance,
+//!    playing/paused/ended tag, volume and requested fade duration
+//!    (implicit zero destination), starting volume and emulated start edge,
+//!    and (P3) a PCM cursor/fraction; P2 performed no audio progression or
+//!    mixing. `install_megasd_audio` consumes the resident timeline without
+//!    copying sector storage, checks the canonical MD+ pack fingerprint
+//!    against the explicit board and extents against resident audio, and
+//!    requires a matching attachment before loading a PCM savestate (a
+//!    command-only P2 state may be inspected without it). The cursor
+//!    position is an absolute stereo sample-pair index in the same resident
+//!    timeline; sector and within-sector sample are derived without loss.
+//!    Phase is a remainder over the exact MD reference tick frequency.
+//!    End, loop and fade transitions are device deadlines, independent of
+//!    the host mix grid. The source is projected onto the mixer as
+//!    expansion PCM under the HACK-0020 gain/hold policy; no native FM/PSG
+//!    timing is changed. CART File chunk v3 appended the command state and
+//!    v4 appends the clocked cursor; the frozen v2 layout and its migration
+//!    (MD+ absent) are retained, the enclosing MD/CD/32X File chunks remain
+//!    separate and retain their versions, and positional images still
+//!    require an exact matching schema. A v3 save with a fade in progress
+//!    restarts the full requested fade duration at the load cut; elapsed
+//!    fade progress is unavailable. Provisional behaviour is HACK-0020,
+//!    not additional hardware evidence. See [`State`], [`Cursor`] and
+//!    `Cartridge::install_megasd_tracks`.
+//! 11. **Verified media identities.** Metadata observation only; no hardware
+//!    authority. Columns, ArcadeTV v20230330 (the smaller of two Columns
+//!    entries): ZIP 90,302 bytes, SHA-1
+//!    `a41b9a30ff04a2a911dbfe7eb642304e3ddb7b00`; one 262,144-byte `.md`
+//!    prepatched ROM (SHA-1 `88a9e81128957bfb410ba8445cb82f327e6443c3`);
+//!    no IPS, CUE or audio. NewZealand Story, Infinest v1.0 / Fabio color
+//!    v1.0 (non-Extended entry): ZIP 22,066,477 bytes, SHA-1
+//!    `9d06e1c80281b520240e1cda0c925034fe404a40`; one 524,288-byte `.md`
+//!    prepatched ROM (SHA-1 `0ed8cfffd4f315d76e7fdc17a663fe6171d072b8`),
+//!    one CUE (SHA-1 `b33e88a0a033d76334edf207b1c6ef1f66323260`), 16 `.wav`
+//!    files, no IPS. Track SHA-1s in order: `e5d2f8ffccbee09d437adadcec8b3ae20260dfbe`,
+//!    `d757ffccaafbad34353964e0b96c563154ec5ee4`,
+//!    `73a6c2c3f88a4b1bc9e5e87c098c9dcb9d9d3270`,
+//!    `45c5bcf277e33805130bb476cb1706a78a89bf4c`,
+//!    `fd60069fae9e0f315bf2f9a0ac6bf1f5d9f30468`,
+//!    `e7972261518c2f285aac23358b5dc1b49db66921`,
+//!    `6a3afaaf9082dd899ae918e4bfd88dfcde385191`,
+//!    `6eaccaa095fb615a474557fa01d69f95a2d324bd`,
+//!    `25ae2c35e18c095e8934c261ecae2996e70ac09c`,
+//!    `2463df09be530d8b27440e22f193cd125feb10bf`,
+//!    `7fc1af35ea79d21b2029322a704b16e91d7a0efd`,
+//!    `e8137662370193d1d5af21402d596924c52d61e1`,
+//!    `0d5601f7c87e56c4118c87dd2fb1ebb53176469e`,
+//!    `60c3848baa21ce79a87bec35f9a5d10ed0303d5e`,
+//!    `87853e60411d808eb6970f32e4df0afb229bd768`,
+//!    `30dc7dae0dad463e13fd7abaa7aba049f42d21c4`. Neither sample contained
+//!    an IPS patch. WAV encoding and compatibility with other formats
+//!    remain open (U-0533).
+//!
+//! # Known unknowns
+//!
+//! - [U-0531] — Per-hack FM fallback; identification/reset/lane behaviour,
+//!   serial byte order, the malformed serial endpoint, `$1D` destination
+//!   byte-range text and destination-type values, error/field gaps.
+//! - [U-0532] — Command latency, audio transitions, fade/volume/DAC/mix,
+//!   simultaneous streams, CUE edge cases and `$1B`/`$1F` override rules.
+//! - [U-0533] — Bounded corpus coverage (IPS presence, other audio
+//!   formats), per-hack extra-device requirements.
+//! - [U-0167] — Flash-cart command matrix for other vendors and shipping
+//!   timing; partially answered for documented MegaSD commands, still open.
+//!
+//! # References
+//!
+//! 1. Terraonion, *MEGA SD DEV MANUAL REV.2*, 9 pages, PDF created
+//!    2020-01-08 (`official`; same document as cartridge key K10).
+//!    [Original URL](https://downloads.terraonion.com/public/MegaSD_DEV_Manual.pdf)
+//!    (404 during the research); [archived locator](https://web.archive.org/web/20230314184450/https://downloads.terraonion.com/public/MegaSD_DEV_Manual.pdf);
+//!    [vendor-authored PDF attached by ArcadeTV](https://github.com/ekeeke/Genesis-Plus-GX/files/11311641/MegaSD_DEV_Manual.pdf),
+//!    actually inspected; SHA-1 `232584e40d586cfc4485cd95726a4f42ac3bf947`.
+//!    Read in full; register and version pages also rendered and visually
+//!    checked.
+//! 2. Terraonion, *MegaSD Instruction Manual*, June 2019 (`official`
+//!    hosted PDF, two large foldout pages; SHA-1
+//!    `de3476366189e90e5c77a95310ed1a98ab7f1f4f`), sections named in the
+//!    notes above.
+//! 3. Infinest, [Shinobi III patch.asm](https://github.com/Infinest/Shinobi-III-MD-Plus/blob/4021edbeb62ec2297a14a2060d8571b7fbc478d9/patch.asm),
+//!    `CDDA_STOP_LOGIC`, `CDDA_FADE_OUT_LOGIC`, `LOOP_LIST`,
+//!    `WRITE_MD_PLUS_FUNCTION` (`single-source`, driver behavior).
+//! 4. Infinest, [Comix Zone patch.asm](https://github.com/Infinest/Comix-Zone-MD-Plus/blob/9ef0d369d1935f854491ff5fa515e2442f581e83/patch.asm),
+//!    lines 32–105 (`single-source`, driver behavior).
+//! 5. Infinest, [Twinkle Tale patch.asm](https://github.com/Infinest/Twinkle-Tale-MD-Plus/blob/4c2436e02cced32618fc081e0a684af62b72de48/patch.asm),
+//!    reset detour and command writer (`single-source`, driver behavior).
+//! 6. ArcadeTV, [2023-04-24 MD+ WAV experiment](https://github.com/ekeeke/Genesis-Plus-GX/issues/503),
+//!    opening post and ArcadeTV's replies only (`single-source`; the
+//!    author explicitly lacked MegaSD hardware, so not a hardware result).
+//!    The inspected media identities in note 11 are a metadata observation
+//!    with SHA-1 identities only; no bytes are reproduced here. Test
+//!    strategy follows from the notes: an authored test ROM logging command
+//!    reads against emulated timestamps, one-shot/loop/range/volume/fade
+//!    exercises compared by sample hash and transition timestamp, replay
+//!    under different host buffer sizes, and per-hack acceptance against
+//!    recorded hardware runs. Only the vendor PDF attachment was fetched
+//!    from the emulator repository; no linked emulator implementation was
+//!    opened. The `msuplus-tracker` API lookup returned 404, and the
+//!    accessible `msu-md-sonic`/`msu-md-sonic2` repositories are MSU-MD, so
+//!    they were not substituted as MD+ driver evidence.
+//!
+//! [U-0167]: archived source
+//! [U-0531]: archived source
+//! [U-0532]: archived source
+//! [U-0533]: archived source
 use top_state::{Pod, Put, Xxh64, pod_struct};
 
 use crate::Beat;
@@ -354,6 +731,11 @@ impl State {
                         || (self.start_sector..self.end_sector).contains(&self.loop_sector))))
             && (!self.pending || self.completion_tick >= COMMAND_TICKS)
     }
+    /// Overlay reads: the numeric BATE ID words at `$03F7F6/$03F7F8`, the
+    /// previous response at `$03F7FC`, and busy-as-`$0100` / ready-as-`$0000`
+    /// at `$03F7FE`. The key/control port reads undriven: its readback lane
+    /// behaviour is undefined in the manual (U-0531), so no value is
+    /// invented. Shared-area reads are big-endian word pairs.
     pub(crate) fn read(&self, addr: u32) -> Option<(u16, u16)> {
         if !self.overlay {
             return None;
@@ -375,6 +757,10 @@ impl State {
             _ => return None,
         })
     }
+    /// Overlay writes. Only one word write of `$CD54` to `$03F7FA` opens
+    /// the overlay; any other value there (including byte writes) closes
+    /// it. Commands are word writes to `$03F7FE` only, ignored and counted
+    /// while busy (HACK-0020 policy, note 3 of the module header).
     pub(crate) fn write(&mut self, beat: Beat, tick: u64) -> bool {
         if beat.addr == 0x03_f7fa {
             self.overlay = beat.word() && beat.data == 0xcd54;
@@ -403,6 +789,12 @@ impl State {
         }
         true
     }
+    /// Complete a pending command at its HACK-0020 edge. Firmware < 1.04
+    /// rejects `$16/$1A/$1B` as unsupported. Every other unimplemented
+    /// opcode (the data/file commands `$17–$21` except the implemented
+    /// audio set) sets a sticky unsupported bit; `$1C–$1F` also return
+    /// their documented error response 0. Invalid track/range requests
+    /// preserve playback intent and increment `invalid_requests`.
     pub(crate) fn advance(&mut self, config: Config, tracks: &[Track], tick: u64) {
         if !self.pending || tick < self.completion_tick {
             self.advance_pcm(tick);

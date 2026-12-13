@@ -1357,7 +1357,7 @@ where
                     decision <= release.max(receipt_now),
                     "{state:?} {corpus:?} cap={capture} width={width} decided at {decision}"
                 );
-                // z80.md §1.2: only a granted M1 seeing a one-clock pulse at
+                // crates/top-z80/src/state.rs §1.2: only a granted M1 seeing a one-clock pulse at
                 // T2 (101) dismisses; two clocks across T2 and T3 reset.
                 let special = corpus == Corpus::Z80
                     && !matches!(state, WaitState::Posted)
@@ -1577,14 +1577,14 @@ fn halt_and_busack_both_offer_one_and_two_clock_resets() {
                     assert_eq!(decision, capture);
                 } else {
                     // Private-RAM HALT: dummy M1s every four clocks from the
-                    // HaltSample at 7, so T2 falls on 37 (z80.md §1.2).
+                    // HaltSample at 7, so T2 falls on 37 (crates/top-z80/src/state.rs §1.2).
                     let special = capture == 37 && width == 1;
                     assert_eq!(accepted, !special, "cap={capture} width={width}");
                     assert_eq!(decision, if capture == 37 { 38 } else { capture });
                     if special {
                         assert!(!pair.left.halted());
                         // The opcode after HALT is fetched once the dummy M1
-                        // that saw the pulse has ended (z80.md §1.2).
+                        // that saw the pulse has ended (crates/top-z80/src/state.rs §1.2).
                         let fetches: Vec<_> = pair
                             .bus
                             .log

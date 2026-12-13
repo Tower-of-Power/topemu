@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# Spec — .topsong and .topinst v2
+# Spec — .topsong and .topinst v3
 
 - Authority [ADR-0018 D6](../../adr/0018-music-editor.md#d6--three-versions)
 
@@ -9,7 +9,7 @@ Both formats use UTF-8 TOML. Four root keys are required.
 
 | Key | Value |
 |---|---|
-| `version` | Integer 2, the file schema |
+| `version` | Integer 3, the file schema |
 | `engine` | Integer 1, the playback semantics in [engine.md](engine.md) |
 | `render_profile` | `"md-va3-ntsc-v1"` or `"md-va3-pal-v1"`, selecting YM2612, Sega VDP PSG, VA3, the named clock, power-on chip state and the reference 48 kHz projection |
 | `target` | `"md"`, `"sms"`, `"gg"`, `"sg1000"`, `"sms-fm"` or `"sms-fm-rhythm"` |
@@ -25,6 +25,8 @@ syntax. Keys are required unless specified as optional.
 
 | Root key | .topsong | .topinst |
 |---|---|---|
+| `expansion` | Optional `"none"`, `"mega-cd"` or `"x32"` for MD projects. Defaults to `"none"`. | — |
+| `pwm_rate` | Optional nominal 32X rate in 8,000–48,000 Hz. Defaults to 22,050 Hz. | — |
 | `instruments` | Optional table keyed by instrument ID | — |
 | `samples` | Optional table keyed by sample ID | Optional table keyed by local sample ID |
 | `subsongs` | Ordered array of 1–32 subsong tables | — |
@@ -45,6 +47,8 @@ Both arrays use the target's channel order.
 | Target | Channels in order |
 |---|---|
 | MD | FM1–FM6, PSG1–3, Noise |
+| MD + Mega CD | MD channels followed by PCM1–8 |
+| MD + 32X | MD channels followed by PWM L and PWM R |
 | SMS, GG, SG-1000 | PSG1–3, Noise |
 | SMS-FM | PSG1–3, Noise, FM1–FM9 |
 | SMS-FM rhythm | PSG1–3, Noise, FM1–FM6, Bass Drum, Snare, Tom, Cymbal, Hi-Hat |
@@ -63,6 +67,8 @@ PSG instruments on the four PSG channels and DAC instruments on FM6.
 | `"fm"` | `algorithm` and `feedback` (0–7), `ams` (0–3), `fms` (0–7), `operators`, optional `macros` |
 | `"psg"` | `volume` (0–15, louder at higher values), optional `macros` |
 | `"dac"` | `sample` (ID in the file), `root_note` (0–119, with C-0 at 0) |
+| `"pcm"` | Same fields as DAC, for PCM1–8. |
+| `"pwm"` | Same fields as DAC, for PWM L/R. |
 | `"ym2413"` | `preset` 1–15 or 0 for a custom patch, `volume` (0–15). Preset 0 requires `custom`, the eight register bytes in address order. |
 | `"rhythm"` | `volume` (0–15). The channel selects one of the chip's five rhythm voices. |
 
@@ -146,7 +152,7 @@ indices. These mark positions in the lane editor, while engine v1 uses
 the release behavior in the engine spec.
 
 Open the declared schema, validate it and apply each migration in
-sequence. The v1-to-v2 migration keeps all MD data and changes only the
+sequence. Schema 3 defaults migrated projects to no expansion. The v1-to-v2 migration keeps all MD data and changes only the
 schema number. V1 readers reject other target values and array dimensions,
 so new target projects require v2. Newer schemas, engine versions and unknown profiles are rejected.
 Saves use the current schema and keep the engine and profile unchanged.

@@ -580,7 +580,10 @@ fn eight_bit_layouts_play_from_their_outer_channels() {
         (System::SmsFm, RenderProfile::SmsFmNtsc, Id(0)),
         (System::SmsFmRhythm, RenderProfile::SmsFmNtsc, Id(2)),
     ] {
-        music.finish_replace(Replace::New(target, profile), Instant::now());
+        music.finish_replace(
+            Replace::New(target, profile, Expansion::None),
+            Instant::now(),
+        );
         let channels = target.channel_names().len();
         music.cursor.channel = channels - 1;
         music.instrument = Some(instrument);
