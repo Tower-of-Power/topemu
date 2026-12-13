@@ -22,8 +22,8 @@ TMSS replacement.
 
 ## Downloads
 
-Every merge to `main` publishes a pre-release build for Windows (x64 and
-Arm64), macOS (Apple silicon) and Linux (x64 and Arm64) on the
+Builds for Windows (x64 and Arm64), macOS (Apple silicon) and Linux (x64
+and Arm64) are published on the
 [releases page](https://github.com/Tower-of-Power/topemu/releases). Releases
 without the pre-release mark are the stable builds. macOS builds are not
 notarized: open the app the first time with right-click > Open.

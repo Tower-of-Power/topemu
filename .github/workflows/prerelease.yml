@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
 name: Pre-release
 
-# Every merge to main publishes a pre-release with builds for all platforms.
+# Publishes a pre-release with builds for all platforms.
+# Manual for now: Actions > Pre-release > Run workflow. To build on every
+# merge again, restore the push trigger below.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
+  # push:
+  #   branches: [main]
 
 permissions:
   contents: read
