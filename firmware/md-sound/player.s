@@ -182,7 +182,7 @@ jump_loop:
         ld e,(hl)
         inc hl
         ld d,(hl)
-        ex de,hl               ; 46 T for the target
+        ex de,hl               ; 3*10 + 2*6 + 4 = 46 T; no INC HL after the high byte
         select_bank
         .if DAC
         jp loop_done           ; 106+46+109+10+10+10 = 291

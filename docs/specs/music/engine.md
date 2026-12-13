@@ -77,7 +77,11 @@ and feeds a headless Mega Drive's Exact-table PCM into the editor
 transport. It starts at the beginning of the song. Follow uses the
 compiled row schedule from the first song marker, and Stop clears the
 audio queue and restores the playback origin when Follow is off. The preview keeps the
-console's boot-phase chip and sample timing.
+console's boot-phase chip and sample timing. Cartridge export and initial
+core construction run on a background worker before the SDL stream is
+locked for the swap. Exact-table emulation continues on the playback
+worker. It costs more CPU than direct sound-rig rendering, and preview
+can underrun on hosts that cannot sustain realtime Exact-table operation.
 
 ## Tracker time and arrangement
 

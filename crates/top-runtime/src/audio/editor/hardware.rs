@@ -12,7 +12,9 @@ use top_core::{
 use super::{first_sample, sample_tick, ticks_per_second};
 
 /// A standalone cartridge and the compiled song window it contains.
-pub struct HardwarePreview {
+pub struct HardwarePreview(pub(super) Box<HardwarePlayback>);
+
+struct Cartridge {
     rom: Box<[u8]>,
     pal: bool,
     end: u64,
@@ -20,22 +22,26 @@ pub struct HardwarePreview {
 }
 
 impl HardwarePreview {
-    /// Prepare a ROM and its timing in MD reference ticks.
+    /// Boot a ROM and prepare its timing in MD reference ticks.
     ///
     /// # Errors
     /// The song window must be nonempty and contain its loop point.
+    /// Returns an error if the cartridge cannot boot.
     pub fn new(rom: Vec<u8>, pal: bool, end: u64, loop_tick: Option<u64>) -> io::Result<Self> {
         if end == 0 || loop_tick.is_some_and(|start| start >= end) {
             return Err(io::Error::other("Invalid hardware preview window"));
         }
-        Ok(Self {
+        let source = Cartridge {
             rom: rom.into(),
             pal,
             end,
             loop_tick,
-        })
+        };
+        Ok(Self(Box::new(HardwarePlayback::new(source)?)))
     }
+}
 
+impl Cartridge {
     fn boot(&self) -> io::Result<System<Md>> {
         let board = Board {
             pal: self.pal,
@@ -109,7 +115,7 @@ impl AudioSink for Block {
 }
 
 pub(super) struct HardwarePlayback {
-    source: HardwarePreview,
+    source: Cartridge,
     md: System<Md>,
     slot: Slot<MdMachine>,
     epoch: Option<u64>,
@@ -119,7 +125,7 @@ pub(super) struct HardwarePlayback {
 }
 
 impl HardwarePlayback {
-    pub(super) fn new(source: HardwarePreview) -> io::Result<Self> {
+    fn new(source: Cartridge) -> io::Result<Self> {
         let md = source.boot()?;
         Ok(Self {
             source,

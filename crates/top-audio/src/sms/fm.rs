@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Japanese SMS FM attachment. Accumulate the multiplexed pins at the
-//! chip clock, then hold each native sample on the board's PCM timeline.
+//! Accumulate multiplexed YM2413 pins and hold the native sample.
 
 use top_state::pod_struct;
 use top_ym2413::{CLOCKS_PER_STEP, STEPS, Ym2413};
@@ -10,10 +9,10 @@ use super::Z;
 const SLOT_TICKS: u64 = CLOCKS_PER_STEP as u64 * Z;
 // In rhythm mode up to six melody and ten percussion slots can drive
 // a signal, each at most 255 codes from the common idle output.
-pub(super) const MAX_LEVEL: i16 = 16 * 255;
+pub const MAX_LEVEL: i16 = 16 * 255;
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Fm {
+pub struct Fm {
     chip: Ym2413,
     last_edge: u64,
     partial: i16,
@@ -23,14 +22,16 @@ pub(super) struct Fm {
 pod_struct!(Fm { 1 => chip: Ym2413, 2 => last_edge: u64, 3 => partial: i16, 4 => level: i16 });
 
 impl Fm {
-    pub(super) fn power_on(at: u64) -> Self {
+    #[must_use]
+    pub fn power_on(at: u64) -> Self {
         Self {
             last_edge: at,
             ..Self::default()
         }
     }
 
-    pub(super) fn next_sample(&self) -> u64 {
+    #[must_use]
+    pub fn next_sample(&self) -> u64 {
         self.last_edge
             .saturating_add(u64::from(STEPS - self.chip.step()) * SLOT_TICKS)
     }
@@ -39,7 +40,7 @@ impl Fm {
         self.level
     }
 
-    pub(super) fn write(&mut self, port: u8, value: u8) {
+    pub fn write(&mut self, port: u8, value: u8) {
         if port & 1 == 0 {
             self.chip.write_address(value);
         } else {
@@ -65,7 +66,8 @@ impl Fm {
         }
     }
 
-    pub(super) fn valid(&self, at: u64, reset_at: u64) -> bool {
+    #[must_use]
+    pub fn valid(&self, at: u64, reset_at: u64) -> bool {
         let steps = at.saturating_sub(reset_at) / SLOT_TICKS;
         self.chip.valid()
             && self.last_edge == reset_at + steps * SLOT_TICKS

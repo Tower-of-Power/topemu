@@ -545,7 +545,7 @@ impl Music {
         } else {
             (0..CHANNEL_NAMES.len())
                 .find(|&channel| compatible(patch, channel))
-                .expect("every instrument has a compatible channel")
+                .unwrap_or(channel)
         }
     }
 

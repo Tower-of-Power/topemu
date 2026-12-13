@@ -7,7 +7,6 @@ mod debugger;
 mod enhanced_psg;
 mod enhanced_psg_sine;
 mod file;
-mod fm;
 pub use bios::SmsBios;
 pub use debugger::SmsDebugMemory;
 pub use file::{GgPairFileTools, SmsFileTools};
@@ -52,9 +51,9 @@ use crate::{
 use self::audio::{Audio, AudioScalars};
 use self::bus::{SmsBus, Target};
 use self::enhanced_psg::EnhancedPsg;
-use self::fm::Fm;
 pub use self::io::{Device as SmsDevice, ScContact, ShutterEye, SmsPort, SmsPortInput};
 use self::io::{HostChange, HostChangeState, InputKind, Io, ScIo, SgInputKind};
+use top_audio::sms::{Board as AudioBoard, Fm};
 
 const CPU: u8 = 0;
 const Z: u64 = Z80_TICKS as u64;
@@ -99,7 +98,6 @@ const SG_BEHAVIOUR_EPOCH: u32 = 17;
 const _: () = assert!(BEHAVIOUR_EPOCH == 15 && ENHANCED_PSG_EPOCH < SG_BEHAVIOUR_EPOCH);
 const SG_COLD_PRESET: &[u8] = b"SG/SC discrete cold v1";
 const TI_INPUT_TICKS: NonZeroU32 = NonZeroU32::new(15).unwrap();
-const SG_TICK_RATE: u64 = 10_738_635 * TI_INPUT_TICKS.get() as u64;
 /// Evidence for the SC board bus's strict-mode stop.
 pub const SC_BUS_READ_EVIDENCE: &str = "SC-3000 I/O read requires HACK-0017 (U-0521)";
 
@@ -197,7 +195,7 @@ impl SmsBoard {
     }
 
     pub(super) const fn has_fm(self) -> bool {
-        matches!(self, Self::SmsJapanNtsc)
+        self.audio_board().has_fm()
     }
 
     #[must_use]
@@ -218,12 +216,17 @@ impl SmsBoard {
 
     #[must_use]
     pub const fn ticks_per_second(self) -> u64 {
-        if matches!(self, Self::Sc3000Pal) {
-            PalScClock::TICKS_PER_SECOND
-        } else if self.is_discrete_ti() {
-            SG_TICK_RATE
-        } else {
-            crate::md::ticks_per_second(self.is_pal())
+        self.audio_board().ticks_per_second()
+    }
+
+    const fn audio_board(self) -> AudioBoard {
+        match self {
+            Self::Sms1ExportNtsc | Self::Sms2ExportNtsc | Self::Mark3Ntsc => AudioBoard::SmsNtsc,
+            Self::Sms1ExportPal | Self::Sms2ExportPal => AudioBoard::SmsPal,
+            Self::SmsJapanNtsc => AudioBoard::SmsFm,
+            Self::GameGear3155378Ntsc => AudioBoard::GameGear,
+            Self::Sg1000Ntsc | Self::Sg1000IiNtsc | Self::Sc3000Ntsc => AudioBoard::Sg1000,
+            Self::Sc3000Pal => AudioBoard::Sc3000Pal,
         }
     }
 

@@ -542,19 +542,14 @@ impl Io {
         }
     }
 
-    /// Game Gear's headphone mask uses the high nibble for left. The
-    /// SMS2 mono signal is sent to both sides (system spec §§5.1, 6.1).
     pub(super) const fn fm_enabled(&self) -> bool {
-        self.fm_control & 1 != 0
+        top_audio::sms::fm_enabled(self.fm_control)
     }
 
     pub(super) const fn psg_routes(&self, board: SmsBoard) -> [u8; 2] {
-        if board.is_gg() {
-            [self.gg.stereo >> 4, self.gg.stereo & 0x0f]
-        } else {
-            let mute = matches!(board, SmsBoard::SmsJapanNtsc) && matches!(self.fm_control, 1 | 2);
-            [if mute { 0 } else { 0x0f }; 2]
-        }
+        board
+            .audio_board()
+            .psg_routes(self.gg.stereo, self.fm_control)
     }
 
     pub(super) fn valid(&self, board: SmsBoard) -> bool {

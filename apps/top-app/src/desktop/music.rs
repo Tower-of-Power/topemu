@@ -20,6 +20,8 @@ pub(super) struct DesktopMusic {
     picker: Option<(Action, mpsc::Receiver<FileChoice>)>,
     compiled: Option<Schedule>,
     playing: Option<Cut>,
+    preview_worker: Option<mpsc::Sender<PreviewRequest>>,
+    preview_pending: Option<mpsc::Receiver<io::Result<HardwarePreview>>>,
 }
 
 struct Schedule {
@@ -39,6 +41,15 @@ struct Cut {
     restart: u64,
     loop_tick: Option<u64>,
     head: Position,
+}
+
+struct PreviewRequest {
+    song: Song,
+    subsong: usize,
+    pal: bool,
+    end: u64,
+    loop_tick: Option<u64>,
+    reply: mpsc::Sender<io::Result<HardwarePreview>>,
 }
 
 impl Schedule {
@@ -130,6 +141,8 @@ impl DesktopMusic {
             picker: None,
             compiled: None,
             playing: None,
+            preview_worker: None,
+            preview_pending: None,
         }
     }
 
@@ -180,11 +193,32 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             self.music.scene.stopped_playback();
             self.music.active = false;
             self.music.picker = None;
+            self.music.preview_pending = None;
             self.music.playing = None;
         }
     }
 
     pub(super) fn update_music_head(&mut self) {
+        if let Some(pending) = &self.music.preview_pending {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err(io::Error::other("The hardware preview worker exited"))
+                }
+            };
+            self.music.preview_pending = None;
+            let looping = self.music.scene.looping();
+            if let Err(error) = result.and_then(|preview| {
+                let audio = self.enter_editor_audio()?;
+                audio.set_loop(looping)?;
+                audio.play_hardware(preview)
+            }) {
+                let _ = self.stop_music();
+                self.music.scene.status(error.to_string());
+                return;
+            }
+        }
         let Some(audio) = self.editor_audio() else {
             return;
         };
@@ -306,6 +340,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn stop_music(&mut self) -> io::Result<()> {
+        self.music.preview_pending = None;
         self.music.playing = None;
         self.music.scene.stopped_playback();
         if let Some(audio) = self.editor_audio() {
@@ -338,15 +373,59 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 .map_or(cut.start, |cursor| cursor.start)
                 .min(first_sample(cut.end, schedule.pal).saturating_sub(1));
         }
-        let looping = self.music.scene.looping();
+        self.music.preview_pending = None;
         if hardware {
-            let rom = top_music::rom::export(self.music.scene.song(), at.subsong, None)
-                .map_err(io::Error::other)?;
-            let generation = HardwarePreview::new(rom, schedule.pal, cut.end, cut.loop_tick)?;
-            let audio = self.enter_editor_audio()?;
-            audio.set_loop(looping)?;
-            audio.play_hardware(generation)?;
+            let (reply, receive) = mpsc::channel();
+            let request = PreviewRequest {
+                song: self.music.scene.song().clone(),
+                subsong: at.subsong,
+                pal: schedule.pal,
+                end: cut.end,
+                loop_tick: cut.loop_tick,
+                reply,
+            };
+            if self.music.preview_worker.is_none() {
+                let (send, requests) = mpsc::channel();
+                let wake = self.frame_wake.clone();
+                std::thread::Builder::new()
+                    .name("music-preview".into())
+                    .stack_size(8 * 1024 * 1024)
+                    .spawn(move || {
+                        while let Ok(first) = requests.recv() {
+                            let request: PreviewRequest =
+                                requests.try_iter().last().unwrap_or(first);
+                            let result =
+                                top_music::rom::export(&request.song, request.subsong, None)
+                                    .map_err(io::Error::other)
+                                    .and_then(|rom| {
+                                        HardwarePreview::new(
+                                            rom,
+                                            request.pal,
+                                            request.end,
+                                            request.loop_tick,
+                                        )
+                                    });
+                            if request.reply.send(result).is_ok()
+                                && let Some(wake) = &wake
+                            {
+                                wake();
+                            }
+                        }
+                    })?;
+                self.music.preview_worker = Some(send);
+            }
+            if self
+                .music
+                .preview_worker
+                .as_ref()
+                .is_some_and(|worker| worker.send(request).is_err())
+            {
+                self.music.preview_worker = None;
+                return Err(io::Error::other("The hardware preview worker exited"));
+            }
+            self.music.preview_pending = Some(receive);
         } else {
+            let looping = self.music.scene.looping();
             let generation = EditorGeneration::from_ticks(
                 schedule.events.clone(),
                 schedule.pal,

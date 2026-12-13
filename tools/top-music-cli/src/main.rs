@@ -20,7 +20,7 @@ const USAGE: &str = "Usage:
                    [--fade-ms N] [--rate 48000|44100] [--stems DIR]
   top-music export <song.topsong> (--vgm out.vgm | --vgz out.vgz) [--subsong N]
   top-music export <song.topsong> --rom out.bin [--subsong N] [--region ntsc|pal]
-  top-music export <song.topsong> --package DIR [--subsong N]
+  top-music export <song.topsong> --package DIR [--subsong N]  (DIR must not exist)
                    [--region ntsc|pal] [--host-reserve N]
   top-music check <song.topsong>";
 
@@ -185,9 +185,12 @@ fn export(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<d
             return Err("choose one output format".into());
         }
         let host_reserve = numeric_option(&flags, "--host-reserve")?.unwrap_or_default();
+        let path = Path::new(path);
+        if path.symlink_metadata().is_ok() {
+            return Err(format!("package directory already exists: {}", path.display()).into());
+        }
         let package =
             rom::package::export(song, subsong, region, compiler::Options { host_reserve })?;
-        let path = Path::new(path);
         let stage = tempfile::tempdir_in(parent_directory(path))?;
         for (name, bytes) in package {
             fs::write(stage.path().join(name), bytes)?;

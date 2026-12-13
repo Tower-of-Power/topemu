@@ -226,6 +226,11 @@ fn compare(name: &str, song: &Song) {
     let rom = rom::export(song, 0, None).unwrap();
     if name == "plain-banked" {
         assert!(!dac && rom.len() > 0x1_0000, "plain bank switch required");
+        let record_end = rom.len() - usize::from(rom.last() == Some(&0));
+        let [7, loop_bank, _, _] = rom[record_end - 4..record_end] else {
+            panic!("expected a plain loop trailer");
+        };
+        assert!(usize::from(loop_bank) < (rom.len() - 1) / 0x8000);
     }
     if name == "dense" {
         let Tick::Dac(first) = &compiled.driver.ticks()[0] else {
@@ -422,29 +427,31 @@ fn stop_writes(dac: bool) -> Vec<MdWrite> {
 fn packaged_host_trace_and_pcm() {
     use std::{fs, path::PathBuf, process::Command};
 
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    let path = std::env::temp_dir().join(format!("topsound-host-{}", std::process::id()));
-    fs::create_dir(&path).unwrap();
-    let scratch = Scratch(path);
-    let song = read_song(include_str!("../../top-music/tests/fixtures/dac.topsong")).unwrap();
-    let options = compiler::Options { host_reserve: 3 };
-    let compiled = compiler::compile(&song, 0, options).unwrap();
-    for (name, bytes) in rom::package::export(&song, 0, None, options).unwrap() {
-        fs::write(scratch.0.join(name), bytes).unwrap();
-    }
     let sdk = std::env::var_os("TOP_X32_SDK").map_or_else(
         || {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
                 .join(".local/opt/top-x32-binutils-2.44")
         },
         PathBuf::from,
     );
+    let bin = sdk.join("bin");
+    if ["as", "ld"]
+        .iter()
+        .any(|tool| !bin.join(format!("m68k-elf-{tool}")).is_file())
+    {
+        eprintln!(
+            "Skipping packaged-host L2: m68k-elf SDK absent in {}",
+            bin.display()
+        );
+        return;
+    }
+    let scratch = tempfile::TempDir::new().unwrap();
+    let song = read_song(include_str!("../../top-music/tests/fixtures/dac.topsong")).unwrap();
+    let options = compiler::Options { host_reserve: 3 };
+    let compiled = compiler::compile(&song, 0, options).unwrap();
+    for (name, bytes) in rom::package::export(&song, 0, None, options).unwrap() {
+        fs::write(scratch.path().join(name), bytes).unwrap();
+    }
     for (tool, args) in [
         ("as", &["-m68000", "-o", "example.o", "example.s"][..]),
         ("as", &["-m68000", "-o", "topsound.o", "topsound.s"][..]),
@@ -461,8 +468,8 @@ fn packaged_host_trace_and_pcm() {
             ][..],
         ),
     ] {
-        let output = Command::new(sdk.join("bin").join(format!("m68k-elf-{tool}")))
-            .current_dir(&scratch.0)
+        let output = Command::new(bin.join(format!("m68k-elf-{tool}")))
+            .current_dir(scratch.path())
             .args(args)
             .output()
             .unwrap();
@@ -478,7 +485,7 @@ fn packaged_host_trace_and_pcm() {
         version: 1,
         ..Board::EARLY_NTSC
     };
-    let cart = fs::read(scratch.0.join("example.bin"))
+    let cart = fs::read(scratch.path().join("example.bin"))
         .unwrap()
         .into_boxed_slice();
     let mut md = System::<Md>::power_on(board, cart, Box::new([]), NonZeroU64::MIN).unwrap();

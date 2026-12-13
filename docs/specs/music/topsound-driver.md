@@ -180,7 +180,11 @@ byte and a little-endian Z80 window address. The player reads the
 destination before changing banks and starts the next field at the
 compiler's `loop_tick`. The control writes no YM or PSG registers, so
 the chips and their latches carry over into each pass. The DAC path stays
-315 T. The plain loop slot adds 168 T to its ordinary 121 T. Both plain
+315 T. The destination fetch costs 46 T (three 10 T ROM reads, two
+6 T increments and a 4 T exchange). The high byte needs no following
+increment because the exchange replaces the source pointer. The plain
+loop takes 289 T including the 24 T slot tail, 168 T above an ordinary
+121 T slot. Both plain
 controls add a multiple of four T, preserving the interrupt phase.
 The exporter checks the plain field budget before appending a control.
 
