@@ -36,6 +36,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0001 — VDP status transitions with display disabled](U-0001-md-vdp-display-disabled-status.md) (MD VDP status; impact high — boot-critical poll loops on MD and 32X)
 - [U-0002 — Complete VDP access-slot schedule for every mode and edge case](U-0002-md-vdp-slot-schedule-all-modes.md) (MD VDP slots; impact high — every mid-line raster effect depends on it)
 - [U-0003 — VDP debug register $C0001C behaviour on every VDP revision](U-0003-md-vdp-debug-register-per-revision.md) (MD VDP debug register; impact medium — Overdrive 2-class effects fail per-revision)
+- [U-0960 — VDP behavior at KDebug register numbers](U-0960-md-vdp-kdebug-registers.md) (MD VDP control port; compare effects of writes to $1D–$1F across revisions)
 - [U-0004 — Behavioural differences between integrated MD ASICs](U-0004-md-integrated-asic-revision-differences.md) (MD ASIC revisions; impact high — homebrew must run on every board revision)
 - [U-0005 — Exact bus-arbiter waits: Z80 bank access, refresh stealing, VDP DMA interplay](U-0005-md-bus-arbiter-waits-refresh-dma.md) (MD bus arbiter; impact high — all 68K/Z80/VDP timing derives from it)
 - [U-0006 — Z80 banked 68K access while VDP DMA holds the bus](U-0006-md-z80-banked-access-during-vdp-dma.md) (Z80 / VDP DMA; impact medium — sound drivers racing DMA are a homebrew staple)

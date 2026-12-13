@@ -17,6 +17,7 @@ pub struct ViewRequest {
     pub(super) interleaved_source: bool,
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
+    pub(super) console: bool,
 }
 
 impl ViewRequest {
@@ -30,6 +31,7 @@ impl ViewRequest {
             interleaved_source: false,
             vdp: Some(capture),
             windows: Vec::new(),
+            console: false,
         }
     }
     #[must_use]
@@ -44,8 +46,12 @@ impl ViewRequest {
         if let Some(capture) = self.vdp {
             capture.sample(probe);
         }
+        let console = self.console.then(|| probe.kdebug_console()).flatten();
         if !self.cpus && self.windows.is_empty() {
-            return View::default();
+            return View {
+                console,
+                ..View::default()
+            };
         }
         let cpus = probe.cpus().to_vec();
         let lengths: HashMap<_, _> = probe
@@ -109,6 +115,7 @@ impl ViewRequest {
             })
             .collect();
         View {
+            console,
             data,
             memory,
             addresses,
@@ -206,6 +213,7 @@ impl CpuView {
 /// Side-effect-free answers captured together at one runtime command boundary.
 #[derive(Default)]
 pub struct View {
+    pub(super) console: Option<top_host_api::ConsoleView>,
     cpus: Vec<DebugCpu>,
     /// The session's names for its sources and spaces. Without them a
     /// breakpoint row named its CPU "Unknown source" (reference 334).
@@ -394,6 +402,10 @@ impl Probe for View {
     }
     fn last_writer_tracking(&self) -> Option<bool> {
         self.writer_tracking
+    }
+
+    fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {
+        self.console.clone()
     }
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
         Err(DebugError::Unsupported)

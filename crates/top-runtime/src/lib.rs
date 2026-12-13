@@ -98,6 +98,8 @@ pub enum Command {
     Step(StepUnit),
     BreakAtLabel(String),
     TrackLastWriter(bool),
+    SetKDebugConsole(bool),
+    ClearKDebugConsole,
     SetIntegrityMode(bool),
     /// Replace the bindings the input view samples, from the next field.
     /// Without an input view this does nothing.

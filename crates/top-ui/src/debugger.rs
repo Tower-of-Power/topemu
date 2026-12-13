@@ -5,6 +5,7 @@
 //! it. The workspace keeps two things of its own: the stop log, which is a
 //! record of past answers, and the answers of the last stop, which only
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
+mod console;
 mod memory;
 mod source;
 mod view;
@@ -33,6 +34,8 @@ pub const NEXT: &str = "Next instruction";
 pub enum Command {
     BreakAtLabel(String),
     TrackLastWriter(bool),
+    SetKDebugConsole(bool),
+    ClearKDebugConsole,
     SetRule(Rule),
     ReplaceRule(RuleId, Rule),
     Clear(RuleId),
@@ -377,6 +380,8 @@ impl Debugger {
             Command::TrackLastWriter(enabled) => {
                 probe.set_last_writer_tracking(*enabled).map(|()| None)
             }
+            Command::SetKDebugConsole(enabled) => probe.set_kdebug_console(*enabled).map(|()| None),
+            Command::ClearKDebugConsole => probe.clear_kdebug_console().map(|()| None),
             Command::BreakAtLabel(name) => probe.break_at_label(name).map(|_| None),
             Command::SetRule(rule) => probe.set_rule(rule.clone()).map(|_| None),
             Command::ReplaceRule(id, rule) => probe.replace_rule(*id, rule.clone()).map(|_| None),
@@ -446,6 +451,7 @@ impl Debugger {
             listing_at: self.listing_at,
             vdp: None,
             windows: self.memory_windows.requests(),
+            console: true,
         }
     }
 
@@ -564,6 +570,15 @@ impl Debugger {
             ));
         }
         for hit in stop.stops.iter().rev() {
+            if hit.detail == StopDetail::KDebugHalt {
+                self.record(format!(
+                    "{}  KDebug_Halt  {}  cut {}",
+                    timestamp(probe, hit.at),
+                    source_name(probe, hit.source),
+                    stop.cut.edge,
+                ));
+                continue;
+            }
             self.record(format!(
                 "{}  #{:<3} {:<13}  {}",
                 timestamp(probe, hit.at),
@@ -734,8 +749,9 @@ impl Debugger {
             ui.separator();
             let warn = ui.visuals().warn_fg_color;
             if probe.armed() {
-                ui.colored_label(warn, "DBG")
-                    .on_hover_text("A breakpoint or a step is armed. The machine runs slower.");
+                ui.colored_label(warn, "DBG").on_hover_text(
+                    "A breakpoint, step, or KDebug halt is armed. The machine runs slower.",
+                );
             }
             if probe.field_info().is_some_and(|field| !field.complete) {
                 ui.colored_label(warn, "Partial frame").on_hover_text(
@@ -747,6 +763,7 @@ impl Debugger {
             {
                 cmd = Some(Command::TrackLastWriter(tracking));
             }
+            cmd = console::toggle(ui, probe).or(cmd.take());
             if let Some(error) = &self.error {
                 let said = ui.colored_label(ui.visuals().error_fg_color, error);
                 // A refusal is announced without moving the focus to it.
@@ -1521,6 +1538,7 @@ fn source_name(probe: &dyn Probe, source: SourceId) -> &'static str {
 
 const fn reason(hit: &DebugStop) -> &'static str {
     match hit.detail {
+        StopDetail::KDebugHalt => "KDebug_Halt",
         StopDetail::Event { claim, .. } => claim,
         StopDetail::Instruction { .. } => "Breakpoint",
         StopDetail::FieldEnd => "Field end",
