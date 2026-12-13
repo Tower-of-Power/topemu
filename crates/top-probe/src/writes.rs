@@ -29,7 +29,7 @@ impl Observer for WriteObserver<'_> {
     fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
         self.base.md_stack(master, event, bank);
     }
-    const BUS_PROBES: u8 = top_core::bus_probes::WRITE;
+    const BUS_PROBES: u8 = top_core::bus_probes::WRITE | top_core::bus_probes::RMW_WRITE;
 
     fn event(&mut self, _: u8, _: &Event) {}
     fn apply(&mut self, _: u16, _: &Apply) {}
@@ -39,7 +39,7 @@ impl Observer for WriteObserver<'_> {
             master,
             addr,
             size,
-            kind: CycleKind::Write,
+            kind: CycleKind::Write | CycleKind::RmwWrite,
             data,
             ..
         } = *event

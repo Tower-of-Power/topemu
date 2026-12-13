@@ -114,7 +114,7 @@ impl Observer for AccessObserver<'_> {
             rule_id: rule.id,
             reason: MdDebugReason::Access { lanes },
         };
-        if kind == CycleKind::Write {
+        if matches!(kind, CycleKind::Write | CycleKind::RmwWrite) {
             for rule in self.writes {
                 if matches_rule(rule) {
                     matches.push(report(rule));

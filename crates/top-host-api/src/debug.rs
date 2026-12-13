@@ -40,8 +40,9 @@ pub enum RuleSelector {
     /// Port rules may filter by the numeric [`top_bus::CycleStatus`].
     ///
     /// An MD Execute rule also uses `Post`, but observes the instruction
-    /// start at its PC. It uses no bus lanes, value or status; the snapshot's
-    /// `pending` flag describes whether the start is still due at the stop cut.
+    /// start at its PC. Set lanes to zero and omit value and status filters.
+    /// The snapshot's `pending` flag describes whether the start is still due
+    /// at the stop cut.
     /// MD rejects `Pre` rules as unsupported.
     Access {
         space: AccessSpace,

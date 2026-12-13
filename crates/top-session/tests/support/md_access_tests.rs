@@ -182,6 +182,81 @@ fn ram_reads_match_values_and_lanes_and_replay_once() {
 }
 
 #[test]
+fn tas_watches_stop_on_both_halves_and_retain_one_ram_write() {
+    use top_host_api::{LastWriter, WriterOrigin};
+
+    let mut rom = fixture::header();
+    // TAS $FF0040.L / BRA.S $
+    fixture::emit(&mut rom, &[0x4af9, 0x00ff, 0x0040, 0x60fe]);
+    let board = Board {
+        tas_work_ram_write: true,
+        ..Board::EARLY_NTSC
+    };
+    let address = 0xff_0040;
+    for (watch_read, track_writer) in [(false, false), (false, true), (true, true)] {
+        let mut debug = DebugSession::new(fixture::machine(board, &rom, 1));
+        debug.set_last_writer_tracking(track_writer).unwrap();
+        let write = debug
+            .set_rule(ram_watch(M68K, address..=address, Some(0x80), Stop))
+            .unwrap();
+        let mut audio = sink();
+        let mut byte = [0xff];
+        let read_at = if watch_read {
+            let read = watch(
+                &mut debug,
+                Read,
+                ram_watch(M68K, address..=address, Some(0), Stop),
+                Some(2),
+                None,
+            );
+            let stop = next_stop(&mut debug, &mut audio);
+            let [hit] = stop.stops.as_slice() else {
+                panic!("expected one TAS read");
+            };
+            assert_access(
+                hit,
+                read,
+                (Read, address, 2, Some(0), Some(CycleStatus::Ok)),
+            );
+            assert_eq!(stop.cut, Time::md(hit.at.edge + 1));
+            debug.peek(M68K_SPACE, address, &mut byte).unwrap();
+            assert_eq!(byte, [0]);
+            assert_eq!(debug.staging.debug.writer_counts().1, 0);
+            Some(hit.at)
+        } else {
+            None
+        };
+
+        let stop = next_stop(&mut debug, &mut audio);
+        let [hit] = stop.stops.as_slice() else {
+            panic!("expected one TAS write");
+        };
+        assert_access(
+            hit,
+            write,
+            (Write, address, 2, Some(0x80), Some(CycleStatus::Ok)),
+        );
+        assert_eq!(stop.cut, Time::md(hit.at.edge + 1));
+        assert!(read_at.is_none_or(|at| at.edge < hit.at.edge));
+        debug.peek(M68K_SPACE, address, &mut byte).unwrap();
+        assert_eq!(byte, [0x80]);
+        assert_eq!(frame(&mut debug, &mut audio), RunOutcome::FrameDone);
+        assert_eq!(debug.rule_status(write).unwrap().matches, 1);
+        if track_writer {
+            let (space, offset) = debug.last_writer_storage(M68K_SPACE, address).unwrap();
+            let LastWriter::Covered { write, .. } = debug.last_writer(space, offset).unwrap()
+            else {
+                panic!("expected the retained TAS write");
+            };
+            assert_eq!(write.origin, WriterOrigin::Instruction { pc: 0x100 });
+            assert_eq!((write.source, write.lanes, write.value), (M68K, 2, 0x80));
+            assert_eq!(write.at, hit.at);
+            assert_eq!(debug.staging.debug.writer_counts().1, 1);
+        }
+    }
+}
+
+#[test]
 fn execute_uses_cpu_instruction_starts_and_preserves_resume() {
     let mut rom = fixture::header();
     // BRA.S $106; the two skipped NOPs may be fetched but never start.
@@ -190,32 +265,37 @@ fn execute_uses_cpu_instruction_starts_and_preserves_resume() {
     fixture::sound_boot(&mut rom, &[0x3e, 0x5a, 0x3c, 0x18, 0xfe]);
     fixture::emit(&mut rom, &[0x60fe]);
     let mut debug = session(&rom, 1);
+    let mut invalid = ram_watch(M68K, 0x106..=0x106, None, Stop);
+    if let RuleSelector::Access { kind, .. } = &mut invalid.selector {
+        *kind = Execute;
+    }
+    assert_eq!(debug.set_rule(invalid), Err(DebugError::InvalidTarget));
     let main = watch(
         &mut debug,
         Execute,
         ram_watch(M68K, 0x102..=0x107, None, Stop),
-        None,
+        Some(0),
         None,
     );
     let mark = watch(
         &mut debug,
         Execute,
         ram_watch(M68K, 0x106..=0x106, None, Mark),
-        None,
+        Some(0),
         None,
     );
     let sound = watch(
         &mut debug,
         Execute,
         ram_watch(Z80, 0..=1, None, Stop),
-        None,
+        Some(0),
         None,
     );
     let sound_mark = watch(
         &mut debug,
         Execute,
         ram_watch(Z80, 2..=2, None, Mark),
-        None,
+        Some(0),
         None,
     );
     let mut audio = sink();

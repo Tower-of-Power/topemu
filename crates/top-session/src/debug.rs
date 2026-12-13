@@ -232,7 +232,7 @@ impl DebugState {
             return Err(DebugError::InvalidTarget);
         }
         if kind == AccessKind::Execute {
-            if value.is_some() || status.is_some() {
+            if lanes != 0 || value.is_some() || status.is_some() {
                 return Err(DebugError::InvalidTarget);
             }
             let id = self.allocate()?;
