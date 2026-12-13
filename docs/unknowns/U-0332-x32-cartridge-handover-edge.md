@@ -26,7 +26,7 @@ Every 32X title that reads the cartridge from both sides at once, such as a 6800
 
 1. On a named board with RV=0, capture both clocks, SH-2 WAIT/CS1/RD, 68000 /AS and /DTACK, and cartridge /CE, /OE and enough address bits to distinguish the two requesters. Run an E1.7 ROM with 68000 reads and uncached SH-2 word reads to distinct markers in the same cartridge ROM, sweeping the issue phase and recording which holder releases on a waiting-CPU edge. Use isolated reads with identical settings as the control. Measure from the holder's last ROM beat to the first cartridge strobes and address of the waiter. Calibrate strobe-to-clock offsets in the control and correlate the inferred start with the actual SH-2 T2 entry and end separately. At a coincidence, test for start at r or one clock later. Compare off-edge cases against the ceiling of r. If strobes stay active or the capture cannot distinguish the two start edges, report the observed interval.
 2. Swap roles and capture the waiting 68000 clock and /DTACK termination. For the Z80 bank-read variant, also capture the Z80 clock and the bridge read and wait signals available on that board. Sweep the relative phase in each direction and record the cartridge-side handover separately from the CPU's completion.
-3. The finest internal FRT counter clock is φ/8 ([SH7604 spec, FRT row](../specs/32x/sh7604.md), H §11, `official`). A single software-only FRT reading gives neither the release timestamp nor one-clock resolution.
+3. The finest internal FRT counter clock is φ/8 ([SH7604 spec, FRT row](../../crates/top-sh7604/src/lib.rs), H §11, `official`). A single software-only FRT reading gives neither the release timestamp nor one-clock resolution.
 
 ## Current implementation choice
 

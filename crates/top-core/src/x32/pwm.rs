@@ -1,5 +1,66 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Stereo PWM ports and period timer (system.md, R4 pp. 26–27, 34, 57–59).
+//! Stereo PWM device: pulse registers, FIFOs and the period timer.
+//!
+//! Output reconstruction (signed sample conversion, DC removal, resampling
+//! and stream gain) is in `crates/top-audio/src/pwm.rs` (reference \[10] in
+//! the composition header); this module owns the register timing contract.
+//!
+//! #### PWM
+//!
+//! Output reconstruction is specified separately in PWM output reconstruction.
+//! It adopts the owner-selected ares baseline for signed sample conversion, DC
+//! removal, resampling and stream gain; the provisional rectangular-pin audio
+//! projection is superseded. The unsigned pulse-count description below remains
+//! the official register interpretation, with its audio-model divergence recorded
+//! in that contract.
+//!
+//! The adapter exposes two pulse generators with independent sample FIFOs
+//! and a common period. The outputs are integrated and mixed into the audio
+//! path. The integration/filter gain depends on the board. \[5] item 20
+//! describes a resistor revision to change the PWM/FM level balance.
+//! (\[1] pp. 13, 57–59, \[5] item 20, SM, `official`.)
+//!
+//! | MD / SH-2 | Register | Defined behavior | Evidence |
+//! |---|---|---|---|
+//! | $A15130 / $20004030 | Control B/W | Bits 11:8 TM timer divisor (0 means 16). Bit 7 RTP enables channel-1 DMA request. TM and RTP are writable from SH-2 only. Bits 3:2 RMD, 1:0 LMD select output routing. For either output 0 disables, 1 selects own sample FIFO, 2 selects opposite sample FIFO, 3 is prohibited. Routing both outputs to the same FIFO is prohibited. | \[1] pp. 26, 34, 58 `official` |
+//! | $A15132 / $20004032 | Cycle B/W | Bits 11:0 raw cycle C. Period P = (C − 1) modulo 4096, in SH-2 clock periods. C=0 gives 4095 clocks and C=1 stops operation. Example C=1047 yields about 22.0 kHz NTSC and 21.8 kHz PAL. | \[1] pp. 54, 58–59 `official` (period example derived from clocks) |
+//! | $A15134 / $20004034 | Left pulse | Read bit 15 FULL and 14 EMPTY for left FIFO. Write bits 11:0 for one sample. Unwritten read fields are undefined. | \[1] pp. 27, 34, 59 `official` |
+//! | $A15136 / $20004036 | Right pulse | Same as left for right FIFO. | \[1] pp. 27, 34, 59 `official` |
+//! | $A15138 / $20004038 | Mono pulse | Push the same sample to both FIFOs. Bits 15:14 are status, but hardware reduction with unequal occupancy is U-0204. A and J implement FULL as either FIFO full and EMPTY as both empty; \[12] instead treats mono as a mode that drives both outputs from the right FIFO and returns the right FIFO's status here (IF.sv:446–448,698–699). | \[1] pp. 27, 34 `official` for "same value to both"; reduction and mechanism `unknown` (\[10] io-internal.cpp:108–112 and \[9] pwm.rs:320–326 agree with each other, \[12] differs) |
+//!
+//! The two FIFOs each hold three samples, excluding the active pulse width.
+//! On a sampling boundary consume one from each nonempty queue, and retain
+//! the prior width for an empty queue. Both queues advance even when only
+//! one output is enabled. With both disabled there is no period count or
+//! queue drain. A push at full discards the oldest queued sample. After
+//! reset both FIFOs are empty, the held width is zero and RTP is off.
+//! For in-range sample W, the nominal count is W−1 S clocks. \[1] calls zero
+//! the maximum positive setting (4095 clocks in the 12-bit width domain).
+//! The physical comparator's output when that count exceeds P, including
+//! W=0 with a shortened cycle, is
+//! U-0054.
+//! (\[1] pp. 26–27, 57–59, `official`; above-period waveform `unknown`.)
+//!
+//! Every TM periods, or 16 when TM=0, the timer produces a PWM interrupt
+//! event and requests SH-2 DMAC channel 1 when RTP=1. The interrupt mask
+//! and clear register are local to each CPU. Sega describes a fixed PWM
+//! destination in $4034–$4038, with the choice of source and transfer count
+//! left to software. \[1] p. 86 gives two channel-1 control patterns, word
+//! (TS=01) and longword (TS=10); a longword transfer reaches the 16-bit
+//! port as two word writes, consistent with SH7604 DREQ1. \[5] item 19 supersedes the \[1] access
+//! table for pulse writes: use words on SH-2, while MD byte writes are
+//! documented in high-then-low order. The later ares byte-write model
+//! latches the high nibble, committing only on a low-byte write even from
+//! SH-2. Control and cycle accept byte writes on both sides. Timer phase
+//! after a rewrite, DREQ1 request duration and receiver arbitration, and
+//! out-of-range routing/waveform remain in U-0054.
+//! (\[1] pp. 34, 58–59, 86 and \[5] item 19, `official`; \[10]
+//! io-external.cpp:277–322, io-internal.cpp:246–294 `single-source` for
+//! the byte-latch model.)
+//!
+//! Known unknowns: U-0054 (exact timing and above-period waveform),
+//! U-0204 (mono status reduction), U-0007 (analogue gain).
+
 use top_bus::{AdapterObservation as Unknown, CycleReq, Size};
 use top_state::pod_struct;
 use top_time::SH2_TICKS;

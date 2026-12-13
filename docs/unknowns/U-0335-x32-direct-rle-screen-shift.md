@@ -52,4 +52,4 @@ misplace a transition by the full length of the first run.
 
 Step 4g uses the provisional decoder rule and tags its tests `single-source`.
 Register latch timing and reads crossing the end of the display page have
-separate measurements (U-0270 and U-0055). [Video mux spec](../specs/32x/video-mux.md#decode-the-display-page)
+separate measurements (U-0270 and U-0055). [Video mux spec](../../crates/top-core/src/x32/video.rs)

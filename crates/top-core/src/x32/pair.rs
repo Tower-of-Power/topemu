@@ -39,7 +39,7 @@ mod direct;
 mod peer;
 
 const TICK: u64 = SH2_TICKS as u64;
-// sh7604.md, “Board bus and BSC”: TB #32 minimum (single-source, U-0043).
+// crates/top-sh7604/src/lib.rs, “Board bus and BSC”: TB #32 minimum (single-source, U-0043).
 const SCI_ACCESS_CLOCKS: u64 = 11;
 const NEVER: u64 = u64::MAX;
 const CHIP: usize = 2;
@@ -3292,7 +3292,7 @@ fn target_timing(req: &CycleReq, fill: Option<u8>, at: u64, target: Storage) -> 
 
 fn pair_timing(req: &CycleReq, fill: Option<u8>, at: u64) -> Timing {
     let clocks = if io(req) {
-        // Bulletin #32 minimums, sh7604.md / U-0043.
+        // Bulletin #32 minimums, crates/top-sh7604/src/lib.rs / U-0043.
         match req.addr {
             0xffff_fe00..=0xffff_fe05 => SCI_ACCESS_CLOCKS,
             0xffff_fe06..=0xffff_fe19 | 0xffff_fe80..=0xffff_fe83 => 11,
@@ -3302,7 +3302,7 @@ fn pair_timing(req: &CycleReq, fill: Option<u8>, at: u64) -> Timing {
             _ => 3,
         }
     } else if req.kind.is_write() {
-        // Two S clocks per 16-bit word, system.md / R4 pp. 77–78.
+        // Two S clocks per 16-bit word, crates/top-core/src/x32/mod.rs / R4 pp. 77–78.
         if req.size == Size::Long { 4 } else { 2 }
     } else if fill.is_some() {
         // Four rotated longword beats, one 12-clock SDRAM transfer.

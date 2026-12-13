@@ -25,4 +25,4 @@ A self-measuring ROM, run on both CPUs. Read FRC in a tight cached loop with φ/
 
 ## Current implementation choice
 
-The stage reference (`top-sh2-reference`) charges 11 states for an FRT access and 4 for INTC/CCR. It aligns its prescaler to the fold's power-on and samples reads at the access's first clock. Writes take effect at the access's end. No hack is registered: these are default readings, and the sh7604.md text names them.
+The stage reference (`top-sh2-reference`) charges 11 states for an FRT access and 4 for INTC/CCR. It aligns its prescaler to the fold's power-on and samples reads at the access's first clock. Writes take effect at the access's end. No hack is registered: these are default readings, and the SH7604 module headers name them.

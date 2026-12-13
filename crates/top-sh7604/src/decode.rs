@@ -1,5 +1,95 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Instruction encodings from S-SH2, tables 5.3–5.8.
+//! Instruction encodings and architectural effects (S-SH2 decoder tables).
+//!
+//! Patterns are hexadecimal nibbles, most significant first; see the crate
+//! root header for the evidence convention and references. The `isa` module
+//! executes these forms; DIV1, MAC read order and delay-slot acceptance are
+//! stated at the end of this section.
+//!
+//! #### Instruction decoder and execution
+//!
+//! **Official · \[1] tables 5.3–5.8 and §6 individual instruction descriptions.** Patterns below are hexadecimal nibbles, most significant first. Lowercase n and m select registers, i and d are contiguous immediates/displacements. Within a family, parallel slash-separated lists correspond in order. A k field has only the values stated. All other words raise illegal instruction. In address expressions P is the opcode address. Register arithmetic wraps to 32 bits except where a wider intermediate is specified. Every instruction preserves S/Q/M/T unless its entry says otherwise. Normal fall-through advances two bytes. Counts are minimum issued states with zero additional waits. Stage occupancy and stalls are specified separately.
+//!
+//! #### Transfers (one issued state each)
+//!
+//! | Pattern | Mnemonic and effective operation |
+//! |---|---|
+//! | Enii / 6nm3 | MOV sign-extended imm8 / full Rm into Rn |
+//! | 2nmk / 6nmk, k=0,1,2 | MOV.B/W/L store Rm at Rn / load at Rm into Rn |
+//! | 2nmk / 6nmk, k=4,5,6 | MOV.B/W/L predecrement store / postincrement load. Store old Rm to old Rn minus size, set Rn to that address. Load from old Rm, increment Rm by size except when m=n |
+//! | 0nmk / 0nmj, k=4,5,6 and j=C,D,E | MOV.B/W/L store Rm at R0+Rn / load at R0+Rm into Rn |
+//! | 80nd / 81nd / 84md / 85md | MOV.B/W store R0 at Rn+scaled disp4 / load to R0 from Rm+scaled disp4 |
+//! | 1nmd / 5nmd | MOV.L store Rm at Rn+4d / load to Rn from Rm+4d |
+//! | C0dd/C1dd/C2dd or C4dd/C5dd/C6dd | MOV.B/W/L store R0 / load into R0 at GBR+scaled disp8 |
+//! | 9ndd / Dndd / C7dd | MOV.W to Rn at B+2d / MOV.L to Rn at aligned(B)+4d / MOVA put aligned(B)+4d itself into R0 |
+//! | 0n29 | MOVT zero-extends T to Rn |
+//! | 6nm8 / 6nm9 | SWAP.B exchanges low two bytes of Rm preserving high half / SWAP.W exchanges halves, result to Rn |
+//! | 2nmD | XTRCT into Rn with low half from old Rn high half, high half from Rm low half |
+//!
+//! Sizes B/W/L are 1/2/4. Scale unsigned data displacements by size. Byte/word register loads sign-extend. Stores take the low bits. B is P+4 in ordinary execution, branch destination+2 in a transferred delay slot. Align clears the low two bits.
+//!
+//! #### Arithmetic, multiply and divide
+//!
+//! | Pattern | Instruction result | States |
+//! |---|---|---|
+//! | 3nmC / 7nii / 3nm8 | ADD Rm / ADD sign-extended imm8 / SUB Rm into Rn | 1 |
+//! | 3nmE / 3nmA / 6nmA | ADDC adds Rn+Rm+T, SUBC subtracts Rn−Rm−T, NEGC subtracts 0−Rm−T. Rn gets the low 32 bits, T gets carry for addition or borrow for subtraction | 1 |
+//! | 3nmF / 3nmB / 6nmB | ADDV / SUBV set T on signed overflow of Rn ± Rm. NEG writes −Rm into Rn preserving T | 1 |
+//! | 3nm0 / 88ii | CMP/EQ sets T on Rn=Rm / R0=sign-extended imm8 | 1 |
+//! | 3nm2 / 3nm6 / 3nm3 / 3nm7 | CMP/HS, HI, GE, GT set T on Rn ≥, >, ≥, > Rm respectively, first pair unsigned and second signed | 1 |
+//! | 4n11 / 4n15 / 2nmC | CMP/PZ or PL tests signed Rn ≥0 or >0. CMP/STR sets T if any corresponding byte pair matches | 1 |
+//! | 4n10 | DT decrements Rn and sets T iff result zero | 1 |
+//! | 6nmC / 6nmD / 6nmE / 6nmF | EXTU.B/W then EXTS.B/W extend low byte/word of Rm into Rn | 1 |
+//! | 0019 / 2nm7 / 3nm4 | DIV0U clears M,Q,T. DIV0S sets Q=sign(Rn), M=sign(Rm), T=Q xor M. DIV1 performs one step below | 1 |
+//! | 2nmE / 2nmF | MULU.W / MULS.W multiply low halfwords unsigned / signed, placing product in MACL | 1–3 |
+//! | 0nm7 / 3nm5 / 3nmD | MUL.L writes low product to MACL. DMULU.L / DMULS.L write unsigned / signed 64-bit product to MACH:MACL | 2–4 |
+//! | 4nmF / 0nmF | MAC.W / MAC.L multiply two signed memory operands and accumulate. Read order and aliasing are specified below | 3 (W paired 2, L paired 2–4) |
+//!
+//! DIV1: shift Rn left one inserting old T. If old Q=M subtract the divisor from this intermediate, otherwise add the divisor. Let e be unsigned borrow for subtraction or carry for addition. New Q is old Rn bit 31 xor e xor M. T becomes (new Q=M), M stays unchanged. \[1] §6.19's operation reads the divisor register after the shift when m=n.
+//!
+//! MAC with S=0 adds to the full accumulator modulo 2^64. With S=1, MAC.L saturates MACH:MACL to the signed 48-bit range H'FFFF800000000000 through H'00007FFFFFFFFFFF. That range is the \[1] §6.29 prose. The operation listing in the same section is not normative: it omits a semicolon, it names `fnLm` where it declared `fnLmL`, and on negative saturation it assigns MACH = H'00008000, which is not the stated minimum. Implement the prose endpoints. MAC.W with S=1 saturates signed MACL at H'80000000 through H'7FFFFFFF. \[1] §6.31 prose says word overflow sets MACH bit 0, while the SH-2 operation labels that flag write as SH-1 only. Keep that bit a hypothesis (U-0182).
+//!
+//! Both MAC forms read the long or word at Rn, add the operand size to Rn, read at Rm, then add the operand size to Rm (\[1] §§6.29, 6.31). When n=m the second read uses the incremented address and both adds apply, so the one register advances by twice the operand size. Post-increment MOV is the instruction that suppresses the second update when m=n. MAC does not. Physical bus order and result availability remain U-0045.
+//!
+//! #### Logic and shifts
+//!
+//! | Pattern | Operation | States |
+//! |---|---|---|
+//! | 2nm8/9/A/B (last nibble varies) | TST sets T iff (Rn AND Rm)=0. AND/XOR/OR combine Rm into Rn | 1 |
+//! | C8ii/C9ii/CAii/CBii | Same four operations with zero-extended imm8 and R0 | 1 |
+//! | CCii/CDii/CEii/CFii | Same four with immediate and byte at GBR+R0. TST.B only reads, other three read then write | 3 |
+//! | 6nm7 | NOT complements Rm into Rn | 1 |
+//! | 4n1B | TAS.B locks read/modify/write at Rn, sets T iff original byte zero and writes byte OR 0x80 | 4 |
+//! | 4n00/4n20/4n01/4n21 | SHLL/SHAL/SHLR/SHAR shift Rn one bit, set T to shifted-out bit. SHAR replicates sign, others insert zero | 1 |
+//! | 4n04/4n05/4n24/4n25 | ROTL/ROTR/ROTCL/ROTCR rotate left/right. C forms insert old T, other forms wrap outgoing bit. All write outgoing bit to T | 1 |
+//! | 4n08/4n18/4n28 or 4n09/4n19/4n29 | SHLL2/8/16 or SHLR2/8/16, zero fill and preserve T | 1 |
+//!
+//! #### Control transfers and system
+//!
+//! | Pattern | Operation | States |
+//! |---|---|---|
+//! | 89dd/8Bdd or 8Ddd/8Fdd | BT/BF or BT/S/BF/S take P+4+2×signed disp8 on T=1/0 respectively. /S executes slot before transfer | 3/1 taken/untaken, /S 2/1 |
+//! | Addd/Bddd | BRA/BSR to P+4+2×signed disp12 | 2 |
+//! | 0m23/0m03 | BRAF/BSRF to P+4+Rm | 2 |
+//! | 4m2B/4m0B/000B | JMP/JSR to Rm, RTS to PR | 2 |
+//! | 002B | RTE reads new PC from SP then SR from SP+4, advances SP by 8, applies SR mask, executes slot and transfers | 4 |
+//! | C3ii | TRAPA saves SR then P+2, loads PC from VBR+4×unsigned imm8 | 8 |
+//! | 0008/0018/0028/0009/001B | CLRT/SETT write T=0/1, CLRMAC clears both accumulator halves, NOP, SLEEP | 1 except SLEEP 3 |
+//! | 4mkE/4mk7, k=0,1,2 | LDC Rm / LDC.L @Rm+ into SR/GBR/VBR | 1 / 3 |
+//! | 0nk2/4nk3, k=0,1,2 | STC into Rn / STC.L to @−Rn from SR/GBR/VBR | 1 / 2 |
+//! | 4mkA/4mk6, k=0,1,2 | LDS Rm / LDS.L @Rm+ into MACH/MACL/PR | 1 / 1 |
+//! | 0nkA/4nk2, k=0,1,2 | STS into Rn / STS.L to @−Rn from MACH/MACL/PR | 1 / 1 |
+//!
+//! BRA, BSR, BRAF, BSRF, JMP, JSR, RTS and RTE all execute one slot. Calls write P+4 to PR. Latch the target before executing the slot even if it changes the source register or PR. The operation listings disagree with the descriptions and the examples, and an implementer must not "correct" the results above to match the listings. BRAF and BSRF listings add Rm to the instruction address and omit +4. BSR's listing stores the instruction address in PR. \[1] §§6.9–6.11 descriptions and the worked examples put both the branch destination and PR at the address of the instruction after the slot, which is P+4 plus the displacement or Rm.
+//!
+//! Longword system transfers adjust their pointer by four. An actual delay slot rejects, before the slot instruction executes, every branch in the tables above (plain BT and BF included), RTE, TRAPA, and any undefined slot word. That set is \[2] table 4.9. \[2] §4.6.1 and table 4.10 are the acceptance rules: a delayed branch and the following instruction are consecutive, and neither an address error nor an interrupt is accepted between them; after LDC, STC, LDS, STS and their .L forms, an interrupt is not accepted and an address error is. An untaken ordinary BT or BF has no slot. The BF/S and BT/S operation listings call Delay_Slot only when the condition is taken, while §4.6.1 does not condition on T. Whether an untaken BT/S or BF/S creates a slot is U-0183. Taken and sequential fetch paths are \[1] §7 figures 7.79–81.
+//!
+//! Manual citations: \[1] P (SH-1/SH-2 Programming Manual), \[2] H (SH7604 Hardware
+//! Manual), \[3] S (Sega MAR-32-R4); the numbered reference list is in the crate
+//! root header (`crates/top-sh7604/src/lib.rs`). Board-specific bus behaviour
+//! owned by the 32X system is in `crates/top-core/src/x32/mod.rs` and its
+//! sibling module headers.
+
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub enum Instruction {
