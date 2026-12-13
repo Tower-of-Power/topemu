@@ -17,6 +17,6 @@
   including preceding bus drive, VDP read effects and Z80 sampling phase.
 - References: [U-0521](../unknowns/U-0521-sc-bus-contention.md),
   the SC strobe decode and MAME-derived evidence cited in
-  [the SG/SC system spec](../specs/sg1000/system.md#io-decode),
+  `the SG/SC system spec` (`crates/top-core/src/sms/bus.rs`),
   [ADR-0015 Q-13](../adr/0015-sms-gg-family.md#resolutions-q-12-through-q-18).
 - prior discussion (`tech-debt:hack`).

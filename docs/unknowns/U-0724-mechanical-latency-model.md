@@ -7,4 +7,4 @@
 - **How it could be settled** — Time exact command acceptance, first response and first decoded LBA at a matrix of starting/target positions, repeated with warm/cold spindle and 1×/2× media modes.
 - **Current implementation choice** — Use the immediate Geolith model and next due data event. Keep seek latency separate from the data multiplier.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

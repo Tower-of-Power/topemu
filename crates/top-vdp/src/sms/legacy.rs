@@ -1,5 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The four standard TMS9918 picture modes on Sega's native 8-bit VDPs.
+//!
+//! Legacy graphics (M4 clear) and the GG legacy palette. Citations refer to the numbered references in `crates/top-vdp/src/sms/mod.rs`.
+//!
+//! #### Legacy graphics (M4 clear)
+//!
+//! Names below follow TI. The numbers follow MacDonald (Graphics I = 0, Text = 1). The SMS Power! wiki also uses the MSX numbering Text = 0, Graphics I = 1. Read the bits left to right as **R1.D3, R0.D1, R1.D4**. The SMS register table above uses M3, M2, M1. TI calls the same positions M2, M3, M1 in the `discrete VDP` (`crates/top-vdp/src/ti.rs`). All three Sega families generate the four standard modes. \[5] §§2.2, 2.4 (`official` for the parent chip), \[6] §§6, 14 and \[10] (`single-source` for Sega mode decode).
+//!
+//! | R1.D3 R0.D1 R1.D4 | Mode | Background and sprite behaviour | Evidence |
+//! |---|---|---|---|
+//! | 000 | Graphics I | 32 × 24 names. Each selects an 8 × 8 one-bit pattern. Groups of eight pattern numbers share a colour byte, foreground in its high nibble and background in its low nibble. Sprites enabled. | \[5] §2.4.1 (`official`), \[6] §6 (`single-source` on Sega) |
+//! | 001 | Text | 40 × 24 names, six leftmost pattern bits on each of eight rows. The 240-pixel text field leaves horizontal margins. R7 high/low nibbles select the global foreground/background. No sprites. | \[5] §2.4.4 (`official`), \[6] §6 (`single-source` on Sega) |
+//! | 010 | Graphics II | 32 × 24 names. Each third of the picture (64 lines) can select a separate 256-pattern page. Each eight-pixel pattern row gets its own colour byte. Sprites enabled. | \[5] §2.4.2 (`official`), \[6] §6 (`single-source` on Sega) |
+//! | 100 | Multicolour | 32 × 24 names divide into 4 × 4 solid blocks. One byte supplies left/right colour nibbles. Within a pattern, the byte index is (screen line divided by four) modulo eight. Sprites enabled. | \[5] §2.4.3 (`official`), \[6] §6 (`single-source` on Sega) |
+//!
+//! In standard TI modes, R2 D3–0 select name base A13–10. R3 supplies colour base A13–6 in Graphics I. R4 D2–0 select pattern base A13–11 in Graphics I, Text and Multicolour. In Graphics II, R3 D7 and R4 D2 select A13 independently for the colour and pattern tables. The ordinary full-size layout sets the lower seven R3 bits and lower two R4 bits to one. R5 D6–0 select SAT A13–7, R6 D2–0 select sprite patterns A13–11. R7 low is the backdrop, high is used for text. Scroll registers have no normal TI scroll function. R0.D3 can still shift sprites left eight on Sega. Undocumented masks and mixed modes are tracked in [U-0408]. \[5] §§2.2.3–9, 3.2 (`official`), \[6] §§7, 15 (`single-source` for Sega differences).
+//!
+//! A legacy SAT has 32 four-byte records (Y, X, pattern, colour/early clock). At most four sprites occupy a line. Stored Y is one less than the first line and $D0 ends the list. The colour nibble is uniform for all set pattern bits. Colour zero is transparent. The record's D7 shifts that sprite left 32, distinct from the Sega global shift. R1.D1 selects 8 × 8 or 16 × 16, D0 doubles the dimensions. In 16 × 16 the aligned four pattern indices run top-left, bottom-left, top-right, bottom-right. On TI silicon, overlapping set pattern bits can flag a collision even for transparent-colour sprites or sprites outside the screen. Whether Sega reproduces those cases in legacy modes is [U-0406]. TI reports the first excluded fifth sprite's number in status D4–0. See the status section for the distinction on Sega. \[5] §§2.3, 2.4.5 (`official`), \[41] (`single-source` on Sega).
+//!
+//! **Legacy palette.** SMS1 and SMS2 map legacy indices 0–F to the following SMS RGB codes in hex: 00, 00, 08, 0C, 10, 30, 01, 3C, 02, 03, 05, 0F, 04, 33, 15, 3F. Index 0 has transparency/backdrop semantics. CRAM writes can prepare a later Mode 4 palette without changing these fixed colours. On GG, MacDonald reports that background and sprites use programmable CRAM entries $10–1F in both cartridge modes and require palette initialization. Thus a black picture is compatible with working legacy rendering. The demo uses the programmable GG palette. The fixed-palette GG model and a distinguishing test are in [U-0404]. \[11], \[45], \[44] (`consensus` for the SMS map), \[6] §14, \[12], \[13] (`single-source` for GG routing).
+//!
+//! [U-0404]: archived source
+//! [U-0406]: archived source
+//! [U-0408]: archived source
 
 use top_state::{pod_enum, pod_struct};
 

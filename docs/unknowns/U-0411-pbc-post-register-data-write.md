@@ -9,7 +9,7 @@
 
 **How to settle it.** On a named MD/PBC, seed distinct VRAM and palette values. Issue an in-range register command followed immediately by one data byte. Compare VRAM readback and the displayed palette entry with a run omitting the data write.
 
-**Current implementation choice.** Retain code 10 and write CRAM on PBC. SMS2 and native GG route that write to VRAM. [VDP comparison](../specs/sms/vdp.md).
+**Current implementation choice.** Retain code 10 and write CRAM on PBC. SMS2 and native GG route that write to VRAM. `VDP comparison` (`crates/top-vdp/src/sms/mod.rs`).
 
 [CM]: https://github.com/franckverrot/EmulationResources/blob/master/consoles/sms-gg/Sega%20Master%20System%20VDP%20documentation.txt
 [Port-M]: https://github.com/mamedev/mame/blob/14a711c3e117de935c521f6d4645c94fc03bbfc4/src/devices/video/315_5124.cpp#L707-L953

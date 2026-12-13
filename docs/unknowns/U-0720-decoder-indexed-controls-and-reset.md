@@ -7,4 +7,4 @@
 - **How it could be settled** — Find the detailed programming manual or run a minimal firmware-independent register walk and reset test on both chips.
 - **Current implementation choice** — Match Geolith register walk/reset for common accesses and ignore unverified extension effects in the demo.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

@@ -9,7 +9,7 @@
 
 **CDZ follow-up (single-source emulator trace).** With TOP-SPD on Tower
 of Power `cf98fe66` and the three-track audio disc in
-[S-NGCD-CD §1.4](../specs/ngcd/cd.md#14-cd-da), recognition ended with
+the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) §1.4 (`crates/top-core/src/ngcd/drive.rs`), recognition ended with
 two Stops at fields 1515 and 1516. Selecting Play at field 1880 sent
 `$70` repeatedly through field 2079. The old drive model followed
 Geolith and replied idle each time because Stop had cleared the stream.
@@ -18,4 +18,4 @@ records the sequence and the Front/Top player's `$B0` path. A hardware
 capture could settle the exact restart phase and the meaning of the
 intervening packets (`$02`, `$13` through `$63`, `$E2`).
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

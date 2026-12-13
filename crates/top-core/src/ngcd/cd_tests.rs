@@ -289,7 +289,7 @@ impl Rewind for CdTrace {
 
 #[test]
 fn toc_packets_are_indexed_and_a_partial_exchange_survives_restore() {
-    // S-NGCD-CD §1.3, including Geolith's absolute report 1.
+    // the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) §1.3, including Geolith's absolute report 1.
     let (mut sys, _) = cd_boot(Board::Front, &STOP_CPU, true);
     let mut slot = sys.slot();
     let m = &mut sys.machine.sys;
@@ -394,7 +394,7 @@ fn native_board_cadence_uses_the_same_address_grid_and_independent_audio_rate() 
 
 #[test]
 fn audio_disc_probe_is_silent_until_the_player_starts_track_one() {
-    // S-NGCD-CD §1.4, single-source stock BIOS traces. The synthetic player
+    // the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) §1.4, single-source stock BIOS traces. The synthetic player
     // waits for pad 1 A (active low), then sends Move to track 01.
     let mut player = vec![0x0839, 4, 0x0030, 0, 0x66f6]; // BTST #4,$300000; BNE.S back
     for nibble in [0xb, 0, 0, 1, 0, 0, 0, 0, 0, 0xe] {
@@ -459,7 +459,7 @@ fn audio_disc_probe_is_silent_until_the_player_starts_track_one() {
 
 #[test]
 fn audio_probe_inserts_sync_and_reports_failed_blocks_until_disabled() {
-    // S-NGCD-CD §2.3. SYDEN alone hunts for a real pattern. SYIEN adds
+    // the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) §2.3. SYDEN alone hunts for a real pattern. SYIEN adds
     // periodic boundaries even when the input never contained one.
     for board in [Board::Front, Board::EarlyTop, Board::Cdz] {
         let (mut sys, _) = cd_boot(board, &STOP_CPU, false);
@@ -510,7 +510,7 @@ fn audio_probe_inserts_sync_and_reports_failed_blocks_until_disabled() {
 
 #[test]
 fn cdz_resumes_audio_from_the_retained_position_after_recognition_stop() {
-    // S-NGCD-CD §1.2, single-source (NeoCD) with the stock CDZ BIOS trace.
+    // the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) §1.2, single-source (NeoCD) with the stock CDZ BIOS trace.
     let resume = [7, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     for board in [Board::Front, Board::EarlyTop, Board::LateTop, Board::Cdz] {
         let (mut sys, _) = cd_boot(board, &STOP_CPU, false);

@@ -6,7 +6,7 @@ in the SG/SC compatibility exceptions? In particular, do the SC cartridges
 retain internal RAM above $C000 and does the Taiwanese Othello board mirror its
 RAM at the same boundaries as the Japanese board?
 
-**Evidence.** [S-SG-SYS](../specs/sg1000/system.md#program-media-and-ram-decoding)
+**Evidence.** `S-SG-SYS` (`crates/top-cart/src/sms/mod.rs`)
 documents the official SC BASIC RAM layouts and records single-source SG
 wiring for Othello, The Castle, and Dahjee A/B. The [C-SG no-picture
 report](archived source)
