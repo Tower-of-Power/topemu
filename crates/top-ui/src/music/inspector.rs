@@ -157,7 +157,7 @@ impl Music {
             .add(
                 Button::ghost(&format!(
                     "Audition · {}",
-                    CHANNEL_NAMES[self.cursor.channel]
+                    CHANNEL_NAMES[self.audition_channel(id)]
                 ))
                 .small(),
             )

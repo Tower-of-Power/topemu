@@ -129,12 +129,14 @@ and [U-0921](../../unknowns/U-0921-topsound-z80-ym-spacing.md) remain open.
 
 ## MD homebrew package
 
-Ship the driver binary, song blob, a C header and an assembly include.
-The driver reserves the Z80 and YM/PSG access while active. The host
-installs the driver and song data, supplies VBlank service and stays
-within documented 68k DMA and BUSREQ occupancy limits. The table above gives
-the measured limits. M14-11 specifies the package ABI and verifies a
-host that stays within them.
+`top-music export song.topsong --package DIR` writes the Z80 driver,
+song blob and 68000 routines with C and GNU as declarations. Link the
+blob at `$7FF0` so its 16-byte header precedes the first tick at
+`$8000`. The host supplies VBlank service and reserves the Z80 and
+YM/PSG while active. Use `--host-reserve N` to subtract whole slots
+from each idle field budget. The [package README](../../../firmware/md-sound/package/package.md)
+defines the ABI and measured host limits. The L2 harness assembles the
+package's example host and checks its scheduled strobes and PCM.
 
 ## Standalone MD cartridge
 

@@ -104,6 +104,13 @@ impl Music {
             if ui.add(Toggle::new(&mut self.looping, "Loop")).changed() {
                 self.actions.push(Action::Loop(self.looping));
             }
+            if ui
+                .add(Toggle::new(&mut self.hardware_preview, "Hardware preview"))
+                .on_hover_text("Play the exported Mega Drive ROM from the start of the song")
+                .changed()
+            {
+                self.actions.push(Action::HardwarePreview);
+            }
             ui.add(Toggle::new(&mut self.follow, "Follow"));
             ui.separator();
             if ui

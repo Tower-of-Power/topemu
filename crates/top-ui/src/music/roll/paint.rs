@@ -242,11 +242,18 @@ impl Canvas {
                 );
             }
             let stroke = if pitch.is_multiple_of(12) {
+                let name = note_name(Note::Pitch(pitch));
+                ui.interact(
+                    key.intersect(piano),
+                    ui.scope_id().with(("octave", pitch)),
+                    Sense::hover(),
+                )
+                .widget_info(|| WidgetInfo::labeled(Role::Label, ui.is_enabled(), &name));
                 label(
                     &keys,
                     key.left_center() + vec2(6., 0.),
                     Align2::LEFT_CENTER,
-                    note_name(Note::Pitch(pitch)),
+                    name,
                     DARK.text,
                 );
                 Stroke::new(1., DARK.muted)

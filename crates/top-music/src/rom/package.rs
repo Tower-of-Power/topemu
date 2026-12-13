@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Mega Drive `TopSound` assets for a host cartridge.
+
+use std::borrow::Cow;
+
+use crate::{RenderProfile, Song, compiler};
+
+use super::{BANK, Error, NOTICE, pack, player, song_in_region};
+
+const BLOB_START: usize = BANK - 16;
+const ROUTINES: &[u8] = include_bytes!("../../../../firmware/md-sound/package/topsound.s");
+const HEADER: &[u8] = include_bytes!("../../../../firmware/md-sound/package/topsound.h");
+const EXAMPLE: &[u8] = include_bytes!("../../../../firmware/md-sound/package/example.s");
+const LINKER: &[u8] = include_bytes!("../../../../firmware/md-sound/package/example.ld");
+const README: &str = include_str!("../../../../firmware/md-sound/package/package.md");
+
+/// A collection of files that can be assembled from the package directory.
+pub type Files = [(&'static str, Cow<'static, [u8]>); 9];
+
+/// Export a selected subsong and its 0BSD 68000 integration files.
+///
+/// # Errors
+/// Returns compiler diagnostics or a cartridge capacity error.
+pub fn export(
+    song: &Song,
+    subsong: usize,
+    region: Option<RenderProfile>,
+    options: compiler::Options,
+) -> Result<Files, Error> {
+    let song = song_in_region(song, region);
+    let compiled = compiler::compile(&song, subsong, options).map_err(Error::Compile)?;
+    let dac = compiled.driver.uses_dac();
+    let mut data = vec![0; BANK];
+    data[BLOB_START..BLOB_START + 4].copy_from_slice(&[b'T', b'S', 1, u8::from(dac)]);
+    pack(&compiled.driver, &mut data, options.host_reserve)?;
+    data.resize(data.len().next_multiple_of(2), 0);
+    let blob = data.split_off(BLOB_START);
+    let (region, region_letter) = match song.render_profile {
+        RenderProfile::Ntsc => ("NTSC", b'U'),
+        RenderProfile::Pal => ("PAL", b'E'),
+    };
+    let include = format!(
+        "| SPDX-License-Identifier: 0BSD\n\
+         .equ TOPSOUND_SONG_ADDRESS,0x{BLOB_START:04x}\n\
+         .equ TOPSOUND_EMPTY,0\n\
+         .equ TOPSOUND_READY,1\n\
+         .equ TOPSOUND_PLAYING,2\n\
+         .equ TOPSOUND_DRIVER_DAC,{}\n\
+         .equ TOPSOUND_REGION,{region_letter}\n",
+        u8::from(dac)
+    );
+    let readme = format!(
+        "{README}\nThis song was compiled for {region} with a host reserve of {} slots per field.\n",
+        options.host_reserve
+    );
+    Ok([
+        ("driver.bin", player(dac).into()),
+        ("song.bin", blob.into()),
+        ("topsound.s", ROUTINES.into()),
+        ("topsound.h", HEADER.into()),
+        ("topsound.inc", include.into_bytes().into()),
+        ("example.s", EXAMPLE.into()),
+        ("example.ld", LINKER.into()),
+        ("README.md", readme.into_bytes().into()),
+        ("LICENSE", NOTICE.into()),
+    ])
+}

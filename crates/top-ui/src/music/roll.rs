@@ -129,10 +129,7 @@ impl Music {
                 || {
                     timeline
                         .spans(at.channel, column..column + 1)
-                        .filter(|span| {
-                            span.start == column
-                                && self.roll.pitch.is_none_or(|pitch| pitch == span.pitch)
-                        })
+                        .filter(|span| span.start == column)
                         .collect()
                 },
                 |selection| {

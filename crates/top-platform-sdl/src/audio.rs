@@ -178,6 +178,26 @@ impl SdlEditorAudio {
             .flush_after(|| track.editor.play(generation, cursor))
     }
 
+    /// Start a headless cartridge preview on the transport stream.
+    ///
+    /// # Errors
+    /// Returns preview startup, worker or SDL stream errors.
+    pub fn play_hardware(
+        &mut self,
+        generation: top_runtime::editor_audio::HardwarePreview,
+    ) -> io::Result<()> {
+        let track = &mut self.transport;
+        track
+            .stream
+            .flush_after(|| track.editor.play_hardware(generation))
+    }
+
+    /// Take an asynchronous transport failure, if any.
+    #[must_use]
+    pub fn take_error(&self) -> Option<io::Error> {
+        self.transport.editor.take_error()
+    }
+
     /// Play a one-shot audition on a second stream on the same logical device.
     /// # Errors
     /// Returns worker startup or SDL stream setup errors.

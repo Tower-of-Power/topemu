@@ -72,6 +72,13 @@ Stream setup and rebind failures during handover get one retry with a new
 logical device. If entering the editor fails, the desktop attempts to
 restore the game stream.
 
+Hardware preview exports the selected subsong as a standalone cartridge
+and feeds a headless Mega Drive's Exact-table PCM into the editor
+transport. It starts at the beginning of the song. Follow uses the
+compiled row schedule from the first song marker, and Stop clears the
+audio queue and restores the playback origin when Follow is off. The preview keeps the
+console's boot-phase chip and sample timing.
+
 ## Tracker time and arrangement
 
 Each v1 musical tick follows a VBlank (approximately 59.92 Hz NTSC or
@@ -109,13 +116,15 @@ fills inner rows between explicit endpoint volumes or matching plain-byte
 effect arguments. Ctrl+Z and Ctrl+Shift+Z undo and redo project edits for the
 session. Use Cmd for these shortcuts on macOS.
 
-The grid and the inspector can audition the selected instrument on the
-cursor channel. Audition uses its own one-shot generation and applies
+The grid auditions the selected instrument on the cursor channel. The
+inspector uses the first compatible channel when the cursor channel
+cannot play the selected instrument. Audition uses its own one-shot generation and applies
 operator mute switches there. Edit controls whether note entry records.
 With Loop enabled, Play Pattern repeats inside the selected order's cut,
 using the song loop point when it falls inside that cut. Play Song and
 Play from Cursor use the song's full loop window. Stop restores the
 cursor position captured at Play when Follow is off.
+
 
 ## Effects
 
@@ -242,8 +251,8 @@ A moved or copied onset needs empty note, instrument and volume fields
 after clearing any moving notes. Any existing destination delay or a
 nonempty effect in a carried delay's slot rejects the gesture. A bar may
 end at a neighboring pitch or existing `OFF`, but may not cross either.
-An empty end row receives an `OFF` unless its effects include a note
-delay. Only the note field changes there. At the exclusive scope end, the
+Reject the gesture if an empty end row has a note delay. Otherwise write
+an `OFF` to that row's note field. At the exclusive scope end, the
 end is implicit and no row is added. A move or duplicate beyond the
 scope or pitch range is rejected. Song-scope edits can address rows in
 multiple orders, including planting an `OFF` on the next order's first row.

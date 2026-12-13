@@ -5,6 +5,11 @@
 //! accepted between bounded render steps, including during reset-and-replay.
 //! Device code must clear any PCM it has staged when the transport flushes.
 
+mod hardware;
+
+use hardware::HardwarePlayback;
+pub use hardware::HardwarePreview;
+
 use std::{
     io,
     num::NonZeroU32,
@@ -116,6 +121,7 @@ pub struct EditorAudio {
     ring: Arc<Ring>,
     sender: Option<SyncSender<Request>>,
     worker: Option<JoinHandle<()>>,
+    errors: Receiver<io::Error>,
 }
 
 impl EditorAudio {
@@ -139,15 +145,18 @@ impl EditorAudio {
             AudioFamily::MegaDrive,
         );
         let (sender, receiver) = mpsc::sync_channel(0);
+        let (report, errors) = mpsc::channel();
         let worker_ring = ring.clone();
         let worker = thread::Builder::new()
             .name("editor-audio".into())
-            .spawn(move || run(&receiver, &worker_ring, block_frames))?;
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || run(&receiver, &report, &worker_ring, block_frames))?;
         Ok((
             Self {
                 ring,
                 sender: Some(sender),
                 worker: Some(worker),
+                errors,
             },
             output,
         ))
@@ -160,6 +169,20 @@ impl EditorAudio {
     pub fn play(&mut self, generation: EditorGeneration, cursor: u64) -> io::Result<()> {
         generation.check_cursor(cursor)?;
         self.request(Command::Play(generation, cursor))
+    }
+
+    /// Play a cartridge from song start in the headless Mega Drive.
+    ///
+    /// # Errors
+    /// Returns an error if the ROM cannot boot or the worker exited.
+    pub fn play_hardware(&mut self, generation: HardwarePreview) -> io::Result<()> {
+        self.request(Command::Hardware(generation))
+    }
+
+    /// Take an asynchronous playback failure, if any.
+    #[must_use]
+    pub fn take_error(&self) -> Option<io::Error> {
+        self.errors.try_recv().ok()
     }
 
     /// Flush and reset-and-replay the current generation at `cursor`.
@@ -232,6 +255,7 @@ struct Request {
 
 enum Command {
     Play(EditorGeneration, u64),
+    Hardware(HardwarePreview),
     Seek(u64),
     Stop,
     Loop(bool),
@@ -246,7 +270,7 @@ pub fn first_sample(tick: u64, pal: bool) -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-struct Playback {
+struct RigPlayback {
     generation: EditorGeneration,
     rig: SoundRig<Arc<EventLog>>,
     source_tick: u64,
@@ -254,7 +278,7 @@ struct Playback {
     seek_to: u64,
 }
 
-impl Playback {
+impl RigPlayback {
     fn reset(&mut self, cursor: u64) {
         self.rig = self.generation.rig();
         self.source_tick = 0;
@@ -316,7 +340,71 @@ impl Playback {
     }
 }
 
-fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
+enum Playback {
+    Rig(Box<RigPlayback>),
+    Hardware(Box<HardwarePlayback>),
+}
+
+impl Playback {
+    fn active(&self, looping: bool) -> bool {
+        match self {
+            Self::Rig(playback) => playback.active(looping),
+            Self::Hardware(playback) => looping || !playback.at_end(),
+        }
+    }
+
+    fn seek(&mut self, cursor: u64, ring: &Ring, looping: bool) -> io::Result<()> {
+        match self {
+            Self::Rig(playback) => {
+                playback.generation.check_cursor(cursor)?;
+                ring.flush(PRIMING);
+                playback.reset(cursor);
+                if playback.seek_to == playback.generation.end_tick && !looping {
+                    ring.set_mode(DRAINING);
+                }
+                Ok(())
+            }
+            Self::Hardware(playback) if cursor == 0 => {
+                playback.restart()?;
+                ring.flush(PRIMING);
+                Ok(())
+            }
+            Self::Hardware(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "hardware preview starts from the beginning of the song",
+            )),
+        }
+    }
+
+    fn render_step(&mut self, ring: &Ring, looping: bool, block_frames: usize) -> io::Result<()> {
+        match self {
+            Self::Rig(playback) => playback.render_step(ring, looping, block_frames),
+            Self::Hardware(playback) => {
+                let mut writer = ring.writer();
+                playback.render(block_frames, |pcm| {
+                    assert!(
+                        writer.push(pcm),
+                        "hardware block exceeded reserved ring space"
+                    );
+                })?;
+                drop(writer);
+                if !looping && playback.at_end() {
+                    ring.set_mode(DRAINING);
+                } else if Ring::mode(ring.gate()) == PRIMING && ring.fill() >= PRIME_FRAMES {
+                    ring.unmute();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn run(
+    receiver: &Receiver<Request>,
+    errors: &mpsc::Sender<io::Error>,
+    ring: &Ring,
+    block_frames: usize,
+) {
     let mut playback: Option<Playback> = None;
     let mut looping = false;
     loop {
@@ -327,7 +415,11 @@ fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
                     Ok(request) => request,
                     Err(TryRecvError::Disconnected) => break,
                     Err(TryRecvError::Empty) => {
-                        p.render_step(ring, looping, block_frames);
+                        if let Err(error) = p.render_step(ring, looping, block_frames) {
+                            playback = None;
+                            ring.flush(QUIET);
+                            let _ = errors.send(error);
+                        }
                         continue;
                     }
                 }
@@ -351,15 +443,19 @@ fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
                 if seek_to == generation.end_tick && !looping {
                     ring.set_mode(DRAINING);
                 }
-                playback = Some(Playback {
+                playback = Some(Playback::Rig(Box::new(RigPlayback {
                     rig: generation.rig(),
                     generation,
                     source_tick: 0,
                     output_tick: 0,
                     seek_to,
-                });
+                })));
                 Ok(())
             }
+            Command::Hardware(source) => HardwarePlayback::new(source).map(|preview| {
+                ring.flush(PRIMING);
+                playback = Some(Playback::Hardware(Box::new(preview)));
+            }),
             Command::Seek(cursor) => playback.as_mut().map_or_else(
                 || {
                     Err(io::Error::new(
@@ -367,15 +463,7 @@ fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
                         "editor playback is stopped",
                     ))
                 },
-                |p| {
-                    p.generation.check_cursor(cursor)?;
-                    ring.flush(PRIMING);
-                    p.reset(cursor);
-                    if p.seek_to == p.generation.end_tick && !looping {
-                        ring.set_mode(DRAINING);
-                    }
-                    Ok(())
-                },
+                |playback| playback.seek(cursor, ring, looping),
             ),
             Command::Stop => {
                 ring.flush(QUIET);
@@ -387,11 +475,7 @@ fn run(receiver: &Receiver<Request>, ring: &Ring, block_frames: usize) {
                     ring.set_mode(PRIMING);
                 }
                 looping = enabled;
-                if !enabled
-                    && playback
-                        .as_ref()
-                        .is_some_and(|p| p.source_tick == p.generation.end_tick)
-                {
+                if !enabled && playback.as_ref().is_some_and(|p| !p.active(false)) {
                     ring.set_mode(DRAINING);
                 }
                 Ok(())
