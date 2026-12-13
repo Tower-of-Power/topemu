@@ -241,7 +241,7 @@ fn history_reverses_cells_clone_on_edit_orders_and_instruments() {
 fn rectangular_mix_transpose_and_interpolation_preserve_other_fields() {
     let mut music = Music::new(PathBuf::new());
     let now = Instant::now();
-    let fx = |value| vec![Some(Effect { command: 4, value })];
+    let fx = |value| vec![Some(Effect { command: 1, value })];
     let row = |pitch, volume, value| top_music::Row {
         note: Note::Pitch(pitch),
         instrument: Some(Id(0)),
@@ -500,4 +500,59 @@ fn pointer_drag_selects_a_rectangle() {
     frame(&mut music, &ctx, vec![Event::PointerMoved(end)]);
     frame(&mut music, &ctx, vec![button(end, false)]);
     assert_eq!(music.block_bounds(), (0..=3, 0..=2));
+}
+
+#[test]
+fn interpolation_skips_packed_effects_and_keeps_interpolating_bytes() {
+    let mut music = Music::new(PathBuf::new());
+    let now = Instant::now();
+    for (row, packed, byte) in [(0, 7, 4), (2, 0x10, 12)] {
+        let fx = |command, value| Some(Effect { command, value });
+        let value = top_music::Row {
+            volume: Some(byte),
+            effects: vec![fx(0x10, packed), fx(1, byte)],
+            ..Default::default()
+        };
+        assert!(music.apply_rows([(row, 0, value)], now));
+    }
+    music.cursor.row = 2;
+    music.block.anchor = Some((0, 0));
+    music.interpolate_block(now);
+    let cell = music.cell_row(1, 0);
+    assert_eq!(cell.volume, Some(8));
+    assert_eq!(
+        cell.effects,
+        [
+            None,
+            Some(Effect {
+                command: 1,
+                value: 8
+            })
+        ]
+    );
+}
+
+#[test]
+fn invalid_linked_row_jumps_to_the_encountered_order() {
+    let mut music = Music::new(PathBuf::new());
+    let sub = &mut music.project.song.subsongs[0];
+    sub.orders.resize(3, [Id(0); 10]);
+    sub.orders[1][0] = Id(1);
+    sub.orders[2][0] = Id(1);
+    sub.patterns[0].insert(
+        Id(1),
+        vec![top_music::Row {
+            volume: Some(0x80),
+            ..Default::default()
+        }],
+    );
+    sub.patterns[0].get_mut(&Id(0)).unwrap()[0].effects[0] = Some(Effect {
+        command: 0xB,
+        value: 2,
+    });
+    let error = compiler::compile(music.song(), 0, compiler::Options::default()).unwrap_err();
+    music.set_diagnostic(Some(&error));
+    let diagnostic = music.diagnostic.unwrap();
+    assert_eq!(diagnostic.position.unwrap().order, 2);
+    assert!(diagnostic.highlight_cell);
 }

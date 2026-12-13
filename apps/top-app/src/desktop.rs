@@ -203,7 +203,12 @@ impl shutdown::Shutdown for Desktop {
         // Flush any debounced edits and wait for older snapshots before writing
         // the final one.
         let config = self.config.save();
-        let recovery = self.flush_music_shutdown();
+        let recovery = self.flush_music_shutdown().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Could not write music recovery copy. {error}"),
+            )
+        });
         self.close_music_scene();
         self.audio.shutdown();
         let close = Desktop::close(self);
@@ -212,7 +217,7 @@ impl shutdown::Shutdown for Desktop {
             .recording
             .take()
             .map_or(Ok(()), |r| r.finish().map(|_| ()));
-        config.and(recovery).and(close).and(recording)
+        shutdown::combine_results([config, recovery, close, recording])
     }
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)

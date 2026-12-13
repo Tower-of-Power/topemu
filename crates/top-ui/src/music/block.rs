@@ -9,13 +9,23 @@ use super::{Music, edit};
 pub(super) struct Block {
     pub anchor: Option<(usize, usize)>,
     pub drag: Option<(usize, usize)>,
+    pub pitch_selection: Option<(usize, RangeInclusive<u8>)>,
     clipboard: Vec<Vec<Row>>,
 }
 
 impl Music {
     pub(super) fn block_bounds(&self) -> (RangeInclusive<usize>, RangeInclusive<usize>) {
         let at = self.cursor;
-        let (row, channel) = self.block.anchor.unwrap_or((at.row, at.channel));
+        let (mut row, channel) = self.block.anchor.unwrap_or((at.row, at.channel));
+        if let Some((order, _)) = &self.block.pitch_selection {
+            row = match order.cmp(&at.order) {
+                std::cmp::Ordering::Less => 0,
+                std::cmp::Ordering::Equal => row,
+                std::cmp::Ordering::Greater => {
+                    edit::row_count(&self.song().subsongs[at.subsong], at.order) - 1
+                }
+            };
+        }
         (
             row.min(at.row)..=row.max(at.row),
             channel.min(at.channel)..=channel.max(at.channel),
@@ -35,11 +45,24 @@ impl Music {
         rows: impl IntoIterator<Item = (usize, usize, Row)>,
         now: Instant,
     ) -> bool {
+        let order = self.cursor.order;
+        self.apply_order_rows(
+            rows.into_iter()
+                .map(|(row, channel, value)| (order, row, channel, value)),
+            now,
+        )
+    }
+
+    pub(super) fn apply_order_rows(
+        &mut self,
+        rows: impl IntoIterator<Item = (usize, usize, usize, Row)>,
+        now: Instant,
+    ) -> bool {
         let at = self.cursor;
         let old = &self.song().subsongs[at.subsong];
         let mut next = old.clone();
         let mut changed = false;
-        for (index, channel, row) in rows {
+        for (order, index, channel, row) in rows {
             if let Err(error) = format::validate_tracker_row(self.song(), at.subsong, channel, &row)
             {
                 self.status(format!(
@@ -48,7 +71,7 @@ impl Music {
                 ));
                 return false;
             }
-            let id = next.orders[at.order][channel];
+            let id = next.orders[order][channel];
             let linked = next
                 .orders
                 .iter()
@@ -57,7 +80,7 @@ impl Music {
                 .is_some();
             match edit::apply(
                 &mut next,
-                at.order,
+                order,
                 channel,
                 index,
                 row,
@@ -203,6 +226,7 @@ impl Music {
                 for (i, (a, b)) in start.effects.iter().zip(&end.effects).enumerate() {
                     if let Some((mut a, b)) = a.zip(*b)
                         && a.command == b.command
+                        && !matches!(a.command, 0x0 | 0x4 | 0xA | 0x10 | 0x20)
                         && row
                             .effects
                             .get(i)
