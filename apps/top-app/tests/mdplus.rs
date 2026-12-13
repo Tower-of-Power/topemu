@@ -60,7 +60,7 @@ fn check_pack(wave: bool) {
         .unwrap();
     }
     for explicit in [false, true] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_top"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_topemu"));
         command
             .env("TOP_DATA_DIR", dir.path().join("app-data"))
             .arg("--headless")

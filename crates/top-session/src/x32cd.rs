@@ -341,7 +341,7 @@ impl NativeSession<S32xCd> {
             crop_active,
             settings,
             info: top_host_api::CoreInfo {
-                name: "Tower of Power".into(),
+                name: "TopEmu".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
                 systems: vec!["32xcd".into()],

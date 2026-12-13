@@ -980,7 +980,7 @@ pub(crate) fn x32cd_game_key(key: &str) -> bool {
 fn report_conflicting_hints(resolution: FamilyResolution) {
     if resolution.conflicting_hints && resolution.provenance == FamilyProvenance::Header {
         crate::diagnostic_log::stderr!(
-            "top: Auto selected {} from the matching extension and header. Both Mega Drive and TMR SEGA headers were found.",
+            "topemu: Auto selected {} from the matching extension and header. Both Mega Drive and TMR SEGA headers were found.",
             family_label(resolution.family),
         );
     }
@@ -2034,7 +2034,7 @@ impl Staged {
                     identity,
                 )
                 .map_err(|error| io::Error::other(load_error::Refused(error)))?;
-            crate::diagnostic_log::stderr!("top: {}", top_runtime::megasd::HACK);
+            crate::diagnostic_log::stderr!("topemu: {}", top_runtime::megasd::HACK);
             let mut session = session;
             *session.symbols() = symbols;
             Ok(session)

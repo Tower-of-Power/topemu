@@ -1,4 +1,4 @@
-# Tower of Power desktop app
+# TopEmu desktop app
 
 `cargo run -p top-app -- [ROM]` opens the desktop shell. Choose a cartridge
 from the library, use **System → Open game**, or drop a cartridge onto the
@@ -6,10 +6,12 @@ window. Add library folders with the library's first-run button or
 **Settings → Game list**; they are saved as `content_paths` in `config.toml`.
 A cartridge whose header does not describe its board can be given one in
 that game's settings, under **Cartridge** (stored as `game_boards`).
-On Linux this file lives in `$XDG_CONFIG_HOME/tower-of-power` (or
-`~/.config/tower-of-power`). Windows uses `%APPDATA%\tower-of-power` and macOS
-uses `~/Library/Application Support/tower-of-power`. The app stores save RAM
-and ten state slots per cartridge in the same directory tree. For labelled
+Normally, the app keeps its settings, save RAM and ten state slots per
+cartridge under `Documents/TopEmu`. If only `Documents/Tower of Power` exists,
+the app continues to use it. The platform configuration fallback uses
+`$XDG_CONFIG_HOME/TopEmu` (or `~/.config/TopEmu`) on Linux, `%APPDATA%\TopEmu`
+on Windows and `~/Library/Application Support/TopEmu` on macOS. It also
+recognizes the legacy `tower-of-power` directory in those locations. For labelled
 breakpoints, put a matching `.sym` text map or linked `.elf` beside the ROM.
 
 On Linux the app looks up a system CJK face through `fc-match`. The desktop
@@ -24,8 +26,8 @@ For owner builds, follow the version bump in the
 merge policy.
 
 ```sh
-cargo build --locked --release -p top-app --bin top
-tools/macos/bundle.sh "${CARGO_TARGET_DIR:-target}/release/top" "$HOME/Applications/Tower of Power.app" 0.0.22-dev
+cargo build --locked --release -p top-app --bin topemu
+tools/macos/bundle.sh "${CARGO_TARGET_DIR:-target}/release/topemu" "$HOME/Applications/TopEmu.app" 0.0.22-dev
 ```
 
 Quit the app first: the script replaces an existing bundle. The third
@@ -34,7 +36,7 @@ identifier is `org.topemu.tower-of-power`.
 
 The bundled plist declares Apple's Games category (`public.app-category.games`)
 and enables Game Mode, including the legacy key for older macOS releases.
-Launch the bundle from Finder or with `open "$HOME/Applications/Tower of Power.app"`.
+Launch the bundle from Finder or with `open "$HOME/Applications/TopEmu.app"`.
 Enter macOS fullscreen and look for the Game Mode banner or Game icon in the menu
 bar. In Activity Monitor, check that the process's Kind is Apple and that App Nap
 is off during play. In Instruments' System Trace, check the `top-core` thread's
@@ -73,7 +75,7 @@ With a build containing the trace installed on macOS, quit the running app,
 then run this in Terminal (the executable name comes from the app's plist):
 
 ```sh
-top_app_bundle="$HOME/Applications/Tower of Power.app"
+top_app_bundle="$HOME/Applications/TopEmu.app"
 TOP_LOAD_TRACE=1 "$top_app_bundle/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$top_app_bundle/Contents/Info.plist")"
 ```
 
@@ -118,7 +120,7 @@ auxiliary buttons after `input_poll`; index 1 supplies the second Justifier.
 
 ## Headless
 
-`top --headless --script s.json` uses SDL dummy drivers, a null audio
+`topemu --headless --script s.json` uses SDL dummy drivers, a null audio
 consumer and the software reference presenter. Script paths are relative to
 the JSON file. `play` accepts pad bitmask changes with zero-based fields and
 ports. `continue` advances the given number of fields. `hit` fails if the
@@ -281,7 +283,7 @@ use the active session.
 For a reproducible host-load comparison without corpus files or a GUI window:
 
 ```sh
-TOP_LOAD_TRACE=1 cargo test --release -p top-app --bin top synthetic_folder_load_timing -- --ignored --nocapture
+TOP_LOAD_TRACE=1 cargo test --release -p top-app --bin topemu synthetic_folder_load_timing -- --ignored --nocapture
 ```
 
 This diagnostic generates MD/SMS/32X fixtures, tiny synthetic 32X firmware, and

@@ -8,7 +8,8 @@ a game also stops its recording. The save notice offers the existing Show in
 folder action (Finder selects the file on macOS).
 
 Files live in the data folder's `Performance` directory, normally
-`Documents/Tower of Power/Performance/<title>-<timestamp>.topperf.jsonl`.
+`Documents/TopEmu/Performance/<title>-<timestamp>.topperf.jsonl`. Existing
+installs may still use `Documents/Tower of Power/Performance`.
 Folder overrides use the same settings as the other data directories. The title
 comes from the game filename; the timestamp is Unix epoch nanoseconds, used
 only for naming. Files are created without overwriting an earlier recording.

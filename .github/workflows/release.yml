@@ -68,6 +68,6 @@ jobs:
           [[ -n $previous ]] && args+=(--notes-start-tag "$previous")
           gh release create "v$VERSION" dist/* \
             --target "$GITHUB_SHA" \
-            --title "Tower of Power $VERSION" \
+            --title "TopEmu $VERSION" \
             --latest \
             "${args[@]}"

@@ -1,4 +1,4 @@
-Tower of Power — third-party notices
+TopEmu — third-party notices
 
 These notices accompany distributions on the following targets when they
 include top-runtime, top-ui, the desktop SDL backend or the host cartridge
@@ -333,7 +333,7 @@ NVIDIA HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Bison-generated parser and header
 Copyright (C) 1984, 1989-1990, 2000-2015, 2018-2021 Free Software Foundation, Inc.
 The generated files identify GPL-3.0-or-later WITH Bison-exception-2.2.
-Tower of Power uses the permission for a larger work in that exception.
+TopEmu uses the permission for a larger work in that exception.
 The GPL-3.0 text is available at https://www.gnu.org/licenses/gpl-3.0.html.
 
 Bison Exception

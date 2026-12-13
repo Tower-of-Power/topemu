@@ -43,7 +43,7 @@ fn headless_sms_gg_and_pbc_save_load_and_quit() {
         }
         let script = temp.path().join("script.json");
         fs::write(&script, serde_json::to_vec(&content).unwrap()).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_top"))
+        let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
             .args(["--headless", "--script"])
             .arg(script)
             .output()

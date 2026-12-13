@@ -78,11 +78,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows, arch: x86_64, runner: windows-latest, target: x86_64-pc-windows-msvc, exe: top.exe }
-          - { os: windows, arch: arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc, exe: top.exe }
-          - { os: macos, arch: arm64, runner: macos-14, target: aarch64-apple-darwin, exe: top }
-          - { os: linux, arch: x86_64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, exe: top }
-          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, exe: top }
+          - { os: windows, arch: x86_64, runner: windows-latest, target: x86_64-pc-windows-msvc, exe: topemu.exe }
+          - { os: windows, arch: arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc, exe: topemu.exe }
+          - { os: macos, arch: arm64, runner: macos-15, target: aarch64-apple-darwin, exe: topemu }
+          - { os: linux, arch: x86_64, runner: ubuntu-22.04, target: x86_64-unknown-linux-gnu, exe: topemu }
+          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, exe: topemu }
     defaults:
       run:
         shell: bash
@@ -139,7 +139,7 @@ jobs:
           TOP_OPEN_TMSS_BUILD: ${{ runner.temp }}/firmware/md-tmss.bin
           # Static CRT so the Windows build needs no Visual C++ runtime.
           RUSTFLAGS: ${{ matrix.os == 'windows' && '-C target-feature=+crt-static' || '' }}
-        run: cargo build --locked --release --target ${{ matrix.target }} -p top-app --bin top
+        run: cargo build --locked --release --target ${{ matrix.target }} -p top-app --bin topemu
 
       - name: Package
         run: tools/release/package.sh ${{ matrix.os }} ${{ matrix.arch }} "$VERSION" "target/${{ matrix.target }}/release/${{ matrix.exe }}" dist

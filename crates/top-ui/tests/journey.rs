@@ -2538,7 +2538,7 @@ fn refusal_dialog_leads_with_its_action() {
     let mut ui = UiScript::default();
     let lines = vec![
         "This cartridge uses a save chip or save memory layout, which its header does not \
-         fully describe, and Tower of Power does not guess a board. Choose a cartridge \
+         fully describe, and TopEmu does not guess a board. Choose a cartridge \
          board in this game's settings."
             .to_owned(),
     ];
@@ -2568,7 +2568,7 @@ fn refusal_dialog_leads_with_its_action() {
     assert!(shown.shows("Technical detail: MdLoadError::NeedsBoardProfile(SaveDeclaration)"));
     shown.image(
         "refusal",
-        "43c94102e32bd44d6d07c0e9caffc394d150e164422f5ab7abe4003aef2ead6f",
+        "4e94d2238009f5ef09018ba836168722789cb8ec793ef8bd88dba3a53446ebe3",
     );
     assert!(matches!(answer, Some(Answer::Open)));
     frame(

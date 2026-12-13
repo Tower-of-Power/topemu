@@ -677,7 +677,7 @@ fn streams(case: &Case, log: &Log) {
             .insert("md_aperture".into(), c"active".into());
     }
     let mut core = hosted(&bytes, config).unwrap();
-    assert_eq!(core.info().name, "Tower of Power");
+    assert_eq!(core.info().name, "TopEmu");
     assert_eq!(
         core.info().content_types,
         [
@@ -813,7 +813,7 @@ fn streams(case: &Case, log: &Log) {
     if drop_total != 0 {
         assert_eq!(
             log.last().to_str().unwrap(),
-            format!("Tower of Power: dropped {drop_total} audio frames.\n")
+            format!("TopEmu: dropped {drop_total} audio frames.\n")
         );
     }
 }

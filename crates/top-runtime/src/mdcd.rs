@@ -233,7 +233,7 @@ impl NoDiscMedia {
             write!(hash, "{byte:02x}").expect("writing to a string");
         }
         format!(
-            "top: mega-cd {} bios={hash} ({}, {}, {:?}) profile={}",
+            "topemu: mega-cd {} bios={hash} ({}, {}, {:?}) profile={}",
             if self.has_discs() {
                 "disc-boot"
             } else {

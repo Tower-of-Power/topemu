@@ -331,7 +331,7 @@ impl SmsSession {
             crop_active: true,
             settings,
             info: CoreInfo {
-                name: "Tower of Power".into(),
+                name: "TopEmu".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
                 systems: vec![family.into()],

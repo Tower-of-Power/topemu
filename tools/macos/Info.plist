@@ -4,13 +4,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key>
-    <string>Tower of Power</string>
+    <string>TopEmu</string>
     <key>CFBundleExecutable</key>
-    <string>top</string>
+    <string>topemu</string>
     <key>CFBundleIdentifier</key>
     <string>org.topemu.tower-of-power</string>
     <key>CFBundleName</key>
-    <string>Tower of Power</string>
+    <string>TopEmu</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSApplicationCategoryType</key>

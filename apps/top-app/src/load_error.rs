@@ -176,7 +176,7 @@ pub(crate) fn foreign_problem(foreign: Foreign) -> Problem {
         Foreign::InvalidImage(error) => refused(MdLoadError::Image(error), Path::new("")),
         Foreign::Archive(kind) => Problem::new(
             format!(
-                "This is a {kind} archive. Tower of Power cannot open this format: \
+                "This is a {kind} archive. TopEmu cannot open this format: \
                      extract the cartridge from it, then open that file."
             ),
             format!("{kind} archive signature"),
@@ -225,7 +225,7 @@ pub(crate) fn family_problem(error: FamilyError) -> Problem {
             error.to_string(),
         ),
         FamilyError::Foreign(Foreign::NotCartridge) => Problem::new(
-            "Tower of Power could not identify this cartridge. If you know which system it is for, choose its cartridge system and open it again.",
+            "TopEmu could not identify this cartridge. If you know which system it is for, choose its cartridge system and open it again.",
             error.to_string(),
         ),
         FamilyError::Foreign(foreign) => foreign_problem(foreign),
@@ -251,7 +251,7 @@ pub(crate) fn unreadable(error: &io::Error) -> Problem {
             "The file is no longer there. It may have been moved or renamed."
         }
         io::ErrorKind::PermissionDenied => {
-            "Tower of Power is not allowed to read this file. Check its permissions."
+            "TopEmu is not allowed to read this file. Check its permissions."
         }
         io::ErrorKind::IsADirectory => {
             "This is a folder. Add it to the library in Settings → Game list."
@@ -303,10 +303,7 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
         .and_then(|inner| inner.downcast_ref::<Refused>())
     {
         Some(Refused(refusal)) => refused(*refusal, save),
-        None => Problem::new(
-            "Tower of Power could not start this game.",
-            error.to_string(),
-        ),
+        None => Problem::new("TopEmu could not start this game.", error.to_string()),
     }
 }
 
@@ -763,7 +760,7 @@ pub(crate) mod tests {
         assert!(misfit.choose_board);
         // Anything else still says what failed, with the error as detail.
         let other = from_start(&io::Error::other("symbols.elf: bad section"), &save);
-        assert_eq!(other.summary, "Tower of Power could not start this game.");
+        assert_eq!(other.summary, "TopEmu could not start this game.");
         assert_eq!(other.detail, "symbols.elf: bad section");
         let overflow = refused(
             MdLoadError::Cartridge(CartError::ImageTooLarge {

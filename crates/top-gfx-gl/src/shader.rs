@@ -39,7 +39,7 @@ impl Shader {
             // Best effort: a closed or full stderr must not unwind here.
             let _ = writeln!(
                 std::io::stderr(),
-                "top: shader preset {}: {message}",
+                "topemu: shader preset {}: {message}",
                 self.preset
             );
             self.failure = Some(message.into());

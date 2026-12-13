@@ -215,7 +215,7 @@ pub(crate) fn run(path: &Path) -> io::Result<()> {
                 EglDevice::RenderNode(path.into())
             });
         let backend = GlBackend::new(&device).map_err(io::Error::other)?;
-        eprintln!("top: OpenGL renderer: {}", backend.renderer().unwrap());
+        eprintln!("topemu: OpenGL renderer: {}", backend.renderer().unwrap());
         let mut presenter = Presenter::new(backend);
         presenter.shader = match &gl.shader {
             None => None,
@@ -333,19 +333,19 @@ fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
         f.audio
             .is_some_and(|a| a.trim != top_content::TrimRecord::NotApplicable)
     }) {
-        eprintln!("top: MP3 cross-platform normalization is unqualified");
+        eprintln!("topemu: MP3 cross-platform normalization is unqualified");
     }
     if !prepared.manifest.provenance.source_status.is_empty() {
-        eprintln!("top: {}", prepared.manifest.provenance.source_status);
+        eprintln!("topemu: {}", prepared.manifest.provenance.source_status);
     }
     for warning in &prepared.manifest.provenance.warnings {
-        eprintln!("top: {warning}");
+        eprintln!("topemu: {warning}");
     }
     let media = prepared.session.mounted_media();
     let disc_hash = sha2::digest::Output::<Sha256>::from(media.fingerprint);
     let bios_hash = sha2::digest::Output::<Sha256>::from(media.bios.sha256);
     eprintln!(
-        "top: {} disc-set={disc_hash:x} bios={bios_hash:x} ({:?}, {:?}, {:?})",
+        "topemu: {} disc-set={disc_hash:x} bios={bios_hash:x} ({:?}, {:?}, {:?})",
         media.profile.unwrap_or("strict"),
         media.bios.region,
         media.bios.model,
@@ -469,7 +469,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             let pbc = crate::launch::PbcStart::new(config.unwrap_or(&defaults), &key)?;
             let session = pbc.load(rom, None)?;
             eprintln!(
-                "top: {} {}",
+                "topemu: {} {}",
                 pbc.status(),
                 session.pbc_diagnostics().expect("converter session")
             );
@@ -520,7 +520,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             crate::launch::Sidecars::discover(path)
         };
         for message in &imports.diagnostics {
-            eprintln!("top: {message}");
+            eprintln!("topemu: {message}");
         }
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),
@@ -635,12 +635,12 @@ impl<B: GfxBackend> Runner<'_, B> {
                         io::Error::other(crate::load_error::refused(error, Path::new("")).summary)
                     })?;
                 eprintln!(
-                    "top: MD+ · MegaSD {} · {}",
+                    "topemu: MD+ · MegaSD {} · {}",
                     firmware.label(),
                     top_runtime::megasd::HACK
                 );
                 for warning in &media.pack.manifest().provenance.warnings {
-                    eprintln!("top: {warning}");
+                    eprintln!("topemu: {warning}");
                 }
                 Ok(session)
             },

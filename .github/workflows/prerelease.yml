@@ -36,7 +36,7 @@ jobs:
 
       - name: Publish the pre-release
         run: |
-          version=$(ls dist | sed -n 's/^Tower-of-Power-\(.*\)-linux-x86_64\.tar\.gz$/\1/p')
+          version=$(ls dist | sed -n 's/^TopEmu-\(.*\)-linux-x86_64\.tar\.gz$/\1/p')
           short=${GITHUB_SHA::7}
           tag="build-${GITHUB_RUN_NUMBER}"
           (cd dist && sha256sum * > SHA256SUMS.txt)
@@ -48,7 +48,7 @@ jobs:
           gh release create "$tag" dist/* \
             --prerelease \
             --target "$GITHUB_SHA" \
-            --title "Tower of Power ${version} (build ${GITHUB_RUN_NUMBER}, ${short})" \
+            --title "TopEmu ${version} (build ${GITHUB_RUN_NUMBER}, ${short})" \
             --notes-file notes.md
 
       - name: Keep the newest pre-releases

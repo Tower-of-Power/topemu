@@ -153,7 +153,7 @@ Mega Net online is exclusive to the desktop app. The libretro core intentionally
 has no Mega Net modem.
 
 The runtime attaches the modem only when the loaded board is `MegaNet`. It logs
-to standard error with the prefix `top: meganet:`: the server address at
+to standard error with the prefix `topemu: meganet:`: the server address at
 attach, every command line (`AT> …`), dial, connect, hang-up and connection end.
 
 ### HTTPS gateway

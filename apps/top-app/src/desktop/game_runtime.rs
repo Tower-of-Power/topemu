@@ -273,7 +273,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Event::MegaNetDialFailed(detail) => {
                 use std::io::Write as _;
                 let message = format!("Mega Net could not connect to {detail}");
-                let _ = writeln!(io::stderr().lock(), "top: {message}");
+                let _ = writeln!(io::stderr().lock(), "topemu: {message}");
                 self.show_notice(message, 6.);
             }
             Event::InputFailed(error) => self.report(format!("Input refused: {error:?}")),

@@ -1,7 +1,7 @@
-Tower of Power @VERSION@
+TopEmu @VERSION@
 Source commit @COMMIT@
 
-Tower of Power is an accuracy-focused emulator for Sega systems including the
+TopEmu is an accuracy-focused emulator for Sega systems including the
 Master System, Game Gear, Mega Drive / Genesis, Mega CD / Sega CD, 32X and
 32X CD, as well as Neo Geo CD. This pre-release test build was cross-compiled
 on Linux and has yet to be tested on Windows. Savestates may be incompatible
@@ -10,15 +10,16 @@ with other test builds.
 Getting started
 
 On 64-bit Windows 10 or 11 (x86-64), unzip the archive anywhere and run
-Tower of Power.exe. By default, the app stores data in the Tower of Power
+TopEmu.exe. By default, the app stores data in the TopEmu
 folder inside your Windows Documents folder. It contains Saves, States and
-BIOS folders. The Logs folder is created when diagnostic logs are saved.
+BIOS folders. If only a legacy "Tower of Power" folder exists, the app
+continues to use it. The Logs folder is created when diagnostic logs are saved.
 Use Settings → Folders to see the locations the app is using.
 
 For command-line help, run the following in Command Prompt. The /wait option
 keeps Command Prompt waiting for the GUI-subsystem executable to exit.
 
-    start "" /b /wait "Tower of Power.exe" --help
+    start "" /b /wait "TopEmu.exe" --help
 
 Firmware
 

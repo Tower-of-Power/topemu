@@ -14,7 +14,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let title = self
             .game
             .as_ref()
-            .map_or("Tower of Power", |game| game.title.as_str());
+            .map_or("TopEmu", |game| game.title.as_str());
         let path = crate::folders::save_screenshot(
             &directory,
             title,

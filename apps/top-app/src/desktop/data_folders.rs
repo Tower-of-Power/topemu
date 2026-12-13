@@ -211,6 +211,6 @@ pub(super) fn config_directory() -> io::Result<PathBuf> {
                 })
             })
     };
-    path.map(|path| path.join("tower-of-power"))
-        .ok_or_else(|| io::Error::other("no application configuration directory"))
+    let parent = path.ok_or_else(|| io::Error::other("no application configuration directory"))?;
+    crate::folders::product_directory(&parent, "tower-of-power")
 }

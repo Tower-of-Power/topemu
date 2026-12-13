@@ -132,7 +132,7 @@ fn setup_meganet(
         .is_some_and(|native| native.has_meganet())
         .then(|| {
             let server = crate::meganet::server_address(server);
-            eprintln!("top: meganet: modem attached, dialling goes to {server}");
+            eprintln!("topemu: meganet: modem attached, dialling goes to {server}");
             crate::diagnostic_log("Mega Net: modem attached");
             crate::meganet::Modem::new(server)
         })

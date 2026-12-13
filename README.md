@@ -1,7 +1,8 @@
-# Tower of Power
+# TopEmu
 
-Tower of Power is a pre-release emulator focused on hardware accuracy. The
-project covers the Sega Mega Drive / Genesis, Mega CD / Sega CD, 32X and 32X
+TopEmu stands for Tower of Power Emulator, named after the “Tower of Power”
+nickname for a Mega Drive, Mega CD and 32X stacked together.
+TopEmu is a pre-release emulator focused on hardware accuracy. It covers the Sega Mega Drive / Genesis, Mega CD / Sega CD, 32X and 32X
 CD, Master System, Game Gear, SG-1000, SC-3000, and Neo Geo CD. Support for
 Pioneer LaserActive with the Sega PAC (Mega LD) is in development.
 
@@ -14,7 +15,7 @@ native compiler and build tools for the SDL and shader dependencies, then run:
 cargo build --locked --release -p top-app
 ```
 
-The desktop executable is `target/release/top` (`top.exe` on Windows). Game
+The desktop executable is `target/release/topemu` (`topemu.exe` on Windows). Game
 images and console BIOS files are user-supplied. If a system requires a BIOS,
 configure your own file in the app. The project includes source for its open
 TMSS replacement.
@@ -55,6 +56,6 @@ Never attach ROMs, BIOS files or disc images to either repository.
 
 ## License
 
-Tower of Power is licensed under the [Mozilla Public License 2.0](LICENSE).
+TopEmu is licensed under the [Mozilla Public License 2.0](LICENSE).
 See [NOTICE](NOTICE) for third-party licences and
 [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.

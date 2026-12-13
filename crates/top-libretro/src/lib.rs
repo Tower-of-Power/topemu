@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Tower of Power's software libretro core. The published ABI permits one
+//! The software libretro core for `TopEmu`. The published ABI permits one
 //! session per library image. All data below the adapter is host-independent.
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]

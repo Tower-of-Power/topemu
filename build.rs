@@ -14,7 +14,7 @@ fn main() {
     let commit = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".into());
     let short_commit = commit.get(..8).unwrap_or(&commit);
     let version = std::env::var("CARGO_PKG_VERSION").expect("Cargo package version");
-    println!("cargo:rustc-env=TOP_APP_VERSION=Tower of Power {version} ({short_commit})");
+    println!("cargo:rustc-env=TOP_APP_VERSION=TopEmu {version} ({short_commit})");
     println!("cargo:rustc-env=TOP_GIT_COMMIT={commit}");
     println!(
         "cargo:rustc-env=TOP_BUILD_PROFILE={}",

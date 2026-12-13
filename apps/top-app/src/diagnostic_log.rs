@@ -24,7 +24,8 @@ use top_runtime::{
     diagnostics::{Entry as RuntimeEntry, Sink, Stamp},
 };
 
-const PREFIX: &str = "Tower of Power diagnostic log";
+const PREFIX: &str = "TopEmu diagnostic log";
+const LEGACY_PREFIX: &str = "Tower of Power diagnostic log";
 const MAX_BYTES: u64 = 20_000_000;
 const FOOTER_BYTES: u64 = 512;
 const MAX_FILES: usize = 50;
@@ -385,9 +386,11 @@ fn entries(dir: &Path) -> Vec<Entry> {
                 .and_then(|(_, n)| n.parse().ok())
                 .unwrap_or(1);
             let path = entry.path();
-            let mut prefix = [0; PREFIX.len()];
+            let mut prefix = [0; LEGACY_PREFIX.len()];
             File::open(&path).ok()?.read_exact(&mut prefix).ok()?;
-            (prefix == PREFIX.as_bytes()).then_some(((seconds.parse().ok()?, sequence), path))
+            ((prefix.starts_with(PREFIX.as_bytes()) && prefix[PREFIX.len()] == b'\n')
+                || prefix == LEGACY_PREFIX.as_bytes())
+            .then_some(((seconds.parse().ok()?, sequence), path))
         })
         .collect();
     entries.sort_unstable();
@@ -903,9 +906,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let directory = dir.path();
         for stamp in 1..=MAX_FILES as u64 + 2 {
+            let prefix = if stamp % 2 == 0 {
+                PREFIX
+            } else {
+                LEGACY_PREFIX
+            };
             fs::write(
                 directory.join(format!("Game {stamp}.log")),
-                format!("{PREFIX}\nLibrary key: v2:test\n"),
+                format!("{prefix}\nLibrary key: v2:test\n"),
             )
             .unwrap();
         }

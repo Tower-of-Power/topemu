@@ -1379,7 +1379,7 @@ fn sidebar(ui: &egui::Ui, rect: Rect, tab: Tab, sheet: bool, focus: bool) {
                 pos2(inner.left(), y + 148.),
                 inner.width(),
                 2,
-                "Tower of Power cannot apply cheats yet. They are listed so you know they exist.",
+                "TopEmu cannot apply cheats yet. They are listed so you know they exist.",
                 text::regular(text::SM),
                 DARK.muted,
             );

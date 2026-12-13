@@ -19,6 +19,16 @@ use top_ui::settings::DataFolder;
 
 pub(crate) use migration::safe_stem;
 pub(crate) use migration::{GameFiles, hash_source};
+const LEGACY_DOCUMENTS_NAME: &str = "Tower of Power";
+
+// The root key is part of the existing folders.toml format.
+fn folder_key(folder: DataFolder) -> &'static str {
+    match folder {
+        DataFolder::Root => LEGACY_DOCUMENTS_NAME,
+        _ => folder.name(),
+    }
+}
+
 const README: &str = "Place your own firmware images here. Files are identified by content.\n\nOptional Mega Drive TMSS boot ROM (a built-in open ROM is available)\n32X 68000, Master SH-2 and Slave SH-2 BIOS\nMega CD / Sega CD BIOS for Japan, USA and Europe\nSega PAC BIOS for Mega LD (USA and Japan)\nNeo Geo CD system BIOS and 000-lo.lo zoom ROM\nOptional SVP internal ROM for Virtua Racing\n\nOpen Settings → BIOS to inspect matches and select overrides.\n";
 
 #[derive(Clone, Debug)]
@@ -51,7 +61,7 @@ impl Folders {
 
     fn root(&self) -> &Path {
         self.overrides
-            .get(DataFolder::Root.name())
+            .get(folder_key(DataFolder::Root))
             .unwrap_or(&self.base)
     }
 
@@ -68,7 +78,7 @@ impl Folders {
                 .map_or_else(|| self.default_bios(), Path::to_owned);
         }
         self.overrides
-            .get(which.name())
+            .get(folder_key(which))
             .cloned()
             .unwrap_or_else(|| self.root().join(which.name()))
     }
@@ -199,9 +209,9 @@ impl Folders {
         if which == DataFolder::Bios {
             set_bios(&mut settings, path.as_deref())?;
         } else if let Some(path) = path {
-            next.overrides.insert(which.name().into(), path);
+            next.overrides.insert(folder_key(which).into(), path);
         } else {
-            next.overrides.remove(which.name());
+            next.overrides.remove(folder_key(which));
         }
         let dest = next.path(which, &settings);
         fs::create_dir_all(&dest)?;
@@ -362,6 +372,25 @@ fn set_bios(config: &mut Config, path: Option<&Path>) -> io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn product_directory(parent: &Path, legacy_name: &str) -> io::Result<PathBuf> {
+    let current = parent.join(DataFolder::Root.name());
+    let legacy = parent.join(legacy_name);
+    if !legacy.is_dir() {
+        return Ok(current);
+    }
+    // The new folder can appear while the legacy one is still in use, for
+    // example when a folder override points into it. Keep the legacy folder
+    // until the new one holds settings of its own.
+    if !current.try_exists()? || (holds_settings(&legacy) && !holds_settings(&current)) {
+        return Ok(legacy);
+    }
+    Ok(current)
+}
+
+fn holds_settings(root: &Path) -> bool {
+    root.join("folders.toml").is_file() || root.join("Config").join("layout-v1").is_file()
+}
+
 fn documents_root(
     os: &str,
     home: Option<PathBuf>,
@@ -373,9 +402,9 @@ fn documents_root(
         "windows" => documents,
         _ => documents.or_else(home_documents),
     };
-    documents
-        .map(|dir| dir.join(DataFolder::Root.name()))
-        .ok_or_else(|| io::Error::other("Could not locate your Documents folder."))
+    let documents =
+        documents.ok_or_else(|| io::Error::other("Could not locate your Documents folder."))?;
+    product_directory(&documents, LEGACY_DOCUMENTS_NAME)
 }
 
 /// Resolve headless battery storage through the same folder locator as desktop.
