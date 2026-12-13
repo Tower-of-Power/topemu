@@ -11,6 +11,9 @@
 extern crate alloc;
 #[cfg(test)]
 extern crate self as top_core;
+#[cfg(test)]
+#[path = "../tests/support/topsound_expansion.rs"]
+mod topsound_expansion;
 
 mod cdrom;
 mod diagnostics;
