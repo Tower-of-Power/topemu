@@ -1,5 +1,66 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Byte strobes on the MD VDP with /M3 asserted (ADR-0015).
+//!
+//! Mega Drive Mode 4 through the Power Base Converter (the MD VDP rendering SMS software). Citations refer to the numbered references in `crates/top-vdp/src/sms/mod.rs`.
+//!
+//! ### Mega Drive Mode 4 through the Power Base Converter
+//!
+//! There are two CPU interfaces to distinguish. Selecting Mode 4 from a native 68000 program leaves the console in MD bus mode and uses the MD word ports. The Power Base Converter selects the console's hardware compatibility mode (/M3 low). The Z80 runs the cartridge and uses byte ports such as $BE/$BF. It is still the **MD VDP** generating the picture. `docs/specs/md/vdp.md` (native word interface), `docs/specs/md/tmss-boot-rom.md`, Sega *Genesis Technical Overview* v1.00, “Backward Compatibility Mode”, \[6] §§2, 13 (`single-source` for combined PBC behaviour).
+//!
+//! | Property | SMS1 | SMS2 | GG | MD Mode 4 via PBC | Evidence |
+//! |---|---|---|---|---|---|
+//! | Plane and memory | One 4-bpp tile plane, 14-bit VRAM addresses | Same | Same | Same programmer-visible tile format and 16 KiB view | \[1] pp. 6–11, \[2] pp. 26–29 (`official`), `docs/specs/md/vdp.md`, \[6] §§8–10, 13 (`single-source` for comparison) |
+//! | Table and sprites | 64 entries, first eight per line, SMS1 address gates | Same counts, gates removed | Same as SMS2 | Same counts, no SMS1 name-row folding | \[6] §§7, 10, 13, \[23] (`hw-measured` for MD sprite fetch schedule), \[39] (`single-source` for mask differences) |
+//! | Modes | Legacy graphics plus 192-line Mode 4 | Also 224 / PAL 240 | Legacy uses CRAM, LCD crop/scale | Legacy selections give black. Follow \[6] §13 provisionally for 192-line Mode 4 only. R1.D2 can select MD Mode 5 on the MD VDP | \[6] §§6, 13–14, \[10], `docs/specs/md/vdp.md` (`single-source`) |
+//! | Sprite zoom | Partial horizontal zoom. Which SAT ranks widen remains open [U-0410] | All eight | All eight | None | \[6] §10, \[9], \[16] (`single-source`), \[46] (two-sprite detector only) |
+//! | Incomplete control pair | Low byte changes live address | Same | Same | First byte only latched. Old address remains effective until the pair completes | \[6] §3, \[37], \[38] (`consensus` for SMS). \[6] §13, \[53] (`single-source` for the PBC delta) |
+//! | Data write and buffer | Write loads read buffer | Same | Same normal byte protocol, extra colour latch | Data write leaves read buffer unchanged | \[6] §3, \[37], \[38] (`consensus` for SMS). GG odd-write echo [U-0409]. \[6] §13, \[54] (`single-source` for the PBC delta) |
+//! | Data write after code 10 | VRAM | VRAM | VRAM | MacDonald reports CRAM for codes 10 and 11. Genesis Plus GX preserves code 10 after a register command. MAME’s MD-mode-4 byte write also accepts code 10 for CRAM. Its control path resets the code to 00 after a register command in the implemented range. **PBC project choice:** retain code 10 after a register command and direct the next data write to CRAM [U-0411]. | \[6] §13, \[53], \[54], \[38] (`single-source` for disputed post-command case) |
+//! | Palette / output | RGB222, SMS1 blue tap | RGB222, SMS2 levels | RGB444 native, RGB222 writes in SMS mode | Same six-bit SMS byte in PBC, MD-specific DAC levels. Native MD word-port CRAM packing is documented separately | \[1] p. 13, \[2] p. 20 (`official`), \[31], `docs/specs/md/vdp.md` (`hw-measured` for voltages) |
+//! | Raster edges and slots | SMS test phases | SMS2 bus observation | GG-specific timing failures | Different latch/IRQ/collision phases in the same software test. The indexed MD access slots match the SMS2 observer’s relative positions. GG transfer and output phases remain open | \[18] (`single-source`), \[20], \[23], \[27] (`hw-measured` within their scopes), [U-0002], [U-0400], [U-0401] (`unknown` for remaining cases) |
+//!
+//! The archived project notes platform note includes Genesis/PBC among the systems supporting 224/240 lines (`single-source`). Its cited port work does not identify a PBC height capture. To resolve the disagreement with \[6] §13, run the same height selections on an identified MD/PBC, log V across the frame and count distinct drawn rows in the video output.
+//!
+//! [U-0002]: archived source
+//! [U-0400]: archived source
+//! [U-0401]: archived source
+//! [U-0409]: archived source
+//! [U-0410]: archived source
+//! [U-0411]: archived source
+//!
+//! PBC picture, timing and sound on the MD VDP in Mode 4. Citations refer to the numbered references in `crates/top-core/src/md/pbc.rs`.
+//!
+//! ### Timing and clocks
+//!
+//! Use these nominal scheduler ratios for progressive 256×192 Mode 4. Count blanking lines in the frame total. Schedule from integer master ticks so rounded rates never accumulate error. `MD clock evidence` (`docs/specs/md/vdp.md` clocks), `SMS regional timing` (`crates/top-core/src/sms/mod.rs`).
+//!
+//! | Host region | Master Hz | Z80 Hz (master / 15) | H32 line | Lines/frame | Frames/s |
+//! |---|---:|---:|---|---:|---:|
+//! | NTSC | 53,693,175 | 3,579,545 | 342 dots × 10 ticks = 228 Z80 T-states | 262 | ≈59.923 |
+//! | PAL | 53,203,424 | ≈3,546,894.93 | 342 dots × 10 ticks = 228 Z80 T-states | 313 | ≈49.701 |
+//!
+//! Host oscillators and Z80 divisor are `consensus`. A Genesis running SMS software has 171 two-dot slots per active line (`hw-measured`). Using the host H32 ratios and regional frame totals for both PBC profiles is the project choice pending a named PAL PBC capture. Genesis Mode 4 capture \[8], `U-0503` (`docs/unknowns/U-0503-pbc-bus-timing.md`).
+//!
+//! **Wait states (project choice).** Use ordinary Z80 bus-cycle lengths with zero additional T-states for cartridge fetch/read/write, WRAM fetch/read/write and VDP I/O. Preserve the CPU’s built-in I/O timing. A VDP port strobe and the internal VRAM transfer are separate events. Service queued byte transfers in order, one per eligible slot strictly after the strobe. Use the `active-line slot table` (`crates/top-vdp/src/sms/mod.rs`) and its provisional phase on active and pre-active lines. Provisionally allow every two-dot slot on other lines and with display disabled. A buffered data read returns the current byte at the strobe and schedules its refill. Status and control-register accesses take effect at the strobe. Neither the VRAM capture nor Sega’s SMS software spacing guidance establishes a PBC /WAIT penalty. `U-0503` (`docs/unknowns/U-0503-pbc-bus-timing.md`) (`unknown` for bus waits, overrun and blank-line service).
+//! ### Picture and sound
+//!
+//! | Observable on MD through PBC | Evidence and confidence |
+//! |---|---|
+//! | Select Mode 4 with R0.D2 set and R1.D2 clear. Software sees one 4-bpp tile plane, a 16 KiB VRAM address space, 64 sprite entries and up to eight sprites on a line. SMS1 name-table row folding is absent. | `VDP comparison` (`crates/top-vdp/src/sms/mod.rs`), MacDonald §§7, 10, 13 \[1] (`single-source`) |
+//! | TMS9918 legacy selections display black. R1.D2 can select MD Mode 5, so a game that sets this otherwise unused SMS bit can leave Mode 4. The supported SMS picture is provisionally 256×192. The SMS2 224/240 selections are disputed. | MacDonald §13 \[1], `U-0500` (`docs/unknowns/U-0500-pbc-extended-height.md`) (`single-source` for black, Mode 5 select and 192-only behavior, `unknown` for verified extended-height results) |
+//! | R1.D1 selects 8×8 or 8×16 sprites. R1.D0 leaves their size unchanged. The 315-5246 doubles sprites on request, and the 315-5124 has partial horizontal doubling. | `SMS VDP sprite evaluation and PBC comparison` (`crates/top-vdp/src/sms/mod.rs`) (`single-source`) |
+//! | A lone first control byte leaves the old address effective. A data write leaves the old read buffer intact. Data writes with code 10 or 11 select CRAM. Whether a register write leaves code 10 active is disputed. The provisional choice retains it. | MacDonald §13 \[1], `VDP comparison` (`crates/top-vdp/src/sms/mod.rs`), [U-0411] (`single-source` for each PBC observation) |
+//! | A CRAM byte supplies two bits per channel, in the order xxBBGGRR. Codes 0–3 select MD DAC levels 0, 99, 162 and 255 on the normalized 8-bit scale. TmEE measured approximately 0, 368, 604 and 952 mV in SMS mode on MD1/MD2. | `VDP comparison` (`crates/top-vdp/src/sms/mod.rs`) (`single-source` for PBC byte packing), [TmEE measurement](https://gendev.spritesmind.net/forum/viewtopic.php?t=2189#p27367), `MD DAC, claim 49` (`docs/specs/md/vdp.md` video dac output levels) (`hw-measured` for those boards) |
+//! | MD active-line VRAM fetch blocks and CPU access opportunities have a published trace. The internal schedule across all line types and transitions remains open. Use the measured block positions for the observed case. | [Genesis timing capture](https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#95841) (`hw-measured`), [U-0002] (`unknown` for gaps) |
+//!
+//! The host’s integrated Sega PSG supplies three tone channels and one noise channel through the SMS write ports. The original converter supplies no YM2413. The native MD YM2612 has no register window in this Z80 map. MacDonald reports $FF on reads at $F0–$F2 and ignored writes on his MD/PBC. Use that result for the stock profile. Reports of possible bus contention with external FM hardware leave readback on other board/adapter combinations open. Port map \[7], FM board discussion \[6], `U-0504` (`docs/unknowns/U-0504-pbc-fm-port-readback.md`). `MD PSG` (`crates/top-psg/src/lib.rs`), `system §§1.4, 6.2` (`crates/top-core/src/sms/mod.rs`), PBC hardware \[2] (`single-source` for stock PBC routing).
+//!
+//!
+//! [U-0002]: archived source
+//! [U-0411]: archived source
+//! [U-0500]: archived source
+//! [U-0503]: archived source
+//! [U-0504]: archived source
 use super::{DotSink, MemBlock, MemClass, MemId, Ports, RenderError, StateError, VideoHacks};
 use crate::mode4::{self, Mode4Access, Mode4Run};
 use crate::sms::render::{self, MdMode4Picture};

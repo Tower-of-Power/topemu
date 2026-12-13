@@ -1,5 +1,197 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native NTSC Master System and Game Gear composition for direct cartridge boot.
+//! Master System and Game Gear system bus — export SMS2 (315-5237 I/O, 315-5246 VDP), twin-ASIC GG (315-5378A system control, 315-5377 VDP), SMS1, Japanese SMS, Mark III, PAL and Brazilian regional variants.
+//!
+//! # Used in
+//!
+//! Two first profiles: export NTSC SMS2 (two-button pad, Pause, mono PSG, FM absent; first fetch PC $0000 with memory control $AB) and native export NTSC Game Gear (local pad and Start, disconnected EXT, stereo headphones and mono speaker; memory control $A8). Both use the ordered direct-boot preset below and the cartridge rules in `crates/top-cart/src/sms/mod.rs`. The system routes port strobes and pin transitions. The VDP companion in `crates/top-vdp/src/sms/mod.rs` owns register effects, counters, raster and IRQ. The YM2413 companion in `crates/top-ym2413/src/lib.rs` owns FM synthesis and chip timing. This module defines bus and audio routing; confidence labels describe evidence for hardware, and demo policy specifies an emulator decision that two implementations must reproduce.
+//!
+//! # Overview
+//!
+//! Detail by submodule: CPU windows, memory-control bits and the per-model port decode in `crates/top-core/src/sms/bus.rs`; pad/control pins, GG $00–$06 and EXT/serial ports and the peripheral interface in `crates/top-core/src/sms/io.rs`; BIOS catalogue and user-BIOS paging in `crates/top-core/src/sms/bios.rs`; PSG/FM sound integration in `crates/top-core/src/sms/audio.rs`; linked GG cable/UART revision 1 in `crates/top-core/src/sms/link.rs`; cartridge identification, the Sega header and mapper boards in `crates/top-cart/src/sms/mod.rs`, `crates/top-cart/src/sms/header.rs` and `crates/top-cart/src/sms/mapper.rs`. The SG-1000/SC-3000 profiles are documented in the SG/SC section at the end of this header. Numbered citations refer to the references at the end of this header.
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Address | What responds | Evidence
+//! $0000–$3FFF | Media slot 0. The Sega mapper fixes its first 1 KiB at ROM offset zero. Codemasters and 4-Pak can switch that part too. Nemesis has a different fixed start (§2.3). | \[5], “ROM mapping” and board sections (single-source)
+//! $4000–$7FFF, $8000–$BFFF | Media slots 1 and 2. A cartridge can select ROM or provide RAM or a serial interface in its own window (§2.3). | \[1] §2, \[5] (consensus for slot boundaries)
+//! $C000–$DFFF, $E000–$FFFF | The same 8 KiB of enabled console WRAM appears twice. Only writes at $FFFC–$FFFF also strobe the selected Sega mapper. Writes at the $DFFC–$DFFF aliases reach enabled RAM only. Reads and writes with multiple devices selected follow §2.3. | \[1] §2, \[5] “Registers” (consensus for mirror and strobe addresses)
+//! $0000–$03FF on a GG with BIOS | BIOS when enabled, otherwise cartridge. $0400–$BFFF stays on cartridge in both cases. | \[1] §4, lines 294–300 (single-source)
+//! ```
+//!
+//! Memory control ($3E, write): a zero enables each implemented function. Bits 7–2 denote expansion, cartridge, card, internal WRAM, BIOS and controller I/O respectively. Bits 1 and 0 have no reported effect in MacDonald's tests. The cold latch is unresolved in [U-0441] (single-source for revision-specific observations). Effective bits by model are in `crates/top-core/src/sms/bus.rs`.
+//!
+//! Shared port quadrants (low eight address bits): $40–$7F writes PSG, even reads live V and odd reads latched H; $80–$BF even reads/writes VDP data, odd reads status and writes control. Per-model decode is in `crates/top-core/src/sms/bus.rs`.
+//!
+//! # Behaviour and quirks
+//!
+//! ## Clocks, region and console controls
+//!
+//! Profile | Timing reference | Z80 / pixel clocks | Lines per ordinary frame
+//! NTSC SMS2, SMS1, Japanese SMS, PBC | Demo scheduler 53,693,175 Hz | Divide by 15 / 10 = 3,579,545 / 5,369,317.5 Hz | 262
+//! Twin-ASIC GG | Same demo scheduler. MAME uses 32,215,905 Hz divided by 9 / 6 for the same rates | Sega specifies 3.579545 MHz CPU | 262, native 160 × 144 LCD
+//! PAL SMS | 53,203,424 Hz nominal timebase. MAME uses 53,203,425 Hz and suggests rounding in its core accounts for the adjustment | Divide by 15 / 10 | 313
+//! Brazilian PAL-M (Tec Toy Master System and Master System II) | 10,726,834 Hz nominal, MAME uses 10,726,833 for timing | Divide by 3 / 2 | 262
+//! PAL-N (Tec Toy Master System II and Master System III Compact configurations) | 10,746,168 Hz | Divide by 3 / 2 | 313
+//!
+//! These are scheduler ratios or named configuration values. Actual crystals vary. With the NTSC demo timebase, VDP input is /5, a PSG generator visit /240 and the optional FM sample rate /1080. Each ordinary line spans 342 dots or 228 Z80 clocks. \[12], `crates/top-vdp/src/sms/mod.rs` “Raster, counters and interrupts” (single-source for nominal SMS timing), \[3] pp. 9, 33 (official for GG), `ref: mame@14a711c:src/mame/sega/sms.cpp:252-265,748-761,821-836,963-984,1272-1277` (single-source for board configurations).
+//!
+//! **Region and TV detection.** Use TH output readback for SMS nationality (§1.3). Native GG supplies region and TV bits in $00. To identify TV timing, count physical lines between successive frame boundaries, or use the discontinuity for the *current* height. In 192-line mode the NTSC V sequence is $00–$DA then $D5–$FF. A single sample greater than $DA is therefore inconclusive. The `companion V-counter table` (`crates/top-vdp/src/sms/mod.rs`) covers PAL, extended modes and the unresolved NTSC 240 case. \[2] §11 (hw-measured on switched SMS2), \[3] pp. 33–34 (official for GG).
+//!
+//! **Pause.** Sega describes one NMI per press. The `Z80 NMI contract` (`docs/specs/md/z80.md`) specifies acceptance at an eligible instruction boundary, saving the return PC, clearing IFF1 and vectoring to $0066. **SMS2 demo policy:** latch a pending NMI at the scheduler tick of a released-to-pressed input transition. Process timestamped input in recorded order *before* CPU interrupt acceptance at that tick. A release re-arms without cancelling an already pending NMI. A held press cannot retrigger. A press and release wholly between VBlanks still requests service. This follows the button-level description. MAME instead samples Pause at VBlank end and also samples GG Start there in SMS mode. Use its VBlank sample provisionally for GG SMS mode. Native GG Start is always a polled $00 bit 7 and never causes an NMI. \[4] “NMI”, \[3] “System control port” (official for button functions), `ref: mame@14a711c:src/devices/video/315_5124.cpp:538-564`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:148-178`, [U-0455] (unknown for physical sampling).
+//!
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Region and TV detection.** Use TH output readback for SMS nationality (§1.3). Native GG supplies region and TV bits in $00. To identify TV timing, count physical lines between successive frame boundaries, or use the discontinuity for the *current* height. In 192-line mode the NTSC V sequence is $00–$DA then $D5–$FF. A single sample greater than $DA is therefore inconclusive. The `companion V-counter table` (`crates/top-vdp/src/sms/mod.rs`) covers PAL, extended modes and the unresolved NTSC 240 case. \[2] §11 (hw-measured on switched SMS2), \[3] pp. 33–34 (official for GG).
+//!
+//! **Pause.** Sega describes one NMI per press. The `Z80 NMI contract` (`docs/specs/md/z80.md`) specifies acceptance at an eligible instruction boundary, saving the return PC, clearing IFF1 and vectoring to $0066. **SMS2 demo policy:** latch a pending NMI at the scheduler tick of a released-to-pressed input transition. Process timestamped input in recorded order *before* CPU interrupt acceptance at that tick. A release re-arms without cancelling an already pending NMI. A held press cannot retrigger. A press and release wholly between VBlanks still requests service. This follows the button-level description. MAME instead samples Pause at VBlank end and also samples GG Start there in SMS mode. Use its VBlank sample provisionally for GG SMS mode. Native GG Start is always a polled $00 bit 7 and never causes an NMI. \[4] “NMI”, \[3] “System control port” (official for button functions), `ref: mame@14a711c:src/devices/video/315_5124.cpp:538-564`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:148-178`, [U-0455] (unknown for physical sampling).
+//!
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Pause.** Sega describes one NMI per press. The `Z80 NMI contract` (`docs/specs/md/z80.md`) specifies acceptance at an eligible instruction boundary, saving the return PC, clearing IFF1 and vectoring to $0066. **SMS2 demo policy:** latch a pending NMI at the scheduler tick of a released-to-pressed input transition. Process timestamped input in recorded order *before* CPU interrupt acceptance at that tick. A release re-arms without cancelling an already pending NMI. A held press cannot retrigger. A press and release wholly between VBlanks still requests service. This follows the button-level description. MAME instead samples Pause at VBlank end and also samples GG Start there in SMS mode. Use its VBlank sample provisionally for GG SMS mode. Native GG Start is always a polled $00 bit 7 and never causes an NMI. \[4] “NMI”, \[3] “System control port” (official for button functions), `ref: mame@14a711c:src/devices/video/315_5124.cpp:538-564`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:148-178`, [U-0455] (unknown for physical sampling).
+//!
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! **Reset.** The export SMS1 Reset button is a polled active-low $DD bit 4. SMS2, Mark III, Japanese SMS, GG and PBC lack that SMS button. GG $DD bit 4 is a fixed high read bit. For MD host Reset after cartridge entry, see the `PBC warm-reset policy` (`crates/top-core/src/md/pbc.rs`). The physical reset domains remain unresolved. \[13], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:458-495`, [U-0448] (single-source for button wiring).
+//! #### 3.2 Direct boot through the first fetch
+//!
+//! **Demo policy for both NTSC profiles.** With no supplied BIOS, perform the following once at cold start, before any emulated instruction, I/O strobe, input sampling or raster advance. Cartridge selection and any supplied battery save are inputs to this preset.
+//!
+//! 1. Select the board (§2.1). On Sega set control to $00, page latches to 0/1/2 and active and pending shifts to zero. Set the latches internally: no CPU writes to $FFFC–$FFFF occur. Linear needs no mapper state.
+//! 2. Fill all 8 KiB of internal WRAM with $F0. Set $3E to **$AB on SMS2**, **$A8 on GG**. Then store **$AB at WRAM $C000** on both. Its $E000 alias reads $AB. The memory backing $DFFC–$DFFF and $FFFC–$FFFF still reads $F0. The shadow gives software a cartridge/WRAM/I/O-enabled value to restore after probing. \[1] §4 reports $AB at SMS2 cartridge entry and $A8 on a Majesco GG. The latter is a precedent on a different board. The $F0 fill extends GPGX's choice on Japanese machines to both demos so cold RAM tests are reproducible. `ref: Genesis-Plus-GX@2499cd3:core/genesis.c:342-347`, [U-0441], [U-0447].
+//! 3. Set AF to $FFFF, SP to $DFF0. Set PC, BC, DE, HL, IX, IY, all four alternate pairs (including AF′), I, R and WZ to zero. Clear both IFFs, IM, HALT, EI delay, Q, P and pending interrupt state. Choose the zero-fill variant of the `shared Z80 power-on contract` (`docs/specs/md/z80.md`), with the explicit SP override. Sega recommends $DFF0 to GG software, GPGX installs it on direct boot, and MAME's proposed ASIC mechanism is conjectural. A normal CPU reset preserves general registers and SP. Cold silicon and actual BIOS hand-offs are separate observations. \[3], “Hardware precautions”, `ref: Genesis-Plus-GX@2499cd3:core/genesis.c:378-385`, `ref: mame@14a711c:src/mame/sega/sms_m.cpp:974-985`, [U-0447].
+//! 4. Apply **SMS2 software-start** or **GG power-switch** from `VDP power-on` (`crates/top-vdp/src/sms/mod.rs`). For SMS2 use Sega's software-start values for R0–RA (SMS manual p. 18). For GG clear R0–R9 including the indeterminate registers and seed RA with $01. The GG manual p. 24 says “1” without giving a byte-wide reset pattern (official wording). $01 is the explicit demo seed. For both, clear VRAM, CRAM, address, access code, read buffer, pending colour byte, H latch and status. Expect the first command byte. Set the running line counter from RA, clear pending IRQs and start at raster line zero, dot zero in the companion's line numbering. All unspecified transient latches and clock phases start clear. The choice of initial raster phase and cold-memory fill remains a project convention. `VDP cold-state ledger` (`docs/unknowns/U-0403-sms-vdp-cold-power.md`).
+//! 5. Begin with all controls released, Pause armed and $3F at $FF (all inputs). Set PSG tone periods, counters, outputs, noise control, divider phase and latched register to zero, noise shift register to $8000 and all four attenuations to 15. GG routes all channels to both headphone sides ($06 = $FF). Seed GG parallel output latch $7F, direction/control $FF, TX data $00, RX data $FF and serial control/status $00. Disconnected PC inputs are high, unused parallel bit 7 reads zero. On profiles with FM installed, initialize audio control to $00. Both demos have FM absent and use the read rules in §6.2. [U-0444], [U-0449], [U-0458].
+//! 6. Release the Z80 for its first opcode fetch at cartridge $0000. The values above describe the instant **before** that fetch increments R or advances any component.
+//! ### 8. Test expectations
+//!
+//! **Project-policy checks** can use generated inputs. They require no commercial media.
+//!
+//! | Exercise | Expected result |
+//! |---|---|
+//! | Direct boot both profiles | Before first fetch check both CPU register sets, mapper pages, WRAM $C000/$E000 and the four unmodified WRAM aliases against §3.2. |
+//! | Load a raw 16 KiB image with 512 additional bytes | Linear. The tail remains readable beginning at $4000, the first absent byte reads $FF. Apparent bank-write instructions elsewhere do not change selection. |
+//! | Disable cart, write $FFFF, then enable cart on SMS2 | Enabled WRAM records the write, slot 2 keeps its page. Repeat with cart enabled and WRAM disabled: the mapper now changes while WRAM keeps the previous value. |
+//! | Select upper SRAM while WRAM is enabled | Seed distinct bytes in each first. The read returns WRAM, the next store updates both. A control write disabling upper SRAM still stores into the previously selected RAMs. |
+//! | Toggle TH low/high via $3F with no peripheral | Capture H at the rising transition. Later $7F reads stay fixed while $7E advances. A held-low external TR does not override configured high TR output readback on SMS2. |
+//! | Press/release Pause entirely between VBlanks | SMS2 receives one NMI. Native GG Start only changes $00 bit 7. |
+//! | Disable stereo routes and probe $F2 | Native GG reads $FF at $06 after writing zero, headphones are muted and mono speaker mix is unaffected. On SMS2, press Up with I/O enabled: $F2 bit 0 goes low, then reads high with I/O disabled. |
+//!
+//! External diagnostics provide **single-source** expectations unless an exact version, board and result have a published run. ZEXALL-SMS exercises CPU results, including the 16-bit arithmetic groups in the [pinned subtests](https://github.com/maxim-zhao/zexall-sms/blob/8bfcd2ca594fa95c8dd7be33da64043b706e5480/source/zexall.sms.asm#L620-L670). FluBBa's [VDP mirror tests](https://github.com/FluBBaOfWard/SmsVdpTest/blob/490c00b38c83012dee5a7a582097f080c210a3e7/README.md#L115-L122) distinguish the data, control and counter ports. sverx's [system information screen](https://github.com/sverx/SMSTestSuite/blob/985bc04fef6f3dc3c3450fbc84242676f241d316/main.c#L1543-L1574) reports machine capabilities and is an interactive diagnostic. [SMSmemtest](https://github.com/sverx/SMSmemtest), the [GG PSG tool](https://www.smspower.org/Homebrew/SN76489TestRom-GG) and [YM2413 tool](https://www.smspower.org/Homebrew/YM2413TestRom-SMS) support manual memory and audio comparisons.
+//!
+//! # Known unknowns
+//!
+//! - [U-0290] — Discrete SN76489 vs SN76489A: noise output stage and input divider
+//! - [U-0403] — Cold VDP state before startup software
+//! - [U-0440] — Unclaimed port reads and $3F readback
+//! - [U-0441] — Memory-control reset and slot arbitration
+//! - [U-0442] — Power Base Converter slot selection and cartridge entry
+//! - [U-0443] — Game Gear status, stereo reads and control mirrors
+//! - [U-0444] — Game Gear EXT timing and NMI
+//! - [U-0445] — Japanese SMS C-Sync counter timing
+//! - [U-0446] — Janggun reversal and multicart bus contracts
+//! - [U-0447] — Cold WRAM and BIOS-less CPU state
+//! - [U-0448] — Warm reset domains and cartridge state
+//! - [U-0449] — FM presence, $F2 readback and mute routing
+//! - [U-0450] — TH capture and Light Phaser propagation
+//! - [U-0451] — Sega Paddle Control clock and export polling
+//! - [U-0452] — US and Japanese Sports Pad timing
+//! - [U-0453] — 3D shutter and Rapid Fire timing
+//! - [U-0454] — TH and TR output readback
+//! - [U-0455] — Pause NMI sampling
+//! - [U-0456] — Sega paging-chip reset, shift and RAM contention
+//! - [U-0457] — Codemasters decode and SRAM enable
+//! - [U-0458] — SMS and Game Gear PSG power-on state
+//! - [U-0459] — Game Gear serial EEPROM enable and readback
+//!
+//! # References
+//!
+//! 1. CM: https://www.smspower.org/uploads/Development/smstech-20021112.txt
+//! 2. CM VDP: https://www.smspower.org/uploads/Development/msvdp-20021112.txt
+//! 3. GG: https://www.smspower.org/Development/GGOfficialDocs
+//! 4. SMS: https://www.smspower.org/Development/SMSOfficialDocs
+//! 5. Mappers: https://www.smspower.org/Development/Mappers
+//! 6. Paging chips: https://www.smspower.org/Development/SMSPagingChips
+//! 7. Port 3E: https://www.smspower.org/Development/Port3E
+//! 8. Peripheral ports: https://www.smspower.org/Development/PeripheralPorts
+//! 9. ROM header: https://www.smspower.org/Development/ROMHeader
+//! 10. BIOS catalogue: https://www.smspower.org/Development/BIOSes
+//! 11. PBC investigation: https://www.smspower.org/forums/14084-PowerBaseConverterInfo
+//! 12. Clock rates: https://www.smspower.org/Development/ClockRate
+//! 13. Reset button: https://www.smspower.org/Development/ResetButton
+//! 14. GG port map: https://www.smspower.org/Development/IOPortMapGG
+//! 15. link cable: https://www.smspower.org/Development/GearToGearCable
+//! 16. Audio control: https://www.smspower.org/Development/AudioControlPort
+//! 17. FM detection: https://www.smspower.org/Development/FMChipDetection
+//! 18. Paddle: https://www.smspower.org/Development/Paddle
+//! 19. 3D glasses: https://www.smspower.org/Development/3DGlasses
+//!
+//!
+//! [U-0290]: archived source
+//! [U-0403]: archived source
+//! [U-0440]: archived source
+//! [U-0441]: archived source
+//! [U-0442]: archived source
+//! [U-0443]: archived source
+//! [U-0444]: archived source
+//! [U-0445]: archived source
+//! [U-0446]: archived source
+//! [U-0447]: archived source
+//! [U-0448]: archived source
+//! [U-0449]: archived source
+//! [U-0450]: archived source
+//! [U-0451]: archived source
+//! [U-0452]: archived source
+//! [U-0453]: archived source
+//! [U-0454]: archived source
+//! [U-0455]: archived source
+//! [U-0456]: archived source
+//! [U-0457]: archived source
+//! [U-0458]: archived source
+//! [U-0459]: archived source
+//!
+//! SG-1000, SG-1000 II and SC-3000 (S-SG-SYS). I/O decode detail is in `crates/top-core/src/sms/bus.rs`, pads/PPI/keyboard/tape in `crates/top-core/src/sms/io.rs`, program media and headerless resolution in `crates/top-cart/src/sms/mod.rs`, discrete sound in `crates/top-core/src/sms/audio.rs`, and the discrete TI VDP in `crates/top-vdp/src/ti.rs`. Citations refer to the numbered references at the end of this section.
+//!
+//! ## Boards, clocks and address space
+//!
+//! Board | CPU, video and sound clocks | Memory visible to the Z80 | Evidence
+//! NTSC SG-1000 and early SG-1000 II | 10.738635 MHz at the discrete VDP, pixel clock ÷2, CPU and SN76489AN at ÷3 (3.579545 MHz). Original P1 joystick is captive, II has detachable pads. | Cartridge selects $0000–BFFF. 1 KiB work RAM at $C000–C3FF repeats every $400 to $FFFF. 16 KiB VRAM uses the VDP ports. | \[6], \[3] lines 225–241, 487–501, \[14] §3.6 (`single-source` for board model, `official` for VDP divider).
+//! Later SG-1000 II | Board 171-5168 uses a TMS9118. Board 171-5185 carries the Yamaha 315-5066 combining sound and video. 171-5141 is the discrete TMS9918 board. | Select the board revision explicitly when comparing output or timing. | \[6] photographs (`hw-measured` for part identification), [U-0520] for behavioural equivalence.
+//! SC-3000 / H | NTSC as above. PAL has a 10.738635 MHz TMS9929-family VDP and a **separate 3.58 MHz ceramic oscillator** for the CPU. The PSG follows the CPU clock. Track the PAL clocks independently. | $0000–BFFF cartridge. 2 KiB at $C000–C7FF repeats every $800 through $FFFF unless the cartridge disables it. 16 KiB VRAM. | \[1] §§1, 2-8, 4-1–4-5, figs. 3-1/2 (`official`), \[2] §§2–3 for mirrors and RAM-disable strap (`hw-measured` on SC-3000H). \[3] lines 589–600 (`single-source` for shared PAL CPU/PSG oscillator).
+//! PAL SG-1000 | Grandstand New Zealand units reportedly use a 9929. The SC oscillator pair above is verified for the computer. | Use the SG work-RAM geometry. | \[7] (`single-source`), [U-0520] for Grandstand clock sourcing and II regional coverage.
+//!
+//! On CPU reset start at PC $0000, interrupt enables clear and IM 0. The installed SG/SC program cartridge supplies the reset fetch. SC BASIC is itself a cartridge. No firmware overlay is required for a game or for BASIC. Pause on the SG consoles and the SC key labelled RESET request Z80 NMI ($0066 on the falling edge). Holding the contact low cannot repeatedly trigger NMI without release. The VDP drives maskable INT separately. \[16] “RESET”, “Nonmaskable Interrupt”, \[1] §§2-8, 4-3, \[8], \[2] §5, \[3] lines 322–346, 415–417, 487–501 (`official` for CPU, SC map and VDP wiring, `single-source` for SG contact wiring).
+//! During a maskable interrupt acknowledge (/M1 and /IORQ active), the SG/SC profile supplies $FF. In IM 0 the Z80 executes this byte as RST $38 and vectors to $0038. The opcode semantics are documented in \[16] “Interrupt Mode 0” and “RST” (`official`). The bus byte is a project choice pending a board capture ([U-0528], `unknown`).
+//! Cold WRAM/VRAM bytes and PSG latch, tone phase and volume lack a board-wide measured preset. On one SC-3000H a cold start produced a tone and a short power cycle retained audible programming. Initialize undefined state reproducibly as project policy, record the preset, and leave all device state intact on Pause/NMI except the CPU's normal NMI response. VDP reset is specified in `S-SG-VDP` (`crates/top-vdp/src/ti.rs`). \[2] §4 (`hw-measured` for audible observation), [U-0524] (`unknown` for register contents).
+//! Test expectations below and in `S-SG-VDP` (`crates/top-vdp/src/ti.rs`) are `single-source` unless the exact result has a named-hardware log. The SG-1000 II work-RAM run is the sole such acceptance item. Resolver assertions exercise project policy.
+//!
+//! | Acceptance stimulus | Observable and authority |
+//! |---|---|
+//! | Public [Soggy-1000 RAM tester](https://github.com/barbeque/sg1000/tree/master/software/ramtest) | Detect the first repeated work-RAM address starting at $C000. A published [SG-1000 II run](https://www.leadedsolder.com/2022/09/13/sg1000-ii-did-not-need-repair.html) shows $C400 and identifies the fitted 315-5066. `hw-measured` for that console. |
+//! | Public [SN76489 TestRom, SG build](https://www.smspower.org/Homebrew/SN76489TestRom-SG) | Select notes/noise on NTSC and PAL. Compare period, noise repetition and attenuation on captures from identified discrete boards. Published program is a `single-source` stimulus. No exact SG sample log found in that listing. |
+//! | Synthetic RAM and I/O probe | Write distinct sentinels at $C000, $C400, $C800 and paired expansion addresses. Check alias group for each board. On SC, write $92 to $DF, select row 6 and hold Shift: B3 low. Switch to 7, press P2 left: B0 low. NMI handler runs once per press. Expected results are `single-source` pending a run log. |
+//! | Resolver fixture | Feed identical 32 KiB synthetic bytes as .sg, .sc and anonymous. Expect distinct profiles or retry as specified. On both defaults verify $8000 ignores writes and reads $FF. Check $C000 aliases $C400 on SG and $C800 on SC. Select each SC BASIC override in turn. Probe $8000 and $8800 for the stated RAM extents and write distinct bytes at $C000/$C800 to distinguish III B from III A. Exercise the partial-page and 5 MiB cases above. Project policy. |
+//!
+//! ## References (SG/SC system)
+//!
+//! 1. Service: https://manuals.plus/m/4b9d3d135ea75460aa97ebe3b9a98b7b377636a762f8f276589c4dc070de717d.pdf
+//! 2. SC notes: https://github.com/franckverrot/EmulationResources/blob/master/consoles/sms-gg/Sega%20SC-3000%20hardware%20notes.txt
+//! 3. SG driver: https://github.com/mamedev/mame/blob/14a711c3e117/src/mame/sega/sg1000.cpp
+//! 4. Cart driver: https://github.com/mamedev/mame/blob/14a711c3e117/src/devices/bus/sega8/rom.cpp
+//! 5. keyboard model: https://github.com/mamedev/mame/blob/14a711c3e117/src/devices/bus/sg1000_exp/sk1100.cpp
+//! 6. Board survey: https://consolemods.org/wiki/SG-1000:SG-1000_Model_Differences
+//! 7. Video survey: https://consolemods.org/wiki/SG-1000:Video_Output_Notes
+//! 8. Pause wiring: https://www.leadedsolder.com/2022/05/20/sg1000-clone-v1.html
+//! 9. pad schematic: https://nicole.express/2023/neo-geo-eat-your-heart-out.html
+//! 10. Sega accessories: https://www.sega.jp/history/hard/sg1000/devices.html
+//! 11. Dahjee board: https://www.msx.org/wiki/DahJee/Jumbo_8kB_RAM_Adapter
+//! 12. 40K boards: https://www.smspower.org/forums/18196-SG100040KMapping
+//! 13. Board identification: https://www.smspower.org/forums/18914-LorettaNoShouzou
+//! 14. TI: https://peacockmedia.software/tms/TMS9918datasheet.pdf
+//! 15. TI PSG: https://map.grauw.nl/resources/sound/texas_instruments_sn76489an.pdf
+//! 16. Zilog: https://www.zilog.com/docs/z80/um0080.pdf
+//! 17. Intel 8255A: https://bitsavers.trailing-edge.com/components/intel/_dataBooks/1979_Intel_Peripheral_Design_Handbook.pdf#page=60
+//!
+//! [U-0520]: archived source
+//! [U-0524]: archived source
+//! [U-0528]: archived source
 
 mod audio;
 pub(crate) mod bus;

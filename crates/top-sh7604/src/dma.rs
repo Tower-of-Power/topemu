@@ -1,6 +1,38 @@
 // SPDX-License-Identifier: MPL-2.0
-//! H §9. The DMAC is an independent bus requester. The composition drives
-//! its frontier even while its CPU executes from cache or sleeps.
+//! DMA channels and board DREQ recipes (H §9).
+//!
+//! The DMAC is an independent bus requester; the composition drives its
+//! frontier even while its CPU executes from cache or sleeps.
+//!
+//! #### DMA and peripherals
+//!
+//! **Official · \[2] §9, \[3] pp. 85–87.** Each CPU has two channels. For channel c, base FFFFFF80+16c contains SAR, DAR, TCR, CHCR at offsets 0,4,8,12. VCRDMA at FFFFFFA0+8c. Access these as longs. DRCR byte at FFFFFE71+c. Global DMAOR at FFFFFFB0. SAR and DAR are undefined at reset. TCR's low 24 bits are undefined and its upper 8 bits read 0. VCRDMA's initial image is H'000000XX: the upper 24 bits are 0 and the low 8 are undefined. Vectors 0–127 are legal and VC7 must be written 0 (\[2] §9.2.5). Control and request selectors reset to zero.
+//!
+//! | State or control | Transition and observable action |
+//! |---|---|
+//! | Eligible | DMAOR.DME (0) and CHCR.DE (0) set, TE clear, DMAOR.AE/NMIF clear. AR=1 provides internal auto-request, else DRCR chooses external (0), SCI RXI (1) or TXI (2). External DS selects level/edge, DL selects low/high or falling/rising |
+//! | Transfer | CHCR[11:10] selects byte, word, long or 16 bytes. [15:14] and [13:12] select destination/source fixed, increment, decrement, prohibited. Dual-address transfer reads source then writes destination. Four-long mode reads all four first, source always advances 16, destination follows its mode. TCR uses low 24 bits, zero initially means 2^24 transfers. Four-long mode consumes four counts. On a final short block of 1–3 counts all four source reads occur but only the remaining writes occur (\[2] §9.3.8) |
+//! | Bus grant | TB=0 gives up bus after a **unit** (including its write), TB=1 retains until transfer ends or qualifying request is withdrawn as specified for level request. DMAOR.PR chooses fixed (0 first) or rotating priority. Time each granted read/write at its region cost. No universal cycles/byte. CPU cache hits can continue |
+//! | Terminate | On count exhausted set TE, request interrupt if IE. Clear TE by reading set then writing zero. NMI/address error latch DMAOR flags, suspend transfer without TE. Disabling DE/DME interrupts operation. DMA writes do not invalidate cache |
+//! | DREQ0 on 32X | 68K fills FIFO, check full every four words. Channel 0 reads fixed 20004012, write incrementing memory, word size, CHCR=44E0 plus low controls, DRCR=0. TCR matches length at 20004010. DS=DL=1 requests rising edge |
+//! | DREQ1 on 32X | Memory to fixed PWM port 20004034/36/38 on channel 1, CHCR pattern 00xx 0100 1110 0xxx (word) or 00xx 1000 1110 0xxx (long), DRCR=0. S restricts simultaneous auto-request, PWM and H-handler use because DMA delays exception service |
+//!
+//! **Official · \[2] §§10–14, S interrupt and CPU precautions.**
+//!
+//! | Module | Registers and externally observable behaviour |
+//! |---|---|
+//! | DIVU | See the division-unit window contract below; documented operation is **official**, undocumented addresses have separately qualified evidence |
+//! | FRT | Byte registers FFFFFE10–19: TIER, FTCSR, FRC hi/lo, selected OCR hi/lo, TCR, TOCR, ICR hi/lo. Reset 01,00,0000,FFFF for each compare,00,E0,0000 respectively. FRC increments at φ/8,/32,/128 or external rising edge. Compare A/B, wrap and capture latch flags, enabled flags request interrupt. FTCSR.CCLRA clears FRC on A match. TOCR.OCRS selects compare A/B. Capture latches FRC on selected input edge. Read flag set then write zero to clear. S requires TIER=01,OCRA=2,FTCSR=01 and “TOCR”=E2. This disables interrupts but does not itself stop FRC |
+//! | WDT | Read WTCSR/WTCNT/RSTCSR at FFFFFE80/81/83, byte. Word write to FE80 high byte A5 selects control, 5A selects count. At FE82 A500 clears WOVF, 5Axx programs reset enable/type. WTCSR.TME starts eight-bit count, CKS selects φ divided by 2,64,128,256,512,1024,4096,8192. Interval mode overflow sets OVF and requests interrupt. Watchdog mode overflow sets WOVF and can initiate reset via RSTE/RSTS. RSTCSR is initialized only by the RES pin and by standby, never by the WDT's own internal reset (\[2] §12.2.3). Overflow behaviour is in the Watchdog row below. S prohibits relying on watchdog reset |
+//! | SCI | Six bytes at FFFFFE00..05: SMR, BRR, SCR, TDR, SSR, RDR. Reset 00,FF,00,FF,84,00. SCR enables transmit/receive and IRQs. Transfer TDR to shifter on transmit, set TDRE when buffer empty and TEND when shift complete. Completed receive enters RDR and sets RDRF, unread data on next reception raises overrun. SSR also latches parity/framing errors. Software clears status by read-set then write-zero. SMR chooses framing and synchronous/asynchronous operation. Master TX drives slave RX and conversely, SCK linked. Select one internal clock source for synchronous operation and receive that clock on peer. No independent external board clock |
+//! | UBC | \[2] §6 table 6.1. At FFFFFF40/44/48 are A address, address mask and bus condition, corresponding B registers at 60/64/68. B also compares data/mask at 70/74. BRCR at 78 controls independent or sequential A then B, before/after execution timing and match flags. Compare unmasked address bits, cycle class, size and direction, and enabled data conditions on B. Match requests user break vector 12. Power-on clears configuration. External debug connection remains open |
+//!
+//! Manual citations: \[1] P (SH-1/SH-2 Programming Manual), \[2] H (SH7604 Hardware
+//! Manual), \[3] S (Sega MAR-32-R4); the numbered reference list is in the crate
+//! root header (`crates/top-sh7604/src/lib.rs`). Board-specific bus behaviour
+//! owned by the 32X system is in `crates/top-core/src/x32/mod.rs` and its
+//! sibling module headers.
+
 use crate::ubc::{Sample, Ubc};
 use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, Finish, Limit, Size, Stop};
 use top_state::pod_struct;

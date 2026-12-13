@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! 32X save compatibility for the shared PWM device and reconstruction.
+//! 32X save compatibility and core re-exports for the shared PWM device.
+//!
+//! Register, FIFO and timer semantics live in `crates/top-audio/src/pwm/chip.rs`;
+//! output reconstruction lives in `crates/top-audio/src/pwm.rs`.
+
 pub use top_audio::pwm::PwmView;
 pub(crate) use top_audio::pwm::{Programming, Pwm};
 use top_state::pod_struct;

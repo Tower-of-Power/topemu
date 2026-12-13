@@ -1,4 +1,43 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Sega mapper latches, cartridge RAM and explicit/hash-selected boards (system §2.3). Citations refer to the numbered references in `crates/top-core/src/sms/mod.rs`.
+//!
+//! #### 2.3 Sega mapper and cartridge RAM
+//!
+//! The three write-only page latches are $FFFD (slot 0 after its fixed KiB), $FFFE (slot 1) and $FFFF (slot 2). $FFFC selects RAM and, on a shift-capable board, page group. The documented 315-5235 reset control is zero and initial pages are 0, 1, 2. The 315-5208 reset is unverified. SRAM capability of the 512 KiB 315-5365 remains open. \[5], “Registers”, \[6], [U-0456] (single-source for 315-5235, unknown for the other reset/capability).
+//!
+//! | $FFFC bits | Behaviour |
+//! |---|---|
+//! | 1–0 | On the shift-capable 512 KiB board, values 0, 1, 2, 3 select offsets 0, 24, 16, 8 pages respectively. Changing only control leaves the old shift active. The next write to any page register applies the pending shift to all slots together, leaving $0000–$03FF fixed. GPGX updates slot 2 earlier. \[5], “ROM bank shifting”, `ref: Genesis-Plus-GX@2499cd3:core/cart_hw/sms_cart.c:1394-1397,1420-1423` (single-source each). Demo uses shifting only at exactly 512 KiB on its generic board, zero shift otherwise. |
+//! | 2 | Selects one of two 16 KiB SRAM banks for slot 2 only. The upper CPU window always uses SRAM bank zero. \[5], “RAM mapping” (single-source) |
+//! | 3 | SRAM aperture at $8000–$BFFF replaces slot 2 ROM while set. ROM page selection is retained. \[5], “RAM mapping” (single-source) |
+//! | 4 | Enables cartridge SRAM at $C000–$FFFF. The documented warning concerns electrical contention with console WRAM. \[5], “RAM mapping”, [U-0456] (single-source) |
+//! | 5–7 | Bits 5–6 unused. Bit 7 enables writes on certain development media. Demo ROM is immutable. \[5], “Registers” and “ROM Write” (single-source) |
+//!
+//! **Demo bus contract.** The generic Sega profile supplies 32 KiB of battery SRAM, filled with $FF on first use or restored from its saved contents. A declared board can specify absent SRAM, 8, 16 or 32 KiB. Mirror SRAM byte offsets modulo the installed size, including across both banks on small chips. These defaults and the contention result below are project choices. Evidence for independent WRAM storage and selected-cartridge mapper strobes: `ref: mame@14a711c:src/mame/sega/sms_m.cpp:530-631` (single-source), [U-0441], [U-0456].
+//!
+//! * On SMS2 the cartridge participates only with $3E bit 6 clear. On GG it always participates. With cartridge deselected there are no cartridge reads, writes or mapper strobes. With BIOS absent and no selected medium, $0000–$BFFF reads $FF.
+//! * In slot 2, a selected cartridge with control bit 3 set directs reads/writes to its selected SRAM bank. Without fitted SRAM that aperture reads $FF and drops writes. With bit 3 clear it reads the selected ROM page and drops writes.
+//! * In $C000–$FFFF select internal WRAM if $3E bit 4 is clear. Independently select SRAM bank zero if the cart participates, has SRAM and mapper control bit 4 is set. With a single responder, read/write that RAM. With neither, read $FF and drop the storage write. With both, read WRAM and store the byte in both RAMs. This deterministic read priority models an unresolved electrical case.
+//! * At every write, determine storage responders from the **pre-write** state. Store once in each, then latch the value in the selected cartridge only at the four exact addresses $FFFC–$FFFF. This also applies when neither RAM responded. Reads there follow the upper-window rule. Writes at $DFFC–$DFFF can update RAM but never strobe the mapper. WRAM mirrors every 8 KiB, while a 16 KiB SRAM bank distinguishes those two address ranges.
+//!
+//! #### Other boards (explicit or hash-selected)
+//!
+//! | Board | Windows, writes and evidence |
+//! |---|---|
+//! | Codemasters | Three switchable 16 KiB pages, initial 0/1/0. \[5] describes writes throughout each slot, including slot 0, where \[1] §2 described a fixed lower 32 KiB (single-source accounts). Demo override uses full-slot writes, including the first KiB. On the 8 KiB SRAM board, a slot 1 write with bit 7 set enables SRAM while preserving the previous slot 1 page. Clearing it selects a new page using low seven bits. The ROM-only profile uses all eight bits. While enabled, $A000–$BFFF reads/writes SRAM and a write there does not change slot 2. $8000–$9FFF still selects slot 2 on writes. MAME preserves slot 1 on enable but uses exact register addresses, while ares changes slot 1 on enable. \[5], `ref: ares@99a40a4:ares/ms/cartridge/board/codemasters.cpp:18-58`, `ref: mame@14a711c:src/devices/bus/sega8/rom.cpp:346-351,799-827`, [U-0457] (consensus for reset, unknown for write decode and enable side effects) |
+//! | Korean A / B | A fixes pages 0/1 and changes slot 2. Select exact $A000 and initial page 2 provisionally (MAME). ares starts slot 2 at page 0 and accepts the $A000–$BFFF window. B uses $4000 and $8000 for slots 1 and 2 and also accepts Sega $FFFC–$FFFF strobes. `ref: mame@14a711c:src/devices/bus/sega8/rom.cpp:389-394,1002-1011`, `ref: ares@99a40a4:ares/ms/cartridge/board/korea.cpp:15-30`, `ref: Genesis-Plus-GX@2499cd3:core/cart_hw/sms_cart.c:2241-2273` (single-source per variant) |
+//! | MSX/Zemina and Nemesis | Six 8 KiB windows. Provisionally start with consecutive pages 0–5 as in MAME. ares instead starts the four switchable windows at pages 0–3. Writes at $0000, $0001, $0002, $0003 select the windows starting at $8000, $A000, $4000, $6000 respectively. Nemesis fixes the first window at the final page. Nemesis 2 uses the ordinary layout. \[5], `ref: mame@14a711c:src/devices/bus/sega8/rom.cpp:353-372,881-906`, `ref: ares@99a40a4:ares/ms/cartridge/board/zemina.cpp:18-44` (consensus for window layout, single-source per reset model) |
+//! | 4-Pak | Start with 16 KiB pages 0/1/2. Writes to $3FFE and $7FFF select slots 0 and 1. Slot 2 uses the last $BFFF byte plus the contribution of bits 5–4 of the $3FFE byte (0, 16, 32 or 48 pages). Recalculate it on either $3FFE or $BFFF. The stored contributions start at zero in ares. `ref: ares@99a40a4:ares/ms/cartridge/board/pak4.cpp:19-45`, [U-0446] (single-source) |
+//! | Janggun | First 16 KiB fixed. Four 8 KiB windows begin at $4000/$6000/$8000/$A000, each selected at its base with low six bits. $FFFE/$FFFF select 16 KiB pairs at $4000/$8000 and also reach enabled WRAM. Reports differ on byte reversal for both single- and paired-window writes. \[5], [U-0446] (single-source for published map, unknown for reversal) |
+//! | Hi-Com | $FFFF selects a 32 KiB bank for $0000–$7FFF. Provisional selection wraps modulo the number of 32 KiB banks for complete-bank images, page zero at start. Use $FF for missing bytes and $8000–$BFFF. For a partial final bank use the rounded-up bank count and return $FF beyond the payload. MAME instead exposes the first 16 KiB of the image in that last window. `ref: mame@14a711c:src/devices/bus/sega8/rom.cpp:981-993`, `ref: ares@99a40a4:ares/ms/cartridge/board/hicom.cpp:13-28` (single-source each) |
+//! | GG 93C46 | Sega page registers plus serial interface at $8000. Writes present chip select, clock, data-in on bits 2, 1, 0. For the explicit profile use $FFFC bit 3 as the window enable and bit 7 to reset the interface. On reads return select on bit 2, one on bit 1, data-out on bit 0 and zero above. MiSTer also responds while chip select is active and returns the previous write's upper bits. [U-0459] (unknown for disputed read gate and bus bits) |
+//!
+//!
+//! [U-0441]: archived source
+//! [U-0446]: archived source
+//! [U-0456]: archived source
+//! [U-0457]: archived source
+//! [U-0459]: archived source
 use top_state::pod_struct;
 
 use super::{Board, SgWiring};

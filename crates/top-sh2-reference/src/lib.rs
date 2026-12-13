@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Stage-level reference model of the SH7604 CPU core (ADR-0004 §6.3).
 //!
-//! Written from `docs/specs/32x/sh7604.md` (S-SH2), the Hitachi SH-1/SH-2
-//! programming manual §7 (P) and the SH7604 hardware manual (H), by an
-//! author who has not read the fold (`top-sh7604`). It steps the five
+//! Written from the SH7604 hardware contract in
+//! `crates/top-sh7604/src/lib.rs` and its module headers (`decode` for the
+//! instruction forms, `pipeline` for slot clocks, fetch past a redirect and
+//! the lockstep rulings, `cache`, `dma` and `peripherals`), the Hitachi
+//! SH-1/SH-2 programming manual §7 (P) and the SH7604 hardware manual (H),
+//! by an author who has not read the fold (`top-sh7604`). It steps the five
 //! pipeline stages slot by slot and clocks each slot's memory port state
 //! by state. It is optimised for being checkable against the manual's
 //! pipeline figures, not for speed. See `README.md` for every reading the
-//! model takes where the manual leaves a choice.
+//! model takes where the manual leaves a choice. The selectable hypothesis
+//! alternatives are defined in the `pipeline` header of `top-sh7604` under
+//! "Alternative readings".
 //!
 //! The crate depends on nothing in the workspace. It is outside the core
 //! layer (std is allowed) and must never depend on the fold, nor the fold

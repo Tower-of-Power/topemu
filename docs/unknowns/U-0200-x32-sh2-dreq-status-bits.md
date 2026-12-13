@@ -11,7 +11,7 @@ SH-2 register $20004006 bits 15 and 14 are named FULL and EMPTY. Do they report 
 
 ## Why it matters
 
-[docs/specs/32x/system.md](../specs/32x/system.md) originally presented these bits as DREQ FIFO status marked `official`. The manual text does not say that. A DREQ receiver that polls EMPTY, or a renderer that polls a write-cache flag before handing FM back, gets a different answer under each implementation.
+[crates/top-core/src/x32/mod.rs](../../crates/top-core/src/x32/mod.rs) originally presented these bits as DREQ FIFO status marked `official`. The manual text does not say that. A DREQ receiver that polls EMPTY, or a renderer that polls a write-cache flag before handing FM back, gets a different answer under each implementation.
 
 ## What the references say
 

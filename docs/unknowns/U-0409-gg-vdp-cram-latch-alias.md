@@ -11,4 +11,4 @@
 
 **How to settle it.** Prime red/green with an even write. Separately insert a VRAM read, a VRAM write or a second odd write before an odd-address commit to another palette entry. Read the data port immediately after an odd commit in a separate run. Compare the echoed byte and displayed colours with safe VBlank spacing on each GG ASIC family.
 
-**Current implementation choice.** For native GG use a red/green latch independent of the VRAM read buffer. Preserve it across VRAM accesses and consecutive odd writes. On an odd commit echo the full CPU byte in the port read buffer. These choices select the ares model for the disputed cases. [VDP specification](../specs/sms/vdp.md).
+**Current implementation choice.** For native GG use a red/green latch independent of the VRAM read buffer. Preserve it across VRAM accesses and consecutive odd writes. On an odd commit echo the full CPU byte in the port read buffer. These choices select the ares model for the disputed cases. `VDP specification` (`crates/top-vdp/src/sms/mod.rs`).

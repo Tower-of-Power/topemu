@@ -12,7 +12,7 @@ At what master-clock offset after the start of HBlank does the 32X VDP latch its
 
 ## Why it matters
 
-[docs/specs/32x/system.md](../specs/32x/system.md) adopts the printed 668 M clocks as the nominal latch. Raster code that rewrites the bitmap mode, PRI or SFT registers during HBlank — the normal way to change layer behaviour per line — is timed against this point. A 60 M-clock error (about 1.12 µs NTSC, about 25.7 SH-2 clocks) moves the effect by one line for writes in that window and is large compared with the HBlank budget software plans around.
+[crates/top-core/src/x32/mod.rs](../../crates/top-core/src/x32/mod.rs) adopts the printed 668 M clocks as the nominal latch. Raster code that rewrites the bitmap mode, PRI or SFT registers during HBlank — the normal way to change layer behaviour per line — is timed against this point. A 60 M-clock error (about 1.12 µs NTSC, about 25.7 SH-2 clocks) moves the effect by one line for writes in that window and is large compared with the HBlank budget software plans around.
 
 ## What the references say
 

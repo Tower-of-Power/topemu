@@ -1,36 +1,82 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sega 32X stereo PWM ports and period timer
 //!
-//! **Used in** 32X and 32X CD.
+//! **Used in** 32X and 32X CD (composition in `crates/top-core/src/x32/mod.rs`).
 //!
-//! **Overview.** Two three-entry FIFOs supply widths to the stereo outputs.
-//! The timer runs on SH-2 ticks, each seven reference ticks apart.
+//! **Overview.** Two three-entry FIFOs supply pulse widths to the stereo outputs.
+//! The timer runs on SH-2 ticks (`S`), each seven reference ticks apart.
+//! Output reconstruction (signed sample conversion, DC removal, resampling and
+//! stream gain) is specified separately in `crates/top-audio/src/pwm.rs` ([`super::PwmReconstruction`]);
+//! it adopts the owner-selected ares baseline, superseding the provisional
+//! rectangular-pin audio projection while the unsigned pulse-count description
+//! below remains the official register interpretation.
 //!
-//! **Register map** (offsets from MD $A15130 or SH-2 $4030).
+//! The adapter exposes two pulse generators with independent sample FIFOs and
+//! a common period. The outputs are integrated and mixed into the audio path;
+//! integration/filter gain depends on the board, and \[2] item 20 describes a
+//! resistor revision to change the PWM/FM level balance
+//! (\[1] pp. 13, 57–59, \[2] item 20, \[3], `official`).
 //!
-//! | Offset | Access | Function |
-//! |---|---|---|
-//! | 0 | R/W | Interrupt/DREQ divider and output routing |
-//! | 2 | R/W | Period (cycle minus one, modulo 4096) |
-//! | 4, 6, 8 | R/W | Left, right and both FIFO ports / status |
+//! **Register map** (offsets from MD `$A15130` or SH-2 `$20004030` / `$4030`).
+//!
+//! | MD / SH-2 (Offset) | Register | Defined behavior | Evidence |
+//! |---|---|---|---|
+//! | `$A15130` / `$20004030` (`+0`) | Control B/W | Bits 11:8 `TM` timer divisor (0 means 16). Bit 7 `RTP` enables channel-1 DMA request. `TM` and `RTP` are writable from SH-2 only. Bits 3:2 `RMD`, 1:0 `LMD` select output routing: 0 disables, 1 selects own sample FIFO, 2 selects opposite sample FIFO, 3 is prohibited. Routing both outputs to the same FIFO is prohibited. | \[1] pp. 26, 34, 58 `official` |
+//! | `$A15132` / `$20004032` (`+2`) | Cycle B/W | Bits 11:0 raw cycle `C`. Period `P = (C − 1) mod 4096`, in SH-2 clock periods. `C=0` gives 4095 clocks and `C=1` stops operation. Example `C=1047` yields about 22.0 kHz NTSC and 21.8 kHz PAL. | \[1] pp. 54, 58–59 `official` (period example derived from clocks) |
+//! | `$A15134` / `$20004034` (`+4`) | Left pulse | Read bit 15 `FULL` and 14 `EMPTY` for left FIFO. Write bits 11:0 for one sample. Unwritten read fields are undefined. | \[1] pp. 27, 34, 59 `official` |
+//! | `$A15136` / `$20004036` (`+6`) | Right pulse | Same as left for right FIFO. | \[1] pp. 27, 34, 59 `official` |
+//! | `$A15138` / `$20004038` (`+8`) | Mono pulse | Push the same sample to both FIFOs. Bits 15:14 are status, but hardware reduction with unequal occupancy is U-0204. A and J implement `FULL` as either FIFO full and `EMPTY` as both empty; \[6] instead treats mono as a mode that drives both outputs from the right FIFO and returns the right FIFO's status here (`IF.sv:446–448,698–699`). | \[1] pp. 27, 34 `official` for "same value to both"; reduction and mechanism `unknown` (\[5] `io-internal.cpp:108–112` and \[4] `pwm.rs:320–326` agree with each other, \[6] differs) |
 //!
 //! **Behaviour and quirks**
 //!
-//! 1. Each period drains both FIFOs; the last width is held on underflow.
-//!    A fourth pending write evicts the oldest entry. \[1]
-//! 2. MD byte writes pair high then low. The SH-2 ports accept atomic words.
-//!    At a period edge the scheduler supplies pre-pop occupancy for reads. \[1]
-//! 3. The canonical audio feed uses signed raw width from the selected output
-//!    route (single-source), with the filter in [`super::PwmReconstruction`]. \[2]
+//! 1. **FIFOs and held widths.** The two FIFOs each hold three samples,
+//!    excluding the active pulse width. On a sampling boundary consume one from
+//!    each nonempty queue, and retain the prior width for an empty queue. Both
+//!    queues advance even when only one output is enabled. With both disabled
+//!    there is no period count or queue drain. A push at full discards (evicts)
+//!    the oldest queued sample. After reset both FIFOs are empty, the held
+//!    width is zero and `RTP` is off. For in-range sample `W`, the nominal
+//!    count is `W−1` S clocks. \[1] calls zero the maximum positive setting
+//!    (4095 clocks in the 12-bit width domain). The physical comparator's
+//!    output when that count exceeds `P`, including `W=0` with a shortened
+//!    cycle, is U-0054.
+//!    (\[1] pp. 26–27, 57–59, `official`; above-period waveform `unknown`.)
+//! 2. **Timer, DREQ1, byte pairing and period edges.** Every `TM` periods, or
+//!    16 when `TM=0`, the timer produces a PWM interrupt event and requests
+//!    SH-2 DMAC channel 1 when `RTP=1`. The interrupt mask and clear register
+//!    are local to each CPU. Sega describes a fixed PWM destination in
+//!    `$4034–$4038`, with the choice of source and transfer count left to
+//!    software. \[1] p. 86 gives two channel-1 control patterns, word (`TS=01`)
+//!    and longword (`TS=10`); a longword transfer reaches the 16-bit port as
+//!    two word writes, consistent with SH7604 DREQ1. \[2] item 19 supersedes
+//!    the \[1] access table for pulse writes: use atomic words on SH-2, while
+//!    MD byte writes pair in high-then-low order. The later ares byte-write
+//!    model latches the high nibble, committing only on a low-byte write even
+//!    from SH-2. Control and cycle accept byte writes on both sides. At a
+//!    period edge the scheduler supplies pre-pop occupancy for reads. Timer
+//!    phase after a rewrite, DREQ1 request duration and receiver arbitration,
+//!    and out-of-range routing/waveform remain in U-0054.
+//!    (\[1] pp. 34, 58–59, 86 and \[2] item 19, `official`; \[5]
+//!    `io-external.cpp:277–322`, `io-internal.cpp:246–294` `single-source` for
+//!    the byte-latch model.)
+//! 3. **Output reconstruction.** The canonical audio feed uses signed raw width
+//!    from the selected output route (`single-source`), with the filter and DC
+//!    removal specified in [`super::PwmReconstruction`]
+//!    (`crates/top-audio/src/pwm.rs`). \[7]
 //!
-//! **Known unknowns.** U-0204 tracks register and FIFO edge cases, and
-//! U-0054 tracks pulse width and running timer behaviour.
+//! **Known unknowns.** U-0054 (exact timing, pulse width, running timer
+//! behaviour, and above-period waveform), U-0204 (mono register status
+//! reduction and FIFO edge cases), U-0007 (analogue gain).
 //!
 //! **References**
 //!
-//! \[1] `docs/specs/32x/system.md`, R4 pp. 26–27, 34, 57–59.
-//! \[2] `docs/specs/32x/pwm.md`, ref. A, ares 99a40a48,
-//! `ares/md/m32x/pwm.cpp:12–60,70–96`.
+//! \[1] Sega, [32X Hardware Manual MAR-32-R4, July 1994](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf), pp. 13, 26–27, 34, 54, 57–59, 86 (`crates/top-core/src/x32/mod.rs` ref. \[1]).
+//! \[2] Sega Technical Information MAR-41-R8 (TI), items 19–20, indexed in [Exodus tech docs](https://techdocs.exodusemulator.com/Console/SegaMegaDrive/Documentation.html#32x-documentation) (`crates/top-core/src/x32/mod.rs` ref. \[5]).
+//! \[3] Sega, [32X Service Manual 012, 1995-06](https://segaretro.org/images/b/bd/Genesis32XUSManual.pdf) (SM) (`crates/top-core/src/x32/mod.rs` ref. \[8]).
+//! \[4] jgenesis at `c00da91eaf406d7bef8775a498646b2e2db51d6c`, `backend/s32x-core/src/pwm.rs:320–326`.
+//! \[5] ares at `1875ec6ec4942e162b1ac84ed482dc8d960ed69f`, `ares/md/m32x/io-external.cpp:277–322`, `ares/md/m32x/io-internal.cpp:108–112,246–294`.
+//! \[6] `S32X_MiSTer` at `28ab9a4b5e6807d339f5996fe9acc069a0879989`, `rtl/32X/IF.sv:446–448,698–699`.
+//! \[7] Level-stream reconstruction contract, `crates/top-audio/src/pwm.rs` (ares at `99a40a48677075c4b6b120ef69c656fe48fbed98`, `ares/md/m32x/pwm.cpp:12–60,70–96`).
 use top_bus::{AdapterObservation as Unknown, CycleKind, CycleReq, Size};
 use top_state::pod_struct;
 use top_time::SH2_TICKS;

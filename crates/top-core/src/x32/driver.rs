@@ -3678,7 +3678,7 @@ fn first_cart_strobe(
 
 #[test]
 fn exact_pcb_rv_rise_between_words_only_stalls_the_second_word() {
-    // Single-source F, ram-carts.md §2 and the reference 868 PCB finding.
+    // Single-source F, crates/top-core/src/x32cd/ram_cart.rs and the reference 868 PCB finding.
     use crate::x32::map::CartridgeSlot;
     use crate::x32cd::ram_cart::{PcbCapacity, PcbConfig, PcbRamCart, PcbSlot};
     use crate::{Inspect, RunOutcome, TableKind, Time};
@@ -3721,7 +3721,7 @@ fn exact_pcb_rv_rise_between_words_only_stalls_the_second_word() {
 
 #[test]
 fn exact_pro_latches_the_invalid_word_before_rv_falls() {
-    // Tower's reference 868 invalid word policy, ram-carts.md §2.
+    // Tower's reference 868 invalid word policy, crates/top-core/src/x32cd/ram_cart.rs.
     use crate::x32::map::CartridgeSlot;
     use crate::{Inspect, RunOutcome, TableKind, Time};
     let mut system = split_cart_test_system();

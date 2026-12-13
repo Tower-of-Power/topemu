@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Track 1 program hashes from the Redump SNK - Neo Geo CD DAT (2026-05-06).
-//! See S-NGCD-CD §5.2 for the title groups and provenance.
+//! See §5.2 of the NGCD protection spec (`crates/top-core/src/ngcd/options.rs`) for the title groups and provenance.
 
 use super::Board;
 

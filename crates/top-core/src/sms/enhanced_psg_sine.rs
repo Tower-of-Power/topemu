@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Quarter of the X-SMS-DEGA/1 mathematical sine table: entry i is the nearest integer to 32767 x sin(2*pi*i/4096), ties to even, for the first quadrant including both axes (0, 32767, 0, -32767 over the full table). Runtime synthesis uses only integer lookup and arithmetic. See `crates/top-core/src/sms/enhanced_psg.rs`.
+//!
 // Quarter of the X-SMS-DEGA/1 mathematical sine table, including both axes.
 // Calculated with 85 decimal digits using Machin's identity (64 arctan terms)
 // and the sine series (32 terms). The scaled absolute error is below 1e-60,

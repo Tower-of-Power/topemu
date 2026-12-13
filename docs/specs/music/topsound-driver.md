@@ -222,7 +222,7 @@ SMS, 3 for Japanese SMS-FM, and 6 for export GG. Store the little-endian
 16-bit sum of the bytes in the header's checksum range, excluding the
 header. The 1 MiB form uses the 32 KiB checksum range for compatibility
 with export firmware revisions that mishandle size code 2.
-[SMS system and firmware](../sms/system.md#31-physical-configurations)
+`SMS system and firmware` (`crates/top-core/src/sms/bios.rs`)
 
 | Path | Z80 T-states in the emulated profile |
 |---|---:|
@@ -237,7 +237,7 @@ with export firmware revisions that mishandle size code 2.
 The 88-T spacing exceeds the YM2413's 12-clock address and 84-clock data
 waits and the modeled TI PSG write gap. All active-slot and blank-field
 paths preserve the HALT polling phase. The measured first-write offset is
-86 T from the marker. [YM2413 bus waits](../sms/ym2413.md#bus-interface)
+86 T from the marker. `YM2413 bus waits` (`crates/top-ym2413/src/bus.rs`)
 
 The [L2 harness](../../../crates/top-core/tests/sms_music_l2.rs) checks
 NTSC and PAL SMS, GG stereo, SG-1000, SMS-FM rhythm and a backward

@@ -1,4 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
+//! TI pattern plane and sprite evaluation for the discrete A family. Citations refer to the numbered references in `crates/top-vdp/src/ti.rs`.
+//!
+//! ### Pattern plane
+//!
+//! The mode bits below are in **physical register order R1.D3, R0.D1, R1.D4** (TI M2, M3, M1). Mode numbers follow the project's SMS convention. Name entries are single bytes. Pattern bits run most significant first. Transparent pattern pixels reveal the backdrop. \[1] §§2.2–2.4 (`official`), `crates/top-vdp/src/sms/mod.rs` for numbering.
+//!
+//! | Mode / bits | Display rule | Evidence |
+//! |---|---|---|
+//! | 0 Graphics I / 000 | 32 × 24 cells. Index pattern by name × 8 + row within tile. One colour byte per group of eight names, indexed by name ÷ 8 (integer). Set bits use high nibble, clear bits low. Sprites enabled. | \[1] §2.4.1 (`official`) |
+//! | 1 Text / 001 | 40 × 24 names. Each row emits the left six bits of the eight-bit glyph, with R7 colours. No sprites. TI timing gives 19 dots left border and 25 right, versus 13 and 15 in graphics, so text starts six dots to the right of graphics. | \[1] §2.4.4, table 3-3 (`official`) |
+//! | 2 Graphics II / 010 | 32 × 24 cells. With R3 low seven and R4 low two bits set, each 64-line third adds $800 to the pattern and colour offsets. Within the page add name × 8 + (line modulo 8) to each base. One colour byte per eight horizontal pixels. Sprites enabled. | \[1] §2.4.2 (`official`) |
+//! | 3 Multicolour / 100 | 32 × 24 names. At pattern base + name × 8 + ((line ÷ 4) modulo 8), high nibble fills four left pixels, low nibble four right pixels, repeated on four lines. Effective background is 64 × 48 blocks. Sprites enabled. | \[1] §2.4.3, fig. 2-14 (`official`) |
+//!
+//! For partial Graphics II masks, a model of 99xx gates colour byte address lines A12:6 with R3.D6:0 and pattern A12:11 with R4.D1:0. It additionally gates pattern A10:6 with R3.D4:0 on 99xx but leaves them available on 91xx. Young describes the independent pattern page enables. The ordinary full-size layout is unaffected. Mixed mode bits and cross-table coupling on identified Sega boards require a separate test. \[5] lines 229–235, 443–447, \[3] §§3.3, 3.5–7 (`single-source`), [U-0526].
+//!
+//!
+//! [U-0526]: archived source
 
 use top_state::pod_struct;
 
