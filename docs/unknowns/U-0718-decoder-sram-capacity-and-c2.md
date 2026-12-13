@@ -7,4 +7,4 @@
 - **How it could be settled** — Identify SRAM package and trace RA13B and C2PO on CDZ and earlier revisions. Seed distinguishable buffer bytes and test DAC alias points with a homebrew disc.
 - **Current implementation choice** — Use a profile-specific mask with Geolith 64 KiB logical wrap at bring-up. Treat C2 erasures as unknown unless supplied by a fixture.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

@@ -1,5 +1,87 @@
 // SPDX-License-Identifier: MPL-2.0
-//! X-SMS-DEGA revision 1. See docs/specs/sms/enhanced-psg.md.
+//! Enhanced PSG for Master System and Game Gear — X-SMS-DEGA, behaviour revision 1.
+//!
+//! # Used in
+//!
+//! An optional, machine-altering enhancement on the native SMS-family composition (`crates/top-core/src/sms/mod.rs`), including its FM-equipped boards. Its identity is independent of the selected board and its audio model. It replaces two square-wave voices with a warm lead and an octave-doubled bass voice, then adds a short echo; it changes canonical PCM and adds machine state.
+//!
+//! # Overview
+//!
+//! Dega v1.16 uses two embedded sampled instruments, restarts an instrument on a volume increase of at least three steps and feeds both voices into a 4,095-sample echo returned on tone 0; at its 44.1 kHz setting the delay is about 92.86 ms. Confidence is single-source, describing that software only. All synthesis rules below are Tower of Power design decisions: generate every waveform from the mathematical definition. Dega sample bytes, transcriptions, resamplings, reconstructions from recordings and fitted tables are excluded from both the implementation and its fixtures; stage 2 can use this document and synthetic inputs alone (clean-room policy).
+//!
+//! # Register / port map
+//!
+//! No hardware registers: this is a post-chip stage. Its version-1 state payload is exactly 8,935 bytes, packed little-endian in the order described under persistence below (phases, ages, bypass flags, held contributions, cursor, ring, evaluation flag).
+//!
+//! # Behaviour and quirks
+//!
+//! ### Signal path and timing
+//!
+//! Run the accurate PSG continuously. Observe effective, decoded tone-period and attenuation changes on channels 0 and 1, including both latch and continuation writes. The post-chip stage substitutes their contributions **before** board routing, integration, FM summation and final PCM conversion. Tone 2 and noise always supply their native stems, including tone-2-clocked noise. FM never enters the echo. Off selects the existing audio path directly and has no enhancement state or effect on baseline hashes. The shared PSG reference describes tone periods and attenuation (consensus for stable Sega tone timing). The SMS board spec supplies the regional clock and routing. `PSG` (`crates/top-psg/src/lib.rs`), `SMS sound integration` (`crates/top-core/src/sms/mod.rs`).
+//!
+//! Use the board mixer's power-on-anchored 48,000 Hz grid. Its zero-duration startup frame is silent and performs no synthesis step. For each positive-duration interval, integrate the previous interval through its closing edge first. At the opening of the new interval process all due chip edges and writes in normal board order, then evaluate the following rules once and hold the result through that interval. A write strictly inside the interval affects synthesis at the *next* opening. Observe each effective attenuation change individually even between openings. A trigger resets phase and attack immediately for the next evaluation. Multiple triggers with no intervening evaluation have the same effect as one. Chip edges precede simultaneous port writes under the SMS tie policy. `ADR-0015, Q3` (`docs/adr/0015-sms-gg-family.md`).
+//!
+//! Tone 0 and tone 1 each choose a path at interval opening. At periods 0 through 4 use the **live native stem** for that whole interval, preserving sub-sample volume-DAC activity. Its synth input to the echo is zero. While bypassed, a qualifying attenuation write still resets phase and attack age immediately. Neither advances during bypass, so after such a reset the first synthesized interval uses phase zero and age zero. At period 5 and above suppress the native stem and use the synth below. A previously pending echo still returns on tone 0 in either path. A period change alone preserves phase and attack, including entry to and exit from bypass.
+//!
+//! ### Procedural instruments
+//!
+//! Use mathematical integers, with enough intermediate width to avoid overflow. Write `tz(x/y)` for signed division truncated toward zero. Phase is unsigned Q0.32 turns, with modulus `M = 4294967296`. The two independent phases and attack ages start at zero. For an effective attenuation change from `old` to `new`, reset both fields of that voice to zero exactly when `old − new ≥ 3`. Use the chip's actual prior attenuation, including its boot value. Smaller increases in loudness, decreases in loudness, repeated writes and pitch slides leave articulation continuous.
+//!
+//! 1. For period `N ≥ 5`, take the profile PSG input clock in Hz as an exact rational `C/D` before the chip's divide-by-16. Set `d = floor(M × C / (D × 32 × N × 48000 × b))`. The base divisor `b` and harmonic weights are given below. Keep all factors until the single division.
+//! 2. Define a universal sine table of 4096 signed integers. Entry `i` is the nearest integer to `32767 × sin(2πi/4096)`, ties to even. This is a mathematical constant table, suitable for offline generation with certified precision. The four axis entries in order are 0, 32767, 0, −32767. Runtime synthesis uses only integer lookup and arithmetic.
+//! 3. For each harmonic number `k` with weight `w`, include it only if `2 × k × d < M` (strictly below Nyquist). Add `w × table[floor(((k × phase) mod M) / 1048576)]` to a sum initially zero. Use the same normalization even when a partial drops out.
+//! 4. Let `A` be the amplitude at the current attenuation before oscillator gating. Revision 1 adopts the YM7101 reference curve in board milli-levels (1000 at full scale) so either synth voice can feed the SMS/GG mixer in its native units. Only synthesized voices use this fixed curve. A bypassed voice takes its level directly from the selected board's native PSG stem. The YM7101 coefficients have **single-source** provenance. Their use here is an enhancement design choice. `Shared PSG attenuation profiles` (`crates/top-psg/src/lib.rs`). In attenuation order 0 through 15 the v1 scale is `1000, 772, 622, 485, 382, 290, 229, 174, 132, 96, 72, 51, 34, 19, 9, 0`. The signed voice input is `x = tz(A × sum × age / (16 × 32767 × 240))`. Then set `phase = (phase + d) mod M` and `age = min(age + 1, 240)`, including when muted. Thus the attack reaches full level after 5 ms.
+//!
+//! We chose the harmonic weights below by listening to the character of Dega’s audible output. The weights are our design choices. We neither copied waveform data nor fitted coefficients to samples or recordings.
+//!
+//! | Voice | b | Harmonics (k, w) | Musical result |
+//! |---|---:|---|---|
+//! | Tone 0 | 1 | (1, 12), (2, 3), (3, 1) | Lead at written pitch, with two softer upper partials |
+//! | Tone 1 | 2 | (1, 6), (2, 8), (3, 1), (4, 1) | Strong written pitch over a sub-octave fundamental |
+//!
+//! ### Slapback and board output
+//!
+//! Use one zero-filled ring of **4,457 signed milli-levels**. This is the nearest whole interval to the reference time at 48 kHz. At each synthesis step read the oldest value `e`, form dry levels `s0 = tz(3 × x0 / 4)`, `s1 = tz(3 × x1 / 4)` and return `r = tz(3 × e / 4)`. Replace that oldest value with `tz((s0 + s1 + r) / 2)` and advance the cursor by one modulo 4457. Each repeat travels 4,457 intervals at nominal loop gain 3/8. Signed truncation lets a quiet tail reach zero. Keep intermediate sums wide and apply the board's normal PCM clamp only at output.
+//!
+//! Supply `s0 + r` on route 0 and `s1` on route 1, adding the live native stem on each bypassed route. The ring runs even when all board routes are muted. SMS sends the mono sum to both sides. GG headphones apply the **current** $06 enables independently to each held or live contribution, including mid-interval pan changes. Bit 4/0 routes tone 0 left/right and bit 5/1 routes tone 1. The mono speaker ignores this mask. Thus a right-only tone 1 can have a left-only echo when tone 0 is routed left. FM selection and PSG mute retain their board-level effect after routing. `System §§5.1 and 6.2` (`crates/top-core/src/sms/mod.rs`) (official for GG headphone and speaker routing, board-specific confidence for FM).
+//!
+//! ### Settings, integrity and persistence
+//!
+//! Show **Enhanced PSG (Enhancement)** under Audio → Enhancements on desktop and in libretro options. Help text reads “Give two tone channels synth voices and a short echo. This sound is not hardware-accurate. Applies at the next game start.” The default global choice is **Use game setting**. Set the per-game toggle in Game Properties → Audio → Enhancements on desktop or in the current game's libretro core options. Each game's opt-in defaults to off and is keyed by resolved content identity, so a soundtrack preference follows that game across renames. **On for all games** and **Off for all games** override the saved choices without editing them. Resolve once at cold start and show the effective choice in the running session. With a global override active, show both the saved per-game choice and the effective global On or Off value in the per-game view. An explicit global override gives listeners a way to audition several games without making the feature a board default.
+//!
+//! Record the effective identity (absent/off or X-SMS-DEGA/1 enabled) in the machine configuration, movie header and netplay handshake. Revision 1 has no adjustable synth parameters. An accuracy session requires off. Refuse an enabled configuration for RetroAchievements Hardcore, ranked netplay and verified replay through the common integrity gate. If the effect is on when the user requests one of those modes, prompt them to switch Enhanced PSG off and cold boot. Entering those modes requires a clean eligible cold boot. Casual netplay and ordinary movies permit the effect with matching identities and behaviour epochs. Reject incompatible replay, state or peer configuration before execution and identify the differing option. Local preferences cannot override the recorded session. `ADR-0005 §§8–10` (`docs/adr/0005-presentation-enhancement-integrity.md`).
+//!
+//! When enabled, include a required version-1 enhancement block in File saves, Positional state and rollback slots. The v1 payload is exactly **8,935 bytes**, packed in the following order with little-endian multibyte fields: phases (two u32, channel order), ages (two u16, 0–240), bypass flags (two u8, 0 or 1), held enhanced contributions including return (two i16), oldest-entry cursor (u16, 0–4456), ring in physical index order (4457 i16), evaluation flag (u8, 1 for due or 0 for committed). Clear these fields at cold boot and board reset, with both bypass flags set until the first evaluation. On a mid-interval reset integrate the old mix to the reset tick, clear the effect immediately and resume evaluation at the next opening. At an opening reset before evaluation. Keep the existing mixer's grid index, partial routed area and any pre-reset held mix, with bounds allowing the enhanced mix. At an opening, restore the position indicated by the evaluation flag exactly, including any pending ordinary board events. The chip state already holds the last effective registers. Derive increments and table entries on demand.
+//!
+//! Include the block in enabled state hashes. Legacy states without an enhancement identity resolve to off and retain their existing representation. Reject a missing enabled block, extraneous disabled block, invalid scalar or unsupported revision before changing live state. Version a layout change in the affected block and Positional schema. A change to generated sound, timing or routing requires a new behaviour revision and epoch. Preserve the supported old revision for replay or report incompatibility. `Family state contract` (`docs/adr/0015-sms-gg-family.md`), `state model` (`docs/adr/0003-state-model.md`).
+//!
+//! ### Synthetic acceptance vectors
+//!
+//! The golden fixture feeds decoded register events into the stage on the 48 kHz grid. Use a synthetic PSG input clock of 3,686,400 Hz, GG mask $12 (tone 0 left, tone 1 right), empty ring, all attenuations 15, and silent native/FM stems. Run each voice alone for 10,000 positive-duration intervals, numbered from 0. Before interval 0 set the selected voice's period to 256. At openings 0, 200, 260, 300, 390 and 800 set its attenuation to 6, 4, 6, 3, 0 and 15 respectively. At opening 410 set period to 128. These events exercise a two-step increase, two three-step attacks, a pitch slide and a tail on a muted voice.
+//!
+//! Hash only the 10,000 closing PCM frames, excluding the zero-duration startup frame. Frame i converts the level held through interval i. On each side compute `tz(level × 32767 / 48000)` and clamp to [−32768, 32767]. All fixture frames fall within those bounds. Pack signed 16-bit little-endian left then right, without header. Acceptance requires exact SHA-256 equality, with zero sample or scheduling tolerance.
+//!
+//! A throwaway reference implementation written from this spec produced the two hashes below and was then discarded. The reviewer independently implemented the fixture from the spec text and reproduced both hashes. review.
+//!
+//! | Active voice | SHA-256 of 40,000 bytes |
+//! |---|---|
+//! | Tone 0 | `71289d8cf5501b2f5e1b958459c5994ba9a60c684e01a1d1a4b8d0e248f5a981` |
+//! | Tone 1 | `73fd9a456e87e20450f3132c472200a0f60a25f3693775aca4aac61dcde6760f` |
+//!
+//! For the delay probe, start with an empty ring and silent native/FM stems. Inject directly at the slapback inputs after the oscillators and attack envelopes, before dry-level scaling. Set `x1 = +512` at interval 0 and zero thereafter. Keep `x0 = 0` throughout. With GG mask $12 the dry level is 384 on route 1 (right) at interval 0. The first two returns on route 0 (left) are 144 at interval 4457 and 54 at 8914, in milli-levels before PCM conversion. Repeat with negative polarity. Split a render immediately before a return, and save/restore halfway through a routed interval during the attack and tail. Require identical subsequent PCM and state hashes under different host batch sizes. Exercise a mask write halfway through the return, periods 4 → 5 → 4, tone-2-clocked noise, FM-only output, and a cold run with the option off against the baseline. Dega recordings, perceptual similarity and commercial game soundtracks are outside the acceptance criteria.
+//!
+//! # Known unknowns
+//!
+//! - None recorded for this enhancement. The Dega behaviour it replaces is single-source (see Overview); the synthesis rules are project design decisions, not hardware claims.
+//!
+//! # References
+//!
+//! 1. Dega v1.16 instrument selection: https://github.com/Plombo/dega/blob/1b08ac75b429732454992d088c1eadb913961559/mast/samp.cpp#L37-L46
+//! 2. Dega v1.16 retrigger and echo: https://github.com/Plombo/dega/blob/1b08ac75b429732454992d088c1eadb913961559/mast/dpsg.cpp#L95-L200
+//! 3. Tower of Power, ADR-0015 (SMS/GG family) and ADR-0005 (presentation, enhancement and integrity) in `docs/adr/`.
+//! 4. Tower of Power, shared Sega PSG in `crates/top-psg/src/lib.rs` and SMS sound integration in `crates/top-core/src/sms/mod.rs`.
+//!
+//!
 
 use top_state::{Get, Pod, Put, StateError};
 

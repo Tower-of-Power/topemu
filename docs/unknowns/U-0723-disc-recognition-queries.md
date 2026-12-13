@@ -7,4 +7,4 @@
 - **How it could be settled** — Trace CDZ serial responses on originals, authored homebrew and CD-R reproductions with the same layout. Capture lead-in Q, sector reads and firmware state transitions.
 - **Current implementation choice** — Use Geolith fixed recognition only under Off compatibility. On retains available evidence and returns provisional zero payload and an evidence diagnostic when a supported result is unavailable.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

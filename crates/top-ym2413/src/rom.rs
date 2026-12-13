@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! YM2413 ROM values transcribed from the clean-room spec (C8 and C17a).
+//!
+//! Built-in instruments and the log-sin/exponent ROMs. Yamaha names the fifteen ROM instruments but does not publish their bytes; the table in this module is the YM2413 column of the die-derived schedule at the pinned Nuked-OPLL commit, packed as the 8-byte $00-$07 image, provisional for the SMS package (single-source, U-0484). Do not attribute the melodic bytes to a VRC7 decap: VRC7 programs differ in all fifteen voices, and the FPGA header credit does not say how the C bytes were obtained. Packing per byte: modulator AM/VIB/EG/KSR/MUL; carrier AM/VIB/EG/KSR/MUL; modulator KSL/TL; carrier KSL, carrier half-wave, modulator half-wave, feedback; modulator attack/decay; carrier attack/decay; modulator sustain/release; carrier sustain/release. Rhythm is six operator records (bass drum both halves of the first image; high-hat modulator half and snare carrier half of the second; tom modulator half and top-cymbal carrier half of the third), KSL 0 throughout. The snare sustain nibble is the provisional 4 (U-0489), not the older printed 6.
+//!
+//! The sine address is 10 bits: a 256-entry quarter-wave of quantized -log2(|sin|), 12-bit codes. Bit 8 mirrors the quarter (low 8 bits XOR 0xFF), bit 9 is the sign. Index 0 is 0x859, index 255 is 0x000. The shape is measured; each exact entry is single-source, so use the table as-is. Adding (envelope<<4) to the log-sin code saturates at 4095; low 8 bits index the exponent mantissa (0x7FA down to 0x400), high bits are its right-shift count.
+//!
+//!
+//! Citations use the claim IDs (C8, C17a) in `crates/top-ym2413/src/lib.rs`.
+//!
 
 pub(super) const INSTRUMENTS: [[u8; 8]; 18] = [
     [0x71, 0x61, 0x1e, 0x17, 0xd0, 0x78, 0x00, 0x17],

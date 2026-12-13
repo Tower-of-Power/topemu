@@ -1,5 +1,78 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Connected EXT pins and UARTs, ADR-0015 and SMS system §5.3 (U-0444).
+//!
+//! Linked GG cable/UART model revision 1 (system §5.3). Citations refer to the numbered references in `crates/top-core/src/sms/mod.rs`.
+//!
+//! #### 5.3 Linked GG
+//!
+//! Number PCs in local register bit order. Wire A bits 0 through 6 to B bits
+//! **2, 3, 0, 1, 5, 4, 6**, respectively. The same permutation applies in
+//! reverse. PC4 TX thus reaches peer PC5 RX and PC6 is a shared wire. Only
+//! pins cross the cable. Each console derives its own /NMI. Cable pinout and
+//! 8N1 framing are single-source. Register directions, baud selectors and
+//! the two-latch interrupt circuit are official. All latency, collision and
+//! sampling rules below, including unverified flag and interrupt ties, have
+//! unknown hardware confidence. They define deterministic
+//! linked-model revision 1 under U-0444.
+//! [Gear-to-Gear cable, Pinouts and Hardware](https://www.smspower.org/Development/GearToGearCable),
+//! system §5.2 (Sega system control p. 13 and supplement B) in `crates/top-core/src/sms/io.rs`,
+//! [U-0444]
+//!
+//! 1. At t, apply accepted pad inputs in order within each seat and pair events at their accepted cuts. Deliver the batch of
+//!    cable levels scheduled for t. Both endpoints see that snapshot for
+//!    input reads, falling-edge detection and any UART samples due at t.
+//!    Preserve the existing local VDP/PSG ties. A CPU read samples the old
+//!    UART registers before same-tick completions. A debugger peek has no
+//!    read-to-clear effects.
+//! 2. Collect both CPU strobes and UART deadlines. Apply each seat's register
+//!    effects, then its due receive completion (a new byte survives a
+//!    simultaneous read). On each wire resolve both *final* drivers together:
+//!    undriven is high, any driven low wins, equal drives agree. Batch each
+//!    changed resolved level for delivery at `t + GG_LINK_DELAY_MD_TICKS`.
+//!    Initialize delivered and resolved levels high at cold boot. Revision 1
+//!    sets `GG_LINK_DELAY_MD_TICKS = 1`. This delay is a scheduling
+//!    convention. Swapping the internal traversal order cannot change a read.
+//! 3. In parallel mode $02 selects input/output and $01 reads the delivered
+//!    input or the local output latch. Use the same PC readback for the
+//!    $DC/$DD aliases in §5.2. Serial TX overrides PC4 with its driven
+//!    level (idle high), serial RX releases PC5 and reads the delivered
+//!    pin. Preserve the underlying parallel latches across mode switches.
+//! 4. Each endpoint frames and samples independently. Use a low start bit,
+//!    eight data bits LSB first and one high stop. For a selected nominal
+//!    baud b, use one revisioned table of nominal dividers and sample phases for all four selectors. Schedule half-bit n at origin + ceil(n × ticks_per_second /
+//!    (2b)), using integer arithmetic. Start RX on a delivered falling edge,
+//!    validate low at half-bit 1, sample data at 3,5,…,17 and stop at 19.
+//!    A false start returns to idle. TX changes on whole-bit boundaries.
+//!    Latch baud for a frame. Carry phase across contiguous TX frames at
+//!    the same rate. Disabling TX aborts transmission and clears its queue.
+//!    Disabling RX aborts the partial frame. Re-enabling RX waits for the
+//!    next fall.
+//! 5. Keep a TX holding byte and separate shifter. A $03 write always updates
+//!    register readback. With TX enabled and a free holding slot it also queues
+//!    that byte. Ignore enqueue while full. An idle enabled shifter takes a
+//!    queued byte at the same tick after the strobe, clearing full and starting
+//!    the frame. Disabled writes only affect readback. At stop-bit sample,
+//!    replace the RX byte (including on overrun), set ready, and set error to
+//!    the sampled stop-bit failure. Initialize RX readback to $FF. A consuming
+//!    $04 read returns the latched byte and clears ready, error and the
+//!    serial request. Clearing error on this read is an independent hypothesis
+//!    (`HACK-0014` (`docs/hacks/HACK-0014-gg-rx-error-clear.md`)). With it disabled,
+//!    retain error until the next receive completion or reset. $05 reads controls plus error/ready/full in bits 2/1/0.
+//! 6. Apply Sega's inverted OR once per seat after all clears and sets.
+//!    Disabling parallel NMI via $02.D7 resets its request (NINT). A
+//!    disable→enable transition arms PC6 after the next complete Z80
+//!    instruction following the enabling instruction. Accept a delivered
+//!    high→low on a previously armed input, consume the arm, and hold the
+//!    request until reset. A coincident disable takes precedence there.
+//!    A receive completion with committed $05.D3 set asserts the serial
+//!    request even on a simultaneous $04 read. Clearing D3 masks future
+//!    sets; $04 releases the held request. Compare old and settled /NMI:
+//!    only high→low advances the local edge ID. A held source masks a second
+//!    edge, including a handoff between sources at the same tick. The CPU
+//!    samples only edges committed *before* its sample tick (`ADR-0002 §3.6` (`docs/adr/0002-timebase-and-scheduling.md`)).
+//!    Native Start retains its polled behaviour.
+//!
+//! [U-0444]: archived source
 
 use super::TICK_RATE;
 use top_bus::{HackId, Received};

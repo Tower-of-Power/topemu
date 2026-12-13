@@ -11,7 +11,7 @@ pub(super) struct Audio {
     pub chip: Opnb,
     pub mixer: NgcdMixer,
     pub output: Option<Capture>,
-    /// Decoder-directed Play on audio media (S-NGCD-CD §1.4).
+    /// Decoder-directed Play on audio media (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) §1.4).
     pub muted_read: bool,
     #[cfg(test)]
     pub pairs: &'static [[i16; 2]],

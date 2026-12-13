@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0447 — Cold WRAM and BIOS-less CPU state
 
-Filed 2026-12-07 for the [SMS/GG system spec](../specs/sms/system.md).
+Filed 2026-12-07 for the `SMS/GG system spec` (`crates/top-core/src/sms/mod.rs`).
 
 ## Question
 
@@ -23,4 +23,4 @@ On a named BIOS-less board capture SP and untouched WRAM immediately after cold 
 
 Follow §3.2 in order. Both demos choose the zero-filled general-register variant with AF $FFFF and SP $DFF0. Fill WRAM with $F0, set $3E ($AB SMS2, $A8 GG), then write $AB to $C000. Initialize mapper latches without memory writes.
 
-With a BIOS present, PROFILES1 instead starts with zeroed WRAM (including $C000), AF and SP at $FFFF and PC at $0000. Which of these values repeat before firmware writes on BIOS-equipped SMS and GG boards? Repeat the same cold-start probe with an instrumented boot fixture on those revisions. [System §3.3](../specs/sms/system.md#33-user-bios-boot-and-paging).
+With a BIOS present, PROFILES1 instead starts with zeroed WRAM (including $C000), AF and SP at $FFFF and PC at $0000. Which of these values repeat before firmware writes on BIOS-equipped SMS and GG boards? Repeat the same cold-start probe with an instrumented boot fixture on those revisions. `System §3.3` (`crates/top-core/src/sms/bios.rs`).
