@@ -67,6 +67,45 @@ pub struct DebugMemoryChange {
     pub after: Vec<u8>,
 }
 
+/// One register a debugger poke may name, on either CPU (§4.1/§4.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugRegisterId {
+    M68k(top_m68000::DebugRegister),
+    Z80(top_z80::DebugRegister),
+}
+
+/// One submitted register poke for [`System::debug_poke_registers`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DebugRegisterPoke {
+    pub id: DebugRegisterId,
+    pub value: u64,
+}
+
+/// One changed register of an admitted poke batch: the projected
+/// before/after values (post-masking). 68000 stack-pointer changes are
+/// recorded against the `USP`/`SSP` slots, which together with `SR`
+/// determine the active `A7` exactly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DebugRegisterChange {
+    pub id: DebugRegisterId,
+    pub before: u64,
+    pub after: u64,
+}
+
+/// Why [`System::debug_poke_registers`] refused. A refusal applies nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugRegisterPokeError {
+    /// The machine stands at a provisional cut.
+    Provisional,
+    /// Admissibility violation (position/run state), or an unreadable
+    /// 68000 prefetch window on a PC poke.
+    Unavailable,
+    /// Direct poke to an internal prefetch/latch register.
+    Refused,
+    /// Value out of range (odd or >24-bit 68000 PC, `IM > 2`, oversized).
+    InvalidTarget,
+}
+
 /// Why [`System::debug_write_memory`] refused. A refusal applies nothing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DebugWriteMemoryError {
@@ -701,6 +740,244 @@ impl System<Md> {
                 .island
                 .main
                 .debug_refill_prefetch(ir_ird, irc);
+        }
+        if !changes.is_empty() {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(changes)
+    }
+
+    /// Atomically apply a batch of debugger register pokes at the current
+    /// canonical cut (A0-mut §4), with `debug_epoch` bumped once when any
+    /// projected register value changed. Both CPUs are validated —
+    /// admissibility tables, value ranges, and (for a 68000 PC poke) the
+    /// side-effect-free 4-byte prefetch window — before anything moves;
+    /// a refusal applies nothing on either CPU.
+    ///
+    /// # Errors
+    /// Returns the refusal reason; nothing is applied on error.
+    ///
+    /// # Panics
+    /// Panics only if a range validated above is inconsistent with the
+    /// storage it was validated against (an internal invariant).
+    #[allow(clippy::too_many_lines)] // One atomic validate/apply pipeline.
+    pub fn debug_poke_registers(
+        &mut self,
+        pokes: &[DebugRegisterPoke],
+    ) -> Result<Vec<DebugRegisterChange>, DebugRegisterPokeError> {
+        use top_m68000::DebugRegister as MReg;
+        use top_z80::DebugRegister as ZReg;
+
+        if self.machine.canonical().is_err() {
+            return Err(DebugRegisterPokeError::Provisional);
+        }
+        let mut m68k: Vec<(MReg, u64)> = Vec::new();
+        let mut z80: Vec<(ZReg, u64)> = Vec::new();
+        for poke in pokes {
+            match poke.id {
+                DebugRegisterId::M68k(reg) => {
+                    let wide = match reg {
+                        MReg::D(_) | MReg::A(_) | MReg::Usp | MReg::Ssp | MReg::A7 => {
+                            poke.value > 0xffff_ffff
+                        }
+                        // SR excess bits are discarded by set_sr masking.
+                        MReg::Sr | MReg::Ird | MReg::Irc | MReg::Au => false,
+                        MReg::Pc => {
+                            if poke.value > 0x00ff_ffff || poke.value & 1 != 0 {
+                                return Err(DebugRegisterPokeError::InvalidTarget);
+                            }
+                            false
+                        }
+                    };
+                    if wide {
+                        return Err(DebugRegisterPokeError::InvalidTarget);
+                    }
+                    m68k.push((reg, poke.value));
+                }
+                DebugRegisterId::Z80(reg) => {
+                    let wide = match reg {
+                        ZReg::A | ZReg::F | ZReg::I | ZReg::R | ZReg::Im => poke.value > 0xff,
+                        ZReg::Iff1 | ZReg::Iff2 => poke.value > 1,
+                        ZReg::Bc
+                        | ZReg::De
+                        | ZReg::Hl
+                        | ZReg::AfAlt
+                        | ZReg::BcAlt
+                        | ZReg::DeAlt
+                        | ZReg::HlAlt
+                        | ZReg::Ix
+                        | ZReg::Iy
+                        | ZReg::Sp
+                        | ZReg::Pc => poke.value > 0xffff,
+                        ZReg::Wz | ZReg::Q | ZReg::Ei | ZReg::P => false,
+                    };
+                    if wide {
+                        return Err(DebugRegisterPokeError::InvalidTarget);
+                    }
+                    z80.push((reg, poke.value));
+                }
+            }
+        }
+        let m68k_regs: Vec<MReg> = m68k.iter().map(|(r, _)| *r).collect();
+        if !m68k_regs.is_empty() {
+            self.machine
+                .sys
+                .island
+                .main
+                .debug_validate_registers(&m68k_regs)
+                .map_err(|e| match e {
+                    top_m68000::DebugPokeError::Unavailable => DebugRegisterPokeError::Unavailable,
+                    top_m68000::DebugPokeError::Refused => DebugRegisterPokeError::Refused,
+                    top_m68000::DebugPokeError::InvalidTarget => {
+                        DebugRegisterPokeError::InvalidTarget
+                    }
+                })?;
+        }
+        if !z80.is_empty() {
+            self.machine
+                .sys
+                .island
+                .sound
+                .debug_validate_registers(&z80)
+                .map_err(|e| match e {
+                    top_z80::DebugPokeError::Unavailable => DebugRegisterPokeError::Unavailable,
+                    top_z80::DebugPokeError::Refused => DebugRegisterPokeError::Refused,
+                    top_z80::DebugPokeError::InvalidTarget => DebugRegisterPokeError::InvalidTarget,
+                })?;
+        }
+        // 68000 PC prefetch refill (§4.1.1): read the 4-byte window
+        // side-effect-free, wrapping per byte in 24 bits, before applying.
+        let pc_refill = m68k
+            .iter()
+            .rev()
+            .find(|(r, _)| *r == MReg::Pc)
+            .map(|(_, v)| *v)
+            .map(|pc| -> Result<(u32, u16, u16), DebugRegisterPokeError> {
+                let mut image = [0u8; 4];
+                for (i, byte) in image.iter_mut().enumerate() {
+                    // pc + i cannot overflow: pc <= 0xff_ffff proven above.
+                    let base = u32::try_from(pc).expect("pc <= 0xff_ffff");
+                    let addr = (base + u32::try_from(i).expect("i < 4")) & 0x00ff_ffff;
+                    *byte = self
+                        .debug_storage_byte(crate::MasterSlot::M68000, addr)
+                        .map_err(|_| DebugRegisterPokeError::Unavailable)?;
+                }
+                Ok((
+                    u32::try_from(pc).expect("pc <= 0xff_ffff"),
+                    u16::from_be_bytes([image[0], image[1]]),
+                    u16::from_be_bytes([image[2], image[3]]),
+                ))
+            })
+            .transpose()?;
+
+        let m_before = self.machine.sys.island.main.registers();
+        let m_pc_before = u64::from(self.machine.sys.island.main.debug_pc() & 0x00ff_ffff);
+        let z_before = self.machine.sys.island.sound.state().regs;
+
+        let m_pokes: Vec<(MReg, u32)> = m68k
+            .iter()
+            .map(|(r, v)| {
+                (
+                    *r,
+                    u32::try_from(*v & 0xffff_ffff).expect("masked to 32 bits"),
+                )
+            })
+            .collect();
+        self.machine
+            .sys
+            .island
+            .main
+            .debug_apply_registers(&m_pokes, pc_refill);
+        self.machine.sys.island.sound.debug_apply_registers(&z80);
+
+        let m_after = self.machine.sys.island.main.registers();
+        let m_pc_after = u64::from(self.machine.sys.island.main.debug_pc() & 0x00ff_ffff);
+        let z_after = self.machine.sys.island.sound.state().regs;
+
+        let mut changes = Vec::new();
+        let mut push = |id: DebugRegisterId, before: u64, after: u64| {
+            if before != after {
+                changes.push(DebugRegisterChange { id, before, after });
+            }
+        };
+        for i in 0..8u8 {
+            push(
+                DebugRegisterId::M68k(MReg::D(i)),
+                u64::from(m_before.d[usize::from(i)]),
+                u64::from(m_after.d[usize::from(i)]),
+            );
+        }
+        for i in 0..7u8 {
+            push(
+                DebugRegisterId::M68k(MReg::A(i)),
+                u64::from(m_before.a[usize::from(i)]),
+                u64::from(m_after.a[usize::from(i)]),
+            );
+        }
+        push(
+            DebugRegisterId::M68k(MReg::Usp),
+            u64::from(m_before.usp),
+            u64::from(m_after.usp),
+        );
+        push(
+            DebugRegisterId::M68k(MReg::Ssp),
+            u64::from(m_before.ssp),
+            u64::from(m_after.ssp),
+        );
+        push(
+            DebugRegisterId::M68k(MReg::Sr),
+            u64::from(m_before.sr),
+            u64::from(m_after.sr),
+        );
+        push(DebugRegisterId::M68k(MReg::Pc), m_pc_before, m_pc_after);
+        let z_value = |regs: &top_z80::Registers, reg: ZReg| -> u64 {
+            match reg {
+                ZReg::A => u64::from(regs.a),
+                ZReg::F => u64::from(regs.f),
+                ZReg::Bc => u64::from(regs.bc),
+                ZReg::De => u64::from(regs.de),
+                ZReg::Hl => u64::from(regs.hl),
+                ZReg::AfAlt => u64::from(regs.af_alt),
+                ZReg::BcAlt => u64::from(regs.bc_alt),
+                ZReg::DeAlt => u64::from(regs.de_alt),
+                ZReg::HlAlt => u64::from(regs.hl_alt),
+                ZReg::Ix => u64::from(regs.ix),
+                ZReg::Iy => u64::from(regs.iy),
+                ZReg::Sp => u64::from(regs.sp),
+                ZReg::Pc => u64::from(regs.pc),
+                ZReg::I => u64::from(regs.i),
+                ZReg::R => u64::from(regs.r),
+                ZReg::Im => u64::from(regs.im),
+                ZReg::Iff1 => u64::from(regs.iff1),
+                ZReg::Iff2 => u64::from(regs.iff2),
+                ZReg::Wz | ZReg::Q | ZReg::Ei | ZReg::P => 0,
+            }
+        };
+        for reg in [
+            ZReg::A,
+            ZReg::F,
+            ZReg::Bc,
+            ZReg::De,
+            ZReg::Hl,
+            ZReg::AfAlt,
+            ZReg::BcAlt,
+            ZReg::DeAlt,
+            ZReg::HlAlt,
+            ZReg::Ix,
+            ZReg::Iy,
+            ZReg::Sp,
+            ZReg::Pc,
+            ZReg::I,
+            ZReg::R,
+            ZReg::Im,
+            ZReg::Iff1,
+            ZReg::Iff2,
+        ] {
+            push(
+                DebugRegisterId::Z80(reg),
+                z_value(&z_before, reg),
+                z_value(&z_after, reg),
+            );
         }
         if !changes.is_empty() {
             self.debug_epoch = self.debug_epoch.wrapping_add(1);

@@ -1283,7 +1283,9 @@ mod selectors;
 mod state;
 mod tables;
 
-pub use state::{Registers, Silicon, Z80, Z80Config, Z80Inputs, Z80State};
+pub use state::{
+    DebugPokeError, DebugRegister, Registers, Silicon, Z80, Z80Config, Z80Inputs, Z80State,
+};
 
 pub use tables::{
     Act, Cond, DECODE, EDGE_LIST, ENTRIES, Kind, MICRO_OPS, NODE_EDGES, SPECIAL, TIMINGS,

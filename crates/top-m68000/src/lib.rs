@@ -763,7 +763,7 @@ mod state;
 
 #[cfg(feature = "fold-coverage")]
 pub use engine::CompletionCoverage;
-pub use engine::M68000;
+pub use engine::{DebugPokeError, DebugRegister, M68000};
 pub use state::{Config, Inputs, Registers, Scalars};
 mod execute;
 

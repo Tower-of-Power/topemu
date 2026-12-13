@@ -211,6 +211,46 @@ impl Z80Inputs {
     }
 }
 
+/// One register a debugger poke may name (§4.2). `Wz`, `Q`, `Ei` and `P`
+/// are named only so they can be refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugRegister {
+    A,
+    F,
+    Bc,
+    De,
+    Hl,
+    AfAlt,
+    BcAlt,
+    DeAlt,
+    HlAlt,
+    Ix,
+    Iy,
+    Sp,
+    Pc,
+    I,
+    R,
+    Im,
+    Iff1,
+    Iff2,
+    Wz,
+    Q,
+    Ei,
+    P,
+}
+
+/// Why `Z80::debug_validate_registers` refused a poke batch (§4.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugPokeError {
+    /// Non-boundary cut, active/owed instruction, `busack`, pending
+    /// special reset, or PC at `HaltSample` / halted `Boundary`.
+    Unavailable,
+    /// Direct poke to an internal latch.
+    Refused,
+    /// `IM > 2`.
+    InvalidTarget,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // Independent hardware latches.
 pub struct Registers {
@@ -523,6 +563,95 @@ impl Z80 {
     #[must_use]
     pub const fn state(&self) -> &Z80State {
         &self.st
+    }
+
+    /// Validate a debugger register-poke batch against the §4.2
+    /// admissibility table without changing state. Direct pokes to the
+    /// internal `wz`/`q`/`ei`/`p` latches are refused everywhere.
+    ///
+    /// # Errors
+    /// `Refused` for an internal latch; `InvalidTarget` for `IM > 2`;
+    /// `Unavailable` for a non-boundary cut, an active or owed
+    /// instruction, `busack`, a pending special reset, or a PC poke at
+    /// `HaltSample` / halted `Boundary`.
+    pub fn debug_validate_registers(
+        &self,
+        regs: &[(DebugRegister, u64)],
+    ) -> Result<(), DebugPokeError> {
+        if regs.iter().any(|(r, _)| {
+            matches!(
+                r,
+                DebugRegister::Wz | DebugRegister::Q | DebugRegister::Ei | DebugRegister::P
+            )
+        }) {
+            return Err(DebugPokeError::Refused);
+        }
+        if regs.iter().any(|(r, v)| *r == DebugRegister::Im && *v > 2) {
+            return Err(DebugPokeError::InvalidTarget);
+        }
+        let s = &self.st;
+        if s.busack || s.special_reset_pending {
+            return Err(DebugPokeError::Unavailable);
+        }
+        let has_pc = regs.iter().any(|(r, _)| *r == DebugRegister::Pc);
+        match s.pos {
+            Pos::Boundary if s.instruction_active || s.boundary_owed => {
+                Err(DebugPokeError::Unavailable)
+            }
+            Pos::Boundary if s.halt => {
+                if has_pc {
+                    Err(DebugPokeError::Unavailable)
+                } else {
+                    Ok(())
+                }
+            }
+            Pos::Boundary => Ok(()),
+            Pos::HaltSample => {
+                if has_pc {
+                    Err(DebugPokeError::Unavailable)
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Err(DebugPokeError::Unavailable),
+        }
+    }
+
+    /// Apply a validated debugger register-poke batch (§4.2). A PC poke
+    /// writes `regs.pc` and `instruction_pc` and nothing else; an `IFF1`
+    /// poke never sets the internal `ei` latch. Values are width-checked
+    /// by the validating caller (`debug_validate_registers` plus the
+    /// core range checks).
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn debug_apply_registers(&mut self, regs: &[(DebugRegister, u64)]) {
+        let st = &mut self.st;
+        for (reg, value) in regs {
+            let v = *value;
+            match *reg {
+                DebugRegister::A => st.regs.a = v as u8,
+                DebugRegister::F => st.regs.f = v as u8,
+                DebugRegister::Bc => st.regs.bc = v as u16,
+                DebugRegister::De => st.regs.de = v as u16,
+                DebugRegister::Hl => st.regs.hl = v as u16,
+                DebugRegister::AfAlt => st.regs.af_alt = v as u16,
+                DebugRegister::BcAlt => st.regs.bc_alt = v as u16,
+                DebugRegister::DeAlt => st.regs.de_alt = v as u16,
+                DebugRegister::HlAlt => st.regs.hl_alt = v as u16,
+                DebugRegister::Ix => st.regs.ix = v as u16,
+                DebugRegister::Iy => st.regs.iy = v as u16,
+                DebugRegister::Sp => st.regs.sp = v as u16,
+                DebugRegister::Pc => {
+                    st.regs.pc = v as u16;
+                    st.instruction_pc = v as u32;
+                }
+                DebugRegister::I => st.regs.i = v as u8,
+                DebugRegister::R => st.regs.r = v as u8,
+                DebugRegister::Im => st.regs.im = v as u8,
+                DebugRegister::Iff1 => st.regs.iff1 = v != 0,
+                DebugRegister::Iff2 => st.regs.iff2 = v != 0,
+                DebugRegister::Wz | DebugRegister::Q | DebugRegister::Ei | DebugRegister::P => {}
+            }
+        }
     }
 
     #[must_use]

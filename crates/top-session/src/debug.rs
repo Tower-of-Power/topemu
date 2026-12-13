@@ -107,6 +107,10 @@ use writers::{WriterObserver, Writers};
 pub(crate) struct DebugState {
     palette_locks: [Option<u16>; 64],
     palette_pending: [Option<u16>; 64],
+    /// General freezes (§6), unified with the palette sub-table above
+    /// for the 256-entry / 64 KiB bounds. Session metadata only.
+    freezes: Vec<top_host_api::FreezeEntry>,
+    next_freeze_id: u64,
     exec: Inspect<Mux>,
     access: AccessRules,
     writes: Vec<WriteRule>,
@@ -132,6 +136,8 @@ impl Default for DebugState {
         Self {
             palette_locks: [None; 64],
             palette_pending: [None; 64],
+            freezes: Vec::new(),
+            next_freeze_id: 1,
             exec,
             access: AccessRules::default(),
             writes: Vec::new(),
@@ -283,34 +289,36 @@ impl DebugState {
         Ok(id)
     }
 
-    /// Commit the latest live value per entry before drawing the next field.
-    /// Returns the number of CRAM writes performed at this boundary.
-    pub(crate) fn apply_pending_palette(&mut self, system: &mut System<Md>) -> usize {
-        let mut writes = 0;
-        for (index, word) in (0_u8..64).zip(&mut self.palette_pending) {
-            if let Some(word) = word.take()
-                && system.debug_set_cram(index, word)
-            {
-                writes += 1;
-            }
-        }
-        writes
+    /// Unified lock-table totals (§6): palette locks count as 2-byte
+    /// `PaletteEdit` entries alongside general freezes.
+    pub(crate) fn freeze_totals(&self) -> (usize, usize) {
+        let palette = self.palette_locks.iter().filter(|w| w.is_some()).count();
+        let bytes: usize = self.freezes.iter().map(|f| f.bytes.len()).sum::<usize>() + palette * 2;
+        (self.freezes.len() + palette, bytes)
     }
-    pub(crate) fn apply_palette(&mut self, system: &mut System<Md>) -> usize {
-        let mut writes = 0;
-        for index in 0_u8..64 {
-            let i = usize::from(index);
-            let pending = self.palette_pending[i].take();
-            if let Some(word) = pending.or(self.palette_locks[i]) {
-                // A live edit applied at field start needs no duplicate lock
-                // write if the game has left that value alone during the field.
-                let unchanged = system.debug_vdp().cram[i * 2..i * 2 + 2] == word.to_be_bytes();
-                if (pending.is_some() || !unchanged) && system.debug_set_cram(index, word) {
-                    writes += 1;
-                }
-            }
-        }
-        writes
+
+    /// Cheap emptiness test for the field-boundary application points:
+    /// with an empty table and nothing pending the Play path takes its
+    /// baseline route with no per-instruction work added (§§6, 7.1).
+    pub(crate) fn has_active_freezes_or_pending(&self) -> bool {
+        !self.freezes.is_empty()
+            || self.palette_pending.iter().any(Option::is_some)
+            || self.palette_locks.iter().any(Option::is_some)
+    }
+
+    /// Clear every lock/freeze/pending edit (§6 lifecycle: savestate
+    /// load, content reload, integrity-on).
+    pub(crate) fn clear_locks(&mut self) {
+        self.palette_locks.fill(None);
+        self.palette_pending.fill(None);
+        self.freezes.clear();
+    }
+
+    /// Like [`Self::loaded`], plus the §6 savestate-load clearing of
+    /// locks, freezes and pending edits.
+    pub(crate) fn loaded_clearing(&mut self) {
+        self.clear_locks();
+        self.loaded();
     }
     fn allocate(&mut self) -> Result<u64, DebugError> {
         let id = self.next_id;
@@ -361,7 +369,7 @@ impl DebugState {
         true
     }
 
-    fn detach(&mut self) {
+    pub(crate) fn detach(&mut self) {
         self.writers = None;
         self.console = None;
         self.exec.obs.reset_stack([None; 2]);
@@ -1101,9 +1109,18 @@ impl DebugSession {
                 if index >= 64 || word & !0x0eee != 0 {
                     return Err(DebugError::InvalidTarget);
                 }
-                self.integrity_gate.outside_writes =
-                    self.integrity_gate.outside_writes.wrapping_add(1);
                 let index = usize::from(index);
+                // Admission counts nothing (§6): no outside-write or
+                // epoch movement until a boundary application actually
+                // changes CRAM. A new lock must fit the unified table.
+                if locked && self.staging.debug.palette_locks[index].is_none() {
+                    let (entries, bytes) = self.staging.debug.freeze_totals();
+                    if entries >= mutation::MAX_FREEZE_ENTRIES
+                        || bytes + 2 > mutation::MAX_FREEZE_BYTES
+                    {
+                        return Err(DebugError::QueueFull);
+                    }
+                }
                 self.staging.debug.palette_pending[index] = Some(word);
                 self.staging.debug.palette_locks[index] = locked.then_some(word);
             }
@@ -1135,6 +1152,7 @@ impl DebugSession {
             self.rebuild_reset_mirror();
             self.staging.debug.palette_locks.fill(None);
             self.staging.debug.palette_pending.fill(None);
+            self.staging.debug.freezes.clear();
         }
         self.integrity_gate.forced = enabled;
         self.system.set_audio_mix(if enabled {
@@ -1753,6 +1771,26 @@ impl Probe for DebugSession {
                 .mutations
                 .view(self.cut(), self.system.debug_epoch()),
         )
+    }
+    fn poke_registers(&mut self, pokes: &[top_host_api::RegisterPoke]) -> Result<(), DebugError> {
+        self.poke_registers_inner(pokes)
+    }
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.add_freeze_inner(space, address, len)
+    }
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.remove_freeze_inner(id)
+    }
+    fn freezes(&self) -> Vec<top_host_api::FreezeEntry> {
+        self.staging.debug.freezes.clone()
+    }
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.clear_freezes_inner()
     }
 }
 

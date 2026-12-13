@@ -265,6 +265,33 @@ use crate::{
     TransferSize, Uop, UopFlags,
 };
 
+/// One architectural register a debugger poke may name (§4.1). `Ird`,
+/// `Irc` and `Au` are named only so they can be refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugRegister {
+    D(u8),
+    A(u8),
+    Usp,
+    Ssp,
+    A7,
+    Sr,
+    Pc,
+    Ird,
+    Irc,
+    Au,
+}
+
+/// Why `debug_validate_registers` refused a poke batch (§4.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugPokeError {
+    /// Non-boundary cut, `InReset`, or PC outside `Boundary` x `Running`.
+    Unavailable,
+    /// Direct poke to an internal prefetch register.
+    Refused,
+    /// Out-of-range register index (`D(>=8)` or `A(>=7)`).
+    InvalidTarget,
+}
+
 #[derive(Clone, Copy)]
 enum AddrSource {
     Latch,
@@ -542,6 +569,103 @@ impl M68000 {
         self.st.ir = ir_ird;
         self.st.ird = ir_ird;
         self.st.irc = irc;
+    }
+
+    /// Validate a debugger register-poke batch against the §4.1
+    /// admissibility table without changing state. Direct internal
+    /// prefetch-register pokes are refused at every position.
+    ///
+    /// # Errors
+    /// `Refused` for `IRD`/`IRC`/`AU`; `InvalidTarget` for out-of-range
+    /// register indices (`D(>=8)` or `A(>=7)`); `Unavailable` for a
+    /// non-boundary cut, `InReset`, or a PC poke outside `Boundary` x
+    /// `Running`.
+    pub fn debug_validate_registers(&self, regs: &[DebugRegister]) -> Result<(), DebugPokeError> {
+        if regs.iter().any(|r| {
+            matches!(
+                r,
+                DebugRegister::Ird | DebugRegister::Irc | DebugRegister::Au
+            )
+        }) {
+            return Err(DebugPokeError::Refused);
+        }
+        if regs
+            .iter()
+            .any(|r| matches!(r, DebugRegister::D(8..) | DebugRegister::A(7..)))
+        {
+            return Err(DebugPokeError::InvalidTarget);
+        }
+        let has_pc = regs.contains(&DebugRegister::Pc);
+        match (self.st.pos, self.st.run_state) {
+            (Position::Boundary, RunState::Running) => Ok(()),
+            (Position::Boundary, RunState::Stopped | RunState::Halted) => {
+                if has_pc {
+                    Err(DebugPokeError::Unavailable)
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Err(DebugPokeError::Unavailable),
+        }
+    }
+
+    /// Apply a validated debugger register-poke batch in the pinned
+    /// §4.1 order: `D0..D7`, `A0..A6`, `SR` (via `set_sr`, so a supervisor
+    /// toggle swaps the stack pointers), `USP`, `SSP`, `A7`, then the PC
+    /// refill. `pc_refill` carries the already-validated `(pc, word(pc),
+    /// word(pc+2))`; it is applied only when the batch pokes PC. The trace
+    /// latch is never rewritten here.
+    pub fn debug_apply_registers(
+        &mut self,
+        regs: &[(DebugRegister, u32)],
+        pc_refill: Option<(u32, u16, u16)>,
+    ) {
+        let s = &mut self.st;
+        for (reg, value) in regs {
+            match *reg {
+                DebugRegister::D(i) if i < 8 => s.d[usize::from(i)] = *value,
+                DebugRegister::A(i) if i < 7 => s.a[usize::from(i)] = *value,
+                _ => {}
+            }
+        }
+        for (reg, value) in regs {
+            if *reg == DebugRegister::Sr {
+                s.set_sr(*value as u16);
+            }
+        }
+        for (reg, value) in regs {
+            match *reg {
+                DebugRegister::Usp => {
+                    if s.sr & SUPERVISOR != 0 {
+                        s.inactive_sp = *value;
+                    } else {
+                        s.a[7] = *value;
+                    }
+                }
+                DebugRegister::Ssp => {
+                    if s.sr & SUPERVISOR != 0 {
+                        s.a[7] = *value;
+                    } else {
+                        s.inactive_sp = *value;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (reg, value) in regs {
+            if *reg == DebugRegister::A7 {
+                s.a[7] = *value;
+            }
+        }
+        if regs.iter().any(|(r, _)| *r == DebugRegister::Pc)
+            && let Some((pc, ir_ird, irc)) = pc_refill
+        {
+            s.au = pc.wrapping_add(4);
+            s.instr_pc = pc;
+            s.ir = ir_ird;
+            s.ird = ir_ird;
+            s.irc = irc;
+        }
     }
 
     #[must_use]
@@ -1735,6 +1859,130 @@ mod tests {
         assert_eq!(out.au, 0x1004, "au untouched by the refill");
         cpu.st.pos = Position::Pre;
         assert_eq!(cpu.debug_boundary_running_pc(), None);
+    }
+
+    #[test]
+    fn debug_poke_admissibility_table() {
+        use crate::engine::{DebugPokeError, DebugRegister};
+        use crate::state::RunState;
+        let (cfg, regs) = fixture();
+        let plain = [DebugRegister::D(0)];
+        let pc = [DebugRegister::Pc];
+        let internal = [DebugRegister::Ird];
+        for pos in [
+            Position::Pre,
+            Position::Start,
+            Position::InCycle,
+            Position::Finish,
+        ] {
+            let mut cpu = M68000::from_registers(cfg, regs, 0);
+            cpu.st.pos = pos;
+            assert_eq!(
+                cpu.debug_validate_registers(&plain),
+                Err(DebugPokeError::Unavailable),
+                "{pos:?}"
+            );
+            cpu.st.run_state = RunState::Stopped;
+            assert_eq!(
+                cpu.debug_validate_registers(&plain),
+                Err(DebugPokeError::Unavailable)
+            );
+        }
+        let mut cpu = M68000::from_registers(cfg, regs, 0);
+        cpu.st.run_state = RunState::InReset;
+        assert_eq!(
+            cpu.debug_validate_registers(&plain),
+            Err(DebugPokeError::Unavailable)
+        );
+        assert_eq!(
+            cpu.debug_validate_registers(&pc),
+            Err(DebugPokeError::Unavailable)
+        );
+        for state in [RunState::Stopped, RunState::Halted] {
+            let mut cpu = M68000::from_registers(cfg, regs, 0);
+            cpu.st.run_state = state;
+            assert_eq!(cpu.debug_validate_registers(&plain), Ok(()), "{state:?}");
+            assert_eq!(
+                cpu.debug_validate_registers(&pc),
+                Err(DebugPokeError::Unavailable)
+            );
+            assert_eq!(
+                cpu.debug_validate_registers(&internal),
+                Err(DebugPokeError::Refused)
+            );
+        }
+        let cpu = M68000::from_registers(cfg, regs, 0);
+        assert_eq!(cpu.debug_validate_registers(&plain), Ok(()));
+        assert_eq!(cpu.debug_validate_registers(&pc), Ok(()));
+        for internal in [DebugRegister::Ird, DebugRegister::Irc, DebugRegister::Au] {
+            assert_eq!(
+                cpu.debug_validate_registers(&[internal]),
+                Err(DebugPokeError::Refused),
+                "{internal:?}"
+            );
+        }
+        assert_eq!(
+            cpu.debug_validate_registers(&[DebugRegister::D(8)]),
+            Err(DebugPokeError::InvalidTarget)
+        );
+        assert_eq!(
+            cpu.debug_validate_registers(&[DebugRegister::A(7)]),
+            Err(DebugPokeError::InvalidTarget)
+        );
+    }
+
+    #[test]
+    fn debug_poke_sr_swap_pinned_order_and_pc_refill_wrap() {
+        use crate::engine::DebugRegister;
+        let (cfg, mut regs) = fixture();
+        // Supervisor (SR 0x2700): SSP active = 0x8000, USP = 0.
+        regs.usp = 0x1111;
+        regs.ssp = 0x8000;
+        let mut cpu = M68000::from_registers(cfg, regs, 0);
+        // Flip to user mode, poke USP/SSP/A7: SR applies first, so USP
+        // names the (post-flip) active slot and A7, applied last, wins it.
+        cpu.debug_apply_registers(
+            &[
+                (DebugRegister::A7, 0x2222),
+                (DebugRegister::Usp, 0x3333),
+                (DebugRegister::Sr, 0x0700),
+                (DebugRegister::Ssp, 0x4444),
+            ],
+            None,
+        );
+        let out = cpu.registers();
+        assert_eq!(out.sr & 0x2000, 0, "user mode after the flip");
+        assert_eq!(out.usp, 0x2222, "A7 last wins the active (user) slot");
+        assert_eq!(out.ssp, 0x4444, "SSP names the inactive slot directly");
+        // SR masking: bits outside 0xa71f are discarded by set_sr.
+        cpu.debug_apply_registers(&[(DebugRegister::Sr, 0xffff)], None);
+        let out = cpu.registers();
+        assert_eq!(out.sr, 0xa71f);
+        assert_eq!(out.ssp, 0x4444, "flip back: SSP value becomes active again");
+        assert_eq!(out.usp, 0x2222);
+        // PC refill at the 24-bit wrap: au = pc + 4 unmasked.
+        cpu.debug_apply_registers(
+            &[(DebugRegister::Pc, 0x00ff_fffe)],
+            Some((0x00ff_fffe, 0x7001, 0x60fe)),
+        );
+        assert_eq!(cpu.st.au, 0x0100_0002);
+        assert_eq!(cpu.st.instr_pc, 0x00ff_fffe);
+        assert_eq!(cpu.registers().ird, 0x7001);
+        assert_eq!(cpu.registers().irc, 0x60fe);
+        assert_eq!(cpu.debug_boundary_running_pc(), Some(0x00ff_fffe));
+        // The trace latch belongs to the just-retired instruction: poking
+        // SR.TRACE on or off never rewrites it; the next instruction
+        // start re-latches from SR (§4.1).
+        cpu.st.trace = true;
+        cpu.debug_apply_registers(&[(DebugRegister::Sr, 0x2700)], None);
+        assert!(cpu.st.trace, "clearing SR.TRACE must not rewrite the latch");
+        cpu.st.trace = false;
+        cpu.debug_apply_registers(&[(DebugRegister::Sr, 0x8000 | 0x2700)], None);
+        assert!(
+            !cpu.st.trace,
+            "setting SR.TRACE must not latch retroactively"
+        );
+        assert_eq!(cpu.registers().sr & 0x8000, 0x8000);
     }
 
     #[test]
