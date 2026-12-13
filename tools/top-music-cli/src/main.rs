@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, create_dir_all};
-use std::io::{BufWriter, Write as _};
+use std::fs::{self, create_dir_all};
+use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -11,11 +12,13 @@ use top_music::{
     driver::{DAC_TAIL, Tick, Write},
     format::load_song,
     render::{MdChannel, Options, RATE, Renderer, resample_44100, wav},
+    vgm,
 };
 
 const USAGE: &str = "Usage:
   top-music render <song.topsong> -o out.wav [--subsong N] [--loops N]
                    [--fade-ms N] [--rate 48000|44100] [--stems DIR]
+  top-music export <song.topsong> (--vgm out.vgm | --vgz out.vgz) [--subsong N]
   top-music check <song.topsong>";
 
 const STEMS: [(&str, MdChannel); 11] = [
@@ -45,39 +48,66 @@ fn numeric<T: std::str::FromStr>(arg: &OsStr, value: &OsStr) -> Result<T, String
         })
 }
 
-fn render(song: &Song, mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
-    let mut output = None;
-    let mut stems = None;
-    let mut subsong = 0;
-    let mut options = Options::default();
-    let mut rate = wav::Rate::default();
+fn options<'a>(
+    mut args: impl Iterator<Item = OsString>,
+    allowed: &[&'a str],
+) -> Result<BTreeMap<&'a str, OsString>, String> {
+    let mut options = BTreeMap::new();
     while let Some(arg) = args.next() {
+        let Some(&flag) = allowed.iter().find(|&&flag| arg == flag) else {
+            return Err(format!("unknown option {}", arg.to_string_lossy()));
+        };
+        if options.contains_key(flag) {
+            return Err(format!("duplicate option {flag}"));
+        }
         let value = args
             .next()
-            .ok_or_else(|| format!("missing value for {}", arg.to_string_lossy()))?;
-        match arg.to_str() {
-            Some("-o") => output = Some(PathBuf::from(value)),
-            Some("--stems") => stems = Some(PathBuf::from(value)),
-            Some("--subsong") => subsong = numeric(&arg, &value)?,
-            Some("--loops") => options.loops = numeric(&arg, &value)?,
-            Some("--fade-ms") => {
-                let ms: u64 = numeric(&arg, &value)?;
-                options.fade_samples = ms
-                    .checked_mul(u64::from(RATE / 1_000))
-                    .ok_or("fade is too long")?;
-            }
-            Some("--rate") => {
-                rate = match value.to_str() {
-                    Some("48000") => wav::Rate::Hz48000,
-                    Some("44100") => wav::Rate::Hz44100,
-                    _ => return Err("--rate must be 48000 or 44100".into()),
-                };
-            }
-            _ => return Err(format!("unknown option {}", arg.to_string_lossy()).into()),
-        }
+            .ok_or_else(|| format!("missing value for {flag}"))?;
+        options.insert(flag, value);
     }
+    Ok(options)
+}
 
-    let output = output.ok_or("render requires -o out.wav")?;
+fn numeric_option<T: std::str::FromStr>(
+    flags: &BTreeMap<&str, OsString>,
+    flag: &str,
+) -> Result<Option<T>, String> {
+    flags
+        .get(flag)
+        .map(|value| numeric(OsStr::new(flag), value))
+        .transpose()
+}
+
+fn render(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let flags = options(
+        args,
+        &[
+            "-o",
+            "--stems",
+            "--subsong",
+            "--loops",
+            "--fade-ms",
+            "--rate",
+        ],
+    )?;
+    let output = PathBuf::from(flags.get("-o").ok_or("render requires -o out.wav")?);
+    let stems = flags.get("--stems").map(PathBuf::from);
+    let subsong = numeric_option(&flags, "--subsong")?.unwrap_or_default();
+    let options = Options {
+        loops: numeric_option(&flags, "--loops")?.unwrap_or(std::num::NonZeroU32::MIN),
+        fade_samples: numeric_option::<u64>(&flags, "--fade-ms")?
+            .unwrap_or_default()
+            .checked_mul(u64::from(RATE / 1_000))
+            .ok_or("fade is too long")?,
+        ..Options::default()
+    };
+    let rate = match flags.get("--rate") {
+        None => wav::Rate::default(),
+        Some(value) if value == "48000" => wav::Rate::Hz48000,
+        Some(value) if value == "44100" => wav::Rate::Hz44100,
+        _ => return Err("--rate must be 48000 or 44100".into()),
+    };
+
     let renderer = Renderer::new(song, subsong, options)?;
     let format = wav::Format {
         rate,
@@ -87,12 +117,8 @@ fn render(song: &Song, mut args: impl Iterator<Item = OsString>) -> Result<(), B
     format.validate_frame_count(rate.output_count(renderer.frame_count()))?;
     if let Some(dir) = &stems {
         create_dir_all(dir)?;
-        let parent = output
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
         let stem_dir = dir.canonicalize()?;
-        if parent.canonicalize()? == stem_dir
+        if parent_directory(&output).canonicalize()? == stem_dir
             && STEMS
                 .iter()
                 .any(|(name, _)| output.file_name() == Some(OsStr::new(&format!("{name}.wav"))))
@@ -125,12 +151,48 @@ fn write_output(
         wav::Rate::Hz48000 => frames,
         wav::Rate::Hz44100 => resample_44100(&frames),
     };
-    let write = || -> std::io::Result<()> {
-        let mut out = BufWriter::new(File::create(path)?);
-        format.write(&mut out, &frames)?;
-        out.flush()
+    write_atomic(path, |out| format.write(out, &frames))
+}
+
+fn export(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let flags = options(args, &["--vgm", "--vgz", "--subsong"])?;
+    let (path, format) = match (flags.get("--vgm"), flags.get("--vgz")) {
+        (Some(path), None) => (path, vgm::Format::Vgm),
+        (None, Some(path)) => (path, vgm::Format::Vgz),
+        _ => return Err("export requires exactly one of --vgm out.vgm or --vgz out.vgz".into()),
     };
-    write().map_err(|error| format!("{}: {error}", path.display()))?;
+    let subsong = numeric_option(&flags, "--subsong")?.unwrap_or_default();
+    let bytes = vgm::export(song, subsong, format)?;
+    write_atomic(Path::new(path), |out| out.write_all(&bytes))
+}
+
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn write_atomic(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<&mut fs::File>) -> io::Result<()>,
+) -> Result<(), Box<dyn Error>> {
+    let publish = || -> io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new_in(parent_directory(path))?;
+        {
+            let mut out = BufWriter::new(file.as_file_mut());
+            write(&mut out)?;
+            out.flush()?;
+        }
+        match fs::metadata(path) {
+            Ok(existing) => file.as_file().set_permissions(existing.permissions())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    };
+    publish().map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(())
 }
 
@@ -184,7 +246,9 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         println!("{USAGE}");
         return Ok(ExitCode::SUCCESS);
     }
-    let Some(command @ ("render" | "check")) = command.as_deref().and_then(OsStr::to_str) else {
+    let Some(command @ ("render" | "export" | "check")) =
+        command.as_deref().and_then(OsStr::to_str)
+    else {
         return Err(USAGE.into());
     };
     let input = args.next().ok_or(USAGE)?;
@@ -200,7 +264,11 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         }
         Ok(check(&song))
     } else {
-        render(&song, args)?;
+        if command == "render" {
+            render(&song, args)?;
+        } else {
+            export(&song, args)?;
+        }
         Ok(ExitCode::SUCCESS)
     }
 }

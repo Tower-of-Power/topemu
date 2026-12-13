@@ -3,7 +3,9 @@
 
 use super::Frame;
 
-// Center coefficient followed by positive offsets of the symmetric Q16 FIR.
+// Center coefficient followed by offsets 1 through 29. The 20 kHz sinc
+// uses a Blackman window with a 31-sample half-width. The render spec gives
+// the formula. The center corrects the retained taps to unity DC gain.
 const FIR: [i64; 30] = [
     54614, 10387, -8882, 6694, -4221, 1876, 0, -1209, 1717, -1636, 1173, -561, 0, 381, -541, 509,
     -356, 164, 0, -102, 136, -119, 77, -32, 0, 16, -17, 12, -6, 1,

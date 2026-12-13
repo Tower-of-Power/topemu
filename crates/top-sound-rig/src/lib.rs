@@ -19,6 +19,7 @@ use top_audio::md::{FM_CONFIG, MdAudioFrontEnd, POWER_ON_PROJECTION, PSG_CONFIG}
 use top_audio::{FmReconstruction, MdAudioMix, MdMixer, PsgFilter, StemHistory};
 pub use top_audio::{RATE, md::ticks_per_second};
 use top_opn2::Opn2;
+pub use top_opn2::SLOT_TICKS as OPN2_SLOT_TICKS;
 use top_psg::Psg;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,6 +78,12 @@ impl EventLog {
             });
         }
         Ok(Self(events))
+    }
+
+    /// All strobes in chronological and sequence order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[TimedWrite] {
+        &self.0
     }
 
     /// All strobes in the half-open interval `start..end`.
