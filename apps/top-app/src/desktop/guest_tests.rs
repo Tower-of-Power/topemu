@@ -43,8 +43,9 @@ fn guest_notice_holds_only_the_pause_it_made() {
     let (owner, first) = app.shell.guest_diagnostic().unwrap();
     assert_eq!(owner, id);
     assert!(first.title.contains("RV"), "{}", first.title);
-    // ROM context (hash of the launched bytes, labels) is kept for 32X games only.
-    assert!(!first.prompt.contains("ROM SHA-1"));
+    // Cartridge games keep ROM context (hash of the launched bytes, labels)
+    // since the Mega Drive detectors (#37), so the prompt names the ROM.
+    assert!(first.prompt.contains("ROM SHA-1"), "{}", first.prompt);
     app.guest_closed();
     let (_, second) = app.shell.guest_diagnostic().unwrap();
     assert!(second.title.contains("DMA"), "{}", second.title);
