@@ -1,0 +1,51 @@
+version = 1
+engine = 1
+render_profile = "md-va3-ntsc-v1"
+target = "md"
+
+[instruments.01]
+kind = "fm"
+algorithm = 7
+feedback = 0
+ams = 0
+fms = 0
+operators = [
+    { detune = 0, multiplier = 1, tl = 127, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+    { detune = 0, multiplier = 1, tl = 127, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+    { detune = 0, multiplier = 1, tl = 127, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+    { detune = 0, multiplier = 1, tl = 12, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+]
+[instruments.01.macros.tl4]
+values = [12, 16, 20]
+
+[instruments.02]
+kind = "psg"
+volume = 12
+[instruments.02.macros.volume]
+values = [12, 10, 8]
+loop_start = 1
+[instruments.02.macros.arp]
+values = [0, 7, 0]
+
+[[subsongs]]
+speed = 4
+grooves = { "00" = [3, 2] }
+orders = [
+    ["00","00","00","00","00","00","00","00","00","00"],
+    ["00","00","00","00","00","00","00","00","00","01"],
+]
+patterns = [
+    { "00" = ["C-4 01 7F 0900 1003", "... .. .. 104 423 A02", "D-4 .. .. 340 ED01", "OFF .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["G-3 01 64 1801 6104 1103 1534", "... .. .. 000", "OFF .. .. 1800"] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["A-3 02 0C ED01 037", "... .. .. 000 204", "... .. .. EC01"] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. ..."], "01" = ["... .. .. ...", "... .. .. ...", "... .. .. ...", "... .. .. B00"] },
+]
+
+[ext.example]
+description = "Authored FM and PSG exercise"
