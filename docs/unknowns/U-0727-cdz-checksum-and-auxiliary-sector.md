@@ -47,7 +47,7 @@ headless traces and field captures). Fields are zero-based.
 The shared payload is documented for these two pressings and for
 Art of Fighting 3 (World).
 The [Redump DAT](http://redump.org/datfile/ngcd/) catalogs track hashes.
-The [CHD corpus inventory](../specs/ngcd/system.md#8-firmware-inventory-and-region-rows)
+The CHD corpus inventory (`crates/top-core/src/ngcd/board.rs`)
 lists 113 entries. Corpus-wide coverage of the payload digest remains unknown.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

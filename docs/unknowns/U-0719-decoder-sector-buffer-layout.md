@@ -7,4 +7,4 @@
 - **How it could be settled** — Read full cross-boundary buffers while advancing known sectors, with separate monitor and capture modes and independently initialized PT/WA.
 - **Current implementation choice** — Keep the Geolith PT and stride convention, extending original-sector placement from PT at raw offset 12 in the evidence path.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

@@ -7,4 +7,4 @@
 - **How it could be settled** — Capture HOCK, CDCK, nibble bus and /IRQ on each mechanism while a synthetic guest stalls each half of a packet and submits a bad checksum.
 - **Current implementation choice** — Use Geolith pointer and strobe transitions and its nominal idle and active periods.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

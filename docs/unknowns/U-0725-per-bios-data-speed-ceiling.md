@@ -7,4 +7,4 @@
 - **How it could be settled** — Use numbered sectors, exact byte hashes and phase sweeps with stock BIOSes and enhancements off. Record publication, ack, transfer and copy latency, then stress full ring, missed IRQ and paced backpressure separately at each candidate rate.
 - **Current implementation choice** — The board/BIOS allowlist qualifies unpaced 1.25× and 1.5× against DMA revision 1. The unpaced 2× probe failed on stock CDZ (reference 746). The [ADR-0016 amendment](../adr/0016-neo-geo-cd-family.md#amendment--flow-controlled-fast-cd-2026-12-12) offers 2×, 4×, 8× and Max with guest flow control. Their results cannot establish an unpaced ceiling.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.
