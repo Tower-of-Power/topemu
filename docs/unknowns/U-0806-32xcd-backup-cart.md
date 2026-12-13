@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — medium — saved data
-- Source keys and contract — [composition §8](../specs/32xcd/system.md#8-persistence-and-control-panel)
+- Source keys and contract — [composition §8](../../crates/top-core/src/x32cd/mod.rs (note 13))
 
 ## Question
 

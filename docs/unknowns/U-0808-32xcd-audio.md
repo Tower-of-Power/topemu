@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — medium — balance and overload
-- Source keys and contract — [composition §10](../specs/32xcd/system.md#10-picture-and-sound)
+- Source keys and contract — [composition §10](../../crates/top-core/src/x32cd/mod.rs (note 15))
 
 ## Question
 

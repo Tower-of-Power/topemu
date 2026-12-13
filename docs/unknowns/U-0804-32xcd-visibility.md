@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — high — same-line streaming
-- Source keys and contract — [composition §6](../specs/32xcd/system.md#6-synchronization-and-visibility)
+- Source keys and contract — [composition §6](../../crates/top-core/src/x32cd/mod.rs (notes 10-11))
 
 ## Question
 

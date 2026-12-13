@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exact board witnesses for 32xcd/system.md §§3,7. Same-edge ordering is
+//! Exact board witnesses for crates/top-core/src/x32cd/mod.rs notes 6-7 and 12. Same-edge ordering is
 //! the composition contract (U-0123), not a physical timing measurement.
 use crate::{
     Inspect, Rewind, RunOutcome, System, TableKind, Time,

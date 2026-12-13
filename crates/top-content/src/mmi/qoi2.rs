@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Independent QOI2 pictures per media-mmi.md §2.
+//! Independent QOI2 pictures per crates/top-content/src/mmi/mod.rs notes 5-8.
 
 use std::ops::Range;
 

@@ -3,7 +3,7 @@
 
 - System — `mld`
 - Impact — medium
-- Source keys and contract — [overlay-audio](../specs/mld/overlay-audio.md) and P0
+- Source keys and contract — [video](../../crates/top-core/src/mld/video.rs) and [audio](../../crates/top-core/src/mld/audio.rs) and P0
 
 ## Question
 
