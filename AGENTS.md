@@ -1,0 +1,28 @@
+# Rules for coding agents
+
+Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
+
+- Clean room: never copy or transliterate code from another emulator. Research
+  produces specs in our own words with citations and a confidence level;
+  implementation works from the spec and tests. See
+  [docs/process/CLEAN-ROOM.md](docs/process/CLEAN-ROOM.md).
+- Hardware specs live in the source that implements them, in the module
+  header (`//!`): overview, register map, numbered quirks, known unknowns
+  and references. Keep source `file:line` citations in the reference list.
+- Hacks are allowed only when registered in
+  [docs/process/HACKS.md](docs/process/HACKS.md).
+- When the behaviour is not known, record an unknown
+  ([docs/unknowns/README.md](docs/unknowns/README.md)) instead of guessing.
+- Determinism: no wall-clock time, randomness or thread timing inside
+  `top-core`.
+- No ROM, BIOS, disc image, extracted asset or memory dump in commits, issues
+  or pull requests. Refer to media by hash.
+- Savestate identity is append-only: bump the chunk version or epoch, update
+  `schema.lock`, and refresh `crates/top-core/tests/standalone_ids.rs` when an
+  identity changes.
+- Before a pull request: `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, and the focused tests
+  for what you touched.
+- Keep build output and scratch files out of the repository tree.
+- Write everything in English. If you find nothing, say so and list what you
+  inspected.
