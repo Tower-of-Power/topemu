@@ -891,24 +891,24 @@
 //! ### 7.3 ADR-0016 decisions and open evidence
 //!
 //! - Choose chip and host timeline ratios for each board after resolving the
-//!    system clock evidence. Specify CPU writes and reads, timers, DRAM fetches
-//!    and audio edges at equal time, and the origin of the native and 48 kHz
-//!    intervals. [U-0745], [U-0752], [U-0753].
+//!   system clock evidence. Specify CPU writes and reads, timers, DRAM fetches
+//!   and audio edges at equal time, and the origin of the native and 48 kHz
+//!   intervals. [U-0745], [U-0752], [U-0753].
 //!
 //! - Decide crate ownership for shared arithmetic versus the OPNB-specific
-//!    timing and output. Adopt the sample-level Geolith/ymfm FM baseline and
-//!    decide when OPNB pin fidelity takes precedence, with focused tests for
-//!    CSM, pitch writes and ADPCM-A flags. [U-0746], [U-0748], [U-0754].
+//!   timing and output. Adopt the sample-level Geolith/ymfm FM baseline and
+//!   decide when OPNB pin fidelity takes precedence, with focused tests for
+//!   CSM, pitch writes and ADPCM-A flags. [U-0746], [U-0748], [U-0754].
 //!
 //! - Set the initial board audio gain/filter profile, CD-DA transport gate and
-//!    serialization. Later calibrations need distinct identities. [U-0747],
-//!    [U-0750], [U-0751].
+//!   serialization. Later calibrations need distinct identities. [U-0747],
+//!   [U-0750], [U-0751].
 //!
 //! - Specify missing-memory handling for the NGCD profile without adding
-//!    ADPCM-B playback to its implementation milestone. [U-0749], [U-0753].
+//!   ADPCM-B playback to its implementation milestone. [U-0749], [U-0753].
 //!
 //! - Fix the SSG centering/DC policy and the integer order of its 2/3 scaling
-//!    before goldens are frozen (§3, §6).
+//!   before goldens are frozen (§3, §6).
 //!
 //! This spec filed U-0745..U-0754; U-0755..U-0759 stay reserved for it.
 //!
@@ -951,70 +951,70 @@
 //! 9. DRAM, [DRAM](https://wiki.neogeodev.org/index.php?title=DRAM&oldid=4931)
 //!
 //! 10. ADPCM codecs, [ADPCM
-//!    codecs](https://wiki.neogeodev.org/index.php?title=ADPCM_codecs&oldid=6478)
+//!     codecs](https://wiki.neogeodev.org/index.php?title=ADPCM_codecs&oldid=6478)
 //!
 //! 11. ADPCM,
-//!    [ADPCM](https://wiki.neogeodev.org/index.php?title=ADPCM&oldid=9253)
+//!     [ADPCM](https://wiki.neogeodev.org/index.php?title=ADPCM&oldid=9253)
 //!
 //! 12. NEO-VOC, [NEO-VOC](https://wiki.neogeodev.org/index.php/NEO-VOC)
 //!
 //! 13. NEO-YSA,
-//!    [NEO-YSA](https://wiki.neogeodev.org/index.php?title=NEO-YSA&oldid=5507)
+//!     [NEO-YSA](https://wiki.neogeodev.org/index.php?title=NEO-YSA&oldid=5507)
 //!
 //! 14. NEO-YSA2,
-//!    [NEO-YSA2](https://wiki.neogeodev.org/index.php?title=NEO-YSA2&oldid=8117)
+//!     [NEO-YSA2](https://wiki.neogeodev.org/index.php?title=NEO-YSA2&oldid=8117)
 //!
 //! 15. Yamaha YM3016, [Yamaha
-//!    YM3016](https://bitsavers.trailing-edge.com/components/yamaha/1990_Yamaha_LSI_Condensed_Catalog.pdf#page=34)
+//!     YM3016](https://bitsavers.trailing-edge.com/components/yamaha/1990_Yamaha_LSI_Condensed_Catalog.pdf#page=34)
 //!
 //! 16. YM3016,
-//!    [YM3016](https://wiki.neogeodev.org/index.php?title=YM3016&oldid=5693)
+//!     [YM3016](https://wiki.neogeodev.org/index.php?title=YM3016&oldid=5693)
 //!
 //! 17. Front schematic, [Front
-//!    schematic](https://wiki.neogeodev.org/images/e/ef/Cd-ana-2_audio_schem.png)
+//!     schematic](https://wiki.neogeodev.org/images/e/ef/Cd-ana-2_audio_schem.png)
 //!
 //! 18. Front PCB, [Front
-//!    PCB](https://wiki.neogeodev.org/index.php?title=CD-ANA-2_board&oldid=5393)
+//!     PCB](https://wiki.neogeodev.org/index.php?title=CD-ANA-2_board&oldid=5393)
 //!
 //! 19. Top PCB, [Top
-//!    PCB](https://wiki.neogeodev.org/index.php?title=NEO-CDA_board&oldid=6225)
+//!     PCB](https://wiki.neogeodev.org/index.php?title=NEO-CDA_board&oldid=6225)
 //!
 //! 20. CDM3-2,
-//!    [CDM3-2](https://wiki.neogeodev.org/index.php?title=NEO-CDM3-2_board&oldid=5318)
+//!     [CDM3-2](https://wiki.neogeodev.org/index.php?title=NEO-CDM3-2_board&oldid=5318)
 //!
 //! 21. CDM4-1,
-//!    [CDM4-1](https://wiki.neogeodev.org/index.php?title=NEO-CDM4-1_board&oldid=5319)
+//!     [CDM4-1](https://wiki.neogeodev.org/index.php?title=NEO-CDM4-1_board&oldid=5319)
 //!
 //! 22. CDZ, [CDZ](https://wiki.neogeodev.org/index.php?title=CDZ&oldid=4971)
 //!
 //! 23. CD drive, [CD drive](https://wiki.neogeodev.org/index.php/CD_drive)
 //!
 //! 24. CD register map, [CD register
-//!    map](https://wiki.neogeodev.org/index.php?title=Memory_mapped_registers&oldid=9288)
+//!     map](https://wiki.neogeodev.org/index.php?title=Memory_mapped_registers&oldid=9288)
 //!
 //! 25. CD samples, [CD
-//!    samples](https://wiki.neogeodev.org/index.php?title=Reading_CDDA_sound_levels&oldid=8302)
+//!     samples](https://wiki.neogeodev.org/index.php?title=Reading_CDDA_sound_levels&oldid=8302)
 //!
 //! 26. Geolith,
-//!    [Geolith](https://github.com/libretro/geolith-libretro/tree/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)
+//!     [Geolith](https://github.com/libretro/geolith-libretro/tree/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)
 //!
 //! 27. `neocd_libretro`,
-//!    [neocd_libretro](https://github.com/libretro/neocd_libretro/tree/b1e04c738cb48a1dae0574b8877f6a116d270ca1)
+//!     [neocd_libretro](https://github.com/libretro/neocd_libretro/tree/b1e04c738cb48a1dae0574b8877f6a116d270ca1)
 //!
 //! 28. MAME,
-//!    [MAME](https://github.com/mamedev/mame/tree/7713cf7196a5f412c206117ce2c0d01320e5379f)
+//!     [MAME](https://github.com/mamedev/mame/tree/7713cf7196a5f412c206117ce2c0d01320e5379f)
 //!
 //! 29. `FBNeo`,
-//!    [FBNeo](https://github.com/finalburnneo/FBNeo/tree/c6e0c6995e71524e90757740645c857257cefd44)
+//!     [FBNeo](https://github.com/finalburnneo/FBNeo/tree/c6e0c6995e71524e90757740645c857257cefd44)
 //!
 //! 30. ymfm,
-//!    [ymfm](https://github.com/aaronsgiles/ymfm/tree/7c14828549bcfc0fde5347aa32518eb25386d68b)
+//!     [ymfm](https://github.com/aaronsgiles/ymfm/tree/7c14828549bcfc0fde5347aa32518eb25386d68b)
 //!
 //! 31. YM2608-LLE,
-//!    [YM2608-LLE](https://github.com/nukeykt/YM2608-LLE/tree/7a2aca7b6830b96e48e3a4e1a40d15525993fa60)
+//!     [YM2608-LLE](https://github.com/nukeykt/YM2608-LLE/tree/7a2aca7b6830b96e48e3a4e1a40d15525993fa60)
 //!
 //! 32. Nuked-OPNB,
-//!    [Nuked-OPNB](https://github.com/nukeykt/Nuked-OPNB/tree/9d38c79294390401349b1be65fe46de6c8e04b1e)
+//!     [Nuked-OPNB](https://github.com/nukeykt/Nuked-OPNB/tree/9d38c79294390401349b1be65fe46de6c8e04b1e)
 //!
 //! [U-0752]: archived source
 //! [U-0745]: archived source

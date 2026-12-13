@@ -547,6 +547,6 @@
 //! 15. **P15** — [jgenesis changelog](https://github.com/jsgroth/jgenesis/blob/c00da91eaf406d7bef8775a498646b2e2db51d6c/CHANGELOG.md) (7.97 kHz PCM low-pass option); MAME `megacd.cpp:304-307` at `812ca344`; GPGX `pcm.c:187-189`, `libretro.c:1041-1042` (100% mix defaults). `single-source` each.
 //! 16. **P16** — P13-P15 and [MDFourier](https://junkerhq.net/MDFourier/) recording index: no calibrated per-board gain/filter table located; `unknown`.
 //! 17. CLEAN-ROOM reference rule (`docs/process/CLEAN-ROOM.md`): GPGX `core/cd_hw/{pcm.c,scd.c}` at `2499cd3e` is the contract; ares at archived `f14ca405` and `BlastEm` at `1935a966` are the comparison set for the C1-C8 choices. ADR-0005 §4 (canonical 48 kHz audio) and ADR-0002 §3.2 (same-time sampling) govern C1/C7.
-//! Mega CD uses the shared RF5C164 device and keeps its bus and clock scheduling here.
+//!     Mega CD uses the shared RF5C164 device and keeps its bus and clock scheduling here.
 pub use top_audio::rf5c164::CONTRACT_VERSION;
 pub(super) use top_audio::rf5c164::{FRAME_EDGES, Pcm};

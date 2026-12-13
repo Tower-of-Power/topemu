@@ -120,21 +120,21 @@
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/timergroup.cpp:165-214`.
 //!
 //! 10. F-IRQ,
-//!    [F-IRQ](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L1825-L1899)
-//!    — `ref:
+//!     [F-IRQ](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L1825-L1899)
+//!     — `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:1825-1899`,
-//!    `ref:
+//!     `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:4718-4740`,
-//!    `ref:
+//!     `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:5195-5217`.
 //!
 //! 11. M-CD,
-//!    [M-CD](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/shared/megacdcd.cpp#L1224-L1256)
-//!    — `ref:
+//!     [M-CD](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/shared/megacdcd.cpp#L1224-L1256)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1117-1141`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1160-1173`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1224-1256`.
 //!
 //! [U-0704]: archived source

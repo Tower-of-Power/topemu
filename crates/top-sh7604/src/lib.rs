@@ -219,13 +219,13 @@
 //! 9. srg320, `srg320/SH` at `e5edb8a`: `core/SH_core.sv` (`IFID_STALL` fetch masking), used by
 //!    `S32X_MiSTer` and `Saturn_MiSTer` through `../SH`.
 //! 10. MAME at `a914b3e` (`sh2.cpp`) and Kronos at `e21fe2f` (`sh2_kronos`): executed-opcode
-//!    models with no fetch model; Kronos also diverges on immediate DIVU timing.
+//!     models with no fetch model; Kronos also diverges on immediate DIVU timing.
 //! 11. jgenesis at `c00da91eaf406d7bef8775a498646b2e2db51d6c`: simplified instruction timing
-//!    (opcode charge plus memory delay) and FRT state that does not advance the counter.
+//!     (opcode charge plus memory delay) and FRT state that does not advance the counter.
 //! 12. Sega Technical Bulletin #32, as transcribed in the 32XDK "SH2 on the 32X" notes:
-//!    board-bus register-access minimums (BSC/DMAC/DIVU/UBC 3, INTC/CCR/SBYCR 4, FRT/WDT/SCI 11).
+//!     board-bus register-access minimums (BSC/DMAC/DIVU/UBC 3, INTC/CCR/SBYCR 4, FRT/WDT/SCI 11).
 //! 13. Tower of Power test-ROM census §1.5 (no public SH-2 single-step set found) and the
-//!    ADR-0004 §6.3 lockstep reports against the stage reference and this fold.
+//!     ADR-0004 §6.3 lockstep reports against the stage reference and this fold.
 
 #![no_std]
 #![forbid(unsafe_code)]

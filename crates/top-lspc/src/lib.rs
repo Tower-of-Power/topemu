@@ -672,20 +672,20 @@
 //! ## 8. ADR-0016 decisions and outstanding evidence
 //!
 //! - Bind the exact board clock and supported display standard to profile
-//!    identity. Keep H/V geometry and host crop as separate parameters.
+//!   identity. Keep H/V geometry and host crop as separate parameters.
 //!
 //! - Assign an exclusive scheduler boundary to the annotated cycle slots. Order
-//!    CPU and DMA writes, timer decrement/reload, line sample, V increment, and
-//!    IRQ assertion/acknowledge for simultaneous edges.
+//!   CPU and DMA writes, timer decrement/reload, line sample, V increment, and
+//!   IRQ assertion/acknowledge for simultaneous edges.
 //!
 //! - Preserve the two prepared sprite buffers, bank-qualified indices, buffer
-//!    selector, raster phase, animation divider and live timer state across
-//!    save/restore. Assign ownership of graphics latches and pending IRQs
-//!    between the LSPC and CD board composition. Bind L0 firmware by hash.
+//!   selector, raster phase, animation divider and live timer state across
+//!   save/restore. Assign ownership of graphics latches and pending IRQs
+//!   between the LSPC and CD board composition. Bind L0 firmware by hash.
 //!
 //! - Choose how the demo's Geolith timing and unresolved CD access behaviours
-//!    are represented in accuracy claims. The unknowns below propose
-//!    independent board probes and name the current contract for each one.
+//!   are represented in accuracy claims. The unknowns below propose
+//!   independent board probes and name the current contract for each one.
 //!
 //! No CD-board-specific capture of palette snow, fast VRAM slots, or gate
 //! recovery was found in the SNK manual, `NeoGeo` Development Wiki articles, four
@@ -697,22 +697,22 @@
 //! Local corroboration was read at these revisions:
 //!
 //! - archived project notes `7928a1d1da4e0d0620e85539629aee9c7418306f`,
-//!    `knowledge/platforms/neo-geo-cd.md:49-65` and
-//!    `knowledge/platforms/neo-geo.md:216-245`. The latter covers the
-//!    direction-dependent MODE register. Also inspected the archived `Sprites`,
-//!    `Sprite_shrinking`, `Sprite_graphics_format`, `Fix_layer`,
-//!    `Fix_graphics_format`, `Memory_mapped_registers` and `Palettes` wiki
-//!    articles against their online counterparts.
+//!   `knowledge/platforms/neo-geo-cd.md:49-65` and
+//!   `knowledge/platforms/neo-geo.md:216-245`. The latter covers the
+//!   direction-dependent MODE register. Also inspected the archived `Sprites`,
+//!   `Sprite_shrinking`, `Sprite_graphics_format`, `Fix_layer`,
+//!   `Fix_graphics_format`, `Memory_mapped_registers` and `Palettes` wiki
+//!   articles against their online counterparts.
 //!
 //! - Owner FMV player `0fc8cef97b705b71084c2ef0189ed3e093791dff`,
-//!    `tools/encode_native_stream.py:245-257`, `src/main.asm:775-809` and
-//!    `docs/benchmarks.md:19-34`. The upload loop requests and releases the
-//!    sprite bus around the batch. The benchmark uses MAME CDZ.
+//!   `tools/encode_native_stream.py:245-257`, `src/main.asm:775-809` and
+//!   `docs/benchmarks.md:19-34`. The upload loop requests and releases the
+//!   sprite bus around the batch. The benchmark uses MAME CDZ.
 //!
 //! - Owner Hong Kong 97 port `bf74576a5fc2f258d3ff4b73f6f3f0464b020cb4`,
-//!    `docs/assets.md:8-28`, `src/neogeo/main.c:159-170` and
-//!    `docs/verification.md:19-42`. The port exercises the CD video path in
-//!    MAME.
+//!   `docs/assets.md:8-28`, `src/neogeo/main.c:159-170` and
+//!   `docs/verification.md:19-42`. The port exercises the CD video path in
+//!   MAME.
 //!
 //! # Known unknowns
 //!
@@ -757,55 +757,55 @@
 //! 11. VRAM, [VRAM](https://wiki.neogeodev.org/index.php/VRAM)
 //!
 //! 12. Rendering,
-//!    [Rendering](https://wiki.neogeodev.org/index.php?title=Rendering_logic&oldid=9273)
+//!     [Rendering](https://wiki.neogeodev.org/index.php?title=Rendering_logic&oldid=9273)
 //!
 //! 13. Registers,
-//!    [Registers](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
+//!     [Registers](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
 //!
 //! 14. Sprites,
-//!    [Sprites](https://wiki.neogeodev.org/index.php?title=Sprites&oldid=8486)
+//!     [Sprites](https://wiki.neogeodev.org/index.php?title=Sprites&oldid=8486)
 //!
 //! 15. Shrinking,
-//!    [Shrinking](https://wiki.neogeodev.org/index.php?title=Sprite_shrinking&oldid=9276)
+//!     [Shrinking](https://wiki.neogeodev.org/index.php?title=Sprite_shrinking&oldid=9276)
 //!
 //! 16. L0, [L0](https://wiki.neogeodev.org/index.php?title=L0_ROM&oldid=9277)
 //!
 //! 17. Animation,
-//!    [Animation](https://wiki.neogeodev.org/index.php/Auto_animation)
+//!     [Animation](https://wiki.neogeodev.org/index.php/Auto_animation)
 //!
 //! 18. Fix, [Fix](https://wiki.neogeodev.org/index.php/Fix_layer)
 //!
 //! 19. Fix format, [Fix
-//!    format](https://wiki.neogeodev.org/index.php?title=Fix_graphics_format&oldid=5713)
+//!     format](https://wiki.neogeodev.org/index.php?title=Fix_graphics_format&oldid=5713)
 //!
 //! 20. DRAM, [DRAM](https://wiki.neogeodev.org/index.php?title=DRAM&oldid=4931)
 //!
 //! 21. Palettes, [Palettes](https://wiki.neogeodev.org/index.php/Palettes)
 //!
 //! 22. Display timing, [Display
-//!    timing](https://wiki.neogeodev.org/index.php/Display_timing)
+//!     timing](https://wiki.neogeodev.org/index.php/Display_timing)
 //!
 //! 23. Colors,
-//!    [Colors](https://wiki.neogeodev.org/index.php?title=Colors&oldid=6144)
+//!     [Colors](https://wiki.neogeodev.org/index.php?title=Colors&oldid=6144)
 //!
 //! 24. Frame size, [Frame
-//!    size](https://wiki.neogeodev.org/index.php?title=Frame_size&oldid=5568)
+//!     size](https://wiki.neogeodev.org/index.php?title=Frame_size&oldid=5568)
 //!
 //! 25. Clock, [Clock](https://wiki.neogeodev.org/index.php/Clock)
 //!
 //! 26. Video PLL, [Video
-//!    PLL](https://wiki.neogeodev.org/index.php?title=Video_PLL&oldid=5281)
+//!     PLL](https://wiki.neogeodev.org/index.php?title=Video_PLL&oldid=5281)
 //!
 //! 27. Framerate,
-//!    [Framerate](https://wiki.neogeodev.org/index.php?title=Framerate&oldid=5921)
+//!     [Framerate](https://wiki.neogeodev.org/index.php?title=Framerate&oldid=5921)
 //!
 //! 28. Timer, [Timer](https://wiki.neogeodev.org/index.php/Timer_interrupt)
 //!
 //! 29. Sprite format, [Sprite
-//!    format](https://wiki.neogeodev.org/index.php?title=Sprite_graphics_format&oldid=9316)
+//!     format](https://wiki.neogeodev.org/index.php?title=Sprite_graphics_format&oldid=9316)
 //!
 //! 30. Toshiba,
-//!    [Toshiba](https://www.alldatasheet.com/datasheet-pdf/pdf/115078/TOSHIBA/TC531001.html)
+//!     [Toshiba](https://www.alldatasheet.com/datasheet-pdf/pdf/115078/TOSHIBA/TC531001.html)
 //!
 //! [U-0731]: archived source
 //! [U-0730]: archived source

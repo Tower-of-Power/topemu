@@ -398,10 +398,10 @@
 //!     and [edge fringes](https://github.com/jsgroth/jgenesis/issues/584). The
 //!     stimuli are identified but lack board and calibrated pin captures.
 //!     `single-source` leads.
-//! System-level manual citations (R4, R8, SP1, TI, TB, SM, desk notes) are
-//! numbered in the composition header (`crates/top-core/src/x32/mod.rs`).
-//! R4 references use PDF leaf numbers (including the cover); SM and HW Info
-//! references use printed pages.
+//!     System-level manual citations (R4, R8, SP1, TI, TB, SM, desk notes) are
+//!     numbered in the composition header (`crates/top-core/src/x32/mod.rs`).
+//!     R4 references use PDF leaf numbers (including the cover); SM and HW Info
+//!     references use printed pages.
 
 mod scanout;
 pub(crate) use scanout::Capture;

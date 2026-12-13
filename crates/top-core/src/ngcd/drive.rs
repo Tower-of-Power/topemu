@@ -90,22 +90,22 @@
 //! for the access rules, with `NeoCD` agreement):
 //!
 //! - A response read returns the selected low nibble plus CDCK in bit 4. A
-//!    command-data write changes the selected command nibble. Repeated reads
-//!    hold the same nibble. Start with command index 0, response index 9 and
-//!    CDCK high.
+//!   command-data write changes the selected command nibble. Repeated reads
+//!   hold the same nibble. Start with command index 0, response index 9 and
+//!   CDCK high.
 //!
 //! - Control `$02` advances response modulo 10 and sets CDCK low, `$03` raises
-//!    CDCK, `$00` leaves the pointers alone and `$01` advances command modulo
-//!    10. The tenth command advance commits the command and builds the response
-//!    for the next receive half. A write to the communication reset/enable
-//!    latch restores both pointers and high CDCK. the NGCD board module
-//!    (`crates/top-core/src/ngcd/board.rs`) owns access widths and masks.
+//!   CDCK, `$00` leaves the pointers alone and `$01` advances command modulo
+//!   10. The tenth command advance commits the command and builds the response
+//!   for the next receive half. A write to the communication reset/enable
+//!   latch restores both pointers and high CDCK. the NGCD board module
+//!   (`crates/top-core/src/ngcd/board.rs`) owns access widths and masks.
 //!
 //! - MAME and `FBNeo` use one shared word counter on the rising clock edge and
-//!    qualify processing by send direction. Geolith and `NeoCD` use separate
-//!    command and response pointers. Model the latter for partial exchanges.
-//!    `ref: geolith@b165a0d:src/geo_cd.c:318-355,999-1006,1149-1178,1186-1194`,
-//!    `ref: neocd_libretro@b1e04c7:src/lc8951.cpp:267-309`, `ref:
+//!   qualify processing by send direction. Geolith and `NeoCD` use separate
+//!   command and response pointers. Model the latter for partial exchanges.
+//!   `ref: geolith@b165a0d:src/geo_cd.c:318-355,999-1006,1149-1178,1186-1194`,
+//!   `ref: neocd_libretro@b1e04c7:src/lc8951.cpp:267-309`, `ref:
 //!    mame@7713cf7:src/mame/shared/megacdcd.cpp:1031-1059,1160-1199`, `ref:
 //!    fbneo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:3221-3264`.
 //!
@@ -471,16 +471,16 @@
 //! conflict/explicit-launch rules.
 //!
 //! - [U-0715] / [U-0716] / [U-0717] — Serial timing, mechanism states, Q and
-//!    CD-DA transitions.
+//!   CD-DA transitions.
 //!
 //! - [U-0718] / [U-0719] / [U-0720] / [U-0721] / [U-0722] — Fitted SRAM,
-//!    pointer layout, register extensions, EDAC and IRQ lifetime.
+//!   pointer layout, register extensions, EDAC and IRQ lifetime.
 //!
 //! - [U-0723] / [U-0724] / [U-0725] — Recognition signal, mechanical latency
-//!    and per-BIOS sustained data ceiling.
+//!   and per-BIOS sustained data ceiling.
 //!
 //! - [U-0726] / [U-0727] / [U-0728] / [U-0729] — Media evidence, firmware check
-//!    coverage, later checks and corpus variants.
+//!   coverage, later checks and corpus variants.
 //!
 //! # Known unknowns
 //!
@@ -528,25 +528,25 @@
 //! 9. Drive pins, [Drive pins](https://wiki.neogeodev.org/index.php/CD_drive)
 //!
 //! 10. ECMA-130,
-//!    [ECMA-130](https://ecma-international.org/publications-and-standards/standards/ecma-130/)
+//!     [ECMA-130](https://ecma-international.org/publications-and-standards/standards/ecma-130/)
 //!
 //! 11. Drive commands, [Drive
-//!    commands](https://wiki.neogeodev.org/index.php?title=CD_drive_commands&oldid=8456)
+//!     commands](https://wiki.neogeodev.org/index.php?title=CD_drive_commands&oldid=8456)
 //!
 //! 12. CDDA levels, [CDDA
-//!    levels](https://wiki.neogeodev.org/index.php?title=Reading_CDDA_sound_levels&oldid=8302)
+//!     levels](https://wiki.neogeodev.org/index.php?title=Reading_CDDA_sound_levels&oldid=8302)
 //!
 //! 13. Loading time, [Loading
-//!    time](https://wiki.neogeodev.org/index.php?title=Loading_time&oldid=4396)
+//!     time](https://wiki.neogeodev.org/index.php?title=Loading_time&oldid=4396)
 //!
 //! 14. Razoola interview, [Razoola
-//!    interview](https://neogeocdworld.info/html/interview/interview_Razoola.htm)
+//!     interview](https://neogeocdworld.info/html/interview/interview_Razoola.htm)
 //!
 //! 15. System ROM, [System
-//!    ROM](https://wiki.neogeodev.org/index.php/System_ROM)
+//!     ROM](https://wiki.neogeodev.org/index.php/System_ROM)
 //!
 //! 16. Burning CDs, [Burning
-//!    CDs](https://wiki.neogeodev.org/index.php/Burning_CDs)
+//!     CDs](https://wiki.neogeodev.org/index.php/Burning_CDs)
 //!
 //! 17. chdman, [chdman](https://docs.mamedev.org/tools/chdman.html#createcd)
 //!

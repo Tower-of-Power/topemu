@@ -604,14 +604,14 @@
 //!     increment point (`08f388f:Devices/315-5313/
 //!     S315-5313_Ports.cpp:458-484`). Confidence: `single-source`
 //!     (structural; no numeric mclk span published).
-//!   Interim mandate: implement the GPGX shape (assert with the `VBlank`
-//!   flag at `vint_cycle`, deassert at end of that line; ≈176 T), because
-//!   it ties the pulse to the VDP flag edge the VDP spec owns, and record
-//!   the `BlastEm` measured value as the alternative an E-3 hardware run
-//!   must arbitrate. True duration: `unknown` → N-06 (§22). The Sega sound
-//!   manual's OCR reads "16ms period and 64ms length" — the period is the
-//!   frame period (≈16.7 ms NTSC); the length figure matches neither
-//!   candidate precisely (≈48–49 µs for 171–177 T) and is not used.
+//!     Interim mandate: implement the GPGX shape (assert with the `VBlank`
+//!     flag at `vint_cycle`, deassert at end of that line; ≈176 T), because
+//!     it ties the pulse to the VDP flag edge the VDP spec owns, and record
+//!     the `BlastEm` measured value as the alternative an E-3 hardware run
+//!     must arbitrate. True duration: `unknown` → N-06 (§22). The Sega sound
+//!     manual's OCR reads "16ms period and 64ms length" — the period is the
+//!     frame period (≈16.7 ms NTSC); the length figure matches neither
+//!     candidate precisely (≈48–49 µs for 171–177 T) and is not used.
 //! - **Phase within the line:** asserted together with the `VBlank` flag
 //!   (after the last active line's rendering; GPGX runs both CPUs to
 //!   `vint_cycle` (770/788 mclk into the line, H32/H40) before asserting —

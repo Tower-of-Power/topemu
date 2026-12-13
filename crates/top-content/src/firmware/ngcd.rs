@@ -132,34 +132,34 @@
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:184-253`.
 //!
 //! 10. G-reg,
-//!    [G-reg](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L983-L1286)
-//!    — `ref:
+//!     [G-reg](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L983-L1286)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:983-1286`.
 //!
 //! 11. G-reset,
-//!    [G-reset](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L482-L536)
-//!    — `ref:
+//!     [G-reset](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L482-L536)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:482-536`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:732-756`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1982-2072`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_z80.c:233-242`.
 //!
 //! 12. F-reg,
-//!    [F-reg](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L3351-L3580)
-//!    — `ref:
+//!     [F-reg](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L3351-L3580)
+//!     — `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:3351-3580`.
 //!
 //! 13. Universe,
-//!    [Universe](https://consolemods.org/wiki/Neo_Geo:UNIVERSE_BIOS_(UniBIOS))
+//!     [Universe](https://consolemods.org/wiki/Neo_Geo:UNIVERSE_BIOS_(UniBIOS))
 //!
 //! 14. Country straps, [Country
-//!    straps](https://www.neogeocdworld.info/medias/pdf/mod_krau.pdf#page=1)
+//!     straps](https://www.neogeocdworld.info/medias/pdf/mod_krau.pdf#page=1)
 //!
 //! 15. Boards,
-//!    [Boards](https://wiki.neogeodev.org/index.php?title=CD_hardware_versions&oldid=8764)
+//!     [Boards](https://wiki.neogeodev.org/index.php?title=CD_hardware_versions&oldid=8764)
 //!
 //! 16. Distribution, [Distribution](https://en.wikipedia.org/wiki/Neo_Geo_CD)
 //!

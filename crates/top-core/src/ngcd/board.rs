@@ -252,36 +252,36 @@
 //! ### 3.1 Power, reset and watchdog
 //!
 //! - **Cold start.** Map BIOS vectors before reading SSP/PC. Initialize the
-//!    program, sprite, PCM, fix and Z80 memories to zero for deterministic
-//!    startup, then run the chosen guest firmware. Initial masks, upload
-//!    selection/banks and DMA registers are clear. Keep the Z80 held for BIOS
-//!    upload until released and keep the watchdog disabled initially. Apply
-//!    persisted internal card before the first instruction. Zero RAM is an
-//!    emulator initialization policy. \[18], \[50], \[17], [U-0706] (consensus
-//!    for BIOS reset-vector source and cold RAM model, demo policy for ordering
-//!    and held Z80).
+//!   program, sprite, PCM, fix and Z80 memories to zero for deterministic
+//!   startup, then run the chosen guest firmware. Initial masks, upload
+//!   selection/banks and DMA registers are clear. Keep the Z80 held for BIOS
+//!   upload until released and keep the watchdog disabled initially. Apply
+//!   persisted internal card before the first instruction. Zero RAM is an
+//!   emulator initialization policy. \[18], \[50], \[17], [U-0706] (consensus
+//!   for BIOS reset-vector source and cold RAM model, demo policy for ordering
+//!   and held Z80).
 //!
 //! - **Warm board reset.** Re-select ROM vectors before the CPU reset, clear
-//!    sound latches, reset Z80/YM2610 and LSPC control, clear CD requests, DMA
-//!    and drive/decoder latches and restart the firmware's startup path. Clear
-//!    the watchdog counter and preserve its enable state until firmware writes
-//!    $FF016F. Preserve card and ordinary RAM arrays as in Geolith's warm
-//!    reset. Reset both the request latch and its corresponding Z80 hold on the
-//!    next boot. Geolith distinguishes board initialization from its reset path
-//!    and leaves some local state out of its reset routines. `NeoCD` clears
-//!    volatile RAM on its reset. A Geolith hard-reset flag also asserts level
-//!    3, which uses the timer vector in CD mode. Leave this extra event out of
-//!    the baseline pending board evidence. \[18], \[51], \[50], \[17], [U-0706]
-//!    (single-source (Geolith) for reset scope, demo policy for coherent bus
-//!    release and the extra pulse).
+//!   sound latches, reset Z80/YM2610 and LSPC control, clear CD requests, DMA
+//!   and drive/decoder latches and restart the firmware's startup path. Clear
+//!   the watchdog counter and preserve its enable state until firmware writes
+//!   $FF016F. Preserve card and ordinary RAM arrays as in Geolith's warm
+//!   reset. Reset both the request latch and its corresponding Z80 hold on the
+//!   next boot. Geolith distinguishes board initialization from its reset path
+//!   and leaves some local state out of its reset routines. `NeoCD` clears
+//!   volatile RAM on its reset. A Geolith hard-reset flag also asserts level
+//!   3, which uses the timer vector in CD mode. Leave this extra event out of
+//!   the baseline pending board evidence. \[18], \[51], \[50], \[17], [U-0706]
+//!   (single-source (Geolith) for reset scope, demo policy for coherent bus
+//!   release and the extra pulse).
 //!
 //! - **Watchdog.** With $FF016F zero written, count from that strobe. A kick at
-//!    $300001 or a word write at $300000 clears elapsed ticks. At 3,244,030
-//!    master ticks since enable or kick, use the warm reset path. A nonzero
-//!    enable-register write stops counting. `NeoCD` models approximately
-//!    0.13516792 seconds on its clock. `FBNeo`'s timeout is cart-only. \[41],
-//!    \[29], \[16], \[18], \[42], \[35], \[47], \[52], [U-0706] (single-source
-//!    (Geolith) for threshold and reset path).
+//!   $300001 or a word write at $300000 clears elapsed ticks. At 3,244,030
+//!   master ticks since enable or kick, use the warm reset path. A nonzero
+//!   enable-register write stops counting. `NeoCD` models approximately
+//!   0.13516792 seconds on its clock. `FBNeo`'s timeout is cart-only. \[41],
+//!   [29], \[16], \[18], \[42], \[35], \[47], \[52], [U-0706] (single-source
+//!   (Geolith) for threshold and reset path).
 //!
 //! The SNK top-loader manual describes powering into the main menu, returning
 //! there by a controller chord and restarting by Start. It documents both
@@ -352,56 +352,56 @@
 //! ### 6.1 Board responses during startup
 //!
 //! - A setup-time read of $FF0004 returns the last word written, even before a
-//!    `VBlank`. Boot may write small values like $0001 during IRQ setup. The
-//!    known enable pair remains $0030. Legacy setup slots at
-//!    $FF0006/$FF0008/$FF000A accept writes independently of the decoded mask
-//!    registers. $FF0017 and $FF0167 read zero in Geolith. \[29], \[35], \[34],
-//!    \[58] (single-source (Geolith) for placeholder returns).
+//!   `VBlank`. Boot may write small values like $0001 during IRQ setup. The
+//!   known enable pair remains $0030. Legacy setup slots at
+//!   $FF0006/$FF0008/$FF000A accept writes independently of the decoded mask
+//!   registers. $FF0017 and $FF0167 read zero in Geolith. \[29], \[35], \[34],
+//!   [58] (single-source (Geolith) for placeholder returns).
 //!
 //! - For a closed mechanism, Geolith's $FF011C word is $DF00/$DE00/$DD00
-//!    (Japan/US/Europe) on front/early top/late top, or $CF00/$CE00/$CD00 on
-//!    CDZ. Low byte is zero. Its hardcoded mechanism bit 13 is zero for all
-//!    profiles. The wiki identifies bit 13 as the front mechanism indicator and
-//!    indicates reversed lid polarity on CDZ. `NeoCD` models reversed polarity
-//!    too, with different fixed bits. MAME reads $EFFF or $EEFF on its Japan/US
-//!    CDZ variants and does not sample a lid. \[29], \[35], \[36], \[59],
-//!    \[34], [U-0711] (single-source per implementation).
+//!   (Japan/US/Europe) on front/early top/late top, or $CF00/$CE00/$CD00 on
+//!   CDZ. Low byte is zero. Its hardcoded mechanism bit 13 is zero for all
+//!   profiles. The wiki identifies bit 13 as the front mechanism indicator and
+//!   indicates reversed lid polarity on CDZ. `NeoCD` models reversed polarity
+//!   too, with different fixed bits. MAME reads $EFFF or $EEFF on its Japan/US
+//!   CDZ variants and does not sample a lid. \[29], \[35], \[36], \[59],
+//!   [34], [U-0711] (single-source per implementation).
 //!
 //! - **Demo policy for opening/closing.** Keep Geolith's fixed bits and
-//!    nationality encoding. Open changes only bit 12 relative to the closed
-//!    result. Insert/eject/media-present are separate from the lid switch. On
-//!    open, stop drive reading and CD-DA and let the link finish status
-//!    exchanges without decoding a sector. On close with media the CD companion
-//!    performs media detection. \[29], \[35], \[34], \[30] pp. 8–11, 15,
-//!    [U-0711] (demo policy with single-source lid polarity).
+//!   nationality encoding. Open changes only bit 12 relative to the closed
+//!   result. Insert/eject/media-present are separate from the lid switch. On
+//!   open, stop drive reading and CD-DA and let the link finish status
+//!   exchanges without decoding a sector. On close with media the CD companion
+//!   performs media detection. \[29], \[35], \[34], \[30] pp. 8–11, 15,
+//!   [U-0711] (demo policy with single-source lid polarity).
 //!
 //! - **Demo policy for empty boot.** The drive link is operational with no
-//!    disc. Initialize the link reset/strobe state and valid responses.
-//!    Closed-empty and open both report **idle** status (`$0`) and zero tracks,
-//!    matching cd.md and [U-0716]. Geolith starts in stopped only because its
-//!    frontend always mounts a disc, and its TOC query moves idle to stopped
-//!    only when the disc has tracks, so it gives no basis for "stopped" without
-//!    media; status `$9` means stopped *with* a TOC. Preserve the Geolith
-//!    first-track placeholder of 1 in the empty reply. If a BIOS boot status
-//!    poll does not finish on idle, CORE1 records that as evidence for
-//!    [U-0716]/[U-0711] rather than changing this policy silently. Idle
-//!    communication events continue whenever enabled with no sector-ready
-//!    events, no fabricated decoder data and silent $FF0188/$FF018A. A
-//!    read/play request without accessible media leaves the drive nonplaying
-//!    with an empty result through the CD interface. A BIOS-local upload or
-//!    self-test DMA still works. Geolith initializes already mounted media to
-//!    stopped and requires a disc path in its frontend. The closed-empty/open
-//!    behavior above extends those observations, with exact response and
-//!    spin-down ordering owned by the NGCD drive/decoder modules
-//!    (`crates/top-core/src/ngcd/drive.rs`,
-//!    `crates/top-core/src/ngcd/decoder.rs`). \[60], \[45], \[29], \[18],
-//!    \[61], \[30] p. 15, [U-0711] (demo policy).
+//!   disc. Initialize the link reset/strobe state and valid responses.
+//!   Closed-empty and open both report **idle** status (`$0`) and zero tracks,
+//!   matching cd.md and [U-0716]. Geolith starts in stopped only because its
+//!   frontend always mounts a disc, and its TOC query moves idle to stopped
+//!   only when the disc has tracks, so it gives no basis for "stopped" without
+//!   media; status `$9` means stopped *with* a TOC. Preserve the Geolith
+//!   first-track placeholder of 1 in the empty reply. If a BIOS boot status
+//!   poll does not finish on idle, CORE1 records that as evidence for
+//!   [U-0716]/[U-0711] rather than changing this policy silently. Idle
+//!   communication events continue whenever enabled with no sector-ready
+//!   events, no fabricated decoder data and silent $FF0188/$FF018A. A
+//!   read/play request without accessible media leaves the drive nonplaying
+//!   with an empty result through the CD interface. A BIOS-local upload or
+//!   self-test DMA still works. Geolith initializes already mounted media to
+//!   stopped and requires a disc path in its frontend. The closed-empty/open
+//!   behavior above extends those observations, with exact response and
+//!   spin-down ordering owned by the NGCD drive/decoder modules
+//!   (`crates/top-core/src/ngcd/drive.rs`,
+//!   `crates/top-core/src/ngcd/decoder.rs`). \[60], \[45], \[29], \[18],
+//!   [61], \[30] p. 15, [U-0711] (demo policy).
 //!
 //! - Enable display and sound when their guest control writes arrive. The Z80
-//!    request and reset are independent holds: upload can access the sound RAM
-//!    during both, and running sound code requires both released. \[29], \[39],
-//!    \[28], \[17], \[3] (consensus on separate controls, demo policy for cold
-//!    hold in §3.1).
+//!   request and reset are independent holds: upload can access the sound RAM
+//!   during both, and running sound code requires both released. \[29], \[39],
+//!   [28], \[17], \[3] (consensus on separate controls, demo policy for cold
+//!   hold in §3.1).
 //!
 //! ### 6.2 Ordered outlines by firmware family
 //!
@@ -434,20 +434,20 @@
 //! confirmation [U-0711], [U-0712].
 //!
 //! - Universe 3.2 and 3.3 initialize **SYSTEM** to **TOPLOAD**. Their player
-//!    polls $10F6D8 at $C0A6DA–$C0A6E0. The interrupt handler clears the flag
-//!    and the main loop sets it again each field. The lid check reads $FF011C
-//!    and chooses bit 12 polarity using the model at $10FE32. With model 0,
-//!    closed CDZ ($CF00) looks open. Start + A at fields 180, 350 and 550
-//!    produces only Status exchanges through field 1200. Communication IRQs
-//!    continue ($10 acknowledgements at $FF000F), with no sector publication or
-//!    decoder transfer.
+//!   polls $10F6D8 at $C0A6DA–$C0A6E0. The interrupt handler clears the flag
+//!   and the main loop sets it again each field. The lid check reads $FF011C
+//!   and chooses bit 12 polarity using the model at $10FE32. With model 0,
+//!   closed CDZ ($CF00) looks open. Start + A at fields 180, 350 and 550
+//!   produces only Status exchanges through field 1200. Communication IRQs
+//!   continue ($10 acknowledgements at $FF000F), with no sector publication or
+//!   decoder transfer.
 //!
 //! - In the player, Select → Down → Right → C changes SYSTEM to **CDZ** and
-//!    saves it. The firmware sets bit 1 of card byte offset 2 ($800005), and
-//!    reads back model 2 after restart. The board still returns $CF00. Both
-//!    revisions then issue the same TOC, recognition and Play sequence as
-//!    Universe 3.3 on closed front ($DF00, model 0) and TOP-SPD on CDZ. Leave
-//!    the card to the firmware per §7.
+//!   saves it. The firmware sets bit 1 of card byte offset 2 ($800005), and
+//!   reads back model 2 after restart. The board still returns $CF00. Both
+//!   revisions then issue the same TOC, recognition and Play sequence as
+//!   Universe 3.3 on closed front ($DF00, model 0) and TOP-SPD on CDZ. Leave
+//!   the card to the firmware per §7.
 //!
 //! ```text
 //! First distinct requests in order (packed, including checksum)          Replies on this disc
@@ -519,29 +519,29 @@
 //! ## 9. Acceptance points and ADR-0016
 //!
 //! - A reset reads SSP and PC from BIOS even when underlying vector RAM has
-//!    different data. A BIOS read followed by a DRAM write under the overlay
-//!    has the read and write reach their corresponding views. The two
-//!    vector-select strobes affect the next read. Exercise the upper address
-//!    aliases and byte-lane cases in §1 separately. \[16], \[18], \[17].
+//!   different data. A BIOS read followed by a DRAM write under the overlay
+//!   has the read and write reach their corresponding views. The two
+//!   vector-select strobes affect the next read. Exercise the upper address
+//!   aliases and byte-lane cases in §1 separately. \[16], \[18], \[17].
 //!
 //! - Exercise each upload area with distinct bank values and data per lane.
-//!    Check the selected-but-unrequested CPU case, Z80 hold/release, and DMA to
-//!    mapped RAM with a request clear. With source $1234, check both full-width
-//!    expansion outputs and narrow destination bytes for $FC2D and $E2DD, then
-//!    clear DMA and try an unsupported program and zero count. \[26], \[29],
-//!    \[11].
+//!   Check the selected-but-unrequested CPU case, Z80 hold/release, and DMA to
+//!   mapped RAM with a request clear. With source $1234, check both full-width
+//!   expansion outputs and narrow destination bytes for $FC2D and $E2DD, then
+//!   clear DMA and try an unsupported program and zero count. \[26], \[29],
+//!   [11].
 //!
 //! - Use t−1/t/t+1 traces around decoder completion, simultaneous CD IRQs,
-//!    `VBlank` enable after a masked edge, and sound NMI vs. Z80 latch access.
-//!    Assert the selected vector, remaining pending bits and decoder flags
-//!    independently. \[51], \[45], \[67], \[39].
+//!   `VBlank` enable after a masked edge, and sound NMI vs. Z80 latch access.
+//!   Assert the selected vector, remaining pending bits and decoder flags
+//!   independently. \[51], \[45], \[67], \[39].
 //!
 //! - For each admitted firmware row verify hash and byte order, observe return
-//!    to the player with no disc and lid open, then use a synthetic data-disc
-//!    fixture to exercise file dispatch and USER handoff. Compare an owner
-//!    homebrew streaming trace only with the same profile and reference options
-//!    stated. Exercise one persisted card across two titles. the evidence index
-//!    below, \[58], the evidence index below, the evidence index below, \[30].
+//!   to the player with no disc and lid open, then use a synthetic data-disc
+//!   fixture to exercise file dispatch and USER handoff. Compare an owner
+//!   homebrew streaming trace only with the same profile and reference options
+//!   stated. Exercise one persisted card across two titles. the evidence index
+//!   below, \[58], the evidence index below, the evidence index below, \[30].
 //!
 //! ADR-0016 must choose the master timebase and exact drive conversion, the
 //! visibility and tie ordering of CPU/IRQ/raster/DMA/sound strobes, and specify
@@ -599,341 +599,341 @@
 //!    survey](https://wiki.neogeodev.org/index.php/Category:Chips)
 //!
 //! 10. G-options,
-//!    [G-options](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/libretro/libretro_core_options.h#L339-L381)
-//!    — `ref:
+//!     [G-options](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/libretro/libretro_core_options.h#L339-L381)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro_core_options.h:339-381`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:776-802`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:1151-1172`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1912-1978`.
 //!
 //! 11. G-DMA,
-//!    [G-DMA](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L651-L980)
-//!    — `ref:
+//!     [G-DMA](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L651-L980)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:651-980`.
 //!
 //! 12. N-BIOS,
-//!    [N-BIOS](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/bios.cpp#L149-L288)
-//!    — `ref:
+//!     [N-BIOS](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/bios.cpp#L149-L288)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/bios.cpp:149-288`.
 //!
 //! 13. F-DMA,
-//!    [F-DMA](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L2662-L2701)
-//!    — `ref:
+//!     [F-DMA](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L2662-L2701)
+//!     — `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:2662-2701`,
-//!    `ref:
+//!     `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:2949-3216`.
 //!
 //! 14. F-Speed,
-//!    [F-Speed](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L5288-L5295)
-//!    — `ref:
+//!     [F-Speed](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L5288-L5295)
+//!     — `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:5288-5295`.
 //!
 //! 15. Vectors,
-//!    [Vectors](https://wiki.neogeodev.org/index.php/68k_vector_table)
+//!     [Vectors](https://wiki.neogeodev.org/index.php/68k_vector_table)
 //!
 //! 16. G-map,
-//!    [G-map](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L1462-L1742)
-//!    — `ref:
+//!     [G-map](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L1462-L1742)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1462-1742`.
 //!
 //! 17. M-map,
-//!    [M-map](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L157-L170)
-//!    — `ref:
+//!     [M-map](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L157-L170)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:157-170`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:845-935`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:988-993`.
 //!
 //! 18. G-reset,
-//!    [G-reset](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L482-L536)
-//!    — `ref:
+//!     [G-reset](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L482-L536)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:482-536`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:732-756`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1982-2072`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_z80.c:233-242`.
 //!
 //! 19. N-map,
-//!    [N-map](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory.cpp#L26-L45)
-//!    — `ref:
+//!     [N-map](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory.cpp#L26-L45)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:26-45`,
-//!    `ref:
+//!     `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:76-104`,
-//!    `ref:
+//!     `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:184-253`.
 //!
 //! 20. Map, [Map](https://wiki.neogeodev.org/index.php/68k_memory_map)
 //!
 //! 21. M-base,
-//!    [M-base](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeo.cpp#L1016-L1033)
-//!    — `ref:
+//!     [M-base](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeo.cpp#L1016-L1033)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.cpp:1016-1033`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.cpp:1709-1720`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.cpp:1748-1756`.
 //!
 //! 22. G-pal,
-//!    [G-pal](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_lspc.c#L400-L439)
-//!    — `ref:
+//!     [G-pal](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_lspc.c#L400-L439)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_lspc.c:400-439`.
 //!
 //! 23. N-pal,
-//!    [N-pal](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_paletteram.cpp#L5-L27)
-//!    — `ref:
+//!     [N-pal](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_paletteram.cpp#L5-L27)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_paletteram.cpp:5-27`.
 //!
 //! 24. N-card,
-//!    [N-card](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_backupram.cpp#L5-L27)
-//!    — `ref:
+//!     [N-card](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_backupram.cpp#L5-L27)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_backupram.cpp:5-27`,
-//!    `ref:
+//!     `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:193-195`.
 //!
 //! 25. G-save,
-//!    [G-save](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L378-L405)
-//!    — `ref:
+//!     [G-save](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L378-L405)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:378-405`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:433-462`.
 //!
 //! 26. G-upload,
-//!    [G-upload](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L1288-L1426)
-//!    — `ref:
+//!     [G-upload](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L1288-L1426)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1288-1426`.
 //!
 //! 27. N-upload,
-//!    [N-upload](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_mapped.cpp#L5-L167)
-//!    — `ref:
+//!     [N-upload](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_mapped.cpp#L5-L167)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_mapped.cpp:5-167`.
 //!
 //! 28. M-upload,
-//!    [M-upload](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L268-L315)
-//!    — `ref:
+//!     [M-upload](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L268-L315)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:268-315`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:410-481`.
 //!
 //! 29. G-reg,
-//!    [G-reg](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L983-L1286)
-//!    — `ref:
+//!     [G-reg](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L983-L1286)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:983-1286`.
 //!
 //! 30. SNK, [SNK](https://media.gamemedium.com/Neo-Geo-CD-Manual-Consall.pdf) —
-//!    Neo Geo CD instruction booklet, top loader T1-CDP, pp. 8–17 and 25.
-//!    Manufacturer user instructions.
+//!     Neo Geo CD instruction booklet, top loader T1-CDP, pp. 8–17 and 25.
+//!     Manufacturer user instructions.
 //!
 //! 31. N-input,
-//!    [N-input](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_input.cpp#L5-L43)
-//!    — `ref:
+//!     [N-input](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_input.cpp#L5-L43)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_input.cpp:5-43`,
-//!    `ref:
+//!     `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_input.cpp:52-136`,
-//!    `ref:
+//!     `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/libretro_input.cpp:98-128`.
 //!
 //! 32. G-input,
-//!    [G-input](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/libretro/libretro.c#L232-L258)
-//!    — `ref:
+//!     [G-input](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/libretro/libretro.c#L232-L258)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:232-258`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:306-420`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:481-514`.
 //!
 //! 33. Pad, [Pad](https://wiki.neogeodev.org/index.php/Joypad)
 //!
 //! 34. Registers,
-//!    [Registers](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
+//!     [Registers](https://wiki.neogeodev.org/index.php/Memory_mapped_registers)
 //!
 //! 35. N-registers,
-//!    [N-registers](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_cdintf.cpp#L13-L22)
-//!    — `ref:
+//!     [N-registers](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_cdintf.cpp#L13-L22)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_cdintf.cpp:13-22`,
-//!    `ref:
+//!     `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_cdintf.cpp:75-402`.
 //!
 //! 36. M-registers,
-//!    [M-registers](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L179-L398)
-//!    — `ref:
+//!     [M-registers](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L179-L398)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:179-398`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:483-523`.
 //!
 //! 37. F-reg,
-//!    [F-reg](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L3351-L3580)
-//!    — `ref:
+//!     [F-reg](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L3351-L3580)
+//!     — `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:3351-3580`.
 //!
 //! 38. DRAM, [DRAM](https://wiki.neogeodev.org/index.php/DRAM)
 //!
 //! 39. G-Z80,
-//!    [G-Z80](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_z80.c#L51-L60)
-//!    — `ref:
+//!     [G-Z80](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_z80.c#L51-L60)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_z80.c:51-60`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_z80.c:130-242`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_z80.c:268-306`.
 //!
 //! 40. Sanyo,
-//!    [Sanyo](https://manuals.plus/m/c5322c995be37ddadc75e13c9a77ad19dd309b20a266f3ba92178bd677830de1)
-//!    — LC8953, ENN3411B, pp. 1, 5–6 and 8. Manufacturer datasheet, independent
-//!    of Neo Geo CD board wiring.
+//!     [Sanyo](https://manuals.plus/m/c5322c995be37ddadc75e13c9a77ad19dd309b20a266f3ba92178bd677830de1)
+//!     — LC8953, ENN3411B, pp. 1, 5–6 and 8. Manufacturer datasheet, independent
+//!     of Neo Geo CD board wiring.
 //!
 //! 41. G-clock,
-//!    [G-clock](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L48-L54)
-//!    — `ref:
+//!     [G-clock](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L48-L54)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:48-54`, `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:759-826`,
-//!    `ref: Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.h:68-69`,
-//!    `ref:
+//!     `ref: Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.h:68-69`,
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_mixer.c:40-54`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:1057-1068`.
 //!
 //! 42. N-clock,
-//!    [N-clock](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/timer.h#L13-L38)
-//!    — `ref:
+//!     [N-clock](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/timer.h#L13-L38)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/timer.h:13-38`,
-//!    `ref:
+//!     `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/audio.cpp:18-38`.
 //!
 //! 43. M-clock,
-//!    [M-clock](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeo.h#L32-L40)
-//!    — `ref:
+//!     [M-clock](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeo.h#L32-L40)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.h:32-40`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo_spr.h:9-15`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.cpp:1924-1960`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:1083-1092`.
 //!
 //! 44. Timing, [Timing](https://wiki.neogeodev.org/index.php/Display_timing)
 //!
 //! 45. G-sector,
-//!    [G-sector](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L232-L237)
-//!    — `ref:
+//!     [G-sector](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L232-L237)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:232-237`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1759-1824`.
 //!
 //! 46. N-IRQ,
-//!    [N-IRQ](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/neogeocd.cpp#L195-L252)
-//!    — `ref:
+//!     [N-IRQ](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/neogeocd.cpp#L195-L252)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/neogeocd.cpp:195-252`.
 //!
 //! 47. F-clock,
-//!    [F-clock](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L86-L87)
-//!    — `ref:
+//!     [F-clock](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L86-L87)
+//!     — `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:86-87`,
-//!    `ref:
+//!     `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:4278-4286`,
-//!    `ref:
+//!     `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:4915-4952`.
 //!
 //! 48. Clock, [Clock](https://wiki.neogeodev.org/index.php/Clock)
 //!
 //! 49. Framerate,
-//!    [Framerate](https://wiki.neogeodev.org/index.php?title=Framerate&oldid=5921)
+//!     [Framerate](https://wiki.neogeodev.org/index.php?title=Framerate&oldid=5921)
 //!
 //! 50. N-reset,
-//!    [N-reset](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/neogeocd.cpp#L76-L104)
-//!    — `ref:
+//!     [N-reset](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/neogeocd.cpp#L76-L104)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/neogeocd.cpp:76-104`,
-//!    `ref:
+//!     `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:148-170`.
 //!
 //! 51. G-IRQ,
-//!    [G-IRQ](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_m68k.c#L1339-L1366)
-//!    — `ref:
+//!     [G-IRQ](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_m68k.c#L1339-L1366)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_m68k.c:1339-1366`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_m68k.c:1280-1286`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:150-189`.
 //!
 //! 52. Watchdog, [Watchdog](https://wiki.neogeodev.org/index.php/Watchdog)
 //!
 //! 53. N-Z80,
-//!    [N-Z80](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/z80intf.cpp#L8-L82)
-//!    — `ref:
+//!     [N-Z80](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/z80intf.cpp#L8-L82)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/z80intf.cpp:8-82`.
 //!
 //! 54. M-Z80,
-//!    [M-Z80](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L955-L979)
-//!    — `ref:
+//!     [M-Z80](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L955-L979)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:955-979`.
 //!
 //! 55. Z80, [Z80](https://wiki.neogeodev.org/index.php/Z80)
 //!
 //! 56. N-Sound,
-//!    [N-Sound](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_z80comm.cpp#L10-L45)
-//!    — `ref:
+//!     [N-Sound](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory_z80comm.cpp#L10-L45)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory_z80comm.cpp:10-45`,
-//!    `ref:
+//!     `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/timergroup.cpp:216-228`.
 //!
 //! 57. M-Sound,
-//!    [M-Sound](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeo.cpp#L885-L889)
-//!    — `ref:
+//!     [M-Sound](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeo.cpp#L885-L889)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.cpp:885-889`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.cpp:1002-1006`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.cpp:1954-1958`.
 //!
 //! 58. Boot, [Boot](https://wiki.neogeodev.org/index.php/Boot_process)
 //!
 //! 59. M-BIOS,
-//!    [M-BIOS](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L1126-L1176)
-//!    — `ref:
+//!     [M-BIOS](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L1126-L1176)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:1126-1176`.
 //!
 //! 60. G-drive,
-//!    [G-drive](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L114-L120)
-//!    — `ref:
+//!     [G-drive](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L114-L120)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:114-120`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:318-381`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:432-448`.
 //!
 //! 61. G-load,
-//!    [G-load](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L204-L240)
-//!    — `ref:
+//!     [G-load](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L204-L240)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:204-240`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:1193-1270`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:1315-1333`.
 //!
 //! 62. Universe,
-//!    [Universe](https://consolemods.org/wiki/Neo_Geo:UNIVERSE_BIOS_(UniBIOS))
+//!     [Universe](https://consolemods.org/wiki/Neo_Geo:UNIVERSE_BIOS_(UniBIOS))
 //!
 //! 63. SMK, [SMK](https://smkdan.eludevisibility.org/ngcd/)
 //!
 //! 64. Loading, [Loading](https://wiki.neogeodev.org/index.php/Loading_files)
 //!
 //! 65. F-card,
-//!    [F-card](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L2563-L2579)
-//!    — `ref:
+//!     [F-card](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L2563-L2579)
+//!     — `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:2563-2579`,
-//!    `ref:
+//!     `ref:
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:4154-4165`.
 //!
 //! 66. Card, [Card](https://wiki.neogeodev.org/index.php/Memory_card)
 //!
 //! 67. G-DMA-end,
-//!    [G-DMA-end](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_lc8951.c#L236-L248)
-//!    — `ref:
+//!     [G-DMA-end](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_lc8951.c#L236-L248)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_lc8951.c:236-248`.
 //!
 //! Board, firmware and bench material:

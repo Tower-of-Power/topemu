@@ -182,43 +182,43 @@
 //!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:2949-3216`.
 //!
 //! 10. Sanyo,
-//!    [Sanyo](https://manuals.plus/m/c5322c995be37ddadc75e13c9a77ad19dd309b20a266f3ba92178bd677830de1)
-//!    — LC8953, ENN3411B, pp. 1, 5–6 and 8. Manufacturer datasheet, independent
-//!    of Neo Geo CD board wiring.
+//!     [Sanyo](https://manuals.plus/m/c5322c995be37ddadc75e13c9a77ad19dd309b20a266f3ba92178bd677830de1)
+//!     — LC8953, ENN3411B, pp. 1, 5–6 and 8. Manufacturer datasheet, independent
+//!     of Neo Geo CD board wiring.
 //!
 //! 11. G-sector,
-//!    [G-sector](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L232-L237)
-//!    — `ref:
+//!     [G-sector](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L232-L237)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:232-237`,
-//!    `ref:
+//!     `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1759-1824`.
 //!
 //! 12. M-CD,
-//!    [M-CD](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/shared/megacdcd.cpp#L1224-L1256)
-//!    — `ref:
+//!     [M-CD](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/shared/megacdcd.cpp#L1224-L1256)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1117-1141`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1160-1173`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/shared/megacdcd.cpp:1224-1256`.
 //!
 //! 13. G-DMA-end,
-//!    [G-DMA-end](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_lc8951.c#L236-L248)
-//!    — `ref:
+//!     [G-DMA-end](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_lc8951.c#L236-L248)
+//!     — `ref:
 //!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_lc8951.c:236-248`.
 //!
 //! 14. N-DMA-end,
-//!    [N-DMA-end](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/lc8951.cpp#L376-L382)
-//!    — `ref:
+//!     [N-DMA-end](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/lc8951.cpp#L376-L382)
+//!     — `ref:
 //!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/lc8951.cpp:376-382`.
 //!
 //! 15. M-IRQ,
-//!    [M-IRQ](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L862-L863)
-//!    — `ref:
+//!     [M-IRQ](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L862-L863)
+//!     — `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:862-863`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:938-945`,
-//!    `ref:
+//!     `ref:
 //!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:1006-1067`.
 //!
 //! [U-0708]: archived source
