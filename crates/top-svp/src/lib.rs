@@ -190,9 +190,19 @@
 //!                                                          0 after; halt semantics U-0016
 //! $A15008/09           Unknown (N: 0,1,0 sequence, maybe    Unknown (HT conjectured SS/halt)
 //!                      interrupt)
-//! $A1500A-0F           Unknown (P/M/F zero, A bus-as-is,    No demonstrated effect
-//!                      J $FFFF; N: $FFFF reset value)
+//! $A1500A/0B           Unknown (P/M/F zero, A bus-as-is,    No demonstrated effect
+//!                      J $FFFF)
+//! $A1500C/0D           Unknown (P/M/F zero, A bus-as-is,    No demonstrated effect
+//!                      J $FFFF)
+//! $A1500E/0F           Unknown (P/M/F zero, A bus-as-is,    No demonstrated effect
+//!                      J $FFFF)
 //! ```
+//!
+//! For `$A1500A/0B`, `$A1500C/0D` and `$A1500E/0F`: read unknown — P/M/F
+//! \[12\]\[13\]\[16\] return zero, A \[11\] leaves bus data as-is, J \[15\]
+//! returns `$FFFF`; N \[3\] lists `$FFFF` as the reset value of
+//! `$A15006–$A1500E`. No demonstrated write effect at any of the three.
+//! (`single-source` per model; N §3 and the cited board files.)
 //!
 //! Interrupt vectors (IROM word addresses) \[7\]\[8\]: RESET `$FFFC` →
 //! `$FC08`; INT0 `$FFFD` → `$03FA` (trigger unknown); INT1 `$FFFE` →

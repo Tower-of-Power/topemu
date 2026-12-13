@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#write-capture-and-busy
+# spec: crates/top-opn2/src/registers.rs (commit_write/sample_host; crate header Behaviour note 2)
 id busy-flag
 chip opn2
 mode both

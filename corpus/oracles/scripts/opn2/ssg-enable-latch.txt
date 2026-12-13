@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#ssg-eg
+# spec: crates/top-opn2/src/envelope.rs (update_ssg; crate header Behaviour note 5)
 # SSG enable is latched at the operator's SSG phase and used by its ADSR
 # two slots later (3de-spec F3). A $90/$9C write is swept across 72 slot
 # phases during a DR=24 decay; when the first rotating write lands at the
