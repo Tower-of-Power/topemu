@@ -105,8 +105,8 @@ Shift+arrows or a pointer drag selects a rectangle of channel rows.
 Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste it. Ctrl+Shift+V mixes the
 last copied tracker block into empty fields. Ctrl+Up and Ctrl+Down
 transpose by one semitone. Add Shift for an octave. Interpolate (Ctrl+I)
-fills inner rows between explicit endpoint volumes or matching effect
-arguments. Ctrl+Z and Ctrl+Shift+Z undo and redo project edits for the
+fills inner rows between explicit endpoint volumes or matching plain-byte
+effect arguments. Ctrl+Z and Ctrl+Shift+Z undo and redo project edits for the
 session. Use Cmd for these shortcuts on macOS.
 
 The grid and the inspector can audition the selected instrument on the
@@ -205,16 +205,54 @@ zero for SoundRig. The VBlank schedule and companion limits are in the
 
 ## Piano roll
 
-The piano roll shows row-aligned notes extending to the next note or
-note-off on the channel. The volume column supplies the velocity lane.
-Automation edits write effects, and tick offsets inside a row use note
-delay. Moving or resizing translates to edits of the corresponding note
-start and terminating note or note-off. Resolve endpoints through the
-order matrix and honor the selected linked-edit or clone-on-edit action
-for every affected pattern. Check neighboring notes, occupied effect
-columns and order boundaries before committing the edit. Preserve
-unrelated cells and effects. M14-8 fixes collision and boundary editing
-details and proves equivalent headless edits through both views.
+Tracker and piano roll share the cursor, playhead and project history.
+Use Ctrl+Tab (Cmd+Tab on macOS, where delivered to the app) to switch.
+The roll edits one channel. Ghosts show other channels in the FM or PSG
+group, including the PSG noise channel. Each column represents one
+tracker row. A pitch starts a half-open bar at its row and ends at the
+next pitch, note-off or end of the displayed scope. The roll shows the last
+`ED` argument on an onset as a tick marker. The bar still begins at the
+row boundary. Playback alone resolves the effects, including jumps,
+cuts and delays that fall outside the row speed.
+
+Pattern scope shows the selected order's tracker rows, including implicit
+empty rows on shorter channels. Song scope concatenates all orders in the
+subsong in order-matrix order, and a bar continues across their boundaries
+until the next note event. The song playhead uses the actual compiler
+location. A shift-drag selects onsets inside the rectangle, across orders
+in Song scope. The tracker highlights the selected onsets on its visible
+order. A tracker block selects piano-roll onsets on the cursor channel
+within its row range.
+
+Gestures write the following tracker fields:
+
+| Gesture | Tracker edits |
+|---|---|
+| Add | On an empty note field, write the pitch and current compatible instrument. Keep volume and effects, including any existing delay. A new onset ends the preceding bar and runs until the next event or scope end. |
+| Move, duplicate | Shift selected onsets by the same integer row and semitone deltas and preserve each length. A pitch-only move changes only the pitch field. A row move carries explicit instrument, volume and all `ED` slots. A duplicate copies those fields. Preserve other effects at both locations. A move clears the carried fields at the old onset and clears its terminating `OFF`, if it has one. A duplicate preserves the source and rejects overlap with selected source bars. |
+| Resize | Keep the onset and set the end to at least one row after it. Clear the old terminating `OFF` note field when the end changes. |
+| Delete | Clear the onset, instrument, volume and `ED` fields of the selected notes and their terminating `OFF` note fields. Preserve all other fields. |
+| Velocity | Write the row's volume field, in 00–7F for FM and 0–F for PSG. A hollow onset stem indicates an unset volume field. |
+
+An `OFF` belongs to a bar when it is the very next note event in the
+current scope. Another pitch may end a bar and always retains its fields.
+A new onset ends the preceding bar at the destination. Clearing an onset
+can let the preceding bar continue into the vacated rows.
+A moved or copied onset needs empty note, instrument and volume fields
+after clearing any moving notes. Any existing destination delay or a
+nonempty effect in a carried delay's slot rejects the gesture. A bar may
+end at a neighboring pitch or existing `OFF`, but may not cross either.
+An empty end row receives an `OFF` unless its effects include a note
+delay. Only the note field changes there. At the exclusive scope end, the
+end is implicit and no row is added. A move or duplicate beyond the
+scope or pitch range is rejected. Song-scope edits can address rows in
+multiple orders, including planting an `OFF` on the next order's first row.
+
+Each successful song edit is one undo command. Resolve every affected row
+through the order matrix and apply the same validation and Clone on edit /
+Edit all choice as tracker edits. Edit all applies each shared row write to
+every occurrence and rejects a gesture that requests different values for
+the same linked row. Reject the entire gesture if any row edit fails.
 
 ## Traversal and diagnostics
 

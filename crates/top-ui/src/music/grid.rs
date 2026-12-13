@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use egui::{
     Align2, Color32, Event, EventFilter, FontId, Frame, Id, Key, Layout, Rect, Response, Role,
-    ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use std::time::Instant;
 use top_music::{CHANNELS, Instrument, Note};
@@ -20,6 +20,9 @@ const GAP: f32 = 3.5;
 pub struct LayoutCount {
     pub pattern_rows: usize,
     pub order_rows: usize,
+    pub roll_columns: usize,
+    pub roll_semitones: usize,
+    pub roll_notes: usize,
 }
 
 impl Music {
@@ -146,11 +149,35 @@ impl Music {
             Rect::from_min_size(left, vec2(tree, pattern_height)),
             |ui| self.project_tree(ui),
         );
-        let pattern_rows = region(
+        let (pattern_rows, roll) = region(
             ui,
             "pattern",
             Rect::from_min_size(center, vec2(center_width, pattern_height)),
-            |ui| self.pattern(ui, now),
+            |ui| {
+                Frame::new()
+                    .fill(DARK.surface)
+                    .corner_radius(design::radius::SM)
+                    .inner_margin(2.)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.;
+                            for (active, label) in [(false, "Tracker"), (true, "Piano roll")] {
+                                if ui
+                                    .selectable_label(self.roll.active == active, label)
+                                    .clicked()
+                                {
+                                    self.set_roll(active, ui);
+                                }
+                            }
+                        });
+                    });
+                ui.add_space(space::XS);
+                if self.roll.active {
+                    (0, self.piano_roll(ui, now))
+                } else {
+                    (self.pattern(ui, now), super::roll::RollCount::default())
+                }
+            },
         );
         region(
             ui,
@@ -167,6 +194,9 @@ impl Music {
         LayoutCount {
             pattern_rows,
             order_rows,
+            roll_columns: roll.columns,
+            roll_semitones: roll.semitones,
+            roll_notes: roll.notes,
         }
     }
 
@@ -175,18 +205,13 @@ impl Music {
             .fill(DARK.surface)
             .inner_margin(space::MD)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    heading(ui, "Project");
-                    if ui.add(Button::ghost("+ WAV").small()).clicked() {
-                        self.actions.push(Action::ImportWav(None));
-                    }
-                });
+                heading(ui, "Project");
                 let song = &self.project.song;
                 let keys: Vec<_> = (0..song.subsongs.len())
                     .map(TreeRow::Subsong)
                     .chain([TreeRow::Instruments])
                     .chain(song.instruments.keys().copied().map(TreeRow::Instrument))
-                    .chain([TreeRow::Samples])
+                    .chain([TreeRow::Samples, TreeRow::ImportWav])
                     .chain(song.samples.keys().copied().map(TreeRow::Sample))
                     .collect();
                 let mut select = None;
@@ -214,6 +239,7 @@ impl Music {
                                 )
                             }
                             TreeRow::Samples => "Samples".to_owned(),
+                            TreeRow::ImportWav => "Import WAV…".to_owned(),
                             TreeRow::Sample(id) => format!("    {:02X}  PCM", id.0),
                         };
                         let selected = match row {
@@ -233,14 +259,24 @@ impl Music {
                             ui.painter().rect_filled(rect, 0, DARK.accent_subtle);
                         }
                         ui.painter().text(
-                            rect.left_center(),
+                            rect.left_center()
+                                + vec2(
+                                    if *row == TreeRow::ImportWav {
+                                        space::SM
+                                    } else {
+                                        0.
+                                    },
+                                    0.,
+                                ),
                             Align2::LEFT_CENTER,
                             label,
                             text::regular(text::SM),
                             DARK.text,
                         );
                         design::focus_ring(ui, &response);
-                        if response.clicked() || response.gained_focus() {
+                        if response.clicked()
+                            || (*row != TreeRow::ImportWav && response.gained_focus())
+                        {
                             select = Some(row.clone());
                         }
                         response
@@ -261,6 +297,7 @@ impl Music {
                         self.instrument = Some(id);
                         self.inspector.expanded = true;
                     }
+                    Some(TreeRow::ImportWav) => self.actions.push(Action::ImportWav(None)),
                     _ => {}
                 }
             });
@@ -279,13 +316,21 @@ impl Music {
                 self.relocate(at, true);
             }
         } else if self.status.is_none() {
-            ui.label(text::help(
-                "Piano Z–M / Q–P · Shift+arrows select · Ctrl+C/X/V · Ctrl+Shift+V mix",
-            ));
+            ui.label(text::help(if self.roll.active {
+                "Double-click to add · Shift+drag to select · Alt+drag to duplicate · Delete to remove"
+            } else {
+                "Piano Z–M / Q–P · Shift+arrows select · Ctrl+C/X/V · Ctrl+Shift+V mix"
+            }));
         }
     }
 
     fn keyboard(&mut self, ui: &Ui, now: Instant, keypad_octave: i8) {
+        if ui.is_enabled()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::Tab))
+        {
+            self.set_roll(!self.roll.active, ui);
+            return;
+        }
         let focus = ui.memory(egui::Memory::focused);
         if !ui.is_enabled()
             || focus.is_some_and(|id| egui::TextEdit::load_state(ui.ctx(), id).is_some())
@@ -299,7 +344,10 @@ impl Music {
         } else if ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::Z)) {
             self.undo(false, now);
         }
-        let pattern = focus.is_some() && focus == self.pattern.focus;
+        if self.roll_key(ui, now) {
+            return;
+        }
+        let pattern = !self.roll.active && focus.is_some() && focus == self.pattern.focus;
         let orders = focus.is_some() && focus == self.orders.focus;
         let inspector = self
             .inspector
@@ -442,6 +490,7 @@ impl Music {
                 Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown
             )
         {
+            self.block.pitch_selection = None;
             self.block.anchor.get_or_insert((at.row, at.channel));
             match key {
                 Key::ArrowLeft => self.cursor.channel = at.channel.saturating_sub(1),
@@ -474,6 +523,7 @@ impl Music {
             _ => return false,
         };
         self.block.anchor = None;
+        self.block.pitch_selection = None;
         if self.orders_focused {
             if self.cursor.order != next {
                 self.cursor.order = next;
@@ -613,9 +663,11 @@ impl Music {
                         let rect = cell_rect(row, x, width);
                         x += width;
                         let selected = at.row == index && at.channel == ch;
-                        let in_block = selecting && selected_rows.contains(&index) && selected_channels.contains(&ch);
                         let value = patterns[ch].get(index);
-                        let labels = field_labels(value, slots[ch].max(value.map_or(0, |row| row.effects.len())));
+                        let in_block = selecting && selected_rows.contains(&index) && selected_channels.contains(&ch)
+                            && self.block.pitch_selection.as_ref().is_none_or(|(_, pitches)|
+                                matches!(value.map(|row| row.note), Some(Note::Pitch(pitch)) if pitches.contains(&pitch)));
+                        let labels = field_labels(value, slots[ch]);
                         let id = ui.make_persistent_id((at.subsong, at.order, ch, index));
                         if in_block {
                             ui.painter().rect_filled(rect, 0, DARK.accent_subtle);
@@ -624,6 +676,15 @@ impl Music {
                             "{} row 0x{index:02X} note {}, instrument {}, volume {}, effects {}",
                             names[ch], labels[0], labels[1], labels[2], labels[3..].join(" ")
                         ), Sense::click_and_drag());
+                        if let Some(diagnostic) = &self.diagnostic
+                            && diagnostic.highlight_cell
+                            && diagnostic.position.is_some_and(|p| (p.subsong, p.order, p.row, p.channel) == (at.subsong, at.order, index, ch))
+                        {
+                            let mark = rect.shrink(1.);
+                            ui.painter().rect_filled(mark, 0, DARK.warning_subtle);
+                            ui.painter().rect_stroke(mark, 0, Stroke::new(1., DARK.warning_text), StrokeKind::Inside);
+                            res.clone().on_hover_text(&diagnostic.text);
+                        }
                         let pending = if selected && !self.orders_focused { self.digits.as_str() } else { "" };
                         let fields = paint_fields(ui, rect, &labels[..3 + slots[ch]], self.field, pending, selected);
                         let hovered_field = || pointer.and_then(|pos| {
@@ -669,11 +730,13 @@ impl Music {
         }
         if let Some(start) = self.block.drag {
             self.block.anchor = Some(start);
+            self.block.pitch_selection = None;
             selection = drag_end.or(selection);
             if !ui.input(|input| input.pointer.primary_down()) {
                 self.block.drag = None;
             }
         } else if selection.is_some() {
+            self.block.pitch_selection = None;
             if ui.input(|input| input.modifiers.shift) {
                 self.block.anchor.get_or_insert((at.row, at.channel));
             } else {

@@ -4,7 +4,7 @@ mod voice;
 
 use crate::driver::{self, DriverStream, Tick, Write};
 use crate::{CHANNELS, Effect, Id, Row, Song, Subsong, format};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use top_sound_rig::{EventLog, Opn2Part};
 use voice::{Voice, pitch_ratio};
 
@@ -51,7 +51,10 @@ pub enum Limit {
 
 #[derive(Debug)]
 pub enum Error {
-    InvalidSong(format::Error),
+    InvalidSong {
+        error: format::Error,
+        at: Option<Location>,
+    },
     Subsong(usize),
     Break {
         at: Location,
@@ -74,7 +77,12 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidSong(error) => error.fmt(out),
+            Self::InvalidSong { error, at } => {
+                if let Some(at) = at {
+                    write!(out, "{at} · ")?;
+                }
+                error.fmt(out)
+            }
             Self::Subsong(subsong) => write!(out, "subsong {subsong}: index out of range"),
             Self::Break { at, order, row } => {
                 write!(out, "{at} · Break to missing row {order}:{row}")
@@ -203,7 +211,13 @@ fn slots(at: Location, limit: Limit, required: usize, available: usize) -> Resul
 /// # Panics
 /// Panics if the driver projection produces duplicate event ordering keys.
 pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled, Error> {
-    format::validate_song(song).map_err(Error::InvalidSong)?;
+    format::validate_song(song).map_err(|error| {
+        let at = error
+            .row()
+            .filter(|row| row.subsong == subsong)
+            .and_then(|row| locate_invalid_row(&song.subsongs[subsong], row));
+        Error::InvalidSong { error, at }
+    })?;
     let sub = song.subsongs.get(subsong).ok_or(Error::Subsong(subsong))?;
     let mut at = Location {
         subsong,
@@ -278,6 +292,35 @@ pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled
         driver,
         rows: row_starts,
     })
+}
+
+// Validation runs before voice state exists. B/D traversal uses only row
+// fields, so it can locate an invalid row without interpreting its effects.
+fn locate_invalid_row(sub: &Subsong, invalid: format::RowLocation) -> Option<Location> {
+    let mut at = Location {
+        subsong: invalid.subsong,
+        order: 0,
+        row: 0,
+        tick: 0,
+    };
+    let mut seen = BTreeSet::new();
+    let empty = Row::default();
+    while let Some(order) = sub.orders.get(at.order) {
+        if !seen.insert((at.order, at.row)) {
+            break;
+        }
+        let patterns = std::array::from_fn::<_, CHANNELS, _>(|ch| sub.patterns[ch].get(&order[ch]));
+        let length = patterns.iter().flatten().map(|rows| rows.len()).max()?;
+        if at.row >= length {
+            break;
+        }
+        if order[invalid.channel] == invalid.pattern && at.row == invalid.row {
+            return Some(at);
+        }
+        let rows = patterns.map(|rows| rows.and_then(|rows| rows.get(at.row)).unwrap_or(&empty));
+        (at.order, at.row) = RowControl::read(&rows).next(at, length);
+    }
+    None
 }
 
 impl Field {

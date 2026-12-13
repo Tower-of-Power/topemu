@@ -7,6 +7,7 @@ mod grid;
 mod history;
 mod inspector;
 mod project;
+mod roll;
 
 use std::{
     path::{Path, PathBuf},
@@ -62,6 +63,7 @@ enum TreeRow {
     Instruments,
     Instrument(Id),
     Samples,
+    ImportWav,
     Sample(Id),
 }
 
@@ -80,6 +82,7 @@ enum Prompt {
 struct Diagnostic {
     text: String,
     position: Option<Position>,
+    highlight_cell: bool,
 }
 
 #[derive(Default)]
@@ -115,6 +118,7 @@ pub struct Music {
     history: history::History,
     inspector: inspector::Inspector,
     block: block::Block,
+    roll: roll::Roll,
     play_origin: Option<Position>,
 }
 
@@ -148,6 +152,7 @@ impl Music {
             history: history::History::new(),
             inspector: inspector::Inspector::default(),
             block: block::Block::default(),
+            roll: roll::Roll::default(),
             play_origin: None,
         }
     }
@@ -170,10 +175,13 @@ impl Music {
     pub fn set_playhead(&mut self, playhead: Option<Position>) {
         if self.playhead != playhead
             && self.follow
+            && !self.roll.dragging()
             && let Some(at) = playhead
         {
             if (self.cursor.subsong, self.cursor.order) != (at.subsong, at.order) {
                 self.orders.reveal = true;
+                self.block.anchor = None;
+                self.block.pitch_selection = None;
             }
             self.cursor.subsong = at.subsong;
             self.cursor.order = at.order;
@@ -190,20 +198,26 @@ impl Music {
             let position = match error {
                 Error::Break { at, .. } | Error::Budget { at, .. } => Some((*at, 0)),
                 Error::Voice { at, channel, .. } => Some((*at, *channel)),
-                Error::InvalidSong(error) => error.row().and_then(|at| {
-                    let sub = &self.song().subsongs[at.subsong];
-                    let order = sub
-                        .orders
-                        .iter()
-                        .position(|order| order[at.channel] == at.pattern)?;
+                Error::InvalidSong { error, at } => error.row().and_then(|row| {
+                    if let Some(at) = at {
+                        return Some((*at, row.channel));
+                    }
+                    let sub = &self.song().subsongs[row.subsong];
+                    let uses_pattern =
+                        |order: &[Id; top_music::CHANNELS]| order[row.channel] == row.pattern;
+                    let cursor = self.cursor;
+                    let order = (cursor.subsong == row.subsong
+                        && sub.orders.get(cursor.order).is_some_and(uses_pattern))
+                    .then_some(cursor.order)
+                    .or_else(|| sub.orders.iter().position(uses_pattern))?;
                     Some((
                         compiler::Location {
-                            subsong: at.subsong,
+                            subsong: row.subsong,
                             order,
-                            row: at.row,
+                            row: row.row,
                             tick: 0,
                         },
-                        at.channel,
+                        row.channel,
                     ))
                 }),
                 Error::Subsong(_) => None,
@@ -217,6 +231,7 @@ impl Music {
             Diagnostic {
                 text: error.to_string(),
                 position,
+                highlight_cell: matches!(error, Error::Voice { .. } | Error::InvalidSong { .. }),
             }
         });
     }
@@ -376,6 +391,7 @@ impl Music {
                 }
                 self.inspector.reset_project();
                 self.block = block::Block::default();
+                self.roll.reset_project();
                 self.play_origin = None;
                 self.field = Field::Note;
                 self.digits.clear();
@@ -477,6 +493,8 @@ impl Music {
     fn relocate(&mut self, position: Position, pattern_focus: bool) {
         self.cursor = position;
         self.block.anchor = None;
+        self.block.pitch_selection = None;
+        self.roll.reveal();
         self.digits.clear();
         self.field = Field::Note;
         self.pattern.reveal = true;

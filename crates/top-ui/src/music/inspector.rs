@@ -12,7 +12,7 @@ use super::{
     Action, CHANNEL_NAMES, Music,
     history::{EditorMetadata, Patch},
 };
-use crate::design::{Button, DARK, Toggle, space, text};
+use crate::design::{self, Button, DARK, Toggle, space, text};
 
 pub(super) const TL: [MacroTarget; 4] = MacroTarget::TL;
 
@@ -311,44 +311,40 @@ impl Music {
 
 fn instrument_header(ui: &mut Ui, id: Id, key: &str, patch: &mut Instrument, editor: &mut Value) {
     ui.push_id(id.0, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let name = editor
-                .get("names")
-                .and_then(|names| names.get(key))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let name_id = ui.make_persistent_id("instrument name");
-            let mut draft = ui
-                .data_mut(|d| d.get_temp::<String>(name_id))
-                .unwrap_or_else(|| name.into());
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut draft)
-                    .id(name_id)
-                    .char_limit(64)
-                    .hint_text(format!("Instrument {key}"))
-                    .desired_width(if matches!(patch, Instrument::Fm(_)) {
-                        88.
-                    } else {
-                        ui.available_width()
-                    }),
-            );
-            if response.lost_focus() {
-                ui.data_mut(|d| d.remove::<String>(name_id));
-                if draft != name {
-                    let names = table(entry(editor, "names"));
-                    if draft.trim().is_empty() {
-                        names.remove(key);
-                    } else {
-                        names.insert(key.to_owned(), Value::String(draft));
-                    }
+        let name = editor
+            .get("names")
+            .and_then(|names| names.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let name_id = ui.make_persistent_id("instrument name");
+        let mut draft = ui
+            .data_mut(|d| d.get_temp::<String>(name_id))
+            .unwrap_or_else(|| name.into());
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .id(name_id)
+                .char_limit(64)
+                .hint_text(format!("Instrument {key}"))
+                .desired_width(ui.available_width()),
+        );
+        ui.ctx()
+            .accesskit_node_builder(name_id, |node| node.set_label("Instrument name"));
+        if response.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(name_id));
+            if draft != name {
+                let names = table(entry(editor, "names"));
+                if draft.trim().is_empty() {
+                    names.remove(key);
+                } else {
+                    names.insert(key.to_owned(), Value::String(draft));
                 }
-            } else if response.changed() {
-                ui.data_mut(|d| d.insert_temp(name_id, draft));
             }
-            if let Instrument::Fm(fm) = patch {
-                fm_parameters(ui, fm);
-            }
-        })
+        } else if response.changed() {
+            ui.data_mut(|d| d.insert_temp(name_id, draft));
+        }
+        if let Instrument::Fm(fm) = patch {
+            ui.horizontal_wrapped(|ui| fm_parameters(ui, fm));
+        }
     });
 }
 
@@ -384,7 +380,7 @@ fn fm_parameters(ui: &mut Ui, fm: &mut FmInstrument) {
 fn fm_controls(ui: &mut Ui, fm: &mut FmInstrument, muted: &mut [bool; 4]) {
     type Control = (&'static str, fn(&mut Operator) -> &mut u8, u8);
     let carriers = FM_CARRIERS[usize::from(fm.algorithm)];
-    routing(ui, fm.algorithm, carriers);
+    routing(ui, fm.algorithm, fm.feedback, carriers);
     let controls: [Control; 10] = [
         ("AR", |op| &mut op.attack, 31),
         ("DR", |op| &mut op.decay, 31),
@@ -444,7 +440,7 @@ fn fm_controls(ui: &mut Ui, fm: &mut FmInstrument, muted: &mut [bool; 4]) {
         });
 }
 
-fn routing(ui: &mut Ui, algorithm: u8, carriers: u8) {
+fn routing(ui: &mut Ui, algorithm: u8, feedback: u8, carriers: u8) {
     // Musical operator order, from docs/specs/md/ym2612.md, Modulator sources.
     const ROUTES: [&[(usize, usize)]; 8] = [
         &[(0, 1), (1, 2), (2, 3)],
@@ -456,32 +452,62 @@ fn routing(ui: &mut Ui, algorithm: u8, carriers: u8) {
         &[(0, 1)],
         &[],
     ];
-    let (rect, response) = ui.allocate_exact_size(vec2(166., 37.), Sense::hover());
-    response.on_hover_text("Operator routing · highlighted operators are carriers");
-    let nodes = [0., 1., 2., 3.].map(|i| rect.left_top() + vec2(16. + i * 44., 25.));
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 120.), Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Image,
+            ui.is_enabled(),
+            format!("Algorithm {algorithm}, feedback {feedback}"),
+        )
+    });
+    let nodes = [0.125, 0.375, 0.625, 0.875]
+        .map(|fraction| pos2(rect.left() + fraction * rect.width(), rect.top() + 63.));
     let painter = ui.painter();
+    painter.rect_filled(rect, 4, DARK.sunken);
+    let output_y = rect.bottom() - 23.;
+    let wire = Stroke::new(1.5, DARK.muted);
+    let output = Stroke::new(2., DARK.accent_text);
     for &(from, to) in ROUTES[usize::from(algorithm)] {
-        let height = 13. + 2. * (nodes[to].x - nodes[from].x) / 44.;
-        let a = nodes[from] - vec2(0., 9.);
-        let b = nodes[to] - vec2(0., 9.);
-        painter.add(egui::Shape::line(
-            vec![a, a - vec2(0., height - 12.), b - vec2(0., height - 12.), b],
-            Stroke::new(1., DARK.muted),
-        ));
+        let a = nodes[from] - vec2(0., 12.);
+        let b = nodes[to] - vec2(0., 12.);
+        let y = a.y - 7. - (b.x - a.x) / rect.width() * 23.;
+        painter.add(egui::Shape::line(vec![a, pos2(a.x, y), pos2(b.x, y)], wire));
+        painter.arrow(pos2(b.x, y), vec2(0., b.y - y), wire);
     }
+    if feedback > 0 {
+        let a = nodes[0] - vec2(14., 0.);
+        let x = rect.left() + 3.;
+        let y = rect.top() + 16.;
+        painter.add(egui::Shape::line(
+            vec![a, pos2(x, a.y), pos2(x, y), pos2(nodes[0].x, y)],
+            output,
+        ));
+        painter.arrow(pos2(nodes[0].x, y), vec2(0., a.y - y - 12.), output);
+    }
+    painter.hline(rect.left() + 9. ..=rect.right() - 9., output_y, output);
+    painter.text(
+        pos2(rect.center().x, output_y + 11.),
+        Align2::CENTER_CENTER,
+        "Output",
+        text::regular(text::XS),
+        DARK.accent_text,
+    );
     for (i, pos) in nodes.into_iter().enumerate() {
         let carrier = carriers & (1 << i) != 0;
+        if carrier {
+            painter.vline(pos.x, pos.y + 12. ..=output_y, output);
+        }
         let background = if carrier {
             DARK.accent_subtle
         } else {
             DARK.raised
         };
         let ink = if carrier { DARK.accent_text } else { DARK.text };
-        painter.rect_filled(Rect::from_center_size(pos, vec2(23., 18.)), 3, background);
+        painter.rect_filled(Rect::from_center_size(pos, vec2(30., 24.)), 4, background);
         painter.text(
             pos,
             Align2::CENTER_CENTER,
-            i + 1,
+            format!("OP{}", i + 1),
             text::semibold(text::SM),
             ink,
         );
@@ -507,11 +533,6 @@ fn pitch_lanes(ui: &mut Ui, macros: &mut BTreeMap<MacroTarget, Macro>, releases:
     );
 }
 
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
-)]
 fn lane(
     ui: &mut Ui,
     macros: &mut BTreeMap<MacroTarget, Macro>,
@@ -530,66 +551,208 @@ fn lane(
             }
             return;
         }
-        let lane = macros.entry(target).or_insert_with(|| Macro { values: vec![0], loop_start: None });
-        let id = ui.make_persistent_id("step");
-        let mut step = ui.data_mut(|d| d.get_temp::<usize>(id)).unwrap_or(0);
+        let lane = macros.entry(target).or_insert_with(|| Macro {
+            values: vec![0],
+            loop_start: None,
+        });
+        let id = ui.make_persistent_id("macro editor");
+        let mut editor = ui
+            .data_mut(|data| data.get_temp::<MacroEditor>(id))
+            .unwrap_or_default();
         let mut len = lane.values.len();
-        let mut start = lane.loop_start.map_or(-1, i32::from);
-        let mut release = releases.get(&key).and_then(Value::as_integer)
-            .and_then(|index| i32::try_from(index).ok()).unwrap_or(-1);
+        let mut release = releases
+            .get(&key)
+            .and_then(Value::as_integer)
+            .and_then(|index| u16::try_from(index).ok());
         ui.horizontal_wrapped(|ui| {
             ui.label("Steps");
             number(ui, &mut len, 1..=256, &format!("{label} length"));
             lane.values.resize(len, *lane.values.last().unwrap());
-            step = step.min(len - 1);
-            ui.label("Index");
-            number(ui, &mut step, 0..=len - 1, &format!("{label} step"));
-            ui.label("Value");
-            number(ui, &mut lane.values[step], range.clone(), &format!("{label} value"));
+            let last = u16::try_from(len - 1).unwrap();
+            editor.step = editor.step.min(last);
+            marker(ui, "Loop", &mut lane.loop_start, editor.step, last);
+            marker(ui, "Release", &mut release, editor.step, last);
         });
-        let last = i32::try_from(len - 1).unwrap();
-        ui.horizontal(|ui| {
-            ui.label("Loop");
-            number(ui, &mut start, -1..=last, &format!("{label} loop")).on_hover_text("−1 disables the loop marker");
-            ui.label("Release");
-            number(ui, &mut release, -1..=last, &format!("{label} release"))
-                .on_hover_text("Editor annotation. Engine v1 stops advancing macros on note-off. −1 hides the marker.");
-        });
-        start = start.min(last);
-        release = release.min(last);
-        lane.loop_start = u16::try_from(start).ok();
-        if release < 0 {
-            table(releases).remove(&key);
-        } else {
+        if let Some(release) = release {
             table(releases).insert(key, Value::Integer(i64::from(release)));
+        } else {
+            table(releases).remove(&key);
         }
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 33.), Sense::click_and_drag());
-        let width = rect.width() / len as f32;
-        let y = |value: i16| egui::remap(f32::from(value), f32::from(*range.start())..=f32::from(*range.end()), rect.bottom()..=rect.top());
-        if (response.clicked() || response.dragged() || response.drag_stopped())
-            && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
-        {
-            step = (((pos.x - rect.left()) / width) as usize).min(len - 1);
-            let value = egui::remap_clamp(pos.y, rect.top()..=rect.bottom(), f32::from(*range.end())..=f32::from(*range.start()));
-            lane.values[step] = value.round() as i16;
-        }
-        ui.data_mut(|d| d.insert_temp(id, step));
-        let painter = ui.painter();
-        painter.rect_filled(rect, 2, DARK.sunken);
-        painter.hline(rect.x_range(), y(0), Stroke::new(1., DARK.border));
-        for (i, value) in lane.values.iter().enumerate() {
-            let x = rect.left() + i as f32 * width;
-            let color = if i == step { DARK.accent_text } else { DARK.accent };
-            let bar = Rect::from_two_pos(pos2(x, y(0)), pos2(x + (width - 1.).max(1.), y(*value)));
-            painter.rect_filled(bar.expand2(vec2(0., 0.5)).intersect(rect), 0, color);
-        }
-        for (index, color) in [(start, DARK.success_text), (release, DARK.warning_text)] {
-            if index >= 0 {
-                painter.vline(rect.left() + (index as f32 + 0.5) * width, rect.y_range(), Stroke::new(1., color));
-            }
-        }
+        editor.show(ui, label, lane, range, release);
+        ui.data_mut(|data| data.insert_temp(id, editor));
         ui.add_space(space::XS);
     });
+}
+
+fn marker(ui: &mut Ui, label: &str, marker: &mut Option<u16>, step: u16, last: u16) {
+    *marker = marker.map(|index| index.min(last));
+    let state = marker.map_or_else(|| "none".into(), |index| (index + 1).to_string());
+    ui.menu_button(format!("{label} · {state}"), |ui| {
+        if ui.button(format!("Set at step {}", step + 1)).clicked() {
+            *marker = Some(step);
+            ui.close();
+        }
+        if ui.button("none").clicked() {
+            *marker = None;
+            ui.close();
+        }
+    });
+}
+
+#[derive(Clone, Default)]
+struct MacroEditor {
+    step: u16,
+    entry: Option<String>,
+}
+
+impl MacroEditor {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        lane: &mut Macro,
+        range: RangeInclusive<i16>,
+        release: Option<u16>,
+    ) {
+        use egui::{Key, Modifiers};
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 64.), Sense::click_and_drag());
+        let last = u16::try_from(lane.values.len() - 1).unwrap();
+        let width = rect.width() / f32::from(last + 1);
+        let min = f32::from(*range.start());
+        let max = f32::from(*range.end());
+        let y = |value| egui::remap(f32::from(value), min..=max, rect.bottom()..=rect.top());
+        let x = |step| rect.left() + f32::from(step) * width;
+        if (response.clicked() || response.dragged() || response.drag_stopped())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            response.request_focus();
+            self.step = (((pos.x - rect.left()) / width) as u16).min(last);
+            lane.values[usize::from(self.step)] =
+                egui::remap_clamp(pos.y, rect.top()..=rect.bottom(), max..=min).round() as i16;
+        }
+        let mut entering = false;
+        if response.has_focus() && self.entry.is_none() {
+            ui.memory_mut(|mem| {
+                mem.set_focus_lock_filter(
+                    response.id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..egui::EventFilter::default()
+                    },
+                );
+            });
+            let key = |key| {
+                ui.ctx()
+                    .input_mut(|input| input.consume_key(Modifiers::NONE, key))
+            };
+            let step = i16::from(key(Key::ArrowRight)) - i16::from(key(Key::ArrowLeft));
+            self.step = self.step.saturating_add_signed(step).min(last);
+            let value = &mut lane.values[usize::from(self.step)];
+            let change = i16::from(key(Key::ArrowUp)) - i16::from(key(Key::ArrowDown));
+            *value = (*value + change).clamp(*range.start(), *range.end());
+            if step != 0 || change != 0 {
+                ui.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
+            }
+            if key(Key::Enter) {
+                self.entry = Some(value.to_string());
+                entering = true;
+            }
+        }
+        let value = lane.values[usize::from(self.step)];
+        response.widget_info(|| {
+            egui::WidgetInfo::slider(
+                ui.is_enabled(),
+                f64::from(value),
+                format!("{label} step {} of {}", self.step + 1, last + 1),
+            )
+        });
+        response.clone().on_hover_text(
+            "Left/Right selects a step. Up/Down changes its value. Enter opens numeric entry.",
+        );
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect_filled(rect, 2, DARK.sunken);
+        if *range.start() < 0 {
+            painter.hline(rect.x_range(), y(0), Stroke::new(1., DARK.muted));
+        }
+        for (i, &value) in (0..=last).zip(&lane.values) {
+            let color = if i == self.step {
+                DARK.accent_text
+            } else {
+                DARK.accent
+            };
+            let bar = Rect::from_two_pos(
+                pos2(x(i), y(0)),
+                pos2(x(i) + (width - 1.).max(1.), y(value)),
+            );
+            painter.rect_filled(bar.expand2(vec2(0., 0.5)), 0, color);
+        }
+        for (step, color) in [
+            (lane.loop_start, DARK.success_text),
+            (release, DARK.warning_text),
+        ] {
+            if let Some(step) = step {
+                let x = x(step) + width / 2.;
+                painter.vline(x, rect.y_range(), Stroke::new(1., color));
+                painter.circle_filled(pos2(x, rect.top() + 3.), 3., color);
+            }
+        }
+        if response.has_focus() {
+            let bar = rect.with_min_x(x(self.step)).with_max_x(x(self.step + 1));
+            design::focus_ring_at(ui, bar, 0);
+        }
+        self.number_entry(
+            ui,
+            label,
+            &response,
+            &mut lane.values[usize::from(self.step)],
+            range,
+            entering,
+        );
+    }
+
+    fn number_entry(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        response: &Response,
+        value: &mut i16,
+        range: RangeInclusive<i16>,
+        entering: bool,
+    ) {
+        if let Some(mut draft) = self.entry.take() {
+            let id = response.id.with("number");
+            let enter = !entering && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let cancel = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            let mut input = egui::TextEdit::singleline(&mut draft)
+                .id(id)
+                .desired_width(72.)
+                .show(ui);
+            ui.ctx().accesskit_node_builder(id, |node| {
+                node.set_label(format!("{label} value for step {}", self.step + 1));
+            });
+            if entering {
+                input.response.request_focus();
+                input
+                    .state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::select_all_str(&draft)));
+                input.state.store(ui.ctx(), id);
+            }
+            if (!entering && input.response.lost_focus()) || enter || cancel {
+                if !cancel && let Ok(parsed) = draft.parse::<i16>() {
+                    *value = parsed.clamp(*range.start(), *range.end());
+                }
+                if enter || cancel {
+                    response.request_focus();
+                }
+            } else {
+                self.entry = Some(draft);
+            }
+        }
+    }
 }
 
 #[allow(clippy::cast_precision_loss)]

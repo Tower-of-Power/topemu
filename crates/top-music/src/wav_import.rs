@@ -39,11 +39,12 @@ fn decode(bytes: &[u8], rate: Option<u32>) -> io::Result<Sample> {
         return Err(invalid("Expected RIFF/WAVE PCM"));
     }
     let end = u64::from(le32(&header[4..8])) + 8;
-    if !(12..=bytes.len() as u64).contains(&end) {
+    if !(12..=bytes.len() as u64 + 1).contains(&end) {
         return Err(invalid("Invalid RIFF chunk length"));
     }
     let end = usize::try_from(end).unwrap();
-    let mut chunks = &bytes[12..end];
+    let mut chunks = &bytes[12..end.min(bytes.len())];
+    let mut unpadded_final_chunk = false;
     let (mut format, mut data) = (None, None);
     while !chunks.is_empty() {
         let header = chunks
@@ -61,10 +62,15 @@ fn decode(bytes: &[u8], rate: Option<u32>) -> io::Result<Sample> {
         }
         chunks = body.get(size..).unwrap();
         if size % 2 == 1 {
-            chunks = chunks
-                .get(1..)
-                .ok_or_else(|| invalid("Missing WAV chunk padding"))?;
+            if chunks.is_empty() {
+                unpadded_final_chunk = true;
+            } else {
+                chunks = &chunks[1..];
+            }
         }
+    }
+    if end > bytes.len() && !unpadded_final_chunk {
+        return Err(invalid("Invalid RIFF chunk length"));
     }
     let fmt = format
         .and_then(|fmt| fmt.get(..16))
@@ -124,6 +130,16 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
+    #[test]
+    fn accepts_missing_padding_after_final_odd_chunk() {
+        let mut bytes = wav(8000, 8, 1, &[128, 10, 255]);
+        let declared = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        assert_eq!(bytes.pop(), Some(0));
+        assert_eq!(decode(&bytes, None).unwrap().pcm, [128, 10, 255]);
+        bytes[4..8].copy_from_slice(&(declared - 1).to_le_bytes());
+        assert_eq!(decode(&bytes, None).unwrap().pcm, [128, 10, 255]);
+    }
+
     fn wav(rate: u32, bits: u16, channels: u16, payload: &[u8]) -> Vec<u8> {
         let align = channels * (bits / 8);
         let size = u32::try_from(payload.len()).unwrap();
@@ -163,6 +179,6 @@ mod tests {
             format!("{:x}", Sha256::digest(&sample.pcm)),
             "3f2f82596f0178526dfd9be1329b3370a3a79101d875b3c2dbead2043cc25106"
         );
-        assert!(read(&mono[..mono.len() - 1], None).is_err());
+        assert!(read(&mono[..mono.len() - 2], None).is_err());
     }
 }

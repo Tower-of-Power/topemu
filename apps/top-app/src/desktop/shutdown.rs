@@ -55,6 +55,20 @@ pub(super) fn leave_now(code: i32, messages: &[String]) -> ! {
 /// How long Quit waits for the shader builds.
 pub(super) const SETTLE: Duration = Duration::from_millis(100);
 
+pub(super) fn combine_results(results: impl IntoIterator<Item = io::Result<()>>) -> io::Result<()> {
+    let mut errors = results.into_iter().filter_map(Result::err);
+    let Some(first) = errors.next() else {
+        return Ok(());
+    };
+    let Some(second) = errors.next() else {
+        return Err(first);
+    };
+    let mut messages = vec![first.to_string(), second.to_string()];
+    messages.extend(errors.map(|error| error.to_string()));
+    let details = messages.join("\n");
+    Err(io::Error::new(first.kind(), details))
+}
+
 /// Run the loop and leave by the one sequence above. A panic in the loop or
 /// in closing the game is caught here, while SDL's owners are still alive,
 /// and continued only once SDL may be torn down.
@@ -74,8 +88,7 @@ pub(super) fn shut_down<D: Shutdown>(
         (Err(panic), ..) | (_, Err(panic), ..) | (_, _, Err(panic), _) | (.., Err(panic)) => {
             Err(panic)
         }
-        (Ok(Err(error)), ..) | (Ok(Ok(())), Ok(Err(error)), ..) => Ok(Err(error)),
-        (Ok(Ok(())), Ok(Ok(())), Ok(()), Ok(())) => Ok(Ok(())),
+        (Ok(looped), Ok(closed), Ok(()), Ok(())) => Ok(combine_results([looped, closed])),
     };
     match (ended, safe) {
         (Ok(result), true) => Leave::Return(result),
@@ -206,6 +219,22 @@ mod tests {
         assert_eq!(desktop.steps, SEQUENCE);
         assert_eq!(code, 1);
         assert_eq!(messages[0], "presenter surface: Lost");
+    }
+
+    #[test]
+    fn reports_shutdown_error_even_after_a_loop_error() {
+        let mut desktop = Fake {
+            close_fails: true,
+            ..Fake::default()
+        };
+        let (code, messages) = exit(shut_down(&mut desktop, |_| {
+            Err(io::Error::other("presenter surface: Lost"))
+        }));
+        assert_eq!(code, 1);
+        assert_eq!(
+            messages[0],
+            "presenter surface: Lost\nsave.ram: No space left on device"
+        );
     }
 
     /// A panic in the loop is caught while SDL's owners are alive: the game
