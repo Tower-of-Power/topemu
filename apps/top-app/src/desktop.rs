@@ -420,6 +420,13 @@ impl Running {
         self.board.source == top_ui::shell::BoardSource::Converter
     }
 
+    fn supports_memory_windows(&self) -> bool {
+        self.family == top_content::Family::MegaDrive
+            && self.cd.is_none()
+            && !self.ngcd
+            && !self.is_pbc()
+    }
+
     fn is_x32cd(&self) -> bool {
         self.cd.as_ref().is_some_and(|disc| disc.x32cd)
     }
@@ -981,37 +988,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.set_sc_capture(enabled);
             }
             ShellCommand::OpenEvents => self.events.open = !self.events.open,
+            ShellCommand::OpenMemoryWindow => {
+                if let Some(game) = self
+                    .game
+                    .as_mut()
+                    .filter(|game| game.supports_memory_windows())
+                    && !game.core.runtime.status().integrity
+                {
+                    self.debugger.open_memory_window();
+                    game.refresh = true;
+                }
+            }
             ShellCommand::OpenVdpViewer(viewer) => {
                 self.vdp_viewers.open(viewer);
                 if let Some(game) = &mut self.game {
                     game.refresh = true;
                 }
             }
-            ShellCommand::OpenDebugger => {
-                if self
-                    .game
-                    .as_ref()
-                    .and_then(|game| game.cd.as_ref())
-                    .is_some_and(|cd| {
-                        cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false }
-                    })
-                {
-                    self.show_notice(
-                        "The 32X CD debugger requires Exact. Choose Exact under Machine in Game Settings, then reopen the disc.".into(),
-                        8.0,
-                    );
-                    return Ok(());
-                }
-                if self.game.as_ref().is_some_and(|game| game.linked) {
-                    return Ok(());
-                }
-                self.show_debugger = !self.show_debugger;
-                if let Some(game) = &mut self.game {
-                    self.debugger
-                        .set_running(!game.core.runtime.status().paused);
-                    game.refresh = true;
-                }
-            }
+            ShellCommand::OpenDebugger => self.toggle_debugger(),
             ShellCommand::SetIntegerScaling(enabled) => self.integer_scaling = enabled,
             ShellCommand::RetryShader => self.shader_off = None,
             ShellCommand::About => self.about(),
@@ -1028,6 +1022,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             _ => self.game_command(command)?,
         }
         Ok(())
+    }
+
+    fn toggle_debugger(&mut self) {
+        if self
+            .game
+            .as_ref()
+            .and_then(|game| game.cd.as_ref())
+            .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false })
+        {
+            self.show_notice(
+                "The 32X CD debugger requires Exact. Choose Exact under Machine in Game Settings, then reopen the disc.".into(),
+                8.0,
+            );
+            return;
+        }
+        if self.game.as_ref().is_some_and(|game| game.linked) {
+            return;
+        }
+        self.show_debugger = !self.show_debugger;
+        if let Some(game) = &mut self.game {
+            self.debugger
+                .set_running(!game.core.runtime.status().paused);
+            game.refresh = true;
+        }
     }
 }
 

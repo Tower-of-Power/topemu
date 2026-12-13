@@ -155,6 +155,7 @@ pub enum ShellCommand {
     SetIntegerScaling(bool),
     OpenDebugger,
     OpenEvents,
+    OpenMemoryWindow,
     OpenVdpViewer(crate::vdp::Viewer),
     About,
     TogglePause,
@@ -459,6 +460,7 @@ pub struct Shell {
     fullscreen_cursor_until: Option<f64>,
     sc_capture: Option<bool>,
     md_keyboard: bool,
+    memory_windows: Option<bool>,
     mouse_capture: Option<bool>,
     mouse_hint_started: Option<f64>,
     open_sc_input_menu: bool,
@@ -469,6 +471,12 @@ impl Shell {
     pub fn set_md_keyboard(&mut self, enabled: bool) {
         self.md_keyboard = enabled;
     }
+
+    /// Report whether a Memory window is open. None means this session has no viewer.
+    pub fn set_memory_windows(&mut self, open: Option<bool>) {
+        self.memory_windows = open;
+    }
+
     pub fn set_mouse_capture(&mut self, capture: Option<bool>) {
         if self.mouse_capture != capture {
             self.mouse_hint_started = None;
@@ -548,7 +556,7 @@ impl Shell {
             }
             self.rewind_key &= self.hotkey_down(ui, Hotkey::RewindHold);
             self.fast_forward_key &= self.hotkey_down(ui, Hotkey::FastForwardHold);
-            Self::give_keyboard_to_game(ui);
+            self.give_keyboard_to_game(ui, model.fullscreen);
         } else {
             self.release_playback_keys();
         }
@@ -808,7 +816,10 @@ impl Shell {
         })
     }
 
-    fn give_keyboard_to_game(ui: &Ui) {
+    fn give_keyboard_to_game(&self, ui: &Ui, fullscreen: bool) {
+        if self.memory_windows == Some(true) && !fullscreen {
+            return;
+        }
         // egui reads navigation before this pass and widgets read activation
         // during it. A toolbar click can leave a widget focused. Return the
         // keyboard to gameplay before drawing any widgets, cancelling both
@@ -1357,45 +1368,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 ShellCommand::OpenDebugger,
                 out,
             );
-            let converter = model
-                .status
-                .board
-                .is_some_and(|board| board.source == BoardSource::Converter);
-            menu_item(
-                ui,
-                if model.status.events_open {
-                    "Close event viewer"
-                } else {
-                    "Event viewer"
-                },
-                model.game.is_some()
-                    && !converter
-                    && (model.status.events_open || !model.status.integrity)
-                    && model
-                        .status
-                        .cd
-                        .is_none_or(|disc| disc.kind != DiscKind::MegaLd)
-                    && model.status.linked_gg.is_none(),
-                ShellCommand::OpenEvents,
-                out,
-            );
-            for viewer in crate::vdp::Viewer::ALL {
-                menu_item(
-                    ui,
-                    if model.status.sms_vdp {
-                        viewer.sms_title()
-                    } else {
-                        viewer.title()
-                    },
-                    model.game.is_some()
-                        && !model.status.integrity
-                        && model.status.cd.is_none()
-                        && model.status.linked_gg.is_none()
-                        && !(converter && viewer == crate::vdp::Viewer::Palette),
-                    ShellCommand::OpenVdpViewer(viewer),
-                    out,
-                );
-            }
+            self.debug_viewers(ui, model, out);
             if let Some(disc) = model.status.cd {
                 design::menu_indent(ui, |ui| ui.weak(disc.kind.debugger_notice()));
             }
@@ -1417,6 +1390,57 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             self.hotkey_item(ui, model, Hotkey::StepInstruction, out);
         });
         menu_title(ui, &menu);
+    }
+
+    fn debug_viewers(&self, ui: &mut Ui, model: ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+        let converter = model
+            .status
+            .board
+            .is_some_and(|board| board.source == BoardSource::Converter);
+        if self.memory_windows.is_some() {
+            menu_item(
+                ui,
+                "Memory",
+                !model.status.integrity,
+                ShellCommand::OpenMemoryWindow,
+                out,
+            );
+        }
+        menu_item(
+            ui,
+            if model.status.events_open {
+                "Close event viewer"
+            } else {
+                "Event viewer"
+            },
+            model.game.is_some()
+                && !converter
+                && (model.status.events_open || !model.status.integrity)
+                && model
+                    .status
+                    .cd
+                    .is_none_or(|disc| disc.kind != DiscKind::MegaLd)
+                && model.status.linked_gg.is_none(),
+            ShellCommand::OpenEvents,
+            out,
+        );
+        for viewer in crate::vdp::Viewer::ALL {
+            menu_item(
+                ui,
+                if model.status.sms_vdp {
+                    viewer.sms_title()
+                } else {
+                    viewer.title()
+                },
+                model.game.is_some()
+                    && !model.status.integrity
+                    && model.status.cd.is_none()
+                    && model.status.linked_gg.is_none()
+                    && !(converter && viewer == crate::vdp::Viewer::Palette),
+                ShellCommand::OpenVdpViewer(viewer),
+                out,
+            );
+        }
     }
 
     fn hotkey_item(
