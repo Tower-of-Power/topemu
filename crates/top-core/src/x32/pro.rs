@@ -175,8 +175,8 @@
 //!    (see [`music`]). Tower's FIFO had different empty/status bits and an
 //!    emulated-time timer; those ports alone provide neither the EDIO file
 //!    service nor the PRO music player. The MegaSD player
-//!    (`docs/specs/md/megasd-mdplus.md`) and pack importer
-//!    (`docs/specs/md/mdplus-pack-import.md`) supply track metadata,
+//!    (`crates/top-cart/src/megasd.rs`) and pack importer
+//!    (`crates/top-content/src/disc/mdplus.rs`) supply track metadata,
 //!    resident PCM and clocked playback, but MegaSD has BATE,
 //!    firmware-specific fades and CUE loop directives with provisional
 //!    timing in HACK-0020; it requires a linear MD board without the PRO

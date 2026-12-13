@@ -3,7 +3,7 @@
 - System: `md`
 - Component: Tec Toy Mega Net cartridge (`Mapper::MegaNet`)
 - Impact: **low** — one cartridge; the program only touches the decoded registers
-- Source keys: MN1 ([meganet.md](../specs/md/meganet.md)); confidence per `docs/process/CLEAN-ROOM.md`.
+- Source keys: MN1 ([`crates/top-cart/src/meganet.rs`](../../crates/top-cart/src/meganet.rs)); confidence per `docs/process/CLEAN-ROOM.md`.
 
 ## Question
 

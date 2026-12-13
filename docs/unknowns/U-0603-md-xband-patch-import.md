@@ -12,7 +12,7 @@
   The existing trace verifies the USA image's game table lookup using
   SRAM initialized by that image. No run in the current research has
   verified an imported patch or measured comparator priority. See
-  [service game patches](../specs/md/xband.md#service-game-patches).
+  [service game patches](../../crates/top-cart/src/xband.rs) (behaviour notes 16–18).
 - **How to settle it** — Use an original, synthetic test patch and a
   named user-supplied client image. Observe database insertion, reload
   after reset, checksum handling, fetch substitution and a return to

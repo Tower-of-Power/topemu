@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic vectors for the single-source format contracts in patch-formats.md.
+//! Synthetic vectors for the single-source format contracts in `crates/top-content/src/patch.rs`.
 use sha1::{Digest, Sha1};
 use top_content::patch::{
     HashSubject, MAX_OUTPUT_BYTES, PatchError, PatchFormat, apply, apply_verified, detect,

@@ -115,7 +115,7 @@ fn xband_exchanges_rom_and_retained_sram_on_the_low_strobe() {
     assert_eq!(read_word(&mut cart, RAM + 0xfffe), 0x5678);
 }
 
-// single-source (xband.md, reference 686): reset header and selector writes.
+// single-source (`crates/top-cart/src/xband.rs`, behaviour note 10): reset header and selector writes.
 #[test]
 fn xband_pass_through_keeps_the_game_save_and_modem_sram_independent() {
     let game_board = Board {

@@ -1,7 +1,94 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Bounded, in-memory IPS, BPS and UPS transforms.
+//! In-memory patch formats — IPS, BPS and UPS host-side byte transforms.
 //!
-//! Format contract: `docs/specs/content/patch-formats.md`.
+//! # Used in
+//!
+//! Host-side content loading in `top-content`. This is not hardware
+//! behaviour. It is derived exclusively from public format descriptions;
+//! no emulator or patcher implementation source was consulted. Confidence
+//! for the format facts is `single-source` (published format descriptions
+//! \[1]\[2]\[3]). No file I/O or content-specific exceptions are part of
+//! this module.
+//!
+//! # Overview
+//!
+//! `detect` recognizes magic; `apply` checks the requested magic and the
+//! embedded checksums. `apply_verified` checks patch and base SHA-1 before
+//! applying, then the result SHA-1 before returning bytes. Digests are
+//! binary `[u8; 20]` values. All outputs are limited to 64 MiB
+//! ([`MAX_OUTPUT_BYTES`]). Checked arithmetic, bounded reads, fallible
+//! reservation and copy-range checks reject malformed input. See
+//! [`apply`] and [`apply_verified`].
+//!
+//! # Register / port map
+//!
+//! ```text
+//! IPS   PATCH, then records, then EOF [optional 3-byte size]
+//!       record: 3-byte BE address, 2-byte BE length, literal bytes
+//!       length 0: 2-byte BE repeat count, 1 repeated byte
+//! BPS   BPS1, source size, target size, metadata length, metadata,
+//!       actions, 3 little-endian CRC32 (source, target, patch)
+//!       varint: 7 payload bits/byte, high bit marks the last byte
+//!       action: low 2 bits type, remaining bits + 1 = length
+//! UPS   UPS1, input size, output size (BPS varint), blocks, footer
+//!       block: relative skip, XOR bytes through a zero terminator
+//!       footer: 3 little-endian CRC32 (input, output, patch)
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **IPS** \[1]. `PATCH` introduces records; `EOF` ends them. Integers
+//!    are big endian. Each record has a three-byte address and two-byte
+//!    length followed by that many literal bytes. Length zero instead
+//!    introduces a two-byte repeat count and one repeated byte. Records
+//!    apply in file order. An optional three-byte size after EOF removes
+//!    bytes beyond that size. There are no embedded integrity checks.
+//!    Project policy: writes past the current end zero-fill gaps; an
+//!    optional size larger than the current result also zero-extends it.
+//!    Reject any other trailer length. The reserved address spelling
+//!    `EOF` cannot introduce a record. See `ips`.
+//! 2. **BPS** \[2]. `BPS1`, source size, target size, metadata length and
+//!    metadata precede actions. Integers use seven payload bits per byte,
+//!    high bit marking the last byte; each continuation adds the next
+//!    place value before decoding further digits. An action's low two
+//!    bits select SourceRead, TargetRead, SourceCopy or TargetCopy; its
+//!    remaining bits plus one give the length. SourceRead uses the current
+//!    output position; TargetRead consumes patch literals. Copy actions
+//!    move their own initially-zero cursor by a signed relative offset
+//!    (low bit is sign, remaining bits magnitude), then advance it while
+//!    copying. TargetCopy reads already-emitted bytes, including overlap.
+//!    Metadata is skipped without interpretation. Three little-endian
+//!    CRC32 values cover source, target and patch; the patch CRC excludes
+//!    only its own four bytes. Actions must produce exactly the target
+//!    size and consume exactly the action region. See `bps` and
+//!    `Reader::varint`.
+//! 3. **UPS** \[3]. `UPS1` precedes input and output sizes using the same
+//!    integer encoding as BPS. Blocks contain a relative skip followed by
+//!    XOR bytes through a zero terminator. The terminator also advances
+//!    the cursor by one unchanged byte. Missing bytes past either file's
+//!    end are zero. The footer has little-endian input, output and patch
+//!    CRC32 values, with the patch CRC excluding itself. The format is
+//!    bidirectional: match the supplied base against either endpoint's
+//!    size and CRC, then transform to the other endpoint. Runs may cover
+//!    the longer endpoint even when shrinking; bytes outside the selected
+//!    output are discarded. See `ups`.
+//! 4. **Host API policy.** [`detect`] recognizes magic from the complete
+//!    signature; [`apply`] checks the requested magic and embedded
+//!    checksums. [`apply_verified`] checks patch and base SHA-1 before
+//!    applying, then the result SHA-1 before returning bytes. Digests are
+//!    binary `[u8; 20]` values. All outputs are limited to 64 MiB.
+//!    Checked arithmetic, bounded reads, fallible reservation and
+//!    copy-range checks reject malformed input.
+//!
+//! # Known unknowns
+//!
+//! - None recorded; every format fact above is `single-source` \[1]\[2]\[3].
+//!
+//! # References
+//!
+//! 1. [IPS format, SnesLab](https://www.sneslab.net/wiki/IPS_file_format).
+//! 2. byuu, [BPS description, archived copy](https://github.com/btimofeev/UniPatcher/wiki/BPS-%28old-doc%29).
+//! 3. byuu, [UPS specification, 2008-04-18, archived copy](https://github.com/btimofeev/UniPatcher/wiki/UPS).
 
 use sha1::{Digest, Sha1};
 use std::fmt;
@@ -180,6 +267,9 @@ impl<'a> Reader<'a> {
             .fold(0, |v, b| (v << 8) | usize::from(*b)))
     }
 
+    /// Seven payload bits per byte, high bit marking the last byte; each
+    /// continuation adds the next place value before further digits (BPS
+    /// and UPS \[2]\[3], `single-source`).
     fn varint(&mut self) -> Result<u64, PatchError> {
         let mut value = 0u64;
         let mut place = 1u64;
@@ -205,6 +295,9 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// IPS \[1]: records apply in file order; writes past the end zero-fill
+/// gaps, and an optional size larger than the result zero-extends it.
+/// Any other trailer length is rejected, and `EOF` cannot open a record.
 fn ips(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
     let mut output = Vec::new();
     grow(&mut output, base.len())?;
@@ -276,6 +369,11 @@ fn relative(cursor: usize, encoded: u64) -> Result<usize, PatchError> {
     .ok_or(PatchError::OffsetOverflow)
 }
 
+/// BPS \[2]: SourceRead at the output position, TargetRead literals,
+/// SourceCopy/TargetCopy through their own signed-relative cursors (the
+/// target cursor must precede the output position, so overlap reads
+/// already-emitted bytes). Metadata is skipped uninterpreted; actions
+/// must produce exactly the target size.
 fn bps(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
     let (mut reader, crc) = footer(patch)?;
     if reader.varint()? != base.len() as u64 {
@@ -336,6 +434,11 @@ fn bps(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
     Ok(output)
 }
 
+/// UPS \[3]: bidirectional. The base is matched against either endpoint
+/// by size and CRC, then transformed to the other. The zero terminator
+/// also advances the cursor by one unchanged byte; bytes past either
+/// file's end read as zero, and bytes outside the selected output are
+/// discarded even when a run covers the longer endpoint.
 fn ups(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
     let (mut reader, crc) = footer(patch)?;
     let source_size = reader.varint()?;

@@ -2,7 +2,7 @@
 # MegaSD MD+ command diagnostic
 
 Our original 68000 assembly, written from
-[the project spec](../../docs/specs/md/megasd-mdplus.md) §§1–3. Uses our existing
+[the project spec](../../crates/top-cart/src/megasd.rs), behaviour notes 1–6. Uses our existing
 font and video initialization pattern from `testroms/gun`; no emulator/driver
 reference code. All messages are English. No soundtrack or commercial content.
 
