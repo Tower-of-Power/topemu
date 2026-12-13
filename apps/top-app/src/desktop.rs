@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod audio;
 mod bram;
 #[cfg(all(test, unix))]
 mod config_edits;
@@ -201,6 +202,7 @@ impl shutdown::Shutdown for Desktop {
         // Flush any debounced edits and wait for older snapshots before writing
         // the final one.
         let config = self.config.save();
+        self.audio.shutdown();
         let close = Desktop::close(self);
         self.library_data.finish_hashes();
         let recording = self
@@ -504,7 +506,6 @@ struct Desktop<I = SdlInput> {
     load_trace: crate::load_trace::Trace,
     picker_trace: Option<crate::load_trace::Trace>,
     picker_span: Option<crate::load_trace::Span>,
-    audio_output: Option<top_platform_sdl::SdlAudioOutput>,
     import: Option<disc::Import>,
     mdplus_failure: Option<mdplus::Failure>,
     mdplus_prompt: Option<mdplus::Prompt>,
@@ -543,7 +544,7 @@ struct Desktop<I = SdlInput> {
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
     integer_scaling: bool,
-    audio: Result<AudioSubsystem, String>,
+    audio: audio::DesktopAudio,
     audio_config: AudioConfig,
     rewind_controller: Option<Control>,
     input: I,
@@ -628,7 +629,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             load_trace: crate::load_trace::Trace::default(),
             picker_trace: None,
             picker_span: None,
-            audio_output: None,
             import: None,
             report_logs: diagnostics::ReportLogs::default(),
             disc_reports: HashMap::new(),
@@ -658,7 +658,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),
             integer_scaling: false,
-            audio,
+            audio: audio::DesktopAudio::new(audio),
             audio_config: AudioConfig::default(),
             rewind_controller,
             input,

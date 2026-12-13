@@ -155,6 +155,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return Ok(());
             }
         };
+        if let Err(error) = self.leave_editor_audio() {
+            self.report(format!("Could not restore game audio: {error}"));
+        }
         let pcb_path = staged.pcb_path().map(Path::to_owned);
         if pcb_path.is_some()
             && self
@@ -426,33 +429,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             frame_wake: self.frame_wake.clone(),
             ..RuntimeOptions::default()
         };
-        if self.audio_output.is_none() {
-            let _open = staged.trace.step("audio_device_open");
-            match self.audio.clone().and_then(|audio| {
-                top_platform_sdl::SdlAudioOutput::open(audio).map_err(|error| error.to_string())
-            }) {
-                Ok(output) => self.audio_output = Some(output),
-                Err(error) => self.report(format!("Audio device unavailable: {error}")),
-            }
-        }
-        let stream_span = staged.trace.step("audio_stream_setup_on_retained_device");
-        let audio = match self
-            .audio_output
-            .as_ref()
-            .map(top_platform_sdl::SdlAudioOutput::stream)
-        {
-            Some(Ok((owner, device))) => {
-                options.audio_device = Box::new(device);
-                Some(owner)
-            }
-            Some(Err(error)) => {
-                self.audio_output = None;
-                self.report(format!("Audio stream unavailable: {error}"));
-                None
-            }
-            None => None,
-        };
-        drop(stream_span);
+        let audio = self.start_game_audio(staged, &mut options);
         (options, audio)
     }
 

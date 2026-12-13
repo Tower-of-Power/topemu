@@ -3267,7 +3267,7 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "tempfile",
- "toml",
+ "toml 0.9.12+spec-1.1.0",
  "top-sound-rig",
 ]
 
@@ -3380,6 +3380,7 @@ dependencies = [
  "top-mmi-synth",
  "top-probe",
  "top-session",
+ "top-sound-rig",
  "top-test-pattern",
  "top-time",
  "ureq",

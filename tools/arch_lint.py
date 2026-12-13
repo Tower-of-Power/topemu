@@ -227,6 +227,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Runtime and above.
     "top-runtime": FOUNDATION | {
         "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
+        "top-sound-rig",
     },
     "top-ui": {"top-host-api", "top-gfx"},
     "top-ffi": FOUNDATION | {

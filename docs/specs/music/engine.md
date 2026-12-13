@@ -50,6 +50,28 @@ before changing selection.
 | Data → next address | 1,410 plain FM, 1,440 DAC → FM, nominal 1,500 FM → $2A restore |
 | Repeated data on the selected register | 4,725 for DAC. Re-select each ordinary FM register |
 
+## Desktop playback
+
+A playback generation has an immutable EventLog, an MD clock domain and
+an exclusive end on the 48 kHz sample grid. Include any render tail in
+that duration. Start, seek and generation replacement discard queued PCM
+and replay from power-on up to the requested sample. A strobe at the cut
+remains pending for the first audible frame. Looping resets the full rig at
+the end and repeats from sample zero. Turning looping off lets prepared
+frames play out and ends at the next unrendered wrap boundary.
+
+The worker owns the SoundRig and fills a bounded stereo PCM queue. L0
+compares that PCM with a direct rig render. Master gain, underrun handling,
+and SDL device format conversion happen downstream.
+
+The desktop unbinds the game's stream and clears its SDL queue before
+binding the editor stream on the retained default device. On return it
+retires the editor stream and worker, discards game PCM queued while away,
+and rebinds the game stream. SDL handles migration of the default device.
+Stream setup and rebind failures during handover get one retry with a new
+logical device. If entering the editor fails, the desktop attempts to
+restore the game stream.
+
 ## Tracker time and arrangement
 
 Each v1 musical tick follows a VBlank (approximately 59.92 Hz NTSC or
