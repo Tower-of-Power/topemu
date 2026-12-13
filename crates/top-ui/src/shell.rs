@@ -1131,7 +1131,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 menu_title(ui, &tools);
                 self.debug_menu(ui, model, debugger_open, out);
                 let menu = bar_menu(ui, "Help", |ui| {
-                    menu_item(ui, "About Tower of Power", true, ShellCommand::About, out);
+                    menu_item(ui, "About TopEmu", true, ShellCommand::About, out);
                 });
                 menu_title(ui, &menu);
             });

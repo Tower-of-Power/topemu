@@ -152,7 +152,7 @@ impl DataFolder {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Root => "Tower of Power",
+            Self::Root => "TopEmu",
             Self::Config => "Config",
             Self::Saves => "Saves",
             Self::States => "States",

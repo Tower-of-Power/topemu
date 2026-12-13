@@ -2538,7 +2538,7 @@ fn refusal_dialog_leads_with_its_action() {
     let mut ui = UiScript::default();
     let lines = vec![
         "This cartridge uses a save chip or save memory layout, which its header does not \
-         fully describe, and Tower of Power does not guess a board. Choose a cartridge \
+         fully describe, and TopEmu does not guess a board. Choose a cartridge \
          board in this game's settings."
             .to_owned(),
     ];

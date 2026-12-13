@@ -78,9 +78,9 @@ pub fn loaded(environment: Environment, session: &NativeSession<Md>) {
         .map(name)
         .collect();
     let text = if names.is_empty() {
-        "Tower of Power: running with no hacks.".to_owned()
+        "TopEmu: running with no hacks.".to_owned()
     } else {
-        format!("Tower of Power: running with {}.", names.join(", "))
+        format!("TopEmu: running with {}.", names.join(", "))
     };
     notify(environment, &text);
 }
@@ -95,9 +95,6 @@ pub fn toggled(environment: Environment, option: &OptionDef, value: &str) {
         .map_or(value, |entry| entry.label.as_str());
     notify(
         environment,
-        &format!(
-            "Tower of Power: {} {label} at the next content load.",
-            name(option)
-        ),
+        &format!("TopEmu: {} {label} at the next content load.", name(option)),
     );
 }

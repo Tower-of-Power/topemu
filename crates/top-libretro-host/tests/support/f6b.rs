@@ -1088,7 +1088,7 @@ fn extension_and_messages() {
     assert_eq!(messages.len(), 1, "{messages:?}");
     let message = &messages[0];
     assert!(
-        message.text.starts_with("Tower of Power: running with "),
+        message.text.starts_with("TopEmu: running with "),
         "{message:?}"
     );
     assert_eq!(
@@ -1141,7 +1141,7 @@ fn extension_and_messages() {
     assert!(
         messages[1]
             .text
-            .starts_with("Tower of Power: HACK-0003 (First blank schedule) "),
+            .starts_with("TopEmu: HACK-0003 (First blank schedule) "),
         "{:?}",
         messages[1]
     );

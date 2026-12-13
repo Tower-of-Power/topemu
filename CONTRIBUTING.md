@@ -1,4 +1,4 @@
-# Contributing to Tower of Power
+# Contributing to TopEmu
 
 Write issues, pull requests, code comments and documentation in English.
 Follow the [clean-room policy](docs/process/CLEAN-ROOM.md). Research may use

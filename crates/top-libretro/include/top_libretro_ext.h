@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * top_libretro_ext.h: the Tower of Power libretro extension tables.
+ * top_libretro_ext.h: the TopEmu libretro extension tables.
  *
  * Copyright (c) 2026 the Tower of Power authors
  *

@@ -274,7 +274,7 @@ desktop_targets() {
             check_env=(DOCS_RS=1)
             shader_flags=(-p top-shader --features top-shader/portable-hash)
         fi
-        env "${check_env[@]}" tools/check-cargo-target.sh "$target" -p top-app "${shader_flags[@]}" --bin top \
+        env "${check_env[@]}" tools/check-cargo-target.sh "$target" -p top-app "${shader_flags[@]}" --bin topemu \
             --config "target.$target.SDL3.rustc-link-lib=[]" \
             --config "target.$target.SDL3.rustc-cfg=['feature=\"assert-level-debug\"']" || return 1
     done

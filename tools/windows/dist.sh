@@ -30,7 +30,7 @@ fi
 
 commit=$(git rev-parse HEAD)
 target=x86_64-pc-windows-gnu
-archive="Tower-of-Power-$version-windows-x86_64.zip"
+archive="TopEmu-$version-windows-x86_64.zip"
 staging=$(mktemp -d "${TMPDIR:-/tmp}/top-windows.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/tower-windows-target}
@@ -42,13 +42,13 @@ export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++
 export AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$CC_x86_64_pc_windows_gnu
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS='-C link-arg=-static'
-cargo build --locked --release --target "$target" -p top-app --bin top
+cargo build --locked --release --target "$target" -p top-app --bin topemu
 
-install -m 755 -- "$CARGO_TARGET_DIR/$target/release/top.exe" "$staging/Tower of Power.exe"
+install -m 755 -- "$CARGO_TARGET_DIR/$target/release/topemu.exe" "$staging/TopEmu.exe"
 install -m 644 -- LICENSE NOTICE "$staging"
 sed -e "s/@VERSION@/$version/g" -e "s/@COMMIT@/$commit/g" \
     "$script_dir/README.txt" > "$staging/README.txt"
-(cd -- "$staging" && zip -q "$archive" 'Tower of Power.exe' LICENSE NOTICE README.txt)
+(cd -- "$staging" && zip -q "$archive" 'TopEmu.exe' LICENSE NOTICE README.txt)
 mkdir -p -- "$output_dir"
 mv -f -- "$staging/$archive" "$output_dir/$archive"
 printf 'Built %s\n' "$output_dir/$archive"

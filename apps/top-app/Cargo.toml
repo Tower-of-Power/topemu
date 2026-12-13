@@ -8,7 +8,7 @@ license.workspace = true
 rust-version = "1.95"
 
 [[bin]]
-name = "top"
+name = "topemu"
 path = "src/main.rs"
 
 [dependencies]

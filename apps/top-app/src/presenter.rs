@@ -324,7 +324,7 @@ impl<B: GfxBackend> Presenter<B> {
                 ui.pixels_per_point,
                 ui.textures,
                 &ui.meshes,
-                |message| crate::diagnostic_log::stderr!("top: {message}"),
+                |message| crate::diagnostic_log::stderr!("topemu: {message}"),
             )
             .map_err(DrawError::Graphics)?;
         if let Some((point, clip)) = self.crosshair {
@@ -335,7 +335,7 @@ impl<B: GfxBackend> Presenter<B> {
                     ui.pixels_per_point,
                     top_ui::TexturesDelta::default(),
                     &[top_ui::gun_crosshair(point, clip, ui.pixels_per_point)],
-                    |message| crate::diagnostic_log::stderr!("top: {message}"),
+                    |message| crate::diagnostic_log::stderr!("topemu: {message}"),
                 )
                 .map_err(DrawError::Graphics)?;
         }
@@ -347,7 +347,7 @@ impl<B: GfxBackend> Presenter<B> {
                     ui.pixels_per_point,
                     top_ui::TexturesDelta::default(),
                     &[marker.primitive(clip, ui.pixels_per_point)],
-                    |message| crate::diagnostic_log::stderr!("top: {message}"),
+                    |message| crate::diagnostic_log::stderr!("topemu: {message}"),
                 )
                 .map_err(DrawError::Graphics)?;
         }

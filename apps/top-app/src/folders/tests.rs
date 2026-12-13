@@ -4,14 +4,14 @@ use crate::{game_key, load_error::tests::synthetic_cartridge};
 use std::time::{Duration, UNIX_EPOCH};
 
 fn layout(dir: &Path) -> Folders {
-    Folders::load(dir.join("Documents/Tower of Power"), dir.join("legacy")).unwrap()
+    Folders::load(dir.join("Documents/TopEmu"), dir.join("legacy")).unwrap()
 }
 
 #[test]
 fn uses_each_platforms_documents_directory() {
     let home = || Some(PathBuf::from("Home"));
     let redirected = || Some(PathBuf::from("Redirected"));
-    let root = |path: &str| Path::new(path).join("Tower of Power");
+    let root = |path: &str| Path::new(path).join("TopEmu");
     assert_eq!(
         documents_root("macos", home(), redirected()).unwrap(),
         root("Home/Documents")
@@ -29,6 +29,50 @@ fn uses_each_platforms_documents_directory() {
         root("Redirected")
     );
     assert!(documents_root("windows", home(), None).is_err());
+}
+
+#[test]
+fn product_directories_keep_using_existing_data_until_the_new_directory_exists() {
+    for legacy_name in ["Tower of Power", "tower-of-power"] {
+        let scratch = tempfile::tempdir().unwrap();
+        let current = scratch.path().join("TopEmu");
+        let legacy = scratch.path().join(legacy_name);
+        let resolve = || product_directory(scratch.path(), legacy_name).unwrap();
+
+        assert_eq!(resolve(), current);
+        assert!(!current.exists());
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("config.toml"), "# existing settings\n").unwrap();
+        assert_eq!(resolve(), legacy);
+        assert!(!current.exists());
+
+        fs::create_dir(&current).unwrap();
+        assert_eq!(resolve(), current);
+        assert_eq!(
+            fs::read_to_string(legacy.join("config.toml")).unwrap(),
+            "# existing settings\n"
+        );
+    }
+}
+
+#[test]
+fn legacy_documents_locator_keeps_its_root_override() {
+    let scratch = tempfile::tempdir().unwrap();
+    let documents = scratch.path().join("Documents");
+    let base = documents.join("Tower of Power");
+    let remapped = scratch.path().join("Remapped");
+    fs::create_dir_all(&base).unwrap();
+    write_toml(
+        &base.join("folders.toml"),
+        &BTreeMap::from([("Tower of Power", &remapped)]),
+    )
+    .unwrap();
+
+    let selected = documents_root("linux", None, Some(documents.clone())).unwrap();
+    assert_eq!(selected, base);
+    let folders = Folders::load(selected, scratch.path().join("legacy")).unwrap();
+    assert_eq!(folders.root(), remapped);
+    assert!(!documents.join("TopEmu").exists());
 }
 
 #[test]

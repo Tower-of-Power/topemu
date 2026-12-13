@@ -32,7 +32,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            crate::diagnostic_log::stderr!("top: {error}");
+            crate::diagnostic_log::stderr!("topemu: {error}");
             ExitCode::FAILURE
         }
     }
@@ -52,7 +52,7 @@ fn run() -> io::Result<()> {
     match args.as_slice() {
         [option] if option == "--help" || option == "-h" => {
             println!(
-                "Usage: top [ROM]\n       top --headless --script FILE\n       top --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       top --headless-cd ROM CUE|- BIOS [FIELDS]\n       top --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]"
+                "Usage: topemu [ROM]\n       topemu --headless --script FILE\n       topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]"
             );
             Ok(())
         }
@@ -119,7 +119,7 @@ fn run() -> io::Result<()> {
             desktop::run(Some(PathBuf::from(path)))
         }
         _ => Err(io::Error::other(
-            "usage: top [ROM], top --headless --script FILE, top --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], top --headless-cd ROM CUE|- BIOS [FIELDS], or top --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]",
+            "usage: topemu [ROM], topemu --headless --script FILE, topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], topemu --headless-cd ROM CUE|- BIOS [FIELDS], or topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]",
         )),
     }
 }

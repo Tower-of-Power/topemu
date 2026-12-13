@@ -29,7 +29,7 @@ fn script(dir: &Path, commands: &[Value]) -> Value {
         json!({"config":"config.toml","commands":commands}).to_string(),
     )
     .unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_top"))
+    let out = Command::new(env!("CARGO_BIN_EXE_topemu"))
         .args(["--headless", "--script"])
         .arg(dir.join("script.json"))
         .output()

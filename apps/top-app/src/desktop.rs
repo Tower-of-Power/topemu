@@ -125,7 +125,7 @@ impl Dialog {
 /// Write a line to stderr, best effort: neither the desktop's way out nor a
 /// shader build may unwind because stderr is closed or full (review of reference 337).
 pub(crate) fn say(message: &str) {
-    crate::diagnostic_log::console(format_args!("top: {message}"));
+    crate::diagnostic_log::console(format_args!("topemu: {message}"));
 }
 
 pub(crate) fn run(initial: Option<PathBuf>) -> io::Result<()> {
@@ -772,16 +772,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn report(&mut self, error: impl std::fmt::Display) {
         use std::io::Write as _;
         let message = error.to_string();
-        let _ = writeln!(io::stderr().lock(), "top: {message}");
+        let _ = writeln!(io::stderr().lock(), "topemu: {message}");
         self.notify(message, 6.);
     }
 
     fn about(&mut self) {
-        let mut lines = vec![env!("TOP_APP_VERSION").to_owned()];
+        let mut lines = vec![
+            env!("TOP_APP_VERSION").to_owned(),
+            "TopEmu stands for Tower of Power Emulator, named after the “Tower of Power” nickname for a Mega Drive, Mega CD and 32X stacked together.".into(),
+        ];
         if let Some(cd) = self.game.as_ref().and_then(|game| game.cd.as_ref()) {
             lines.extend([cd.reading.detail.clone(), disc::UNAVAILABLE.into()]);
         }
-        self.dialog = Some(Dialog::plain("About Tower of Power", lines));
+        self.dialog = Some(Dialog::plain("About TopEmu", lines));
     }
 
     fn notify(&mut self, message: String, seconds: f64) {

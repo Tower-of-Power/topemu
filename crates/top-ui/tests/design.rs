@@ -399,11 +399,8 @@ fn settings_window_opens_from_the_toolbar() {
     let options = MdSettings::default();
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let folders = [
-        (DataFolder::Root, "/home/player/Tower of Power".into()),
-        (
-            DataFolder::Saves,
-            "/home/player/Tower of Power/Saves".into(),
-        ),
+        (DataFolder::Root, "/home/player/TopEmu".into()),
+        (DataFolder::Saves, "/home/player/TopEmu/Saves".into()),
     ];
     let volume = MasterVolumePage {
         percent: 100,
@@ -468,7 +465,7 @@ fn notice_leads_with_its_action() {
     let mut gallery = gallery();
     let lines = vec![
         "This cartridge uses a save chip or save memory layout, which its header does not \
-         fully describe, and Tower of Power does not guess a board. Choose a cartridge board \
+         fully describe, and TopEmu does not guess a board. Choose a cartridge board \
          in this game's settings."
             .to_owned(),
     ];

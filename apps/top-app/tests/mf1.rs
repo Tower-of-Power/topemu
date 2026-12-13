@@ -98,7 +98,7 @@ fn mf1() {
         "version = 99\n[options]\nfuture = 1\n",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_top"))
+    let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
         .args(["--headless", "--script"])
         .arg(&script)
         .env("SDL_VIDEO_DRIVER", "dummy")
@@ -272,7 +272,7 @@ fn shader_vid2() {
     ] {
         let (actual, stderr) = run_shader_script(&work, &json!({"shader": {"file": name}}));
         assert!(
-            stderr.contains("top: shader preset")
+            stderr.contains("topemu: shader preset")
                 && stderr.contains(name)
                 && stderr.contains(reason),
             "{stderr}"
@@ -306,7 +306,7 @@ fn run_shader_script(work: &std::path::Path, opengl: &serde_json::Value) -> (Tra
         ]
     });
     fs::write(&script_path, serde_json::to_vec(&script).unwrap()).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_top"))
+    let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
         .args(["--headless", "--script"])
         .arg(&script_path)
         .env_remove("DISPLAY")
@@ -323,7 +323,7 @@ fn run_shader_script(work: &std::path::Path, opengl: &serde_json::Value) -> (Tra
     assert!(
         stderr
             .lines()
-            .any(|line| line.starts_with("top: OpenGL renderer: ") && line.contains(driver)),
+            .any(|line| line.starts_with("topemu: OpenGL renderer: ") && line.contains(driver)),
         "{stderr}"
     );
     let transcript: Transcript = serde_json::from_slice(&output.stdout).unwrap();

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Decode a Tower of Power hardware test-ROM save to JSON."""
+"""Decode a TopEmu hardware test-ROM save to JSON."""
 
 import argparse
 import json

@@ -14,8 +14,7 @@ pub const PLAYER_TITLE: &str = "This game has a bug";
 pub const PLAYER_BODY: &str = "This game has a bug that its developer needs to fix. It would not work on a real console \
      either.";
 /// The developer view's offer, below the explanation.
-pub const PROMPT_OFFER: &str =
-    "Tower of Power can write a prompt that asks your AI assistant to fix it.";
+pub const PROMPT_OFFER: &str = "TopEmu can write a prompt that asks your AI assistant to fix it.";
 
 /// The developer view: a short title and 2–4 sentences ending in the fix.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,7 +215,7 @@ fn rv_window(d: &GuestDiagnostic, f: &Facts) -> String {
          again, because the exception vectors jump into that window.\n\n\
          Why some emulators still run it: some emulators (PicoDrive, for example) keep the \
          $88xxxx window mapped while RV=1, which hides the bug. Real hardware and accurate \
-         emulators (ares, Tower of Power) do not.\n\n\
+         emulators (ares, TopEmu) do not.\n\n\
          Fix: {fix}\n\n\
          Please find every place in my code that writes $A15106/$A15107, apply this pattern, \
          and show me the changed code."
@@ -227,7 +226,7 @@ fn low_rom(f: &Facts) -> String {
     let at = &f.at;
     format!(
         "Symptom: on real hardware the 68000 executes open-bus data, which usually crashes or \
-         hangs the game. The Tower of Power emulator caught the 68000 fetching an instruction \
+         hangs the game. The TopEmu emulator caught the 68000 fetching an instruction \
          from {at} with the 32X adapter enabled (ADEN=1) and RV=0.\n\n\
          Root cause: with ADEN=1 and RV=0 the 32X adapter maps cartridge ROM only through \
          $880000-$8FFFFF (the first 512 KB) and the banked $900000-$9FFFFF window (a 1 MB bank \
@@ -292,7 +291,7 @@ fn interrupt(d: &GuestDiagnostic, f: &Facts) -> String {
         .map_or_else(|| "my code".into(), |w| format!("the instruction at {w}"));
     format!(
         "Symptom: the game crashes at random on real hardware, typically when a VBlank or \
-         HBlank interrupt arrives. The Tower of Power emulator caught the 68000 acknowledging \
+         HBlank interrupt arrives. The TopEmu emulator caught the 68000 acknowledging \
          a level {level} interrupt while RV=1.\n\n\
          Root cause: {writer} set RV=1 (bit 0 of $A15107) while the 68000 interrupt mask \
          still admitted that interrupt. The 32X vector ROM at $000000-$0000FF sends every \

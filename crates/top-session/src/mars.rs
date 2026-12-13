@@ -118,7 +118,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             crop_active,
             settings,
             info: CoreInfo {
-                name: "Tower of Power".into(),
+                name: "TopEmu".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
                 systems: vec!["32x".into()],

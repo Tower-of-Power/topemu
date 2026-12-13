@@ -438,7 +438,7 @@ impl NgcdSession {
             cold_boot_invalidated: false,
             claim_ended_reason: None,
             info: CoreInfo {
-                name: "Tower of Power · Neo Geo CD".into(),
+                name: "TopEmu · Neo Geo CD".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
                 systems: vec!["Neo Geo CD".into()],

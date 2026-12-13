@@ -229,7 +229,7 @@ pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
                     metadata,
                 } => {
                     header = true;
-                    writeln!(out, "Tower of Power performance v1\n{metadata}")?;
+                    writeln!(out, "TopEmu performance v1\n{metadata}")?;
                     continue;
                 }
                 _ => return Err(io::Error::other("missing or unsupported header")),

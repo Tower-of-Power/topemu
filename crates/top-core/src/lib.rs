@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! System compositions and their schedulers for Tower of Power.
+//! System compositions and their schedulers for `TopEmu`.
 //!
 //! This is the only public core API. It is `no_std`, forbids unsafe code,
 //! performs no I/O and reads no clock: determinism is a property of this

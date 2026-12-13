@@ -20,7 +20,7 @@ fn headless_cd_refuses_an_sms_extension_with_automatic_system_selection() {
     // Valid native MD bytes must still go through the filename guard.
     let rom = dir.path().join("cart.sms");
     fs::write(&rom, cartridge()).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_top"))
+    let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
         .env("TOP_DATA_DIR", dir.path())
         .arg("--headless-cd")
         .arg(&rom)
@@ -44,7 +44,7 @@ fn no_disc_trace_cli_runs_exactly_the_requested_fields() {
     bytes[0x70..0x72].copy_from_slice(&[0xff, 0xff]);
     bytes[0x200..0x202].copy_from_slice(&[0x60, 0xfe]);
     fs::write(&bios, bytes).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_top"))
+    let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
         .current_dir(dir.path())
         .env("TOP_DATA_DIR", dir.path())
         .arg("--headless-mega-cd")
@@ -216,7 +216,7 @@ fn regional_no_disc_launch(name: &str, region: CdRegion) {
             .unwrap(),
         )
         .unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_top"))
+        let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
             .current_dir(dir.path())
             .env("TOP_DATA_DIR", dir.path())
             .args(["--headless", "--script"])
@@ -225,7 +225,7 @@ fn regional_no_disc_launch(name: &str, region: CdRegion) {
             .unwrap();
         assert_regional_no_disc_output(&output, &expected);
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_top"))
+    let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
         .current_dir(dir.path())
         .env("TOP_DATA_DIR", dir.path())
         .arg("--headless-mega-cd")
@@ -600,7 +600,7 @@ fn headless_cd_starts_with_explicit_or_same_stem_cue() {
     let dir = tempfile::tempdir().unwrap();
     pack(dir.path());
     for cue in ["cart.CUE", "-"] {
-        let result = Command::new(env!("CARGO_BIN_EXE_top"))
+        let result = Command::new(env!("CARGO_BIN_EXE_topemu"))
             .env("TOP_DATA_DIR", dir.path())
             .current_dir(dir.path())
             .args(["--headless-cd", "cart.md", cue, "stand-in.bin", "1"])
@@ -708,7 +708,7 @@ fn plain_md_ignores_even_an_unreadable_companion() {
     let script = dir.path().join("plain.json");
     fs::write(&script,r#"{"commands":[{"op":"open","rom":"cart.md"},{"op":"play","fields":2},{"op":"save","path":"plain.state"},{"op":"quit"}]}"#).unwrap();
     let run = || {
-        let output = Command::new(env!("CARGO_BIN_EXE_top"))
+        let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
             .env("TOP_DATA_DIR", dir.path())
             .args(["--headless", "--script"])
             .arg(&script)
@@ -736,7 +736,7 @@ fn regional_bram_absence_raw_import_export_and_atomic_save_round_trip() {
     let script = dir.path().join("bram.json");
     let run = |commands: &str| {
         fs::write(&script, format!(r#"{{"commands":{commands}}}"#)).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_top"))
+        Command::new(env!("CARGO_BIN_EXE_topemu"))
             .env("TOP_DATA_DIR", dir.path())
             .args(["--headless", "--script"])
             .arg(&script)
@@ -964,7 +964,7 @@ fn no_disc_bram_shares_the_region_and_honors_an_explicit_file() {
     let script = dir.path().join("no-disc.json");
     let run = |commands: &str| {
         fs::write(&script, format!(r#"{{"commands":{commands}}}"#)).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_top"))
+        let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
             .env("TOP_DATA_DIR", dir.path())
             .args(["--headless", "--script"])
             .arg(&script)
@@ -1285,7 +1285,7 @@ fn headless_prepared_set_swaps_and_restores_an_open_tray() {
     ]}"#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_top"))
+    let output = Command::new(env!("CARGO_BIN_EXE_topemu"))
         .current_dir(dir.path())
         .env("TOP_DATA_DIR", dir.path())
         .args(["--headless", "--script"])

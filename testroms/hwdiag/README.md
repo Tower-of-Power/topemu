@@ -181,15 +181,15 @@ on each model can only be confirmed by running the exact hash on that model.
 
 ## Headless validation
 
-`headless.py` generates scripts for the existing `top --headless --script`
+`headless.py` generates scripts for the existing `topemu --headless --script`
 path. It opens no window or audio device and does not change the emulator.
 
 ```sh
 TOP_HWDIAG_SKIP_PLANE=1 testroms/hwdiag/build.sh "$HOME/.cache/top-hwdiag"
 python3 testroms/hwdiag/headless.py "$HOME/.cache/top-hwdiag"
-/path/to/top --headless --script "$HOME/.cache/top-hwdiag/validation.json" \
+/path/to/topemu --headless --script "$HOME/.cache/top-hwdiag/validation.json" \
   > "$HOME/.cache/top-hwdiag/validation.log"
-/path/to/top --headless --script "$HOME/.cache/top-hwdiag/validation-pal.json" \
+/path/to/topemu --headless --script "$HOME/.cache/top-hwdiag/validation-pal.json" \
   > "$HOME/.cache/top-hwdiag/validation-pal.log"
 for ppm in "$HOME/.cache/top-hwdiag/"*.ppm; do
   python3 testroms/gun/screenshot.py "$ppm"
@@ -221,7 +221,7 @@ the emulator, generate the full script:
 ```sh
 testroms/hwdiag/build.sh "$HOME/.cache/top-hwdiag"
 python3 testroms/hwdiag/headless.py "$HOME/.cache/top-hwdiag" --shipped
-/path/to/top --headless --script "$HOME/.cache/top-hwdiag/complete.json"
+/path/to/topemu --headless --script "$HOME/.cache/top-hwdiag/complete.json"
 ```
 
 This script opens `vdp-diagnostic.md` and visits all ten R10 values before test

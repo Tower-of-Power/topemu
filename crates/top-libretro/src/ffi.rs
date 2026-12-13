@@ -219,7 +219,7 @@ impl Core {
         if let Some(log) = self.log {
             // SAFETY: a valid frontend log callback and static format with no arguments.
             unsafe {
-                log(abi::LogLevel::Error, c"Tower of Power: expected 2048-byte svp.bin (SVP internal ROM) in the system directory.\n".as_ptr());
+                log(abi::LogLevel::Error, c"TopEmu: expected 2048-byte svp.bin (SVP internal ROM) in the system directory.\n".as_ptr());
             }
         }
         message::notify(
@@ -301,7 +301,7 @@ impl Core {
                 );
             } else if let Some(log) = self.log {
                 let message = CString::new(format!(
-                    "Tower of Power: Auto selected {family} from the matching extension and header. Both Mega Drive and TMR SEGA headers were found."
+                    "TopEmu: Auto selected {family} from the matching extension and header. Both Mega Drive and TMR SEGA headers were found."
                 ))
                 .expect("diagnostic text");
                 // SAFETY: a static format and one live NUL-terminated argument.
@@ -370,7 +370,7 @@ impl Core {
     }
 
     fn diagnostic(&self, level: abi::LogLevel, reason: &str) {
-        let message = CString::new(format!("Tower of Power: {reason}")).expect("diagnostic text");
+        let message = CString::new(format!("TopEmu: {reason}")).expect("diagnostic text");
         if !message::diagnostic(self.environment, &message, level)
             && let Some(log) = self.log
         {
@@ -652,7 +652,7 @@ impl Core {
             }
             if let Some(log) = self.log.filter(|_| loaded.dropped != 0) {
                 let message = std::ffi::CString::new(format!(
-                    "Tower of Power: dropped {} audio frames.\n",
+                    "TopEmu: dropped {} audio frames.\n",
                     loaded.dropped
                 ))
                 .expect("fixed text and an unsigned count");
@@ -854,10 +854,7 @@ impl Core {
         } else {
             ""
         };
-        if let Ok(text) = CString::new(format!(
-            "Tower of Power: {}{developers}",
-            guest::PLAYER_BODY
-        )) {
+        if let Ok(text) = CString::new(format!("TopEmu: {}{developers}", guest::PLAYER_BODY)) {
             // Content diagnostics also reach frontends with only SET_MESSAGE.
             message::diagnostic(self.environment, &text, abi::LogLevel::Warn);
         }
@@ -869,7 +866,7 @@ impl Core {
             },
         );
         let text = format!(
-            "Tower of Power guest diagnostic {}: {}\n{}\n\n{prompt}",
+            "TopEmu guest diagnostic {}: {}\n{}\n\n{prompt}",
             diagnostic.kind.id(),
             notice.title,
             notice.body
@@ -1147,7 +1144,7 @@ exports! {
         if !info.is_null() {
             // SAFETY: the frontend provides writable storage for this output.
             unsafe { info.write(abi::SystemInfo {
-                library_name: c"Tower of Power".as_ptr(),
+                library_name: c"TopEmu".as_ptr(),
                 library_version: concat!(env!("TOP_APP_VERSION"), "\0").as_ptr().cast(),
                 valid_extensions: c"md|gen|bin|smd|32x|sms|gg|sg|sg1000|sc|sc3000|cue|chd|iso".as_ptr(),
                 need_fullpath: false,
@@ -1349,7 +1346,7 @@ mod tests {
         });
         // Without a log callback the message does not point to a log.
         assert_diagnostic(
-            "Tower of Power: This game has a bug that its developer needs to fix. It would not \
+            "TopEmu: This game has a bug that its developer needs to fix. It would not \
              work on a real console either.",
         );
         MESSAGE.with(|message| {
