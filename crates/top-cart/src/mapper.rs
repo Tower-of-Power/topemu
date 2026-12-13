@@ -701,6 +701,9 @@
 //!
 //! # Known unknowns
 //!
+//! U-0130 through U-0159 are not on this branch (parallel reviews are
+//! filing other numbers; the cartridge questions start at U-0160).
+//!
 //! - [U-0160] — retail 315-5779 latch, strobes, bank misses and /TIME reads.
 //! - [U-0163] — EverDrive model and firmware map, including the $A130F1 alias.
 //! - [U-0164] — lock-on residue, J-Cart lanes, Game Genie and Action Replay.
