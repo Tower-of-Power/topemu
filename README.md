@@ -19,10 +19,42 @@ images and console BIOS files are user-supplied. If a system requires a BIOS,
 configure your own file in the app. The project includes source for its open
 TMSS replacement.
 
+## Downloads
+
+Every merge to `main` publishes a pre-release build for Windows (x64 and
+Arm64), macOS (Apple silicon) and Linux (x64 and Arm64) on the
+[releases page](https://github.com/Tower-of-Power/topemu/releases). Releases
+without the pre-release mark are the stable builds. macOS builds are not
+notarized: open the app the first time with right-click > Open.
+
+## Reporting problems
+
 Use [this repository's issue tracker](https://github.com/Tower-of-Power/topemu/issues)
-to report problems. Include the system, your build version and reproduction
-steps. Identify any required media by hash.
+for emulator bugs: crashes, wrong behaviour, UI problems and feature requests.
+Include the system, your build version and reproduction steps. In
+Settings > General, turn on "Save diagnostic logs" and attach the log. Identify
+any required media by hash.
+
+## Games, compatibility, cheats and hacks
+
+Per-game information lives in the
+[Tower-of-Power/games](https://github.com/Tower-of-Power/games) repository,
+which the app reads:
+
+- **Compatibility reports**: one issue per system, game and region. Open a
+  [test report](https://github.com/Tower-of-Power/games/issues/new?template=test-report.yml)
+  or a [new game entry](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
+- **Cheats** (Game Genie, Pro Action Replay and RAM codes validated against
+  the exact ROM hash) and **media** (box art, title screen, screenshots): use
+  [Media or cheats](https://github.com/Tower-of-Power/games/issues/new?template=resource.yml).
+- **ROM hacks, translations and recolors**: each gets its own entry with a
+  hosted patch that the app applies at load. Use
+  [Hack / translation / recolor](https://github.com/Tower-of-Power/games/issues/new?template=hack.yml).
+
+Never attach ROMs, BIOS files or disc images to either repository.
+
+## License
 
 Tower of Power is licensed under the [Mozilla Public License 2.0](LICENSE).
-See [NOTICE](NOTICE) for third-party licences and CONTRIBUTING.md
-for contribution guidelines.
+See [NOTICE](NOTICE) for third-party licences and
+[CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
