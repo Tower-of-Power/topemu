@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The P6 single-source Pier Solar compatibility device.
+//! Pier Solar SPI/register behaviour is specified in the `crate::mapper` module header (§Pier Solar).
+//! Pier Solar SPI/register behaviour is specified in the `crate::mapper` module header (§Pier Solar).
+//! Pier Solar SPI/register behaviour is specified in the `crate::mapper` module header (§Pier Solar).
 
 use top_state::{MemBlock, pod_enum, pod_struct};
 

@@ -18,7 +18,7 @@ an SH can safely fetch from a cartridge during a save.
 
 ## What the references say
 
-[Large-ROM mappers §3](../specs/md/large-rom-mappers.md#3-what-real-hardware-the-names-describe)
+[Large-ROM mappers §3](../../crates/top-cart/src/mapper.rs)
 cites K lines 1–51 (**official** for the published word interface and C).
 R 52–77,141 and E 4–44 report console observations including ineffective
 C, failed writes and disturbed reads (**single-source**). F changes

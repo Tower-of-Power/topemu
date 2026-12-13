@@ -11,7 +11,7 @@ This document does not redefine either existing MegaSD mapper profile.
 No emulator MD+/MegaSD source or FPGA implementation was read. Hack driver
 source was read as the software under test; no source is reproduced here.
 `official` below means authoritative for Terraonion's own device, consistent
-with [board-profiles.md](board-profiles.md). Driver observations are
+with [board profiles](../../../crates/top-cart/src/board.rs). Driver observations are
 `single-source`, not measurements of hardware. Page numbers count PDF pages,
 including the cover. Every table row inherits the citation and confidence
 explicitly stated in its evidence column or table introduction.
@@ -234,8 +234,8 @@ The basic CD-enhancement mode does **not** expose extra Mega CD hardware.
 D separately describes `SEGA MEGASD` Mode 1 and the `SEGA SSF2` enhanced
 mapper. The Mode 1 overlay is available but the vendor discourages using it
 because it interferes with normal CD processing. (D pp. 2, 7–8, `official`.)
-Use [board-profiles.md §3.2](board-profiles.md)
-and [cartridge.md](cartridge.md) for the existing mapper contracts; no
+Use [board profiles](../../../crates/top-cart/src/board.rs)
+and [cartridge spec](../../../crates/top-cart/src/lib.rs) for the existing mapper contracts; no
 third-party emulator observations from those documents are imported here.
 
 The enhanced SSF2 profile can expose 16 KiB odd-byte NV-SRAM as special bank

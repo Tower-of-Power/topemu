@@ -530,7 +530,7 @@ fn listed(source: Source, size: u64, family: Option<Family>, raw: Option<&[u8; 0
     }
 }
 
-/// Header fields in the normalized cartridge (cartridge.md, ROM header, S1).
+/// Header fields in the normalized cartridge (crates/top-cart/src/lib.rs, ROM header, S1).
 /// Accept UTF-8 homebrew and legacy Japanese titles. Padding and unreadable
 /// fields supply no value, so the caller can fall back to the file name.
 fn header_text(bytes: &[u8]) -> Option<String> {

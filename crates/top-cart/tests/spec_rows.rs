@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Row-level tests for `docs/specs/md/cartridge.md` (review R3c). Each test
+//! Row-level tests for `crates/top-cart/src/lib.rs` (review R3c). Each test
 //! names the table row it pins; `tests/cartridge.rs` holds the broader
 //! scenario tests. Synthetic images only.
 
@@ -466,7 +466,7 @@ fn flatmap64_follows_rom_end_size_and_save_declaration() {
     );
 }
 
-/// board-profiles.md §6.2 rule 3: `SEGA SSF` selects standard SSF up to the
+/// crates/top-cart/src/board.rs §6.2 rule 3: `SEGA SSF` selects standard SSF up to the
 /// 6-bit 32 MiB ceiling and needs a profile one byte past it (no truncation).
 #[test]
 fn ssf_marker_keeps_six_bit_boundary_and_accepts_partial_wide_tail() {
@@ -485,7 +485,7 @@ fn ssf_marker_keeps_six_bit_boundary_and_accepts_partial_wide_tail() {
     assert_eq!(value(&cart, 8 * WINDOW - 1), 0x5a);
 }
 
-/// board-profiles.md §6.2 rule 4: the Flatmap64 test is the full ROM end
+/// crates/top-cart/src/board.rs §6.2 rule 4: the Flatmap64 test is the full ROM end
 /// `$007FFFFF` plus the two marker bytes; `FL` takes Flatmap64 and then rule
 /// 5's save-disabled fallback, and any other marker keeps Flatmap64.
 #[test]
@@ -2633,7 +2633,7 @@ impl Drop for WideFixture {
     }
 }
 
-#[test] // single-source: large-rom-mappers.md §6; not hardware verified.
+#[test] // single-source: crates/top-cart/src/mapper.rs §6; not hardware verified.
 fn wide_ssf_banks_aperture_and_snapshot() {
     let fixture = WideFixture::new(128 * 1024 * 1024);
     let profile = board(Mapper::SsfWide8);

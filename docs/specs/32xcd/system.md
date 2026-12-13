@@ -12,7 +12,7 @@ attached. These names are independent of CD sector format.
 
 ## 1. Scope and evidence
 
-[MD bus](../md/bus.md) owns base decoding, arbitration and residue.
+[MD bus](../../../crates/top-core/src/md/board.rs) owns base decoding, arbitration and residue.
 [32X system](../32x/system.md) owns the adapter, SH apertures, DREQ and
 interrupts. [CD gate array](../mcd/gate-array.md) §§1–9, [CD boot](../mcd/cd-boot.md)
 §§1–5 and [Mode 1](../mcd/mode1-attachment.md) own CD banking, grants and
@@ -551,7 +551,7 @@ including 0.50 for MD PSG, FM and CD PCM and 1.00 for 32X at the
 speaker inputs (M `megadriv.cpp:866–884`, `megacd.cpp:305–306`,
 `mdconsole.cpp:447–448,482–483,517–518`). These gains have different
 input scales. Physical relative levels and overload **unknown**,
-[U-0808](../../unknowns/U-0808-32xcd-audio.md) and
+[U-0808](../../../crates/top-io/src/lib.rs) and
 [U-0007](../../unknowns/U-0007-md-analog-audio-per-board.md).
 No mechanism inferred for [Fahrenheit](../../unknowns/U-0081-unclassified-x32cd-009.md).
 [Achievement identity](../../unknowns/U-0084-ra-32xcd-console-id.md)

@@ -479,7 +479,7 @@ lane policy from measured board behaviour.
 | `$3A0000–$3AFFFF` | Cell arrange 2 | Second read permutation into same DRAM. `Single-source` (one lineage, see below). |
 | `$3B0000–$3FFFFF` | Unused | N §3 and A board 71–73 report `$FFFF` read and discarded writes, `single-source` on actual pull/drive and /DTACK. |
 | `$A15000–$A1500F` | Control/status | Cart control decode outside /CE0 and /TIME. The board sees A1–A23 and /AS and drives cartridge /DTACK (HP pin table, `hw-measured` wiring). notaz reports that routing /DTACK through a 32X adapter makes the game run (SM). Word offsets below. N §3, F `SVP.vhd`:240–274. |
-| Other | Delegate to MD decode | No SVP-specific responder established. [S28 bus spec at prior discussion](bus.md#external-responder-hooks). |
+| Other | Delegate to MD decode | No SVP-specific responder established. [S28 bus spec at prior discussion](../../../crates/top-core/src/md/board.rs). |
 
 For either cell window let `w` be the word offset within the window
 (`0–$7FFF`). Concatenate the listed **input word-address** bits to form
@@ -537,7 +537,7 @@ A/J lane merge, tracked in
 For external-source DMA, the VDP is main-bus master. Route each source
 word through the chosen cartridge responder. The VDP's grant, source
 register evolution, length and destination advancement, FIFO and VRAM
-slots follow [S28](bus.md#vdp-external-source-dma-and-the-68000)
+slots follow [S28](../../../crates/top-core/src/md/board.rs)
 and [VDP DMA](vdp.md#dma). Put the SVP delay at the external source
 response, one **DMA source beat**. This is the same class of effect as
 Mega CD Word RAM DMA. It is independent of VDP FIFO delay or a 68000 bus
@@ -621,7 +621,7 @@ lanes. A host control response can acknowledge outside /CE0; unclaimed
 addresses retain the base bus policy. HP and SM support the board's
 separate control /DTACK path (`single-source` for the integration
 inference), with F `SVP.vhd`:240–302 showing a concrete model.
-See [S28 external responder hooks](bus.md#external-responder-hooks).
+See [S28 external responder hooks](../../../crates/top-core/src/md/board.rs).
 
 Commit bytes, mailbox flags, PMC updates and the DMA delayed word at
 their transaction effect points, once per completed beat or resolved

@@ -488,7 +488,7 @@ fn pad_timeout_profiles_and_slow_release_count_edges_without_reads() {
     assert_eq!(r.r(A, 991) & 15, 0);
 }
 
-// io.md six-button divergences, GX comparator (single-source). The same
+// crates/top-io/src/lib.rs six-button divergences, GX comparator (single-source). The same
 // rule applies to a pad on Port 1 and to an EA 4-Way Play socket.
 #[test]
 fn floating_th_settles_without_counting_or_rearming() {

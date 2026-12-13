@@ -147,7 +147,7 @@ decision criteria in R-ADR10-2 §4.5.
 - **Z80 bus starts.** The join-rate calculation omits the Z80's 1.09 M
   bus starts per emulated second on `full`. Determine the lead from a
   banked access to cartridge occupancy using the
-  [MD bus spec](../specs/md/bus.md) and account for starts that can
+  [MD bus spec](../../crates/top-core/src/md/board.rs) and account for starts that can
   shorten a grant.
   R-ADR10-2 §2.2
 - **32X-owned resolution.** Decide which thread applies MD accesses to

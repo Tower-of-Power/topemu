@@ -16,7 +16,7 @@
   `0`; select with `$20`, then alternate `$00/$20`, using TL (bit 4) as the
   acknowledgment. It collects two header nibbles, flags/buttons, X high/low
   and Y high/low, then ends with `$60`. That is the Sega/Mega Mouse packet
-  layout in [io.md](../specs/md/io.md#sega-mouse-and-mega-mouse), whose selected
+  layout in [nibble peripherals](../../crates/top-io/src/nibble.rs), whose selected
   header is `B,F,F`. This routine does not use the folded two-sample ID; its
   initial raw `0` test rejects the Saturn adapter's idle `1` before entering
   the transaction. Saturn would instead send `1,3,4,...`. The two pad routines

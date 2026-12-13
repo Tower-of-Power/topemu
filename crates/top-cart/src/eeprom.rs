@@ -1,5 +1,129 @@
 // SPDX-License-Identifier: MPL-2.0
-//! I²C transaction state, PCB families and time-based page commits.
+//! Mega Drive serial I²C cartridge saves — X24C01/X24C02, AT24C01C–16C and 24C65 device profiles and PCB wirings.
+//!
+//! # Used in
+//!
+//! Mega Drive / Genesis cartridges with RA $E8/$A8 $40 header declarations (see `crate::board` for loader defaults).
+//!
+//! # Overview
+//!
+//! A profile chooses both the chip and the PCB decode. The generic RA E8 40 declaration distinguishes neither
+//! chip families nor wiring without a board profile.
+//!
+//! # Register / port map
+//!
+//!
+//!```text
+//! PCB family and examples | Part | Host write and mirroring | Device read
+//! Sega/Capcom 171-5878, -6111, -6304, -6584. Wonder Boy in Monster World, Wily Wars/Rockman Mega World, Evander Holyfield, Greatest Heavyweights, Sports Talk Baseball, Dodge Danpei, Ninja Burai Densetsu, Game Toshokan | X24C01 | D1 SCL, D0 SDA, odd byte `$200001` or low lane of word. GPGX decodes `$200000–$3FFFFF`. | D0 in same decode.
+//! EA P10003/P10004. Rings of Power, NHLPA Hockey 93, Madden 93 incl. Championship Edition, Bill Walsh College Football | X24C01 | D6 SCL, D7 SDA. GPGX decodes `$200000–$3FFFFF`, low lane for byte accesses. | D7 in same decode. jgenesis uses the normalized byte address `$200000` for both directions where GPGX reports low lane. See D4.
+//! Acclaim 16-Mbit P/N 670120. Original NBA Jam | X24C02 | GPGX uses D1 SCL, D0 SDA and ignores individual byte strobes in `$200000–$3FFFFF`. Typical software uses a word access at `$200000`. | D1 in same region. Byte-lane aliasing requires a PCB test.
+//! Acclaim 32-Mbit P/N 670125/670127, LZ95A53 PAL. NFL Quarterback Club, NBA Jam TE, NFL QBC '96, Frank Thomas, College Slam | 24C02, 24C04, 24C16, 24C65 respectively (last two titles use 24C65); NBA Jam TE part disputed | Within `$200000–$2FFFFF`, even byte's bit 0 drives SCL (physical D8), odd byte's bit 0 drives SDA (D0). A word write changes read mux via D0, 1 ROM and 0 EEPROM. Both byte writes still control lines when ROM is selected. | D0 when EEPROM selected. ROM visible at reset in GPGX.
+//! Codemasters SRJCV2-1/-2 and Cricket boards. Brian Lara Cricket, Micro Machines Military, Turbo Tournament 96, Micro Machines 2 Turbo Tournament, Brian Lara Cricket 96/Shane Warne Cricket | Respectively 24C08, 24C08, 24C16, disputed 24C16/24C08, 24C65 | Writes decode `$300000–$37FFFF`; D1 SCL and D0 SDA (GPGX models byte write payload as low bits irrespective of strobe). Typical word access `$300000`. | D7 in `$380000–$3FFFFF`; with J-Cart, share the word with pads. Cricket boards can have EEPROM alone.
+//!```
+//!
+//!```text
+//! Device profile | Bytes | First byte after START | Address bytes after write control | Write grouping | Timing evidence
+//! Xicor X24C01 | 128 | Seven array address bits then R/W, no `1010` prefix | 0 | 4-byte page | Xicor gives 5 ms typical write cycle (\[3\]).
+//! Xicor X24C02 | 256 | `1010`, three select bits, R/W | 1 | 4-byte page | Xicor part section and GPGX model (\[1\], \[3\]).
+//! AT24C01C / AT24C02C | 128 / 256 | `1010`, three select bits, R/W | 1 (7 / 8 significant bits) | 8-byte page | 5 ms max (\[4\]).
+//! AT24C04C / AT24C08C / AT24C16C | 512 / 1024 / 2048 | `1010`, then device pins/high address bits, then R/W. Low 1 / 2 / 3 bits of the three-bit field carry A8 / A9–A8 / A10–A8. | 1 | 16-byte page | 5 ms max (\[4\]).
+//! Microchip 24C65 | 8192 | `1010`, three select bits, R/W | 2, high byte first, 13 significant bits | 64-byte circular input cache, eight 8-byte pages | 2 ms typical per programmed byte or page, with up to eight page programs per cache flush (\[5\]).
+//!```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **PCB families, device profiles and I²C transaction rules.**
+//!
+//! A profile chooses both the chip and the PCB decode. Addresses below are CPU
+//! byte addresses and D numbers are word bus bits except where a byte's bit 0
+//! is explicitly specified. Route unrelated data bits through the board/bus
+//! model. Cart databases give the following game-family associations (\[1\], \[2\]);
+//! see crates/top-cart/src/board.rs §2.1 & §5 and
+//! board-profiles.csv for loader defaults on `RA E8 40`
+//! headers and per-title exceptions/disagreements.
+//!
+//!
+//!```text
+//! PCB family and examples | Part | Host write and mirroring | Device read
+//! Sega/Capcom 171-5878, -6111, -6304, -6584. Wonder Boy in Monster World, Wily Wars/Rockman Mega World, Evander Holyfield, Greatest Heavyweights, Sports Talk Baseball, Dodge Danpei, Ninja Burai Densetsu, Game Toshokan | X24C01 | D1 SCL, D0 SDA, odd byte `$200001` or low lane of word. GPGX decodes `$200000–$3FFFFF`. | D0 in same decode.
+//! EA P10003/P10004. Rings of Power, NHLPA Hockey 93, Madden 93 incl. Championship Edition, Bill Walsh College Football | X24C01 | D6 SCL, D7 SDA. GPGX decodes `$200000–$3FFFFF`, low lane for byte accesses. | D7 in same decode. jgenesis uses the normalized byte address `$200000` for both directions where GPGX reports low lane. See D4.
+//! Acclaim 16-Mbit P/N 670120. Original NBA Jam | X24C02 | GPGX uses D1 SCL, D0 SDA and ignores individual byte strobes in `$200000–$3FFFFF`. Typical software uses a word access at `$200000`. | D1 in same region. Byte-lane aliasing requires a PCB test.
+//! Acclaim 32-Mbit P/N 670125/670127, LZ95A53 PAL. NFL Quarterback Club, NBA Jam TE, NFL QBC '96, Frank Thomas, College Slam | 24C02, 24C04, 24C16, 24C65 respectively (last two titles use 24C65); NBA Jam TE part disputed | Within `$200000–$2FFFFF`, even byte's bit 0 drives SCL (physical D8), odd byte's bit 0 drives SDA (D0). A word write changes read mux via D0, 1 ROM and 0 EEPROM. Both byte writes still control lines when ROM is selected. | D0 when EEPROM selected. ROM visible at reset in GPGX.
+//! Codemasters SRJCV2-1/-2 and Cricket boards. Brian Lara Cricket, Micro Machines Military, Turbo Tournament 96, Micro Machines 2 Turbo Tournament, Brian Lara Cricket 96/Shane Warne Cricket | Respectively 24C08, 24C08, 24C16, disputed 24C16/24C08, 24C65 | Writes decode `$300000–$37FFFF`; D1 SCL and D0 SDA (GPGX models byte write payload as low bits irrespective of strobe). Typical word access `$300000`. | D7 in `$380000–$3FFFFF`; with J-Cart, share the word with pads. Cricket boards can have EEPROM alone.
+//!```
+//!
+//! The generic byte wrappers in GPGX use the bus value for even byte reads
+//! and ignore even byte writes for Sega and EA. Its word read returns only
+//! the SDA bit with the other bits clear. jgenesis word writes to an EEPROM
+//! pass only the low 8 bits and call the even-address byte path, so a word
+//! write does not update a line that lives only on the odd byte and does not
+//! implement the Acclaim D0 ROM/EEPROM mux. Treat both as reference models
+//! pending pin measurements (\[1\], \[2\], D4). Without board-specific evidence, type
+//! `RA E8 40` does not distinguish chip families or establish any of this wiring.
+//!
+//!
+//!```text
+//!```
+//!
+//!```text
+//! Device profile | Bytes | First byte after START | Address bytes after write control | Write grouping | Timing evidence
+//! Xicor X24C01 | 128 | Seven array address bits then R/W, no `1010` prefix | 0 | 4-byte page | Xicor gives 5 ms typical write cycle (\[3\]).
+//! Xicor X24C02 | 256 | `1010`, three select bits, R/W | 1 | 4-byte page | Xicor part section and GPGX model (\[1\], \[3\]).
+//! AT24C01C / AT24C02C | 128 / 256 | `1010`, three select bits, R/W | 1 (7 / 8 significant bits) | 8-byte page | 5 ms max (\[4\]).
+//! AT24C04C / AT24C08C / AT24C16C | 512 / 1024 / 2048 | `1010`, then device pins/high address bits, then R/W. Low 1 / 2 / 3 bits of the three-bit field carry A8 / A9–A8 / A10–A8. | 1 | 16-byte page | 5 ms max (\[4\]).
+//! Microchip 24C65 | 8192 | `1010`, three select bits, R/W | 2, high byte first, 13 significant bits | 64-byte circular input cache, eight 8-byte pages | 2 ms typical per programmed byte or page, with up to eight page programs per cache flush (\[5\]).
+//!```
+//!
+//! For ordinary page devices, transmission is MSB first. SDA is open drain
+//! and idle with SDA and SCL high. SDA falling/rising while SCL stays high
+//! means START/STOP. Capture input on SCL rising edges, update device output
+//! while SCL is low. On the ninth clock the receiver owns SDA and pulls it low
+//! for ACK. Match the device bits against the board strapping. The write
+//! address sets the pointer. A repeated START after addressing can begin random
+//! read without programming. A read control can also use the existing
+//! pointer, with block bits applied as required by the chip. On reads the
+//! device serializes a byte, releases SDA for host ACK/NACK, advances the
+//! pointer across the array with capacity wrap, and stops sending on NACK.
+//! During ordinary page writes the address wraps within the addressed page and
+//! later data replaces staged bytes at wrapped positions. STOP starts the
+//! self-timed write, devices with an active write return NACK on address polls
+//! until ready, and persistent data reflects completed programming. The 24C65
+//! cache starts at byte offset A2–A0, wraps cache slots at 64 bytes, and flushes
+//! cache pages starting at the addressed array page, with rollover bytes
+//! overwriting the original cache page. Refer to \[3\]–\[5\] for documented device
+//! protocol and D5 for simplifications in emulator sources.
+//!
+//! \[4\]'s AT24C01C–08C fast-mode example specifies a 1.2 µs minimum SCL low,
+//! 0.6 µs minimum high, 100 ns minimum input setup, 0 ns input hold,
+//! 600 ns START hold and STOP setup, and 100–900 ns clock-low to output valid.
+//! These are part/condition bounds. Set timing by part and schedule write
+//! completion in emulated time. Store host line levels, device SDA drive, byte
+//! and ACK phase, address pointer, pending page/cache contents and completion
+//! deadline in deterministic state. A system reset does not remove power from a
+//! battery or EEPROM. Board-specific reset of host lines, incomplete transactions
+//! and measured write-cycle latency are [U-0162]. Cold serial initialization uses
+//! released line drives, idle state and no in-flight write. Initial pointer zero
+//! is an emulator convention where reset evidence is absent (\[1\], \[3\]–\[5\]).
+//!
+//!
+//! # Known unknowns
+//!
+//! - [U-0162] — EEPROM part, straps, PCB decode disputes and behaviour on reset during a write.
+//!
+//! # References
+//!
+//! 1. EEPROM part and board map, phase and generic lane wrappers | ref: Genesis-Plus-GX@2499cd3:core/cart_hw/eeprom_i2c.c:65–155, 178–264, 286–618, 623–890; [author's Genesis Serial EEPROM notes](https://krikzz.com/pub/support/everdrive-md/v2/gen_eeprom.pdf) | `single-source` for PCB/part mapping
+//!
+//! 2. Differing EEPROM addresses and part associations | ref: jgenesis@c00da91:backend/genesis-components/src/cartridge/external/metadata.rs:27–153 | `single-source`
+//!
+//! 3. X24C01/02 protocol and part timings | [Xicor Data Book](https://bitsavers.trailing-edge.com/components/xicor/1990_Xicor_Data_Book.pdf), X24C01 and X24C02 individual data sheets | `official`
+//!
+//! 4. Conventional 24C01C/02C/04C/08C/16C protocol, timing and addressing | [Microchip DS20006141A](https://ww1.microchip.com/downloads/en/DeviceDoc/AT24C01C-AT24C02C-AT24C04C-AT24C08C-Data-Sheet-20006141A.pdf), AC characteristics and device operation; [DS20006051](https://ww1.microchip.com/downloads/aemDocuments/documents/MPD/ProductDocuments/DataSheets/AT24C16C-16-Kbit-I2C-Serial-EEPROM-DS20006051.pdf), same sections | `official`
+//!
+//! 5. 24C65 cache, pointer and programming times | [Microchip DS21073J](https://ww1.microchip.com/downloads/en/DeviceDoc/21073j.pdf), §§1, 3–5, 7–8 | `official`
+//!
+//! [U-0162]: archived source
 
 use top_state::{MemBlock, pod_enum, pod_struct};
 

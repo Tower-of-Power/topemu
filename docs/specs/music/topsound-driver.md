@@ -48,7 +48,7 @@ The feasibility build uses 221 bytes of code including vector padding
 $1FFE–1FFF. No staging, refill or sample buffer is used. Each ROM byte
 costs a six-T memory cycle including three T of arbitration. A load through
 HL plus pointer increment costs 16 T. Charge the 68k eight clocks per bank
-byte in the selected [bus model](../md/bus.md#banked-z80-requests-must-retain-their-claim--2026-12-09-amendment).
+byte in the selected [bus model](../../../crates/top-core/src/md/board.rs).
 
 * **Plain, 121 T per slot.** From slot start the FM address and data
   take effect at +60 and +87 T. PSG takes effect at +79 T, three T
@@ -249,7 +249,7 @@ and BIOS coverage remain [U-0925](../../unknowns/U-0925-topsound-sms-board-timin
 
 | Target | Delivery and qualification |
 |---|---|
-| MD / Genesis, M14-10 | Standalone cart with authored vectors, cartridge header, checksum and startup. When the hardware version nibble requires TMSS, perform the aligned unlock before touching the VDP. Verify boot and L2 with the headless ROM. [MD TMSS interface](../md/bus.md#io-width-version-and-tmss) |
+| MD / Genesis, M14-10 | Standalone cart with authored vectors, cartridge header, checksum and startup. When the hardware version nibble requires TMSS, perform the aligned unlock before touching the VDP. Verify boot and L2 with the headless ROM. [MD TMSS interface](../../../crates/top-core/src/md/board.rs) |
 | MD, M14-11 | Homebrew package under the preceding host contract. |
 | SMS / GG / SG-1000, M14-12 | Native Z80 cartridge with Sega headers for SMS/GG, linear SG-1000 data and Sega-mapper banking for larger SMS/GG scores. |
 | Mega CD, M14-13 | Mode 1 cart boots its authored sub-CPU program and plays RF5C164 PCM. Mode 2 disc export is excluded because it would require Sega security bytes. [Sega CD technical bulletin](https://segaretro.org/images/2/2e/Sega-CD_Technical_Bulletins.pdf#page=73) |

@@ -255,7 +255,7 @@ Each strobe updates its byte. C=1 immediately removes bootability.
 Clearing C reasserts CART_IN only if the mounted image was bootable.
 R 60–61 reports no C effect on the console, whereas the fork changes the
 live bus select. E 1572–1581,1648–1651, F `cartridge/cartridge.hpp:10–12`,
-`bus/inline.hpp:3–29,73–94`. See [U-0821](../../unknowns/U-0821-32xcd-pro-bus.md).
+`bus/inline.hpp:3–29,73–94`. See [U-0821](../../../crates/top-core/src/md/board.rs).
 
 ### Boot, reset and persistence
 
@@ -422,9 +422,9 @@ to avoid a partial save. It makes no claim about firmware or hardware.
 
 ### Reuse and divergences
 
-- [Large-ROM mappers §3](../md/large-rom-mappers.md#3-what-real-hardware-the-names-describe)
+- [Large-ROM mappers §3](../../../crates/top-cart/src/mapper.rs)
   records Krikzz's **official** five-bit PRO, word writes, P/W/C,
-  bank 31 backup and separate guest SSF-FS caching. [§6 and reference 783](../md/large-rom-mappers.md#6-ssfwide8-implementation-contract-partial-bank-amendment)
+  bank 31 backup and separate guest SSF-FS caching. [§6 and reference 783](../../../crates/top-cart/src/mapper.rs)
   define an emulator-only precedent with fixed slot 0, eight-bit banks
   and a special native SRAM window. Neither new profile inherits that
   SRAM exception (T `crates/top-core/src/x32/map.rs:175–194`).
@@ -438,7 +438,7 @@ to avoid a partial save. It makes no claim about firmware or hardware.
   board (T `crates/top-core/src/x32cd/mod.rs:614–623,638–654`).
 - Tower's PRO transport already has RATE, key, busy, command/acknowledge
   and a writable buffer. An additional command replaces the pending one,
-  as in the [PRO reference design K9](../md/cartridge.md) (**official**
+  as in the [PRO reference design K9](../../../crates/top-cart/src/lib.rs) (**official**
   for that design). The fork keeps the first pending command, reads zero data
   and permits write-through. Tower's FIFO has different empty/status
   bits and an emulated-time timer. Those ports alone provide neither
@@ -561,7 +561,7 @@ partial transfers, file position and mutable card data.
 ### Open hardware questions
 
 - [U-0820](../../unknowns/U-0820-32xcd-pcb-page-delivery.md) — physical PCB latch delivery and RV edges.
-- [U-0821](../../unknowns/U-0821-32xcd-pro-bus.md) — PRO byte lanes, C, window 0 and contention.
+- [U-0821](../../../crates/top-core/src/md/board.rs) — PRO byte lanes, C, window 0 and contention.
 - [U-0822](../../unknowns/U-0822-32xcd-pro-media.md) — firmware-specific MD+, SD and backup behavior.
 - [U-0823](../../unknowns/U-0823-32xcd-edio-capacity.md) — EDIO full-card replies, position and partial writes.
 
