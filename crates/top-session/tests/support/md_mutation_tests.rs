@@ -4,8 +4,8 @@
 use super::{fixture, *};
 use crate::{DebugSession, M68K, M68K_SPACE, Z80_SPACE};
 use top_host_api::{
-    AddressSpace, DebugError, MutationOrigin, Probe, Rule, RuleSelector, StepUnit, TranscriptView,
-    WriterOrigin,
+    AddressSpace, DebugError, MutationChange, MutationOrigin, Probe, Rule, RuleSelector, StepUnit,
+    TranscriptView, WriterOrigin,
 };
 
 const ROM_SP: AddressSpace = AddressSpace(2);
@@ -43,6 +43,20 @@ fn flipped(session: &DebugSession, space: AddressSpace, address: u64, len: usize
 fn hash(session: &mut DebugSession) -> top_core::StateHash {
     let (mut scratch, mut cache) = session.system.hash_tools();
     session.system.state_hash(&mut scratch, &mut cache).unwrap()
+}
+
+/// Destructure a memory change (B6a entries are memory-only).
+fn mem(change: &MutationChange) -> (AddressSpace, u64, &[u8], &[u8]) {
+    let MutationChange::Memory {
+        space,
+        address,
+        before,
+        after,
+    } = change
+    else {
+        panic!("expected a memory change, got {change:?}");
+    };
+    (*space, *address, before, after)
 }
 
 fn transcript(session: &DebugSession) -> TranscriptView {
@@ -89,10 +103,11 @@ fn physical_pokes_land_through_barrier_and_account_once() {
     assert_eq!(last.cut, session.cut());
     assert_eq!(last.epoch, session.system.debug_epoch());
     assert_eq!(last.changes.len(), 1);
-    assert_eq!(last.changes[0].space, VRAM_SP);
-    assert_eq!(last.changes[0].address, 0x20);
-    assert_eq!(last.changes[0].after.len(), 2);
-    assert_ne!(last.changes[0].before, last.changes[0].after);
+    let (space, address, before, after) = mem(&last.changes[0]);
+    assert_eq!(space, VRAM_SP);
+    assert_eq!(address, 0x20);
+    assert_eq!(after.len(), 2);
+    assert_ne!(before, after);
     assert!(view.can_undo);
     assert!(!view.can_redo);
 }
@@ -243,9 +258,10 @@ fn noop_rule_mixed_batch_moves_counts_at_most_once() {
     assert_eq!(after.2, before.2 + 1);
     let entry = transcript(&session).entries.last().unwrap().clone();
     assert_eq!(entry.changes.len(), 1);
-    assert_eq!(entry.changes[0].address, 0x41);
-    assert_eq!(entry.changes[0].before, [current[1]]);
-    assert_eq!(entry.changes[0].after, [mixed[1]]);
+    let (_, address, before, after) = mem(&entry.changes[0]);
+    assert_eq!(address, 0x41);
+    assert_eq!(before, [current[1]]);
+    assert_eq!(after, [mixed[1]]);
     // Oversized single transaction.
     let before = counts(&session);
     assert_eq!(
@@ -305,8 +321,9 @@ fn transcript_undo_redo_head_and_stale_rules() {
     let view = transcript(&session);
     assert_eq!(view.entries.len(), 1);
     assert_eq!(view.entries[0].seq, 1);
-    assert_eq!(view.entries[0].changes[0].before, original);
-    assert_eq!(view.entries[0].changes[0].after, poked);
+    let (_, _, before, after) = mem(&view.entries[0].changes[0]);
+    assert_eq!(before, original.as_slice());
+    assert_eq!(after, poked.as_slice());
 
     session.undo_mutation().unwrap();
     assert_eq!(peek(&session, WORK_RAM_SP, 0x70, 2), original);

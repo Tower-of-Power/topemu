@@ -448,7 +448,24 @@ impl NativeSession<Md> {
         self.loaded(check_prefix);
     }
 
+    /// User-rewind timeline (§6): like a load, except locks and freezes
+    /// persist with their admitted images; the transcript still becomes
+    /// historical, and the next boundary reasserts any drifted bytes.
+    pub(crate) fn restored_rewind_timeline(&mut self) {
+        self.staging.confirm_xband_game_save(&self.system);
+        if !self.system.is_pbc()
+            && let Ok(bytes) = self.system.export_save()
+        {
+            self.staging.saves.confirm(bytes);
+        }
+        self.loaded_inner(false, true);
+    }
+
     pub(crate) fn loaded(&mut self, check_prefix: bool) {
+        self.loaded_inner(check_prefix, false);
+    }
+
+    fn loaded_inner(&mut self, check_prefix: bool, rewind: bool) {
         self.port_movie = None;
         self.staging.missing_prefix = check_prefix
             && self.cut().edge != 0
@@ -463,7 +480,13 @@ impl NativeSession<Md> {
             palette.reset();
         }
         self.staging.partial = None;
-        self.staging.debug.loaded();
+        if rewind {
+            self.staging.debug.loaded();
+        } else {
+            // Savestate load / undo-load / content reload clears the
+            // lock table (§6); rewind keeps it.
+            self.staging.debug.loaded_clearing();
+        }
         self.staging.debug.reset_writers(self.cut());
         self.field_info = None;
         self.digests = None;

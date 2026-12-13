@@ -1352,6 +1352,113 @@ mod tests {
     use top_time::DomainId;
 
     #[test]
+    fn debug_poke_admissibility_and_semantics() {
+        use crate::state::{DebugPokeError, DebugRegister, Pos};
+        let cfg = Z80Config {
+            master: 0,
+            domain: DomainId::Md,
+            period: NonZeroU32::new(45).unwrap(),
+            silicon: Silicon::Nmos,
+            private_ram_halt: false,
+        };
+        let plain = Z80::new(cfg, Registers::power_on(), 0);
+        let bc = [(DebugRegister::Bc, 0x1234u64)];
+        let pc = [(DebugRegister::Pc, 0x8000u64)];
+        assert_eq!(plain.debug_validate_registers(&bc), Ok(()));
+        assert_eq!(plain.debug_validate_registers(&pc), Ok(()));
+        for internal in [
+            DebugRegister::Wz,
+            DebugRegister::Q,
+            DebugRegister::Ei,
+            DebugRegister::P,
+        ] {
+            assert_eq!(
+                plain.debug_validate_registers(&[(internal, 1)]),
+                Err(DebugPokeError::Refused),
+                "{internal:?}"
+            );
+        }
+        assert_eq!(
+            plain.debug_validate_registers(&[(DebugRegister::Im, 3)]),
+            Err(DebugPokeError::InvalidTarget)
+        );
+        // Refusals at every non-boundary position and overlays.
+        for pos in [
+            Pos::Pre,
+            Pos::Start,
+            Pos::Open,
+            Pos::InCycle,
+            Pos::Finish,
+            Pos::EndBoundary,
+            Pos::Reset,
+        ] {
+            let mut cpu = Z80::new(cfg, Registers::power_on(), 0);
+            cpu.st.pos = pos;
+            assert_eq!(
+                cpu.debug_validate_registers(&bc),
+                Err(DebugPokeError::Unavailable),
+                "{pos:?}"
+            );
+        }
+        for mutate in [
+            (|c: &mut Z80| c.st.instruction_active = true) as fn(&mut Z80),
+            (|c: &mut Z80| c.st.boundary_owed = true),
+            (|c: &mut Z80| c.st.busack = true),
+            (|c: &mut Z80| c.st.special_reset_pending = true),
+        ] {
+            let mut cpu = Z80::new(cfg, Registers::power_on(), 0);
+            mutate(&mut cpu);
+            assert_eq!(
+                cpu.debug_validate_registers(&bc),
+                Err(DebugPokeError::Unavailable)
+            );
+            assert_eq!(
+                cpu.debug_validate_registers(&pc),
+                Err(DebugPokeError::Unavailable)
+            );
+        }
+        // Halted boundary and HaltSample admit architectural pokes, not PC.
+        for halted in [true, false] {
+            let mut cpu = Z80::new(cfg, Registers::power_on(), 0);
+            if halted {
+                cpu.st.halt = true;
+            } else {
+                cpu.st.pos = Pos::HaltSample;
+                cpu.st.halt = true;
+            }
+            assert_eq!(cpu.debug_validate_registers(&bc), Ok(()), "halted={halted}");
+            assert_eq!(
+                cpu.debug_validate_registers(&pc),
+                Err(DebugPokeError::Unavailable)
+            );
+        }
+        // Semantics: R keeps bit 7, IFF1 poke never sets ei, PC poke is clean.
+        let mut cpu = Z80::new(cfg, Registers::power_on(), 0);
+        cpu.st.regs.wz = 0xabcd;
+        cpu.st.regs.q = 0x42;
+        cpu.debug_apply_registers(&[
+            (DebugRegister::R, 0x80),
+            (DebugRegister::Iff1, 1),
+            (DebugRegister::Pc, 0x8000),
+            (DebugRegister::AfAlt, 0xbeef),
+            (DebugRegister::Im, 2),
+        ]);
+        let regs = cpu.state().regs;
+        assert_eq!(regs.r, 0x80);
+        assert!(regs.iff1 && !regs.ei, "IFF1 poke must not set the ei latch");
+        assert_eq!(regs.pc, 0x8000);
+        assert_eq!(cpu.state().instruction_pc, 0x8000);
+        assert_eq!(
+            (regs.wz, regs.q),
+            (0xabcd, 0x42),
+            "PC poke leaves wz/q alone"
+        );
+        assert_eq!(regs.af_alt, 0xbeef);
+        assert_eq!(regs.im, 2);
+        assert_eq!(next_r(regs.r), 0x81, "refresh increments preserve bit 7");
+    }
+
+    #[test]
     fn dormant_span_preserves_clock_refresh_and_sequence_carries() {
         let cfg = Z80Config {
             master: 0,

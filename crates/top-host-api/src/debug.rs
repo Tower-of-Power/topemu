@@ -335,15 +335,48 @@ pub enum MutationOrigin {
     FutureLua,
 }
 
-/// One changed physical or resolved-logical byte range of a mutation
-/// transaction, in the submitted space. `before`/`after` are the stored
-/// (post-masking) images; their lengths are equal.
+/// One changed component of a mutation transaction (A0-mut §5.1).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MutationChange {
+pub enum MutationChange {
+    /// A changed physical or resolved-logical byte range, in the
+    /// submitted space. `before`/`after` are the stored (post-masking)
+    /// images; their lengths are equal.
+    Memory {
+        space: AddressSpace,
+        address: u64,
+        before: Vec<u8>,
+        after: Vec<u8>,
+    },
+    /// One changed register (post-masking projected values). 68000
+    /// stack-pointer changes are recorded against the `USP`/`SSP`
+    /// slots; with `SR` they determine the active `A7` exactly.
+    Register {
+        master: SourceId,
+        name: &'static str,
+        before: u64,
+        after: u64,
+    },
+}
+
+/// One submitted register poke (A0-mut §4). `name` is a register name as
+/// reported by [`Probe::registers`] (plus the internal names the session
+/// refuses), e.g. `"D0"`, `"SR"`, `"PC"`, `"BC"`, `"IFF1"`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegisterPoke {
+    pub master: SourceId,
+    pub name: &'static str,
+    pub value: u64,
+}
+
+/// One registered general freeze (A0-mut §6): a physical byte range and
+/// the masked image captured at admission. Palette locks are session
+/// state too but keep their own [`Probe::vdp_palette_locks`] view.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FreezeEntry {
+    pub id: u64,
     pub space: AddressSpace,
     pub address: u64,
-    pub before: Vec<u8>,
-    pub after: Vec<u8>,
+    pub bytes: Vec<u8>,
 }
 
 /// One atomic admitted mutation transaction in the bounded transcript.
@@ -722,5 +755,69 @@ pub trait Probe {
     /// The bounded mutation transcript, when this probe keeps one.
     fn mutation_transcript(&self) -> Option<TranscriptView> {
         None
+    }
+
+    /// Atomically poke a batch of architectural registers between runs
+    /// (A0-mut §4). The whole batch is validated first — admissibility
+    /// table, value ranges, 68000 PC prefetch window — and a refusal
+    /// applies nothing. A batch whose post-masking image equals the
+    /// current registers is an `Ok` no-op: no epoch, outside-write or
+    /// transcript movement. Combined `SR`+`A7`/`USP`/`SSP` batches apply
+    /// in the §4.1 pinned order.
+    ///
+    /// # Errors
+    /// Returns the §2/§4 refusal (`Refused`, `Unavailable`,
+    /// `InvalidTarget`, `Unsupported`) applying nothing.
+    fn poke_registers(&mut self, _pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Poke one register; see [`Self::poke_registers`].
+    ///
+    /// # Errors
+    /// Returns the §2/§4 refusal, applying nothing.
+    fn poke_register(&mut self, poke: RegisterPoke) -> Result<(), DebugError> {
+        self.poke_registers(&[poke])
+    }
+
+    /// Register a general freeze over a physical writable range
+    /// (A0-mut §6), capturing its current masked image. Admission
+    /// changes no machine storage, epoch or outside-write count.
+    /// Returns the freeze id. The table holds at most 256 entries and
+    /// 64 KiB of frozen bytes across freezes and palette locks.
+    ///
+    /// # Errors
+    /// `Refused` in integrity mode or for ROM/logical spaces,
+    /// `Unavailable` for absent SRAM, `InvalidTarget` for a bad range,
+    /// `QueueFull` when a bound would be exceeded.
+    fn add_freeze(
+        &mut self,
+        _space: AddressSpace,
+        _address: u64,
+        _len: u64,
+    ) -> Result<u64, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Remove one freeze by id; other freezes and palette locks stay.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` for an unknown id.
+    fn remove_freeze(&mut self, _id: u64) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The registered general freezes, oldest first.
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        Vec::new()
+    }
+
+    /// Remove every general freeze. Palette locks are untouched;
+    /// `PaletteEdit::ResetLocks` removes those.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when the probe keeps no freezes.
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
     }
 }

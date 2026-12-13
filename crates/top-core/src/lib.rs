@@ -63,9 +63,10 @@ pub use exec::{
 #[doc(hidden)]
 pub use md::benchmark::{MdCpuOnly, MdWithDormantMaster};
 pub use md::{
-    Board, DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugWriteMemoryError,
-    DeviceEdges, DeviceView, FieldInterval, HackId, Md, MdExt, MdFileTools, MdIsland, MdLoadError,
-    MdMachine, MdMemoryRegion, MdOptions, MdOutput, MdScalars, OPEN_TMSS_ROM, Occupancy, OpenWait,
+    Board, DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugRegisterChange,
+    DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError, DeviceEdges,
+    DeviceView, FieldInterval, HackId, Md, MdExt, MdFileTools, MdIsland, MdLoadError, MdMachine,
+    MdMemoryRegion, MdOptions, MdOutput, MdScalars, OPEN_TMSS_ROM, Occupancy, OpenWait,
     PBC_VIDEO_ACCURACY, PbcHost, PbcLoadError, PbcMedia, PeekError, RamImport, RamImportError,
     Refresh, RenderError, SvpClockMultiplier, VideoHackFirings, VideoHacks, VideoObservations,
     application_rank, cartridge_ticks_per_ms,
@@ -74,12 +75,15 @@ pub use top_bus::{
     AdapterObservation, Apply, AudioStem, Class as ApplyClass, CycleKind, CycleStatus, DreqChannel,
     Event, Flow, MdRam, MdRamWrite, Observer, ProbeEvent, Reservation, SourceId,
 };
+pub use top_m68000::DebugRegister as M68kDebugRegister;
 pub use top_sh7604::{decode as sh2_decode, isa::Registers as Sh2Registers};
 pub use top_state::{
     Cursor, DeltaSink, HashCache, MemClass, MemId, PAGE, Pending, Scratch, Slot, StateError,
     StateHash, ack,
 };
 pub use top_time::Time;
+pub use top_z80::DebugPokeError as Z80DebugPokeError;
+pub use top_z80::DebugRegister as Z80DebugRegister;
 pub use top_z80::Registers as Z80Registers;
 #[doc(hidden)]
 pub use x32::pro::SD_IDENTITY_FIELD as PRO_SD_IDENTITY_FIELD;

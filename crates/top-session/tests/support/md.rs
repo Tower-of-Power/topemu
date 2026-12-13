@@ -1007,6 +1007,8 @@ mod debug_tests;
 
 mod md_mutation_tests;
 
+mod md_register_freeze_tests;
+
 mod debug_differential;
 
 #[path = "run_ahead_tests.rs"]

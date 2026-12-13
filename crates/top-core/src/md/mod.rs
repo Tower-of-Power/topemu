@@ -12,7 +12,8 @@ pub(crate) use chips::ticks_per_second;
 mod debugger;
 pub(crate) use debugger::M68kPhaseRegisters;
 pub use debugger::{
-    DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugWriteMemoryError, PeekError,
+    DebugMemoryChange, DebugMemorySpace, DebugMemoryWrite, DebugRegisterChange, DebugRegisterId,
+    DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError, PeekError,
 };
 mod decode;
 

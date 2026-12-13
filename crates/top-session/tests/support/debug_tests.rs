@@ -1009,20 +1009,18 @@ fn palette_live_changes_coalesce_to_one_write_per_entry_at_a_field_boundary() {
             .unwrap();
     }
     assert_eq!(&session.vdp().unwrap().cram[2..4], &before);
-    assert_eq!(
+    assert!(
         session
             .staging
             .debug
-            .apply_pending_palette(&mut session.system),
-        1
+            .apply_boundary_locks(&mut session.system, true)
     );
     assert_eq!(&session.vdp().unwrap().cram[2..4], &0x666_u16.to_be_bytes());
-    assert_eq!(
-        session
+    assert!(
+        !session
             .staging
             .debug
-            .apply_pending_palette(&mut session.system),
-        0
+            .apply_boundary_locks(&mut session.system, true)
     );
     session
         .edit_palette(PaletteEdit::Set {
@@ -1031,20 +1029,26 @@ fn palette_live_changes_coalesce_to_one_write_per_entry_at_a_field_boundary() {
             locked: true,
         })
         .unwrap();
-    assert_eq!(
+    assert!(
         session
             .staging
             .debug
-            .apply_pending_palette(&mut session.system),
-        1
+            .apply_boundary_locks(&mut session.system, true)
     );
-    assert_eq!(
-        session.staging.debug.apply_palette(&mut session.system),
-        0,
+    assert!(
+        !session
+            .staging
+            .debug
+            .apply_boundary_locks(&mut session.system, false),
         "field-end lock enforcement must not duplicate the live write"
     );
     session.system.debug_set_cram(1, 0x222);
-    assert_eq!(session.staging.debug.apply_palette(&mut session.system), 1);
+    assert!(
+        session
+            .staging
+            .debug
+            .apply_boundary_locks(&mut session.system, false)
+    );
     assert_eq!(&session.vdp().unwrap().cram[2..4], &0x888_u16.to_be_bytes());
     // Revert is another live value and unlocks the entry.
     let original = u16::from_be_bytes(before.try_into().unwrap()) & 0xeee;
@@ -1055,12 +1059,11 @@ fn palette_live_changes_coalesce_to_one_write_per_entry_at_a_field_boundary() {
             locked: false,
         })
         .unwrap();
-    assert_eq!(
+    assert!(
         session
             .staging
             .debug
-            .apply_pending_palette(&mut session.system),
-        1
+            .apply_boundary_locks(&mut session.system, true)
     );
     assert_eq!(&session.vdp().unwrap().cram[2..4], &original.to_be_bytes());
     assert_eq!(session.vdp_palette_locks()[1], None);
