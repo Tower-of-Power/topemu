@@ -9,10 +9,11 @@ on:
 permissions:
   contents: read
 
-# A newer merge supersedes a build still in progress.
+# Let a running build finish; GitHub keeps only the newest pending run, so a
+# burst of merges yields the running build plus one for the latest commit.
 concurrency:
   group: prerelease
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
