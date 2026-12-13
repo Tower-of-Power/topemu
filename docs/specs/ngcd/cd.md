@@ -21,7 +21,7 @@ an exception is stated.
 | S15 | [Sanyo LC89515K No. 4272, pp. 1–5][S15] |
 | S13 | [Sanyo LC89513K preliminary No. 4853A, pp. 1–4][S13] |
 | S | [Sanyo LC8950 & LC8951 Design Manual][S], printed pages, as amended by Appendix E for LC8951 |
-| MCD | [S-MCD-CD](../mcd/cd-drive.md) and `crates/top-core/src/mcd/cdc.rs` at `c08cb917d5b0b4dacd6202b42b1209877f757f1a` |
+| MCD | [S-MCD-CD](../../../crates/top-core/src/mcd/cdd.rs) and `crates/top-core/src/mcd/cdc.rs` at `c08cb917d5b0b4dacd6202b42b1209877f757f1a` |
 | Desk | `archived project notes@7928a1d1da4e0d0620e85539629aee9c7418306f`, `knowledge/platforms/{neo-geo-cd,neo-geo}.md` and `references/text/neogeodev-wiki/Memory_mapped_registers.txt` |
 | Owner fixtures | Local `archived Neo Geo CD homebrew reference@0fc8cef97b705b71084c2ef0189ed3e093791dff` and `archived Neo Geo CD port reference@bf74576a5fc2f258d3ff4b73f6f3f0464b020cb4`. The cited validation records used MAME 0.285. |
 
@@ -269,7 +269,7 @@ S15 pp. 4–5 is **official** for the LC89515 map. S13 p. 1 promises the indirec
 LC8951 programming interface and names CDIF0/1, but has no address/bit table.
 The LC89513 column is the *CDZ demo subset* (**single-source (Geolith)**),
 with extension semantics **unknown**, [U-0720]. The Mega CD column compares
-both [S-MCD-CD](../mcd/cd-drive.md) and its implementation (MCD reference above,
+both [S-MCD-CD](../../../crates/top-core/src/mcd/cdd.rs) and its implementation (MCD reference above,
 `cdc.rs:148-161,184-287,295-387,389-424`). Geolith models one decoder register
 bank for all boards, at `ref: geolith@b165a0d:src/geo_lc8951.c:127-247`.
 
@@ -436,7 +436,7 @@ controls, transfer termination, status and IRQ timing. The existing MCD CDC
 embeds Sega gate destinations, word staging, timing and a 14-bit RAM mask.
 Use a separate NGCD board adapter and transfer scheduler. A wholesale reuse
 of MCD CDC changes observable behaviour on both systems. [MCD decoder
-spec](../mcd/cd-drive.md), `cdc.rs:109-179,295-387,389-436` at the pinned MCD
+spec](../../../crates/top-core/src/mcd/cdd.rs), `cdc.rs:109-179,295-387,389-436` at the pinned MCD
 revision. This is a project design conclusion.
 
 ## 3. Timing and the owner speed question
@@ -589,7 +589,7 @@ zero or more CD-DA tracks, or an audio-only layout. Maintain a conventional
 absolute 150-frame program origin and distinguish LBA from importer absolute
 frames. Keep host decompression latency outside emulated time. [Burning CDs]
 (**single-source (NeoGeoDev)** for supported game-disc layout), [ECMA-130]
-(**official** for frame/address conventions), [disc-media](../mcd/disc-media.md)
+(**official** for frame/address conventions), [disc-media](../../../crates/top-content/src/disc/stream.rs)
 for current project transport.
 
 | Source | Preserved by the format / current import | What this can establish |
@@ -605,7 +605,7 @@ Format evidence: [ECMA-130] §§14–15, 20 and Annex C (**official**),
 (MAME) for codec behaviour), [chdman]. Current importer at `c08cb917`:
 `crates/top-content/src/disc/cue.rs:53-81`, `model.rs:32-55`,
 `import.rs:1156-1192`, `chd.rs:350-392,466-482,591-695`, and
-[disc-content](../mcd/disc-content.md). The importer accepts Mode 1 and audio
+[disc-content](../../../crates/top-content/src/disc/mod.rs). The importer accepts Mode 1 and audio
 for CUE/CHD. Plain Mode 2, XA, rips carrying C2 flags, CD-R ATIP, a physical
 lead-in, and ordinary raw 2448-byte BIN as a CUE track are beyond this demo.
 Keep missing evidence explicit. CD-ROM ECC P/Q parity is distinct from CD
@@ -802,7 +802,7 @@ audio-only disc is neutral and can be presented to the selected CD player
 without a game IPL. Booting with an empty drive uses explicit board selection. The
 resolver classifies media and does not execute either BIOS. Current code
 `crates/top-content/src/classify.rs:26-52,83-93` at `c08cb917` is a prefix probe,
-not a substitute for this resolver. [Mega CD boot contract](../mcd/cd-boot.md),
+not a substitute for this resolver. [Mega CD boot contract](../../../crates/top-core/src/mcd/mod.rs),
 [ECMA-119] §§8–9, M-NGCD plan (ADR-0016 scope).
 
 ## 7. ADR-0016 decisions and unknowns

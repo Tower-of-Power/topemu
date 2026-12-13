@@ -14,8 +14,8 @@ attached. These names are independent of CD sector format.
 
 [MD bus](../md/bus.md) owns base decoding, arbitration and residue.
 [32X system](../32x/system.md) owns the adapter, SH apertures, DREQ and
-interrupts. [CD gate array](../mcd/gate-array.md) §§1–9, [CD boot](../mcd/cd-boot.md)
-§§1–5 and [Mode 1](../mcd/mode1-attachment.md) own CD banking, grants and
+interrupts. [CD gate array](../../../crates/top-core/src/mcd/gate.rs) §§1–9, [CD boot](../../../crates/top-core/src/mcd/mod.rs)
+§§1–5 and [Mode 1](../../../crates/top-core/src/mcd/mod.rs) own CD banking, grants and
 local resets. This spec resolves which board sees a cycle, which firmware
 runs, which reset reaches which board, and when shared effects and output
 become visible. It narrows [U-0058](../../unknowns/U-0058-x32cd-combined-interaction-regional-boot.md).
@@ -64,7 +64,7 @@ non-bootable backup cartridge requires separate evidence (§8). A
 | `$A130EC–$A130EF`, `$A15100`, `$A15106` | MARS, adapter control, DREQ control | Same | ID readable before enable. ADEN bit 0 and RES bit 1 in control low byte, FM bit 15. RV bit 0 in DREQ control. R pp. 15, 21–23 **official**, A `m32x/io-external.cpp:1–41,176–224` |
 
 This table describes external selects after any MD boot overlay. For CD-first
-boot keep [CD boot §3](../mcd/cd-boot.md) TMSS bypass. A has a separate
+boot keep [CD boot §3](../../../crates/top-core/src/mcd/mod.rs) TMSS bypass. A has a separate
 TMSS read override ahead of the low select when configured, even for CD
 (A `cpu/cpu.cpp:107–123`, `bus/inline.hpp:3–12`). Preserve the normal
 MD, Z80, VDP and work RAM targets elsewhere. In the I/O range A offers
@@ -99,7 +99,7 @@ native RV holes in [32X system](../32x/system.md#address-decoding-and-boot).
   strict mode. Keep that device distinction separate from responder
   selection. H p. 58 **official** for latch, A `mcd/bus-external.cpp:1–9,51–62`,
   `mcd/io-external.cpp:32–35,127–130`, `mcd/mcd.cpp:207–217`, G
-  `cd_hw/scd.c:1801–1807`, [CD boot §2](../mcd/cd-boot.md).
+  `cd_hw/scd.c:1801–1807`, [CD boot §2](../../../crates/top-core/src/mcd/mod.rs).
   Physical high word and byte writes **unknown**, [U-0222](../../unknowns/U-0222-mcd-hint-vector-bytes-and-high-word.md).
 - **32X vector.** Only a selected, enabled cartridge low page directs
   `$70–$73` to the adapter's independent four writable bytes. Disable
@@ -170,7 +170,7 @@ value. The physical edge remains [U-0201](../../unknowns/U-0201-x32-system-decod
 (**unknown**, see [HACK-0019](../../hacks/HACK-0019-x32-reset-enable.md)
 for existing cartridge scope).
 
-Keep [CD boot §4](../mcd/cd-boot.md) for reset *inside* the CD. Main's
+Keep [CD boot §4](../../../crates/top-core/src/mcd/mod.rs) for reset *inside* the CD. Main's
 forced gate initialization (word `$FF00` at `$A12002`, then bytes 3, 2, 0
 at `$A12001`) targets Sub functions including refresh, interrupts and
 timers. A recognizes a sequence but leaves ordinary CD handling incomplete
@@ -262,8 +262,8 @@ known regional CD BIOS slots. Each cell gives **pure disc / Mode 1**.
 “Select” admits a catalog-eligible image to preflight. “Mismatch” is
 a typed configuration diagnostic. **All hardware boot outcomes remain
 unknown**, including the diagonal, [U-0803](../../unknowns/U-0803-32xcd-regions.md).
-Project policy from M6 D8, [BIOS catalog §§1, 3](../mcd/bios-catalog-launch.md)
-and [Mode 1 firmware](../mcd/mode1-attachment.md#attachment-and-firmware).
+Project policy from M6 D8, [BIOS catalog §§1, 3](../../../crates/top-content/src/firmware.rs)
+and [Mode 1 firmware](../../../crates/top-core/src/mcd/mod.rs).
 
 | Machine | Japan BIOS | USA BIOS | Europe BIOS |
 |---|---|---|---|
@@ -426,7 +426,7 @@ direct window. A `mcd/mcd.cpp:39–43,79–82,114–118,207–227`,
 `mcd/bus-internal.cpp:51–56,130–133`, G `cd_hw/scd.c:399–431,1789–1900`
 **consensus** on storage and retention. A/ `mia/system/mega-cd-32x.cpp:25–40`
 prepares formatted defaults before loading its save. Tower keeps
-[backup RAM §§1–3](../mcd/backup-ram.md) unchanged, including one store
+[backup RAM §§1–3](../../../crates/top-core/src/mcd/bram.rs) unchanged, including one store
 per CD BIOS region shared across standalone CD and both tower modes.
 Keep game cartridge saves and optional expansion cartridge data separate.
 
@@ -451,7 +451,7 @@ Keep it out of the empty-slot fixture. **Unknown**,
 ## 9. Identification
 
 Work in **sector zero user-data offsets** after container and track
-decoding ([disc media §1](../mcd/disc-media.md)). A raw Mode 1 sector
+decoding ([disc media §1](../../../crates/top-content/src/disc/stream.rs)). A raw Mode 1 sector
 has 16 bytes before that payload (P `media.c:218–245`, G
 `cd_hw/cdd.c:610–635`, **consensus**). Keep the Sega family, target
 hint and region evidence independent.

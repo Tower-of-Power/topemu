@@ -36,7 +36,7 @@ Otherwise `$FDFE41` would land at `$DFE41` in the 1M Word RAM window.
 Keep `$0DFE41` and ordinary Mega CD aliases unchanged. A7 selects input
 (0) or output (1), A5–1 select a byte, A6 and A15–8 alias. Thus I[n] and O[n]
 are canonically `$FDFE41 + 2n` and `$FDFE81 + 2n` for n = 00–1F.
-(Pin `bus-internal.cpp:1–36,95–108`, R:185–225, [gate array §§1–2](../mcd/gate-array.md),
+(Pin `bus-internal.cpp:1–36,95–108`, R:185–225, [gate array §§1–2](../../../crates/top-core/src/mcd/gate.rs),
 plan C1 for precedence.)
 
 | Strobes asserted | Read | Write |
@@ -187,7 +187,7 @@ valid track. This value does not establish that a disc is present.
 
 Main writes word `$FF00` to `$A12002`, then bytes `03,02,00` to
 `$A12001` (Sega Mega-CD Hardware Manual pp. 56–57, **official**,
-[gate array reset](../mcd/gate-array.md)). The pin tests the gate state
+[gate array reset](../../../crates/top-core/src/mcd/gate.rs)). The pin tests the gate state
 and the incoming byte. It does not require a history of 03 then 02
 (pin `io-external.cpp:72–119`, `io-internal.cpp:206–214`, D:714–726,
 R:3018–3083).

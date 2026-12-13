@@ -25,4 +25,4 @@ Remove the battery (or discharge the backup capacitor) on a Model 1 and a Model 
 
 ## Current implementation choice
 
-Spec [cd-boot.md §5.1](../specs/mcd/cd-boot.md#51-internal-backup-ram-fe0000feffff) adopts G's zero fill for an absent save file and forbids host-side formatting. No code yet. No hack is registered.
+Spec [`crates/top-core/src/mcd/bram.rs` §5.1](../../crates/top-core/src/mcd/bram.rs) adopts G's zero fill for an absent save file and forbids host-side formatting. No code yet. No hack is registered.

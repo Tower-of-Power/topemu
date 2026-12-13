@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Embedded CUE sheet and streaming BIN generator for the Mega LD digital
-//! channel per `docs/specs/mld/media-mmi.md` §3 and `docs/specs/mcd/disc-content.md`.
+//! channel per `docs/specs/mld/media-mmi.md` §3 and `crates/top-content/src/disc/mod.rs`.
 //!
 //! Supports `MODE1/2352` (full ECMA-130 sync, BCD MSF header, EDC, and RSPC P/Q
 //! parity), `MODE1/2048` (cooked), and `AUDIO` (little-endian s16le stereo PCM)
@@ -15,7 +15,7 @@ use crate::raw_audio::{AudioPattern, BYTES_PER_AUDIO_SECTOR, PAIRS_PER_SECTOR};
 /// Standard initial virtual pregap for Track 1 (2 seconds = 150 sectors).
 pub const INITIAL_PREGAP_SECTORS: u32 = 150;
 
-/// Maximum exclusive lead-out absolute frame (`disc-content.md` CUE grammar).
+/// Maximum exclusive lead-out absolute frame (`crates/top-content/src/disc/mod.rs` CUE grammar).
 pub const MAX_LEAD_OUT_EXCLUSIVE: u32 = 450_000;
 
 /// User payload bytes in one Mode 1 sector.
@@ -45,7 +45,7 @@ impl DataSectorMode {
     }
 }
 
-/// Optional CUE `FLAGS` tokens supported by `disc-content.md`.
+/// Optional CUE `FLAGS` tokens supported by `crates/top-content/src/disc/mod.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TrackFlags {
     /// Pre-emphasis flag (`PRE`, valid on audio tracks only).
@@ -83,7 +83,7 @@ pub enum DigitalTrackSpec {
         /// Minimum number of program sectors to emit (at least 1).
         min_sectors: u32,
         /// If `true` on Track 1, explicitly writes `PREGAP 00:02:00` (which
-        /// yields the same single initial 150-sector virtual gap per `disc-content.md`).
+        /// yields the same single initial 150-sector virtual gap per `crates/top-content/src/disc/mod.rs`).
         explicit_initial_pregap: bool,
         /// Optional virtual `POSTGAP` sectors after this track.
         postgap_sectors: u32,
@@ -338,7 +338,7 @@ pub fn plan_digital_channel(
         if is_track_1 && stored_pregap > 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "Track 1 cannot have a nonempty stored INDEX 00 per disc-content.md",
+                "Track 1 cannot have a nonempty stored INDEX 00 per `crates/top-content/src/disc/mod.rs`",
             ));
         }
 

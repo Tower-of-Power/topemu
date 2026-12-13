@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! cd-boot.md T1/T2/T3/T5/T8. Authored bytes only; confidence follows that spec.
+//! `crates/top-core/src/mcd/mod.rs` T1/T2/T3/T5/T8. Authored bytes only; confidence follows that spec.
 extern crate std;
 
 use super::mode1_tests::{
@@ -606,7 +606,7 @@ fn stamp_main_read(boot: Boot, id: u64) -> (System<MdCd>, u64, u64) {
         assert!(edge < release);
         // The Main read retains its granted 1M view. Return to Sub-owned 2M
         // while it is outstanding, then start a beat inside that read's hold.
-        // This exercises the comparison contention model (graphics.md G8/G9,
+        // This exercises the comparison contention model (`crates/top-core/src/mcd/graphics.rs` G8/G9,
         // U-0021); it makes no new claim about hardware mode-switch timing.
         b.c.gate.word.command(Port::Main, 2);
         b.c.gate.word.command(Port::Sub, 0);

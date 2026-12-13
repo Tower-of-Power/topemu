@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! disc-media.md S7–S9. All program and media bytes are generated here.
+//! `crates/top-content/src/disc/stream.rs` S7–S9. All program and media bytes are generated here.
 extern crate std;
 use super::super::{Boot, MdCd, Mode1Config, WordRamProfile};
 use super::*;
@@ -181,7 +181,7 @@ fn cdda_publication_after_a_coincident_md_tick_keeps_exact_time() {
     }
 }
 
-/// No-move is consensus G/A; paused/mute follows G (cd-boot.md §6).
+/// No-move is consensus G/A; paused/mute follows G (`crates/top-core/src/mcd/cdd.rs` §6).
 #[test]
 fn track_jump_pauses_without_moving_and_strict_keeps_its_stop() {
     let toc = media(3, |_| [12345, -23456]);
@@ -262,7 +262,7 @@ fn track_jump_keeps_an_open_tray_and_preserves_no_disc_reply_payload() {
     }
 }
 
-/// The latency curve is single-source G (disc-media.md §4.1), shared by MSU-MD.
+/// The latency curve is single-source G (`crates/top-core/src/mcd/cdd.rs` §4.1), shared by MSU-MD.
 #[test]
 fn seek_latency_vectors_count_report_periods_in_both_directions() {
     let toc = CdMedia::new(
@@ -541,7 +541,7 @@ fn cdda_high_tone_rejects_the_hold_image_in_the_audio_band() {
 #[test]
 fn pregap_relative_countdown_uses_timeline_for_stored_and_virtual_gaps() {
     // Storage provenance is irrelevant to the normalized timeline: two
-    // INDEX 00 intervals, one per storage case from disc-media.md S7.
+    // INDEX 00 intervals, one per storage case from `crates/top-content/src/disc/stream.rs` S7.
     let toc = CdMedia::new(
         alloc::vec![
             CdTrack {

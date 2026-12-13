@@ -1,6 +1,70 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CUE grammar from the disc-content spec. Keywords are ASCII case-insensitive.
-//! Paths stay inside the CUE's parent directory.
+//! CUE grammar and bounds for disc import. Keywords are ASCII
+//! case-insensitive. Paths stay inside the CUE's parent directory.
+//!
+//! # Used in
+//!
+//! Host disc import (`top-content`): every CUE/BIN, CUE/WAVE, CUE/FLAC and
+//! CUE/MP3 container, and the embedded CUE sheets built by
+//! `top-mmi-synth`. Timeline assembly is in `timeline.rs`; FILE payload
+//! probing is in `import.rs`.
+//!
+//! # Overview
+//!
+//! One session, 1-99 tracks numbered consecutively from 01, 1-99 FILE
+//! declarations, at most 100 index entries per track. Legacy directives
+//! outside the table below are explicit `UnsupportedLayout` errors, never
+//! silently skipped timing. All bounds are checked before allocating or
+//! converting.
+//!
+//! # Behaviour and quirks
+//!
+//! ## CUE grammar and bounds
+//!
+//! One session, 1–99 tracks numbered consecutively from 01, 1–99 FILE declarations,
+//! and at most 100 index entries per track (00–99). Reject unused FILE declarations
+//! and re-opening the same resolved member in another FILE block; multiple tracks
+//! inside one block are supported. Keywords and enum tokens are ASCII case-insensitive.
+//! Accept spaces/tabs, LF/CRLF, a final line without newline, UTF-8 (optional UTF-8 BOM),
+//! and BOM-marked UTF-16LE/BE converted strictly to UTF-8. Reject invalid encoding/NUL.
+//! Limit original and converted text to 1 MiB each, 16384 lines, 4096 UTF-8 bytes per
+//! line and 1024 UTF-8 bytes per member path. Check before allocating/converting.
+//!
+//! ```text
+//! | Directive | Accepted form and ordering |
+//! | `FILE path type` | Before its tracks. Path is unquoted without whitespace, or double-quoted including spaces; no escape syntax inside quotes. Type is BINARY, WAVE, MP3 or the project extension FLAC. |
+//! | `TRACK nn type` | Inside current FILE. Type is AUDIO, MODE1/2048 or MODE1/2352. |
+//! | `FLAGS ...` | Once per track, before indices. PRE and DCP accepted; data bit derives from track type. PRE on data, 4CH, SCMS or unknown flags fail. |
+//! | `PREGAP mm:ss:ff` | At most once, before indices. Adds virtual sectors; never consumes file bytes. |
+//! | `INDEX nn mm:ss:ff` | Exactly one INDEX 01; optional 00 first and 02–99 afterwards. Numbers strictly increase; times strictly increase except equal 00/01 may describe an empty stored gap. No missing or duplicate 01. |
+//! | `POSTGAP mm:ss:ff` | Once, after all indices. Adds virtual sectors after the stored extent. |
+//! | `REM text`, `TITLE`, `PERFORMER`, `SONGWRITER`, `CATALOG`, `ISRC` | Preserve bounded text as provenance, with track/global scope. No CD-TEXT/MCN/ISRC Q synthesis in v1. Preserve REM LOOPSTART/LOOPEND/LOOPLENGTH verbatim for a future MD+ adapter; never loop on the host. |
+//! ```
+//!
+//! Blank lines and full-line `;` or `//` comments are ignored. Unknown directives,
+//! multi-session/layout REM commands (SESSION, LEAD-OUT, RUN-OUT, MSF), CDTEXTFILE,
+//! and non-listed track/file types are explicit `UnsupportedLayout/UnsupportedFormat`,
+//! not silently skipped timing. Metadata strings use the same quoting rule as paths.
+//! Time is decimal `mm:ss:ff`, two digits per field, seconds 00–59 and frames 00–74;
+//! `f = 4500*mm + 75*ss + ff`. All arithmetic is checked. Lead-out in the current
+//! transport's absolute coordinate must be strictly below 450000, and every track
+//! must have at least one sector at/after INDEX 01 before the next track start.
+//!
+//! Resolve relative paths from the CUE's parent. Accept `/` or `\` as separators;
+//! reject absolute/drive/UNC paths and `..` escape outside that root, including via
+//! symlinks. Search exact spelling first, then a unique ASCII-case-insensitive match
+//! per component; diagnose multiple case-fold matches even if one spelling is exact.
+//! No Unicode normalization or filesystem traversal order chooses a winner. Relative
+//! subdirectories are allowed. Missing, unreadable and ambiguous members are distinct
+//! errors. Never use a basename match from another library directory.
+//!
+//!
+//! # Known unknowns
+//!
+//!
+//! # References
+//!
+//! 1. **CUE** — [GNU ccd2cue manual](https://www.gnu.org/software/ccd2cue/manual/ccd2cue.html); [CUE conventions](https://wiki.hydrogenaudio.org/index.php?title=Cue_sheet); [libodraw CUE document](https://github.com/libyal/libodraw/blob/main/documentation/CUE%20sheet%20format.asciidoc) §§2.7, 2.9, 5.3, 5.6, 5.8, 5.10, 6.1. File-format documentation; no silicon confidence claim.
 
 use std::fs::{self, File};
 use std::io::Read;

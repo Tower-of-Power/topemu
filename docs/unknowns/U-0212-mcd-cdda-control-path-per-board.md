@@ -4,7 +4,7 @@
 - Component: CD-DA control path (gate `$FF8034` → LC7883 or other DAC/filter → analog mix)
 - Impact: **medium** — fades, music muting during data reads, and CD-DA/PCM balance in every disc title
 - Source keys: see *What the references say* (confidence per `docs/process/CLEAN-ROOM.md`).
-- Filed by: R-MCD-CD review (opus-5.5), 2026-11-30, from spec item N3 of [cd-drive.md](../specs/mcd/cd-drive.md)
+- Filed by: R-MCD-CD review (opus-5.5), 2026-11-30, from spec item N3 of [`crates/top-core/src/mcd/cdd.rs`](../../crates/top-core/src/mcd/cdd.rs)
 
 ## Question
 
@@ -34,4 +34,4 @@ Use an E1.7 probe that, through the BIOS fader call or a direct write in a test 
 
 ## Current implementation choice
 
-The digital fixture starts at unity, uses one attenuation step per 44.1 kHz edge and holds the attenuated stereo pair until the next sample. The 48 kHz MD output interval-averages that hold at unit gain before the final mix clipping, using the drive epoch (disc-media.md §4, engineering choice). Strict execution reports the unresolved board control path at a fader access. Non-strict profile v4 stores DEF without a filter on the default board, per [disc-media.md §4](../specs/mcd/disc-media.md#4-the-bios-cd-player-path-end-to-end) / cd-boot.md §6 (`single-source`, G). Above-unity codes still report this file. The 48 kHz MD output grid and its plain-cartridge digest are independent of the drive clock.
+The digital fixture starts at unity, uses one attenuation step per 44.1 kHz edge and holds the attenuated stereo pair until the next sample. The 48 kHz MD output interval-averages that hold at unit gain before the final mix clipping, using the drive epoch (`crates/top-core/src/mcd/cdd.rs` §4, engineering choice). Strict execution reports the unresolved board control path at a fader access. Non-strict profile v4 stores DEF without a filter on the default board, per [`crates/top-core/src/mcd/cdd.rs` §4](../../crates/top-core/src/mcd/cdd.rs) / `crates/top-core/src/mcd/cdd.rs` §6 (`single-source`, G). Above-unity codes still report this file. The 48 kHz MD output grid and its plain-cartridge digest are independent of the drive clock.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! backup-ram.md B4/B6: independent offers, retained execution and import integrity.
+//! `crates/top-core/src/mcd/bram.rs` B4/B6: independent offers, retained execution and import integrity.
 use super::*;
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;

@@ -164,9 +164,9 @@ Mode 1, retains 2,352-byte raw sectors or stereo PCM, and synthesizes
 channel-major P–W bytes from LBA 0, then `.sbi` can patch Q. Do not
 confuse that byte layout with 96 packed symbols.
 
-**Profile.** Use [CUE grammar, sectors and subcode](../mcd/disc-content.md)
+**Profile.** Use [CUE grammar, sectors and subcode](../../../crates/top-content/src/disc/mod.rs)
 for BINARY AUDIO, MODE1/2352 and MODE1/2048 and
-[streaming media](../mcd/disc-media.md) for large members. CUE times
+[streaming media](../../../crates/top-content/src/disc/stream.rs) for large members. CUE times
 are file-relative. Only the session adds the 150-sector origin offset.
 Convert supported subcode overlays to canonical symbols before hashing
 or delivery. Diagnose unsupported overlays explicitly. Never consult
@@ -285,7 +285,7 @@ a 30-minute digital extent. Beyond active video, use [drive §2](ld-drive.md)
 to select lead-out, holding its last picture or returning no picture
 if lead-out is empty.
 
-**Side identity inputs** (plan D4/A1, [disc-canon-v1](../mcd/disc-content.md#canonical-fingerprint-disc-canon-v1)).
+**Side identity inputs** (plan D4/A1, [disc-canon-v1](../../../crates/top-content/src/disc/mod.rs)).
 Bind the ordered sequence/volume/side, medium type, CAV/CLV and region
 counts, stream lengths and analog alignment to the following SHA-256
 digests under [ADR-0017](../../adr/0017-mega-ld-composition.md#identity-state-and-replay):

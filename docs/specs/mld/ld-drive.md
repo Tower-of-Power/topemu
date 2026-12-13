@@ -47,7 +47,7 @@ data if write request is set. Service never increments the PAC cursor.
 A coincident service observes position before the pair tick in the pin.
 
 **PAC delivery contract** ([ADR-0017](../../adr/0017-mega-ld-composition.md#one-position-separate-delivery),
-[nominal schedule](../mcd/cd-drive.md#scheduling-contract) and the existing
+[nominal schedule](../../../crates/top-core/src/mcd/cdd.rs) and the existing
 [input cadence](../../../crates/top-core/src/mcd/mod.rs#L1093-L1128),
 project choice). Keep the pin's service count for seek dwell. For stream
 delivery, use the exact drive grid, 384 edges per pair, 225,792 per
@@ -67,7 +67,7 @@ even without a playing sector. The pin places both on service ticks.
 If the two schedules coincide, process the pending reply first, then
 the sector publication. These are source requests before gate masking.
 
-Use the [Mega CD drive](../mcd/cd-drive.md) and [gate array](../mcd/gate-array.md)
+Use the [Mega CD drive](../../../crates/top-core/src/mcd/cdd.rs) and [gate array](../../../crates/top-core/src/mcd/gate.rs)
 for CDC registers, transfer, DMA and interrupt masking (CDD level 4,
 CDC 5, subcode 6). Plan D1 retains their Mega CD baseline. The LD
 contract supplies the sector and schedule. Do not run an additional
@@ -237,7 +237,7 @@ a TOC, initializing the mechanism closed. There is no automatic command
 to play the opposite side. The pin clears its analog view on eject,
 so reopening without reconnecting does not prove analog recovery.
 
-**Plan C3 policy** extends [tray events](../mcd/disc-media.md). Record
+**Plan C3 policy** extends [tray events](../../../crates/top-core/src/mcd/cdd.rs). Record
 eject, insert/select by ordered side identity and close/load in emulated
 order, including order at equal timestamps. While detached, no old
 sector, VBI event or seek completion can arrive. Bind all streams to
