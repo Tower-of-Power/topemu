@@ -7,7 +7,7 @@ keeps the stimulus scripts and the SHA-256 manifests
 
 The traces were produced by clocking the pinned die-derived models named
 in the [PSG documentation](../../crates/top-psg/src/lib.rs) and
-[`ym2612.md`](md/ym2612.md) and recording the public results. They are
+[`crates/top-opn2/src/lib.rs`](../../crates/top-opn2/src/lib.rs) and recording the public results. They are
 black-box oracles for a later implementation.
 They are not a transcription of those models.
 
@@ -51,7 +51,7 @@ OPN2 `mode` uses the same bits as the model's chip-type word:
 | Value | Profile |
 |---:|---|
 | 0 | Restricted decode. Port 0 is live. A status byte read there remains on the other ports for 40 000 000 slots. |
-| 1 | YM2612 ladder and status. Port 0 is live. The residual is 300 000 slots. CSM still follows the die load edge; see [ym2612.md D6](md/ym2612.md). |
+| 1 | YM2612 ladder and status. Port 0 is live. The residual is 300 000 slots. CSM still follows the die load edge; see the YM2612 header, note 9 (divergence D6) in [crates/top-opn2/src/lib.rs](../../crates/top-opn2/src/lib.rs). |
 | 2 | Standard YM3438. All four ports are live. No ladder gain. |
 
 One OPN2 clock in these files is one slot (master / 42). One PSG clock is

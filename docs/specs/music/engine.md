@@ -41,7 +41,7 @@ M14-2 minimum scheduled gaps, **emulated profile; hardware unqualified**.
 The [fixture test](../../../crates/top-core/tests/md_sound.rs) measures
 device effects during playback. Keep each measured path intact. The
 individual minima do not establish electrical limits. Allow the full
-[rotating write interval](../md/ym2612.md#write-capture-and-busy)
+[rotating write interval](../../../crates/top-opn2/src/lib.rs)
 before changing selection.
 
 | Consecutive YM strobes | Supported separation in MCLK |
@@ -113,7 +113,7 @@ through a list of row speeds. The UI derives BPM from the active timing.
 Timer B is deferred and would be polled on MD. Its mode needs a separate
 spec for poll/clear ownership, starting phase and supported tempos.
 [Approved timing model](https://plans.paulo.dev/p/m14-editor-de-musicas-do-topemu-8f660133),
-[MD timer wiring](../md/ym2612.md#channel-3-mode-and-timers)
+[MD timer wiring](../../../crates/top-opn2/src/lib.rs)
 
 A subsong has its own orders and patterns and shares the project's chips,
 instruments and samples. Each order selects one pattern ID per channel.
@@ -223,7 +223,7 @@ representable FM FNUM or PSG period, with ties up. FM block is the pitch
 octave clamped to 0–7, and FNUM clamps to 0–2047. PSG period clamps to
 1–1023. A fixed PSG noise rate ignores pitch. With tone-clocked noise
 active, use the noise lane's final pitch for tone 3 and reject an active
-independent tone 3. See the [YM pitch spec](../md/ym2612.md#phase-generator-and-lfo)
+independent tone 3. See the [YM pitch spec](../../../crates/top-opn2/src/lib.rs)
 and [PSG clock and register behavior](../../../crates/top-psg/src/lib.rs).
 
 DAC sample positions are Q24. For each DAC slot advance by the sample

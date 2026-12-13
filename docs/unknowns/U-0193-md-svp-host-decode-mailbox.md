@@ -3,8 +3,8 @@
 - System: `md`
 - Component: SVP gate array (68000 side)
 - Impact: **medium** — word accesses used by retail code are settled; byte, hole and cell behaviour is not
-- Filed by: review R45 (opus-5.5), 2026-11-30, from the [SVP spec](../specs/md/svp.md) proposals
-- Source keys: as in the [SVP spec](../specs/md/svp.md#claims-citations-and-confidence) (confidence per `docs/process/CLEAN-ROOM.md`).
+- Filed by: review R45 (opus-5.5), 2026-11-30, from the SVP header in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs) proposals
+- Source keys: as in the SVP header in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs) (confidence per `docs/process/CLEAN-ROOM.md`).
 
 ## Question
 

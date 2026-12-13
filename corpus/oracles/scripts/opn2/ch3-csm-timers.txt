@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#channel-3-mode-and-timers
+# spec: crates/top-opn2/src/registers.rs (advance_timers; crate header Behaviour note 9)
 id ch3-csm-timers
 chip opn2
 mode both

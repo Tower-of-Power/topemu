@@ -59,6 +59,273 @@
 //!   To compare expansion gains and responses, isolate CD-DA, PCM and PWM
 //!   per connector with MD audio silenced (U-0007).
 //!
+//! ## Board mix preset gains
+//!
+//! Host-schema gain table \[2\]. FM includes the DAC and stays at 100%;
+//! PSG percentages are rounded to the nearest whole percent from the VA3
+//! fundamental ratio divided by the recorded board's ratio. Each row is
+//! one stereo output and specimen; the ratio is left-channel FM
+//! fundamental divided by PSG fundamental near 1 kHz. Recordings are
+//! `hw-measured`; confidence in using one specimen to represent its
+//! revision is `single-source` for every row. Taiwan-built US VA6 units
+//! gave 1.184 and 1.273; a second Model 2 VA1.8 gave 1.256; Model 3
+//! VA1/VA2 recordings and the VA3 mono AV tap combine both panned patches
+//! and cannot supply a directly comparable single-patch measurement.
+//! All presets apply relative levels only (chip ladder transfer,
+//! board filters and absolute DAC-to-jack calibration are separate
+//! fields); Custom begins with the selected preset's gains; source
+//! enables and gain choices are presentation settings.
+//!
+//! ```text
+//! Key          Profile                     PSG%  FM/PSG  MDFourier recording
+//! model1_va3   Model 1 VA3 (US headphones)  100   1.181   A-MD1UTVA3-M192.flac
+//! model1_va1   Model 1 VA1 (Japan)          99    1.195   A-MD1JJVA1_M192.flac
+//! model1_va2   Model 1 VA2 (US)             91    1.300   MJ-MD1UTVA2-LA.flac
+//! model1_va6_jp Model 1 VA6 (Japan)         94    1.252   A-MD1JJVA6_M192.flac
+//! model1_va6_us Model 1 VA6 (US, Japan-built) 99  1.188   A-MD1UJVA6-M192.flac
+//! model1_va65  Model 1 VA6.5 (US)           95    1.244   MJ-MD1UJVA65-LA.flac
+//! model1_va7   Model 1 VA7 (US)             93    1.274   MJ-MD1UJVA7-LA.flac
+//! model2_va0   Model 2 VA0                  79    1.488   MJ-MD2UJVA0-LA.flac
+//! model2_va1   Model 2 VA1                  80    1.474   MJ-MD2UTVA1-LA.flac
+//! model2_va18  Model 2 VA1.8                88    1.349   A-MD2UCVA18_M192.flac
+//! model2_va23  Model 2 VA2.3                70    1.681   MJ-MD2UHVA23-LA.flac
+//! model2_va3   Model 2 VA3                  79    1.494   MJ-MD2UCVA3-LA.flac
+//! model2_va4   Model 2 VA4                  92    1.289   MJ-MD2UCVA4-LA.flac
+//! nomad        Nomad (headphones)           82    1.446   A-NMUT_M192.flac
+//! xeye         JVC X'Eye (DIN)              79    1.495   SCD/JVC_XEye-DIN.flac
+//! cdx          Sega CDX (DIN)               59    2.003   SCD/Sega-CDX-DIN.flac
+//! ```
+//!
+//! Recordings: [2020 archive](https://junkerhq.net/MDFourier/files/MDFourier-Genesis-SegaCD-Recordings-14062020.zip)
+//! and [hardware/recording notes](https://junkerhq.net/MDFourier/mdfourier.html)
+//! \[3\]. Note: `crates/top-session` still parses this preset table from
+//! the retained `docs/specs/md/audio-mix-profiles.md` via `include_str!`;
+//! keep the two in sync.
+//!
+//! ## Canonical MD output level
+//!
+//! **Adopted for new machines.** At unity source gain, one signed nine-bit
+//! channel step on a driven side contributes **316/15 PCM counts** in the
+//! passband on either side of the crossover. FM and DAC share the ladder
+//! discontinuity at the sign transition. Full scale is 32768 counts per
+//! side. This is the discrete YM2612 reference level for the MD portion
+//! of the mix; the preset rows above set the relative PSG level.
+//!
+//! ```text
+//! Decision                        Adopted value                                  Confidence
+//! DAC vs a driven FM channel      Equal output for equal signed input code,      consensus
+//!                                 including crossover and pan
+//! MD output reference             2528/15 PCM counts per averaged YM2612 pin     single-source (BlastEm) slope,
+//!                                 unit (79/15 x the previous MD scale)            Tower integer projection
+//! PSG relative to FM              Preserve VA3 fit, apply preset % once          hw-measured specimen ratios,
+//!                                                                                 single-source model fit
+//! ```
+//!
+//! A DAC sample occupies one FM channel's output range (`consensus`):
+//! with DAC bit 0 clear each byte increment is two signed nine-bit codes
+//! (64 units in 14-bit working representation, one channel code = 32
+//! working units); DAC `$FF` is +254 and a saturated FM channel +255,
+//! through the same per-side transfer. For a panned-on discrete YM2612
+//! cell, summing its four pin slots gives 3×(code+4) at nonnegative codes
+//! and 3×(code−3) at negative codes; dividing the six-cell sum by 24
+//! gives a mean pin slope of 1/8 per channel code away from crossover. A
+//! zero-code chip still drives a positive pedestal.
+//!
+//! ### Reference outputs
+//!
+//! Each number is **one stereo side**, all six voices enabled and panned
+//! on, five at code zero, PSG silent, unity host controls. The DAC column
+//! uses an enable **followed by** a data write; the FM column uses the
+//! positive channel ceiling a saturated additive patch can hold. Levels
+//! include idle pedestals — subtract the idle column to compare
+//! excursions. Percentages use 32768 as full scale. Each exact software
+//! transfer is `single-source`.
+//!
+//! ```text
+//! Path / observation point            All zero  DAC FF              Full-scale FM (1 ch)   Six FM at limits, per side
+//! BlastEm 1.0.0 VA3, pre host LP      438       5789 (17.67%)       5810 (17.73%)          -32736..+32670 (additive clamp)
+//! GPGX discrete default, pre-blip     768       8896 (27.15%)       8959 (27.34%)          -49728..+49914 pre-limit
+//! ares chip return                    768       8896 (27.15%)       8928 (27.25%)          -49728..+49728 pre-saturation
+//! ares settled stream                 ~543      ~6290 (19.20%)      ~6313 (19.27%)         chip saturation precedes filters
+//! Tower complete-frame, reference 649 96        1112 (3.39%)        1116 (3.41%)           -6216..+6216
+//! Tower adopted MD projection         505       5856 (17.87%)       5877 (17.94%)          -32737..+32737
+//! ```
+//!
+//! - **BlastEm 1.0.0** \[11\] clears the low five working bits of each
+//!   carrier; multi-carrier sums limit to −8176…+8160 (intermediate limits
+//!   on three/four-carrier routes), a single carrier reaches −8192, DAC
+//!   gives −8192…+8128. The discrete model adds sign-dependent ±112
+//!   working-unit offset, scales each enabled side by 79/120 truncated,
+//!   sums six voices; a masked side retains a sign pedestal and 1/60
+//!   leakage; the clean variant uses zero offset and 2/3 gain. BlastEm's
+//!   PSG adds unipolar channels, max swing 2340 counts each (32767/14
+//!   truncated); source/master gains default 0 dB; default 3390 Hz
+//!   first-order low-pass passes DC with small direction-dependent
+//!   integer settling error; linear interpolation and normalized float
+//!   mix precede host clipping/signed-16 recording. Six coincident −8192
+//!   single-carrier extrema would sum to −32796 before narrowing; Tower's
+//!   final saturation follows ADR-0005.
+//! - **Genesis Plus GX** \[12\], libretro default discrete core, quantizes
+//!   carriers to multiples of 32 and clamps the channel to −8192…+8191
+//!   (positive overload can exceed +8160 by 31). Panned-on channels add
+//!   +128/−96 by sign, masked channels contribute ±128; DAC shares this
+//!   path; FM preamp 100%; a PSG edge spans 2800×150% = 4200 counts at max
+//!   volume. Mixed deltas enter the blip resampler, output clamps to
+//!   signed 16 and removes DC (decay ~1/512 per output sample), so a held
+//!   FF settles to zero while a passband FM peak depends on waveform; the
+//!   libretro low-pass defaults off. Its optional Nuked discrete core sums
+//!   the 24 pin slots ×11: idle 792, FF 9174 (28.00%), positive FM 9207
+//!   (28.10%), six-channel extrema ±51282 before blip.
+//! - **ares** \[13\] quantizes carriers, clamps the channel to signed
+//!   14 bits, then clears the low five bits including positive overload;
+//!   DAC is 64 working units per byte step; per-side sign offsets match
+//!   GPGX's default discrete path. It saturates the six-voice sum to
+//!   signed 16 *before* stream filtering and divides by 32768; mono PSG
+//!   spans 5120 counts per channel (0.625/4 full scale) before filtering.
+//!   Both streams request 20 Hz high-pass and 2840 Hz low-pass; at the
+//!   pinned revision the first-order high-pass has finite DC gain
+//!   (1+b)/(1−b), b ≈ −0.171573 at the YM rate, a ≈0.707107 multiplier
+//!   explaining 8896 → 6290; the low-pass has unity DC gain. Desktop sums
+//!   streams, then master volume, clipping and balance.
+//!
+//! #### Controlled check of the Aero Fighters 2 finding
+//!
+//! In BlastEm's official 1.0.0 Linux binary (NTSC md1va3, default 48 kHz
+//! stereo recorder), an authored test panned CH6 to both sides, wrote FF
+//! while disabled, enabled DAC, then held bytes 80, FF, 81, 7F, 00, 80 in
+//! turn (~0.43 s per level): initial/final settled values 435, plateaus
+//! **435, 5786, 480, 250, −5101, 435** per side, and the disabled write
+//! never reached the channel output. (Reference 649's constant stimulus
+//! stops after enable, explaining its 435; a VGM records writes even when
+//! gated.) A separate one-channel FM check (algorithm 7, four in-phase
+//! carriers, MUL 1, TL 0, AR 31, no decay, block 2, FNUM 128, stereo pan)
+//! gave seconds 1–2 min/max −5091/+5807 vs −5091/+5810 before the integer
+//! low-pass. Both are software observations on the release binary.
+//! The enabled-FF excursion above midpoint is 5351 counts in BlastEm and
+//! 1016 in reference 649 Tower (ratio **5.267**, matching slopes
+//! 32×79/120 = 21.0667 vs 32×3/24 = 4 PCM counts per nine-bit step; at
+//! midpoint Tower averages six positive pedestals to 96, FF adds
+//! 254×4 = 1016 for 1112). ares predicts ~22.63 after stream gain (5.66×
+//! Tower). For the demo's DAC music (mean per channel over frames
+//! [48000,96000) subtracted), AC standard deviations are 48.70 in the old
+//! Tower capture, **47.23** after complete-frame reconstruction, 244.78
+//! in BlastEm and 265.35 in ares (ratios 5.18 and 5.62 to the
+//! reconstruction; a residual is allowed for different resamplers/passband
+//! responses). Reference 649 also matched the first 218,061 DAC bytes
+//! between Tower and BlastEm. The gap is Tower's former absolute MD
+//! projection (an explicit ×32 pin-average software choice, single 100%
+//! gain after averaging at VA3, DC-passing FM path, FM/PSG ratio fixing
+//! only relative midband balance): adopt the BlastEm slope above,
+//! retaining the die-derived transfer including the disabled-DAC latch
+//! and sign pedestals. Tower's DAC register is in `top-opn2` registers,
+//! its pin transfer in `top-opn2` synthesis.
+//!
+//! ### Board audio paths
+//!
+//! Factory FM family per board is in the `top-opn2` crate header. Analogue
+//! paths (provenance: factory preset binds chip to board; schematic gives
+//! topology/nominal values; an MDFourier recording gives an empirical
+//! response for one unit/jack; keep levels visible and expose chip-only
+//! output until characterized) \[3\]\[10\]:
+//!
+//! - Model 1 VA0/VA2/VA5: early/later analogue families; await
+//!   component-level fits and controlled stock sweeps (published level
+//!   and preamp clipping vary with signal/volume for VA2).
+//! - VA1 (Japan): stock headphone sweep A-MD1JJVA1; compare to US VA3
+//!   headphone via MDFourier §5.1. VA3: separate stereo headphone and
+//!   mono AV fits (A-MD1UTVA3, A-MD1UTVA3-AV; AV ~3 dB higher near 30 Hz,
+//!   <1 dB difference above 17 kHz after alignment).
+//! - VA4 (PAL-G) and VA6.5: PAL-G service drawing/parts list (5.6 nF C45/
+//!   C48 on VA4; VA6.5 has its own schematic/parts coverage). VA6 (JP/US
+//!   headphone captures): close to VA3, ~0.4 dB relative FM/PSG difference
+//!   in the cited comparison. VA7: its own mix path.
+//! - PAL-G VA4/VA6.5 main boards: MOL/MOR each see a 2.2 kΩ shunt at the
+//!   pin before AC coupling; FM/PSG/expansion feed the CXA1034 equalizer;
+//!   headphone volume/coupling separate; two 10 kΩ taps feed an LM358
+//!   inverting mono summer (33 kΩ feedback, ideal tap gain −3.3; actual
+//!   pin-to-jack gain includes mix impedances and later stages); 10 µF
+//!   coupling into CXA1145 audio and 10 µF from its output to the DIN pin.
+//!   Headphone load is part of the coupling response; other amp/load
+//!   combinations still require evidence.
+//! - Model 2 VA0/VA1 (FC1004): drawings show two LM324s, separate MOL/MOR
+//!   and PSG inputs, FM prefilter, mono/stereo AV (C20/C22 = 5.6 nF,
+//!   C21/C23 = 1.0 nF in the initial stereo LM324 network; derive transfers
+//!   from the complete regional sheet). VA1.8 (FC1004/FF1004): stock AV
+//!   sweep A-MD2UCVA18 rises midrange vs VA3 headphone, ~−6 dB above
+//!   10 kHz, PSG dips after ~14 kHz (relative to the aligned reference).
+//!   VA2/VA2.3 (discrete YM2612): preserve the discrete pin transfer; no
+//!   calibrated output transfer found. VA3 (FC1004/FF1004, IC9 BA8186):
+//!   separate FM input filters, PSG and CD/ROM inputs into the IC9 mix
+//!   filter; sheet 3-2 shows 0.1 µF series at FMIN inputs, 1.2 nF LPF pin
+//!   to reference, 5.6 nF LFB→LPOUT per side, 1.8 nF around each mix LP;
+//!   stereo 10 µF series + 100 pF shunts; mono coupling CE11 220 µF with
+//!   MB3514 or 10 µF with CXA1145/KA2195 (US VA3 nominal values; internal
+//!   impedances/gains/clipping require BA8186 evidence or per-input
+//!   measurement). VA4 (FJ3002): distinct AV profile, no calibrated
+//!   transfer. Genesis 3 VA1/VA2 (FJ3002/FQ8007): factory mono AV, stereo
+//!   mod is a different path. Nomad (FF1004): headphone/AV spectra closely
+//!   agree above 100 Hz, AV ~3 dB higher below 40 Hz, steeper FM rolloff
+//!   than MD2 VA1.8 in AV comparison; internal speaker open.
+//! - Empirical profiles: stimulate FM L/R, PSG and external inputs
+//!   separately; derive per-input/output responses from known stimulus +
+//!   recording, keeping absolute gain in the calibration; fit LF coupling
+//!   and upper-band response, validate on held-out tones with jack/load
+//!   recorded. A recording-derived profile must divide out its known pin
+//!   model's linear response before composing with the pin stream; apply
+//!   verified clipping/leakage with relative input level and volume in
+//!   the profile. Phase, clipping, absolute PSG/CD/32X mix gains and
+//!   exact cutoff/pole sets remain partially unknown (U-0007).
+//!
+//! ### Implementation and acceptance
+//!
+//! 1. In `top-audio`, apply 2528/15 to the reconstructed mean pin level
+//!    (with complete-frame areas the divisor also includes 24 and the
+//!    captured slot count; MD PSG 2,588,593/720,000 counts per filtered
+//!    milli-level). Carry each rational product in signed 64-bit, truncate
+//!    each source toward zero once at its base conversion, then apply its
+//!    existing integer percentage; retain the full slot count under source
+//!    mutes; sum stereo expansion inputs in their own units and saturate
+//!    once per side. The standalone SMS/GG PSG mixer shares today's
+//!    constants and needs its existing scale. Desktop master volume and
+//!    soft knee are downstream of canonical PCM; MD-family desktop makeup
+//!    is unity, standalone 8-bit systems retain 2× makeup. Remeasure
+//!    desktop headroom separately at 100%.
+//! 2. Bind the canonical projection to emulation/output compatibility
+//!    (ADR-0005 §4). Preserve old File continuation with its old gain for
+//!    both raw-slot and reference-649 complete-frame formats; a new File
+//!    retains the selected projection on subsequent saves; distinguish
+//!    the two levels in movie/netplay compatibility. Preset percentages
+//!    and host controls keep existing semantics. The MACH v6
+//!    implementation retains the selected projection as state, separately
+//!    from host source controls.
+//! 3. Cold VA3, all stems enabled, PSG silent, both sides on, other five
+//!    FM channels at code zero: expect stationary canonical L = R after
+//!    settling. DAC bytes `$00,$7F,$80,$81,$FF` give **−5034, 316, 505,
+//!    547, 5856**. Test both enable/write orders for `$FF` (including
+//!    write-while-disabled then enable). At the chip/mixer boundary
+//!    compare FM and substituted DAC at matching codes including a
+//!    panned-away side; FM code +255/−256 through one channel (5877/
+//!    −5034); key on four in-phase additive carriers to reach both clamps
+//!    through normal registers; six aligned channels at the extrema
+//!    (±32737 before expansion).
+//! 4. One filtered PSG source at 1000 milli-levels, FM muted at stem
+//!    controls: expect 3595 counts at 100%, 1797 at 50%. Repeat the
+//!    MDFourier 500 Hz/1 kHz pair analysis within 1% of the model's
+//!    original ratios 1.166/1.182; exercise a non-100% preset and Custom
+//!    separately; drive MD + expansion above/below each rail and verify
+//!    cancellation before the final clamp; remeasure the
+//!    six-voice-plus-PSG headroom fixture (peak, RMS, clipped count at
+//!    canonical and desktop taps — the reference-649 peak of 8346 projects
+//!    to ~43955 before saturation, so clipping is expected on that loud
+//!    stimulus).
+//! 5. NTSC and PAL: compare complete 48 kHz stereo bytes in Play and
+//!    Global Exact, including arbitrary split points, a partial native
+//!    frame through save/load, old-format continuation, independent
+//!    mutes and reset. DAC plateaus must have zero settled AC. Use the
+//!    demo's seconds 1–2 as a gain cross-check (~249 counts AC std on the
+//!    reference-649 signal at the new level). Synthetic inputs supply the
+//!    exact tests.
+//!
 //! ## Known unknowns
 //!
 //! - [U-0007] — Board and per-source routing, gain, DC coupling, load and broadband transfer.
@@ -79,6 +346,20 @@
 //! 8. Sega, [PAL-G maintenance manual, audio check](https://gamesx.com/files/Mega_Drive_Maintenance_Manual_-_PAL-G%2C_August%2C_1992%2C_Rev._A.pdf).
 //! 9. Sega, [32X service manual No. 012](https://segaretro.org/images/b/bd/Genesis32XUSManual.pdf).
 //! 10. Sega, [32X user manual, audio connections](https://manualzz.com/doc/6987801/sega-genesis-32x-system-video-game-user-manual).
+//! 11. Michael Pavone, [BlastEm 1.0.0 ym2612.c at 2b2a182f4522](https://www.retrodev.com/repos/blastem/file/2b2a182f4522/ym2612.c),
+//!     [ym_common.c](https://www.retrodev.com/repos/blastem/file/2b2a182f4522/ym_common.c),
+//!     [psg.c](https://www.retrodev.com/repos/blastem/file/2b2a182f4522/psg.c) and
+//!     [renderer](https://www.retrodev.com/repos/blastem/file/2b2a182f4522/render_audio.c);
+//!     Sega board-path schematic facts are ref. \[10\] of the `top-opn2`
+//!     header.
+//! 12. Eke-Eke, [Genesis Plus GX at 2499cd3e3d](https://github.com/ekeeke/Genesis-Plus-GX/tree/2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0),
+//!     `core/sound/ym2612.c`, `sound.c`, `psg.c`, `blip_buf.c` and libretro options.
+//! 13. ares authors, [ares at b80f67d38312648d197762121c3a27b02c0887db](https://github.com/ares-emulator/ares/blob/b80f67d38312648d197762121c3a27b02c0887db/ares/component/audio/ym2612/ym2612.cpp#L125-L150),
+//!     `md/opn2/opn2.cpp`, `md/vdp/psg.cpp`, `nall/dsp/iir/one-pole.hpp` and desktop output.
+//!     The inspected chip/stream/filter files are identical at archived reference
+//!     `f14ca4059b78`.
+//! 14. Tower of Power, `top-opn2` crate header (pin transfer, DAC register) and
+//!     reference 649 MD mixer (complete-frame reconstruction levels).
 //!
 //! [device]: archived source
 //! [canonical]: archived source
@@ -327,7 +608,8 @@ impl MdMixer {
         })
     }
 
-    /// Convert using the saved canonical contract (md/audio-mix-profiles.md).
+    /// Convert using the saved canonical contract (see "Canonical MD
+    /// output level" in this crate's header).
     /// Frame contracts expect integrated complete-frame sums, retaining ×24.
     pub fn sample_projected_mix(
         &mut self,

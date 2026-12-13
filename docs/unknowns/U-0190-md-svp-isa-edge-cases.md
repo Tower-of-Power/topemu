@@ -3,8 +3,8 @@
 - System: `md`
 - Component: SVP (SSP1601 core)
 - Impact: **medium** — retail *Virtua Racing* avoids these forms; homebrew and single-step oracles hit them
-- Filed by: review R45 (opus-5.5), 2026-11-30, from the [SVP spec](../specs/md/svp.md) proposals
-- Source keys: as in the [SVP spec](../specs/md/svp.md#claims-citations-and-confidence) (confidence per `docs/process/CLEAN-ROOM.md`).
+- Filed by: review R45 (opus-5.5), 2026-11-30, from the SVP header in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs) proposals
+- Source keys: as in the SVP header in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs) (confidence per `docs/process/CLEAN-ROOM.md`).
 
 ## Question
 
@@ -12,7 +12,7 @@ How does the SSP1601 behave on the instruction forms retail code does not use? T
 
 ## Why it matters
 
-An implementer has to pick behaviour for every opcode. Retail software uses only canonical forms, so the [SVP spec](../specs/md/svp.md) leaves these open instead of copying one emulator's choice. Single-step test vectors and SVP homebrew both reach them.
+An implementer has to pick behaviour for every opcode. Retail software uses only canonical forms, so the SVP header in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs) leaves these open instead of copying one emulator's choice. Single-step test vectors and SVP homebrew both reach them.
 
 ## What the references say
 

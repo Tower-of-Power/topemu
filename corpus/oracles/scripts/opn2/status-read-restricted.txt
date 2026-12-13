@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#host-ports-and-register-map
+# spec: crates/top-opn2/src/lib.rs (Register / port map)
 # CMOS core, port 0 only, 40,000,000-slot residual
 id status-read-restricted
 chip opn2
