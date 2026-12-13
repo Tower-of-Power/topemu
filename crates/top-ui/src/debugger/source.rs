@@ -145,7 +145,7 @@ fn binding(
                 bound_line,
             } = &rule.selector
             && path == file
-            && *requested == line
+            && (*requested == line || *bound_line == Some(line))
         {
             Some((*id, *bound_line))
         } else {

@@ -77,12 +77,27 @@ fn malformed_line_headers_and_sequences_preserve_elf_symbols() {
 }
 
 #[test]
-fn source_loader_gets_recorded_and_relocatable_paths_and_keeps_failures() {
+fn successful_elf_import_clears_an_earlier_source_diagnostic() {
+    let line = line_section(DWARF5);
+    let mut broken = DWARF5.to_vec();
+    broken[line.start + 5] = 0xff;
+
+    let mut symbols = Symbols::default();
+    assert!(!symbols.add_elf("broken.elf", &broken).unwrap().is_empty());
+    assert!(symbols.source_lines().diagnostic().is_some());
+
+    assert!(symbols.add_elf("source.elf", DWARF5).unwrap().is_empty());
+    assert_eq!(symbols.source_lines().diagnostic(), None);
+    assert_eq!(symbols.source_lines().line_for(0x200), Some((FILE, 5)));
+}
+
+#[test]
+fn source_loader_gets_recorded_and_compilation_paths_and_keeps_failures() {
     let mut symbols = Symbols::default();
     symbols.add_elf("source.elf", DWARF5).unwrap();
-    symbols.load_sources(|file, relative, limit| {
+    symbols.load_sources(|file, comp_dir, limit| {
         assert_eq!(file, FILE);
-        assert_eq!(relative, Some("source.c"));
+        assert_eq!(comp_dir, Some("/build/source-lines"));
         assert!(limit > 0);
         Err("Missing source file.".into())
     });

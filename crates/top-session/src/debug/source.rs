@@ -35,10 +35,11 @@ pub(super) fn install_rule(
         .ok_or(DebugError::InvalidTarget)?;
     *file = path.into();
     *bound_line = Some(actual);
+    let pcs = ranges.iter().map(|range| range.start).collect::<Vec<_>>();
     if let Some((&id, _)) = state
-        .rules
+        .source_rule_pcs
         .iter()
-        .find(|&(id, prior)| Some(*id) != old && prior == rule)
+        .find(|&(id, prior)| Some(*id) != old && *prior == pcs)
     {
         return if old.is_none() {
             Ok((id, false))
@@ -46,9 +47,9 @@ pub(super) fn install_rule(
             Err(DebugError::InvalidTarget)
         };
     }
-    let pcs = ranges.iter().map(|range| range.start).collect::<Vec<_>>();
     let id = state.allocate()?;
     state.exec.break_on_pcs(id, MasterSlot::M68000, &pcs);
+    state.source_rule_pcs.insert(id, pcs);
     Ok((id, true))
 }
 

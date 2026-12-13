@@ -2,7 +2,7 @@
 //! DWARF source coordinates for the 68000 bus. End rows are exclusive and
 //! never become breakpoint addresses, including at a 24-bit wrap.
 
-use super::{DwarfReader, message};
+use super::{DWARF32_TOMBSTONE, DwarfReader, message};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -25,7 +25,7 @@ type MatrixRow = (u64, Option<Position>);
 #[derive(Clone, Debug)]
 struct SourceFile {
     path: String,
-    relative: Option<String>,
+    comp_dir: Option<String>,
     code: BTreeMap<u32, Vec<Range<u32>>>,
     text: Option<Result<String, String>>,
 }
@@ -125,7 +125,7 @@ impl SourceLines {
             let text = if limit == 0 {
                 Err("Source cache size limit reached.".into())
             } else {
-                read(&file.path, file.relative.as_deref(), limit).and_then(|text| {
+                read(&file.path, file.comp_dir.as_deref(), limit).and_then(|text| {
                     if text.len() > limit {
                         return Err("Source file exceeds the debugger's size limit.".into());
                     }
@@ -137,7 +137,7 @@ impl SourceLines {
         }
     }
 
-    fn file_id(&mut self, path: String, relative: Option<String>) -> Result<usize, String> {
+    fn file_id(&mut self, path: String, comp_dir: Option<String>) -> Result<usize, String> {
         if let Some(&id) = self.paths.get(&path) {
             return Ok(id);
         }
@@ -148,7 +148,7 @@ impl SourceLines {
         self.paths.insert(path.clone(), id);
         self.files.push(SourceFile {
             path,
-            relative,
+            comp_dir,
             code: BTreeMap::new(),
             text: None,
         });
@@ -169,7 +169,7 @@ impl SourceLines {
         self.row_count += added.row_count;
         let mut ids = Vec::new();
         for file in added.files {
-            let id = self.file_id(file.path, file.relative)?;
+            let id = self.file_id(file.path, file.comp_dir)?;
             ids.push(id);
             let code = &mut self.files[id].code;
             for (line, ranges) in file.code {
@@ -197,7 +197,6 @@ impl SourceLines {
         dwarf: &Dwarf<DwarfReader<'a>>,
         unit: &Unit<DwarfReader<'a>>,
         program: IncompleteLineProgram<DwarfReader<'a>>,
-        zero_is_mapped: bool,
     ) -> Result<(), String> {
         let mut rows = program.rows();
         let mut files = BTreeMap::new();
@@ -212,7 +211,7 @@ impl SourceLines {
                 return Err("DWARF source sequence addresses run backwards".into());
             }
             if row.end_sequence() {
-                self.finish_sequence(&sequence, address, zero_is_mapped)?;
+                self.finish_sequence(&sequence, address)?;
                 sequence.clear();
                 continue;
             }
@@ -237,8 +236,8 @@ impl SourceLines {
                     {
                         return Err("invalid DWARF source directory index".into());
                     }
-                    let (path, relative) = source_path(name, directory, unit.comp_dir)?;
-                    let file = self.file_id(path, relative)?;
+                    let (path, comp_dir) = source_path(name, directory, unit.comp_dir)?;
+                    let file = self.file_id(path, comp_dir)?;
                     files.insert(index, file);
                     file
                 };
@@ -254,17 +253,13 @@ impl SourceLines {
         Ok(())
     }
 
-    fn finish_sequence(
-        &mut self,
-        sequence: &[MatrixRow],
-        end: u64,
-        zero_is_mapped: bool,
-    ) -> Result<(), String> {
+    fn finish_sequence(&mut self, sequence: &[MatrixRow], end: u64) -> Result<(), String> {
         let Some(&(start, _)) = sequence.first() else {
             return Ok(());
         };
-        // GNU ld tombstones from discarded code start at zero.
-        if start == 0 && !zero_is_mapped {
+        // GNU ld uses zero and LLD uses all ones or one less. Filter
+        // tombstones before they can be projected into the 24-bit bus space.
+        if start == 0 || start >= DWARF32_TOMBSTONE {
             return Ok(());
         }
         if end > u64::from(u32::MAX) + 1 || end - start > u64::from(BUS_SIZE) {
@@ -337,14 +332,25 @@ fn source_path(
         return Err("invalid or oversized DWARF source path".into());
     }
     let from_dir = join(if dir == comp { "" } else { dir }, name);
-    if absolute(&from_dir) {
-        let relative = from_dir
-            .strip_prefix(comp.trim_end_matches(['/', '\\']))
-            .and_then(|suffix| suffix.strip_prefix(['/', '\\']))
-            .filter(|_| !comp.is_empty())
-            .map(String::from);
-        Ok((from_dir, relative))
-    } else {
-        Ok((join(comp, &from_dir), Some(from_dir)))
+    let path = join(comp, &from_dir);
+    let comp_dir = (!comp.is_empty()).then(|| comp.to_string());
+    Ok((path, comp_dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discarded_sequences_never_produce_source_breakpoint_addresses() {
+        let mut lines = SourceLines::default();
+        let file = lines.file_id("test.c".into(), None).unwrap();
+        for start in [0_u64, 0xffff_fffe, 0xffff_ffff, u64::MAX - 1, u64::MAX] {
+            lines
+                .finish_sequence(&[(start, Some((file, 1)))], start.saturating_add(1))
+                .unwrap();
+        }
+        assert!(lines.spans.is_empty());
+        assert!(lines.pcs_for("test.c", 1).is_empty());
     }
 }

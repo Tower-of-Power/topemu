@@ -103,6 +103,7 @@ pub(crate) struct DebugState {
     writes: Vec<WriteRule>,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
+    source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
     pub(crate) conditional: Book,
     step: Option<(RuleId, StepUnit)>,
     remaining: u8,
@@ -123,6 +124,7 @@ impl Default for DebugState {
             writes: Vec::new(),
             ceiling: None,
             rules: BTreeMap::new(),
+            source_rule_pcs: BTreeMap::new(),
             conditional: Book::default(),
             step: None,
             remaining: 0,
@@ -270,6 +272,17 @@ impl DebugState {
             self.exec.clear_rule(id);
         }
     }
+    fn remove_rule(&mut self, id: RuleId) -> bool {
+        if self.rules.remove(&id).is_none() {
+            return false;
+        }
+        self.source_rule_pcs.remove(&id);
+        self.writes.retain(|rule| rule.id != id);
+        self.conditional.remove(id);
+        self.exec.clear_rule(id);
+        true
+    }
+
     fn detach(&mut self) {
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
@@ -277,6 +290,7 @@ impl DebugState {
         for id in core::mem::take(&mut self.rules).into_keys() {
             self.exec.clear_rule(id);
         }
+        self.source_rule_pcs.clear();
         self.writes.clear();
         self.conditional = Book::default();
         self.take_pause();
@@ -915,10 +929,7 @@ impl DebugSession {
             RuleSelector::Field { .. } => return Err(DebugError::Unsupported),
         };
         if let Some(old) = old {
-            state.rules.remove(&old);
-            state.writes.retain(|rule| rule.id != old);
-            state.conditional.remove(old);
-            state.exec.clear_rule(old);
+            state.remove_rule(old);
         }
         state.rules.insert(id, rule);
         self.rebuild_reset_mirror();
@@ -1181,10 +1192,7 @@ impl Probe for DebugSession {
         let state = &mut self.staging.debug;
         if state.step.is_some_and(|(step, _)| step == id) {
             state.cancel_step();
-        } else if state.rules.remove(&id).is_some() {
-            state.writes.retain(|rule| rule.id != id);
-            state.conditional.remove(id);
-            state.exec.clear_rule(id);
+        } else if state.remove_rule(id) {
             self.rebuild_reset_mirror();
         } else {
             return Err(DebugError::UnknownRule);

@@ -1387,9 +1387,14 @@ fn source_gutter_highlights_current_line_and_interleaves_disassembly() {
         state.node(Role::Button, &remove).1.toggled(),
         Some(Toggled::True)
     );
+    let remove_bound = format!("Remove breakpoint at {SOURCE_FIXTURE}:15");
+    assert_eq!(
+        state.node(Role::Button, &remove_bound).1.toggled(),
+        Some(Toggled::True)
+    );
     script.frame(
         &mut session,
-        [state.action(Role::Button, &remove, Action::Click)],
+        [state.action(Role::Button, &remove_bound, Action::Click)],
     );
     assert!(session.rules().is_empty());
 }
@@ -1416,6 +1421,33 @@ fn typed_source_breakpoint_survives_missing_text_and_stops_at_every_pc() {
             bound_line: Some(15)
         }
     );
+
+    let exact = |file: &str| Rule {
+        source: M68K,
+        selector: RuleSelector::SourceLine {
+            file: file.into(),
+            line: 15,
+            bound_line: None,
+        },
+    };
+    assert_eq!(session.set_rule(exact("source.c")), Ok(*id));
+
+    // The second ELF names the same machine code through a different file.
+    let mut alias = SOURCE_ELF.to_vec();
+    for index in 0..alias.len() - b"source.c".len() {
+        if alias[index..].starts_with(b"source.c") {
+            alias[index..index + b"source.c".len()].copy_from_slice(b"second.c");
+        }
+    }
+    assert!(
+        session
+            .symbols()
+            .add_elf("alias.elf", &alias)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(session.set_rule(exact("second.c")), Ok(*id));
+    assert_eq!(session.rules().len(), 1);
 
     let mut reached = Vec::new();
     for _ in 0..3 {

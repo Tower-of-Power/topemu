@@ -17,6 +17,7 @@ pub use source::SourceLines;
 
 type DwarfReader<'a> = EndianSlice<'a, RunTimeEndian>;
 const MAX_LINE_SECTION: usize = 4 * 1024 * 1024;
+const DWARF32_TOMBSTONE: u64 = u32::MAX as u64 - 1;
 
 /// Names can alias one address. At that address the first imported name is
 /// displayed. Ambiguous names cannot be used for a breakpoint.
@@ -119,8 +120,9 @@ impl Symbols {
     }
 
     /// Cache source text via the host that opened the ELF. The loader receives
-    /// the recorded path, a path relative to the build directory (if known),
-    /// and the maximum accepted byte count. Read failures stay with the file.
+    /// the recorded path, the compilation directory (if known), and the
+    /// maximum accepted byte count. The host validates both paths before using
+    /// them. Read failures stay with the file.
     pub fn load_sources(
         &mut self,
         read: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
@@ -215,6 +217,7 @@ impl Symbols {
         entries: &mut Vec<(u32, String)>,
     ) -> Result<Option<String>, String> {
         if let Some(section) = compressed_dwarf_section(elf)? {
+            self.set_source_diagnostic(None);
             return Ok(Some(format!(
                 "{file}: compressed DWARF ({section}) is unsupported; skipping DWARF"
             )));
@@ -226,20 +229,16 @@ impl Symbols {
                 .is_some();
         let mut lines = Ok(SourceLines::default());
         let elf_entries = entries.len();
-        let imported = dwarf_symbols(
-            elf,
-            gather_lines.then_some(&mut lines),
-            |address, name| {
-                if address == 0 && !zero_is_mapped || is_tombstone(address) {
-                    Ok(())
-                } else {
-                    add_entry(entries, cpu, address, name)
-                }
-            },
-            zero_is_mapped,
-        );
+        let imported = dwarf_symbols(elf, gather_lines.then_some(&mut lines), |address, name| {
+            if discarded_dwarf_address(address, zero_is_mapped) {
+                Ok(())
+            } else {
+                add_entry(entries, cpu, address, name)
+            }
+        });
         if !gather_lines {
             imported?;
+            self.set_source_diagnostic(None);
             return Ok(None);
         }
         if imported.is_err() {
@@ -248,11 +247,17 @@ impl Symbols {
         let imported_lines = imported
             .and(lines)
             .and_then(|lines| Arc::make_mut(&mut self.source).append(lines));
-        Ok(imported_lines.err().map(|error| {
-            let diagnostic = format!("{file}: DWARF source lines not loaded: {error}");
-            Arc::make_mut(&mut self.source).diagnostic = Some(diagnostic.clone());
-            diagnostic
-        }))
+        let diagnostic = imported_lines
+            .err()
+            .map(|error| format!("{file}: DWARF source lines not loaded: {error}"));
+        self.set_source_diagnostic(diagnostic.clone());
+        Ok(diagnostic)
+    }
+
+    fn set_source_diagnostic(&mut self, diagnostic: Option<String>) {
+        if self.source.diagnostic != diagnostic {
+            Arc::make_mut(&mut self.source).diagnostic = diagnostic;
+        }
     }
 }
 fn add_entry(
@@ -274,9 +279,11 @@ fn add_entry(
     Ok(())
 }
 
-// LLD marks discarded code with all ones, or all ones less one in ranges.
-fn is_tombstone(address: u64) -> bool {
-    matches!(address, 0xffff_fffe..=0xffff_ffff) || address >= u64::MAX - 1
+fn discarded_dwarf_address(address: u64, zero_is_mapped: bool) -> bool {
+    // GNU ld uses zero. LLD uses all ones, or all ones less one in ranges.
+    address == 0 && !zero_is_mapped
+        || (DWARF32_TOMBSTONE..=u64::from(u32::MAX)).contains(&address)
+        || address >= u64::MAX - 1
 }
 
 fn message(error: impl Display) -> String {
@@ -303,7 +310,6 @@ fn dwarf_symbols(
     elf: &ElfBytes<AnyEndian>,
     mut lines: Option<&mut Result<SourceLines, String>>,
     mut add: impl FnMut(u64, &str) -> Result<(), String>,
-    zero_is_mapped: bool,
 ) -> Result<(), String> {
     let endian = match elf.ehdr.endianness {
         AnyEndian::Little => RunTimeEndian::Little,
@@ -328,7 +334,7 @@ fn dwarf_symbols(
             && let Ok(table) = result
             && let Some(program) = unit.line_program.take()
             && programs.insert(program.header().offset().0)
-            && let Err(error) = table.read_program(&dwarf, &unit, program, zero_is_mapped)
+            && let Err(error) = table.read_program(&dwarf, &unit, program)
         {
             **result = Err(error);
         }

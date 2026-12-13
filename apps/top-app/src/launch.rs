@@ -35,6 +35,7 @@ use crate::{
 pub(crate) mod mld;
 pub(crate) mod mode1;
 pub(crate) mod ngcd;
+mod source;
 pub(crate) mod xband;
 
 /// A file that did not start: why, and the game's key once it is known,
@@ -367,23 +368,7 @@ impl Sidecars {
             .and_then(|data| {
                 if path.extension().is_some_and(|ext| ext == "elf") {
                     let warnings = self.symbols.add_elf(&name, &data)?;
-                    let directory = path.parent().unwrap_or_else(|| Path::new(""));
-                    self.symbols.load_sources(|recorded, relative, limit| {
-                        let primary = directory.join(recorded);
-                        let bytes = read_sidecar(&primary, Some(limit))
-                            .or_else(|error| {
-                                if error.kind() == io::ErrorKind::NotFound
-                                    && let Some(relative) = relative
-                                    && directory.join(relative) != primary
-                                {
-                                    return read_sidecar(&directory.join(relative), Some(limit));
-                                }
-                                Err(error)
-                            })
-                            .map_err(|error| format!("Cannot read source {recorded}: {error}"))?;
-                        String::from_utf8(bytes)
-                            .map_err(|_| format!("Source {recorded} is not valid UTF-8."))
-                    });
+                    source::load(&mut self.symbols, path);
                     Ok(warnings)
                 } else {
                     let text =
