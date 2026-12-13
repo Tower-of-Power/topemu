@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use egui::{Align, InnerResponse, Layout, Popup, Response, ScrollArea, Style, Ui, vec2};
+use egui::{Align, Frame, InnerResponse, Layout, Popup, Response, ScrollArea, Style, Ui, vec2};
 
 use super::{size, space};
 
@@ -22,12 +22,13 @@ pub fn menu_style(style: &mut Style) {
 /// last item is still reachable in a small window. The caller scrolls an
 /// item that takes the keyboard into view.
 pub fn menu_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    // The frame's own margin and a gap to the window's edge.
-    let below = ui.ctx().content_rect().bottom() - ui.cursor().top() - 2. * space::MD;
-    ScrollArea::vertical()
-        .max_height(below.max(3. * size::MENU_ITEM))
-        .show(ui, add)
-        .inner
+    let frame_bottom = Frame::popup(ui.style()).total_margin().bottom;
+    let below = ui.ctx().content_rect().bottom() - ui.cursor().top() - frame_bottom;
+    // ScrollArea also caps its height at the space available in its parent.
+    // The popup starts with egui's default area size, then reuses its measured
+    // size. Give the scroll area the window's available height on every pass.
+    ui.set_max_height(below.max(3. * size::MENU_ITEM));
+    ScrollArea::vertical().show(ui, add).inner
 }
 
 /// A context menu with the menus' style and bound to the window like
