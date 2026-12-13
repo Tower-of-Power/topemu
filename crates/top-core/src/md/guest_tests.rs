@@ -200,6 +200,7 @@ fn sound_data_access_uses_the_grant_and_reset_at_the_bus_attempt() {
             (d.kind, d.address, d.detail),
             (Kind::MdSoundBusDenied, address, detail)
         );
+        assert_eq!(d.cpu, GuestCpu::M68000);
         assert_eq!(
             d.access,
             if address == YM {
@@ -227,6 +228,30 @@ fn sound_data_access_uses_the_grant_and_reset_at_the_bus_attempt() {
                 .all(|d| d.kind == Kind::MdSoundBusDenied && d.detail == GuestDetail::None)
         );
     }
+}
+
+#[test]
+fn dma_source_read_in_denied_sound_aperture_is_attributed_to_vdp_dma() {
+    // No BUSREQ grant is taken, so the sound aperture floats for main-bus
+    // masters. The 68000 only programs the DMA; the denied source read at
+    // the YM2612 select belongs to the VDP DMA, not to the 68000.
+    let mut code = Vec::new();
+    dma(&mut code, YM, 1, 0x4000);
+    let mut machine = cart(Board::EARLY_NTSC, &code);
+    run(&mut machine, END);
+    let found = machine.take_guest_diagnostics();
+    let [d] = found.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert_eq!(
+        (d.kind, d.cpu, d.access, d.address),
+        (
+            Kind::MdSoundBusDenied,
+            GuestCpu::VdpDma,
+            GuestAccess::Read,
+            YM
+        )
+    );
 }
 
 #[test]
