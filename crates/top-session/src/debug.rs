@@ -14,6 +14,7 @@ use top_host_api::{
 use top_probe::rules::{Admission, ConditionalRules as Book, RuleObserver, Subscription};
 use top_probe::{
     MdRules, Mux,
+    expression::{Context, Expression, Selector},
     listing::{self, Cpu},
     symbols::Symbols,
     writes::{WriteObserver, WriteRule},
@@ -26,6 +27,24 @@ pub const M68K: SourceId = SourceId(1);
 pub const Z80: SourceId = SourceId(2);
 pub const M68K_SPACE: AddressSpace = AddressSpace(0);
 pub const Z80_SPACE: AddressSpace = AddressSpace(1);
+const ROM: AddressSpace = AddressSpace(2);
+const WORK_RAM: AddressSpace = AddressSpace(3);
+const Z80_RAM: AddressSpace = AddressSpace(4);
+const VRAM: AddressSpace = AddressSpace(5);
+const CRAM: AddressSpace = AddressSpace(6);
+const VSRAM: AddressSpace = AddressSpace(7);
+const SRAM: AddressSpace = AddressSpace(8);
+const SPACES: &[(AddressSpace, &str)] = &[
+    (M68K_SPACE, "m68k"),
+    (Z80_SPACE, "z80"),
+    (ROM, "ROM"),
+    (WORK_RAM, "68000 work RAM"),
+    (Z80_RAM, "Z80 RAM"),
+    (VRAM, "VRAM"),
+    (CRAM, "CRAM"),
+    (VSRAM, "VSRAM"),
+    (SRAM, "SRAM"),
+];
 
 /// Asynchronous pause requests. The session returns the admitted cut through
 /// `run_frame`, then the driver controls when to continue.
@@ -825,6 +844,29 @@ impl DebugSession {
     fn admit_debug(&self) -> Result<(), DebugError> {
         self.integrity_gate.check().map_err(|_| DebugError::Refused)
     }
+
+    fn physical_storage(&self, space: AddressSpace) -> Result<&[u8], DebugError> {
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        Ok(match space {
+            ROM => self
+                .system
+                .debug_cart_rom()
+                .ok_or(DebugError::Unavailable)?,
+            WORK_RAM => self.system.work_ram(),
+            Z80_RAM => self.system.sound_ram(),
+            VRAM => self.system.debug_vdp().vram,
+            // Both are big-endian: byte 2*n is the high byte of word n.
+            CRAM => self.system.debug_vdp().cram,
+            VSRAM => self.system.debug_vdp().vsram,
+            SRAM => self
+                .system
+                .debug_cart_sram()
+                .ok_or(DebugError::Unavailable)?,
+            _ => return Err(DebugError::Unsupported),
+        })
+    }
 }
 
 impl Probe for DebugSession {
@@ -961,7 +1003,53 @@ impl Probe for DebugSession {
         &[(VDP, "VDP"), (M68K, "68000"), (Z80, "Z80")]
     }
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(M68K_SPACE, "m68k"), (Z80_SPACE, "z80")]
+        if self.is_pbc() {
+            &SPACES[..2]
+        } else if self.system.debug_cart_sram().is_none() {
+            &SPACES[..SPACES.len() - 1]
+        } else {
+            SPACES
+        }
+    }
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        self.admit_debug().ok()?;
+        Some(self.physical_storage(space).ok()?.len() as u64)
+    }
+    fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
+        self.admit_debug()?;
+        let (cpu, prefix, end) = match space {
+            M68K_SPACE if !self.is_pbc() => (Cpu::M68k, "m68k", 0xff_ffff),
+            Z80_SPACE if !self.is_pbc() => (Cpu::Z80, "z80", 0xffff),
+            _ => return Err(DebugError::Unsupported),
+        };
+        let text = text.trim();
+        let symbols = &self.staging.debug.symbols;
+        let name = if text.contains(':') {
+            text.into()
+        } else {
+            alloc::format!("{prefix}:{text}")
+        };
+        if let Some((owner, address)) = symbols.lookup(&name) {
+            return (owner == cpu)
+                .then_some(u64::from(address))
+                .ok_or(DebugError::InvalidTarget);
+        }
+        let expression =
+            Expression::compile_for(text, Selector::Cpu(cpu), Some(symbols)).map_err(|error| {
+                DebugError::InvalidCondition {
+                    offset: error.offset,
+                }
+            })?;
+        let address = expression
+            .evaluate(&Context::Stop {
+                system: &self.system,
+                cpu,
+            })
+            .map_err(|_| DebugError::Unavailable)?;
+        u64::try_from(address)
+            .ok()
+            .filter(|&address| address <= end)
+            .ok_or(DebugError::InvalidTarget)
     }
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.install_rule(rule, None)
@@ -1014,7 +1102,15 @@ impl Probe for DebugSession {
         let master = match space {
             M68K_SPACE => MasterSlot::M68000,
             Z80_SPACE => MasterSlot::Z80,
-            _ => return Err(DebugError::Unsupported),
+            _ => {
+                let bytes = self.physical_storage(space)?;
+                let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+                let end = start
+                    .checked_add(out.len())
+                    .ok_or(DebugError::InvalidTarget)?;
+                out.copy_from_slice(bytes.get(start..end).ok_or(DebugError::Unavailable)?);
+                return Ok(());
+            }
         };
         let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
         let bytes: Option<Vec<_>> = (0..out.len())

@@ -131,6 +131,18 @@ impl MdMachine {
 }
 
 impl System<Md> {
+    /// The native cartridge's ROM image, independent of the current mapping.
+    #[must_use]
+    pub fn debug_cart_rom(&self) -> Option<&[u8]> {
+        Some(self.machine.sys.chips.cart.native()?.debug_rom())
+    }
+
+    /// The native cartridge's SRAM, when fitted.
+    #[must_use]
+    pub fn debug_cart_sram(&self) -> Option<&[u8]> {
+        self.machine.sys.chips.cart.native()?.debug_sram()
+    }
+
     /// One fully driven byte of a CPU's logical storage view at the current cut.
     /// Decoding uses the same bank, boot and device selects as a live request.
     #[must_use]

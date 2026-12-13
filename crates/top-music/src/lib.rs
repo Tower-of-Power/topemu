@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Tracker model, v1 file formats and scheduled Mega Drive playback.
+//! See docs/specs/music/engine.md and docs/specs/music/topsong-format.md.
+#![deny(clippy::float_arithmetic)]
+
+pub mod compiler;
+pub mod driver;
+pub mod format;
+mod model;
+pub mod render;
+
+pub use model::*;

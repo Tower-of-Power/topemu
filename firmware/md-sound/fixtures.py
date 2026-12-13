@@ -19,7 +19,9 @@ def patch(index, tick):
 
 def stream(case, pal):
     for tick in range(4):
-        if case == "tone":
+        if case == "tone" and tick == 0:
+            yield bytes((1, 0, 6))  # silent tick, not a stop record
+        elif case == "tone":
             # Tone 1 period, high six bits, then attenuation.
             yield bytes((3, 0, 4, 0x80 + tick, 4, 0x10, 4, 0x94))
         elif case == "dense":
@@ -32,7 +34,11 @@ def stream(case, pal):
             yield struct.pack("<H", count)
             for i in range(count):
                 yield bytes((32 + (tick * count + i) % 192,))  # saw
-                if case == "bank" and tick == 0 and i == 63:
+                if tick == 0 and i == 0:
+                    yield bytes((0, 0x2B, 0x80))  # enable DAC on the schedule
+                elif case == "dac" and tick == 1 and i == 8:
+                    yield bytes((4, 0x9F))  # PSG companion at the nominal effect edge
+                elif case == "bank" and tick == 0 and i == 63:
                     yield bytes((5, 2))  # $ffff holds bank number
                 elif i >= count - 16:
                     yield bytes((6,))  # consecutive DAC data

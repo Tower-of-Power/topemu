@@ -1,8 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # Spec — Music engine
 
-- Status: M14-0 design. Rig parity in M14-1, write schedule in M14-2,
-  versioned compiler semantics in M14-3 and piano-roll editing in M14-8.
+- Status: Engine v1. Piano-roll editing is part of M14-8.
 - Authority: [ADR-0018](../../adr/0018-music-editor.md)
 
 ## Time and events
@@ -11,14 +10,14 @@ Use integer MD reference ticks (one MCLK period is three ticks) in the
 selected NTSC or PAL clock domain. Song time zero is the song-start epoch.
 The render profile supplies reset state and phases, and the ROM's start
 marker maps the song epoch onto the running machine. M14-2 uses the
-first Z80 $1FF0 store effect as zero (410–455 MCLK after INT across the measured ticks). Repeat every
-896,040 MCLK NTSC or 1,070,460 MCLK PAL. Compare times without floating point
-or wall-clock inputs. [ADR-0002](../../adr/0002-timebase-and-scheduling.md)
+first Z80 $1FF0 store effect as zero (410–455 MCLK after INT across
+the measured ticks). Repeat every 896,040 MCLK NTSC or 1,070,460 MCLK PAL.
+Compare times without floating point or wall-clock inputs. [ADR-0002](../../adr/0002-timebase-and-scheduling.md)
 
 | Event | Meaning |
 |---|---|
 | `Opn2Address { part, reg }` | Select register byte `reg` on OPN2 part 0 or 1. |
-| `Opn2Data { value }`, `Opn2DataB { value }` | Strobe the data byte on part 0 or 1, respectively. Preserve the address and data strobes separately. |
+| `Opn2Data { part, value }` | Strobe the data byte on the named part. Preserve the address and data strobes separately. |
 | `PsgWrite` | Strobe a byte on the Sega PSG input. |
 | Future word write | Carry the target and width explicitly so a PWM word can remain atomic. |
 | Future addressed memory load | Carry target, destination and payload for RF5C164 or ADPCM-A; define setup and timing with the target cut. |
@@ -41,13 +40,14 @@ before committing a row. See the [driver contract](topsound-driver.md) and
 M14-2 minimum scheduled gaps, **emulated profile; hardware unqualified**.
 The [fixture test](../../../crates/top-core/tests/md_sound.rs) measures
 device effects during playback. Keep each measured path intact. The
-individual minima do not establish electrical limits. Allow the full [rotating write interval](../md/ym2612.md#write-capture-and-busy)
+individual minima do not establish electrical limits. Allow the full
+[rotating write interval](../md/ym2612.md#write-capture-and-busy)
 before changing selection.
 
 | Consecutive YM strobes | Supported separation in MCLK |
 |---|---|
-| Address → data | 405 for FM, 1,380 from $2A restore to next DAC byte |
-| Data → next address | 1,410 plain FM, 1,440 DAC → FM, 1,500 FM → $2A restore |
+| Address → data | 405 for FM, nominal 1,380 within a field from $2A restore to next DAC byte |
+| Data → next address | 1,410 plain FM, 1,440 DAC → FM, nominal 1,500 FM → $2A restore |
 | Repeated data on the selected register | 4,725 for DAC. Re-select each ordinary FM register |
 
 ## Desktop playback
@@ -89,48 +89,93 @@ instrument, volume and one to four hexadecimal effect columns. Reusing an
 ID links all occurrences on that channel. Show that link and offer
 clone-on-edit, which changes the selected order's reference to a new ID.
 
-## Effects and macros
+## Effects
 
-The table describes the intended effect set and conventional hex spellings.
-One-digit base commands can be written with a leading zero as in the
-Furnace manual. M14-3 fixes the on-disk spellings, exact units, effect
-memory, tick-zero behaviour, conflicting commands and precedence relative
-to row fields and macros in golden EventLogs. The public manuals document
-their own trackers. They supply names and conventions here.
+Playback scans channels FM1–FM6, PSG tone 1–3, PSG noise, each from
+left to right. The last occurrence wins for duplicate commands in scope.
+Only the last of `1`, `2`, `3` acts per channel on a row. `F` and `09`
+share one global scope. Commands apply on the current row unless stated.
+
+| Command | V1 behavior |
+|---|---|
+| `0xy` | Add offsets 0, x, y semitones on ticks 0, 1, 2 modulo 3. |
+| `1xx`, `2xx` | Add or subtract xx units of 1/256 semitone per nonzero tick. |
+| `3xx` | Set a target from the note if a voice is sounding and slide xx pitch units toward it per nonzero tick. Stop at the target. Without a sounding voice the note starts normally. |
+| `4xy` | Add x to a wrapping 8-bit phase on nonzero ticks. Triangle at phase p is `2*p-128` for p < 128, otherwise `383-2*p`. Multiply by y/8 in pitch units, truncate toward zero. |
+| `Axy` | Add x minus y to the base volume on nonzero ticks and clamp to the channel range. |
+| `Bxx` | Jump after the row, to order xx and row zero unless combined with `D`. |
+| `Dxx` | Break after the row, to row xx of the next order or of the order named by `B`. |
+| `Fxx` | Set speed to xx (1–255), canceling any groove. |
+| `09xx` | Select a valid groove ID and start its sequence at step zero. Use one speed per row and wrap. |
+| `EDxx` | Apply the note, instrument and volume fields on tick xx. Values at or beyond the row speed skip those fields. |
+| `ECxx` | Cut the voice on tick xx after row fields and slides. FM also writes TL 127 to all four operators. Values at or beyond speed have no effect. |
+| `10xy` | YM global LFO enable x (0–1) and rate y (0–7) from an FM channel. Apply in channel order. |
+| `11xx`, `61xx` | FM feedback and algorithm (0–7). |
+| `12xx`–`15xx` | Override the four FM operator TLs (0–127, musical operator order). |
+| `17xx` | FM6 only. Mode 1 selects DAC and mode 0 selects FM. A mode change stops the old voice. A new note must match the selected mode. |
+| `18xx` | FM3 only. Toggle split frequency mode (0–1). With mode 1, write tracker pitch to all four frequency pairs. |
+| `20xy` | PSG noise only. Set rate x (0–2 fixed, 3 uses tone-3 period) and type y (0 periodic, 1 white). |
+
+The public manuals supply names and conventions for these TopEmu choices.
 [Furnace manual, pp. 104–107, 346–347 and 372–373](https://tildearrow.org/furnace/doc/latest/manual.pdf),
 [DefleMask manual, pp. 24–32 and 34](https://www.deflemask.com/manual.pdf)
 
-| Command | Intended operation |
-|---|---|
-| `0xy` | Arpeggio cycles through the base pitch, then offsets `x` and `y` in semitones. |
-| `1xx`, `2xx` | Slide the current pitch up or down by a tick step. |
-| `3xx` | Slide toward the row note at a tick step, stopping at the target without retriggering it. |
-| `4xy` | Oscillate pitch about the current pitch. `x` controls rate and `y` depth. |
-| `Axy` | Slide volume by a tick step. The nibbles give up and down amounts. |
-| `Bxx` | Jump to an order after this row. |
-| `Dxx` | Break to a row of the next order after this row. |
-| `Fxx` | Set speed in ticks per row. |
-| `09xx` | Select a saved groove. The sequence supplies successive row speeds. |
-| `EDxx` | Delay the note until the specified tick within the row. |
-| `ECxx` | Cut the note at the specified tick within the row. |
-| `12xx`–`15xx` | Set FM total level for operators 1–4 respectively (`00`–`7F`). |
-| `10xy` | Control the FM chip LFO enable and rate. |
-| `11xx`, `61xx` | Set channel feedback or algorithm respectively (`00`–`07`). |
-| `18xx` | Toggle FM channel 3 independent operator frequencies. |
-| `17xx` | Select DAC output on FM6 or return it to FM. |
-| `20xy` | Select fixed PSG noise rates or tone-3 clock with `x`, and periodic or white noise with `y`. |
+Each channel remembers the last nonzero argument for each of `0`–`4`
+and `A`, initially zero. A zero argument recalls its command's memory.
+For `4` this applies independently to each nibble. Memory updates left
+to right even when a later column wins. Continuous commands operate only
+on rows containing them. A portamento target stays until a new trigger
+or release. Slides, volume slide and phase advancement skip tick zero
+and any tick that starts a voice. Vibrato offsets still apply on tick
+zero. A new trigger resets vibrato phase.
 
-Macros are instrument-owned tick sequences expanded by the compiler. FM
-supports per-operator lanes as well as channel controls. PSG supports
-volume, arpeggio, pitch and noise lanes. Sample instruments carry root
-note and loop. M14-3 pins macro advancement, restart and loop semantics
-with the base effects. SoundRig receives the resulting writes.
+Resolve timing and the FM6/FM3 modes first. An instrument column selects
+the patch for the next trigger. Triggering loads it, keeps the base
+volume when reusing the same patch, or sets the new patch's default
+volume (127 for FM/DAC). Then apply the volume column. Reapply the row's
+feedback, algorithm and TL effects when a delayed trigger loads an FM
+patch. A cut at the same tick suppresses the onset. A cut before a delayed
+note leaves the later trigger in place. Notes with no selected instrument
+are errors. `OFF` releases FM and silences PSG or replaces DAC data with
+midpoint samples.
 
-Report resource conflicts at the affected rows. FM6 and DAC share the
-same output resource. Tone-clocked PSG noise borrows the tone-3 period,
-so a separate tone-3 frequency cannot also be assigned.
+## Macros and integer pitch
 
-## Piano roll and diagnostics
+On a trigger, restart every instrument macro at step zero. Read a value
+per active tick including the trigger tick, then advance. At the end,
+jump to `loop_start` if present or hold the last value. Portamento keeps
+the current lane positions. A release stops advancing the lanes.
+Arp and pitch offsets add to the effect pitch. Clamp notes to C-0–B-9.
+PSG volume and noise lanes replace the respective base values. The noise lane
+only controls noise output. A PSG instrument shared with a tone channel still
+advances that lane on the tone channel, but the lane issues no tone writes.
+A direct FM TL override wins over the TL macro until the next trigger. Add
+`127 - volume` to FM carrier TLs, saturating at 127. Use final algorithm
+carrier assignments. FM keys follow patch, pitch and TL writes.
+
+Pitch is signed in units of 1/256 semitone. Use A-4 at 440 Hz, integer
+Q24 ratios rounded at semitone boundaries, and truncate interpolation
+between boundaries. Use a Q16 frequency and round to the nearest
+representable FM FNUM or PSG period, with ties up. FM block is the pitch
+octave clamped to 0–7, and FNUM clamps to 0–2047. PSG period clamps to
+1–1023. A fixed PSG noise rate ignores pitch. With tone-clocked noise
+active, use the noise lane's final pitch for tone 3 and reject an active
+independent tone 3. See the [YM pitch spec](../md/ym2612.md#phase-generator-and-lfo)
+and [PSG clock and register behavior](../../../crates/top-psg/src/lib.rs).
+
+DAC sample positions are Q24. For each DAC slot advance by the sample
+rate times the root-relative pitch ratio times 4,725 divided by the
+profile MCLK rate. Read the byte at the floor of the position, scale its
+signed displacement from 128 by volume/127 toward zero, and add 128.
+Wrap past a loop's end to its start with fractional overshoot. Playback
+uses 128 before enable, after release, and past a nonlooping sample.
+The PCM position advances on serviced slots and holds across the field
+boundary. All fields in a stream that enables DAC use the DAC schedule.
+The stream prepares the $2A latch at setup and logs that setup at time
+zero for SoundRig. The VBlank schedule and companion limits are in the
+[driver contract](topsound-driver.md).
+
+## Piano roll
 
 The piano roll shows row-aligned notes extending to the next note or
 note-off on the channel. The volume column supplies the velocity lane.
@@ -143,8 +188,26 @@ columns and order boundaries before committing the edit. Preserve
 unrelated cells and effects. M14-8 fixes collision and boundary editing
 details and proves equivalent headless edits through both views.
 
-Reject a row if its writes cannot fit the measured schedule. Report the
-subsong, order, row and tick, the limiting budget and required versus
-available capacity. Keep the channel and effect location when applicable
-so the tracker can highlight the cause. The compiler also bounds
-control-flow traversal independently of a row's write budget.
+## Traversal and diagnostics
+
+Start at order zero, row zero, with reset tracker state. An advance past
+the final order ends the stream. A break into a missing row of an existing
+order is an error. When a row's position and complete entry state repeat,
+emit its earlier field index as the loop point and end the compiled
+prefix there. A one-shot stream has no loop point. Exports consume that
+metadata for replay. Limit each compile to 8,192 row entries, 32,768
+fields and 2,000,000 strobes. The entry state includes exact DAC sample phase.
+If a looping sample keeps sounding through an arrangement jump and its phase
+does not repeat at a row entry within these bounds, compilation reaches a
+traversal budget error. Retriggering or stopping the sample within the
+arrangement loop lets the sample phase repeat.
+
+Report resource conflicts with the subsong, order, row, tick and channel.
+A budget error names the location, limiting budget and required versus
+available capacity. Validate individual effect columns before traversal.
+Host reserve removes whole slots from the idle-68k capacity and defaults
+to zero. Reserve the last 16 DAC slots for samples without companions.
+
+## Offline audio
+
+See [Offline render and WAV](render.md) for the canonical PCM contract.

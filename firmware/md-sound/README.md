@@ -36,18 +36,21 @@ on the fifth marker. The loader selects the player variant at assembly time.
 
 Each record begins with a little-endian 16-bit slot count. Plain slots
 contain a tag and payload. DAC slots prefix those with one unsigned PCM
-byte, even in a bank-change slot. The player enables DAC and selects $2A
-before the first marker, then restores that selection after every FM pair.
+byte, even in a bank-change slot. The DAC player selects $2A before the
+first marker and restores that selection after every FM pair. DAC enable
+is a scheduled $2B write. Zero slots terminates either stream.
 
 | Tag | Payload | Operation |
 |---|---|---|
 | 0, 2 | register, data | YM part I or II |
 | 4 | byte | PSG |
 | 5 | next bank | DAC only. Read the bank byte at $FFFF, shift A15–A22 then a zero A23, resume at $8000 |
-| 6 | none | DAC only, no companion write |
+| 6 | none | Plain idle slot, or DAC sample without a companion write |
 
-Ordinary records start at ROM $8000. The crossing fixture starts at
-$FEFF, so its header, 63 four-byte slots and three-byte switch slot fill
+The canonical plain empty tick is `01 00 06`. It waits for the next
+VBlank with no chip strobes. Ordinary records start at ROM $8000. The
+crossing fixture starts at $FEFF, so its header, 63 four-byte slots and
+three-byte switch slot fill
 the rest of bank 1 exactly. The next sample is at ROM $10000. Plain lists
 must stay within a bank. This is a feasibility format for trusted streams.
 The [measured schedule](../../docs/specs/music/topsound-driver.md) defines

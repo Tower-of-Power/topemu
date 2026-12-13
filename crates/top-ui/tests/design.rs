@@ -796,6 +796,29 @@ fn menus_open_from_the_bar() {
 }
 
 #[test]
+fn the_system_menu_fits_at_the_default_window_size() {
+    // The desktop starts at 1152 × 720 points.
+    let mut gallery = Gallery {
+        window: Some([1728, 1080]),
+        ..gallery()
+    };
+    let model = running(&EMPTY);
+    let bar = gallery.frame(model, [], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    for _ in 0..10 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let open = gallery.frame(model, [], |_, _| {});
+    open.node(Role::MenuItem, "Quit");
+    assert!(
+        open.tree
+            .nodes
+            .iter()
+            .all(|(_, node)| node.role() != Role::ScrollBar)
+    );
+}
+
+#[test]
 fn a_menu_scrolls_in_a_window_shorter_than_it() {
     // 800 × 240 points: the System menu's items need more.
     let mut gallery = Gallery {
@@ -815,6 +838,12 @@ fn a_menu_scrolls_in_a_window_shorter_than_it() {
     assert!(
         bounds(&open, "Quit").y0 >= height,
         "the test needs a menu that does not fit"
+    );
+    assert!(
+        open.tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.role() == Role::ScrollBar)
     );
     open.dump("menu-small-window");
     // The last item takes the keyboard and comes into view.

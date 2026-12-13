@@ -921,6 +921,23 @@ impl Cartridge {
         (Arc::clone(&self.rom), self.config.board.rom_mask)
     }
 
+    /// Normalized cartridge image bytes in file order, excluding mapper padding.
+    #[must_use]
+    pub fn debug_rom(&self) -> &[u8] {
+        &self.rom[..self.config.image_bytes()]
+    }
+
+    /// Physical SRAM bytes in chip order, independent of lane wiring and save gates.
+    #[must_use]
+    pub fn debug_sram(&self) -> Option<&[u8]> {
+        match self.config.board.save {
+            Save::Parallel(save) if save.kind == ParallelKind::Sram => {
+                self.save.as_ref().map(MemBlock::bytes)
+            }
+            _ => None,
+        }
+    }
+
     /// Whether a strobed lane selects persistent cartridge storage.
     /// This query uses the current mapper state at the effect edge.
     #[must_use]

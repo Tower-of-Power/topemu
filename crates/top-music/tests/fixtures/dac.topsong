@@ -1,0 +1,56 @@
+version = 1
+engine = 1
+render_profile = "md-va3-pal-v1"
+target = "md"
+
+[instruments.01]
+kind = "fm"
+algorithm = 7
+feedback = 0
+ams = 0
+fms = 0
+operators = [
+    { detune = 0, multiplier = 1, tl = 127, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+    { detune = 0, multiplier = 1, tl = 127, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+    { detune = 0, multiplier = 1, tl = 127, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+    { detune = 0, multiplier = 1, tl = 12, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+]
+[instruments.01.macros.tl4]
+values = [12, 16, 20]
+
+[instruments.02]
+kind = "psg"
+volume = 12
+[instruments.02.macros.volume]
+values = [12, 10, 8]
+loop_start = 1
+[instruments.02.macros.arp]
+values = [0, 7, 0]
+
+[instruments.03]
+kind = "dac"
+sample = "00"
+root_note = 48
+
+[samples.00]
+codec = "u8"
+rate = 11250
+data = "gMj0yIA4DDg="
+sha256 = "20f44e9588b416704f324f3d10229b287490dae3f52aaa09b15d1738d9c39191"
+loop = { start = 1, end = 7 }
+
+[[subsongs]]
+speed = 2
+orders = [["00","00","00","00","00","00","00","00","00","00"]]
+patterns = [
+    { "00" = ["... .. .. ...", "C-4 01 60 F03", "OFF .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["C-4 03 7F 1701", "... .. 40 ...", "G-4 01 7F 1700", "OFF .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["D-4 02 0A ...", "OFF .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+]

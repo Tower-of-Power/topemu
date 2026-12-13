@@ -784,6 +784,129 @@ fn rewind_discards_the_partial_field_and_armed_step_but_keeps_rules() {
     assert!(debug.digests().is_some());
 }
 
+fn memory_program() -> Vec<u8> {
+    let mut rom = fixture::header();
+    rom.resize(0x200, 0);
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    fixture::write(&mut rom, 0xff_0004, 0x1234, true);
+    fixture::sound_boot(&mut rom, &[0x76, 0x56, 0x78]);
+    fixture::write(&mut rom, 0xa1_30f1, 1, false);
+    fixture::write(&mut rom, 0x20_0003, 0xab, false);
+    fixture::write(&mut rom, 0x20_0005, 0xcd, false);
+    fixture::write(&mut rom, 0xa1_30f1, 0, false);
+    fixture::write(&mut rom, 0xc0_0004, 0x8104, true);
+    for (command, code, word) in [
+        (0x4004, 0, 0x3456),
+        (0xc002, 0, 0x0a4e),
+        (0x4006, 0x0010, 0x02da),
+    ] {
+        fixture::write(&mut rom, 0xc0_0004, command, true);
+        fixture::write(&mut rom, 0xc0_0004, code, true);
+        fixture::write(&mut rom, 0xc0_0000, word, true);
+    }
+    fixture::emit(&mut rom, &[0x60fe]);
+
+    // Odd-lane SRAM at $200001..=$200007. The storage view is dense and
+    // stays readable after the test program closes the save gate.
+    rom[0x1b0..0x1bc].copy_from_slice(b"RA\xf8\x20\x00\x20\x00\x01\x00\x20\x00\x07");
+    rom
+}
+
+#[test]
+fn md_probe_reads_physical_storage_by_byte_offset() {
+    let mut rom = memory_program();
+    let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 2));
+    debug
+        .symbols()
+        .add_map("memory.sym", "m68k ff0004 value\nz80 0001 sound")
+        .unwrap();
+    assert_eq!(
+        frame(
+            &mut debug,
+            &mut Sink {
+                first: 0,
+                frames: Vec::new()
+            }
+        ),
+        RunOutcome::FrameDone,
+    );
+    let mut before = Image::default();
+    debug
+        .save_state(StateContext::SameBinary, &mut before)
+        .unwrap();
+    let probe = debug.probe().unwrap();
+    let space = |name| {
+        probe
+            .address_spaces()
+            .iter()
+            .find(|&&(_, label)| name == label)
+            .unwrap()
+            .0
+    };
+    let sram = space("SRAM");
+    let mut out = [0xff; 2];
+    for (name, length, offset, expected) in [
+        ("ROM", rom.len() as u64, 0x200, [0x33, 0xfc]),
+        ("68000 work RAM", 65536, 4, [0x12, 0x34]),
+        ("SRAM", 4, 1, [0xab, 0xcd]),
+        ("Z80 RAM", 8192, 1, [0x56, 0x78]),
+        ("VRAM", 65536, 4, [0x56, 0x34]),
+        ("CRAM", 128, 2, [0x0a, 0x4e]),
+        ("VSRAM", 80, 6, [0x02, 0xda]),
+    ] {
+        let space = space(name);
+        assert_eq!(probe.memory_len(space), Some(length), "{name}");
+        assert_eq!(probe.peek(space, offset, &mut out), Ok(()), "{name}");
+        assert_eq!(out, expected, "{name}");
+        assert_eq!(
+            probe.peek(space, length - 1, &mut out),
+            Err(DebugError::Unavailable),
+            "{name}"
+        );
+        assert_eq!(out, expected, "{name}");
+        assert!(probe.peek(space, u64::MAX, &mut out).is_err(), "{name}");
+        assert_eq!(
+            probe.evaluate_address(space, "value"),
+            Err(DebugError::Unsupported)
+        );
+    }
+    assert_eq!(probe.evaluate_address(M68K_SPACE, "value"), Ok(0xff_0004));
+    assert_eq!(
+        probe.evaluate_address(M68K_SPACE, "peek16be(m68k, m68k:value) + 2"),
+        Ok(0x1236)
+    );
+    assert_eq!(probe.evaluate_address(Z80_SPACE, "z80:sound + 1"), Ok(2));
+    assert_eq!(
+        probe.evaluate_address(Z80_SPACE, "$10000"),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        probe.evaluate_address(M68K_SPACE, "peek8(m68k, $C00000)"),
+        Err(DebugError::Unavailable)
+    );
+    let mut after = Image::default();
+    debug
+        .save_state(StateContext::SameBinary, &mut after)
+        .unwrap();
+    assert_eq!(before.0, after.0);
+    assert!(!debug.armed());
+    drop(debug);
+
+    rom[0x1b0..0x1bc].fill(0);
+    let mut no_save = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    let probe = no_save.probe().unwrap();
+    assert_eq!(probe.memory_len(sram), None);
+    assert!(
+        !probe
+            .address_spaces()
+            .iter()
+            .any(|&(space, _)| space == sram)
+    );
+    out.fill(0xff);
+    assert_eq!(probe.peek(sram, 0, &mut out), Err(DebugError::Unavailable));
+    assert_eq!(out, [0xff; 2]);
+}
+
 #[test]
 fn vdp_probe_is_side_effect_free_at_a_running_cut() {
     let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
