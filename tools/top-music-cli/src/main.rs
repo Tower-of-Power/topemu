@@ -8,17 +8,18 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use top_music::{
-    Song, compiler,
+    RenderProfile, Song, compiler,
     driver::{DAC_TAIL, Tick, Write},
     format::load_song,
     render::{MdChannel, Options, RATE, Renderer, resample_44100, wav},
-    vgm,
+    rom, vgm,
 };
 
 const USAGE: &str = "Usage:
   top-music render <song.topsong> -o out.wav [--subsong N] [--loops N]
                    [--fade-ms N] [--rate 48000|44100] [--stems DIR]
   top-music export <song.topsong> (--vgm out.vgm | --vgz out.vgz) [--subsong N]
+  top-music export <song.topsong> --rom out.bin [--subsong N] [--region ntsc|pal]
   top-music check <song.topsong>";
 
 const STEMS: [(&str, MdChannel); 11] = [
@@ -155,14 +156,27 @@ fn write_output(
 }
 
 fn export(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
-    let flags = options(args, &["--vgm", "--vgz", "--subsong"])?;
-    let (path, format) = match (flags.get("--vgm"), flags.get("--vgz")) {
-        (Some(path), None) => (path, vgm::Format::Vgm),
-        (None, Some(path)) => (path, vgm::Format::Vgz),
-        _ => return Err("export requires exactly one of --vgm out.vgm or --vgz out.vgz".into()),
-    };
+    let flags = options(args, &["--vgm", "--vgz", "--rom", "--subsong", "--region"])?;
     let subsong = numeric_option(&flags, "--subsong")?.unwrap_or_default();
-    let bytes = vgm::export(song, subsong, format)?;
+    let region = match flags.get("--region").map(OsString::as_os_str) {
+        None => None,
+        Some(value) if value == "ntsc" => Some(RenderProfile::Ntsc),
+        Some(value) if value == "pal" => Some(RenderProfile::Pal),
+        _ => return Err("--region must be ntsc or pal".into()),
+    };
+    let (path, bytes) = match (flags.get("--vgm"), flags.get("--vgz"), flags.get("--rom")) {
+        (Some(path), None, None) if region.is_none() => {
+            (path, vgm::export(song, subsong, vgm::Format::Vgm)?)
+        }
+        (None, Some(path), None) if region.is_none() => {
+            (path, vgm::export(song, subsong, vgm::Format::Vgz)?)
+        }
+        (None, None, Some(path)) => (path, rom::export(song, subsong, region)?),
+        (Some(_), None, None) | (None, Some(_), None) => {
+            return Err("--region requires --rom".into());
+        }
+        _ => return Err("export requires exactly one of --vgm, --vgz or --rom".into()),
+    };
     write_atomic(Path::new(path), |out| out.write_all(&bytes))
 }
 
