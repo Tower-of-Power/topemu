@@ -35,6 +35,8 @@ mod settings_ui;
 mod shutdown;
 mod slots;
 mod vdp;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod window_icon;
 mod xband;
 
 #[cfg(test)]
@@ -142,6 +144,8 @@ pub(crate) fn run(initial: Option<PathBuf>) -> io::Result<()> {
     // The window as without shaders: SDL's `opengl` renderer makes it an
     // OpenGL window where it can, and a preset needs nothing more (Q88).
     let window = create_window(&video, env!("TOP_APP_VERSION"), [1152, 720], false)?;
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let window = window_icon::set(window);
     #[cfg(target_os = "linux")]
     let accessibility = top_platform_sdl::AtSpi::default();
     #[cfg(not(target_os = "linux"))]
@@ -422,6 +426,13 @@ impl Running {
 
     fn is_pbc(&self) -> bool {
         self.board.source == top_ui::shell::BoardSource::Converter
+    }
+
+    fn supports_memory_windows(&self) -> bool {
+        self.family == top_content::Family::MegaDrive
+            && self.cd.is_none()
+            && !self.ngcd
+            && !self.is_pbc()
     }
 
     fn is_x32cd(&self) -> bool {
@@ -987,37 +998,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.set_sc_capture(enabled);
             }
             ShellCommand::OpenEvents => self.events.open = !self.events.open,
+            ShellCommand::OpenMemoryWindow => {
+                if let Some(game) = self
+                    .game
+                    .as_mut()
+                    .filter(|game| game.supports_memory_windows())
+                    && !game.core.runtime.status().integrity
+                {
+                    self.debugger.open_memory_window();
+                    game.refresh = true;
+                }
+            }
             ShellCommand::OpenVdpViewer(viewer) => {
                 self.vdp_viewers.open(viewer);
                 if let Some(game) = &mut self.game {
                     game.refresh = true;
                 }
             }
-            ShellCommand::OpenDebugger => {
-                if self
-                    .game
-                    .as_ref()
-                    .and_then(|game| game.cd.as_ref())
-                    .is_some_and(|cd| {
-                        cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false }
-                    })
-                {
-                    self.show_notice(
-                        "The 32X CD debugger requires Exact. Choose Exact under Machine in Game Settings, then reopen the disc.".into(),
-                        8.0,
-                    );
-                    return Ok(());
-                }
-                if self.game.as_ref().is_some_and(|game| game.linked) {
-                    return Ok(());
-                }
-                self.show_debugger = !self.show_debugger;
-                if let Some(game) = &mut self.game {
-                    self.debugger
-                        .set_running(!game.core.runtime.status().paused);
-                    game.refresh = true;
-                }
-            }
+            ShellCommand::OpenDebugger => self.toggle_debugger(),
             ShellCommand::SetIntegerScaling(enabled) => self.integer_scaling = enabled,
             ShellCommand::RetryShader => self.shader_off = None,
             ShellCommand::About => self.about(),
@@ -1034,6 +1032,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             _ => self.game_command(command)?,
         }
         Ok(())
+    }
+
+    fn toggle_debugger(&mut self) {
+        if self
+            .game
+            .as_ref()
+            .and_then(|game| game.cd.as_ref())
+            .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false })
+        {
+            self.show_notice(
+                "The 32X CD debugger requires Exact. Choose Exact under Machine in Game Settings, then reopen the disc.".into(),
+                8.0,
+            );
+            return;
+        }
+        if self.game.as_ref().is_some_and(|game| game.linked) {
+            return;
+        }
+        self.show_debugger = !self.show_debugger;
+        if let Some(game) = &mut self.game {
+            self.debugger
+                .set_running(!game.core.runtime.status().paused);
+            game.refresh = true;
+        }
     }
 }
 

@@ -5,6 +5,8 @@
 //! (three per MCLK, ADR-0002 §2). Each event describes one port strobe at
 //! its effect time. The author of the log chooses the spacing between
 //! strobes. The chip still decides when to latch them and apply their effects.
+//! See [the music engine spec](../../../docs/specs/music/engine.md) and
+//! [ADR-0018 D4](../../../docs/adr/0018-music-editor.md#d4--song--typed-eventlog--soundrig).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -13,11 +15,11 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use core::ops::Range;
-use top_audio::md::{
-    FM_CONFIG, MdAudioFrontEnd, POWER_ON_PROJECTION, PSG_CONFIG, ticks_per_second,
-};
+use top_audio::md::{FM_CONFIG, MdAudioFrontEnd, POWER_ON_PROJECTION, PSG_CONFIG};
 use top_audio::{FmReconstruction, MdAudioMix, MdMixer, PsgFilter, StemHistory};
+pub use top_audio::{RATE, md::ticks_per_second};
 use top_opn2::Opn2;
+pub use top_opn2::SLOT_TICKS as OPN2_SLOT_TICKS;
 use top_psg::Psg;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,12 +34,9 @@ pub enum MdWrite {
         part: Opn2Part,
         reg: u8,
     },
-    /// Data port A.
+    /// Part B drives the high bit of the shared OPN2 input latch.
     Opn2Data {
-        value: u8,
-    },
-    /// Data port B drives the high bit of the shared OPN2 input latch.
-    Opn2DataB {
+        part: Opn2Part,
         value: u8,
     },
     PsgWrite {
@@ -81,6 +80,12 @@ impl EventLog {
         Ok(Self(events))
     }
 
+    /// All strobes in chronological and sequence order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[TimedWrite] {
+        &self.0
+    }
+
     /// All strobes in the half-open interval `start..end`.
     ///
     /// # Panics
@@ -93,6 +98,22 @@ impl EventLog {
         let end = start + self.0[start..].partition_point(|e| e.tick < ticks.end);
         &self.0[start..end]
     }
+}
+
+/// One output source in the canonical MD audio projection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MdChannel {
+    Fm1,
+    Fm2,
+    Fm3,
+    Fm4,
+    Fm5,
+    Fm6,
+    Dac,
+    Psg1,
+    Psg2,
+    Psg3,
+    Noise,
 }
 
 /// Power-on YM2612 and Sega VDP PSG, with the VA3 reference mix.
@@ -131,6 +152,21 @@ impl<'a> SoundRig<'a> {
         self.mix = mix;
     }
 
+    /// Solo one mixer source, or restore the full VA3 mix with `None`.
+    pub fn solo(&mut self, channel: Option<MdChannel>) {
+        self.mix = MdAudioMix::VA3;
+        if let Some(channel) = channel {
+            let source = channel as u8;
+            let first_psg = MdChannel::Psg1 as u8;
+            self.mix.fm_enabled = if source < first_psg { 1 << source } else { 0 };
+            self.mix.psg_enabled = if source >= first_psg {
+                1 << (source - first_psg)
+            } else {
+                0
+            };
+        }
+    }
+
     /// Apply writes and emit indexed stereo frames over the half-open interval
     /// from the current cut to `end`. The chips reach `end`, where strobes
     /// and any grid frame remain pending for the next call.
@@ -139,7 +175,36 @@ impl<'a> SoundRig<'a> {
     ///
     /// Panics if `end` precedes the current cut.
     pub fn render_until(&mut self, end: u64, mut emit: impl FnMut(u64, [i16; 2])) {
-        let events = self.log.window(self.mixer.at()..end);
+        self.replay_window(self.mixer.at()..end, &mut emit);
+    }
+
+    /// Replay the selected log window at the current output cut.
+    /// Both chips and the PCM grid keep their accumulated state.
+    ///
+    /// # Panics
+    /// Panics for a backwards window or a destination tick overflow.
+    pub fn replay_window(&mut self, source: Range<u64>, emit: impl FnMut(u64, [i16; 2])) {
+        let events = self.log.window(source.clone());
+        self.advance(source.end - source.start, source.start, events, emit);
+    }
+
+    /// Advance the chips without reading more writes from the log.
+    ///
+    /// # Panics
+    /// Panics on destination tick overflow.
+    pub fn render_tail(&mut self, ticks: u64, emit: impl FnMut(u64, [i16; 2])) {
+        self.advance(ticks, 0, &[], emit);
+    }
+
+    fn advance(
+        &mut self,
+        duration: u64,
+        source_start: u64,
+        events: &[TimedWrite],
+        mut emit: impl FnMut(u64, [i16; 2]),
+    ) {
+        let start = self.mixer.at();
+        let end = start.checked_add(duration).expect("rig tick overflow");
         let mut audio = MdAudioFrontEnd {
             fm: &mut self.fm,
             psg: &mut self.psg,
@@ -154,7 +219,8 @@ impl<'a> SoundRig<'a> {
         };
         let mut frame = |_, index, base| emit(index, MdMixer::mix_expansion(base, [0; 2]));
         for event in events {
-            audio.advance_before(event.tick, true, (), &mut frame);
+            let tick = start + (event.tick - source_start);
+            audio.advance_before(tick, true, (), &mut frame);
             match event.write {
                 MdWrite::Opn2Address { part, reg } => {
                     audio.fm.write(
@@ -165,8 +231,11 @@ impl<'a> SoundRig<'a> {
                         reg,
                     );
                 }
-                MdWrite::Opn2Data { value } => audio.fm.write(1, value),
-                MdWrite::Opn2DataB { value } => audio.fm.write(3, value),
+                MdWrite::Opn2Data { part, value } => {
+                    audio
+                        .fm
+                        .write(if part == Opn2Part::A { 1 } else { 3 }, value);
+                }
                 MdWrite::PsgWrite { value } => audio.psg.write(value),
             }
         }

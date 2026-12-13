@@ -5340,6 +5340,12 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
     const OBSERVED: bool = X::OBSERVED;
     const ACCESS_PROBES: bool = X::OBSERVED && X::Obs::BUS_PROBES;
     const INSTRUCTION_BYTES: bool = X::OBSERVED && X::Obs::MD_BYTES;
+    const STACK_BOUNDARIES: bool = X::OBSERVED && X::Obs::STACK_BOUNDARIES;
+    fn stack_boundary(&mut self, event: obs::StackBoundary) {
+        if let Some(observer) = self.exec.exec.observer() {
+            observer.md_stack(master_id(self.i), event, self.board.state.bank_value());
+        }
+    }
     const RULE_REGISTERS: bool = X::Obs::RULE_EVENTS;
     fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
         self.exec.exec.wants_pc_registers(master, pc)

@@ -71,6 +71,16 @@ impl State {
             .find(|n| n.role() == Role::Label && n.value() == Some(s))
             .unwrap_or_else(|| panic!("missing {s:?}: {:#?}", self.texts()))
     }
+    fn memory_row(&self, prefix: &str) -> &Node {
+        self.tree
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| {
+                node.role() == Role::Label && node.value().is_some_and(|v| v.starts_with(prefix))
+            })
+            .unwrap_or_else(|| panic!("missing row {prefix:?}: {:#?}", self.texts()))
+    }
     fn contains(&self, s: &str) -> bool {
         self.tree
             .nodes
@@ -161,6 +171,39 @@ impl UiScript {
                 modifiers: Modifiers::NONE,
             }),
         )
+    }
+
+    fn memory_frame(&mut self, session: &mut dyn CoreSession, events: Vec<UiEvent>) -> State {
+        self.tick += 1;
+        let view = self
+            .workspace
+            .memory_view_request()
+            .capture(session.probe().unwrap());
+        let input = UiInput {
+            size: SIZE,
+            scale: 1.,
+            time: f64::from(self.tick) / 60.,
+            focused: true,
+        };
+        let mut out = self.bridge.run(input, events, |ui| {
+            self.workspace.show_memory_windows(ui, &view);
+        });
+        out.textures.clear();
+        State {
+            tree: out.accessibility.unwrap(),
+            hash: String::new(),
+        }
+    }
+
+    fn memory_click(
+        &mut self,
+        session: &mut dyn CoreSession,
+        state: &State,
+        role: Role,
+        name: &str,
+    ) -> State {
+        self.memory_frame(session, vec![state.action(role, name, Action::Click)]);
+        self.memory_frame(session, vec![])
     }
 }
 
@@ -506,7 +549,7 @@ fn native_script() {
         native(),
         native(),
         "main",
-        "b0478b10d73ec977aa5bd5bc344354730e4bab984afcd4b0d03c38481ac150c3",
+        "42acfaeaae7ad7ab9ac597d25599717f9405751d9c698f7284a41b75504c52c8",
     );
 }
 
@@ -578,7 +621,7 @@ fn changes_since_the_last_stop_are_marked() {
     }
     golden(
         &state,
-        "a11ce06f957516c8e759da393d05577c5de2487be422c333b23c545a3f84420d",
+        "d7812a0344e131249861578381a7ecdb41804aa3098ef23c06f80a9e7b9c900a",
     );
     // A row of the listing is a breakpoint toggle. After the BRA.S the
     // listing starts at main again, and its second row is the ADDQ.
@@ -655,7 +698,7 @@ fn a_cpu_that_did_not_stop_shows_the_instruction_its_next_step_retires() {
     check_panels(&state, &oracle, &sound, &Registers::new());
     golden(
         &state,
-        "ee4308e1248270a601425565c82a2ca91a17a63849aea27ef0c9c77800d2300b",
+        "999802c8640d30adf28861690a5c3fdcbb8748c46f9754956d11aef62374365a",
     );
     // One Z80 step from the keyboard, on the CPU the stop selected. What
     // the 68000 held when the machine left that stop is what its panel
@@ -785,6 +828,99 @@ fn a_long_symbol_keeps_data_rows_on_one_line_and_toggleable() {
     assert_eq!(
         state.node(Role::Button, &row_name).1.toggled(),
         Some(Toggled::False)
+    );
+}
+
+#[test]
+fn memory_windows_capture_logical_expressions_and_group_physical_bytes() {
+    let mut session = native();
+    let mut script = UiScript::default();
+    script.workspace.open_memory_window();
+    script.memory_frame(&mut session, vec![]);
+    let mut state = script.memory_frame(&mut session, vec![]);
+    state.node(Role::Window, "Memory");
+    let field = state.node(Role::TextInput, "Go to").1;
+    assert_eq!(field.placeholder(), Some("Address, symbol, or expression"));
+    script.memory_frame(
+        &mut session,
+        vec![state.action(Role::TextInput, "Go to", Action::Focus)],
+    );
+    script.memory_frame(&mut session, vec![UiEvent::Text("m68k:main + 2".into())]);
+    script.memory_frame(
+        &mut session,
+        [true, false]
+            .map(|pressed| UiEvent::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            })
+            .into(),
+    );
+    state = script.memory_frame(&mut session, vec![]);
+    state.memory_row("000102  52 40 33 C0");
+
+    let spaces = script.memory_click(&mut session, &state, Role::ComboBox, "Space");
+    assert!(spaces.find(Role::Button, "SRAM").is_none());
+    state = script.memory_click(&mut session, &spaces, Role::Button, "68000 work RAM");
+    assert_eq!(
+        state.node(Role::TextInput, "Go to").1.placeholder(),
+        Some("Numeric offset (hex)")
+    );
+    let groups = script.memory_click(&mut session, &state, Role::ComboBox, "Grouping");
+    state = script.memory_click(&mut session, &groups, Role::Button, "Word");
+    state.memory_row("0000  0000 0000 ");
+
+    let before = script
+        .workspace
+        .memory_view_request()
+        .capture(session.probe().unwrap());
+    script
+        .workspace
+        .command_result(&before, &Command::Continue, Ok(None));
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    script.workspace.set_running(false);
+    state = script.memory_frame(&mut session, vec![]);
+    assert_eq!(
+        state.memory_row("0000  0002 0000 ").description(),
+        Some("Changed since the last stop: 0001")
+    );
+
+    let groups = script.memory_click(&mut session, &state, Role::ComboBox, "Grouping");
+    state = script.memory_click(&mut session, &groups, Role::Button, "Long");
+    state.memory_row("0000  00020000 ");
+    script.memory_frame(
+        &mut session,
+        vec![state.action(Role::TextInput, "Go to", Action::Focus)],
+    );
+    state = script.memory_frame(&mut session, vec![UiEvent::Text("FFFF".into())]);
+    state = script.memory_click(&mut session, &state, Role::Button, "Go");
+    state.memory_row("FFFF  00------ --------");
+
+    script.workspace.open_memory_window();
+    script.memory_frame(&mut session, vec![]);
+    state = script.memory_frame(&mut session, vec![]);
+    assert_eq!(
+        state
+            .tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| { n.role() == Role::Window && n.label() == Some("Memory") })
+            .count(),
+        2
+    );
+    state.memory_row("FFFF  00------");
+    state.memory_row("FF0000  00 02");
+    state = script.memory_click(&mut session, &state, Role::Button, "Close window");
+    assert_eq!(
+        state
+            .tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| { n.role() == Role::Window && n.label() == Some("Memory") })
+            .count(),
+        1
     );
 }
 
@@ -1085,4 +1221,77 @@ fn md_watchpoint_from_the_keyboard_reports_writer_and_effect() {
                 && s.contains("$FF0000 = $02")
                 && s.contains("PC $104")))
     );
+}
+
+#[test]
+fn navigation_shortcuts_history_link_and_captured_listing() {
+    let mut rom = fixture::header();
+    // BSR $106 / BRA.S $100 / NOP / RTS
+    fixture::emit(&mut rom, &[0x6104, 0x60fc, 0x4e71, 0x4e75]);
+    let mut session = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
+    session
+        .step(StepUnit::RunTo {
+            master: M68K,
+            pc: 0x100,
+        })
+        .unwrap();
+    let mut script = UiScript::default();
+    run_to_stop(&mut script, &mut session);
+    let controls = script.frame(&mut session, []);
+    for (name, shortcut) in [
+        ("Step over", "F11"),
+        ("Step out", "Shift+F11"),
+        ("Run to cursor", "Ctrl+F10"),
+    ] {
+        assert_eq!(
+            controls.node(Role::Button, name).1.keyboard_shortcut(),
+            Some(shortcut)
+        );
+    }
+    script.key(&mut session, Key::F11);
+    assert_eq!(
+        script.commands.last(),
+        Some(&Command::Step(StepUnit::Over { master: M68K }))
+    );
+    run_to_stop(&mut script, &mut session);
+    assert_eq!(session.location(M68K).unwrap().pc, 0x102);
+    let state = script.frame(&mut session, []);
+    let jump = state.action(Role::Link, "Call  $000106  SP $FFFFEC", Action::Click);
+    script.frame(&mut session, [jump]);
+    let view = script.workspace.view_request().capture(&session);
+    assert_eq!(view.call_history(M68K), session.call_history(M68K));
+    assert_eq!(view.listing(M68K, 0x106, 1).unwrap()[0].pc, 0x106);
+    assert_eq!(view.location(M68K).unwrap().pc, 0x102);
+    for (key, modifiers, unit, expected) in [
+        (
+            Key::F10,
+            top_ui::host_modifiers(Modifiers::CTRL, cfg!(target_os = "macos")),
+            StepUnit::RunTo {
+                master: M68K,
+                pc: 0x106,
+            },
+            0x106,
+        ),
+        (
+            Key::F11,
+            Modifiers::SHIFT,
+            StepUnit::Out { master: M68K },
+            0x102,
+        ),
+    ] {
+        script.frame(
+            &mut session,
+            [true, false].map(|pressed| UiEvent::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            }),
+        );
+        assert_eq!(script.commands.last(), Some(&Command::Step(unit)));
+        run_to_stop(&mut script, &mut session);
+        assert_eq!(session.location(M68K).unwrap().pc, expected);
+        assert!(session.rules().is_empty());
+    }
 }

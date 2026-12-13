@@ -118,6 +118,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .filter(|g| g.has_mars_video())
             .map(|_| self.presenter.mars_view);
         status_model.events_open = self.events.open;
+        self.shell.set_memory_windows(
+            self.game
+                .as_ref()
+                .filter(|game| game.supports_memory_windows())
+                .map(|_| self.debugger.memory_windows_open()),
+        );
         status_model.can_link_gg = self
             .game
             .as_ref()
@@ -212,6 +218,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.mdplus_import.is_none(),
             );
             self.vdp_viewers.show(ui);
+            if !fullscreen
+                && !status_model.integrity
+                && let Some(game) = &self.game
+            {
+                self.debugger.show_memory_windows(ui, &game.view);
+            }
             if self
                 .hack_browser
                 .as_mut()

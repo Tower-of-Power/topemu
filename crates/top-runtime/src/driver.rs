@@ -262,7 +262,7 @@ struct Driver<'a> {
     speed: SpeedMeter,
     audio: Audio,
     pcm: PcmQueue,
-    stepping: Option<top_host_api::RuleId>,
+    stepping: Option<(top_host_api::RuleId, top_host_api::StepUnit)>,
     effects: EffectJournal,
     field: u64,
     levels: Vec<Level>,
@@ -682,13 +682,13 @@ impl Driver<'_> {
             }
             Command::ClearRule(id) => {
                 self.probe()?.clear_rule(id).map_err(CommandError::Debug)?;
-                if self.stepping == Some(id) {
+                if self.stepping.is_some_and(|(step, _)| step == id) {
                     self.stepping = None;
                 }
             }
             Command::Step(unit) => {
                 let id = self.probe()?.step(unit).map_err(CommandError::Debug)?;
-                self.stepping = Some(id);
+                self.stepping = Some((id, unit));
                 self.resume();
                 return Ok(Reply::Rule(id));
             }
@@ -789,6 +789,12 @@ impl Driver<'_> {
             Some(probe) => probe.pause().map_err(CommandError::Debug)?,
             None => self.session.cut(),
         };
+        if self
+            .stepping
+            .is_some_and(|(_, unit)| unit.navigation_cpu().is_some())
+        {
+            self.stepping = None;
+        }
         self.pause_playback(user && !self.status.rewinding);
         Ok(Reply::Paused(cut))
     }

@@ -5,6 +5,7 @@
 //! it. The workspace keeps two things of its own: the stop log, which is a
 //! record of past answers, and the answers of the last stop, which only
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
+mod memory;
 mod view;
 pub use view::{View, ViewRequest};
 
@@ -47,12 +48,18 @@ pub struct Keys {
     pub run: Option<KeyboardShortcut>,
     /// Step one instruction on the selected CPU.
     pub step: Option<KeyboardShortcut>,
+    pub over: Option<KeyboardShortcut>,
+    pub out: Option<KeyboardShortcut>,
+    pub run_to: Option<KeyboardShortcut>,
 }
 impl Default for Keys {
     fn default() -> Self {
         Self {
             run: Some(KeyboardShortcut::new(Modifiers::NONE, Key::F5)),
             step: Some(KeyboardShortcut::new(Modifiers::NONE, Key::F10)),
+            over: Some(KeyboardShortcut::new(Modifiers::NONE, Key::F11)),
+            out: Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::F11)),
+            run_to: Some(KeyboardShortcut::new(Modifiers::CTRL, Key::F10)),
         }
     }
 }
@@ -61,7 +68,7 @@ impl Default for Keys {
 #[derive(Default)]
 struct Snapshot {
     registers: HashMap<(SourceId, &'static str), u64>,
-    memory: HashMap<(AddressSpace, u64), u8>,
+    memory: memory::Bytes,
 }
 
 #[derive(Default)]
@@ -72,6 +79,7 @@ pub struct Debugger {
     /// The memory view's address as typed, per CPU.
     memory: Vec<String>,
     storage: Option<AddressSpace>,
+    memory_windows: memory::Windows,
     watch: WatchEditor,
     /// Available width of the memory column, measured in monospace cells.
     memory_width: Option<f32>,
@@ -81,6 +89,7 @@ pub struct Debugger {
     entered: bool,
     rule_focus: ListFocus<RuleId>,
     listing_focus: ListFocus<u32>,
+    listing_at: Option<(SourceId, u32)>,
     log: VecDeque<String>,
     running: bool,
     focus_step: bool,
@@ -410,12 +419,45 @@ impl Debugger {
 
     #[must_use]
     pub fn view_request(&self) -> ViewRequest {
+        self.request_view(true)
+    }
+
+    #[must_use]
+    pub fn memory_view_request(&self) -> ViewRequest {
+        self.request_view(false)
+    }
+
+    fn request_view(&self, cpus: bool) -> ViewRequest {
         ViewRequest {
-            memory: self.memory.clone(),
+            memory: if cpus {
+                self.memory.clone()
+            } else {
+                Vec::new()
+            },
             storage: self.storage,
-            cpus: true,
+            cpus,
+            listing_at: self.listing_at,
             vdp: None,
+            windows: self.memory_windows.requests(),
         }
+    }
+
+    pub fn open_memory_window(&mut self) {
+        self.memory_windows.open();
+    }
+
+    pub fn close_memory_windows(&mut self) {
+        self.memory_windows.close_all();
+    }
+
+    #[must_use]
+    pub fn memory_windows_open(&self) -> bool {
+        self.memory_windows.any_open()
+    }
+
+    pub fn show_memory_windows(&mut self, ui: &mut Ui, view: &View) {
+        let before = (!self.running).then_some(&self.last_stop.memory);
+        self.memory_windows.show(ui, view, before);
     }
 
     pub fn set_running(&mut self, running: bool) {
@@ -425,6 +467,7 @@ impl Debugger {
     /// Call for every completed run, before painting the next pass.
     pub fn observe(&mut self, probe: &dyn Probe, outcome: &RunOutcome) {
         if let RunOutcome::Stopped(stop) = outcome {
+            self.follow_pc();
             self.running = false;
             self.focus_step = true;
             if let Some(selected) = stop
@@ -448,23 +491,15 @@ impl Debugger {
                 .memory
                 .get(i)
                 .map_or(Some(u64::from(cpu.ram_start)), |text| parse_address(text));
-            let (space, end, _) = memory_bounds(probe, cpu, self.storage);
-            let Some(start) = start.filter(|a| *a <= end) else {
+            let region = memory_bounds(probe, cpu, self.storage);
+            let Some(start) = start else {
                 continue;
             };
-            let last = start
-                .saturating_add(
-                    MEMORY_ROWS * bytes_per_row(self.memory_width.unwrap_or(f32::INFINITY), cpu)
-                        - 1,
-                )
-                .min(end);
-            for address in start..=last {
-                let mut byte = [0];
-                if probe.peek(space, address, &mut byte).is_ok() {
-                    seen.memory.insert((space, address), byte[0]);
-                }
-            }
+            let size = MEMORY_ROWS
+                * bytes_per_row(self.memory_width.unwrap_or(f32::INFINITY), region.digits);
+            region.sample(probe, start, size, &mut seen.memory);
         }
+        self.memory_windows.sample(probe, &mut seen.memory);
         self.last_stop = seen;
         self.running = true;
         // `paused_at` survives a continue: the desktop can observe a pause's
@@ -571,6 +606,7 @@ impl Debugger {
                 let left = |this: &mut Self, ui: &mut Ui| {
                     this.cpu_panel(ui, probe, cpu, current.as_ref());
                     this.memory_panel(ui, probe, cpu, glyph);
+                    this.call_history(ui, probe, cpu);
                 };
                 let right = |this: &mut Self, ui: &mut Ui| {
                     let a = this.listing(ui, probe, cpu, current.as_ref(), &rules);
@@ -610,11 +646,20 @@ impl Debugger {
         let accepts_keys = !ui.ctx().text_edit_focused()
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
-        let (run_key, step_key) = if accepts_keys {
-            self.pressed_keys(ui)
-        } else {
-            (false, false)
-        };
+        let master = cpus[self.cpu].source;
+        let navigation = probe.call_history(master).is_some();
+        let keys = [
+            self.keys.run,
+            self.keys.step,
+            self.keys.over,
+            self.keys.out,
+            self.keys.run_to,
+        ];
+        let pressed = accepts_keys
+            .then(|| Self::pressed_key(ui, &keys[..if navigation { 5 } else { 2 }]))
+            .flatten();
+        let run_key = pressed == Some(0);
+        let step_key = pressed == Some(1);
         if run_key {
             cmd = Some(run.clone());
         } else if step_key && stopped {
@@ -639,6 +684,9 @@ impl Debugger {
             if button.clicked() {
                 cmd = Some(step(self.cpu));
             }
+            if navigation {
+                cmd = cmd.take().or(self.navigation_buttons(ui, master, pressed));
+            }
             if ui.add_enabled(stopped, Button::new("Step field")).clicked() {
                 cmd = Some(Command::Step(StepUnit::Field));
             }
@@ -654,6 +702,7 @@ impl Debugger {
                         .accesskit_node_builder(tab.id, |n| n.set_role(Role::RadioButton));
                     if tab.clicked() {
                         self.cpu = i;
+                        self.follow_pc();
                     }
                 }
             });
@@ -678,9 +727,36 @@ impl Debugger {
         cmd
     }
 
-    fn pressed_keys(&self, ui: &Ui) -> (bool, bool) {
-        let mut run_key = false;
-        let mut step_key = false;
+    fn navigation_buttons(
+        &self,
+        ui: &mut Ui,
+        master: SourceId,
+        pressed: Option<usize>,
+    ) -> Option<Command> {
+        let cursor = self.listing_focus.row().copied();
+        let mut command = None;
+        for (index, (label, key, unit)) in [
+            ("Step over", self.keys.over, Some(StepUnit::Over { master })),
+            ("Step out", self.keys.out, Some(StepUnit::Out { master })),
+            (
+                "Run to cursor",
+                self.keys.run_to,
+                cursor.map(|pc| StepUnit::RunTo { master, pc }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let button = key_button(ui, !self.running && unit.is_some(), label, key);
+            if !self.running && (button.clicked() || pressed == Some(index + 2)) {
+                command = unit.map(Command::Step);
+            }
+        }
+        command
+    }
+
+    fn pressed_key(ui: &Ui, keys: &[Option<KeyboardShortcut>]) -> Option<usize> {
+        let mut pressed = None;
         ui.input_mut(|input| {
             if !input.focused {
                 return;
@@ -701,17 +777,16 @@ impl Debugger {
                         *key == binding.logical_key && modifiers.matches_exact(binding.modifiers)
                     })
                 };
-                if held(self.keys.run) {
-                    run_key |= !repeat;
-                } else if held(self.keys.step) {
-                    step_key |= !repeat;
-                } else {
+                let Some(index) = keys.iter().copied().position(held) else {
                     return true;
+                };
+                if !repeat {
+                    pressed.get_or_insert(index);
                 }
                 false
             });
         });
-        (run_key, step_key)
+        pressed
     }
 
     fn cpu_panel(
@@ -776,14 +851,15 @@ impl Debugger {
             .collect();
         if !choices.is_empty() {
             let previous = self.storage;
+            let logical = format!("{} memory", cpu.name);
             let name = choices
                 .iter()
                 .find(|&&(id, _)| Some(id) == self.storage)
-                .map_or("Z80 memory", |&(_, name)| name);
+                .map_or(logical.as_str(), |&(_, name)| name);
             egui::ComboBox::from_id_salt("memory space")
                 .selected_text(name)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.storage, None, "Z80 memory");
+                    ui.selectable_value(&mut self.storage, None, &logical);
                     for (id, name) in choices {
                         ui.selectable_value(&mut self.storage, Some(id), name);
                     }
@@ -792,7 +868,7 @@ impl Debugger {
                 self.memory[self.cpu] = if self.storage.is_some() {
                     "0000".into()
                 } else {
-                    format!("{:04X}", cpu.ram_start)
+                    format!("{:0width$X}", cpu.ram_start, width = cpu.address_digits)
                 };
             }
         }
@@ -801,11 +877,12 @@ impl Debugger {
     fn memory_panel(&mut self, ui: &mut Ui, probe: &dyn Probe, cpu: &DebugCpu, glyph: f32) {
         ui.add_space(6.);
         self.memory_space(ui, probe, cpu);
-        let (space, end, digits) = memory_bounds(probe, cpu, self.storage);
+        let region = memory_bounds(probe, cpu, self.storage);
+        let memory::Region { space, end, digits } = region;
         // Sixteen bytes a row where they fit, eight where they do not.
         let width = ui.available_width() / glyph;
         self.memory_width = Some(width);
-        let per_row = bytes_per_row(width, cpu);
+        let per_row = bytes_per_row(width, digits);
         let page = MEMORY_ROWS * per_row;
         let address_id = ui.scope_id().with(("memory address", self.cpu));
         let text = &mut self.memory[self.cpu];
@@ -823,17 +900,7 @@ impl Debugger {
             ui.ctx()
                 .accesskit_node_builder(address_id, |n| n.set_label("Memory address"));
             if let Some(start) = parse_address(text).filter(|a| *a <= end) {
-                if ui.button("Page up").clicked() {
-                    go = Some(start.saturating_sub(page));
-                }
-                if ui.button("Page down").clicked() {
-                    go = Some(
-                        start
-                            .saturating_add(page)
-                            .min(end.saturating_sub(page - 1))
-                            .max(start),
-                    );
-                }
+                go = memory::page_navigation(ui, start, end, page);
             }
             if space == cpu.space && ui.button("RAM").clicked() {
                 go = Some(u64::from(cpu.ram_start));
@@ -846,49 +913,59 @@ impl Debugger {
             ui.label("Not a hexadecimal address in this CPU's space.");
             return;
         };
-        let font = TextStyle::Monospace.resolve(ui.style());
-        let (weak, normal, warn) = colours(ui);
-        for row in (0..MEMORY_ROWS).map_while(|i| start.checked_add(i * per_row)) {
-            if row > end {
-                break;
-            }
-            let mut job = LayoutJob::default();
-            append(&mut job, &font, weak, &format!("{row:0digits$X} "));
-            let mut ascii = String::new();
-            let mut changed = Vec::new();
-            for offset in 0..per_row {
-                let mut byte = [0];
-                // One byte at a time: a row may run off the end of a region.
-                if let Some(address) = row.checked_add(offset).filter(|a| *a <= end)
-                    && probe.peek(space, address, &mut byte).is_ok()
-                {
-                    let differs = !self.running
-                        && self
-                            .last_stop
-                            .memory
-                            .get(&(space, address))
-                            .is_some_and(|before| *before != byte[0]);
-                    if differs {
-                        changed.push(format!("{address:0digits$X}"));
-                    }
-                    let colour = if differs { warn } else { normal };
-                    append(&mut job, &font, colour, &format!(" {:02X}", byte[0]));
-                    ascii.push(if byte[0].is_ascii_graphic() || byte[0] == b' ' {
-                        char::from(byte[0])
-                    } else {
-                        '.'
-                    });
-                } else {
-                    append(&mut job, &font, weak, " --");
-                    ascii.push(' ');
-                }
-            }
-            append(&mut job, &font, weak, &format!("  {ascii}"));
-            let line = ui.add(Label::new(job).extend());
-            if !changed.is_empty() {
-                describe(ui, &line, &format!("{CHANGED}: {}", changed.join(" ")));
-            }
+        let before = (!self.running).then_some(&self.last_stop.memory);
+        region.render(ui, probe, start, per_row, memory::Group::Byte, before);
+    }
+
+    fn follow_pc(&mut self) {
+        self.listing_at = None;
+        self.listing_focus = ListFocus::default();
+    }
+
+    fn call_history(&mut self, ui: &mut Ui, probe: &dyn Probe, cpu: &DebugCpu) {
+        use top_host_api::observe::StackFlow;
+        let Some(history) = probe.call_history(cpu.source) else {
+            return;
+        };
+        heading(ui, "Call history");
+        if history.approximate {
+            ui.weak("Approximate · stack pointer changed outside a call or return");
         }
+        if history.events.is_empty() {
+            ui.weak("No transfers observed");
+        }
+        ScrollArea::vertical()
+            .id_salt(("call history", cpu.source.0))
+            .max_height(150.)
+            .show(ui, |ui| {
+                for (event, bank) in history.events.iter().rev() {
+                    let kind = match event.flow {
+                        StackFlow::Call { .. } => "Call".to_owned(),
+                        StackFlow::Return { .. } => "Return".to_owned(),
+                        StackFlow::Interrupt => "Interrupt".to_owned(),
+                        StackFlow::Exception { vector, .. } => format!("Exception {vector}"),
+                        StackFlow::Ordinary => continue,
+                    };
+                    let pc = event.pc;
+                    let mut label = format!(
+                        "{kind}  ${pc:0w$X}  SP ${:0w$X}",
+                        event.level.sp,
+                        w = cpu.address_digits
+                    );
+                    if cpu.address_digits == 4 {
+                        use std::fmt::Write;
+                        write!(&mut label, "  bank ${bank:03X}").unwrap();
+                    }
+                    if ui
+                        .link(label)
+                        .on_hover_text("Show destination in the current mapping")
+                        .clicked()
+                    {
+                        self.listing_at = Some((cpu.source, pc));
+                        self.listing_focus.request(pc);
+                    }
+                }
+            });
     }
 
     fn listing(
@@ -900,8 +977,18 @@ impl Debugger {
         rules: &[(RuleId, Rule)],
     ) -> Option<Command> {
         heading(ui, "Listing");
-        let rows = current
-            .and_then(|l| probe.listing(cpu.source, l.pc, LISTING_ROWS).ok())
+        let mut start = current.map(|l| l.pc);
+        if let Some((source, pc)) = self.listing_at
+            && source == cpu.source
+        {
+            if ui.button("Follow PC").clicked() {
+                self.follow_pc();
+            } else {
+                start = Some(pc);
+            }
+        }
+        let rows = start
+            .and_then(|pc| probe.listing(cpu.source, pc, LISTING_ROWS).ok())
             .unwrap_or_default();
         if rows.is_empty() {
             ui.label(if current.is_some() {
@@ -910,6 +997,16 @@ impl Debugger {
                 "No listing: no instruction address yet."
             });
             return None;
+        }
+        let keys: Vec<_> = rows.iter().map(|r| r.pc).collect();
+        if probe.call_history(cpu.source).is_some() {
+            self.listing_focus.keep_or_first(&keys);
+            if let Some(pc) = self.listing_focus.row() {
+                ui.weak(format!(
+                    "Cursor ${pc:0w$X} · Right-click or use ↑ ↓ to move",
+                    w = cpu.address_digits
+                ));
+            }
         }
         let column = |f: fn(&ListingLine) -> String| rows.iter().map(|r| f(r).len()).max();
         let labels = rows
@@ -927,7 +1024,6 @@ impl Debugger {
             ui.spacing().interact_size.y.max(
                 ui.text_style_height(&TextStyle::Monospace) + 2. * ui.spacing().button_padding.y,
             );
-        let keys: Vec<_> = rows.iter().map(|r| r.pc).collect();
         let mut cmd = None;
         let area = ScrollArea::vertical()
             .id_salt(("listing", cpu.source.0))
@@ -949,6 +1045,9 @@ impl Debugger {
             );
             ui.ctx()
                 .accesskit_node_builder(button.id, |n| n.set_label(name));
+            if button.secondary_clicked() {
+                button.request_focus();
+            }
             if button.clicked() {
                 cmd = Some(rule.map_or_else(
                     || {
@@ -1279,29 +1378,24 @@ fn describe(ui: &Ui, response: &Response, text: &str) {
         .accesskit_node_builder(response.id, |n| n.set_description(text));
 }
 
-fn bytes_per_row(width: f32, cpu: &DebugCpu) -> u64 {
-    if width >= cells(cpu.address_digits + 68) {
-        16
-    } else {
-        8
-    }
+fn bytes_per_row(width: f32, digits: usize) -> u64 {
+    if width >= cells(digits + 68) { 16 } else { 8 }
 }
 
 fn memory_bounds(
     probe: &dyn Probe,
     cpu: &DebugCpu,
     storage: Option<AddressSpace>,
-) -> (AddressSpace, u64, usize) {
-    if let Some((space, end)) =
-        storage.and_then(|space| Some((space, probe.memory_len(space)?.checked_sub(1)?)))
-    {
-        let digits = usize::try_from((u64::BITS - end.leading_zeros()).div_ceil(4))
-            .unwrap()
-            .max(cpu.address_digits);
-        (space, end, digits)
-    } else {
-        (cpu.space, last_address(cpu), cpu.address_digits)
-    }
+) -> memory::Region {
+    let mut region = storage
+        .and_then(|space| memory::Region::find(probe, space))
+        .unwrap_or(memory::Region {
+            space: cpu.space,
+            end: last_address(cpu),
+            digits: cpu.address_digits,
+        });
+    region.digits = region.digits.max(cpu.address_digits);
+    region
 }
 
 fn access_name(probe: &dyn Probe, space: top_host_api::AccessSpace) -> &'static str {
@@ -1386,6 +1480,10 @@ const fn reason(hit: &DebugStop) -> &'static str {
         StopDetail::Event { claim, .. } => claim,
         StopDetail::Instruction { .. } => "Breakpoint",
         StopDetail::FieldEnd => "Field end",
+        StopDetail::Step(StepUnit::Over { .. }) => "Step over",
+        StopDetail::Step(StepUnit::Out { .. }) => "Step out",
+        StopDetail::Step(StepUnit::RunTo { .. }) => "Run to cursor",
+        StopDetail::StepLimit { .. } => "Step limit",
         StopDetail::Step(_) => "Step",
         StopDetail::HandlerEntry { .. } => "Handler entry",
         StopDetail::Access { .. } => "Access",
@@ -1406,6 +1504,9 @@ fn access_timing(kind: top_host_api::AccessKind, phase: top_host_api::AccessPhas
 }
 
 fn place(probe: &dyn Probe, hit: &DebugStop) -> String {
+    if let StopDetail::StepLimit { fields, .. } = hit.detail {
+        return format!("{} · {fields} fields", source_name(probe, hit.source));
+    }
     if let StopDetail::Access {
         space,
         address,

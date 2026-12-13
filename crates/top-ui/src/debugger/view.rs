@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{LISTING_ROWS, MEMORY_ROWS, last_address, parse_address};
+use super::{LISTING_ROWS, memory, memory_bounds, parse_address};
 use std::collections::HashMap;
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, FieldInfo, LastWriter, ListingLine, Location, Probe,
@@ -12,8 +12,10 @@ use top_host_api::{
 pub struct ViewRequest {
     pub(super) memory: Vec<String>,
     pub(super) cpus: bool,
+    pub(super) listing_at: Option<(SourceId, u32)>,
     pub(super) storage: Option<AddressSpace>,
     pub(super) vdp: Option<crate::vdp::Capture>,
+    pub(super) windows: Vec<Option<memory::Request>>,
 }
 
 impl ViewRequest {
@@ -22,8 +24,10 @@ impl ViewRequest {
         Self {
             memory: Vec::new(),
             cpus: false,
+            listing_at: None,
             storage: None,
             vdp: Some(capture),
+            windows: Vec::new(),
         }
     }
     #[must_use]
@@ -37,7 +41,7 @@ impl ViewRequest {
         if let Some(capture) = self.vdp {
             capture.sample(probe);
         }
-        if !self.cpus {
+        if !self.cpus && self.windows.is_empty() {
             return View::default();
         }
         let cpus = probe.cpus().to_vec();
@@ -50,52 +54,54 @@ impl ViewRequest {
             .iter()
             .filter_map(|cpu| Some((cpu.source, probe.io_space(cpu.source)?)))
             .collect();
+        let mut memory = memory::Bytes::new();
+        let mut addresses = HashMap::new();
+        for request in self.windows.into_iter().flatten() {
+            let space = request.space;
+            if let Some((text, result)) = request.capture(probe, &mut memory) {
+                addresses
+                    .entry(space)
+                    .or_insert_with(HashMap::new)
+                    .insert(text, result);
+            }
+        }
         let data = cpus
             .iter()
+            .filter(|_| self.cpus)
             .enumerate()
             .map(|(index, cpu)| {
                 let location = probe.location(cpu.source);
-                let listing = location
-                    .as_ref()
-                    .map_err(|error| *error)
-                    .and_then(|location| probe.listing(cpu.source, location.pc, LISTING_ROWS));
+                let listing_pc = match self.listing_at {
+                    Some((source, pc)) if source == cpu.source => Some(pc),
+                    _ => location.as_ref().ok().map(|location| location.pc),
+                };
+                let listing = listing_pc
+                    .ok_or(DebugError::Unavailable)
+                    .and_then(|pc| probe.listing(cpu.source, pc, LISTING_ROWS));
                 let registers = probe.registers(cpu.source);
                 let start = self
                     .memory
                     .get(index)
                     .map_or(Some(u64::from(cpu.ram_start)), |text| parse_address(text));
-                let space = self
-                    .storage
-                    .filter(|space| lengths.contains_key(space))
-                    .unwrap_or(cpu.space);
-                let length = lengths
-                    .get(&space)
-                    .copied()
-                    .unwrap_or_else(|| last_address(cpu) + 1);
-                let memory = start
-                    .into_iter()
-                    .flat_map(|start| {
-                        (0..MEMORY_ROWS * 16).filter_map(move |offset| {
-                            let address = start
-                                .checked_add(offset)
-                                .filter(|&address| address < length)?;
-                            let mut byte = [0];
-                            probe.peek(space, address, &mut byte).ok()?;
-                            Some((address, byte[0]))
-                        })
-                    })
-                    .collect();
+                if let Some(start) = start {
+                    memory_bounds(probe, cpu, self.storage).sample(
+                        probe,
+                        start,
+                        memory::MAX_PAGE_BYTES,
+                        &mut memory,
+                    );
+                }
                 CpuView {
+                    history: probe.call_history(cpu.source),
+                    listing_pc,
                     ram_watch: probe.ram_write_watch(cpu.source),
                     location,
                     listing,
                     registers,
-                    memory,
-                    space,
                 }
             })
             .collect();
-        let rules = probe.rules();
+        let rules = if self.cpus { probe.rules() } else { Vec::new() };
         // A breakpoint row names the label at its address, which is rarely
         // where the CPU stands.
         let listing_rows = rules
@@ -110,6 +116,8 @@ impl ViewRequest {
             .collect();
         View {
             data,
+            memory,
+            addresses,
             lengths,
             ports,
             cpus,
@@ -119,7 +127,11 @@ impl ViewRequest {
                 .iter()
                 .filter_map(|(id, _)| Some((*id, probe.rule_status(*id)?)))
                 .collect(),
-            rule_hits: probe.rule_hits(),
+            rule_hits: if self.cpus {
+                probe.rule_hits()
+            } else {
+                Vec::new()
+            },
             listing_rows,
             rules,
             armed: probe.armed(),
@@ -132,12 +144,12 @@ impl ViewRequest {
 }
 
 struct CpuView {
+    history: Option<top_host_api::CallHistory>,
+    listing_pc: Option<u32>,
     ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
     registers: Result<Vec<Register>, DebugError>,
-    memory: HashMap<u64, u8>,
-    space: AddressSpace,
 }
 
 /// Side-effect-free answers captured together at one runtime command boundary.
@@ -151,6 +163,8 @@ pub struct View {
     /// Immutable rows for instruction breakpoints or a captured event.
     listing_rows: HashMap<(SourceId, u32), ListingLine>,
     data: Vec<CpuView>,
+    memory: memory::Bytes,
+    addresses: HashMap<AddressSpace, HashMap<String, Result<u64, DebugError>>>,
     lengths: HashMap<AddressSpace, u64>,
     ports: HashMap<SourceId, AddressSpace>,
     rules: Vec<(RuleId, Rule)>,
@@ -191,15 +205,27 @@ impl View {
     }
 
     fn cpu(&self, source: SourceId) -> Result<&CpuView, DebugError> {
-        self.cpus
+        let index = self
+            .cpus
             .iter()
             .position(|cpu| cpu.source == source)
-            .map(|index| &self.data[index])
-            .ok_or(DebugError::InvalidTarget)
+            .ok_or(DebugError::InvalidTarget)?;
+        self.data.get(index).ok_or(DebugError::Unavailable)
+    }
+
+    pub(super) fn address_result(
+        &self,
+        space: AddressSpace,
+        text: &str,
+    ) -> Option<Result<u64, DebugError>> {
+        self.addresses.get(&space)?.get(text).copied()
     }
 }
 
 impl Probe for View {
+    fn call_history(&self, source: SourceId) -> Option<top_host_api::CallHistory> {
+        self.cpu(source).ok()?.history.clone()
+    }
     fn cpus(&self) -> &[DebugCpu] {
         &self.cpus
     }
@@ -228,10 +254,7 @@ impl Probe for View {
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         if let Ok(view) = self.cpu(source)
-            && view
-                .location
-                .as_ref()
-                .is_ok_and(|location| location.pc == pc)
+            && view.listing_pc == Some(pc)
         {
             view.listing
                 .as_ref()
@@ -263,18 +286,23 @@ impl Probe for View {
         self.field
     }
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
-        let data = self
-            .data
-            .iter()
-            .find(|cpu| cpu.space == space)
-            .ok_or(DebugError::InvalidTarget)?;
+        if !self.lengths.contains_key(&space) && !self.cpus.iter().any(|cpu| cpu.space == space) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if let [byte] = out {
+            *byte = *self
+                .memory
+                .get(&(space, address))
+                .ok_or(DebugError::Unavailable)?;
+            return Ok(());
+        }
         let bytes: Vec<_> = (0..out.len())
             .map(|offset| {
                 let address = address
                     .checked_add(offset as u64)
                     .ok_or(DebugError::InvalidTarget)?;
-                data.memory
-                    .get(&address)
+                self.memory
+                    .get(&(space, address))
                     .copied()
                     .ok_or(DebugError::Unavailable)
             })

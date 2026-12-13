@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! M14-2. See firmware/md-sound/README.md for the pinned fixture build.
+#[path = "../../top-music/src/driver/timing.rs"]
+mod timing;
+
 use std::{cell::RefCell, env, fs, num::NonZeroU64, path::PathBuf};
+use timing::{
+    DAC_DATA, DAC_FM, DAC_PSG, DAC_RESELECT, DAC_SLOT, FIRST_SLOT, FM_DATA, HALT_TAIL, MCLK_PER_T,
+    PLAIN_FM, PLAIN_PSG, PLAIN_SLOT,
+};
 
 use sha2::{Digest, Sha256};
 use top_bus::observe::{Detail, ObservationFact, SLOT_Z80_INT};
@@ -184,19 +191,23 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
         .map(|&(_, p, b)| (p, b))
         .collect();
     if dac {
-        assert_eq!(setup, [(0, 0x2b), (1, 0x80), (0, 0x2a)]);
+        assert_eq!(setup, [(0, 0x2a)]);
     } else {
         assert!(setup.is_empty());
     }
-    let mut worst = (0, 0, u64::MAX);
+    let mut worst = (0, 0, u64::MAX, 0, 0, 0, 0);
     for tick in 0..4 {
         let start = trace.start[tick];
         let latency = start - irq[tick];
         assert_eq!(irq[tick + 1] - irq[tick], frame);
         assert!((410..=455).contains(&latency));
-        let halt = trace.done[tick] + 8 * T;
+        let halt = trace.done[tick] + 8 * MCLK_PER_T;
         assert!(halt < irq[tick + 1], "{name} missed VBlank");
         let margin = irq[tick + 1] - halt;
+        assert!(
+            halt > irq[tick] + 177 * MCLK_PER_T,
+            "{name} retired HALT inside INT pulse"
+        );
         let window = start..trace.start[tick + 1];
         let reads = trace.reads.iter().filter(|at| window.contains(at)).count();
         let initial = stream.len();
@@ -214,8 +225,8 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
             check_writes(&actual, &expected, epoch, &mut last_sample, dac, verbose);
         let spacing = gaps(&actual);
         let host = trace.load(window, irq[tick], loaded);
-        let slot_t = if dac { 315 } else { 121 };
-        let stall = halt - start - (60 + count * slot_t + 13 + 8) * T;
+        let slot_t = if dac { DAC_SLOT } else { PLAIN_SLOT };
+        let stall = halt - start - (FIRST_SLOT + count * slot_t + HALT_TAIL) * MCLK_PER_T;
         println!(
             "{name} tick={tick} slots={count}/{capacity} writes={} bytes={reads} bytes/min={bytes_min} latency={latency} margin={margin} spacing={spacing:?} gap={sample_gap} jitter={jitter} host={host:?} stall={stall}",
             actual.len()
@@ -224,16 +235,22 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
             worst.0.max(jitter),
             worst.1.max(sample_gap),
             worst.2.min(margin),
+            worst.3.max(host[1] - host[0]),
+            worst.4.max(host[3] - host[2]),
+            worst.5.max(host[3]),
+            worst.6.max(stall),
         );
         assert_eq!(
             count,
             if name.starts_with("tone") {
-                3
+                if tick == 0 { 1 } else { 3 }
             } else {
                 capacity
             }
         );
-        assert_eq!(stall > 0, loaded);
+        if !loaded {
+            assert_eq!(stall, 0);
+        }
         if dac {
             assert_eq!(spacing, [Some(405), Some(1440), Some(4725)]);
         } else if name.starts_with("dense") {
@@ -241,24 +258,30 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
         }
     }
     assert_eq!(&stream[..2], &[0, 0]);
-    // Maximum song-relative error, maximum DAC gap (including tick
-    // boundaries), minimum time from HALT to the next INT, all in MCLK.
-    let golden = match name {
-        "dac-ntsc-0.bin" | "bank-ntsc-0.bin" => (30, 7770, 1345),
-        "dac-ntsc-1.bin" | "bank-ntsc-1.bin" => (420, 7530, 955),
-        "dac-pal-0.bin" | "bank-pal-0.bin" => (30, 7350, 940),
-        "dac-pal-1.bin" | "bank-pal-1.bin" => (405, 7170, 550),
-        "dense-ntsc-0.bin" => (30, 0, 1390),
-        "dense-ntsc-1.bin" => (630, 0, 790),
-        "dense-pal-0.bin" => (30, 0, 1570),
-        "dense-pal-1.bin" => (600, 0, 1000),
-        "tone-ntsc-0.bin" => (30, 0, 888_925),
-        "tone-ntsc-1.bin" => (990, 0, 887_965),
-        "tone-pal-0.bin" => (30, 0, 1_063_345),
-        "tone-pal-1.bin" => (705, 0, 1_062_670),
+    if loaded {
+        assert!(worst.6 > 0, "{name} had no loaded ticks with a stall");
+    }
+    assert_eq!(worst, golden(name), "{name}");
+}
+
+// Error, DAC gap, nominal HALT margin, DMA span, BUSREQ span,
+// latest BUSREQ release relative to INT, and stall, all in MCLK.
+fn golden(name: &str) -> (u64, u64, u64, u64, u64, u64, u64) {
+    match name {
+        "bank-ntsc-0.bin" | "dac-ntsc-0.bin" => (30, 7770, 1360, 0, 0, 0, 0),
+        "bank-ntsc-1.bin" | "dac-ntsc-1.bin" => (420, 7530, 970, 378, 252, 3076, 420),
+        "bank-pal-0.bin" | "dac-pal-0.bin" => (30, 7350, 940, 0, 0, 0, 0),
+        "bank-pal-1.bin" | "dac-pal-1.bin" => (420, 7170, 550, 378, 252, 3059, 420),
+        "dense-ntsc-0.bin" => (45, 0, 1390, 0, 0, 0, 0),
+        "dense-ntsc-1.bin" => (600, 0, 790, 378, 252, 3146, 615),
+        "dense-pal-0.bin" => (45, 0, 1570, 0, 0, 0, 0),
+        "dense-pal-1.bin" => (570, 0, 1000, 378, 252, 3115, 570),
+        "tone-ntsc-0.bin" => (30, 0, 888_925, 0, 0, 0, 0),
+        "tone-ntsc-1.bin" => (705, 0, 888_220, 378, 462, 3286, 735),
+        "tone-pal-0.bin" => (30, 0, 1_063_345, 0, 0, 0, 0),
+        "tone-pal-1.bin" => (435, 0, 1_062_910, 378, 252, 3115, 465),
         _ => panic!("unprofiled fixture {name}"),
-    };
-    assert_eq!(worst, golden, "{name}");
+    }
 }
 
 impl Trace {
@@ -327,7 +350,6 @@ fn check_writes(
 // MCLK from the marker. 15 MCLK/T, 60 T setup, no external holds.
 type Strobe = (u64, u8, u8);
 const PSG: u8 = 4;
-const T: u64 = 15;
 
 fn schedule(stream: &mut &[u8], dac: bool) -> (u64, Vec<Strobe>) {
     let count = u64::from(u16::from_le_bytes(stream[..2].try_into().unwrap()));
@@ -339,26 +361,27 @@ fn schedule(stream: &mut &[u8], dac: bool) -> (u64, Vec<Strobe>) {
     };
     let mut writes = Vec::new();
     for slot in 0..count {
-        let mut at = 60 + slot * if dac { 315 } else { 121 };
+        let at = FIRST_SLOT + slot * if dac { DAC_SLOT } else { PLAIN_SLOT };
         if dac {
-            at += 29;
-            writes.push((at * T, 1, take()));
+            writes.push(((at + DAC_DATA) * MCLK_PER_T, 1, take()));
         }
         match take() {
             port @ (0 | 2) => {
+                let fm = at + if dac { DAC_FM } else { PLAIN_FM };
+                writes.push((fm * MCLK_PER_T, port, take()));
+                writes.push(((fm + FM_DATA) * MCLK_PER_T, port + 1, take()));
                 if dac {
-                    at += 36;
-                }
-                writes.push(((at + 60) * T, port, take()));
-                writes.push(((at + 87) * T, port + 1, take()));
-                if dac {
-                    writes.push(((at + 187) * T, 0, 0x2a));
+                    writes.push(((at + DAC_RESELECT) * MCLK_PER_T, 0, 0x2a));
                 }
             }
             // The PSG bridge effect precedes retirement by 3 T (md/effects.rs).
-            PSG => writes.push(((at + if dac { 89 } else { 62 }) * T, PSG, take())),
+            PSG => writes.push((
+                (at + if dac { DAC_PSG } else { PLAIN_PSG }) * MCLK_PER_T,
+                PSG,
+                take(),
+            )),
             5 if dac => assert_eq!(take(), 2),
-            6 if dac => {}
+            6 => {}
             op => panic!("unexpected slot {op}"),
         }
     }

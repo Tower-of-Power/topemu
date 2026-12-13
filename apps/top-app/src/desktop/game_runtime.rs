@@ -55,6 +55,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if status.integrity {
             self.show_debugger = false;
+            self.debugger.close_memory_windows();
             if self.vdp_viewers.any_open() {
                 self.vdp_viewers.close_all();
             }
@@ -109,20 +110,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         super::vdp::sync_capture(game, self.vdp_viewers.palette_open());
         let viewers_open = self.vdp_viewers.any_open();
-        let request = match (self.show_debugger, viewers_open) {
-            (true, true) => Some(
-                self.debugger
-                    .view_request()
-                    .with_vdp(self.vdp_viewers.capture()),
-            ),
-            (true, false) => Some(self.debugger.view_request()),
-            (false, true) => Some(ViewRequest::vdp_only(self.vdp_viewers.capture())),
-            (false, false) => None,
+        let memory_open = self.debugger.memory_windows_open();
+        let request = if self.show_debugger {
+            Some(self.debugger.view_request())
+        } else if memory_open {
+            Some(self.debugger.memory_view_request())
+        } else {
+            None
+        };
+        let request = if viewers_open {
+            let capture = self.vdp_viewers.capture();
+            Some(match request {
+                Some(request) => request.with_vdp(capture),
+                None => ViewRequest::vdp_only(capture),
+            })
+        } else {
+            request
         };
         if game.reader.is_none()
-            && (game.refresh
-                || ((self.show_debugger || viewers_open) && new_picture)
-                || request != game.request)
+            && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
             game.request.clone_from(&request);
             game.reader = game

@@ -37,13 +37,7 @@ fn fixture(hz: u64) -> EventLog {
 
     let mut ym = |tick, part, reg, value| {
         push(tick, MdWrite::Opn2Address { part, reg });
-        push(
-            tick + 252,
-            match part {
-                Opn2Part::A => MdWrite::Opn2Data { value },
-                Opn2Part::B => MdWrite::Opn2DataB { value },
-            },
-        );
+        push(tick + 252, MdWrite::Opn2Data { part, value });
     };
     ym(edge(3), Opn2Part::B, 0xb6, 0x80); // DAC/FM6 pan left
     ym(edge(4), Opn2Part::A, 0x2b, 0x80); // DAC enable
@@ -122,8 +116,14 @@ fn core_frames(log: &EventLog, pal: bool, mix: MdAudioMix, end: u64) -> MdOutput
                 part: Opn2Part::B,
                 reg,
             } => (0xa0_4002, reg),
-            MdWrite::Opn2Data { value } => (0xa0_4001, value),
-            MdWrite::Opn2DataB { value } => (0xa0_4003, value),
+            MdWrite::Opn2Data { part, value } => (
+                if part == Opn2Part::A {
+                    0xa0_4001
+                } else {
+                    0xa0_4003
+                },
+                value,
+            ),
             MdWrite::PsgWrite { value } => (0xc0_0011, value),
         };
         let req = CycleReq {
@@ -169,6 +169,18 @@ fn check_parity(log: &EventLog, pal: bool, mix: MdAudioMix) -> Vec<[i16; 2]> {
 
     assert_eq!(core.audio, whole);
     assert_eq!(core.audio, fragments);
+
+    let mut rig = SoundRig::new(log, pal);
+    rig.set_mix(mix);
+    let mut frames = 0;
+    for cut in (641..end).step_by(641).chain(core::iter::once(end)) {
+        rig.render_until(cut, |index, pcm| {
+            assert_eq!(index, frames as u64);
+            assert_eq!(pcm, core.audio[frames]);
+            frames += 1;
+        });
+    }
+    assert_eq!(frames, core.audio.len());
     core.audio
 }
 

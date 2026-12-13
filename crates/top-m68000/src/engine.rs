@@ -538,6 +538,63 @@ impl M68000 {
         }
     }
 
+    fn stack_boundary(&self) -> top_bus::observe::StackBoundary {
+        use top_bus::observe::{StackBoundary, StackFlow, StackLevel};
+        let s = &self.st;
+        let level = StackLevel {
+            sp: s.a[7],
+            supervisor: s.sr & SUPERVISOR != 0,
+        };
+        let flow = if s.entry == EXCEPTIONS.interrupt {
+            StackFlow::Interrupt
+        } else if s.exception {
+            let supervisor = s.frame_sr & SUPERVISOR != 0;
+            let sp = if supervisor {
+                level.sp.wrapping_add(if s.group0 { 14 } else { 6 })
+            } else {
+                s.inactive_sp
+            };
+            StackFlow::Exception {
+                vector: s.vector,
+                return_pc: s.frame_pc & 0xff_ffff,
+                caller: StackLevel { sp, supervisor },
+            }
+        } else if s.ird & 0xff00 == 0x6100 || s.ird & 0xffc0 == 0x4e80 {
+            // BSR and JSR use the same return addresses as branch/control_ea.
+            let return_pc = if s.ird & 0xff00 == 0x6100 {
+                s.temp
+            } else {
+                s.instr_pc
+                    .wrapping_add(2 + 2 * u32::from(Scalars::ext_count(self.entry().ea)))
+            };
+            StackFlow::Call {
+                return_pc: return_pc & 0xff_ffff,
+                caller: StackLevel {
+                    sp: level.sp.wrapping_add(4),
+                    ..level
+                },
+            }
+        } else if matches!(s.ird, 0x4e73 | 0x4e75 | 0x4e77) {
+            let popped = if s.ird == 0x4e73 && !level.supervisor {
+                StackLevel {
+                    sp: s.inactive_sp,
+                    supervisor: true,
+                }
+            } else {
+                level
+            };
+            StackFlow::Return { popped }
+        } else {
+            StackFlow::Ordinary
+        };
+        StackBoundary {
+            at: s.now,
+            pc: s.au.wrapping_sub(4) & 0xff_ffff,
+            level,
+            flow,
+        }
+    }
+
     fn boundary<B: Bus>(&mut self, bus: &mut B, limit: Limit) {
         let stopped = core::mem::take(&mut self.st.stop_pending);
         if self.st.trace {
@@ -875,6 +932,9 @@ impl M68000 {
                     self.st.set_sr(sr);
                 }
                 self.st.pos = Position::Boundary;
+                if B::STACK_BOUNDARIES && self.st.entry != EXCEPTIONS.reset {
+                    bus.stack_boundary(self.stack_boundary());
+                }
                 self.st.group0 = false;
                 self.st.exception = false;
                 self.st.stop_pending = stop;

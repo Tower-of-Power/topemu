@@ -77,9 +77,37 @@ pub enum AccessPhase {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StepUnit {
-    Instruction { master: SourceId },
+    Instruction {
+        master: SourceId,
+    },
+    /// Stand-alone MD. A taken call runs to its return PC and original stack.
+    Over {
+        master: SourceId,
+    },
+    /// Stand-alone MD. Stop on a return above the current stack level.
+    Out {
+        master: SourceId,
+    },
+    /// Stand-alone MD. A private one-shot instruction breakpoint.
+    RunTo {
+        master: SourceId,
+        pc: u32,
+    },
     Line,
     Field,
+}
+
+impl StepUnit {
+    /// MD navigation commands share the pause and field-limit policy.
+    #[must_use]
+    pub const fn navigation_cpu(self) -> Option<SourceId> {
+        match self {
+            Self::Over { master } | Self::Out { master } | Self::RunTo { master, .. } => {
+                Some(master)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -172,6 +200,10 @@ pub enum StopDetail {
     },
     FieldEnd,
     Step(StepUnit),
+    StepLimit {
+        unit: StepUnit,
+        fields: u8,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -349,7 +381,21 @@ impl PalettePixel {
     }
 }
 
+/// Recent observed transfers, oldest first. History starts afresh after
+/// unobserved execution or a timeline change and is never part of a save.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CallHistory {
+    pub events: Vec<(crate::observe::StackBoundary, u16)>,
+    pub approximate: bool,
+}
+
 pub trait Probe {
+    /// Available on CPUs supporting `Over`, `Out` and `RunTo`. The accompanying
+    /// bank is meaningful only on the Z80.
+    fn call_history(&self, _master: SourceId) -> Option<CallHistory> {
+        None
+    }
+
     /// Side-effect-free capture of the last completed displayed field.
     fn palette_pixels(&self) -> Option<&PalettePixels> {
         None
@@ -372,6 +418,14 @@ pub trait Probe {
     /// Length of a physical debugger memory view in bytes, when supported.
     fn memory_len(&self, _space: AddressSpace) -> Option<u64> {
         None
+    }
+
+    /// Resolve debugger address text at this cut in a logical CPU space.
+    ///
+    /// # Errors
+    /// The space, expression or operands may be unsupported, invalid or unavailable.
+    fn evaluate_address(&self, _space: AddressSpace, _text: &str) -> Result<u64, DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     /// The distinct I/O address space of a CPU with port instructions.
@@ -456,7 +510,9 @@ pub trait Probe {
     /// Arms one step and returns its rule id. The runs that follow report
     /// its completion as a `DebugStop` with that id. While `run_frame`
     /// returns `FrameDone`, or a stop with `step_pending` set, the step
-    /// is still armed. `clear_rule` cancels it.
+    /// is still armed. `clear_rule` cancels it. MD `Over`, `Out` and `RunTo` resume
+    /// on Continue after a breakpoint or watchpoint. Pause, replacement,
+    /// load or rewind cancel them. They expire after 60 field ends.
     ///
     /// # Errors
     /// Returns an error for an unsupported or refused step.
@@ -464,8 +520,9 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if pause is refused.
     fn pause(&mut self) -> Result<Time, DebugError>;
-    /// Copies `out.len()` bytes from `address` with no side effect. A
-    /// refused peek leaves `out` untouched.
+    /// Copies `out.len()` bytes from `address` with no side effect. In a
+    /// physical view, `address` is a zero-based byte offset into storage.
+    /// A refused peek leaves `out` untouched.
     ///
     /// # Errors
     /// Returns an error for unavailable or destructive-only views.

@@ -183,6 +183,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-vectors": FOUNDATION | CHIP_CRATES,
     "top-audio": FOUNDATION | {"top-opn2", "top-psg"},
     "top-sound-rig": {"top-audio", "top-opn2", "top-psg"},
+    "top-music": {"top-sound-rig"},
+    "top-music-cli": {"top-music"},
     "top-core": FOUNDATION | CHIP_CRATES | {"top-audio"},
     # Proc-macro crate (ADR-0003 section 12): build-time only, no
     # workspace dependencies, outside CORE_LAYER.
