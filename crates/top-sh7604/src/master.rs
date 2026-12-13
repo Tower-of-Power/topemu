@@ -174,6 +174,155 @@ impl Stage {
     // Every caller reads one field. Inlined, the row folds to a test on the
     // stage; out of line it built the whole row at each of 9 to 16 reads per
     // instruction (review R-SH2perf2).
+    const fn is_charge(self) -> bool {
+        match self {
+            Stage::Charge => true,
+            Stage::ResetPc
+            | Stage::ResetSp
+            | Stage::Idle
+            | Stage::Fetch
+            | Stage::Execute
+            | Stage::Operand
+            | Stage::StackSr
+            | Stage::StackPc
+            | Stage::Vector
+            | Stage::Prefetch
+            | Stage::Sleep
+            | Stage::Held
+            | Stage::Iack
+            | Stage::DoubleFault
+            | Stage::EntryLead
+            | Stage::VectorGap
+            | Stage::HandlerGap
+            | Stage::RefillId
+            | Stage::Issue
+            | Stage::OperandFetch
+            | Stage::OperandLead
+            | Stage::IdFetch
+            | Stage::TargetLead
+            | Stage::TargetFetch
+            | Stage::SecondOperandFetch
+            | Stage::SecondOperandEx
+            | Stage::ExceptionFetch
+            | Stage::InternalMaFetch
+            | Stage::InternalMa
+            | Stage::HandlerFetch
+            | Stage::HandlerRetire
+            | Stage::InterruptFetchIack => false,
+        }
+    }
+
+    const fn is_idle(self) -> bool {
+        match self {
+            Stage::Idle => true,
+            Stage::ResetPc
+            | Stage::ResetSp
+            | Stage::Fetch
+            | Stage::Execute
+            | Stage::Operand
+            | Stage::StackSr
+            | Stage::StackPc
+            | Stage::Vector
+            | Stage::Prefetch
+            | Stage::Charge
+            | Stage::Sleep
+            | Stage::Held
+            | Stage::Iack
+            | Stage::DoubleFault
+            | Stage::EntryLead
+            | Stage::VectorGap
+            | Stage::HandlerGap
+            | Stage::RefillId
+            | Stage::Issue
+            | Stage::OperandFetch
+            | Stage::OperandLead
+            | Stage::IdFetch
+            | Stage::TargetLead
+            | Stage::TargetFetch
+            | Stage::SecondOperandFetch
+            | Stage::SecondOperandEx
+            | Stage::ExceptionFetch
+            | Stage::InternalMaFetch
+            | Stage::InternalMa
+            | Stage::HandlerFetch
+            | Stage::HandlerRetire
+            | Stage::InterruptFetchIack => false,
+        }
+    }
+
+    const fn is_issue(self) -> bool {
+        match self {
+            Stage::Issue => true,
+            Stage::ResetPc
+            | Stage::ResetSp
+            | Stage::Idle
+            | Stage::Fetch
+            | Stage::Execute
+            | Stage::Operand
+            | Stage::StackSr
+            | Stage::StackPc
+            | Stage::Vector
+            | Stage::Prefetch
+            | Stage::Charge
+            | Stage::Sleep
+            | Stage::Held
+            | Stage::Iack
+            | Stage::DoubleFault
+            | Stage::EntryLead
+            | Stage::VectorGap
+            | Stage::HandlerGap
+            | Stage::RefillId
+            | Stage::OperandFetch
+            | Stage::OperandLead
+            | Stage::IdFetch
+            | Stage::TargetLead
+            | Stage::TargetFetch
+            | Stage::SecondOperandFetch
+            | Stage::SecondOperandEx
+            | Stage::ExceptionFetch
+            | Stage::InternalMaFetch
+            | Stage::InternalMa
+            | Stage::HandlerFetch
+            | Stage::HandlerRetire
+            | Stage::InterruptFetchIack => false,
+        }
+    }
+
+    const fn in_tas_transfer(self) -> bool {
+        match self {
+            Stage::Operand | Stage::Execute | Stage::SecondOperandEx => true,
+            Stage::ResetPc
+            | Stage::ResetSp
+            | Stage::Idle
+            | Stage::Fetch
+            | Stage::StackSr
+            | Stage::StackPc
+            | Stage::Vector
+            | Stage::Prefetch
+            | Stage::Charge
+            | Stage::Sleep
+            | Stage::Held
+            | Stage::Iack
+            | Stage::DoubleFault
+            | Stage::EntryLead
+            | Stage::VectorGap
+            | Stage::HandlerGap
+            | Stage::RefillId
+            | Stage::Issue
+            | Stage::OperandFetch
+            | Stage::OperandLead
+            | Stage::IdFetch
+            | Stage::TargetLead
+            | Stage::TargetFetch
+            | Stage::SecondOperandFetch
+            | Stage::ExceptionFetch
+            | Stage::InternalMaFetch
+            | Stage::InternalMa
+            | Stage::HandlerFetch
+            | Stage::HandlerRetire
+            | Stage::InterruptFetchIack => false,
+        }
+    }
     #[inline(always)]
     #[allow(clippy::too_many_lines, clippy::inline_always)] // One exhaustive row per continuation.
     fn properties(self) -> Properties {
@@ -449,10 +598,7 @@ impl Scalars {
     pub fn tas_between_transfers(&self) -> bool {
         matches!(Decoded::new(self.word).op, I::Tas)
             && self.operand == 1
-            && matches!(
-                self.stage,
-                Stage::Operand | Stage::Execute | Stage::SecondOperandEx
-            )
+            && self.stage.in_tas_transfer()
     }
 
     #[must_use]
@@ -791,17 +937,14 @@ impl Sh7604 {
         {
             return None;
         }
-        let retiring = matches!(s.stage, Stage::Charge);
+        let retiring = s.stage.is_charge();
         let mut fetch_way = None;
         let mut word = s.word;
         let mut queued = s.queue;
-        let idle = matches!(s.stage, Stage::Idle);
+        let idle = s.stage.is_idle();
         let clocks = if retiring {
             u64::from(s.slots.saturating_sub(s.external_slots))
-        } else if (idle || matches!(s.stage, Stage::Issue))
-            && s.shared_ex.is_none()
-            && s.regs.pc & 1 == 0
-        {
+        } else if (idle || s.stage.is_issue()) && s.shared_ex.is_none() && s.regs.pc & 1 == 0 {
             // Project select_idle_queue independently without consuming either
             // saved pair. Pending has priority over older, then current.
             let pair_addr = s.regs.pc & !3;

@@ -2,6 +2,7 @@
 //! YM2413 digital pin model. One call to [`Ym2413::clock`] advances four
 //! master clocks and returns the MO/RO latches at entry.
 #![no_std]
+#![forbid(unsafe_code)]
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 mod bus;

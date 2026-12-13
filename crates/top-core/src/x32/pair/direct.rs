@@ -33,19 +33,23 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
     const OBSERVED: bool = P::ENABLED;
     const PRO_CART: bool = matches!(H::CARTRIDGE_SLOT, CartridgeSlot::Pro);
     fn instruction(&mut self, pc: u32, at: u64) {
-        self.probes.probe(&top_bus::ProbeEvent::Insn {
-            master: master(self.chip),
-            pc,
-            at,
-        });
+        if P::ENABLED {
+            self.probes.probe(&top_bus::ProbeEvent::Insn {
+                master: master(self.chip),
+                pc,
+                at,
+            });
+        }
     }
     fn retired(&mut self, at: u64) {
         // The commit is part of this tick. Replaying to the strict successor
         // retains it while leaving the next charged instruction pending.
-        self.probes.probe(&top_bus::ProbeEvent::InsnEnd {
-            master: master(self.chip),
-            at: at.saturating_add(1),
-        });
+        if P::ENABLED {
+            self.probes.probe(&top_bus::ProbeEvent::InsnEnd {
+                master: master(self.chip),
+                at: at.saturating_add(1),
+            });
+        }
     }
     #[inline]
     fn interrupt(&mut self, at: u64) -> u8 {

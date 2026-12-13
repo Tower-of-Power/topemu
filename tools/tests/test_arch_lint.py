@@ -114,6 +114,18 @@ class IslandOwnershipTests(FixtureCase):
         """})
         self.assertEqual(self.errors_of(arch_lint.check_island_ownership), [])
 
+    def test_test_attr_blanked_but_cfg_variant_keeps_production_visible(self) -> None:
+        self.add_crate("top-vdp", files={"render.rs": """
+            enum Pass { Run, #[cfg(test)] Legacy, }
+            struct S;
+            impl S { fn f() { let _c = core::cell::RefCell::new(0); } }
+            #[test]
+            fn t() { let _c = core::cell::RefCell::new(0); }
+        """})
+        errors = self.errors_of(arch_lint.check_island_ownership)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("render.rs:4:", errors[0])
+
     def test_generated_ownership_paths(self) -> None:
         self.add_crate("top-state-derive", "[lib]\nproc-macro = true\n",
                        files={"emit.rs": "quote! { static mut SHARED: u8 = 0; }"})
@@ -488,6 +500,8 @@ class FrontendRulesTests(FixtureCase):
         leaf = "std-leaf = { path = \"../../external\" }"
         for section, expected in [
             ("[build-dependencies]\n" + leaf, []),
+            # A dev-dependency never links into the shipped pure crate.
+            ("[dev-dependencies]\n" + leaf, []),
             ('[dependencies]\nderive = { path = "../../derive" }',
              ["'top-host-api' may not resolve external dependency 'derive'"]),
             ("[dependencies]\n" + leaf,
@@ -703,6 +717,33 @@ class HookGuardTests(FixtureCase):
             self.root,
             "crates/top-m68000/src/engine.rs",
             "fn run(b: &mut B) {\n    if B::OBSERVED {\n        b.probe(ev);\n    }\n}\n",
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+
+    def test_access_probes_and_early_return_guards_accepted(self) -> None:
+        self.add_crate(
+            "top-m68000",
+            files={"engine.rs": "fn run(b: &mut B) {\n    if B::ACCESS_PROBES {\n        b.probe(ev);\n    }\n}\n"},
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+        write(
+            self.root,
+            "crates/top-m68000/src/engine.rs",
+            "fn run(b: &mut B) {\n    if !B::OBSERVED {\n        return;\n    }\n    b.probe(ev);\n}\n",
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+
+    def test_multiline_match_pattern_is_not_a_hook_call(self) -> None:
+        self.add_crate(
+            "top-core",
+            files={"sys.rs": (
+                "fn f(e: &ProbeEvent) -> u64 {\n"
+                "    match e {\n"
+                "        ProbeEvent::Insn { at }\n"
+                "        | ProbeEvent::Before { at } => *at,\n"
+                "    }\n"
+                "}\n"
+            )},
         )
         self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
 

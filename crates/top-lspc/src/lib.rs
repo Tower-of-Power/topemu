@@ -2,6 +2,7 @@
 //! Passive Neo Geo CD video device. The board owns bus decode, graphics RAM
 //! arbitration, the zoom image and IRQ routing (LSPC §§1–7, ADR-0016).
 #![no_std]
+#![forbid(unsafe_code)]
 
 mod raster;
 mod render;
