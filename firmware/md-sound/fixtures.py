@@ -24,6 +24,12 @@ def stream(case, pal):
         elif case == "tone":
             # Tone 1 period, high six bits, then attenuation.
             yield bytes((3, 0, 4, 0x80 + tick, 4, 0x10, 4, 0x94))
+        elif case == "plain-bank":
+            yield struct.pack("<H", 83)
+            for i in range(82 if tick == 0 else 83):
+                yield patch(i, tick)
+            if tick == 0:
+                yield bytes((5, 2))
         elif case == "dense":
             count = 588 if pal else 492
             yield struct.pack("<H", count)

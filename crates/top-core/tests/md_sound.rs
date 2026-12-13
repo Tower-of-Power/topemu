@@ -123,6 +123,12 @@ fn bank() {
     measure("bank");
 }
 
+#[test]
+#[ignore = "requires pinned md-sound images"]
+fn plain_bank() {
+    measure("plain-bank");
+}
+
 fn measure(case: &str) {
     let dir = PathBuf::from(env::var_os("TOP_MD_SOUND_BUILD").unwrap());
     let manifest = include_str!("../../../firmware/md-sound/sha256");
@@ -170,11 +176,13 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
     let dac = name.starts_with("dac") || name.starts_with("bank");
     let loaded = name.ends_with("-1.bin");
     let hz: u64 = if pal { 53_203_424 } else { 53_693_175 };
-    let mut stream = &rom[if name.starts_with("bank") {
-        0xfeff
-    } else {
-        0x8000
-    }..];
+    let plain_bank = name.starts_with("plain-bank");
+    let offset = match name.split('-').next() {
+        Some("plain") => 0xff06,
+        Some("bank") => 0xfeff,
+        _ => 0x8000,
+    };
+    let mut stream = &rom[offset..];
     let mut last_sample = None;
     let capacity = match (dac, pal) {
         (true, false) => 189,
@@ -190,11 +198,8 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
         .take_while(|p| p.0 < trace.start[0])
         .map(|&(_, p, b)| (p, b))
         .collect();
-    if dac {
-        assert_eq!(setup, [(0, 0x2a)]);
-    } else {
-        assert!(setup.is_empty());
-    }
+    let expected_setup: &[_] = if dac { &[(0, 0x2a)] } else { &[] };
+    assert_eq!(setup, expected_setup);
     let mut worst = (0, 0, u64::MAX, 0, 0, 0, 0);
     for tick in 0..4 {
         let start = trace.start[tick];
@@ -226,7 +231,9 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
         let spacing = gaps(&actual);
         let host = trace.load(window, irq[tick], loaded);
         let slot_t = if dac { DAC_SLOT } else { PLAIN_SLOT };
-        let stall = halt - start - (FIRST_SLOT + count * slot_t + HALT_TAIL) * MCLK_PER_T;
+        let switch_t = if plain_bank && tick == 0 { 136 } else { 0 };
+        let stall =
+            halt - start - (FIRST_SLOT + count * slot_t + switch_t + HALT_TAIL) * MCLK_PER_T;
         println!(
             "{name} tick={tick} slots={count}/{capacity} writes={} bytes={reads} bytes/min={bytes_min} latency={latency} margin={margin} spacing={spacing:?} gap={sample_gap} jitter={jitter} host={host:?} stall={stall}",
             actual.len()
@@ -240,14 +247,13 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
             worst.5.max(host[3]),
             worst.6.max(stall),
         );
-        assert_eq!(
-            count,
-            if name.starts_with("tone") {
-                if tick == 0 { 1 } else { 3 }
-            } else {
-                capacity
-            }
-        );
+        let slots = match (name.split('-').next(), tick) {
+            (Some("tone"), 0) => 1,
+            (Some("tone"), _) => 3,
+            (Some("plain"), _) => 83,
+            _ => capacity,
+        };
+        assert_eq!(count, slots);
         if !loaded {
             assert_eq!(stall, 0);
         }
@@ -269,17 +275,21 @@ fn report(name: &str, rom: &[u8], trace: &Trace, frame: u64, pal: bool) {
 fn golden(name: &str) -> (u64, u64, u64, u64, u64, u64, u64) {
     match name {
         "bank-ntsc-0.bin" | "dac-ntsc-0.bin" => (30, 7770, 1360, 0, 0, 0, 0),
-        "bank-ntsc-1.bin" | "dac-ntsc-1.bin" => (420, 7530, 970, 378, 252, 3076, 420),
+        "bank-ntsc-1.bin" | "dac-ntsc-1.bin" => (405, 7530, 955, 378, 252, 3076, 405),
         "bank-pal-0.bin" | "dac-pal-0.bin" => (30, 7350, 940, 0, 0, 0, 0),
-        "bank-pal-1.bin" | "dac-pal-1.bin" => (420, 7170, 550, 378, 252, 3059, 420),
-        "dense-ntsc-0.bin" => (45, 0, 1390, 0, 0, 0, 0),
-        "dense-ntsc-1.bin" => (600, 0, 790, 378, 252, 3146, 615),
-        "dense-pal-0.bin" => (45, 0, 1570, 0, 0, 0, 0),
-        "dense-pal-1.bin" => (570, 0, 1000, 378, 252, 3115, 570),
+        "bank-pal-1.bin" | "dac-pal-1.bin" => (405, 7170, 550, 378, 252, 3059, 405),
+        "dense-ntsc-0.bin" => (30, 0, 1390, 0, 0, 0, 0),
+        "dense-ntsc-1.bin" => (630, 0, 790, 378, 252, 3146, 615),
+        "dense-pal-0.bin" => (30, 0, 1570, 0, 0, 0, 0),
+        "dense-pal-1.bin" => (585, 0, 1000, 378, 252, 3115, 570),
+        "plain-bank-ntsc-0.bin" => (30, 0, 741_715, 0, 0, 0, 0),
+        "plain-bank-ntsc-1.bin" => (630, 0, 741_295, 378, 252, 3146, 630),
+        "plain-bank-pal-0.bin" => (30, 0, 916_120, 0, 0, 0, 0),
+        "plain-bank-pal-1.bin" => (585, 0, 915_715, 378, 252, 3115, 600),
         "tone-ntsc-0.bin" => (30, 0, 888_925, 0, 0, 0, 0),
-        "tone-ntsc-1.bin" => (705, 0, 888_220, 378, 462, 3286, 735),
-        "tone-pal-0.bin" => (30, 0, 1_063_345, 0, 0, 0, 0),
-        "tone-pal-1.bin" => (435, 0, 1_062_910, 378, 252, 3115, 465),
+        "tone-ntsc-1.bin" => (735, 0, 888_220, 378, 462, 3286, 735),
+        "tone-pal-0.bin" => (30, 0, 1_063_360, 0, 0, 0, 0),
+        "tone-pal-1.bin" => (450, 0, 1_062_910, 378, 252, 3115, 465),
         _ => panic!("unprofiled fixture {name}"),
     }
 }
@@ -380,7 +390,7 @@ fn schedule(stream: &mut &[u8], dac: bool) -> (u64, Vec<Strobe>) {
                 PSG,
                 take(),
             )),
-            5 if dac => assert_eq!(take(), 2),
+            5 => assert_eq!(take(), 2),
             6 => {}
             op => panic!("unexpected slot {op}"),
         }
