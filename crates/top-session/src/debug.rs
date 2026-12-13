@@ -288,8 +288,9 @@ impl DebugState {
     pub(crate) fn apply_pending_palette(&mut self, system: &mut System<Md>) -> usize {
         let mut writes = 0;
         for (index, word) in (0_u8..64).zip(&mut self.palette_pending) {
-            if let Some(word) = word.take() {
-                system.debug_set_cram(index, word);
+            if let Some(word) = word.take()
+                && system.debug_set_cram(index, word)
+            {
                 writes += 1;
             }
         }
@@ -304,8 +305,7 @@ impl DebugState {
                 // A live edit applied at field start needs no duplicate lock
                 // write if the game has left that value alone during the field.
                 let unchanged = system.debug_vdp().cram[i * 2..i * 2 + 2] == word.to_be_bytes();
-                if pending.is_some() || !unchanged {
-                    system.debug_set_cram(index, word);
+                if (pending.is_some() || !unchanged) && system.debug_set_cram(index, word) {
                     writes += 1;
                 }
             }

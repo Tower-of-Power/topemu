@@ -210,6 +210,9 @@ impl DebugSession {
         at: Time,
     ) -> Result<(), DebugError> {
         self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
         let cut = self.cut();
         if at.domain != cut.domain || at.edge > cut.edge {
             return Err(DebugError::InvalidTarget);
@@ -217,7 +220,7 @@ impl DebugSession {
         if at.edge < cut.edge {
             return Err(DebugError::Refused);
         }
-        if lanes == 0 || lanes > 3 {
+        if lanes == 0 || lanes > 3 || value > 0xffff {
             return Err(DebugError::InvalidTarget);
         }
         // VRAM lanes are low-byte-first; CRAM/VSRAM big-endian. Other

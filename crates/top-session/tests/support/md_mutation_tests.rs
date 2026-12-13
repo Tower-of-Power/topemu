@@ -397,6 +397,11 @@ fn gdb_write_at_cut_only_and_lane_order() {
     // Word write, big-endian outside VRAM.
     session.write(WORK_RAM_SP, 0x90, 3, 0x1234, cut).unwrap();
     assert_eq!(peek(&session, WORK_RAM_SP, 0x90, 2), [0x12, 0x34]);
+    assert_eq!(
+        session.write(WORK_RAM_SP, 0x90, 3, 0x1_0000, cut),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(peek(&session, WORK_RAM_SP, 0x90, 2), [0x12, 0x34]);
     let entry = transcript(&session).entries.last().unwrap().clone();
     assert_eq!(entry.origin, MutationOrigin::GdbWrite);
     // Low lane only carries the low byte.
