@@ -351,7 +351,7 @@ pub(crate) struct Sidecars {
 impl Sidecars {
     pub fn discover(rom: &Path) -> Self {
         let mut imports = Self::default();
-        for ext in ["sym", "map", "elf"] {
+        for ext in ["sym", "map", "lst", "elf"] {
             let path = rom.with_extension(ext);
             if !matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == io::ErrorKind::NotFound)
             {
@@ -363,18 +363,26 @@ impl Sidecars {
 
     pub fn load(&mut self, path: &Path) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let result = read_sidecar(path, None)
+        let ext = path.extension().and_then(std::ffi::OsStr::to_str);
+        let limit = (ext == Some("lst")).then_some(top_session::Symbols::MAX_VASM_LISTING_BYTES);
+        let result = read_sidecar(path, limit)
             .map_err(|e| format!("{name}: {e}"))
             .and_then(|data| {
-                if path.extension().is_some_and(|ext| ext == "elf") {
+                if ext == Some("elf") {
                     let warnings = self.symbols.add_elf(&name, &data)?;
                     source::load(&mut self.symbols, path);
                     Ok(warnings)
                 } else {
                     let text =
                         std::str::from_utf8(&data).map_err(|_| format!("{name}: invalid UTF-8"))?;
-                    self.symbols.add_map(&name, text)?;
-                    Ok(Vec::new())
+                    if ext == Some("lst") {
+                        let warnings = self.symbols.add_vasm_listing(&name, text)?;
+                        source::load(&mut self.symbols, path);
+                        Ok(warnings)
+                    } else {
+                        self.symbols.add_map(&name, text)?;
+                        Ok(Vec::new())
+                    }
                 }
             });
         match result {
@@ -402,7 +410,7 @@ fn read_sidecar(path: &Path, limit: Option<usize>) -> io::Result<Vec<u8>> {
     let Some(limit) = limit else {
         return fs::read(path);
     };
-    let oversized = || io::Error::other("source exceeds the debugger's size limit");
+    let oversized = || io::Error::other("file exceeds the debugger's size limit");
     if metadata.len() > limit as u64 {
         return Err(oversized());
     }
@@ -2158,6 +2166,26 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn vasm_listing_discovery_loads_source_text() {
+        let scratch = tempfile::tempdir().unwrap();
+        let cart = scratch.path().join("test.md");
+        let listing = include_str!("../../../crates/top-probe/tests/fixtures/vasm/game.lst");
+        let helper = include_str!("../../../crates/top-probe/tests/fixtures/vasm/helper part.s");
+        fs::write(cart.with_extension("lst"), listing).unwrap();
+        fs::write(scratch.path().join("helper part.s"), helper).unwrap();
+
+        let imports = Sidecars::discover(&cart);
+        assert!(imports.diagnostics.is_empty(), "{:?}", imports.diagnostics);
+        let lines = imports.symbols().source_lines();
+        assert_eq!(lines.line_for(0x208), Some(("helper part.s", 3)));
+        assert_eq!(lines.text("helper part.s"), Some(Ok(helper)));
+        assert_eq!(
+            imports.symbols().lookup("Helper.loop"),
+            Some((top_session::SymbolCpu::M68k, 0x208))
+        );
+    }
+
     /// A cartridge whose header declares 8 KiB of SRAM on the odd lane.
     pub(crate) fn with_sram(mut cart: Vec<u8>, title: u8) -> Vec<u8> {
         cart[0x150] = title;
@@ -2326,7 +2354,7 @@ pub(crate) mod tests {
             staged
         };
         assert!(boot().md().unwrap().symbols.diagnostics.is_empty());
-        for ext in ["sym", "map", "elf"] {
+        for ext in ["sym", "map", "lst", "elf"] {
             let path = cart.with_extension(ext);
             let check = || {
                 let staged = boot();

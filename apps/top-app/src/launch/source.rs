@@ -10,14 +10,14 @@ const EXTENSIONS: &[&str] = &[
     "c", "h", "s", "asm", "inc", "i", "cpp", "cc", "hpp", "x68", "68k", "z80",
 ];
 
-pub(super) fn load(symbols: &mut top_session::Symbols, elf: &Path) {
-    let directory = elf.parent().filter(|path| !path.as_os_str().is_empty());
+pub(super) fn load(symbols: &mut top_session::Symbols, sidecar: &Path) {
+    let directory = sidecar.parent().filter(|path| !path.as_os_str().is_empty());
     let root = directory.unwrap_or_else(|| Path::new(".")).canonicalize();
     symbols.load_sources(|recorded, comp_dir, limit| {
         let result = match &root {
             Ok(root) => read_source(root, recorded, comp_dir, limit),
             Err(error) => Err(io::Error::other(format!(
-                "ELF directory unavailable ({error})"
+                "sidecar directory unavailable ({error})"
             ))),
         };
         result.map_err(|error| format!("Cannot read source {recorded} ({error})"))
@@ -25,28 +25,28 @@ pub(super) fn load(symbols: &mut top_session::Symbols, elf: &Path) {
 }
 
 fn read_source(
-    elf_root: &Path,
+    sidecar_root: &Path,
     recorded: &str,
     comp_dir: Option<&str>,
     limit: usize,
 ) -> io::Result<String> {
     let comp_root = comp_dir
         .and_then(|path| normalize(Path::new(&path.replace('\\', "/"))).ok())
-        .and_then(|path| elf_root.join(path).canonicalize().ok())
+        .and_then(|path| sidecar_root.join(path).canonicalize().ok())
         .filter(|path| path.is_dir());
     let recorded = recorded.replace('\\', "/");
     let recorded = Path::new(&recorded);
-    let primary = normalize(recorded).map(|path| elf_root.join(path));
-    let fallback = recorded.file_name().map(|name| elf_root.join(name));
+    let primary = normalize(recorded).map(|path| sidecar_root.join(path));
+    let fallback = recorded.file_name().map(|name| sidecar_root.join(name));
     let duplicate = primary.as_ref().ok() == fallback.as_ref();
-    let read = |path: &Path| read_candidate(elf_root, comp_root.as_deref(), path, limit);
+    let read = |path: &Path| read_candidate(sidecar_root, comp_root.as_deref(), path, limit);
     primary.and_then(|path| read(&path)).or_else(|error| {
         let Some(fallback) = fallback.filter(|_| !duplicate) else {
             return Err(error);
         };
         read(&fallback).map_err(|fallback| {
             io::Error::other(format!(
-                "{error}. ELF directory fallback failed ({fallback})"
+                "{error}. sidecar directory fallback failed ({fallback})"
             ))
         })
     })
@@ -86,16 +86,16 @@ fn check_extension(path: &Path) -> io::Result<()> {
 }
 
 fn read_candidate(
-    elf_root: &Path,
+    sidecar_root: &Path,
     comp_root: Option<&Path>,
     path: &Path,
     limit: usize,
 ) -> io::Result<String> {
     check_extension(path)?;
     let path = path.canonicalize()?;
-    if !path.starts_with(elf_root) && !comp_root.is_some_and(|root| path.starts_with(root)) {
+    if !path.starts_with(sidecar_root) && !comp_root.is_some_and(|root| path.starts_with(root)) {
         return Err(io::Error::other(
-            "source file is outside the ELF and compilation directories",
+            "source file is outside the sidecar and compilation directories",
         ));
     }
     check_extension(&path)?;

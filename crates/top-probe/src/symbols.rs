@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CPU-qualified debugger symbols from author maps and linked ELF images.
+//! CPU-qualified debugger symbols from maps, assembler listings and linked ELFs.
 use crate::listing::Cpu;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -13,6 +13,7 @@ use elf::{ElfBytes, abi, endian::AnyEndian};
 use gimli::{Dwarf, EndianSlice, RunTimeEndian, Section};
 
 mod source;
+mod vasm;
 pub use source::SourceLines;
 
 type DwarfReader<'a> = EndianSlice<'a, RunTimeEndian>;
@@ -31,6 +32,9 @@ pub struct Symbols {
 }
 
 impl Symbols {
+    /// Maximum byte length accepted by the vasm listing importer.
+    pub const MAX_VASM_LISTING_BYTES: usize = vasm::MAX_LISTING_BYTES;
+
     fn insert(&mut self, cpu: Cpu, address: u32, name: &str) {
         self.labels
             .entry((cpu, address))
@@ -119,7 +123,7 @@ impl Symbols {
         &self.source
     }
 
-    /// Cache source text via the host that opened the ELF. The loader receives
+    /// Cache source text via the host that opened the sidecar. The loader receives
     /// the recorded path, the compilation directory (if known), and the
     /// maximum accepted byte count. The host validates both paths before using
     /// them. Read failures stay with the file.
@@ -128,6 +132,25 @@ impl Symbols {
         read: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
     ) {
         Arc::make_mut(&mut self.source).load_text(read);
+    }
+
+    /// Import 68000 labels and source coordinates from a vasm `-Fbin -Lfmt=old` listing.
+    /// Returns warnings for conflicting author-map bindings.
+    /// # Errors
+    /// Unsupported or malformed listings and debugger size limits.
+    pub fn add_vasm_listing(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        let vasm::Listing { lines, mut entries } =
+            vasm::parse(text).map_err(|error| format!("{file}: {error}"))?;
+        Arc::make_mut(&mut self.source)
+            .append(lines)
+            .map_err(|error| format!("{file}: {error}"))?;
+        let cpu = Cpu::M68k;
+        for (address, _) in &mut entries {
+            *address &= cpu.mask();
+        }
+        let mut warnings = BTreeSet::new();
+        self.import_entries(file, cpu, entries, &mut warnings);
+        Ok(warnings.into_iter().collect())
     }
 
     /// Import a linked 68000 or Z80 executable, including uncompressed DWARF
@@ -195,6 +218,18 @@ impl Symbols {
         if let Some(warning) = self.import_dwarf(&elf, file, cpu, zero_is_mapped, &mut entries)? {
             warnings.insert(warning);
         }
+        self.import_entries(file, cpu, entries, &mut warnings);
+        self.elf_loaded = true;
+        Ok(warnings.into_iter().collect())
+    }
+
+    fn import_entries(
+        &mut self,
+        file: &str,
+        cpu: Cpu,
+        entries: Vec<(u32, String)>,
+        warnings: &mut BTreeSet<String>,
+    ) {
         for (address, name) in entries {
             if let Some((mapped, map, line)) = self.maps.get(&(cpu, name.clone()))
                 && *mapped != address
@@ -204,8 +239,6 @@ impl Symbols {
                 self.insert(cpu, address, &name);
             }
         }
-        self.elf_loaded = true;
-        Ok(warnings.into_iter().collect())
     }
 
     fn import_dwarf(
