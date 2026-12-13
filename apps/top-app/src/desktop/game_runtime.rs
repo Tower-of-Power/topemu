@@ -80,6 +80,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let mut changed =
             recording_changed || new_picture || game.fired_hacks != status.fired_video_hacks;
+        if let Some(cd) = &mut game.cd {
+            let fault = status.mld.is_some_and(|mld| mld.fault.is_some());
+            changed |= std::mem::replace(&mut cd.reading.video_fault, fault) != fault;
+        }
         game.fired_hacks = status.fired_video_hacks;
         changed |= super::events::refresh(game, self.events.open, &status);
         if let Some(reader) = &game.reader {
@@ -237,8 +241,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         ))),
                     ) if game.cd.is_some() => {
                         let set = game.cd.as_ref().expect("CD session").reading.detail.clone();
-                        self.report(format!("Slot {} needs the same ordered disc set, BIOS and machine settings. This session: {set}", slot.get()));
+                        self.report(format!("Slot {} needs the same ordered disc set, console region, BIOS and machine settings. This session: {set}", slot.get()));
                     }
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::PRO_SD_IDENTITY_FIELD),
+                        ))),
+                    ) => self.report(format!(
+                        "Slot {} needs the same Mega EverDrive PRO virtual SD card. Restore the original folder contents and set TOP_PRO_SD before starting Tower.",
+                        slot.get()
+                    )),
                     // The cut moved between the check and the save.
                     (
                         Some(Pending::Save(_)),
@@ -282,6 +295,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
     #[allow(clippy::too_many_lines)] // Central mapping from shell commands to runtime inputs.
     pub(super) fn game_command(&mut self, command: ShellCommand) -> io::Result<()> {
+        if let Some(game) = self.game.as_ref()
+            && let Some(cd) = game.cd.as_ref()
+        {
+            let index = match command {
+                ShellCommand::CdDisc(index) => Some(index),
+                ShellCommand::CdTray(false) => game
+                    .core
+                    .runtime
+                    .status()
+                    .cd_tray
+                    .map(|tray| tray.state().2),
+                _ => None,
+            };
+            if index.is_some_and(|index| (index as usize) < cd.targets.len())
+                && crate::disc_target::uses_32x_cd(&cd.targets, &self.config.settings) != cd.x32cd
+            {
+                return Err(io::Error::other(
+                    "The disc system choice changed. Start the disc set again to use it.",
+                ));
+            }
+        }
         if matches!(command, ShellCommand::SaveSlot(_))
             && self
                 .game
@@ -398,15 +432,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn set_mars_view(&mut self, view: top_host_api::S32xView) -> io::Result<()> {
-        if let Some(game) = self
-            .game
-            .as_mut()
-            .filter(|g| g.family == top_content::Family::S32x)
-        {
+        if let Some(game) = self.game.as_mut().filter(|g| g.has_mars_video()) {
             game.core.send(Command::Input(top_host_api::HostEvent {
                 at: None,
                 kind: top_host_api::HostEventKind::Option {
-                    key: "32x_video_view".into(),
+                    key: top_session::S32X_VIDEO_VIEW_KEY.into(),
                     value: view.key().into(),
                 },
             }))?;

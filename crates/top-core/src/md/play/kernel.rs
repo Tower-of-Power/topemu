@@ -373,6 +373,8 @@ impl Facts {
             held: false,
         };
         let data = extension.play_word_ram_access(req, address);
+        #[cfg(test)]
+        crate::x32cd::differential::bus("main", end, req, data);
         if req.kind == CycleKind::Fetch {
             let [lo, hi, ..] = data.to_le_bytes();
             board.state.residue = u16::from_le_bytes([lo, hi]);

@@ -39,6 +39,8 @@ top-ui = { path = "../../crates/top-ui" }
 top-gfx-gl = { path = "../../crates/top-gfx-gl" }
 
 [dev-dependencies]
+top-mmi-synth = { path = "../../crates/top-mmi-synth" }
+top-session = { path = "../../crates/top-session", features = ["pac-test-fixtures"] }
 top-core = { path = "../../crates/top-core" }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
 zip = { version = "=9.9.0", default-features = false }

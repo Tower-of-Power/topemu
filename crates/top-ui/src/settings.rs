@@ -82,6 +82,8 @@ pub struct PlaybackPage<'a> {
 pub struct CartridgePage {
     pub xband: Option<(String, String)>,
     pub mdplus: Option<(String, String)>,
+    pub pcb: Option<PcbPage>,
+    pub x32cd_pro: Option<bool>,
     pub sms_family: bool,
     pub coprocessor: Option<CartridgeCoprocessor>,
     pub supports_enhanced_psg: bool,
@@ -96,6 +98,14 @@ pub struct CartridgePage {
     pub in_use: String,
     /// `in_use` is a refusal, drawn in the warning colour.
     pub problem: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PcbPage {
+    pub slot: Option<u8>,
+    pub protected: bool,
+    pub occupied: bool,
+    pub mounted: bool,
 }
 
 /// Extra cartridge hardware with board-specific enhancement settings.
@@ -185,6 +195,15 @@ pub enum SettingsEdit {
     CartridgeBoard {
         game: String,
         choice: String,
+    },
+    PcbSelection {
+        game: String,
+        slot: Option<u8>,
+        protect: bool,
+    },
+    PcbSlotFile {
+        slot: u8,
+        clear: bool,
     },
     MdPlus {
         game: String,
@@ -724,6 +743,8 @@ impl OpenSettings {
             (Page::Cartridge, _, Some(page), Some((game, _))) => {
                 if let Some((modem, inserted)) = &page.xband {
                     xband_pair(ui, modem, inserted, edits);
+                } else if page.x32cd_pro.is_some() || page.pcb.is_some() {
+                    disc_cartridge_section(ui, page, game, edits);
                 } else {
                     cartridge_page(ui, page, game, edits, changes);
                 }
@@ -1295,7 +1316,12 @@ fn mdplus_section(
     game: &str,
     edits: &mut Vec<SettingsEdit>,
 ) {
-    ui.label(RichText::new("MD+ music (MegaSD)").strong());
+    let label = if firmware.is_empty() {
+        "MD+ music (Mega EverDrive PRO)"
+    } else {
+        "MD+ music (MegaSD)"
+    };
+    ui.label(RichText::new(label).strong());
     ui.label(pack);
     ui.horizontal(|ui| {
         for (label, action) in [
@@ -1303,7 +1329,7 @@ fn mdplus_section(
             ("Turn off MD+ music", "off"),
             ("Ask next time", "ask"),
         ] {
-            if ui.button(label).clicked() {
+            if (action != "ask" || !firmware.is_empty()) && ui.button(label).clicked() {
                 edits.push(SettingsEdit::MdPlus {
                     game: game.into(),
                     action: action.into(),
@@ -1311,28 +1337,30 @@ fn mdplus_section(
             }
         }
     });
-    ui.add_enabled_ui(pack != "MD+ music is off.", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("MegaSD firmware");
-            for version in ["1.03", "1.04"] {
-                let response = ui.selectable_label(firmware == version, version);
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::Role::Button,
-                        ui.is_enabled(),
-                        firmware == version,
-                        format!("MegaSD firmware {version}"),
-                    )
-                });
-                if response.clicked() {
-                    edits.push(SettingsEdit::MdPlus {
-                        game: game.into(),
-                        action: version.into(),
+    if !firmware.is_empty() {
+        ui.add_enabled_ui(pack != "MD+ music is off.", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("MegaSD firmware");
+                for version in ["1.03", "1.04"] {
+                    let response = ui.selectable_label(firmware == version, version);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            firmware == version,
+                            format!("MegaSD firmware {version}"),
+                        )
                     });
+                    if response.clicked() {
+                        edits.push(SettingsEdit::MdPlus {
+                            game: game.into(),
+                            action: version.into(),
+                        });
+                    }
                 }
-            }
+            });
         });
-    });
+    }
     ui.label(RichText::new("Applies at next start.").weak());
     ui.separator();
 }
@@ -1453,6 +1481,86 @@ fn xband_pair(ui: &mut Ui, modem: &str, inserted: &str, edits: &mut Vec<Settings
     if change.clicked() {
         edits.push(SettingsEdit::ChangeXbandGame);
     }
+}
+
+fn disc_cartridge_section(
+    ui: &mut Ui,
+    page: &CartridgePage,
+    game: &str,
+    edits: &mut Vec<SettingsEdit>,
+) {
+    ui.label(text::title("Cartridge"));
+    ui.label(RichText::new(&page.in_use).strong());
+    if let Some(pro) = page.x32cd_pro {
+        let (label, choice) = if pro {
+            ("Use standard cartridge slot", "auto")
+        } else {
+            ("Use Mega EverDrive PRO", "mega-everdrive-pro-32x")
+        };
+        if ui.button(label).clicked() {
+            edits.push(SettingsEdit::CartridgeBoard {
+                game: game.to_owned(),
+                choice: choice.into(),
+            });
+        }
+    }
+    if let Some(pcb) = &page.pcb {
+        pcb_section(ui, pcb, game, edits);
+    }
+}
+
+fn pcb_section(ui: &mut Ui, pcb: &PcbPage, game: &str, edits: &mut Vec<SettingsEdit>) {
+    let mut slot = pcb.slot;
+    let mut protect = pcb.protected;
+    let label = ui.label("16MB-PCB-CD32X (emulator-only)");
+    ui.label(RichText::new("Non-bootable 16 MiB RAM cartridge for homebrew boot stacks.").weak());
+    let picker = egui::ComboBox::from_id_salt(("paged RAM cart", game))
+        .selected_text(slot.map_or_else(|| "No cartridge".into(), |n| format!("Battery {n}")))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut slot, None, "No cartridge");
+            for n in 1..=9 {
+                ui.selectable_value(&mut slot, Some(n), format!("Battery {n}"));
+            }
+        });
+    focus_ring(ui, &picker.response.labelled_by(label.id));
+    if let Some(n) = pcb.slot {
+        ui.checkbox(&mut protect, "Write protect");
+        ui.label(if pcb.occupied {
+            "Battery ready"
+        } else {
+            "Empty — starts erased"
+        });
+        ui.add_enabled_ui(!pcb.mounted, |ui| {
+            if pcb.occupied {
+                ui.menu_button("Clear battery file…", |ui| {
+                    ui.label(format!("Battery {n} is shared by every game using it."));
+                    if ui
+                        .button(format!("Erase all data in Battery {n}"))
+                        .clicked()
+                    {
+                        edits.push(SettingsEdit::PcbSlotFile {
+                            slot: n,
+                            clear: true,
+                        });
+                        ui.close();
+                    }
+                });
+            } else if ui.button("Create battery file").clicked() {
+                edits.push(SettingsEdit::PcbSlotFile {
+                    slot: n,
+                    clear: false,
+                });
+            }
+        });
+    }
+    if slot != pcb.slot || protect != pcb.protected {
+        edits.push(SettingsEdit::PcbSelection {
+            game: game.to_owned(),
+            slot,
+            protect,
+        });
+    }
+    ui.label(RichText::new("Cartridge and write protection apply at next start.").weak());
 }
 
 fn cartridge_system(

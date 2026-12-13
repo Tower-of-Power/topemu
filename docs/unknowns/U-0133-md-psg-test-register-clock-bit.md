@@ -23,4 +23,4 @@ Extend [U-0003](U-0003-md-vdp-debug-register-per-revision.md) with a fixed-perio
 
 ## Current implementation choice
 
-No code change or hack. The profile's source and volume selection are documented separately from the hardware coverage question. See [PSG spec](../specs/md/psg.md) and R42 review.
+No code change or hack. The profile's source and volume selection are documented separately from the hardware coverage question. See [PSG spec](../../crates/top-psg/src/lib.rs) and R42 review.

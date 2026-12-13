@@ -301,6 +301,13 @@ impl FrameSource for CdMedia {
     }
 }
 
+fn seek_frame(command: &[u8; 10]) -> Option<u32> {
+    let pair = |i: usize| command[i] * 10 + command[i + 1];
+    let (minutes, seconds, frames) = (pair(2), pair(4), pair(6));
+    (command[2..8].iter().all(|n| *n <= 9) && seconds < 60 && frames < 75)
+        .then(|| u32::from(minutes) * 4500 + u32::from(seconds) * 75 + u32::from(frames))
+}
+
 fn checksum(packet: &[u8; 10]) -> u8 {
     !packet[..9].iter().sum::<u8>() & 15
 }
@@ -332,7 +339,7 @@ pub(super) struct Cdd {
     pub(super) state: u8,
     format: u8,
     track_query: u8,
-    pos: u32,
+    pub(super) pos: u32,
     target: u32,
     seek_left: u8,
     after_seek: u8,
@@ -414,8 +421,7 @@ impl Cdd {
                         return Err(Unknown::Cdd);
                     }
                     if enable && !self.hock {
-                        let frame = first_drive.saturating_sub(FIRST).div_ceil(PERIOD);
-                        self.next = frame.checked_mul(PERIOD).and_then(|v| v.checked_add(FIRST));
+                        self.next = Self::first_exchange(first_drive);
                     } else if !enable {
                         self.next = None;
                         self.nibble = 0;
@@ -518,24 +524,15 @@ impl Cdd {
                 self.track_query = c[4] * 10 + c[5];
             }
             3 | 4 => {
-                let min = c[2] * 10 + c[3];
-                let sec = c[4] * 10 + c[5];
-                let frame = c[6] * 10 + c[7];
-                let pos = u32::from(min) * 4500 + u32::from(sec) * 75 + u32::from(frame);
-                if c[2..8].iter().any(|v| *v > 9)
-                    || sec >= 60
-                    || frame >= 75
-                    || pos >= toc.lead_out
-                    || self.state == 5
-                {
-                    self.state = 7;
-                } else {
+                if let Some(pos) = seek_frame(&c).filter(|pos| *pos < toc.lead_out) {
                     self.target = pos;
                     self.state = 2;
                     self.after_seek = if c[0] == 3 { 1 } else { 4 };
                     // disc-media.md §4.1, single-source (G); U-0020 stays open.
                     self.seek_left = u8::try_from(12 + self.pos.abs_diff(pos) * 120 / 270_000)
                         .expect("disc extent bounds seek latency");
+                } else {
+                    self.state = 7;
                 }
             }
             // CD-drive spec, "Command and status space": pause can
@@ -636,6 +633,104 @@ impl Cdd {
     }
 
     /// The profile phases are the single-source MCD2 estimates in U-0019.
+    pub(super) fn diagnostic_status(&self, toc: &CdToc) -> crate::DriveStatus {
+        use crate::DriveState;
+        let state = match self.state {
+            0 => DriveState::Stopped,
+            1 => DriveState::Playing,
+            2 => DriveState::Seeking,
+            3 => DriveState::Scanning,
+            4 => DriveState::Paused,
+            5 => DriveState::TrayOpen,
+            6 => DriveState::ChecksumError,
+            7 | 8 => DriveState::CommandError,
+            9 => DriveState::Toc,
+            11 => DriveState::NoDisc,
+            12 => DriveState::End,
+            n => DriveState::Other(n),
+        };
+        let frame = if self.state == 2 {
+            self.target
+        } else {
+            self.pos
+        };
+        crate::DriveStatus {
+            drive: crate::Drive::Cdd,
+            state,
+            track: u8::try_from(toc.track(frame)).ok().filter(|n| *n > 0),
+            lba: crate::diagnostics::lba(frame),
+            audio: self.audio,
+        }
+    }
+
+    pub(super) fn tick_diagnostic(
+        &mut self,
+        toc: &CdToc,
+        diagnostics: &mut crate::diagnostics::Ring,
+    ) -> Result<bool, Unknown> {
+        if !diagnostics.enabled() {
+            return self.tick(toc);
+        }
+        let command =
+            (self.sector != self.deadline() && self.nibble == 0 && self.sending).then_some(self.tx);
+        let result = self.tick(toc);
+        if let Some(packet) = command {
+            let op = packet[0];
+            let valid_packet = packet[1] == 0 && checksum(&packet) == packet[9];
+            let seek = matches!(op, 3 | 4);
+            let frame = seek.then(|| seek_frame(&packet)).flatten();
+            let target = frame.filter(|f| *f < toc.lead_out);
+            let track = if op == 2 && packet[3] == 5 {
+                Some(packet[4] * 10 + packet[5])
+            } else {
+                target
+                    .and_then(|f| u8::try_from(toc.track(f)).ok())
+                    .filter(|n| *n > 0)
+            };
+            let reply = result.is_ok().then_some(self.packet);
+            diagnostics.drive_command(
+                crate::DiagnosticEvent::DriveCommand {
+                    drive: crate::Drive::Cdd,
+                    op,
+                    query: (op == 2).then_some(packet[3]),
+                    track,
+                    lba: frame.map(crate::diagnostics::lba),
+                    valid_packet,
+                    invalid_target: seek && target.is_none(),
+                    reply_status: reply.filter(|_| matches!(op, 0 | 2)).map(|r| [r[0], r[1]]),
+                },
+                packet,
+                reply,
+            );
+        }
+        let irq = result?;
+        self.note_drive(toc, diagnostics);
+        Ok(irq)
+    }
+
+    pub(super) fn note_drive(&self, toc: &CdToc, diagnostics: &mut crate::diagnostics::Ring) {
+        let status = self.diagnostic_status(toc);
+        diagnostics.drive_changed(status);
+        diagnostics.changed(
+            crate::diagnostics::Signal::Mute,
+            crate::DiagnosticEvent::CddaMute {
+                drive: crate::Drive::Cdd,
+                muted: !status.audio || self.gain_target == 0,
+            },
+        );
+    }
+
+    pub(super) fn note_fader(&self, diagnostics: &mut crate::diagnostics::Ring) {
+        diagnostics.changed(
+            crate::diagnostics::Signal::Fader,
+            crate::DiagnosticEvent::Fader {
+                gain: self.gain_target,
+                deemphasis: self.deemphasis,
+                soft: self.ssf,
+            },
+        );
+    }
+
     pub(super) fn tick(&mut self, toc: &CdToc) -> Result<bool, Unknown> {
         let edge = self.deadline().expect("scheduled drive event");
         if self.sector == Some(edge) {
@@ -754,6 +849,50 @@ impl Cdd {
             (a, b) => a.or(b),
         }
     }
+    fn first_exchange(first_drive: u64) -> Option<u64> {
+        let frame = first_drive.saturating_sub(FIRST).div_ceil(PERIOD);
+        frame.checked_mul(PERIOD).and_then(|v| v.checked_add(FIRST))
+    }
+
+    pub(super) const fn pac_clock(&self) -> bool {
+        self.hock
+    }
+
+    pub(super) const fn pac_reply_pending(&self) -> bool {
+        self.hock && self.sending
+    }
+
+    // The PAC bridge owns movement. The mailbox consumes a pending request
+    // and publishes its reply on the independently clocked service edge.
+    pub(super) fn pac_reply(&mut self, toc: &CdToc, state: u8, aba: i32) -> Result<bool, Unknown> {
+        if !self.pac_reply_pending() {
+            return Ok(false);
+        }
+        self.state = state;
+        self.pos = u32::try_from(aba.max(0)).unwrap();
+        let packet = self.tx;
+        if packet[9] != checksum(&packet) {
+            self.state = 6;
+        } else if packet[1] != 0 {
+            self.state = 7;
+        } else if packet[0] == 2 {
+            self.format = packet[3];
+            self.track_query = packet[4] * 10 + packet[5];
+        }
+        self.report(toc)?;
+        self.rx = self.packet;
+        self.sending = false;
+        self.commanded = true;
+        Ok(true)
+    }
+
+    pub(super) fn power_pac(first_drive: u64) -> Self {
+        let mut cdd = Self::power(&CdToc::default());
+        cdd.next = Self::first_exchange(first_drive);
+        cdd.hock = cdd.next.is_some();
+        cdd
+    }
+
     pub(super) fn power(toc: &CdToc) -> Self {
         Self {
             tx: [15; 10],

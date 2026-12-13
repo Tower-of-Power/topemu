@@ -3,7 +3,7 @@
 
 - System / component: `md` / 2,048-byte internal TMSS boot ROM (and clean-room open replacement firmware)
 - Status: draft (stage 1 research → spec; revised 2026-12-06 against prior discussion review)
-- Scope: Externally observable behaviour, memory mapping, hardware initialisation, timing milestones, authoritative hand-off contract, revision differences, divergences, neutral replacement constraints, and differential acceptance test for the 2,048-byte Mega Drive / Genesis TradeMark Security System (TMSS) boot ROM. Bus decode, VDP slot rules, I/O registers, PSG, and Z80 arbitration details live in [bus.md](bus.md), [vdp.md](vdp.md), [io.md](io.md), [cartridge.md](cartridge.md), [psg.md](psg.md), [m68000.md](m68000.md), and [z80.md](z80.md).
+- Scope: Externally observable behaviour, memory mapping, hardware initialisation, timing milestones, authoritative hand-off contract, revision differences, divergences, clean-room replacement constraints, and differential acceptance test for the 2,048-byte Mega Drive / Genesis TradeMark Security System (TMSS) boot ROM. Bus decode, VDP slot rules, I/O registers, PSG, and Z80 arbitration details live in [bus.md](bus.md), [vdp.md](vdp.md), [io.md](io.md), [cartridge.md](cartridge.md), [PSG](../../../crates/top-psg/src/lib.rs), [m68000.md](m68000.md), and [z80.md](z80.md).
 
 ## Claims, citations and confidence
 
@@ -130,7 +130,7 @@ All accesses in Step 2 occur in strict order while interrupts remain masked (`IP
 7. **Clear 80 bytes of VSRAM (`$00–$4F`)**:
    - Writes longword command **`$40000010`** to **`$C00004`** (VSRAM write at `$0000`), then writes 20 longwords (40 words = 80 bytes) of `$0000` to **`$C00000`** (`ROM`, `single-source`). *(40 words is the documented VSRAM population in [vdp.md §Planes and the window](vdp.md#planes-and-the-window); any larger population on later revisions is [U-0012](../../unknowns/U-0012-md-board-revision-fingerprint-behaviours.md), `unknown`.)*
 8. **Mute all four PSG channels**:
-   - Writes 4 bytes in order to **`$C00011`**: **`$9F`**, **`$BF`**, **`$DF`**, **`$FF`** (Tone 0, Tone 1, Tone 2, and Noise attenuation = 15 / silent), leaving the PSG command latch targeting Noise attenuation (`ROM`, `single-source`; PSG attenuation format per [psg.md](psg.md), `official`).
+   - Writes 4 bytes in order to **`$C00011`**: **`$9F`**, **`$BF`**, **`$DF`**, **`$FF`** (Tone 0, Tone 1, Tone 2, and Noise attenuation = 15 / silent), leaving the PSG command latch targeting Noise attenuation (`ROM`, `single-source`; PSG attenuation format per [PSG](../../../crates/top-psg/src/lib.rs), `official`).
 
 **Subsystems explicitly NOT touched by the TMSS boot ROM** (`ROM`, `single-source`):
 - **Z80 and Z80 control (`$A00000–$A0FFFF`, `$A11100`, `$A11200`)**: Although the ROM's startup constant table loads Z80/YM base addresses into registers during Step 1, it **never reads or writes** `$A11100` (Z80 BUSREQ), `$A11200` (Z80 RESET), `$A00000–$A01FFF` (Z80 RAM), `$A06000` (Z80 bank register), or **`$A04000–$A04003`** (YM2612 / YM3438). The Z80 remains in its power-on reset state (`/ZRES` asserted, BUSREQ deasserted, Z80 bank `0`, Z80 RAM and FM chip untouched) ([bus.md](bus.md#z80-arbitration-in-both-directions), [z80.md](z80.md), `consensus` for cold-reset Z80 state).
@@ -219,7 +219,7 @@ All state values below apply on a TMSS board (`Version & $0F != 0`, valid Form 1
 | `D2` | **Unmodified** (equals initial power-on/reset seed) | **Exact match** | Never written by the TMSS boot ROM. |
 | `D3` | `$0000FFFF` | **Exact match** | High word `0`, low word wrapped `$FFFF` by CRAM clear counter. |
 | `D4` | `$20534547` | **Exact match** | Functional header-check constant (`" SEG"`). |
-| `D5` | `$47940003` | **Exact match** | Final Plane A VRAM write command longword (after two row-stride increments). |
+| `D5` | `$47940003` | **Exact match** | Final Plane A VRAM write command longword. |
 | `D6` | `$0000FFFF` | **Exact match** | High word `0`, low word wrapped `$FFFF` by tile upload counter. |
 | `D7` | `$53454741` | **Exact match** | Functional header-check constant (`"SEGA"`). |
 | `A0` | `[cart $000004]` | **Exact match** | Cartridge initial `PC`. |
@@ -254,13 +254,13 @@ All state values below apply on a TMSS board (`Version & $0F != 0`, valid Form 1
 | **VDP command port & FIFO** | Command latch = **clear** (`false`); DMA active = **`false`**; FIFO = **empty**; data-port code = **`000001` (VRAM write)**; data-port address = **`$C7BE`** (preserved across `$8144` and `$8104` register writes per [vdp.md §Command port](vdp.md#command-port)). | **Exact match** (including data-port code `0x01` and address `$C7BE`; see §6.2). |
 | **VDP status & pending IRQs (side-effect-free inspection)** | Inspect internal VDP state directly (do **not** issue a bus read of `$C00004`). Undriven bits `15–10` (bus residue) are excluded. Static/latched status bits: `EMPT` (bit 9) = `1`, `FULL` (bit 8) = `0`, `VINT` pending (bit 7) = **`1`** (set on VBlank during the ~3 s boot and never acknowledged because `IE0=0` and `IPL=7`, per [vdp.md §Interrupts](vdp.md#interrupts)), `SOVR` (bit 6) = `0`, `COL` (bit 5) = `0`, `VBL` (bit 3) = **`1`** (forced `1` while display is disabled per [vdp.md §Status register](vdp.md#status-register)), `DMA` (bit 1) = `0`, `PAL` (bit 0) = region strap. Internal pending flags (`vint_pending`, `hint_pending`, `ext_pending`) depend on the cold-boot VDP raster/counter reset phase ([U-0010](../../unknowns/U-0010-md-power-on-undefined-state.md)); under the pinned `top-core` profile (`crates/top-vdp/src/lib.rs:145-166,290-301` at `5a794c3d`), `Raster::new` starts at `v = 0` with `reload_counter = 0`, so the first active-line advance sets horizontal pending (`pending |= 2`) even while display is disabled, writing `$FF` to `R$0A` changes only the reload register, and the boot ROM never acknowledges level 4 — yielding **`vint_pending = true`, `hint_pending = true`, `ext_pending = false`**. Dynamic timing-phase bits: `HBL` (bit 2) and `ODD` (bit 4). | **Exact side-effect-free differential match** against the original ROM under the same seed and profile on status bits `{9,8,7,6,5,3,1,0}` (mask `$03EB`) and on `{vint_pending, hint_pending, ext_pending}` (expected `{true, true, false}` on the pinned `top-core` profile). Bits `{4,2}` (`ODD`, `HBL`) and H/V counters match exactly when `T_handoff_delta == 0`, and are verified via the §3.4 `±140 MCLK` timing bound when `T_handoff_delta != 0`. |
 | **VRAM `$0000–$0C1F`** (3,104 B) | All `$00` (tiles `$00–$60`). | **Exact byte-for-byte match** |
-| **VRAM `$0C20–$0FFF`** (992 B) | 31 tiles (`$61–$7F`). | **Excepted** (clean-room neutral tiles; zero Sega artwork) |
+| **VRAM `$0C20–$0FFF`** (992 B) | 31 tiles (`$61–$7F`). | **Excepted** (original glyphs) |
 | **VRAM `$1000–$C593`** (46,484 B) | All `$00` (includes Plane A rows 0–10 and row 11 cols 0–9). | **Exact byte-for-byte match** |
-| **VRAM Plane A text mask** (126 B) | Three exact 21-cell row slices: **`$C594–$C5BD`** (row 11, cols 10–30, 42 B), **`$C694–$C6BD`** (row 13, cols 10–30, 42 B), **`$C794–$C7BD`** (row 15, cols 10–30, 42 B). | **Excepted** (clean-room neutral screen nametable cells) |
+| **VRAM Plane A text mask** (126 B) | Three exact 21-cell row slices: **`$C594–$C5BD`** (row 11, cols 10–30, 42 B), **`$C694–$C6BD`** (row 13, cols 10–30, 42 B), **`$C794–$C7BD`** (row 15, cols 10–30, 42 B). | **Excepted** (replacement screen nametable cells) |
 | **VRAM Plane A gaps & tail (`$C5BE–$C693`, `$C6BE–$C793`, `$C7BE–$FFFF`)** (14,830 B) | All `$00` (includes rows 12 & 14, SAT `$D800`, H-scroll `$DC00`, Plane B `$E000`, Window `$F000`). | **Exact byte-for-byte match** |
 | **CRAM `$00–$7F`** (128 B) | `$02–$03 = $0EEE`, `$04–$05 = $0EE8`, all other 124 bytes `$00`. | **Exact byte-for-byte match** (zero CRAM exceptions) |
 | **VSRAM `$00–$4F`** (80 B; plus `$50–$7F` if optional 128 B profile) | `$00–$4F` all `$00`; any bytes above `$4F` in an optional extended-VSRAM profile remain untouched from power-on seed. | **Exact byte-for-byte match** |
-| **PSG** | All 4 channels muted (`attenuation = [15, 15, 15, 15]`), command latch targeting Noise attenuation (`$FF`). Free-running tone/noise counters and LFSR advance deterministically from pinned power-on state at `MCLK / 240` ([psg.md](psg.md#variants-and-clocks)). | **Exact match** on all 4 attenuations, channel/type latch, and tone/noise period registers. Free-running counters & LFSR match **exact** when stepped to a common MCLK boundary (or at `T_handoff` when `T_handoff_delta == 0`). |
+| **PSG** | All 4 channels muted (`attenuation = [15, 15, 15, 15]`), command latch targeting Noise attenuation (`$FF`). Free-running tone/noise counters and LFSR advance deterministically from pinned power-on state at `MCLK / 240` ([PSG](../../../crates/top-psg/src/lib.rs)). | **Exact match** on all 4 attenuations, channel/type latch, and tone/noise period registers. Free-running counters & LFSR match **exact** when stepped to a common MCLK boundary (or at `T_handoff` when `T_handoff_delta == 0`). |
 | **Z80, Z80 RAM, YM2612/YM3438** | Untouched from power-on seed (`/ZRES` asserted, BUSREQ deasserted, Z80 registers/RAM/bank untouched, FM untouched). | **Exact match** |
 | **I/O chip (`$A10001–$A1001F`)** | Untouched from power-on seed. | **Exact match** |
 | **TMSS hardware latches** | `$A14101` bit 0 = **`1`** (cartridge mapped); `$A14000–$A14003` = **`[0x0000, 0x0000]`** (VDP re-locked). | **Exact match** |
@@ -352,28 +352,34 @@ Because exact elapsed MCLK on real silicon and inside `top-core` depends on exte
 
 ---
 
-## 6. Clean-room neutral replacement specification
+## 6. Clean-room replacement specification
 
 Tower of Power ships its own open-source 2,048-byte 68000 boot ROM image authored strictly from this specification, without reading the original binary or any disassembly.
 
 ### 6.1 Legal and clean-room constraints
 
-- **No Sega trademark, copyright, or licence text**: The displayed boot screen must NOT contain any Sega trademark, Sega copyright notice, or Sega licence phrasing, nor any imitation of a stylised Sega logo. Display a short, centred, neutral, non-trademarked message (for example, project-owned open-firmware text).
+- **Non-affiliation notice** (owner decision, 2026-12-12). Display the three lines below in original, blocky uppercase 8×8 glyphs in the style of period licence screens. Centre each line independently in H40, with one empty tile row between lines. Draw `NOT` in slanted red lettering and the rest of the text in upright white on black. Render the company name in plain text and keep the screen free of logos.
+
+  ```text
+  NOT PRODUCED BY OR
+  UNDER LICENSE FROM
+  SEGA ENTERPRISES LTD.
+  ```
 - **No original ROM metadata strings**: `$0100–$01FF` must NOT reproduce Sega's ROM header strings, serial numbers, copyright strings, or title strings. Use neutral project metadata or blank padding.
 - **No copied font bitmaps or code**: Every 8×8 glyph bitmap and every 68000 instruction must be newly authored from this behaviour spec.
-- **Required functional protocol constants**: The 4-byte ASCII protocol values `$53454741` (`"SEGA"`), `$20534547` (`" SEG"`), and `$41` (`'A'`) are required hardware interface constants for the `$000100` cartridge header check and the `$A14000` unlock register; they are functional constants, not displayed text or branding.
+- **Required functional protocol constants**: The 4-byte ASCII protocol values `$53454741` (`"SEGA"`), `$20534547` (`" SEG"`), and `$41` (`'A'`) are required hardware interface constants for the `$000100` cartridge header check and the `$A14000` unlock register.
 
-### 6.2 Neutral-screen effects and implementer rules
+### 6.2 Boot screen effects and implementer rules
 
-Every non-excepted hand-off requirement is defined in **§3** (the authoritative contract). The table below summarizes the exact surfaces affected by drawing a neutral screen and how the implementer keeps every other surface identical:
+Every non-excepted hand-off requirement is defined in **§3**.
 
-| Surface | Neutral-screen difference | Implementer rule |
+| Surface | Replacement screen | Implementer rule |
 |---|---|---|
-| **ROM binary (`$000000–$0007FF`)** | Clean-room code, neutral `$0100–$01FF` header, original neutral font tiles, neutral screen text. | Pad binary to **exactly 2,048 bytes**. Only visible if external code explicitly re-maps `$A14101` bit 0 = `0`. |
-| **VRAM font tiles (`$0C20–$0FFF`, tiles `$61–$7F`)** | Original neutral 8×8 glyph bitmaps; leave `$7C–$7F` zeroed or neutral. | Upload tiles strictly within **`$0C20–$0FFF`** (992 B) so `$0000–$0C1F` and `$1000–$C593` stay `$00`. |
-| **VRAM Plane A text mask** | Neutral message tile indices. | Write nametable cells strictly within the three 21-cell row slices **`$C594–$C5BD`**, **`$C694–$C6BD`**, and **`$C794–$C7BD`** (126 B total, rows 11/13/15, cols 10–30). Leave all other Plane A cells, SAT, H-scroll, Plane B, and Window `$00`. |
-| **VDP data-port address & code** | Different message length would leave a different auto-incremented VRAM address if unadjusted. | End the final nametable write at `$C7BC` (advancing address to `$C7BE`) **or** issue VRAM-write address command `$47BE0003` to `$C00004` immediately before `$8144`, leaving data-port code = `000001` (VRAM write) and address = **`$C7BE`** per §3.3. |
-| **CRAM (`$00–$7F`)** | None. | Write `$0EEE` to entry 1 (`$02–$03`) and `$0EE8` to entry 2 (`$04–$05`), leaving all other 62 entries `$0000` (zero CRAM exceptions per §3.3). |
+| **ROM binary (`$000000–$0007FF`)** | Clean-room code, project `$0100–$01FF` header, original font tiles and the notice in §6.1. | Pad binary to **exactly 2,048 bytes**. Only visible if external code explicitly re-maps `$A14101` bit 0 = `0`. |
+| **VRAM font tiles (`$0C20–$0FFF`, tiles `$61–$7F`)** | Original 8×8 letter and period bitmaps in palette colour 1, plus three slanted `NOT` tiles at `$7C–$7E` in palette colour 2. Spaces use a cleared tile. | Upload tiles strictly within **`$0C20–$0FFF`** (992 B) so `$0000–$0C1F` and `$1000–$C593` stay `$00`. |
+| **VRAM Plane A text mask** | The 18-cell lines start at column 11 in rows 11 and 13. The 21-cell line starts at column 10 in row 15. | Write the 57 nametable words within the three 21-cell row slices **`$C594–$C5BD`**, **`$C694–$C6BD`**, and **`$C794–$C7BD`**. Leave all other Plane A cells, SAT, H-scroll, Plane B, and Window `$00`. |
+| **VDP data-port address & code** | The palette restore changes the command address after the final nametable write. | After the palette restore, issue the VRAM write command `$47BE0003` to `$C00004`, leaving code `000001` and address **`$C7BE`** at hand-off per §3.3. |
+| **CRAM (`$00–$7F`)** | Colour 2 (`$04–$05`) is red (`$044E`) while the screen is visible. | Set entry 1 to `$0EEE` and restore entry 2 to `$0EE8` after display-off and before hand-off. Leave all other entries at `$0000` per §3.3. |
 | **Work RAM (`$FF0000–$FFFFFF`)** | Different clean-room trampoline bytes in **`$FFC000–$FFC07F`** (128 B) and return addresses in **`$FFFEF8–$FFFEFF`** (8 B on pass; `$FFFEFC–$FFFEFF` 4 B on fail). | Keep trampoline strictly inside `$FFC000–$FFC07F`, use initial `SSP = $00FFFF00` with at most 2 nested calls (1 call on failure), and never touch the remaining 65,400 bytes (§3.2). |
 | **CPU registers (`D0–D7`, `A0–A7`, `USP`, `SR`, `PC`)** | None. | Leave every register at its exact §3.1 value (never modify `D2`; ensure no-carry arithmetic clears `SR.X = 0` before the final zeroing of `D0`; restore `A1 = $0000078C` and `D5 = $47940003` before hand-off). |
 | **Timing (`M0–M8`, `T_handoff`)** | Different font/text upload sizes shift pre-delay cycles. | Execute the same Step 1–6 milestone order, run the delay loop in Work RAM (`$FFC000–$FFC07F`), and calibrate the delay-loop count plus fine constant-cycle padding before `$8104` to meet the §3.4 `±140 MCLK` differential timing criterion on both NTSC and PAL for both Cart A and Cart B. |
@@ -420,7 +426,7 @@ Run both `md-tmss-us.bin` and the open replacement to **`T_handoff`** (cartridge
 - **VDP, VRAM, CRAM, VSRAM (§3.3)**: Exact match on `R$00–R$17` (including live DMA length `$00/$00` and live DMA source counter `R$15/$16`), command latch (`false`), DMA (`false`), FIFO (`empty`), data-port code (`0x01`) and address (`$C7BE`), side-effect-free differential match against the original ROM under the same seed and profile on status bits `{9,8,7,6,5,3,1,0}` (mask `$03EB`) and pending flags `{vint_pending, hint_pending, ext_pending}` (`{true, true, false}` on the pinned `top-core` profile per `crates/top-vdp/src/lib.rs:145-166,290-301` at `5a794c3d`), all 128 B of CRAM, all 80 B of VSRAM (plus `$50–$7F` untouched on Cart F), and all **64,418** bytes of VRAM outside `$0C20–$0FFF` (992 B) and the three Plane A text slices `$C594–$C5BD`, `$C694–$C6BD`, `$C794–$C7BD` (126 B).
 - **PSG, Z80, YM2612/YM3438, I/O, TMSS latches (§3.3)**: Exact match on PSG attenuations `[15,15,15,15]`, latch (Noise attenuation), period registers, and (at a common MCLK boundary) free-running PSG counters/LFSR; exact match on untouched Z80/YM/I/O state; exact match on `$A14101` bit 0 == `1` and `$A14000–$A14003 == [0x0000, 0x0000]`.
 
-### 7.4 Failure-path, lockup, neutral-frame, and clean-room guards
+### 7.4 Failure-path, lockup, boot screen, and clean-room guards
 
 1. **Failure-path parity (Carts C & D)**: Run both images for `10,000,000` MCLK past reset (well past `M5`). Assert for both images that:
    - External cartridge `/CE0` never serves an instruction fetch (specifically, no instruction fetch occurs while `$A14101` bit 0 == `1` and `PC` never reaches `$00001000`);
@@ -431,9 +437,9 @@ Run both `md-tmss-us.bin` and the open replacement to **`T_handoff`** (cartridge
    - VDP `R$01 == $04` (display OFF, black screen) and `SR` interrupt mask == `7`;
    - Work RAM outside `$FFC000–$FFC07F` (128 B) and **`$FFFEFC–$FFFEFF` (4 B)** matches the initial non-zero seed byte-for-byte (confirming `$FFFEF8–$FFFEFB` was not written on failure).
 2. **VDP re-lock enforcement (Cart E)**: On `top-core`'s locked-access export profile, verify the cartridge stalls on its first `$C00004` access under both images.
-3. **Neutral-screen visual regression & clean-room check (unconditional, runs without `TOP_MD_TMSS_ROM`)**:
-   - Capture a full rendered frame from our open replacement during the display-on window (`T_disp_on < T < T_disp_off`) and assert it matches a committed golden hash of our own clean-room neutral boot screen (verifying background pixels outside rows 11/13/15 cols 10–30 are pure `CRAM[0]` black and the full neutral message renders legibly in `CRAM[1]` white).
-   - Assert the assembled open replacement binary is **exactly 2,048 bytes** and contains no Sega trademark, copyright, licence phrasing, or original boot-ROM metadata strings (allowing only the functional 4-byte protocol constants `$53454741` and `$20534547`).
+3. **Boot screen visual regression & clean-room check (unconditional, runs without `TOP_MD_TMSS_ROM`)**:
+   - Capture a full rendered field from our open replacement during the display-on window (`T_disp_on < T < T_disp_off`) and compare it with the committed golden hash for the notice in §6.1. Verify black (`CRAM[0]`) outside the three text rows, red (`CRAM[2]`) in the `NOT` cells, and white (`CRAM[1]`) in the rest of the text.
+   - Assert the assembled open replacement binary is **exactly 2,048 bytes**, with the project metadata at `$0100–$01FF`. Allow the two functional protocol constants and the exact encoded notice when scanning for branding and licence strings.
 
 ---
 

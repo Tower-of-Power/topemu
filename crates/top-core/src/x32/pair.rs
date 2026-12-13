@@ -75,6 +75,7 @@ const CONFIG: Config = Config {
     external_vectors: false,
     odd_vectors: [64, 65, 66, 67, 68, 69, 70, 71],
     manual_reset: false,
+    warm_restart_vectors: false,
     watchdog_pin: true,
     external_break: false,
     serial_link: true,
@@ -207,6 +208,15 @@ pod_struct!(BoardState {
 });
 
 impl PairState {
+    /// Direct 32X CD turns sample the board pins inline. No serial
+    /// request, receiver update or sleep dependency can survive a cut.
+    pub(super) fn idle_serial_links(&self) -> bool {
+        self.records == [Transaction::default(); SLOTS]
+            && self.inputs.iter().all(Option::is_none)
+            && self.wake == [None; CHIP]
+            && self.dormant == [false; CHIP]
+    }
+
     pub(super) fn visit_file<V: top_state::file::Visitor>(
         &mut self,
         v: &mut V,
@@ -483,6 +493,14 @@ pub(super) fn private_prefix_decode_classes_supported() -> bool {
 
 impl Sh2Pair {
     pub(super) fn new(sci_link: bool, cartridge_slot: CartridgeSlot) -> Self {
+        Self::with_vectors(sci_link, cartridge_slot, false)
+    }
+
+    pub(super) fn with_vectors(
+        sci_link: bool,
+        cartridge_slot: CartridgeSlot,
+        warm_restart_vectors: bool,
+    ) -> Self {
         Self {
             cartridge_slot,
             cooperative: false,
@@ -491,7 +509,10 @@ impl Sh2Pair {
             turns: super::peer::Turns::default(),
             cpu: core::array::from_fn(|i| {
                 Sh7604::new(
-                    config(i),
+                    Config {
+                        warm_restart_vectors,
+                        ..config(i)
+                    },
                     CHIP_PATHS[i],
                     Registers {
                         r: [0; 16],
@@ -692,6 +713,11 @@ impl Sh2Pair {
             self.schedule_lines(chip, edge, lines);
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn play_clock(&self, chip: usize) -> u64 {
+        self.cpu[chip].now()
     }
 
     #[cfg(test)]
@@ -1049,6 +1075,10 @@ impl Sh2Pair {
         floor
     }
 
+    pub(super) fn holds_adapter_grant(&self, req: &CycleReq) -> bool {
+        self.records[usize::from(req.master) - super::M_MASTERS].granted(req.master, req.seq)
+    }
+
     pub(super) fn take_post(&mut self) -> Option<CycleReq> {
         self.outward.take()
     }
@@ -1329,7 +1359,6 @@ impl Sh2Pair {
         Ok(())
     }
 
-    #[cfg(feature = "native-bench")]
     pub(super) fn benchmark_retirements(&self) -> [u64; 2] {
         self.cpu.each_ref().map(|cpu| cpu.state().retired)
     }
@@ -2880,6 +2909,7 @@ struct Port<'a, 'e, X: Exec> {
 
 impl<X: Exec> Bus for Port<'_, '_, X> {
     const OBSERVED: bool = X::OBSERVED;
+    const BOUNDARY_RECEIPTS: bool = X::STEPPED;
 
     #[cfg(feature = "serial-measurement")]
     fn phase_step(&mut self, edge: u64) {
@@ -3067,6 +3097,12 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     fn charge(&mut self, nominal: u16) -> u32 {
         u32::from(nominal)
     }
+    fn boundary_horizon(&self) -> u64 {
+        self.exec.combined_boundary_horizon().unwrap_or(u64::MAX)
+    }
+    fn retain_boundary(&mut self, master: u8, at: u64, _: Option<u32>) {
+        self.exec.retain_sh_boundary(master, at);
+    }
     fn probe(&mut self, event: &ProbeEvent) {
         if Self::OBSERVED {
             if matches!(event, ProbeEvent::InsnEnd { .. }) {
@@ -3097,7 +3133,15 @@ pub(super) fn cart_offset(addr: u32, slot: CartridgeSlot) -> Option<u32> {
     }
     (addr & !0x2000_0000)
         .checked_sub(0x0200_0000)
-        .filter(|&offset| offset < 0x40_0000)
+        .filter(|&offset| {
+            offset
+                < if slot.ram_board() {
+                    0x200_0000
+                } else {
+                    0x40_0000
+                }
+        })
+        .map(|offset| offset & 0x3f_ffff)
 }
 
 // All real SDRAM aliases are disjoint from adapter registers and boot ROM.
@@ -3177,7 +3221,9 @@ fn external_storage(
     }
     if fixture && slot < CHIP && req.addr < 8 && req.kind == CycleKind::Read {
         Storage::X32Sdram
-    } else if cart_offset(req.addr, cartridge_slot).is_some() {
+    } else if (!cartridge_slot.ram_board() || !req.kind.is_write())
+        && cart_offset(req.addr, cartridge_slot).is_some()
+    {
         Storage::X32Cartridge
     } else {
         Storage::X32OpenBus

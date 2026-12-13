@@ -3,51 +3,160 @@
 //! posts requests on the serial board. Play borrows the X island directly
 //! for the duration of a window and services it on 68000 waits.
 use super::{
-    MAIN, MdExt, Receiver,
-    board::HostInput,
-    chips::{Chips, DMA, RECEIVERS},
+    MAIN, MdExt,
+    chips::{Chips, DMA},
     decode::{Route, Target},
-    scheduler::{DeviceEdges, DeviceView, Devices, InterruptLine, LocalDecode},
+    scheduler::{DeviceEdges, DeviceView, Devices, LocalDecode},
 };
 use crate::x32::{
+    cooperative::MainService,
     decode::MdSelect,
     map::{CartridgeSlot, Comm, Map, Select},
 };
-use top_bus::{Access, AsyncIn, Bus, CycleKind, CycleReq, Limit, Stop, Timing};
+use top_bus::{Access, CycleKind, CycleReq, Timing};
 
-pub(crate) struct AdapterWindow<'a> {
-    pub cooperative: Option<&'a mut crate::x32::XIsland>,
-    pub boot_policy: crate::x32::map::BootPolicy,
-    pub watchdog: bool,
-    pub command_sample: (u64, u8),
+// All live expansion windows lend the scheduler the same MD chips and DMA
+// slot. Keep forwarding here so each wrapper only defines its port policy.
+macro_rules! forward_md_host {
+    () => {
+        const OWN_MASTER: Option<u8> = Some(super::chips::DMA);
+        const RESET_SOURCE_IS_BOARD_ONLY: bool = true;
+        const RECEIVERS: [top_bus::Receiver; 3] = super::chips::RECEIVERS;
+        const HOST_RESET_EXTRAS: bool = false;
+        const LIVE_CROSSINGS: bool = true;
+        fn take_dma(&mut self) -> super::chips::Dma {
+            core::mem::replace(&mut self.chips.timing.dma, super::chips::Dma::POWER_ON)
+        }
+        fn put_dma(&mut self, dma: super::chips::Dma) {
+            self.chips.timing.dma = dma;
+        }
+        fn selects_cartridge_save(&self, address: u32, req: &top_bus::CycleReq) -> bool {
+            self.chips.selects_cartridge_save(address, req)
+        }
+        fn stopped(&self) -> bool {
+            self.chips.stopped()
+        }
+        fn observation(&mut self, at: u64) -> Option<top_bus::Event> {
+            self.chips.observation(at)
+        }
+        fn now(&self, i: usize) -> u64 {
+            self.chips.now(i)
+        }
+        fn skip(&mut self, i: usize, to: u64) {
+            self.chips.skip(i, to);
+        }
+        fn run<B: top_bus::Bus>(
+            &mut self,
+            i: usize,
+            bus: &mut B,
+            reset: top_bus::AsyncIn,
+            limit: top_bus::Limit,
+        ) -> top_bus::Stop {
+            self.chips.run(i, bus, reset, limit)
+        }
+        fn advance_private(
+            &mut self,
+            hooks: impl crate::profile::Hooks,
+            v: super::scheduler::DeviceView<'_, 3>,
+            before: u64,
+        ) -> u64 {
+            self.chips.advance_private(hooks, v, before)
+        }
+        fn cache_device_deadline(&self) -> bool {
+            self.chips.cache_device_deadline()
+        }
+        fn fifo_wait(&self, r: super::decode::Route, q: &top_bus::CycleReq) -> bool {
+            self.chips.fifo_wait(r, q)
+        }
+        fn interrupts(&self) -> &[super::scheduler::InterruptLine; 2] {
+            self.chips.interrupts()
+        }
+        fn sound_reset(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
+            self.chips.sound_reset(hooks, at);
+        }
+        fn host_input(
+            &mut self,
+            hooks: impl crate::profile::Hooks,
+            v: super::board::HostInput,
+            at: u64,
+        ) -> bool {
+            self.chips.host_input(hooks, v, at)
+        }
+        fn host_reset(&mut self, at: u64) {
+            self.chips.host_reset(at);
+        }
+    };
+}
+pub(super) use forward_md_host;
+
+/// Changes survive the MD borrow. More than one may be due at the same edge.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AdapterChanges {
     pub command_written: Option<u64>,
     pub fm_written: Option<(u8, bool, u64)>,
-    pub map: &'a mut Map,
-    pub overlay: &'a [u8],
-    pub comm: Comm,
-    pub post: Option<(CycleReq, bool, u32)>,
-    pub ready: Option<(CycleReq, u64, Timing)>,
-    pub video_ready: Option<(CycleReq, u64, Timing)>,
     pub map_changed: Option<u64>,
     pub timing_changed: bool,
     pub reset: Option<(bool, u64)>,
+}
+
+/// X port state for one MD window. No operation holds a borrow of the host.
+pub(crate) struct AdapterWindow<'a, const DIRECT: bool = false> {
+    cooperative: Option<&'a mut crate::x32::XIsland>,
+    main_service: MainService,
+    boot_policy: crate::x32::map::BootPolicy,
+    pub watchdog: bool,
+    pub command_sample: (u64, u8),
+    pub map: &'a mut Map,
+    overlay: &'a [u8],
+    comm: Comm,
+    pub post: Option<(CycleReq, bool, u32)>,
+    pub ready: Option<(CycleReq, u64, Timing)>,
+    pub video_ready: Option<(CycleReq, u64, Timing)>,
+    pub changes: AdapterChanges,
     pub grant: Option<(CycleReq, Timing)>,
     pub effect: Option<(CycleReq, u16)>,
 }
 
-pub(super) struct Devices32x<'a, 'b, const DIRECT: bool = false> {
+pub(super) struct Devices32x<'a, 'b, const DIRECT: bool = false, const PRO: bool = false> {
     pub chips: &'a mut Chips,
-    pub window: &'a mut AdapterWindow<'b>,
+    pub window: &'a mut AdapterWindow<'b, DIRECT>,
 }
 
-impl<const DIRECT: bool> MdExt for Devices32x<'_, '_, DIRECT> {}
+impl<const DIRECT: bool, const PRO: bool> MdExt for Devices32x<'_, '_, DIRECT, PRO> {}
 
-impl<const DIRECT: bool> Devices32x<'_, '_, DIRECT> {
+impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
+    pub(crate) fn new(
+        map: &'a mut Map,
+        overlay: &'a [u8],
+        comm: Comm,
+        boot_policy: crate::x32::map::BootPolicy,
+        main_service: MainService,
+        cooperative: Option<&'a mut crate::x32::XIsland>,
+    ) -> Self {
+        debug_assert_eq!(DIRECT, cooperative.is_some());
+        Self {
+            cooperative,
+            main_service,
+            boot_policy,
+            map,
+            overlay,
+            comm,
+            watchdog: false,
+            command_sample: (u64::MAX, 0),
+            post: None,
+            ready: None,
+            video_ready: None,
+            grant: None,
+            effect: None,
+            changes: AdapterChanges::default(),
+        }
+    }
+
     /// Passive guest diagnostics (`top_bus::guest`): classify an access the
     /// bus has already routed. Reads only; never changes the route or data.
-    fn observe_guest(&mut self, route: Route, req: &CycleReq, at: u64) {
+    fn observe_guest(&self, chips: &mut Chips, route: Route, req: &CycleReq, at: u64) {
         use top_bus::guest::{GuestAccess, GuestCpu, GuestDiagnosticKind as Kind};
-        let map = *self.window.map;
+        let map = *self.map;
         if !map.aden || req.kind == CycleKind::Pin {
             return;
         }
@@ -78,41 +187,27 @@ impl<const DIRECT: bool> Devices32x<'_, '_, DIRECT> {
             ),
             _ => return,
         };
-        if self.chips.guest.wants(kind) {
-            self.chips.guest.found(kind, cpu, access, req.addr, at);
+        if chips.guest.wants(kind) {
+            chips.guest.found(kind, cpu, access, req.addr, at);
         }
     }
-}
-
-impl<const DIRECT: bool> Devices<3> for Devices32x<'_, '_, DIRECT> {
-    const OWN_MASTER: Option<u8> = Some(DMA);
-    const RESET_SOURCE_IS_BOARD_ONLY: bool = true;
-    const RECEIVERS: [Receiver; 3] = RECEIVERS;
-    const HOST_RESET_EXTRAS: bool = false;
-    const LIVE_CROSSINGS: bool = true;
-    const PLAY_CENSUS: bool = DIRECT;
-    fn play_dma_request(&self) -> bool {
-        self.chips.play_dma_request()
-    }
-    fn play_closed_cycle(&self, route: Route, req: &CycleReq) -> bool {
-        route.target != Target::Cartridge && self.chips.play_closed_cycle(route, req)
-    }
-    fn md_wait<X: crate::Exec>(&mut self, at: u64, exec: &mut crate::Execution<'_, X>) {
+    pub(super) fn md_wait<X: crate::Exec>(
+        &mut self,
+        chips: &mut Chips,
+        at: u64,
+        exec: &mut crate::Execution<'_, X>,
+    ) {
         // The outer driver must catch up to a pending write using the old pin.
         if DIRECT
-            && let Some(x) = self.window.cooperative.as_deref_mut()
-            && at >= x.next_md_check()
-            && self.window.reset.is_none()
+            && let Some(x) = self.cooperative.as_deref_mut()
+            && self.changes.reset.is_none()
         {
-            x.offer(self.window.map, self.chips, at, exec);
+            x.offer(self.map, chips, at, self.main_service, exec);
         }
     }
-    // The cooperative path owns a long MD window. Settle its tail so the next
-    // window can enter the native slice with both CPUs materialized.
-    const DEFER_TAIL: bool = !DIRECT;
-
-    fn adapter_effect(
+    pub(super) fn adapter_effect(
         &self,
+        slot: CartridgeSlot,
         route: Route,
         req: &CycleReq,
         bank: u16,
@@ -125,8 +220,9 @@ impl<const DIRECT: bool> Devices<3> for Devices32x<'_, '_, DIRECT> {
         {
             return Some(AdapterObservation::Z80PostPsg { bank });
         }
-        if self.window.map.aden
-            && self.window.map.rv
+        if slot == CartridgeSlot::Inserted
+            && self.map.aden
+            && self.map.rv
             && req.master != DMA
             && !req.kind.is_write()
             && route.target == Target::Float
@@ -136,13 +232,7 @@ impl<const DIRECT: bool> Devices<3> for Devices32x<'_, '_, DIRECT> {
         }
         None
     }
-    fn take_dma(&mut self) -> super::chips::Dma {
-        core::mem::replace(&mut self.chips.timing.dma, super::chips::Dma::POWER_ON)
-    }
-    fn put_dma(&mut self, dma: super::chips::Dma) {
-        self.chips.timing.dma = dma;
-    }
-    fn crossing_route(&self, route: Route, req: &CycleReq) -> bool {
+    pub(super) fn crossing_route(&self, route: Route, req: &CycleReq) -> bool {
         if DIRECT {
             return false;
         }
@@ -150,63 +240,147 @@ impl<const DIRECT: bool> Devices<3> for Devices32x<'_, '_, DIRECT> {
             || (req.master != MAIN
                 && !req.kind.is_write()
                 && route.target == Target::Float
-                && self.window.map.aden
+                && self.map.aden
                 && crate::x32::video::selects(route.address, false))
     }
-    fn post_adapter(&mut self, req: CycleReq, route: Route) -> Option<Access> {
+    pub(super) fn post_adapter(&mut self, req: CycleReq, route: Route) -> Option<Access> {
         if DIRECT {
             return None;
         }
         let cart = route.target == Target::Cartridge;
-        let comm =
-            req.master == MAIN && self.window.boot_policy.crosses(self.window.map.aden, &req);
+        let comm = req.master == MAIN && self.boot_policy.crosses(self.map.aden, &req);
         if !self.crossing_route(route, &req) && !comm {
             return None;
         }
-        if let Some((posted, timing)) = self.window.grant.take() {
+        if let Some((posted, timing)) = self.grant.take() {
             assert_eq!(posted, req);
             return Some(Access::Granted(timing));
         }
         assert!(
-            self.window
-                .post
-                .replace((req, cart, route.address))
-                .is_none(),
+            self.post.replace((req, cart, route.address)).is_none(),
             "the MD window ends at its crossing post"
         );
         Some(Access::Posted)
     }
 
-    fn window_end(&self) -> u64 {
-        self.window
+    pub(super) fn window_end(&self) -> u64 {
+        self.changes
             .reset
             .map_or(u64::MAX, |(_, at)| at + 1)
-            .min(self.window.map_changed.map_or(u64::MAX, |at| at + 1))
+            .min(self.changes.map_changed.map_or(u64::MAX, |at| at + 1))
     }
-    fn crossing_posted(&self) -> bool {
-        self.window.post.is_some()
+    pub(super) fn crossing_posted(&self) -> bool {
+        self.post.is_some()
     }
-    fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
-        self.chips.play_rom()
+
+    fn pro_route(
+        &self,
+        mut route: Route,
+        req: &CycleReq,
+        bootable: bool,
+        cd: bool,
+    ) -> Option<Route> {
+        let address = route.expansion_address(req)?;
+        let map = &*self.map;
+        let selected = match address {
+            0xa1_30ec..=0xa1_30ef => return None,
+            0xa1_3000..=0xa1_30ff => !req.kind.is_write() || !map.aden || map.rv,
+            0..=0xff if bootable && map.aden => return None,
+            0..=0x3f_ffff if bootable => !map.aden || map.rv,
+            0..=0x3f_ffff if !cd => false,
+            0x40_0000..=0x7f_ffff if !bootable && cd => !map.aden || map.rv,
+            0x88_0000..=0x8f_ffff => map.aden && !map.rv && !req.kind.is_write(),
+            0x90_0000..=0x9f_ffff => map.aden && !map.rv,
+            _ => return None,
+        };
+        if route.target == Target::TmssRom && bootable && !map.aden {
+            return None;
+        }
+        route.target = if selected {
+            Target::Cartridge
+        } else {
+            Target::Float
+        };
+        Some(route)
     }
-    fn local_decode(&self, _: bool) -> LocalDecode {
-        LocalDecode::expansion(
-            None,
-            Some((self.window.map, CartridgeSlot::Inserted)),
-            DIRECT,
-            || self.chips.local_decode(false),
-        )
+
+    fn pro_offset(&self, address: u32) -> u32 {
+        crate::x32::map::cartridge_aperture(address, self.map.bank).unwrap_or(address & 0x3f_ffff)
     }
-    fn route(&self, route: Route, req: &CycleReq) -> Route {
-        let mut route = route.expansion_bus(req);
-        let map = &*self.window.map;
-        match route.expansion_select(req, None, Some((map, CartridgeSlot::Inserted))) {
-            MdSelect::X32(Select::Host)
-                if self.window.boot_policy.access(map.aden, req).is_some() =>
-            {
+
+    fn pro_sample(&self, chips: &mut Chips, route: Route, req: &CycleReq) -> Option<(u16, u16)> {
+        if req.kind.is_write() {
+            return None;
+        }
+        let cart = chips.pro.as_deref_mut().expect("selected PRO");
+        let word = if (0xa1_3000..=0xa1_30ff).contains(&route.address) {
+            cart.time_read(route.address)?
+        } else {
+            let offset = self.pro_offset(route.address);
+            u16::try_from(cart.read(offset & !1, top_bus::Size::Word)).unwrap()
+        };
+        Some((word, u16::MAX))
+    }
+
+    fn pro_apply<H: crate::profile::Hooks>(
+        &mut self,
+        chips: &mut Chips,
+        hooks: H,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) -> bool {
+        if !req.kind.is_write() {
+            return false;
+        }
+        let conflict = self.map.aden && !self.map.rv && req.master == MAIN;
+        let cart_route = route.target == Target::Cartridge;
+        let controls = matches!(route.address, 0xa1_5100..=0xa1_5101 | 0xa1_5106..=0xa1_5107);
+        if (conflict || cart_route || controls)
+            && let Some(x) = self.cooperative.as_deref_mut()
+        {
+            x.catch_up(self.map, chips, at, hooks, &mut ());
+        }
+        let cart = chips.pro.as_deref_mut().unwrap();
+        if conflict {
+            cart.main_write(
+                &CycleReq {
+                    addr: route.address,
+                    ..*req
+                },
+                at,
+            );
+        }
+        if cart_route {
+            if (0xa1_3000..=0xa1_30ff).contains(&route.address) {
+                cart.time_write(&CycleReq {
+                    addr: route.address,
+                    ..*req
+                });
+            } else {
+                let offset = self.pro_offset(route.address);
+                let direct_low = route.address < 0x08_0000 && self.map.aden && cart.bootable();
+                cart.write(req, offset, direct_low);
+            }
+        }
+        cart_route
+    }
+
+    // The caller has already selected the expansion. A CD port can handle
+    // its own selects before delegating the remaining routes here.
+    pub(super) fn refine(
+        &self,
+        chips: &Chips,
+        mut route: Route,
+        req: &CycleReq,
+        select: MdSelect,
+    ) -> Route {
+        let map = &*self.map;
+        match select {
+            MdSelect::X32(Select::Host) if self.boot_policy.access(map.aden, req).is_some() => {
                 route.target = Target::Float;
             }
-            MdSelect::Host | MdSelect::X32(Select::Host) => return self.chips.route(route, req),
+            MdSelect::Host | MdSelect::X32(Select::Host) => return chips.route(route, req),
             MdSelect::X32(Select::Cartridge(address)) => {
                 route.address = address;
                 route.target = Target::Cartridge;
@@ -214,7 +388,7 @@ impl<const DIRECT: bool> Devices<3> for Devices32x<'_, '_, DIRECT> {
             MdSelect::X32(Select::Float)
                 if req.master == MAIN
                     && map.native_wide_ssf_sram_window(route.address)
-                    && self.chips.cart.native().is_some_and(|cart| {
+                    && chips.cart.native().is_some_and(|cart| {
                         cart.selects_wide_ssf_32x_sram(&CycleReq {
                             addr: route.address,
                             ..*req
@@ -226,37 +400,36 @@ impl<const DIRECT: bool> Devices<3> for Devices32x<'_, '_, DIRECT> {
             MdSelect::X32(Select::Adapter | Select::Float) | MdSelect::Vacant => {
                 route.target = Target::Float;
             }
-            MdSelect::CdBios | MdSelect::CdPort => unreachable!("32X-only window"),
+            MdSelect::CdBios | MdSelect::CdPort => unreachable!("CD select passed to the X port"),
         }
         route
     }
-    fn sample(
+    pub(super) fn sample(
         &mut self,
+        chips: &mut Chips,
         hooks: impl crate::profile::Hooks,
         route: Route,
         req: &CycleReq,
         at: u64,
     ) -> Option<(u16, u16)> {
-        self.observe_guest(route, req, at);
-        if DIRECT && let Some(id) = self.window.boot_policy.access(self.window.map.aden, req) {
-            self.window.map.boot_fired |= crate::VideoHacks::STRICT.with(id, true).bits();
+        self.observe_guest(chips, route, req, at);
+        if DIRECT && let Some(id) = self.boot_policy.access(self.map.aden, req) {
+            self.map.boot_fired |= crate::VideoHacks::STRICT.with(id, true).bits();
         }
-        if DIRECT && self.window.boot_policy.ren && crate::x32::map::ren_read(req) {
-            let word = u16::from_be_bytes([0xa1_5100, 0xa1_5101].map(|a| {
-                self.window
-                    .map
-                    .read(self.window.overlay, &self.window.comm, a)
-            })) | 0x80;
+        if DIRECT && self.boot_policy.ren && crate::x32::map::ren_read(req) {
+            let word = u16::from_be_bytes(
+                [0xa1_5100, 0xa1_5101].map(|a| self.map.read(self.overlay, &self.comm, a)),
+            ) | 0x80;
             return Some((word, u16::MAX));
         }
         if !req.kind.is_write()
-            && let Some(x) = self.window.cooperative.as_deref_mut()
+            && let Some(x) = self.cooperative.as_deref_mut()
         {
             let mapped = CycleReq {
                 addr: route.address,
                 ..*req
             };
-            if let Some(data) = x.md_access(hooks, self.window.map, self.chips, &mapped, at) {
+            if let Some(data) = x.md_access(hooks, self.map, chips, &mapped, at) {
                 let w = u16::try_from(data & 0xffff).unwrap();
                 return Some((
                     if req.size == top_bus::Size::Byte {
@@ -269,128 +442,130 @@ impl<const DIRECT: bool> Devices<3> for Devices32x<'_, '_, DIRECT> {
             }
         }
         if route.target == Target::Float
-            && self.window.map.select(route.address) == Select::Adapter
+            && self.map.select(route.address) == Select::Adapter
             && !req.kind.is_write()
         {
-            if let Some((posted, data)) = self.window.effect
+            if let Some((posted, data)) = self.effect
                 && posted == *req
             {
                 return Some((data, u16::MAX));
             }
             if route.address <= 0xff
-                && self.window.overlay.is_empty()
+                && self.overlay.is_empty()
                 && !(0x70..=0x73).contains(&route.address)
             {
                 return Some((0, 0));
             }
             let a = route.address & !1;
-            if a == 0xa1_5102 && at == self.window.command_sample.0 {
-                return Some((u16::from(self.window.command_sample.1), u16::MAX));
+            if a == 0xa1_5102 && at == self.command_sample.0 {
+                return Some((u16::from(self.command_sample.1), u16::MAX));
             }
             return Some((
-                u16::from_be_bytes([a, a + 1].map(|a| {
-                    self.window
-                        .map
-                        .read(self.window.overlay, &self.window.comm, a)
-                })),
+                u16::from_be_bytes([a, a + 1].map(|a| self.map.read(self.overlay, &self.comm, a))),
                 u16::MAX,
             ));
         }
-        let sample = self.chips.sample(hooks, route, req, at);
+        let sample = chips.sample(hooks, route, req, at);
         if route.target == Target::Cartridge
             && req.master == MAIN
-            && self
-                .window
-                .map
-                .native_wide_ssf_sram_window(req.addr & 0xff_ffff)
+            && self.map.native_wide_ssf_sram_window(req.addr & 0xff_ffff)
         {
             // A word strobe can select SRAM, but the high ROM lane still floats.
             return sample.map(|(data, mask)| (data & 0xff, mask & 0xff));
         }
         sample
     }
-    fn apply<H: crate::profile::Hooks>(&mut self, hooks: H, route: Route, req: &CycleReq, at: u64) {
-        self.observe_guest(route, req, at);
+    pub(super) fn apply<H: crate::profile::Hooks>(
+        &mut self,
+        chips: &mut Chips,
+        hooks: H,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) {
+        self.observe_guest(chips, route, req, at);
         if req.kind.is_write()
-            && let Some(x) = self.window.cooperative.as_deref_mut()
+            && let Some(x) = self.cooperative.as_deref_mut()
         {
             let mapped = CycleReq {
                 addr: route.address,
                 ..*req
             };
 
-            if let Some(id) = self.window.boot_policy.access(self.window.map.aden, req) {
-                self.window.map.boot_fired |= crate::VideoHacks::STRICT.with(id, true).bits();
+            if let Some(id) = self.boot_policy.access(self.map.aden, req) {
+                self.map.boot_fired |= crate::VideoHacks::STRICT.with(id, true).bits();
             }
-            let rv = self.window.map.rv;
-            if (self.window.map.aden || self.window.boot_policy.access(false, req).is_some())
-                && x.md_access(hooks, self.window.map, self.chips, &mapped, at)
-                    .is_some()
+            let rv = self.map.rv;
+            if (self.map.aden || self.boot_policy.access(false, req).is_some())
+                && x.md_access(hooks, self.map, chips, &mapped, at).is_some()
             {
-                if rv != self.window.map.rv {
-                    self.window.map_changed = Some(at);
+                if rv != self.map.rv {
+                    chips.diagnostics.rv_toggle();
+                    self.changes.map_changed = Some(at);
                 }
                 return;
             }
         }
-        if let Some((posted, _)) = self.window.effect
+        if let Some((posted, _)) = self.effect
             && posted == *req
         {
-            self.window.effect = None;
+            self.effect = None;
             return;
         }
         if route.target == Target::Float
-            && self.window.map.select(route.address) == Select::Adapter
+            && self.map.select(route.address) == Select::Adapter
             && req.kind.is_write()
         {
-            let released = self.window.map.released;
-            let old_window = (self.window.map.bank, self.window.map.aden);
-            let rv = self.window.map.rv;
-            let fm = self.window.map.irq.fm;
+            let released = self.map.released;
+            let old_window = (self.map.bank, self.map.aden);
+            let rv = self.map.rv;
+            let fm = self.map.irq.fm;
             let data = req.data.to_be_bytes();
             for (i, &byte) in data[4 - req.size as usize..].iter().enumerate() {
-                self.window.map.write(
-                    &mut self.window.comm,
+                self.map.write(
+                    &mut self.comm,
                     route.address + u32::try_from(i).unwrap(),
                     byte,
                 );
             }
-            if old_window != (self.window.map.bank, self.window.map.aden) {
-                self.window.map_changed = Some(at);
+            let window_changed = old_window != (self.map.bank, self.map.aden);
+            if rv != self.map.rv {
+                chips.diagnostics.rv_toggle();
+            }
+            if window_changed {
+                chips.diagnostics.push(self.map.diagnostic_controls());
+                self.changes.map_changed = Some(at);
             }
             if route.address == 0xa1_5100 {
-                self.window.fm_written = Some((req.master, self.window.map.irq.fm, at));
+                self.changes.fm_written = Some((req.master, self.map.irq.fm, at));
             }
             if route.address == 0xa1_5103
                 || (route.address == 0xa1_5102 && req.size == top_bus::Size::Word)
             {
-                self.window.command_written = Some(at);
+                self.changes.command_written = Some(at);
             }
-            if fm != self.window.map.irq.fm
-                || rv != self.window.map.rv
-                || self.window.command_written.is_some()
-                || self.window.fm_written.is_some()
+            if fm != self.map.irq.fm
+                || rv != self.map.rv
+                || self.changes.command_written.is_some()
+                || self.changes.fm_written.is_some()
             {
-                self.window.map_changed = Some(at);
+                self.changes.map_changed = Some(at);
             }
-            if released != self.window.map.released {
-                self.window.reset = Some((self.window.map.released, at));
+            if released != self.map.released {
+                self.changes.reset = Some((self.map.released, at));
             }
         } else {
-            self.chips.apply(hooks, route, req, at);
+            chips.apply(hooks, route, req, at);
             if route.target == Target::VdpStatus
                 && req.kind.is_write()
                 && matches!(req.data & 0xff00, 0x8100 | 0x8c00)
             {
-                self.window.timing_changed = true;
-                self.window.map_changed = Some(at);
+                self.changes.timing_changed = true;
+                self.changes.map_changed = Some(at);
             }
         }
     }
-    fn selects_cartridge_save(&self, address: u32, req: &CycleReq) -> bool {
-        self.chips.selects_cartridge_save(address, req)
-    }
-    fn response(
+    pub(super) fn response(
         &self,
         route: Route,
         req: &CycleReq,
@@ -399,16 +574,16 @@ impl<const DIRECT: bool> Devices<3> for Devices32x<'_, '_, DIRECT> {
         let dma = (req.master == DMA)
             .then(|| Chips::extra_response(req, at))
             .flatten();
-        if !DIRECT || route.target != Target::Float || !self.window.map.aden {
+        if !DIRECT || route.target != Target::Float || !self.map.aden {
             return dma;
         }
-        let x = self.window.cooperative.as_deref()?;
+        let x = self.cooperative.as_deref()?;
         let clock = u64::from(top_time::M68000_TICKS);
         let base = dma
             .and_then(|(t, _, _)| t.end)
             .unwrap_or(at + (4 + u64::from(req.extra_clocks)) * clock);
         let ready = x.md_ready(
-            self.window.map,
+            self.map,
             &CycleReq {
                 addr: route.address,
                 ..*req
@@ -431,144 +606,529 @@ impl<const DIRECT: bool> Devices<3> for Devices32x<'_, '_, DIRECT> {
             Some(end),
         ))
     }
-    fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
+
+    pub(super) fn ready_edge(&self) -> u64 {
+        self.ready
+            .map_or(u64::MAX, |(_, at, _)| at)
+            .min(self.video_ready.map_or(u64::MAX, |(_, at, _)| at))
+    }
+    pub(super) fn release_ready(&mut self, e: &mut DeviceEdges<'_, 3>) {
+        if self.video_ready.is_some_and(|(_, at, _)| at == e.at()) {
+            let (req, _, timing) = self.video_ready.take().unwrap();
+            e.ready_crossing(req, timing);
+        }
+        if self.ready.is_some_and(|(_, at, _)| at == e.at()) {
+            let (req, _, timing) = self.ready.take().unwrap();
+            e.ready_crossing(req, timing);
+        }
+    }
+    pub(super) fn system_reset_level(&mut self, button: bool, at: u64) -> Option<bool> {
+        let old = self.map.button || self.watchdog;
+        if button && !self.map.button {
+            self.map.vres_at = Some(at);
+            self.map.irq.raise(crate::x32::map::Encoder::VRES);
+            self.changes.map_changed = Some(at);
+        }
+        self.map.button = button;
+        let level = button || self.watchdog;
+        (old != level).then_some(level)
+    }
+}
+// Serial X readiness, pin changes and the MD device deadlines have
+// identical settlement on both boards.
+macro_rules! forward_adapter {
+    ($pro:ident) => {
+        forward_md_host!();
+        fn before_samples(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
+            self.chips.before_board_samples::<_, $pro>(hooks, at);
+        }
+
+        fn window_end(&self) -> u64 {
+            self.window.window_end()
+        }
+        fn response(
+            &self,
+            route: Route,
+            req: &CycleReq,
+            at: u64,
+        ) -> Option<(Timing, u32, Option<u64>)> {
+            self.window.response(route, req, at)
+        }
+        fn next_change(&self, v: DeviceView<'_, 3>, at: u64, d: bool) -> u64 {
+            self.chips
+                .next_change(v, at, d)
+                .min(self.window.ready_edge())
+        }
+        #[cfg(feature = "x32-bench")]
+        fn next_change_with_queries(
+            &self,
+            v: DeviceView<'_, 3>,
+            at: u64,
+            d: bool,
+            queries: impl top_bus::diagnostic::Queries,
+        ) -> u64 {
+            let value = self
+                .chips
+                .next_change_with_queries(v, at, d, queries)
+                .min(self.window.ready_edge());
+            queries.scalar("adapter.next_change", value)
+        }
+        fn semantic_deadline(&self, v: DeviceView<'_, 3>, at: u64) -> u64 {
+            self.chips
+                .semantic_deadline(v, at)
+                .min(self.window.ready_edge())
+        }
+        fn change<H: crate::profile::Hooks>(&mut self, hooks: H, e: &mut DeviceEdges<'_, 3>) {
+            self.chips.change(hooks, e);
+            self.window.release_ready(e);
+        }
+    };
+}
+
+impl<const DIRECT: bool, const PRO: bool> Devices<3> for Devices32x<'_, '_, DIRECT, PRO> {
+    forward_adapter!(PRO);
+    const SNOOPS_MAIN_WRITES: bool = PRO;
+    fn snoop_main_write<H: crate::profile::Hooks>(
+        &mut self,
+        hooks: H,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) {
+        if PRO {
+            self.window.pro_apply(self.chips, hooks, route, req, at);
+        }
+    }
+
+    fn system_reset_level(&mut self, button: bool, at: u64) -> Option<bool> {
+        if DIRECT
+            && button
+            && !self.window.map.button
+            && PRO
+            && let Some(x) = self.window.cooperative.as_deref_mut()
+        {
+            x.catch_up(self.window.map, self.chips, at, (), &mut ());
+        }
+        self.window.system_reset_level(button, at)
+    }
+    fn adapter_effect(
+        &self,
+        route: Route,
+        req: &CycleReq,
+        bank: u16,
+    ) -> Option<top_bus::AdapterObservation> {
+        self.window
+            .adapter_effect(CartridgeSlot::Inserted, route, req, bank)
+    }
+    const PLAY_CENSUS: bool = DIRECT;
+    fn play_dma_request(&self) -> bool {
+        self.chips.play_dma_request()
+    }
+    fn play_closed_cycle(&self, route: Route, req: &CycleReq) -> bool {
+        !PRO && route.target != Target::Cartridge && self.chips.play_closed_cycle(route, req)
+    }
+
+    fn md_wait<X: crate::Exec>(&mut self, at: u64, exec: &mut crate::Execution<'_, X>) {
         if DIRECT {
+            self.window.md_wait(self.chips, at, exec);
+        }
+    }
+    // The cooperative path owns a long MD window. Settle its tail so the next
+    // window can enter the native slice with both CPUs materialized.
+    const DEFER_TAIL: bool = !DIRECT;
+
+    fn crossing_route(&self, route: Route, req: &CycleReq) -> bool {
+        self.window.crossing_route(route, req)
+    }
+    fn post_adapter(&mut self, req: CycleReq, route: Route) -> Option<Access> {
+        self.window.post_adapter(req, route)
+    }
+    fn crossing_posted(&self) -> bool {
+        self.window.crossing_posted()
+    }
+    fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
+        if PRO { None } else { self.chips.play_rom() }
+    }
+    fn local_decode(&self, _: bool) -> LocalDecode {
+        if PRO {
+            return LocalDecode::default();
+        }
+        LocalDecode::expansion(
+            None,
+            Some((self.window.map, CartridgeSlot::Inserted)),
+            DIRECT,
+            || self.chips.local_decode(false),
+        )
+    }
+    fn route(&self, route: Route, req: &CycleReq) -> Route {
+        let route = route.expansion_bus(req);
+        if PRO
+            && let Some(cart) = self.chips.pro.as_deref()
+            && let Some(route) = self.window.pro_route(route, req, cart.bootable(), false)
+        {
+            return route;
+        }
+        let select =
+            route.expansion_select(req, None, Some((self.window.map, CartridgeSlot::Inserted)));
+        self.window.refine(self.chips, route, req, select)
+    }
+    fn sample(
+        &mut self,
+        hooks: impl crate::profile::Hooks,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) -> Option<(u16, u16)> {
+        if route.target == Target::Cartridge && PRO {
+            return self.window.pro_sample(self.chips, route, req);
+        }
+        self.window.sample(self.chips, hooks, route, req, at)
+    }
+    fn apply<H: crate::profile::Hooks>(&mut self, hooks: H, route: Route, req: &CycleReq, at: u64) {
+        if !PRO || !self.window.pro_apply(self.chips, hooks, route, req, at) {
+            self.window.apply(self.chips, hooks, route, req, at);
+        }
+    }
+    fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
+        if DIRECT && !PRO {
             self.chips.linear_rom(addr)
         } else {
             None
         }
     }
     fn inline_cart(&self, route: Route, req: &CycleReq) -> bool {
-        if DIRECT {
+        if DIRECT && !PRO {
             return self.chips.inline_cart(route, req);
         }
         false
-    }
-    fn stopped(&self) -> bool {
-        self.chips.stopped()
-    }
-    fn observation(&mut self, at: u64) -> Option<top_bus::Event> {
-        self.chips.observation(at)
-    }
-    fn now(&self, i: usize) -> u64 {
-        self.chips.now(i)
-    }
-    fn skip(&mut self, i: usize, to: u64) {
-        self.chips.skip(i, to);
-    }
-    fn run<B: Bus>(&mut self, i: usize, bus: &mut B, reset: AsyncIn, limit: Limit) -> Stop {
-        self.chips.run(i, bus, reset, limit)
-    }
-    fn next_change(&self, v: DeviceView<'_, 3>, at: u64, d: bool) -> u64 {
-        self.chips
-            .next_change(v, at, d)
-            .min(self.window.ready.map_or(u64::MAX, |(_, ready, _)| ready))
-            .min(
-                self.window
-                    .video_ready
-                    .map_or(u64::MAX, |(_, ready, _)| ready),
-            )
-    }
-    #[cfg(feature = "x32-bench")]
-    fn next_change_with_queries(
-        &self,
-        v: DeviceView<'_, 3>,
-        at: u64,
-        d: bool,
-        queries: impl top_bus::diagnostic::Queries,
-    ) -> u64 {
-        // Equality proof for this duplicate query body: tools/top-bench/src/x32.rs::native_counter_and_exact_replays_match.
-        let value = {
-            self.chips
-                .next_change_with_queries(v, at, d, queries)
-                .min(self.window.ready.map_or(u64::MAX, |(_, ready, _)| ready))
-                .min(
-                    self.window
-                        .video_ready
-                        .map_or(u64::MAX, |(_, ready, _)| ready),
-                )
-        };
-        queries.scalar("adapter.next_change", value)
-    }
-
-    fn advance_private(
-        &mut self,
-        hooks: impl crate::profile::Hooks,
-        v: DeviceView<'_, 3>,
-        before: u64,
-    ) -> u64 {
-        self.chips.advance_private(hooks, v, before)
-    }
-    fn semantic_deadline(&self, v: DeviceView<'_, 3>, at: u64) -> u64 {
-        self.chips
-            .semantic_deadline(v, at)
-            .min(self.window.ready.map_or(u64::MAX, |(_, ready, _)| ready))
-            .min(
-                self.window
-                    .video_ready
-                    .map_or(u64::MAX, |(_, ready, _)| ready),
-            )
-    }
-    fn cache_device_deadline(&self) -> bool {
-        self.chips.cache_device_deadline()
-    }
-    fn before_samples(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
-        self.chips.before_samples(hooks, at);
-    }
-    fn change<H: crate::profile::Hooks>(&mut self, hooks: H, e: &mut DeviceEdges<'_, 3>) {
-        self.chips.change(hooks, e);
-        if self
-            .window
-            .video_ready
-            .is_some_and(|(_, at, _)| at == e.at())
-        {
-            let (req, _, timing) = self.window.video_ready.take().unwrap();
-            e.ready_crossing(req, timing);
-        }
-        if self.window.ready.is_some_and(|(_, at, _)| at == e.at()) {
-            let (req, _, timing) = self.window.ready.take().unwrap();
-            e.ready_crossing(req, timing);
-        }
     }
     fn advance(&mut self, hooks: impl crate::profile::Hooks, to: u64) {
         if DIRECT {
             // The cooperative tail queues the outstanding PWM samples before
             // advancing the mixer to this cut.
-            self.chips.render_tail(hooks, to);
+            self.chips.render_tail::<_, PRO>(hooks, to);
         } else {
-            self.chips.advance(hooks, to);
+            self.chips.advance_board::<_, PRO>(hooks, to);
         }
     }
     fn advance_tail(&mut self, hooks: impl crate::profile::Hooks, to: u64) {
         // Raster deadlines are read by the adapter prefix, so keep that
         // cursor canonical. Audio is caught up in spans at its consumers.
-        self.chips.render_tail(hooks, to);
+        self.chips.render_tail::<_, PRO>(hooks, to);
     }
-    fn fifo_wait(&self, r: Route, q: &CycleReq) -> bool {
-        self.chips.fifo_wait(r, q)
+}
+
+/// The CD and X ports share exactly one set of host devices. Exact has
+/// neither an inline ROM path nor private lead on either link.
+struct Devices32xCd<'a, 'b, 'c, const PLAY: bool, const PRO: bool> {
+    chips: &'a mut Chips,
+    window: &'a mut AdapterWindow<'b, PLAY>,
+    cd: super::CdPort<'a, 'c, PLAY>,
+    slot: CartridgeSlot,
+    external_refresh: Option<super::Refresh>,
+}
+impl<const PLAY: bool, const PRO: bool> Devices32xCd<'_, '_, '_, PLAY, PRO> {
+    fn selects_cd(&self, route: Route, req: &CycleReq) -> bool {
+        !self.pro_floats(route, req) && self.cd.crossing_route(route, req)
     }
-    fn interrupts(&self) -> &[InterruptLine; 2] {
-        self.chips.interrupts()
+
+    fn pro_floats(&self, route: Route, req: &CycleReq) -> bool {
+        PRO && route.target == Target::Float
+            && (0x40_0000..=0x7f_ffff).contains(&req.addr)
+            && self.cd.cd.boot() == crate::mcd::Boot::Cartridge
+            && self
+                .chips
+                .pro
+                .as_deref()
+                .is_some_and(|cart| !cart.bootable())
     }
-    fn sound_reset(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
-        self.chips.sound_reset(hooks, at);
-    }
-    fn host_input(&mut self, hooks: impl crate::profile::Hooks, v: HostInput, at: u64) -> bool {
-        self.chips.host_input(hooks, v, at)
-    }
-    fn system_reset_level(&mut self, button: bool, at: u64) -> Option<bool> {
-        let old = self.window.map.button || self.window.watchdog;
-        if button && !self.window.map.button {
-            self.window.map.vres_at = Some(at);
-            self.window.map.irq.raise(crate::x32::map::Encoder::VRES);
-            self.window.map_changed = Some(at);
+
+    fn pro_contention(&self, req: &CycleReq, sample: Option<(u16, u16)>) -> Option<(u16, u16)> {
+        if PRO
+            && self.window.map.aden
+            && self.window.map.rv
+            && (0x40_0000..=0x7f_ffff).contains(&req.addr)
+            && let Some(cart) = self.chips.pro.as_deref().filter(|c| c.bootable())
+        {
+            let word = u16::try_from(cart.read(req.addr & 0x3f_fffe, top_bus::Size::Word)).unwrap();
+            return sample.map(|(data, mask)| (data & word, mask));
         }
-        self.window.map.button = button;
-        let level = button || self.window.watchdog;
-        (old != level).then_some(level)
+        sample
     }
-    fn host_reset(&mut self, at: u64) {
-        self.chips.host_reset(at);
+
+    fn pcb_offset(&self, address: u32) -> Option<u32> {
+        if (0x40_0000..=0x7f_ffff).contains(&address) {
+            Some(address - 0x40_0000)
+        } else {
+            crate::x32::map::cartridge_aperture(address, self.window.map.bank)
+        }
+    }
+
+    fn pcb_catch_up(&mut self, hooks: impl crate::profile::Hooks, at: u64) {
+        if PLAY && let Some(x) = self.window.cooperative.as_deref_mut() {
+            x.catch_up(self.window.map, self.chips, at, hooks, &mut ());
+        }
+    }
+}
+
+impl<const PLAY: bool, const PRO: bool> MdExt for Devices32xCd<'_, '_, '_, PLAY, PRO> {}
+impl<const PLAY: bool, const PRO: bool> Devices<3> for Devices32xCd<'_, '_, '_, PLAY, PRO> {
+    forward_adapter!(PRO);
+    const PLAY_CENSUS: bool = PLAY;
+    const HAS_CD_WORD_RAM: bool = PLAY && !PRO;
+    const SNOOPS_MAIN_WRITES: bool = PRO;
+    fn snoop_main_write<H: crate::profile::Hooks>(
+        &mut self,
+        hooks: H,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) {
+        if PRO {
+            self.window.pro_apply(self.chips, hooks, route, req, at);
+        }
+    }
+
+    fn system_reset_level(&mut self, button: bool, at: u64) -> Option<bool> {
+        if button && !self.window.map.button && self.slot.ram_board() {
+            self.pcb_catch_up((), at);
+        }
+        self.window.system_reset_level(button, at)
+    }
+    fn md_wait<X: crate::Exec>(&mut self, at: u64, exec: &mut crate::Execution<'_, X>) {
+        self.window.md_wait(self.chips, at, exec);
+    }
+    fn play_dma_request(&self) -> bool {
+        PLAY && self.chips.play_dma_request()
+    }
+    fn play_word_ram_ready(&self, address: u32) -> bool {
+        // The direct shortcut skips the Main write strobe on the cartridge
+        // connector. A PRO mount must deliver it to the overlap detector.
+        self.cd.cd.play_word_ram_ready(address)
+    }
+    fn play_word_ram_access(&mut self, req: &CycleReq, address: u32) -> u32 {
+        self.cd.cd.play_word_ram_access(req, address)
+    }
+    fn play_closed_cycle(&self, route: Route, req: &CycleReq) -> bool {
+        PLAY && !PRO
+            && route.target != Target::Cartridge
+            && !self.crossing_route(route, req)
+            && self.chips.play_closed_cycle(route, req)
+    }
+    fn local_decode(&self, _: bool) -> LocalDecode {
+        if !PLAY || PRO {
+            return LocalDecode::default();
+        }
+        LocalDecode::expansion(
+            Some(self.cd.cd.boot()),
+            Some((self.window.map, self.slot)),
+            true,
+            || self.chips.local_decode(false),
+        )
+    }
+    fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
+        if PRO {
+            None
+        } else if PLAY && self.slot == CartridgeSlot::Inserted {
+            self.chips.play_rom()
+        } else {
+            self.cd.play_rom()
+        }
+    }
+    fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
+        if PRO {
+            None
+        } else if PLAY && self.slot == CartridgeSlot::Inserted {
+            self.chips.linear_rom(addr)
+        } else {
+            self.cd.linear_rom(addr)
+        }
+    }
+    fn inline_cart(&self, route: Route, req: &CycleReq) -> bool {
+        PLAY && !PRO
+            && if self.slot == CartridgeSlot::Inserted {
+                self.chips.inline_cart(route, req)
+            } else {
+                self.cd.bios_route(route, req) && !req.kind.is_write()
+            }
+    }
+    fn adapter_effect(
+        &self,
+        route: Route,
+        req: &CycleReq,
+        bank: u16,
+    ) -> Option<top_bus::AdapterObservation> {
+        self.window.adapter_effect(self.slot, route, req, bank)
+    }
+    fn route(&self, route: Route, req: &CycleReq) -> Route {
+        let mut route = route.expansion_bus(req);
+        if PRO {
+            let cart = self.chips.pro.as_deref().expect("mounted PRO");
+            let bootable = cart.bootable();
+            if let Some(pro) = self.window.pro_route(route, req, bootable, true) {
+                return pro;
+            }
+            if let Some(address) = route.expansion_address(req)
+                && address < 0x80_0000
+            {
+                let effective = if bootable {
+                    crate::mcd::Boot::Cartridge
+                } else {
+                    crate::mcd::Boot::Disc
+                };
+                if (effective.base()..effective.base() + 0x40_0000).contains(&address) {
+                    route.address = address - effective.base() + self.cd.cd.boot().base();
+                    route.target = Target::Float;
+                    return route;
+                }
+            }
+        }
+        let select = route.expansion_select(
+            req,
+            Some(self.cd.cd.boot()),
+            Some((self.window.map, self.slot)),
+        );
+        if matches!(select, MdSelect::CdPort | MdSelect::CdBios) {
+            // Only the primary disc BIOS can use MD's linear ROM path.
+            route.target = if self.slot == CartridgeSlot::Inserted {
+                Target::Float
+            } else {
+                super::CdPort::<PLAY>::target(select, req)
+            };
+            return route;
+        }
+        self.window.refine(self.chips, route, req, select)
+    }
+    fn crossing_route(&self, route: Route, req: &CycleReq) -> bool {
+        (route.target == Target::Float && self.selects_cd(route, req))
+            || self.window.crossing_route(route, req)
+    }
+    fn post_adapter_at(&mut self, req: CycleReq, route: Route, at: u64) -> Option<Access> {
+        if route.target == Target::Float && self.selects_cd(route, &req) {
+            return Some(self.cd.post(req, route.address, at, self.external_refresh));
+        }
+        self.window.post_adapter(req, route)
+    }
+    fn crossing_posted(&self) -> bool {
+        self.window.crossing_posted() || self.cd.window.post.is_some()
+    }
+    fn sample(
+        &mut self,
+        hooks: impl crate::profile::Hooks,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) -> Option<(u16, u16)> {
+        // A banked cartridge route can carry a translated low address.
+        // Play also certifies disc BIOS reads as linear cartridge cycles.
+        if self.pro_floats(route, req) {
+            return None;
+        }
+        if !req.kind.is_write() {
+            if route.target == Target::Float && self.selects_cd(route, req) {
+                let sample = self.cd.sample(req, at);
+                return if PRO {
+                    self.pro_contention(req, sample)
+                } else {
+                    sample
+                };
+            }
+            if (route.target == Target::Float
+                || (PLAY
+                    && self.slot != CartridgeSlot::Inserted
+                    && route.target == Target::Cartridge))
+                && self.cd.bios_route(route, req)
+            {
+                let sample = Some((self.cd.cd.bios().word(route.address), u16::MAX));
+                return if PRO {
+                    self.pro_contention(req, sample)
+                } else {
+                    sample
+                };
+            }
+        }
+        if PRO && route.target == Target::Cartridge {
+            return self.window.pro_sample(self.chips, route, req);
+        }
+        if self.slot == CartridgeSlot::PagedRam && route.target == Target::Cartridge {
+            let offset = self.pcb_offset(route.address)?;
+            let cart = self.chips.pcb_ram_cart.as_deref().expect("mounted PCB");
+            return Some((
+                u16::try_from(cart.read(offset & !1, top_bus::Size::Word)).unwrap(),
+                u16::MAX,
+            ));
+        }
+        self.window.sample(self.chips, hooks, route, req, at)
+    }
+    fn apply<H: crate::profile::Hooks>(&mut self, hooks: H, route: Route, req: &CycleReq, at: u64) {
+        if PRO && self.window.pro_apply(self.chips, hooks, route, req, at) {
+            return;
+        }
+        if route.target == Target::Float {
+            if self.selects_cd(route, req) {
+                self.cd.apply(req, at);
+                return;
+            }
+            if self.cd.bios_route(route, req) {
+                return;
+            }
+        }
+        if PLAY
+            && self.slot != CartridgeSlot::Inserted
+            && route.target == Target::Cartridge
+            && self.cd.bios_route(route, req)
+        {
+            return;
+        }
+        if self.slot == CartridgeSlot::PagedRam && req.kind.is_write() {
+            if route.target == Target::Cartridge {
+                // A lagging SH turn must observe the old SRAM and latches.
+                self.pcb_catch_up(hooks, at);
+                let offset = self.pcb_offset(route.address);
+                let cart = self.chips.pcb_ram_cart.as_deref_mut().expect("mounted PCB");
+                cart.write(req, route.address, offset);
+                return;
+            }
+            if matches!(route.address, 0xa1_5100..=0xa1_5101 | 0xa1_5106..=0xa1_5107) {
+                self.pcb_catch_up(hooks, at);
+            }
+        }
+        self.window.apply(self.chips, hooks, route, req, at);
+    }
+    fn advance(&mut self, hooks: impl crate::profile::Hooks, to: u64) {
+        // Stage FM/PSG through each forced CD edge before Sub changes a
+        // held sample. Combined mode defers PWM until the X tail arrives.
+        self.chips.advance_board::<_, PRO>(hooks, to);
+    }
+}
+
+impl super::MdMachine {
+    pub(crate) fn holds_adapter_grant(&self, req: &CycleReq) -> bool {
+        self.island.board.state.transactions[usize::from(req.master)].granted(req.master, req.seq)
+    }
+
+    pub(crate) fn run_32xcd<X: crate::Exec, const PLAY: bool, const PRO: bool>(
+        &mut self,
+        exec: &mut crate::Execution<'_, X>,
+        from: u64,
+        window: &mut AdapterWindow<'_, PLAY>,
+        cd: &mut super::CdPort<'_, '_, PLAY>,
+        slot: CartridgeSlot,
+    ) -> u64 {
+        let rv = window.map.aden && window.map.rv;
+        self.with_adapter(exec, from, rv, |island, chips, exec| {
+            let mut devices = Devices32xCd::<PLAY, PRO> {
+                chips,
+                window,
+                slot,
+                external_refresh: island.board.config.external_refresh,
+                cd: super::CdPort {
+                    window: cd.window,
+                    cd: cd.cd,
+                },
+            };
+            super::scheduler::Runtime::new(island, &mut devices, exec, from).run_window::<PLAY>()
+        })
     }
 }
 
@@ -662,22 +1222,9 @@ mod tests {
                         if boot == Boot::Disc {
                             assert_eq!(read(0x40_0070), Vacant);
                             assert_eq!(read(0x60_0000), Vacant);
-                            assert_eq!(
-                                read(0x88_0000),
-                                if aden && !rv {
-                                    Vacant
-                                } else {
-                                    X32(map.select(0x88_0000 + lane))
-                                }
-                            );
-                            assert_eq!(
-                                read(0x90_0000),
-                                if aden && !rv {
-                                    Vacant
-                                } else {
-                                    X32(map.select(0x90_0000 + lane))
-                                }
-                            );
+                            for address in [0x88_0000, 0x8f_fffe, 0x90_0000, 0x9f_fffe] {
+                                assert_eq!(read(address), Vacant);
+                            }
                         } else {
                             assert_eq!(
                                 read(0x70),
@@ -820,25 +1367,123 @@ mod tests {
     }
 
     fn test_window(map: &mut Map) -> AdapterWindow<'_> {
-        AdapterWindow {
-            cooperative: None,
-            boot_policy: crate::x32::map::BootPolicy::DEFAULT,
-            watchdog: false,
-            command_sample: (0, 0),
-            command_written: None,
-            fm_written: None,
+        AdapterWindow::new(
             map,
-            overlay: &[],
-            comm: Comm::EMPTY,
-            post: None,
-            ready: None,
-            video_ready: None,
-            map_changed: None,
-            timing_changed: false,
-            reset: None,
-            grant: None,
-            effect: None,
+            &[],
+            Comm::EMPTY,
+            crate::x32::map::BootPolicy::DEFAULT,
+            MainService::CARTRIDGE,
+            None,
+        )
+    }
+
+    #[test]
+    fn pro_time_writes_use_the_rv_gate_without_changing_normal_boards() {
+        let (req, route) = physical_request(0xa1_30f2, MAIN, Size::Word, CycleKind::Write);
+        for (aden, rv) in [(false, false), (true, false), (true, true)] {
+            let mut md = md_with_save_lane(MdOptions::default());
+            let mut map = Map::POWER;
+            map.aden = aden;
+            map.rv = rv;
+            let port = test_window(&mut map);
+            let pro = port.pro_route(route, &req, true, false).unwrap();
+            assert_eq!(
+                pro.target,
+                if aden && !rv {
+                    Target::Float
+                } else {
+                    Target::Cartridge
+                }
+            );
+            let select =
+                route.expansion_select(&req, None, Some((port.map, CartridgeSlot::Inserted)));
+            assert_eq!(
+                port.refine(&md.chips, route, &req, select).target,
+                Target::Cartridge
+            );
+            md.mount_pro(
+                crate::x32::pro::Cart::new(crate::ProMount::default(), None, &[], false).unwrap(),
+            );
+            let (read, route) = physical_request(0xa1_30d4, MAIN, Size::Word, CycleKind::Read);
+            let pro = port.pro_route(route, &read, true, false).unwrap();
+            assert_eq!(
+                port.pro_sample(&mut md.chips, pro, &read),
+                Some((0x55a1, u16::MAX))
+            );
         }
+    }
+
+    #[test]
+    fn pure_disc_bios_read_does_not_report_a_cartridge_rv_hole() {
+        let mut map = Map::POWER;
+        map.aden = true;
+        map.rv = true;
+        let port = test_window(&mut map);
+        let (req, mut route) = physical_request(0x1070, MAIN, Size::Word, CycleKind::Read);
+        let select = route.expansion_select(
+            &req,
+            Some(Boot::Disc),
+            Some((port.map, CartridgeSlot::Empty)),
+        );
+        assert_eq!(select, MdSelect::CdBios);
+        route.target = super::super::CdPort::<false>::target(select, &req);
+        assert_eq!(
+            port.adapter_effect(CartridgeSlot::Empty, route, &req, 0),
+            None
+        );
+        assert_eq!(
+            port.adapter_effect(CartridgeSlot::Inserted, route, &req, 0),
+            Some(top_bus::AdapterObservation::RvHole)
+        );
+    }
+
+    #[test]
+    fn port_keeps_the_granted_bank_and_both_reset_edges() {
+        let mut md = md_with_save_lane(MdOptions::default());
+        let mut map = Map::POWER;
+        map.aden = true;
+        map.released = true;
+        let mut port = test_window(&mut map);
+        let (read, base) = physical_request(0x90_0100, MAIN, Size::Word, CycleKind::Read);
+        let route = |port: &AdapterWindow, chips: &Chips| {
+            let select =
+                base.expansion_select(&read, None, Some((port.map, CartridgeSlot::Inserted)));
+            port.refine(chips, base, &read, select)
+        };
+        let latched = route(&port, &md.chips);
+        assert_eq!(latched.address, 0x100);
+        assert_eq!(port.post_adapter(read, latched), Some(Access::Posted));
+        let (req, cart, address) = port.post.take().unwrap();
+        assert!(cart);
+        assert_eq!(address, latched.address);
+        let timing = Timing {
+            grant: 3,
+            sample: top_bus::SampleAt::None,
+            effect: None,
+            end: None,
+        };
+        port.grant = Some((req, timing));
+        let mut write = |port: &mut AdapterWindow, addr, data, at| {
+            let (mut req, mut route) = physical_request(addr, MAIN, Size::Word, CycleKind::Write);
+            req.data = data;
+            route.target = Target::Float;
+            port.apply(&mut md.chips, (), route, &req, at);
+        };
+        write(&mut port, 0xa1_5104, 2, 4);
+        assert_eq!(port.changes.map_changed, Some(4));
+        assert_eq!(
+            port.post_adapter(read, latched),
+            Some(Access::Granted(timing))
+        );
+        assert!(port.grant.is_none() && port.post.is_none());
+        write(&mut port, 0xa1_5100, 0x8001, 4);
+        assert_eq!(port.changes.reset, Some((false, 4)));
+        assert_eq!(port.changes.fm_written, Some((MAIN, true, 4)));
+        assert_eq!(port.window_end(), 5);
+        port.changes = AdapterChanges::default();
+        write(&mut port, 0xa1_5100, 3, 5);
+        assert_eq!(port.changes.reset, Some((true, 5)));
+        assert_eq!(route(&port, &md.chips).address, 0x20_0100);
     }
 
     #[test]
@@ -850,7 +1495,7 @@ mod tests {
             ..CycleReq::default()
         };
         assert_eq!(
-            md.read_sh_cart(&req, 0x20_0000, 0),
+            md.read_sh_cart::<false>(&req, 0x20_0000, 0),
             Err(crate::md::ShCartOpen::SaveLane)
         );
 

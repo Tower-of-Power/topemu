@@ -1697,3 +1697,59 @@ fn palette_attribution_marks_operator_gain_and_backdrop_by_layer_not_colour() {
     }
     assert_eq!(p.palette_attribution(PixelCode(1 << 18)), PixelCode(0));
 }
+
+// overlay-audio §4 (single-source, ares). Same palette entry and RGB,
+// alternating opaque and transparent lanes, including operator sprites.
+#[test]
+fn pac_backdrop_follows_the_underlying_winner_in_groups_and_scalar_dots() {
+    #[derive(Default)]
+    struct Plane<const GROUP: bool>(Vec<bool>, Vec<PixelCode>);
+    impl<const GROUP: bool> DotSink for Plane<GROUP> {
+        const SPANS: bool = GROUP;
+        const BACKDROP: bool = true;
+        fn backdrop(&mut self, b: bool) {
+            self.0.push(b);
+        }
+        fn ticked(&mut self, _: &crate::Raster, _: u64) {}
+        fn source(&mut self, _: u32, _: u64) -> Option<u16> {
+            None
+        }
+        fn dot(&mut self, _: u64, d: &VideoDot) {
+            self.1.push(d.code);
+        }
+        fn span(&mut self, _: u64, _: u16, _: u16, _: VideoHacks, _: usize, c: &[PixelCode]) {
+            self.1.extend_from_slice(c);
+        }
+    }
+    fn capture<const GROUP: bool>(operator: u8, cut: u64) -> Plane<GROUP> {
+        let mut p = device();
+        p.write_control(0x8701);
+        p.write_control(if operator == 0 { 0x8c81 } else { 0x8c89 });
+        p.picture.line = 20;
+        p.refresh_line();
+        p.raster.state.h = PICTURE_START + 7;
+        p.picture.planes[0][8..16].copy_from_slice(&[1, 0, 1, 0, 1, 0, 1, 0]);
+        p.picture.planes[1][8..16].fill(0);
+        p.picture.pixels[8..16].fill(operator);
+        p.debug_set_cram(1, 0x444);
+        let mut sink = Plane::default();
+        p.sample_dots(VideoHacks::DEFAULT, 24, cut, &mut sink)
+            .unwrap();
+        p.sample_dots(VideoHacks::DEFAULT, cut, 216, &mut sink)
+            .unwrap();
+        sink
+    }
+    for op in [0, 126, 127] {
+        let expected = capture::<false>(op, 24);
+        assert_eq!(
+            expected.0,
+            [false, true, false, true, false, true, false, true]
+        );
+        assert!(expected.1.iter().all(|code| code.0 & 0xeee == 0x444));
+        for cut in (24..=216).step_by(24) {
+            let got = capture::<true>(op, cut);
+            assert_eq!(got.0, expected.0);
+            assert_eq!(got.1, expected.1);
+        }
+    }
+}

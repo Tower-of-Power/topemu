@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod bios;
 mod desktop;
 mod diagnostic_log;
+mod disc_target;
 mod folders;
 mod games_index;
 mod headless;
@@ -37,6 +40,15 @@ fn main() -> ExitCode {
 
 fn run() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    if args.len() > 1
+        || args
+            .first()
+            .is_some_and(|option| option.to_string_lossy().starts_with('-'))
+    {
+        top_platform_sdl::attach_parent_console();
+    }
+
     match args.as_slice() {
         [option] if option == "--help" || option == "-h" => {
             println!(

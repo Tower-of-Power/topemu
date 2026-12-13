@@ -66,6 +66,8 @@ impl Turns {
 pub struct ProfileScalars<const PEER: bool> {
     pub(super) board: S32xScalars,
     pub(super) turns: Turns,
+    pub(super) pro: Option<super::pro::State>,
+    pub(super) cart_read: Option<super::CartRead>,
 }
 impl<const PEER: bool> core::ops::Deref for ProfileScalars<PEER> {
     type Target = S32xScalars;

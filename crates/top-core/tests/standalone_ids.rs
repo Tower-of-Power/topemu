@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Goldens captured at e9d22cce for Fast, Exact and Audit, in that order.
+//! Original goldens captured at e9d22cce for Fast, Exact and Audit, in that order.
 //! Each tuple pins the table fingerprint, observation stream and full File bytes.
+//! Mega CD File hashes reflect the identity revisions in reference 810, reference 818 and reference 827.
 use std::{convert::Infallible, fmt::Debug, num::NonZeroU64};
 
 use top_core::{
@@ -255,34 +256,34 @@ fn mega_cd_tables_files_and_probes() {
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0x0bf1_1b91_a36c_2490,
-                    0x61f1_e812_f92e_354f
+                    0x2630_3d0b_8dd5_dbc4
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0x0bf1_1b91_a36c_2490,
-                    0x61f1_e812_f92e_354f
+                    0x2630_3d0b_8dd5_dbc4
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0x8629_ae80_f358_94bb,
-                    0x61f1_e812_f92e_354f
+                    0x2630_3d0b_8dd5_dbc4
                 ),
             ],
             [
                 (
                     0x0cb0_cf9e_db6a_1c68,
                     0xaba0_4f35_b6e9_329a,
-                    0xcc3d_a43f_f04f_c3da
+                    0x892a_130b_493f_4e79
                 ),
                 (
                     0x84cb_618c_5e94_0aab,
                     0xaba0_4f35_b6e9_329a,
-                    0xcc3d_a43f_f04f_c3da
+                    0x892a_130b_493f_4e79
                 ),
                 (
                     0xf2fe_bc01_9236_9782,
                     0xc578_c0a6_430d_4a85,
-                    0xcc3d_a43f_f04f_c3da
+                    0x892a_130b_493f_4e79
                 ),
             ],
         ]

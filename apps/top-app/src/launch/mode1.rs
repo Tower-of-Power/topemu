@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Preflight for an explicitly paired 32X cartridge and Mega CD tray.
+use std::{
+    collections::HashSet,
+    io,
+    path::{Path, PathBuf},
+};
+
+use sha2::{Digest, Sha256};
+use top_content::{ErrorKind, Family, ImportOptions, PairedDisc, ResidentDisc, Source};
+use top_host_api::OptionSet;
+use top_runtime::config::Config;
+use top_session::{MdSettings, S32xCdProfile};
+use top_ui::shell::BoardSource;
+
+use super::{
+    Launch, Mode1Boot, Refusal, Staged, md_board_status, ngcd, read, read_save, resolve,
+    stage_x32cd,
+};
+use crate::{
+    folders::Folders,
+    game_key,
+    load_error::{self, PairingProblem, Problem},
+    pairing::Mode1,
+};
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) struct Edit {
+    pub source: Source,
+    pub key: String,
+    pub pair: Option<Mode1>,
+}
+
+pub(super) fn saved_at_source(config: &Config, source: &Source) -> Option<String> {
+    Mode1::entries(config)
+        .find(|(_, pair)| pair.matches(source))
+        .map(|(key, _)| key.to_owned())
+}
+
+pub(super) fn cartridge_read_problem(paired: bool, error: &io::Error) -> Problem {
+    if paired && error.kind() == io::ErrorKind::NotFound {
+        return Problem::pairing(
+            PairingProblem::CartridgeMissing,
+            "The cartridge in this Mega CD pairing could not be found.",
+            error.to_string(),
+        );
+    }
+    load_error::unreadable(error)
+}
+
+pub(super) fn saved(config: &Config, source: &Source, key: &str) -> Result<Option<Mode1>, Refusal> {
+    let pair = Mode1::saved(config, key).map_err(|error| invalid_pair(source, error))?;
+    if pair.is_none()
+        && let Some(expected) = saved_at_source(config, source)
+    {
+        return Err(Refusal::new(
+            source,
+            Some(expected),
+            Problem::pairing(
+                PairingProblem::CartridgeMismatch,
+                format!(
+                    "The cartridge at this path has changed. Choose “{}” from its library menu to start it on its own.",
+                    top_ui::game_list::REMOVE_MEGA_CD_PAIRING
+                ),
+                "Cartridge fingerprint differs from the saved Mega CD pairing.",
+            ),
+        ));
+    }
+    Ok(pair)
+}
+
+fn invalid_pair(source: &Source, error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(
+        source,
+        None,
+        Problem::pairing(
+            PairingProblem::Manifest,
+            "The Mega CD pairing could not be read. Choose a disc or playlist to pair it again.",
+            error.to_string(),
+        ),
+    )
+}
+
+fn require_cartridge(
+    config: &Config,
+    source: &Source,
+    key: &str,
+    bytes: &[u8],
+) -> Result<(), Refusal> {
+    if resolve(source, bytes, config, key).is_ok_and(|launch| launch.payload.family == Family::S32x)
+    {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        source,
+        Some(key.to_owned()),
+        Problem::pairing(
+            PairingProblem::CartridgeMismatch,
+            "Choose a 32X cartridge to pair with a Mega CD disc.",
+            "The selected cartridge does not resolve to 32X.",
+        ),
+    ))
+}
+
+pub(crate) fn prepare_edit(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    selection: Option<&Path>,
+) -> Result<Edit, Refusal> {
+    let (bytes, source) = match read(source) {
+        Ok(cartridge) => cartridge,
+        Err(error) => {
+            if selection.is_none()
+                && let Some(key) = saved_at_source(config, source)
+            {
+                return Ok(Edit {
+                    source: source.clone(),
+                    key,
+                    pair: None,
+                });
+            }
+            return Err(Refusal::new(source, None, load_error::unreadable(&error)));
+        }
+    };
+    let key = game_key(&bytes);
+    let Some(selection) = selection else {
+        let key = if Mode1::exists(config, &key) {
+            key
+        } else {
+            saved_at_source(config, &source).unwrap_or(key)
+        };
+        return Ok(Edit {
+            source,
+            key,
+            pair: None,
+        });
+    };
+    require_cartridge(config, &source, &key, &bytes)?;
+    let paths = if crate::disc_target::is_playlist(selection) {
+        top_content::read_disc_playlist(selection)
+            .map_err(|error| disc_failure(&source, 1, selection, io_kind(&error), &error))?
+    } else {
+        vec![selection.to_owned()]
+    };
+    let mut seen = HashSet::new();
+    let mut members = Vec::with_capacity(paths.len());
+    let streaming = ngcd::stream_options(folders, config);
+    for (index, path) in paths.iter().enumerate() {
+        let refuse = |error| disc_failure(&source, index + 1, path, io_kind(&error), &error);
+        let selected = top_runtime::mdcd::disc_image_source(path).map_err(refuse)?;
+        let canonical = std::fs::canonicalize(&selected).map_err(refuse)?;
+        if !seen.insert(canonical.clone()) {
+            return Err(invalid_pair(&source, "The playlist repeats a disc."));
+        }
+        let disc = open_member(&source, index + 1, &canonical, None, &streaming)?;
+        let path = crate::pairing::portable_cue(&source.path, &selected)
+            .map_err(|error| invalid_pair(&source, error))?;
+        members.push(PairedDisc {
+            path,
+            fingerprint: disc.fingerprint(),
+        });
+    }
+    let pair = Mode1::new(&source, members).map_err(|error| invalid_pair(&source, error))?;
+    Ok(Edit {
+        source,
+        key,
+        pair: Some(pair),
+    })
+}
+
+fn io_kind(error: &io::Error) -> ErrorKind {
+    if error.kind() == io::ErrorKind::NotFound {
+        ErrorKind::MissingMember
+    } else {
+        ErrorKind::Io
+    }
+}
+
+fn disc_failure(
+    source: &Source,
+    number: usize,
+    path: &Path,
+    kind: ErrorKind,
+    error: &dyn std::fmt::Display,
+) -> Refusal {
+    let reason = match kind {
+        ErrorKind::MissingMember => "could not be found",
+        ErrorKind::IdentityMismatch => "does not match the saved pairing or is incompatible",
+        _ => "could not be opened",
+    };
+    Refusal::new(
+        source,
+        None,
+        Problem::pairing(
+            PairingProblem::Disc { number, kind },
+            format!(
+                "Disc {number} in this Mega CD pairing {reason}. Check its files or choose a disc again."
+            ),
+            format!("{} · {kind}: {error}", path.display()),
+        ),
+    )
+}
+
+fn open_member(
+    source: &Source,
+    number: usize,
+    path: &Path,
+    expected: Option<&[u8; 32]>,
+    streaming: &top_content::StreamOptions,
+) -> Result<ResidentDisc, Refusal> {
+    top_content::open_paired_disc(path, expected, &ImportOptions::new(), streaming)
+        .map_err(|error| disc_failure(source, number, path, error.kind(), &error))
+}
+
+fn load_discs(
+    source: &Source,
+    pair: &Mode1,
+    streaming: &top_content::StreamOptions,
+) -> Result<Vec<(PathBuf, ResidentDisc)>, Refusal> {
+    if !(1..=99).contains(&pair.members().len()) {
+        return Err(invalid_pair(source, "A disc set needs 1–99 members."));
+    }
+    let directory = source.path.parent().unwrap_or(Path::new("."));
+    pair.members()
+        .iter()
+        .enumerate()
+        .map(|(index, member)| {
+            let path = directory.join(&member.path);
+            let path = std::fs::canonicalize(&path)
+                .map_err(|error| disc_failure(source, index + 1, &path, io_kind(&error), &error))?;
+            let disc = open_member(
+                source,
+                index + 1,
+                &path,
+                Some(&member.fingerprint),
+                streaming,
+            )?;
+            Ok((path, disc))
+        })
+        .collect()
+}
+
+pub(super) fn stage(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    (bytes, cart_key): (Vec<u8>, String),
+    pair: &Mode1,
+    fallback: Option<(&str, &crate::folders::GameFiles)>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    require_cartridge(config, source, &cart_key, &bytes)?;
+    let refuse = |problem| Refusal::new(source, Some(cart_key.clone()), problem);
+    let mut settings = MdSettings::default();
+    settings.add_s32x_hacks();
+    settings.add_x32cd_options();
+    let settings = crate::configure_settings(settings, config, &cart_key);
+    if settings.value("md_strict_video") == Some("on")
+        && settings.x32cd_profile() == S32xCdProfile::Play
+    {
+        return Err(refuse(Problem::new(
+            "32X CD Play requires Strict video to be off. Select Exact or turn off Strict video in Settings.",
+            "Strict video requires the Exact profile.",
+        )));
+    }
+    if settings.value(top_session::X32_FAST_CARTRIDGE_ROM_KEY) == Some("on") {
+        return Err(refuse(Problem::new(
+            "Turn off Fast cartridge ROM in the cartridge's settings to start 32X CD Mode 1.",
+            "32X CD Mode 1 requires standard cartridge ROM timing.",
+        )));
+    }
+    let discs = load_discs(source, pair, &ngcd::stream_options(folders, config))?;
+    let (firmware, dump) = crate::bios::x32cd_firmware(config, &folders.default_bios(), &settings)
+        .map_err(|error| refuse(Problem::x32cd_firmware(error)))?;
+    let tmss = crate::bios::MdFirmware::resolve(
+        Some(config),
+        &source.path,
+        Some(&folders.default_bios()),
+        &settings,
+    )
+    .tmss(&settings)
+    .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+    let mut files = match fallback {
+        Some((running, files)) if running == cart_key => files.clone(),
+        _ => folders
+            .game(config, &cart_key, Some(&source.title()))
+            .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?,
+    };
+    let pro = super::pro_selected(config, &cart_key);
+    if pro {
+        let saves = folders.path(top_ui::settings::DataFolder::Saves, config);
+        files.save = saves.join(format!("{cart_key}.pro.ram"));
+        files.notice = None;
+    }
+    let save_enabled = if pro {
+        true
+    } else {
+        md_board_status(&settings, &bytes, &files.save)
+            .map_err(refuse)?
+            .source
+            != BoardSource::SaveDisabled
+    };
+    let cart_save = save_enabled
+        .then(|| read_save(&files.save))
+        .transpose()
+        .map_err(|error| refuse(load_error::from_start(&error, &files.save)))?
+        .flatten();
+    let mut media = top_runtime::x32cd::X32CdMedia::new(&settings, firmware, &dump);
+    media.cd = media.cd.with_imported_discs(discs, 0);
+    if pro {
+        let mount = super::prepare_pro(config, &cart_key, &source.path)
+            .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
+        media = media.with_pro(mount, files.save.clone());
+    }
+    let session = media
+        .mode1_session(&bytes, tmss.clone(), cart_save.as_deref(), None)
+        .map_err(|error| refuse(Problem::x32cd_boot(&error)))?;
+    let (machine, tray) = session.x32cd_identity();
+    let mut digest = Sha256::new();
+    digest.update(machine);
+    digest.update(tray);
+    let slot_dir = format!("32x-cd-mode1-{:x}", digest.finalize());
+    let mut staged = stage_x32cd(config, folders, source, cart_key.clone(), media, trace)
+        .map_err(|error| refuse(Problem::x32cd_boot(&error)))?;
+    let Launch::X32Cd(launch) = &mut staged.launch else {
+        unreachable!()
+    };
+    launch.mode1 = Some(Mode1Boot { tmss, slot_dir });
+    staged.board.short = if pro {
+        "32X CD Mode 1 · Mega EverDrive PRO"
+    } else {
+        "32X CD Mode 1"
+    }
+    .into();
+    staged.board.full = format!("32X CD Mode 1 · {}\n{}", source.title(), staged.board.full);
+    staged.family = Family::S32x;
+    staged.files = files;
+    staged.save_enabled = save_enabled;
+    staged.bytes = bytes;
+    Ok(staged)
+}

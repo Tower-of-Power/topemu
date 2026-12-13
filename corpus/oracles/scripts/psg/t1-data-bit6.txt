@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#registers-and-write-protocol
+# spec: crates/top-psg/src/lib.rs
 # test: T1 tone data bit 6 ignored; attenuation and noise data bytes ignore bits 6-4 / 6-3
 id t1-data-bit6
 chip psg

@@ -61,6 +61,80 @@ fn library_and_open_share_disc_evidence_and_explicit_retry() {
     assert!(app.dialog.as_ref().unwrap().lines[0].contains("TOP-SP1"));
 }
 
+#[test]
+fn x32cd_refusal_retries_an_ambiguous_disc_as_mega_cd_and_saves_the_choice() {
+    use crate::disc_target::Member;
+
+    let scratch = Scratch::new("x32cd-refusal-retry");
+    let mut sectors = boot_volume::boot_volume();
+    sectors[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+    sectors[0][0x100..0x110].copy_from_slice(b"SEGA 32X        ");
+    let dual = write(&scratch.0, "Both.iso", sectors.as_flattened());
+    let config_dir = scratch.0.join("config");
+    let mut app = desktop(&config_dir);
+
+    app.open(&dual).unwrap();
+    let choose_sega = |app: &mut Desktop| {
+        let (source, imported, _) = app.disc_prompt.take().unwrap();
+        app.request_ngcd(Some((source, imported, DiscFamily::Sega)))
+            .unwrap();
+        wait_for("32X CD refusal", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+    };
+    choose_sega(&mut app);
+    let dialog = app.dialog.as_ref().unwrap();
+    assert_eq!(
+        dialog.lines[0],
+        "Choose Mega CD BIOS · USA in Settings → BIOS."
+    );
+    assert!(dialog.mega_cd_retry.is_none());
+
+    let cd_bios = write(&scratch.0, "cd-bios.bin", &[0]);
+    crate::bios::set_path(&mut app.config.settings, "mega_cd_usa", cd_bios.to_str());
+    app.open(&dual).unwrap();
+    choose_sega(&mut app);
+    let dialog = app.dialog.as_ref().unwrap();
+    assert!(dialog.lines[0].contains("could not use the selected Mega CD BIOS"));
+    assert!(dialog.mega_cd_retry.is_none());
+
+    fs::write(&cd_bios, crate::launch::no_disc_tests::stand_in()).unwrap();
+    app.open(&dual).unwrap();
+    choose_sega(&mut app);
+    let dialog = app.dialog.as_ref().unwrap();
+    assert!(dialog.mega_cd_retry.is_some());
+    assert_eq!(
+        dialog.lines[1],
+        "Starting as Mega CD also saves it as the system for this disc or playlist."
+    );
+
+    let mut time = 0.;
+    render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
+    let tree = render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
+    render_ngcd_ui(
+        &mut app,
+        &mut time,
+        sms_ui_click(&tree, "Start as Mega CD"),
+        None,
+    );
+    wait_for("Mega CD retry", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    assert!(app.disc_prompt.is_none());
+    assert!(app.dialog.is_none());
+    assert!(!game(&mut app).cd.as_ref().unwrap().x32cd);
+    let member = Member::new(
+        &fs::canonicalize(&dual).unwrap(),
+        Some(top_content::SegaDiscTargetHint::X32Cd),
+    );
+    assert!(!member.is_32x_cd(&app.config.settings));
+    drop(app);
+    let reopened = desktop(&config_dir);
+    assert!(!member.is_32x_cd(&reopened.config.settings));
+}
+
 fn render_ngcd_ui(
     app: &mut Desktop,
     time: &mut f64,

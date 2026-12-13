@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::gate::{Gate, Port, Unknown};
-use crate::{Exec, Execution};
+use crate::{Exec, Execution, Observer};
 use core::num::NonZeroU32;
 use top_bus::{
     Access, AsyncIn, Bus, CycleKind, CycleReq, CycleStatus, EdgeRule, Filter, Finish, Limit,
@@ -48,6 +48,9 @@ pub(super) struct Lines {
 pod_struct!(Lines {1 => reset: AsyncIn, 2 => decided: u64, 3 => awaiting_release: bool, 4 => stopped: bool, 5 => ipl: Receiving<1>, 6 => word_mode:super::word::Mode, 7 => arbitration:Option<u64>});
 
 pub(super) struct Island {
+    pub diagnostics: crate::diagnostics::Ring,
+    pub pac: Option<crate::mld::Bridge>,
+    pub pac_cache: Option<alloc::boxed::Box<super::play::PacCache>>,
     pub cpu: M68000,
     pub cdc: super::cdc::Cdc,
     pub buffer: MemBlock,
@@ -74,6 +77,9 @@ impl Lines {
 impl Island {
     pub fn new(toc: &super::CdToc) -> Self {
         let mut result = Self {
+            diagnostics: crate::diagnostics::Ring::default(),
+            pac: None,
+            pac_cache: None,
             cdc: super::cdc::Cdc::power(),
             buffer: MemBlock::new(
                 MemId {
@@ -135,7 +141,7 @@ impl Island {
         // the powered-on machine, without entering the vector-fetch program.
         let mut play = crate::Play;
         let mut exec = Execution::new(&mut play, 1, &super::FAST);
-        let mut port = SubBus {
+        let mut port = SubBus::<_, false> {
             exec: &mut exec,
             at: 0,
             bound: 1,
@@ -189,6 +195,7 @@ impl Island {
             .align_up(DomainTimebase::new(config.epoch), cd(edge));
         let value = self.cdd.register(address & 0x1fe, req, first, strict)?;
         if address & 0x1fe == 0x34 && req.kind.is_write() {
+            self.cdd.note_fader(&mut self.diagnostics);
             self.stream.fade = if self.stream.gain == self.cdd.gain_target {
                 None
             } else {
@@ -251,7 +258,7 @@ impl Island {
         }
     }
 
-    fn reset_peripherals<X: Exec>(
+    fn reset_peripherals<const PAC: bool, X: Exec>(
         &mut self,
         exec: &mut Execution<X>,
         edge: u64,
@@ -260,11 +267,20 @@ impl Island {
     ) {
         self.reset_pcm(exec, edge, order);
         self.cdc.peripheral_reset();
-        self.cdd.reset(config.media(self.inserted));
+        if PAC {
+            let at = config
+                .drive
+                .align_up(DomainTimebase::new(config.epoch), cd(edge));
+            self.cdd = super::cdd::Cdd::power_pac(at);
+            self.pac.as_mut().unwrap().transport.delivery_side = None;
+        } else {
+            self.cdd.reset(config.media(self.inserted));
+        }
         self.stream = super::Stream::power();
     }
 
-    pub fn effect<X: Exec>(
+    #[allow(clippy::too_many_lines)] // One arm per Sub bus target.
+    pub fn effect<const PAC: bool, X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
         edge: u64,
@@ -276,15 +292,43 @@ impl Island {
             return Ok(());
         }
         let req = *self.cycle.req();
+        let mut word_view = None;
         let data = match req.kind {
-            CycleKind::Iack => self.gate.iack(u8::try_from((req.addr >> 1) & 7).unwrap()),
+            CycleKind::Iack => {
+                let level = u8::try_from((req.addr >> 1) & 7).unwrap();
+                self.diagnostics.sub_iack(level);
+                self.gate.iack(level)
+            }
             CycleKind::Pin => return Err(Unknown::ResetFanout),
             _ => {
-                let address = req.addr & 0xf_ffff;
+                let address = crate::mld::sub_address::<PAC>(req.addr);
                 if strict {
                     self.check_gate_write(address, &req)?;
                 }
                 let word = match address {
+                    address if PAC && crate::mld::WINDOW.contains(&address) => {
+                        let incoming = if req.kind.is_write() {
+                            0
+                        } else {
+                            self.cpu.registers().irc
+                        };
+                        let when = cd(edge);
+                        let edge = config
+                            .drive
+                            .align_up(DomainTimebase::new(config.epoch), cd(edge));
+                        super::play::pac_access(
+                            self.pac.as_mut().unwrap(),
+                            &mut self.pac_cache,
+                            &mut self.stream,
+                            &req,
+                            incoming,
+                            crate::mld::Access {
+                                side: config.side(self.inserted),
+                                edge,
+                                when,
+                            },
+                        )
+                    }
                     0..=0x7ffff => self.gate.prg(Port::Sub, &req, &mut self.ram)?,
                     0x80000..=0xdffff => {
                         if strict && self.lines.arbitration.is_some() {
@@ -297,9 +341,12 @@ impl Island {
                         if strict && !self.lines.word_mode.same_view(self.gate.word) {
                             return Err(Unknown::WordRam);
                         }
-                        self.lines
-                            .word_mode
-                            .access(Port::Sub, &req, &mut self.word)?
+                        let mode = self.lines.word_mode;
+                        let old = mode.access(Port::Sub, &req, &mut self.word)?;
+                        if X::OBSERVED && req.kind.is_write() {
+                            word_view = Some((mode, Port::Sub, old));
+                        }
+                        old
                     }
                     0xe0000..=0xeffff => super::bram::access(
                         &mut self.bram,
@@ -337,9 +384,16 @@ impl Island {
                             && req.strobes().1
                             && req.data & 1 == 0
                         {
-                            self.reset_peripherals(exec, edge, order, config);
+                            self.reset_peripherals::<PAC, _>(exec, edge, order, config);
                         }
-                        self.gate.register(Port::Sub, address & 0x1fe, &req, edge)?
+                        let offset = address & 0x1fe;
+                        let value =
+                            self.gate
+                                .register_sub::<PAC>(offset, &req, edge, &mut self.pac)?;
+                        if offset == 2 && req.kind.is_write() && self.diagnostics.enabled() {
+                            self.gate.note_word_ram(&mut self.diagnostics);
+                        }
+                        value
                     }
                     0xf8200..=0xfffff => return Err(Unknown::Reserved),
                     _ => return Err(Unknown::BusEffect),
@@ -369,7 +423,7 @@ impl Island {
                 },
             );
         }
-        super::observe(exec, &req, cd(edge), data, order);
+        super::observe::<PAC, _>(exec, &req, cd(edge), data, order, word_view);
         assert!(self.cycle.apply_effect(data, CycleStatus::Ok));
         Ok(())
     }
@@ -401,7 +455,7 @@ impl Island {
         }
     }
 
-    pub fn step<X: Exec>(
+    pub fn step<const PAC: bool, X: Exec>(
         &mut self,
         time: &DomainTimebase,
         edge: u64,
@@ -433,7 +487,7 @@ impl Island {
             ipl: self.lines.ipl.sample(time, &IPL, edge),
         };
         let bound = edge.saturating_add(1);
-        let mut port = SubBus {
+        let mut port = SubBus::<_, PAC> {
             exec,
             at: edge,
             bound,
@@ -448,6 +502,12 @@ impl Island {
         // Exact spends one stop point per entry. A phase at the same edge
         // remains eligible, including a result owed to the caller.
         let stop = loop {
+            let debug = if X::OBSERVED {
+                port.exec.exec.sub_activity()
+            } else {
+                None
+            };
+            let before = debug.map(|_| crate::md::M68kPhaseRegisters::sample(&self.cpu));
             let stop = self.cpu.run(
                 &mut port,
                 &inputs,
@@ -456,6 +516,11 @@ impl Island {
                     steps: if exact { 1 } else { u32::MAX },
                 },
             );
+            if let Some(before) = before
+                && let Some(activity) = port.exec.exec.sub_activity()
+            {
+                before.record(&self.cpu, activity);
+            }
             if !exact || stop != Stop::Bound || self.cpu.now() >= bound {
                 break stop;
             }
@@ -471,7 +536,7 @@ impl Island {
     }
 }
 
-struct SubBus<'a, 'b, X: Exec> {
+struct SubBus<'a, 'b, X: Exec, const PAC: bool> {
     exec: &'a mut Execution<'b, X>,
     at: u64,
     bound: u64,
@@ -484,8 +549,9 @@ struct SubBus<'a, 'b, X: Exec> {
     exact: bool,
 }
 
-impl<X: Exec> Bus for SubBus<'_, '_, X> {
+impl<X: Exec, const PAC: bool> Bus for SubBus<'_, '_, X, PAC> {
     const OBSERVED: bool = X::OBSERVED;
+    const RULE_REGISTERS: bool = X::OBSERVED && X::Obs::RULE_EVENTS;
     const COUNT_STEPS: bool = X::COUNTED;
     fn step(&mut self) {
         self.exec.cd_events().count(SUB, |c| c.steps += 1);
@@ -495,12 +561,36 @@ impl<X: Exec> Bus for SubBus<'_, '_, X> {
             self.exec.cd_events().probe(event, None);
         }
     }
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.exec.cd_wants_pc_registers(master, pc)
+    }
+    fn pc_registers(&mut self, registers: top_bus::observe::RegisterSample) {
+        self.exec.cd_events().pc_registers(registers);
+    }
+    fn committed(&mut self, at: u64) {
+        self.exec.cd_events().committed(SUB, at);
+    }
+    fn interrupt_at(&mut self, accepted: Option<u64>) {
+        self.exec.cd_events().interrupt_at(SUB, accepted);
+    }
+    fn probe_reset(&mut self, master: u8, decision: u64, free: u64) {
+        if X::OBSERVED {
+            self.exec.cd_events().probe(
+                &top_bus::ProbeEvent::Accept {
+                    master,
+                    at: decision,
+                    kind: top_bus::InputKind::Reset,
+                },
+                Some(free),
+            );
+        }
+    }
     fn boundary_horizon(&self) -> u64 {
         #[cfg(feature = "serial-measurement")]
         if X::MEASURE {
             return 0;
         }
-        u64::MAX
+        self.exec.cd_boundary_horizon(self.at)
     }
     fn boundary(&mut self, master: u8, at: u64, pc: Option<u32>, commit: u64) {
         #[cfg(feature = "serial-measurement")]
@@ -509,7 +599,8 @@ impl<X: Exec> Bus for SubBus<'_, '_, X> {
                 .exec
                 .cd_measurement(cd(at), crate::measurement::CdWork::SubInstruction);
         }
-        if X::OBSERVED {
+        if X::OBSERVED || X::STEPPED {
+            let commit = if X::OBSERVED { commit } else { self.at };
             self.exec.cd_events().probe(
                 &pc.map_or(top_bus::ProbeEvent::InsnEnd { master, at }, |pc| {
                     top_bus::ProbeEvent::HandlerEntry { master, pc, at }
@@ -529,9 +620,9 @@ impl<X: Exec> Bus for SubBus<'_, '_, X> {
             }
             let clocks = 4 + u32::from(req.extra_clocks);
             let end = self.at.saturating_add(4 * u64::from(clocks));
-            let word = matches!(req.addr & 0xfffff, 0x80000..=0xdffff)
+            let word = matches!(crate::mld::sub_address::<PAC>(req.addr), 0x80000..=0xdffff)
                 && !matches!(req.kind, CycleKind::Pin | CycleKind::Iack);
-            let wait = word && self.mode.sub_wait(req.addr);
+            let wait = word && self.mode.sub_wait::<PAC>(req.addr);
             self.lines.word_mode = self.mode;
             let select = if word && !wait {
                 self.profile
@@ -591,7 +682,12 @@ impl<X: Exec> Bus for SubBus<'_, '_, X> {
     fn abandon(&mut self, _: u8, at: u64) -> u64 {
         self.lines.decided = self.lines.reset.edge_id;
         self.lines.awaiting_release = true;
-        self.record.abandon().unwrap_or(at).max(at)
+        let end = self.record.abandon();
+        if self.record.phase() == RecordPhase::Idle {
+            // No outstanding strobe can use a cancelled Word RAM select.
+            self.lines.arbitration = None;
+        }
+        end.unwrap_or(at).max(at)
     }
     fn dismiss(&mut self, _: u8, _: u64) {
         self.lines.decided = self.lines.reset.edge_id;

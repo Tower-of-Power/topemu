@@ -6,7 +6,7 @@ use std::{
 use top_content::Family;
 use top_runtime::{
     Status,
-    performance::{Hooks, LiveFrame, Measurement, Stage, measure},
+    performance::{Hooks, LiveFrame, Measurement, Stage, X32CdGroup, measure},
 };
 use top_ui::shell::performance::{PanelData, Row};
 
@@ -15,15 +15,25 @@ enum System {
     MegaDrive,
     MegaCd,
     Mars,
+    MarsCd,
     Sega8,
     Pbc,
     Ngcd,
+    Mld,
 }
 
 impl System {
     fn for_game(game: &super::Running) -> Self {
-        if game.is_pbc() {
+        if game
+            .cd
+            .as_ref()
+            .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::MegaLd)
+        {
+            Self::Mld
+        } else if game.is_pbc() {
             Self::Pbc
+        } else if game.is_x32cd() {
+            Self::MarsCd
         } else {
             match game.family {
                 Family::MegaDrive if game.cd.is_some() => Self::MegaCd,
@@ -41,8 +51,8 @@ impl System {
         use Stage::{
             BusDecode, CdDrive, CdStamp, Fm, Idle, LspcRender, LspcTiming, M68000, MdContext,
             MdMaterialize, MdTail, Mix, NgcdDma, NgcdMix, NgcdOutput, Panel, Presentation, Psg,
-            Recovery, Scheduler, Sub68000, Svp, Ui, Vdp, Video, XChip, XDevices, XDriver, XPair,
-            XPrefix, XScan, Ym2610, Z80,
+            Recovery, Scheduler, ShMaster, ShSlave, Sub68000, Svp, Ui, Vdp, Video, XChip, XDevices,
+            XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
         };
         match stage {
             Presentation | Scheduler | Idle | Z80 => true,
@@ -63,7 +73,7 @@ impl System {
             Sub68000 | CdStamp => matches!(self, Self::MegaCd),
             LspcRender | LspcTiming | Ym2610 | NgcdDma | NgcdMix | Recovery | NgcdOutput
             | BusDecode => matches!(self, Self::Ngcd),
-            Ui | Panel => false,
+            Ui | Panel | ShMaster | ShSlave => false,
         }
     }
 
@@ -84,6 +94,7 @@ pub(super) struct History {
     presentations: VecDeque<top_gfx::PresentTiming>,
     pending_conversion: Duration,
     instructions: Option<u64>,
+    mld: VecDeque<top_runtime::performance::MldField>,
 }
 
 fn push<T>(queue: &mut VecDeque<T>, value: T, limit: usize) {
@@ -100,9 +111,16 @@ fn mean_available(values: impl Iterator<Item = Duration>) -> Option<f32> {
     (count != 0).then(|| sum.as_secs_f32() * 1000. / f32::from(count))
 }
 
+fn mean_ms(sum: Duration, n: usize) -> f32 {
+    sum.as_secs_f32() * 1000. / f32::from(u16::try_from(n.max(1)).unwrap())
+}
+
 impl History {
     pub fn field(&mut self, field: LiveFrame) {
         push(&mut self.fields, (field.interval, field.idle), 60);
+        if let Some(mld) = field.mld {
+            push(&mut self.mld, mld, 60);
+        }
         if let Some(sample) = field.stages {
             push(&mut self.samples, (sample, field.idle), 8);
         } else {
@@ -131,47 +149,71 @@ impl History {
         data
     }
 
-    fn view(&self, system: System, status: &Status, budget: Duration) -> PanelData {
-        let mean = |sum: Duration, n: usize| {
-            sum.as_secs_f32() * 1000. / f32::from(u16::try_from(n.max(1)).unwrap())
+    fn mld_rows(&self, status: &Status) -> Option<top_ui::shell::performance::MegaLd> {
+        let status = status.mld?;
+        let mut compositor: Vec<_> = self.mld.iter().map(|sample| sample.compositor).collect();
+        compositor.sort_unstable();
+        let p95 = (compositor.len() * 95).div_ceil(100).saturating_sub(1);
+        Some(top_ui::shell::performance::MegaLd {
+            core_ms: mean_available(self.mld.iter().map(|sample| sample.core)),
+            compositor_p95_ms: compositor.get(p95).map(|time| time.as_secs_f32() * 1000.),
+            decode_misses: status.decode.misses,
+            prefetch_hits: status.decode.prefetch_hits,
+        })
+    }
+
+    fn component_rows(&self, system: System) -> Vec<Row> {
+        let row = |name, stages: &[Stage], work: Option<Stage>| {
+            let idle = stages == [Stage::Idle];
+            let elapsed = self.samples.iter().map(|(m, wait)| {
+                let wall: Duration = stages.iter().map(|stage| m.wall[*stage as usize]).sum();
+                if idle { wall + *wait } else { wall }
+            });
+            Row {
+                name,
+                ms: mean_ms(elapsed.sum(), self.samples.len()),
+                unit: work.map_or("", Stage::unit),
+                work: work.map_or(0, |stage| {
+                    self.samples
+                        .iter()
+                        .map(|(m, _)| m.work[stage as usize])
+                        .sum::<u64>()
+                        / self.samples.len().max(1) as u64
+                }),
+                idle,
+            }
         };
-        let mut rows: Vec<_> = Stage::ALL
-            .into_iter()
-            .filter(|stage| system.includes(*stage))
-            .filter(|stage| {
-                !matches!(
-                    stage,
-                    Stage::XPrefix | Stage::XScan | Stage::MdContext | Stage::Svp
-                ) || self
-                    .samples
-                    .iter()
-                    .any(|(m, _)| m.work[*stage as usize] != 0)
-            })
-            .map(|stage| {
-                let i = stage as usize;
-                let mut ms = mean(
-                    self.samples.iter().map(|(m, _)| m.wall[i]).sum(),
-                    self.samples.len(),
-                );
-                if stage == Stage::Idle {
-                    ms += mean(
-                        self.samples.iter().map(|(_, idle)| *idle).sum(),
-                        self.samples.len(),
-                    );
-                }
-                Row {
-                    name: system.label(stage),
-                    ms,
-                    unit: stage.unit(),
-                    work: self.samples.iter().map(|(m, _)| m.work[i]).sum::<u64>()
-                        / self.samples.len().max(1) as u64,
-                    idle: stage == Stage::Idle,
-                }
-            })
-            .collect();
+        let mut rows: Vec<_> = if matches!(system, System::MarsCd) {
+            X32CdGroup::ALL
+                .into_iter()
+                .map(|group| row(group.label(), group.stages(), group.work_stage()))
+                .chain([row(Stage::Idle.label(), &[Stage::Idle], None)])
+                .collect()
+        } else {
+            Stage::ALL
+                .into_iter()
+                .filter(|stage| system.includes(*stage))
+                .filter(|stage| {
+                    !matches!(
+                        stage,
+                        Stage::XPrefix | Stage::XScan | Stage::MdContext | Stage::Svp
+                    ) || self
+                        .samples
+                        .iter()
+                        .any(|(m, _)| m.work[*stage as usize] != 0)
+                })
+                .map(|stage| row(system.label(stage), &[stage], Some(stage)))
+                .collect()
+        };
         rows.sort_by(|a, b| a.idle.cmp(&b.idle).then_with(|| b.ms.total_cmp(&a.ms)));
+        rows
+    }
+
+    fn view(&self, system: System, status: &Status, budget: Duration) -> PanelData {
+        let rows = self.component_rows(system);
         let measured_ms = rows.iter().map(|row| row.ms).sum::<f32>();
         PanelData {
+            mld: self.mld_rows(status),
             presenter_rows: vec![
                 (
                     "Drawable acquire / setup",
@@ -179,28 +221,28 @@ impl History {
                 ),
                 (
                     "Upload / encode",
-                    Some(mean(
+                    Some(mean_ms(
                         self.presentations.iter().map(|t| t.encode).sum(),
                         self.presentations.len(),
                     )),
                 ),
                 (
                     "Submit / present (incl. vsync)",
-                    Some(mean(
+                    Some(mean_ms(
                         self.presentations.iter().map(|t| t.submit).sum(),
                         self.presentations.len(),
                     )),
                 ),
                 (
                     "UI (overlaps Upload / encode)",
-                    Some(mean(
+                    Some(mean_ms(
                         self.paints.iter().map(|m| m.wall[Stage::Ui as usize]).sum(),
                         self.paints.len(),
                     )),
                 ),
                 (
                     "Performance panel",
-                    Some(mean(
+                    Some(mean_ms(
                         self.paints
                             .iter()
                             .map(|m| m.wall[Stage::Panel as usize])
@@ -343,11 +385,12 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         let system = System::for_game(game);
         let system_id = if matches!(system, System::Pbc) {
             "md-pbc"
+        } else if matches!(system, System::MarsCd) {
+            "32xcd"
         } else {
             match (game.family, game.cd.is_some()) {
                 (Family::MegaDrive, true) => "mcd",
-                (Family::S32x, true) => "32xcd",
-                (Family::S32x, false) => "32x",
+                (Family::S32x, _) => "32x",
                 (Family::MegaDrive, false) => "md",
                 (Family::MasterSystem, _) => "sms",
                 (Family::GameGear, _) => "gg",
@@ -545,6 +588,7 @@ mod tests {
         sample.wall[Stage::M68000 as usize] = Duration::from_millis(4);
         sample.wall[Stage::Presentation as usize] = Duration::from_millis(2);
         history.field(LiveFrame {
+            mld: None,
             interval: Some(Duration::from_millis(16)),
             idle: Duration::from_millis(10),
             emulation: Duration::from_millis(6),
@@ -590,6 +634,29 @@ mod tests {
             1.
         );
         assert_eq!(view.presenter_rows[0].1, Some(10.));
+    }
+
+    #[test]
+    fn mars_cd_rows_partition_the_sample_and_keep_both_sh_counts() {
+        let mut sample = Measurement::default();
+        for (i, group) in X32CdGroup::ALL.into_iter().enumerate() {
+            sample.wall[group.stages()[0] as usize] = Duration::from_millis(i as u64 + 1);
+        }
+        sample.work[Stage::ShMaster as usize] = 123;
+        sample.work[Stage::ShSlave as usize] = 456;
+        let mut history = History::default();
+        history
+            .samples
+            .push_back((sample, Duration::from_millis(9)));
+        let view = history.view(System::MarsCd, &Status::default(), Duration::ZERO);
+        assert_eq!(view.rows.len(), 9);
+        assert!((view.measured_ms - 45.).abs() < 0.001);
+        for (group, work) in [(X32CdGroup::ShMaster, 123), (X32CdGroup::ShSlave, 456)] {
+            let row = view.rows.iter().find(|r| r.name == group.label()).unwrap();
+            assert_eq!(row.unit, "instructions");
+            assert_eq!(row.work, work);
+            assert!(row.ms > 0.);
+        }
     }
 
     #[test]

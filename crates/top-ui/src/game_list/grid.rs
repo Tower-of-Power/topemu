@@ -173,6 +173,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn x32cd_mark_fits_the_smallest_grid_cover() {
+        use crate::game_list::{CartridgeDetails, GameId, System};
+
+        let context = egui::Context::default();
+        design::install(&context);
+        let game = Game {
+            id: GameId(0),
+            title: "Synthetic disc".into(),
+            details: CartridgeDetails::default(),
+            sha1: None,
+            system: Some("32X CD".into()),
+            catalogue_system: System::X32Cd,
+            region: None,
+            size_bytes: None,
+            last_played: None,
+        };
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
+            let tile = layout(desired_width(TileSize::Small), TileSize::Small).tile;
+            let response = ui.allocate_response(tile, egui::Sense::hover());
+            paint_tile(ui, &response, &game, None, false, None);
+        });
+        output.textures_delta.clear();
+        let (clip, text) = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == "32XCD" => {
+                    Some((shape.clip_rect, text))
+                }
+                _ => None,
+            })
+            .expect("generated cover drew the 32XCD mark");
+        assert!(clip.contains_rect(text.visual_bounding_rect()));
+    }
+
+    #[test]
     #[allow(clippy::cast_precision_loss)]
     fn layout_keeps_tile_sizes_distinct_and_distributes_spare_width_into_gaps() {
         for width in 100..=1400 {

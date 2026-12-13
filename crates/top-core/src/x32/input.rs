@@ -456,8 +456,18 @@ impl Delivery {
     }
 }
 
-/// Deliver causes before exact generator edges. No edge is generated retroactively.
+#[cfg(test)]
 pub(super) fn deliver(
+    receiver: &mut Receiver,
+    fifo: &mut super::dreq::Fifo,
+    at: u64,
+    sources: u8,
+) -> Option<Delivery> {
+    deliver_board::<false>(receiver, fifo, at, sources)
+}
+
+/// Deliver causes before exact generator edges. No edge is generated retroactively.
+pub(super) fn deliver_board<const CD: bool>(
     receiver: &mut Receiver,
     fifo: &mut super::dreq::Fifo,
     at: u64,
@@ -497,7 +507,19 @@ pub(super) fn deliver(
     }
     while let Some(c) = receiver.pop(at) {
         match c.kind {
-            RESET => out.push(Pin::Reset(c.level != 0)),
+            RESET => {
+                if CD && c.level == 0 {
+                    for view in &mut receiver.views {
+                        view.irq.reset_sh_irqs();
+                    }
+                }
+                out.push(Pin::Reset(c.level != 0));
+                if CD && c.level != 0 {
+                    // RES revoked the DMAC continuation, not the board FIFO.
+                    // Reconnect both inputs at release, retaining any low gap.
+                    out.push(Pin::Dreq(Dreq0, fifo.level(), BOTH));
+                }
+            }
             DREQ => out.push(Pin::Dreq(Dreq0, fifo.level(), c.targets)),
             OWNERSHIP => {
                 receiver.ownership.fill(c.level != 0);

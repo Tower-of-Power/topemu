@@ -13,6 +13,7 @@ use crate::{ArbiterId, Exec, Execution, MdExt, System};
 #[cfg(test)]
 use crate::{ResourceTable, exec::SchedulerPath};
 
+use super::cooperative::{next_irq, take_irqs};
 use super::{M_MASTERS, MASTERS, MIsland, S32xMachine, S32xProfile, XIsland, decode, rank};
 use decode::{BUS_RESOURCES, CART_BUS, Route};
 
@@ -554,21 +555,50 @@ pub(super) fn outward_limits<const N: usize>(
 impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
     System<S32xProfile<SCI_LINK, GRID, PEER>>
 {
+    #[allow(clippy::too_many_lines)] // Keep the board selection and fixture phases in one entry point.
     pub(super) fn run_serial<X: Exec>(
         machine: &mut S32xMachine<SCI_LINK, GRID, PEER>,
         exec: &mut Execution<'_, X>,
         from: u64,
     ) {
+        use super::map::CartridgeSlot;
+
         if !machine.fixture_endpoints {
             // Select once at cold power. A debugger or a save/load must never
             // reinterpret a live SH continuation on the other board.
             if from == 0 && machine.config.cooperative {
                 machine.x.cooperative.active = !exec.table.global;
             }
-            if machine.x.cooperative.active {
-                machine.run_cooperative(exec, from);
-            } else {
-                machine.run_adapter(exec, from);
+            let slot = machine.x.pair.cartridge_slot;
+            let pro = slot == CartridgeSlot::Pro;
+            match (machine.x.cooperative.active, pro) {
+                (true, false) => machine.run_cooperative::<_, false>(exec, from),
+                (true, true) => machine.run_cooperative::<_, true>(exec, from),
+                #[cfg(test)]
+                (false, false) if slot == CartridgeSlot::PagedRam => {
+                    machine.serial::<true, false>().run_adapter::<false, _>(
+                        exec,
+                        from,
+                        exec.target,
+                        None,
+                    );
+                }
+                (false, false) => {
+                    machine.serial::<false, false>().run_adapter::<false, _>(
+                        exec,
+                        from,
+                        exec.target,
+                        None,
+                    );
+                }
+                (false, true) => {
+                    machine.serial::<true, true>().run_adapter::<false, _>(
+                        exec,
+                        from,
+                        exec.target,
+                        None,
+                    );
+                }
             }
             machine.m.board.materialize_adapter(exec);
             return;
@@ -621,7 +651,9 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             // The MD board handles its own host and chip phases. Synthetic
             // objects are separate from that board's storage and bus ports.
             if GRID {
-                machine.deliver_inputs(exec, at);
+                machine
+                    .serial::<false, false>()
+                    .deliver_inputs::<false, _>(exec, at);
                 if exec.device_stop.is_some() {
                     return;
                 }
@@ -703,7 +735,7 @@ macro_rules! measure_x_floor {
             $exec,
             $at,
             &$machine.x.pair,
-            [&$machine.pair_comm_cycle, &$machine.comm_cycle],
+            [$machine.pair_comm_cycle, $machine.comm_cycle],
             $cart,
             Some(
                 $machine
@@ -727,7 +759,7 @@ macro_rules! measure_x_floor {
                     .min($machine.x.video.raster_edge($at))
                     .min($machine.x.video.drain_edge())
                     .min($machine.x.video.switch_edge($at))
-                    .min(super::map::first_beat(&$machine.pair_comm_cycle, $at)),
+                    .min(super::map::first_beat($machine.pair_comm_cycle, $at)),
             ),
         )
     };
@@ -742,7 +774,7 @@ struct OwnerFloors {
     cart: u64,
 }
 
-struct OwnerTargets<'a, const GRID: bool> {
+struct OwnerTargets<'a, const GRID: bool, const PRO: bool> {
     cartridge_slot: super::map::CartridgeSlot,
     floors: OwnerFloors,
     mirror: &'a mut Transaction,
@@ -759,7 +791,7 @@ struct OwnerTargets<'a, const GRID: bool> {
     after: u64,
 }
 
-impl<const GRID: bool> OwnerTargets<'_, GRID> {
+impl<const GRID: bool, const PRO: bool> OwnerTargets<'_, GRID, PRO> {
     fn comm_offset(req: &CycleReq) -> Option<usize> {
         if !matches!(
             req.kind,
@@ -862,7 +894,7 @@ pub(super) fn owner_routes_supported() -> bool {
                         kind,
                         ..CycleReq::default()
                     };
-                    if OwnerTargets::<false>::comm_offset(&req).is_some()
+                    if OwnerTargets::<false, false>::comm_offset(&req).is_some()
                         && (matches!(
                             kind,
                             top_bus::CycleKind::IoRead | top_bus::CycleKind::IoWrite
@@ -886,7 +918,9 @@ struct OwnerPermit {
     watchdog: u64,
 }
 
-impl<X: Exec, const GRID: bool> super::pair::LocalTargets<X> for OwnerTargets<'_, GRID> {
+impl<X: Exec, const GRID: bool, const PRO: bool> super::pair::LocalTargets<X>
+    for OwnerTargets<'_, GRID, PRO>
+{
     const ENABLED: bool = true;
     fn milestone(&self, at: u64) -> u64 {
         if GRID {
@@ -1082,7 +1116,7 @@ impl<X: Exec, const GRID: bool> super::pair::LocalTargets<X> for OwnerTargets<'_
         if let Some(offset) = super::pair::cart_offset(req.addr, self.cartridge_slot) {
             return !req.kind.is_write()
                 && !self.map.rv
-                && self.md.read_sh_cart(req, offset, at).is_ok();
+                && self.md.peek_sh_cart_board::<PRO>(req, offset, at).is_ok();
         }
         if self.mirror.pending_effect() != Some(at) || self.mirror.req() != req {
             return false;
@@ -1122,7 +1156,7 @@ impl<X: Exec, const GRID: bool> super::pair::LocalTargets<X> for OwnerTargets<'_
         if let Some(offset) = super::pair::cart_offset(req.addr, self.cartridge_slot) {
             return (
                 self.md
-                    .read_sh_cart(&req, offset, at)
+                    .read_sh_cart::<PRO>(&req, offset, at)
                     .expect("qualified ROM route"),
                 CycleStatus::Ok,
             );
@@ -1172,15 +1206,118 @@ impl<X: Exec, const GRID: bool> super::pair::LocalTargets<X> for OwnerTargets<'_
     }
 }
 
+/// Only one post can end discovery. The other link may still carry an
+/// older grant or a receipt, neither of which is consumed by this exit.
+enum WindowPost {
+    Cd(CycleReq, u32),
+    X(CycleReq, bool, u32),
+}
+
+impl WindowPost {
+    fn take(
+        window: &mut crate::md::AdapterWindow<'_>,
+        cd: Option<&mut crate::md::CdPort<'_, '_, false>>,
+    ) -> Option<Self> {
+        Self::take_pending(&mut window.post, cd.map(|port| &mut port.window.post))
+    }
+
+    fn take_pending(
+        x: &mut Option<(CycleReq, bool, u32)>,
+        cd: Option<&mut Option<(CycleReq, u32)>>,
+    ) -> Option<Self> {
+        // Both post slots start empty. Exact run_window runs one master
+        // for one step, then returns immediately on crossing_posted().
+        // Devices32xCd::post_adapter_at routes that start to just one port,
+        // and this take drains it before re-entry. SH pair requests use
+        // separate records. Thus even tied masters cannot fill both slots
+        // today. Keep a second post intact if discovery is ever batched.
+        x.take()
+            .map(|(req, cart, addr)| Self::X(req, cart, addr))
+            .or_else(|| cd?.take().map(|(req, addr)| Self::Cd(req, addr)))
+    }
+}
+
+#[test]
+fn simultaneous_posts_retain_the_cd_request_until_selected() {
+    let a = CycleReq {
+        addr: 0xa1_5120,
+        ..CycleReq::default()
+    };
+    let b = CycleReq {
+        addr: 0xa1_2002,
+        master: 1,
+        ..CycleReq::default()
+    };
+    let mut x = Some((a, false, a.addr));
+    let mut cd = Some((b, b.addr));
+    assert!(
+        matches!(WindowPost::take_pending(&mut x, Some(&mut cd)), Some(WindowPost::X(req, false, addr)) if req == a && addr == a.addr)
+    );
+    assert_eq!(cd, Some((b, b.addr)));
+    assert!(
+        matches!(WindowPost::take_pending(&mut x, Some(&mut cd)), Some(WindowPost::Cd(req, addr)) if req == b && addr == b.addr)
+    );
+    assert!(WindowPost::take_pending(&mut x, Some(&mut cd)).is_none());
+}
+
+/// Serial-board phases shared by the cartridge and combined drivers.
+/// Every owner and link is lent separately, including the sole MD host.
+pub(crate) struct Serial<
+    'a,
+    const GRID: bool,
+    const PEER: bool,
+    const SPLIT: bool = false,
+    const PRO: bool = false,
+> {
+    pub md: &'a mut crate::MdMachine,
+    pub x: &'a mut XIsland,
+    pub map: &'a mut super::map::Map,
+    pub comm_cycle: &'a mut Transaction,
+    pub pair_comm_cycle: &'a mut Transaction,
+    pub irq_edges: &'a mut [Option<u64>; 3],
+    pub sound_cart_end: &'a mut Option<u64>,
+    pub overlay: &'a [u8],
+    pub boot_policy: super::map::BootPolicy,
+    pub main_service: super::cooperative::MainService,
+    pub corrected_wdt: bool,
+}
+
 impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_LINK, GRID, PEER> {
+    fn serial<const SPLIT: bool, const PRO: bool>(&mut self) -> Serial<'_, GRID, PEER, SPLIT, PRO> {
+        Serial {
+            md: &mut self.m.board,
+            x: &mut self.x,
+            map: &mut self.map,
+            comm_cycle: &mut self.comm_cycle,
+            pair_comm_cycle: &mut self.pair_comm_cycle,
+            irq_edges: &mut self.irq_edges,
+            sound_cart_end: &mut self.sound_cart_end,
+            overlay: &self.overlay,
+            boot_policy: self.config.boot_policy,
+            main_service: self.config.main_service,
+            corrected_wdt: self.config.corrected_wdt,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn owner_floor<X: Exec>(&mut self, exec: &Execution<'_, X>, from: u64) -> u64 {
+        self.serial::<false, false>()
+            .owner_permit(exec, from)
+            .map_or(from, |permit| permit.end)
+    }
+}
+
+impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
+    Serial<'_, GRID, PEER, SPLIT, PRO>
+{
     #[cfg(feature = "x32-bench")]
     fn census_cell_records<X: Exec>(&self, exec: &Execution<'_, X>) {
         if !X::STRUCTURAL {
             return;
         }
         for (record, cart) in [
-            (self.m.board.cart_cycle(), true),
-            (Some(self.comm_cycle), false),
+            (self.md.cart_cycle(), true),
+            (Some(*self.comm_cycle), false),
         ] {
             if let Some(record) = record.filter(|r| r.phase() != RecordPhase::Idle) {
                 cell_cycle(
@@ -1214,8 +1351,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
 
     #[cfg(feature = "x32-bench")]
     fn unresolved_nonlocal(&self) -> bool {
-        self.m
-            .board
+        self.md
             .cart_cycle()
             .is_some_and(|r| r.timing().end.is_none())
             || self
@@ -1227,23 +1363,18 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                 && self.comm_cycle.timing().end.is_none())
     }
 
-    fn deliver_inputs<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+    fn deliver_inputs<const CD: bool, X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
         if self.x.receiver.failed() {
             exec.stop_device(at, crate::RenderError::LegacySchedule);
             return;
         }
-        let mut sources = 0;
-        for (i, source) in [1, 4, 8].into_iter().enumerate() {
-            if self.irq_edges[i] == Some(at) {
-                self.irq_edges[i] = None;
-                sources |= source;
-            }
-        }
+        let mut sources = take_irqs(self.irq_edges, at);
         if PEER && self.x.pair.turns.vres_due == Some(at) {
             self.x.pair.turns.vres_due = None;
             sources |= super::map::Encoder::VRES;
         }
-        let delivery = super::input::deliver(&mut self.x.receiver, &mut self.x.fifo, at, sources);
+        let delivery =
+            super::input::deliver_board::<CD>(&mut self.x.receiver, &mut self.x.fifo, at, sources);
         for source in [1, 4, 8] {
             if sources & source != 0 {
                 self.raise_register_source(exec, at, source);
@@ -1296,7 +1427,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             );
         }
         Self::md_video_ready(
-            &self.m.board,
+            self.md,
             &self.x.video,
             record,
             self.map.irq.fm,
@@ -1374,7 +1505,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                 fifo: &mut self.x.fifo,
                 receiver: &mut self.x.receiver,
             },
-            &mut self.map,
+            self.map,
             req,
             at,
             sampled,
@@ -1390,8 +1521,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         strict_access: bool,
     ) -> u32 {
         if let Some(audio) = effect.audio {
-            self.m
-                .board
+            self.md
                 .pwm_configure(audio.at, audio.period, audio.source, audio.next);
         }
         let (data, unknown) = (effect.data, effect.observation);
@@ -1435,13 +1565,13 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         let physical = if req.master == super::MasterSlot::M68000 as u8 {
             req.addr
         } else {
-            self.m.board.latched_address(&req)
+            self.md.latched_address(&req)
         };
         let translated = CycleReq {
             addr: physical,
             ..req
         };
-        if let Some(id) = self.config.boot_policy.access(self.map.aden, &req) {
+        if let Some(id) = self.boot_policy.access(self.map.aden, &req) {
             let bit = crate::VideoHacks::STRICT.with(id, true).bits();
             if self.map.boot_fired & bit == 0 {
                 self.map.boot_fired |= bit;
@@ -1455,7 +1585,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         }
         let (target, data, word) = if super::map::ren_read(&translated) {
             let word = u16::from_be_bytes(
-                [0xa1_5100, 0xa1_5101].map(|a| self.map.read(&self.overlay, &before, a)),
+                [0xa1_5100, 0xa1_5101].map(|a| self.map.read(self.overlay, &before, a)),
             ) | 0x80;
             let data = if req.size == top_bus::Size::Byte {
                 word & 0xff
@@ -1495,7 +1625,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     &written,
                     offset..offset + req.size as usize,
                     peer_write,
-                    self.m.board.reverse_rank(),
+                    self.md.reverse_rank(),
                 );
             }
             let data = if req.kind.is_write() {
@@ -1562,10 +1692,15 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             return self.complete_sh_stream(exec, req, at, sampled);
         }
         if super::map::Encoder::register(&req) {
-            let (data, unknown) =
-                self.map
-                    .irq
-                    .access_with_slot(&req, self.map.aden, self.x.pair.cartridge_slot);
+            let (data, unknown) = self.map.irq.access_with_slot(
+                &req,
+                self.map.aden,
+                if PRO && self.md.pro().is_some_and(super::pro::Cart::bootable) {
+                    super::map::CartridgeSlot::Inserted
+                } else {
+                    self.x.pair.cartridge_slot
+                },
+            );
             #[cfg(feature = "x32-bench")]
             if X::STRUCTURAL && req.kind.is_write() && req.addr & !0x2000_0000 == 0x4000 {
                 exec.structural(crate::structural::Record::FmWrite {
@@ -1629,7 +1764,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         sampled: Option<[u8; 2]>,
     ) -> Option<(CycleReq, u16)> {
         let before = self.x.pair.comm;
-        let sh_beat = super::map::sh_effect(&self.pair_comm_cycle, from);
+        let sh_beat = super::map::sh_effect(self.pair_comm_cycle, from);
         let peer_write = sh_beat.filter(|r| r.kind.is_write()).and_then(|r| {
             super::map::Comm::sh_offset(&r).map(|offset| (offset, offset + r.size as usize))
         });
@@ -1650,7 +1785,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                 }
                 // An SH FIFO read samples the word and then removes it.
                 (false, false) if sh_beat.is_some_and(|r| super::dreq::Fifo::sh(&r)) => true,
-                (true, true) | (false, false) => !self.m.board.reverse_rank(),
+                (true, true) | (false, false) => !self.md.reverse_rank(),
             };
         let mut receipt =
             md_first.then(|| self.complete_md_comm(exec, from, before, peer_write, sampled));
@@ -1723,19 +1858,32 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         receipt
     }
 
+    // CPUs accept reset independently. Only the initiator can revoke a
+    // grant. Drop a matching open wait after that decision and before the
+    // next readiness scan. A timed mirror must still deliver its one effect,
+    // even if the initiator will discard the receipt (ADR-0007 §5).
+    fn reconcile_open_grants(&mut self) {
+        let open = |r: &Transaction| r.phase() == RecordPhase::Granted && r.timing().end.is_none();
+        if open(self.comm_cycle) && !self.md.holds_adapter_grant(self.comm_cycle.req()) {
+            self.comm_cycle.abandon();
+        }
+        if open(self.pair_comm_cycle)
+            && !self.x.pair.holds_adapter_grant(self.pair_comm_cycle.req())
+        {
+            self.pair_comm_cycle.abandon();
+            self.x.video.regs.half = None;
+        }
+    }
+
     fn cart_candidate(&self) -> Option<Transaction> {
         // Pair-bus and main-bus ownership are latched by the islands before
         // either can contend here. Equal selects prefer the SH side.
-        let sh = self
-            .x
-            .pair
-            .cart_cycle()
-            .filter(|r| r.timing().end.is_none() && !self.map.rv);
-        let md = self
-            .m
-            .board
-            .cart_cycle()
-            .filter(|r| r.timing().end.is_none());
+        let sh = self.x.pair.cart_cycle().filter(|r| {
+            r.timing().end.is_none()
+                && !self.map.rv
+                && (!SPLIT || self.x.cart_read.is_none_or(|read| read.early.is_none()))
+        });
+        let md = self.md.cart_cycle().filter(|r| r.timing().end.is_none());
         match (sh, md) {
             (Some(sh), Some(md)) if md.timing().grant < sh.timing().grant => Some(md),
             (Some(sh), _) => Some(sh),
@@ -1744,13 +1892,52 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
     }
 
     fn cart_end(&self) -> Option<u64> {
-        self.sound_cart_end.or_else(|| {
-            self.m
-                .board
+        let early = if SPLIT {
+            self.x
+                .cart_read
+                .filter(|read| !read.invalid)
+                .and_then(|read| read.early)
+        } else {
+            None
+        };
+        early.or(*self.sound_cart_end).or_else(|| {
+            self.md
                 .cart_cycle()
                 .and_then(|r| r.timing().end)
-                .or_else(|| self.x.pair.cart_cycle().and_then(|r| r.timing().end))
+                .or_else(|| {
+                    if PRO && self.x.cart_read.is_some_and(|read| read.invalid) {
+                        None
+                    } else {
+                        self.x.pair.cart_cycle().and_then(|r| r.timing().end)
+                    }
+                })
         })
+    }
+
+    fn invalid_cart_candidate(&self) -> Option<Transaction> {
+        (self.map.rv && self.x.cart_read.is_none_or(|read| read.early.is_none()))
+            .then(|| {
+                self.x
+                    .pair
+                    .cart_cycle()
+                    .filter(|r| r.timing().end.is_none())
+            })
+            .flatten()
+    }
+
+    fn invalid_cart_edge(&self, from: u64) -> u64 {
+        self.x
+            .cart_read
+            .filter(|read| read.invalid)
+            .and_then(|read| {
+                read.early
+                    .or_else(|| self.x.pair.cart_cycle().and_then(|r| r.pending_effect()))
+            })
+            .or_else(|| {
+                self.invalid_cart_candidate()
+                    .map(|r| r.timing().grant.saturating_add(1).max(from))
+            })
+            .unwrap_or(NEVER)
     }
 
     fn cart_end_counted<X: Exec>(&self, exec: &Execution<'_, X>) -> Option<u64> {
@@ -1773,6 +1960,11 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     .map(|r| r.timing().grant.saturating_add(1).max(from))
             })
             .unwrap_or(NEVER);
+        let value = if PRO {
+            value.min(self.invalid_cart_edge(from))
+        } else {
+            value
+        };
         #[cfg(feature = "x32-bench")]
         if X::STRUCTURAL {
             exec.structural(crate::structural::Record::Query(
@@ -1787,8 +1979,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         let md = if X::OBSERVED || X::STEPPED || exec.exact() {
             None
         } else {
-            self.m
-                .board
+            self.md
                 .cart_cycle()
                 .filter(|r| r.timing().end.is_none() && r.timing().grant < at)
         };
@@ -1823,6 +2014,79 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         Some(record)
     }
 
+    fn read_cart_word(&mut self, req: &CycleReq, invalid: bool, at: u64) -> u32 {
+        if invalid {
+            return if req.size == top_bus::Size::Byte {
+                0xff
+            } else {
+                0xffff
+            };
+        }
+        let offset = super::pair::cart_offset(req.addr, self.x.pair.cartridge_slot)
+            .expect("posted cartridge aperture");
+        self.md
+            .read_sh_cart::<PRO>(req, offset, at)
+            .unwrap_or(0xffff)
+    }
+
+    fn finish_first_cart_word(&mut self, at: u64) {
+        let Some(mut read) = self.x.cart_read else {
+            return;
+        };
+        let Some(record) = self.x.pair.cart_cycle().filter(|r| read.matches(r.req())) else {
+            self.x.cart_read = None;
+            return;
+        };
+        if read.early == Some(at) {
+            let req = super::map::word_beat(*record.req(), false);
+            let word = self.read_cart_word(&req, read.invalid, at);
+            read.high = Some(u16::try_from(word).unwrap());
+            read.invalid = false;
+            read.early = None;
+            self.x.cart_read = Some(read);
+        }
+    }
+
+    fn latch_first_cart_word(&mut self, req: CycleReq, end: Option<u64>, invalid: bool) -> bool {
+        if req.size != top_bus::Size::Long || self.x.cart_read.is_some() {
+            return false;
+        }
+        self.x.cart_read = Some(super::CartRead {
+            master: req.master,
+            seq: req.seq,
+            high: None,
+            early: end,
+            invalid,
+        });
+        true
+    }
+
+    fn begin_invalid_cart<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+        let Some(record) = self
+            .invalid_cart_candidate()
+            .filter(|r| r.timing().grant < at)
+        else {
+            return;
+        };
+        let req = *record.req();
+        let grant = record.timing().grant;
+        let select = if at == grant + 1 { grant } else { at };
+        let tick = u64::from(top_time::SH2_TICKS);
+        let end = super::cart_ready_edge(select, tick).saturating_add(2 * tick);
+        if !self.latch_first_cart_word(req, Some(end), true) {
+            let read = self.x.cart_read.get_or_insert(super::CartRead {
+                master: req.master,
+                seq: req.seq,
+                high: None,
+                early: None,
+                invalid: true,
+            });
+            read.invalid = true;
+            publish_reservation(exec, 1 << ArbiterId::Pair as u8, req, grant, Some(end));
+            self.x.pair.ready_cart(req, at, end, exec);
+        }
+    }
+
     #[allow(clippy::too_many_lines)] // Keep cartridge resolution and its observer publications in one phase.
     fn settle_cart<X: Exec>(
         &mut self,
@@ -1839,6 +2103,9 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                 1,
             ));
         }
+        if SPLIT {
+            self.finish_first_cart_word(at);
+        }
         if let Some(record) = self
             .x
             .pair
@@ -1846,9 +2113,19 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             .filter(|r| r.pending_effect() == Some(at))
         {
             let req = *record.req();
-            let offset = super::pair::cart_offset(req.addr, self.x.pair.cartridge_slot)
-                .expect("posted cartridge aperture");
-            let read = self.m.board.read_sh_cart(&req, offset, at);
+            let read = if SPLIT && let Some(read) = self.x.cart_read.take() {
+                let beat = if read.high.is_some() {
+                    super::map::word_beat(req, true)
+                } else {
+                    req
+                };
+                let value = self.read_cart_word(&beat, read.invalid, at);
+                Ok((u32::from(read.high.unwrap_or(0)) << 16) | value)
+            } else {
+                let offset = super::pair::cart_offset(req.addr, self.x.pair.cartridge_slot)
+                    .expect("posted cartridge aperture");
+                self.md.read_sh_cart::<PRO>(&req, offset, at)
+            };
             if X::OBSERVED && read == Err(crate::md::ShCartOpen::SaveLane) {
                 exec.event(
                     req.master,
@@ -1871,8 +2148,11 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             }
             self.x.pair.accept_effect(req, data, status);
         }
+        if PRO {
+            self.begin_invalid_cart(exec, at);
+        }
         if self.cart_end_counted(exec) == Some(at) {
-            self.sound_cart_end = None;
+            *self.sound_cart_end = None;
             #[cfg(test)]
             exec.path_hit(SchedulerPath::X32LiveCartEnd);
         }
@@ -1904,16 +2184,21 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         // tick. This scheduler phase does not add a wait to the beat.
         let select = if at == grant + 1 { grant } else { at };
         let (timing, main_end) = if sh {
-            (super::pair::cart_timing(grant, select), None)
+            let timing = super::pair::cart_timing(grant, select);
+            if SPLIT && self.latch_first_cart_word(req, timing.end, false) {
+                reserve(exec, CART_BUS, req, at, timing.end);
+                return None;
+            }
+            (timing, None)
         } else {
-            let (response, _, main_end) = self.m.board.cart_response(&req, select);
+            let (response, _, main_end) = self.md.cart_response(&req, select);
             (Timing { grant, ..response }, main_end)
         };
         if X::OBSERVED {
             let addr = if sh {
                 req.addr
             } else {
-                self.m.board.cart_bus_address(&req)
+                self.md.cart_bus_address(&req)
             };
             let observation = if sh {
                 Some(top_bus::AdapterObservation::ShMinimumWait)
@@ -1938,7 +2223,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         cell_cycle(exec, &req, timing, true, req.addr, false);
         let end = timing.end.filter(|&end| end != NEVER)?;
         if req.master == crate::MasterSlot::Z80 as u8 {
-            self.sound_cart_end = Some(end);
+            *self.sound_cart_end = Some(end);
         }
         reserve(exec, CART_BUS, req, at, Some(end));
         let initiator = if sh {
@@ -2000,7 +2285,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             sample: SampleAt::None,
         };
         assert_eq!(self.pair_comm_cycle.phase(), RecordPhase::Idle);
-        self.pair_comm_cycle = Transaction::posted(req);
+        *self.pair_comm_cycle = Transaction::posted(req);
         let storage = super::pair::outward_register(&req).expect("outward register");
         if X::OBSERVED
             && (if GRID {
@@ -2045,9 +2330,9 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
     }
 
     fn raise_sources<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
-        for (i, source) in [1, 4, 8].into_iter().enumerate() {
-            if self.irq_edges[i] == Some(at) {
-                self.irq_edges[i] = None;
+        let sources = take_irqs(self.irq_edges, at);
+        for source in [1, 4, 8] {
+            if sources & source != 0 {
                 self.raise_source(exec, at, source);
             }
         }
@@ -2154,8 +2439,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             }
             let timer = self.x.pwm.tick(from);
             let (widths, clipped) = self.x.pwm.pulse();
-            self.m
-                .board
+            self.md
                 .pwm_frame(from, self.x.pwm.audio_period(), self.x.pwm.audio_source());
             if X::OBSERVED {
                 exec.event(
@@ -2198,7 +2482,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         at: u64,
         before: bool,
     ) -> bool {
-        let asserted = self.config.corrected_wdt && self.x.pair.master_watchdog();
+        let asserted = self.corrected_wdt && self.x.pair.master_watchdog();
         if asserted != before {
             if X::OBSERVED {
                 exec.event(
@@ -2212,7 +2496,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                 );
             }
             if !self.map.button {
-                self.m.board.drive_system_reset(at, asserted);
+                self.md.drive_system_reset(at, asserted);
             }
         }
         asserted
@@ -2248,16 +2532,17 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         if X::OBSERVED
             || X::STEPPED
             || exec.exact()
-            || self.config.boot_policy.strict
+            || (SPLIT && self.x.cart_read.is_some())
+            || self.boot_policy.strict
             || !self.x.pair.owner_entry_covered(from)
         {
             return None;
         }
-        let (m, _) = self.m.board.adapter_outward_prefix(exec, from);
+        let (m, _) = self.md.adapter_outward_prefix(exec, from);
         if m <= from {
             return None;
         }
-        let watchdog_wired = self.config.corrected_wdt && !self.map.button;
+        let watchdog_wired = self.corrected_wdt && !self.map.button;
         let watchdog = if watchdog_wired {
             self.x.pair.md_reset_deadline(exec)
         } else {
@@ -2274,29 +2559,22 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             } else {
                 self.x.video.fill_edge().min(self.x.video.drain_edge())
             });
-        let local = GRID && OwnerTargets::<GRID>::device(self.pair_comm_cycle.req());
+        let local = GRID && OwnerTargets::<GRID, PRO>::device(self.pair_comm_cycle.req());
         let other = self
             .comm_cycle
             .pending_effect()
             .unwrap_or(NEVER)
             .min(self.x.fifo.deadline().unwrap_or(NEVER))
             .min(self.x.pwm.deadline())
-            .min(
-                self.irq_edges
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .min()
-                    .unwrap_or(NEVER),
-            )
+            .min(next_irq(self.irq_edges))
             .min(watchdog)
-            .min(self.video_ready(&self.comm_cycle, false, from))
+            .min(self.video_ready(self.comm_cycle, false, from))
             .min(if local {
                 NEVER
             } else {
-                self.video_ready(&self.pair_comm_cycle, true, from)
+                self.video_ready(self.pair_comm_cycle, true, from)
             })
-            .min(super::map::first_beat(&self.pair_comm_cycle, from).min(
+            .min(super::map::first_beat(self.pair_comm_cycle, from).min(
                 if super::map::system_long(self.pair_comm_cycle.req()) {
                     self.pair_comm_cycle.pending_effect().unwrap_or(NEVER)
                 } else {
@@ -2308,7 +2586,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             .pair
             .cart_cycle()
             .is_some_and(|r| r.timing().end.is_some())
-            && self.m.board.cart_cycle().is_none()
+            && self.md.cart_cycle().is_none()
             && self.sound_cart_end.is_none()
         {
             NEVER // the already-ready SH receipt is handled at its owning due edge
@@ -2356,12 +2634,6 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn owner_floor<X: Exec>(&self, exec: &Execution<'_, X>, from: u64) -> u64 {
-        self.owner_permit(exec, from)
-            .map_or(from, |permit| permit.end)
-    }
-
     fn owner_window<X: Exec>(&mut self, exec: &mut Execution<'_, X>, from: u64) -> Option<u64> {
         let OwnerPermit {
             floors,
@@ -2377,13 +2649,13 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         let reached = self.x.pair.run_owned(
             exec,
             end,
-            &mut OwnerTargets::<GRID> {
+            &mut OwnerTargets::<GRID, PRO> {
                 cartridge_slot: self.x.pair.cartridge_slot,
                 floors,
-                mirror: &mut self.pair_comm_cycle,
+                mirror: self.pair_comm_cycle,
                 video: &mut self.x.video,
-                map: &mut self.map,
-                md: &mut self.m.board,
+                map: self.map,
+                md: self.md,
                 pwm: &mut self.x.pwm,
                 fifo: &mut self.x.fifo,
                 receiver: &mut self.x.receiver,
@@ -2399,13 +2671,13 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
         }
         #[cfg(any(debug_assertions, feature = "calendar-verify"))]
         assert!(
-            reached <= self.m.board.adapter_outward_floor(exec, from),
+            reached <= self.md.adapter_outward_floor(exec, from),
             "owner window crossed the first possible M action at {from}"
         );
         exec.md_window(from, reached, |exec, _| {
             let _md_scope =
                 crate::profile::Hooks::scope(exec.exec.hooks(), crate::profile::Stage::Scheduler);
-            self.m.board.skip_empty_adapter(exec, reached);
+            self.md.skip_empty_adapter::<_, PRO>(exec, reached);
         });
         // An unqualified post has retained its original select edge and owned
         // continuation. Hand it to the same resolver used by Exact/observed.
@@ -2430,33 +2702,39 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
     }
 
     #[allow(clippy::too_many_lines)] // Keep the X/M equality group and exclusive MD window in phase order.
-    fn run_adapter<X: Exec>(&mut self, exec: &mut Execution<'_, X>, mut from: u64) {
+    pub(crate) fn run_adapter<const CD: bool, X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        mut from: u64,
+        mut bound: u64,
+        mut cd: Option<crate::md::CdPort<'_, '_, false>>,
+    ) -> u64 {
         let _driver_scope =
             crate::profile::Hooks::scope(exec.exec.hooks(), crate::profile::Stage::XDriver);
 
         // Chip mutation generations survive re-entry. Observer/table/policy
         // changes start a new epoch; restore invalidates the owning leaves.
-        if self.x.pair.enter_calendar(exec) {
-            self.x.video.invalidate_calendar();
+        if !CD {
+            self.x.begin_serial(exec);
         }
         // A private empty interval survives passive tails. Any real M entry
         // invalidates it; public cuts, restore and policy changes start cold.
         let mut m_empty_until = from;
-        while from < exec.target {
+        while from < bound.min(exec.target) {
             #[cfg(feature = "x32-bench")]
             if X::STRUCTURAL {
                 self.census_cell_records(exec);
-                for (name, active) in self.m.board.cell_admission_states() {
+                for (name, active) in self.md.cell_admission_states() {
                     exec.structural(crate::structural::Record::Count(name, u64::from(active)));
                 }
                 exec.structural(crate::structural::Record::Count("cell.md-state.samples", 1));
             }
             let external_irq = self.irq_edges.contains(&Some(from));
             if GRID {
-                self.deliver_inputs(exec, from);
+                self.deliver_inputs::<CD, _>(exec, from);
             }
             if exec.device_stop.is_some_and(|(at, _)| at <= from) {
-                return;
+                return from;
             }
             #[cfg(feature = "x32-bench")]
             if X::STRUCTURAL {
@@ -2466,18 +2744,10 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     (self.x.receiver.pwm_deadline(), "pwm"),
                     (self.x.receiver.raster_edge(from), "raster"),
                     (self.x.fifo.deadline().unwrap_or(NEVER), "fifo"),
+                    (next_irq(self.irq_edges), "submitted"),
+                    (self.md.census_reset_deadline(), "host-reset"),
                     (
-                        self.irq_edges
-                            .iter()
-                            .flatten()
-                            .copied()
-                            .min()
-                            .unwrap_or(NEVER),
-                        "submitted",
-                    ),
-                    (self.m.board.census_reset_deadline(), "host-reset"),
-                    (
-                        if self.config.corrected_wdt && !self.map.button {
+                        if self.corrected_wdt && !self.map.button {
                             self.x.pair.md_reset_deadline(exec)
                         } else {
                             NEVER
@@ -2495,7 +2765,10 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     [self.map.irq.fm; 2]
                 }));
             }
-            if !PEER && let Some(end) = self.owner_window(exec, from) {
+            if !CD
+                && !PEER
+                && let Some(end) = self.owner_window(exec, from)
+            {
                 m_empty_until = 0;
                 from = end;
                 continue;
@@ -2504,19 +2777,21 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             let prefix_scope =
                 crate::profile::calendar_sample(prefix_hooks, crate::profile::Stage::XPrefix, from);
             let cached_empty = m_empty_until > from;
-            let (m_local_floor, m_stable) = if cached_empty {
+            let (m_local_floor, m_stable) = if CD {
+                (from, false)
+            } else if cached_empty {
                 #[cfg(any(debug_assertions, feature = "calendar-verify"))]
                 assert_eq!(
                     m_empty_until,
-                    self.m.board.adapter_outward_floor(exec, from),
+                    self.md.adapter_outward_floor(exec, from),
                     "M empty floor invalidated before use at {from}"
                 );
                 (m_empty_until, true)
             } else {
-                self.m.board.adapter_outward_prefix(exec, from)
+                self.md.adapter_outward_prefix(exec, from)
             };
             // Master WDT can drive the MD reset receiver in the equality group.
-            let reset_deadline = if self.config.corrected_wdt && !self.map.button {
+            let reset_deadline = if self.corrected_wdt && !self.map.button {
                 self.x.pair.md_reset_deadline(exec)
             } else {
                 NEVER
@@ -2551,9 +2826,8 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             exec.path_hit(SchedulerPath::X32AdapterWindow);
             let effect = self.comm_cycle.pending_effect().unwrap_or(NEVER);
             if effect == from
-                && self.config.boot_policy.strict
+                && self.boot_policy.strict
                 && let Some(id) = self
-                    .config
                     .boot_policy
                     .access(self.map.aden, self.comm_cycle.req())
             {
@@ -2561,27 +2835,21 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     from,
                     crate::RenderError::DisabledHacks(crate::VideoHacks::STRICT.with(id, true)),
                 );
-                return;
+                return from;
             }
-            let irq = self
-                .irq_edges
-                .iter()
-                .flatten()
-                .copied()
-                .min()
-                .unwrap_or(NEVER);
+            let irq = next_irq(self.irq_edges);
             let irq = if PEER {
                 irq.min(self.x.pair.turns.vres_due.unwrap_or(NEVER))
             } else {
                 irq
             };
             let pwm = self.x.pwm.deadline();
-            let first_word = super::map::first_beat(&self.pair_comm_cycle, from);
+            let first_word = super::map::first_beat(self.pair_comm_cycle, from);
             let drain = self.x.video.drain_edge();
             let fm = self.map.irq.fm;
             #[cfg(feature = "x32-bench")]
             if X::STRUCTURAL {
-                for (record, sh) in [(&self.comm_cycle, false), (&self.pair_comm_cycle, true)] {
+                for (record, sh) in [(&*self.comm_cycle, false), (&*self.pair_comm_cycle, true)] {
                     let req = record.req();
                     if record.phase() == RecordPhase::Granted
                         && record.timing().end.is_none()
@@ -2602,24 +2870,18 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     fifo: &mut self.x.fifo,
                     receiver: &mut self.x.receiver,
                 },
-                &mut self.map,
-                &mut self.pair_comm_cycle,
+                self.map,
+                self.pair_comm_cycle,
                 from,
                 exec.exact(),
                 |video, receiver| {
-                    let md_ready = Self::md_video_ready(
-                        &self.m.board,
-                        video,
-                        &self.comm_cycle,
-                        fm,
-                        receiver,
-                        from,
-                    );
+                    let md_ready =
+                        Self::md_video_ready(self.md, video, self.comm_cycle, fm, receiver, from);
                     let video_ready = (md_ready == from).then(|| {
                         let req = *self.comm_cycle.req();
                         if req.master == super::MasterSlot::Z80 as u8 {
                             let (nominal, _) =
-                                self.m.board.cd_timing(&req, self.comm_cycle.timing().grant);
+                                self.md.cd_timing(&req, self.comm_cycle.timing().grant);
                             let effect = from + 1;
                             let shift = effect - nominal.effect.unwrap();
                             let end = nominal.end.unwrap() + shift;
@@ -2627,7 +2889,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                             assert!(self.comm_cycle.resolve_open(effect, end, sample));
                             (req, from, self.comm_cycle.timing())
                         } else {
-                            Self::resolve_video(&mut self.comm_cycle, from)
+                            Self::resolve_video(self.comm_cycle, from)
                         }
                     });
                     (md_ready, video_ready)
@@ -2656,8 +2918,8 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             #[cfg(feature = "x32-bench")]
             if X::STRUCTURAL {
                 use crate::structural::{BoundaryEvent, Record};
-                count_video_retry(exec, &self.pair_comm_cycle, service.ready, from);
-                count_video_retry(exec, &self.comm_cycle, service.md.0, from);
+                count_video_retry(exec, self.pair_comm_cycle, service.ready, from);
+                count_video_retry(exec, self.comm_cycle, service.md.0, from);
                 if service.latch == from {
                     exec.structural(Record::Boundary(
                         BoundaryEvent::RasterEdge,
@@ -2812,12 +3074,14 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                 exec.structural(Record::Count("outer.peer_due", u64::from(peer == from)));
             }
             drop(prefix_scope);
-            let mut limit = if edge == from { from + 1 } else { edge }.min(exec.target);
+            let mut limit = if edge == from { from + 1 } else { edge }
+                .min(exec.target)
+                .min(bound);
             #[cfg(feature = "x32-bench")]
             let offered_limit = limit;
             let irq_before = self.map.irq;
             let sh_irq_write = X::OBSERVED
-                .then(|| super::map::sh_effect(&self.pair_comm_cycle, from))
+                .then(|| super::map::sh_effect(self.pair_comm_cycle, from))
                 .flatten()
                 .filter(|req| req.kind.is_write() && super::map::Encoder::register(req));
             #[cfg(feature = "x32-bench")]
@@ -2846,7 +3110,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             if irq == from {
                 self.raise_sources(exec, from);
             }
-            let wd_before = self.config.corrected_wdt && self.x.pair.master_watchdog();
+            let wd_before = self.corrected_wdt && self.x.pair.master_watchdog();
             let cart_sample = if X::OBSERVED {
                 self.x
                     .pair
@@ -2912,25 +3176,14 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     u64::from(receipt.is_some()),
                 ));
             }
-            let mut window = crate::md::AdapterWindow {
-                cooperative: None,
-                watchdog,
-                boot_policy: self.config.boot_policy,
-                command_sample: (from, irq_before.command()),
-                command_written: None,
-                fm_written: None,
-                map: &mut self.map,
-                overlay: &self.overlay,
-                comm: self.x.pair.comm,
-                post: None,
-                ready,
-                video_ready,
-                map_changed: None,
-                timing_changed: false,
-                grant: None,
-                effect: receipt,
-                reset: None,
-            };
+            let mut window =
+                self.x
+                    .serial_window(self.map, self.overlay, self.boot_policy, self.main_service);
+            window.watchdog = watchdog;
+            window.command_sample = (from, irq_before.command());
+            window.ready = ready;
+            window.video_ready = video_ready;
+            window.effect = receipt;
             let mut cursor = from;
             loop {
                 #[cfg(feature = "serial-measurement")]
@@ -2942,20 +3195,30 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                         exec.exec.hooks(),
                         crate::profile::Stage::Scheduler,
                     );
+                    if CD {
+                        cursor = self.md.run_32xcd::<_, false, PRO>(
+                            exec,
+                            start,
+                            &mut window,
+                            cd.as_mut().unwrap(),
+                            self.x.pair.cartridge_slot,
+                        );
+                        return;
+                    }
                     // Recheck after the equality group: receipts and pin drives
                     // invalidate an empty M certificate before it is consumed.
                     let (floor, stable) = if m_empty_until > start {
                         #[cfg(any(debug_assertions, feature = "calendar-verify"))]
                         assert_eq!(
                             m_empty_until,
-                            self.m.board.adapter_outward_floor(exec, start),
+                            self.md.adapter_outward_floor(exec, start),
                             "M empty floor changed in equality group at {start}"
                         );
                         (m_empty_until, true)
                     } else if start == from && edge > from && watchdog == wd_before {
                         (m_local_floor, m_stable)
                     } else {
-                        self.m.board.adapter_outward_prefix(exec, start)
+                        self.md.adapter_outward_prefix(exec, start)
                     };
                     let empty = !window.watchdog
                         && window.ready.is_none()
@@ -2965,7 +3228,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                         && floor >= limit;
                     if empty {
                         m_empty_until = if stable { floor } else { 0 };
-                        self.m.board.skip_empty_adapter(exec, limit);
+                        self.md.skip_empty_adapter::<_, PRO>(exec, limit);
                         cursor = limit;
                         #[cfg(feature = "x32-bench")]
                         if X::STRUCTURAL {
@@ -2977,9 +3240,8 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     } else {
                         m_empty_until = 0;
                         cursor = self
-                            .m
-                            .board
-                            .run_adapter::<_, false>(exec, start, &mut window);
+                            .md
+                            .run_adapter::<_, false, PRO>(exec, start, &mut window);
                     }
                 });
                 #[cfg(feature = "x32-bench")]
@@ -3009,10 +3271,30 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     }
                 }
                 if exec.device_stop.is_some_and(|(at, _)| at <= cursor) {
-                    return;
+                    return from;
                 }
-                let Some((req, is_cart, address)) = window.post.take() else {
-                    break;
+                let is_cart = match WindowPost::take(&mut window, cd.as_mut()) {
+                    None => break,
+                    Some(WindowPost::Cd(req, address)) => {
+                        // Re-enter at the retained cursor to consume the grant.
+                        // Then recompute the CD bound with its new effect.
+                        cd.as_mut()
+                            .unwrap()
+                            .grant_serial(self.md, exec, cursor, (req, address));
+                        limit = cursor + 1;
+                        bound = limit;
+                        continue;
+                    }
+                    Some(WindowPost::X(req, cart, address)) => {
+                        window.grant_post(
+                            self.md,
+                            self.comm_cycle,
+                            cursor,
+                            exec,
+                            (req, cart, address),
+                        );
+                        cart
+                    }
                 };
                 #[cfg(feature = "x32-bench")]
                 if X::STRUCTURAL {
@@ -3022,14 +3304,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                         STOP_MD_OTHER_POST
                     };
                 }
-                #[cfg(feature = "x32-bench")]
-                cell_cycle(exec, &req, open_cart(req, cursor), is_cart, address, false);
                 if is_cart {
-                    #[cfg(test)]
-                    exec.path_hit(SchedulerPath::X32LiveCartGrant);
-                    window.grant = Some((req, open_cart(req, cursor)));
-                    #[cfg(feature = "x32-bench")]
-                    count_open_grant(exec, &req, open_cart(req, cursor), address);
                     limit = cursor + 1;
                     #[cfg(feature = "serial-measurement")]
                     measure_x_floor!(
@@ -3040,71 +3315,24 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     );
                     continue;
                 }
-                #[cfg(test)]
-                exec.path_hit(SchedulerPath::X32CommMdGrant);
-                let timing = if req.master == super::MasterSlot::M68000 as u8 {
-                    grant_md_comm(&mut self.comm_cycle, req, cursor)
-                } else {
-                    let timing = open_cart(req, cursor);
-                    let (_, charged) = self.m.board.cd_timing(&req, cursor);
-                    self.comm_cycle = Transaction::posted(req);
-                    let target = super::video::storage(address, false).expect("MD-side VDP read");
-                    assert!(self.comm_cycle.grant(target as u16, timing, charged));
-                    timing
-                };
-                #[cfg(feature = "x32-bench")]
-                cell_cycle(exec, &req, timing, false, address, false);
-                window.grant = Some((req, timing));
-                #[cfg(feature = "x32-bench")]
-                count_open_grant(exec, &req, timing, address);
-                #[cfg(feature = "x32-bench")]
-                if X::STRUCTURAL {
-                    exec.structural(crate::structural::Record::Count(
-                        "md.peer_grant_receipts",
-                        1,
-                    ));
-                }
                 // The granted MD cycle has an X-owned effect from this edge.
                 #[cfg(feature = "serial-measurement")]
                 measure_x_floor!(self, exec, cursor, cart);
                 limit = cursor + 1;
             }
             assert!(window.effect.is_none() && window.grant.is_none());
+            let changes = window.changes;
             #[cfg(feature = "x32-bench")]
             if X::STRUCTURAL {
-                logged_causes |= u64::from(window.timing_changed) * STOP_MD_TIMING_CHANGE;
-                logged_causes |= u64::from(window.map_changed.is_some()) * STOP_MD_MAP_CHANGE;
-                logged_causes |= u64::from(window.reset.is_some()) * STOP_MD_RESET;
+                logged_causes |= u64::from(changes.timing_changed) * STOP_MD_TIMING_CHANGE;
+                logged_causes |= u64::from(changes.map_changed.is_some()) * STOP_MD_MAP_CHANGE;
+                logged_causes |= u64::from(changes.reset.is_some()) * STOP_MD_RESET;
             }
-            if window.timing_changed {
-                #[cfg(feature = "x32-bench")]
-                if X::STRUCTURAL {
-                    exec.structural(crate::structural::Record::Count("md.timing_changes", 1));
-                }
-                let (at, phase) = self.m.board.adapter_raster();
-                let before = if GRID {
-                    self.x.receiver.phase()
-                } else {
-                    self.x.video.raster_phase()
-                };
-                let next = before.rephase(at, phase, self.x.video.lines());
-                #[cfg(feature = "x32-bench")]
-                if X::STRUCTURAL && before.origin_changed(next) {
-                    exec.structural(crate::structural::Record::RasterRephase);
-                }
-                if GRID {
-                    self.x
-                        .receiver
-                        .phase_write(window.map_changed.unwrap_or(cursor.saturating_sub(1)), next);
-                } else {
-                    self.x.video.capture_until(cursor);
-                    self.x.video.adopt_phase(next);
-                }
-            }
-            let reset = window.reset;
-            let irq_edge = window.map_changed.unwrap_or(from);
-            let command_written = window.command_written;
-            let fm_written = window.fm_written;
+            window.rephase_serial::<GRID, _>(self.x, self.md, cursor, exec);
+            let reset = changes.reset;
+            let irq_edge = changes.map_changed.unwrap_or(from);
+            let command_written = changes.command_written;
+            let fm_written = changes.fm_written;
             let button = window.map.button;
             if X::OBSERVED && self.x.video.buffered() && window.map.irq.fm != irq_before.fm {
                 exec.event(
@@ -3120,7 +3348,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             if let Some(req) = sh_irq_write {
                 let addr = req.addr & !0x2000_0000;
                 let tied = match addr {
-                    0x401a => window.command_written == Some(from),
+                    0x401a => changes.command_written == Some(from),
                     0x4014 => window.map.vres_at == Some(from),
                     0x401c => pwm_irq || external_irq,
                     0x4016 => raster_irq == Some(8) || external_irq,
@@ -3172,6 +3400,9 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
                     self.x.receiver.command(irq_edge, self.map.irq.command());
                 }
                 if let Some((released, at)) = reset {
+                    if CD && !released {
+                        self.map.irq.reset_sh_irqs();
+                    }
                     self.x.receiver.reset(at, released);
                 }
                 if button && self.map.vres_at == Some(irq_edge) {
@@ -3188,11 +3419,14 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             }
             if GRID && self.x.receiver.failed() {
                 exec.stop_device(irq_edge, crate::RenderError::LegacySchedule);
-                return;
+                return from;
             }
             self.accept_sh_post(exec, from);
             if peer != from {
                 self.x.pair.run(exec, cursor);
+            }
+            if CD {
+                self.reconcile_open_grants();
             }
             if !GRID && self.map.irq != irq_before && !self.overlay.is_empty() {
                 self.x
@@ -3240,6 +3474,112 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI_L
             self.census_cell_records(exec);
             from = cursor;
         }
+        from
+    }
+}
+
+impl XIsland {
+    pub(crate) fn begin_serial<X: Exec>(&mut self, exec: &Execution<'_, X>) {
+        if self.pair.enter_calendar(exec) {
+            self.video.invalidate_calendar();
+        }
+    }
+    pub(crate) fn serial_window<'a>(
+        &self,
+        map: &'a mut super::map::Map,
+        overlay: &'a [u8],
+        policy: super::map::BootPolicy,
+        service: super::cooperative::MainService,
+    ) -> crate::md::AdapterWindow<'a> {
+        crate::md::AdapterWindow::new(map, overlay, self.pair.comm, policy, service, None)
+    }
+}
+
+impl crate::md::AdapterWindow<'_, false> {
+    pub(crate) fn rephase_serial<const GRID: bool, X: Exec>(
+        &self,
+        x: &mut XIsland,
+        md: &crate::md::MdMachine,
+        cursor: u64,
+        exec: &Execution<'_, X>,
+    ) {
+        #[cfg(not(feature = "x32-bench"))]
+        let _ = exec;
+        if self.changes.timing_changed {
+            #[cfg(feature = "x32-bench")]
+            if X::STRUCTURAL {
+                exec.structural(crate::structural::Record::Count("md.timing_changes", 1));
+            }
+            let (at, phase) = md.adapter_raster();
+            let before = if GRID {
+                x.receiver.phase()
+            } else {
+                x.video.raster_phase()
+            };
+            let next = before.rephase(at, phase, x.video.lines());
+            #[cfg(feature = "x32-bench")]
+            if X::STRUCTURAL && before.origin_changed(next) {
+                exec.structural(crate::structural::Record::RasterRephase);
+            }
+            if GRID {
+                x.receiver.phase_write(
+                    self.changes.map_changed.unwrap_or(cursor.saturating_sub(1)),
+                    next,
+                );
+            } else {
+                x.video.capture_until(cursor);
+                x.video.adopt_phase(next);
+            }
+        }
+    }
+
+    /// Grant exactly the posted X request. A cart cycle stays open on the
+    /// MD bus. Only COMM and video need a separate X effect record.
+    pub(crate) fn grant_post<X: Exec>(
+        &mut self,
+        md: &crate::md::MdMachine,
+        record: &mut Transaction,
+        at: u64,
+        exec: &mut Execution<'_, X>,
+        (req, cart, address): (CycleReq, bool, u32),
+    ) {
+        #[cfg(not(any(test, feature = "x32-bench")))]
+        let _ = exec;
+        #[cfg(feature = "x32-bench")]
+        cell_cycle(exec, &req, open_cart(req, at), cart, address, false);
+        let timing = if cart {
+            #[cfg(test)]
+            exec.path_hit(SchedulerPath::X32LiveCartGrant);
+            open_cart(req, at)
+        } else {
+            #[cfg(test)]
+            exec.path_hit(SchedulerPath::X32CommMdGrant);
+            if req.master == super::MasterSlot::M68000 as u8 {
+                grant_md_comm(record, req, at)
+            } else {
+                let timing = open_cart(req, at);
+                let (_, charged) = md.cd_timing(&req, at);
+                *record = Transaction::posted(req);
+                let target = super::video::storage(address, false).expect("MD-side VDP read");
+                assert!(record.grant(target as u16, timing, charged));
+                timing
+            }
+        };
+        #[cfg(feature = "x32-bench")]
+        if !cart {
+            cell_cycle(exec, &req, timing, false, address, false);
+        }
+        self.grant = Some((req, timing));
+        #[cfg(feature = "x32-bench")]
+        {
+            count_open_grant(exec, &req, timing, address);
+            if !cart && X::STRUCTURAL {
+                exec.structural(crate::structural::Record::Count(
+                    "md.peer_grant_receipts",
+                    1,
+                ));
+            }
+        }
     }
 }
 
@@ -3282,4 +3622,128 @@ fn open_cart(req: CycleReq, grant: u64) -> Timing {
         effect: None,
         end: None,
     }
+}
+
+#[cfg(test)]
+fn split_cart_test_system() -> crate::System<crate::S32x> {
+    use crate::{Board, MdOptions, S32xFirmware, cartridge::Image};
+    use alloc::boxed::Box;
+    let mut rom = alloc::vec![0; 0x400];
+    rom[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+    rom[0x200..0x202].copy_from_slice(&[0x60, 0xfe]);
+    let mut master = Box::new([0; 2048]);
+    let mut slave = Box::new([0; 1024]);
+    master[..20].copy_from_slice(&[
+        0, 0, 0, 8, 0x06, 0x03, 0xf0, 0, 0xd1, 0x01, 0x60, 0x12, 0xaf, 0xfe, 0, 9, 0x22, 0, 0, 0,
+    ]);
+    slave[..12].copy_from_slice(&[0, 0, 0, 8, 0x06, 0x03, 0xf0, 0, 0xaf, 0xfe, 0, 9]);
+    let mut system = crate::System::<crate::S32x>::load_cartridge(
+        Board::EARLY_NTSC,
+        Image::from_raw(rom.into()),
+        Box::default(),
+        MdOptions::default(),
+        S32xFirmware {
+            overlay: Box::new([0; 256]),
+            master,
+            slave,
+        },
+        core::num::NonZeroU64::MIN,
+    )
+    .unwrap();
+    let m = &mut system.machine.sys;
+    m.x.pair.deliver_reset(true, 0).unwrap();
+    m.map.released = true;
+    system
+}
+
+#[cfg(test)]
+fn first_cart_strobe(
+    system: &mut crate::System<crate::S32x>,
+    exec: &mut crate::Inspect<crate::exec::Silent>,
+) -> u64 {
+    let mut slot = system.slot();
+    for at in (7..2100).step_by(7) {
+        let target = crate::Time::md(at);
+        assert_eq!(
+            system.run_until(exec, target, &mut slot),
+            crate::RunOutcome::Reached(target)
+        );
+        if let Some(first) = system.machine.sys.x.cart_read.and_then(|read| read.early) {
+            assert!(first >= at);
+            return first;
+        }
+    }
+    panic!("SH did not admit its first cartridge word");
+}
+
+#[test]
+fn exact_pcb_rv_rise_between_words_only_stalls_the_second_word() {
+    // Single-source F, ram-carts.md §2 and the reference 868 PCB finding.
+    use crate::x32::map::CartridgeSlot;
+    use crate::x32cd::ram_cart::{PcbCapacity, PcbConfig, PcbRamCart, PcbSlot};
+    use crate::{Inspect, RunOutcome, TableKind, Time};
+    let mut system = split_cart_test_system();
+    let m = &mut system.machine.sys;
+    m.x.pair.cartridge_slot = CartridgeSlot::PagedRam;
+    let pcb = PcbRamCart::new(
+        PcbConfig {
+            capacity: PcbCapacity::Mib4,
+            slot: PcbSlot::FIRST,
+            write_protected: false,
+        },
+        &[0x12, 0x34, 0x56, 0x78],
+    );
+    m.m.board.mount_pcb_ram_cart(pcb);
+
+    let mut exact = Inspect::trace(crate::exec::Silent, TableKind::Exact);
+    let first = first_cart_strobe(&mut system, &mut exact);
+    let mut slot = system.slot();
+    system.machine.sys.map.rv = true;
+    let held = Time::md(first + 400);
+    assert_eq!(
+        system.run_until(&mut exact, held, &mut slot),
+        RunOutcome::Reached(held)
+    );
+    let m = &mut system.machine.sys;
+    assert_eq!(m.x.cart_read.unwrap().high, Some(0x1234));
+    assert!(m.x.pair.cart_cycle().unwrap().timing().end.is_none());
+    let ram = &mut m.m.board.pcb_ram_cart_mut().unwrap().sram;
+    assert!(ram.set16(0, 0xabcd));
+    assert!(ram.set16(2, 0x9abc));
+    m.map.rv = false;
+    let released = Time::md(first + 1000);
+    assert_eq!(
+        system.run_until(&mut exact, released, &mut slot),
+        RunOutcome::Reached(released)
+    );
+    assert_eq!(system.inspect_32x().sh[0].regs.r[0], 0x1234_9abc);
+}
+
+#[test]
+fn exact_pro_latches_the_invalid_word_before_rv_falls() {
+    // Tower's reference 868 invalid word policy, ram-carts.md §2.
+    use crate::x32::map::CartridgeSlot;
+    use crate::{Inspect, RunOutcome, TableKind, Time};
+    let mut system = split_cart_test_system();
+    let m = &mut system.machine.sys;
+    m.x.pair.cartridge_slot = CartridgeSlot::Pro;
+    let mut cart =
+        crate::x32::pro::Cart::new(crate::ProMount::default(), None, &[], false).unwrap();
+    assert!(cart.ram.set16(2, 0x1234));
+    m.m.board.mount_pro(cart);
+    m.map.rv = true;
+    let mut exact = Inspect::trace(crate::exec::Silent, TableKind::Exact);
+    let first = first_cart_strobe(&mut system, &mut exact);
+    let m = &mut system.machine.sys;
+    let grant = m.x.pair.cart_cycle().unwrap().timing().grant;
+    let tick = u64::from(top_time::SH2_TICKS);
+    assert_eq!(first, super::cart_ready_edge(grant, tick) + 2 * tick);
+    m.map.rv = false;
+    let end = Time::md(first + 1000);
+    let mut slot = system.slot();
+    assert_eq!(
+        system.run_until(&mut exact, end, &mut slot),
+        RunOutcome::Reached(end)
+    );
+    assert_eq!(system.inspect_32x().sh[0].regs.r[0], 0xffff_1234);
 }

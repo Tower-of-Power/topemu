@@ -19,8 +19,8 @@ use crate::game_list::{GameId, GameList, GameListCommand};
 use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
-    AudioBand, AudioState, BoardReading, BoardSource, DiscReading, ShellStatus, SpeedBand,
-    SpeedReading,
+    AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, ShellStatus,
+    SpeedBand, SpeedReading,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -113,6 +113,9 @@ pub enum ShellCommand {
     ImportCdBram,
     ExportCdBram,
     OpenNeoGeoCd,
+    OpenMegaLd {
+        japan: bool,
+    },
     FindHacks(Option<GameId>),
     FindLibraryHack(GameId, usize),
     RevealLibraryGame(GameId),
@@ -131,6 +134,7 @@ pub enum ShellCommand {
     GgCancelLink,
     XbandPicker(crate::xband::Answer),
     Disc(Option<GameId>, crate::game_list::DiscChoice),
+    DiscTarget(GameId, crate::game_list::DiscTargetChoice),
     /// Show the folder picker and add the folders to the library.
     AddLibraryFolder,
     RefreshLibrary,
@@ -186,6 +190,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::Launch(id) => ShellCommand::Launch(id),
         GameListCommand::RemoveFromRecents(id) => ShellCommand::RemoveFromRecents(id),
         GameListCommand::Disc(id, choice) => ShellCommand::Disc(Some(id), choice),
+        GameListCommand::DiscTarget(id, target) => ShellCommand::DiscTarget(id, target),
         GameListCommand::AddFolder => ShellCommand::AddLibraryFolder,
         GameListCommand::Refresh => ShellCommand::RefreshLibrary,
     }
@@ -956,11 +961,38 @@ impl Shell {
             bar.ui(ui, |ui| {
                 let system = bar_menu(ui, "System", |ui| {
                     menu_item(ui, "Open game…", true, ShellCommand::OpenGame, out);
+                    ui.menu_button("Mega LD (no disc)", |ui| {
+                        menu_item(ui, "USA", true, ShellCommand::OpenMegaLd { japan: false }, out);
+                        menu_item(ui, "Japan", true, ShellCommand::OpenMegaLd { japan: true }, out);
+                    });
                     menu_item(ui, "Neo Geo CD (no disc)", true, ShellCommand::OpenNeoGeoCd, out);
-                    if let Some((open, count, selected)) = model.status.cd.and_then(|cd| cd.tray) {
+                    if let Some(disc) = model.status.cd
+                        && let Some((open, count, selected)) = disc.tray
+                    {
                         menu_item(ui, "Open tray", !open, ShellCommand::CdTray(true), out);
                         menu_item(ui, "Close tray", open, ShellCommand::CdTray(false), out);
-                        if count == 0 {
+                        if disc.kind == DiscKind::MegaLd {
+                            if count > 1 {
+                                ui.add_enabled_ui(open, |ui| {
+                                    ui.menu_button("Flip side", |ui| {
+                                        for (index, label) in disc.titles.iter().enumerate() {
+                                            let index = u32::try_from(index).expect("bounded side count");
+                                            let label = format!("{label}{}", if index == selected { " ✓" } else { "" });
+                                            menu_item(ui, &label, index != selected, ShellCommand::CdDisc(index), out);
+                                        }
+                                    }).response.on_disabled_hover_text("Open the tray to change sides.");
+                                });
+                            } else if let Some(side) = disc.titles.first() {
+                                menu_item(ui, side, open && selected != 0, ShellCommand::CdDisc(0), out);
+                            }
+                            if count > 0 {
+                                menu_item(ui, "No disc", open && selected != count, ShellCommand::CdDisc(count), out);
+                            } else {
+                                let response = ui.add_enabled(false, Button::new("Disc…"));
+                                menu_role(ui, &response, Role::MenuItem);
+                                response.on_disabled_hover_text("Open an MMI file to play a LaserDisc.");
+                            }
+                        } else if count == 0 {
                             let response = ui.add_enabled(false, Button::new("Disc…"));
                             menu_role(ui, &response, Role::MenuItem);
                             response.on_disabled_hover_text("Open a disc image or M3U playlist to start a new Mega CD session with that disc set.");
@@ -980,7 +1012,15 @@ impl Shell {
                         .then(|| self.library.selected_loose())
                         .flatten();
                     if model.status.loose_cartridge || selected.is_some() {
-                        ui.menu_button("Companion disc", |ui| {
+                        let label = if selected.is_some_and(|game| {
+                            game.catalogue_system == crate::game_list::System::S32x
+                                || game.has_mega_cd_pairing()
+                        }) {
+                            "Mega CD pairing"
+                        } else {
+                            "Companion disc"
+                        };
+                        ui.menu_button(label, |ui| {
                             if let Some(choice) = crate::game_list::disc_actions(ui, selected) {
                                 out.push(ShellCommand::Disc(selected.map(|g| g.id), choice));
                             }
@@ -1000,7 +1040,7 @@ impl Shell {
                     self.hotkey_item(ui, model, Hotkey::RewindField, out);
                     self.hotkey_item(ui, model, Hotkey::FastForwardToggle, out);
                     ui.separator();
-                    if model.status.cd.is_some_and(|disc| !disc.ngcd) {
+                    if model.status.cd.is_some_and(|disc| disc.kind != DiscKind::NeoGeoCd) {
                         menu_item(
                             ui,
                             "Import backup RAM…",
@@ -1309,7 +1349,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 },
                 model.game.is_some()
                     && !model.status.integrity
-                    && model.status.cd.is_none()
+                    && model
+                        .status
+                        .cd
+                        .is_none_or(|disc| matches!(disc.kind, DiscKind::X32Cd { .. }))
                     && model.status.linked_gg.is_none(),
                 ShellCommand::OpenDebugger,
                 out,
@@ -1328,6 +1371,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 model.game.is_some()
                     && !converter
                     && (model.status.events_open || !model.status.integrity)
+                    && model
+                        .status
+                        .cd
+                        .is_none_or(|disc| disc.kind != DiscKind::MegaLd)
                     && model.status.linked_gg.is_none(),
                 ShellCommand::OpenEvents,
                 out,
@@ -1350,13 +1397,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 );
             }
             if let Some(disc) = model.status.cd {
-                design::menu_indent(ui, |ui| {
-                    ui.weak(if disc.ngcd {
-                        "Neo Geo CD debugger unavailable."
-                    } else {
-                        "Rewind, run-ahead and debugger unavailable."
-                    })
-                });
+                design::menu_indent(ui, |ui| ui.weak(disc.kind.debugger_notice()));
             }
             let text = if model.status.integrity {
                 "Disable integrity mode"

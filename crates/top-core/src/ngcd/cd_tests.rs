@@ -140,6 +140,62 @@ fn send(m: &mut NgcdMachine, mut bytes: [u8; 10], at: u64) {
     }
 }
 
+#[test]
+fn diagnostics_accept_invalid_play_and_seek_below_the_program_area() {
+    use crate::{DiagnosticEvent, DiagnosticMachine as _, Drive};
+    let (mut system, _) = cd_boot(Board::EarlyTop, &STOP_CPU, true);
+    for op in [3, 4] {
+        let mut replies = Vec::new();
+        for logging in [false, true] {
+            system.set_diagnostics(logging);
+            let m = &mut system.machine.sys;
+            send(m, [op, 0, 0, 0, 0, 1, 0, 0, 0, 0], 0);
+            replies.push(receive(m));
+            let mut events = Vec::new();
+            assert_eq!(system.drain_diagnostics(&mut |event| events.push(event)), 0);
+            if logging {
+                assert!(
+                    events
+                        .iter()
+                        .any(|e| matches!(e, DiagnosticEvent::DriveCommand {
+                    drive: Drive::NeoGeoCd, op: command, track: None, lba: Some(-75),
+                    invalid_target: true, valid_packet: true, ..
+                } if *command == op))
+                );
+            } else {
+                assert!(events.is_empty());
+            }
+        }
+        assert_eq!(replies[0], replies[1]);
+    }
+}
+
+#[test]
+fn diagnostics_count_repeated_status_polls() {
+    use crate::{DiagnosticEvent, DiagnosticMachine as _, Drive};
+    let (mut system, _) = cd_boot(Board::EarlyTop, &STOP_CPU, true);
+    system.set_diagnostics(true);
+    for _ in 0..3 {
+        let m = &mut system.machine.sys;
+        send(m, [0; 10], 0);
+        receive(m);
+    }
+    let mut events = Vec::new();
+    assert_eq!(system.drain_diagnostics(&mut |event| events.push(event)), 0);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, DiagnosticEvent::DriveCommand { op: 0, .. }))
+            .count(),
+        1,
+    );
+    assert!(events.contains(&DiagnosticEvent::DrivePolls {
+        drive: Drive::NeoGeoCd,
+        status: 2,
+        query: 0,
+    }));
+}
+
 fn receive(m: &mut NgcdMachine) -> [u8; 10] {
     core::array::from_fn(|_| {
         write(m, 0xff_0165, Size::Byte, 2);

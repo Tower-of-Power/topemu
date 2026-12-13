@@ -19,7 +19,7 @@ use top_ui::settings::DataFolder;
 
 pub(crate) use migration::safe_stem;
 pub(crate) use migration::{GameFiles, hash_source};
-const README: &str = "Place your own firmware images here. Files are identified by content.\n\nOptional Mega Drive TMSS boot ROM (a built-in open ROM is available)\n32X 68000, Master SH-2 and Slave SH-2 BIOS\nMega CD / Sega CD BIOS for Japan, USA and Europe\nNeo Geo CD system BIOS and 000-lo.lo zoom ROM\nOptional SVP internal ROM for Virtua Racing\n\nOpen Settings → BIOS to inspect matches and select overrides.\n";
+const README: &str = "Place your own firmware images here. Files are identified by content.\n\nOptional Mega Drive TMSS boot ROM (a built-in open ROM is available)\n32X 68000, Master SH-2 and Slave SH-2 BIOS\nMega CD / Sega CD BIOS for Japan, USA and Europe\nSega PAC BIOS for Mega LD (USA and Japan)\nNeo Geo CD system BIOS and 000-lo.lo zoom ROM\nOptional SVP internal ROM for Virtua Racing\n\nOpen Settings → BIOS to inspect matches and select overrides.\n";
 
 #[derive(Clone, Debug)]
 pub(crate) struct Folders {

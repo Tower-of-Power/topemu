@@ -25,12 +25,13 @@ top-content = { path = "../top-content" }
 top-core = { path = "../top-core" }
 
 [dev-dependencies]
+top-mmi-synth = { path = "../top-mmi-synth" }
 tempfile = "3"
 top-io = { path = "../top-io" }
 top-bus = { path = "../top-bus" }
 top-cart = { path = "../top-cart" }
 top-time = { path = "../top-time" }
-top-session = { path = "../top-session", features = ["packet-allocation-count"] }
+top-session = { path = "../top-session", features = ["packet-allocation-count", "pac-test-fixtures"] }
 top-test-pattern = { path = "../top-test-pattern" }
 
 [lints.rust]

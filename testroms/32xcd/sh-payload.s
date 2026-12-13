@@ -38,10 +38,26 @@ master_wait_clear:
     mov.l r0,@(8,r1)              ! TCR0
     mov.l dma_control,r0
     mov.l r0,@(12,r1)             ! CHCR0
+.ifdef DIFFERENTIAL
+    mov.w armed,r0
+    mov.w r0,@(8,r8)
+wait_group:
+    mov.w @(12,r8),r0
+    cmp/eq #1,r0
+    bf wait_group
+.endif
     mov #1,r0
     mov.l r0,@(48,r1)             ! DMAOR.DME
     mov.w armed,r0
     mov.w r0,@(8,r8)
+.ifdef DIFFERENTIAL
+wait_drain:
+    mov.l @(8,r1),r0
+    cmp/eq #STREAM_WORDS-4,r0
+    bf wait_drain
+    mov #2,r0
+    mov.w r0,@(12,r8)
+.endif
 wait_dma:
     mov.l @(12,r1),r0
     tst #2,r0                     ! CHCR0.TE
@@ -64,6 +80,11 @@ checksum:
     mov.w r0,@r8
     mov r3,r0
     mov.w r0,@(2,r8)
+.ifdef DIFFERENTIAL
+    mov.l dma_buffer,r1
+    mov.w @r1,r0                  ! echo the first numbered word after TE
+    mov.w r0,@(12,r8)
+.endif
     mov.w done,r0
     mov.w r0,@(10,r8)
 master_fault:

@@ -8,7 +8,38 @@ use top_ui::game_list::{
 };
 
 use super::Desktop;
-use crate::library::ListedDisc;
+use crate::{
+    library::{Listed, ListedDisc},
+    pairing::{MODE1_BADGE, Mode1},
+};
+
+fn mode1_badge(
+    game: &Listed,
+    key: Option<&str>,
+    pairings: &[(&str, Mode1)],
+) -> Option<top_ui::game_list::DiscBadge> {
+    if game.disc.is_some() {
+        return None;
+    }
+    pairings
+        .iter()
+        .find(|(expected, _)| key == Some(*expected))
+        .or_else(|| pairings.iter().find(|(_, pair)| pair.matches(&game.source)))
+        .map(|(_, pair)| pair.badge())
+}
+
+fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option<String> {
+    let label = match disc {
+        Some(ListedDisc::MegaCd) => "Mega CD",
+        Some(ListedDisc::X32Cd) => "32X CD",
+        Some(ListedDisc::MegaLd) => crate::launch::mld::NAME,
+        Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::NAME,
+        _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
+        _ if game.pbc => top_content::PBC_LABEL,
+        _ => top_runtime::content::family_label(game.family?),
+    };
+    Some(label.into())
+}
 
 pub(super) fn load(config: &Config) -> LibraryView {
     let table = &config.library_view;
@@ -239,6 +270,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut report_names = std::collections::HashMap::new();
         let logging = self.config.settings.save_diagnostic_logs;
         let current_log = self.game.as_ref().and_then(super::Running::report_log);
+        let pairings = Mode1::entries(&self.config.settings).collect::<Vec<_>>();
         let mut recent: std::collections::BTreeMap<_, _> =
             super::xband::recent(&self.config.settings).collect();
         let mut games: Vec<_> = self
@@ -251,28 +283,29 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 {
                     report_names.insert(id, name);
                 }
+                let disc = game.resolved_disc(&self.config.settings);
+                let local = self.library_data.local(id);
+                let badge = mode1_badge(
+                    game,
+                    local.as_ref().map(|local| local.save_key.as_ref()),
+                    &pairings,
+                );
+                let paired = badge.is_some();
+                let mut details = game.details.clone();
+                details.file = Some(game.source.path.display().to_string());
+                details.disc = badge
+                    .or_else(|| self.disc_reports.get(&game.source).cloned())
+                    .or(details.disc);
                 Game {
                     id,
-                    title: game.source.title(),
-                    details: {
-                        let mut details = game.details.clone();
-                        details.file = Some(game.source.path.display().to_string());
-                        if let Some(badge) = self.disc_reports.get(&game.source) {
-                            details.disc = Some(badge.clone());
-                        }
-                        details
-                    },
-                    sha1: self.library_data.local(id).map(|local| local.hashes.sha1),
-                    system: match &game.disc {
-                        Some(ListedDisc::MegaCd) => Some("Mega CD".into()),
-                        Some(ListedDisc::NeoGeoCd) => Some(crate::launch::ngcd::NAME.into()),
-                        _ if game.pbc => Some(top_content::PBC_LABEL.into()),
-                        _ => game
-                            .family
-                            .map(|family| top_runtime::content::family_label(family).into()),
-                    },
-                    catalogue_system: match &game.disc {
+                    title: game.title(),
+                    system: system_label(disc, game, paired),
+                    details,
+                    sha1: local.map(|local| local.hashes.sha1),
+                    catalogue_system: match disc {
                         Some(ListedDisc::MegaCd) => System::MegaCd,
+                        Some(ListedDisc::X32Cd) => System::X32Cd,
+                        Some(ListedDisc::MegaLd) => System::MegaLd,
                         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
                         _ => catalogue_system(game.family, game.pbc),
                     },
@@ -335,6 +368,42 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             scanning: self.library.scanning(),
         });
     }
+    pub(super) fn set_disc_target(
+        &mut self,
+        id: GameId,
+        choice: top_ui::game_list::DiscTargetChoice,
+    ) -> io::Result<()> {
+        let Some(game) = self
+            .library
+            .game_of(id)
+            .filter(|game| game.disc == Some(ListedDisc::MegaCd))
+        else {
+            return Ok(());
+        };
+        let source = game.source.clone();
+        self.save_disc_target(&source, choice)
+    }
+
+    pub(super) fn save_disc_target(
+        &mut self,
+        source: &top_content::Source,
+        choice: top_ui::game_list::DiscTargetChoice,
+    ) -> io::Result<()> {
+        let paths = top_runtime::mdcd::disc_set_paths(&source.path)?;
+        let previous = self.config.settings.game_options.clone();
+        for path in paths {
+            crate::disc_target::Member::new(&path, None)
+                .set_choice(&mut self.config.settings, choice);
+        }
+        if let Err(error) = self.config.save() {
+            self.config.settings.game_options = previous;
+            return Err(error);
+        }
+        self.invalidate_library_details();
+        self.publish_library();
+        Ok(())
+    }
+
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
         let Some(game) = self.library.game_of(id) else {
@@ -360,7 +429,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .map(|game| game.save_key.to_string())
             })
         {
-            self.show_library_settings(opener, key, source);
+            self.show_library_settings(opener, id, key, source);
             return;
         }
         let folders = self.folders.clone();
@@ -371,15 +440,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .name("library game settings".into())
             .spawn(move || {
                 let settings = match disc {
-                    Some(ListedDisc::MegaCd) => crate::launch::stage_game_traced(
-                        &config,
-                        &folders,
-                        &source,
-                        None,
-                        &crate::load_trace::Trace::default(),
-                    )
-                    .map(|staged| (staged.key, staged.source))
-                    .map_err(|refusal| io::Error::other(refusal.problem.summary)),
+                    Some(ListedDisc::MegaCd | ListedDisc::X32Cd) => {
+                        crate::launch::stage_game_traced(
+                            &config,
+                            &folders,
+                            &source,
+                            None,
+                            &crate::load_trace::Trace::default(),
+                        )
+                        .map(|staged| (staged.key, staged.source))
+                        .map_err(|refusal| io::Error::other(refusal.problem.summary))
+                    }
                     Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::probe(
                         &source.path,
                         &top_content::ImportOptions::new(),
@@ -387,6 +458,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     )
                     .map(|probe| (probe.key(), source))
                     .map_err(io::Error::other),
+                    Some(ListedDisc::MegaLd) => {
+                        crate::launch::mld::game_key(&source.path).map(|key| (key, source))
+                    }
                     Some(ListedDisc::Ambiguous) => unreachable!("checked before spawning"),
                     None => crate::launch::read(&source)
                         .map(|(bytes, source)| (crate::game_key(&bytes), source)),
@@ -423,7 +497,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let pending = self.library_settings.take().unwrap();
         match result {
             Ok((key, source)) if self.library.source_of(pending.id) == Some(&source) => {
-                self.show_library_settings(&pending.opener, key, source);
+                self.show_library_settings(&pending.opener, pending.id, key, source);
             }
             Ok(_) => {}
             Err(error) => self.report(error),
@@ -434,11 +508,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn show_library_settings(
         &mut self,
         opener: &top_ui::Response,
+        id: GameId,
         key: String,
         source: top_content::Source,
     ) {
-        self.settings_window
-            .open_game(opener, key.clone(), source.title());
+        let title = self
+            .library
+            .game_of(id)
+            .map_or_else(|| source.title(), crate::library::Listed::title);
+        self.settings_window.open_game(opener, key.clone(), title);
         self.known.insert(key, source);
     }
 

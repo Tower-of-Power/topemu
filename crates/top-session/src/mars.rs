@@ -295,7 +295,9 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             return Err(EventError::Past);
         }
         match ev.kind {
-            HostEventKind::Option { key, value } if key == "32x_video_view" && at == cut => {
+            HostEventKind::Option { key, value }
+                if key == crate::S32X_VIDEO_VIEW_KEY && at == cut =>
+            {
                 self.set_video_view(S32xView::parse(&value).ok_or(EventError::Unsupported)?);
                 Ok(())
             }

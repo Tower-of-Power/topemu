@@ -570,6 +570,7 @@ impl FileMachine for MdMachine {
 }
 
 impl MdMachine {
+    /// The common MD subtree on the Mega CD timing layout, including 32X CD.
     pub(crate) fn visit_cd<V: Visitor>(s: &mut MdScalars, v: &mut V) -> Result<(), Error> {
         Self::visit_profile(s, v, false, Self::VERSION)
     }

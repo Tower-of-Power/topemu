@@ -77,6 +77,8 @@ pub struct HwLease(pub u64);
 #[derive(Debug)]
 pub enum FramePacket {
     Software(OwnedFrame),
+    /// Clear the current picture after a failed presentation pass.
+    Blank,
     Duplicate,
     Hardware(HwLease),
 }

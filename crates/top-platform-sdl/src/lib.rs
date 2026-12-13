@@ -36,6 +36,21 @@ use std::{
 static WINDOW_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 static AUDIO_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
+/// Attach a GUI-subsystem process to its parent's console, if available.
+/// Call this before writing command-line output.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+    }
+
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    // SAFETY: AttachConsole takes a process ID by value and requires no pointers.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
 /// The operating system's configured Documents folder (including Windows redirection).
 #[must_use]
 pub fn documents_folder() -> Option<PathBuf> {
@@ -162,7 +177,7 @@ pub fn choose_rom(
         window,
         &[sdl3::dialog::DialogFileFilter {
             name: "Games and disc playlists",
-            pattern: "bin;md;gen;smd;sms;gg;cue;iso;chd;m3u;zip;7z",
+            pattern: "bin;md;gen;smd;sms;gg;cue;iso;chd;m3u;mmi;zip;7z",
         }],
         finished,
     )
@@ -199,6 +214,24 @@ pub fn choose_disc(
         &[sdl3::dialog::DialogFileFilter {
             name: "Companion disc",
             pattern: "cue;iso;chd",
+        }],
+        finished,
+    )
+}
+
+/// Choose a Mega CD image or a playlist for a 32X cartridge.
+///
+/// # Errors
+/// Returns errors initiating the dialog.
+pub fn choose_disc_set(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "Mega CD discs and playlists",
+            pattern: "cue;iso;chd;m3u",
         }],
         finished,
     )

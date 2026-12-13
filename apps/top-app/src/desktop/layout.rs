@@ -113,7 +113,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         status_model.mars_view = self
             .game
             .as_ref()
-            .filter(|g| g.family == top_content::Family::S32x)
+            .filter(|g| g.has_mars_video())
             .map(|_| self.presenter.mars_view);
         status_model.events_open = self.events.open;
         status_model.can_link_gg = self
@@ -171,6 +171,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .map(|control| library::control_label(control, &key_label));
         let mut pointer_down = false;
         let mut disc_answer = None;
+        let mut mega_cd_retry = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
         let frame = self.bridge.run(input, events, |ui| {
@@ -242,14 +243,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         muted: config.master_volume.muted,
                         readout: config.master_volume.readout(),
                     }),
-                    options: if self
-                        .settings_window
-                        .game()
-                        .is_some_and(crate::launch::ngcd::game_key)
-                    {
-                        self.options.for_ngcd()
-                    } else {
-                        self.options.for_family(settings_family)
+                    options: match self.settings_window.game() {
+                        Some(key) if crate::launch::ngcd::game_key(key) => self.options.for_ngcd(),
+                        Some(key)
+                            if crate::launch::x32cd_game_key(key)
+                                || self.game.as_ref().is_some_and(|game| {
+                                    game.key == key && game.cd.as_ref().is_some_and(|cd| cd.x32cd)
+                                }) =>
+                        {
+                            self.options.for_x32cd()
+                        }
+                        _ => self.options.for_family(settings_family),
                     },
                     global: &config.options,
                     per_game: &config.game_options,
@@ -292,7 +296,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Answer::Secondary(_) => Some(Some(top_content::DiscFamily::Sega)),
                 };
             }
-            show_dialog(ui, &mut self.dialog, &mut self.settings_window);
+            if let Some(source) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
+                mega_cd_retry = Some(source);
+            }
             if self.mdplus_import.as_ref().is_some_and(|import| {
                 notice::preparing(ui, "Preparing MD+ music", &import.cue.display().to_string())
             }) {
@@ -360,6 +366,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             self.report(error);
         }
+        if let Some(source) = mega_cd_retry
+            && let Err(error) = self.request_mega_cd_retry(source)
+        {
+            self.report(error);
+        }
         if let Some(answer) = disc_answer {
             let prompt = self.disc_prompt.take();
             if let Some(((source, choice, _), family)) = prompt.zip(answer)
@@ -407,8 +418,8 @@ fn status_bar<'a>(
     shader_off: Option<&'a str>,
 ) -> top_ui::shell::ShellStatus<'a> {
     let mut model = status.map_or_else(top_ui::shell::ShellStatus::default, |status| {
-        let mut status = shell_status(status, audio, backend, hacks);
-        status.loose_cartridge = game.is_some_and(|game| {
+        let mut model = shell_status(status, audio, backend, hacks);
+        model.loose_cartridge = game.is_some_and(|game| {
             game.core.runtime.status().video_accuracy_label.is_none()
                 && game.family == top_content::Family::MegaDrive
                 && !game.no_disc
@@ -416,61 +427,71 @@ fn status_bar<'a>(
                 && game.source.member.is_none()
                 && game.patched.is_none()
         });
-        status.no_disc = game.is_some_and(|game| game.no_disc);
-        status.sms_vdp = game.is_some_and(|game| {
+        model.no_disc = game.is_some_and(|game| game.no_disc);
+        model.sms_vdp = game.is_some_and(|game| {
             matches!(
                 game.family,
                 top_content::Family::MasterSystem | top_content::Family::GameGear
             )
         });
-        status.cd = game.and_then(|g| g.cd.as_ref()).map(|cd| &cd.reading);
-        status.mdplus = game
+        model.cd = game.and_then(|g| g.cd.as_ref()).map(|cd| &cd.reading);
+        model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));
         if game.is_some_and(|game| game.audio_owner.is_none())
-            && let Some(audio) = &mut status.audio
+            && let Some(audio) = &mut model.audio
         {
             audio.muted = true;
             audio.band = top_ui::shell::AudioBand::Muted;
         }
-        status
+        model
     });
     model.shader_off = shader_off;
     model
 }
 
-/// The waiting dialog can open the refused game's Cartridge page (Q94).
-fn show_dialog(ui: &top_ui::Ui, dialog: &mut Option<Dialog>, settings: &mut SettingsWindow) {
-    let Some(shown) = dialog.as_ref() else {
-        return;
-    };
+/// The waiting dialog can open settings or retry a refused disc.
+fn show_dialog(
+    ui: &top_ui::Ui,
+    dialog: &mut Option<Dialog>,
+    settings: &mut SettingsWindow,
+) -> Option<top_content::Source> {
+    let shown = dialog.as_ref()?;
     let answer = notice::ask(
         ui,
         &Message {
             title: &shown.title,
             lines: &shown.lines,
             detail: shown.detail.as_deref(),
-            secondary: None,
+            secondary: shown
+                .mega_cd_retry
+                .as_ref()
+                .and(shown.cartridge_action.as_ref())
+                .map(|_| "Start as Mega CD"),
             dismiss: None,
             action: shown
                 .cartridge_action
                 .as_ref()
-                .map(|(_, _, choice)| choice.label()),
+                .map(|(_, _, choice)| choice.label())
+                .or(shown.mega_cd_retry.as_ref().map(|_| "Start as Mega CD")),
         },
     );
     match answer {
-        Answer::Open | Answer::Secondary(_) => {}
+        Answer::Open => {}
+        Answer::Secondary(_) => return dialog.take()?.mega_cd_retry,
         Answer::Done => *dialog = None,
         Answer::Action(opener) => {
-            if let Some((key, title, choice)) =
-                dialog.take().and_then(|dialog| dialog.cartridge_action)
-            {
+            let dialog = dialog.take()?;
+            if let Some((key, title, choice)) = dialog.cartridge_action {
                 match choice {
                     CartridgeChoice::Board => settings.open_cartridge(&opener, key, title),
                     CartridgeChoice::System => settings.open_cartridge_system(&opener, key, title),
                     CartridgeChoice::Bios => settings.open_bios(&opener),
                 }
+            } else {
+                return dialog.mega_cd_retry;
             }
         }
     }
+    None
 }

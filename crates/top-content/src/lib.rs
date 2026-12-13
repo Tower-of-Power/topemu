@@ -9,6 +9,7 @@ mod classify;
 mod disc;
 pub mod firmware;
 mod identify;
+pub mod mmi;
 pub mod patch;
 
 pub use archive::{
@@ -21,9 +22,11 @@ pub use disc::{
     DiscFamily, DiscFileProbe, DiscIdentification, DiscManifest, ErrorKind, FILE_META_BOUND,
     FRAME_CACHE_BYTES, FileRecord, INDEX_META_BOUND, ImportOptions, IndexPoint, IsoDiagnostic,
     METADATA_CAP, ManifestTrack, MdPlusLoop, MdPlusPack, MdPlusTrack, NORMALIZER_MATH, PCM_POLICY,
-    Provenance, RESIDENT_CAP, ResidentDisc, SCRATCH_CAP, SECTOR_BYTES, SUBCODE_POLICY,
-    StreamOptions, TRACK_META_BOUND, TRIM_POLICY, TextRecord, TrimRecord, cue_bin_members,
-    identify_disc, import_cooked_iso, import_cue, import_mdplus_cue, probe_disc_file, stream_disc,
+    PairedDisc, Provenance, RESIDENT_CAP, ResidentDisc, SCRATCH_CAP, SECTOR_BYTES, SUBCODE_POLICY,
+    SegaDiscTargetHint, StreamOptions, TRACK_META_BOUND, TRIM_POLICY, TextRecord, TrimRecord,
+    cue_bin_members, cue_watch_paths, identify_disc, import_cooked_iso, import_cue,
+    import_mdplus_cue, import_pro_cue, open_paired_disc, probe_disc_file, read_disc_playlist,
+    stream_disc,
 };
 pub use identify::{
     CartridgeLaunch, DeclaredSystem, Family, FamilyCandidates, FamilyChoice, FamilyError,

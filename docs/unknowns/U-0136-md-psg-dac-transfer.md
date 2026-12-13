@@ -24,4 +24,4 @@ Sweep one isolated channel through 0–15 at a stable period, capture the DAC ou
 
 ## Current implementation choice
 
-Use Nuked-PSG coefficients for the reference profile and retain the nominal progression for comparison. No code change or hack. See [PSG spec](../specs/md/psg.md) and R42 review.
+Use Nuked-PSG coefficients for the reference profile and retain the nominal progression for comparison. No code change or hack. See [PSG spec](../../crates/top-psg/src/lib.rs) and R42 review.

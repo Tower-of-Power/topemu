@@ -4,6 +4,7 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+use top_content::{PairedDisc, Source};
 use top_runtime::config::Config;
 use top_ui::game_list::DiscBadge;
 
@@ -150,6 +151,118 @@ impl Pair {
             Self::Candidate { cue, .. } => ("CD?", format!("Candidate: {}", cue.display())),
             Self::Error(error) => ("CD !", error.clone()),
         };
-        Some(DiscBadge { label, detail })
+        Some(DiscBadge {
+            label,
+            detail,
+            mega_cd_pairing: false,
+        })
+    }
+}
+
+const MODE1: &str = "x32cd_mode1_v1";
+pub(crate) const MODE1_BADGE: &str = "32X + CD";
+
+/// The config entry's game key pins the cartridge payload. The last confirmed
+/// location identifies a missing or replaced cartridge at that path.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub(crate) struct Mode1 {
+    cartridge: Option<PathBuf>,
+    member: Option<(usize, String)>,
+    discs: Vec<PairedDisc>,
+}
+
+impl Mode1 {
+    pub fn new(source: &Source, discs: Vec<PairedDisc>) -> io::Result<Self> {
+        Ok(Self {
+            cartridge: Some(std::path::absolute(&source.path)?),
+            member: source
+                .member
+                .as_ref()
+                .map(|member| (member.index(), member.name().to_owned())),
+            discs,
+        })
+    }
+
+    pub fn matches(&self, source: &Source) -> bool {
+        let same_member = match (&self.member, &source.member) {
+            (None, None) => true,
+            (Some((index, name)), Some(member)) => {
+                *index == member.index() && name == member.name()
+            }
+            _ => false,
+        };
+        same_member
+            && self.cartridge.as_ref().is_some_and(|cart| {
+                std::path::absolute(&source.path).is_ok_and(|path| path == *cart)
+            })
+    }
+
+    pub fn entries(config: &Config) -> impl Iterator<Item = (&str, Self)> {
+        config.game_options.iter().filter_map(|(key, options)| {
+            Some((
+                key.as_str(),
+                serde_json::from_str(options.get(MODE1)?).ok()?,
+            ))
+        })
+    }
+
+    pub fn saved(config: &Config, key: &str) -> serde_json::Result<Option<Self>> {
+        config
+            .game_options
+            .get(key)
+            .and_then(|options| options.get(MODE1))
+            .map(|value| serde_json::from_str(value))
+            .transpose()
+    }
+
+    pub fn exists(config: &Config, key: &str) -> bool {
+        config
+            .game_options
+            .get(key)
+            .is_some_and(|options| options.contains_key(MODE1))
+    }
+
+    pub fn relocated(self, source: &Source) -> io::Result<Self> {
+        Self::new(source, self.discs)
+    }
+
+    pub fn forget_location(&mut self) {
+        self.cartridge = None;
+        self.member = None;
+    }
+
+    pub fn write(config: &mut Config, key: &str, pair: Option<&Self>) -> serde_json::Result<()> {
+        if let Some(pair) = pair {
+            let value = serde_json::to_string(pair)?;
+            config
+                .game_options
+                .entry(key.to_owned())
+                .or_default()
+                .insert(MODE1.into(), value);
+        } else if let Some(options) = config.game_options.get_mut(key) {
+            options.remove(MODE1);
+            if options.is_empty() {
+                config.game_options.remove(key);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn members(&self) -> &[PairedDisc] {
+        &self.discs
+    }
+
+    pub fn badge(&self) -> DiscBadge {
+        let names = self
+            .discs
+            .iter()
+            .map(|disc| disc.path.file_name().unwrap_or_default().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n");
+        DiscBadge {
+            label: MODE1_BADGE,
+            detail: format!("Mega CD pairing\n{names}"),
+            mega_cd_pairing: true,
+        }
     }
 }

@@ -165,6 +165,23 @@ memory card is shared by games on the same board and region. Keep its `.srm`,
 an old state with different card contents makes those contents private to the
 session. Reopen the console to return to the shared card.
 
+## Mega LD
+
+Add a folder containing `.mmi` files to the library, then choose
+**Sega - Mega LD (LaserActive)** in the sidebar and press Enter to play.
+**System → Open game…** also accepts an MMI file. **Settings → BIOS**
+lists the verified Sega PAC images for USA and Japan. The app prefers
+US 1.04 or JP 1.02 and also accepts US 1.02 or JP 1.05. The disc's
+MediaInfo region hint selects the BIOS region when present.
+
+Choose **System → Mega LD (no disc)** and a region to use the empty player.
+To change sides in a loaded set, choose **Open tray**, select a side under
+**Flip side**, then choose **Close tray**. To load another set, open its
+MMI file. Launch validates the disc using staging files under the app's
+data folder in `Cache/mega-ld`. **View → Performance** shows the field
+and compositor timings alongside the cumulative decode misses and
+prefetch hits for the session.
+
 ## Refreshing the game library
 
 The library opens with the last saved list and scans folders that have yet to

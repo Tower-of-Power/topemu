@@ -695,12 +695,12 @@ fn timer_expiry_and_iack_share_an_edge() {
     let mut window = Window::default();
     board.config.strict = true;
     assert_eq!(
-        board.settle(&mut exec, &time, cd(edge), 0, true, false, &mut window),
+        board.settle::<false, _>(&mut exec, &time, cd(edge), 0, true, false, &mut window),
         Err((cd(edge), Unknown::TimerPhase.into()))
     );
     board.config.strict = false;
     board
-        .settle(&mut exec, &time, cd(edge), 0, true, false, &mut window)
+        .settle::<false, _>(&mut exec, &time, cd(edge), 0, true, false, &mut window)
         .unwrap();
     assert_eq!(board.c.gate.level(), 0);
     board.c.gate.tick(edge);
@@ -822,13 +822,13 @@ fn res0_is_immediately_ready_and_strict_stops_only_on_the_write() {
     board.config.strict = true;
     sub_cycle(board, res0, edge);
     assert_eq!(
-        board.settle(&mut exec, &time, cd(edge), 0, true, false, &mut window),
+        board.settle::<false, _>(&mut exec, &time, cd(edge), 0, true, false, &mut window),
         Err((cd(edge), Unknown::ResetFanout.into()))
     );
     board.config.strict = false;
     sub_cycle(board, res0, edge);
     board
-        .settle(&mut exec, &time, cd(edge), 0, true, false, &mut window)
+        .settle::<false, _>(&mut exec, &time, cd(edge), 0, true, false, &mut window)
         .unwrap();
     let read =
         |board: &mut CdMachine, at| board.c.gate.register(Port::Sub, 0, &status, at).unwrap() & 1;
@@ -837,7 +837,7 @@ fn res0_is_immediately_ready_and_strict_stops_only_on_the_write() {
     board.config.strict = true;
     sub_cycle(board, status, edge + 16);
     board
-        .settle(&mut exec, &time, cd(edge + 16), 0, true, false, &mut window)
+        .settle::<false, _>(&mut exec, &time, cd(edge + 16), 0, true, false, &mut window)
         .unwrap();
     let word = CycleReq {
         addr: 0xff_8000,
@@ -890,7 +890,7 @@ fn res0_cdda_stem_uses_the_drive_domain() {
     let mut inspect = Inspect::trace(Stems::default(), TableKind::Fast);
     sub_cycle(board, main_req(0xff_8001, top_bus::Size::Byte, 0), at.edge);
     board
-        .settle(
+        .settle::<false, _>(
             &mut Execution::new(&mut inspect, 30000, &FAST),
             &time,
             at,
@@ -1000,11 +1000,11 @@ fn res0_resets_peripherals_and_keeps_main_latches_and_memories() {
     sub_cycle(board, main_req(0xff_8001, Size::Byte, 0), edge);
     // Grant is complete, but no reset state changes before the effect.
     board
-        .settle(&mut exec, &t, cd(edge - 1), 0, true, false, &mut window)
+        .settle::<false, _>(&mut exec, &t, cd(edge - 1), 0, true, false, &mut window)
         .unwrap();
     assert_eq!(board.c.gate.level(), 6);
     board
-        .settle(&mut exec, &t, cd(edge), 0, true, false, &mut window)
+        .settle::<false, _>(&mut exec, &t, cd(edge), 0, true, false, &mut window)
         .unwrap();
     assert_eq!(cpu_hash(board), cpu);
     let mut rd = |port, offset| {
@@ -1209,19 +1209,147 @@ fn mailbox_read_racing_its_write_samples_old_data() {
     board.config.strict = true;
     pending(board);
     assert_eq!(
-        board.settle(&mut exec, &time, cd(edge), md_at, true, true, &mut window),
+        board.settle::<false, _>(&mut exec, &time, cd(edge), md_at, true, true, &mut window),
         Err((Time::md(md_at), Unknown::MailboxRace.into()))
     );
     board.config.strict = false;
     pending(board);
     board
-        .settle(&mut exec, &time, cd(edge), md_at, true, true, &mut window)
+        .settle::<false, _>(&mut exec, &time, cd(edge), md_at, true, true, &mut window)
         .unwrap();
     assert_eq!(window.effects[0].map(|(_, value)| value), Some(0));
     assert_eq!(
         board.c.gate.register(Port::Main, 0x20, &read, edge),
         Ok(0x4321)
     );
+}
+
+#[test]
+fn main_observes_sub_status_cleared_between_two_publications() {
+    let mut rom = loop_rom();
+    for (out, word) in rom[0x100..].chunks_exact_mut(2).zip([
+        0x33fcu16, 1, 0x00a1, 0x2010, // acknowledge the first status
+        0x4a79, 0x00a1, 0x2020, // TST.W $A12020
+        0x66f8, // BNE.S to TST
+        0x33fc, 0, 0x00a1, 0x2010, // clear command 0
+        0x60fe,
+    ]) {
+        out.copy_from_slice(&word.to_be_bytes());
+    }
+    let build = |id| {
+        let mut m = machine(rom.clone(), id);
+        let c = &mut m.machine.sys.c;
+        c.gate.released = true;
+        c.gate.requested = false;
+        assert!(c.ram.set16(0, 7));
+        assert!(c.ram.set16(2, 0xfff0));
+        assert!(c.ram.set16(6, 0x100));
+        c.gate
+            .register(
+                Port::Sub,
+                0x20,
+                &main_req(0xff_8020, top_bus::Size::Word, 3),
+                0,
+            )
+            .unwrap();
+        for (i, word) in [0x4a78, 0x8010, 0x67fa, 0x4278, 0x8020] // wait for ACK and clear status
+            .into_iter()
+            .chain(core::iter::repeat_n(0x4e71, 32))
+            .chain([
+                0x31fc, 3, 0x8020, // publish the same nonzero status again
+                0x3038, 0x8010, 0x5240, 0x31c0, 0x8022, 0x60fe, // report command + 1
+            ])
+            .enumerate()
+        {
+            assert!(c.ram.set16(0x100 + i * 2, word));
+        }
+        m
+    };
+    let mut play = build(1);
+    let mut exact = build(2);
+    let mut reference = Inspect::trace(Silent, TableKind::Exact);
+    let cut = Time::md(10_260);
+    assert_eq!(
+        play.run_until(&mut Play, cut, &mut play.slot()),
+        RunOutcome::Reached(cut)
+    );
+    assert_eq!(
+        exact.run_until(&mut reference, cut, &mut exact.slot()),
+        RunOutcome::Reached(cut)
+    );
+    let read = |system: &mut System<MdCd>, offset| {
+        system.machine.sys.c.gate.register(
+            Port::Main,
+            offset,
+            &CycleReq {
+                kind: top_bus::CycleKind::Read,
+                ..main_req(0xa1_2000 + offset, top_bus::Size::Word, 0)
+            },
+            0,
+        )
+    };
+    for system in [&mut play, &mut exact] {
+        assert_eq!(read(system, 0x20), Ok(3));
+        assert_eq!(read(system, 0x22), Ok(1));
+    }
+}
+
+#[test]
+fn main_observes_sub_flag_set_and_cleared_in_one_line() {
+    let cut = Time::md(10_260);
+    // Both the low byte and the word expose the Sub flag.
+    for (test, address) in [(0x4a39, 0x200f), (0x4a79, 0x200e)] {
+        let mut rom = loop_rom();
+        for (out, word) in rom[0x100..].chunks_exact_mut(2).zip([
+            test, 0x00a1, address, 0x67f8, // wait for Sub to set the flag
+            test, 0x00a1, address, 0x66f8, // wait for Sub to clear the flag
+            0x33fc, 1, 0x00a1, 0x2010, // report both transitions
+            0x60fe,
+        ]) {
+            out.copy_from_slice(&u16::to_be_bytes(word));
+        }
+        let build = |id| {
+            let mut m = machine(rom.clone(), id);
+            let c = &mut m.machine.sys.c;
+            c.gate.released = true;
+            c.gate.requested = false;
+            assert!(c.ram.set16(0, 7));
+            assert!(c.ram.set16(2, 0xfff0));
+            assert!(c.ram.set16(6, 0x100));
+            for (i, word) in core::iter::repeat_n(0x4e71, 16)
+                .chain([0x11fc, 1, 0x800f]) // set Sub flag
+                .chain(core::iter::repeat_n(0x4e71, 32))
+                .chain([0x4238, 0x800f, 0x60fe]) // clear Sub flag and loop
+                .enumerate()
+            {
+                assert!(c.ram.set16(0x100 + i * 2, word));
+            }
+            m
+        };
+        let mut exact = build(1);
+        let mut play = build(2);
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        assert_eq!(
+            exact.run_until(&mut reference, cut, &mut exact.slot()),
+            RunOutcome::Reached(cut)
+        );
+        assert_eq!(
+            play.run_until(&mut Play, cut, &mut play.slot()),
+            RunOutcome::Reached(cut)
+        );
+        for (name, system) in [("Exact", &mut exact), ("Play", &mut play)] {
+            let command = system.machine.sys.c.gate.register(
+                Port::Main,
+                0x10,
+                &CycleReq {
+                    kind: top_bus::CycleKind::Read,
+                    ..main_req(0xa1_2010, top_bus::Size::Word, 0)
+                },
+                0,
+            );
+            assert_eq!(command, Ok(1), "{name} missed a flag edge at {address:04x}");
+        }
+    }
 }
 
 #[test]
@@ -1744,18 +1872,26 @@ fn refresh_and_dtack_release_grids() {
     hold(board);
     board.config.strict = true;
     assert_eq!(
-        board.wake_word(&time, cd(32)),
+        board.split_port().1.wake_word::<false>(&time, cd(32)),
         Err((cd(32), Unknown::WordRam.into()))
     );
     assert_eq!(board.c.cycle.timing().end, None);
     board.config.strict = false;
-    board.wake_word(&time, cd(32)).unwrap();
+    board
+        .split_port()
+        .1
+        .wake_word::<false>(&time, cd(32))
+        .unwrap();
     assert_eq!(board.c.lines.arbitration, Some(40));
     assert_eq!(board.c.cycle.pending_effect(), Some(44));
     // A release on an arbiter edge outside refresh starts there (at or
     // after), and DTACK is sampled on the next Sub edge (strictly after).
     hold(board);
-    board.wake_word(&time, cd(20)).unwrap();
+    board
+        .split_port()
+        .1
+        .wake_word::<false>(&time, cd(20))
+        .unwrap();
     assert_eq!(board.c.lines.arbitration, Some(20));
     assert_eq!(board.c.cycle.pending_effect(), Some(24));
 }
@@ -1801,9 +1937,21 @@ fn main_word_ram_effect_racing_ret_keeps_its_grant_view() {
     };
     board.c.gate.word.command(Port::Sub, 1);
     board.config.strict = true;
-    assert_eq!(board.main_effect(crossing, 0, false), Err(Unknown::WordRam));
+    assert_eq!(
+        board
+            .split_port()
+            .1
+            .main_effect::<false>(crossing, 0, false),
+        Err(Unknown::WordRam)
+    );
     board.config.strict = false;
-    assert_eq!(board.main_effect(crossing, 0, false), Ok(0));
+    assert_eq!(
+        board
+            .split_port()
+            .1
+            .main_effect::<false>(crossing, 0, false),
+        Ok(0)
+    );
     assert_eq!(&board.c.word.bytes()[..2], &[0, 0]);
     // In 1M a read granted on bank 0 keeps that bank when Sub swaps before
     // its effect (ADR-0002 §4.3 grant latch, U-0021).
@@ -1832,9 +1980,21 @@ fn main_word_ram_effect_racing_ret_keeps_its_grant_view() {
     };
     board.c.gate.word.command(Port::Sub, 5);
     board.config.strict = true;
-    assert_eq!(board.main_effect(crossing, 0, false), Err(Unknown::WordRam));
+    assert_eq!(
+        board
+            .split_port()
+            .1
+            .main_effect::<false>(crossing, 0, false),
+        Err(Unknown::WordRam)
+    );
     board.config.strict = false;
-    assert_eq!(board.main_effect(crossing, 0, false), Ok(0x0b00));
+    assert_eq!(
+        board
+            .split_port()
+            .1
+            .main_effect::<false>(crossing, 0, false),
+        Ok(0x0b00)
+    );
 }
 
 #[test]
@@ -2685,7 +2845,7 @@ fn cdc_indexed_port_flags_and_acknowledges() {
     };
     sub_cycle(board, enable, 4096);
     board
-        .settle(&mut exec, &time, cd(4096), 0, true, false, &mut window)
+        .settle::<false, _>(&mut exec, &time, cd(4096), 0, true, false, &mut window)
         .unwrap();
     assert!(board.c.cdc.irq());
     assert_eq!(board.c.gate.drive_irq, 32);
@@ -3536,4 +3696,201 @@ fn play_device_stop_replay_handles_earlier_sub_fault_without_panicking() {
         ),
         "expected handled UnknownHardware without panic, got {outcome:?}"
     );
+}
+
+fn inline_main_read(samples: u8) {
+    use top_bus::{Access, CycleKind, Size};
+    let mut system = machine(loop_rom(), 1);
+    let (_, mut view) = system.machine.sys.split_port();
+    let mut window = Window::default();
+    let mut port = md::CdPort::<true> {
+        window: &mut window,
+        cd: &mut view,
+    };
+    let req = CycleReq {
+        kind: CycleKind::Read,
+        ..main_req(0xa1_2006, Size::Word, 0)
+    };
+    let Access::Granted(timing) = port.post(req, req.addr, 0, None) else {
+        panic!("inline H-INT read")
+    };
+    let at = timing.effect.unwrap();
+    for _ in 0..samples {
+        assert_eq!(port.sample(&req, at), Some((0xffff, 0xffff)));
+    }
+    assert!(port.window.effects[0].is_none());
+    port.apply(&req, at);
+    assert_eq!(
+        port.cd.crossings[0].cycle.phase(),
+        top_bus::RecordPhase::Idle
+    );
+}
+
+#[test]
+fn play_cd_port_finishes_inline_main_reads_at_sample() {
+    inline_main_read(1);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "inline CD read sampled twice")]
+fn play_cd_port_rejects_repeated_main_sample() {
+    inline_main_read(2);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "inline CD read applied without a matching sample")]
+fn play_cd_port_rejects_unsampled_main_read() {
+    inline_main_read(0);
+}
+
+#[test]
+fn play_cd_port_carries_inline_dma_across_exits_and_promotes_it_only_at_a_cut() {
+    use top_bus::{Access, CycleKind, Size};
+    let mut system = machine(loop_rom(), 1);
+    let b = &mut system.machine.sys;
+    let t = DomainTimebase::with_drive(b.config.epoch, b.config.drive);
+    b.dma_latch = 0x1234;
+    assert!(b.c.word.set16(0, 0x5678));
+    let (md, mut view) = b.split_port();
+    let mut window = Window::default();
+    let req = CycleReq {
+        master: crate::MasterSlot::MdVdpDma as u8,
+        kind: CycleKind::Read,
+        ..main_req(0x60_0000, Size::Word, 0)
+    };
+    let mut play = Play;
+    let mut exec = Execution::new(&mut play, 10260, &FAST);
+    let target = Time::md(exec.target);
+    let limit = t.align_up(&CLOCK, target);
+    let mut slice = view.next_play_slice(&t, 0, exec.target, limit, target);
+    let mut port = md::CdPort::<true> {
+        window: &mut window,
+        cd: &mut view,
+    };
+    let Access::Granted(first) = port.post(req, req.addr, 0, None) else {
+        panic!("inline DMA")
+    };
+    assert_eq!(slice.next_sync(port.cd), None);
+    assert_eq!(*port.cd.next_sub, 0);
+    // Sampling twice across an MD exit must not advance the delayed latch twice.
+    let at = first.effect.unwrap();
+    assert_eq!(port.sample(&req, at), Some((0x1234, 0xffff)));
+    assert_eq!(port.sample(&req, at), Some((0x1234, 0xffff)));
+    port.apply(&req, at);
+    assert!(port.window.effects[2].is_none());
+    assert_eq!(*port.cd.dma_latch, 0x5678);
+
+    let req = CycleReq {
+        seq: 1,
+        addr: req.addr + 2,
+        request: Time::md(at),
+        ..req
+    };
+    let Access::Granted(second) = port.post(req, req.addr, at, None) else {
+        panic!("inline DMA")
+    };
+    let effect = second.effect.unwrap();
+    assert_eq!(slice.next_sync(port.cd), None);
+    slice = port
+        .cd
+        .next_play_slice(&t, effect, exec.target, limit, target);
+    assert_eq!(slice.next_sync(port.cd), Some(effect));
+    port.cd
+        .resolve_due::<false, _>(md, &mut exec, &t, effect, &mut slice, port.window)
+        .unwrap();
+    assert_eq!(*port.cd.next_sub, t.align_up(&CLOCK, Time::md(effect)));
+    assert_eq!(port.sample(&req, effect), Some((0x5678, 0xffff)));
+    port.apply(&req, effect);
+    assert_eq!(*port.cd.dma_latch, 0);
+    assert_eq!(slice.next_sync(port.cd), None);
+}
+
+#[test]
+fn play_cd_port_bounds_the_slice_and_catches_sub_up_only_at_a_forced_write() {
+    use top_bus::{Access, Size};
+    let mut system = machine(loop_rom(), 1);
+    let b = &mut system.machine.sys;
+    let t = DomainTimebase::with_drive(b.config.epoch, b.config.drive);
+    let timer = main_req(0xff_8030, Size::Word, 1);
+    b.c.gate.register(Port::Sub, 0x30, &timer, 0).unwrap();
+    let (md, mut view) = b.split_port();
+    let target = Time::md(20_520);
+    let mut slice = view.next_play_slice(&t, 0, target.edge, t.align_up(&CLOCK, target), target);
+    assert_eq!(slice.cut, cd(3072));
+    assert_eq!(slice.md_end, t.align_up(&MD, slice.cut));
+    let caller = cd(101);
+    let short = view.next_play_slice(
+        &t,
+        0,
+        t.align_up(&MD, caller),
+        t.align_up(&CLOCK, caller),
+        caller,
+    );
+    assert_eq!((short.cut, short.cd_end), (caller, 104));
+
+    // At NTSC MD 567 and Sub 176 coincide. A write retains the old Sub sample.
+    let mut window = Window::default();
+    let mut port = md::CdPort::<true> {
+        window: &mut window,
+        cd: &mut view,
+    };
+    let req = main_req(0xa1_2010, Size::Word, 0xcafe);
+    assert_eq!(port.post(req, req.addr, 483, None), Access::Posted);
+    let pending = port.window.post.take().unwrap();
+    slice.grant_post(port.cd, md, &t, 483, port.window, pending);
+    assert!(matches!(
+        port.post(req, req.addr, 483, None),
+        Access::Granted(_)
+    ));
+    assert_eq!(*port.cd.next_sub, 0);
+    assert_eq!(slice.next_sync(port.cd), Some(567));
+    let mut play = Play;
+    let mut exec = Execution::new(&mut play, target.edge, &FAST);
+    port.cd
+        .resolve_due::<false, _>(md, &mut exec, &t, 567, &mut slice, port.window)
+        .unwrap();
+    assert_eq!(*port.cd.next_sub, 180);
+    assert_eq!(slice.next_sync(port.cd), None);
+    port.apply(&req, 567);
+    assert!(port.window.effects[0].is_none());
+}
+
+#[test]
+fn play_cd_port_stretches_dma_until_a_granted_stamp_releases_word_ram() {
+    use top_bus::{Access, CycleKind, Size};
+    let mut system = machine(loop_rom(), 1);
+    let b = &mut system.machine.sys;
+    let t = DomainTimebase::with_drive(b.config.epoch, b.config.drive);
+    // G8/G9 comparison model. A stamp beat remains granted across the handoff.
+    b.c.gate.word.command(Port::Main, 2);
+    for (offset, value) in [(0x62, 1), (0x64, 1), (0x66, 0)] {
+        let write = main_req(0xff_8000 + offset, Size::Word, value);
+        b.c.gate
+            .graphics
+            .register(offset, &write, 32, true, false)
+            .unwrap();
+    }
+    b.c.gate.graphics.grant(32, None, false).unwrap();
+    b.c.gate.word.command(Port::Sub, 1);
+    let (md, mut view) = b.split_port();
+    let mut window = Window::default();
+    let mut port = md::CdPort::<true> {
+        window: &mut window,
+        cd: &mut view,
+    };
+    let req = CycleReq {
+        master: crate::MasterSlot::MdVdpDma as u8,
+        kind: CycleKind::Read,
+        ..main_req(0x60_0000, Size::Word, 0)
+    };
+    assert_eq!(port.post(req, req.addr, 104, None), Access::Posted);
+    let pending = port.window.post.take().unwrap();
+    port.cd.grant_post(md, &t, 104, port.window, pending);
+    let Access::Granted(timing) = port.post(req, req.addr, 104, None) else {
+        panic!("return grant")
+    };
+    assert_eq!(port.cd.crossings[2].select, 44);
+    assert_eq!((timing.effect, timing.end), (Some(142), Some(142)));
 }

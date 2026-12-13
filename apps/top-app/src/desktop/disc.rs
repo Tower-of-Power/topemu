@@ -2,11 +2,11 @@
 use super::{Desktop, Dialog};
 use crate::{
     launch::Staged,
-    pairing::{self, Pair},
+    pairing::{self, Mode1, Pair},
 };
 use sha2::{Digest, Sha256};
 use std::{
-    io,
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -31,6 +31,8 @@ pub(super) struct Mounted {
     pub reading: top_ui::shell::DiscReading,
     pub slot_dir: String,
     pub warnings: bool,
+    pub targets: Vec<crate::disc_target::Member>,
+    pub x32cd: bool,
 }
 
 impl Mounted {
@@ -38,6 +40,7 @@ impl Mounted {
         DiscBadge {
             label: if self.warnings { "CD !" } else { "CD" },
             detail: self.reading.detail.clone(),
+            mega_cd_pairing: false,
         }
     }
 
@@ -71,13 +74,16 @@ impl Mounted {
         }
         Self {
             reading: top_ui::shell::DiscReading {
-                ngcd: false,
+                kind: top_ui::shell::DiscKind::MegaCd,
+                video_fault: false,
                 tray: None,
                 titles: Vec::new(),
                 short,
                 detail,
             },
             warnings: !cd.media.manifest.provenance.warnings.is_empty(),
+            targets: Vec::new(),
+            x32cd: false,
             slot_dir: slot_directory(id, key, profile),
         }
     }
@@ -95,7 +101,7 @@ fn slot_directory(id: top_session::MountedMedia, key: &str, profile: &str) -> St
     format!("cd-{:x}", digest.finalize())
 }
 
-pub(super) type Choice = (Source, io::Result<Option<PathBuf>>);
+pub(super) type Choice = (Source, DiscChoice, io::Result<Option<PathBuf>>);
 
 pub(super) struct Import {
     staged: Staged,
@@ -129,6 +135,68 @@ impl Drop for CancelOnDrop {
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
+    pub(super) fn remember_mode1_source(&mut self, staged: &Staged) -> io::Result<()> {
+        if staged.mode1_slot_dir().is_none() {
+            return Ok(());
+        }
+        let Some(pair) = Mode1::saved(&self.config.settings, &staged.key)? else {
+            return Ok(());
+        };
+        if pair.matches(&staged.source) {
+            return Ok(());
+        }
+        let pair = pair.relocated(&staged.source)?;
+        self.save_mode1_pair(&staged.source, &staged.key, Some(&pair))?;
+        Ok(())
+    }
+
+    pub(super) fn apply_mode1_edit(&mut self, edit: &crate::launch::mode1::Edit) -> io::Result<()> {
+        let changed = self.save_mode1_pair(&edit.source, &edit.key, edit.pair.as_ref())?;
+        if !changed && edit.pair.is_none() {
+            self.notify("This cartridge has no Mega CD pairing.".into(), 5.);
+            return Ok(());
+        }
+        self.disc_reports.remove(&edit.source);
+        self.publish_library();
+        self.notify(
+            if edit.pair.is_some() {
+                "Mega CD pairing saved."
+            } else {
+                "Mega CD pairing removed."
+            }
+            .into(),
+            5.,
+        );
+        Ok(())
+    }
+
+    fn save_mode1_pair(
+        &mut self,
+        source: &Source,
+        key: &str,
+        pair: Option<&Mode1>,
+    ) -> io::Result<bool> {
+        let current = &self.config.settings;
+        let mut next = current.clone();
+        if pair.is_some()
+            && let Some((old_key, mut previous)) = Mode1::entries(current)
+                .find(|(old_key, previous)| *old_key != key && previous.matches(source))
+        {
+            previous.forget_location();
+            Mode1::write(&mut next, old_key, Some(&previous))?;
+        }
+        Mode1::write(&mut next, key, pair)?;
+        if next.game_options == current.game_options {
+            return Ok(false);
+        }
+        let previous = std::mem::replace(&mut self.config.settings, next);
+        if let Err(error) = self.config.save() {
+            self.config.settings = previous;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     pub(super) fn choose_disc(
         &mut self,
         id: Option<GameId>,
@@ -139,16 +207,23 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Some(id) => self.library.source_of(id),
             None => self.game.as_ref().map(|g| &g.source),
         };
-        let Some(source) = source.filter(|s| s.member.is_none()).cloned() else {
+        let mode1 = matches!(choice, DiscChoice::Pair32x | DiscChoice::Unpair32x);
+        let Some(source) = source.filter(|s| mode1 || s.member.is_none()).cloned() else {
             return Ok(());
         };
         match choice {
-            DiscChoice::File => {
+            DiscChoice::File | DiscChoice::Pair32x => {
                 let sender = self.disc_picker.0.clone();
-                top_platform_sdl::choose_disc(window, move |result| {
-                    let _ = sender.send((source, result));
-                })
+                let selected = move |result| {
+                    let _ = sender.send((source, choice, result));
+                };
+                if mode1 {
+                    top_platform_sdl::choose_disc_set(window, selected)
+                } else {
+                    top_platform_sdl::choose_disc(window, selected)
+                }
             }
+            DiscChoice::Unpair32x => self.request_mode1_edit(source, None),
             DiscChoice::Auto | DiscChoice::Off => {
                 self.set_disc_choice(&source, (choice == DiscChoice::Off).then_some("off"))?;
                 if id.is_none() {
@@ -250,6 +325,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             ),
             ..top_content::StreamOptions::default()
         };
+        let config = self.config.settings.clone();
         let worker = thread::Builder::new()
             .name("companion disc import".into())
             .spawn(move || {
@@ -261,7 +337,26 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 let options =
                     top_content::ImportOptions::cancelling(&cancelled).with_progress(&report);
                 let media = bios.and_then(|bios| {
-                    MdCdMedia::import(&settings, &file, &bios, &options, &streaming)
+                    let path = fs::canonicalize(&file)?;
+                    MdCdMedia::import_checked(
+                        &settings,
+                        &file,
+                        &bios,
+                        &options,
+                        &streaming,
+                        |disc| {
+                            let evidence =
+                                top_content::identify_disc(Some(disc)).map_err(io::Error::other)?;
+                            let member =
+                                crate::disc_target::Member::new(&path, evidence.sega_target_hint);
+                            if member.is_32x_cd(&config) {
+                                return Err(io::Error::other(
+                                    "Open this 32X CD disc directly to start it.",
+                                ));
+                            }
+                            Ok(())
+                        },
+                    )
                 });
                 let _ = send.send(media);
             });
@@ -285,6 +380,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             DiscBadge {
                 label: "CD !",
                 detail: message.into(),
+                mega_cd_pairing: false,
             },
         );
         self.publish_library();
@@ -308,10 +404,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn poll_disc(&mut self) -> bool {
-        if let Ok((source, selection)) = self.disc_picker.1.try_recv() {
-            if let Err(e) =
-                selection.and_then(|path| path.map_or(Ok(()), |p| self.attach_choice(&source, &p)))
-            {
+        if let Ok((source, choice, selection)) = self.disc_picker.1.try_recv() {
+            let result = selection.and_then(|path| {
+                path.map_or(Ok(()), |path| {
+                    if choice == DiscChoice::Pair32x {
+                        self.request_mode1_edit(source.clone(), Some(path))
+                    } else {
+                        self.attach_choice(&source, &path)
+                    }
+                })
+            });
+            if let Err(e) = result {
                 self.report(e);
             }
             return true;

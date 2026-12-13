@@ -16,7 +16,7 @@ use top_ui::game_list::{CartridgeDetails, DiscBadge};
 
 use super::Listed;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 // Published builds already carry their Git commit. A classifier change in any
 // workspace crate invalidates reuse without requiring a second version bump.
 pub(super) const CLASSIFIER: &str = concat!(env!("CARGO_PKG_VERSION"), "@", env!("TOP_GIT_COMMIT"));
@@ -35,6 +35,10 @@ impl Stamp {
         if !metadata.is_file() {
             return None;
         }
+        Self::from_metadata(&metadata)
+    }
+
+    fn from_metadata(metadata: &fs::Metadata) -> Option<Self> {
         let (before, time) = match metadata
             .modified()
             .ok()?
@@ -60,13 +64,17 @@ pub(super) struct Dependency {
 impl Dependency {
     pub(super) fn new(path: PathBuf) -> Self {
         Self {
-            stamp: Stamp::read(&path),
+            stamp: Self::stamp(&path),
             path,
         }
     }
 
+    fn stamp(path: &Path) -> Option<Stamp> {
+        Stamp::from_metadata(&fs::metadata(path).ok()?)
+    }
+
     pub(super) fn unchanged(&self) -> bool {
-        self.stamp.is_some() && self.stamp == Stamp::read(&self.path)
+        self.stamp.is_some() && self.stamp == Self::stamp(&self.path)
     }
 }
 
@@ -254,7 +262,11 @@ mod badge {
                     "CD !" => "CD !",
                     _ => return Err(serde::de::Error::custom("unknown companion disc badge")),
                 };
-                Ok(DiscBadge { label, detail })
+                Ok(DiscBadge {
+                    label,
+                    detail,
+                    mega_cd_pairing: false,
+                })
             })
             .transpose()
     }

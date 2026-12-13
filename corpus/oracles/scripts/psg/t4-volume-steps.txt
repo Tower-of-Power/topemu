@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#volume-dac-and-test-registers
+# spec: crates/top-psg/src/lib.rs
 # test: T4 one tone high, attenuation 0..15
 id t4-volume-steps
 chip psg

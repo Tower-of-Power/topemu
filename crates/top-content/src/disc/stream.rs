@@ -15,8 +15,8 @@ use top_core::{
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-use super::coding;
 use super::model::{BuiltDisc, BuiltTrack};
+use super::{FileRange, coding};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct DataTrackHashes {
@@ -129,15 +129,32 @@ pub(super) enum Member {
         len: u64,
         width: u32,
     },
+    Range {
+        path: PathBuf,
+        data: FileRange,
+        width: u32,
+    },
     Pcm(Arc<Vec<CdSector>>),
     #[cfg(test)]
     Generated,
+}
+
+impl Member {
+    fn width(&self) -> u32 {
+        match self {
+            Self::Binary { width, .. } | Self::Range { width, .. } => *width,
+            Self::Pcm(_) => 2352,
+            #[cfg(test)]
+            Self::Generated => 2352,
+        }
+    }
 }
 
 pub(super) struct Storage {
     pub built: BuiltDisc,
     pub members: Vec<Member>,
     cache: Mutex<Cache>,
+    subcode: Option<FileRange>,
 }
 
 /// One sequential fingerprint pass or block fill opens each needed member once.
@@ -160,6 +177,46 @@ struct RawBlock {
     member: usize,
     start: u64,
     bytes: Vec<u8>,
+}
+
+impl RawBlock {
+    fn read(
+        &mut self,
+        member: usize,
+        frame: u32,
+        len: u64,
+        width: u32,
+        read: impl FnOnce(u64, &mut [u8]) -> std::io::Result<()>,
+    ) -> std::io::Result<[u8; 2352]> {
+        let width = u64::from(width);
+        let byte = u64::from(frame) * width;
+        let count =
+            usize::try_from(len.saturating_sub(byte).min(width)).map_err(std::io::Error::other)?;
+        if count == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        }
+        if self.member != member
+            || byte < self.start
+            || byte + count as u64 > self.start + self.bytes.len() as u64
+        {
+            let start = u64::from(frame / BLOCK * BLOCK) * width;
+            let length = usize::try_from(len.saturating_sub(start).min(u64::from(BLOCK) * width))
+                .map_err(std::io::Error::other)?;
+            self.bytes.clear();
+            self.bytes.reserve_exact(length);
+            self.bytes.resize(length, 0);
+            if let Err(error) = read(start, &mut self.bytes) {
+                self.bytes.clear();
+                return Err(error);
+            }
+            self.member = member;
+            self.start = start;
+        }
+        let at = usize::try_from(byte - self.start).map_err(std::io::Error::other)?;
+        let mut raw = [0; 2352];
+        raw[..count].copy_from_slice(&self.bytes[at..at + count]);
+        Ok(raw)
+    }
 }
 
 #[derive(Default)]
@@ -198,23 +255,33 @@ impl Storage {
             built,
             members,
             cache: Mutex::new(Cache::default()),
+            subcode: None,
         }
     }
+    pub fn with_subcode(mut self, subcode: Option<FileRange>) -> Self {
+        self.subcode = subcode;
+        self
+    }
+
     fn fault(&self, frame: u32, reason: &(impl ToString + ?Sized)) -> MediaFault {
         let track = self.built.tracks.iter().rfind(|t| t.start <= frame);
+        let mut container = "CUE/BIN/ISO";
         let path = track
             .and_then(|t| self.members.get(t.file_index))
-            .and_then(|m| {
-                if let Member::Binary { path, .. } = m {
+            .and_then(|m| match m {
+                Member::Binary { path, .. } => Some(path.display().to_string()),
+                Member::Range { path, .. } => {
+                    container = "MMI";
                     Some(path.display().to_string())
-                } else {
-                    None
                 }
+                Member::Pcm(_) => None,
+                #[cfg(test)]
+                Member::Generated => None,
             })
             .unwrap_or_default();
         MediaFault {
             frame,
-            container: "CUE/BIN/ISO".into(),
+            container: container.into(),
             path,
             code: 1,
             reason: reason.to_string(),
@@ -277,49 +344,33 @@ impl Storage {
                         *slot = Some(file);
                     }
                     let file = slot.as_mut().expect("opened binary member");
-                    let byte = u64::from(offset) * u64::from(*width);
-                    let mut raw = [0; 2352];
-                    let count = usize::try_from(len.saturating_sub(byte).min(u64::from(*width)))
-                        .map_err(|e| self.fault(absolute, &e))?;
-                    if chunk.member != track.file_index
-                        || byte < chunk.start
-                        || byte + count as u64 > chunk.start + chunk.bytes.len() as u64
-                    {
-                        let start = u64::from(offset / BLOCK * BLOCK) * u64::from(*width);
-                        let length = usize::try_from(
-                            len.saturating_sub(start)
-                                .min(u64::from(BLOCK) * u64::from(*width)),
-                        )
-                        .map_err(|e| self.fault(absolute, &e))?;
-                        // Do not publish a partially read buffer after an I/O fault.
-                        chunk.bytes.clear();
-                        chunk.bytes.reserve_exact(length);
-                        chunk.bytes.resize(length, 0);
-                        file.seek(SeekFrom::Start(start))
-                            .and_then(|_| file.read_exact(&mut chunk.bytes))
-                            .map_err(|e| {
-                                chunk.bytes.clear();
-                                self.fault(absolute, &e)
-                            })?;
-                        chunk.member = track.file_index;
-                        chunk.start = start;
-                    }
-                    let at = usize::try_from(byte - chunk.start)
-                        .map_err(|e| self.fault(absolute, &e))?;
-                    raw[..count].copy_from_slice(&chunk.bytes[at..at + count]);
-                    if *width == 2048 {
-                        coding::cook_mode1(&raw[..2048], absolute)
-                            .map_err(|e| self.fault(absolute, &e))?
-                    } else {
-                        raw
-                    }
+                    chunk
+                        .read(track.file_index, offset, *len, *width, |start, bytes| {
+                            file.seek(SeekFrom::Start(start))?;
+                            file.read_exact(bytes)
+                        })
+                        .map_err(|e| self.fault(absolute, &e))?
                 }
+                Member::Range { data, width, .. } => chunk
+                    .read(
+                        track.file_index,
+                        offset,
+                        data.len(),
+                        *width,
+                        |start, bytes| data.read_exact_at(start, bytes),
+                    )
+                    .map_err(|e| self.fault(absolute, &e))?,
             }
+        };
+        let stored_width = self.members[track.file_index].width();
+        let raw = if stored_width == 2048 && (stored_start..stored_end).contains(&absolute) {
+            coding::cook_mode1(&raw[..2048], absolute).map_err(|e| self.fault(absolute, &e))?
+        } else {
+            raw
         };
         Ok(Frame {
             raw,
-            subcode: coding::subcode(&self.built.tracks, absolute)
-                .map_err(|e| self.fault(absolute, &e))?,
+            subcode: self.subcode(absolute)?,
             kind: if track.data {
                 SectorKind::Mode1
             } else {
@@ -327,6 +378,27 @@ impl Storage {
             },
         })
     }
+    fn subcode(&self, absolute: u32) -> Result<[u8; 96], MediaFault> {
+        if let (Some(source), Some(lba)) = (&self.subcode, absolute.checked_sub(150))
+            && u64::from(lba) < source.len() / 96
+        {
+            let mut channel_major = [0; 96];
+            source
+                .read_exact_at(u64::from(lba) * 96, &mut channel_major)
+                .map_err(|e| self.fault(absolute, &format!(".sub overlay: {e}")))?;
+            // Eight 12-byte channels, P through W, each MSB first.
+            let mut packed = [0; 96];
+            for (symbol, output) in packed.iter_mut().enumerate() {
+                for (channel, stream) in channel_major.as_chunks::<12>().0.iter().enumerate() {
+                    let bit = (stream[symbol / 8] >> (7 - symbol % 8)) & 1;
+                    *output |= bit << (7 - channel);
+                }
+            }
+            return Ok(packed);
+        }
+        coding::subcode(&self.built.tracks, absolute).map_err(|e| self.fault(absolute, &e))
+    }
+
     fn block(&self, block: u32) -> Result<Arc<Vec<Frame>>, MediaFault> {
         if let Some(frames) = self.cache.lock().expect("cache mutex").get(block) {
             return Ok(frames);
@@ -361,16 +433,7 @@ impl StreamSource {
         data_track: DataTrackHashes,
         read_ahead: bool,
     ) -> Self {
-        let widths = storage
-            .members
-            .iter()
-            .map(|member| match member {
-                Member::Binary { width, .. } => *width,
-                Member::Pcm(_) => 2352,
-                #[cfg(test)]
-                Member::Generated => 2352,
-            })
-            .collect();
+        let widths = storage.members.iter().map(Member::width).collect();
         let storage = Arc::new(storage);
         let ahead = if read_ahead {
             let (send, receive) = mpsc::sync_channel::<u32>(1);

@@ -34,11 +34,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             None
         };
+        let mega_cd_retry = problem.mega_cd_retry.then(|| source.clone());
+        let mut lines = vec![problem.summary];
+        if mega_cd_retry.is_some() {
+            lines.push(
+                "Starting as Mega CD also saves it as the system for this disc or playlist.".into(),
+            );
+        }
         self.dialog = Some(Dialog {
             title: format!("\u{201c}{name}\u{201d} did not start"),
-            lines: vec![problem.summary],
+            lines,
             detail: Some(problem.detail),
             cartridge_action: action,
+            mega_cd_retry,
         });
     }
 
@@ -147,6 +155,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return Ok(());
             }
         };
+        let pcb_path = staged.pcb_path().map(Path::to_owned);
+        if pcb_path.is_some()
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.pcb_path == pcb_path)
+        {
+            // The outgoing game was flushed by hold(). Release the physical
+            // slot so the incoming game can mount that same battery file.
+            self.close()?;
+        }
         // spawn reads the flushed save, even on a same-cartridge restart.
         let diagnostic_run = crate::diagnostic_log::Run::new();
         let (core, audio) = loop {
@@ -204,13 +223,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let diagnostic_sha1 = (self.config.settings.save_diagnostic_logs
             && !diagnostic_media.is_disc_boot)
             .then(|| staged.rom_sha1());
+        if let Err(error) = self.remember_mode1_source(&staged) {
+            self.report(error);
+        }
         let (cd, mdplus, xband) = self.mounted_media(attachment, core.media, &staged);
+        let title = staged.mld().map_or_else(
+            || {
+                staged
+                    .patch_title
+                    .clone()
+                    .unwrap_or_else(|| staged.source.title())
+            },
+            |media| media.title.clone(),
+        );
         let running = Running {
             diagnostic_run,
             diagnostic_media,
             diagnostic_sha1,
             no_disc: staged.no_disc().is_some()
-                || staged.ngcd_titles().is_some_and(<[String]>::is_empty),
+                || staged.ngcd_titles().is_some_and(<[String]>::is_empty)
+                || staged.mld().is_some_and(|media| media.titles.is_empty()),
             ngcd: staged.ngcd_titles().is_some(),
             guest_rom: super::guest::rom(&staged),
             mdplus,
@@ -224,10 +256,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             last_port_two_device: None,
             id: GameId(self.launch_id),
             patched: staged.take_patch_bytes(),
-            title: staged.patch_title.unwrap_or_else(|| staged.source.title()),
+            title,
             source: staged.source,
             key: staged.key,
             files: staged.files,
+            pcb_path,
             core,
             audio_owner: audio,
             load_trace: staged.trace.clone(),
@@ -274,22 +307,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             mounted
         });
         let cd = cd.or_else(|| {
-            staged.mega_cd().map(|media| super::disc::Mounted {
+            staged.sega_cd().map(|media| super::disc::Mounted {
                 reading: top_ui::shell::DiscReading {
-                    ngcd: false,
+                    kind: if staged.is_x32cd() {
+                        top_ui::shell::DiscKind::X32Cd {
+                            exact: !staged.x32cd_play(),
+                        }
+                    } else {
+                        top_ui::shell::DiscKind::MegaCd
+                    },
+                    video_fault: false,
                     tray: None,
                     titles: media.disc_titles().to_vec(),
                     short: media.short_status(),
-                    detail: media.status(),
+                    detail: staged.board.full.clone(),
                 },
-                slot_dir: String::new(),
+                slot_dir: staged.mode1_slot_dir().unwrap_or_default().into(),
                 warnings: false,
+                targets: staged.disc_targets.clone(),
+                x32cd: staged.is_x32cd(),
             })
         });
         let cd = cd.or_else(|| {
             staged.ngcd_titles().map(|titles| super::disc::Mounted {
                 reading: top_ui::shell::DiscReading {
-                    ngcd: true,
+                    kind: top_ui::shell::DiscKind::NeoGeoCd,
+                    video_fault: false,
                     tray: None,
                     titles: titles.to_vec(),
                     short: staged.board.short.clone(),
@@ -297,6 +340,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 },
                 slot_dir: String::new(),
                 warnings: false,
+                targets: Vec::new(),
+                x32cd: false,
+            })
+        });
+        let cd = cd.or_else(|| {
+            staged.mld().map(|media| super::disc::Mounted {
+                reading: top_ui::shell::DiscReading {
+                    kind: top_ui::shell::DiscKind::MegaLd,
+                    video_fault: false,
+                    tray: None,
+                    titles: media.titles.clone(),
+                    short: staged.board.short.clone(),
+                    detail: staged.board.full.clone(),
+                },
+                slot_dir: String::new(),
+                warnings: false,
+                targets: Vec::new(),
+                x32cd: false,
             })
         });
         self.publish_launch(staged, cd.is_some());

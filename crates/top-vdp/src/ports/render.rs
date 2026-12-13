@@ -962,6 +962,9 @@ impl Ports {
                 let dot = self.dot_with_mux::<MUX, _>(plan, hack, &mut (), |address| {
                     sink.source(address, next)
                 })?;
+                if S::BACKDROP {
+                    sink.backdrop(self.ld_backdrop(dot.code));
+                }
                 self.observe_backdrop(sink, core::slice::from_ref(&dot.code));
                 sink.dot(next, &dot);
                 next = next.saturating_add(u64::from(dot.period));
@@ -1043,6 +1046,9 @@ impl Ports {
             }
             let plan = plan.as_ref().map_err(|e| *e)?;
             let dot = self.dot(plan, hack, &mut (), |address| sink.source(address, next))?;
+            if S::BACKDROP {
+                sink.backdrop(self.ld_backdrop(dot.code));
+            }
             sink.palette(self.palette_attribution(dot.code));
             self.observe_backdrop(sink, core::slice::from_ref(&dot.code));
             sink.dot(next, &dot);
@@ -1065,8 +1071,11 @@ impl Ports {
         Ok(())
     }
 
-    pub(super) fn emit_mode4_dot(&mut self, at: u64, hack: VideoHacks, sink: &mut impl DotSink) {
+    pub(super) fn emit_mode4_dot<S: DotSink>(&mut self, at: u64, hack: VideoHacks, sink: &mut S) {
         let (mut dot, palette, different) = self.mode4_output(hack);
+        if S::BACKDROP {
+            sink.backdrop(palette.0 & 256 != 0);
+        }
         sink.palette(palette);
         if sink.wants_md_transparency() && palette.0 & 0x20f == 0x200 {
             dot.code.0 |= PixelCode::MD_TRANSPARENT;
@@ -1128,6 +1137,13 @@ impl Ports {
         }
     }
 
+    // overlay-audio §4: CRAM dots and generated fill key as backdrop.
+    // No DAC signal has no marker.
+    fn ld_backdrop(&self, code: PixelCode) -> bool {
+        code.0 & (1 << 18) == 0
+            && (self.picture.dot_pixels != 0 || self.palette_attribution(code).0 & 256 != 0)
+    }
+
     /// Low six bits: CRAM index; 6–7: gain; 8: backdrop; 9: valid.
     /// Blanking and bus-driven CRAM dots have no palette winner.
     fn palette_attribution(&self, code: PixelCode) -> PixelCode {
@@ -1142,14 +1158,7 @@ impl Ports {
             let plane_a = self.picture.planes[0][lane & 63];
             let plane_b = self.picture.planes[1][lane & 63];
             let sprite = self.picture.shift[lane & 7];
-            let key = MIX_BITS[usize::from(plane_b)]
-                | MIX_BITS[usize::from(plane_a)] << 2
-                | MIX_BITS[usize::from(sprite)] << 4;
-            let entry = MIX[usize::from(key)];
-            let operator = self.raster.state.reg[12] & 8 != 0
-                && entry & 3 == 3
-                && matches!(sprite & 63, 62 | 63);
-            (if operator { entry >> 2 } else { entry & 3 }) == 0
+            backdrop_wins(plane_a, plane_b, sprite, self.raster.state.reg[12] & 8 != 0)
         } else {
             true
         };
@@ -1222,6 +1231,9 @@ impl Ports {
                 *code = self.pixel::<MUX>(plan);
                 self.observe_backdrop(sink, core::slice::from_ref(code));
             }
+            if S::BACKDROP && output {
+                sink.backdrop(self.ld_backdrop(*code));
+            }
         }
         self.picture.running = true;
         sink.span(
@@ -1270,6 +1282,7 @@ impl Ports {
     /// One constant-period run before the window latch, HINT and sprite tail.
     /// Slots remain interleaved with pixels: CRAM writes can change both the
     /// palette and the delayed DAC dot, and a pattern fetch can change a plane.
+    #[allow(clippy::too_many_lines)] // Keep the VDP slot, pixel and optional winner in the same loop.
     fn sample_interior<const MUX: bool, S: DotSink>(
         &mut self,
         plan: &DotPlan,
@@ -1309,6 +1322,11 @@ impl Ports {
         let mut codes = [fill; 32];
         let mut observed = plan.hypothesis.union(self.dynamic_hypothesis(None, blank));
         let pixels = output && !blank_run && !border_run;
+        if S::BACKDROP && output && !pixels {
+            for _ in 0..count {
+                sink.backdrop(border_run);
+            }
+        }
         // An interior slot can fetch sprite attributes, but cannot write the
         // sprite pixel buffer. When the mixer is idle, visit only load/clear
         // positions, independently of plane fetches.
@@ -1366,6 +1384,9 @@ impl Ports {
                 }
                 if pixels {
                     *code = self.pixel::<MUX>(plan);
+                    if S::BACKDROP {
+                        sink.backdrop(self.ld_backdrop(*code));
+                    }
                     self.observe_backdrop(sink, core::slice::from_ref(code));
                 }
                 time = time.saturating_add(u64::from(period));
@@ -1400,7 +1421,12 @@ impl Ports {
         let mut observed = self.dynamic_hypothesis(None, blank);
         observed.require(hack)?;
         let mut codes = [PixelCode(0); 8];
-        self.tile_codes::<false, MUX>(plan, x, size, &mut observed, &mut codes)?;
+        let mask = self.tile_codes::<false, MUX, S>(plan, x, size, &mut observed, &mut codes)?;
+        if S::BACKDROP {
+            for i in 0..8 {
+                sink.backdrop(mask & (1 << i) != 0);
+            }
+        }
         let period = plan.timing.picture_period;
         let mut time = at;
         self.observe_backdrop(sink, &codes);
@@ -1450,6 +1476,20 @@ impl Ports {
         let back = self.raster.state.reg[7] & 63;
         let sh = self.raster.state.reg[12] & 8 != 0;
         let mut codes = [PixelCode(0); 8];
+        if S::BACKDROP {
+            for i in lanes.clone() {
+                sink.backdrop(
+                    !blank
+                        && (x < 8 && self.raster.state.reg[0] & 32 != 0
+                            || backdrop_wins(
+                                planes[0][i],
+                                planes[1][i],
+                                self.picture.shift[i],
+                                sh,
+                            )),
+                );
+            }
+        }
         let dest = &mut codes[..usize::from(count)];
         if blank {
             dest.fill(PixelCode(1 << 18));
@@ -1502,6 +1542,7 @@ impl Ports {
         let first = self.raster.state.h;
         let count = usize::from(groups) * 8;
         let mut local = [PixelCode(0); 32];
+        let mut flags = 0u32;
         let direct = sink.group_buffer(count);
         let buffered = direct.is_some();
         let dest = direct.unwrap_or(&mut local[..count]);
@@ -1513,13 +1554,21 @@ impl Ports {
         for (i, row) in (0..groups).zip(dest.chunks_exact_mut(8)) {
             self.raster.state.h = first + 8 * i;
             observed = observed.union(self.dynamic_hypothesis(None, blank));
-            self.tile_codes::<true, MUX>(
+            let mask = self.tile_codes::<true, MUX, S>(
                 plan,
                 self.raster.state.h - PICTURE_START,
                 size,
                 &mut observed,
                 row.try_into().expect("chunk of eight codes"),
             )?;
+            if S::BACKDROP {
+                flags |= u32::from(mask) << (i * 8);
+            }
+        }
+        if S::BACKDROP {
+            for i in 0..count {
+                sink.backdrop(flags & (1 << i) != 0);
+            }
         }
         self.raster.state.h += 7;
         if !buffered {
@@ -1536,14 +1585,14 @@ impl Ports {
         Ok(())
     }
 
-    fn tile_codes<const GROUP: bool, const MUX: bool>(
+    fn tile_codes<const GROUP: bool, const MUX: bool, S: DotSink>(
         &mut self,
         plan: &DotPlan,
         x: u16,
         size: (u16, u16),
         observed: &mut VideoHacks,
         codes: &mut [PixelCode; 8],
-    ) -> Result<(), RenderError> {
+    ) -> Result<u8, RenderError> {
         let line = self.picture.line;
         let blank = plan.vblank.contains(&line);
         let display = self.raster.state.reg[1] & 64 != 0;
@@ -1559,6 +1608,15 @@ impl Ports {
         self.picture.running = true;
         let back = self.raster.state.reg[7] & 63;
         let sh = self.raster.state.reg[12] & 8 != 0;
+        let mut mask = 0;
+        if S::BACKDROP && !blank {
+            for (i, &sprite) in self.picture.shift[..8].iter().enumerate() {
+                let back = !active
+                    || x == 0 && self.raster.state.reg[0] & 32 != 0
+                    || backdrop_wins(planes[0][i], planes[1][i], sprite, sh);
+                mask |= u8::from(back) << i;
+            }
+        }
         let compose = |i: usize| {
             if blank {
                 return PixelCode(1 << 18);
@@ -1592,10 +1650,10 @@ impl Ports {
                 let indices = mix_group(planes, self.picture.shift, back);
                 *codes = core::array::from_fn(|i| self.palette_code::<MUX>(indices[i], 0));
             }
-            return Ok(());
+            return Ok(mask);
         }
         *codes = core::array::from_fn(compose);
-        Ok(())
+        Ok(mask)
     }
 
     fn tile_planes<const GROUP: bool>(
@@ -2014,6 +2072,17 @@ static MIX_BITS: [u8; 256] = {
     bits
 };
 
+// A shadow/highlight operator changes the intensity of the layer behind it.
+// The backdrop can share both the palette index and the colour of that layer.
+#[inline]
+fn backdrop_wins(a: u8, b: u8, s: u8, sh: bool) -> bool {
+    let key =
+        MIX_BITS[usize::from(b)] | MIX_BITS[usize::from(a)] << 2 | MIX_BITS[usize::from(s)] << 4;
+    let entry = MIX[usize::from(key)];
+    let operator = sh && entry & 3 == 3 && matches!(s & 63, 62 | 63);
+    (if operator { entry >> 2 } else { entry & 3 }) == 0
+}
+
 /// Priority is independent of colour zero. Transparent cells still set plane gain.
 #[inline]
 fn mix(a: u8, b: u8, s: u8, back: u8, sh: bool) -> (u8, u32) {
@@ -2337,6 +2406,9 @@ pub trait DotSink {
     }
     /// Opt in only when interior raster ticks have no independent observers.
     const SPANS: bool = false;
+    /// PAC-only winner track, emitted in code order even for direct groups.
+    const BACKDROP: bool = false;
+    fn backdrop(&mut self, _backdrop: bool) {}
     fn wants_codes(&self) -> bool {
         true
     }

@@ -18,6 +18,7 @@ use crate::{
     AudioConfig, AudioDevice, Clock, Command, CommandError, Discontinuity, Event, FastForwardSpeed,
     Message, PacingMode, PlaybackConfig, Reply, RuntimeSession, Status,
     audio::{Audio, PcmQueue},
+    diagnostics::{Buttons, Capture},
     io_worker::{self, SaveWorker},
     pacing::{Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer},
     rewind_worker::RewindWorker,
@@ -25,6 +26,7 @@ use crate::{
 };
 
 const RETRY_DELAY: Duration = Duration::from_secs(1);
+const PCB_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(3);
 
 pub(crate) struct Endpoints {
     pub(crate) input: Option<crate::input::Input>,
@@ -45,6 +47,7 @@ pub(crate) enum AuxiliarySave {
 
 pub(crate) enum SavePath {
     Regular(PathBuf),
+    Pcb(PathBuf, usize),
     NgcdCard(PathBuf),
 }
 
@@ -86,6 +89,7 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
     let save = path
         .map(|path| match path {
             SavePath::Regular(path) => SaveWorker::start(path),
+            SavePath::Pcb(path, capacity) => SaveWorker::start_pcb(path, capacity),
             SavePath::NgcdCard(path) => SaveWorker::start_profile_card(path),
         })
         .transpose();
@@ -200,6 +204,7 @@ fn setup<S: RuntimeSession + 'static>(
     let mut driver = Driver {
         clock,
         performance: None,
+        diagnostics: None,
         recording: None,
         io: endpoints,
         session: Box::new(session),
@@ -241,6 +246,7 @@ fn setup<S: RuntimeSession + 'static>(
 struct Driver<'a> {
     recording: Option<crate::performance::recording::Sink>,
     performance: Option<crate::performance::Live>,
+    diagnostics: Option<Box<Capture>>,
     clock: &'a dyn Clock,
     io: Endpoints,
     session: Box<dyn RuntimeSession>,
@@ -278,6 +284,20 @@ impl Driver<'_> {
             }
             let now = self.clock.now();
             self.audio.poll(now);
+            if let Some(capture) = &mut self.diagnostics {
+                let speed = if self.status.paused || self.status.rewinding {
+                    0.0
+                } else {
+                    self.status.speed
+                };
+                capture.health(
+                    &mut *self.session,
+                    self.field,
+                    now,
+                    speed,
+                    self.audio.status(),
+                );
+            }
             let retry = self.poll_save(now)?;
             let wait = self
                 .status
@@ -301,13 +321,23 @@ impl Driver<'_> {
             } else {
                 activity = None;
             }
-            if let Some(due) = wait.or(retry.filter(|_| parked)) {
+            let due = wait.or(retry.filter(|_| parked));
+            let diagnostic_due = self.diagnostics.as_ref().map(|capture| capture.deadline());
+            let due = if parked || due.is_some() {
+                due.into_iter().chain(diagnostic_due).min()
+            } else {
+                None
+            };
+            if let Some(due) = due {
                 self.clock
                     .wait_until(retry.map_or(due, |retry| due.min(retry)));
             } else if parked {
                 thread::park();
             } else if self.status.rewinding {
                 self.rewind_tick(now);
+                if let Some(capture) = &mut self.diagnostics {
+                    capture.drain(&mut *self.session, self.field, None);
+                }
                 continue;
             } else {
                 self.run(false);
@@ -328,7 +358,7 @@ impl Driver<'_> {
         }
         self.publish_save_notice();
         self.publish_save_failures();
-        Ok(self.saves.iter().filter_map(|save| save.retry_at).min())
+        Ok(self.saves.iter().filter_map(SaveRam::deadline).min())
     }
 
     fn publish_save_failures(&mut self) {
@@ -388,6 +418,9 @@ impl Driver<'_> {
             match self.io.inbox.try_recv() {
                 Ok(Message::Command(tag, command)) => {
                     let result = self.command(command);
+                    if let Some(capture) = &mut self.diagnostics {
+                        capture.drain(&mut *self.session, self.field, None);
+                    }
                     self.debug_status();
                     self.publish_status();
                     let damaged =
@@ -397,6 +430,17 @@ impl Driver<'_> {
                         // Only an already offered write can be acknowledged on a damaged session.
                         let _ = self.close_saves(false);
                         return true;
+                    }
+                }
+                Ok(Message::Diagnostics(sink)) => {
+                    if let Some(machine) = self.session.diagnostic_machine() {
+                        machine.set_diagnostics(sink.is_some());
+                    }
+                    self.diagnostics = sink
+                        .map(|sink| Box::new(Capture::new(sink, self.clock.now(), &*self.session)));
+                    if let Some(capture) = &mut self.diagnostics {
+                        capture.drain(&mut *self.session, self.field, None);
+                        capture.audio_band(&*self.session, self.field, self.status.audio.band);
                     }
                 }
                 Ok(Message::SetVsync(refresh)) => {
@@ -420,6 +464,11 @@ impl Driver<'_> {
                     let core = self.session.core();
                     let integrity = core.integrity();
                     read(core.probe().map(|probe| &*probe), integrity);
+                }
+                Ok(Message::Mld(operation)) => {
+                    operation(self.session.mld());
+                    self.debug_status();
+                    self.publish_status();
                 }
                 Ok(Message::CommitSave(reply)) => {
                     let result = if self.status.rewinding && !self.saves.is_empty() {
@@ -637,14 +686,39 @@ impl Driver<'_> {
     }
 
     fn input(&mut self, event: HostEvent) -> Result<(), CommandError> {
+        let video_view = matches!(&event.kind, HostEventKind::Option { key, .. }
+            if key == top_session::S32X_VIDEO_VIEW_KEY);
         let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
             if top_session::PAD_KEYS.contains(&key.as_str()) || top_session::SMS_PORT_KEYS.contains(&key.as_str()));
         let reset = matches!(event.kind, HostEventKind::Reset(_))
             && event.at.is_none_or(|at| at == self.session.cut());
+        let buttons = self
+            .diagnostics
+            .as_ref()
+            .and_then(|_| Buttons::from_event(&event.kind));
         self.session
             .core()
             .push_event(event)
             .map_err(CommandError::Input)?;
+        if video_view && let Some(frame) = self.session.video_view_picture() {
+            let frame = self.io.video.copy(frame);
+            // A reprojected picture can replace a pending paced field. Its
+            // acknowledgement still releases the same field's pacing wait.
+            let ticket = self.vsync.awaiting_present().then_some(self.ticket);
+            self.io.video.post(
+                Picture::Frame(FramePacket::Software(frame)),
+                self.session.active_lines(),
+                ticket,
+            );
+        }
+        if let Some(capture) = &mut self.diagnostics {
+            if reset || port_change {
+                capture.clear_input();
+            }
+            if let Some(buttons) = buttons {
+                capture.buttons(buttons);
+            }
+        }
         if port_change && let Some(input) = &mut self.io.input {
             let ports = self.session.core().ports();
             input.observe_devices([ports.device(0), ports.device(1)]);
@@ -747,6 +821,12 @@ impl Driver<'_> {
     }
 
     fn loaded(&mut self, reason: Discontinuity) {
+        if self.session.mld_status().is_some() {
+            self.io.video.discard_pending();
+            self.io
+                .video
+                .post(Picture::Frame(FramePacket::Blank), None, None);
+        }
         self.timeline_changed();
         self.anchor(reason);
     }
@@ -802,6 +882,13 @@ impl Driver<'_> {
     }
 
     fn latch_input(&mut self) {
+        if self
+            .session
+            .mld()
+            .is_some_and(|session| session.active_integrity_claim().is_some())
+        {
+            return;
+        }
         if let Some(input) = &mut self.io.input {
             let cut = self.session.cut();
             let devices = [
@@ -818,7 +905,16 @@ impl Driver<'_> {
                 .min(1);
             input.set_keyboard_capacity(capacity);
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
-                self.session.core().push_event(event)
+                if let Some(capture) = &mut self.diagnostics {
+                    let buttons = Buttons::from_event(&event.kind);
+                    self.session.core().push_event(event)?;
+                    if let Some(buttons) = buttons {
+                        capture.buttons(buttons);
+                    }
+                    Ok(())
+                } else {
+                    self.session.core().push_event(event)
+                }
             }) {
                 self.emit(Event::InputFailed(error));
             }
@@ -829,12 +925,20 @@ impl Driver<'_> {
         self.io.video.timing = None;
         let started =
             (!single && self.status.pacing == PacingMode::Vsync).then(|| self.clock.now());
+        let measuring = self.diagnostics.as_ref().map(|_| self.clock.now());
         self.latch_input();
         let (outcome, packet) = if self.performance.is_some() {
             self.measured_frame()
         } else {
             self.run_frame()
         };
+        if let (Some(capture), Some(start)) = (&mut self.diagnostics, measuring) {
+            capture.drain(
+                &mut *self.session,
+                self.field,
+                Some(self.clock.now().saturating_sub(start)),
+            );
+        }
         self.status.digests = self.session.frame_digests();
         self.debug_status();
         let ticket = started
@@ -961,8 +1065,16 @@ impl Driver<'_> {
                 },
             ));
         }
+        let mld = self
+            .session
+            .mld_status()
+            .map(|mld| crate::performance::MldField {
+                compositor: mld.decode.compositor,
+                core: emulation.saturating_sub(mld.decode.wait),
+            });
         self.emit(Event::Performance(Box::new(LiveFrame {
             interval,
+            mld,
             idle,
             emulation,
             stages: sample.then_some(meter),
@@ -1012,6 +1124,14 @@ impl Driver<'_> {
                 .map_or(Delivery::None, Delivery::Packet),
             VideoOut::Hardware(_) => Delivery::Unsupported,
         };
+        if matches!(packet, Delivery::None)
+            && self
+                .session
+                .mld_status()
+                .is_some_and(|mld| mld.fault.is_some())
+        {
+            packet = Delivery::Packet(Picture::Frame(FramePacket::Blank));
+        }
         if let Delivery::Packet(Picture::Frame(FramePacket::Software(frame))) = &mut packet {
             frame.gun_geometry = self.session.software_gun_geometry();
         }
@@ -1130,6 +1250,11 @@ impl Driver<'_> {
             self.session
                 .restored_picture()
                 .map(|frame| Picture::Frame(FramePacket::Software(self.io.video.copy(frame))))
+                .or_else(|| {
+                    self.session
+                        .mld_status()
+                        .map(|_| Picture::Frame(FramePacket::Blank))
+                })
         });
         if let Some(packet) = packet {
             self.io.video.timing = None;
@@ -1215,6 +1340,11 @@ impl Driver<'_> {
         let audio = self.audio.status();
         self.status.audio = audio;
         if previous.band != audio.band
+            && let Some(capture) = &self.diagnostics
+        {
+            capture.audio_band(&*self.session, self.field, audio.band);
+        }
+        if previous.band != audio.band
             || previous.primed != audio.primed
             || previous.underruns != audio.underruns
         {
@@ -1251,6 +1381,7 @@ impl Driver<'_> {
         }
         let status = Status {
             cd_tray: self.session.cd_tray(),
+            mld: self.session.mld_status(),
             port_one_device: self.session.port_one_device(),
             port_two_device: self.session.port_two_device(),
             slot_ready: self.session.slot_ready(),
@@ -1296,6 +1427,7 @@ struct SaveRam {
     worker: SaveWorker,
     pending: bool,
     retry_at: Option<Duration>,
+    pcb_due: Option<Duration>,
     failures: u64,
 }
 
@@ -1307,6 +1439,7 @@ impl SaveRam {
             worker,
             pending: false,
             retry_at: None,
+            pcb_due: None,
             failures: 0,
         }
     }
@@ -1327,11 +1460,19 @@ impl SaveRam {
                 Err(error) => return Err(io_worker::worker_gone(error)),
             }
         }
-        if self.retry_at.is_none_or(|retry| now >= retry) {
+        if self.worker.pcb && self.pcb_due.is_none() && session.pcb_battery_pending() {
+            self.pcb_due = Some(now.saturating_add(PCB_AUTOSAVE_INTERVAL));
+        }
+        if self.deadline().is_none_or(|due| now >= due) {
             self.retry_at = None;
+            self.pcb_due = None;
             self.offer(session)?;
         }
         Ok(())
+    }
+
+    fn deadline(&self) -> Option<Duration> {
+        self.retry_at.max(self.pcb_due)
     }
 
     fn report(
@@ -1351,6 +1492,13 @@ impl SaveRam {
     }
 
     fn offer(&mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
+        if self.worker.pcb {
+            if let Some(write) = session.pcb_battery_write() {
+                self.worker.write_pcb(write)?;
+                self.pending = true;
+            }
+            return Ok(());
+        }
         let image = match self.auxiliary {
             Some(AuxiliarySave::CdBram) => session.cd_bram_write(),
             Some(AuxiliarySave::XbandGame) => session
@@ -1381,10 +1529,14 @@ impl SaveRam {
         } else {
             WriteAck::Incomplete
         };
-        match self.auxiliary {
-            Some(AuxiliarySave::CdBram) => session.acknowledge_cd_bram(id, ack),
-            Some(AuxiliarySave::XbandGame) => session.acknowledge_xband_game(id, ack),
-            None => session.acknowledge_save_ram_at(self.seat, id, ack),
+        if self.worker.pcb {
+            session.acknowledge_pcb_battery(id, ack);
+        } else {
+            match self.auxiliary {
+                Some(AuxiliarySave::CdBram) => session.acknowledge_cd_bram(id, ack),
+                Some(AuxiliarySave::XbandGame) => session.acknowledge_xband_game(id, ack),
+                None => session.acknowledge_save_ram_at(self.seat, id, ack),
+            }
         }
         if result.as_ref().is_err_and(io_worker::card_conflict) {
             session.detach_save_card();
@@ -1416,6 +1568,7 @@ impl SaveRam {
         if result.is_ok() {
             self.failures = 0;
             self.retry_at = None;
+            self.pcb_due = None;
         }
         result
     }
@@ -1462,6 +1615,174 @@ mod tests {
             self.pending = ack == WriteAck::Incomplete;
             self.id += 1;
         }
+    }
+
+    #[test]
+    fn pcb_worker_retries_the_failed_image_with_new_pages() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use top_session::{PcbBatteryWrite, SavePage};
+
+        let scratch = Scratch::new();
+        let path = scratch.0.join("battery.ram");
+        fs::write(&path, [0x12]).unwrap();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let meter = Arc::clone(&attempts);
+        let (worker, _) = SaveWorker::start_pcb_with(path.clone(), 8192, move |path, data| {
+            if meter.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err(io::Error::other("injected write failure"));
+            }
+            io_worker::atomic_replace(path, data)
+        })
+        .unwrap();
+        let write = |id, offset, byte| PcbBatteryWrite {
+            id,
+            pages: vec![SavePage {
+                offset,
+                bytes: vec![byte; 4096],
+            }],
+        };
+        worker.write_pcb(write(0, 0, 0x34)).unwrap();
+        assert!(worker.replies.recv().unwrap().1.is_err());
+        assert_eq!(fs::read(&path).unwrap(), [0x12]);
+        worker.write_pcb(write(1, 4096, 0x56)).unwrap();
+        worker.replies.recv().unwrap().1.unwrap();
+        worker.close().unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4096], &[0x34; 4096]);
+        assert_eq!(&bytes[4096..], &[0x56; 4096]);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pcb_fixture() -> (top_core::S32xCdFirmware, top_core::CdToc) {
+        use top_content::{ImportOptions, import_cue};
+        use top_core::{CdBios, CdBiosStatus, CdModel, CdRegion, S32xCdFirmware, S32xFirmware};
+
+        let dir = PathBuf::from(
+            std::env::var_os("TOP_32XCD_FIXTURE_DIR").expect("build testroms/32xcd first"),
+        );
+        let image = |name| {
+            fs::read(dir.join("doubles").join(name))
+                .unwrap()
+                .into_boxed_slice()
+        };
+        let firmware = S32xCdFirmware {
+            cd: CdBios::new(
+                image("cd-bios.bin"),
+                CdRegion::Usa,
+                CdModel::Model1,
+                CdBiosStatus::Candidate,
+            )
+            .unwrap(),
+            adapter: S32xFirmware {
+                overlay: image("x32-vectors.bin").try_into().unwrap(),
+                master: image("pcb-master.bin").try_into().unwrap(),
+                slave: image("pcb-slave.bin").try_into().unwrap(),
+            },
+        };
+        let disc = import_cue(&dir.join("pcb-boot-stack.cue"), &ImportOptions::new()).unwrap();
+        (firmware, disc.toc().clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "build testroms/32xcd and set TOP_32XCD_FIXTURE_DIR"]
+    fn pcb_battery_write_each_field() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use top_core::{Board, MdOptions, PcbCapacity, PcbConfig, PcbSlot};
+        use top_session::{MdSettings, NativeSession};
+
+        const FIELDS: u16 = 400;
+        const COUNTER: usize = 0xe0_0080; // Physical page 7, offset $80.
+        let (firmware, toc) = pcb_fixture();
+        let scratch = Scratch::new();
+        let path = scratch.0.join("battery.ram");
+        let writes = Arc::new(AtomicUsize::new(0));
+        let meter = Arc::clone(&writes);
+        let capacity = PcbCapacity::Mib16;
+        let (worker, initial) =
+            SaveWorker::start_pcb_with(path.clone(), capacity.len_bytes(), move |path, image| {
+                io_worker::atomic_replace(path, image)?;
+                meter.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            })
+            .unwrap();
+        let mut save = SaveRam::new(GgSeat::A, worker);
+        let mut session = MdSettings::new(Board::EARLY_NTSC, MdOptions::default())
+            .load_x32cd_disc_with_pcb(
+                firmware,
+                vec![toc],
+                Some(0),
+                std::num::NonZeroU64::MIN,
+                Some((
+                    PcbConfig {
+                        capacity,
+                        slot: PcbSlot::FIRST,
+                        write_protected: false,
+                    },
+                    initial.as_deref().unwrap_or_default(),
+                )),
+            )
+            .unwrap();
+        let (events, _receive) = crate::events::channel();
+        let mut pcm = PcmQueue::default();
+        let mut run_field = |session: &mut NativeSession<top_core::S32xCd>| {
+            pcm.clear();
+            let video = false;
+            let mut out = FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut pcm,
+                effects: &mut Effects(&events),
+            };
+            assert_eq!(
+                session.run_frame(RunControl { video, ..RETAIN }, &mut out),
+                RunOutcome::FrameDone
+            );
+        };
+        let read_counter = || {
+            let bytes = fs::read(&path).unwrap();
+            u16::from_be_bytes(bytes[COUNTER..COUNTER + 2].try_into().unwrap())
+        };
+        for _ in 0..22 {
+            run_field(&mut session);
+        }
+        save.commit(&mut session).unwrap();
+        let start = read_counter();
+        assert!(
+            (1..=22).contains(&start),
+            "guest must reach the VBlank loop"
+        );
+        assert_eq!(writes.swap(0, Ordering::Relaxed), 1);
+
+        let mut builder = perf_event::Builder::new().observe_self();
+        builder.pinned(true);
+        let mut counter = builder.build().unwrap();
+        for field in 0..FIELDS {
+            counter.enable().unwrap();
+            run_field(&mut session);
+            save.poll(
+                Duration::from_millis(u64::from(field) * 17),
+                &mut session,
+                &events,
+            )
+            .unwrap();
+            counter.disable().unwrap();
+            // The real worker performs the atomic replacement on its own
+            // thread. Retire each due write before advancing the test clock.
+            save.wait_pending(&mut session).unwrap();
+        }
+        let count = counter.read_count_and_time().unwrap();
+        assert_eq!(count.time_enabled, count.time_running);
+        let periodic = writes.load(Ordering::Relaxed);
+        assert_eq!(periodic, 2);
+        save.finish(&mut session).unwrap();
+        let total = writes.load(Ordering::Relaxed);
+        assert_eq!(total, 3);
+        assert_eq!(read_counter().wrapping_sub(start), FIELDS);
+        eprintln!(
+            "PCB Play: {} host instructions/field over {FIELDS} fields, {periodic} periodic file writes, {} with close",
+            count.count / u64::from(FIELDS),
+            total
+        );
     }
 
     fn positional_bytes(core: &mut dyn CoreSession) -> Vec<u8> {

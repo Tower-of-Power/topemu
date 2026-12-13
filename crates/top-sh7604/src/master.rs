@@ -57,6 +57,9 @@ pub struct Config {
     pub odd_vectors: [u8; 8],
     /// U-0044. Board allows manual reset when NMI is low at release.
     pub manual_reset: bool,
+    /// Board selects vectors 8/12 on subsequent external resets, independently
+    /// of NMI and on-chip register retention (32xcd/system.md §3).
+    pub warm_restart_vectors: bool,
     /// U-0041. WDTOVF is routed to a board input.
     pub watchdog_pin: bool,
     /// U-0042. External break request is wired.
@@ -2313,6 +2316,8 @@ impl Sh7604 {
                         master: self.config.master,
                         at: self.s.now,
                     });
+                } else if B::BOUNDARY_RECEIPTS && self.s.now > bus.boundary_horizon() {
+                    bus.retain_boundary(self.config.master, self.s.now, None);
                 }
                 if B::COUNT_STEPS {
                     bus.step();
@@ -3593,6 +3598,11 @@ impl Sh7604 {
                 master: self.config.master,
                 at: self.s.now,
             });
+        } else if B::BOUNDARY_RECEIPTS
+            && !self.s.asynchronous_entry
+            && self.s.now > bus.boundary_horizon()
+        {
+            bus.retain_boundary(self.config.master, self.s.now, None);
         }
         self.s.asynchronous_entry = false;
     }
@@ -3773,6 +3783,9 @@ impl Sh7604 {
                         }
                         self.s.now = release;
                         self.reset(!inputs.nmi && self.config.manual_reset);
+                        if self.config.warm_restart_vectors && self.s.reset_id > 1 {
+                            self.s.reset_base = 8;
+                        }
                         self.s
                             .filter
                             .observe(inputs.irl, self.config.irl_samples.get());
@@ -4363,6 +4376,7 @@ mod drain_latches {
         external_vectors: false,
         resample_vector: false,
         manual_reset: true,
+        warm_restart_vectors: false,
         watchdog_pin: false,
         serial_link: true,
         external_break: false,

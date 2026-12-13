@@ -268,6 +268,8 @@ pub trait Bus {
     /// Record one spent stop point. Implementations that do not collect
     /// execution counters compile the call sites away.
     const COUNT_STEPS: bool = false;
+    /// Keep a future retirement receipt for attachment without a probe observer.
+    const BOUNDARY_RECEIPTS: bool = false;
     /// Before/After/AddressError can change the horizon only when subscribed.
     const ACCESS_PROBES: bool = Self::OBSERVED;
     const INSTRUCTION_BYTES: bool = false;

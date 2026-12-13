@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#registers-and-write-protocol
+# spec: crates/top-psg/src/lib.rs
 # test: T5 reset image, first data byte, IC pulse
 id t5-reset-first-data
 chip psg

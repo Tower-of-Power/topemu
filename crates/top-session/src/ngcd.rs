@@ -5,7 +5,7 @@ use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
-    Play, ProfiledPlay, Slot, SubmitError, System, av,
+    DiagnosticMachine as _, Play, ProfiledPlay, Slot, SubmitError, System, av,
     ngcd::{
         Board, CARD_LEN, CdSpeed, DECODER_TIMING_REVISION, HARDCORE_PROTECTION_NOTICE, Input, Ngcd,
         NgcdMachine, NgcdTimebase as Grid, Profile, ProtectionMode, ProtectionStatus, Region,
@@ -297,6 +297,24 @@ pub fn ngcd_default_hypotheses() -> impl Iterator<Item = &'static str> {
 }
 
 pub const NGCD_RUN_AHEAD_KEY: &str = "ngcd_run_ahead";
+
+impl top_core::DiagnosticMachine for NgcdSession {
+    fn set_diagnostics(&mut self, enabled: bool) {
+        self.system.set_diagnostics(enabled);
+    }
+
+    fn suspend_diagnostics(&mut self, suspended: bool) {
+        self.system.suspend_diagnostics(suspended);
+    }
+
+    fn drain_diagnostics(&mut self, sink: &mut dyn FnMut(top_core::DiagnosticEvent)) -> u64 {
+        self.system.drain_diagnostics(sink)
+    }
+
+    fn diagnostic_drive(&self) -> Option<top_core::DriveStatus> {
+        self.system.diagnostic_drive()
+    }
+}
 
 impl NgcdSession {
     /// Boot a native session with firmware and media already admitted by the host.
@@ -727,6 +745,7 @@ impl NgcdSession {
         if self.system.save(&mut prediction.slot).is_err() {
             return false;
         }
+        self.system.suspend_diagnostics(true);
         let complete = (0..depth.get()).all(|_| {
             next_field(self.system.cut()).is_some_and(|target| {
                 matches!(
@@ -743,6 +762,7 @@ impl NgcdSession {
         self.system
             .load(&mut prediction.slot)
             .expect("restore native NGCD prediction");
+        self.system.suspend_diagnostics(false);
         complete
     }
 

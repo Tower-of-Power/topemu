@@ -61,7 +61,7 @@ impl System<Ngcd> {
             match_announced(inspect, &self.receipts.boundaries, target.edge, &entry);
         let horizon = announced
             .iter()
-            .map(|hit| hit.cut)
+            .map(|hit| hit.cut.edge)
             .fold(target.edge, u64::min);
         self.machine.begin_provisional();
         let mut run = Execution::new_reference(inspect, Time::ngcd(horizon), &TABLE);

@@ -15,6 +15,11 @@ folder inside your Windows Documents folder. It contains Saves, States and
 BIOS folders. The Logs folder is created when diagnostic logs are saved.
 Use Settings → Folders to see the locations the app is using.
 
+For command-line help, run the following in Command Prompt. The /wait option
+keeps Command Prompt waiting for the GUI-subsystem executable to exit.
+
+    start "" /b /wait "Tower of Power.exe" --help
+
 Firmware
 
 Supply your own BIOS files and select them in Settings → BIOS. The archive

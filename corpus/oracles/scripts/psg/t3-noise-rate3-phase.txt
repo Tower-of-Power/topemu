@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#noise-channel
+# spec: crates/top-psg/src/lib.rs
 # test: T3 / T6 rate 3 follows tone2 polarity, including a period change
 id t3-noise-rate3-phase
 chip psg

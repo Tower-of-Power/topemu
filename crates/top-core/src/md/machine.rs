@@ -132,6 +132,7 @@ pub enum MdLoadError {
     SvpIrom,
     XbandModemImage,
     XbandGameBoard,
+    MegaEverDrivePro(crate::ProLoadError),
 }
 
 impl From<SelectionError> for MdLoadError {
@@ -224,7 +225,35 @@ pub struct MdMachine {
     config: MachineConfig,
 }
 
+impl crate::DiagnosticMachine for MdMachine {
+    fn set_diagnostics(&mut self, enabled: bool) {
+        self.chips.diagnostics.enable(enabled);
+        if enabled {
+            self.chips.diagnostic_vdp_mode();
+        }
+    }
+
+    fn suspend_diagnostics(&mut self, suspended: bool) {
+        self.chips.diagnostics.suspend(suspended);
+    }
+
+    fn drain_diagnostics(&mut self, sink: &mut dyn FnMut(crate::DiagnosticEvent)) -> u64 {
+        if self.chips.diagnostics.enabled() {
+            self.chips.diagnostic_vdp_mode();
+            self.chips.diagnostics.changed(
+                crate::diagnostics::Signal::Tmss,
+                self.island.board.diagnostic_tmss(),
+            );
+        }
+        self.chips.diagnostics.drain(sink)
+    }
+}
+
 impl MdScalars {
+    pub(crate) fn audio_edge(&self) -> u64 {
+        self.timing.audio.at()
+    }
+
     pub(crate) fn pcm_input_valid(
         &self,
         input: &top_audio::PcmInput,
@@ -245,6 +274,10 @@ impl MdScalars {
 }
 
 impl MdMachine {
+    pub(crate) fn replace_output(&mut self, output: Option<MdOutput>) -> Option<MdOutput> {
+        core::mem::replace(&mut self.chips.output, output)
+    }
+
     pub(crate) fn stage_output(&mut self) {
         self.chips.output = Some(MdOutput::default());
     }
@@ -298,6 +331,10 @@ impl MdMachine {
         // just as the PWM input does before publishing a new level.
         let at = epoch.md_ceiling(edge);
         self.chips.sound_to((), at);
+        if self.chips.cd_mix_mode != chips::CdMixMode::Immediate {
+            self.change_pcm_deferred(edge, epoch, held);
+            return;
+        }
         self.chips
             .pcm
             .get_or_insert((top_audio::PcmInput::SILENT, epoch))
@@ -306,6 +343,10 @@ impl MdMachine {
     }
 
     pub(crate) fn skip_silent_pcm(&mut self, edge: u64, epoch: top_time::Epoch) {
+        if self.chips.cd_mix_mode != chips::CdMixMode::Immediate {
+            self.skip_silent_pcm_deferred(edge, epoch);
+            return;
+        }
         self.chips
             .pcm
             .as_mut()
@@ -332,6 +373,10 @@ impl MdMachine {
         if at > self.chips.timing.audio.at() {
             self.chips.sound_to((), at);
         }
+        if self.chips.cd_mix_mode == chips::CdMixMode::Combined {
+            self.change_cdda_deferred(edge, epoch, held);
+            return;
+        }
         self.chips
             .cdda
             .as_mut()
@@ -341,6 +386,9 @@ impl MdMachine {
     }
 
     pub(crate) fn set_defer_cd_mix(&mut self, defer: bool) {
+        if self.chips.cd_mix_mode == chips::CdMixMode::Combined {
+            return;
+        }
         self.chips.cd_mix_mode = if defer {
             chips::CdMixMode::Deferred
         } else {
@@ -394,15 +442,63 @@ impl MdMachine {
         cdda.change(edge, epoch, held);
     }
 
+    /// Replace the silent CD-DA slot on a PAC. Each edge closes the
+    /// preceding level up to its exact oscillator phase. A coincident grid
+    /// sample therefore still sees the old area.
+    pub(crate) fn join_ld_audio(
+        &mut self,
+        inputs: &mut [top_audio::PcmInput; 2],
+        drive: top_time::Epoch,
+        changes: impl Iterator<Item = (u64, top_time::Epoch, crate::mld::Levels)>,
+    ) {
+        let mut slots = self.chips.pending_cd_audio.iter_mut().peekable();
+        let cdda = &mut self.chips.cdda.as_mut().unwrap().0;
+        let mut close = |slot: &mut chips::PendingCdAudio,
+                         inputs: &mut [top_audio::PcmInput; 2]| {
+            let _ = cdda.sample(slot.tick, drive);
+            let d = inputs[0].sample(slot.tick, drive);
+            let a = inputs[1].sample(slot.tick, drive);
+            slot.cdda = Some([d[0] + a[0], d[1] + a[1]]);
+        };
+        for (edge, epoch, levels) in changes {
+            let at = epoch.md_ceiling(edge);
+            while slots.peek().is_some_and(|s| s.tick < at) {
+                close(slots.next().unwrap(), inputs);
+            }
+            for (input, level) in inputs.iter_mut().zip(levels) {
+                input.change(edge, epoch, level);
+            }
+        }
+        for slot in slots {
+            close(slot, inputs);
+        }
+    }
+
+    /// Complete the staged frames strictly before the MD sound cursor.
+    /// In 32X CD, call only after both CD clocks and the X producer have
+    /// settled through that cursor. Exact may do this at each settled edge.
     pub(crate) fn flush_cd_audio(&mut self, hooks: impl Hooks) {
         let _mix = hooks.scope(Stage::Mix);
+        let combined = self.chips.cd_mix_mode == chips::CdMixMode::Combined;
+        let pal = self.config().board.pal;
         let Chips {
             pcm,
             cdda,
             output,
             pending_cd_audio,
+            pwm_events,
+            expansion,
+            timing,
             ..
         } = &mut self.chips;
+        let mut pwm = if combined {
+            let chips::Expansion::Pwm(pwm) = expansion else {
+                unreachable!("32X CD requires PWM reconstruction");
+            };
+            Some(pwm)
+        } else {
+            None
+        };
         for slot in pending_cd_audio.drain(..) {
             let pcm_v = slot.pcm.unwrap_or_else(|| {
                 pcm.as_mut()
@@ -412,10 +508,15 @@ impl MdMachine {
                 cdda.as_mut()
                     .map_or([0; 2], |(input, epoch)| input.sample(slot.tick, *epoch))
             });
-            let sample = top_audio::MdMixer::mix_expansion(
-                slot.base,
-                [cdda_v[0] + pcm_v[0], cdda_v[1] + pcm_v[1]],
-            );
+            let sample = if let Some(pwm) = pwm.as_deref_mut() {
+                Pulse::apply_through(pwm_events, pwm, slot.tick, pal);
+                top_audio::MdMixer::mix_cd_pwm(slot.base, pcm_v, cdda_v, pwm.sample(slot.tick, pal))
+            } else {
+                top_audio::MdMixer::mix_expansion(
+                    slot.base,
+                    [cdda_v[0] + pcm_v[0], cdda_v[1] + pcm_v[1]],
+                )
+            };
             if let Some(out) = output.as_mut() {
                 if out.audio.is_empty() {
                     out.first = slot.index;
@@ -423,6 +524,20 @@ impl MdMachine {
                 out.audio.push(sample);
             }
         }
+        if let Some(pwm) = pwm {
+            // Apply the tail even if there were no grid ticks in the slice.
+            Pulse::apply_through(pwm_events, pwm, timing.audio.at(), pal);
+            debug_assert!(pwm_events.is_empty());
+        }
+    }
+
+    /// Select combined audio at power-on when the driver can flush each
+    /// joint CD/32X cut.
+    pub(crate) fn enable_cd_pwm_mix(&mut self) {
+        debug_assert_eq!(self.chips.timing.audio.at(), 0);
+        debug_assert!(self.chips.pcm.is_some() && self.chips.cdda.is_some());
+        self.chips.cd_mix_mode = chips::CdMixMode::Combined;
+        self.restore_pwm(None);
     }
 
     pub(crate) fn pwm_integration(&self) -> Option<crate::x32::pwm::Integration> {
@@ -433,7 +548,11 @@ impl MdMachine {
     }
     pub(crate) fn restore_pwm(&mut self, state: Option<crate::x32::pwm::Integration>) {
         debug_assert!(!matches!(self.chips.expansion, chips::Expansion::MegaSd(_)));
-        self.chips.expansion = state.map_or(chips::Expansion::Cdda, chips::Expansion::Pwm);
+        self.chips.expansion = if self.chips.cd_mix_mode == chips::CdMixMode::Combined {
+            chips::Expansion::Pwm(state.unwrap_or_default())
+        } else {
+            state.map_or(chips::Expansion::Cdda, chips::Expansion::Pwm)
+        };
     }
     pub(crate) fn pwm_configure(
         &mut self,
@@ -442,10 +561,18 @@ impl MdMachine {
         source: [i16; 2],
         next: Option<u64>,
     ) {
+        if self.chips.cd_mix_mode == chips::CdMixMode::Combined {
+            crate::x32::cooperative::Host::pwm_config(&mut self.chips, at, period, source, next);
+            return;
+        }
         let pal = self.config().board.pal;
         self.pwm_audio(at).configure(at, period, source, next, pal);
     }
     pub(crate) fn pwm_frame(&mut self, at: u64, period: u16, source: [i16; 2]) {
+        if self.chips.cd_mix_mode == chips::CdMixMode::Combined {
+            crate::x32::cooperative::Host::pwm_sample(&mut self.chips, at, period, source);
+            return;
+        }
         let pal = self.config().board.pal;
         self.pwm_audio(at).frame(at, period, source, pal);
     }
@@ -460,6 +587,10 @@ impl MdMachine {
         use super::scheduler::Devices;
         assert_eq!(self.cart_cycle().unwrap().req().master, chips::DMA);
         self.chips.skip(usize::from(chips::DMA), to);
+    }
+
+    pub(crate) fn vdp_dma_holds_main(&self) -> bool {
+        self.chips.timing.dma_holds_bus()
     }
 
     pub(crate) fn dma_ready_marker(&self) -> Option<u64> {
@@ -661,6 +792,17 @@ impl MdScalars {
                 .is_none_or(|effect| board.reservations[0].holds_through(super::SOUND, effect))
     }
 
+    pub(crate) fn pending_cd_crossing(&self, i: usize, boot: crate::mcd::Boot) -> bool {
+        let board = &self.island.board;
+        let route = board.route(i);
+        let record = &board.transactions[i];
+        record.phase() == top_bus::RecordPhase::Granted
+            && route.target == super::decode::Target::Float
+            && route
+                .expansion_address(record.req())
+                .is_some_and(|address| boot.selects(address))
+    }
+
     pub(crate) fn matches_cd(
         &self,
         i: usize,
@@ -671,17 +813,41 @@ impl MdScalars {
         let board = &self.island.board;
         let local = &board.transactions[i];
         let route = board.route(i);
-        let pending = local.phase() == top_bus::RecordPhase::Granted
-            && route.target == super::decode::Target::Float
-            && boot.selects(route.address);
-        if !pending {
+        if !self.pending_cd_crossing(i, boot) {
             return address == 0 && external.phase() == top_bus::RecordPhase::Idle;
         }
         external.phase() == top_bus::RecordPhase::Granted
+            && external.target() == 0
             && external.req() == local.req()
             && external.timing() == local.timing()
             && external.charged() == local.charged()
             && address == route.address
+    }
+
+    fn pending_float(&self, i: usize) -> Option<(&top_bus::CycleReq, u32)> {
+        let board = &self.island.board;
+        let route = board.route(i);
+        let record = &board.transactions[i];
+        (record.phase() == top_bus::RecordPhase::Granted
+            && route.target == super::decode::Target::Float)
+            .then_some((record.req(), route.address))
+    }
+
+    pub(crate) fn pending_tagged_comm(
+        &self,
+        i: usize,
+        enabled: bool,
+        tagged: bool,
+        policy: crate::x32::map::BootPolicy,
+    ) -> bool {
+        self.pending_float(i).is_some_and(|(req, address)| {
+            if i == 0 {
+                policy.crosses(enabled, req)
+            } else {
+                // A video grant can outlive ADEN. The tag records its owner.
+                tagged && crate::x32::video::selects(address, false) && !req.kind.is_write()
+            }
+        })
     }
 
     pub(crate) fn matches_comm(
@@ -690,19 +856,30 @@ impl MdScalars {
         enabled: bool,
         policy: crate::x32::map::BootPolicy,
     ) -> bool {
+        self.matches_tagged_comm(external, |i| {
+            self.pending_float(i).is_some_and(|(req, address)| {
+                (i == 0 && policy.crosses(enabled, req))
+                    || (enabled
+                        && crate::x32::video::selects(address, false)
+                        && !req.kind.is_write())
+            })
+        })
+    }
+
+    pub(crate) fn matches_tagged_comm(
+        &self,
+        external: &top_bus::Transaction,
+        mut selected: impl FnMut(usize) -> bool,
+    ) -> bool {
         if !external.is_valid() {
             return false;
         }
         let board = &self.island.board;
-        let mut pending = board.transactions.iter().enumerate().filter(|(i, r)| {
-            let route = board.route(*i);
-            r.phase() == top_bus::RecordPhase::Granted
-                && route.target == super::decode::Target::Float
-                && ((*i == 0 && policy.crosses(enabled, r.req()))
-                    || (enabled
-                        && crate::x32::video::selects(route.address, false)
-                        && !r.req().kind.is_write()))
-        });
+        let mut pending = board
+            .transactions
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| selected(*i));
         let Some((i, local)) = pending.next() else {
             return external.phase() == top_bus::RecordPhase::Idle;
         };
@@ -935,6 +1112,9 @@ impl MdMachine {
     }
 
     pub(crate) fn export_save(&self) -> Result<&[u8], CartError> {
+        if let Some(pro) = self.pro() {
+            return Ok(pro.battery());
+        }
         match &self.chips.cart {
             Media::Native(cart) => Ok(cart.export_save()),
             Media::Pbc(media) => media
@@ -946,6 +1126,9 @@ impl MdMachine {
     }
 
     pub(crate) fn import_save(&mut self, bytes: &[u8]) -> Result<(), CartError> {
+        if let Some(pro) = self.pro_mut() {
+            return pro.import_battery(bytes);
+        }
         match &mut self.chips.cart {
             Media::Native(cart) => cart.import_save(bytes),
             Media::Pbc(media) => {
@@ -1278,12 +1461,65 @@ impl MdMachine {
         )
     }
 
-    pub(crate) fn read_sh_cart(
+    pub(crate) fn mount_pro(&mut self, cart: crate::x32::pro::Cart) {
+        self.chips.pro = Some(Box::new(cart));
+    }
+
+    pub(crate) fn pro(&self) -> Option<&crate::x32::pro::Cart> {
+        self.chips.pro.as_deref()
+    }
+
+    pub(crate) fn pro_mut(&mut self) -> Option<&mut crate::x32::pro::Cart> {
+        self.chips.pro.as_deref_mut()
+    }
+
+    pub(crate) fn mount_pcb_ram_cart(&mut self, cart: crate::x32cd::ram_cart::PcbRamCart) {
+        self.chips.pcb_ram_cart = Some(Box::new(cart));
+    }
+
+    pub(crate) fn pcb_ram_cart(&self) -> Option<&crate::x32cd::ram_cart::PcbRamCart> {
+        self.chips.pcb_ram_cart.as_deref()
+    }
+
+    pub(crate) fn pcb_ram_cart_mut(&mut self) -> Option<&mut crate::x32cd::ram_cart::PcbRamCart> {
+        self.chips.pcb_ram_cart.as_deref_mut()
+    }
+
+    pub(crate) fn read_sh_cart<const PRO: bool>(
+        &mut self,
+        req: &top_bus::CycleReq,
+        offset: u32,
+        at: u64,
+    ) -> Result<u32, ShCartOpen> {
+        if PRO {
+            let cart = self.pro_mut().expect("mounted PRO");
+            return Ok(cart.sh_read(offset, req.size, at));
+        }
+        self.chips.read_sh_cart(req, offset, at)
+    }
+
+    pub(crate) fn peek_sh_cart(
         &self,
         req: &top_bus::CycleReq,
         offset: u32,
         at: u64,
     ) -> Result<u32, ShCartOpen> {
+        if self.pro().is_some() {
+            self.peek_sh_cart_board::<true>(req, offset, at)
+        } else {
+            self.peek_sh_cart_board::<false>(req, offset, at)
+        }
+    }
+
+    pub(crate) fn peek_sh_cart_board<const PRO: bool>(
+        &self,
+        req: &top_bus::CycleReq,
+        offset: u32,
+        at: u64,
+    ) -> Result<u32, ShCartOpen> {
+        if PRO {
+            return Ok(self.pro().expect("mounted PRO").read(offset, req.size));
+        }
         self.chips.read_sh_cart(req, offset, at)
     }
 
@@ -1326,12 +1562,13 @@ impl MdMachine {
         self.island.adapter_empty_prefix(&self.chips, exec, from)
     }
 
-    pub(crate) fn skip_empty_adapter<X: Exec>(
+    pub(crate) fn skip_empty_adapter<X: Exec, const PRO: bool>(
         &mut self,
         exec: &mut crate::Execution<'_, X>,
         to: u64,
     ) {
-        self.chips.render_tail(exec.exec.md_device_hooks(), to);
+        self.chips
+            .render_tail::<_, PRO>(exec.exec.md_device_hooks(), to);
         // Unlike CPU clocks, the passive DMA cursor is not retained by PR 3.
         if self.island.board.state.mode[2] == super::scheduler::Mode::Dormant {
             super::scheduler::Devices::skip(&mut self.chips, 2, to - 1);
@@ -1347,11 +1584,27 @@ impl MdMachine {
             .materialize(&mut self.chips, exec.exec.md_device_hooks());
     }
 
-    pub(crate) fn run_adapter<X: Exec, const DIRECT: bool>(
+    pub(crate) fn run_adapter<X: Exec, const DIRECT: bool, const PRO: bool>(
         &mut self,
         exec: &mut crate::Execution<'_, X>,
         from: u64,
-        window: &mut super::AdapterWindow<'_>,
+        window: &mut super::AdapterWindow<'_, DIRECT>,
+    ) -> u64 {
+        let rv = window.map.aden && window.map.rv;
+        self.with_adapter(exec, from, rv, |island, chips, exec| {
+            let mut devices = super::adapter::Devices32x::<DIRECT, PRO> { chips, window };
+            super::scheduler::Runtime::new(island, &mut devices, exec, from).run_window::<DIRECT>()
+        })
+    }
+
+    /// The composition chooses the port wrapper. Lend the host once and
+    /// drain diagnostics after the window, including on an early post.
+    pub(super) fn with_adapter<X: Exec>(
+        &mut self,
+        exec: &mut crate::Execution<'_, X>,
+        from: u64,
+        rv: bool,
+        run: impl FnOnce(&mut MdIsland<3>, &mut Chips, &mut crate::Execution<'_, X>) -> u64,
     ) -> u64 {
         #[cfg(feature = "serial-measurement")]
         if X::MEASURE {
@@ -1360,17 +1613,10 @@ impl MdMachine {
         // RV is written through the adapter crossing, which ends the window
         // that issued it. The 68000 is still inside the writing instruction.
         let main = &self.island.main;
-        self.chips
-            .guest
-            .observe_rv(window.map.aden && window.map.rv, from, || {
-                main.debug_location(true).map(|pc| pc & 0xff_ffff)
-            });
-        let mut devices = super::adapter::Devices32x::<DIRECT> {
-            chips: &mut self.chips,
-            window,
-        };
-        let reached = super::scheduler::Runtime::new(&mut self.island, &mut devices, exec, from)
-            .run_window::<DIRECT>();
+        self.chips.guest.observe_rv(rv, from, || {
+            main.debug_location(true).map(|pc| pc & 0xff_ffff)
+        });
+        let reached = run(&mut self.island, &mut self.chips, exec);
         #[cfg(feature = "serial-measurement")]
         if X::MEASURE
             && let Some(work) = self.chips.work.take()
@@ -1416,6 +1662,14 @@ impl MdMachine {
             self.chips.timing.next_dot,
             self.chips.next_raster().progressive_phase(),
         )
+    }
+
+    pub(crate) fn ld_line_zero(&mut self) -> &mut Option<u64> {
+        &mut self.chips.ld_zero
+    }
+
+    pub(crate) fn ld_tracks(&mut self) -> Option<&mut crate::mld::Tracks> {
+        self.chips.output.as_mut()?.ld.as_deref_mut()
     }
 
     pub(crate) fn field_end(&self, from: u64) -> Option<u64> {
@@ -1475,12 +1729,18 @@ impl Stateful for MdMachine {
     }
 
     fn load_scalars(&mut self, s: &MdScalars) {
+        self.chips.diagnostics.restored();
         self.island.load_scalars(&s.island);
         self.chips.timing = s.timing;
         self.chips.timing.seed_fm_history(s.fm.slot);
         self.chips.error = None;
+        self.chips.pending_cd_audio.clear();
+        self.chips.pwm_events.clear();
         self.chips.guest.restored();
         if let Some(output) = &mut self.chips.output {
+            if let Some(ld) = &mut output.ld {
+                ld.rollback();
+            }
             output.spans.clear();
             output.codes.clear();
             if let Some(palette) = &mut output.palette {
@@ -2559,6 +2819,13 @@ impl Chips {
         at: u64,
     ) -> Result<u32, ShCartOpen> {
         use top_bus::Size;
+        if let Some(cart) = self.pcb_ram_cart.as_deref() {
+            return if req.kind.is_write() {
+                Err(ShCartOpen::Undriven)
+            } else {
+                Ok(cart.read(offset, req.size))
+            };
+        }
         let cart = self.cart.native().ok_or(ShCartOpen::Undriven)?;
         let mut data = 0;
         let beats = if req.size == Size::Long { 2 } else { 1 };
@@ -2608,17 +2875,47 @@ pub(super) struct Pulse {
 impl Chips {
     pub(super) fn apply_pulse(&mut self, e: Pulse, at: u64) {
         let pal = self.tick_rate() == chips::ticks_per_second(true);
-        let channel = self.pwm_channel();
-        if let PulseAction::Configure(next) = e.action {
-            channel.configure(at, e.period, e.source, next.filter(|t| *t >= at), pal);
+        e.apply(self.pwm_channel(), at, pal);
+    }
+}
+impl Pulse {
+    fn apply(self, channel: &mut crate::x32::pwm::Integration, at: u64, pal: bool) {
+        if let PulseAction::Configure(next) = self.action {
+            channel.configure(at, self.period, self.source, next.filter(|t| *t >= at), pal);
         } else {
-            channel.frame(at, e.period, e.source, pal);
+            channel.frame(at, self.period, self.source, pal);
+        }
+    }
+
+    fn apply_through(
+        events: &mut alloc::collections::VecDeque<Self>,
+        channel: &mut crate::x32::pwm::Integration,
+        through: u64,
+        pal: bool,
+    ) {
+        while events.front().is_some_and(|e| e.at <= through) {
+            let e = events.pop_front().unwrap();
+            debug_assert!(e.at >= channel.grid());
+            e.apply(channel, e.at, pal);
         }
     }
 }
 impl crate::x32::cooperative::Host for Chips {
-    fn cart(&self, req: &top_bus::CycleReq, offset: u32, at: u64) -> u32 {
+    fn cart(&mut self, req: &top_bus::CycleReq, offset: u32, at: u64) -> u32 {
         self.read_sh_cart(req, offset, at).unwrap_or(0xffff)
+    }
+
+    fn pro_cart(&mut self, req: &top_bus::CycleReq, offset: u32, at: u64) -> u32 {
+        self.pro
+            .as_deref_mut()
+            .expect("mounted PRO")
+            .sh_read(offset, req.size, at)
+    }
+
+    fn pro_bootable(&self) -> bool {
+        self.pro
+            .as_deref()
+            .is_some_and(crate::x32::pro::Cart::bootable)
     }
     fn pwm_config(&mut self, at: u64, period: u16, source: [i16; 2], next: Option<u64>) {
         self.pwm_events.push_back(Pulse {
@@ -2639,7 +2936,7 @@ impl crate::x32::cooperative::Host for Chips {
 }
 
 impl MdMachine {
-    pub(crate) fn cooperative_tail(
+    pub(crate) fn cooperative_tail<const PRO: bool>(
         &mut self,
         x: &mut crate::x32::XIsland,
         map: &mut crate::x32::map::Map,
@@ -2649,8 +2946,176 @@ impl MdMachine {
         let hooks = exec.exec.hooks();
         x.catch_up(map, &mut self.chips, at, hooks, exec);
         let _tail = hooks.scope(Stage::MdTail);
-        // Keep the staging queue transient. Only the mixer history survives a cut.
-        self.chips.sound_to(hooks, at);
-        debug_assert!(self.chips.pwm_events.is_empty());
+        self.chips.sound_to_board::<_, PRO>(hooks, at);
+        // The composed machine drains PWM at the joint audio flush.
+        debug_assert!(
+            self.chips.cd_mix_mode == chips::CdMixMode::Combined
+                || self.chips.pwm_events.is_empty()
+        );
+    }
+}
+
+#[cfg(test)]
+mod combined_audio_tests {
+    use super::*;
+    use top_audio::{PcmInput, grid_tick};
+    use top_time::Epoch;
+
+    const PCM: Epoch = Epoch::new(0, 0, 1, 2, 0).unwrap();
+    const DRIVE: Epoch = Epoch::new(0, 0, 1, 1, 0).unwrap();
+    const HZ: u64 = chips::ticks_per_second(false);
+
+    fn machine() -> MdMachine {
+        let (mut md, _) = MdMachine::build(
+            Board::EARLY_NTSC,
+            Image::from_raw(alloc::vec![0; 0x200].into_boxed_slice()),
+            Box::default(),
+            &[],
+            MdOptions::default(),
+        )
+        .unwrap();
+        md.restore_pcm(PcmInput::SILENT, PCM);
+        md.restore_cdda(PcmInput::SILENT, DRIVE);
+        md.enable_cd_pwm_mix();
+        md
+    }
+
+    fn start(md: &mut MdMachine) {
+        md.change_pcm(0, PCM, [4000, -5000]);
+        md.change_cdda(0, DRIVE, [12001, -10003]);
+        md.pwm_configure(0, 137, [33, -34], None);
+    }
+
+    fn pwm_edge(md: &mut MdMachine, at: u64) {
+        md.pwm_configure(at, 189, [111, -90], None);
+        md.pwm_frame(at, 189, [-62, 56]);
+    }
+
+    fn finish(md: &mut MdMachine, at: u64) {
+        md.chips.sound_to((), at);
+        md.flush_cd_audio(());
+    }
+
+    #[test]
+    fn mld_disc_overload_has_headroom_for_opposite_pcm_and_a_grid_tie() {
+        let mut md = machine();
+        md.chips.expansion = chips::Expansion::Cdda;
+        md.chips.cd_mix_mode = chips::CdMixMode::Deferred;
+        md.chips.mix.fm_percent = 0;
+        md.chips.mix.psg_percent = 0;
+        md.stage_output();
+        md.change_pcm_deferred(0, PCM, [-20000, 20000]);
+        md.chips.sound_to((), grid_tick(4, HZ));
+        let mut inputs = [PcmInput::SILENT; 2];
+        md.join_ld_audio(
+            &mut inputs,
+            DRIVE,
+            [
+                (0, DRIVE, [[25000, -25000]; 2]),
+                (grid_tick(1, HZ), DRIVE, [[30000, -30000]; 2]),
+            ]
+            .into_iter(),
+        );
+        md.flush_cd_audio(());
+        let frames = md.chips.output.unwrap().audio;
+        assert_eq!(frames[1], [30000, -30000]);
+        assert_eq!(frames[2], [i16::MAX, i16::MIN]);
+    }
+
+    #[test]
+    fn combined_audio_matches_with_lagging_cd_and_pwm_at_a_grid_tie() {
+        let at = grid_tick(2, HZ);
+        let end = grid_tick(6, HZ);
+        let build = || {
+            let mut md = machine();
+            md.chips.mix.fm_percent = 0;
+            md.chips.mix.psg_percent = 0;
+            md.stage_output();
+            start(&mut md);
+            md
+        };
+        let mut immediate = build();
+        finish(&mut immediate, at);
+        immediate.change_pcm(at * 2 - 1, PCM, [-8000, 7000]);
+        immediate.change_cdda(at, DRIVE, [-12004, 10008]);
+        pwm_edge(&mut immediate, at);
+        finish(&mut immediate, end);
+
+        let mut deferred = build();
+        deferred.set_defer_cd_mix(true);
+        deferred.chips.sound_to((), end);
+        deferred.set_defer_cd_mix(false);
+        assert!(deferred.chips.output.as_ref().unwrap().audio.is_empty());
+        assert_eq!(deferred.pwm_integration().unwrap().grid(), 0);
+        deferred.change_pcm_deferred(at * 2 - 1, PCM, [-8000, 7000]);
+        deferred.change_cdda_deferred(at, DRIVE, [-12004, 10008]);
+        pwm_edge(&mut deferred, at);
+        finish(&mut deferred, end);
+
+        let actual = deferred.chips.output.take().unwrap();
+        assert_eq!(actual.first, 0);
+        assert_eq!(actual.audio.len(), 6);
+        assert_eq!(actual.audio, immediate.chips.output.unwrap().audio);
+        let mut pwm = top_audio::PwmReconstruction::new(0);
+        pwm.configure(0, 137, [33, -34], None, false);
+        let _ = pwm.sample(0, false);
+        let pwm_frame = pwm.sample(grid_tick(1, HZ), false);
+        assert_ne!(pwm_frame, [0; 2]);
+        assert_eq!(
+            actual.audio[1].map(i32::from),
+            [16_001 + pwm_frame[0], -15_003 + pwm_frame[1]]
+        );
+        // CD-DA's old hold covers the box ending at the tie. PCM's new
+        // hold covers the final half tick. PWM sees the rate change before
+        // sampling, and its freshly reset interpolator outputs zero.
+        assert_eq!(actual.audio[2], [15_999, -15_002]);
+        assert_eq!(deferred.pwm_integration().unwrap().grid(), grid_tick(5, HZ));
+    }
+
+    #[test]
+    fn combined_audio_restores_history_on_both_sides_of_a_cdda_level_change() {
+        fn restore_audio(from: &MdMachine, to: &mut MdMachine) {
+            // These are the scalar hooks used by the CD and X owners.
+            to.load_scalars(&from.seed());
+            to.restore_pcm(from.pcm_input(), PCM);
+            to.restore_cdda(from.cdda_input(), DRIVE);
+            to.restore_pwm(from.pwm_integration());
+        }
+
+        let mut continuous = machine();
+        let mut restored = machine();
+        for md in [&mut continuous, &mut restored] {
+            // Audible PSG, even during the prefix with no capture.
+            md.chips.psg.write(0x90);
+            start(md);
+        }
+        let sector = grid_tick(640, HZ);
+        let end = grid_tick(643, HZ);
+        let change = |md: &mut MdMachine| {
+            md.change_cdda(sector, DRIVE, [-12004, 10008]);
+            pwm_edge(md, sector);
+        };
+        continuous.stage_output();
+        finish(&mut continuous, sector);
+        finish(&mut restored, sector);
+        let mut before_edge = machine();
+        restore_audio(&restored, &mut before_edge);
+        for md in [&mut continuous, &mut before_edge] {
+            change(md);
+            // At this cut the equal-edge changes are recorded, but the
+            // sample at the boundary remains pending.
+            finish(md, sector);
+        }
+        let mut after_edge = machine();
+        restore_audio(&before_edge, &mut after_edge);
+        finish(&mut continuous, end);
+        let expected = continuous.chips.output.unwrap().audio;
+        for md in [&mut before_edge, &mut after_edge] {
+            md.stage_output();
+            finish(md, end);
+            let actual = md.chips.output.take().unwrap();
+            assert_eq!(actual.first, 640);
+            assert_eq!(actual.audio, expected[640..]);
+        }
     }
 }

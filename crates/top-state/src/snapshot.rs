@@ -347,7 +347,7 @@ pub fn load<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     if !slot.valid {
         return Err(StateError::Envelope);
     }
-    S::validate(&slot.scalars, machine.sys.config())?;
+    S::validate_cut(&slot.scalars, machine.sys.config(), slot.cut)?;
     let lineage = machine.advance().lineage;
     let mut images = slot.blocks.iter();
     machine.sys.blocks_mut(|b| {
@@ -520,9 +520,7 @@ pub fn decode<S: Stateful>(
     input: &[u8],
     scratch: &mut Scratch<S>,
 ) -> Result<(), StateError> {
-    decode_checked(machine, form, input, scratch, |values, config, _| {
-        S::validate(values, config)
-    })
+    decode_checked(machine, form, input, scratch, S::validate_cut)
 }
 
 /// Read the declared epoch from a supported Positional envelope.

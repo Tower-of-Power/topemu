@@ -415,9 +415,9 @@ pub trait FileMachine: Stateful {
     fn validate_image(
         s: &Self::Scalars,
         config: &Self::Config,
-        _cut: Time,
+        cut: Time,
     ) -> Result<(), StateError> {
-        Self::validate(s, config)
+        Self::validate_cut(s, config, cut)
     }
     /// Index of a selected manifest entry the host cannot currently supply.
     fn unavailable(_s: &Self::Scalars, _config: &Self::Config) -> Option<usize> {

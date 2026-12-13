@@ -14,9 +14,40 @@ use top_content::{FamilyError, Foreign};
 use top_runtime::content::family_label;
 use top_session::{CartError, ImageError, MdLoadError, ProfileReason};
 
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum ProblemKind {
+    General,
+    X32CdBoot,
+    X32CdFirmware(X32CdFirmwareProblem),
+    X32CdPairing(PairingProblem),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum PairingProblem {
+    Manifest,
+    CartridgeMissing,
+    CartridgeMismatch,
+    Disc {
+        number: usize,
+        kind: top_content::ErrorKind,
+    },
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum X32CdFirmwareProblem {
+    Missing(top_runtime::firmware::Slot),
+    InvalidDump(top_runtime::firmware::Slot),
+    UnsupportedBoard,
+    RegionMismatch {
+        expected: top_session::CdRegion,
+        actual: top_session::CdRegion,
+    },
+}
+
 /// What the error dialog shows.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Problem {
+    pub kind: ProblemKind,
     /// What happened and what to do next, for a player.
     pub summary: String,
     /// The error as the program names it, for a bug report.
@@ -25,15 +56,81 @@ pub(crate) struct Problem {
     /// the dialog offers a button that opens that page.
     pub choose_board: bool,
     pub firmware: bool,
+    pub mega_cd_retry: bool,
 }
 
 impl Problem {
     pub(crate) fn new(summary: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
+            kind: ProblemKind::General,
             summary: summary.into(),
             detail: detail.into(),
             choose_board: false,
             firmware: false,
+            mega_cd_retry: false,
+        }
+    }
+
+    pub(crate) fn x32cd_firmware(error: top_runtime::firmware::S32xCdFirmwareError) -> Self {
+        use top_runtime::firmware::S32xCdFirmwareError as Error;
+        use top_runtime::mdcd::cd_region_label;
+
+        let label = |slot| crate::bios::slot_label(slot).0;
+        let (kind, summary, detail, firmware) = match error {
+            Error::Missing(slot) => (
+                X32CdFirmwareProblem::Missing(slot),
+                format!("Choose {} in Settings → BIOS.", label(slot)),
+                format!("Missing firmware slot {}", slot.key()),
+                true,
+            ),
+            Error::InvalidDump { slot, source } => (
+                X32CdFirmwareProblem::InvalidDump(slot),
+                format!(
+                    "32X CD could not use the selected {}. Check the file in Settings → BIOS.",
+                    label(slot)
+                ),
+                source.to_string(),
+                true,
+            ),
+            Error::UnsupportedBoard => (
+                X32CdFirmwareProblem::UnsupportedBoard,
+                "The Japanese board requires NTSC for 32X CD. In Settings → Machine, choose NTSC or select the export board to keep PAL.".into(),
+                "The Japanese board with PAL has no Mega CD BIOS slot.".into(),
+                false,
+            ),
+            Error::RegionMismatch { expected, actual } => (
+                X32CdFirmwareProblem::RegionMismatch { expected, actual },
+                format!(
+                    "The Mega CD BIOS is for {}. Choose a BIOS for {} in Settings → BIOS.",
+                    cd_region_label(actual),
+                    cd_region_label(expected),
+                ),
+                format!("32X CD machine region {}, BIOS region {}", cd_region_label(expected), cd_region_label(actual)),
+                true,
+            ),
+        };
+        Self {
+            kind: ProblemKind::X32CdFirmware(kind),
+            firmware,
+            ..Self::new(summary, detail)
+        }
+    }
+
+    pub(crate) fn x32cd_boot(error: &io::Error) -> Self {
+        Self {
+            kind: ProblemKind::X32CdBoot,
+            ..Self::new(error.to_string(), "32X CD preflight")
+        }
+    }
+
+    pub(crate) fn pairing(
+        kind: PairingProblem,
+        summary: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: ProblemKind::X32CdPairing(kind),
+            ..Self::new(summary, detail)
         }
     }
 }
@@ -167,6 +264,27 @@ pub(crate) fn unreadable(error: &io::Error) -> Problem {
 /// The runtime failed to start the game. `save` is the save-RAM file the
 /// game was given, for a save that does not fit.
 pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
+    if let Some(pro) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<top_session::ProLoadError>())
+    {
+        let detail = match pro {
+            top_session::ProLoadError::UnsupportedFpga(top_session::ProFpgaModel::IremM92) => {
+                "Found mega-pro.rbf beside the cartridge. Tower’s Mega EverDrive PRO board supports only the standard SSF mapper."
+            }
+            top_session::ProLoadError::UnsupportedFpga(_) => "Use a standard SSF configuration.",
+            top_session::ProLoadError::ProgramTooLarge => {
+                "Select a cartridge image of 16 MiB or less."
+            }
+            top_session::ProLoadError::InvalidSdCard => {
+                "Check the files in the virtual SD card folder."
+            }
+            top_session::ProLoadError::InvalidMusicPack => {
+                "Check the audio tracks in the MD+ pack."
+            }
+        };
+        return Problem::new(pro.to_string(), detail);
+    }
     if let Some(tmss) = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<crate::bios::TmssError>())
@@ -272,6 +390,7 @@ pub(crate) fn refused(error: MdLoadError, save: &Path) -> Problem {
         MdLoadError::XbandGameBoard => {
             "The game fitted to XBAND must use a supported linear Mega Drive board.".into()
         }
+        MdLoadError::MegaEverDrivePro(error) => error.to_string(),
         MdLoadError::State(_) | MdLoadError::NeedsProfile => {
             "The console could not be set up with the current settings. Check Settings → \
              Machine and Input, or return them to their defaults."
@@ -335,6 +454,20 @@ pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
     use top_session::StateError;
+
+    #[test]
+    fn pro_m92_refusal_names_the_configuration_and_supported_mapper() {
+        let error = io::Error::other(top_session::ProLoadError::UnsupportedFpga(
+            top_session::ProFpgaModel::IremM92,
+        ));
+        let problem = from_start(&error, Path::new(""));
+        assert_eq!(
+            problem.summary,
+            "This game needs the Irem M92 FPGA core, which Tower does not emulate."
+        );
+        assert!(problem.detail.contains("mega-pro.rbf"));
+        assert!(problem.detail.contains("standard SSF mapper"));
+    }
 
     fn rom(system: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0; 0x8000];
@@ -644,6 +777,27 @@ pub(crate) mod tests {
         assert!(overflow.summary.contains("4194304 bytes"));
         let state = refused(MdLoadError::State(StateError::InvalidScalar), &save);
         assert!(state.summary.contains("Settings"));
+    }
+
+    #[test]
+    fn x32cd_region_mismatch_names_both_regions() {
+        let problem =
+            Problem::x32cd_firmware(top_runtime::firmware::S32xCdFirmwareError::RegionMismatch {
+                expected: top_session::CdRegion::Europe,
+                actual: top_session::CdRegion::Japan,
+            });
+        assert_eq!(
+            problem.kind,
+            ProblemKind::X32CdFirmware(X32CdFirmwareProblem::RegionMismatch {
+                expected: top_session::CdRegion::Europe,
+                actual: top_session::CdRegion::Japan,
+            })
+        );
+        assert!(problem.firmware);
+        assert_eq!(
+            problem.summary,
+            "The Mega CD BIOS is for Japan. Choose a BIOS for Europe in Settings → BIOS."
+        );
     }
 
     #[test]

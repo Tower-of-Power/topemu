@@ -124,8 +124,17 @@ seek destination to track-relative zero. From states ≤3, 4 and 5 insert
 and seek track 1 paused, resetting that destination. 4 stays loaded and
 paused, 5 enters running state with requested pause and possible seek
 (25 to play, 35 to pause). Repeating load 4 from ≥4 gives O09=10.
-0 and 7 leave the state alone and can update pause in state 5. Without
-media, 4/5/7 give 12, 0 is inert. Other requests give 10 or 12 if empty.
+Requests 0 and 7 leave the current mechanism state unchanged. They
+send pause/play to the drive only with media present in state 5.
+Without media, 4/5/7 give O09=12 and 0 gives O09=00. Invalid requests
+give 10 or 12 if empty.
+
+**Pause before the media check** (R:1375–1406,1493–1512,589–620,
+3056–3066, **single-source (ares)**). A transition of I02.4 with
+request 0, 5 or 7 updates both current and requested pause before
+checking for a disc. Thus I02=10 requests 0 while the closed empty
+mechanism stays in state 2. Once the reporting delay expires, O06
+reads 12. Clearing I02.4 with I02=00 returns O06 to 02.
 
 ### 4. Live outputs
 
@@ -166,6 +175,13 @@ gives its control and index 1 MSF. Above track count O11 is zero and
 the fields are FF except A0/B0 (first track, count, 00), A1/B1 (lead-out
 MSF) and FF (current MSF if tracks exist). The pin compares against
 count even when the first track differs from 1.
+
+**Empty tray, I05=00** (R:835–842,1699,3062, D:538–542,565–571,
+633–635,645–647,674–680,714–724, pin `nall/nall/cd/session.hpp:94–98,149–154`,
+**single-source (ares)**). Live O11 reads **F1**. Selector zero passes
+the above-count check and queries track slot zero. Its default control
+nibble is F, and the pin supplies 1 in the low nibble even without a
+valid track. This value does not establish that a disc is present.
 
 ### 5. Reset and recognition
 
@@ -222,7 +238,9 @@ in the low nibble with Sega recognition (U-0862).
 ## Test expectations
 
 **Single-source (ares), §§1–5.** With an empty tray expect O00/01/02 =
-80/80/10 and O06 = 80 ten times then 02. Write I04 through an alias,
+80/80/10 and O06 = 80 ten times then 02. With I05=00 expect O11=F1.
+Write I02=10 then 00 and expect live O06=12 then 02, with O09=00
+after each write. Write I04 through an alias,
 read the aligned word and verify an even write and an even read of O06
 have no effect. Sentinel Word RAM survives only the PAC select. Stage
 I00=01 then commit C1. Frozen O00 still reads 80, release with 81 gives

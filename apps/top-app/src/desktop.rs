@@ -90,6 +90,7 @@ struct Dialog {
     detail: Option<String>,
     /// The refused game and the choice that can help it start.
     cartridge_action: Option<(String, String, CartridgeChoice)>,
+    mega_cd_retry: Option<top_content::Source>,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +117,7 @@ impl Dialog {
             lines,
             detail: None,
             cartridge_action: None,
+            mega_cd_retry: None,
         }
     }
 }
@@ -383,6 +385,7 @@ struct Running {
     key: String,
     title: String,
     files: crate::folders::GameFiles,
+    pcb_path: Option<PathBuf>,
     core: crate::GameRuntime,
     audio_owner: Option<SdlAudio>,
     load_trace: crate::load_trace::Trace,
@@ -415,6 +418,14 @@ impl Running {
 
     fn is_pbc(&self) -> bool {
         self.board.source == top_ui::shell::BoardSource::Converter
+    }
+
+    fn is_x32cd(&self) -> bool {
+        self.cd.as_ref().is_some_and(|disc| disc.x32cd)
+    }
+
+    fn has_mars_video(&self) -> bool {
+        self.family == top_content::Family::S32x || self.is_x32cd()
     }
 }
 
@@ -923,6 +934,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .step(command == ShellCommand::VolumeUp),
                 );
             }
+            ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
@@ -946,6 +958,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::RefreshLibrary => self.refresh_library(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
+            ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan)?,
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None)?,
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
@@ -972,6 +985,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             ShellCommand::OpenDebugger => {
+                if self
+                    .game
+                    .as_ref()
+                    .and_then(|game| game.cd.as_ref())
+                    .is_some_and(|cd| {
+                        cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false }
+                    })
+                {
+                    self.show_notice(
+                        "The 32X CD debugger requires Exact. Choose Exact under Machine in Game Settings, then reopen the disc.".into(),
+                        8.0,
+                    );
+                    return Ok(());
+                }
                 if self.game.as_ref().is_some_and(|game| game.linked) {
                     return Ok(());
                 }

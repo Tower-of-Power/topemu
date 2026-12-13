@@ -13,6 +13,7 @@ const TICK: u64 = top_time::SH2_TICKS as u64;
 /// samples a word, and a paid word is never admitted a second time.
 pub enum Admission {
     Word(u8),
+    InvalidCartridge,
     RetryMd,
     RetryBoth,
     PaletteEntry,
@@ -21,6 +22,7 @@ pub enum Admission {
 
 pub trait PlayPort {
     const OBSERVED: bool;
+    const PRO_CART: bool = false;
     fn instruction(&mut self, pc: u32, at: u64);
     fn retired(&mut self, at: u64);
     fn interrupt(&mut self, at: u64) -> u8;
@@ -32,7 +34,7 @@ pub trait PlayPort {
         12
     }
     fn effect(&mut self, op: Operand, at: u64, dma: bool) -> u32;
-    fn sdram(&mut self, op: Operand) -> u32;
+    fn sdram(&mut self, op: Operand, at: u64, dma: bool) -> u32;
     fn capture(&self, base: u32) -> [u32; 4];
 }
 
@@ -456,7 +458,7 @@ impl Sh7604 {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn play_memory(&mut self, p: &mut PlayState, port: &mut impl PlayPort, until: u64) -> bool {
+    fn play_memory<P: PlayPort>(&mut self, p: &mut PlayState, port: &mut P, until: u64) -> bool {
         let op = p.op.expect("active access");
         let addr = op.address;
         let write = op.kind.is_write();
@@ -531,10 +533,14 @@ impl Sh7604 {
                     p.beat = Beat::Filled;
                     return self.play_charge(p, 12, until);
                 }
-                let value = port.sdram(Operand {
-                    address: physical,
-                    ..op
-                });
+                let value = port.sdram(
+                    Operand {
+                        address: physical,
+                        ..op
+                    },
+                    self.s.now,
+                    dma,
+                );
                 self.finish_play_access(p, value);
                 return false;
             }
@@ -579,7 +585,12 @@ impl Sh7604 {
         };
         let comm = !dma && (0x4020..=0x402f).contains(&word.address);
         let mut denied = false;
-        if p.beat != Beat::Effect {
+        // Waiting belongs to a palette retry on the ordinary path. In the
+        // PRO cart aperture it retains the invalid word through its delay.
+        let invalid = P::PRO_CART
+            && p.beat == Beat::Waiting
+            && (0x0200_0000..=0x03ff_ffff).contains(&word.address);
+        if p.beat != Beat::Effect && !invalid {
             match port.admit(
                 word,
                 self.s.now,
@@ -611,11 +622,21 @@ impl Sh7604 {
                         return self.play_charge(p, n, until);
                     }
                 }
+                Admission::InvalidCartridge => {
+                    p.beat = Beat::Waiting;
+                    return self.play_charge(p, 2, until);
+                }
                 Admission::Denied => denied = true,
             }
         }
         let v = if denied {
             0
+        } else if invalid {
+            if word.size == Size::Byte {
+                0xff
+            } else {
+                0xffff
+            }
         } else {
             port.effect(word, self.s.now, dma)
         };

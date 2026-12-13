@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#tone-channels
+# spec: crates/top-psg/src/lib.rs
 # test: T2 period 0 timing on all tones, live changes into and out of period 0 at four phases,
 # and rate-3 noise driven by tone 2 at period 0
 id t2-period-zero

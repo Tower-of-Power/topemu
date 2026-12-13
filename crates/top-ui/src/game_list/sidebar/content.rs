@@ -455,6 +455,30 @@ impl Panel<'_> {
     }
 }
 
+pub(in crate::game_list) fn disc_target_actions(
+    ui: &mut Ui,
+    game: &Game,
+) -> Option<crate::game_list::DiscTargetChoice> {
+    use crate::game_list::DiscTargetChoice;
+    if game.details.missing || !matches!(game.catalogue_system, System::MegaCd | System::X32Cd) {
+        return None;
+    }
+    let mut target = None;
+    ui.menu_button("Disc system", |ui| {
+        for (label, choice) in [
+            ("Detect automatically", DiscTargetChoice::Auto),
+            ("Use Mega CD", DiscTargetChoice::MegaCd),
+            ("Use 32X CD", DiscTargetChoice::X32Cd),
+        ] {
+            if ui.button(label).clicked() {
+                target = Some(choice);
+                ui.close();
+            }
+        }
+    });
+    target
+}
+
 fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListCommand> {
     use egui::{Key, Popup};
 
@@ -486,6 +510,9 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 }
                 if game.supports_game_gear_link() && ui.button("Link two Game Gears").clicked() {
                     action = Some(GameListCommand::LinkGameGears(game.id));
+                }
+                if let Some(target) = disc_target_actions(ui, game) {
+                    action = Some(GameListCommand::DiscTarget(game.id, target));
                 }
                 if game.supports_companion_disc()
                     && let Some(choice) = disc_actions(ui, Some(game))
@@ -639,8 +666,10 @@ fn games_issue(url: &str) -> bool {
 fn report_system(system: System) -> (&'static str, &'static str) {
     match system {
         System::MegaDrive => ("GEN", "sys:gen"),
+        System::MegaLd => ("LD", "sys:mld"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::MegaCd => ("MCD", "sys:mcd"),
+        System::X32Cd => ("32XCD", "sys:32xcd"),
         System::S32x => ("32X", "sys:32x"),
         System::MasterSystem => ("SMS", "sys:sms"),
         System::GameGear => ("GG", "sys:gg"),
@@ -695,6 +724,11 @@ fn report_form(game: &Game, hashes: CartridgeHashes, log: Option<&str>) -> Strin
 mod tests {
     use super::*;
     use crate::game_list::{CartridgeDetails, GameId};
+
+    #[test]
+    fn sega_32x_cd_reports_use_the_disc_system_label() {
+        assert_eq!(report_system(System::X32Cd), ("32XCD", "sys:32xcd"));
+    }
 
     #[test]
     fn new_game_form_uses_live_field_ids_and_the_regional_issue_title_is_separate() {

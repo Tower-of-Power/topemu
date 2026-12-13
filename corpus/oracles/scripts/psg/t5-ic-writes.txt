@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#reset
+# spec: crates/top-psg/src/lib.rs
 # test: T5 writes while IC is asserted, at the assert edge, and on the release edge
 id t5-ic-writes
 chip psg

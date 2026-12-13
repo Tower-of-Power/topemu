@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! MARS VDP. See system.md, "VDP, framebuffers and composition".
 mod scanout;
-pub(super) use scanout::Capture;
+pub(crate) use scanout::Capture;
 use top_bus::{AdapterObservation, CycleReq, Size};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
@@ -101,6 +101,7 @@ impl Registers {
 }
 
 pub(super) struct Video {
+    pub(super) diagnostics: crate::diagnostics::Ring,
     pub regs: Registers,
     pub pages: [MemBlock; 2],
     pub cram: MemBlock,
@@ -288,6 +289,7 @@ impl Video {
             )
         };
         Self {
+            diagnostics: crate::diagnostics::Ring::default(),
             regs: Registers::POWER,
             pages: [memory(2, 0x2_0000), memory(3, 0x2_0000)],
             cram: memory(4, 512),
@@ -637,6 +639,9 @@ impl Video {
     }
 
     pub fn vblank(&mut self) {
+        if self.regs.display != self.regs.requested {
+            self.diagnostics.framebuffer_swap();
+        }
         self.regs.display = self.regs.requested;
     }
 
@@ -692,6 +697,7 @@ impl Video {
                     regs.requested = data & 1 != 0;
                     if regs.display != regs.requested && (matches!(regs.line_mode & 3, 0) || vblank)
                     {
+                        self.diagnostics.framebuffer_swap();
                         regs.display = regs.requested;
                         observation = Some(VdpTiming);
                     }

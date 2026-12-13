@@ -28,6 +28,58 @@ fn a_slot_save_queued_before_a_switch_is_written() {
     app.close().unwrap();
 }
 #[test]
+fn x32cd_desktop_slot_restores_the_selected_disc() {
+    let scratch = Scratch::new("x32cd-slot");
+    let mut app = desktop(&scratch.0.join("config"));
+    crate::disc_target::tests::cue(&scratch.0, "Enhanced", true);
+    crate::disc_target::tests::cue(&scratch.0, "Other", false);
+    let playlist = write(&scratch.0, "Set.m3u", b"Enhanced.cue\nOther.cue\n");
+    crate::launch::no_disc_tests::x32cd_bios(&mut app.config.settings, &scratch.0);
+    app.open(&playlist).unwrap();
+    assert!(app.dialog.is_none());
+    assert!(game(&mut app).cd.as_ref().unwrap().x32cd);
+    let slot = SlotNumber::default();
+    let path = game(&mut app).slot_path(slot);
+    assert!(path.file_name().unwrap().to_str().unwrap().starts_with("32x-cd-"));
+    command(&mut game(&mut app).core, Command::Pause);
+    app.game_command(ShellCommand::CdTray(true)).unwrap();
+    app.game_command(ShellCommand::CdDisc(1)).unwrap();
+    app.game_command(ShellCommand::CdTray(false)).unwrap();
+    for _ in 0..2 {
+        command(&mut game(&mut app).core, Command::RunField);
+    }
+    let saved = game(&mut app).core.runtime.status();
+    assert!(saved.slot_ready);
+    assert_eq!(saved.cd_tray.unwrap().state(), (false, 2, 1));
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    wait_for("32X CD slot", || {
+        let mut events = Vec::new();
+        game(&mut app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+        game(&mut app).slots[slot.index()].is_some()
+    });
+    assert!(path.is_file());
+
+    app.close().unwrap();
+    app.open(&playlist).unwrap();
+    command(&mut game(&mut app).core, Command::Pause);
+    assert!(game(&mut app).slots[slot.index()].is_some());
+    let before = game(&mut app).core.runtime.status().cd_tray.unwrap().state();
+    assert_eq!(before, (false, 2, 0));
+    app.game_command(ShellCommand::LoadSlot(slot)).unwrap();
+    wait_for("restored 32X CD tray", || {
+        game(&mut app).core.runtime.status().cd_tray == saved.cd_tray
+    });
+    assert_eq!(game(&mut app).core.runtime.status().cut, saved.cut);
+    assert!(!game(&mut app).core.runtime.status().slot_ready);
+    command(&mut game(&mut app).core, Command::UndoLoad);
+    assert_eq!(game(&mut app).core.runtime.status().cd_tray.unwrap().state(), before);
+    app.close().unwrap();
+}
+
+#[test]
 fn desktop_reopens_migrated_battery_and_slot_after_a_rom_rename() {
     let scratch = Scratch::new("desktop-migrated");
     let legacy = scratch.0.join("old-config");

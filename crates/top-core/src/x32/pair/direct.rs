@@ -31,6 +31,7 @@ fn request(chip: usize, op: Operand, at: u64) -> CycleReq {
 }
 impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
     const OBSERVED: bool = P::ENABLED;
+    const PRO_CART: bool = matches!(H::CARTRIDGE_SLOT, CartridgeSlot::Pro);
     fn instruction(&mut self, pc: u32, at: u64) {
         self.probes.probe(&top_bus::ProbeEvent::Insn {
             master: master(self.chip),
@@ -87,7 +88,11 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
                 if H::CARTRIDGE_SLOT == CartridgeSlot::Empty {
                     Admission::Denied
                 } else if self.board.map.rv {
-                    Admission::RetryMd
+                    if H::CARTRIDGE_SLOT == CartridgeSlot::Pro {
+                        Admission::InvalidCartridge
+                    } else {
+                        Admission::RetryMd
+                    }
                 } else {
                     Admission::Word(if !dma && self.fast_cartridge_rom {
                         0
@@ -122,6 +127,10 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
         }
     }
     fn effect(&mut self, op: Operand, at: u64, dma: bool) -> u32 {
+        #[cfg(test)]
+        if op.kind.is_write() && (0x4020..=0x402f).contains(&op.address) {
+            crate::x32cd::differential::record("comm", at, op.address, op.data);
+        }
         let mut q = request(self.chip + if dma { 2 } else { 0 }, op, at);
         match op.address {
             0..=0x3fff => {
@@ -146,12 +155,19 @@ impl<H: Host, P: Probes, M: Hooks> PlayPort for Port<'_, '_, H, P, M> {
             }
         }
     }
-    fn sdram(&mut self, op: Operand) -> u32 {
-        sdram_data(
+    fn sdram(&mut self, op: Operand, at: u64, dma: bool) -> u32 {
+        #[cfg(not(test))]
+        let _ = (at, dma);
+        let value = sdram_data(
             self.sdram,
             request(self.chip, op, 0),
             (op.address - SDRAM_BASE) as usize,
-        )
+        );
+        #[cfg(test)]
+        if dma && op.kind.is_write() {
+            crate::x32cd::differential::store(self.chip, at, op);
+        }
+        value
     }
     fn capture(&self, base: u32) -> [u32; 4] {
         let i = (base - SDRAM_BASE) as usize;
@@ -165,13 +181,13 @@ impl Sh2Pair {
         self.edge = at;
     }
     #[inline(never)]
-    pub(in crate::x32) fn direct_turn<H: Host>(
+    pub(in crate::x32) fn direct_turn<H: Host, P: Hooks>(
         &mut self,
         chip: usize,
         state: &mut PlayState,
         start: u64,
         end: u64,
-        board: &mut Board<'_, H, impl Hooks>,
+        board: &mut Board<'_, H, P>,
         probes: &mut impl Probes,
     ) -> u64 {
         let released = board.map.released;
@@ -188,8 +204,19 @@ impl Sh2Pair {
             chip,
             fast_cartridge_rom,
         };
-        let _kernel = hooks.scope(Stage::XChip);
-        self.cpu[chip].play_turn(state, &mut port, start, end, released)
+        let bucket = if P::SPLIT_SH {
+            [Stage::ShMaster, Stage::ShSlave][chip]
+        } else {
+            Stage::XChip
+        };
+        let _kernel = hooks.scope(bucket);
+        let cpu = &mut self.cpu[chip];
+        let before = cpu.state().retired;
+        let edge = cpu.play_turn(state, &mut port, start, end, released);
+        if P::SPLIT_SH && released {
+            hooks.work(bucket, cpu.state().retired.wrapping_sub(before));
+        }
+        edge
     }
 }
 
@@ -230,7 +257,7 @@ mod tests {
             CartridgeSlot::Empty
         };
 
-        fn cart(&self, _: &CycleReq, _: u32, _: u64) -> u32 {
+        fn cart(&mut self, _: &CycleReq, _: u32, _: u64) -> u32 {
             assert!(PRESENT, "vacant slot must not sample a cartridge");
             0
         }

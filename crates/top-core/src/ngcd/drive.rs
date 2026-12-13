@@ -792,7 +792,117 @@ fn msf(out: &mut [u8], frame: u32) {
     }
 }
 
+impl crate::DiagnosticMachine for super::NgcdMachine {
+    fn set_diagnostics(&mut self, enabled: bool) {
+        self.diagnostics.enable(enabled);
+    }
+
+    fn suspend_diagnostics(&mut self, suspended: bool) {
+        self.diagnostics.suspend(suspended);
+    }
+
+    fn drain_diagnostics(&mut self, sink: &mut dyn FnMut(crate::DiagnosticEvent)) -> u64 {
+        self.note_drive();
+        self.diagnostics.drain(sink)
+    }
+
+    fn diagnostic_drive(&self) -> Option<crate::DriveStatus> {
+        use crate::DriveState;
+        let drive = &self.controls.drive;
+        let (state, disc) = if self.controls.open {
+            (DriveState::TrayOpen, None)
+        } else if let Some(id) = drive.inserted {
+            let state = match drive.status {
+                Status::Idle => DriveState::Stopped,
+                Status::Playing => DriveState::Playing,
+                Status::Paused => DriveState::Paused,
+                Status::Toc => DriveState::Toc,
+                Status::End => DriveState::End,
+            };
+            (state, Some(&self.config.discs[usize::from(id)]))
+        } else {
+            (DriveState::NoDisc, None)
+        };
+        let audio = drive.is_audio_playing();
+        let frame = if audio { drive.audio_frame } else { drive.head };
+        Some(crate::DriveStatus {
+            drive: crate::Drive::NeoGeoCd,
+            state,
+            track: disc
+                .filter(|d| (PROGRAM..d.end()).contains(&frame))
+                .map(|d| d.track(frame).0),
+            lba: crate::diagnostics::lba(frame),
+            audio,
+        })
+    }
+}
+
+fn diagnostic_command(
+    disc: Option<&Disc>,
+    cmd: &[u8; 10],
+    reply: Option<[u8; 10]>,
+) -> crate::DiagnosticEvent {
+    let op = cmd[0];
+    let track = match op {
+        0xb => bcd(&cmd[2..4]).and_then(|n| u8::try_from(n).ok()),
+        2 if cmd[3] == 5 => bcd(&cmd[4..6]).and_then(|n| u8::try_from(n).ok()),
+        _ => None,
+    };
+    let frame = match op {
+        3 | 4 => msf_decode(&cmd[2..8]),
+        0xb => track
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| disc?.tracks().get(usize::from(n)).map(|t| t.index_one)),
+        _ => None,
+    };
+    let target = frame.filter(|f| disc.is_some_and(|d| (PROGRAM..d.end()).contains(f)));
+    crate::DiagnosticEvent::DriveCommand {
+        drive: crate::Drive::NeoGeoCd,
+        op,
+        query: (op == 2).then_some(cmd[3]),
+        track: track.or_else(|| Some(disc?.track(target?).0)),
+        lba: frame.map(crate::diagnostics::lba),
+        valid_packet: cmd[1] == 0 && checksum(cmd) == cmd[9],
+        invalid_target: matches!(op, 3 | 4 | 0xb) && target.is_none(),
+        reply_status: reply.filter(|_| matches!(op, 0 | 2)).map(|r| [r[0], r[1]]),
+    }
+}
+
 impl super::NgcdMachine {
+    fn note_drive(&mut self) {
+        use crate::DiagnosticMachine as _;
+        if self.diagnostics.enabled() {
+            let status = self.diagnostic_drive().expect("Neo Geo CD drive");
+            self.diagnostics.drive_changed(status);
+            self.diagnostics.changed(
+                crate::diagnostics::Signal::Mute,
+                crate::DiagnosticEvent::CddaMute {
+                    drive: crate::Drive::NeoGeoCd,
+                    muted: !status.audio || self.audio.muted_read,
+                },
+            );
+        }
+    }
+
+    fn note_decoder_sector(
+        diagnostics: &mut crate::diagnostics::Ring,
+        decoder: &super::decoder::Decoder,
+        frame: u32,
+    ) {
+        if diagnostics.enabled() {
+            let drive = crate::Drive::NeoGeoCd;
+            let lba = crate::diagnostics::lba(frame);
+            diagnostics.push(crate::DiagnosticEvent::SectorRead { drive, lba });
+            if let Some(no_sync) = decoder.diagnostic_error() {
+                diagnostics.push(crate::DiagnosticEvent::DecoderError {
+                    drive,
+                    lba,
+                    no_sync,
+                });
+            }
+        }
+    }
+
     fn rephase_drive(&mut self, old: u64, was_data: bool, at: u64) {
         let board = self.config.profile.board;
         let speed = self.config.options.speed;
@@ -824,8 +934,10 @@ impl super::NgcdMachine {
         self.rephase_drive(period, was_data, at);
         self.audio.set_cdda(at, [0; 2]);
         self.audio_sector = None;
+        self.note_drive();
     }
 
+    #[allow(clippy::too_many_lines)] // Command, protection and audio effects share this strobe.
     pub(super) fn drive_strobe<X: crate::Exec>(
         &mut self,
         exec: &mut crate::Execution<'_, X>,
@@ -846,6 +958,12 @@ impl super::NgcdMachine {
         let word = req.size == top_bus::Size::Word;
         let (mute, report_event, disc_index) = match (req.addr & 0x1ff, word) {
             (0, true) => {
+                if self.diagnostics.enabled() {
+                    let mut stop = [0; 10];
+                    stop[0] = 1;
+                    stop[9] = checksum(&stop);
+                    self.diagnostics.push(diagnostic_command(None, &stop, None));
+                }
                 c.drive.stop();
                 self.audio.muted_read = false;
                 (true, None, None)
@@ -862,7 +980,16 @@ impl super::NgcdMachine {
                     protection: self.config.options.protection,
                     rules: &self.config.options.rules,
                 };
-                let (mute, report_event) = c.drive.command(disc, cmd, ctx)?;
+                let result = c.drive.command(disc, cmd, ctx);
+                if self.diagnostics.enabled() {
+                    let reply = result.is_ok().then_some(c.drive.link.response);
+                    self.diagnostics.drive_command(
+                        diagnostic_command(disc, &cmd, reply),
+                        cmd,
+                        reply,
+                    );
+                }
+                let (mute, report_event) = result?;
                 // A final Play retry can arrive after decoder teardown but
                 // before Stop. Keep the read muted across retries and
                 // Pause/Resume. Stop, Seek and Move clear the selection.
@@ -933,6 +1060,7 @@ impl super::NgcdMachine {
             self.audio.set_cdda(at, [0; 2]);
         }
         self.rephase_drive(period, was_data, at);
+        self.note_drive();
         Ok(response)
     }
 
@@ -1145,6 +1273,11 @@ impl super::NgcdMachine {
                         if irq {
                             self.controls.irq.decoder();
                         }
+                        Self::note_decoder_sector(
+                            &mut self.diagnostics,
+                            &self.controls.decoder,
+                            frame,
+                        );
                         if X::OBSERVED {
                             exec.event(super::MAIN, &top_bus::Event::NgcdSector { at, lba });
                         }
@@ -1244,13 +1377,14 @@ impl super::NgcdMachine {
                 self.audio.set_cdda(at, [0; 2]);
             }
             self.rephase_drive(old, was_data, at);
+            self.note_drive();
             return Ok(());
         }
-        if self
+        let new_sector = self
             .audio_sector
             .as_ref()
-            .is_none_or(|(disc, at, _)| (*disc, *at) != (id, frame))
-        {
+            .is_none_or(|(disc, at, _)| (*disc, *at) != (id, frame));
+        if new_sector {
             let mut sector = Frame::default();
             disc.read(frame, &mut sector)?;
             self.audio_sector = Some((id, frame, sector));
@@ -1269,6 +1403,12 @@ impl super::NgcdMachine {
                 .publish_audio(&sector.raw, &mut self.memory.ram[super::board::DECODER_RAM])
             {
                 self.controls.irq.decoder();
+            }
+            if self.diagnostics.enabled() {
+                self.diagnostics.push(crate::DiagnosticEvent::SectorRead {
+                    drive: crate::Drive::NeoGeoCd,
+                    lba: crate::diagnostics::lba(frame),
+                });
             }
             if X::OBSERVED {
                 exec.event(
@@ -1292,6 +1432,9 @@ impl super::NgcdMachine {
             [0; 2]
         };
         self.controls.drive.advance_audio(disc);
+        if new_sector {
+            self.note_drive();
+        }
         {
             let _scope = hooks.scope(Stage::NgcdMix);
             self.audio.set_cdda(at, sample);

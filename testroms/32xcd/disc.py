@@ -22,7 +22,7 @@ def raw_sector(lba, payload):
     return sector
 
 
-def generate(work, out):
+def generate(work, out, *, pure_only=False):
     header = bytearray(SECTOR_SIZE)
     header[:16] = b"SEGADISCSYSTEM  "
     header[0x10:0x1b] = b"TOP C2 DISC"
@@ -43,15 +43,26 @@ def generate(work, out):
     sectors = [header, blank, blank, blank, ip, sp.ljust(SECTOR_SIZE, b"\0"),
                sh[:SECTOR_SIZE], sh[SECTOR_SIZE:]]
     sectors.extend([blank] * 8)  # let the bootstrap pause before lead-out
-    (out / "pure-disc.bin").write_bytes(
+    write_disc(out, "pure-disc", sectors)
+    if pure_only:
+        return
+    header = bytearray(header)
+    header[0x150:0x168] = b"TOWER OF POWER C9A DISC "
+    sectors[0] = header
+    sectors[4] = (work / "pcb-ip.bin").read_bytes()
+    write_disc(out, "pcb-boot-stack", sectors)
+
+
+def write_disc(out, name, sectors):
+    (out / f"{name}.bin").write_bytes(
         b"".join(raw_sector(lba, payload) for lba, payload in enumerate(sectors))
     )
-    (out / "pure-disc.cue").write_bytes(
-        b'FILE "pure-disc.bin" BINARY\n'
-        b'  TRACK 01 MODE1/2352\n'
-        b'    INDEX 01 00:00:00\n'
+    (out / f"{name}.cue").write_bytes(
+        f'FILE "{name}.bin" BINARY\n'.encode("ascii")
+        + b'  TRACK 01 MODE1/2352\n'
+        + b'    INDEX 01 00:00:00\n'
     )
 
 
 if __name__ == "__main__":
-    generate(Path(sys.argv[1]), Path(sys.argv[2]))
+    generate(Path(sys.argv[1]), Path(sys.argv[2]), pure_only="--pure-only" in sys.argv[3:])

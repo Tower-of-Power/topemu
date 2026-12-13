@@ -22,7 +22,15 @@ pub struct PanelData {
     pub audio: (usize, usize, u64),
     pub fields: usize,
     pub host_instructions: Option<u64>,
+    pub mld: Option<MegaLd>,
 }
+pub struct MegaLd {
+    pub core_ms: Option<f32>,
+    pub compositor_p95_ms: Option<f32>,
+    pub decode_misses: u64,
+    pub prefetch_hits: u64,
+}
+
 pub struct Row {
     pub name: &'static str,
     pub ms: f32,
@@ -55,6 +63,16 @@ impl PanelData {
                 ui.weak("Host wall time");
             }
             ui.separator();
+            if let Some(mld) = &self.mld {
+                ui.strong("Mega LD");
+                ui.label(presenter_reading("Core / field", mld.core_ms));
+                ui.label(presenter_reading("Compositor p95", mld.compositor_p95_ms));
+                ui.label(format!("Decode misses   {}", mld.decode_misses));
+                ui.label(format!("Prefetch hits   {}", mld.prefetch_hits));
+                ui.separator();
+                self.presenter(ui);
+                return;
+            }
             ui.strong("Frame budget by component");
             if self.fields == 0 {
                 ui.weak("Waiting for a field…");
@@ -101,10 +119,7 @@ impl PanelData {
                 );
             }
             ui.separator();
-            ui.strong("Presenter thread (overlaps core wait)");
-            for (name, ms) in &self.presenter_rows {
-                ui.label(presenter_reading(name, *ms));
-            }
+            self.presenter(ui);
             ui.separator();
             egui::CollapsingHeader::new("Work per sampled field")
                 .default_open(true)
@@ -125,6 +140,13 @@ impl PanelData {
         });
         toggle
     }
+    fn presenter(&self, ui: &mut Ui) {
+        ui.strong("Presenter thread (overlaps core wait)");
+        for (name, ms) in &self.presenter_rows {
+            ui.label(presenter_reading(name, *ms));
+        }
+    }
+
     fn record_controls(&self, ui: &mut Ui) -> bool {
         let mut toggle = false;
         ui.horizontal(|ui| {

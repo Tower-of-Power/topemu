@@ -41,6 +41,7 @@ pub(crate) struct DesktopOptions {
     ngcd: VideoOptions,
     md: MdDesktopOptions,
     mars: MdDesktopOptions,
+    x32cd: MdDesktopOptions,
     sms: VideoOptions,
     gg: VideoOptions,
 }
@@ -130,6 +131,7 @@ impl Default for DesktopOptions {
         };
         Self {
             global: global_options(&md, &schema, at, &ngcd),
+            x32cd: x32cd_options(&schema[at]),
             md: MdDesktopOptions {
                 categories: md.categories().to_vec(),
                 md,
@@ -144,6 +146,33 @@ impl Default for DesktopOptions {
             gg,
             ngcd,
         }
+    }
+}
+
+fn x32cd_options(shader: &OptionDef) -> MdDesktopOptions {
+    let mut md = MdSettings::default();
+    md.add_x32cd_options();
+    let mut schema: Vec<_> = md
+        .schema()
+        .iter()
+        .filter(|option| {
+            !matches!(
+                option.key.as_str(),
+                "md_tmss" | "md_strict_video" | "run_ahead"
+            )
+        })
+        .cloned()
+        .collect();
+    let video = schema
+        .iter()
+        .rposition(|option| option.category.as_deref() == Some("video"))
+        .map_or(schema.len(), |last| last + 1);
+    schema.insert(video, shader.clone());
+    schema.insert(video + 1, top_gfx::dither::option(DITHER_32X));
+    MdDesktopOptions {
+        categories: md.categories().to_vec(),
+        md,
+        schema,
     }
 }
 
@@ -209,6 +238,10 @@ impl DesktopOptions {
 
     pub fn for_ngcd(&self) -> &dyn OptionSet {
         &self.ngcd
+    }
+
+    pub fn for_x32cd(&self) -> &dyn OptionSet {
+        &self.x32cd
     }
 
     pub fn for_family(&self, family: Option<top_content::Family>) -> &dyn OptionSet {

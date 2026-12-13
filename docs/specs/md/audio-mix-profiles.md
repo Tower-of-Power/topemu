@@ -7,7 +7,7 @@ describes one stereo output and specimen. The ratio is left-channel FM
 fundamental amplitude divided by the PSG fundamental amplitude near 1 kHz.
 The hardware recordings are measured. Confidence in using one specimen to
 represent its revision is `single-source` for every row. The [board mixer
-specification](psg.md) gives the generator, signal windows and VA3 fit.
+specification](../../../crates/top-audio/src/lib.rs) gives the generator, signal windows and VA3 fit.
 
 | Key | Profile | PSG % | FM/PSG | Recording in MDFourier 2020 archive | Confidence |
 |---|---|---:|---:|---|---|
@@ -53,7 +53,7 @@ mix. The preset rows above continue to set the relative PSG level.
 |---|---|---|
 | DAC relative to a driven FM channel | Equal output for equal signed input code, including crossover and pan | `consensus`, [C7/C9 and reference comparison](ym2612.md#channel-level-in-canonical-pcm) |
 | MD output reference | 2528/15 PCM counts per averaged YM2612 pin unit, or 79/15 times the previous MD scale | `single-source (BlastEm)` for the slope, Tower engineering choice for integer projection |
-| PSG relative to FM | Preserve the VA3 fit and apply the selected preset percentage once | `hw-measured` for specimen ratios, `single-source` for the [model fit](psg.md#baseline-relative-level) |
+| PSG relative to FM | Preserve the VA3 fit and apply the selected preset percentage once | `hw-measured` for specimen ratios, `single-source` for the [model fit](../../../crates/top-audio/src/lib.rs) |
 
 ### Implementation and acceptance
 

@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#noise-channel
+# spec: crates/top-psg/src/lib.rs
 # test: T3 four rates, periodic and white, tone2 source
 id t3-noise-modes
 chip psg

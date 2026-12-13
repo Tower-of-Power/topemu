@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::sync::Arc;
 use core::{mem, num::NonZeroU8};
-use top_core::{Md, MdMachine, Slot};
+use top_core::{DiagnosticMachine as _, Md, MdMachine, Slot};
 use top_host_api::{
     CoreSession, ExecutionPhase, FrameOutputs, OptionSet, RunControl, RunOutcome, VideoOut,
 };
@@ -145,6 +145,7 @@ impl NativeSession<Md> {
                 .filter(|journal| journal.is_active())
                 .map(crate::observe::Observation::suspend_prediction);
 
+            self.system.suspend_diagnostics(true);
             for lead in 1..=depth.get() {
                 if self.staging.debug.field_pause_pending() {
                     break;
@@ -190,6 +191,7 @@ impl NativeSession<Md> {
             self.system
                 .load(&mut state.slot)
                 .expect("private run-ahead slot");
+            self.system.suspend_diagnostics(false);
             if let Some(mark) = observation_mark {
                 if let Some(journal) = &mut self.staging.observation {
                     journal.restore_prediction(&mark);

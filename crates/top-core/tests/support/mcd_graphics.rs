@@ -293,8 +293,22 @@ fn stamp_strict_stops_on_a_v_poll_during_a_job() {
     );
 }
 
+fn stamp_events(m: &mut System<MdCd>) -> Vec<bool> {
+    use crate::{DiagnosticEvent, DiagnosticMachine as _};
+
+    let mut stamp = Vec::new();
+    m.drain_diagnostics(&mut |event| {
+        if let DiagnosticEvent::Stamp { active } = event {
+            stamp.push(active);
+        }
+    });
+    stamp
+}
+
 #[test]
 fn stamp_start_waits_for_main_to_finish_the_vector_and_grant_2m() {
+    use crate::DiagnosticMachine as _;
+
     // G10 comparison model (single-source). Main finishes the vector
     // after TVBA, then grants Word RAM. Only the second dot is nonzero.
     let mut rom = loop_rom();
@@ -346,6 +360,8 @@ fn stamp_start_waits_for_main_to_finish_the_vector_and_grant_2m() {
     };
     let mut play = build(1, false);
     let mut exact = build(2, false);
+    play.set_diagnostics(true);
+    exact.set_diagnostics(true);
     let mut reference = Inspect::trace(Silent, TableKind::Exact);
     for cut in [1400, 5000] {
         run(&mut play, &mut Play, cut);
@@ -354,8 +370,10 @@ fn stamp_start_waits_for_main_to_finish_the_vector_and_grant_2m() {
             RunOutcome::Reached(cd(cut))
         );
         for m in [&mut play, &mut exact] {
-            let c = &mut m.machine.sys.c;
             let waiting = cut == 1400;
+            let expected: &[bool] = if waiting { &[] } else { &[true, false] };
+            assert_eq!(stamp_events(m), expected);
+            let c = &mut m.machine.sys.c;
             assert_eq!(status(c, 0x20), 0x8000);
             assert_eq!(status(c, 0x22), u16::from(!waiting));
             assert_eq!(c.gate.graphics.active(), waiting);
@@ -368,12 +386,13 @@ fn stamp_start_waits_for_main_to_finish_the_vector_and_grant_2m() {
             let expected = if waiting { [0xab, 0xcd] } else { [0x7b, 0xcd] };
             assert_eq!(&c.word.bytes()[0x1000..0x1002], &expected);
             if waiting {
-                assert_eq!(m.machine.sys.stamp_deadline(), None);
+                assert_eq!(m.machine.sys.split_port().1.stamp_deadline(), None);
                 let mut tools = m.cd_file_tools().unwrap();
                 let mut file = alloc::vec![0; tools.size_bound()];
                 let size = m.save_cd_file(&mut file, &mut tools).unwrap();
                 *m = build(4, false);
                 m.load_cd_file(&file[..size], &mut tools).unwrap();
+                m.set_diagnostics(true);
             }
         }
     }
@@ -852,6 +871,77 @@ fn stamp_occupancy_delays_a_staged_cdc_word() {
         play.load(&mut slot).unwrap();
         assert_eq!(digest(&mut play), digest(&mut exact));
     }
+}
+
+#[test]
+fn combined_word_ram_attribution_joins_main_sub_cdc_and_stamp() {
+    let mut rom = loop_rom();
+    rom[0x100..0x10a].copy_from_slice(&[
+        0x13, 0xfc, 0, 0x56, 0, 0x60, 0x10, 0x01, // MOVE.B #$56,$601001
+        0x60, 0xfe,
+    ]);
+    let mut system = power(rom, 1, false, NO_REFRESH);
+    let b = &mut system.machine.sys;
+    words(&mut b.c.buffer, 0, &[0x1234]);
+    words(&mut b.c.word, 0x1000, &[0xbeef]);
+    let timebase = b.config.timebase();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let first = cd(500);
+    let first_md = timebase.align_up(&MD, first);
+    let mut exec = Execution::new(&mut trace, first_md, MdCd::table(TableKind::Exact));
+    exec.install_cd(timebase, true);
+    assert_eq!(b.advance(&mut exec, 0, first), Ok(()));
+    assert_eq!(b.c.word.bytes()[0x1001], 0x56);
+
+    program_cdc(&mut b.c, first.edge, 7, 1, &[0x42, 1, 0, 0, 0, 1]);
+    b.c.cdc
+        .register(Port::Sub, 10, &bus_write(0, 0x200), first.edge, false)
+        .unwrap();
+    start(b, [0, 0x800, 0, 0x400, 0, 1, 1, 0xc00], first.edge + 16);
+    b.c.gate.released = true;
+    b.c.gate.requested = false;
+    words(&mut b.c.ram, 0, &[7, 0xfff0, 0, 0x100]);
+    words(&mut b.c.ram, 0x100, &[0x13fc, 0x78, 0x0008, 0x1001, 0x60fe]);
+
+    let target = cd(2000);
+    let mut exec = Execution::new(
+        &mut trace,
+        timebase.align_up(&MD, target),
+        MdCd::table(TableKind::Exact),
+    );
+    exec.install_cd(timebase, true);
+    assert_eq!(b.advance(&mut exec, first_md, target), Ok(()));
+    let writes: Vec<_> = trace
+        .obs
+        .0
+        .iter()
+        .filter(|(storage, a)| {
+            *storage == crate::Storage::CdWordRam as u16
+                && a.class == top_bus::Class::Change
+                && a.addr == 0x1001
+        })
+        .map(|(_, a)| (a.source, a.order, a.at, a.written))
+        .collect();
+    assert_eq!(writes.len(), 4);
+    assert_eq!(
+        writes
+            .iter()
+            .map(|x| (x.0, x.2.domain, x.3))
+            .collect::<Vec<_>>(),
+        [
+            (SourceId::Master(0), DomainId::Md, 0x56),
+            (SourceId::Master(9), DomainId::Cd, 0x56),
+            (SourceId::Master(8), DomainId::Cd, 0x34),
+            (SourceId::Master(7), DomainId::Cd, 0x78),
+        ]
+    );
+    assert_eq!((writes[1].1, writes[2].1), (246, 247));
+    assert!(
+        writes
+            .windows(2)
+            .all(|pair| timebase.cmp(pair[0].2, pair[1].2).is_lt())
+    );
+    assert_eq!(&b.c.word.bytes()[0x1000..0x1002], &[0x12, 0x78]);
 }
 
 #[test]

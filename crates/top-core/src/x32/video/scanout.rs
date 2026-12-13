@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The native MARS source on the active 320-dot grid (video-mux.md, C4–C10).
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use top_bus::AdapterObservation;
 use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
 
-use super::Video;
+use super::{super::XIsland, Video};
 
-pub(in crate::x32) struct Capture {
+pub(crate) struct Capture {
+    start: u64,
     cursor: u64,
     spans: Vec<(Span, usize)>,
     codes: Vec<PixelCode>,
@@ -16,6 +17,7 @@ pub(in crate::x32) struct Capture {
 impl Capture {
     pub fn new(start: u64) -> Self {
         Self {
+            start,
             cursor: start,
             spans: Vec::new(),
             codes: Vec::new(),
@@ -122,6 +124,48 @@ impl Capture {
 
 fn word_at(bytes: &[u8], index: usize) -> u16 {
     u16::from_be_bytes([bytes[2 * index], bytes[2 * index + 1]])
+}
+
+impl XIsland {
+    pub(crate) fn replace_capture(
+        &mut self,
+        capture: Option<Box<Capture>>,
+    ) -> Option<Box<Capture>> {
+        core::mem::replace(&mut self.video.capture, capture)
+    }
+
+    pub(crate) fn begin_capture(&mut self, start: u64) {
+        self.video.capture = Some(Box::new(Capture::new(start)));
+    }
+
+    // A provisional run can be discarded by the joint CD resolver. Retain
+    // the initial MD cut, which need not equal the saved SH frontier.
+    pub(crate) fn rewind_capture(&mut self) {
+        if let Some(out) = &mut self.video.capture {
+            out.cursor = out.start;
+            out.spans.clear();
+            out.codes.clear();
+            out.missing = None;
+        }
+    }
+
+    pub(crate) fn finish_capture(
+        &mut self,
+        end: Option<u64>,
+        md: Option<crate::MdOutput>,
+        composite: &mut impl FrameSink,
+        layers: Option<(&mut dyn FrameSink, &mut dyn FrameSink)>,
+    ) -> Option<AdapterObservation> {
+        if let Some(end) = end {
+            self.video.capture_until(end);
+        }
+        self.video
+            .capture
+            .take()
+            .zip(md)
+            .filter(|_| end.is_some())
+            .and_then(|(mars, md)| mars.compose(md, composite, layers))
+    }
 }
 
 impl Video {

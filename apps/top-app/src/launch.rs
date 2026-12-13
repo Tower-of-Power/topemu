@@ -32,6 +32,8 @@ use crate::{
     native, settings,
 };
 
+pub(crate) mod mld;
+pub(crate) mod mode1;
 pub(crate) mod ngcd;
 pub(crate) mod xband;
 
@@ -165,6 +167,7 @@ pub(crate) fn stage_no_disc(
         },
         svp_cartridge_boot: false,
         family: Family::MegaDrive,
+        disc_targets: Vec::new(),
         launch: Launch::MegaCd(Box::new(media)),
         save_enabled: false,
         bytes: Vec::new(),
@@ -221,19 +224,15 @@ fn stage_disc_boot(
     config: &Config,
     folders: &crate::folders::Folders,
     source: &Source,
-    prepared: Option<top_content::ResidentDisc>,
+    imported: Vec<(std::path::PathBuf, top_content::ResidentDisc)>,
+    initial: usize,
     trace: &crate::load_trace::Trace,
 ) -> io::Result<Staged> {
     let mut staged = stage_no_disc(config, folders, None, None)?;
     let Launch::MegaCd(media) = staged.launch else {
         unreachable!()
     };
-    let media = media.with_prepared_discs(
-        &source.path,
-        &top_content::ImportOptions::new(),
-        &ngcd::stream_options(folders, config),
-        prepared,
-    )?;
+    let media = media.with_imported_discs(imported, initial);
     staged.trace = trace.clone();
     let session = media.session(None)?;
     let id = session.mounted_media();
@@ -268,6 +267,7 @@ pub(crate) struct Staged {
     pub board: BoardStatus,
     pub svp_cartridge_boot: bool,
     pub family: Family,
+    pub(crate) disc_targets: Vec<crate::disc_target::Member>,
     launch: Launch,
     save_enabled: bool,
     bytes: Vec<u8>,
@@ -275,11 +275,24 @@ pub(crate) struct Staged {
 
 enum Launch {
     MegaCd(Box<top_runtime::mdcd::NoDiscMedia>),
+    X32Cd(Box<X32CdLaunch>),
     Ngcd(Box<ngcd::Media>),
+    Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
+}
+
+struct X32CdLaunch {
+    media: top_runtime::x32cd::X32CdMedia,
+    bram: std::path::PathBuf,
+    mode1: Option<Mode1Boot>,
+}
+
+struct Mode1Boot {
+    tmss: Box<[u8]>,
+    slot_dir: String,
 }
 
 struct LinkedLaunch {
@@ -325,6 +338,7 @@ pub(crate) struct MdLaunch {
     pub settings: top_session::MdSettings,
     pub symbols: Sidecars,
     xband: Option<xband::Game>,
+    pro: Option<top_session::ProMount>,
 }
 
 #[derive(Default)]
@@ -647,8 +661,12 @@ pub(crate) fn stage_game_traced(
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    if source.member.is_none() && disc_launch_path(source.game_path()) {
-        return stage_disc(config, folders, source, trace);
+    let paired = mode1::saved_at_source(config, source).is_some();
+    if source.member.is_none() && mld::is_mmi(&source.path) {
+        return mld::stage(config, folders, source, None, trace);
+    }
+    if !paired && source.member.is_none() && disc_launch_path(source.game_path()) {
+        return stage_disc(config, folders, source, trace, false);
     }
     let read_span = trace.step("file_read_unpack");
     let (bytes, source) = read(source).map_err(|error| Refusal {
@@ -656,23 +674,37 @@ pub(crate) fn stage_game_traced(
         key: None,
         choose_system: false,
         disc_choice: None,
-        problem: load_error::unreadable(&error),
+        problem: mode1::cartridge_read_problem(paired, &error),
     })?;
     drop(read_span);
-    let mut staged = stage_bytes_traced(config, folders, source, bytes, fallback, trace)?;
+    let span = trace.step("sha256");
+    let key = game_key(&bytes);
+    drop(span);
+    if let Some(pair) = mode1::saved(config, &source, &key)? {
+        return mode1::stage(
+            config,
+            folders,
+            &source,
+            (bytes, key),
+            &pair,
+            fallback,
+            trace,
+        );
+    }
+    let mut staged = stage_bytes_with_key(config, folders, source, bytes, key, fallback, trace)?;
     staged.trace = trace.clone();
     Ok(staged)
 }
 
-fn stage_disc(
+pub(crate) fn stage_disc(
     config: &Config,
     folders: &crate::folders::Folders,
     source: &Source,
     trace: &crate::load_trace::Trace,
+    retry_mega_cd: bool,
 ) -> Result<Staged, Refusal> {
     use top_content::{DiscFamily, DiscIdentification};
-    // Legacy Sega playlists and direct BIN opens keep their existing entry points.
-    if !ngcd::disc_extension(&source.path) {
+    if crate::disc_target::is_playlist(&source.path) {
         return stage_selected_disc(config, folders, source, None, DiscFamily::Sega, trace);
     }
     let refuse = |error: String| Refusal {
@@ -682,14 +714,37 @@ fn stage_disc(
         disc_choice: None,
         problem: Problem::new(error, "Disc import"),
     };
-    let path = fs::canonicalize(&source.path).map_err(|error| refuse(error.to_string()))?;
+    let path = top_runtime::mdcd::disc_image_path(&source.path)
+        .map_err(|error| refuse(error.to_string()))?;
     let probe = ngcd::probe(
         &path,
         &top_content::ImportOptions::new(),
         &ngcd::stream_options(folders, config),
     )
     .map_err(|error| refuse(error.to_string()))?;
-    let family = probe.evidence.identification.select(None);
+    if retry_mega_cd
+        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::NeoGeoCd)
+    {
+        return Err(refuse(
+            "This disc identifies as Neo Geo CD. Open it again to choose its system.".into(),
+        ));
+    }
+    let family = probe
+        .evidence
+        .identification
+        .select(retry_mega_cd.then_some(DiscFamily::Sega))
+        .or_else(|| {
+            // Preserve the legacy direct BIN boot for an audio or unidentified CUE.
+            (source
+                .path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+                && matches!(
+                    probe.evidence.identification,
+                    DiscIdentification::AudioOnly | DiscIdentification::Unidentified
+                ))
+            .then_some(DiscFamily::Sega)
+        });
     let choice = ngcd::Choice { path, probe };
     if let Some(family) = family {
         return stage_selected_disc(config, folders, source, Some(choice), family, trace);
@@ -722,16 +777,204 @@ pub(crate) fn stage_selected_disc(
     match family {
         top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Sega => {
-            let prepared = imported.map(|choice| choice.probe.disc);
-            stage_disc_boot(config, folders, source, prepared, trace).map_err(|error| Refusal {
-                source: Box::new(source.clone()),
-                key: None,
-                choose_system: false,
-                disc_choice: None,
-                problem: Problem::new(error.to_string(), "Mega CD disc boot preflight"),
-            })
+            stage_sega_disc_set(config, folders, source, imported, trace)
         }
     }
+}
+
+#[allow(clippy::too_many_lines)] // Classify and stage one ordered disc set.
+fn stage_sega_disc_set(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    mut selected: Option<ngcd::Choice>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    use top_content::{DiscFamily, DiscIdentification};
+
+    let refuse = |error: io::Error| {
+        Refusal::new(
+            source,
+            None,
+            Problem::new(error.to_string(), "Sega disc boot preflight"),
+        )
+    };
+    let (paths, initial) = top_runtime::mdcd::disc_set_selection(&source.path).map_err(refuse)?;
+    let options = top_content::ImportOptions::new();
+    let streaming = ngcd::stream_options(folders, config);
+    let mut imported = Vec::with_capacity(paths.len());
+    let mut targets = Vec::with_capacity(paths.len());
+    for path in paths {
+        let explicit = selected.as_ref().is_some_and(|choice| choice.path == path);
+        let probe = if explicit {
+            selected.take().unwrap().probe
+        } else {
+            ngcd::probe(&path, &options, &streaming)
+                .map_err(|error| refuse(io::Error::other(format!("{}: {error}", path.display()))))?
+        };
+        if !explicit
+            && matches!(
+                probe.evidence.identification,
+                DiscIdentification::Identified(DiscFamily::NeoGeoCd)
+                    | DiscIdentification::Ambiguous { .. }
+            )
+        {
+            return Err(refuse(io::Error::other(format!(
+                "{} cannot be selected in a Sega CD tray. Open it separately to choose its system.",
+                path.display(),
+            ))));
+        }
+        let member = crate::disc_target::Member::new(&path, probe.evidence.sega_target_hint);
+        targets.push(member);
+        imported.push((path, probe.disc));
+    }
+    let mut staged = if crate::disc_target::uses_32x_cd(&targets, config) {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        digest.update(b"tower-of-power/32x-cd-disc-set/v1\0");
+        for (_, disc) in &imported {
+            digest.update(disc.fingerprint());
+        }
+        let key = format!("32x-cd-{:x}", digest.finalize());
+        let mut settings = MdSettings::default();
+        settings.add_x32cd_options();
+        let settings = crate::configure_settings(settings, config, &key);
+        let (firmware, dump) = match crate::bios::x32cd_firmware(
+            config,
+            &folders.default_bios(),
+            &settings,
+        ) {
+            Ok(firmware) => firmware,
+            Err(error) => {
+                let mut problem = Problem::x32cd_firmware(error);
+                problem.mega_cd_retry = matches!(
+                    problem.kind,
+                    crate::load_error::ProblemKind::X32CdFirmware(
+                        crate::load_error::X32CdFirmwareProblem::Missing(slot)
+                        | crate::load_error::X32CdFirmwareProblem::InvalidDump(slot)
+                    ) if matches!(slot, top_runtime::firmware::Slot::Mars68k | top_runtime::firmware::Slot::MarsMaster | top_runtime::firmware::Slot::MarsSlave)
+                ) && stage_disc_boot(
+                    config, folders, source, imported, initial, trace,
+                )
+                .is_ok();
+                return Err(Refusal::new(source, None, problem));
+            }
+        };
+        if settings.value("md_strict_video") == Some("on")
+            && settings.x32cd_profile() == top_session::S32xCdProfile::Play
+        {
+            let mut problem = Problem::new(
+                "32X CD Play requires Strict video to be off. Select Exact or turn off Strict video in Settings.",
+                "Strict video requires the Exact profile.",
+            );
+            problem.mega_cd_retry =
+                stage_disc_boot(config, folders, source, imported, initial, trace).is_ok();
+            return Err(Refusal::new(source, None, problem));
+        }
+        let mut media = top_runtime::x32cd::X32CdMedia::new(&settings, firmware, &dump);
+        media.cd = media.cd.with_imported_discs(imported, initial);
+        if pro_selected(config, &key) {
+            let mount = prepare_pro(config, &key, &source.path).map_err(refuse)?;
+            let slot = top_session::PcbSlot::FIRST;
+            let mount = top_session::ProMount {
+                battery: top_session::ProBattery::Shared(slot),
+                ..mount
+            };
+            let battery = folders
+                .path(top_ui::settings::DataFolder::Saves, config)
+                .join(format!("EverDrive PRO 16 MB-{}.ram", slot.number()));
+            media = media.with_pro(mount, battery);
+        } else if let Some(pcb) = targets.first().and_then(|member| member.pcb(config)) {
+            media = media.with_pcb(
+                pcb,
+                &folders.path(top_ui::settings::DataFolder::Saves, config),
+            );
+        }
+        stage_x32cd(config, folders, source, key, media, trace)
+            .map_err(|error| Refusal::new(source, None, Problem::x32cd_boot(&error)))?
+    } else {
+        stage_disc_boot(config, folders, source, imported, initial, trace).map_err(refuse)?
+    };
+    staged.disc_targets = targets;
+    Ok(staged)
+}
+
+pub(crate) fn pro_selected(config: &Config, key: &str) -> bool {
+    config
+        .game_boards
+        .get(key)
+        .is_some_and(|board| board == top_runtime::pro::KEY)
+}
+
+fn prepare_pro(config: &Config, key: &str, source: &Path) -> io::Result<top_session::ProMount> {
+    let dir = source.parent().unwrap_or_else(|| Path::new("."));
+    let cue = config
+        .game_options
+        .get(key)
+        .and_then(|options| options.get("mdplus_cue"))
+        .filter(|value| *value != "off")
+        .map(|path| dir.join(path));
+    let sd = std::env::var_os("TOP_PRO_SD").map(std::path::PathBuf::from);
+    top_runtime::pro::prepare(source, cue.as_deref(), sd.as_deref())
+}
+
+fn stage_x32cd(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    key: String,
+    media: top_runtime::x32cd::X32CdMedia,
+    trace: &crate::load_trace::Trace,
+) -> io::Result<Staged> {
+    let save = folders
+        .path(top_ui::settings::DataFolder::Saves, config)
+        .join(media.cd.region().bram_filename());
+    top_runtime::mdcd::NoDiscMedia::check_bram(&save)?;
+    let states = folders.path(top_ui::settings::DataFolder::States, config);
+    let slots = std::array::from_fn(|i| states.join(format!("{key}.slot{}.state", i + 1)));
+    Ok(Staged {
+        trace: trace.clone(),
+        discovery: None,
+        mdplus_off: None,
+        mdplus: None,
+        patch_title: None,
+        source: source.clone(),
+        key,
+        files: crate::folders::GameFiles {
+            save: save.clone(),
+            slots,
+            notice: None,
+        },
+        board: BoardStatus {
+            short: media.pcb_slot().map_or_else(
+                || {
+                    if media.uses_pro() {
+                        "32X CD · Mega EverDrive PRO".into()
+                    } else {
+                        "32X CD".into()
+                    }
+                },
+                |slot| format!("32X CD · Battery {}", slot.number()),
+            ),
+            full: media.status(),
+            source: BoardSource::Explicit,
+            sms_profile: None,
+        },
+        svp_cartridge_boot: false,
+        family: Family::MegaDrive,
+        disc_targets: Vec::new(),
+        launch: Launch::X32Cd(Box::new(X32CdLaunch {
+            media,
+            bram: save,
+            mode1: None,
+        })),
+        save_enabled: false,
+        bytes: Vec::new(),
+    })
+}
+
+pub(crate) fn x32cd_game_key(key: &str) -> bool {
+    key.starts_with("32x-cd-")
 }
 
 fn report_conflicting_hints(resolution: FamilyResolution) {
@@ -769,11 +1012,24 @@ pub(crate) fn stage_bytes_traced(
     fallback: Option<(&str, &crate::folders::GameFiles)>,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    let rom = &source.path;
-    let refuse = |key: Option<&String>, problem| Refusal::new(&source, key.cloned(), problem);
     let span = trace.step("sha256");
     let key = game_key(&bytes);
     drop(span);
+    stage_bytes_with_key(config, folders, source, bytes, key, fallback, trace)
+}
+
+#[allow(clippy::too_many_lines)] // Stage metadata, firmware and saves under one cartridge identity.
+fn stage_bytes_with_key(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: Source,
+    bytes: Vec<u8>,
+    key: String,
+    fallback: Option<(&str, &crate::folders::GameFiles)>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    let rom = &source.path;
+    let refuse = |key: Option<&String>, problem| Refusal::new(&source, key.cloned(), problem);
     let span = trace.step("system_resolution");
     let resolution = resolve(&source, &bytes, config, &key).map_err(|error| Refusal {
         choose_system: matches!(
@@ -796,17 +1052,36 @@ pub(crate) fn stage_bytes_traced(
     let settings = crate::family_settings(config, &key, resolution.family);
     // A running fallback can still flush to the legacy save during hold().
     // Retry its migration only after that runtime releases the files.
-    let files = match fallback {
+    let mut files = match fallback {
         Some((running, files)) if running == key => files.clone(),
         _ => folders
             .game(config, &key, Some(&source.title()))
             .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?,
     };
     drop(span);
+    let pro = if resolution.family == Family::S32x && pro_selected(config, &key) {
+        let pro = prepare_pro(config, &key, rom)
+            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
+        let root = folders.path(top_ui::settings::DataFolder::Saves, config);
+        files.save = root.join(format!("{key}.pro.ram"));
+        files.notice = None;
+        Some(pro)
+    } else {
+        None
+    };
     let span = trace.step("board_profile");
     // The loader's own selection, so the board shown is the one in use.
-    let mut board = md_board_status(&settings, &bytes, &files.save)
-        .map_err(|problem| refuse(Some(&key), problem))?;
+    let mut board = if pro.is_some() {
+        BoardStatus {
+            short: "32X · Mega EverDrive PRO".into(),
+            full: top_runtime::pro::LABEL.into(),
+            source: BoardSource::Explicit,
+            sms_profile: None,
+        }
+    } else {
+        md_board_status(&settings, &bytes, &files.save)
+            .map_err(|problem| refuse(Some(&key), problem))?
+    };
     if resolution.provenance == FamilyProvenance::Explicit {
         let system = system_status(resolution);
         board.full.push(' ');
@@ -832,10 +1107,21 @@ pub(crate) fn stage_bytes_traced(
     drop(span);
     let span = trace.step("core_preflight");
     let svp_cartridge_boot = if resolution.family == Family::S32x {
-        preflight_mars(&settings, &bytes, &firmware, on_disk.as_deref())
+        if let Some(pro) = &pro {
+            mars_pro_session(
+                &settings,
+                &bytes,
+                &firmware,
+                pro.clone(),
+                on_disk.as_deref(),
+            )
             .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
-        board.short = "32X".into();
-        board.full = "32X cartridge adapter".into();
+        } else {
+            preflight_mars(&settings, &bytes, &firmware, on_disk.as_deref())
+                .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
+            board.short = "32X".into();
+            board.full = "32X cartridge adapter".into();
+        }
         false
     } else {
         native(&settings, &bytes, &firmware, on_disk.as_deref())
@@ -858,12 +1144,14 @@ pub(crate) fn stage_bytes_traced(
         board,
         svp_cartridge_boot,
         family: resolution.family,
+        disc_targets: Vec::new(),
         launch: Launch::Md(Box::new(MdLaunch {
             firmware,
             bram_dir: folders.path(top_ui::settings::DataFolder::Saves, config),
             settings,
             symbols,
             xband: None,
+            pro,
         })),
         save_enabled,
         bytes,
@@ -913,6 +1201,19 @@ pub(crate) fn mars_session(
             save,
         )
         .map_err(|e| io::Error::other(format!("32X cartridge launch failed: {e:?}")))
+}
+
+fn mars_pro_session(
+    settings: &MdSettings,
+    bytes: &[u8],
+    firmware: &crate::bios::MdFirmware,
+    pro: top_session::ProMount,
+    save: Option<&[u8]>,
+) -> io::Result<top_session::NativeSession<top_session::S32x>> {
+    let bios = top_runtime::firmware::mars_bios(&firmware.mars)?;
+    settings
+        .load_s32x_pro(bytes, firmware.tmss(settings)?, bios, pro, save)
+        .map_err(|e| io::Error::other(load_error::Refused(e)))
 }
 
 fn stage_pbc(
@@ -976,6 +1277,7 @@ fn stage_pbc(
         files,
         svp_cartridge_boot: false,
         family: Family::MegaDrive,
+        disc_targets: Vec::new(),
         launch: Launch::Pbc(Box::new(pbc)),
         save_enabled,
         bytes,
@@ -1077,6 +1379,7 @@ fn stage_sms(
         },
         family,
         svp_cartridge_boot: false,
+        disc_targets: Vec::new(),
         launch: Launch::Sms(SmsLaunch {
             settings: sms,
             bios,
@@ -1202,6 +1505,39 @@ fn diagnostic_sms_bios(bios: &top_session::SmsBios) -> crate::diagnostic_log::Fi
     )
 }
 
+fn diagnostic_sega_cd(
+    info: &mut crate::diagnostic_log::Media,
+    system: &'static str,
+    media: &top_runtime::mdcd::NoDiscMedia,
+) {
+    use crate::diagnostic_log::{Disc, Firmware};
+
+    info.system = system;
+    info.is_disc_boot = true;
+    info.region = Some(top_runtime::mdcd::cd_region_label(media.region()).into());
+    info.firmware
+        .push(Firmware::sha256(&media.name, &media.bios_identity().sha256));
+    info.discs
+        .extend(media.diagnostic_discs().iter().map(Disc::from_toc));
+}
+
+fn diagnostic_adapter(
+    media: &top_runtime::x32cd::X32CdMedia,
+) -> impl Iterator<Item = crate::diagnostic_log::Firmware> + '_ {
+    use sha2::{Digest, Sha256};
+    use top_runtime::firmware::Slot;
+
+    [Slot::Mars68k, Slot::MarsMaster, Slot::MarsSlave]
+        .into_iter()
+        .zip(media.adapter_bios())
+        .map(|(slot, bytes)| {
+            crate::diagnostic_log::Firmware::sha256(
+                crate::bios::slot_label(slot).0,
+                &Sha256::digest(bytes).into(),
+            )
+        })
+}
+
 impl Staged {
     pub fn diagnostic_media(
         &self,
@@ -1209,6 +1545,7 @@ impl Staged {
     ) -> crate::diagnostic_log::Media {
         use crate::diagnostic_log::{Disc, Firmware, Media};
         use top_host_api::OptionSet as _;
+        use top_runtime::mdcd::cd_region_label;
 
         let mut info = Media {
             system: family_label(self.family),
@@ -1216,7 +1553,11 @@ impl Staged {
         };
         match &self.launch {
             Launch::Md(md) => {
-                info.region = md.settings.cd_region().map(|region| format!("{region:?}"));
+                info.region = md
+                    .settings
+                    .cd_region()
+                    .map(cd_region_label)
+                    .map(str::to_owned);
                 if md.settings.value(top_session::TMSS_KEY) == Some("on") {
                     info.firmware.push(
                         md.firmware
@@ -1263,16 +1604,16 @@ impl Staged {
                     ));
                 }
             }
-            Launch::MegaCd(media) => {
-                info.system = "Mega CD";
-                info.is_disc_boot = true;
-                info.region = Some(format!("{:?}", media.region()));
-                info.firmware
-                    .push(Firmware::sha256(&media.name, &media.bios_identity().sha256));
-                info.discs
-                    .extend(media.diagnostic_discs().iter().map(Disc::from_toc));
+            Launch::MegaCd(media) => diagnostic_sega_cd(&mut info, "Mega CD", media),
+            Launch::X32Cd(launch) => {
+                let mode1 = launch.mode1.is_some();
+                let label = if mode1 { "32X CD Mode 1" } else { "32X CD" };
+                diagnostic_sega_cd(&mut info, label, &launch.media.cd);
+                info.is_disc_boot = !mode1;
+                info.firmware.extend(diagnostic_adapter(&launch.media));
             }
             Launch::Ngcd(media) => return media.diagnostic_media(),
+            Launch::Mld(media) => return media.diagnostic_media(),
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -1290,7 +1631,11 @@ impl Staged {
             }
             Launch::Pbc(pbc) => {
                 info.system = top_content::PBC_LABEL;
-                info.region = pbc.settings.cd_region().map(|region| format!("{region:?}"));
+                info.region = pbc
+                    .settings
+                    .cd_region()
+                    .map(cd_region_label)
+                    .map(str::to_owned);
             }
         }
         info
@@ -1304,23 +1649,54 @@ impl Staged {
         }
     }
 
-    pub fn no_disc(&self) -> Option<&top_runtime::mdcd::NoDiscMedia> {
-        self.mega_cd().filter(|media| !media.has_discs())
-    }
-
-    pub fn mega_cd(&self) -> Option<&top_runtime::mdcd::NoDiscMedia> {
-        if let Launch::MegaCd(media) = &self.launch {
+    pub fn mld(&self) -> Option<&mld::Media> {
+        if let Launch::Mld(media) = &self.launch {
             Some(media)
         } else {
             None
         }
     }
 
+    pub fn no_disc(&self) -> Option<&top_runtime::mdcd::NoDiscMedia> {
+        self.sega_cd().filter(|media| !media.has_discs())
+    }
+
+    pub(crate) fn pcb_path(&self) -> Option<&Path> {
+        match &self.launch {
+            Launch::X32Cd(launch) => launch.media.pcb_path(),
+            _ => None,
+        }
+    }
+
+    pub fn is_x32cd(&self) -> bool {
+        matches!(&self.launch, Launch::X32Cd(_))
+    }
+
+    pub(crate) fn x32cd_play(&self) -> bool {
+        matches!(&self.launch, Launch::X32Cd(launch) if launch.media.profile() == top_session::S32xCdProfile::Play)
+    }
+
+    pub fn mode1_slot_dir(&self) -> Option<&str> {
+        match &self.launch {
+            Launch::X32Cd(launch) => launch.mode1.as_ref().map(|boot| boot.slot_dir.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn sega_cd(&self) -> Option<&top_runtime::mdcd::NoDiscMedia> {
+        match &self.launch {
+            Launch::MegaCd(media) => Some(media),
+            Launch::X32Cd(launch) => Some(&launch.media.cd),
+            _ => None,
+        }
+    }
+
     /// Resolve filesystem companions on the loading worker too. Imported media
     /// still goes through its existing validation and cancellation path.
     pub fn discover(&mut self) {
-        if self.mega_cd().is_some()
+        if self.sega_cd().is_some()
             || self.ngcd_titles().is_some()
+            || self.mld().is_some()
             || self.family != Family::MegaDrive
             || self.is_pbc()
             || self.is_xband()
@@ -1380,7 +1756,9 @@ impl Staged {
         match &self.launch {
             Launch::Md(md) => Some(md),
             Launch::MegaCd(_)
+            | Launch::X32Cd(_)
             | Launch::Ngcd(_)
+            | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
@@ -1390,7 +1768,9 @@ impl Staged {
     pub fn enhanced_psg(&self) -> Option<bool> {
         match &self.launch {
             Launch::MegaCd(_)
+            | Launch::X32Cd(_)
             | Launch::Ngcd(_)
+            | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
@@ -1412,6 +1792,7 @@ impl Staged {
         self.spawn_with_media(clock, options, None)
     }
 
+    #[allow(clippy::too_many_lines)] // Dispatch the staged launch before moving its media.
     pub fn spawn_with_media(
         &self,
         clock: impl Clock + Send + 'static,
@@ -1425,6 +1806,14 @@ impl Staged {
         }
         if let Launch::MegaCd(media) = &self.launch {
             return self.spawn_no_disc(clock, options, media.as_ref().clone());
+        }
+        if let Launch::X32Cd(launch) = &self.launch {
+            return self.spawn_x32cd(clock, options, save_path, launch);
+        }
+        if let Some(media) = self.mld() {
+            return media
+                .spawn(clock, &self.files.save, options)
+                .map_err(|error| self.refusal(&error));
         }
         if let Launch::Ngcd(media) = &self.launch {
             let directory = self.files.save.parent().expect("memory card folder");
@@ -1481,10 +1870,22 @@ impl Staged {
         let firmware = md.firmware.clone();
         if self.family == Family::S32x {
             if media.is_some() {
-                return Err(self.refusal(&io::Error::other("32X CD is unavailable.")));
+                return Err(Refusal::new(
+                    &self.source,
+                    Some(self.key.clone()),
+                    Problem::new(
+                        "A 32X cartridge cannot start with a companion disc yet.",
+                        "Remove the companion disc to start the 32X cartridge.",
+                    ),
+                ));
             }
+            let pro = md.pro.clone();
             return Runtime::spawn_with(clock, save_path, options, move |save| {
-                mars_session(&settings, &bytes, &firmware, save)
+                if let Some(pro) = pro {
+                    mars_pro_session(&settings, &bytes, &firmware, pro, save)
+                } else {
+                    mars_session(&settings, &bytes, &firmware, save)
+                }
             })
             .map(GameRuntime::new)
             .map_err(|error| self.refusal(&error));
@@ -1552,6 +1953,38 @@ impl Staged {
             )))
         })?);
         Ok(game)
+    }
+
+    fn spawn_x32cd(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        cart_save: Option<std::path::PathBuf>,
+        launch: &X32CdLaunch,
+    ) -> Result<GameRuntime, Refusal> {
+        let path = launch.bram.clone();
+        let refuse = |error| {
+            Refusal::new(
+                &self.source,
+                Some(self.key.clone()),
+                Problem::x32cd_boot(&error),
+            )
+        };
+        fs::create_dir_all(path.parent().expect("BRAM folder")).map_err(refuse)?;
+        let media = launch.media.clone();
+        if let Some(boot) = &launch.mode1 {
+            media.spawn_mode1(
+                clock,
+                (cart_save, path),
+                self.bytes.clone(),
+                boot.tmss.clone(),
+                options,
+            )
+        } else {
+            media.spawn(clock, path, options)
+        }
+        .map(GameRuntime::new)
+        .map_err(refuse)
     }
 
     fn spawn_no_disc(
@@ -2248,6 +2681,301 @@ pub(crate) mod no_disc_tests {
         bytes
     }
 
+    pub(crate) fn x32cd_bios(config: &mut Config, dir: &Path) {
+        use top_runtime::firmware::Slot;
+
+        let path = dir.join("cd-firmware");
+        fs::write(&path, writing_stand_in()).unwrap();
+        crate::bios::set_path(config, Slot::CdUsa.key(), path.to_str());
+        // Authored cartridge 32X test firmware already recognized by the normal catalog.
+        // Combined C2 test firmware uses a separate, opt-in loader.
+        let bios = mars_fixture::firmware();
+        for (slot, bytes) in [
+            (Slot::Mars68k, bios.overlay.as_slice()),
+            (Slot::MarsMaster, bios.master.as_slice()),
+            (Slot::MarsSlave, bios.slave.as_slice()),
+        ] {
+            fs::write(dir.join(slot.key()), bytes).unwrap();
+        }
+        crate::bios::set_path(config, crate::bios::FOLDER, dir.to_str());
+    }
+
+    #[test]
+    fn sega_32x_cd_launches_cue_bin_and_playlist_with_the_same_firmware_rules() {
+        use crate::disc_target::{Member, tests::cue};
+        use crate::load_error::{ProblemKind, X32CdFirmwareProblem};
+        use top_runtime::firmware::Slot;
+        use top_ui::game_list::DiscTargetChoice;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let (ordinary, _) = cue(dir.path(), "Ordinary", false);
+        let (enhanced, bin) = cue(dir.path(), "Enhanced", true);
+        let playlist = dir.path().join("Set.m3u");
+        fs::write(&playlist, "Ordinary.cue\nEnhanced.bin\n").unwrap();
+        let mut config = Config::default();
+        for path in [&enhanced, &bin, &playlist] {
+            let problem = stage_game(&config, &folders, &Source::file(path), None)
+                .err()
+                .unwrap()
+                .problem;
+            assert_eq!(
+                problem.kind,
+                ProblemKind::X32CdFirmware(X32CdFirmwareProblem::Missing(Slot::CdUsa))
+            );
+            assert!(problem.summary.contains("Settings → BIOS"));
+            assert!(!problem.mega_cd_retry);
+        }
+
+        x32cd_bios(&mut config, dir.path());
+        let overlay = dir.path().join(Slot::Mars68k.key());
+        let original = fs::read(&overlay).unwrap();
+        let mut c2_overlay = [0; 256];
+        // Authored vectors from testroms/32xcd/firmware/x32-vectors.s.
+        for vector in c2_overlay.as_chunks_mut::<4>().0 {
+            *vector = 0xff_2000_u32.to_be_bytes();
+        }
+        c2_overlay[..4].copy_from_slice(&0xff_fffc_u32.to_be_bytes());
+        fs::write(&overlay, c2_overlay).unwrap();
+        let folder = top_runtime::firmware::Folder::scan(dir.path()).unwrap();
+        assert!(
+            folder
+                .x32cd_firmware_with_c2_doubles(top_core::Board::EARLY_NTSC, |slot| {
+                    crate::bios::path(&config, slot.key()).map(Path::to_owned)
+                })
+                .is_ok()
+        );
+        let problem = stage_game(&config, &folders, &Source::file(&enhanced), None)
+            .err()
+            .unwrap()
+            .problem;
+        assert_eq!(
+            problem.kind,
+            ProblemKind::X32CdFirmware(X32CdFirmwareProblem::InvalidDump(Slot::Mars68k))
+        );
+        assert!(problem.mega_cd_retry);
+        let bram = folders
+            .path(top_ui::settings::DataFolder::Saves, &config)
+            .join("mega-cd-usa.brm");
+        fs::create_dir_all(bram.parent().unwrap()).unwrap();
+        fs::write(&bram, [0]).unwrap();
+        assert!(
+            !stage_game(&config, &folders, &Source::file(&enhanced), None)
+                .err()
+                .unwrap()
+                .problem
+                .mega_cd_retry
+        );
+        fs::remove_file(bram).unwrap();
+        fs::write(&overlay, original).unwrap();
+
+        let mut single_key = None;
+        for (path, count) in [(&enhanced, 1), (&bin, 1), (&playlist, 2)] {
+            let staged = stage_game(&config, &folders, &Source::file(path), None).unwrap();
+            assert!(staged.is_x32cd());
+            assert!(staged.board.full.contains("Disc acceptance unverified"));
+            assert!(staged.board.full.starts_with("32X CD · USA"));
+            assert_eq!(staged.diagnostic_media(None).region.as_deref(), Some("USA"));
+            assert_eq!(staged.sega_cd().unwrap().disc_titles().len(), count);
+            assert_eq!(staged.disc_targets.len(), count);
+            if path == &enhanced {
+                single_key = Some(staged.key);
+            } else if path == &bin {
+                assert_eq!(Some(staged.key), single_key);
+            }
+        }
+        Member::new(&fs::canonicalize(&enhanced).unwrap(), None)
+            .set_choice(&mut config, DiscTargetChoice::MegaCd);
+        for path in [&enhanced, &bin, &playlist] {
+            let staged = stage_game(&config, &folders, &Source::file(path), None).unwrap();
+            assert!(!staged.is_x32cd());
+            assert!(staged.sega_cd().is_some());
+        }
+        Member::new(&fs::canonicalize(&ordinary).unwrap(), None)
+            .set_choice(&mut config, DiscTargetChoice::X32Cd);
+        assert!(
+            stage_game(&config, &folders, &Source::file(&ordinary), None)
+                .unwrap()
+                .is_x32cd()
+        );
+    }
+
+    #[test]
+    fn x32cd_desktop_loads_exact_from_the_game_profile_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let (cue, _) = crate::disc_target::tests::cue(dir.path(), "Enhanced", true);
+        let source = Source::file(cue);
+        let mut config = Config::default();
+        x32cd_bios(&mut config, dir.path());
+
+        let play = stage_game(&config, &folders, &source, None).unwrap();
+        assert!(play.x32cd_play());
+        config
+            .game_options
+            .entry(play.key)
+            .or_default()
+            .insert(top_session::X32CD_PROFILE_KEY.into(), "exact".into());
+        let exact = stage_game(&config, &folders, &source, None).unwrap();
+        assert!(!exact.x32cd_play());
+        assert!(exact.board.full.contains("Exact"));
+        let Launch::X32Cd(launch) = exact.launch else {
+            panic!("expected 32X CD media");
+        };
+        let mut session = launch.media.session(None).unwrap();
+        assert_eq!(
+            top_host_api::CoreSession::probe(&mut session)
+                .unwrap()
+                .cpus()
+                .len(),
+            5
+        );
+    }
+
+    #[test]
+    fn x32cd_discs_share_one_pcb_slot_and_prevent_clearing_it_while_mounted() {
+        use crate::disc_target::Member;
+        use top_core::{PcbCapacity, PcbSlot};
+        use top_runtime::{MonotonicClock, x32cd::erase_pcb_slot};
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let mut config = Config::default();
+        x32cd_bios(&mut config, dir.path());
+        let slot = PcbSlot::new(4).unwrap();
+        let capacity = PcbCapacity::Mib16;
+        let (first, _) = crate::disc_target::tests::cue(dir.path(), "First game", true);
+        let (second, second_bin) = crate::disc_target::tests::cue(dir.path(), "Second game", true);
+        let mut second_sector = fs::read(&second_bin).unwrap();
+        second_sector[0x210] = 2;
+        fs::write(second_bin, second_sector).unwrap();
+        for (disc, protect) in [(&first, false), (&second, true)] {
+            Member::new(&fs::canonicalize(disc).unwrap(), None).set_pcb(
+                &mut config,
+                Some(slot),
+                protect,
+            );
+        }
+        let one = stage_game(&config, &folders, &Source::file(&first), None).unwrap();
+        let two = stage_game(&config, &folders, &Source::file(&second), None).unwrap();
+        assert_ne!(one.key, two.key);
+        assert!(
+            two.board
+                .full
+                .contains("Battery 4 · Emulator-only · Write protected")
+        );
+        let battery = one.pcb_path().unwrap();
+        assert_eq!(two.pcb_path(), Some(battery));
+        assert_ne!(one.files.save, battery);
+        assert_eq!(battery.file_name().unwrap(), "RAM Cart 16 MB-4.ram");
+        let saves = battery.parent().unwrap();
+
+        erase_pcb_slot(saves, capacity, slot, false).unwrap();
+        assert!(erase_pcb_slot(saves, capacity, slot, false).is_err());
+        let prefix = [0x12, 0x34, 0x56];
+        fs::write(battery, prefix).unwrap();
+        for staged in [&one, &two] {
+            let game = staged
+                .spawn(MonotonicClock::default(), RuntimeOptions::default())
+                .unwrap();
+            assert!(erase_pcb_slot(saves, capacity, slot, true).is_err());
+            game.runtime.commit_save().unwrap().recv().unwrap().unwrap();
+            game.runtime.shutdown().unwrap();
+            let bytes = fs::read(battery).unwrap();
+            assert_eq!(bytes.len(), capacity.len_bytes());
+            assert_eq!(&bytes[..prefix.len()], &prefix);
+            assert!(bytes[prefix.len()..].iter().all(|&b| b == 0xff));
+        }
+        assert!(!one.files.save.exists());
+        erase_pcb_slot(saves, capacity, slot, true).unwrap();
+        assert!(fs::read(battery).unwrap().iter().all(|&b| b == 0xff));
+    }
+
+    #[test]
+    fn x32cd_desktop_play_flushes_shared_bram_and_retries_a_failed_write() {
+        use top_runtime::{Command, MonotonicClock};
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = crate::folders::Folders::legacy(dir.path().into());
+        let (disc, _) = crate::disc_target::tests::cue(dir.path(), "Enhanced", true);
+        let mut config = Config::default();
+        x32cd_bios(&mut config, dir.path());
+        let staged = stage_game(&config, &folders, &Source::file(&disc), None).unwrap();
+        let path = &staged.files.save;
+        assert_eq!(
+            path,
+            &stage_no_disc(&config, &folders, None, None)
+                .unwrap()
+                .files
+                .save
+        );
+        assert_eq!(path.file_name().unwrap(), "mega-cd-usa.brm");
+        assert!(!path.exists());
+        let mut game = staged
+            .spawn(MonotonicClock::default(), RuntimeOptions::default())
+            .unwrap();
+        let cart = path.with_file_name("backup-cart.srm");
+        fs::write(&cart, [0x73; 8192]).unwrap();
+        game.runtime.hold().unwrap().recv().unwrap().unwrap();
+        assert!(!path.exists());
+
+        // Directory in place of the regional file makes the first flush fail.
+        fs::create_dir(path).unwrap();
+        tests::command(&mut game, Command::RunField);
+        assert!(game.runtime.status().cut.edge > 0);
+        assert!(matches!(
+            tests::command(&mut game, Command::NativeCapture),
+            top_runtime::Reply::NativeCapture(Some(_))
+        ));
+        assert!(game.runtime.hold().unwrap().recv().unwrap().is_err());
+        fs::remove_dir(path).unwrap();
+        game.runtime.hold().unwrap().recv().unwrap().unwrap();
+        game.runtime.shutdown().unwrap();
+
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(bytes.len(), 8192);
+        assert_eq!(bytes[0], 0x5a);
+        assert_eq!(fs::read(cart).unwrap(), [0x73; 8192]);
+        let cd = stage_no_disc(&config, &folders, None, None).unwrap();
+        let ordinary = cd.no_disc().unwrap().session(Some(&bytes)).unwrap();
+        assert_eq!(ordinary.export_cd_bram(), bytes);
+
+        let cd_bios = dir.path().join("cd-firmware");
+        crate::bios::set_path(&mut config, "mega_cd_europe", cd_bios.to_str());
+        config.options.insert("md_region".into(), "pal".into());
+        let europe = stage_game(&config, &folders, &Source::file(&disc), None).unwrap();
+        assert_eq!(europe.files.save, path.with_file_name("mega-cd-europe.brm"));
+        assert!(!europe.files.save.exists());
+
+        config
+            .options
+            .insert("md_board".into(), "early-japan".into());
+        let refusal = stage_game(&config, &folders, &Source::file(&disc), None)
+            .err()
+            .unwrap();
+        assert_eq!(
+            refusal.problem.kind,
+            crate::load_error::ProblemKind::X32CdFirmware(
+                crate::load_error::X32CdFirmwareProblem::UnsupportedBoard
+            ),
+        );
+        assert!(refusal.problem.summary.contains("choose NTSC"));
+        assert!(!refusal.problem.mega_cd_retry);
+        config.options.remove("md_region");
+        crate::bios::set_path(&mut config, "mega_cd_japan", cd_bios.to_str());
+        let japan = stage_game(&config, &folders, &Source::file(&disc), None).unwrap();
+        assert_eq!(japan.files.save, path.with_file_name("mega-cd-japan.brm"));
+        assert!(!japan.files.save.exists());
+
+        config.options.remove("md_board");
+        fs::write(path, [0; 7]).unwrap();
+        let refusal = stage_game(&config, &folders, &Source::file(&disc), None)
+            .err()
+            .unwrap();
+        assert!(refusal.problem.summary.contains("is 7 bytes"));
+        assert!(refusal.problem.summary.contains("8,192 bytes"));
+    }
+
     #[test]
     fn disc_boot_refusals_keep_bios_bram_import_and_playlist_context() {
         let dir = tempfile::tempdir().unwrap();
@@ -2342,7 +3070,7 @@ pub(crate) mod no_disc_tests {
             assert!(
                 media
                     .launch_line()
-                    .contains("Unknown, Candidate) profile=mcd-cd-boot-nonstrict-v12")
+                    .contains("Unknown, Candidate) profile=mcd-cd-boot-nonstrict-v14")
             );
             assert!(!staged.files.save.exists());
         }

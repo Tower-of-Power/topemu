@@ -1915,7 +1915,7 @@ fn inspect_counters_follow_a_pinned_md_schedule() {
     }
     let actual = &exec.counters;
     for (id, master) in actual.masters.iter().take(2).enumerate() {
-        assert_eq!(master.scheduler_entries, master.stops.iter().sum());
+        assert_eq!(master.scheduler_entries, master.stops.iter().sum::<u64>());
         assert_eq!(
             master.cycles,
             exec.obs.events[id]

@@ -4,6 +4,7 @@ mod audio;
 mod clock;
 pub mod config;
 pub mod content;
+pub mod diagnostics;
 mod driver;
 mod events;
 pub use top_content::firmware;
@@ -15,13 +16,16 @@ mod macos_activity;
 pub mod mdcd;
 pub mod meganet;
 pub mod megasd;
+pub mod mld;
 mod observe;
 mod pacing;
 pub mod performance;
+pub mod pro;
 mod rewind_worker;
 mod session;
 pub mod thread_priority;
 mod video;
+pub mod x32cd;
 
 pub use audio::{
     AudioBand, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput, AudioStatus,
@@ -252,6 +256,7 @@ pub struct Status {
     /// where a save is refused, and before the first field completes.
     pub slot_ready: bool,
     pub digests: Option<top_session::FrameDigests>,
+    pub mld: Option<mld::Status>,
     pub gg_audio_focus: Option<top_session::GgSeat>,
     pub integrity: bool,
     /// External/debug writes have been admitted in this session. Sticky across loads and rewind.
@@ -289,14 +294,18 @@ pub struct Status {
     pub save_failures: u64,
 }
 
+type MldOperation = Box<dyn FnOnce(Option<&mut top_session::mld::MldSession>) + Send>;
+
 type Inspection =
     Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, top_host_api::IntegrityReport) + Send>;
 
 pub type EventPacket = std::sync::Weak<top_host_api::observe::ObservationPacket>;
 
 enum Message {
+    Diagnostics(Option<diagnostics::Sink>),
     Command(u64, Command),
     Inspect(Inspection),
+    Mld(MldOperation),
     ReadEvents(mpsc::Sender<Option<EventPacket>>),
     SetVsync(Option<top_host_api::Ratio>),
     Presented(u64, top_gfx::PresentFeedback),
@@ -626,6 +635,45 @@ impl Runtime {
         Ok(receiver)
     }
 
+    /// Execute a Mega LD replay or movie operation at the next core boundary.
+    /// A caller can pause playback to pin the cut, read a checkpoint, verify a
+    /// movie or peer checkpoint, and submit confirmed inputs for the next field.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn with_mld<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut top_session::mld::MldSession) -> T + Send + 'static,
+    ) -> io::Result<mpsc::Receiver<Option<T>>> {
+        let (send, receive) = mpsc::channel();
+        self.send_message(Message::Mld(Box::new(move |session| {
+            let _ = send.send(session.map(operation));
+        })))?;
+        Ok(receive)
+    }
+
+    /// Capture the current Mega LD cut, state hash, and tagged MLD1/AUD1.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn mld_checkpoint(
+        &self,
+    ) -> io::Result<mld::Reply<Result<top_session::mld::Checkpoint, StateError>>> {
+        self.with_mld(top_session::mld::MldSession::checkpoint)
+    }
+
+    /// Check a recorded movie or confirmed peer cut on the core thread.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn check_mld_replay(
+        &self,
+        identity: top_session::mld::ReplayIdentity,
+        expected: top_session::mld::Checkpoint,
+    ) -> io::Result<mld::Reply<Result<(), top_session::mld::ReplayError>>> {
+        self.with_mld(move |session| session.check_replay(identity, expected))
+    }
+
     /// Write the save RAM the core has not written yet, at the core's next
     /// command boundary, and report how that write went. Without a save
     /// file the reply is `Ok`. After a failure the pages stay dirty, so a
@@ -664,6 +712,14 @@ impl Runtime {
         let (sender, receiver) = mpsc::channel();
         self.send_message(Message::Hold(sender))?;
         Ok(receiver)
+    }
+
+    /// Install or remove the run's opt-in diagnostic sink in command order.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn set_diagnostic_sink(&self, sink: Option<diagnostics::Sink>) -> io::Result<()> {
+        self.send_message(Message::Diagnostics(sink))
     }
 
     /// Drain on every shell pump, including while paused or skipping drawing.

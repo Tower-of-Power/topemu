@@ -2980,7 +2980,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "top-app"
-version = "0.0.26-dev"
+version = "0.0.31-dev"
 dependencies = [
  "crc32fast",
  "encoding_rs",
@@ -3000,6 +3000,7 @@ dependencies = [
  "top-gfx-gl",
  "top-gfx-sdl",
  "top-host-api",
+ "top-mmi-synth",
  "top-platform-sdl",
  "top-runtime",
  "top-session",
@@ -3057,6 +3058,9 @@ version = "0.1.0"
 dependencies = [
  "chd",
  "crc32fast",
+ "flate2",
+ "serde",
+ "serde_json",
  "sevenz-rust2",
  "sha1",
  "sha2 0.10.9",
@@ -3064,6 +3068,7 @@ dependencies = [
  "tempfile",
  "top-cart",
  "top-core",
+ "top-mmi-synth",
  "zip",
 ]
 
@@ -3079,6 +3084,7 @@ dependencies = [
  "top-io",
  "top-lspc",
  "top-m68000",
+ "top-mmi-synth",
  "top-opn2",
  "top-opnb",
  "top-psg",
@@ -3140,7 +3146,7 @@ dependencies = [
 
 [[package]]
 name = "top-libretro"
-version = "0.0.26-dev"
+version = "0.0.31-dev"
 dependencies = [
  "sha1",
  "sha2 0.10.9",
@@ -3190,6 +3196,18 @@ dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-mmi-synth"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]
@@ -3290,6 +3308,7 @@ dependencies = [
  "top-gfx",
  "top-host-api",
  "top-io",
+ "top-mmi-synth",
  "top-probe",
  "top-session",
  "top-test-pattern",
@@ -3304,6 +3323,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-core",
  "top-host-api",
+ "top-mmi-synth",
  "top-probe",
  "top-state",
 ]

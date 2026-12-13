@@ -268,6 +268,8 @@ pub(super) trait Devices<const N: usize>: MdExt {
     const PLAY_CENSUS: bool = false;
     /// Mega CD Play fast path for Main-owned Word RAM inside `md/play.rs`.
     const HAS_CD_WORD_RAM: bool = false;
+    /// A mounted cartridge can observe Main writes to local RAM.
+    const SNOOPS_MAIN_WRITES: bool = false;
     fn play_word_ram_ready(&self, _address: u32) -> bool {
         false
     }
@@ -418,6 +420,7 @@ pub(super) trait Devices<const N: usize>: MdExt {
         None
     }
     fn apply<H: crate::profile::Hooks>(&mut self, _: H, _route: Route, _req: &CycleReq, _at: u64) {}
+    fn snoop_main_write<H: Hooks>(&mut self, _: H, _: Route, _: &CycleReq, _: u64) {}
     fn pbc_peek(&self, _target: Target) -> u8 {
         0xff
     }
@@ -1417,6 +1420,12 @@ pub(super) fn bus_cause(
     }
 }
 
+fn main_ram_write(storage: Option<Object>, req: &CycleReq) -> bool {
+    req.master == MAIN
+        && req.kind.is_write()
+        && matches!(storage, Some(Object::Work | Object::Sound))
+}
+
 impl Effect {
     fn at<X: Exec, const N: usize>(
         board: &BoardState<N>,
@@ -1500,6 +1509,9 @@ impl Effect {
                 &self.req,
                 edge,
             );
+        }
+        if E::SNOOPS_MAIN_WRITES && main_ram_write(storage, &self.req) {
+            ext.snoop_main_write(exec.exec.md_device_hooks(), self.route, &self.req, edge);
         }
         observe_adapter(board, ext, self.route, &self.req, edge, exec);
         board.change(
@@ -3602,8 +3614,8 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     edge - self.at,
                 ));
             }
-            // An acquired bus or an open wait can outlive several 14-clock
-            // checks with no new CPU request. Service those waits in order.
+            // An acquired bus or an open wait can span several Main service
+            // periods without a new CPU request. Check at these wait edges too.
             if E::LIVE_CROSSINGS
                 && E::PLAY_CENSUS
                 && (self.island.board.state.reservations[0].held_by(super::chips::DMA)
@@ -4357,6 +4369,7 @@ trait Responses: MdExt {
     const PBC: bool = false;
     const CPU_CLOCKS: [top_time::ClockDef; 2] = [RESETS[0].clock, RESETS[1].clock];
     const ADAPTER: bool = false;
+    const SNOOPS_MAIN_WRITES: bool = false;
     fn adapter_effect(
         &self,
         _: Route,
@@ -4391,6 +4404,7 @@ trait Responses: MdExt {
         None
     }
     fn apply<H: crate::profile::Hooks>(&mut self, _: H, _route: Route, _req: &CycleReq, _at: u64) {}
+    fn snoop_main_write<H: Hooks>(&mut self, _: H, _: Route, _: &CycleReq, _: u64) {}
     fn pbc_media(&mut self) -> Option<&mut super::pbc::Pbc> {
         None
     }
@@ -4430,6 +4444,7 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
         self.0.md_wait(at, exec);
     }
     const ADAPTER: bool = E::LIVE_CROSSINGS;
+    const SNOOPS_MAIN_WRITES: bool = E::SNOOPS_MAIN_WRITES;
     fn adapter_effect(
         &self,
         route: Route,
@@ -4475,6 +4490,9 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
         } else {
             self.0.apply(hooks, route, req, at);
         }
+    }
+    fn snoop_main_write<H: Hooks>(&mut self, hooks: H, route: Route, req: &CycleReq, at: u64) {
+        self.0.snoop_main_write(hooks, route, req, at);
     }
     fn pbc_media(&mut self) -> Option<&mut super::pbc::Pbc> {
         self.0.pbc_media()
@@ -4773,6 +4791,10 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
                 req,
                 edge,
             );
+        }
+        if E::SNOOPS_MAIN_WRITES && main_ram_write(storage, req) {
+            self.extension
+                .snoop_main_write(self.exec.exec.md_device_hooks(), route, req, edge);
         }
         observe_adapter(self.board, &self.extension, route, req, edge, self.exec);
         self.board
@@ -5448,7 +5470,9 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
     }
 
     fn boundary_horizon(&self) -> u64 {
-        self.exec.stop_at
+        self.exec
+            .combined_boundary_horizon()
+            .unwrap_or(self.exec.stop_at)
     }
 
     fn interrupt_at(&mut self, accepted: Option<u64>) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Internal backup RAM: backup-ram.md §§1–3. No host formatting.
-use super::{CdRegion, MdCd, System, gate::Unknown};
+use super::{CdIsland, CdRegion, Island, MdCd, System, gate::Unknown};
 use top_bus::CycleReq;
 use top_state::{MemBlock, MemClass, MemId};
 
@@ -56,7 +56,7 @@ impl CdRegion {
 impl System<MdCd> {
     #[must_use]
     pub fn export_cd_bram(&self) -> &[u8] {
-        self.machine.sys.c.bram.bytes()
+        self.machine.sys.c.export_bram()
     }
 
     /// Changed-write journal position, restored with the C island at every cut.
@@ -71,16 +71,41 @@ impl System<MdCd> {
     /// # Panics
     /// If the internal store violates its fixed 8 KiB geometry.
     pub fn import_cd_bram(&mut self, bytes: &[u8]) -> Result<(), CdBramError> {
+        self.machine.sys.c.import_bram(bytes)?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+}
+
+impl CdIsland {
+    pub(crate) fn export_bram(&self) -> &[u8] {
+        self.c.export_bram()
+    }
+
+    pub(crate) const fn bram_generation(&self) -> u64 {
+        self.c.bram_generation
+    }
+
+    pub(crate) fn import_bram(&mut self, bytes: &[u8]) -> Result<(), CdBramError> {
+        self.c.import_bram(bytes)
+    }
+}
+
+impl Island {
+    fn export_bram(&self) -> &[u8] {
+        self.bram.bytes()
+    }
+
+    fn import_bram(&mut self, bytes: &[u8]) -> Result<(), CdBramError> {
         if bytes.len() != CD_BRAM_LEN {
             return Err(CdBramError {
                 actual: bytes.len(),
             });
         }
-        if self.export_cd_bram() != bytes {
-            self.machine.sys.c.bram_generation = self.machine.sys.c.bram_generation.wrapping_add(1);
+        if self.export_bram() != bytes {
+            self.bram_generation = self.bram_generation.wrapping_add(1);
         }
-        assert!(self.machine.sys.c.bram.write(0, bytes));
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        assert!(self.bram.write(0, bytes));
         Ok(())
     }
 }

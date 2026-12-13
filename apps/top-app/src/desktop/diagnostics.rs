@@ -213,6 +213,9 @@ impl Running {
                     Self::write_emulation_settings(&self.core.runtime, log, &status, playback);
                     log.detail(format_args!("\nSession events"));
                 })?;
+        self.core
+            .runtime
+            .set_diagnostic_sink(Some(log.runtime_sink()))?;
         diagnostic_log::attach_console(&log);
         self.core.diagnostic_log = Some(log);
         Ok(())
@@ -269,6 +272,7 @@ impl Running {
             return Ok(());
         }
         let status = self.diagnostic_status();
-        self.diagnostic_run.finish(&status, outcome)
+        let disabled = self.core.runtime.set_diagnostic_sink(None);
+        self.diagnostic_run.finish(&status, outcome).and(disabled)
     }
 }

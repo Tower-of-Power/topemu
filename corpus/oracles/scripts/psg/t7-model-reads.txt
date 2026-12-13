@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#access-paths-and-timing
+# spec: crates/top-psg/src/lib.rs
 # test: T7 (model side) Nuked-PSG read API: the packed gated attenuation word, no state change.
 # Not a CPU bus read; the CPU result stays U-0131.
 id t7-model-reads

@@ -7,9 +7,15 @@
 wait_command:
     cmpi.w #STREAM_CMD,SUB_GATE+0x10
     bne.s wait_command
+.ifdef TIMER_PAD
+    move.b #8,SUB_GATE+0x33
+    move.b #1,SUB_GATE+0x31
+.endif
+.ifndef BLOCKED
 wait_word_ram:
     btst #1,SUB_GATE+3
     beq.s wait_word_ram
+.endif
     lea stream(pc),a0
     lea SUB_WORD,a1
     moveq #STREAM_WORDS-1,d0

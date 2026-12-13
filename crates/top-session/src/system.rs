@@ -11,22 +11,32 @@ use top_host_api::{StopReason, Time};
 /// Keep the host's measured scheduler interval aligned with the sampled core run.
 macro_rules! profiled_play {
     ($hooks:expr, |$exec:ident| $run:expr) => {{
+        $crate::system::profile_hooks!($hooks, |hooks| {
+            let $exec = &mut top_core::ProfiledPlay(hooks);
+            $run
+        })
+    }};
+}
+pub(crate) use profiled_play;
+
+macro_rules! profile_hooks {
+    ($hooks:expr, |$active:ident| $run:expr) => {{
         use $crate::profile::{Hooks as _, Stage};
         let hooks = $hooks;
         let _core = hooks.scope(Stage::Scheduler);
         if let Some(callbacks) = hooks.sampling {
             let state = top_core::profile::SampleState::new(callbacks);
-            let $exec = &mut top_core::ProfiledPlay(state.hooks());
+            let $active = state.hooks();
             let result = $run;
             state.finish();
             result
         } else {
-            let $exec = &mut top_core::ProfiledPlay(hooks);
+            let $active = hooks;
             $run
         }
     }};
 }
-pub(crate) use profiled_play;
+pub(crate) use profile_hooks;
 
 /// Fixed mounted-media identity for a Mode 1 session. Set at construction
 /// from the imported disc and the validated BIOS; never changes for the
@@ -43,7 +53,7 @@ pub struct MountedMedia {
     pub media_digest: [u8; 32],
     /// Identity of the validated 128 KiB regional CD BIOS.
     pub bios: CdBiosIdentity,
-    /// Playable profile (`msu-md-physical-nonstrict-v12`) or `None` for strict.
+    /// Playable profile (`msu-md-physical-nonstrict-v14`) or `None` for strict.
     pub profile: Option<&'static str>,
 }
 
@@ -417,13 +427,12 @@ impl SessionSystem for System<Md> {
 }
 
 pub struct MdCdStaging {
+    pub(crate) ld: Option<alloc::boxed::Box<crate::mld::Output>>,
     pub(crate) profiling: Option<crate::profile::Callbacks>,
     pub(crate) swap_movie: Option<crate::CdSwapMovie>,
     pub(crate) states: crate::state::CdStates,
     pub(crate) saves: crate::persistence::SaveRam,
-    pub(crate) bram: crate::persistence::SaveRam,
-    pub(crate) bram_generation: u64,
-    pub(crate) bram_missing: bool,
+    pub(crate) bram: crate::persistence::CdBramSave,
     pub(crate) recovery: Slot<CdMachine>,
     pub(crate) output: MdOutput,
     pub(crate) fired_video_hacks: u16,
@@ -474,13 +483,16 @@ impl SessionSystem for System<MdCd> {
 
     fn staging(&self, fingerprint: [u8; 32]) -> Self::Staging {
         MdCdStaging {
+            ld: (self.cd_board() == top_core::CdBoard::SegaPac).then(alloc::boxed::Box::default),
             profiling: None,
             swap_movie: None,
             states: crate::state::CdStates::new(self),
             saves: crate::persistence::SaveRam::new(self.export_save()),
-            bram: crate::persistence::SaveRam::new(self.export_cd_bram()),
-            bram_generation: self.cd_bram_generation(),
-            bram_missing: true,
+            bram: crate::persistence::CdBramSave::new(
+                self.export_cd_bram(),
+                self.cd_bram_generation(),
+                true,
+            ),
             recovery: self.slot(),
             output: MdOutput::with_capacity(DOTS, DOTS, PCM),
             fired_video_hacks: 0,
@@ -507,7 +519,6 @@ impl SessionSystem for System<MdCd> {
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
     ) -> Result<(), StopReason> {
-        use top_core::RunOutcome::{DeviceStopped, Reached};
         macro_rules! run {
             ($exec:expr) => {
                 self.run_cd_with_output(
@@ -530,32 +541,90 @@ impl SessionSystem for System<MdCd> {
             staging.fired_video_hacks = 0;
         }
         staging.fired_video_hacks |= firings.hacks;
-        match outcome {
-            Reached(cut) if cut == target => Ok(()),
-            DeviceStopped { cut, errors, .. } => Err(crate::md::device_stop(cut, target, errors)),
-            top_core::RunOutcome::MediaFault { cut, fault } => Err(StopReason {
-                device_errors: alloc::vec![top_host_api::DeviceFault {
-                    source: top_host_api::SourceId::MEDIA,
-                    code: fault.code,
-                    diagnostics: alloc::vec![top_host_api::Diagnostic::Media {
-                        frame: fault.frame,
-                        container: fault.container,
-                        path: fault.path,
-                        reason: fault.reason,
-                    }],
+        cd_outcome(outcome, self.cut(), target, 3)
+    }
+}
+
+impl SessionSystem for System<top_core::S32xCd> {
+    type Composition = top_core::S32xCd;
+    type Interval = FieldInterval;
+    type Staging = crate::x32cd::Staging;
+    type Media = ();
+    type Settings = crate::MdSettings;
+
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+
+    fn predict_field(&self) -> Option<(Time, FieldInterval)> {
+        let interval = self.predict_field()?;
+        Some((Time::md(interval.end), interval))
+    }
+
+    fn field_info(&self, index: u64, interval: FieldInterval) -> FieldInfo {
+        self.field_info(index, interval)
+    }
+
+    fn audio_position(&self) -> u64 {
+        self.audio_position()
+    }
+
+    fn staging(&self, (): ()) -> Self::Staging {
+        crate::x32cd::Staging::new(self)
+    }
+
+    fn surface_digest(
+        staging: &Self::Staging,
+        _: &crate::Surface,
+        profile: crate::DacProfile,
+    ) -> crate::SurfaceDigest {
+        staging.picture.digest(profile)
+    }
+
+    fn play(
+        &mut self,
+        target: Time,
+        staging: &mut Self::Staging,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> Result<(), StopReason> {
+        let outcome = crate::x32cd::run_to(self, target, &mut staging.recovery, video, audio);
+        cd_outcome(outcome, self.cut(), target, Self::x32cd_cd_source())
+    }
+}
+
+pub(crate) fn cd_outcome<R>(
+    outcome: top_core::RunOutcome<R>,
+    current: Time,
+    target: Time,
+    evidence_source: u8,
+) -> Result<(), StopReason> {
+    use top_core::RunOutcome::{DeviceStopped, Reached};
+    match outcome {
+        Reached(cut) if cut == target => Ok(()),
+        DeviceStopped { cut, errors, .. } => Err(crate::md::device_stop(cut, target, errors)),
+        top_core::RunOutcome::MediaFault { cut, fault } => Err(StopReason {
+            device_errors: alloc::vec![top_host_api::DeviceFault {
+                source: top_host_api::SourceId::MEDIA,
+                code: fault.code,
+                diagnostics: alloc::vec![top_host_api::Diagnostic::Media {
+                    frame: fault.frame,
+                    container: fault.container,
+                    path: fault.path,
+                    reason: fault.reason,
                 }],
-                ..stopped(cut, target)
-            }),
-            top_core::RunOutcome::UnknownHardware { cut, evidence } => Err(StopReason {
-                device_errors: alloc::vec![top_host_api::DeviceFault {
-                    source: top_host_api::SourceId(3),
-                    code: 0,
-                    diagnostics: alloc::vec![top_host_api::Diagnostic::Evidence(evidence)],
-                }],
-                ..stopped(cut, target)
-            }),
-            _ => Err(stopped(self.cut(), target)),
-        }
+            }],
+            ..stopped(cut, target)
+        }),
+        top_core::RunOutcome::UnknownHardware { cut, evidence } => Err(StopReason {
+            device_errors: alloc::vec![top_host_api::DeviceFault {
+                source: top_host_api::SourceId(u32::from(evidence_source)),
+                code: 0,
+                diagnostics: alloc::vec![top_host_api::Diagnostic::Evidence(evidence)],
+            }],
+            ..stopped(cut, target)
+        }),
+        _ => Err(stopped(current, target)),
     }
 }
 
@@ -638,7 +707,7 @@ pub struct S32xStaging<const PEER: bool> {
     pub(crate) benchmark: crate::mars::Benchmark,
 
     pub(crate) prefix: Option<(FieldInterval, top_core::av::FieldPrefix, bool)>,
-    pub(crate) debugger: crate::mars_debug::MarsDebugger<PEER>,
+    pub(crate) debugger: crate::mars_debug::MarsDebugger<top_core::S32xMachine<false, true, PEER>>,
     pub(crate) states: crate::state::MarsStates<PEER>,
     pub(crate) saves: crate::persistence::SaveRam,
     pub(crate) recovery: Slot<top_core::S32xMachine<false, true, PEER>>,

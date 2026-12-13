@@ -358,6 +358,36 @@ pub(crate) fn fingerprint(
     Ok(hash.finalize().into())
 }
 
+pub(super) struct TimelineHasher {
+    canonical: Sha256,
+    media: Sha256,
+}
+
+impl TimelineHasher {
+    pub fn new(tracks: &[BuiltTrack], lead_out: u32) -> Result<Self, DiscError> {
+        Ok(Self {
+            canonical: fingerprint_prefix(tracks, lead_out)?,
+            media: Sha256::new(),
+        })
+    }
+
+    pub fn push(&mut self, frame: &top_core::Frame) {
+        self.canonical
+            .update([u8::from(frame.kind == top_core::SectorKind::Mode1)]);
+        self.canonical.update(frame.raw);
+        self.canonical.update(frame.subcode);
+        self.media.update(frame.raw);
+        self.media.update(frame.subcode);
+    }
+
+    pub fn finish(self) -> ([u8; 32], [u8; 32]) {
+        (
+            self.canonical.finalize().into(),
+            self.media.finalize().into(),
+        )
+    }
+}
+
 pub(crate) fn fingerprint_prefix(
     tracks: &[BuiltTrack],
     lead_out: u32,

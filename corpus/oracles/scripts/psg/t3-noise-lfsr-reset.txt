@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#noise-channel
+# spec: crates/top-psg/src/lib.rs
 # test: T3 both write forms restart the LFSR, including while the output is high
 id t3-noise-lfsr-reset
 chip psg

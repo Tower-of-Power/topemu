@@ -16,6 +16,8 @@ U-0400 through U-0411 and U-0440 through U-0459 were filed from the SMS specs. U
 
 U-0800 through U-0808 cover [32X CD composition](../specs/32xcd/system.md) (reference 792, 2026-12-12).
 
+U-0820 through U-0823 cover [32X CD RAM carts](../specs/32xcd/ram-carts.md) (reference 798, 2026-12-12).
+
 U-0860 through U-0870 cover [Mega LD](../specs/mld/pac-bridge.md) (reference 791, 2026-12-12). U-0860..U-0919 are reserved for M-MLD.
 
 | id | system | component | one-line question | impact |
@@ -372,6 +374,10 @@ U-0860 through U-0870 cover [Mega LD](../specs/mld/pac-bridge.md) (reference 791
 | [U-0806](U-0806-32xcd-backup-cart.md) | 32xcd | backup cartridge | How does a non-bootable backup cartridge affect SH CART and Main decode across RV and ADEN? | medium — saved data |
 | [U-0807](U-0807-32xcd-identification.md) | 32xcd | disc target hints | Which additional designations or hybrid discs make the hardware field ambiguous or incomplete? | medium — library classification |
 | [U-0808](U-0808-32xcd-audio.md) | 32xcd | audio levels | What are the combined analog gains, filters and clipping points by board and cable path? | medium — balance and overload |
+| [U-0820](U-0820-32xcd-pcb-page-delivery.md) | 32xcd | PCB paging | Which /TIME writes reach the latches around RV changes, with ADEN set? | high — wrong page overwritten |
+| [U-0821](U-0821-32xcd-pro-bus.md) | 32xcd, 32x | PRO bus ownership | When do C, byte writes and concurrent Main/SH accesses change selects or stored data? | high — boot and corruption |
+| [U-0822](U-0822-32xcd-pro-media.md) | 32x, 32xcd | PRO music and SD | Which MD+ timings, queue rules and SD effects apply to each firmware and FPGA configuration? | medium — music and saves |
+| [U-0823](U-0823-32xcd-edio-capacity.md) | 32x, 32xcd | PRO EDIO capacity | Which replies, status, file position and partial data result when a write exceeds free space? | high — silent save loss |
 | [U-0860](U-0860-mld-decode.md) | mld | Sub bus decode | Can Sub read aliases safely, and what drives the upper lane on byte and word cycles? | high — a wrong lane or alias can hang Sub |
 | [U-0861](U-0861-mld-link.md) | mld | Player link and polling | When do status, packet errors and interrupts become visible relative to a PAC command? | high — busy polling can stall boot |
 | [U-0862](U-0862-mld-recognition.md) | mld | Disc recognition | Which status, TOC, VBI and data fields decide whether each PAC BIOS boots Sega software? | high — firmware can reject a valid game |

@@ -1,4 +1,4 @@
-# spec: docs/specs/md/psg.md#volume-dac-and-test-registers
+# spec: crates/top-psg/src/lib.rs
 # test: T4 debug volume override, bit 9 enable, bits 11-10 select
 id t4-test-override
 chip psg

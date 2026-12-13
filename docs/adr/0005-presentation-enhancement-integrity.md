@@ -393,9 +393,9 @@ pub struct PcmBatch<'a> { pub first: u64, pub rate: u32, pub frames: &'a [[i16; 
   during volume modulation. For example, NTSC period 3 produces a
   37.29 kHz square whose fundamental folds to 10.71 kHz under point
   sampling. The frequencies follow from the divider in the
-  [PSG spec](../specs/md/psg.md#tone-channels) (`consensus`). The
+  [PSG spec](../../crates/top-psg/src/lib.rs) (`consensus`). The
   filter and its delay are implementation choices. The baseline uses the
-  [VA3 midband balance](../specs/md/psg.md#baseline-relative-level).
+  [VA3 midband balance](../../crates/top-audio/src/lib.rs).
   Other board gains and analog responses remain [U-0007](../unknowns/U-0007-md-analog-audio-per-board.md).
 - **The mixer is a device** in `top-audio`, advanced like any other. Its
   filter and rate-conversion history is machine state: a load must

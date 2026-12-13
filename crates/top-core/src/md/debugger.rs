@@ -29,6 +29,7 @@ struct PassResult<R> {
 }
 
 pub(super) mod activity;
+pub(crate) use activity::M68kPhaseRegisters;
 
 /// Why a read-only debugger storage operand has no byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,6 +38,96 @@ pub enum PeekError {
     Unmapped,
     DevicePort,
     PartiallyDriven,
+}
+
+impl MdMachine {
+    fn debug_bus_byte(
+        &self,
+        route: super::decode::Route,
+        req: &top_bus::CycleReq,
+        at: Time,
+        storage_only: bool,
+    ) -> Result<u8, PeekError> {
+        use super::decode::Target;
+        let cart = self.chips.cart.native().expect("native MD cartridge");
+        let index = route.address as usize;
+        match route.target {
+            Target::SoundRam => self.sound_ram().get(index & 0x1fff).copied(),
+            Target::WorkRam => self.work_ram().get(index & 0xffff).copied(),
+            Target::TmssRom => self.island.board.firmware_byte(index),
+            Target::Cartridge if storage_only && cart.debug_port(route.address) => {
+                return Err(PeekError::DevicePort);
+            }
+            Target::Cartridge => {
+                let driven = cart.read_driven(
+                    &top_bus::CycleReq {
+                        addr: route.address,
+                        ..*req
+                    },
+                    at,
+                );
+                match driven.mask {
+                    0xff => Some(driven.data.to_le_bytes()[0]),
+                    0 => None,
+                    _ => return Err(PeekError::PartiallyDriven),
+                }
+            }
+            Target::Open | Target::Float | Target::SoundFloat => None,
+            _ => return Err(PeekError::DevicePort),
+        }
+        .ok_or(PeekError::Unmapped)
+    }
+
+    pub(crate) fn debug_expansion_byte(
+        &self,
+        master: crate::MasterSlot,
+        address: u32,
+        at: Time,
+        cd: crate::mcd::Boot,
+        adapter: (&crate::x32::map::Map, crate::x32::map::CartridgeSlot),
+        expansion: impl FnOnce(crate::x32::decode::MdSelect, u32, &top_bus::CycleReq) -> Option<u8>,
+    ) -> Option<u8> {
+        use super::scheduler::Devices;
+        use crate::x32::{decode::MdSelect, map::Select};
+        let limit = match master {
+            crate::MasterSlot::M68000 => 0xff_ffff,
+            crate::MasterSlot::Z80 => 0xffff,
+            _ => return None,
+        };
+        if address > limit {
+            return None;
+        }
+        let req = top_bus::CycleReq {
+            master: master as u8,
+            addr: address,
+            size: top_bus::Size::Byte,
+            kind: top_bus::CycleKind::Read,
+            ..Default::default()
+        };
+        let route = self.island.board.route(&req);
+        match route.expansion_select(&req, Some(cd), Some(adapter)) {
+            MdSelect::Host | MdSelect::X32(Select::Host) => self
+                .debug_bus_byte(self.chips.route(route, &req), &req, at, true)
+                .ok(),
+            select => expansion(select, route.address, &req),
+        }
+    }
+
+    pub(crate) fn debug_md_pc(&self, master: crate::MasterSlot, owed: bool) -> Option<u32> {
+        match master {
+            crate::MasterSlot::M68000 => self
+                .island
+                .main
+                .debug_location(owed)
+                .map(|pc| pc & 0xff_ffff),
+            crate::MasterSlot::Z80 => self.island.sound.debug_location(owed).map(u32::from),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn debug_main_pc(&self) -> u32 {
+        self.island.main.debug_pc() & 0xff_ffff
+    }
 }
 
 impl System<Md> {
@@ -66,7 +157,7 @@ impl System<Md> {
         address: u32,
         storage_only: bool,
     ) -> Result<u8, PeekError> {
-        use super::{decode::Target, scheduler::Devices};
+        use super::scheduler::Devices;
         let limit = match master {
             crate::MasterSlot::M68000 => 0xff_ffff,
             crate::MasterSlot::Z80 => 0xffff,
@@ -90,7 +181,6 @@ impl System<Md> {
             };
             return Ok(media.read(board.route(&req), &board.sound));
         }
-        let cart = sys.chips.cart.native().expect("native MD cartridge");
         let req = top_bus::CycleReq {
             master: master as u8,
             addr: address,
@@ -98,32 +188,7 @@ impl System<Md> {
             ..Default::default()
         };
         let route = sys.chips.route(board.route(&req), &req);
-        let index = route.address as usize;
-        match route.target {
-            Target::SoundRam => self.sound_ram().get(index & 0x1fff).copied(),
-            Target::WorkRam => self.work_ram().get(index & 0xffff).copied(),
-            Target::TmssRom => board.firmware_byte(index),
-            Target::Cartridge if storage_only && cart.debug_port(route.address) => {
-                return Err(PeekError::DevicePort);
-            }
-            Target::Cartridge => {
-                let driven = cart.read_driven(
-                    &top_bus::CycleReq {
-                        addr: route.address,
-                        ..req
-                    },
-                    self.cut(),
-                );
-                match driven.mask {
-                    0xff => Some(driven.data.to_le_bytes()[0]),
-                    0 => None,
-                    _ => return Err(PeekError::PartiallyDriven),
-                }
-            }
-            Target::Open | Target::Float | Target::SoundFloat => None,
-            _ => return Err(PeekError::DevicePort),
-        }
-        .ok_or(PeekError::Unmapped)
+        sys.debug_bus_byte(route, &req, self.cut(), storage_only)
     }
 
     /// Sample a PBC Z80 I/O address at the current cut without a strobe.
@@ -155,12 +220,7 @@ impl System<Md> {
     pub fn debug_location(&self, master: crate::MasterSlot) -> Option<u32> {
         let owed = self.receipts.epoch == self.debug_epoch
             && self.receipts.boundaries[master as usize * 2].is_some();
-        let island = &self.machine.sys.island;
-        match master {
-            crate::MasterSlot::M68000 => island.main.debug_location(owed).map(|pc| pc & 0xff_ffff),
-            crate::MasterSlot::Z80 => island.sound.debug_location(owed).map(u32::from),
-            _ => None,
-        }
+        self.machine.sys.debug_md_pc(master, owed)
     }
 
     /// Run an armed, exclusive interval using session-owned recovery and
@@ -247,7 +307,7 @@ impl System<Md> {
             .future
             .iter()
             .chain(&announced)
-            .map(|hit| hit.cut)
+            .map(|hit| hit.cut.edge)
             .fold(target.edge, u64::min);
         let mut discovery = self.probe_pass(exec, from, ceiling, Pass::Armed, self.receipts.irq_at);
         if let Some(error) = discovery.audit_error {
@@ -299,7 +359,7 @@ impl System<Md> {
         // reach it. This also handles a rule armed after its commit.
         discovery.hits.retain(|hit| match hit.site {
             StopSite::Probe(ProbeEvent::InsnEnd { .. }) | StopSite::HandlerEntry { .. } => {
-                hit.cut <= cut.edge
+                hit.cut.edge <= cut.edge
             }
             _ => true,
         });
@@ -463,7 +523,7 @@ impl System<Md> {
                             },
                             at,
                             occurrence,
-                            cut: at.edge + 1,
+                            cut: Time::md(at.edge + 1),
                             reason,
                             pending: false,
                         });
@@ -487,7 +547,7 @@ impl System<Md> {
 }
 
 fn needs_activity<R>(hit: &Hit<R>, cut: Time) -> bool {
-    hit.cut == cut.edge
+    hit.cut.edge == cut.edge
         && hit.at.edge.checked_add(1) == Some(cut.edge)
         && matches!(hit.source, SourceId::Master(0 | 1))
         && !matches!(hit.site, StopSite::Observed { .. })

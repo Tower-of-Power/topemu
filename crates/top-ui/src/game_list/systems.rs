@@ -18,10 +18,12 @@ pub enum System {
     #[default]
     All,
     S32x,
+    X32Cd,
     GameGear,
     MasterSystem,
     MegaCd,
     MegaDrive,
+    MegaLd,
     Sc3000,
     Sg1000,
     NeoGeoCd,
@@ -53,13 +55,15 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 10] = [
+    pub const ROWS: [Self; 12] = [
         Self::All,
         Self::S32x,
+        Self::X32Cd,
         Self::GameGear,
         Self::MasterSystem,
         Self::MegaCd,
         Self::MegaDrive,
+        Self::MegaLd,
         Self::Sc3000,
         Self::Sg1000,
         Self::NeoGeoCd,
@@ -72,6 +76,7 @@ impl System {
         match self {
             Self::All => info("all", "All Games", "All Games", DARK.text, ""),
             Self::S32x => info("sega.32x", "Sega - 32X", "32X", s32x, "32X"),
+            Self::X32Cd => info("sega.32xcd", "Sega - 32X CD", "32X CD", s32x, "32XCD"),
             Self::GameGear => info("sega.gg", "Sega - Game Gear", "Game Gear", gg, "GG"),
             Self::MasterSystem => info(
                 "sega.sms",
@@ -93,6 +98,13 @@ impl System {
                 "Mega Drive",
                 md,
                 "MD",
+            ),
+            Self::MegaLd => info(
+                "sega.mld",
+                "Sega - Mega LD (LaserActive)",
+                "Mega LD",
+                mcd,
+                "LD",
             ),
             Self::Sc3000 => info("sega.sc3000", "Sega - SC-3000", "SC-3000", sg, "SC"),
             Self::Sg1000 => info("sega.sg1000", "Sega - SG-1000", "SG-1000", sg, "SG"),

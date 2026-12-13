@@ -204,8 +204,14 @@ pub struct Register {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WriterOrigin {
-    Instruction { pc: u32 },
-    Dma { beat: u64 },
+    /// The write was applied while recording, but its instruction started earlier.
+    Unknown,
+    Instruction {
+        pc: u32,
+    },
+    Dma {
+        beat: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

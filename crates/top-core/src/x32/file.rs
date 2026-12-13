@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{S32xConfig, S32xMachine, S32xProfile};
+use super::{S32xConfig, S32xMachine, S32xProfile, XLink, XScalars};
 use crate::{Composition, MdMachine, System, TableKind};
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
@@ -7,7 +7,7 @@ use top_state::file::{
     self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy, Medium,
     Schema, SessionChunk, Visitor,
 };
-use top_state::{Scratch, StateError, Stateful, pod_struct};
+use top_state::{Pod, Scratch, StateError, Stateful, pod_struct};
 use top_time::{DomainId, Time};
 
 // The board chunk excludes the MD and both SH CPU instances, which must use
@@ -40,25 +40,94 @@ pod_struct!(LegacyBoardState {
 });
 
 #[derive(Clone, Copy)]
-struct BoardState {
-    legacy: LegacyBoardState,
+struct BoardState<B> {
+    devices: B,
     receiver: super::input::State,
 }
-pod_struct!(BoardState {1 => legacy: LegacyBoardState, 16 => receiver: super::input::State});
+pod_struct!([B: Pod] BoardState<B> {1 => devices: B, 16 => receiver: super::input::State});
 
 #[derive(Clone, Copy)]
 struct PeerBoardState {
-    board: BoardState,
+    board: BoardState<LegacyBoardState>,
     turns: super::peer::Turns,
 }
-pod_struct!(PeerBoardState { 1 => board: BoardState, 17 => turns: super::peer::Turns });
+pod_struct!(PeerBoardState {
+    1 => board: BoardState<LegacyBoardState>, 17 => turns: super::peer::Turns,
+});
 
 #[derive(Clone, Copy)]
-struct PlayBoardState {
-    board: BoardState,
+struct PlayBoardState<B> {
+    board: BoardState<B>,
     cooperative: super::cooperative::State,
 }
-pod_struct!(PlayBoardState { 1 => board: BoardState, 18 => cooperative: super::cooperative::State });
+pod_struct!([B: Pod] PlayBoardState<B> {
+    1 => board: BoardState<B>, 18 => cooperative: super::cooperative::State,
+});
+
+impl<B: Pod> PlayBoardState<B> {
+    fn visit_file<V: Visitor>(&mut self, v: &mut V, version: u16) -> Result<(), Error> {
+        v.instance(
+            *b"X32 ",
+            &Schema {
+                tag: *b"SERX",
+                version,
+                previous: None,
+            },
+            self,
+        )
+    }
+}
+
+// Unlike cart SERX v19, 32X CD stores the physical adapter link in
+// place of the standalone endpoint harness. Version the two separately.
+const CD_BOARD_VERSION: u16 = 20;
+
+#[derive(Clone, Copy)]
+struct CdBoardState {
+    link: XLink,
+    fifo: super::dreq::Fifo,
+    pwm: super::pwm::Pwm,
+    integration: Option<super::pwm::Integration>,
+    video: super::video::Registers,
+}
+pod_struct!(CdBoardState {
+    1 => link: XLink, 12 => fifo: super::dreq::Fifo,
+    13 => pwm: super::pwm::Pwm, 14 => integration: Option<super::pwm::Integration>,
+    15 => video: super::video::Registers,
+});
+
+impl XScalars {
+    pub(crate) fn visit_cd<V: Visitor>(
+        &mut self,
+        link: &mut XLink,
+        v: &mut V,
+    ) -> Result<(), Error> {
+        self.pair.visit_file(v)?;
+        let mut state = PlayBoardState {
+            board: BoardState {
+                devices: CdBoardState {
+                    link: *link,
+                    fifo: self.fifo,
+                    pwm: self.pwm,
+                    integration: self.integration,
+                    video: self.video,
+                },
+                receiver: self.receiver,
+            },
+            cooperative: self.cooperative,
+        };
+        state.visit_file(v, CD_BOARD_VERSION)?;
+        let devices = state.board.devices;
+        *link = devices.link;
+        self.fifo = devices.fifo;
+        self.pwm = devices.pwm;
+        self.integration = devices.integration;
+        self.video = devices.video;
+        self.receiver = state.board.receiver;
+        self.cooperative = state.cooperative;
+        Ok(())
+    }
+}
 
 // The v13 pin-integrator history is retained only for File migration.
 #[derive(Clone, Copy)]
@@ -120,13 +189,8 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> FileMachine
         };
         if GRID {
             let mut current = BoardState {
-                legacy: board,
+                devices: board,
                 receiver: s.receiver,
-            };
-            let schema = Schema {
-                tag: Self::CHUNK,
-                version: Self::VERSION,
-                previous: None,
             };
             if PEER {
                 let mut peer = PeerBoardState {
@@ -149,11 +213,11 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> FileMachine
                     board: current,
                     cooperative: s.cooperative,
                 };
-                v.instance(*b"X32 ", &schema, &mut play)?;
+                play.visit_file(v, Self::VERSION)?;
                 s.cooperative = play.cooperative;
                 current = play.board;
             }
-            board = current.legacy;
+            board = current.devices;
             s.receiver = current.receiver;
         } else {
             v.instance(
@@ -217,6 +281,26 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> FileMachine
         s.pwm = board.pwm;
         s.integration = board.integration;
         s.video = board.video;
+        if let Some(pro) = &mut s.pro {
+            v.instance(
+                super::pro::PATH,
+                &Schema {
+                    tag: super::pro::PATH,
+                    version: super::pro::VERSION,
+                    previous: None,
+                },
+                pro,
+            )?;
+            v.instance(
+                *b"XPRL",
+                &Schema {
+                    tag: *b"XPRL",
+                    version: 1,
+                    previous: None,
+                },
+                &mut s.cart_read,
+            )?;
+        }
         Ok(())
     }
 }
@@ -304,15 +388,26 @@ impl S32xConfig {
                     bytes: &self.file.tables,
                 },
             ]);
-            if self.cooperative {
+            let play_timing = self
+                .cooperative
+                .then(|| self.main_service.play_identity(self.fast_cartridge_rom));
+            if let Some(timing) = &play_timing {
                 fields.push(IdentityField {
                     name: "32X Play timing",
-                    bytes: if self.fast_cartridge_rom {
-                        b"cooperative/3;sh=scalar;md=14;peer=10;sh-md=50;fifo=8;cart-rom=fast"
-                    } else {
-                        b"cooperative/3;sh=scalar;md=14;peer=10;sh-md=50;fifo=8"
-                    },
+                    bytes: timing.as_bytes(),
                 });
+            }
+            if let Some(pro) = &self.pro {
+                fields.extend([
+                    IdentityField {
+                        name: super::pro::SD_IDENTITY_FIELD,
+                        bytes: &pro.sd_identity,
+                    },
+                    IdentityField {
+                        name: "Mega EverDrive PRO configuration",
+                        bytes: &pro.identity,
+                    },
+                ]);
             }
             if self.file.peer {
                 fields.push(IdentityField {

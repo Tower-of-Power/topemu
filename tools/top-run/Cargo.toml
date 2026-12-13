@@ -11,7 +11,7 @@ description = "Headless Tower of Power cartridge and test-ROM runner."
 workspace = true
 
 [features]
-serial-measurement = ["top-core/serial-measurement", "dep:serde", "dep:serde_json", "dep:sha2"]
+serial-measurement = ["top-core/serial-measurement", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 top-content = { path = "../../crates/top-content" }
@@ -20,7 +20,7 @@ top-session = { path = "../../crates/top-session" }
 top-core = { path = "../../crates/top-core" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
-sha2 = { version = "0.10", default-features = false, optional = true }
+sha2 = { version = "0.10", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

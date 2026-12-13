@@ -11,6 +11,7 @@ description = "System compositions and schedulers; the only public core API of T
 workspace = true
 
 [features]
+pac-test-fixtures = []
 # Diagnostic fallback for comparing the generic MD window with the slice loop.
 md-play-reference = []
 md-eager-tail = []
@@ -45,6 +46,7 @@ top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
 
 [dev-dependencies]
+top-mmi-synth = { path = "../top-mmi-synth" }
 sha1 = { version = "0.10", default-features = false }
 
 [build-dependencies]

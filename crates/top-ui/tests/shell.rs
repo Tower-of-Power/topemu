@@ -2079,7 +2079,7 @@ fn game_settings_opens_the_running_or_selected_game() {
     assert!(button.is_disabled());
     assert_eq!(
         button.description(),
-        Some("A Mega CD without a disc has no game settings.")
+        Some("A player without a disc has no game settings.")
     );
 }
 
@@ -2369,6 +2369,46 @@ fn tab_navigates_a_dialog_over_a_running_game() {
 
 #[path = "support/vdp.rs"]
 mod vdp_fixture;
+
+#[test]
+fn debug_menu_opens_only_the_32xcd_disc_debugger() {
+    use top_ui::shell::{DiscKind, DiscReading};
+
+    for (kind, expected) in [
+        (DiscKind::MegaCd, &[][..]),
+        (
+            DiscKind::X32Cd { exact: false },
+            &[ShellCommand::OpenDebugger][..],
+        ),
+        (
+            DiscKind::X32Cd { exact: true },
+            &[ShellCommand::OpenDebugger][..],
+        ),
+    ] {
+        let disc = DiscReading {
+            kind,
+            video_fault: false,
+            tray: None,
+            titles: vec!["Disc".into()],
+            short: "Disc".into(),
+            detail: "Disc".into(),
+        };
+        let mut script = UiScript::default();
+        let mut model = running(&EMPTY);
+        model.status.cd = Some(&disc);
+        let closed = script.frame(model, []);
+        script.frame(model, [closed.click("Debug")]);
+        let menu = script.frame(model, []);
+        assert_eq!(
+            menu.node(Role::MenuItem, "Open debugger").1.is_disabled(),
+            expected.is_empty()
+        );
+        if !expected.is_empty() {
+            let clicked = script.frame(model, [menu.click("Open debugger")]);
+            assert_eq!(clicked.output.commands, expected);
+        }
+    }
+}
 
 #[test]
 fn debug_menu_opens_each_vdp_viewer_by_name() {

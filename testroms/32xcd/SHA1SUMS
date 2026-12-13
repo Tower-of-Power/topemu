@@ -5,3 +5,14 @@ c552d45a2cf0dcf85d3ad915a1b961eed9ef3f16  doubles/cd-bios.bin
 d7cb40d0fd468f359136970cd18c1e30340498b2  doubles/x32-vectors.bin
 37d58b1a9ceffc30860c7adb17afb825a6bc25d8  doubles/sh-master.bin
 8d5c7aaca635b5b6f5c96da3f690340eddc66321  doubles/sh-slave.bin
+222542d0005213b406eb765bf72bdbcdb81323d3  pcb-boot-stack.bin
+0462147651ddce90b9c3ff90bb005de6db4d189a  pcb-boot-stack.cue
+ff1e6b29589fe3202430b85c26a1dfa2a3727d19  doubles/pcb-master.bin
+a37b6fb8142b5bb5ff14ab7d9e39d1c979f3bbc0  doubles/pcb-slave.bin
+0068efb66235c284d9b30c0bcd4b56b87796a7d1  blocked/pure-disc.bin
+149d0422cc32c533c54cc48cbcc432b5c8f66ccb  early/pure-disc.bin
+337b8e7bb2dda0ef204a1938749c738513d62d86  hold/pure-disc.bin
+f9a64167a8234603b6051397126b2afd59a64f17  late/pure-disc.bin
+5c7d5ca15175543d5f84eb028d9737583d5672a8  line/pure-disc.bin
+830b52e5e829a2c76f25c04d819419fcb168dcbb  same/pure-disc.bin
+72f5c4204bb5e59861d9f206725d8e2ed6604671  tie/pure-disc.bin

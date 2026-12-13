@@ -134,6 +134,53 @@ fn compare_save_offers(
 }
 
 #[test]
+fn private_prediction_preserves_retained_diagnostics() {
+    use top_core::{DiagnosticEvent, DiagnosticMachine as _};
+
+    let record = |depth| {
+        let mut session = fixture(1);
+        session.set_diagnostics(true);
+        let mut journal = crate::EffectJournal::default();
+        let mut audio = Sink {
+            first: 0,
+            frames: Vec::new(),
+        };
+        (0..3)
+            .map(|index| {
+                assert_eq!(
+                    session.run_native_field(
+                        depth,
+                        &mut journal,
+                        index,
+                        RUN,
+                        &mut FrameOutputs {
+                            video: VideoOut::None,
+                            audio: &mut audio,
+                            effects: &mut Effects,
+                        }
+                    ),
+                    RunOutcome::FrameDone
+                );
+                let mut events = Vec::new();
+                assert_eq!(
+                    session.drain_diagnostics(&mut |event| events.push(event)),
+                    0
+                );
+                events
+            })
+            .collect::<Vec<_>>()
+    };
+    let straight = record(None);
+    assert!(
+        straight[0]
+            .iter()
+            .any(|event| matches!(event, DiagnosticEvent::VdpMode { display: true, .. }))
+    );
+    assert!(straight[1..].iter().all(Vec::is_empty));
+    assert_eq!(record(NonZeroU8::new(1)), straight);
+}
+
+#[test]
 fn changing_inputs_keep_state_audio_save_ram_and_effects_on_the_retained_timeline() {
     for lead in [1, 2] {
         let mut ahead = fixture(1);

@@ -42,7 +42,7 @@ const TRACK_ONE_PREGAP: u32 = 150;
 
 const ANOMALY_CAP: usize = 32;
 const CANCEL_STRIDE: u32 = 64;
-const PROBE: usize = 8192;
+pub(super) const PROBE: usize = 8192;
 
 /// Cancellation for one import.
 pub struct ImportOptions<'a> {
@@ -446,15 +446,7 @@ fn prepare(
         });
         let width = timeline::check_widths(cue, file.line, &file.path, file.kind, &file.tracks)?;
         prepared.push(match file.kind {
-            FileKind::Binary => plan_binary(
-                cue,
-                &file.path,
-                file.line,
-                &resolved,
-                opened,
-                &file.tracks,
-                width,
-            )?,
+            FileKind::Binary => plan_binary(cue, &resolved, opened, file, width)?,
             FileKind::Wave => plan_wave(&file.path, file.line, &resolved, opened, &file.tracks)?,
             FileKind::Mp3 => plan_pending(
                 &file.path,
@@ -493,16 +485,45 @@ fn open_member(path: &Path) -> Result<Opened, DiscError> {
 
 fn plan_binary(
     cue: &Path,
-    token: &str,
-    line: u32,
     resolved: &Path,
     opened: Opened,
-    tracks: &[CueTrack],
+    file: &cue::CueFile,
     width: u32,
 ) -> Result<Prepared, DiscError> {
     let mut opened = opened;
     let probe = read_probe(&mut opened.file, resolved, opened.len)?;
-    let conflict = classify::binary_conflict(&probe);
+    let (frames, probed) = binary_layout(cue, resolved, file, opened.len, width, &probe)?;
+    Ok(prepared_from(
+        resolved,
+        opened,
+        MemberMeta {
+            token: &file.path,
+            line: file.line,
+            declared: FileKind::Binary,
+            probed,
+            frames,
+            width,
+            channels: 0,
+            rate: 0,
+            audio: None,
+            wave: None,
+            pending: None,
+            probe,
+            tracks: &file.tracks,
+        },
+    ))
+}
+
+pub(super) fn binary_layout(
+    cue: &Path,
+    resolved: &Path,
+    file: &cue::CueFile,
+    len: u64,
+    width: u32,
+    probe: &[u8],
+) -> Result<(u32, String), DiscError> {
+    let tracks = &file.tracks;
+    let conflict = classify::binary_conflict(probe);
     let audio_only = tracks.iter().all(|track| track.kind == TrackKind::Audio);
     if let Some(kind) = conflict
         && !(kind == "WAVE" && audio_only)
@@ -512,29 +533,14 @@ fn plan_binary(
             format!("{}: BINARY member probed as {kind}", resolved.display()),
         ));
     }
-    if width == 0 || (!audio_only && !opened.len.is_multiple_of(u64::from(width))) {
-        return Err(misaligned(cue, line, token, opened.len, width));
+    if width == 0 || (!audio_only && !len.is_multiple_of(u64::from(width))) {
+        return Err(misaligned(cue, file.line, &file.path, len, width));
     }
-    let frames = u32::try_from(opened.len.div_ceil(u64::from(width)))
-        .map_err(|_| overflow("sector count"))?;
-    Ok(prepared_from(
-        resolved,
-        opened,
-        MemberMeta {
-            token,
-            line,
-            declared: FileKind::Binary,
-            probed: conflict.map_or_else(|| probed_binary(tracks), str::to_string),
-            frames,
-            width,
-            channels: 0,
-            rate: 0,
-            audio: None,
-            wave: None,
-            pending: None,
-            probe,
-            tracks,
-        },
+    let frames =
+        u32::try_from(len.div_ceil(u64::from(width))).map_err(|_| overflow("sector count"))?;
+    Ok((
+        frames,
+        conflict.map_or_else(|| probed_binary(tracks), str::to_string),
     ))
 }
 
@@ -687,7 +693,7 @@ fn read_probe(file: &mut File, path: &Path, len: u64) -> Result<Vec<u8>, DiscErr
 }
 
 #[derive(Clone, Copy)]
-struct CueBounds {
+pub(super) struct CueBounds {
     virtual_sectors: u32,
     tracks: u32,
     indices: u32,
@@ -804,6 +810,20 @@ fn known_frames(prepared: &[Prepared], skip: usize) -> Result<u32, DiscError> {
         total = checked(total, file.frames)?;
     }
     Ok(total)
+}
+
+/// Streaming BINARY pays only the existing CUE metadata and scratch terms.
+pub(super) fn admit_streaming_cue(sheet: &CueSheet) -> Result<CueBounds, DiscError> {
+    let bounds = cue_bounds(sheet)?;
+    check_budget(
+        0,
+        bounds.tracks,
+        bounds.indices,
+        bounds.files,
+        bounds.text_bytes,
+        budget::RESIDENT_CAP,
+    )?;
+    Ok(bounds)
 }
 
 fn check_budget(

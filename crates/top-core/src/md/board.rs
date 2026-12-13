@@ -711,6 +711,13 @@ impl<const N: usize> BoardState<N> {
         self.firmware.get(index & 0x7ff).copied()
     }
 
+    pub(super) fn diagnostic_tmss(&self) -> crate::DiagnosticEvent {
+        crate::DiagnosticEvent::Tmss {
+            boot_rom: self.internal_boot(),
+            unlocked: !self.config.tmss || self.state.signature == [0x5345, 0x4741],
+        }
+    }
+
     pub fn internal_boot(&self) -> bool {
         self.state.boot_internal && !self.firmware.is_empty()
     }

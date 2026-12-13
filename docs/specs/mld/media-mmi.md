@@ -50,14 +50,40 @@ and side number (R:22–51, D:538–563). The loader accepts `MegaLD`, `LD`,
 The loader does not establish guest recognition (L:7–51,
 [bridge §5](pac-bridge.md)).
 
+**Manifest parsing** (single-source (ares), M:20–30,45–56,102–104,
+pin `nall/nall/string/markup/json.hpp:136–164,173–178`,
+`nall/nall/string/markup/node.hpp:68–71`). The pin converts both JSON
+numbers and quoted digits through text, so `1` and `"1"` sort alike.
+It tests the trimmed medium format for a case-sensitive `CLV` suffix
+and otherwise selects CAV (R:43–49, pin
+`nall/nall/string/compare.hpp:48–55`). It reads stream `format` and
+`channels` but selects streams by type and name and takes the picture
+channel count from QON (M:20–30, L:54–60, R:36–51,73–92).
+
 **Profile.** Use one unique sequence and unambiguous name per side,
 retain volume and side separately, and select the first only when no
 side was requested. Reject ambiguous identities and mixed CD/LD sets.
+Require `sequenceNo`, `volumeNo` and `sideNo` as unsigned decimal JSON
+integer tokens in 0…2,147,483,647. Reject strings, signs, fractions
+and exponents. The LD medium `format` may have any prefix, including
+none, followed by exactly `CAV` or `CLV` after trimming. Both
+`NTSC-CAV` and `NTSC-CLV` qualify. The prefix has no timing effect.
+
+**Profile.** Stream `format` and `channels` are optional declarations.
+If present, require these exact case-sensitive strings and JSON
+integers. Validate the actual data even when both are omitted.
+
+| Stream type | `format` | `channels` |
+|---|---|---|
+| `RawVideo` | `"QON"` | Must match the QON header (3 or 4) |
+| `RawAudio` | `"PCM"` | 2 |
+| `Redbook` | `"CUE"` | 2, including mixed data/audio layouts |
+
 A Mega LD side has one stream each of types `RawVideo`, `RawAudio` and
 `Redbook`. The latter must also have name `DigitalAudio` because L:54–60
-publishes by name and R:36–55 opens by type. Require explicit CAV or
-CLV suffix for LD. Treat plain CD metadata as a separate digital-only
-experiment. No claim of support for analog-only movies, NEC `LDROM2`,
+publishes by name and R:36–55 opens by type. Treat plain CD metadata
+as a separate digital-only experiment. No claim of support for
+analog-only movies, NEC `LDROM2`,
 raw RF, TBC, bare CUE or a derivative conversion format (plan D3,
 P0 §§4–5). No retail sample establishes additional mandatory spellings
 for descriptive fields (U-0870).
@@ -74,7 +100,7 @@ are bytes from the start of the uncompressed video member.
 | 4, 8 | 4 each | Width and height |
 | 12, 13 | 1 each | Channels 3 or 4, colour space 0 sRGB or 1 linear |
 | 14 | 2 | Flags, bit 0 interframe, bit 1 loop |
-| 16, 20 | 4 each | Picture count N > 0 and duration in microseconds |
+| 16, 20 | 4 each | Picture count N > 0 and duration of **one picture** in microseconds |
 | 24 | 8 × N | Index in presentation order, low 48 bits offset, high 16 bits picture flags |
 | 24 + 8N | variable | Base for all index offsets. Each points to a four-byte length followed by that many QOI2 payload bytes. |
 
@@ -83,7 +109,9 @@ N equals the sum of lead-in, active and lead-out counts in that order
 interframe dependency at file or picture level (picture flag 8000 hex).
 The header supplies dimensions for every picture. No per-picture
 `qoi2` header, alpha blend, previous frame or ordinary QOI trailer.
-Duration and loop metadata do not retime or loop the player. See
+Offset 20 is independent of N (Q:28–36,130–133,156–165). At 30000/1001
+pictures/s, a 35-picture fixture can use 33,367 µs, the rounded period
+of one picture. Duration and loop metadata do not retime or loop the player. See
 [drive §2](ld-drive.md) for positional lookup (R:83–117,2494–2523,
 2801–2828, P:60–70,437–468,531–553).
 
@@ -93,6 +121,13 @@ order, left to right with no row reset. For every emitted colour the
 slot is (3R + 5G + 7B + 11A) modulo 64 and holds that RGBA, including
 each literal in a block. Channel arithmetic wraps modulo 256. Preserve
 alpha unless replaced, including for the hash. Deliver RGB24.
+
+**Initial run** (single-source (ares), P:118,437–441,464–478,506–507,
+524–532). Both repeat opcodes write the slot on the first pixel of
+the run. Further repeats leave it unchanged. Thus a run at pixel zero
+stores opaque black in slot 53 (hex `35`). In a four-pixel payload
+`C0 35 FC 01 00 00 38`, the index read retains alpha 255, so the
+literal hashes to slot 56 (hex `38`). The last pixel is RGB (1,0,0).
 
 | First byte, hex | Following bytes | Pixels |
 |---|---|---|
@@ -106,10 +141,16 @@ alpha unless replaced, including for the hash. Deliver RGB24.
 
 **Raster** (R:3181–3187, pin `ares/md/mcd/mcd.hpp:469–478` and
 [MiSTer converter](https://github.com/MukiEX/MegaCD_MiSTer/blob/1d812165429f7914c734f17ce4e3c947e668225a/tools/mmidsc/src/main.c#L61-L85),
-**single-source** per reader). Profile uses 910 × 525, 477,750 pixels,
+**single-source** per reader). The full raster is 910 × 525, 477,750 pixels,
 1,433,250 RGB bytes. Retain the full coded rows for VBI. First field
 starts at row 0, second at 263. Only [display](overlay-audio.md) drops
 the first 118 columns, leaving 792. No alternating-row deinterleave.
+
+**Profile.** Admit coded widths 1…910 and heights 1…525. Only the
+full 910 × 525 raster qualifies for VBI extraction and the display
+geometry above. Smaller rasters such as 160 × 120 qualify for reader
+and codec tests with the explicit no-VBI result in §4. Validate their
+complete picture payloads against the coded dimensions.
 
 ### 3. Digital and analog alignment
 
@@ -146,7 +187,7 @@ not 4,413. This is a mapping, separate from the pin's post-advance
 analog sampling order in [audio §5](overlay-audio.md). Do not align
 to LBA zero or infer an integral pair count per picture.
 
-**Normalized extent** (ADR-0017,
+**Normalized extent** ([ADR-0017](../../adr/0017-mega-ld-composition.md#immutable-inputs-and-picture-access),
 profile). The raw lead-in precedes the playable origin. Keep its bytes
 in the source digest but declare silence for requests before ABA 0.
 For T complete raw pairs, require T ≥ skip and let A = T − skip.
@@ -159,7 +200,16 @@ after skip give two groups with 587 silent pairs at the tail.
 
 ### 4. Picture → VBI table
 
-R:119–143,2755–2798,2950–3016, plan C2b. Use **one-based** lines
+**Profile.** Use 910 × 525 fixtures for VBI extraction. For any smaller
+admitted raster, skip the row search entirely, even if all four rows
+exist. Return **no VBI** for each picture. Record an explicit absence
+for each field (valid false, code 0, stop false). Include both entries in the
+§5 digest. Never scale the row numbers or infer a stop from compact
+markers. The pin uses fixed lines and a 525-line time base even though
+QON carries its own dimensions (single-source (ares), R:89–92,126–143,
+2766–2777,2971–2974, pin `ares/md/mcd/mcd.hpp:469–478`).
+
+R:119–143,2755–2798,2950–3016, plan C2b. On the full raster use **one-based** lines
 16 then 17 for field A, 279 then 280 for B (array rows 15/16 and
 278/279). Work on the uncropped decoded RGB picture. Record a 24-bit
 code per field or zero if none. Retain the field identity, validity
@@ -193,7 +243,7 @@ The categories describe observable failures, not prescribed API names.
 
 | Category | Reject |
 |---|---|
-| Archive / member | Invalid ZIP64 bounds, conflicting local and directory metadata, encryption, unsupported compression, bad CRC, ambiguous names including case collisions, unsafe paths or missing references |
+| Archive / member | Invalid ZIP64 bounds, conflicting local and directory metadata, encryption, unsupported compression, bad CRC on a referenced member, ambiguous names including case collisions, unsafe paths or missing references |
 | Manifest / side | Missing or malformed root JSON, duplicate keys, wrong system, absent or ambiguous sides, invalid types, negative or overflowing counts |
 | Unsupported stream | Unknown stream type (report spelling), ambiguous roles, compressed RawVideo, unsupported format, channels or interframe dependency |
 | Video index | Bad magic or dimensions, region sum mismatch, truncated index, invalid flags, overflowing or out-of-member length/offset, overlapping records |
@@ -206,13 +256,39 @@ Use checked wide arithmetic before allocation or access, including
 24 + 8N, the 48-bit relative offsets and full records. Support stored
 members throughout. The pin also accepts deflated audio, BIN and text
 (Z:178–205, C:200–211, R:61–71). Distinguish unsupported compression
-from bad data. Bounds and coverage are profile checks. Do not demand
-integer alignment of the last picture and the last digital sector.
+from bad data.
+
+**Auxiliary members.** The pin looks up members by name (single-source
+(ares), Z:26–33,166–175, M:62–72, R:61–80, C:33–40,171–172,200–211).
+**Profile.** Allow unreferenced ZIP entries, including a stored pad
+that places a stream beyond 4 GiB. Apply archive structure, method,
+encryption, path and collision checks to every entry. Only read,
+CRC-check and hash payloads for the manifest and members used by any
+side, including CUE dependencies and matching subcode overlays. Adding
+or moving unused padding cannot change side identity. An unknown
+stream declared in the manifest still fails validation.
+
+**Profile.** Fold ASCII letters only when looking up ZIP member names
+and checking collisions. Before staging payloads, cap a side's sum of
+uncompressed CUE BINARY lengths at `(450000 − 150 − 1) × 2352` bytes
+and cap RawAudio at `4 × (skip + 450000 × 588)` bytes, where `skip`
+is the lead-in pair count from §3. These limits apply to the declared
+lengths for both stored and deflated members.
+
+**Coverage.** The pin indexes the three regions independently of the
+digital TOC and clamps picture lookup in lead-out (single-source
+(ares), R:95–117,2584–2596,2801–2813). **Profile.** Require RawAudio
+coverage as above. `framesInActiveRegion` need only be positive and
+satisfy the §2 region sum. It need not span the digital duration or
+align with the last sector. A 3 + 30 + 2 picture side may accompany
+a 30-minute digital extent. Beyond active video, use [drive §2](ld-drive.md)
+to select lead-out, holding its last picture or returning no picture
+if lead-out is empty.
 
 **Side identity inputs** (plan D4/A1, [disc-canon-v1](../mcd/disc-content.md#canonical-fingerprint-disc-canon-v1)).
 Bind the ordered sequence/volume/side, medium type, CAV/CLV and region
 counts, stream lengths and analog alignment to the following SHA-256
-digests under ADR-0017:
+digests under [ADR-0017](../../adr/0017-mega-ld-composition.md#identity-state-and-replay):
 
 1. Canonical digital TOC, sectors and effective subcode (`disc-canon-v1`)
    plus the media digest over each raw sector followed by packed subcode.
@@ -222,7 +298,13 @@ digests under ADR-0017:
 3. Complete stored QON member, including header, index and VBI rows.
 4. Versioned VBI table in picture order, first field then second, with
    validity, code and stop status for each. Include absent entries and
-   retain extraction version even if two tables happen to agree.
+   retain extraction version even if two tables happen to agree. The
+   `mld-vbi-v1` SHA-256 input begins with the domain string, then a u64
+   little-endian picture count, then two seven-byte entries per picture
+   in field A, field B order. An entry contains `[field, valid, code
+   u32 LE, stop]`. A and B encode as 0 and 1, and booleans encode as
+   0 or 1. Prefix the domain string, the picture count and each entry
+   with its byte length as a u64 little-endian integer.
 
 Keep the manifest and source-member hashes for provenance. A filename,
 catalogue label, ZIP CRC or digital digest alone cannot identify the

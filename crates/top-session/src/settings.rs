@@ -236,6 +236,7 @@ const PADS: &[(&str, &str)] = &[
 pub(crate) const RUN_AHEAD_KEY: &str = "run_ahead";
 // ADR-0003 §11 requires a p99 fit on both reference hosts.
 const RUN_AHEAD_VALUES: &[(&str, &str)] = &[("0", "Off")];
+pub const X32CD_PROFILE_KEY: &str = "32xcd_profile";
 pub const INTERLACE_KEY: &str = "md_interlace";
 pub const APERTURE_KEY: &str = "md_aperture";
 pub const TMSS_KEY: &str = "md_tmss";
@@ -352,6 +353,17 @@ pub struct Mode1Content<'a> {
     pub save: Option<&'a [u8]>,
 }
 
+/// Prepared media and firmware for a 32X cartridge boot with Mega CD attached.
+pub struct X32CdMode1Content<'a> {
+    pub bytes: &'a [u8],
+    pub tmss: Box<[u8]>,
+    pub firmware: top_core::S32xCdFirmware,
+    pub discs: Vec<CdToc>,
+    pub inserted: Option<u32>,
+    pub instance: NonZeroU64,
+    pub save: Option<&'a [u8]>,
+}
+
 /// Explicit `MegaSD` firmware identity; never inferred from cartridge bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MegaSdFirmware {
@@ -375,6 +387,17 @@ impl MegaSdFirmware {
         }
     }
 }
+/// Prepared media for a 32X CD system with a Mega `EverDrive` PRO.
+pub struct ProCdContent<'a> {
+    pub image: Option<crate::Image>,
+    pub tmss: Box<[u8]>,
+    pub firmware: top_core::S32xCdFirmware,
+    pub discs: Vec<top_core::CdToc>,
+    pub inserted: Option<u32>,
+    pub board: top_core::ProMount,
+    pub battery: Option<&'a [u8]>,
+}
+
 /// Prepared MD+ resident media, bound to this explicit cartridge profile.
 pub struct MegaSdContent<'a> {
     pub bytes: &'a [u8],
@@ -526,12 +549,44 @@ impl MdSettings {
 
     /// Extend the configured MD options for an attached cartridge adapter.
     pub fn add_s32x_hacks(&mut self) {
+        self.add_mars_hacks(true);
+    }
+
+    /// Add the execution profile and MARS boot policies for 32X CD.
+    pub fn add_x32cd_options(&mut self) {
+        if self.index(X32CD_PROFILE_KEY).is_none() {
+            self.schema.push(OptionDef {
+                description: "Exact enables the debugger. Changing the profile takes effect when the disc is opened again.".into(),
+                enhancement: None,
+                ..option(
+                    X32CD_PROFILE_KEY, "Execution profile", "machine",
+                    &[("play", "Play"), ("exact", "Exact")], 0,
+                )
+            });
+            self.selected.push(0);
+            self.active.push(0);
+        }
+        self.add_mars_hacks(false);
+    }
+
+    #[must_use]
+    pub fn x32cd_profile(&self) -> top_core::S32xCdProfile {
+        match self.value(X32CD_PROFILE_KEY) {
+            Some("exact") => top_core::S32xCdProfile::Exact,
+            _ => top_core::S32xCdProfile::Play,
+        }
+    }
+
+    fn add_mars_hacks(&mut self, cartridge: bool) {
         if self.index(MARS_HACKS[0].1).is_some() {
             return;
         }
         for (hack, key, label, _) in MARS_HACKS {
             let fast_rom = hack == HackId::X32FastCartridgeRom;
-            let default = !fast_rom;
+            if fast_rom && !cartridge {
+                continue;
+            }
+            let default = cartridge && !fast_rom;
             let mut def = option(
                 key,
                 label,
@@ -542,6 +597,11 @@ impl MdSettings {
             if fast_rom {
                 def.description = "Removes the 32X cartridge read wait states. Some homebrew made on emulators needs it to run at full frame rate. Not accurate to real hardware; leave off for commercial games. Changes apply at the next start because cartridge timing is part of the machine's save state and replay identity.".into();
                 def.enhancement = Some(EnhancementClass::MachineAltering);
+            } else if !cartridge {
+                def.description = match hack {
+                    HackId::X32PreEnableComm => "Allows writes to the 32X communication registers before the adapter is enabled. Applies at the next start.",
+                    _ => "Reports the 32X adapter as ready during reset. Applies at the next start.",
+                }.into();
             }
             self.schema.push(def);
             let selected = usize::from(
@@ -591,10 +651,18 @@ impl MdSettings {
             pal: false,
             ..board
         } != Board::EARLY_NTSC;
-        let mut profiles = vec![("early", "Early Mega Drive")];
+        let mut profiles = vec![("early", "Early Mega Drive (Export)")];
         if custom {
-            profiles.push(("supplied", "Supplied board"));
+            profiles.push((
+                "supplied",
+                if board.overseas {
+                    "Supplied board (Export)"
+                } else {
+                    "Supplied board (Japan)"
+                },
+            ));
         }
+        profiles.push(("early-japan", "Early Mega Drive (Japan)"));
         let mut schema = vec![
             option(
                 "md_region",
@@ -975,7 +1043,10 @@ impl MdSettings {
         Ok(NativeSession::configured(system, settings))
     }
 
-    fn configure_ports(&mut self, system: &mut impl ControllerPorts) -> Result<(), MdLoadError> {
+    pub(crate) fn configure_ports(
+        &mut self,
+        system: &mut impl ControllerPorts,
+    ) -> Result<(), MdLoadError> {
         for (key, port) in PAD_KEYS.into_iter().zip([PortId::One, PortId::Two]) {
             let device = self.selected[self
                 .index(key)
@@ -991,11 +1062,15 @@ impl MdSettings {
     }
 
     /// Machine board a load with these settings uses (region override applied).
-    fn load_board(&self) -> Board {
-        let mut board = if self.value("md_board") == Some("early") {
-            Board::EARLY_NTSC
-        } else {
-            self.board
+    #[must_use]
+    pub fn load_board(&self) -> Board {
+        let mut board = match self.value("md_board") {
+            Some("early") => Board::EARLY_NTSC,
+            Some("early-japan") => Board {
+                overseas: false,
+                ..Board::EARLY_NTSC
+            },
+            _ => self.board,
         };
         board.pal = self.value("md_region") == Some("pal");
         board
@@ -1085,6 +1160,84 @@ impl MdSettings {
         Ok(NativeSession::configured_s32x(system, settings))
     }
 
+    /// Power on a cartridge 32X with the explicit Mega `EverDrive` PRO board.
+    ///
+    /// # Errors
+    /// Returns image, board, media or port configuration errors.
+    pub fn load_s32x_pro(
+        &self,
+        bytes: &[u8],
+        tmss: Box<[u8]>,
+        firmware: top_core::S32xFirmware,
+        pro: top_core::ProMount,
+        save: Option<&[u8]>,
+    ) -> Result<NativeSession<top_core::S32x>, MdLoadError> {
+        let mut settings = self.clone();
+        let mut board = self.load_board();
+        let tmss = board.select_tmss(self.value(TMSS_KEY) == Some("on"), tmss);
+        settings.add_s32x_hacks();
+        let options = self.mars_options();
+        let image = crate::Image::load(bytes, Format::Auto).map_err(MdLoadError::Image)?;
+        let mut system = System::load_pro_cartridge(
+            board,
+            &image,
+            tmss,
+            options,
+            firmware,
+            NonZeroU64::MIN,
+            pro,
+            save.unwrap_or_default(),
+        )?;
+        settings.configure_ports(&mut system)?;
+        Ok(NativeSession::configured_s32x(system, settings))
+    }
+
+    fn mars_options(&self) -> MdOptions {
+        let mut options = self.cd_boot_options();
+        let mut hacks = options.video_hacks.unwrap_or(MdOptions::DEFAULT_HACKS);
+        for (hack, key, _, _) in MARS_HACKS {
+            hacks = hacks.with(hack, self.value(key) == Some("on"));
+        }
+        options.video_hacks = Some(hacks);
+        options
+    }
+
+    /// Build a 32X CD Play session with an independently prepared PRO board.
+    ///
+    /// # Errors
+    /// Refuses incompatible firmware, media and board options.
+    pub fn load_x32cd_pro(
+        &self,
+        content: ProCdContent<'_>,
+    ) -> Result<NativeSession<top_core::S32xCd>, CdLoadError> {
+        let mut settings = self.clone();
+        settings.add_x32cd_options();
+        let mut board = settings.load_board();
+        let tmss = board.select_tmss(self.value(TMSS_KEY) == Some("on"), content.tmss);
+        let mut system = System::power_on_32xcd_pro(
+            top_core::S32xCdMode1Config::new(
+                board,
+                settings.mars_options(),
+                settings.x32cd_profile(),
+                content.firmware,
+                content.discs,
+                content.inserted,
+            ),
+            content.image,
+            tmss,
+            content.board,
+            content.battery,
+            NonZeroU64::MIN,
+        )?;
+        settings.configure_ports(&mut system)?;
+        settings.active.clone_from(&settings.selected);
+        let mut session = NativeSession::configured_x32cd(system, settings);
+        if content.battery.is_none() {
+            session.stage_initial_pcb_battery();
+        }
+        Ok(session)
+    }
+
     /// Regional CD BIOS slot implied by the selected machine region.
     #[must_use]
     pub fn cd_region(&self) -> Option<CdRegion> {
@@ -1140,24 +1293,8 @@ impl MdSettings {
         discs: alloc::vec::Vec<top_core::CdToc>,
         inserted: Option<u32>,
     ) -> Result<NativeSession<MdCd>, CdLoadError> {
-        let board = self.load_board();
-        let mut options = self.machine;
-        options.cartridge_board = None;
-        options.strict_video = self.value("md_strict_video") == Some("on");
-        options.video_hacks = Some(
-            self.selected_hacks(MdOptions::DEFAULT_HACKS)
-                .with(HackId::PbcMode4SlotPhase, false),
-        );
         let mut system = System::power_on_mode2_with_discs(
-            top_core::Mode2Config {
-                board,
-                options,
-                bios,
-                phase: 0,
-                drive_phase: 0,
-                strict,
-                word: WordRamProfile::default(),
-            },
+            self.disc_boot_config(bios, strict),
             Box::default(),
             instance,
             discs,
@@ -1172,8 +1309,135 @@ impl MdSettings {
         }
     }
 
+    /// Start a disc-boot 32X CD machine in the selected execution profile.
+    ///
+    /// # Errors
+    /// Reports incompatible firmware, media, or machine options.
+    pub fn load_x32cd_disc(
+        &self,
+        firmware: top_core::S32xCdFirmware,
+        discs: Vec<top_core::CdToc>,
+        inserted: Option<u32>,
+        instance: NonZeroU64,
+    ) -> Result<NativeSession<top_core::S32xCd>, CdLoadError> {
+        self.load_x32cd_disc_with_pcb(firmware, discs, inserted, instance, None)
+    }
+
+    /// Start 32X CD with an optional paged RAM cartridge and battery prefix.
+    ///
+    /// # Errors
+    /// Reports incompatible firmware, media, or machine options.
+    pub fn load_x32cd_disc_with_pcb(
+        &self,
+        firmware: top_core::S32xCdFirmware,
+        discs: Vec<top_core::CdToc>,
+        inserted: Option<u32>,
+        instance: NonZeroU64,
+        pcb: Option<(top_core::PcbConfig, &[u8])>,
+    ) -> Result<NativeSession<top_core::S32xCd>, CdLoadError> {
+        let mut settings = self.clone();
+        settings.add_x32cd_options();
+        let mut options = settings.cd_boot_options();
+        let mut hacks = options.video_hacks.unwrap_or(MdOptions::DEFAULT_HACKS);
+        for (hack, key, _, _) in MARS_HACKS {
+            hacks = hacks.with(hack, settings.value(key) == Some("on"));
+        }
+        options.video_hacks = Some(hacks);
+        let board = settings.load_board();
+        let profile = settings.x32cd_profile();
+        let mut system = if let Some((config, bytes)) = pcb {
+            System::power_on_32xcd_pcb(
+                board,
+                options,
+                profile,
+                firmware,
+                discs,
+                inserted,
+                instance,
+                config,
+                bytes[..bytes.len().min(config.capacity.len_bytes())].into(),
+            )
+        } else {
+            System::power_on_32xcd_disc_with_profile(
+                board, options, profile, firmware, discs, inserted, instance,
+            )
+        }?;
+        settings.configure_ports(&mut system)?;
+        settings.active.clone_from(&settings.selected);
+        let mut session = NativeSession::configured_x32cd(system, settings);
+        if pcb.is_some_and(|(config, bytes)| bytes.len() < config.capacity.len_bytes()) {
+            session.stage_initial_pcb_battery();
+        }
+        Ok(session)
+    }
+
+    /// Start a 32X cartridge with an ordered Mega CD tray.
+    ///
+    /// # Errors
+    /// Reports incompatible firmware, media, save data or machine options.
+    pub fn load_x32cd_mode1(
+        &self,
+        content: X32CdMode1Content<'_>,
+    ) -> Result<NativeSession<top_core::S32xCd>, CdLoadError> {
+        let mut settings = self.clone();
+        settings.add_s32x_hacks();
+        settings.add_x32cd_options();
+        let mut board = settings.load_board();
+        let tmss = board.select_tmss(settings.value(TMSS_KEY) == Some("on"), content.tmss);
+        let mut options = settings.load_options(content.bytes, Format::Auto, board)?;
+        let mut hacks = options.video_hacks.unwrap_or(MdOptions::DEFAULT_HACKS);
+        for (hack, key, _, _) in MARS_HACKS {
+            hacks = hacks.with(hack, settings.value(key) == Some("on"));
+        }
+        options.video_hacks = Some(hacks);
+        let image = crate::Image::load(content.bytes, Format::Auto).map_err(MdLoadError::Image)?;
+        let mut system = System::power_on_32xcd_mode1(
+            top_core::S32xCdMode1Config::new(
+                board,
+                options,
+                settings.x32cd_profile(),
+                content.firmware,
+                content.discs,
+                content.inserted,
+            ),
+            image,
+            tmss,
+            &[],
+            content.save,
+            content.instance,
+        )?;
+        settings.configure_ports(&mut system)?;
+        settings.active.clone_from(&settings.selected);
+        Ok(NativeSession::configured_x32cd(system, settings))
+    }
+
+    /// Resolve the shared Mega CD and Sega PAC disc-boot configuration.
+    #[must_use]
+    pub fn disc_boot_config(&self, bios: CdBios, strict: bool) -> top_core::Mode2Config {
+        top_core::Mode2Config {
+            board: self.load_board(),
+            options: self.cd_boot_options(),
+            bios,
+            phase: 0,
+            drive_phase: 0,
+            strict,
+            word: WordRamProfile::default(),
+        }
+    }
+
+    fn cd_boot_options(&self) -> MdOptions {
+        let mut options = self.machine;
+        options.cartridge_board = None;
+        options.strict_video = self.value("md_strict_video") == Some("on");
+        options.video_hacks = Some(
+            self.selected_hacks(MdOptions::DEFAULT_HACKS)
+                .with(HackId::PbcMode4SlotPhase, false),
+        );
+        options
+    }
+
     /// Power on a Mode 1 (cartridge + Mega CD) machine under the
-    /// non-strict playable profile `msu-md-physical-nonstrict-v12`, with the
+    /// non-strict playable profile `msu-md-physical-nonstrict-v14`, with the
     /// imported disc and validated regional BIOS bound at construction.
     ///
     /// # Errors
@@ -1398,7 +1662,7 @@ const fn attachment(device: usize) -> InputEvent {
     InputEvent::Attach(plug)
 }
 
-trait ControllerPorts {
+pub(crate) trait ControllerPorts {
     fn tap_bus(&self) -> (bool, usize);
     fn key_capacity(&self, port: PortId) -> usize;
     fn attached(&self, port: PortId) -> Accessory;
@@ -1444,6 +1708,20 @@ impl ControllerPorts for System<MdCd> {
     }
     fn attach(&mut self, port: PortId, event: InputEvent) -> Result<(), top_core::SubmitError> {
         self.submit_input(self.next_md_tick(), port, event)
+    }
+}
+impl ControllerPorts for System<top_core::S32xCd> {
+    fn tap_bus(&self) -> (bool, usize) {
+        self.multitap_bus()
+    }
+    fn key_capacity(&self, port: PortId) -> usize {
+        self.keyboard_capacity(port)
+    }
+    fn attached(&self, port: PortId) -> Accessory {
+        self.accessory(port)
+    }
+    fn attach(&mut self, port: PortId, event: InputEvent) -> Result<(), top_core::SubmitError> {
+        self.submit_x32cd_input(port, event)
     }
 }
 

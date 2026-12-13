@@ -13,7 +13,31 @@ use crate::{
 };
 use top_bus::{CycleReq, Size};
 use top_state::pod_struct;
-const MD_PERIOD: u64 = 14 * top_time::M68000_TICKS as u64;
+
+/// Main wait service cadence fixed by the machine composition.
+#[derive(Clone, Copy)]
+pub(crate) struct MainService(u8);
+
+impl MainService {
+    pub(crate) const CARTRIDGE: Self = Self(14);
+    pub(crate) const CD: Self = Self(10);
+
+    fn period_ticks(self) -> u64 {
+        u64::from(self.0) * u64::from(top_time::M68000_TICKS)
+    }
+
+    pub(crate) fn play_identity(self, fast_cartridge_rom: bool) -> alloc::string::String {
+        let suffix = if fast_cartridge_rom {
+            ";cart-rom=fast"
+        } else {
+            ""
+        };
+        alloc::format!(
+            "cooperative/3;sh=scalar;md={};peer=10;sh-md=50;fifo=8{suffix}",
+            self.0
+        )
+    }
+}
 
 /// Keep instruction stops live when the debugger attaches after power-on.
 /// Silent execution compiles out the SH probe sites.
@@ -27,7 +51,6 @@ impl<X: Exec> Probes for Execution<'_, X> {
         Execution::probe(self, event);
     }
 }
-#[cfg(test)]
 impl Probes for () {
     const ENABLED: bool = false;
     fn probe(&mut self, _: &top_bus::ProbeEvent) {}
@@ -35,10 +58,43 @@ impl Probes for () {
 
 pub(crate) trait Host {
     const CARTRIDGE_SLOT: CartridgeSlot = CartridgeSlot::Inserted;
-    fn cart(&self, req: &CycleReq, offset: u32, at: u64) -> u32;
+    fn cart(&mut self, req: &CycleReq, offset: u32, at: u64) -> u32;
+    fn pro_cart(&mut self, req: &CycleReq, offset: u32, at: u64) -> u32 {
+        self.cart(req, offset, at)
+    }
+    fn pro_bootable(&self) -> bool {
+        false
+    }
     fn pwm_config(&mut self, at: u64, period: u16, source: [i16; 2], next: Option<u64>);
     fn pwm_sample(&mut self, at: u64, period: u16, source: [i16; 2]);
 }
+/// Disc boot deasserts `CART_IN` even with a non-bootable PCB mounted.
+struct DiscSlot<'a, H, const SLOT: u8>(&'a mut H);
+impl<H: Host, const SLOT: u8> Host for DiscSlot<'_, H, SLOT> {
+    const CARTRIDGE_SLOT: CartridgeSlot = match SLOT {
+        1 => CartridgeSlot::PagedRam,
+        2 => CartridgeSlot::Pro,
+        _ => CartridgeSlot::Empty,
+    };
+    fn pro_bootable(&self) -> bool {
+        self.0.pro_bootable()
+    }
+    fn cart(&mut self, req: &CycleReq, offset: u32, at: u64) -> u32 {
+        debug_assert_ne!(SLOT, 0);
+        if SLOT == 2 {
+            self.0.pro_cart(req, offset, at)
+        } else {
+            self.0.cart(req, offset, at)
+        }
+    }
+    fn pwm_config(&mut self, at: u64, period: u16, source: [i16; 2], next: Option<u64>) {
+        self.0.pwm_config(at, period, source, next);
+    }
+    fn pwm_sample(&mut self, at: u64, period: u16, source: [i16; 2]) {
+        self.0.pwm_sample(at, period, source);
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct State {
     pub active: bool,
@@ -69,16 +125,29 @@ pod_struct!(Devices {
     12 => used: u8, 13 => armed: bool, 14 => metadata: [u16;5], 19 => programmed: bool,
 });
 impl State {
-    pub fn valid(&self, cut: u64) -> bool {
+    #[inline]
+    fn reload_on_wait(&mut self, at: u64, service: MainService) -> bool {
+        if at < self.next_md {
+            return false;
+        }
+        // Reload from this wait, discarding overshoot.
+        self.next_md = at + service.period_ticks();
+        true
+    }
+
+    pub fn valid(&self, cut: u64, service: MainService) -> bool {
         let d = &self.devices;
         self.turns.valid(cut)
-            && self.next_md <= cut.saturating_add(MD_PERIOD)
+            && cut
+                .checked_add(service.period_ticks())
+                .is_some_and(|latest| self.next_md <= latest)
             && d.head < 8
             && d.used <= 8
             && d.metadata[0] <= 0xff
             && d.metadata[2] <= 0xff
             && (d.metadata[1] | d.metadata[3]) & 1 == 0
             && d.cursor == cut
+            && d.turn_cursor == cut
             && d.next >= cut
             && d.next_raster >= d.next
     }
@@ -201,6 +270,9 @@ impl<H: Host, P: Hooks> Board<'_, H, P> {
                 let w = d.fifo[usize::from(d.head)];
                 d.head = (d.head + 1) % 8;
                 d.used -= 1;
+                if q.master >= crate::MasterSlot::MasterDmac as u8 {
+                    self.hooks.work(Stage::XDevices, 2);
+                }
                 // Both CPUs sample the remaining level on their next DMA scan.
                 w
             }
@@ -227,6 +299,8 @@ impl<H: Host, P: Hooks> Board<'_, H, P> {
         if q.master >= 3 {
             self.debit(at);
         }
+        #[cfg(test)]
+        let local = at;
         // Device time follows the presentation sequence across a lagging turn.
         let at = at.max(self.dev.cursor);
         self.clock(at);
@@ -248,8 +322,15 @@ impl<H: Host, P: Hooks> Board<'_, H, P> {
             v
         } else if Pwm::md(q) || Pwm::sh(q) {
             let _pwm = self.hooks.scope(Stage::Mix);
+            let logging = self.video.diagnostics.enabled();
+            let was_running = logging && self.pwm.running();
             let v = self.pwm.access(q, at, None).0;
             if q.kind.is_write() && q.addr & 15 < 4 {
+                if logging && was_running != self.pwm.running() {
+                    self.video.diagnostics.push(crate::DiagnosticEvent::Pwm {
+                        running: !was_running,
+                    });
+                }
                 self.host.pwm_config(
                     at,
                     self.pwm.audio_period(),
@@ -260,12 +341,24 @@ impl<H: Host, P: Hooks> Board<'_, H, P> {
             }
             v
         } else if super::dreq::Fifo::md(q) || super::dreq::Fifo::sh(q) {
-            self.fifo(q)
+            let value = self.fifo(q);
+            #[cfg(test)]
+            if q.addr & 31 == 18 {
+                crate::x32cd::differential::record(
+                    if sh { "pop" } else { "push" },
+                    local,
+                    u32::from(self.dev.used),
+                    value,
+                );
+            }
+            value
         } else if sh && super::map::Encoder::register(q) {
-            self.map
-                .irq
-                .access_with_slot(q, self.map.aden, H::CARTRIDGE_SLOT)
-                .0
+            let slot = if H::CARTRIDGE_SLOT == CartridgeSlot::Pro && self.host.pro_bootable() {
+                CartridgeSlot::Inserted
+            } else {
+                H::CARTRIDGE_SLOT
+            };
+            self.map.irq.access_with_slot(q, self.map.aden, slot).0
         } else {
             0
         }
@@ -275,21 +368,49 @@ impl<H: Host, P: Hooks> Board<'_, H, P> {
     }
 }
 impl XIsland {
-    pub(crate) fn next_md_check(&self) -> u64 {
-        self.cooperative.next_md
-    }
+    #[inline]
     pub(crate) fn offer(
         &mut self,
         map: &mut Map,
         host: &mut impl Host,
         at: u64,
+        service: MainService,
         exec: &mut Execution<'_, impl Exec>,
     ) {
-        self.cooperative.next_md = at + MD_PERIOD;
-        self.catch_up(map, host, at, exec.exec.hooks(), exec);
+        #[cfg(test)]
+        exec.path_hit(crate::exec::SchedulerPath::X32MainWait);
+        if self.cooperative.reload_on_wait(at, service) {
+            #[cfg(test)]
+            exec.path_hit(crate::exec::SchedulerPath::X32MainService);
+            #[cfg(test)]
+            crate::x32cd::differential::record("offer", at, 0, 0);
+            self.catch_up(map, host, at, exec.exec.hooks(), exec);
+        }
     }
     #[inline(never)]
     pub(crate) fn catch_up(
+        &mut self,
+        map: &mut Map,
+        host: &mut impl Host,
+        at: u64,
+        hooks: impl Hooks,
+        probes: &mut impl Probes,
+    ) {
+        match self.pair.cartridge_slot {
+            CartridgeSlot::Inserted => self.catch_up_slot(map, host, at, hooks, probes),
+            CartridgeSlot::Empty => {
+                self.catch_up_slot(map, &mut DiscSlot::<_, 0>(host), at, hooks, probes);
+            }
+            CartridgeSlot::PagedRam => {
+                self.catch_up_slot(map, &mut DiscSlot::<_, 1>(host), at, hooks, probes);
+            }
+            CartridgeSlot::Pro => {
+                self.catch_up_slot(map, &mut DiscSlot::<_, 2>(host), at, hooks, probes);
+            }
+        }
+    }
+
+    fn catch_up_slot(
         &mut self,
         map: &mut Map,
         host: &mut impl Host,
@@ -372,83 +493,264 @@ impl XIsland {
         )
     }
 }
+
+/// Consume every submitted source at this edge, preserving source order.
+pub(crate) fn take_irqs(edges: &mut [Option<u64>; 3], at: u64) -> u8 {
+    let mut due = 0;
+    for (edge, source) in edges.iter_mut().zip([1, 4, 8]) {
+        if *edge == Some(at) {
+            *edge = None;
+            due |= source;
+        }
+    }
+    due
+}
+
+pub(crate) fn next_irq(edges: &[Option<u64>; 3]) -> u64 {
+    edges.iter().flatten().copied().min().unwrap_or(u64::MAX)
+}
+
+pub(crate) fn deliver_play_irqs(edges: &mut [Option<u64>; 3], map: &mut Map, at: u64) {
+    let due = take_irqs(edges, at);
+    for source in [1, 4, 8] {
+        if due & source != 0 {
+            map.irq.raise(source);
+        }
+    }
+}
+
+impl XIsland {
+    pub(crate) fn play_window<'a>(
+        &'a mut self,
+        map: &'a mut Map,
+        overlay: &'a [u8],
+        policy: super::map::BootPolicy,
+        service: MainService,
+    ) -> crate::md::AdapterWindow<'a, true> {
+        crate::md::AdapterWindow::new(map, overlay, self.pair.comm, policy, service, Some(self))
+    }
+
+    /// A lagging SH must see the previous reset level before the MD write,
+    /// even if discovery ran the MD past that write. This is not a Main wait.
+    pub(crate) fn old_reset_tail<const PRO: bool>(
+        &mut self,
+        md: &mut crate::md::MdMachine,
+        map: &mut Map,
+        released: bool,
+        at: u64,
+        exec: &mut Execution<'_, impl Exec>,
+    ) {
+        map.released = !released;
+        md.cooperative_tail::<PRO>(self, map, at, exec);
+        map.released = released;
+    }
+
+    pub(crate) fn rephase_play(
+        &mut self,
+        md: &crate::md::MdMachine,
+        cursor: u64,
+        hooks: impl Hooks,
+    ) {
+        let _video = hooks.scope(Stage::Video);
+        let (at, phase) = md.adapter_raster();
+        let next = self
+            .video
+            .raster_phase()
+            .rephase(at, phase, self.video.lines());
+        self.video.capture_until(cursor);
+        self.video.adopt_phase(next);
+        let devices = &mut self.cooperative.devices;
+        devices.next_raster = self.video.calendar_raster_edge(cursor);
+        devices.next = devices.next.min(devices.next_raster);
+    }
+}
+
 impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID, PEER> {
-    pub(super) fn run_cooperative<X: Exec>(&mut self, exec: &mut Execution<'_, X>, mut from: u64) {
+    pub(super) fn run_cooperative<X: Exec, const PRO: bool>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        mut from: u64,
+    ) {
         let hooks = exec.exec.hooks();
         let _driver = hooks.scope(Stage::XDriver);
         while from < exec.target {
-            for (edge, source) in self.irq_edges.iter_mut().zip([1, 4, 8]) {
-                if *edge == Some(from) {
-                    self.map.irq.raise(source);
-                    *edge = None;
-                }
-            }
-            let limit = self
-                .irq_edges
-                .iter()
-                .flatten()
-                .copied()
-                .fold(exec.target, u64::min);
-            let mut window = crate::md::AdapterWindow {
-                boot_policy: self.config.boot_policy,
-                watchdog: false,
-                command_sample: (u64::MAX, 0),
-                command_written: None,
-                fm_written: None,
-                comm: self.x.pair.comm,
-                cooperative: Some(&mut self.x),
-                map: &mut self.map,
-                overlay: &self.overlay,
-                post: None,
-                ready: None,
-                video_ready: None,
-                map_changed: None,
-                timing_changed: false,
-                reset: None,
-                grant: None,
-                effect: None,
-            };
+            deliver_play_irqs(&mut self.irq_edges, &mut self.map, from);
+            let limit = exec.target.min(next_irq(&self.irq_edges));
+            let mut window = self.x.play_window(
+                &mut self.map,
+                &self.overlay,
+                self.config.boot_policy,
+                self.config.main_service,
+            );
             exec.md_window(from, limit, |exec, start| {
                 let _md = hooks.scope(Stage::Scheduler);
                 from = self
                     .m
                     .board
-                    .run_adapter::<_, true>(exec, start, &mut window);
+                    .run_adapter::<_, true, PRO>(exec, start, &mut window);
             });
-            let timing_changed = window.timing_changed;
-            if let Some((released, at)) = window.reset {
-                // A lagging SH must see the previous reset level before the
-                // MD write, even if discovery ran the MD past that write.
-                self.map.released = !released;
-                self.m
-                    .board
-                    .cooperative_tail(&mut self.x, &mut self.map, at, exec);
-                self.map.released = released;
+            let changes = window.changes;
+            if let Some((released, at)) = changes.reset {
+                self.x
+                    .old_reset_tail::<PRO>(&mut self.m.board, &mut self.map, released, at, exec);
             }
-            if timing_changed {
-                let _video = hooks.scope(Stage::Video);
-                let (at, phase) = self.m.board.adapter_raster();
-                let next = self
-                    .x
-                    .video
-                    .raster_phase()
-                    .rephase(at, phase, self.x.video.lines());
-                self.x.video.capture_until(from);
-                self.x.video.adopt_phase(next);
-                self.x.cooperative.devices.next_raster = self.x.video.calendar_raster_edge(from);
-                self.x.cooperative.devices.next = self
-                    .x
-                    .cooperative
-                    .devices
-                    .next
-                    .min(self.x.cooperative.devices.next_raster);
+            if changes.timing_changed {
+                self.x.rephase_play(&self.m.board, from, hooks);
             }
             self.m
                 .board
-                .cooperative_tail(&mut self.x, &mut self.map, from, exec);
+                .cooperative_tail::<PRO>(&mut self.x, &mut self.map, from, exec);
             if exec.device_stop.is_some() {
                 break;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Board as MdBoard, MdOptions, S32x, S32xFirmware, System,
+        cartridge::Image,
+        exec::SchedulerPath,
+        x32::tests::{CountPlay, run},
+    };
+    use alloc::{boxed::Box, vec};
+    use core::num::NonZeroU64;
+
+    #[test]
+    fn submitted_irqs_share_an_edge_without_consuming_the_next_one() {
+        let mut edges = [Some(21), Some(42), Some(21)];
+        assert_eq!(next_irq(&edges), 21);
+        assert_eq!(take_irqs(&mut edges, 21), 1 | 8);
+        assert_eq!(take_irqs(&mut edges, 21), 0);
+        assert_eq!(next_irq(&edges), 42);
+        assert_eq!(take_irqs(&mut edges, 42), 4);
+        assert_eq!(next_irq(&edges), u64::MAX);
+    }
+
+    #[test]
+    fn main_service_reloads_at_the_first_eligible_wait() {
+        for (service, period) in [(MainService::CARTRIDGE, 294), (MainService::CD, 210)] {
+            let mut state = State::default();
+            assert!(state.reload_on_wait(0, service));
+            assert_eq!(state.next_md, period);
+
+            let mut early = state;
+            assert!(!early.reload_on_wait(period - 1, service));
+            assert_eq!(early.next_md, period);
+
+            for wait in [period, period + 1, period + 84] {
+                let mut due = state;
+                assert!(due.reload_on_wait(wait, service));
+                assert_eq!(due.next_md, wait + period);
+            }
+        }
+        let mut state = State::default();
+        assert!(state.reload_on_wait(84, MainService::CD));
+        assert_eq!(state.next_md, 294);
+    }
+
+    #[test]
+    fn main_service_validates_the_saved_deadline_against_its_period() {
+        for (service, period) in [(MainService::CARTRIDGE, 294), (MainService::CD, 210)] {
+            let mut state = State {
+                next_md: period,
+                ..State::default()
+            };
+            assert!(state.valid(0, service));
+            state.next_md += 1;
+            assert!(!state.valid(0, service));
+            state.next_md = 0;
+            state.devices.turn_cursor = 1;
+            assert!(!state.valid(0, service));
+        }
+    }
+
+    #[test]
+    fn cartridge_main_service_preserves_both_play_identity_strings() {
+        assert_eq!(
+            MainService::CARTRIDGE.play_identity(false).as_bytes(),
+            b"cooperative/3;sh=scalar;md=14;peer=10;sh-md=50;fifo=8"
+        );
+        assert_eq!(
+            MainService::CARTRIDGE.play_identity(true).as_bytes(),
+            b"cooperative/3;sh=scalar;md=14;peer=10;sh-md=50;fifo=8;cart-rom=fast"
+        );
+        assert_eq!(
+            MainService::CD.play_identity(false).as_bytes(),
+            b"cooperative/3;sh=scalar;md=10;peer=10;sh-md=50;fifo=8"
+        );
+    }
+
+    #[test]
+    fn main_service_waits_out_an_overdue_vdp_dma_gap() {
+        for (service, period) in [(MainService::CARTRIDGE, 294), (MainService::CD, 210)] {
+            let mut cart = vec![0; 0x200];
+            cart[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 2, 0]);
+            // Copy 512 words into VRAM with the display enabled.
+            for control in [
+                0x8154_u16, 0x8f02, 0x9300, 0x9402, 0x9500, 0x9600, 0x9700, 0x4000, 0x0080,
+            ] {
+                for word in [0x33fc, control, 0x00c0, 0x0004] {
+                    cart.extend(word.to_be_bytes());
+                }
+            }
+            cart.extend([0x60, 0xfe]); // BRA .
+            let mut system = System::<S32x>::load_cartridge(
+                MdBoard::EARLY_NTSC,
+                Image::from_raw(cart.into()),
+                Box::default(),
+                MdOptions::default(),
+                S32xFirmware {
+                    overlay: Box::new([0; 256]),
+                    master: Box::new([0; 2048]),
+                    slave: Box::new([0; 1024]),
+                },
+                NonZeroU64::MIN,
+            )
+            .unwrap();
+            system.machine.sys.config.main_service = service;
+            let mut trace = CountPlay::default();
+            let clock = u64::from(top_time::M68000_TICKS);
+            let mut last_wait_cut = 6_000;
+            run(&mut system, &mut trace, last_wait_cut);
+            let gap_end = (last_wait_cut + clock..12_000)
+                .step_by(usize::try_from(clock).unwrap())
+                .find(|&cut| {
+                    let deadline = system.machine.sys.x.cooperative.next_md;
+                    trace.0.get_mut().clear();
+                    run(&mut system, &mut trace, cut);
+                    let machine = &system.machine.sys;
+                    assert!(machine.m.board.vdp_dma_holds_main());
+                    assert!(machine.x.cooperative.active);
+                    if trace.0.get_mut().contains(&SchedulerPath::X32MainWait) {
+                        last_wait_cut = cut;
+                        return false;
+                    }
+                    assert_eq!(machine.x.cooperative.next_md, deadline);
+                    cut - last_wait_cut > period && deadline < cut
+                })
+                .expect("DMA spans a full service period without an eligible wait");
+
+            // Stop just past the first eligible wait. A held-bus wait is
+            // sampled on the preceding Main clock edge.
+            let after_wait = (gap_end + 1..12_000)
+                .find(|&cut| {
+                    run(&mut system, &mut trace, cut);
+                    trace.0.get_mut().contains(&SchedulerPath::X32MainWait)
+                })
+                .expect("Main resumes wait checks after the DMA gap");
+            let offers = trace
+                .0
+                .get_mut()
+                .iter()
+                .filter(|&&path| path == SchedulerPath::X32MainService)
+                .count();
+            assert_eq!(offers, 1);
+            let wait = (after_wait - 1) / clock * clock;
+            assert_eq!(system.machine.sys.x.cooperative.next_md, wait + period);
         }
     }
 }
