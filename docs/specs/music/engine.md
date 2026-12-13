@@ -70,7 +70,7 @@ and row when simultaneously held notes require different bytes. Once a
 voice releases, a later custom patch may change the timbre of its tail.
 The rhythm layout sets the chip's rhythm bit and programs the three
 percussion pitch and volume pairs at song start.
-[YM2413 registers](../sms/ym2413.md#registers)
+`YM2413 registers` (`crates/top-ym2413/src/lib.rs`)
 
 ## Desktop playback
 

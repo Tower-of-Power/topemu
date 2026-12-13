@@ -18,7 +18,7 @@ disc also needs a verified cold-boot path.
 
 ## What the references say
 
-The [Neo Geo CD system spec](../specs/ngcd/system.md#L594)
+The Neo Geo CD system spec (`crates/top-core/src/ngcd/board.rs`)
 documents the data-disc handoff through `IPL.TXT` and a successful
 homebrew fixture on CDZ firmware (single-source for that observed
 handoff). Minimum contents, checks and cross-firmware coverage remain

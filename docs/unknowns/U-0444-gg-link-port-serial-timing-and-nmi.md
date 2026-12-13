@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0444 — Game Gear EXT timing and NMI
 
-Filed 2026-12-07 for the [SMS/GG system spec](../specs/sms/system.md).
+Filed 2026-12-07 for the `SMS/GG system spec` (`crates/top-core/src/sms/mod.rs`).
 
 ## Question
 

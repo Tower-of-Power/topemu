@@ -14,7 +14,7 @@ A periodic wait changes cartridge occupancy and the first grant to a simultaneou
 
 ## What the references say
 
-The [MD bus spec](../specs/md/bus.md) scopes the native refresh window below $800000 (see U-0005). The [32X register table](../specs/32x/system.md) documents CM at $A1511A (R4, official). The mapping of those refresh sources to high-window waits is unknown.
+The [MD bus spec](../specs/md/bus.md) scopes the native refresh window below $800000 (see U-0005). The [32X register table](../../crates/top-core/src/x32/mod.rs) documents CM at $A1511A (R4, official). The mapping of those refresh sources to high-window waits is unknown.
 
 ## How it could be settled
 

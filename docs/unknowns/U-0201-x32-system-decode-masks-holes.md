@@ -39,7 +39,7 @@ lane driver and data on silicon remain unknown.
 metadata registers as read-only. Strict inspection reports an unsupported
 FIFO width or an MD metadata write with set bits outside the documented mask.
 
-An aligned SH longword at $4004 now issues a word access to H Count followed by a word access to DREQ control at $4006. The adjacent-word order follows the [SH bus width](../specs/32x/system.md#system-registers). The electrical response for unimplemented lanes and register holes remains unknown.
+An aligned SH longword at $4004 now issues a word access to H Count followed by a word access to DREQ control at $4006. The adjacent-word order follows the [SH bus width](../../crates/top-core/src/x32/map.rs). The electrical response for unimplemented lanes and register holes remains unknown.
 
 ## Cold-start observation from the cartridge session
 
