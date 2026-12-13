@@ -6,7 +6,7 @@ use std::{borrow::Cow, fmt};
 
 use crate::{
     RenderProfile, Song, compiler,
-    driver::{DriverStream, STOP},
+    driver::{DriverStream, STOP, Tick},
 };
 
 const SHELL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shell.bin"));
@@ -28,7 +28,7 @@ const _: () = {
 #[derive(Debug)]
 pub enum Error {
     Compile(compiler::Error),
-    PlainWindow { tick: usize },
+    BankControl { tick: usize },
     CartridgeCapacity { tick: usize },
 }
 
@@ -36,10 +36,10 @@ impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Compile(error) => error.fmt(out),
-            Self::PlainWindow { tick } => {
+            Self::BankControl { tick } => {
                 write!(
                     out,
-                    "tick {tick} exceeds the 32 KiB plain player stream window"
+                    "tick {tick} cannot accommodate a cartridge bank control record"
                 )
             }
             Self::CartridgeCapacity { tick } => {
@@ -54,7 +54,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Export one pass of a zero-based subsong. An explicit region recompiles the
+/// Export a zero-based subsong with its original loop point. An explicit region recompiles the
 /// schedule and resamples DAC slots using that region's song clock.
 ///
 /// # Errors
@@ -131,28 +131,77 @@ fn title(song: &Song) -> [u8; 48] {
 
 fn pack(stream: &DriverStream, rom: &mut Vec<u8>) -> Result<(), Error> {
     let mut bank_end = 2 * BANK;
+    let mut previous = None;
+    let mut loop_offset = None;
     let mut record = Vec::new();
     for (index, tick) in stream.ticks().iter().enumerate() {
+        let looping = index + 1 == stream.ticks().len() && stream.loop_tick().is_some();
         record.clear();
         tick.encode(&mut record);
-        // Keep room for either a stop count or an extra byte on the
-        // previous tick's final DAC-only slot (sample, tag 5, bank).
-        if rom.len() + record.len() + STOP.len() > bank_end {
-            if !stream.uses_dac() {
-                return Err(Error::PlainWindow { tick: index });
-            }
+        // Keep room for a stop count or an appended bank switch. The loop
+        // control itself occupies up to four additional bytes on the last tick.
+        let tail = if looping { 4 } else { STOP.len() };
+        if rom.len() + record.len() + tail > bank_end {
+            let Some(start) = previous else {
+                return Err(Error::CartridgeCapacity { tick: index });
+            };
+            let next_bank = bank_end / BANK;
             if bank_end == ROM_LIMIT {
                 return Err(Error::CartridgeCapacity { tick: index });
             }
-            let last = rom.last_mut().expect("bank contains a DAC record");
-            debug_assert_eq!(*last, 6);
-            *last = 5;
-            rom.push(u8::try_from(bank_end / BANK).expect("linear cartridge bank"));
+            let bank = u8::try_from(next_bank).expect("linear cartridge bank");
+            append_control(rom, stream, start, index - 1, &[5, bank])?;
             rom.resize(bank_end, 0);
             bank_end += BANK;
+            if rom.len() + record.len() + tail > bank_end {
+                return Err(Error::CartridgeCapacity { tick: index });
+            }
+        }
+        let start = rom.len();
+        if stream.loop_tick() == Some(index) {
+            loop_offset = Some(start);
         }
         rom.extend(&record);
+        if looping {
+            let offset = loop_offset.ok_or(Error::BankControl { tick: index })?;
+            let bank = u8::try_from(offset / BANK).expect("linear cartridge bank");
+            let window = u16::try_from(offset % BANK).expect("bank offset") | 0x8000;
+            let [lo, hi] = window.to_le_bytes();
+            append_control(rom, stream, start, index, &[7, bank, lo, hi])?;
+        }
+        previous = Some(start);
     }
-    rom.extend(STOP);
+    if stream.loop_tick().is_none() {
+        rom.extend(STOP);
+    }
+    Ok(())
+}
+
+fn append_control(
+    data: &mut Vec<u8>,
+    stream: &DriverStream,
+    start: usize,
+    index: usize,
+    control: &[u8],
+) -> Result<(), Error> {
+    match &stream.ticks()[index] {
+        Tick::Plain(writes) if !writes.is_empty() => {
+            // Allow three ordinary slots for the appended control and the
+            // additional bank-latch work before the next field.
+            if writes.len() + 3 > stream.slot_capacity() {
+                return Err(Error::BankControl { tick: index });
+            }
+            let count = u16::try_from(writes.len() + 1).expect("plain slot capacity");
+            data[start..start + 2].copy_from_slice(&count.to_le_bytes());
+        }
+        Tick::Dac(_) | Tick::Plain(_) => {
+            // The final DAC companion is reserved. Silent plain ticks already
+            // have an idle slot with the same timing and no chip writes.
+            if data.pop() != Some(6) {
+                return Err(Error::BankControl { tick: index });
+            }
+        }
+    }
+    data.extend(control);
     Ok(())
 }

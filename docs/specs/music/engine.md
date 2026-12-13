@@ -260,8 +260,9 @@ Start at order zero, row zero, with reset tracker state. An advance past
 the final order ends the stream. A break into a missing row of an existing
 order is an error. When a row's position and complete entry state repeat,
 emit its earlier field index as the loop point and end the compiled
-prefix there. A one-shot stream has no loop point. Exports consume that
-metadata for replay. Limit each compile to 8,192 row entries, 32,768
+prefix there. A one-shot stream has no loop point. The standalone MD
+ROM continues at the recorded field with live chip state, like the
+editor worker and the renderer. Limit each compile to 8,192 row entries, 32,768
 fields and 2,000,000 strobes. The entry state includes exact DAC sample phase.
 If a looping sample keeps sounding through an arrangement jump and its phase
 does not repeat at a row entry within these bounds, compilation reaches a

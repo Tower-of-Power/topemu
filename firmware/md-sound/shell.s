@@ -1,5 +1,5 @@
 | SPDX-License-Identifier: 0BSD
-| Standalone TopSound cartridge. Plays one pass with the 68000 stopped.
+| Standalone TopSound cartridge. Runs the player with the 68000 stopped.
         .text
         .equ PLAYER_SIZE,0x1ffe
         .equ PLAYER,0x2000

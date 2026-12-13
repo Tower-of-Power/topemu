@@ -15,10 +15,11 @@ mkdir -p "$out"
 scratch=$(mktemp -d "$out/build.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 cd "$scratch"
-for case in tone dense dac bank; do
+for case in tone dense dac bank plain-bank; do
     start=0x8000
     dac=0
     if [[ $case == dac || $case == bank ]]; then dac=1; fi
+    if [[ $case == plain-bank ]]; then start=0xff06; fi
     if [[ $case == bank ]]; then start=0xfeff; fi
     z80-elf-as --defsym DAC="$dac" --defsym STREAM="$start" -o player.o "$src/player.s"
     z80-elf-ld -Ttext=0 -e 0 --oformat=binary -o player.bin player.o

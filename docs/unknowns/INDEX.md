@@ -20,7 +20,7 @@ U-0820 through U-0823 cover [32X CD RAM carts](../specs/32xcd/ram-carts.md) (ref
 
 U-0860 through U-0870 cover [Mega LD](../specs/mld/pac-bridge.md) (reference 791, 2026-12-12). U-0860..U-0919 are reserved for M-MLD.
 
-U-0920 through U-0923 cover the [M14 music editor](../adr/0018-music-editor.md). U-0920..U-0959 are reserved for M14.
+U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md). U-0920..U-0959 are reserved for M14.
 
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|
@@ -395,6 +395,7 @@ U-0920 through U-0923 cover the [M14 music editor](../adr/0018-music-editor.md).
 | [U-0921](U-0921-topsound-z80-ym-spacing.md) | md | topsound YM strobes | What YM write gaps are reliable when issued by the Z80? | high — sets the compiler's write schedule |
 | [U-0922](U-0922-ngcd-music-disc-boot.md) | ngcd | music disc boot | What minimum authored disc contents boot the music player on stock firmware? | high — gates standalone disc export |
 | [U-0923](U-0923-echo-ewf-pcm-rate.md) | md | Echo EWF | Which PCM rate applies to the targeted release? | medium — determines exported sample pitch and duration |
+| [U-0924](U-0924-topsound-standalone-active-display.md) | md | TopSound standalone | Does the H32 title screen affect the Z80 ROM-window or VBlank timing? | high — sets the standalone ROM hardware timing envelope |
 
 ## Reading notes
 

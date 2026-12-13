@@ -38,6 +38,16 @@ tick:
         .else
         jp z,stop
         .endif
+; Select a linear cart bank. Shift A15–A22 and zero A23.
+        .macro select_bank
+        ld de,0x6000           ; 10
+        .rept 8                ; 88
+        ld (de),a
+        rrca
+        .endr
+        xor a                  ; 11
+        ld (de),a
+        .endm
 slot:
         .if DAC
         ld a,(hl)              ; 10+6+13 = 29, DAC remains selected
@@ -81,8 +91,8 @@ special:
         jp z,change_bank
         jp nc,idle             ; idle or PSG at 89
         .else
-        cp 6                   ; 7+10, plain PSG effect moves to +79 T
-        jp nc,plain_idle
+        cp 5                   ; 7+10, plain PSG effect stays at +79 T
+        jp nc,plain_control
         .endif
         ld a,(hl)              ; 16+16 = 32
         inc hl
@@ -93,19 +103,16 @@ special:
         .endr
         jp next
 idle:
-        .rept 48               ; 89+192+10 = 291
+        cp 7
+        jp z,jump_loop
+        ld a,0
+        .rept 42               ; 89+17+7+168+10 = 291
         nop
         .endr
         jp next
 change_bank:
         ld a,(hl)              ; 10, last byte in old bank
-        ld de,0x6000           ; 10
-        .rept 8                ; 88
-        ld (de),a
-        rrca
-        .endr
-        xor a                  ; 4+7, A23=0
-        ld (de),a
+        select_bank            ; 109
         ld hl,0x8000           ; 10+10
         ld de,0x4000
         .rept 15               ; 79+10+10+88+11+20+60+13 = 291
@@ -150,13 +157,41 @@ stop:
         jr stop
 
         .if !DAC
+plain_control:
+        cp 6
+        jp z,plain_idle
+        cp 7
+        jp z,jump_loop
+        ld a,(hl)
+        select_bank
+        ld hl,0x8000
+        ld de,0x4000
+        jp next                ; 84+10+109+20+10 = 233 (+136 T)
 plain_idle:
-        .rept 6                ; 33+17+24+13+10 = 97
+        .rept 5                ; 67+20+10 = 97
         nop
         .endr
-        ld a,(0x1ff0)
         jp next
         .endif
+
+; A final-slot loop record supplies the bank and little-endian window address.
+; Read all three bytes before shifting the latch. Leave the sound chips alone.
+jump_loop:
+        ld a,(hl)
+        inc hl
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        ex de,hl               ; 46 T for the target
+        select_bank
+        .if DAC
+        jp loop_done           ; 106+46+109+10+10+10 = 291
+loop_done:
+        .else
+        inc de                 ; 84+46+109+6+10+10 = 265 (+168 T)
+        .endif
+        ld de,0x4000
+        jp next
 
 setup:
         ld hl,0x6000

@@ -6,8 +6,8 @@ The [shell](shell.s), [Z80 player](player.s) and feasibility stream are original
 ## Standalone cartridge
 
 `top-music export song.topsong --rom out.bin [--subsong N] [--region ntsc|pal]`
-plays one pass of the selected subsong. The export defaults to the song's
-render profile. The cartridge displays `[ext.metadata].title` in its built-in
+plays the selected subsong and repeats its compiled loop when present.
+The export defaults to the song's render profile. The cartridge displays `[ext.metadata].title` in its built-in
 font, or `TOPSOUND` if there is no title. Music and samples retain their
 owners' rights. The exported cartridge includes the [0BSD notice](LICENSE)
 at ROM offset `$4000`.
@@ -57,7 +57,8 @@ in a clean output directory. Never commit the images.
 [cart.s](cart.s) starts [player.s](player.s) in local RAM. The first
 IM 1 write to Z80 RAM $1FF0 marks song time zero. Every subsequent
 write there starts another half-open tick. The value is immaterial.
-$1FF1 marks completion, eight T before EI and HALT have both retired.
+$1FF1 marks completion. The feasibility player takes eight more T to
+retire EI and HALT. The export player also pads to a stable interrupt phase.
 [fixtures.py](fixtures.py) supplies four records and a zero count to stop
 on the fifth marker. The loader selects the player variant at assembly time.
 
@@ -71,15 +72,19 @@ is a scheduled $2B write. Zero slots terminates either stream.
 |---|---|---|
 | 0, 2 | register, data | YM part I or II |
 | 4 | byte | PSG |
-| 5 | next bank | DAC only. Read the bank byte from the current window, shift A15–A22 then a zero A23, resume at $8000 |
+| 5 | next bank | Read the bank byte from the current window, shift A15–A22 then a zero A23, continue at $8000 |
+| 7 | bank, address low, address high | Read the loop target in the current window, switch banks and continue at that address next field |
 | 6 | none | Plain idle slot, or DAC sample without a companion write |
 
 The canonical plain empty tick is `01 00 06`. It waits for the next
 VBlank with no chip strobes. Ordinary records start at ROM $8000. The
 crossing fixture starts at $FEFF, so its header, 63 four-byte slots and
 three-byte switch slot fill
-the rest of bank 1 exactly. The next sample is at ROM $10000. Plain lists
-must stay within a bank. This is a feasibility format for trusted streams.
+the rest of bank 1 exactly. The plain crossing fixture uses 82 FM slots
+and a switch starting from $FF06. Both continue at ROM $10000. Exported
+records can switch before hitting the window edge. A looping export uses
+tag 7 at the end of the last tick and keeps the existing chip state.
+This format assumes trusted streams.
 The [measured schedule](../../docs/specs/music/topsound-driver.md) defines
 the supported envelope.
 
