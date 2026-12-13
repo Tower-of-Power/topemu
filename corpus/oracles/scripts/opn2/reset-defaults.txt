@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#reset
+# spec: crates/top-opn2/src/lib.rs (Behaviour note 10: Reset)
 id reset-defaults
 chip opn2
 mode both

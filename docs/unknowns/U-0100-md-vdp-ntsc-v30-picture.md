@@ -15,10 +15,10 @@ An emulator that emits a 59.92 Hz vertical interrupt in this mode contradicts th
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, vertical counter, NTSC V30** — Kabuto and Exodus agree the counter runs `0x000`–`0x1FF` with no jump (512 values). Kabuto also describes a stable picture whose active area grew by 8 lines at each border, a 262-line frame with 240 active lines. Exodus says no border, blanking, or sync is generated, only 240 lines are sent, the rendered row loses lock with the counter, and Exodus marks that desync as not confirmed on hardware. Confidence: `hw-measured` for the counter progression (two sources). The picture is `unknown`.
+- **crates/top-vdp/src/lib.rs, vertical counter, NTSC V30** — Kabuto and Exodus agree the counter runs `0x000`–`0x1FF` with no jump (512 values). Kabuto also describes a stable picture whose active area grew by 8 lines at each border, a 262-line frame with 240 active lines. Exodus says no border, blanking, or sync is generated, only 240 lines are sent, the rendered row loses lock with the counter, and Exodus marks that desync as not confirmed on hardware. Confidence: `hw-measured` for the counter progression (two sources). The picture is `unknown`.
 - **Same spec, claim 30** — Vertical blank sets on `0x0EF`→`0x0F0` and clears on `0x1FE`→`0x1FF`. The line rate 53,693,175 / 3420 ≈ 15,700.34 Hz divided by 512 is about 30.66 Hz. "An implementation must not emit a 59.92 Hz vertical interrupt in NTSC V30." Confidence: the period follows from the counter, so it is `hw-measured` to the extent the counter is.
 - **docs/research/reviews/spec-vdp-review-muse.md** — Lists the NTSC-V30 picture among the divergences a test ROM still has to arbitrate. The review did not run one.
-- **Nuked-MD sim, 2026-11-30 (VDP-Q)** — with NTSC V30 selected and the display on, the die model's counter runs `0x000`–`0x1FF` with no jump, the VSYNC output never asserts, and no line is blanked. Lines `0x000`–`0x0EF` draw the planes, and `0x0F0`–`0x1FF` output the backdrop. The same harness in V28 blanks and syncs exactly where `vdp.md` says. This settles the **VDP outputs** on the die model as Exodus describes them (`hw-measured` by die analysis). What remains open is the analogue half: what a television or capture device shows when fed 512-line fields with no vertical sync, and whether any board circuit adds sync.
+- **Nuked-MD sim, 2026-11-30 (VDP-Q)** — with NTSC V30 selected and the display on, the die model's counter runs `0x000`–`0x1FF` with no jump, the VSYNC output never asserts, and no line is blanked. Lines `0x000`–`0x0EF` draw the planes, and `0x0F0`–`0x1FF` output the backdrop. The same harness in V28 blanks and syncs exactly where `crates/top-vdp/src/lib.rs` says. This settles the **VDP outputs** on the die model as Exodus describes them (`hw-measured` by die analysis). What remains open is the analogue half: what a television or capture device shows when fed 512-line fields with no vertical sync, and whether any board circuit adds sync.
 
 ## How it could be settled
 
@@ -26,4 +26,4 @@ Self-measuring ROM: confirm one pending edge per 512 lines against the HV counte
 
 ## Current implementation choice
 
-The VDP follows the [512-line NTSC V30 raster](../specs/md/vdp.md#vertical-counter) with 240 picture lines and 272 backdrop lines. Display-side lock and presentation remain open.
+The VDP follows the 512-line NTSC V30 raster (`crates/top-vdp/src/lib.rs`) with 240 picture lines and 272 backdrop lines. Display-side lock and presentation remain open.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deliberately broken MMI fixture variants for negative validation tests
-//! (`docs/specs/mld/media-mmi.md` §5).
+//! (`crates/top-content/src/mmi/mod.rs notes 13-15).
 
 /// Targeted single-category corruption applied when generating a negative test `.mmi`.
 #[derive(Debug, Clone, PartialEq, Eq)]

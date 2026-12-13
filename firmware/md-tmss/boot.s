@@ -1,5 +1,5 @@
 | SPDX-License-Identifier: MPL-2.0
-| Mega Drive TMSS startup, from docs/specs/md/tmss-boot-rom.md.
+| Mega Drive TMSS startup, from crates/top-core/src/md/board.rs.
         .text
         .long   0x00ffff00, reset
         .rept   62

@@ -1,6 +1,147 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega Drive cartridge device. The composition owns bus arbitration,
-//! external-window selects, data residue and deterministic peer events.
+//! Mega Drive cartridge bus device — connector selects, driven-lane reads and deterministic board state.
+//!
+//! # Used in
+//!
+//! Mega Drive / Genesis cartridge slot (B-series connector), bare and under Mega CD / 32X composition.
+//! Image normalization in `image`, PCB wiring and loader selection in `board`, register decode in `mapper`,
+//! serial EEPROM in `eeprom`, NOR flash in `flash`, exception rows in `profiles`.
+//!
+//! # Overview
+//!
+//! An image supplies bytes; a board profile supplies address decode, wiring, mapper state and memory devices.
+//! Selection order is project policy: explicit board metadata, then a verified revision match, then unambiguous
+//! format/header declarations; ambiguous saves and nonstandard banking need profile selection or an unresolved
+//! diagnostic rather than speculative RAM. A plain image can use a linear board profile.
+//!
+//! # Register / port map
+//!
+//!
+//!```text
+//! Connector signal | Behaviour | Evidence
+//! B17 `/CE0`, also called `/C_CE` | Primary cartridge select. Normally selects `$000000–$3FFFFF`. In the swapped cartridge/expansion configuration selects the upper 4 MiB window instead. | \[1\], K2
+//! B26 `/ASEL` or `/LO_MEM` | Low-memory select spans `$000000–$7FFFFF` in the pinout. Custom boards can qualify addresses independently of `/CE0`. | \[1\]
+//! B16 `/OE`, B18 `/AS`, B28 `/LWR`, B29 `/UWR` | Read enable and address strobe, plus independent low and high write strobes. Odd byte uses D7–D0 and `/LWR`. Even byte uses D15–D8 and `/UWR`. A word write asserts both. A1 is the lowest address pin. | \[1\]
+//! B31 `/TIME` | Selects `$A13000–$A130FF` on reads and writes. The selected board decodes the register, byte lane and direction. Include read side effects. The 32X adapter also uses `$A130EC–$A130EF` for its ID. | \[1\], \[3\], \[4\]
+//! B32 `/CART`, B27 `/VRES`, B20 `/DTACK` | Cartridge presence input to console, reset signal, and cartridge-access acknowledge input to console. Keep these as bus-level hooks for profiles that use them. | \[1\]
+//!```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Cartridge selection and bus cycles.**
+//!
+//! An image supplies bytes. A board profile supplies address decode, wiring, mapper
+//! state, and memory devices. The project requires all documented mapper profiles,
+//! including flash cartridges, all open ROM formats and no emulator-imposed
+//! image size ceiling. The capacity and unreachable banks of each hardware
+//! profile still apply. Use explicit board metadata where available, then a
+//! verified revision match, then unambiguous format/header declarations. A plain
+//! image can use a linear board profile. Ambiguous saves and nonstandard banking
+//! need profile selection or an unresolved diagnostic rather than speculative RAM.
+//! This selection order is project policy. Companion
+//! crates/top-cart/src/board.rs documents the default loader policy per
+//! header declaration, the > 4 MiB banking catalog (including Terraonion MegaSD
+//! and Mega EverDrive PRO/X7), and the secondary known-exceptions table
+//! (board-profiles.csv).
+//! [U-0018]
+//! tracks the remaining open fallback and > 32 MiB questions.
+//!
+//!
+//!```text
+//! Connector signal | Behaviour | Evidence
+//! B17 `/CE0`, also called `/C_CE` | Primary cartridge select. Normally selects `$000000–$3FFFFF`. In the swapped cartridge/expansion configuration selects the upper 4 MiB window instead. | \[1\], K2
+//! B26 `/ASEL` or `/LO_MEM` | Low-memory select spans `$000000–$7FFFFF` in the pinout. Custom boards can qualify addresses independently of `/CE0`. | \[1\]
+//! B16 `/OE`, B18 `/AS`, B28 `/LWR`, B29 `/UWR` | Read enable and address strobe, plus independent low and high write strobes. Odd byte uses D7–D0 and `/LWR`. Even byte uses D15–D8 and `/UWR`. A word write asserts both. A1 is the lowest address pin. | \[1\]
+//! B31 `/TIME` | Selects `$A13000–$A130FF` on reads and writes. The selected board decodes the register, byte lane and direction. Include read side effects. The 32X adapter also uses `$A130EC–$A130EF` for its ID. | \[1\], \[3\], \[4\]
+//! B32 `/CART`, B27 `/VRES`, B20 `/DTACK` | Cartridge presence input to console, reset signal, and cartridge-access acknowledge input to console. Keep these as bus-level hooks for profiles that use them. | \[1\]
+//!```
+//!
+//! Read results carry a driven-bit mask. A window miss or unconnected lane has
+//! no cartridge driver unless another decoded device drives it. Delegate
+//! composition with bus residue, transfer timing and master-specific visibility
+//! to the MD bus header in `crates/top-core/src/md/board.rs`. Feed 68000, banked Z80 and VDP DMA transactions
+//! through the bus with their own strobes and ownership. A mapper latch takes
+//! effect at the target write's effect edge for subsequent accesses. Exact
+//! assertion and sampling edges remain [U-0120].
+//! Use an address mask only for physically unwired lines or a documented alias.
+//! A missing byte, absent ROM chip and an intentional driven constant are
+//! distinct decode outcomes. Puggsy identifies a fake save device via write/read
+//! probing and Fido Dido is reported to fail with forced zero on a cartridge miss
+//! (\[2\]). Both are reasons to test undriven cycles using the bus specification.
+//!
+//!
+//! 2. **Sega Channel, TeraDrive and SVP boundaries.**
+//!
+//! - Sega Channel is an add-on cartridge/receiver with downloadable program
+//!   storage. Its downloaded image and physical adapter are different media
+//!   profiles. The reviewed GPGX source contains a commented stub that passes
+//!   through the bus. It is no register-level reference (\[10\]).
+//! - TeraDrive combines a PC and Mega Drive with cartridge support. The
+//!   PC/MD sharing and boot logic belong to the machine configuration.
+//!   BlastEm’s TeraDrive hardware notes describe boot firmware probing both
+//!   cartridge/expansion ranges for nonempty data and looking for a
+//!   shifted Sega signature. This is TeraDrive boot software behavior (\[11\]).
+//! - SVP implementation is E2.10. Preserve cartridge ROM at
+//!   `$000000–$1FFFFF`, shared DRAM `$300000–$31FFFF` and aliases through
+//!   `$37FFFF`, cell-arranged windows `$390000–$39FFFF` and
+//!   `$3A0000–$3AFFFF`, and system I/O hooks at `$A15000–$A1500F`
+//!   (command/result at `$A15000/02`, status at `$A15004`, other hooks for
+//!   the SVP spec). Forward eligible VDP DMA and CPU cycles through the bus.
+//!   Reserve the `SV` declaration at `$1C8` for SVP interpretation (\[12\]).
+//!
+//!
+//! 3. **Deterministic state and timing.**
+//!
+//! This is the project integration contract. A profile owns selection
+//! latches, protection and reset state, writable cartridge memory, pending
+//! serial/flash operations and board-controlled signals. A checkpoint stores
+//! all guest-observable state and outstanding deadlines. Persistence stores
+//! the committed retained bytes, following the project's confirmation policy.
+//! Powered device state and reset of the console or a bus master are separate
+//! events. Use master clock timestamps for device deadlines and bus access
+//! edges, with no independent wall-clock scheduling. The sources establish
+//! some peripheral timings (\[5\]–\[7\], \[8\], \[9\]). Exact select and reset edge offsets,
+//! reset classes, DMA and Z80 strobes, and any board-inserted wait states
+//! are covered by the bus specification and [U-0120]
+//! or the board-specific questions below. A convenient zero-cycle mapper
+//! delay beyond the bus cycle is a modeling choice pending those measurements.
+//!
+//!
+//! # Known unknowns
+//!
+//! - [U-0120] — exact cartridge select assertion and sampling edges.
+//! - [U-0018] — reliable generic fallback for missing or bad board metadata, and > 32 MiB questions (see `board` and `profiles`).
+//! - [U-0010] — unseeded SRAM power-up patterns and physical alias extents are board-specific.
+//!
+//! # References
+//!
+//! 1. Connector wiring and access selects | [Melair cartridge pinout](https://mrmelair.com/2019/01/17/sega-megadrive-genesis-cartridge-pinout/), [ChN cartridge build and pinout](https://www.chn-dev.net/Projects/MultiConsoleCopier/), Sega MDII service manuals 001, 001-2, 001-3 schematics for board connections | `single-source` for select windows and timing interpretation
+//!
+//! 2. Protection and compatibility symptoms | Known-bugs research, MD-073–088, 106, 110–111, 120–124, 130, 132, 134–135 and CD-044 | `single-source` per report
+//!
+//! 3. 32X ID window | Sega Mega Drive Technical Info #9, MD-TECH-09-100694, Address Checker Memory Mapping p. 6 | `official`
+//!
+//! 4. Standard mapper write widths and reset at startup | ref: PicoDrive@91a378c:pico/carthw/carthw.c:15–101 | `single-source`
+//!
+//! 5. X24C01/02 protocol and part timings | [Xicor Data Book](https://bitsavers.trailing-edge.com/components/xicor/1990_Xicor_Data_Book.pdf), X24C01 and X24C02 individual data sheets | `official`
+//!
+//! 6. Conventional 24C01C/02C/04C/08C/16C protocol, timing and addressing | [Microchip DS20006141A](https://ww1.microchip.com/downloads/en/DeviceDoc/AT24C01C-AT24C02C-AT24C04C-AT24C08C-Data-Sheet-20006141A.pdf), AC characteristics and device operation; [DS20006051](https://ww1.microchip.com/downloads/aemDocuments/documents/MPD/ProductDocuments/DataSheets/AT24C16C-16-Kbit-I2C-Serial-EEPROM-DS20006051.pdf), same sections | `official`
+//!
+//! 7. 24C65 cache, pointer and programming times | [Microchip DS21073J](https://ww1.microchip.com/downloads/en/DeviceDoc/21073j.pdf), §§1, 3–5, 7–8 | `official`
+//!
+//! 8. PRO/CORE EDIO, addressing, status and FIFO behaviour | ref: mega-ed-pub@7064f45:edio/everdrive.h:13–141; ref: mega-ed-pub@7064f45:fpga/mapper/lib_base/base_io.sv:32–139, 146–238, 243–364; ref: mega-ed-pub@7064f45:fpga/mapper/lib_base/everdrive.sv:185–193 | `official`
+//!
+//! 9. FM1208S Sonic 3 variant and FM1808 part behaviours | [Sonic 3 FeRAM adapter](https://test.hackaday.io/project/13425-sonic-3-feram-adapter/discussion-173644); [Radio 2005-11, Japanese Sonic 3 PCB tracing, fig. 9](https://tehnoarhiv.cc/ra/2005-11.pdf); [Ramtron FM1808 data sheet](https://www.tme.eu/Document/c5908833f432af44bdcf17ff6a3c32df/fm1808ds_r3_1.pdf), AC characteristics | `single-source` for mapped board details, `official` for FM1808
+//!
+//! 10. Sega Channel device preservation record and stub | [Video Game History Foundation, Sega Channel recovery](https://gamehistory.org/segachannel/); ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:2581–2590 | `single-source`
+//!
+//! 11. TeraDrive machine identity and cartridge | [BlastEm TeraDrive hardware notes](https://www.retrodev.com/blastem/trac/wiki/TeradriveHardwareNotes), TMSS Firmware; [MAME's TeraDrive machine definition](https://github.com/mamedev/mame/blob/master/src/mame/pc/teradrive.cpp) | `single-source`
+//!
+//! 12. SVP bus hooks | archived project notes `knowledge/platforms/sega-mega-drive-svp.md`, “External memory” and “68000-side registers,” citing notaz SVP documentation and ares | `single-source` for unverified hooks
+//!
+//! [U-0010]: archived source
+//! [U-0018]: archived source
+//! [U-0120]: archived source
 #![no_std]
 #![forbid(unsafe_code)]
 

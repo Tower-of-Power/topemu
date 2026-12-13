@@ -40,12 +40,30 @@ const STEMS: [(&str, MdChannel); 11] = [
     ("noise", MdChannel::Noise),
 ];
 
-fn stems_for(target: System) -> Vec<(&'static str, Channel)> {
+fn stems_for(song: &Song) -> Vec<(&'static str, Channel)> {
+    use top_music::{Expansion, render::ExpansionChannel};
+    let target = song.target;
     if target == System::Md {
-        return STEMS
+        let mut stems: Vec<_> = STEMS
             .into_iter()
             .map(|(name, source)| (name, Channel::Md(source)))
             .collect();
+        match song.expansion {
+            Expansion::MegaCd => stems.extend(
+                [
+                    "pcm1", "pcm2", "pcm3", "pcm4", "pcm5", "pcm6", "pcm7", "pcm8",
+                ]
+                .into_iter()
+                .zip(0..)
+                .map(|(name, n)| (name, Channel::Expansion(ExpansionChannel::Pcm(n)))),
+            ),
+            Expansion::X32 => stems.extend([
+                ("pwm-l", Channel::Expansion(ExpansionChannel::PwmLeft)),
+                ("pwm-r", Channel::Expansion(ExpansionChannel::PwmRight)),
+            ]),
+            Expansion::None => (),
+        }
+        return stems;
     }
     let mut stems = ["psg1", "psg2", "psg3", "noise"]
         .into_iter()
@@ -165,7 +183,7 @@ fn render(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<d
         engine: song.engine,
     };
     format.validate_frame_count(rate.output_count(renderer.frame_count()))?;
-    let channels = stems_for(song.target);
+    let channels = stems_for(song);
     if let Some(dir) = &stems {
         create_dir_all(dir)?;
         let stem_dir = dir.canonicalize()?;

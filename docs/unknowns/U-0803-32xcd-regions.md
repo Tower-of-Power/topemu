@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — high — launch diagnostics
-- Source keys and contract — [composition §5](../specs/32xcd/system.md#5-bios-and-region-acceptance)
+- Source keys and contract — [composition §5](../../crates/top-core/src/x32cd/mod.rs (note 9))
 
 ## Question
 

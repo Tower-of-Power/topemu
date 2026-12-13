@@ -16,7 +16,7 @@ next instruction fetch or leave the expected bank unreachable.
 
 ## What the references say
 
-[Cartridge spec G4/G8](../specs/md/cartridge.md#unlicensed-multicart-and-custom-profiles)
+[Cartridge spec G4/G8](../../crates/top-cart/src/mapper.rs)
 describes the two mapping formulas and zero restoring default mapping
 (`single-source`). It calls the register address profile-specific and
 provides no revision identifiers or register addresses for these rows.

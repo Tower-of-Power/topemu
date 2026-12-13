@@ -180,6 +180,7 @@ impl Island {
         }
         self.pcm
             .access(req, edge, strict, self.cpu.registers().irc, &mut self.wave)
+            .map_err(|_| Unknown::PcmWave)
     }
 
     fn drive_register(

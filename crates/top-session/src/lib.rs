@@ -104,7 +104,7 @@ pub const CARTRIDGE_HEADER_PREFIX: usize = top_core::cartridge::HEADER_PREFIX;
 /// The territories a Mega Drive cartridge file's header declares, for a
 /// game library to show, from the file's first [`CARTRIDGE_HEADER_PREFIX`]
 /// bytes and its length. `None` for a file that is not a cartridge, or that
-/// declares none the parser reads (cartridge.md, ROM header, S1).
+/// declares none the parser reads (crates/top-cart/src/lib.rs, ROM header, S1).
 #[must_use]
 pub fn cartridge_territories(prefix: &[u8], len: u64) -> Option<Territories> {
     let header = top_core::cartridge::header_from_prefix(prefix, usize::try_from(len).ok()?)?;

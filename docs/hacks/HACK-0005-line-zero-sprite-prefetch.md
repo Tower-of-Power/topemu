@@ -1,6 +1,6 @@
 # HACK-0005 — Line zero sprite prefetch
 
-- Status: replaced-by-model. See [VDP specification](../specs/md/vdp.md#slot-schedule).
+- Status: replaced-by-model. See VDP specification (`crates/top-vdp/src/slots.rs`).
 - Component: `top-vdp`, `HackId::LineZeroPrefetch`.
 - Affects: Mode 5 software that exercises this case, independent of title.
 - Former symptom with the switch disabled: rendering stops before the affected dot and reports the disabled hypothesis.

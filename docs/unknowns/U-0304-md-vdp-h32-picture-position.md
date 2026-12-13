@@ -11,7 +11,7 @@ In H32 (register `$0C` bits 7 and 0 clear), which internal H count is X = 0, the
 
 ## Why it matters
 
-An implementation that follows one source draws the H32 picture two pixels away from where the other puts it, relative to everything the CPU and the television can time against. The H32 CRAM-dot X column in `vdp.md` is die-derived. It is consistent only with the die model's start, unless the H32 write-to-DAC delay differs from H40's.
+An implementation that follows one source draws the H32 picture two pixels away from where the other puts it, relative to everything the CPU and the television can time against. The H32 CRAM-dot X column in `crates/top-vdp/src/lib.rs` is die-derived. It is consistent only with the die model's start, unless the H32 write-to-DAC delay differs from H40's.
 
 ## What the references say
 
@@ -25,4 +25,4 @@ A capture of the H32 composite or RGB output against HSYNC, with a one-pixel mar
 
 ## Current implementation choice
 
-`docs/specs/md/vdp.md` adopts the die model (X = 0 at `0x01A` in both modes) and keeps Exodus's H32 rows beside it as a divergence. Tests that pin the H32 section edges name the die model as their oracle. No hack is registered.
+`crates/top-vdp/src/lib.rs` adopts the die model (X = 0 at `0x01A` in both modes) and keeps Exodus's H32 rows beside it as a divergence. Tests that pin the H32 section edges name the die model as their oracle. No hack is registered.

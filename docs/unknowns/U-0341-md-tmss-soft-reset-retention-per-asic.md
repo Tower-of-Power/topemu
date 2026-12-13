@@ -4,7 +4,7 @@
 - System: `md`
 - Component: TMSS / reset domains
 - Impact: **medium** — governs whether soft reset skips the TMSS screen, whether cartridge `/VRES` bypasses work, and whether a cartridge must re-unlock `$A14000` after reset
-- Filed: 2026-12-06, from `docs/specs/md/tmss-boot-rom.md`
+- Filed: 2026-12-06, from `crates/top-core/src/md/board.rs`
 
 ## Question
 
@@ -18,7 +18,7 @@ Across every TMSS-equipped ASIC (`315-5402`, `315-5433`, `FC1004`/`FF1004`, Tosh
 
 - Real TMSS consoles boot straight back into the cartridge when the user presses the front-panel Reset button after cold boot, rather than re-displaying the ~3.1-second TMSS screen.
 - The retail *Micro Machines (USA)* cartridge (16S25HB1 PAL chip, Genesis Plus GX reference 350) and community ATtiny TMSS-disable mods rely on pulsing `/VRES` during the brief window in which the TMSS boot ROM sets `$A14101` bit 0 = 1 to read `$000100`, expecting `/VRES` to reset the 68000 while keeping `$A14101` bit 0 = 1.
-- Conversely, `top-core`'s current `BoardState::host_reset` (`crates/top-core/src/md/board.rs:522-525`) clears `signature` and re-arms `boot_internal = self.config.boot_tmss` on every host reset (flagged `SPEC-QUESTION: 2`), which matches a cold `/MRES` reset rather than a `/VRES` front-panel reset on FC1004/315-5433.
+- Conversely, `top-core`'s current `BoardState::host_reset` (`crates/top-core/src/md/board.rs` (`BoardState::host_reset`)) clears `signature` and re-arms `boot_internal = self.config.boot_tmss` on every host reset (flagged `SPEC-QUESTION: 2`), which matches a cold `/MRES` reset rather than a `/VRES` front-panel reset on FC1004/315-5433.
 
 ## What the references say
 
@@ -39,4 +39,4 @@ Self-measuring cartridge ROM (E1.7) with save RAM, paired with an external video
 
 ## Current implementation choice
 
-Model cold reset (`/MRES` / power-on) as re-enabling the TMSS boot overlay (`$A14101` bit 0 = 0) and clearing the security match latch, while scoping `hw-measured` `/VRES` retention of `$A14101` to the two tested boards (`315-5433` MD1 VA6 and `FC1004` MD2 VA1.8) and keeping `FC` signature/lockout retention at `single-source` (die-derived model) confidence. `crates/top-core/src/md/board.rs:522-525` currently treats `host_reset` as a cold reset pending separation of `/MRES` vs `/VRES` reset scopes. Not a registered hack.
+Model cold reset (`/MRES` / power-on) as re-enabling the TMSS boot overlay (`$A14101` bit 0 = 0) and clearing the security match latch, while scoping `hw-measured` `/VRES` retention of `$A14101` to the two tested boards (`315-5433` MD1 VA6 and `FC1004` MD2 VA1.8) and keeping `FC` signature/lockout retention at `single-source` (die-derived model) confidence. `crates/top-core/src/md/board.rs` (`BoardState::host_reset`) currently treats `host_reset` as a cold reset pending separation of `/MRES` vs `/VRES` reset scopes. Not a registered hack.

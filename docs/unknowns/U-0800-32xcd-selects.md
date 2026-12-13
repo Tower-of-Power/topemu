@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — high — vector and DMA routing
-- Source keys and contract — [composition §2](../specs/32xcd/system.md#2-main-bus-and-boot-select)
+- Source keys and contract — [composition §2](../../crates/top-core/src/x32cd/mod.rs (register map, notes 1-5))
 
 ## Question
 

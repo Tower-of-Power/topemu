@@ -19,7 +19,7 @@ A guessed width or modulo policy could silently select the wrong content.
 
 ## What the references say
 
-See [large-rom-mappers.md](../specs/md/large-rom-mappers.md), pinned sources:
+See [cartridge mappers](../../crates/top-cart/src/mapper.rs), pinned sources:
 
 - P carthw.c:15–103 (`single-source`): eight-bit byte writes, full-word offset
   calculation, eight-bit saved bank state, absent-bank rejection. Words above
@@ -60,7 +60,7 @@ Capture bus responses on hardware rather than inferring them from an emulator.
 ## Current implementation choice
 
 `Mapper::Ssf` remains six bits. reference 604 introduced the complete-bank subset.
-The implemented amendment in [large-rom-mappers.md §6](../specs/md/large-rom-mappers.md#6-ssfwide8-implementation-contract-partial-bank-amendment)
+The implemented amendment in [cartridge mappers](../../crates/top-cart/src/mapper.rs)
 accepts partial banks, counts `ceil(len / 512 KiB)`,
 zero-fills reads beyond the actual image within a valid selected bank, retains
 mapping on absent-bank writes, and rejects restored indices `>= bank_count`.

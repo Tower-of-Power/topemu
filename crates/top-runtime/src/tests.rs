@@ -1064,7 +1064,7 @@ fn scan_identifies_renamed_files_with_or_without_a_dat() {
 }
 
 /// The library's Region column comes from the header's territory field,
-/// `$1F0–$1FF` (cartridge.md, S1), of a raw or an SMD image (reference 334).
+/// `$1F0–$1FF` (crates/top-cart/src/lib.rs, S1), of a raw or an SMD image (reference 334).
 #[test]
 fn scan_reads_the_header_territories() {
     use content::{GameDb, Territories, scan};
@@ -1076,7 +1076,7 @@ fn scan_reads_the_header_territories() {
     rom[0x1f0..0x200].copy_from_slice(b"JUE             ");
     fs::write(scratch.0.join("a raw.bin"), &rom).unwrap();
     // One SMD block: a 512-byte header, then the odd bytes of the block
-    // in its first half and the even bytes in its second (cartridge.md,
+    // in its first half and the even bytes in its second (crates/top-cart/src/lib.rs,
     // File normalization, F3).
     let mut smd = vec![0u8; 0x200];
     smd[..3].copy_from_slice(&[1, 3, 0]);

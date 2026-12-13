@@ -26,8 +26,8 @@
   `docs/research/reviews/stack-review-fable.md` §1.2 f, §2.4, §2.5, §2.7,
   §5; `docs/research/reviews/stack-review-astra.md` (resumable chips,
   budget); `prototypes/p1-scheduler/REPORT.md` (P1b cost);
-  `docs/specs/md/m68000.md` §2.2, §3, §5.3.9, §6, §6.2, §6.3, §7.1, §11;
-  `docs/specs/md/z80.md` §1.1, §5.4, §7, §8, §9, §21;
+  `crates/top-m68000/src/lib.rs` §2.2, §3, §5.3.9, §6, §6.2, §6.3, §7.1, §11;
+  `crates/top-z80/src/lib.rs` §1.1, §5.4, §7, §8, §9, §21;
   `docs/research/sh2-deep-dive.md` §3, §4.3, §5, §7, §10;
   `tools/arch_lint.py`.
 - Companion: ADR-0003 (state model).
@@ -54,8 +54,8 @@ Observing a running CPU must preserve its selected model.
 1. **The 68000 and the Z80 are table-driven micro-op machines.** One
    micro-op is at most one sample before it, one bus cycle, and one sample
    inside that cycle, plus the internal work before it. The 68000's
-   micro-op alphabet is the token notation of `m68000.md` §6; the Z80's is
-   the M-cycle alphabet of `z80.md` §9.1.
+   micro-op alphabet is the token notation of crates/top-m68000/src/lib.rs §6; the Z80's is
+   the M-cycle alphabet of crates/top-z80/src/engine.rs §9.1.
 2. **One engine loop per core owns every stop point.** Actions never touch
    the bus, the inputs or the micro-program counter. They compute and
    return a condition. The engine performs the samples, the `cycle` and
@@ -115,9 +115,9 @@ each core.
 
 The specs say what the state must hold: the 68000's two-word prefetch
 queue, its `/IPL` latches and the position of the interrupt sample inside
-each instruction (`m68000.md` §2.2, §3.2, §6.3); the Z80's `WZ`, `Q` and
+each instruction (crates/top-m68000/src/state.rs §2.2, §3.2, §6.3); the Z80's `WZ`, `Q` and
 `P`, its prefix state, and its sampling of BUSREQ at the last T-state of
-every M-cycle (`z80.md` §1.1, §7.5).
+every M-cycle (crates/top-z80/src/state.rs §1.1, §7.5).
 
 Cost, from the reviews: the 68000 and the Z80 together execute fewer than
 3.2 million bus or machine cycles per emulated second (7.67 MHz / 4 and
@@ -301,7 +301,7 @@ owed by ADR-0002. ADR-0002 r4 carries them. This ADR depends on each:
 
 ## 3. The 68000
 
-**State** (`M68000State`, a `Pod`), from `m68000.md` §2.2:
+**State** (`M68000State`, a `Pod`), from crates/top-m68000/src/state.rs §2.2:
 
 | group | fields |
 |---|---|
@@ -314,7 +314,7 @@ owed by ADR-0002. ADR-0002 r4 carries them. This ADR depends on each:
 | fault record | access address, function code, read or write, instruction or not, `IRD` at the fault |
 | time | `now`, the E-clock origin |
 
-**Micro-op kinds** are the tokens of `m68000.md` §6: `n` (idle, 2 clocks),
+**Micro-op kinds** are the tokens of crates/top-m68000/src/lib.rs §6: `n` (idle, 2 clocks),
 `np`, `nr`/`nR`, `nw`/`nW`, `ns`/`nS`, `nu`/`nU`, `nv`/`nV`, `ni`; plus
 the two halves of the read-modify-write cycle (§3.1 item 3 of the spec),
 the `RESET` pulse and `STOP` entry.
@@ -335,8 +335,8 @@ gives an edge for each.
 | commit | `status` is ok | `now = end`; the data latch named by the kind is loaded; next micro-op by `Cond` |
 | commit | `status` is a bus error | `now = end`; `seq += 1`. **No data latch is loaded and the prefetch queue is not moved.** The fault record is latched. Group 0 entry |
 | commit, `Iack` kind | ok | the vector number is the cycle's data. The composition supplies it: the device's, or 24 + level where `/VPA` is wired |
-| commit, `Iack` kind | bus error | vector 24, spurious interrupt (`m68000.md` §11.3 item 1). Not a Group 0 fault |
-| any fault while `in_group0` | — | `Halted`: a double fault (`m68000.md` §6.2.4). Dormant; leaves by reset only |
+| commit, `Iack` kind | bus error | vector 24, spurious interrupt (crates/top-m68000/src/lib.rs §11.3 item 1). Not a Group 0 fault |
+| any fault while `in_group0` | — | `Halted`: a double fault (crates/top-m68000/src/group0.rs §6.2.4). Dormant; leaves by reset only |
 
 *Failing scenario (review 3).* A target reports `/BERR` in the status of
 `Done` or `finish`, which arrives after the action has run. Revision 1
@@ -347,7 +347,7 @@ before the bus answered.
 
 - The 4-clock faulting access and the **54 clocks** after it are the
   boundary of the `SingleStepTests` corpus and of precise Moira
-  (`m68000.md` §6.2.3, `consensus` of that oracle lineage). An odd
+  (crates/top-m68000/src/engine.rs §6.2.3, `consensus` of that oracle lineage). An odd
   `MOVE.W (A0),D0` is 58 clocks. The table is gated on that, and labelled
   as agreement with that oracle. The silicon boundary (the manual prints
   50) is `unknown` and stays open.
@@ -360,7 +360,7 @@ before the bus answered.
 ### 3.2 The prefetch queue, per operation
 
 Revision 1 defined one prefetch: `IRC → IR`, a program read into `IRC`,
-`AU += 2`. The spec has more than one (`m68000.md` §3.2). A program read
+`AU += 2`. The spec has more than one (crates/top-m68000/src/engine.rs §3.2). A program read
 is a micro-op with these flags, set per use in the description:
 
 | flag | meaning |
@@ -392,7 +392,7 @@ is a micro-op with these flags, set per use in the description:
 
 - `TAS` on memory is two cycles of kinds `RmwRead` and `RmwWrite`. The
   arbiter holds the bus between them. Whether the write reaches memory is
-  `cfg.rmw_writeback` (`m68000.md` §7.1).
+  `cfg.rmw_writeback` (crates/top-m68000/src/engine.rs §7.1).
 - A cycle that never gets `/DTACK` is an open wait in the composition
   (ADR-0002 §4.1). It is not a core state.
 - While another master holds the bus the core is `Blocked` on its next
@@ -400,7 +400,7 @@ is a micro-op with these flags, set per use in the description:
 
 ### 3.4 Interrupt recognition
 
-From `m68000.md` §6.3 (`consensus` of FX68K and Moira; not measured on a
+From crates/top-m68000/src/engine.rs §6.3 (`consensus` of FX68K and Moira; not measured on a
 board). Four different things happen, on different enables.
 
 1. **Recognition of a level** needs two equal consecutive clock samples.
@@ -435,7 +435,7 @@ board). Four different things happen, on different enables.
   `placeholder`: its first edge. The corpus cannot see it (§16, Q1).
 - Trace wins over a pending interrupt at an instruction's end; the
   interrupt is then taken after the trace entry's prefetch and before the
-  trace handler's first instruction (`m68000.md` §6.2.2).
+  trace handler's first instruction (crates/top-m68000/src/engine.rs §6.2.2).
 
 *Failing scenarios (review 3).* (a) Level 7 pulses between two polls while
 the mask is 7, then stays high, and the mask is lowered: a single "level-7
@@ -448,7 +448,7 @@ together.
 ### 3.5 Sample contracts
 
 Revision 1 required one `[IPL]` sample on every instruction path. `STOP`
-has none: its entry is two idles and no prefetch (`m68000.md` §5.3.9,
+has none: its entry is two idles and no prefetch (crates/top-m68000/src/execute/control.rs §5.3.9,
 `consensus`). Every path through a description entry declares one
 **sample contract**, and the generator checks the path against it:
 
@@ -464,13 +464,13 @@ has none: its entry is two idles and no prefetch (`m68000.md` §5.3.9,
 
 ## 4. The Z80
 
-**State** (`Z80State`), from `z80.md` §1.1: the registers and shadows,
+**State** (`Z80State`), from crates/top-z80/src/state.rs §1.1: the registers and shadows,
 `IX`, `IY`, `SP`, `PC`, `I`, `R`, `WZ`; `IFF1`, `IFF2`, `IM`; `Q` as the
 byte the vectors use; `P`; the EI delay; the HALT latch; the prefix state;
 `accepted` for NMI; then the continuation, latches and `now` as for the
 68000.
 
-**The micro-op is the M-cycle.** Kinds are the alphabet of `z80.md` §9.1:
+**The micro-op is the M-cycle.** Kinds are the alphabet of crates/top-z80/src/engine.rs §9.1:
 opcode fetch (4 T), operand fetch, memory read, memory write, I/O read and
 write, internal operation, and the three interrupt responses. Each record
 may carry extra T-states that extend the cycle.
@@ -478,7 +478,7 @@ may carry extra T-states that extend the cycle.
 **Rules.**
 
 - Every M-cycle has one in-cycle sample, at the rising edge of its last
-  T-state: `FromEnd(1)`. It reads BUSREQ (`z80.md` §7.5). On the last
+  T-state: `FromEnd(1)`. It reads BUSREQ (crates/top-z80/src/engine.rs §7.5). On the last
   M-cycle of an instruction the same sample reads INT and the NMI edge
   count (§7.3), so there is still one sample per edge. Wait states and
   the automatic T-states of I/O and acknowledge cycles lengthen the cycle
@@ -489,7 +489,7 @@ may carry extra T-states that extend the cycle.
 - Interrupts are honoured only at instruction boundaries. The prefix state
   and the EI delay are state and suppress acceptance as §5.4 and §7.3 of
   the spec say. NMI is accepted by edge identity (§2.3). While BUSACK is
-  asserted a pending NMI edge stays pending (`z80.md` §7.5); nothing
+  asserted a pending NMI edge stays pending (crates/top-z80/src/engine.rs §7.5); nothing
   clears it.
 - `R` increments in the commit of each opcode fetch (§8).
 - `DD` and `FD` set the prefix state and re-enter decode. Decode is a table
@@ -801,7 +801,7 @@ equal to stepping by a test.
 
 | core | state | dormant? | closed form and wake |
 |---|---|---|---|
-| 68000 | `STOP` | yes | nothing changes but time; the grid is every clock; wake on a pending interrupt or reset. On the Mega Drive `STOP #$2700` wakes only on reset (`m68000.md` §7.3) |
+| 68000 | `STOP` | yes | nothing changes but time; the grid is every clock; wake on a pending interrupt or reset. On the Mega Drive `STOP #$2700` wakes only on reset (crates/top-m68000/src/engine.rs §7.3) |
 | 68000 | halted after a double fault | yes | wake on reset only (§6.2.4) |
 | 68000 | held in reset | yes | — |
 | 68000 | waiting for `/DTACK` | no | an open wait of the composition |
@@ -1070,10 +1070,10 @@ failure.
 |---|---|---|---|
 | corpus | `SingleStepTests/m68000@64b2531`, 127 files, generated from MAME | `SingleStepTests/z80@ebe1875`, 1,604 files, derived from ares | none public with timing |
 | what a pass shows | agreement with that one oracle lineage: `single-source` | the same | — |
-| setup | `IRD` and `IRC` from the vector's prefetch; `pc` is the opcode address + 4 (`m68000.md` §11.1) | all of §1.1 of the spec, with the byte form of `q` (`z80.md` T-1) | registers, fetch queue, hazards, the cache lines used |
+| setup | `IRD` and `IRC` from the vector's prefetch; `pc` is the opcode address + 4 (crates/top-m68000/src/lib.rs §11.1) | all of §1.1 of the spec, with the byte form of `q` (crates/top-z80/src/lib.rs T-1) | registers, fetch queue, hazards, the cache lines used |
 | compared | registers, memory, and every transaction: kind, address, function code, strobes, value; total clocks | registers, memory, ports, and the `cycles` array, per T-state | registers, memory, cache state, external cycles with their clocks, total states |
-| quarantine | `TAS`, `TRAPV`, as a data file with the reason (`m68000.md` §11.1) | none | — |
-| not covered | interrupts, `STOP` wake, wait states, bus arbitration, bus errors, multi-instruction prefetch (`m68000.md` §11.3) | interrupts, HALT exit, BUSREQ (`z80.md` T-3) | — |
+| quarantine | `TAS`, `TRAPV`, as a data file with the reason (crates/top-m68000/src/lib.rs §11.1) | none | — |
+| not covered | interrupts, `STOP` wake, wait states, bus arbitration, bus errors, multi-instruction prefetch (crates/top-m68000/src/lib.rs §11.3) | interrupts, HALT exit, BUSREQ (crates/top-z80/src/lib.rs T-3) | — |
 
 - A passing public vector is agreement with one generator. Each suite
   inherits a single lineage, so it supports a `single-source` label and
@@ -1180,8 +1180,8 @@ ARM64, the comparison ADR-0001 kept as a tripwire.
 2. The harness rejects the two wrong cores of §11.
 3. Public vectors pass in all three runs (§11), with the quarantine list
    and the corpus's declared exceptions the only exclusions.
-4. The vectors the public sets lack: `m68000.md` §11.3 items 1 to 9;
-   `z80.md` T-3 items 1 to 8. Among them, by name: a bus error reported at
+4. The vectors the public sets lack: crates/top-m68000/src/lib.rs §11.3 items 1 to 9;
+   crates/top-z80/src/lib.rs T-3 items 1 to 8. Among them, by name: a bus error reported at
    `finish`; a spurious `Iack`; a double fault during Group 0 stacking; an
    odd `MOVE.W` at 4 + 54 clocks; `JSR (An)`; level 7 pulsed while masked,
    then the mask lowered with the level held; a multiply interrupted in
@@ -1305,11 +1305,11 @@ composition. It comes before any composition depends on the form.
 ## 16. Open questions
 
 1. **Where `POLL` falls inside its microcycle.** The spec gives the
-   microcycle (`m68000.md` §6.3 and its new unknown 7). The first edge is
+   microcycle (crates/top-m68000/src/engine.rs §6.3 and its new unknown 7). The first edge is
    a `placeholder`.
 2. **The full `[IPL]` map.** Two classes are pinned down; whether any
    opcode samples again after its last prefetch is `unknown`
-   (`m68000.md` §6.3).
+   (crates/top-m68000/src/engine.rs §6.3).
 3. **Z80 M-cycle boundaries for internal T-states.** BUSREQ is sampled at
    the last T-state of each M-cycle, so the spec must say whether each
    internal run of §9.2 extends the previous cycle or is its own.
@@ -1326,7 +1326,7 @@ composition. It comes before any composition depends on the form.
 8. **Forms of the SVP's DSP and of the hold engines.** Not decided here.
 9. **How finely a reset aborts work inside a step** (ADR-0002 §6). Per
    core, from the specs.
-10. **Fault-time state of the 68000** (`m68000.md`, new unknowns 4 and
+10. **Fault-time state of the 68000** (crates/top-m68000/src/lib.rs, new unknowns 4 and
     10). The form can express any answer; the tables wait for one.
 11. **Who writes the stage reference.** It must be a different model
     family from the fold's author (§6.3). The routing is the
@@ -1350,9 +1350,9 @@ This ADR edits no other file except as its task directed (ADR-0002 r3,
   instantiated outside test crates only with `Mux`; the hooks-removed
   configuration enabled by no shipped manifest; the stage-reference
   crate and the fold not depending on each other.
-- **Specs.** `m68000.md`: the clock of each `POLL` sample; a
+- **Specs.** crates/top-m68000/src/lib.rs: the clock of each `POLL` sample; a
   machine-readable extract of its §6.1 table for the generator (§5.2).
-  `z80.md`: the M-cycle boundaries of internal T-states; the same
+  crates/top-z80/src/lib.rs: the M-cycle boundaries of internal T-states; the same
   extract. A `crates/top-sh7604/src/lib.rs` that fills §6: fetch queue, cost
   and overlap tables, sampling point, dormant states, and for each
   unknown the candidate behaviours a hypothesis selects.

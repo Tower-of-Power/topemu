@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Embedded CUE sheet and streaming BIN generator for the Mega LD digital
-//! channel per `docs/specs/mld/media-mmi.md` §3 and `crates/top-content/src/disc/mod.rs`.
+//! channel per `crates/top-content/src/mmi/mod.rs` notes 9-11 and `crates/top-content/src/disc/mod.rs`.
 //!
 //! Supports `MODE1/2352` (full ECMA-130 sync, BCD MSF header, EDC, and RSPC P/Q
 //! parity), `MODE1/2048` (cooked), and `AUDIO` (little-endian s16le stereo PCM)

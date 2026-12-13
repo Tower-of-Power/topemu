@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Single-source firmware contract, docs/specs/md/tmss-boot-rom.md §7.
+//! Single-source firmware contract, crates/top-core/src/md/board.rs §7.
 extern crate std;
 use super::*;
 use crate::{Event, Flow, Inspect, Observer, Play, ProbeEvent, RunOutcome, TableKind};

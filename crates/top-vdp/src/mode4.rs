@@ -1,5 +1,37 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native MD Mode 4 slot vocabulary and the provisional PBC slot phase.
+//! The Mode 4 hardware sketch below is explicitly incomplete beyond
+//! Kabuto's runs. Crate-level behaviour notes, the claim index and
+//! references are in `crates/top-vdp/src/lib.rs`.
+//!
+//! ### Mode 4
+//!
+//! Mode 4 is the SMS-compatible picture mode. It is selected when register `$01` bit 2 is clear and register `$00` bit 2 is set. The rest of the console stays a Mega Drive: the CPU is a 68000, the port is 16-bit, and the Z80 is still the Z80. The native 68000 interface expects word accesses. For Z80 byte ports with /M3 asserted, see the PBC bus contract (`docs/specs/sms/pbc.md`). DMA-specific registers cannot be written (register number > `$0A` is ignored). Kabuto did not test whether a DMA that was armed before the switch still runs. `unknown`.
+//!
+//! What Mode 4 changes, at the level this spec requires:
+//!
+//! - One real plane (plane A), SMS tile format (4 bitplanes, one bit of eight pixels per byte, 32 bytes per tile still).
+//! - 16 KiB of the VRAM is addressed. Bits 14 and 15 are forced 0.
+//! - Sprite and background limits are the SMS ones during the Mode 4 schedule, not the Mode 5 20/40 caps. Kabuto's reconstructed slot string is incomplete (he marks runs as unknown). `U-0002`.
+//! - CRAM in Mode 4 uses a 6-bit SMS packing. Writing a Mode 5 colour while Mode 4 is selected stores it with the bit layout Kabuto gives: Mode 5 `--bbb-ggg-rrr-` against Mode 4 `--------bbg-grr-`.
+//! - A debug-register force can show a fake plane B, which is the extra 16 bits the 32-bit DRAM read returned (the word 512 bytes later in the Mode 4 map) decoded as Mode 5 pixels, 8 pixels later than plane A. A fake H40 in Mode 4 keeps the H32 slot timing, displays 320 pixels, and paints bus garbage in the extra 8 cells, with sprites 0–3 composited at the wrong X. Both are Kabuto, `hw-measured`, and neither is needed to boot a Mode 5 game. Implement them only behind the debug register and a Mode 4 switch; the slot string must not be invented past his sketch.
+//!
+//! His sketch, explicitly incomplete:
+//!
+//! ```
+//! | S4 S5 s4 s4 s5 s5 S6 S7 s6 s6 s7 s7 |  (refresh/external, unknown length)
+//! | Y Y Y Y Y Y Y Y |
+//! | (A r a a  A Y a a  A Y a a  A Y a a) × 8 |
+//! | r r r r |
+//! | S0 S1 s0 s0 s1 s1 S2 S3 s2 s2 s3 s3 |  (refresh/external, unknown length)
+//! ```
+//!
+//! `Y` is a sprite-Y fetch (two Y entries per fetch, 32 of them implied). This is a reconstruction from the TMS9918 timing and from border garbage, not a logic-analyser capture. Confidence `single-source`.
+//!
+//! **Native 68000 session.** R0.M4 and R1.M5 select the picture independently of the motherboard bus mode. Setting R1.M5 again selects Mode 5 with its retained registers. The MD word-port contract and register retention are described in Registers and Kabuto's [hardware notes, Mode 4](https://plutiedev.com/mirror/kabuto-hardware-notes) (`hw-measured` for retention, `single-source` for native mode selection and colour packing). The Genesis Mode 4 VRAM capture (`docs/specs/sms/pbc.md`) supplies relative active-line slot positions (`hw-measured` on the captured configuration). Neither source establishes the native CPU strobe phase at a mid-line switch.
+//!
+//! HACK-0013 (`docs/hacks/HACK-0013-native-md-mode4-timing.md`) applies the PBC fetch rotation and 192-line progressive H32 picture to this native selection. It keeps native word transfers, status reads and interrupt delivery. Native output interprets the retained CRAM word in Mode 4 packing and selects the measured four-level DAC. The colour observed immediately after a native switch without a CRAM rewrite, fetch-latch contents at entry and exit, service of outstanding transfers, and the approximation of retained H40 with 256 pixels are `unknown` or incomplete. U-0002 records the measurement needed.
+//!
 
 /// Rotate the Genesis trace into source coordinates (ADR-0015, U-0002/U-0503).
 /// X=0 is d=16. With the MD H32 DAC origin at H=26, d=0 is H=10.
@@ -40,7 +72,7 @@ pub(crate) fn pbc_y_pair(slot: u16) -> Option<u8> {
     }
 }
 
-/// A contiguous, identified run in the incomplete sketch in MD vdp.md §Mode 4.
+/// A contiguous, identified run in the incomplete sketch in MD crates/top-vdp/src/lib.rs §Mode 4.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode4Run {
     Sprites4To7,

@@ -213,7 +213,7 @@ impl Music {
         let was_song = self.roll.song;
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_id_salt("piano roll channel")
-                .selected_text(self.song().target.channel_names()[self.cursor.channel])
+                .selected_text(self.song().channel_names()[self.cursor.channel])
                 .show_ui(ui, |ui| {
                     for (ch, name) in self
                         .song()
@@ -297,7 +297,7 @@ impl Music {
                 width,
                 step,
                 timeline.len(),
-                self.song().target,
+                self.song().layout(),
             );
             canvas.paint(
                 ui,

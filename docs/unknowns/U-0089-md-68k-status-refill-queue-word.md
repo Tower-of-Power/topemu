@@ -15,9 +15,9 @@ The addresses and function codes already agree, so a bus trace does not grade th
 
 ## What the references say
 
-- **docs/specs/md/m68000.md §3.2 and §9 item 10** — The two program reads are at `P+length` and `P+length+2`, not at a fixed `P+2` and `P+4`. Address agreement is `consensus`: SingleStepTests status-update files, review sample of 1,685 cases, and precise Moira `67e7a46` (`MOVE Dn,SR` and `MOVE Dn,CCR` read `P+2` then `P+4`; `MOVE #imm,SR` reads `P+4` then `P+6`). What the queue holds after the first read is `unknown`.
+- **crates/top-m68000/src/engine.rs §3.2 and §9 item 10** — The two program reads are at `P+length` and `P+length+2`, not at a fixed `P+2` and `P+4`. Address agreement is `consensus`: SingleStepTests status-update files, review sample of 1,685 cases, and precise Moira `67e7a46` (`MOVE Dn,SR` and `MOVE Dn,CCR` read `P+2` then `P+4`; `MOVE #imm,SR` reads `P+4` then `P+6`). What the queue holds after the first read is `unknown`.
 - **docs/research/reviews/spec-m68000-review-sol.md** — Current MAME `m68000-sip.cpp` (the review's upstream snapshot) loads the first read into IRC and IR. Moira `MoiraDataflow_cpp.h:849-860` discards the word in its read helper. "Its bus addresses and FC agree in the probes, so that agreement cannot settle the self-modifying-code result."
-- **docs/specs/md/m68000.md §11** — Writing to `P+2` is invisible to a word already in `IRC`. A self-modifying test of the refilled word "cannot be graded until the unknown is closed."
+- **crates/top-m68000/src/lib.rs §11** — Writing to `P+2` is invisible to a word already in `IRC`. A self-modifying test of the refilled word "cannot be graded until the unknown is closed."
 
 ## How it could be settled
 
@@ -25,4 +25,4 @@ One precise-Moira run and one MAME run of the same self-modifying word, to pin t
 
 ## Current specification choice — 2026-11-30
 
-FQ resolves the model choice. FX executed the replacement opcode fetched at P+length for all eight status operations. Apply [§3.2](../specs/md/m68000.md#32-two-word-prefetch-queue-and-self-modifying-code). Silicon confirmation of the FX/MAME result remains open.
+FQ resolves the model choice. FX executed the replacement opcode fetched at P+length for all eight status operations. Apply [§3.2](../../crates/top-m68000/src/engine.rs). Silicon confirmation of the FX/MAME result remains open.

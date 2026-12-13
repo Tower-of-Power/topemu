@@ -68,7 +68,7 @@ impl Music {
             .get("editor")
             .and_then(|v| v.get("effect_columns"))
             .and_then(Value::as_array);
-        (0..self.song().target.channel_names().len())
+        (0..self.song().channel_names().len())
             .map(|ch| {
                 saved
                     .and_then(|cols| cols.get(ch))
@@ -143,12 +143,36 @@ impl Music {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false; 2])
                         .show(ui, |ui| {
+                            self.expansion_controls(ui, now);
                             self.instrument_controls(ui, now);
                         });
                 }
             })
             .response;
         self.inspector.area = self.inspector.expanded.then_some(response.rect);
+    }
+
+    fn expansion_controls(&mut self, ui: &mut Ui, now: Instant) {
+        use top_music::{DEFAULT_PWM_RATE, Expansion};
+
+        if self.song().expansion == Expansion::X32 {
+            let previous = self.song().pwm_rate.unwrap_or(DEFAULT_PWM_RATE);
+            let mut rate = previous;
+            egui::ComboBox::from_id_salt("pwm-output-rate")
+                .selected_text(format!("{rate} Hz"))
+                .show_ui(ui, |ui| {
+                    for hz in [8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000] {
+                        ui.selectable_value(&mut rate, hz, format!("{hz} Hz"));
+                    }
+                })
+                .response
+                .on_hover_text("32X PWM output rate");
+            if rate != previous {
+                let mut change = super::history::Change::PwmRate(Some(rate));
+                change.swap(&mut self.project.song);
+                self.record_change(change, self.cursor, false, now);
+            }
+        }
     }
 
     fn instrument_controls(&mut self, ui: &mut Ui, now: Instant) {
@@ -160,7 +184,7 @@ impl Music {
             .add(
                 Button::ghost(&format!(
                     "Audition · {}",
-                    self.song().target.channel_names()[self.audition_channel(id)]
+                    self.song().channel_names()[self.audition_channel(id)]
                 ))
                 .small(),
             )
@@ -251,7 +275,7 @@ impl Music {
                     number(ui, &mut patch.volume, 0..=15, "Rhythm volume");
                 });
             }
-            Instrument::Dac(dac) => {
+            Instrument::Dac(dac) | Instrument::Pcm(dac) | Instrument::Pwm(dac) => {
                 if ui.add(Button::secondary("Import WAV…").small()).clicked() {
                     self.actions.push(Action::ImportWav(Some(id)));
                 }
@@ -302,20 +326,23 @@ impl Music {
                 .ok_or_else(|| std::io::Error::other("All IDs are in use"))
         };
         let song = self.song();
-        let existing = instrument.and_then(|id| match song.instruments.get(&id) {
-            Some(Instrument::Dac(dac)) => Some(*dac),
-            _ => None,
-        });
+        let previous = instrument.and_then(|id| song.instruments.get(&id));
+        let existing = previous.and_then(Instrument::sample_patch);
         let id = match instrument {
             Some(id) if existing.is_some() => id,
             _ => next(&|id| song.instruments.contains_key(&id))?,
         };
-        let private =
-            existing.filter(|dac| {
-                song.instruments.values().filter(|patch| {
-            matches!(patch, Instrument::Dac(other) if other.sample == dac.sample)
-        }).count() == 1
-            });
+        let private = existing.filter(|dac| {
+            song.instruments
+                .values()
+                .filter(|patch| {
+                    patch
+                        .sample_patch()
+                        .is_some_and(|other| other.sample == dac.sample)
+                })
+                .count()
+                == 1
+        });
         let sample_id = match private {
             Some(dac) => dac.sample,
             None => next(&|id| song.samples.contains_key(&id))?,
@@ -328,8 +355,16 @@ impl Music {
             sample: sample_id,
             root_note: existing.map_or(48, |dac| dac.root_note),
         };
+        let replacement = match previous {
+            Some(Instrument::Dac(_)) => Instrument::Dac(dac),
+            _ => match song.expansion {
+                top_music::Expansion::None => Instrument::Dac(dac),
+                top_music::Expansion::MegaCd => Instrument::Pcm(dac),
+                top_music::Expansion::X32 => Instrument::Pwm(dac),
+            },
+        };
         let mut change = super::history::Change::Patch(Box::new(Patch {
-            instrument: Some((id, Some(Instrument::Dac(dac)))),
+            instrument: Some((id, Some(replacement))),
             sample: Some((sample_id, Some(sample))),
             ..Patch::default()
         }));
@@ -501,7 +536,7 @@ fn fm_controls(ui: &mut Ui, fm: &mut FmInstrument, muted: &mut [bool; 4]) {
 }
 
 fn routing(ui: &mut Ui, algorithm: u8, feedback: u8, carriers: u8) {
-    // Musical operator order, from docs/specs/md/ym2612.md, Modulator sources.
+    // Musical operator order, from crates/top-opn2/src/synthesis.rs (route_modulation).
     const ROUTES: [&[(usize, usize)]; 8] = [
         &[(0, 1), (1, 2), (2, 3)],
         &[(0, 2), (1, 2), (2, 3)],

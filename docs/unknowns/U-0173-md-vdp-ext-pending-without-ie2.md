@@ -15,7 +15,7 @@ Software that configures a gun or serial port first and enables IE2 afterwards e
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, Interrupts** — the text says "a level is the OR of pending and enabled", which implies pending exists independently of the enable. It also says "pending is set by the peripheral HL/TH falling edge when IE2 is enabled", which qualifies pending by IE2. The spec is internally ambiguous.
+- **crates/top-vdp/src/lib.rs, Interrupts** — the text says "a level is the OR of pending and enabled", which implies pending exists independently of the enable. It also says "pending is set by the peripheral HL/TH falling edge when IE2 is enabled", which qualifies pending by IE2. The spec is internally ambiguous.
 - **Nuked-MD YM7101 VDP model** (`vdp.c`) — the falling PEN sample sets the external pending flag regardless of IE2, and IE2 gates presentation to /IPL (`single-source`, die-derived).
 - **Genesis Plus GX** — raises level 2 only if IE2 is set when its gun line matches, and has no separate pending state for a disabled edge (`single-source`).
 - **Genesis Technical Overview 1.00 pp. 17, 35** — falling edge, interrupt and counter latch together. Silent on the disabled case (`official` for the edge only).
@@ -29,4 +29,4 @@ Self-measuring ROM. With IE2 clear and the 68000 mask at 7, pulse TH low on port
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim: owned by the VDP spec. io.md routes the falling edge to the VDP and defers the pending rule.
+Spec interim: owned by the VDP spec. ../../crates/top-io/src/lib.rs routes the falling edge to the VDP and defers the pending rule.

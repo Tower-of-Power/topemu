@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! R3g2: Mode 5 rendering pinned against `docs/specs/md/vdp.md`, § Rendering,
+//! R3g2: Mode 5 rendering pinned against `crates/top-vdp/src/lib.rs`, § Rendering,
 //! § Slot schedule and § Horizontal sections, through the public port and
 //! dot interfaces only.
 //!
@@ -52,7 +52,7 @@ fn colour(index: usize) -> u16 {
     ((i & 7) << 1) | (((i >> 3) & 7) << 5) | (((i >> 5) & 1) << 9)
 }
 
-/// Reference picture, written from vdp.md § Rendering.
+/// Reference picture, written from crates/top-vdp/src/lib.rs § Rendering.
 #[derive(Clone)]
 struct Model {
     vram: Vec<u8>,
@@ -2044,7 +2044,7 @@ fn h40_window_base_ignores_a11() {
 
 /// The field interval names the parity of the field it covers: it matches
 /// the raster's odd flag during that field and alternates in interlace
-/// (ADR-0005 § 3.1 `FieldInfo::parity`; vdp.md § Vertical counter, odd
+/// (ADR-0005 § 3.1 `FieldInfo::parity`; crates/top-vdp/src/lib.rs § Vertical counter, odd
 /// flag toggle just after the field edge).
 #[test]
 fn predicted_field_parity_matches_the_raster() {

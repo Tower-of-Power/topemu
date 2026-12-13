@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `MediaInfo.json` schema and serialization per `docs/specs/mld/media-mmi.md` §1.
+//! `MediaInfo.json` schema and serialization per `crates/top-content/src/mmi/mod.rs notes 1-4.
 
 use serde::Serialize;
 
@@ -86,7 +86,7 @@ impl MediaInfoJson {
     }
 
     /// Serializes with an injected duplicate top-level `"system"` key for
-    /// negative testing (`docs/specs/mld/media-mmi.md` §5).
+    /// negative testing (`crates/top-content/src/mmi/mod.rs notes 13-15).
     ///
     /// # Panics
     ///

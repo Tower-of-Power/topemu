@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#ssg-eg
+# spec: crates/top-opn2/src/envelope.rs (update_ssg; crate header Behaviour note 5)
 id ssg-eg-modes
 chip opn2
 mode both

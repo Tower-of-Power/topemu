@@ -28,7 +28,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0079 Undiagnosed divergence: Virtua Fighter (32X) [32X-045]](U-0079-unclassified-x32-045.md) — single title, no subsystem hypothesis yet.
 - [U-0080 Undiagnosed divergence: T-MEK (32X) [32X-057]](U-0080-unclassified-x32-057.md) — single title, no subsystem hypothesis yet.
 - [U-0081 Undiagnosed divergence: Fahrenheit (32X CD) [32XCD-009]](U-0081-unclassified-x32cd-009.md) — single title, no subsystem hypothesis yet.
-- [U-0106 Video DAC output levels and shadow/highlight gain](U-0106-md-vdp-shadow-highlight-gain.md) — `TmEE`'s 17-tap mV table and Plutiedev's ramp are archived in `docs/specs/md/vdp.md` (2026-12-04, `hw-measured`, coarse independent cross-check at 0.1 V; Q46 / M-F1 unblocked). Fine-resolution scope cross-check across R/G/B on an identified MD1 and integrated ASIC (recording board VA, die rev, probe node and load, loaded and unloaded) batches with [U-0334](U-0334-x32-mux-colour-levels.md) and [U-0004](U-0004-md-integrated-asic-revision-differences.md). Save RAM cannot see the DAC.
+- [U-0106 Video DAC output levels and shadow/highlight gain](U-0106-md-vdp-shadow-highlight-gain.md) — `TmEE`'s 17-tap mV table and Plutiedev's ramp are archived in `crates/top-vdp/src/lib.rs` (2026-12-04, `hw-measured`, coarse independent cross-check at 0.1 V; Q46 / M-F1 unblocked). Fine-resolution scope cross-check across R/G/B on an identified MD1 and integrated ASIC (recording board VA, die rev, probe node and load, loaded and unloaded) batches with [U-0334](U-0334-x32-mux-colour-levels.md) and [U-0004](U-0004-md-integrated-asic-revision-differences.md). Save RAM cannot see the DAC.
 - [U-0122 Tick grid versus ÷7 and ÷15 half-periods](U-0122-all-tick-half-period-div7-div15.md) — close it from each CPU spec's sample offsets. A logic analyser only if a spec needs a point the tick cannot represent.
 
 ## Mega Drive (`md`)
@@ -71,7 +71,7 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0093 — Predecrement commit on a fault](U-0093-md-68k-predecrement-commit-on-fault.md) (MC68000 predecrement; impact medium — same handler ROM as U-0088, mode 100 only)
 - [U-0094 — Z80 die inside later ASICs and unlisted MD2 alternates](U-0094-md-z80-silicon-variant-per-board.md) (Z80 silicon; impact medium — package photo of FJ3002 / FQ8007 and of the printed `Z08400044PSC` digit; open the MD2 service manual before treating TMPZ84C00 or μPD9033 as fitted; flag probes only on a board whose part is not a Z08400 or Z84C00)
 - [U-0095 — Z80 open-bus byte](U-0095-md-z80-open-bus-exact-byte.md) (Z80 open bus; impact medium — test E-7, per board)
-- [U-0096 — VDP register masking the Z80 interrupt](U-0096-md-z80-int-masked-by-vdp.md) (Z80 interrupt; impact low — E-3 with register 1 toggled)
+- [U-0096 — VDP register masking the Z80 interrupt](U-0096-md-z80-int-masked-by-crates/top-vdp/src/lib.rs) (Z80 interrupt; impact low — E-3 with register 1 toggled)
 - [U-0097 — BUSREQ misuse on hardware](U-0097-md-busreq-misuse-on-hardware.md) (Z80 bus request; impact low — abuse ROM; do not emulate corruption from the bulletin text)
 - [U-0098 — Z80 power-on registers beyond AF/SP](U-0098-md-z80-power-on-registers.md) (Z80 power-on; impact low — socketed-CPU fixture, not a cartridge ROM)
 - [U-0099 — Z80 VINT pulse length](U-0099-md-z80-vint-pulse-duration.md) (Z80 interrupt; impact medium — E-3, ideally with a logic-analyser capture of the pin)

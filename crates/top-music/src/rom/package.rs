@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use crate::{RenderProfile, Song, compiler};
+use crate::{Expansion, RenderProfile, Song, compiler};
 
 use super::{BANK, Error, NOTICE, pack, player, song_in_region};
 
@@ -15,7 +15,7 @@ const LINKER: &[u8] = include_bytes!("../../../../firmware/md-sound/package/exam
 const README: &str = include_str!("../../../../firmware/md-sound/package/package.md");
 
 /// A collection of files that can be assembled from the package directory.
-pub type Files = [(&'static str, Cow<'static, [u8]>); 9];
+pub type Files = Vec<(&'static str, Cow<'static, [u8]>)>;
 
 /// Export a selected subsong and its 0BSD 68000 integration files.
 ///
@@ -27,6 +27,9 @@ pub fn export(
     region: Option<RenderProfile>,
     options: compiler::Options,
 ) -> Result<Files, Error> {
+    if song.expansion == Expansion::MegaCd {
+        return Err(Error::Expansion);
+    }
     let song = song_in_region(song, region);
     let compiled = compiler::compile(&song, subsong, options).map_err(Error::Compile)?;
     let dac = compiled.driver.uses_dac();
@@ -54,7 +57,7 @@ pub fn export(
         "{README}\nThis song was compiled for {region} with a host reserve of {} slots per field.\n",
         options.host_reserve
     );
-    Ok([
+    let mut files = vec![
         ("driver.bin", player(dac).into()),
         ("song.bin", blob.into()),
         ("topsound.s", ROUTINES.into()),
@@ -64,5 +67,9 @@ pub fn export(
         ("example.ld", LINKER.into()),
         ("README.md", readme.into_bytes().into()),
         ("LICENSE", NOTICE.into()),
-    ])
+    ];
+    if song.expansion == Expansion::X32 {
+        files.extend(super::x32::files(&compiled)?);
+    }
+    Ok(files)
 }

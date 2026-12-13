@@ -14,7 +14,7 @@ bootstrap effects would a clean-room firmware-free model need to reproduce?
 
 HB documents reset through the internal ROM, default IRAM handlers that
 dispatch back into IROM, and callable helpers in that ROM (`hw-measured`
-for the recovered contents). The [retail IROM traces](../specs/md/svp.md#retail-irom-access-traces)
+for the recovered contents). The retail IROM traces (note 6) in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs)
 describe the access observations from Tower of Power (`single-source`
 emulator evidence). Real-hardware retail traces, the complete mode and
 track matrix, and warm-reset coverage remain open.

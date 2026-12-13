@@ -6,7 +6,7 @@ in original 8×8 glyphs designed in the style of period licence screens.
 Only **NOT** is slanted and red.
 It checks both accepted cartridge headers and re-locks the VDP before cartridge entry.
 The reset vectors, RAM trampoline, failure path and hand-off follow the
-[behavior specification](../../docs/specs/md/tmss-boot-rom.md).
+behavior specification (`crates/top-core/src/md/board.rs`).
 
 ## Build
 

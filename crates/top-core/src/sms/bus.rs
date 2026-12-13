@@ -265,7 +265,7 @@ fn address(req: &CycleReq) -> u16 {
 }
 
 fn cycle_timing(board: SmsBoard, req: &CycleReq) -> (Timing, u32) {
-    // Shared Z80 cycle lengths (ADR-0004 §4 and z80.md §9). Use the
+    // Shared Z80 cycle lengths (ADR-0004 §4 and crates/top-z80/src/lib.rs §9). Use the
     // scheduler's provisional effect convention (U-0120), with a byte
     // supplied before the last-T sample for data-timed Fetch and Iack.
     let nominal = match req.kind {
@@ -560,6 +560,7 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
             | ProbeEvent::InsnEnd { master, .. }
             | ProbeEvent::Before { master, .. }
             | ProbeEvent::After { master, .. }
+            | ProbeEvent::AfterWithStatus { master, .. }
             | ProbeEvent::Accept { master, .. } => *master = MASTER,
             ProbeEvent::AddressError { attempted, .. } => attempted.master = MASTER,
         }
@@ -891,7 +892,12 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
     }
 
     fn probe(&mut self, event: &ProbeEvent) {
-        if !self.exec.exec.stopping() || !matches!(event, ProbeEvent::After { .. }) {
+        if !self.exec.exec.stopping()
+            || !matches!(
+                event,
+                ProbeEvent::After { .. } | ProbeEvent::AfterWithStatus { .. }
+            )
+        {
             self.exec.probe(&Self::seat_probe(*event));
         }
     }

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! W1 public replacement's CPU/coprocessor boundary.
+//! Paprium replacement boundary is specified in the `crate::mapper` module header (§Pier Solar and Paprium).
+//! Paprium replacement boundary is specified in the `crate::mapper` module header (§Pier Solar and Paprium).
+//! Paprium replacement boundary is specified in the `crate::mapper` module header (§Pier Solar and Paprium).
 
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 

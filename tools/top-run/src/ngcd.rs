@@ -354,7 +354,7 @@ struct Trace {
 impl Observer for Trace {
     type Reason = core::convert::Infallible;
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = false;
+    const BUS_PROBES: u8 = top_core::bus_probes::NONE;
 
     fn event(&mut self, _: u8, event: &Event) {
         match event {

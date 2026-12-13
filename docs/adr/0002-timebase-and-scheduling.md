@@ -26,10 +26,10 @@
 - Inputs: ADR-0001; `docs/research/reviews/stack-review-fable.md` §2;
   `docs/research/reviews/stack-review-astra.md` (time/causality, budget);
   `prototypes/p1-scheduler/REPORT.md` and `src/` (P1 and P1b, merged in reference 100);
-  `docs/research/sh2-deep-dive.md` §2.1, §4, §7; `docs/specs/md/z80.md`
+  `docs/research/sh2-deep-dive.md` §2.1, §4, §7; `crates/top-z80/src/lib.rs`
   §§7.3–7.5, 8, 10–14; U-0059. For revision 4: ADR-0003 r3 §10; ADR-0004
-  r3 §2.3, §2.5, §3.4, §9.1; `docs/specs/md/m68000.md` §6.3;
-  `docs/specs/md/z80.md` §7.2.
+  r3 §2.3, §2.5, §3.4, §9.1; `crates/top-m68000/src/lib.rs` §6.3;
+  `crates/top-z80/src/lib.rs` §7.2.
 
 **Evidence tags.** Hardware claims carry the levels of
 `docs/process/CLEAN-ROOM.md`: `official`, `consensus`, `single-source`,
@@ -190,7 +190,7 @@ host-facing rates (audio resampling, pacing).
 | MCLK | MD | 3 | definition | — |
 | 68000 (`Vclk` period = 7 `Mck` periods) | MD | 21 | `official`, stated as periods | MAR-32 p.54, as transcribed in `sh2-deep-dive.md` §2.1 |
 | SH-2 (`Sclk` period = `Vclk` period / 3) | MD | 7 | `official`, stated as periods | same |
-| Z80 (MCLK/15) | MD | 45 | `consensus` | `docs/specs/md/z80.md` §10, claim B-01: three implementations at pinned revisions (GPGX `2499cd3`, ares `1875ec6`, jgenesis `c00da91`). The Sega manual's "4 MHz" is a rounded nominal figure and does not establish the divider |
+| Z80 (MCLK/15) | MD | 45 | `consensus` | `crates/top-z80/src/lib.rs` §10, claim B-01: three implementations at pinned revisions (GPGX `2499cd3`, ares `1875ec6`, jgenesis `c00da91`). The Sega manual's "4 MHz" is a rounded nominal figure and does not establish the divider |
 | YM2612 internal clock | MD | 126 | `provisional` | lead only: `stack-review-fable.md` §2.3 asserts it without traceable implementations. 126 = 6 × 21 would be one internal step per six input clocks if the chip's input is the 68000 clock; which internal operation advances at that rate is not established in this repository. The YM2612 spec must name it with sources, or replace the row |
 | VDP dot, H40 / H32 | MD | 24 / 30 | `provisional` | same lead. These are nominal periods during active display; an H40 line is not uniform (U-0002). Not used for ordering: the VDP is a device and its slot schedule is its own |
 | sub-68000 | CD | 4 | `placeholder` | 12.5 MHz appears in a desk note and the roadmap; the 50 MHz ÷ 4 derivation is a lead. The cited material holds no board measurement |
@@ -495,7 +495,7 @@ P1's table was static and its stubs open-loop. The contract for real code:
    *Failing scenario (review 3, the decisive one).* A Z80 runs from RAM,
    completes a bank selection with a write to `$6000` and reads `$8000`,
    where the old and the new target hold different bytes. Every write
-   shifts the bank register (`z80.md` §12, B-03). Exact mode decoded the
+   shifts the bank register (crates/top-z80/src/lib.rs §12, B-03). Exact mode decoded the
    read with the new bank; revision 1 required fast mode to use the map as
    it stood at entry.
 7. **Derived decode caches** (page pointers, pre-decoded lines) are not
@@ -965,12 +965,12 @@ What a core must guarantee:
 
    *Failing scenario (review 3).* A Z80 M-cycle starts before the 68000
    changes BUSREQ and samples BUSREQ at the rising edge of its last T-state
-   (`z80.md` §7.5, A-24). With frozen entry levels and a first step that is
+   (crates/top-z80/src/engine.rs §7.5, A-24). With frozen entry levels and a first step that is
    always allowed, the sample saw the old level. Now the sample is its own
    phase: it is refused at the bound, the change is applied, and the core
    resumes with the level that edge really sees. The same holds for INT,
    sampled at instruction boundaries and at the last T-state of each HALT
-   dummy cycle (`z80.md` §7.3, §7.4).
+   dummy cycle (crates/top-z80/src/engine.rs §7.3, §7.4).
 5. **Split invariance.** `run` to B1 then to B2 is indistinguishable from
    `run` to B2. Bounds and the run target are bounds, not events.
 6. **Dormancy is declared and proved** (§5.1).
@@ -1003,7 +1003,7 @@ fixed grid; and its architectural state after n clocks is a closed form
 Every other state that looks halted is a Running master that executes its
 steps.
 
-Classification of the Mega Drive Z80, from `docs/specs/md/z80.md`:
+Classification of the Mega Drive Z80, from `crates/top-z80/src/lib.rs`:
 
 | state | dormant? | why |
 |---|---|---|
@@ -1061,7 +1061,7 @@ pub struct Received { pub level: u8, pub since: u64, pub edge_id: u64 }   // wha
   |---|---|---|
   | `Direct` | is the source level. `taps`, `seen` and `was` are unused and zero | the default; revision 3's depth 0 |
   | `Stages(d)`, d ≥ 1 | d flip-flops on the receiver's clock. At each of its edges the first takes what a `Direct` sample at that edge would read and the others shift. The received level is the last | depth from `TiePolicy.crossing_delay`. Which lines have one is U-0059; the structure is `placeholder` |
-  | `EqualSamples` | at each edge g of the receiver's clock, let x be what a `Direct` sample at g would read. If x equals the value taken at the edge before, the received level becomes x. Then the tap takes x. A value that differs from the one before it leaves the received level alone | the `/IPL2–0` pins of a 68000, as one three-bit line: `m68000.md` §6.3, `consensus` of two implementations, not measured on a board |
+  | `EqualSamples` | at each edge g of the receiver's clock, let x be what a `Direct` sample at g would read. If x equals the value taken at the edge before, the received level becomes x. Then the tap takes x. A value that differs from the one before it leaves the received level alone | the `/IPL2–0` pins of a 68000, as one three-bit line: crates/top-m68000/src/engine.rs §6.3, `consensus` of two implementations, not measured on a board |
 
 - **Samples.** A sample at s reads the latest received level taken
   strictly before s (E3). Under `Direct` that is `level` if s >
@@ -1125,7 +1125,7 @@ receiver next runs. A level-only snapshot showed nothing; the count keeps
 the edge.
 
 *Failing scenarios (revision 4).* (c) *The latch.* An edge-sensitive input,
-such as a Z80's NMI (`z80.md` §7.2), has an edge at 4. The core's sample at
+such as a Z80's NMI (crates/top-z80/src/engine.rs §7.2), has an edge at 4. The core's sample at
 8 reads the latch and accepts. A second edge falls on 8. By E3 the sample
 at 8 does not see it. Revision 3 then has the core clear the latch, at 8 or
 later, and the edge of 8 goes with it: one NMI is lost. A clear tied to the
@@ -1707,7 +1707,7 @@ orchestrator:
 - Duty cycle of the ÷7 and ÷15 clocks, and whether every sample lies on the tick grid — [U-0122](../unknowns/U-0122-all-tick-half-period-div7-div15.md)
 - Which same-instant write wins on each dual-port storage — [U-0124](../unknowns/U-0124-all-same-instant-write-winner.md)
 - Synchroniser depth, pulse filtering, reset state, and bridge priority — extended [U-0059](../unknowns/U-0059-all-same-edge-grants-reset-phase.md). The 68000 E-clock phase at reset release is on that same entry.
-- Cross-references already in the text: U-0059 from §8, U-0025 from §2.1, U-0005 from §5 (Z80 bus-grant phase, `z80.md` B-05).
+- Cross-references already in the text: U-0059 from §8, U-0025 from §2.1, U-0005 from §5 (Z80 bus-grant phase, crates/top-z80/src/lib.rs B-05).
 
 **Raised by revision 4.** Filed 2026-11-29.
 
@@ -1721,7 +1721,7 @@ orchestrator:
 - The MD specs must give traceable sources for the YM2612 prescaler and the
   nominal dot-clock dividers (both `provisional` here), and choose between
   the printed and the rational NTSC MCLK. The Z80 divider is now cited
-  (`z80.md` §10, B-01).
+  (crates/top-z80/src/lib.rs §10, B-01).
 - Every CPU spec must state its sampling points as offsets inside a cycle,
   and every bus spec its effect offset, open responses and decode latch.
 
@@ -1766,7 +1766,7 @@ the four points where the remedy differs from the one the review proposed.
 | 9 | reproducible CI gates | §10 | 5.9 ns reported as 5; debugger cuts changing entry counts; generator time counted as scheduler share |
 
 Corrections applied: P1 test coverage per composition and whole-tick phases
-only (§1); clocks stated as periods, the Z80 divider cited to `z80.md` B-01,
+only (§1); clocks stated as periods, the Z80 divider cited to crates/top-z80/src/lib.rs B-01,
 the YM2612 and dot-clock rows marked `provisional`, no board measurement
 behind 50 MHz ÷ 4, the 6.82 Hz figure (§2.2); `effect = end` reproduces only
 P1's resume timestamp (§6); 1/1 equivalence is an acceptance test, not a
@@ -1791,9 +1791,9 @@ proposes, or keeps part of its earlier position.
 2. **Z80 HALT keeps an O(1) skip when PC is in private RAM** (review 2 says
    skipping loses architectural state and potentially bus activity). R is
    kept by closed form. Refresh is not modelled as bus activity: the Z80's
-   RAM is static and its refresh output is unused on this board (`z80.md`
+   RAM is static and its refresh output is unused on this board (crates/top-z80/src/lib.rs
    §14.1, `consensus`), and a dummy M1 from `$0000`–`$3FFF` reads private
-   RAM and discards the byte (`z80.md` §7.4, §11). Where a dummy M1 is a
+   RAM and discards the byte (crates/top-z80/src/engine.rs §7.4, §11). Where a dummy M1 is a
    real bus cycle, the state is not dormant (§5.1). The review allows "a
    proven bulk equivalent"; test 7 is that proof.
 3. **Lines get a fixed-size receiving record, not a queue of pending

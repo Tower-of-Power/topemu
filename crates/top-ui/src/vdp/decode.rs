@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mode 5 inspection decode, from docs/specs/md/vdp.md (not the raster pipeline).
+//! Mode 5 inspection decode, from crates/top-vdp/src/lib.rs (not the raster pipeline).
 use top_host_api::VdpDebug;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,7 +24,7 @@ impl Name {
     }
 }
 
-/// The measured 15-tap Mode 5 ladder in vdp.md, Video DAC output levels.
+/// The measured 15-tap Mode 5 ladder in crates/top-vdp/src/lib.rs, Video DAC output levels.
 pub fn rgb(word: u16, gain: usize) -> [u8; 3] {
     const LEVEL: [u8; 15] = [
         0, 29, 52, 70, 87, 101, 116, 130, 144, 158, 172, 187, 206, 228, 255,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Strict v1 TOML loaders and atomic replacement for projects and instruments.
 use crate::{
-    ENGINE, Effect, Id, Instrument, InstrumentFile, MacroTarget, Note, Row, SCHEMA, Sample,
-    SampleLoop, Song, Subsong, System,
+    ENGINE, Effect, Expansion, Id, Instrument, InstrumentFile, MacroTarget, Note, Row, SCHEMA,
+    Sample, SampleLoop, Song, Subsong, System,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
@@ -266,7 +266,7 @@ fn prepare(input: &str) -> Result<toml::Value, Error> {
         "version",
         "unsupported schema",
     )?;
-    // Each future step validates its published input schema before modifying the document.
+    // Upgrade the raw document before decoding and validating it as the current schema.
     while version < i64::from(SCHEMA) {
         version = migrate(version, &mut value)?;
     }
@@ -286,16 +286,20 @@ fn prepare(input: &str) -> Result<toml::Value, Error> {
 }
 
 fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
-    if version != 1 {
-        return Err(error(format_args!("version: no migration from {version}")));
+    if version == 1 {
+        require(
+            value.get("target").and_then(toml::Value::as_str) == Some("md"),
+            "target",
+            "schema 1 supports only md",
+        )?;
     }
     require(
-        value.get("target").and_then(toml::Value::as_str) == Some("md"),
-        "target",
-        "schema 1 supports only md",
+        value.get("expansion").is_none() && value.get("pwm_rate").is_none(),
+        "expansion",
+        "expansion settings require schema 3",
     )?;
-    value["version"] = toml::Value::Integer(2);
-    Ok(2)
+    value["version"] = toml::Value::Integer(version + 1);
+    Ok(version + 1)
 }
 
 /// Parse and validate a project.
@@ -455,7 +459,7 @@ fn validate_instrument(
         Instrument::Rhythm(drum) => {
             return require(drum.volume <= 15, path, "rhythm volume exceeds 15");
         }
-        Instrument::Dac(dac) => {
+        Instrument::Dac(dac) | Instrument::Pcm(dac) | Instrument::Pwm(dac) => {
             return require(
                 dac.root_note <= 119 && samples.contains_key(&dac.sample),
                 path,
@@ -517,8 +521,10 @@ fn validate_instrument_file(file: &InstrumentFile) -> Result<(), Error> {
     header(file.version, file.engine, &file.ext)?;
     validate_target(file.target, file.render_profile)?;
     require(
-        (0..file.target.channel_names().len())
-            .any(|ch| file.target.compatible(&file.instrument, ch)),
+        (file.target == System::Md
+            && matches!(file.instrument, Instrument::Pcm(_) | Instrument::Pwm(_)))
+            || (0..file.target.channel_names().len())
+                .any(|ch| file.target.compatible(&file.instrument, ch)),
         "instrument",
         "incompatible with target",
     )?;
@@ -534,10 +540,22 @@ pub fn validate_song(song: &Song) -> Result<(), Error> {
     header(song.version, song.engine, &song.ext)?;
     validate_target(song.target, song.render_profile)?;
     validate_samples(&song.samples)?;
-    let channels = song.target.channel_names().len();
+    require(
+        song.expansion.is_none() || song.target == System::Md,
+        "expansion",
+        "expansions require a Mega Drive project",
+    )?;
+    require(
+        song.pwm_rate.is_none_or(|rate| {
+            song.expansion == Expansion::X32 && (8_000..=48_000).contains(&rate)
+        }),
+        "pwm_rate",
+        "32X output rate must be 8000–48000 Hz",
+    )?;
+    let channels = song.channel_names().len();
     for (Id(id), instrument) in &song.instruments {
         require(
-            (0..channels).any(|ch| song.target.compatible(instrument, ch)),
+            (0..channels).any(|ch| song.compatible(instrument, ch)),
             format_args!("instruments.{id:02X}"),
             "incompatible with target",
         )?;
@@ -620,7 +638,7 @@ pub fn validate_tracker_row(
         .get(subsong)
         .ok_or_else(|| error("subsong out of range"))?;
     require(
-        channel < song.target.channel_names().len(),
+        channel < song.channel_names().len(),
         "tracker row",
         "channel out of range",
     )?;
@@ -643,14 +661,14 @@ fn validate_row(
         row.instrument.is_none_or(|id| {
             song.instruments
                 .get(&id)
-                .is_some_and(|i| song.target.compatible(i, channel))
+                .is_some_and(|i| song.compatible(i, channel))
         }),
         path,
         "missing or incompatible instrument",
     )?;
     require(
         row.volume
-            .is_none_or(|volume| volume <= song.target.volume_max(channel)),
+            .is_none_or(|volume| volume <= song.volume_max(channel)),
         path,
         "volume out of range",
     )?;
@@ -674,6 +692,9 @@ fn validate_row(
 fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -> bool {
     let Effect { command, value } = effect;
     let md = target == System::Md;
+    if md && channel >= crate::CHANNELS && !matches!(command, 9 | 0xB | 0xD | 0xF | 0xEC | 0xED) {
+        return false;
+    }
     match command {
         0..=4 => target != System::SmsFmRhythm || channel < 10,
         0xA | 0xD | 0xEC | 0xED => true,

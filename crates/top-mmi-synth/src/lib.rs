@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic Mega LD `.mmi` fixture builder (`crates/top-mmi-synth`).
 //!
-//! Clean-room dev-only crate authored strictly from `docs/specs/mld/media-mmi.md`,
-//! `docs/specs/mld/ld-drive.md`, `crates/top-content/src/disc/mod.rs`, and
+//! Clean-room dev-only crate authored strictly from `crates/top-content/src/mmi/mod.rs`,
+//! `crates/top-core/src/mld/transport.rs`, `crates/top-content/src/disc/mod.rs`, and
 //! `docs/adr/0017-mega-ld-composition.md`.
 //!
 //! Generates deterministic `.mmi` ZIP64 archives containing `MediaInfo.json`,
@@ -113,7 +113,7 @@ pub struct VideoSpec {
     pub file_name: String,
     /// `MediaInfo.json` stream `name`.
     pub stream_name: String,
-    /// `MediaInfo.json` stream `format` (`"QON"` per `media-mmi.md` §1).
+    /// `MediaInfo.json` stream `format` (`"QON"` per `crates/top-content/src/mmi/mod.rs notes 1-4).
     pub format: String,
     /// Raster width and height (`VideoDimensions::NTSC_FULL` required for VBI).
     pub dimensions: VideoDimensions,
@@ -151,7 +151,7 @@ impl Default for VideoSpec {
             channels: 3,
             colorspace: 0,
             duration_us: DEFAULT_NTSC_DURATION_US,
-            // Compact (160x120) fixtures carry no VBI per media-mmi.md §4.
+            // Compact (160x120) fixtures carry no VBI per crates/top-content/src/mmi/mod.rs note 12.
             stop_active_pictures: Vec::new(),
             vbi_overrides: BTreeMap::new(),
             exercise_all_qoi2_opcodes_on_picture: None,
@@ -191,7 +191,7 @@ impl VideoSpec {
     /// Resolves the effective [`PictureVbi`] painted into zero-based `qon_index`.
     ///
     /// Returns an empty [`PictureVbi`] for any raster smaller than `910 × 525`
-    /// (`media-mmi.md` §4).
+    /// (`crates/top-content/src/mmi/mod.rs note 12).
     #[must_use]
     pub fn effective_vbi(&self, qon_index: u32, disc_format: DiscFormat) -> PictureVbi {
         if !self.dimensions.supports_vbi() {
@@ -240,9 +240,9 @@ pub struct RawAudioSpec {
     pub file_name: String,
     /// `MediaInfo.json` stream `name`.
     pub stream_name: String,
-    /// `MediaInfo.json` stream `format` (`"PCM"` per `media-mmi.md` §1).
+    /// `MediaInfo.json` stream `format` (`"PCM"` per `crates/top-content/src/mmi/mod.rs notes 1-4).
     pub format: String,
-    /// Channel count advertised in `MediaInfo.json` (`2` per `media-mmi.md` §1).
+    /// Channel count advertised in `MediaInfo.json` (`2` per `crates/top-content/src/mmi/mod.rs notes 1-4).
     pub channels: u32,
     /// Override the number of video lead-in pictures used to compute the skip
     /// prefix. When `None`, uses `video.regions.lead_in`.
@@ -276,9 +276,9 @@ pub struct DigitalSpec {
     pub cue_subpath: String,
     /// `MediaInfo.json` stream `name` (spec requires `"DigitalAudio"`).
     pub stream_name: String,
-    /// `MediaInfo.json` stream `format` (`"CUE"` per `media-mmi.md` §1).
+    /// `MediaInfo.json` stream `format` (`"CUE"` per `crates/top-content/src/mmi/mod.rs notes 1-4).
     pub format: String,
-    /// Channel count advertised in `MediaInfo.json` (`2` per `media-mmi.md` §1).
+    /// Channel count advertised in `MediaInfo.json` (`2` per `crates/top-content/src/mmi/mod.rs notes 1-4).
     pub channels: u32,
     /// Single-BIN or per-track BIN layout.
     pub bin_layout: BinLayout,

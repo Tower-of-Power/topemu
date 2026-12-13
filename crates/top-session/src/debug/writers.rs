@@ -126,8 +126,7 @@ pub(super) struct WriterObserver<'a, O> {
 impl<O: Observer> Observer for WriterObserver<'_, O> {
     type Reason = O::Reason;
     const ENABLED: bool = true;
-    const BUS_PROBES: bool = true;
-    const WRITES_ONLY: bool = true;
+    const BUS_PROBES: u8 = O::BUS_PROBES | top_core::bus_probes::WRITE;
     const MD_RAM_WRITES: bool = true;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
 
@@ -153,7 +152,31 @@ impl<O: Observer> Observer for WriterObserver<'_, O> {
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
         use top_core::observe::InputKind;
         let shadow = &mut self.writers.shadow;
-        match *event {
+        let write_probe = if O::BUS_PROBES & top_core::bus_probes::READ != 0
+            && let ProbeEvent::AfterWithStatus {
+                master,
+                addr,
+                size,
+                pc,
+                data,
+                kind,
+                at,
+                ..
+            } = *event
+        {
+            ProbeEvent::After {
+                master,
+                addr,
+                size,
+                pc,
+                data,
+                kind,
+                at,
+            }
+        } else {
+            *event
+        };
+        match write_probe {
             ProbeEvent::Insn { master, pc, .. } => {
                 if let Some(slot) = shadow.pcs.get_mut(usize::from(master)) {
                     *slot = Some(pc);

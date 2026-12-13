@@ -20,7 +20,7 @@ The documented copy command is code `110000` (CD5 + CD4). Code that reuses its 6
 - **Genesis Plus GX (`2499cd3:core/vdp_ctrl.c:3166–3171`)** — comment: CD4 must be set, "otherwise VDP locks (hard reset needed)". The code then skips the copy. `single-source` comment, which echoes Exodus.
 - **BlastEm (`1935a966:vdp.c:1337`)** — TODO "Figure out what happens if CD bit 4 is not set in DMA copy mode". It copies regardless.
 - **ares (`1875ec6:ares/md/vdp/dma.cpp`, `DMA::copy`) and jgenesis (`c00da91:vdp.rs`, `progress_vram_copy_dma`)** — copy regardless of the code.
-- **Nuked-MD sim (2026-11-30, `docs/specs/md/vdp.md` citation `Nuked-MD sim`)** — three four-byte copies with the display off. Code `110000` made four VRAM writes. Code `100001` made **no** VRAM write. Code `110001` made four. A data-port write after the `100001` copy worked, so the die model did not lock up. The DMA-busy status bit was not sampled. `hw-measured` by die analysis, for the model.
+- **Nuked-MD sim (2026-11-30, `crates/top-vdp/src/lib.rs` citation `Nuked-MD sim`)** — three four-byte copies with the display off. Code `110000` made four VRAM writes. Code `100001` made **no** VRAM write. Code `110001` made four. A data-port write after the `100001` copy worked, so the die model did not lock up. The DMA-busy status bit was not sampled. `hw-measured` by die analysis, for the model.
 
 ## How it could be settled
 
@@ -28,4 +28,4 @@ A self-measuring ROM on a console: fill a destination with a marker, arm a copy 
 
 ## Current implementation choice
 
-`docs/specs/md/vdp.md` § Copy: the copy needs CD5 and CD4, and CD3–CD0 are ignored. With CD4 clear there is no VRAM write, and the machine records a hardware-lint observation (strict mode may stop). No lock-up is modelled. No hack is registered: the interim follows the die model, the only source that ran this case, and the lint event keeps the divergence visible.
+`crates/top-vdp/src/lib.rs` § Copy: the copy needs CD5 and CD4, and CD3–CD0 are ignored. With CD4 clear there is no VRAM write, and the machine records a hardware-lint observation (strict mode may stop). No lock-up is modelled. No hack is registered: the interim follows the die model, the only source that ran this case, and the lint event keeps the divergence visible.

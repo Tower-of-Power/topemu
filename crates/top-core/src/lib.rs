@@ -11,6 +11,9 @@
 extern crate alloc;
 #[cfg(test)]
 extern crate self as top_core;
+#[cfg(test)]
+#[path = "../tests/support/topsound_expansion.rs"]
+mod topsound_expansion;
 
 mod cdrom;
 mod diagnostics;
@@ -90,7 +93,7 @@ pub use x32::{
 };
 
 pub use top_audio::MdAudioMix;
-pub use top_bus::av;
+pub use top_bus::{av, bus_probes};
 pub use top_cart as cartridge;
 pub use top_io::{Accessory, Attachment, Event as InputEvent, GunInput, PortId, Socket, buttons};
 

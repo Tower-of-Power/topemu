@@ -33,8 +33,8 @@
   1, R-ADR7b, on revision 3, and R-ADR7c, on revision 5); the Z80 engine of prior discussion as merged (squash `9159969`); prior discussion at
   `b653ac4` and `a52dbe7` (68000 engine); the crates `top-time`,
   `top-bus`, `top-state`, `top-vectors`, `top-m68000`, `top-z80` and
-  `tools/tablegen` on main at `12ef4b2`; `docs/specs/md/m68000.md` §1.2,
-  §3.1, §6.2.3, §6.3, §7.1, §7.2; `docs/specs/md/z80.md` §1.2, §7.4,
+  `tools/tablegen` on main at `12ef4b2`; `crates/top-m68000/src/lib.rs` §1.2,
+  §3.1, §6.2.3, §6.3, §7.1, §7.2; `crates/top-z80/src/lib.rs` §1.2, §7.4,
   §7.5, §8, §9, §14.3; U-0012, U-0059, U-0123, U-0240.
 
 **Evidence tags.** As in ADR-0002: `official`, `consensus`,
@@ -178,7 +178,7 @@ pub struct CycleReq { pub master: MasterId, pub seq: u32,      // seq: one per c
 >   never requested here, and neither is a length that depends on the
 >   cycle's own data (ADR-0004 §4).
 > - **`Iack`.** `addr` is what the CPU drives. For a 68000 that is
->   `$FFFFF0 | level << 1` (`m68000.md` §6.2.3, interrupt sequence, step
+>   `$FFFFF0 | level << 1` (crates/top-m68000/src/engine.rs §6.2.3, interrupt sequence, step
 >   1).
 >   The vector, if any, is the cycle's data, and its length is the
 >   composition's (ADR-0004 §3.1).
@@ -269,9 +269,9 @@ has to sit on `Bus`, because `Master::run<B: Bus>` cannot ask for a
 sub-trait, and its default forwards to `cycle`. A composition that forgets
 to override runs every opcode with a 4 T fetch and no error. (c)
 *Occupancy.* The record covers the extension T-states, which have no bus
-activity: refresh ends at T4 (`z80.md` §8, A-25, `official` and
+activity: refresh ends at T4 (crates/top-z80/src/lib.rs §8, A-25, `official` and
 `consensus`). A fetch through the bank window is a 68000-bus cycle
-(`z80.md` §14.3, as ADR-0002 §5.1 cites it), so an opcode with a 6 T
+(crates/top-z80/src/lib.rs §14.3, as ADR-0002 §5.1 cites it), so an opcode with a 6 T
 fetch keeps that bus two Z80 clocks longer than the cycle on it lasts,
 and the 68000 is granted late.
 
@@ -372,7 +372,7 @@ marks it consumed") **with:**
 **ADR-0004 §4 — replace the paragraph "The micro-op is the M-cycle. …
 Each record may carry extra T-states that extend the cycle." with:**
 
-> **The micro-op is the M-cycle.** Kinds are the alphabet of `z80.md`
+> **The micro-op is the M-cycle.** Kinds are the alphabet of crates/top-z80/src/lib.rs
 > §9.1: opcode fetch, operand fetch, memory read, memory write, I/O read
 > and write, internal operation, and the three interrupt responses. An
 > M-cycle longer than its kind's nominal length is one of two things:
@@ -409,7 +409,7 @@ Each record may carry extra T-states that extend the cycle." with:**
 >   of the cycle, so a wait keeps the order, and the check catches a
 >   cost ratio that does not. The offset is provisional: two nominal
 >   clocks before the unextended end (`placeholder`). This is T3 rising
->   for an unstretched 4 T M1, not for a 6 T acknowledge. `z80.md` §9.2
+>   for an unstretched 4 T M1, not for a 6 T acknowledge. crates/top-z80/src/engine.rs §9.2
 >   cites an opcode load in the second half of T2. It does not establish
 >   a common offset for both kinds (§16).
 > - A core that receives, for a data-timed kind, a timing with the sample
@@ -438,7 +438,7 @@ sample with its end." **with:**
 validates:** "the effect of every data-timed kind at or before its
 sample".
 
-**`z80.md` §9.2 — to be revised in the step that removes the method
+**crates/top-z80/src/engine.rs §9.2 — to be revised in the step that removes the method
 (§14.1, L2b).** Its last paragraph makes `Bus::z80_decode` a project
 contract that "a production Z80 composition implements". That paragraph
 is withdrawn with the method. The hardware claim beside it stands and is
@@ -602,7 +602,7 @@ of `LD (BC),A` behind a `DD` prefix, in an open wait. `/RESET` is low at
 the rising edge of T2 and high again before T3. That is a special reset:
 the instruction completes, its write included, the next opcode is fetched
 and ignored, `PC` is cleared, and `I`, `R`, the interrupt flip-flops and
-the mode stay (`z80.md` §1.2, `hw-measured`). Revision 2 revokes at the
+the mode stay (crates/top-z80/src/state.rs §1.2, `hw-measured`). Revision 2 revokes at the
 assertion: the open fetch is cancelled, its bus released, the
 continuation discarded and `seq` advanced. The write never happens. The
 merged engine passes this case today
@@ -614,7 +614,7 @@ and reset the CPU.
 
 (f) *The 68000's own pulse* (R-ADR7, M4). A 68000 executes `RESET`: it
 asserts its pin, idles 124 clocks and releases it. An external reset
-that arrives during the pulse is ignored (`m68000.md` §7.2, `official`).
+that arrives during the pulse is ignored (crates/top-m68000/src/engine.rs §7.2, `official`).
 With revocation at the assertion the composition has already discarded
 the continuation that holds the release. The routed lines stay asserted
 and the Mega CD's peripherals are held in reset for good. The rule that
@@ -731,7 +731,7 @@ separates them is the core's `seen`.
 >   **captures** what a `Direct` sample at that edge would read. So an
 >   assertion at t is first captured at the first clock edge strictly
 >   after t, and a pulse that begins and ends between two edges is never
->   captured and does nothing. For the Z80 that is the pin (`z80.md`
+>   captured and does nothing. For the Z80 that is the pin (crates/top-z80/src/lib.rs
 >   §1.2: `official` for the setup rule, `hw-measured` for the short
 >   pulses). For the other CPUs it is `placeholder`. Two source changes
 >   at one instant count as under `Direct`: by the level before the
@@ -762,7 +762,7 @@ separates them is the core's `seen`.
 >   says what it will read, whatever order the host ran things in.
 > - **A core that accepts calls `Bus::abandon`** (§4.2, §4.3) in the
 >   same step and takes the edge it returns as its `now`. What the reset
->   then does to the CPU is a spec item (for the Z80, `z80.md` §1.2 and
+>   then does to the CPU is a spec item (for the Z80, crates/top-z80/src/state.rs §1.2 and
 >   U-0240).
 > - **A core that dismisses calls `Bus::dismiss`** (§4.2) in the same
 >   step (revision 5.2). Nothing is disposed of. The call is how the
@@ -967,7 +967,7 @@ grant" with:**
 >    reset level its board table names is driven to it, as a line change
 >    one clock after the edge step 4 returns. The edge is `placeholder`;
 >    that a CPU in reset stops driving its outputs is `official` for the
->    Z80 (`z80.md` §1.2).
+>    Z80 (crates/top-z80/src/state.rs §1.2).
 > 4. **The edge.** The composition records the capture's count as
 >    decided (§6) and returns the later of `at` and the `end` of every
 >    bus occupancy of this master that step 1 left standing: an
@@ -1002,8 +1002,8 @@ grant" with:**
 >
 > | core | d | outcome |
 > |---|---|---|
-> | Z80 | `since`. One clock later if `since` is the T2 rising edge of the M1 cycle the core is in, which it keeps from that cycle's grant (`z80.md` §1.2) | not at T2: accept. At T2: accept if the next edge captured the asserted level too (`released` is `None` or later than d). If `released` is d, dismiss as a **special reset**: the instruction and its writes stand, and the core marks the next opcode fetch as the dummy one |
-> | 68000 | `since`. Not yet, while the core is between the two `Pin` cycles of its own `RESET`, from the commit of the first to the commit of the second (`m68000.md` §7.2) | accept. On leaving its own pulse: accept if `level` is still asserted, dismiss if not |
+> | Z80 | `since`. One clock later if `since` is the T2 rising edge of the M1 cycle the core is in, which it keeps from that cycle's grant (crates/top-z80/src/state.rs §1.2) | not at T2: accept. At T2: accept if the next edge captured the asserted level too (`released` is `None` or later than d). If `released` is d, dismiss as a **special reset**: the instruction and its writes stand, and the core marks the next opcode fetch as the dummy one |
+> | 68000 | `since`. Not yet, while the core is between the two `Pin` cycles of its own `RESET`, from the commit of the first to the commit of the second (crates/top-m68000/src/engine.rs §7.2) | accept. On leaving its own pulse: accept if `level` is still asserted, dismiss if not |
 > | SH-2 | `since` (`placeholder`) | accept |
 >
 > **The decision is a phase at A = max(`now`, d).** It is taken before
@@ -1325,7 +1325,7 @@ pass, which bends the core to the vector.
 *Failing scenario for ending on a dormant accept* (R-ADR7, M1). The
 merged `TestBus` ends a vector at any `Accept` of `Dormant` or `Halted`.
 A Z80 grants its bus between two M-cycles of one instruction and reports
-`Accept { kind: Dormant }` (`z80.md` §7.5). A vector that scripts BUSREQ
+`Accept { kind: Dormant }` (crates/top-z80/src/engine.rs §7.5). A vector that scripts BUSREQ
 across `LD (HL),n` ends after the operand fetch, before the write, and
 its final state is compared with an instruction that has not finished.
 `Dormant` says the master is quiescent. It does not say why.
@@ -1375,7 +1375,7 @@ instruction, HALT included. `crates/top-vectors/src/test_bus.rs`,
 
 *Failing scenario.* A class B instruction has the row `np [IPL]nw`: the
 sample is at the start of the final write, after an earlier prefetch
-(`m68000.md` §6.3, `consensus`). ADR-0004 §3.4 item 4 says the decision is
+(crates/top-m68000/src/engine.rs §6.3, `consensus`). ADR-0004 §3.4 item 4 says the decision is
 made "on a microcycle with `IRC → IR`", and the merged generator
 therefore set `SHIFT` on every polled micro-op. For `ADDQ.W #1,(A0)`
 followed by `NOP` and `RTS`, the prefetch moves `NOP` into `IR`; the
@@ -1410,8 +1410,8 @@ both halves.
 *Failing scenario.* ADR-0004 §3.3 puts `rmw_writeback` in the core's
 `cfg`. A core that skips the write changes the bus: the ten-clock cycle
 with the bus held across both halves happens on every board
-(`m68000.md` §3.1 item 3), and only the latching of the write fails, in
-the arbiter and the VDP (`m68000.md` §7.1, `hw-measured`). A flag in the
+(crates/top-m68000/src/engine.rs §3.1 item 3), and only the latching of the write fails, in
+the arbiter and the VDP (crates/top-m68000/src/engine.rs §7.1, `hw-measured`). A flag in the
 CPU also cannot differ by target, and whether every target on a board
 drops the write is among the per-revision cases of U-0012.
 
@@ -1424,13 +1424,13 @@ drops the write is among the per-revision cases of U-0012.
 >   arbiter holds the bus between them. The core always issues both.
 >   Whether the write reaches memory is the board's: the target of the
 >   `RmwWrite` applies it or drops it by a board-table entry, which is
->   machine identity (`m68000.md` §7.1).
+>   machine identity (crates/top-m68000/src/engine.rs §7.1).
 
 **(b) The `RESET` output is a transaction.** prior discussion exposes it as a
 getter, `reset_asserted()`, that the composition is to poll. That is
 rejected.
 
-*Failing scenario.* The pulse lasts 124 clocks (`m68000.md` §7.2,
+*Failing scenario.* The pulse lasts 124 clocks (crates/top-m68000/src/engine.rs §7.2,
 `official`). A 68000 that leads its followers runs the whole `RESET`
 instruction inside one batch. A composition that polls after `run`
 returns reads "not asserted" and the Mega CD's peripherals are never
@@ -1446,11 +1446,11 @@ with `grant < effect`; the contract had no kind to issue it with.
 **ADR-0004 §7, dormant table — replace the row "68000 | `RESET`
 instruction":**
 
-> | 68000 | `RESET` instruction | no | 128 idle clocks, of which two micro-ops are `Pin` cycles: the assertion and, 124 clocks later, the release. Where the pulse sits in the 128 is `placeholder` (`m68000.md` §7.2) |
+> | 68000 | `RESET` instruction | no | 128 idle clocks, of which two micro-ops are `Pin` cycles: the assertion and, 124 clocks later, the release. Where the pulse sits in the 128 is `placeholder` (crates/top-m68000/src/engine.rs §7.2) |
 
 Which lines the pin drives is a board-table entry, and the routing is
 §2's: no decode, no arbiter, no occupancy. The CPU ignoring its own
-reset input during the pulse is the spec's rule (`m68000.md` §7.2) and
+reset input during the pulse is the spec's rule (crates/top-m68000/src/engine.rs §7.2) and
 stays in the core, as the "not yet" of ADR-0004 §2.3 (§5 here). Because
 the core is the one that calls `abandon`, nothing is revoked while the
 rule holds, and the continuation that owes the release survives the
@@ -1462,7 +1462,7 @@ the first `Pin`'s effect cancels that `Pin` (ADR-0002 §4.3, §5 here).
 E clock.**
 
 *Failing scenario.* The length of an autovectored acknowledge depends on
-the E-clock phase at the cycle (`m68000.md` §3.1 item 4). The composition
+the E-clock phase at the cycle (crates/top-m68000/src/engine.rs §3.1 item 4). The composition
 computes the cycle's `end` at grant, inside `Bus::cycle`, which the core
 is calling: it cannot ask the core for the phase. prior discussion keeps the
 origin in the core and offers `e_phase_at`. A copy read between runs is
@@ -1477,7 +1477,7 @@ stale if the origin can move during a run.
 >   There is one origin per 68000, the main and the sub CPU each have
 >   their own, and it is machine state, serialised with that record and
 >   set at power-on from the board table. Whether a reset moves it is
->   `unknown` (`m68000.md` §1.2 item 3, U-0059). The core holds no
+>   `unknown` (crates/top-m68000/src/state.rs §1.2 item 3, U-0059). The core holds no
 >   E-clock state.
 
 **ADR-0004 §3 — in the state table, replace the `time` row's fields
@@ -1485,7 +1485,7 @@ with** "`now`".
 
 **ADR-0004 §3.1 — replace the row "commit, `Iack` kind | ok":**
 
-> | commit, `Iack` kind | ok | the vector number is the cycle's data and the cycle's length is its `end`. The composition supplies both: the device's vector on `/DTACK`; or 24 + level, with the E-synchronised length, where `/VPA` is wired. The length is 9–18 or 10–19 clocks, which is the spec's open question (`m68000.md` §6.2.3) |
+> | commit, `Iack` kind | ok | the vector number is the cycle's data and the cycle's length is its `end`. The composition supplies both: the device's vector on `/DTACK`; or 24 + level, with the E-synchronised length, where `/VPA` is wired. The length is 9–18 or 10–19 clocks, which is the spec's open question (crates/top-m68000/src/engine.rs §6.2.3) |
 
 **Code.** `crates/top-m68000` (prior discussion): no `rmw_writeback` in `Config`
 (already so); remove `reset_asserted`, `e_phase_at` and the `e_origin`
@@ -2409,7 +2409,7 @@ No file below was edited by this ADR.
 | `tools/tablegen` | `src/locks.rs`, `src/z80/`, `src/validate.rs`, `src/graph.rs`, `src/tests.rs` | behaviour digest and `behaviour_rev` for both CPUs; the trusted-base input; every emitted item assigned to a digest; the selector conversions | D1, D2 |
 | `.github/workflows/ci.yml` | | fetch the base commit; run the lock check against it | D1 |
 | `tools/arch_lint.py`, `tools/tests/` | | no `Default` on a `Scalars` type or on a nested state type (§9); the selector rules (§12.2); sink calls as hook sites; fixtures for each | C6, D2, P1 |
-| `docs/specs/md/z80.md` | §9.2 | withdraw the paragraph that makes `Bus::z80_decode` a contract; the hardware claim stays | Z1 |
+| `crates/top-z80/src/lib.rs` | §9.2 | withdraw the paragraph that makes `Bus::z80_decode` a contract; the hardware claim stays | Z1 |
 | generated | `actions.lock`, `continuations.lock`, both `tables.rs` | regenerate | Z1, M2, M4, D1 |
 | `top-time`, `top-state` | | none | |
 
@@ -2424,7 +2424,7 @@ inventory again against the merge base of each implementation PR.
 | L0 | This ADR and its review. Resolve the open design findings in the r4 disposition before accepting the affected contracts. | Documentation checks |
 | L1 | Add `AsyncIn`, its receiving-record read, `RigInputs` beside the old adapter API, and record abandonment beside cancellation. Add `Pin` and `InsnEnd` with exhaustive matches updated, keeping existing probes and timing. Add required `Bus::abandon` with implementations in TestBus, both fuzz buses, 68000 test buses Pins, OpenWait and LateBerr, and the 68000 example BenchBus. The scripted toy is a master using TestBus. No engine calls the new method yet. | Build examples and test targets too. Preserve both vector baselines. |
 | L2a | Switch both engines, the toy, rig, TestBus and probe fixtures to `InsnEnd`. Remove `Retire` and retire the old vector end conditions in this merge. Apply §6 to both engines, including their blocked paths, and to the toy. | §13 tests 7–8 |
-| L2b | Migrate shared record consumption, inline and deferred result delivery, TestBus, both engines’ phase order and their test buses together. Remove `z80_decode` with the Z80 engine call and the TestBus and fuzz implementations. Land the data-timed fetch, generator check 8, Z80 description, generated tables, locks, README and `z80.md` §9.2. | §13 tests 1–3, 11–12, with a two-master fixture for test 2 |
+| L2b | Migrate shared record consumption, inline and deferred result delivery, TestBus, both engines’ phase order and their test buses together. Remove `z80_decode` with the Z80 engine call and the TestBus and fuzz implementations. Land the data-timed fetch, generator check 8, Z80 description, generated tables, locks, README and crates/top-z80/src/engine.rs §9.2. | §13 tests 1–3, 11–12, with a two-master fixture for test 2 |
 | L2c | Rework the merged 68000 engine. Land the two `RESET` pin cycles, pulse state, board-side TAS routing and E-clock model in the rig, pin log and oracle projection, getter/config removals and all consumers (including tests and examples). Change the chip kind, generator alphabet, non-fetch poll, action bindings, descriptions, tables and both locks together. Keep the existing reset input contract working until L3. | §13 tests 9–10, 14 and the existing own-pulse tests |
 | L3 | Switch reset delivery in the rig, TestBus, both engines and all three vector adapters (Z80, 68000, scripted toy) together. Migrate input literals, serialized state, mocks, fuzzers, examples, engine fixtures and READMEs. Implement both decision rules including the 68000 pulse mask. Remove legacy drains, cancellation and adapter API when the last caller migrates. Exercise capture, scheduling, arbitration and restore with two masters. | §13 tests 4–6 and the merged special-reset cases |
 | L4 | Land D1 lock format, parser, both CPU digest builders, action lists, generated files, trusted-base CI comparison and fixtures together. | §13 test 13 |
@@ -2498,17 +2498,17 @@ pin routes and reset levels land with its composition (E2.1).
   vectors); the unused `null-pin-data` row; `DerivedGen` (outside 1a).
 - **Not ADR questions, staying in reference 129:** the unreachable `@IM0-RST`
   entry; opcode literals in shared actions (R2b findings 11 to 13).
-- **For the specs.** `z80.md`: the edge at which an opcode fetch and an
+- **For the specs.** crates/top-z80/src/lib.rs: the edge at which an opcode fetch and an
   acknowledge latch their byte, with its source and confidence, to
   replace the `placeholder` of §3; which edge decides INT and NMI after a
   BUSACK release, and whether RESET clears `P` (R2b finding 14), unless
   ZQ (reference 132) already settled them. What a normal reset does to a write in
   flight is U-0240. The paragraph of §9.2 that makes `z80_decode` a
-  contract is withdrawn at L2b (§3). `m68000.md`:
+  contract is withdrawn at L2b (§3). crates/top-m68000/src/lib.rs:
   where the 124-clock pulse sits in the 128 idle clocks of `RESET`, and
   at which of its edges the CPU starts and stops ignoring its reset
   input; on which micro-op a class B instruction latches `inl`; whether
-  a reset moves the E-clock divider. `m68000.md` and the SH-2 spec: what
+  a reset moves the E-clock divider. crates/top-m68000/src/lib.rs and the SH-2 spec: what
   a reset pulse shorter than a clock does, and at which edge an accepted
   reset acts. Every CPU spec: the edge at which a CPU in reset stops
   driving its output pins.
@@ -2534,7 +2534,7 @@ pin routes and reset levels land with its composition (E2.1).
   scenario of §3.
 - **Make every Z80 opcode fetch a 4 T record and every extension its own
   internal micro-op with its own sample.** Rejected: the M-cycle has one
-  BUSREQ sample, on its last T-state (`z80.md` §7.5, A-24, `official`),
+  BUSREQ sample, on its last T-state (crates/top-z80/src/engine.rs §7.5, A-24, `official`),
   so a 4 T record would sample at T4 on a cycle whose last T-state is T6.
 - **Revocation at the assertion, by the composition** (revision 2).
   Rejected: scenarios (e) to (h) of §5. An assertion is not a reset
@@ -2676,7 +2676,7 @@ column says so.
 | P1 | clear | accept the note | §14.1 | hook-site fixtures land with the sinks |
 | P2 | Medium | accept | §11 | the `Verify` exception of ADR-0005 §10.2 is carried; sealed instrumentation against an attach from outside |
 | P3, P4, P5 | clear | no change | §9, §11 | |
-| Z1 | High | accept | §3, §5, §13 | the result is due from the effect, for `finish` and for an inline `Done`; one consumption rule for the open, sampled, pending and readied shapes; the realized order is checked at grant and at readying; own-bound rows for Effected and for an owed sample; `z80.md` §9.2 is revised at L2b |
+| Z1 | High | accept | §3, §5, §13 | the result is due from the effect, for `finish` and for an inline `Done`; one consumption rule for the open, sampled, pending and readied shapes; the realized order is checked at grant and at readying; own-bound rows for Effected and for an owed sample; crates/top-z80/src/engine.rs §9.2 is revised at L2b |
 | Z2 | fixed in r2 | kept | §4, §13 | result retention across a sample stop is test 1 |
 | Z3 | High | accept | §5, §13 | pin history is the record's (`since`, `released`); normal against special is the core's decision at T3; a blocked core is offered every clock edge; disposal happens only on an accepted decision. The review asks who qualifies: the core does |
 | M1 | Medium | accept | §7.1 | `InsnEnd` alone ends an instruction's vector; a `Dormant` accept ends nothing; one `InsnEnd` per `Insn`, raised in a commit |

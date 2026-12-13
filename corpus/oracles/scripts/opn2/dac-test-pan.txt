@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#test-registers-and-pins
+# spec: crates/top-opn2/src/registers.rs (write_mode/read; crate header Behaviour note 8)
 # $2C bit 5 holds the channel sample latch but the cell pan latch keeps
 # refreshing every four slots (3de-spec F2)
 id dac-test-pan

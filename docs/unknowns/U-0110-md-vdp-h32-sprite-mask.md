@@ -15,7 +15,7 @@ The H40 rule is specified: a phase-3 slot with X = 0, after a slot that had X �
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, sprite mask** — The H40 rule above is Kabuto's, and the spec adopts it for H40. "Kabuto did not test H32. H32 masking is `unknown` beyond 'ares uses the same X = 0 rule'." Confidence: H40 `hw-measured` (Kabuto). H32 `single-source` (ares) and otherwise `unknown`.
+- **crates/top-vdp/src/lib.rs, sprite mask** — The H40 rule above is Kabuto's, and the spec adopts it for H40. "Kabuto did not test H32. H32 masking is `unknown` beyond 'ares uses the same X = 0 rule'." Confidence: H40 `hw-measured` (Kabuto). H32 `single-source` (ares) and otherwise `unknown`.
 - **docs/research/reviews/spec-vdp-review-muse.md** — "H32 masking left `unknown` (Kabuto: 'didn't test'; cores reuse the H40 rule)." The review treated that as correctly left open.
 - **Nuked-MD sim, 2026-11-30 (VDP-Q)** — the same scene in H40 and H32. An X = 0 sprite after an X ≠ 0 sprite hid the following sprite on those lines. An X = 0 sprite that was first on its lines hid nothing. X = 1 behaved as an ordinary off-screen sprite. H32 and H40 matched. `hw-measured` by die analysis; consistent with ares.
 
@@ -25,4 +25,4 @@ Nemesis's Sprite Masking and Overflow Test ROM, run in H32 as well as H40, on ha
 
 ## Current implementation choice
 
-Both widths use the [sprite masking rule](../specs/md/vdp.md#sprites) confirmed by die analysis. Console confirmation remains open in [U-0303](U-0303-md-vdp-die-model-console-confirmation.md).
+Both widths use the sprite masking rule (`crates/top-vdp/src/ports/render.rs`) confirmed by die analysis. Console confirmation remains open in [U-0303](U-0303-md-vdp-die-model-console-confirmation.md).

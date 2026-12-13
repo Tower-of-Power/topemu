@@ -4,7 +4,13 @@ use crate::{CsmTrigger, Opn2, Variant};
 
 impl Opn2 {
     /// Assert the port write strobe. The chip samples the shared input
-    /// bus on the next slot. Port selects are decoded on their low two bits.
+    /// bus on the next slot. Port selects are decoded on their low two bits:
+    /// even offsets are address strobes, odd offsets data strobes, and the
+    /// bank bit comes from bit 1 of the port (offset 2/3 = Part II). The
+    /// slot API accepts a given strobe kind on the first sampled-high slot
+    /// only and needs a sampled-low slot to rearm that kind; there is no
+    /// queue for multiple input transitions within a slot (die-derived
+    /// model, `hw-measured` schedule; see the crate header, note 2).
     pub fn write(&mut self, port: u8, data: u8) {
         let host = &mut self.state.host;
         host.input = (u16::from(port & 2) << 7) | u16::from(data);
@@ -15,6 +21,18 @@ impl Opn2 {
         }
     }
 
+    /// Status/diagnostic read (crate header, notes 1 and 8). Live only at
+    /// port 0 on the discrete YM2612 profile, at all ports on YM3438
+    /// (`Config::all_status_ports`). A read does not acknowledge an
+    /// overflow and never returns the selected register. Unsupported
+    /// addresses return the retained status byte until its retention
+    /// expires (300,000 slots YM2612, 40,000,000 slots YM3438 restricted
+    /// decode), then zero. With `$21.6` set, the diagnostic byte replaces
+    /// busy and both timer flags: bit 7 of `$21` selects the word's low
+    /// byte, bit 14 is the EG diagnostic source (`$21.0`), bit 15 the
+    /// phase serializer low bit, bits 13:9/8:0 the operator result (or,
+    /// with `$2C.4`, zero/the latched channel output). The operator result
+    /// selected is for the upcoming processing slot minus six, modulo 24.
     #[must_use]
     pub fn read(&mut self, port: u8) -> u8 {
         let s = &mut self.state;
@@ -51,6 +69,10 @@ impl Opn2 {
         }
     }
 
+    /// Phase 2: sample the strobes and advance the busy chain. Any newly
+    /// sampled data strobe sets the busy latch; the five-bit counter keeps
+    /// counting while busy, and a strobe accepted on its wrap continues
+    /// busy for a further 32 slots (crate header, note 2).
     #[inline]
     pub(crate) fn sample_host(&mut self) {
         let host = &mut self.state.host;
@@ -60,6 +82,15 @@ impl Opn2 {
             (host.busy_latch && host.busy_count != 0) || (host.data_strobe && !host.data_high);
     }
 
+    /// Phase 7: first give the old pending write its rotating commit
+    /// opportunity, then accept new strobes. An address strobe cancels the
+    /// pending write and arms only a nonzero-upper-nibble selection; a data
+    /// strobe with an armed selection captures the payload (a data strobe
+    /// with no armed address starts busy but captures nothing). Global
+    /// writes (selected bank 0 and Part I data, i.e. neither input bit 8
+    /// set) go to `write_mode` immediately at strobe acceptance. In the
+    /// FC1004 gate model the FM payload instead sits in a separate data
+    /// latch clocked on data strobes. See the crate header, note 2.
     pub(crate) fn commit_write<const FAST: bool>(&mut self, slot: usize) {
         if self.state.host.pending && (!FAST || !self.write_retired) {
             let retired = self.rotate_write(slot);
@@ -96,6 +127,16 @@ impl Opn2 {
         }
     }
 
+    /// Deposit the pending write when the slot matches its row: channel
+    /// rows (`$A0`–`$B7`) at slot ≡ J+3B (mod 6), operator rows
+    /// (`$30`–`$90`) at slot ≡ J+3B (mod 12) for O1/O2 or 6+J+3B (mod 12)
+    /// for O3/O4, each paired operator being a separate write select.
+    /// Field masks are the register map in the crate header. Holes
+    /// (channel index 3) and addresses outside `$30`–`$B7` retire at the
+    /// first opportunity. Successive data writes may replace the pending
+    /// value before the match. Pitch rows: `$A0` commits the shared normal
+    /// high latch, `$A4` only updates it, `$A8`/`$AC` likewise for the
+    /// special latch (discrete-part sharing is U-0152).
     fn rotate_write(&mut self, slot: usize) -> bool {
         let s = &mut self.state;
         let [address, bank] = s.host.selected.to_le_bytes();
@@ -150,6 +191,13 @@ impl Opn2 {
         true
     }
 
+    /// Part I global writes (`$21`–`$2C`, crate header register map).
+    /// `$24`/`$25` edit independent parts of Timer A's preload. `$28`
+    /// stores the key request masked of the unused bit 3. `$2A` stores
+    /// `(D ^ $80) << 1` over DAC bits 8:1, preserving the bit 0 from
+    /// `$2C.3`; `$2C` stores bits 7:3 only (2:1:0 unused) and refreshes DAC
+    /// bit 0 from its bit 3. Test-register bit effects are in the crate
+    /// header, note 8. Unlisted globals have no decoded effect.
     fn write_mode(&mut self, address: u8, value: u8) {
         let s = &mut self.state;
         match address {
@@ -171,6 +219,13 @@ impl Opn2 {
     }
 
     #[allow(clippy::inline_always)] // Fold slot coordinates into the pipeline.
+    /// Phase 2 key sampling for operator `slot`: the sampled key is the
+    /// manual `$28` request OR the CSM marker (CH3 slots only, i.e.
+    /// `slot % 6 == 2`). Manual keys are copied from a matching `$28`
+    /// selection at slots 0–5, but the current slot samples its requested
+    /// key before that copy, so a same-slot selection takes effect next
+    /// visit. Rewriting an already-high key makes no new edge; an off/on
+    /// pair never presenting off at the sample point cannot retrigger.
     #[inline(always)]
     pub(crate) fn sample_key(&mut self, slot: usize) {
         let s = &mut self.state;
@@ -187,6 +242,21 @@ impl Opn2 {
         }
     }
 
+    /// Timer slot rules (crate header, note 9). At slot 1 the free-running
+    /// four-bit B prescaler advances (wrap qualifies that slot's B
+    /// increment) and running timers increment, A every frame, B every
+    /// 16th frame. At slot 2 each timer samples its load/run bit: 0→1
+    /// requests reload, 1→0 stops regular increments (the die model holds
+    /// the stopped count; the FC1004 gate model zeros it — normal restart
+    /// reloads either way). A reload request from the preceding slot
+    /// selects the preload before any increment; the other reload source
+    /// is the preceding slot's carry, so a normal carry at slot 1 loads
+    /// the current preload at slot 3. With `$21.2` set, increments can
+    /// occur even if stopped. CSM: at slot 2 the discrete profile takes
+    /// Timer A's carry only, the die/FC1004 profile also the load edge;
+    /// the pulse is held to the next slot 2, sampled per CH3 operator at
+    /// its own slot, and does not depend on flag-enable/clear bits.
+    /// Leaving CSM mode clears the pulse at the next slot 2 sample.
     pub(crate) fn advance_timers(&mut self, slot: usize) {
         let s = &mut self.state;
         let control = s.timer_control;

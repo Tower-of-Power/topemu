@@ -3,7 +3,7 @@
 - System: `md`
 - Component: Mega Net host modem (`top-runtime::meganet`, high-level emulation)
 - Impact: **low** — the cartridge program works without these; other uses might not
-- Source keys: MN1 ([meganet.md](../specs/md/meganet.md)).
+- Source keys: MN1 ([`crates/top-cart/src/meganet.rs`](../../crates/top-cart/src/meganet.rs)).
 
 ## Question
 
