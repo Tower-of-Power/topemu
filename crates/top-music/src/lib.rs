@@ -11,5 +11,6 @@ pub mod render;
 pub mod rom;
 pub mod vgm;
 pub mod wav_import;
+pub mod xgm;
 
 pub use model::*;
