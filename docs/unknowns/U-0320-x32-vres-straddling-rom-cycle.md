@@ -15,7 +15,7 @@ The pair can have a granted external read while the MD restarts. Completing twic
 
 ## What the references say
 
-Sega Hardware Manual Attachment 3 p. 1 warns of undefined cartridge data in the 128 MD CPU clocks following VRES (official). The [board spec, Hot reset and Bus timing](../specs/32x/system.md) separates that warning from the RV stall. Neither statement identifies the outcome of an already granted beat spanning the edge (unknown). U-0049 tracks ordinary contention costs and U-0205 tracks reset retention.
+Sega Hardware Manual Attachment 3 p. 1 warns of undefined cartridge data in the 128 MD CPU clocks following VRES (official). The [board spec, Hot reset and Bus timing](../../crates/top-core/src/x32/mod.rs) separates that warning from the RV stall. Neither statement identifies the outcome of an already granted beat spanning the edge (unknown). U-0049 tracks ordinary contention costs and U-0205 tracks reset retention.
 
 ## How it could be settled
 

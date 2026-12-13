@@ -1,5 +1,45 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CPU-fed DREQ0 (SP1 §2). All mutations occur at adapter effects.
+//! CPU-fed DREQ0 FIFO (68000 to SH-2).
+//!
+//! Two four-word blocks; mutations occur at adapter effects. The SH-2-side
+//! FULL/EMPTY status meaning is U-0200 (see the composition header).
+//!
+//! #### DREQ0, 68000 to SH-2
+//!
+//! Use two four-word blocks. The producer fills a block in order; a partial
+//! block cannot be consumed. After four writes the block becomes readable and
+//! the MD write selector toggles. FULL becomes true when the selected write
+//! block is still occupied. The 68000 checks FULL before every group of four.
+//! A write at FULL has undefined hardware results. A ready read block asserts
+//! active-high DREQ0; a word read consumes one entry and DREQ0 goes low before
+//! the next request. After four reads the block becomes reusable and the read
+//! selector toggles. Whether the SH-2 $4006 EMPTY/FULL bits report this
+//! FIFO at all is U-0200;
+//! where implementations do report it, A uses word granularity, J block
+//! granularity and \[12] an eight-word occupancy count. Do not build
+//! software-visible behaviour on them until that is settled.
+//! Use channel 0 external rising-edge request, fixed source $20004012, 16-bit dual-address
+//! transfers, incrementing destination for a linear copy and a programmed DMAC
+//! word count; the interface does not use DACK. The request concerns the shared
+//! FIFO; designate one receiving DMAC. \[3] describes producer completion
+//! independently of consumer completion: on the last accepted MD word, clear
+//! 68S and ignore further MD pushes, while continuing DREQ0 until the queued
+//! words drain. Signal consumer completion explicitly through COMM if required.
+//! (\[1] pp. 23–24, 32–33, 67, 85–86; \[3] §2, `official`.)
+//!
+//! A FIFO write while 68S=0 is ignored (\[3] §2 `official`; \[11] memory.c:382–385
+//! reports it "tested"). Writing 68S=0 during a transfer forces DREQ0 low and invalidates the producer
+//! position according to \[3]. At reset the software initialization can use this
+//! force-clear path before arming both sides again. The phase and pulse width
+//! of DREQ0, behavior of two active receivers, a CPU pop from an empty block,
+//! and recovery after mid-block abort are U-0056
+//! and U-0203, `unknown`. [SpritesMind t=3206](https://gendev.spritesmind.net/forum/viewtopic.php?t=3206)
+//! reports missed requests and a launch-delay workaround (11 NOPs in two
+//! emulators, `single-source` for emulator behavior). That delay is no hardware
+//! constant. The \[13]'s CD boot section reports an earlier ares build stalling
+//! and a later master build successfully transferring the same class of
+//! payload. Preserve that distinction when choosing differential oracles.
+
 use top_bus::{AdapterObservation as Unknown, CycleReq, Size};
 use top_state::pod_struct;
 use top_time::SH2_TICKS;

@@ -4,7 +4,7 @@
 A deliberately slow, stage-level model of the SH7604 CPU core: the
 independent reference that ADR-0004 §6.3 requires before the SH-2 fold
 (`top-sh7604`) can be qualified. It is written from
-[S-SH2](../../docs/specs/32x/sh7604.md), the Hitachi SH-1/SH-2 programming
+[S-SH2](../top-sh7604/src/lib.rs), the Hitachi SH-1/SH-2 programming
 manual (P, chapter 7) and the SH7604 hardware manual (H). Its author did not
 read the fold's code; the lockstep harness (`top-sh2-lockstep`) is the only
 crate that names both, and `tools/arch_lint.py` forbids either core from

@@ -36,7 +36,7 @@ For peer frontier p, select ≥ p and grant ≥ select. The 4d profile
 applies the register write at grant + 11 S clocks, so a private window
 ending exclusively at p + 11 S clocks leaves that effect pending.
 This uses the **single-source** Bulletin 32 register-access minimum
-([SH7604, Board bus and BSC](../specs/32x/sh7604.md#board-bus-and-bsc),
+([SH7604, Board bus and BSC](../../crates/top-sh7604/src/lib.rs),
 [U-0043](U-0043-sh2-bus-sharing-handover-cost.md)). Its physical
 timing still needs measurement. Already posted selects, granted effects,
 DMA starts, watchdog events and active SCK edges retain their own bounds.

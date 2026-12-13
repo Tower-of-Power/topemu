@@ -10,7 +10,7 @@ Even with balanced total CPU costs, short grants, COMM polling or a busy FIFO ca
 
 ## What the references say
 
-The [32X system spec](../specs/32x/system.md) defines the COMM, DREQ and PWM interfaces (`official`). It supplies no title-level access frequencies. The speed review §4 estimates an instruction mix and island costs. Composed-machine interaction rates, effective overlap and critical-path join cost remain `unknown`.
+The [32X system spec](../../crates/top-core/src/x32/mod.rs) defines the COMM, DREQ and PWM interfaces (`official`). It supplies no title-level access frequencies. The speed review §4 estimates an instruction mix and island costs. Composed-machine interaction rates, effective overlap and critical-path join cost remain `unknown`.
 
 ## How it could be settled
 
