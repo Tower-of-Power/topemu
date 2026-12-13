@@ -437,7 +437,17 @@ impl Modem {
     fn dial_failed(&mut self, reason: &str) {
         let detail = format!("{} ({reason})", self.server);
         (self.log)(&format!("no carrier: {detail}"));
-        crate::diagnostic_log("Mega Net: no carrier");
+        // The shared log never carries the address or the dial string, only
+        // whether the default server was used and what kind of failure it was.
+        let server = if self.server == DEFAULT_SERVER {
+            "default server"
+        } else {
+            "custom server"
+        };
+        crate::diagnostic_log(&format!(
+            "Mega Net: no carrier ({server}: {})",
+            failure_kind(reason)
+        ));
         self.dial_failure = Some(detail);
         self.hayes.connect_failed();
         self.link = Link::Idle;
@@ -553,6 +563,43 @@ fn scheme(server: &str) -> Option<&'static str> {
     ["https", "http", "tcp"]
         .into_iter()
         .find(|name| prefix.eq_ignore_ascii_case(name))
+}
+
+/// A fixed description of a dial failure, safe for the shared diagnostic log:
+/// the raw reason can quote the server URL or a resolved address.
+fn failure_kind(reason: &str) -> &'static str {
+    let reason = reason.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|word| reason.contains(word));
+    if has(&["disabled in this build"]) {
+        "gateway support not built in"
+    } else if has(&[
+        "invalid mega net gateway url",
+        "invalid input",
+        "invalid socket address",
+    ]) {
+        "invalid server address"
+    } else if has(&["timed out", "timeout"]) {
+        "connection timed out"
+    } else if has(&["refused"]) {
+        "connection refused"
+    } else if has(&[
+        "dns",
+        "resolve",
+        "lookup",
+        "nodename",
+        "host not found",
+        "no address",
+    ]) {
+        "server name did not resolve"
+    } else if has(&["tls", "certificate", "handshake"]) {
+        "TLS error"
+    } else if has(&["unreachable", "no route"]) {
+        "network unreachable"
+    } else if has(&["status", "http"]) {
+        "server answered with an error"
+    } else {
+        "other error"
+    }
 }
 
 fn connect(server: &str) -> io::Result<TcpStream> {
