@@ -464,6 +464,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.load_report_logs();
             self.publish_library();
         }
+        if let Some(gdb) = self.gdb
+            && let Some(game) = &self.game
+        {
+            match game.core.runtime.start_gdb(gdb.addr, gdb.config) {
+                Ok(bound) => {
+                    println!("gdb: listening on {bound}");
+                    self.diagnostic(format_args!("gdb: listening on {bound}"));
+                }
+                Err(top_runtime::CommandError::Debug(top_host_api::DebugError::Unsupported)) => {
+                    self.report("GDB stub is only supported for Mega Drive sessions.");
+                }
+                Err(top_runtime::CommandError::Io(error)) => {
+                    self.report(format!("GDB stub failed on {}: {error}", gdb.addr));
+                }
+                Err(error) => {
+                    self.report(format!("GDB stub failed on {}: {error:?}", gdb.addr));
+                }
+            }
+        }
         if svp_cartridge_boot {
             self.notify(
                 "SVP internal ROM missing. Running without it. Choose the ROM in Settings → BIOS to use it at the next start.".into(),

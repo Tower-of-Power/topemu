@@ -20,13 +20,169 @@ mod shading_bench;
 mod test_profile;
 
 use std::{
-    env, io,
+    env,
+    ffi::OsString,
+    io,
+    net::SocketAddr,
     num::NonZeroU64,
     path::{Path, PathBuf},
     process::ExitCode,
 };
 use top_runtime::{Event, FrameReceiver, Runtime, config::Config};
 use top_session::{DebugSession, Format, MdLoadError, MdSettings};
+
+const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only]\n       \
+topemu --headless --script FILE\n       \
+topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
+topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       \
+topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]";
+
+const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only], \
+topemu --headless --script FILE, \
+topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
+topemu --headless-cd ROM CUE|- BIOS [FIELDS], \
+or topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct GdbLaunch {
+    pub addr: SocketAddr,
+    pub config: top_runtime::gdb::GdbConfig,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct DesktopArgs {
+    pub rom: Option<PathBuf>,
+    pub gdb: Option<GdbLaunch>,
+}
+
+fn looks_like_socket_addr(text: &str) -> bool {
+    if text.starts_with('[') {
+        return true;
+    }
+    let Some((host, rest)) = text.rsplit_once(':') else {
+        return false;
+    };
+    !(host.len() == 1
+        && host.as_bytes()[0].is_ascii_alphabetic()
+        && (rest.starts_with('\\') || rest.starts_with('/')))
+}
+
+fn parse_gdb_addr(text: &str) -> io::Result<SocketAddr> {
+    let addr: SocketAddr = text
+        .parse()
+        .map_err(|_| io::Error::other(format!("gdb: invalid address {text:?}")))?;
+    if !addr.ip().is_loopback() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("gdb: refusing non-loopback address {addr}"),
+        ));
+    }
+    Ok(addr)
+}
+
+pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
+    let has_headless = args
+        .iter()
+        .any(|arg| arg.to_string_lossy().starts_with("--headless"));
+    let has_gdb = args.iter().any(|arg| {
+        let s = arg.to_string_lossy();
+        s == "--gdb" || s.starts_with("--gdb=") || s == "--gdb-read-only"
+    });
+    if has_headless && has_gdb {
+        return Err(io::Error::other(
+            "gdb: --gdb is not supported with headless modes",
+        ));
+    }
+    if has_headless {
+        return Err(io::Error::other(USAGE_INLINE));
+    }
+
+    let mut rom: Option<PathBuf> = None;
+    let mut gdb_seen = false;
+    let mut gdb_addr: Option<SocketAddr> = None;
+    let mut gdb_read_only = false;
+
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        index += 1;
+        if let Some(text) = arg.to_str() {
+            if text == "--gdb" {
+                if gdb_seen {
+                    return Err(io::Error::other("gdb: --gdb may only be specified once"));
+                }
+                gdb_seen = true;
+                if let Some(next) = args.get(index)
+                    && !next.to_string_lossy().starts_with('-')
+                {
+                    if let Some(next_str) = next.to_str()
+                        && let Ok(parsed) = next_str.parse::<SocketAddr>()
+                    {
+                        if !parsed.ip().is_loopback() {
+                            return Err(io::Error::new(
+                                io::ErrorKind::PermissionDenied,
+                                format!("gdb: refusing non-loopback address {parsed}"),
+                            ));
+                        }
+                        gdb_addr = Some(parsed);
+                        index += 1;
+                    } else {
+                        let another_positional = args[index + 1..]
+                            .iter()
+                            .any(|tail| !tail.to_string_lossy().starts_with('-'));
+                        let addr_shaped = next.to_str().is_some_and(looks_like_socket_addr);
+                        if rom.is_some() || another_positional || addr_shaped {
+                            return Err(io::Error::other(format!(
+                                "gdb: invalid address {:?}",
+                                next.to_string_lossy()
+                            )));
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some(addr_text) = text.strip_prefix("--gdb=") {
+                if gdb_seen {
+                    return Err(io::Error::other("gdb: --gdb may only be specified once"));
+                }
+                gdb_seen = true;
+                gdb_addr = Some(parse_gdb_addr(addr_text)?);
+                continue;
+            }
+            if text == "--gdb-read-only" {
+                gdb_read_only = true;
+                continue;
+            }
+            if text.starts_with('-') {
+                return Err(io::Error::other(USAGE_INLINE));
+            }
+        }
+        if rom.is_some() {
+            return Err(io::Error::other(USAGE_INLINE));
+        }
+        rom = Some(PathBuf::from(arg));
+    }
+
+    if gdb_read_only && !gdb_seen {
+        return Err(io::Error::other("gdb: --gdb-read-only requires --gdb"));
+    }
+    let gdb = if gdb_seen {
+        let addr = gdb_addr.unwrap_or_else(|| {
+            top_runtime::gdb::DEFAULT_ADDR
+                .parse()
+                .expect("valid default GDB address")
+        });
+        Some(GdbLaunch {
+            addr,
+            config: top_runtime::gdb::GdbConfig {
+                allow_writes: !gdb_read_only,
+            },
+        })
+    } else {
+        None
+    };
+    Ok(DesktopArgs { rom, gdb })
+}
 
 fn main() -> ExitCode {
     match run() {
@@ -51,9 +207,7 @@ fn run() -> io::Result<()> {
 
     match args.as_slice() {
         [option] if option == "--help" || option == "-h" => {
-            println!(
-                "Usage: topemu [ROM]\n       topemu --headless --script FILE\n       topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]"
-            );
+            println!("{USAGE_HELP}");
             Ok(())
         }
         [mode, option, path] if mode == "--headless" && option == "--script" => {
@@ -114,13 +268,7 @@ fn run() -> io::Result<()> {
             }
             headless::run_megasd(Path::new(rom), cue, firmware)
         }
-        [] => desktop::run(None),
-        [path] if !path.to_string_lossy().starts_with('-') => {
-            desktop::run(Some(PathBuf::from(path)))
-        }
-        _ => Err(io::Error::other(
-            "usage: topemu [ROM], topemu --headless --script FILE, topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], topemu --headless-cd ROM CUE|- BIOS [FIELDS], or topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]",
-        )),
+        _ => desktop::run(parse_desktop_args(&args)?),
     }
 }
 
@@ -269,3 +417,133 @@ fn mdplus_firmware(value: Option<&str>) -> io::Result<top_session::MegaSdFirmwar
 /// Hold this until every SDL handle owned by the test has been dropped.
 #[cfg(test)]
 static SDL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    use top_runtime::gdb::{DEFAULT_ADDR, GdbConfig};
+
+    fn parse(items: &[&str]) -> io::Result<DesktopArgs> {
+        let args: Vec<OsString> = items.iter().map(OsString::from).collect();
+        parse_desktop_args(&args)
+    }
+
+    #[test]
+    fn desktop_args_plain_and_rom_only() {
+        assert_eq!(parse(&[]).unwrap(), DesktopArgs::default());
+        assert_eq!(
+            parse(&["game.md"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.md")),
+                gdb: None,
+            }
+        );
+    }
+
+    #[test]
+    fn desktop_args_gdb_default_and_explicit_addresses() {
+        let default_addr: SocketAddr = DEFAULT_ADDR.parse().unwrap();
+        assert_eq!(
+            parse(&["game.md", "--gdb"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.md")),
+                gdb: Some(GdbLaunch {
+                    addr: default_addr,
+                    config: GdbConfig { allow_writes: true },
+                }),
+            }
+        );
+        assert_eq!(
+            parse(&["--gdb"]).unwrap(),
+            DesktopArgs {
+                rom: None,
+                gdb: Some(GdbLaunch {
+                    addr: default_addr,
+                    config: GdbConfig { allow_writes: true },
+                }),
+            }
+        );
+        assert_eq!(
+            parse(&["game.md", "--gdb", "127.0.0.1:0", "--gdb-read-only"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.md")),
+                gdb: Some(GdbLaunch {
+                    addr: "127.0.0.1:0".parse().unwrap(),
+                    config: GdbConfig {
+                        allow_writes: false,
+                    },
+                }),
+            }
+        );
+        assert_eq!(
+            parse(&["--gdb", "127.0.0.1:2345", "game.md"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.md")),
+                gdb: Some(GdbLaunch {
+                    addr: default_addr,
+                    config: GdbConfig { allow_writes: true },
+                }),
+            }
+        );
+        assert_eq!(
+            parse(&["--gdb", "game.md"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.md")),
+                gdb: Some(GdbLaunch {
+                    addr: default_addr,
+                    config: GdbConfig { allow_writes: true },
+                }),
+            }
+        );
+        assert_eq!(
+            parse(&["--gdb", "--gdb-read-only", "game.md"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.md")),
+                gdb: Some(GdbLaunch {
+                    addr: default_addr,
+                    config: GdbConfig {
+                        allow_writes: false,
+                    },
+                }),
+            }
+        );
+        assert_eq!(
+            parse(&["--gdb=[::1]:0", "game.md"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.md")),
+                gdb: Some(GdbLaunch {
+                    addr: "[::1]:0".parse().unwrap(),
+                    config: GdbConfig { allow_writes: true },
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn desktop_args_reject_invalid_gdb_flags_and_addresses() {
+        for bad in [
+            &["--gdb-read-only"][..],
+            &["game.md", "--gdb-read-only"],
+            &["game.md", "--gdb", "not-an-address"],
+            &["--gdb", "not-an-address", "game.md"],
+            &["--gdb", "127.0.0.1:99999"],
+            &["--gdb=not-an-address", "game.md"],
+            &["--gdb", "--gdb", "game.md"],
+            &["--headless", "--script", "s.txt", "--gdb"],
+            &["--gdb", "--headless", "--script", "s.txt"],
+            &["a.md", "b.md"],
+            &["--unknown"],
+        ] {
+            assert!(parse(bad).is_err(), "expected error for {bad:?}");
+        }
+        let non_loopback = parse(&["--gdb", "0.0.0.0:2345", "game.md"]).unwrap_err();
+        assert_eq!(non_loopback.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn usage_documents_desktop_gdb_flags() {
+        assert!(USAGE_HELP.contains("topemu [ROM] [--gdb [ADDR]] [--gdb-read-only]"));
+        assert!(USAGE_INLINE.contains("--gdb [ADDR]"));
+        assert!(USAGE_INLINE.contains("--gdb-read-only"));
+    }
+}

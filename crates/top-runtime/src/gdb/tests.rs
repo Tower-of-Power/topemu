@@ -888,3 +888,465 @@ fn malformed_non_ascii_register_write_packet_returns_e22_without_panicking() {
 
     handle.join().unwrap().unwrap();
 }
+
+/// Looping self-authored 68000 ROM:
+/// - `0x200`: `MOVEQ #1,D0`
+/// - `0x202`: `MOVEQ #2,D1`
+/// - `0x204`: `ADD.L D1,D0` (8 cycles: parks at Boundary x Running)
+/// - `0x206`: `MOVE.W D0,($FF0000).L`
+/// - `0x20c`: `BRA.S 0x200` (`-14` from `0x20e`)
+fn looping_rom() -> Vec<u8> {
+    rom_with_program(&[0x7001, 0x7202, 0xd081, 0x33c0, 0x00ff, 0x0000, 0x60f2])
+}
+
+fn spawn_live_md(rom: Vec<u8>, id: u64) -> (crate::Runtime, crate::FrameReceiver) {
+    crate::Runtime::spawn(crate::MonotonicClock::default(), None, move |_| {
+        Ok(DebugSession::new(machine(&rom, id)))
+    })
+    .unwrap()
+}
+
+fn wait_for_frame(frames: &mut crate::FrameReceiver) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while frames.take().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for frame"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn wait_until(mut predicate: impl FnMut() -> bool, description: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !predicate() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {description}"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn drain_command_reply(
+    runtime: &crate::Runtime,
+    expected_tag: u64,
+) -> Result<crate::Reply, crate::CommandError> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match runtime.events().try_recv() {
+            Ok(crate::Event::Command { tag, result }) if tag == expected_tag => return result,
+            Ok(_) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for command reply {expected_tag}"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                panic!("runtime disconnected waiting for command reply {expected_tag}");
+            }
+        }
+    }
+}
+
+#[test]
+fn non_blocking_connection_handles_fragmented_packets_nack_noack_and_interrupt() {
+    use super::protocol::{NonBlockingConnection, PollInterrupt, PollPacket};
+
+    let (server_stream, mut client) = tcp_pair();
+    let mut server = NonBlockingConnection::new(server_stream).unwrap();
+
+    // Fragmented `$?#3f` sent one byte at a time must never panic or drop state.
+    assert_eq!(server.poll_packet().unwrap(), PollPacket::None);
+    let packet = b"$?#3f";
+    for &byte in &packet[..packet.len() - 1] {
+        client.write_all(&[byte]).unwrap();
+        thread::sleep(Duration::from_millis(2));
+        assert_eq!(server.poll_packet().unwrap(), PollPacket::None);
+    }
+    client.write_all(&[packet[packet.len() - 1]]).unwrap();
+    let event = loop {
+        match server.poll_packet().unwrap() {
+            PollPacket::None => thread::sleep(Duration::from_millis(1)),
+            other => break other,
+        }
+    };
+    assert_eq!(event, PollPacket::Event(PacketEvent::Packet(b"?".to_vec())));
+    let mut ack = [0u8; 1];
+    client.read_exact(&mut ack).unwrap();
+    assert_eq!(ack[0], b'+');
+
+    // Outbound reply resends on `-` and completes on `+`.
+    server.queue_packet(b"hello", false).unwrap();
+    assert_eq!(read_framed_raw(&mut client), b"hello");
+    client.write_all(b"-").unwrap();
+    wait_until(
+        || {
+            assert_eq!(server.poll_packet().unwrap(), PollPacket::None);
+            client.peek(&mut [0u8; 1]).is_ok_and(|n| n > 0)
+        },
+        "resent packet",
+    );
+    assert_eq!(read_framed_raw(&mut client), b"hello");
+    client.write_all(b"+").unwrap();
+
+    // `QStartNoAckMode` disables ack mode only after `+` arrives.
+    wait_until(
+        || server.poll_packet().unwrap() == PollPacket::None,
+        "ack consumed",
+    );
+    server.queue_packet(b"OK", true).unwrap();
+    assert!(server.ack_mode());
+    assert_eq!(read_framed_raw(&mut client), b"OK");
+    client.write_all(b"+").unwrap();
+    wait_until(
+        || {
+            assert_eq!(server.poll_packet().unwrap(), PollPacket::None);
+            !server.ack_mode()
+        },
+        "no-ack mode transition",
+    );
+
+    // Raw 0x03 Ctrl-C interrupt leaves subsequent packet bytes queued.
+    client.write_all(b"\x03$?#3f").unwrap();
+    let interrupt = loop {
+        match server.poll_interrupt().unwrap() {
+            PollInterrupt::None => thread::sleep(Duration::from_millis(1)),
+            other => break other,
+        }
+    };
+    assert_eq!(interrupt, PollInterrupt::Interrupt);
+    assert_eq!(
+        server.poll_packet().unwrap(),
+        PollPacket::Event(PacketEvent::Packet(b"?".to_vec()))
+    );
+}
+
+#[test]
+fn live_gdb_start_refuses_non_loopback_and_non_md_sessions() {
+    let (runtime, _frames) = spawn_live_md(looping_rom(), 71);
+
+    // Non-loopback bind is refused before touching runtime status.
+    let err = runtime
+        .start_gdb("0.0.0.0:0".parse().unwrap(), GdbConfig::default())
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        crate::CommandError::Io(ref io_err) if io_err.kind() == io::ErrorKind::PermissionDenied
+    ));
+    assert_eq!(runtime.status().gdb_addr, None);
+
+    // Loopback port 0 binds and publishes the real address.
+    let bound = runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap();
+    assert!(bound.ip().is_loopback());
+    assert_ne!(bound.port(), 0);
+    assert_eq!(runtime.status().gdb_addr, Some(bound));
+    runtime.stop_gdb().unwrap();
+    assert_eq!(runtime.status().gdb_addr, None);
+
+    // Command::StartGdb and Command::StopGdb work through the async queue too.
+    runtime
+        .send(
+            10,
+            crate::Command::StartGdb {
+                addr: "127.0.0.1:0".parse().unwrap(),
+                config: GdbConfig::default(),
+            },
+        )
+        .unwrap();
+    let crate::Reply::Gdb(cmd_addr) = drain_command_reply(&runtime, 10).unwrap() else {
+        panic!("expected Reply::Gdb");
+    };
+    assert_eq!(runtime.status().gdb_addr, Some(cmd_addr));
+    runtime.send(11, crate::Command::StopGdb).unwrap();
+    assert!(matches!(
+        drain_command_reply(&runtime, 11),
+        Ok(crate::Reply::Done)
+    ));
+    assert_eq!(runtime.status().gdb_addr, None);
+    runtime.shutdown().unwrap();
+
+    // Power Base Converter sessions are refused cleanly without binding.
+    let (pbc_runtime, _frames) =
+        crate::Runtime::spawn(crate::MonotonicClock::default(), None, |_| {
+            let mut sms = vec![0u8; 0x8000];
+            sms[..3].copy_from_slice(&[0xc3, 0, 0]);
+            sms[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+            sms[0x7fff] = 0x4c;
+            Ok(top_session::PbcLaunch::resolve(None, None, None)
+                .unwrap()
+                .load(
+                    &top_session::MdSettings::default(),
+                    sms.into_boxed_slice(),
+                    top_session::SmsBoardChoice::default(),
+                    std::num::NonZeroU64::MIN,
+                )
+                .unwrap())
+        })
+        .unwrap();
+    let err = pbc_runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        crate::CommandError::Debug(top_host_api::DebugError::Unsupported)
+    ));
+    assert_eq!(pbc_runtime.status().gdb_addr, None);
+    pbc_runtime.shutdown().unwrap();
+
+    // Standalone SMS (non-MD) sessions are refused cleanly too.
+    let (sms_runtime, _frames) =
+        crate::Runtime::spawn(crate::MonotonicClock::default(), None, |_| {
+            let mut sms = vec![0u8; 0x8000];
+            sms[..3].copy_from_slice(&[0xc3, 0, 0]);
+            sms[0x7ff0..0x7ff8].copy_from_slice(b"TMR SEGA");
+            sms[0x7fff] = 0x4c;
+            Ok(
+                top_session::SmsSettings::new(top_session::SmsBoard::for_sms_cartridge(&sms, None))
+                    .load(
+                        sms.into_boxed_slice(),
+                        None,
+                        None,
+                        std::num::NonZeroU64::MIN,
+                    )
+                    .unwrap(),
+            )
+        })
+        .unwrap();
+    let err = sms_runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        crate::CommandError::Debug(top_host_api::DebugError::Unsupported)
+    ));
+    assert_eq!(sms_runtime.status().gdb_addr, None);
+    sms_runtime.shutdown().unwrap();
+}
+
+#[test]
+fn live_gdb_attach_break_watch_write_detach_and_reconnect() {
+    let (runtime, mut frames) = spawn_live_md(looping_rom(), 72);
+    let bound = runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap();
+
+    // Start live playback and verify frames are actively produced.
+    runtime.send(1, crate::Command::Resume).unwrap();
+    assert!(matches!(
+        drain_command_reply(&runtime, 1),
+        Ok(crate::Reply::Done)
+    ));
+    wait_for_frame(&mut frames);
+    assert!(!runtime.status().paused);
+
+    // Connecting a GDB client pauses live execution cleanly.
+    let mut client = Client::connect(bound);
+    wait_until(|| runtime.status().paused, "live attach pause");
+    assert_eq!(client.roundtrip("?"), "T05thread:1;");
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+
+    // Inspect live registers and RAM while paused.
+    let g = client.roundtrip("g");
+    assert_eq!(g.len(), 18 * 8);
+    assert_ne!(reg(&g, 17), "xxxxxxxx");
+    assert_eq!(client.roundtrip("m200,2"), "7001");
+    assert_eq!(client.roundtrip("mff0000,2"), "0003");
+
+    // Set instruction breakpoint at 0x206 first (attach may pause mid-loop,
+    // including right at 0x206 before the store completes).
+    assert_eq!(client.roundtrip("Z0,206,2"), "OK");
+    wait_until(|| runtime.status().debugger_armed, "debugger armed");
+
+    // Resume hits the breakpoint at 0x206, then arming Z2 hits the store watchpoint.
+    assert_eq!(client.roundtrip("c"), "T05thread:1;swbreak:;");
+    assert_eq!(client.roundtrip("p11"), "00000206");
+    assert_eq!(client.roundtrip("p0"), "00000003");
+    assert_eq!(client.roundtrip("z0,206,2"), "OK");
+
+    assert_eq!(client.roundtrip("Z2,ff0000,2"), "OK");
+    assert_eq!(client.roundtrip("c"), "T05thread:1;watch:ff0000;");
+    assert_eq!(client.roundtrip("z2,ff0000,2"), "OK");
+
+    // Admitted memory write and register inspection while paused.
+    assert_eq!(client.roundtrip("Mff0040,4:deadbeef"), "OK");
+    assert_eq!(client.roundtrip("mff0040,4"), "deadbeef");
+    assert_eq!(client.roundtrip("p1"), "00000002");
+    wait_until(|| runtime.status().debug_modified, "debug_modified status");
+
+    // Continue running under GDB and confirm live video frames keep arriving.
+    let _ = frames.take();
+    client.send_only("c");
+    wait_for_frame(&mut frames);
+    client.stream.write_all(&[0x03]).unwrap();
+    assert_eq!(client.read_reply(), "T02thread:1;");
+
+    // Leave a breakpoint armed across detach (`D`) and verify cleanup + resume.
+    assert_eq!(client.roundtrip("Z0,206,2"), "OK");
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+    wait_until(
+        || !runtime.status().debugger_armed && !runtime.status().paused,
+        "detach cleanup and resume",
+    );
+    wait_for_frame(&mut frames);
+
+    // Second client reconnects to the same listener and sees the prior write.
+    let mut client2 = Client::connect(bound);
+    wait_until(|| runtime.status().paused, "second client attach pause");
+    assert_eq!(client2.roundtrip("QStartNoAckMode"), "OK");
+    client2.ack = false;
+    assert_eq!(client2.roundtrip("mff0040,4"), "deadbeef");
+    assert_eq!(client2.roundtrip("D"), "OK");
+    drop(client2);
+
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn live_gdb_ctrl_c_interrupt_and_kill_leaves_session_paused() {
+    let (runtime, mut frames) = spawn_live_md(looping_rom(), 73);
+    let bound = runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap();
+    runtime.send(1, crate::Command::Resume).unwrap();
+    let _ = drain_command_reply(&runtime, 1).unwrap();
+    wait_for_frame(&mut frames);
+
+    let mut client = Client::connect(bound);
+    wait_until(|| runtime.status().paused, "attach pause");
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+
+    // Resume, confirm frames run, then interrupt with raw 0x03 Ctrl-C.
+    let _ = frames.take();
+    client.send_only("c");
+    wait_until(|| !runtime.status().paused, "resume after c");
+    wait_for_frame(&mut frames);
+    client.stream.write_all(&[0x03]).unwrap();
+    assert_eq!(client.read_reply(), "T02thread:1;");
+    wait_until(|| runtime.status().paused, "paused after Ctrl-C");
+
+    // Arm a breakpoint then send `k`: replies OK, clears rules, keeps session paused.
+    assert_eq!(client.roundtrip("Z0,206,2"), "OK");
+    wait_until(|| runtime.status().debugger_armed, "armed before kill");
+    assert_eq!(client.roundtrip("k"), "OK");
+    drop(client);
+    wait_until(|| !runtime.status().debugger_armed, "rules cleared on kill");
+    assert!(
+        runtime.status().paused,
+        "kill must leave live session paused"
+    );
+    assert_eq!(runtime.status().gdb_addr, Some(bound));
+
+    // Listener stays open for a subsequent reconnect.
+    let mut client2 = Client::connect(bound);
+    assert_eq!(client2.roundtrip("?"), "T05thread:1;");
+    assert_eq!(client2.roundtrip("D"), "OK");
+    drop(client2);
+
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn live_gdb_stop_gdb_closes_listener_clears_rules_and_resumes() {
+    let (runtime, mut frames) = spawn_live_md(looping_rom(), 74);
+    let bound = runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap();
+    runtime.send(1, crate::Command::Resume).unwrap();
+    let _ = drain_command_reply(&runtime, 1).unwrap();
+    wait_for_frame(&mut frames);
+
+    let mut client = Client::connect(bound);
+    wait_until(|| runtime.status().paused, "attach pause");
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+    assert_eq!(client.roundtrip("Z0,206,2"), "OK");
+    assert_eq!(client.roundtrip("Z2,ff0000,2"), "OK");
+    wait_until(|| runtime.status().debugger_armed, "rules armed");
+
+    // Stopping GDB clears active rules, closes the listener, and restores running.
+    runtime.stop_gdb().unwrap();
+    assert_eq!(runtime.status().gdb_addr, None);
+    assert!(!runtime.status().debugger_armed);
+    assert!(!runtime.status().paused);
+    let _ = frames.take();
+    wait_for_frame(&mut frames);
+    assert!(
+        TcpStream::connect(bound).is_err(),
+        "listener must be closed after stop_gdb"
+    );
+    drop(client);
+
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn live_gdb_read_only_and_integrity_mode_refuse_writes() {
+    // 1. Explicit read-only configuration (`--gdb-read-only`).
+    let (runtime, mut frames) = spawn_live_md(looping_rom(), 75);
+    let bound = runtime
+        .start_gdb(
+            "127.0.0.1:0".parse().unwrap(),
+            GdbConfig {
+                allow_writes: false,
+            },
+        )
+        .unwrap();
+    runtime.send(1, crate::Command::Resume).unwrap();
+    let _ = drain_command_reply(&runtime, 1).unwrap();
+    wait_for_frame(&mut frames);
+
+    let mut client = Client::connect(bound);
+    wait_until(|| runtime.status().paused, "read-only attach pause");
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+    for packet in [
+        "Mff0040,2:cafe",
+        "Xff0040,2:ab",
+        "P0=00000001",
+        "G0000",
+        "c206",
+        "s206",
+    ] {
+        assert_eq!(client.roundtrip(packet), "E30", "{packet}");
+    }
+    assert!(!runtime.status().debug_modified);
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+    runtime.shutdown().unwrap();
+
+    // 2. Integrity mode refuses writes even when `allow_writes: true`.
+    let (runtime, mut frames) = spawn_live_md(looping_rom(), 76);
+    runtime
+        .send(1, crate::Command::SetIntegrityMode(true))
+        .unwrap();
+    assert!(matches!(
+        drain_command_reply(&runtime, 1),
+        Ok(crate::Reply::Done)
+    ));
+    let bound = runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap();
+    runtime.send(2, crate::Command::Resume).unwrap();
+    let _ = drain_command_reply(&runtime, 2).unwrap();
+    wait_for_frame(&mut frames);
+
+    let mut client = Client::connect(bound);
+    wait_until(|| runtime.status().paused, "integrity attach pause");
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+    assert_eq!(client.roundtrip("Mff0040,2:cafe"), "E30");
+    assert_eq!(client.roundtrip("X0,0:"), "E30");
+    assert_eq!(client.roundtrip("P0=00000001"), "E30");
+    assert!(!runtime.status().debug_modified);
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+    runtime.shutdown().unwrap();
+}

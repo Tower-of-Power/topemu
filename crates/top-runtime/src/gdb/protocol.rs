@@ -94,6 +94,17 @@ pub enum PollInterrupt {
     Eof,
 }
 
+/// Outcome of polling a non-blocking TCP stream at the GDB prompt.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PollPacket {
+    /// No complete packet or interrupt is available yet.
+    None,
+    /// A complete packet or raw Ctrl-C interrupt arrived.
+    Event(PacketEvent),
+    /// The client closed the connection cleanly.
+    Eof,
+}
+
 /// A buffered RSP connection over any byte stream.
 ///
 /// While acknowledgements are enabled (the initial mode) a valid received
@@ -313,4 +324,292 @@ fn parse_hex_pair(hi: u8, lo: u8) -> Option<u8> {
         }
     };
     Some((value(hi)? << 4) | value(lo)?)
+}
+
+enum RxState {
+    Idle,
+    Body(Vec<u8>),
+    ChecksumHi(Vec<u8>),
+    ChecksumLo(Vec<u8>, u8),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum AckMode {
+    Enabled,
+    DisablingAfterAck,
+    Disabled,
+}
+
+/// A non-blocking RSP connection over a [`TcpStream`].
+///
+/// Partial reads, fragmented `$payload#cc` frames, `+`/`-` acknowledgements
+/// and resends, `QStartNoAckMode` transitions, and outbound writes are all
+/// buffered across polls so the caller never blocks.
+pub struct NonBlockingConnection {
+    stream: TcpStream,
+    ack: AckMode,
+    rx: VecDeque<u8>,
+    rx_eof: bool,
+    tx: VecDeque<u8>,
+    awaiting_ack: Option<Vec<u8>>,
+    rx_state: RxState,
+    closing: bool,
+}
+
+impl NonBlockingConnection {
+    /// Wrap `stream`, putting it into non-blocking mode with `TCP_NODELAY`.
+    ///
+    /// # Errors
+    /// Propagates errors from [`TcpStream::set_nonblocking`].
+    pub fn new(stream: TcpStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        let _ = stream.set_nodelay(true);
+        Ok(Self {
+            stream,
+            ack: AckMode::Enabled,
+            rx: VecDeque::new(),
+            rx_eof: false,
+            tx: VecDeque::new(),
+            awaiting_ack: None,
+            rx_state: RxState::Idle,
+            closing: false,
+        })
+    }
+
+    /// Whether `+`/`-` acknowledgements are currently exchanged.
+    #[must_use]
+    pub fn ack_mode(&self) -> bool {
+        self.ack != AckMode::Disabled
+    }
+
+    fn flush_tx(&mut self) -> io::Result<()> {
+        while !self.tx.is_empty() {
+            let chunk = self.tx.as_slices().0;
+            match self.stream.write(chunk) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "gdb: failed to write to client stream",
+                    ));
+                }
+                Ok(written) => {
+                    self.tx.drain(..written);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn drain_rx(&mut self) -> io::Result<()> {
+        if self.rx_eof {
+            return Ok(());
+        }
+        let mut buf = [0u8; 4096];
+        while self.rx.len() < MAX_PACKET_SIZE + 64 {
+            match self.stream.read(&mut buf) {
+                Ok(0) => {
+                    self.rx_eof = true;
+                    break;
+                }
+                Ok(read) => self.rx.extend(&buf[..read]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Flush outbound bytes and advance any pending `+`/`-` acknowledgement.
+    /// Returns `true` if a prior outbound packet is still unacknowledged or
+    /// still has bytes queued for transmission.
+    fn poll_ack(&mut self) -> io::Result<bool> {
+        self.flush_tx()?;
+        if !self.tx.is_empty() {
+            return Ok(true);
+        }
+        if self.awaiting_ack.is_none() {
+            return Ok(false);
+        }
+        self.drain_rx()?;
+        match self.rx.front().copied() {
+            Some(b'+') => {
+                self.rx.pop_front();
+                self.awaiting_ack = None;
+                if self.ack == AckMode::DisablingAfterAck {
+                    self.ack = AckMode::Disabled;
+                }
+                Ok(false)
+            }
+            Some(b'-') => {
+                self.rx.pop_front();
+                if let Some(framed) = &self.awaiting_ack {
+                    self.tx.extend(framed);
+                }
+                self.flush_tx()?;
+                Ok(true)
+            }
+            Some(_) => {
+                self.awaiting_ack = None;
+                if self.ack == AckMode::DisablingAfterAck {
+                    self.ack = AckMode::Disabled;
+                }
+                Ok(false)
+            }
+            None if self.rx_eof => {
+                if self.closing {
+                    self.awaiting_ack = None;
+                    Ok(false)
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "gdb: client closed the connection",
+                    ))
+                }
+            }
+            None => Ok(true),
+        }
+    }
+
+    /// Frame and queue one outbound packet, flushing immediately without
+    /// blocking. When `disable_ack_after` is `true` (after `QStartNoAckMode`),
+    /// acknowledgements are disabled once this packet is acknowledged.
+    ///
+    /// # Errors
+    /// Refuses an oversized payload and propagates non-`WouldBlock` stream
+    /// write errors.
+    pub fn queue_packet(&mut self, payload: &[u8], disable_ack_after: bool) -> io::Result<()> {
+        let framed = frame_packet(payload);
+        if framed.len() > MAX_PACKET_SIZE + 4 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "gdb: packet exceeds the maximum packet size",
+            ));
+        }
+        self.tx.extend(&framed);
+        if self.ack_mode() {
+            self.awaiting_ack = Some(framed);
+            if disable_ack_after {
+                self.ack = AckMode::DisablingAfterAck;
+            }
+        } else if disable_ack_after {
+            self.ack = AckMode::Disabled;
+        }
+        self.flush_tx()
+    }
+
+    /// Drive a closing connection until its final reply is flushed and
+    /// acknowledged (or the peer closes). Returns `true` when it can be
+    /// dropped.
+    ///
+    /// # Errors
+    /// Propagates non-`WouldBlock` stream errors.
+    pub fn poll_close(&mut self) -> io::Result<bool> {
+        self.closing = true;
+        Ok(!self.poll_ack()?)
+    }
+
+    /// Poll, without blocking, for the next complete packet, raw Ctrl-C
+    /// interrupt, or EOF.
+    ///
+    /// # Errors
+    /// Propagates non-`WouldBlock` stream errors and rejects oversized
+    /// packets or dangling escapes with [`io::ErrorKind::InvalidData`].
+    pub fn poll_packet(&mut self) -> io::Result<PollPacket> {
+        if self.poll_ack()? {
+            return Ok(PollPacket::None);
+        }
+        self.drain_rx()?;
+        while let Some(byte) = self.rx.pop_front() {
+            match std::mem::replace(&mut self.rx_state, RxState::Idle) {
+                RxState::Idle => match byte {
+                    INTERRUPT => return Ok(PollPacket::Event(PacketEvent::Interrupt)),
+                    b'$' => self.rx_state = RxState::Body(Vec::new()),
+                    _ => {}
+                },
+                RxState::Body(mut raw) => {
+                    if byte == b'#' {
+                        self.rx_state = RxState::ChecksumHi(raw);
+                    } else {
+                        raw.push(byte);
+                        if raw.len() > MAX_PACKET_SIZE {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "gdb: packet exceeds the maximum packet size",
+                            ));
+                        }
+                        self.rx_state = RxState::Body(raw);
+                    }
+                }
+                RxState::ChecksumHi(raw) => {
+                    self.rx_state = RxState::ChecksumLo(raw, byte);
+                }
+                RxState::ChecksumLo(raw, hi) => {
+                    let valid =
+                        parse_hex_pair(hi, byte).is_some_and(|expected| checksum(&raw) == expected);
+                    if !valid {
+                        if self.ack_mode() {
+                            self.tx.push_back(b'-');
+                            self.flush_tx()?;
+                        }
+                        continue;
+                    }
+                    if self.ack_mode() {
+                        self.tx.push_back(b'+');
+                        self.flush_tx()?;
+                    }
+                    let Some(payload) = unescape_payload(&raw) else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "gdb: dangling escape in packet",
+                        ));
+                    };
+                    if payload.len() > MAX_PACKET_SIZE {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "gdb: packet exceeds the maximum packet size",
+                        ));
+                    }
+                    return Ok(PollPacket::Event(PacketEvent::Packet(payload)));
+                }
+            }
+        }
+        if self.rx_eof {
+            Ok(PollPacket::Eof)
+        } else {
+            Ok(PollPacket::None)
+        }
+    }
+
+    /// Poll, without blocking, for a raw Ctrl-C interrupt (or EOF) while the
+    /// target is running, leaving any non-interrupt byte queued for
+    /// [`Self::poll_packet`].
+    ///
+    /// # Errors
+    /// Propagates non-`WouldBlock` stream errors.
+    pub fn poll_interrupt(&mut self) -> io::Result<PollInterrupt> {
+        self.flush_tx()?;
+        self.drain_rx()?;
+        loop {
+            match self.rx.front() {
+                Some(&INTERRUPT) => {
+                    self.rx.pop_front();
+                    return Ok(PollInterrupt::Interrupt);
+                }
+                Some(b'+' | b'-') => {
+                    self.rx.pop_front();
+                }
+                Some(_) => return Ok(PollInterrupt::None),
+                None => break,
+            }
+        }
+        if self.rx_eof {
+            Ok(PollInterrupt::Eof)
+        } else {
+            Ok(PollInterrupt::None)
+        }
+    }
 }

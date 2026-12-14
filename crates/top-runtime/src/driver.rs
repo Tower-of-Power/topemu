@@ -27,6 +27,7 @@ use crate::{
 
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 const PCB_AUTOSAVE_INTERVAL: Duration = Duration::from_secs(3);
+const GDB_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 pub(crate) struct Endpoints {
     pub(crate) input: Option<crate::input::Input>,
@@ -233,6 +234,8 @@ fn setup<S: RuntimeSession + 'static>(
         field: 0,
         levels: Vec::new(),
         meganet,
+        live_gdb: None,
+        gdb_paused: false,
     };
     if let Some(input) = &driver.io.input {
         input.set_suspended(true);
@@ -268,6 +271,16 @@ struct Driver<'a> {
     levels: Vec<Level>,
     /// Host modem behind a Mega Net cartridge's UART.
     meganet: Option<crate::meganet::Modem>,
+    /// Optional non-blocking loopback GDB stub attached to this Mega Drive session.
+    live_gdb: Option<crate::gdb::LiveGdb>,
+    /// True when the current pause was initiated by `live_gdb` (attach, break, Ctrl-C).
+    gdb_paused: bool,
+}
+
+impl Drop for Driver<'_> {
+    fn drop(&mut self) {
+        self.stop_gdb(false);
+    }
 }
 
 impl Driver<'_> {
@@ -278,10 +291,12 @@ impl Driver<'_> {
             if self.admit_commands() {
                 #[cfg(target_os = "macos")]
                 drop(activity.take());
+                self.stop_gdb(false);
                 self.audio.discontinuity(true);
                 // Quitting selects the current cut, even during a rewind hold.
                 return self.close_saves(true);
             }
+            self.poll_gdb();
             let now = self.clock.now();
             self.audio.poll(now);
             if let Some(capture) = &mut self.diagnostics {
@@ -328,7 +343,18 @@ impl Driver<'_> {
             } else {
                 None
             };
-            if let Some(due) = due {
+            if self.live_gdb.is_some() && parked {
+                if let Some(due) = due {
+                    let target = retry.map_or(due, |retry| due.min(retry));
+                    if target.saturating_sub(now) > GDB_POLL_INTERVAL {
+                        thread::park_timeout(GDB_POLL_INTERVAL);
+                    } else {
+                        self.clock.wait_until(target);
+                    }
+                } else {
+                    thread::park_timeout(GDB_POLL_INTERVAL);
+                }
+            } else if let Some(due) = due {
                 self.clock
                     .wait_until(retry.map_or(due, |retry| due.min(retry)));
             } else if parked {
@@ -495,6 +521,22 @@ impl Driver<'_> {
                         self.publish_status();
                     }
                     let _ = reply.send(result.map(|()| running));
+                }
+                Ok(Message::StartGdb {
+                    addr,
+                    config,
+                    reply,
+                }) => {
+                    let result = self.start_gdb(addr, config);
+                    self.debug_status();
+                    self.publish_status();
+                    let _ = reply.send(result);
+                }
+                Ok(Message::StopGdb(reply)) => {
+                    self.stop_gdb(true);
+                    self.debug_status();
+                    self.publish_status();
+                    let _ = reply.send(Ok(()));
                 }
                 Ok(Message::Shutdown) | Err(mpsc::TryRecvError::Disconnected) => return true,
                 Err(mpsc::TryRecvError::Empty) => return false,
@@ -700,8 +742,125 @@ impl Driver<'_> {
                 self.resume();
                 return Ok(Reply::Rule(id));
             }
+            Command::StartGdb { addr, config } => {
+                return self.start_gdb(addr, config).map(Reply::Gdb);
+            }
+            Command::StopGdb => self.stop_gdb(true),
         }
         Ok(Reply::Done)
+    }
+
+    fn start_gdb(
+        &mut self,
+        addr: std::net::SocketAddr,
+        config: crate::gdb::GdbConfig,
+    ) -> Result<std::net::SocketAddr, CommandError> {
+        if self
+            .session
+            .presenter_session()
+            .is_none_or(|session| session.is_pbc())
+        {
+            return Err(CommandError::Debug(DebugError::Unsupported));
+        }
+        let gdb = crate::gdb::LiveGdb::bind(addr, config).map_err(CommandError::Io)?;
+        let bound = gdb.local_addr().map_err(CommandError::Io)?;
+        if let Some(mut previous) = self.live_gdb.replace(gdb)
+            && let Some(session) = self.session.presenter_session()
+        {
+            previous.shutdown(session);
+        }
+        self.status.gdb_addr = Some(bound);
+        Ok(bound)
+    }
+
+    fn stop_gdb(&mut self, resume_if_paused: bool) {
+        if let Some(mut gdb) = self.live_gdb.take() {
+            if let Some(session) = self.session.presenter_session() {
+                gdb.shutdown(session);
+            }
+            self.status.gdb_addr = None;
+            let was_gdb_paused = std::mem::take(&mut self.gdb_paused);
+            if resume_if_paused && was_gdb_paused && self.status.paused {
+                self.resume();
+            }
+        }
+    }
+
+    fn gdb_stepping(&self) -> bool {
+        self.live_gdb
+            .as_ref()
+            .is_some_and(crate::gdb::LiveGdb::is_stepping)
+    }
+
+    fn poll_gdb(&mut self) {
+        let Some(mut gdb) = self.live_gdb.take() else {
+            return;
+        };
+        let running = !self.status.paused;
+        let poll = self
+            .session
+            .presenter_session()
+            .map(|session| gdb.poll(session, running));
+        self.live_gdb = Some(gdb);
+        let Some(poll) = poll else {
+            return;
+        };
+        let mut changed = poll.dirty;
+        match poll.event {
+            crate::gdb::live::LiveEvent::None => {}
+            crate::gdb::live::LiveEvent::Pause => {
+                if self.status.rewinding {
+                    self.set_rewinding(false);
+                }
+                if !self.status.paused {
+                    if let Some(probe) = self.session.core().probe() {
+                        let _ = probe.pause();
+                    }
+                    self.pause();
+                    self.gdb_paused = true;
+                }
+                changed = true;
+            }
+            crate::gdb::live::LiveEvent::Resume { .. } => {
+                self.gdb_paused = false;
+                self.resume();
+                changed = true;
+            }
+            crate::gdb::live::LiveEvent::Detached => {
+                if std::mem::take(&mut self.gdb_paused) && self.status.paused {
+                    self.resume();
+                }
+                changed = true;
+            }
+            crate::gdb::live::LiveEvent::Killed => {
+                // Leave the live desktop session paused without quitting or crashing.
+                changed = true;
+            }
+        }
+        if changed {
+            self.debug_status();
+            self.publish_status();
+        }
+    }
+
+    fn on_gdb_stop(&mut self, reason: &top_host_api::StopReason) {
+        let Some(mut gdb) = self.live_gdb.take() else {
+            return;
+        };
+        let outcome = self
+            .session
+            .presenter_session()
+            .map(|session| gdb.on_stop(session, reason));
+        self.live_gdb = Some(gdb);
+        match outcome {
+            Some(crate::gdb::live::StopOutcome::Delivered) => {
+                self.gdb_paused = true;
+            }
+            Some(crate::gdb::live::StopOutcome::Disconnected) => {
+                self.gdb_paused = false;
+            }
+            Some(crate::gdb::live::StopOutcome::Ignored) | None => {}
+        }
     }
 
     fn input(&mut self, event: HostEvent) -> Result<(), CommandError> {
@@ -803,6 +962,13 @@ impl Driver<'_> {
         {
             self.stepping = None;
         }
+        self.gdb_paused = false;
+        if let Some(mut gdb) = self.live_gdb.take() {
+            if let Some(session) = self.session.presenter_session() {
+                gdb.on_external_pause(session);
+            }
+            self.live_gdb = Some(gdb);
+        }
         self.pause_playback(user && !self.status.rewinding);
         Ok(Reply::Paused(cut))
     }
@@ -837,6 +1003,7 @@ impl Driver<'_> {
     }
 
     fn resume(&mut self) {
+        self.gdb_paused = false;
         self.status.rewinding = false;
         self.status.paused = false;
         if let Some(input) = &self.io.input {
@@ -896,7 +1063,10 @@ impl Driver<'_> {
         self.status.cut = cut;
         self.status.deadline = None;
         self.status.speed = 0.0;
-        let suspended = self.status.paused || self.stepping.is_some() || self.status.rewinding;
+        let suspended = self.status.paused
+            || self.stepping.is_some()
+            || self.gdb_stepping()
+            || self.status.rewinding;
         if !matches!(reason, Discontinuity::Resume | Discontinuity::PacingChanged)
             || !self.audio.resume_after_user_pause(suspended)
         {
@@ -1015,6 +1185,10 @@ impl Driver<'_> {
                 self.audio.submit(speed, &self.pcm);
             }
             self.pause_playback(user_pause);
+            if self.live_gdb.is_some() {
+                self.on_gdb_stop(&reason);
+                self.debug_status();
+            }
             self.publish_status();
             self.emit(Event::Stopped(reason));
         } else if single {
@@ -1028,7 +1202,7 @@ impl Driver<'_> {
             let now = self.clock.now();
             let pacing_changed = self.pace(now);
             self.audio.poll(now);
-            if self.stepping.is_none() {
+            if self.stepping.is_none() && !self.gdb_stepping() {
                 let speed = self.audio_speed();
                 self.audio
                     .observe_speed(now, speed, self.status.fast_forward.is_some());

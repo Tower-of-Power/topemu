@@ -1,13 +1,17 @@
-# GDB stub (`top-run --gdb`)
+# GDB stub (`top-run --gdb` and `topemu --gdb`)
 
-`top-run --gdb` serves a single GDB Remote Serial Protocol (RSP) client
-over a loopback TCP listener for the Mega Drive 68000. It supports
-register and memory inspection, instruction breakpoints, data
-watchpoints, and admitted register/memory writes (subject to the A0-mut
-admission contract in `docs/debug-mutation.md`). Pass `--read-only` to
-refuse all mutating packets and explicit resume addresses with `E30`.
+TopEmu exposes a single-client GDB Remote Serial Protocol (RSP) stub
+over a loopback TCP listener for the Mega Drive 68000, both standalone
+(`top-run --gdb`) and attached to a live desktop session (`topemu --gdb`).
+It supports register and memory inspection, instruction breakpoints,
+data watchpoints, and admitted register/memory writes (subject to the
+A0-mut admission contract in `docs/debug-mutation.md`). Pass
+`--read-only` (or `--gdb-read-only` on desktop) to refuse all mutating
+packets and explicit resume addresses with `E30`.
 
 ## Running
+
+### Standalone (`top-run --gdb`)
 
 ```sh
 top-run --gdb ADDR IMAGE [--read-only] [--pal] [--strict] [--tmss] [--bios-dir DIR]
@@ -27,6 +31,39 @@ The stub serves one client session and exits cleanly when the client
 detaches (`D`), is killed (`k`), or disconnects. Every GDB-owned
 breakpoint and watchpoint rule is cleared before it goes away, while
 session locks and the mutation transcript persist for the session.
+
+### Live desktop attach (`topemu --gdb`)
+
+```sh
+topemu [ROM] [--gdb [ADDR]] [--gdb-read-only]
+```
+
+Starts the desktop emulator with a non-blocking loopback GDB listener
+once a Mega Drive session is running (defaulting to `127.0.0.1:2345`
+when `ADDR` is omitted). Passing `0` as the port lets the OS choose a
+free loopback port and prints `gdb: listening on <bound_addr>`. Pass
+`--gdb-read-only` to enforce read-only mode (`E30` on mutating packets).
+Non-loopback addresses, non-Mega Drive / Power Base Converter sessions,
+and `--headless*` modes are refused.
+
+- **Attach:** connecting a GDB client pauses a running desktop session
+  at the current canonical cut so `?`, `g`, `m`, `Z`, `M`, `P`, `G`,
+  and `X` inspect or mutate the live paused session.
+- **Continue / step / Ctrl-C:** `c`, `s`, `C`, `S`, and `vCont` resume
+  the live desktop driver (producing live video and audio as normal).
+  Breakpoints (`swbreak:` / `hwbreak:`), watchpoints (`watch:` /
+  `rwatch:` / `awatch:`), single-steps, device faults (`T0b`), and raw
+  `0x03` Ctrl-C interrupts (`T02`) pause the desktop session and return
+  the stop reply to GDB.
+- **Detach (`D`) / disconnect:** clears every GDB-owned step,
+  breakpoint, and watchpoint rule (preserving session freezes, palette
+  locks, and the mutation transcript), resumes the session if GDB paused
+  it, and keeps the loopback listener open for a subsequent client
+  reconnect until the session closes.
+- **Kill (`k`):** replies `OK`, clears every GDB-owned rule, drops the
+  client connection, and leaves the live desktop session paused under
+  user control without quitting or crashing the application. The
+  listener remains open for reconnection.
 
 ## Connecting GDB
 
