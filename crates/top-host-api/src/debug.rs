@@ -518,6 +518,166 @@ pub struct CallHistory {
     pub approximate: bool,
 }
 
+/// Default bounded capacity of the opt-in instruction trace ring buffer.
+pub const DEFAULT_TRACE_CAPACITY: usize = 4_096;
+/// Strict hard ceiling on the opt-in instruction trace ring buffer capacity.
+pub const MAX_TRACE_CAPACITY: usize = 65_536;
+/// Maximum raw instruction bytes captured per trace entry (10 for 68000, 4 for Z80).
+pub const MAX_TRACE_BYTES: usize = 10;
+
+/// Bitmask of CPUs recorded by the bounded instruction trace logger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct TraceCpuMask(u8);
+
+impl TraceCpuMask {
+    pub const NONE: Self = Self(0);
+    pub const M68K: Self = Self(1 << 0);
+    pub const Z80: Self = Self(1 << 1);
+    pub const BOTH: Self = Self(Self::M68K.0 | Self::Z80.0);
+
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// True when at least one MD CPU is selected and no unknown bits are set.
+    #[must_use]
+    pub const fn is_valid_md(self) -> bool {
+        self.0 != 0 && (self.0 & !Self::BOTH.0) == 0
+    }
+}
+
+impl Default for TraceCpuMask {
+    fn default() -> Self {
+        Self::BOTH
+    }
+}
+
+impl core::ops::BitOr for TraceCpuMask {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl core::ops::BitAnd for TraceCpuMask {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
+/// Configuration for the opt-in bounded dual-CPU instruction trace logger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TraceConfig {
+    /// Maximum number of retained entries (`1..=MAX_TRACE_CAPACITY`).
+    pub capacity: usize,
+    /// Which CPUs to trace (`M68K`, `Z80`, or `BOTH`).
+    pub cpus: TraceCpuMask,
+    /// Capture compact architectural registers at each instruction start.
+    pub capture_registers: bool,
+}
+
+impl Default for TraceConfig {
+    fn default() -> Self {
+        Self {
+            capacity: DEFAULT_TRACE_CAPACITY,
+            cpus: TraceCpuMask::BOTH,
+            capture_registers: false,
+        }
+    }
+}
+
+/// Compact architectural register snapshot captured at instruction start
+/// only when [`TraceConfig::capture_registers`] is enabled.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TraceRegisters {
+    M68k {
+        d: [u32; 8],
+        a: [u32; 8],
+        sr: u16,
+    },
+    Z80 {
+        af: u16,
+        bc: u16,
+        de: u16,
+        hl: u16,
+        ix: u16,
+        iy: u16,
+        sp: u16,
+        i: u8,
+        r: u8,
+        iff1: bool,
+        iff2: bool,
+        im: u8,
+    },
+}
+
+/// One retained instruction recorded by the bounded dual-CPU trace logger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TraceEntry {
+    /// Monotonic entry sequence number.
+    pub seq: u64,
+    /// Exact instruction-start edge in the machine's reference domain.
+    pub cut: Time,
+    /// Executing CPU source (`M68K` or `Z80`).
+    pub source: SourceId,
+    /// Masked architectural PC (24-bit for 68000, 16-bit for Z80).
+    pub pc: u32,
+    /// Side-effect-free captured instruction bytes (`bytes[..usize::from(len)]`).
+    pub bytes: [u8; MAX_TRACE_BYTES],
+    /// Valid byte count in `bytes` (up to 10 for 68000, 4 for Z80).
+    pub len: u8,
+    /// Optional architectural register snapshot (`Some` only when `capture_registers` is true).
+    pub registers: Option<TraceRegisters>,
+}
+
+impl TraceEntry {
+    /// Returns the captured raw instruction bytes slice.
+    #[must_use]
+    pub fn instruction_bytes(&self) -> &[u8] {
+        let end = usize::from(self.len).min(MAX_TRACE_BYTES);
+        &self.bytes[..end]
+    }
+}
+
+/// Owned snapshot of the bounded instruction trace log.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TraceLogView {
+    /// Active configuration, or `None` when trace logging is disabled.
+    pub config: Option<TraceConfig>,
+    /// Retained entries in chronological order (oldest first).
+    pub entries: Vec<TraceEntry>,
+    /// Total retained instructions recorded since the last clear or discontinuity.
+    pub total_recorded: u64,
+    /// Oldest entries evicted by the ring bound since the last clear or discontinuity.
+    pub dropped: u64,
+    /// Monotonic discontinuity epoch incremented on clear, reconfiguration, load, undo-load, or rewind.
+    pub epoch: u64,
+}
+
 pub trait Probe {
     /// Available on CPUs supporting `Over`, `Out` and `RunTo`. The accompanying
     /// bank is meaningful only on the Z80.
@@ -818,6 +978,38 @@ pub trait Probe {
     /// # Errors
     /// Returns `Unsupported` when the probe keeps no freezes.
     fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Active instruction trace logger configuration, or `None` when disabled or unsupported.
+    fn trace_config(&self) -> Option<TraceConfig> {
+        None
+    }
+
+    /// Enable (`Some(config)`) or disable (`None`) bounded instruction trace logging.
+    /// Disabling clears the ring buffer and restores zero-cost execution.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when unsupported (such as PBC), `Refused` in integrity mode,
+    /// or `InvalidTarget` when `capacity == 0`, `capacity > MAX_TRACE_CAPACITY`, or the CPU mask is invalid.
+    fn set_trace_logging(&mut self, _config: Option<TraceConfig>) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Owned snapshot of the retained bounded instruction trace log.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when unsupported or `Refused` in integrity mode.
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Clear retained trace entries and bump the discontinuity epoch without disabling logging.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
+    /// or `Unavailable` when trace logging is disabled.
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 }
