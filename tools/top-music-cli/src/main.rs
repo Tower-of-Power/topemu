@@ -3,18 +3,21 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, create_dir_all};
-use std::io::{self, BufWriter, Write as _};
+use std::io::{self, BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use top_music::{
-    RenderProfile, Song, System, compiler,
+    Id, Instrument, RenderProfile, Song, System, compiler,
     driver::{DAC_TAIL, Tick, Write},
+    echo,
     format::load_song,
+    midi::{ExportOptions as MidiExportOptions, ImportOptions},
+    patch::{PatchFormat, Y12Metadata},
     render::{
         Channel, MdChannel, Options, OutputSource, RATE, Renderer, SmsChannel, resample_44100, wav,
     },
-    rom, vgm,
+    rom, vgm, xgm,
 };
 
 const USAGE: &str = "Usage:
@@ -24,7 +27,32 @@ const USAGE: &str = "Usage:
   top-music export <song.topsong> --rom out.bin [--subsong N] [--region ntsc|pal]
   top-music export <song.topsong> --package DIR [--subsong N]  (DIR must not exist)
                    [--region ntsc|pal] [--host-reserve N]
+  top-music export <song.topsong> --midi out.mid [--subsong N] [--loops N]
+  top-music export <song.topsong> (--xgm out.xgm | --xgz out.xgz | --xgm2 out.xgm)
+                   [--subsong N]
+  top-music export <song.topsong> --echo DIR [--subsong N] [--echo-pcm-rate HZ]
+                   (DIR must not exist)
+  top-music import-midi <in.mid> -o out.topsong
+                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm]
+                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc]
+                   [--speed N] [--rows N]
+  top-music patch export <song.topsong> --instrument ID -o out.(tfi|vgi|eif|y12)
+                   [--name S] [--dumper S] [--game S]
+  top-music patch import <in.(tfi|vgi|eif|y12)> <song.topsong> -o out.topsong
+                   [--instrument ID]
   top-music check <song.topsong>";
+
+const EXPORT_FORMATS: [&str; 9] = [
+    "--vgm",
+    "--vgz",
+    "--rom",
+    "--package",
+    "--midi",
+    "--xgm",
+    "--xgz",
+    "--xgm2",
+    "--echo",
+];
 
 const STEMS: [(&str, MdChannel); 11] = [
     ("fm1", MdChannel::Fm1),
@@ -231,9 +259,16 @@ fn export(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<d
             "--vgz",
             "--rom",
             "--package",
+            "--midi",
+            "--xgm",
+            "--xgz",
+            "--xgm2",
+            "--echo",
             "--subsong",
             "--region",
             "--host-reserve",
+            "--loops",
+            "--echo-pcm-rate",
         ],
     )?;
     let subsong = numeric_option(&flags, "--subsong")?.unwrap_or_default();
@@ -243,44 +278,395 @@ fn export(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<d
         Some(value) if value == "pal" => Some(RenderProfile::Pal),
         _ => return Err("--region must be ntsc or pal".into()),
     };
+    validate_export_flags(&flags, region)?;
     if let Some(path) = flags.get("--package") {
-        if ["--vgm", "--vgz", "--rom"]
-            .iter()
-            .any(|flag| flags.contains_key(flag))
-        {
-            return Err("choose one output format".into());
-        }
         let host_reserve = numeric_option(&flags, "--host-reserve")?.unwrap_or_default();
         let path = Path::new(path);
-        if path.symlink_metadata().is_ok() {
-            return Err(format!("package directory already exists: {}", path.display()).into());
-        }
+        ensure_directory_absent(path, "package")?;
         let package =
             rom::package::export(song, subsong, region, compiler::Options { host_reserve })?;
-        let stage = tempfile::tempdir_in(parent_directory(path))?;
-        for (name, bytes) in package {
-            fs::write(stage.path().join(name), bytes)?;
-        }
-        fs::rename(stage.path(), path).map_err(|error| format!("{}: {error}", path.display()))?;
-        return Ok(());
+        let files: Vec<(String, std::borrow::Cow<'_, [u8]>)> = package
+            .into_iter()
+            .map(|(name, bytes)| (name.to_owned(), bytes))
+            .collect();
+        return publish_directory(path, &files);
     }
-    if flags.contains_key("--host-reserve") {
-        return Err("--host-reserve requires --package".into());
+    if let Some(path) = flags.get("--echo") {
+        let ewf_pcm_rate: Option<u32> = numeric_option(&flags, "--echo-pcm-rate")?;
+        let path = Path::new(path);
+        ensure_directory_absent(path, "echo")?;
+        let bundle = echo::export_song(song, subsong, echo::ExportOptions { ewf_pcm_rate })?;
+        let mut files: Vec<(String, std::borrow::Cow<'_, [u8]>)> = vec![(
+            "song.esf".to_owned(),
+            std::borrow::Cow::Borrowed(&bundle.esf),
+        )];
+        files.extend(bundle.instruments.iter().map(|entry| {
+            (
+                format!("{:02x}.{}", entry.index, entry.kind.extension()),
+                std::borrow::Cow::Borrowed(entry.bytes.as_slice()),
+            )
+        }));
+        return publish_directory(path, &files);
     }
-    let (path, bytes) = match (flags.get("--vgm"), flags.get("--vgz"), flags.get("--rom")) {
-        (Some(path), None, None) if region.is_none() => {
-            (path, vgm::export(song, subsong, vgm::Format::Vgm)?)
-        }
-        (None, Some(path), None) if region.is_none() => {
-            (path, vgm::export(song, subsong, vgm::Format::Vgz)?)
-        }
-        (None, None, Some(path)) => (path, rom::export(song, subsong, region)?),
-        (Some(_), None, None) | (None, Some(_), None) => {
-            return Err("--region requires --rom or --package".into());
-        }
-        _ => return Err("export requires exactly one of --vgm, --vgz, --rom or --package".into()),
+    let (path, bytes) = if let Some(path) = flags.get("--midi") {
+        let loops =
+            numeric_option::<u8>(&flags, "--loops")?.unwrap_or(MidiExportOptions::default().loops);
+        (
+            path,
+            top_music::midi::export_smf(song, subsong, MidiExportOptions { loops })?,
+        )
+    } else if let Some(path) = flags.get("--xgm") {
+        (path, xgm::export(song, subsong, xgm::Format::Xgm)?)
+    } else if let Some(path) = flags.get("--xgz") {
+        (path, xgm::export(song, subsong, xgm::Format::Xgz)?)
+    } else if let Some(path) = flags.get("--xgm2") {
+        (path, xgm::export(song, subsong, xgm::Format::Xgm2)?)
+    } else if let Some(path) = flags.get("--vgm") {
+        (path, vgm::export(song, subsong, vgm::Format::Vgm)?)
+    } else if let Some(path) = flags.get("--vgz") {
+        (path, vgm::export(song, subsong, vgm::Format::Vgz)?)
+    } else if let Some(path) = flags.get("--rom") {
+        (path, rom::export(song, subsong, region)?)
+    } else {
+        return Err("export requires exactly one output format".into());
     };
     write_atomic(Path::new(path), |out| out.write_all(&bytes))
+}
+
+fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, Box<dyn Error>> {
+    let file = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(bytes)
+}
+
+fn validate_export_flags(
+    flags: &BTreeMap<&str, OsString>,
+    region: Option<RenderProfile>,
+) -> Result<(), Box<dyn Error>> {
+    if EXPORT_FORMATS
+        .iter()
+        .filter(|flag| flags.contains_key(**flag))
+        .count()
+        != 1
+    {
+        return Err(
+            "export requires exactly one of --vgm, --vgz, --rom, --package, --midi, --xgm, \
+             --xgz, --xgm2 or --echo"
+                .into(),
+        );
+    }
+    if flags.contains_key("--loops") && !flags.contains_key("--midi") {
+        return Err("--loops requires --midi".into());
+    }
+    if flags.contains_key("--echo-pcm-rate") && !flags.contains_key("--echo") {
+        return Err("--echo-pcm-rate requires --echo".into());
+    }
+    if flags.contains_key("--host-reserve") && !flags.contains_key("--package") {
+        return Err("--host-reserve requires --package".into());
+    }
+    if region.is_some() && !flags.contains_key("--rom") && !flags.contains_key("--package") {
+        return Err(if flags.contains_key("--midi") {
+            "--region is not supported with --midi".into()
+        } else {
+            "--region requires --rom or --package".into()
+        });
+    }
+    Ok(())
+}
+
+fn ensure_directory_absent(path: &Path, noun: &str) -> Result<(), Box<dyn Error>> {
+    if path.symlink_metadata().is_ok() {
+        return Err(format!("{noun} directory already exists: {}", path.display()).into());
+    }
+    Ok(())
+}
+
+fn publish_directory(
+    path: &Path,
+    files: &[(String, std::borrow::Cow<'_, [u8]>)],
+) -> Result<(), Box<dyn Error>> {
+    let stage = tempfile::tempdir_in(parent_directory(path))?;
+    for (name, bytes) in files {
+        fs::write(stage.path().join(name), bytes)?;
+    }
+    fs::rename(stage.path(), path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(())
+}
+
+fn parse_system(value: &OsStr) -> Result<System, String> {
+    if value == "md" {
+        Ok(System::Md)
+    } else if value == "sms" {
+        Ok(System::Sms)
+    } else if value == "gg" {
+        Ok(System::Gg)
+    } else if value == "sg1000" {
+        Ok(System::Sg1000)
+    } else if value == "sms-fm" {
+        Ok(System::SmsFm)
+    } else if value == "sms-fm-rhythm" {
+        Ok(System::SmsFmRhythm)
+    } else {
+        Err(format!(
+            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm)",
+            value.to_string_lossy()
+        ))
+    }
+}
+
+fn parse_profile(value: &OsStr) -> Result<RenderProfile, String> {
+    if value == "ntsc" {
+        Ok(RenderProfile::Ntsc)
+    } else if value == "pal" {
+        Ok(RenderProfile::Pal)
+    } else if value == "sms-ntsc" {
+        Ok(RenderProfile::SmsNtsc)
+    } else if value == "sms-pal" {
+        Ok(RenderProfile::SmsPal)
+    } else if value == "gg-ntsc" {
+        Ok(RenderProfile::GgNtsc)
+    } else if value == "sg-ntsc" {
+        Ok(RenderProfile::SgNtsc)
+    } else if value == "sms-fm-ntsc" {
+        Ok(RenderProfile::SmsFmNtsc)
+    } else {
+        Err(format!(
+            "invalid --profile value: {} (expected \
+             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc)",
+            value.to_string_lossy()
+        ))
+    }
+}
+
+fn default_profile(target: System) -> RenderProfile {
+    match target {
+        System::Md => RenderProfile::Ntsc,
+        System::Sms => RenderProfile::SmsNtsc,
+        System::Gg => RenderProfile::GgNtsc,
+        System::Sg1000 => RenderProfile::SgNtsc,
+        System::SmsFm | System::SmsFmRhythm => RenderProfile::SmsFmNtsc,
+    }
+}
+
+fn parse_instrument_id(value: &OsStr) -> Result<u8, String> {
+    let text = value
+        .to_str()
+        .ok_or_else(|| format!("invalid --instrument value: {}", value.to_string_lossy()))?;
+    let parsed = if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        u8::from_str_radix(hex, 16)
+    } else {
+        text.parse::<u8>()
+    };
+    parsed.map_err(|_| format!("invalid --instrument value: {text}"))
+}
+
+fn import_midi(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
+    let mut args = args;
+    let input = args.next().ok_or(USAGE)?;
+    if input == "--help" {
+        println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let input = PathBuf::from(input);
+    let flags = options(args, &["-o", "--target", "--profile", "--speed", "--rows"])?;
+    let output = PathBuf::from(
+        flags
+            .get("-o")
+            .ok_or("import-midi requires -o out.topsong")?,
+    );
+    let defaults = ImportOptions::default();
+    let target = match flags.get("--target") {
+        None => defaults.target,
+        Some(value) => parse_system(value)?,
+    };
+    let render_profile = match flags.get("--profile") {
+        None => default_profile(target),
+        Some(value) => parse_profile(value)?,
+    };
+    let import_options = ImportOptions {
+        target,
+        render_profile,
+        speed: numeric_option(&flags, "--speed")?.unwrap_or(defaults.speed),
+        rows_per_pattern: numeric_option::<u16>(&flags, "--rows")?
+            .unwrap_or(defaults.rows_per_pattern),
+        quantize_delays: defaults.quantize_delays,
+    };
+    let bytes = read_bounded(&input, 16 * 1024 * 1024)?;
+    let result = top_music::midi::import_smf(&bytes, import_options)?;
+    // `save_song` validates and publishes atomically (same-directory
+    // temp file, sync and persist) — the library has no `write_song`
+    // returning bytes, so this is the canonical atomic song writer.
+    top_music::format::save_song(&output, &result.song)
+        .map_err(|error| format!("{}: {error}", output.display()))?;
+    let report = &result.report;
+    println!(
+        "imported MIDI: notes_imported={} dropped_polyphony={} clamped_pitches={} \
+         truncated={} tracks_read={}",
+        report.notes_imported,
+        report.notes_dropped_polyphony,
+        report.notes_clamped_pitch,
+        report.truncated_orders,
+        report.tracks_read
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn patch_format_for(path: &Path) -> Result<PatchFormat, Box<dyn Error>> {
+    let extension = path.extension().and_then(OsStr::to_str);
+    extension
+        .and_then(PatchFormat::from_extension)
+        .ok_or_else(|| {
+            format!(
+                "unknown patch format for {}: extension must be tfi, vgi, eif or y12",
+                path.display()
+            )
+            .into()
+        })
+}
+
+fn flag_string(flags: &BTreeMap<&str, OsString>, flag: &str) -> Result<Option<String>, String> {
+    flags
+        .get(flag)
+        .map(|value| {
+            value
+                .to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("invalid {flag} value: not valid UTF-8"))
+        })
+        .transpose()
+}
+
+fn patch(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
+    let mut args = args;
+    let Some(subcommand) = args.next() else {
+        return Err(USAGE.into());
+    };
+    if subcommand == "--help" {
+        println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    match subcommand.to_str() {
+        Some("export") => patch_export(args),
+        Some("import") => patch_import(args),
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn patch_export(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
+    let mut args = args;
+    let input = args.next().ok_or(USAGE)?;
+    if input == "--help" {
+        println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let input = PathBuf::from(input);
+    let flags = options(
+        args,
+        &["--instrument", "-o", "--name", "--dumper", "--game"],
+    )?;
+    let instrument_value = flags
+        .get("--instrument")
+        .ok_or("patch export requires --instrument ID")?;
+    let instrument_id = parse_instrument_id(instrument_value)?;
+    let output = PathBuf::from(flags.get("-o").ok_or("patch export requires -o out")?);
+    let format = patch_format_for(&output)?;
+    let has_metadata = ["--name", "--dumper", "--game"]
+        .iter()
+        .any(|flag| flags.contains_key(flag));
+    if has_metadata && format != PatchFormat::Y12 {
+        return Err("--name/--dumper/--game require a .y12 patch".into());
+    }
+    let song = load_song(&input).map_err(|error| format!("{}: {error}", input.display()))?;
+    let instrument = song.instruments.get(&Id(instrument_id)).ok_or_else(|| {
+        format!(
+            "instrument {} not found in {}",
+            instrument_id,
+            input.display()
+        )
+    })?;
+    let Instrument::Fm(fm) = instrument else {
+        return Err(format!(
+            "instrument {} in {} is not an FM instrument",
+            instrument_id,
+            input.display()
+        )
+        .into());
+    };
+    let bytes = if format == PatchFormat::Y12 {
+        let metadata = Y12Metadata {
+            name: flag_string(&flags, "--name")?.unwrap_or_default(),
+            dumper: flag_string(&flags, "--dumper")?.unwrap_or_default(),
+            game: flag_string(&flags, "--game")?.unwrap_or_default(),
+        };
+        top_music::patch::export_y12(fm, &metadata)?
+    } else {
+        top_music::patch::export_patch(format, fm)?
+    };
+    write_atomic(&output, |out| out.write_all(&bytes))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn patch_import(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn Error>> {
+    let mut args = args;
+    let patch_input = args.next().ok_or(USAGE)?;
+    if patch_input == "--help" {
+        println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let patch_input = PathBuf::from(patch_input);
+    let song_input = args.next().ok_or(USAGE)?;
+    if song_input == "--help" {
+        println!("{USAGE}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let song_input = PathBuf::from(song_input);
+    let flags = options(args, &["-o", "--instrument"])?;
+    let output = PathBuf::from(
+        flags
+            .get("-o")
+            .ok_or("patch import requires -o out.topsong")?,
+    );
+    let format = patch_format_for(&patch_input)?;
+    let bytes = read_bounded(&patch_input, format.byte_len())?;
+    let imported = top_music::patch::import_patch(format, &bytes)?;
+    let mut song =
+        load_song(&song_input).map_err(|error| format!("{}: {error}", song_input.display()))?;
+    if song.target != System::Md {
+        return Err(format!(
+            "patch import requires an MD song, {} is not MD",
+            song_input.display()
+        )
+        .into());
+    }
+    let instrument_id = match flags.get("--instrument") {
+        Some(value) => {
+            let id = parse_instrument_id(value)?;
+            if song.instruments.contains_key(&Id(id)) {
+                return Err(format!("instrument 0x{id:02x} already exists").into());
+            }
+            id
+        }
+        None => (0_u16..=255)
+            .find_map(|id| {
+                let id = u8::try_from(id).ok()?;
+                (!song.instruments.contains_key(&Id(id))).then_some(id)
+            })
+            .ok_or("all 256 instrument IDs are taken")?,
+    };
+    song.instruments
+        .insert(Id(instrument_id), Instrument::Fm(imported.instrument));
+    top_music::format::validate_song(&song)
+        .map_err(|error| format!("{}: {error}", output.display()))?;
+    top_music::format::save_song(&output, &song)
+        .map_err(|error| format!("{}: {error}", output.display()))?;
+    println!("imported instrument 0x{instrument_id:02x}");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn parent_directory(path: &Path) -> &Path {
@@ -382,6 +768,12 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
     if command.as_deref() == Some(OsStr::new("--help")) {
         println!("{USAGE}");
         return Ok(ExitCode::SUCCESS);
+    }
+    if command.as_deref() == Some(OsStr::new("import-midi")) {
+        return import_midi(args);
+    }
+    if command.as_deref() == Some(OsStr::new("patch")) {
+        return patch(args);
     }
     let Some(command @ ("render" | "export" | "check")) =
         command.as_deref().and_then(OsStr::to_str)

@@ -272,3 +272,659 @@ fn export_homebrew_package() {
             .contains("Permission to use")
     );
 }
+
+#[test]
+fn midi_export_and_import_round_trip() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("groove.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/groove.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    let midi = scratch.0.join("out.mid");
+    let exported = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--midi")
+        .arg(&midi)
+        .args(["--subsong", "0", "--loops", "2"])
+        .output()
+        .unwrap();
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    assert!(fs::read(&midi).unwrap().starts_with(b"MThd"));
+
+    let imported = scratch.0.join("imported.topsong");
+    let result = Command::new(cli)
+        .arg("import-midi")
+        .arg(&midi)
+        .arg("-o")
+        .arg(&imported)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("notes_imported="));
+    let check = Command::new(cli)
+        .arg("check")
+        .arg(&imported)
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let sms = scratch.0.join("sms.topsong");
+    let result = Command::new(cli)
+        .arg("import-midi")
+        .arg(&midi)
+        .arg("-o")
+        .arg(&sms)
+        .args([
+            "--target",
+            "sms",
+            "--profile",
+            "sms-pal",
+            "--speed",
+            "3",
+            "--rows",
+            "32",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        Command::new(cli)
+            .arg("check")
+            .arg(&sms)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn xgm_export_formats() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("groove.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/groove.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    for (flag, filename, magic) in [
+        ("--xgm", "out.xgm", b"XGM ".as_slice()),
+        ("--xgz", "out.xgz", &[0x1f, 0x8b]),
+        ("--xgm2", "out.xgm2", b"XGM2".as_slice()),
+    ] {
+        let path = scratch.0.join(filename);
+        let exported = Command::new(cli)
+            .arg("export")
+            .arg(&input)
+            .arg(flag)
+            .arg(&path)
+            .args(["--subsong", "0"])
+            .output()
+            .unwrap();
+        assert!(
+            exported.status.success(),
+            "{} {}",
+            flag,
+            String::from_utf8_lossy(&exported.stderr)
+        );
+        assert!(fs::read(&path).unwrap().starts_with(magic), "{flag}");
+    }
+}
+
+#[test]
+fn echo_export_bundle_and_pcm_rate() {
+    let scratch = Scratch::new();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    // The groove fixture's PSG arpeggio macro has no `.eef` equivalent,
+    // so the Echo variant drops that one macro block.
+    let groove = include_str!("../../../crates/top-music/tests/fixtures/groove.topsong")
+        .replace("[instruments.02.macros.arp]\nvalues = [0, 7, 0]\n", "");
+    assert!(!groove.contains("macros.arp"));
+    let input = scratch.0.join("groove.topsong");
+    fs::write(&input, &groove).unwrap();
+    let dir = scratch.0.join("echo-groove");
+    let exported = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--echo")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    assert!(dir.join("song.esf").is_file());
+    assert!(dir.join("00.eif").is_file());
+    assert!(dir.join("01.eef").is_file());
+    let again = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--echo")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
+
+    // One-shot (non-looping) DAC variant without the PSG arpeggio macro:
+    // without an explicit PCM rate Echo must refuse (U-0923).
+    let dac = include_str!("../../../crates/top-music/tests/fixtures/dac.topsong")
+        .replace("loop = { start = 1, end = 7 }\n", "")
+        .replace("[instruments.02.macros.arp]\nvalues = [0, 7, 0]\n", "");
+    assert!(!dac.contains("loop =") && !dac.contains("macros.arp"));
+    let dac_input = scratch.0.join("dac.topsong");
+    fs::write(&dac_input, &dac).unwrap();
+    let dac_dir = scratch.0.join("echo-dac");
+    let refused = Command::new(cli)
+        .arg("export")
+        .arg(&dac_input)
+        .arg("--echo")
+        .arg(&dac_dir)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("U-0923"));
+    assert!(!dac_dir.exists());
+    let exported = Command::new(cli)
+        .arg("export")
+        .arg(&dac_input)
+        .arg("--echo")
+        .arg(&dac_dir)
+        .args(["--echo-pcm-rate", "10250"])
+        .output()
+        .unwrap();
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    assert!(dac_dir.join("song.esf").is_file());
+    assert!(dac_dir.join("00.ewf").is_file());
+}
+
+fn assert_fm_fields_match(
+    extension: &str,
+    got: &top_music::FmInstrument,
+    src: &top_music::FmInstrument,
+) {
+    assert_eq!(got.algorithm, src.algorithm, "{extension}");
+    assert_eq!(got.feedback, src.feedback, "{extension}");
+    for (op_idx, (got_op, src_op)) in got.operators.iter().zip(&src.operators).enumerate() {
+        assert_eq!(got_op.tl, src_op.tl, "{extension} op {op_idx}");
+        assert_eq!(
+            got_op.multiplier, src_op.multiplier,
+            "{extension} op {op_idx}"
+        );
+        assert_eq!(got_op.attack, src_op.attack, "{extension} op {op_idx}");
+        assert_eq!(got_op.decay, src_op.decay, "{extension} op {op_idx}");
+        assert_eq!(
+            got_op.sustain_rate, src_op.sustain_rate,
+            "{extension} op {op_idx}"
+        );
+        assert_eq!(
+            got_op.sustain_level, src_op.sustain_level,
+            "{extension} op {op_idx}"
+        );
+        assert_eq!(got_op.release, src_op.release, "{extension} op {op_idx}");
+        assert_eq!(
+            got_op.rate_scale, src_op.rate_scale,
+            "{extension} op {op_idx}"
+        );
+        assert_eq!(got_op.ssg_eg, src_op.ssg_eg, "{extension} op {op_idx}");
+    }
+}
+
+#[test]
+fn patch_export_and_import_round_trip() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("groove.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/groove.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    let source_song = top_music::format::load_song(&input).unwrap();
+    let top_music::Instrument::Fm(source_fm) = &source_song.instruments[&top_music::Id(1)] else {
+        panic!("expected FM instrument at Id(1)");
+    };
+    for (extension, expected_len) in [("tfi", 42_usize), ("vgi", 43), ("eif", 29), ("y12", 128)] {
+        let patch = scratch.0.join(format!("patch.{extension}"));
+        let mut command = Command::new(cli);
+        command
+            .arg("patch")
+            .arg("export")
+            .arg(&input)
+            .arg("--instrument")
+            .arg(if extension == "y12" { "0x01" } else { "1" })
+            .arg("-o")
+            .arg(&patch);
+        if extension == "y12" {
+            command.args(["--name", "TestPatch", "--dumper", "Me", "--game", "Game"]);
+        }
+        let exported = command.output().unwrap();
+        assert!(
+            exported.status.success(),
+            "{extension}: {}",
+            String::from_utf8_lossy(&exported.stderr)
+        );
+        assert_eq!(fs::read(&patch).unwrap().len(), expected_len, "{extension}");
+
+        let imported = scratch.0.join(format!("imported.{extension}.topsong"));
+        let result = Command::new(cli)
+            .arg("patch")
+            .arg("import")
+            .arg(&patch)
+            .arg(&input)
+            .arg("-o")
+            .arg(&imported)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{extension}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8_lossy(&result.stdout).contains("imported instrument 0x00"));
+        let text = fs::read_to_string(&imported).unwrap();
+        assert!(text.contains("[instruments.00]"), "{extension}");
+        assert!(
+            Command::new(cli)
+                .arg("check")
+                .arg(&imported)
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            "{extension}"
+        );
+        let loaded = top_music::format::load_song(&imported).unwrap();
+        let top_music::Instrument::Fm(got_fm) = &loaded.instruments[&top_music::Id(0)] else {
+            panic!("expected imported FM instrument at Id(0) for {extension}");
+        };
+        assert_fm_fields_match(extension, got_fm, source_fm);
+    }
+
+    // Explicit unoccupied hex ID succeeds cleanly.
+    let explicit_out = scratch.0.join("explicit.topsong");
+    let explicit = Command::new(cli)
+        .arg("patch")
+        .arg("import")
+        .arg(scratch.0.join("patch.vgi"))
+        .arg(&input)
+        .arg("--instrument")
+        .arg("0x05")
+        .arg("-o")
+        .arg(&explicit_out)
+        .output()
+        .unwrap();
+    assert!(
+        explicit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+    assert!(String::from_utf8_lossy(&explicit.stdout).contains("imported instrument 0x05"));
+    assert!(
+        top_music::format::load_song(&explicit_out)
+            .unwrap()
+            .instruments
+            .contains_key(&top_music::Id(5))
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // The validation table stays in one place.
+fn new_flag_validation() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("groove.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/groove.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    let cases: Vec<(Vec<String>, &str)> = vec![
+        (
+            vec![
+                "export".into(),
+                input.to_string_lossy().into_owned(),
+                "--midi".into(),
+                "a.mid".into(),
+                "--xgm".into(),
+                "b.xgm".into(),
+            ],
+            "exactly one",
+        ),
+        (
+            vec![
+                "export".into(),
+                input.to_string_lossy().into_owned(),
+                "--vgm".into(),
+                "a.vgm".into(),
+                "--loops".into(),
+                "2".into(),
+            ],
+            "--loops requires --midi",
+        ),
+        (
+            vec![
+                "export".into(),
+                input.to_string_lossy().into_owned(),
+                "--vgm".into(),
+                "a.vgm".into(),
+                "--echo-pcm-rate".into(),
+                "8000".into(),
+            ],
+            "--echo-pcm-rate requires --echo",
+        ),
+        (
+            vec![
+                "export".into(),
+                input.to_string_lossy().into_owned(),
+                "--midi".into(),
+                "a.mid".into(),
+                "--region".into(),
+                "pal".into(),
+            ],
+            "--region",
+        ),
+        (
+            vec![
+                "export".into(),
+                input.to_string_lossy().into_owned(),
+                "--midi".into(),
+                "a.mid".into(),
+                "--host-reserve".into(),
+                "4".into(),
+            ],
+            "--host-reserve requires --package",
+        ),
+        (
+            vec![
+                "export".into(),
+                input.to_string_lossy().into_owned(),
+                "--midi".into(),
+                "a.mid".into(),
+                "--loops".into(),
+                "256".into(),
+            ],
+            "--loops",
+        ),
+        (
+            vec![
+                "patch".into(),
+                "export".into(),
+                input.to_string_lossy().into_owned(),
+                "--instrument".into(),
+                "1".into(),
+                "-o".into(),
+                "p.tfi".into(),
+                "--name".into(),
+                "Nope".into(),
+            ],
+            "--name",
+        ),
+        (
+            vec![
+                "patch".into(),
+                "export".into(),
+                input.to_string_lossy().into_owned(),
+                "--instrument".into(),
+                "1".into(),
+                "-o".into(),
+                "p.xyz".into(),
+            ],
+            "unknown patch format",
+        ),
+        (
+            vec![
+                "patch".into(),
+                "export".into(),
+                input.to_string_lossy().into_owned(),
+                "--instrument".into(),
+                "2".into(),
+                "-o".into(),
+                "p.tfi".into(),
+            ],
+            "not an FM instrument",
+        ),
+        (
+            vec![
+                "patch".into(),
+                "import".into(),
+                "p.xyz".into(),
+                input.to_string_lossy().into_owned(),
+                "-o".into(),
+                "out.topsong".into(),
+            ],
+            "unknown patch format",
+        ),
+    ];
+    for (args, expected) in cases {
+        let failed = Command::new(cli)
+            .current_dir(&scratch.0)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(!failed.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains(expected),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&failed.stderr)
+        );
+    }
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
+}
+
+#[test]
+fn patch_import_refuses_occupied_id_and_non_md_song() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("groove.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/groove.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+
+    let tfi = scratch.0.join("patch.tfi");
+    assert!(
+        Command::new(cli)
+            .args([
+                "patch",
+                "export",
+                input.to_str().unwrap(),
+                "--instrument",
+                "1",
+                "-o",
+                tfi.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // Explicit occupied FM (Id(1)) and PSG (Id(2)) slots must refuse to clobber.
+    for (id_arg, expected_hex) in [("1", "0x01"), ("0x02", "0x02")] {
+        let out = scratch.0.join(format!("clobber_{id_arg}.topsong"));
+        let res = Command::new(cli)
+            .args([
+                "patch",
+                "import",
+                tfi.to_str().unwrap(),
+                input.to_str().unwrap(),
+                "--instrument",
+                id_arg,
+                "-o",
+                out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!res.status.success(), "{id_arg}");
+        let err = String::from_utf8_lossy(&res.stderr);
+        assert!(err.contains("already exists"), "{err}");
+        assert!(err.contains(expected_hex), "{err}");
+        assert!(!out.exists());
+    }
+
+    let mid = scratch.0.join("song.mid");
+    assert!(
+        Command::new(cli)
+            .args([
+                "export",
+                input.to_str().unwrap(),
+                "--midi",
+                mid.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let sms_song = scratch.0.join("sms.topsong");
+    assert!(
+        Command::new(cli)
+            .args([
+                "import-midi",
+                mid.to_str().unwrap(),
+                "-o",
+                sms_song.to_str().unwrap(),
+                "--target",
+                "sms",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bad_sms_patch = scratch.0.join("bad_sms.topsong");
+    let non_md = Command::new(cli)
+        .args([
+            "patch",
+            "import",
+            tfi.to_str().unwrap(),
+            sms_song.to_str().unwrap(),
+            "-o",
+            bad_sms_patch.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!non_md.status.success());
+    assert!(String::from_utf8_lossy(&non_md.stderr).contains("not MD"));
+}
+
+#[test]
+fn import_midi_and_flag_validation_edges() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("groove.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/groove.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    let mid = scratch.0.join("song.mid");
+    assert!(
+        Command::new(cli)
+            .args([
+                "export",
+                input.to_str().unwrap(),
+                "--midi",
+                mid.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bad_out = scratch.0.join("bad_out.topsong");
+
+    // Target/profile mismatch and invalid --target / --profile / instrument ID edges.
+    for args in [
+        vec![
+            "import-midi",
+            mid.to_str().unwrap(),
+            "-o",
+            bad_out.to_str().unwrap(),
+            "--target",
+            "sms",
+            "--profile",
+            "ntsc",
+        ],
+        vec![
+            "import-midi",
+            mid.to_str().unwrap(),
+            "-o",
+            bad_out.to_str().unwrap(),
+            "--target",
+            "bogus",
+        ],
+        vec![
+            "import-midi",
+            mid.to_str().unwrap(),
+            "-o",
+            bad_out.to_str().unwrap(),
+            "--profile",
+            "sms-fm-pal",
+        ],
+        vec![
+            "export",
+            input.to_str().unwrap(),
+            "--xgm",
+            scratch.0.join("r.xgm").to_str().unwrap(),
+            "--region",
+            "pal",
+        ],
+        vec![
+            "export",
+            input.to_str().unwrap(),
+            "--echo",
+            scratch.0.join("r_echo").to_str().unwrap(),
+            "--region",
+            "pal",
+        ],
+    ] {
+        let fail = Command::new(cli).args(&args).output().unwrap();
+        assert!(!fail.status.success(), "{args:?}");
+    }
+
+    for bad_id in ["0x", "0x100", "256", "-1"] {
+        let fail = Command::new(cli)
+            .args([
+                "patch",
+                "export",
+                input.to_str().unwrap(),
+                "--instrument",
+                bad_id,
+                "-o",
+                scratch.0.join("bad.tfi").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(!fail.status.success(), "{bad_id}");
+        assert!(
+            String::from_utf8_lossy(&fail.stderr).contains("invalid --instrument"),
+            "{bad_id}"
+        );
+    }
+}
