@@ -737,3 +737,25 @@ fn macro_targets_are_accepted_on_ngcd_instruments() {
     format::validate_song(&song).unwrap();
     compiler::ngcd::compile(&song, 0, compiler::Options::default()).unwrap();
 }
+
+#[test]
+fn compiler_packs_only_subsong_referenced_adpcm_samples() {
+    let mut song = ngcd_song();
+    song.samples.insert(
+        Id(1),
+        Sample {
+            rate: 1000,
+            pcm: vec![200; 200_000],
+            loop_bounds: None,
+        },
+    );
+    song.instruments.insert(
+        Id(3),
+        Instrument::AdpcmA(DacInstrument {
+            sample: Id(1),
+            root_note: 48,
+        }),
+    );
+    let compiled = compiler::ngcd::compile(&song, 0, compiler::Options::default()).unwrap();
+    assert!(compiled.pcm.len() <= top_music::adpcm_a::MAX_BYTES);
+}

@@ -198,8 +198,14 @@ impl RenderProfile {
         }
     }
 
+    /// Master clocks per field for MD and 8-bit Sega boards. Use
+    /// [`Self::field_ticks`] for board-independent timing.
     #[must_use]
     pub const fn field_mclk(self) -> u64 {
+        debug_assert!(
+            !matches!(self, Self::NgcdV1),
+            "MD/SMS clock helper called for NGCD"
+        );
         if self.is_pal() { 1_070_460 } else { 896_040 }
     }
 
@@ -253,13 +259,22 @@ impl RenderProfile {
         }
     }
 
-    /// Z80 and PSG input clock, rounded to the nearest hertz.
+    /// Z80 and PSG input clock for MD and 8-bit Sega boards, rounded to the
+    /// nearest hertz. Use [`Self::tick_hz`] for board-independent timing.
     #[must_use]
     pub const fn chip_hz(self) -> u64 {
+        debug_assert!(
+            !matches!(self, Self::NgcdV1),
+            "MD/SMS clock helper called for NGCD"
+        );
         (self.tick_hz() + 22) / 45
     }
 
     pub(crate) const fn mclk_hz(self) -> u64 {
+        debug_assert!(
+            !matches!(self, Self::NgcdV1),
+            "MD/SMS clock helper called for NGCD"
+        );
         self.tick_hz() / 3
     }
 }

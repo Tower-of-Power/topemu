@@ -361,6 +361,9 @@ pub fn project_ngcd(
     end_tick: u64,
     loop_tick: Option<u64>,
 ) -> Result<Projection, Error> {
+    if profile != RenderProfile::NgcdV1 {
+        return Err(Error::Compile(compiler::Error::Target));
+    }
     let hz = profile.tick_hz();
     let total_samples = sample(end_tick, hz)?;
     let loop_sample = if let Some(tick) = loop_tick {
@@ -429,8 +432,11 @@ pub fn project_ngcd(
             }
         }
     }
+    // Loops beginning with `OpnbAddress` re-select the register on every pass
+    // (leaving `first_loop_input == None`), whereas hand-built loops starting
+    // directly with `OpnbData` must preserve `selected == Some(input)`.
     if let (Some(first), Some(input)) = (first_loop, first_loop_input)
-        && selected.is_some_and(|sel| sel != input)
+        && selected != Some(input)
     {
         return Err(unsupported(
             first,

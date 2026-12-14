@@ -20,7 +20,7 @@
 //! the other 8-bit/NGCD projections, channels processed later in the
 //! same tick win the shared period register.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use top_sound_rig::{
     EventLog, TimedWrite,
@@ -139,6 +139,11 @@ fn ssg_period(pitch: i32) -> u16 {
 
 /// Compile one subsong from reset.
 ///
+/// Only ADPCM-A samples referenced on ADPCM-A channels (`7..13`) by the
+/// compiled subsong's orders are packed into PCM RAM, in deterministic
+/// instrument ID order; `Sample::loop_bounds` is ignored because YM2610
+/// ADPCM-A playback is hardware one-shot.
+///
 /// # Errors
 /// Returns row diagnostics for invalid songs, conflicting voices, PCM RAM
 /// overflow (`Limit::PcmRam`) or strobe budget violations.
@@ -150,11 +155,28 @@ pub fn compile(song: &Song, subsong: usize, options: Options) -> Result<Compiled
         return Err(Error::Target);
     }
     crate::format::validate_song(song).map_err(|error| Error::InvalidSong { error, at: None })?;
-    // Pre-pack every sample referenced by an ADPCM-A instrument, in
-    // deterministic instrument ID order, packing each sample once.
+    let sub = song.subsongs.get(subsong).ok_or(Error::Subsong(subsong))?;
+    let mut referenced = BTreeSet::new();
+    for order in &sub.orders {
+        for (ch, pat_id) in order.iter().enumerate().skip(7) {
+            if let Some(rows) = sub.patterns[ch].get(pat_id) {
+                for row in rows {
+                    if let Some(id) = row.instrument {
+                        referenced.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    // Pre-pack every sample referenced by an active ADPCM-A instrument in
+    // this subsong, in deterministic instrument ID order, packing each
+    // sample once.
     let mut packer = adpcm_a::Packer::new();
     let mut spans: BTreeMap<Id, AdpcmSpan> = BTreeMap::new();
-    for instrument in song.instruments.values() {
+    for (id, instrument) in &song.instruments {
+        if !referenced.contains(id) {
+            continue;
+        }
         let Instrument::AdpcmA(dac) = instrument else {
             continue;
         };
@@ -260,7 +282,7 @@ impl Default for AdpcmVoice {
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 struct State {
-    voices: [Voice; 15],
+    voices: [Voice; 7],
     adpcm: [AdpcmVoice; 6],
     started: bool,
     fm_pitch: [Option<u16>; 4],
@@ -268,7 +290,6 @@ struct State {
     fm_fb_alg: [Option<u8>; 4],
     fm_pan: [u8; 4],
     fm_lfo: Option<u8>,
-    fm_was_active: [bool; 4],
     ssg_period: [Option<u16>; 3],
     ssg_volume: [u8; 3],
     ssg_mode: [u8; 3],
@@ -279,7 +300,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            voices: [Voice::default(); 15],
+            voices: [Voice::default(); 7],
             adpcm: [AdpcmVoice::default(); 6],
             started: false,
             fm_pitch: [None; 4],
@@ -287,7 +308,6 @@ impl Default for State {
             fm_fb_alg: [None; 4],
             fm_pan: [0xc0; 4],
             fm_lfo: None,
-            fm_was_active: [false; 4],
             ssg_period: [None; 3],
             ssg_volume: [0; 3],
             ssg_mode: [0; 3],
@@ -505,14 +525,12 @@ impl State {
                     self.fm_levels[ch][i] = Some(tl);
                 }
                 push_reg(&mut writes, OpnbBank::A, 0x28, 0xf0 | key_code);
-                self.fm_was_active[ch] = true;
             } else if ec {
                 push_reg(&mut writes, OpnbBank::A, 0x28, key_code);
                 for i in 0..4 {
                     push_reg(&mut writes, bank, 0x40 + OP[i] + suffix, 127);
                     self.fm_levels[ch][i] = Some(127);
                 }
-                self.fm_was_active[ch] = false;
             } else if active && let Some(fm) = &patch {
                 let packed = fm_pitch(pitch_now);
                 if self.fm_pitch[ch] != Some(packed) {
@@ -544,12 +562,10 @@ impl State {
                         self.fm_levels[ch][i] = Some(tl);
                     }
                 }
-                self.fm_was_active[ch] = true;
             } else if prev_active[ch] {
                 push_reg(&mut writes, OpnbBank::A, 0x28, key_code);
-                self.fm_was_active[ch] = false;
             }
-            voice.emit(song, ch, false, false, dummy);
+            voice.finish_tick(song);
         }
 
         // SSG1..SSG3.
@@ -616,7 +632,7 @@ impl State {
                 active && mode != 3 && (mode == 1 || mode == 2 || macro_noise.is_some());
             // Active-low disable bits: a cleared bit enables the source.
             mixer_bits[i] = (!tone_enabled, !noise_enabled);
-            voice.emit(song, 6 + i, false, false, dummy);
+            voice.finish_tick(song);
         }
         let mut mixer = 0x3fu8;
         for (i, (tone_disabled, noise_disabled)) in mixer_bits.iter().enumerate() {
