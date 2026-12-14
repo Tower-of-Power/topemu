@@ -575,6 +575,45 @@ pub struct PortView {
     pub status: u16,
 }
 
+/// One raw FIFO ring slot as stored (M4-1 telemetry snapshot).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FifoEntryView {
+    pub address: u32,
+    pub code: u8,
+    pub data: u16,
+    pub second_byte: bool,
+}
+
+/// Side-effect-free FIFO/DMA snapshot (M4-1). `entries` are the raw ring
+/// slots; slots at or after `count` are retired residue the fill reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FifoView {
+    pub entries: [FifoEntryView; 4],
+    pub count: u8,
+    pub address: u32,
+    pub code: u8,
+    pub dma_phase: DmaPhase,
+    /// Raw length register; zero encodes 65,536 beats.
+    pub dma_length: u16,
+    pub source_address: u32,
+    pub wide: bool,
+    pub registers: [u8; 24],
+}
+
+/// One physical commit a pop/internal slot would perform (M4-1 preview).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommitPreview {
+    pub space: Option<top_bus::VdpSpace>,
+    pub offset: u32,
+    pub lanes: u8,
+    pub value: u16,
+    /// Whether this slot retires the FIFO entry (always false for
+    /// internal fill/copy beats and first-byte VRAM pops).
+    pub completes_entry: bool,
+    /// A VSRAM store past the populated words: the beat still counts.
+    pub suppressed: bool,
+}
+
 /// Borrowed storage and sprite pipeline state. See host-api's `VdpDebug`.
 pub struct DebugView<'a> {
     pub vram: &'a [u8],
@@ -1042,6 +1081,181 @@ impl Ports {
             | (u16::from(self.raster.state.code & 32) >> 4)
             | (u16::from(self.count == 0) << 9)
             | (u16::from(self.count == 4) << 8)
+    }
+
+    /// Side-effect-free FIFO/DMA snapshot for host telemetry (M4-1). No
+    /// field of `Ports` is added; this borrows the serialized scalars.
+    #[must_use]
+    pub fn fifo_view(&self) -> FifoView {
+        let s = &self.raster.state;
+        FifoView {
+            entries: core::array::from_fn(|i| {
+                let e = self.fifo[i];
+                FifoEntryView {
+                    address: e.address,
+                    code: e.code,
+                    data: e.data,
+                    second_byte: e.second_byte,
+                }
+            }),
+            count: self.count,
+            address: s.address,
+            code: s.code,
+            dma_phase: self.dma.phase,
+            dma_length: self.dma_length(),
+            source_address: self.source_address(),
+            wide: self.wide(),
+            registers: s.reg,
+        }
+    }
+
+    /// What popping the current head entry would commit on its next slot,
+    /// mirroring `pop_byte_or_word` without mutating. `space` is `None`
+    /// for an invalid write or a suppressed VSRAM store (`suppressed`).
+    ///
+    /// # Panics
+    /// Never in practice: the remap/index conversions are bounded by the
+    /// 64 KiB VRAM and 80-byte VSRAM blocks.
+    #[must_use]
+    pub fn head_commit(&self) -> Option<CommitPreview> {
+        if self.count == 0 {
+            return None;
+        }
+        let entry = self.fifo[0];
+        let [high, low] = entry.data.to_be_bytes();
+        let vram = |a: u32| self.vram_address(a) & 0xffff;
+        match entry.code & 15 {
+            1 if self.wide() => Some(CommitPreview {
+                space: Some(top_bus::VdpSpace::Vram),
+                offset: u32::try_from(Self::remap(entry.address)).expect("remap within VRAM"),
+                lanes: 1,
+                value: u16::from(low),
+                completes_entry: true,
+                suppressed: false,
+            }),
+            1 if !entry.second_byte => Some(CommitPreview {
+                space: Some(top_bus::VdpSpace::Vram),
+                offset: vram(entry.address) ^ 1,
+                lanes: 1,
+                value: u16::from(high),
+                completes_entry: false,
+                suppressed: false,
+            }),
+            1 => Some(CommitPreview {
+                space: Some(top_bus::VdpSpace::Vram),
+                offset: vram(entry.address),
+                lanes: 1,
+                value: u16::from(low),
+                completes_entry: true,
+                suppressed: false,
+            }),
+            3 => Some(CommitPreview {
+                space: Some(top_bus::VdpSpace::Cram),
+                offset: entry.address & 0x7e,
+                lanes: 3,
+                value: entry.data & self.color_mask(),
+                completes_entry: true,
+                suppressed: false,
+            }),
+            5 => {
+                let index = entry.address as usize & 0x7e;
+                Some(CommitPreview {
+                    space: Some(top_bus::VdpSpace::Vsram),
+                    offset: u32::try_from(index).expect("VSRAM index"),
+                    lanes: 3,
+                    value: entry.data & 0x03ff,
+                    completes_entry: true,
+                    suppressed: index >= self.vsram.bytes().len(),
+                })
+            }
+            _ if entry.code & 6 == 0 && !entry.second_byte => Some(CommitPreview {
+                space: None,
+                offset: 0,
+                lanes: 0,
+                value: 0,
+                completes_entry: false,
+                suppressed: false,
+            }),
+            _ => Some(CommitPreview {
+                space: None,
+                offset: 0,
+                lanes: 0,
+                value: 0,
+                completes_entry: true,
+                suppressed: false,
+            }),
+        }
+    }
+
+    /// What one internal fill/copy slot would commit now, mirroring
+    /// `internal_dma_slot` without mutating (`None` outside Fill/CopyWrite
+    /// on an empty FIFO).
+    ///
+    /// # Panics
+    /// Never in practice: the VSRAM index conversion is bounded by the
+    /// 80-byte VSRAM block.
+    #[must_use]
+    pub fn internal_commit(&self) -> Option<CommitPreview> {
+        if self.count != 0 {
+            return None;
+        }
+        let address = self.raster.state.address;
+        let vram = (self.vram_address(address) & 0xffff) ^ 1;
+        match self.dma.phase {
+            DmaPhase::Fill
+                if self.raster.state.reg[23] >> 6 == 2 && matches!(self.fifo[3].code & 15, 1) =>
+            {
+                if self.wide() {
+                    return None;
+                }
+                Some(CommitPreview {
+                    space: Some(top_bus::VdpSpace::Vram),
+                    offset: vram,
+                    lanes: 1,
+                    value: u16::from(self.fifo[3].data.to_be_bytes()[0]),
+                    completes_entry: false,
+                    suppressed: false,
+                })
+            }
+            DmaPhase::Fill
+                if self.raster.state.reg[23] >> 6 == 2
+                    && self.raster.state.reg[1] & 4 != 0
+                    && matches!(self.fifo[0].code & 15, 3) =>
+            {
+                Some(CommitPreview {
+                    space: Some(top_bus::VdpSpace::Cram),
+                    offset: address & 0x7e,
+                    lanes: 3,
+                    value: self.fifo[0].data & self.color_mask(),
+                    completes_entry: false,
+                    suppressed: false,
+                })
+            }
+            DmaPhase::Fill
+                if self.raster.state.reg[23] >> 6 == 2
+                    && self.raster.state.reg[1] & 4 != 0
+                    && matches!(self.fifo[0].code & 15, 5) =>
+            {
+                let index = address as usize & 0x7e;
+                Some(CommitPreview {
+                    space: Some(top_bus::VdpSpace::Vsram),
+                    offset: u32::try_from(index).expect("VSRAM index"),
+                    lanes: 3,
+                    value: self.fifo[0].data & 0x03ff,
+                    completes_entry: false,
+                    suppressed: index >= self.vsram.bytes().len(),
+                })
+            }
+            DmaPhase::CopyWrite if !self.wide() => Some(CommitPreview {
+                space: Some(top_bus::VdpSpace::Vram),
+                offset: vram,
+                lanes: 1,
+                value: u16::from(self.dma.byte),
+                completes_entry: false,
+                suppressed: false,
+            }),
+            _ => None,
+        }
     }
 
     /// Samples and clears COL/SOVR together with the command latch.
