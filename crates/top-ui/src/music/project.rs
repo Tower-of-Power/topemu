@@ -88,7 +88,7 @@ pub(super) fn blank_for(
         }],
         ext: std::iter::empty().collect(),
     };
-    if target != System::Md {
+    if !matches!(target, System::Md | System::Ngcd) {
         song.instruments.remove(&Id(0));
         if target.has_opll() {
             song.instruments.insert(

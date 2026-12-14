@@ -293,11 +293,20 @@ fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
             "schema 1 supports only md",
         )?;
     }
-    require(
-        value.get("expansion").is_none() && value.get("pwm_rate").is_none(),
-        "expansion",
-        "expansion settings require schema 3",
-    )?;
+    if version < 3 {
+        require(
+            value.get("expansion").is_none() && value.get("pwm_rate").is_none(),
+            "expansion",
+            "expansion settings require schema 3",
+        )?;
+    }
+    if version < 4 {
+        require(
+            value.get("target").and_then(toml::Value::as_str) != Some("ngcd"),
+            "target",
+            "Neo Geo CD requires schema 4",
+        )?;
+    }
     value["version"] = toml::Value::Integer(version + 1);
     Ok(version + 1)
 }
@@ -459,7 +468,10 @@ fn validate_instrument(
         Instrument::Rhythm(drum) => {
             return require(drum.volume <= 15, path, "rhythm volume exceeds 15");
         }
-        Instrument::Dac(dac) | Instrument::Pcm(dac) | Instrument::Pwm(dac) => {
+        Instrument::Dac(dac)
+        | Instrument::Pcm(dac)
+        | Instrument::Pwm(dac)
+        | Instrument::AdpcmA(dac) => {
             return require(
                 dac.root_note <= 119 && samples.contains_key(&dac.sample),
                 path,
@@ -691,6 +703,22 @@ fn validate_row(
 
 fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -> bool {
     let Effect { command, value } = effect;
+    if target == System::Ngcd {
+        return match command {
+            9 => sub.grooves.contains_key(&Id(value)),
+            0xB => usize::from(value) < sub.orders.len(),
+            0xA | 0xD | 0xEC | 0xED => true,
+            0xF => value != 0,
+            0..=4 => channel < 7,
+            0x10 => channel < 4 && value >> 4 <= 1 && value & 15 <= 7,
+            0x11 | 0x61 => channel < 4 && value <= 7,
+            0x12..=0x15 => channel < 4 && value <= 127,
+            0x21 => !(4..7).contains(&channel) && value <= 3,
+            0x20 => (4..7).contains(&channel) && value <= 3,
+            0x22 => (4..7).contains(&channel) && value <= 31,
+            _ => false,
+        };
+    }
     let md = target == System::Md;
     if md && channel >= crate::CHANNELS && !matches!(command, 9 | 0xB | 0xD | 0xF | 0xEC | 0xED) {
         return false;

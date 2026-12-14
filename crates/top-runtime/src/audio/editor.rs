@@ -22,6 +22,8 @@ use std::{
     time::Duration,
 };
 
+use top_sound_rig::ngcd::NgcdRig;
+pub use top_sound_rig::ngcd::NgcdWrite;
 pub use top_sound_rig::sms::{Board as SmsAudioBoard, SmsWrite};
 use top_sound_rig::{BoardRig, SoundRig, sms::SmsRig};
 pub use top_sound_rig::{EventLog, SAMPLE_RATE};
@@ -44,6 +46,7 @@ const REFILL_WAIT: Duration = Duration::from_millis(2);
 pub enum EditorEvents {
     Md(Arc<EventLog>, bool, top_sound_rig::MdExpansion),
     Sms(Arc<EventLog<SmsWrite>>, SmsAudioBoard),
+    Ngcd(Arc<EventLog<NgcdWrite>>, Arc<[u8]>),
 }
 
 impl EditorEvents {
@@ -52,6 +55,7 @@ impl EditorEvents {
         match self {
             Self::Md(_, pal, _) => ticks_per_second(*pal),
             Self::Sms(_, board) => board.ticks_per_second(),
+            Self::Ngcd(_, _) => top_sound_rig::ngcd::TICKS_PER_SECOND,
         }
     }
 
@@ -63,11 +67,12 @@ impl EditorEvents {
                 *expansion,
             ))),
             Self::Sms(log, board) => BoardRig::Sms(Box::new(SmsRig::new(log.clone(), *board))),
+            Self::Ngcd(log, pcm) => BoardRig::Ngcd(Box::new(NgcdRig::new(log.clone(), pcm))),
         }
     }
 }
 
-type EditorRig = BoardRig<Arc<EventLog>, Arc<EventLog<SmsWrite>>>;
+type EditorRig = BoardRig<Arc<EventLog>, Arc<EventLog<SmsWrite>>, Arc<EventLog<NgcdWrite>>>;
 
 /// An immutable playback generation and its exclusive end on the sample grid.
 /// Include any desired tail in `end`.

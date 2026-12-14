@@ -179,6 +179,7 @@ impl Voice {
             Instrument::Dac(_)
             | Instrument::Pcm(_)
             | Instrument::Pwm(_)
+            | Instrument::AdpcmA(_)
             | Instrument::Ym2413(_)
             | Instrument::Rhythm(_) => None,
         }
@@ -190,6 +191,22 @@ impl Voice {
         lane.values
             .get(usize::from(self.macro_steps[index]))
             .copied()
+    }
+
+    pub(super) const fn algorithm(&self) -> u8 {
+        self.algorithm
+    }
+
+    pub(super) const fn feedback(&self) -> u8 {
+        self.feedback
+    }
+
+    pub(super) const fn tl_override(&self, index: usize) -> Option<u8> {
+        self.tl_override[index]
+    }
+
+    pub(super) fn macro_value(&self, song: &Song, target: MacroTarget) -> Option<i16> {
+        self.lane(song, target)
     }
 
     pub(super) fn noise(&self, song: &Song) -> u8 {

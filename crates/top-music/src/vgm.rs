@@ -8,6 +8,7 @@ use flate2::{Compression, write::GzEncoder};
 use top_sound_rig::{EventLog, MdWrite, OPN2_SLOT_TICKS, Opn2Part, TimedWrite, ticks_per_second};
 
 use top_sound_rig::expansion::{PcmWrite, PwmPort};
+use top_sound_rig::ngcd::{NgcdWrite, OpnbBank};
 
 use crate::{Expansion, RenderProfile, Song, compiler};
 
@@ -24,6 +25,7 @@ pub enum Operation {
     Ym2413 { reg: u8, value: u8 },
     GgStereo(u8),
     Ym2612 { part: Opn2Part, reg: u8, value: u8 },
+    Ym2610 { bank: OpnbBank, reg: u8, value: u8 },
     Psg(u8),
 }
 
@@ -346,6 +348,111 @@ pub fn project_sms(
     })
 }
 
+/// Project a Neo Geo CD log onto VGM operations. Loop membership follows
+/// the raw tick, even at a sample tie. ADPCM-B registers (bank A
+/// `$10..=$1B`), PCM RAM byte writes and sound resets are rejected
+/// because the VGM 1.71 YM2610 subset cannot express them.
+///
+/// # Errors
+/// Returns diagnostics for unsupported traces, invalid loops or sample overflow.
+pub fn project_ngcd(
+    log: &EventLog<NgcdWrite>,
+    profile: RenderProfile,
+    end_tick: u64,
+    loop_tick: Option<u64>,
+) -> Result<Projection, Error> {
+    if profile != RenderProfile::NgcdV1 {
+        return Err(Error::Compile(compiler::Error::Target));
+    }
+    let hz = profile.tick_hz();
+    let total_samples = sample(end_tick, hz)?;
+    let loop_sample = if let Some(tick) = loop_tick {
+        let start = sample(tick, hz)?;
+        if tick >= end_tick || start == total_samples {
+            return Err(Error::Loop);
+        }
+        Some(start)
+    } else {
+        None
+    };
+    let mut operations = Vec::new();
+    let mut loop_index = 0usize;
+    let mut selected: Option<(OpnbBank, u8)> = None;
+    let mut first_loop: Option<&TimedWrite<NgcdWrite>> = None;
+    let mut first_loop_input: Option<(OpnbBank, u8)> = None;
+    for event in log.as_slice() {
+        if event.tick >= end_tick {
+            return Err(unsupported(event, "strobe at or after the song end"));
+        }
+        let in_loop = loop_tick.is_some_and(|start| event.tick >= start);
+        let operation = match event.write {
+            NgcdWrite::OpnbAddress { bank, reg } => {
+                if bank == OpnbBank::A && (0x10..=0x1b).contains(&reg) {
+                    return Err(unsupported(
+                        event,
+                        "ADPCM-B register has no VGM YM2610 write",
+                    ));
+                }
+                if in_loop && first_loop.is_none() {
+                    first_loop = Some(event);
+                }
+                selected = Some((bank, reg));
+                None
+            }
+            NgcdWrite::OpnbData { bank, value } => {
+                let Some((sel_bank, reg)) = selected else {
+                    return Err(unsupported(
+                        event,
+                        "YM2610 data without an address selection",
+                    ));
+                };
+                if sel_bank != bank {
+                    return Err(unsupported(
+                        event,
+                        "YM2610 data bank does not match its address",
+                    ));
+                }
+                if in_loop && first_loop.is_none() {
+                    first_loop = Some(event);
+                    first_loop_input = selected;
+                }
+                Some(Operation::Ym2610 { bank, reg, value })
+            }
+            NgcdWrite::PcmByte { .. } | NgcdWrite::SoundReset => {
+                return Err(unsupported(event, "write has no VGM YM2610 representation"));
+            }
+        };
+        if let Some(operation) = operation {
+            operations.push(TimedOperation {
+                sample: sample(event.tick, hz)?,
+                operation,
+            });
+            if !in_loop {
+                loop_index = operations.len();
+            }
+        }
+    }
+    // Loops beginning with `OpnbAddress` re-select the register on every pass
+    // (leaving `first_loop_input == None`), whereas hand-built loops starting
+    // directly with `OpnbData` must preserve `selected == Some(input)`.
+    if let (Some(first), Some(input)) = (first_loop, first_loop_input)
+        && selected != Some(input)
+    {
+        return Err(unsupported(
+            first,
+            "loop begins with data whose YM2610 selection changes on replay",
+        ));
+    }
+    Ok(Projection {
+        operations,
+        total_samples,
+        loop_point: loop_sample.map(|sample| LoopPoint {
+            operation_index: loop_index,
+            sample,
+        }),
+    })
+}
+
 /// Compile a zero-based subsong and return VGM bytes or their gzip representation.
 ///
 /// # Errors
@@ -353,28 +460,43 @@ pub fn project_sms(
 pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Error> {
     let profile = song.render_profile;
     let opts = compiler::Options::default();
-    let projection = if song.target == crate::System::Md {
+    let (projection, adpcm_a_rom) = if song.target == crate::System::Md {
         let compiled = compiler::compile(song, subsong, opts).map_err(Error::Compile)?;
         let loop_tick = compiled
             .driver
             .loop_tick()
             .map(|field| field as u64 * profile.field_ticks());
-        project(
-            &compiled.events,
-            profile,
-            compiled.driver.end_time(),
-            loop_tick,
-        )?
-    } else {
-        let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
-        project_sms(
+        (
+            project(
+                &compiled.events,
+                profile,
+                compiled.driver.end_time(),
+                loop_tick,
+            )?,
+            None,
+        )
+    } else if song.target == crate::System::Ngcd {
+        let compiled = compiler::ngcd::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let projection = project_ngcd(
             &compiled.events,
             profile,
             compiled.end_time(),
             compiled.loop_time(),
-        )?
+        )?;
+        (projection, Some(compiled.pcm))
+    } else {
+        let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
+        (
+            project_sms(
+                &compiled.events,
+                profile,
+                compiled.end_time(),
+                compiled.loop_time(),
+            )?,
+            None,
+        )
     };
-    let vgm = encode(&projection, song)?;
+    let vgm = encode(&projection, song, adpcm_a_rom.as_deref())?;
     match format {
         Format::Vgm => Ok(vgm),
         Format::Vgz => {
@@ -385,13 +507,37 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
     }
 }
 
-fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
-    let size = match song.expansion {
-        Expansion::None => HEADER_SIZE,
-        Expansion::MegaCd => 0x70,
-        Expansion::X32 => 0x74,
+fn push_adpcm_a_block(bytes: &mut Vec<u8>, pcm: &[u8]) -> Result<(), Error> {
+    let len = u32::try_from(pcm.len()).map_err(|_| Error::Length)?;
+    let payload = len.checked_add(8).ok_or(Error::Length)?;
+    bytes.extend([0x67, 0x66, 0x82]);
+    bytes.extend(payload.to_le_bytes());
+    bytes.extend(len.to_le_bytes());
+    bytes.extend(0u32.to_le_bytes());
+    bytes.extend_from_slice(pcm);
+    Ok(())
+}
+
+fn encode(
+    projection: &Projection,
+    song: &Song,
+    adpcm_a_rom: Option<&[u8]>,
+) -> Result<Vec<u8>, Error> {
+    let size = if song.target == crate::System::Ngcd {
+        0x50
+    } else {
+        match song.expansion {
+            Expansion::None => HEADER_SIZE,
+            Expansion::MegaCd => 0x70,
+            Expansion::X32 => 0x74,
+        }
     };
     let mut bytes = vec![0; size];
+    if song.target == crate::System::Ngcd
+        && let Some(pcm) = adpcm_a_rom.filter(|pcm| !pcm.is_empty())
+    {
+        push_adpcm_a_block(&mut bytes, pcm)?;
+    }
     let mut position = 0;
     let mut index = 0;
     loop {
@@ -422,6 +568,9 @@ fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
             Operation::Ym2612 { part, reg, value } => {
                 bytes.extend([if part == Opn2Part::A { 0x52 } else { 0x53 }, reg, value]);
             }
+            Operation::Ym2610 { bank, reg, value } => {
+                bytes.extend([if bank == OpnbBank::A { 0x58 } else { 0x59 }, reg, value]);
+            }
             Operation::Psg(value) => bytes.extend([0x50, value]),
             Operation::GgStereo(value) => bytes.extend([0x4f, value]),
             Operation::Ym2413 { reg, value } => bytes.extend([0x51, reg, value]),
@@ -435,24 +584,30 @@ fn encode(projection: &Projection, song: &Song) -> Result<Vec<u8>, Error> {
     bytes[..4].copy_from_slice(b"Vgm ");
     put(&mut bytes, 0x08, VERSION);
     let profile = song.render_profile;
-    let clock = u32::try_from(profile.chip_hz()).map_err(|_| Error::Length)?;
-    put(&mut bytes, 0x0c, clock);
     put(&mut bytes, 0x18, projection.total_samples);
-    let (feedback, width, flags) = match song.target {
-        crate::System::Gg => (PSG_FEEDBACK, PSG_SHIFT_WIDTH, 0x02),
-        // Discrete TI part: 15-stage LFSR with 0/1 white taps, as in top-psg.
-        crate::System::Sg1000 => (0x0003, 15, 0x05),
-        _ => (PSG_FEEDBACK, PSG_SHIFT_WIDTH, PSG_FLAGS),
-    };
-    bytes[0x28..0x2a].copy_from_slice(&feedback.to_le_bytes());
-    bytes[0x2a] = width;
-    bytes[0x2b] = flags;
-    if song.target == crate::System::Md {
-        let mclk = u32::try_from(profile.mclk_hz()).map_err(|_| Error::Length)?;
-        put(&mut bytes, 0x2c, (mclk + 3) / 7);
-    }
-    if song.target.has_opll() {
-        put(&mut bytes, 0x10, clock);
+    if song.target == crate::System::Ngcd {
+        // Non-B YM2610 clock at $4C (bit 31 clear); the PSG and YM2612
+        // clock fields stay zero.
+        put(&mut bytes, 0x4c, 8_056_000);
+    } else {
+        let clock = u32::try_from(profile.chip_hz()).map_err(|_| Error::Length)?;
+        put(&mut bytes, 0x0c, clock);
+        let (feedback, width, flags) = match song.target {
+            crate::System::Gg => (PSG_FEEDBACK, PSG_SHIFT_WIDTH, 0x02),
+            // Discrete TI part: 15-stage LFSR with 0/1 white taps, as in top-psg.
+            crate::System::Sg1000 => (0x0003, 15, 0x05),
+            _ => (PSG_FEEDBACK, PSG_SHIFT_WIDTH, PSG_FLAGS),
+        };
+        bytes[0x28..0x2a].copy_from_slice(&feedback.to_le_bytes());
+        bytes[0x2a] = width;
+        bytes[0x2b] = flags;
+        if song.target == crate::System::Md {
+            let mclk = u32::try_from(profile.mclk_hz()).map_err(|_| Error::Length)?;
+            put(&mut bytes, 0x2c, (mclk + 3) / 7);
+        }
+        if song.target.has_opll() {
+            put(&mut bytes, 0x10, clock);
+        }
     }
     match song.expansion {
         Expansion::None => (),
@@ -574,6 +729,7 @@ fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
         }
         crate::System::Gg => ("Sega Game Gear", ""),
         crate::System::Sg1000 => ("Sega SG-1000", ""),
+        crate::System::Ngcd => ("SNK Neo Geo CD", "ネオジオCD"),
     };
     let fields = [
         field("title")?,

@@ -1,0 +1,49 @@
+version = 4
+engine = 1
+render_profile = "ngcd-v1"
+target = "ngcd"
+
+[instruments.00]
+kind = "fm"
+algorithm = 7
+feedback = 0
+ams = 0
+fms = 0
+operators = [
+    { detune = 0, multiplier = 1, tl = 127, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+    { detune = 0, multiplier = 1, tl = 127, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+    { detune = 0, multiplier = 1, tl = 127, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+    { detune = 0, multiplier = 1, tl = 12, rate_scale = 0, attack = 31, am = false, decay = 4, sustain_rate = 0, sustain_level = 2, release = 8, ssg_eg = 0 },
+]
+[instruments.01]
+kind = "psg"
+volume = 12
+[instruments.02]
+kind = "adpcm-a"
+sample = "00"
+root_note = 48
+
+[samples.00]
+codec = "u8"
+rate = 8000
+data = "CzBVep/E6Q4zWH2ix+wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW+yBFao+02f4jSG2St9wBJktwlbrfBClOc5i94gcsUXabwOUKL1R5nsPoDTJXfKHG6xA1Wn+kye4TOF2Cp8zxFjtgharP9Bk+Y4it0vccQWY="
+sha256 = "0aedd4856f8eba0963627336ad5144a9a7dbe12498e6066f0165fc97d8ddee4c"
+
+[[subsongs]]
+speed = 4
+orders = [["00","00","00","00","00","00","00","00","00","00","00","00","00"]]
+patterns = [
+    { "00" = ["C-4 00 64 ...", "OFF .. .. ...", "... .. .. ...", "E-4 00 64 ..."] },
+    { "00" = ["G-3 00 5A ...", "OFF .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["... .. .. ...", "... .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["... .. .. ...", "... .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["C-4 01 0F 2000", "OFF .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["E-4 01 0C 2001 2205", "OFF .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["G-4 01 0A 2002", "OFF .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["C-3 02 1F 2103", "OFF .. .. ...", "... .. .. ...", "C-3 02 1F ..."] },
+    { "00" = ["... .. .. ...", "... .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["... .. .. ...", "... .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["... .. .. ...", "... .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["... .. .. ...", "... .. .. ...", "... .. .. ...", "... .. .. ..."] },
+    { "00" = ["... .. .. ...", "... .. .. ...", "... .. .. ...", "... .. .. ..."] },
+]

@@ -928,3 +928,164 @@ fn import_midi_and_flag_validation_edges() {
         );
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn neo_geo_cd_check_render_stems_vgm_midi_and_patch_import() {
+    let scratch = Scratch::new();
+    let work = &scratch.0;
+    let input = work.join("ngcd.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/ngcd.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    let run = |args: &[&str]| Command::new(cli).args(args).output().unwrap();
+
+    // check
+    let check = run(&["check", input.to_str().unwrap()]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let diagnostics = String::from_utf8(check.stdout).unwrap();
+    assert!(diagnostics.contains("budget:"), "{diagnostics}");
+    assert!(diagnostics.contains("conflicts: none"), "{diagnostics}");
+
+    // render with 13 NGCD stems plus the mix
+    let wav = work.join("mix.wav");
+    let stems = work.join("stems");
+    let render = run(&[
+        "render",
+        input.to_str().unwrap(),
+        "-o",
+        wav.to_str().unwrap(),
+        "--stems",
+        stems.to_str().unwrap(),
+    ]);
+    assert!(
+        render.status.success(),
+        "{}",
+        String::from_utf8_lossy(&render.stderr)
+    );
+    assert_eq!(&fs::read(&wav).unwrap()[..4], b"RIFF");
+    assert_eq!(fs::read_dir(&stems).unwrap().count(), 13);
+    for stem in [
+        "fm1", "fm2", "fm3", "fm4", "ssg1", "ssg2", "ssg3", "adpcm-a1", "adpcm-a2", "adpcm-a3",
+        "adpcm-a4", "adpcm-a5", "adpcm-a6",
+    ] {
+        let bytes = fs::read(stems.join(format!("{stem}.wav"))).unwrap();
+        assert_eq!(&bytes[..4], b"RIFF", "{stem}");
+    }
+
+    // VGM + VGZ: YM2610 clock at 0x4C and the 67 66 82 ADPCM-A data block.
+    for (flag, name) in [("--vgm", "out.vgm"), ("--vgz", "out.vgz")] {
+        let out = work.join(name);
+        let export = run(&[
+            "export",
+            input.to_str().unwrap(),
+            flag,
+            out.to_str().unwrap(),
+        ]);
+        assert!(
+            export.status.success(),
+            "{flag}: {}",
+            String::from_utf8_lossy(&export.stderr)
+        );
+        let bytes = if flag == "--vgz" {
+            // VGZ is gzip; the VGM checks below read the plain export.
+            fs::read(work.join("out.vgm")).unwrap()
+        } else {
+            fs::read(&out).unwrap()
+        };
+        assert_eq!(&bytes[0x50..0x53], &[0x67, 0x66, 0x82], "{flag}");
+        assert_eq!(
+            u32::from_le_bytes(bytes[0x4c..0x50].try_into().unwrap()),
+            8_056_000,
+            "{flag}"
+        );
+        assert_eq!(
+            u32::from_le_bytes(bytes[0x34..0x38].try_into().unwrap()),
+            0x1c
+        );
+        assert!(bytes.windows(3).any(|w| w == [0x58, 0x28, 0xf1]), "{flag}");
+        assert!(bytes.windows(2).any(|w| w == [0x59, 0x00]), "{flag}");
+    }
+
+    // MIDI export, then import back as NGCD.
+    let midi = work.join("ngcd.mid");
+    let exported = run(&[
+        "export",
+        input.to_str().unwrap(),
+        "--midi",
+        midi.to_str().unwrap(),
+    ]);
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let imported = work.join("imported-ngcd.topsong");
+    let result = run(&[
+        "import-midi",
+        midi.to_str().unwrap(),
+        "-o",
+        imported.to_str().unwrap(),
+        "--target",
+        "ngcd",
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let imported_text = fs::read_to_string(&imported).unwrap();
+    assert!(
+        imported_text.contains("target = \"ngcd\""),
+        "{imported_text}"
+    );
+    assert!(
+        imported_text.contains("render_profile = \"ngcd-v1\""),
+        "{imported_text}"
+    );
+    assert!(run(&["check", imported.to_str().unwrap()]).status.success());
+
+    // FM patch import into an NGCD song (YM2610 shares the 4-op FM patch).
+    let groove = work.join("groove.topsong");
+    fs::write(
+        &groove,
+        include_str!("../../../crates/top-music/tests/fixtures/groove.topsong"),
+    )
+    .unwrap();
+    let tfi = work.join("patch.tfi");
+    assert!(
+        run(&[
+            "patch",
+            "export",
+            groove.to_str().unwrap(),
+            "--instrument",
+            "1",
+            "-o",
+            tfi.to_str().unwrap(),
+        ])
+        .status
+        .success()
+    );
+    let patched = work.join("patched-ngcd.topsong");
+    let result = run(&[
+        "patch",
+        "import",
+        tfi.to_str().unwrap(),
+        input.to_str().unwrap(),
+        "-o",
+        patched.to_str().unwrap(),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(run(&["check", patched.to_str().unwrap()]).status.success());
+}

@@ -180,6 +180,16 @@ share one global scope. Commands apply on the current row unless stated.
 | `18xx` | FM3 only. Toggle split frequency mode (0–1). With mode 1, write tracker pitch to all four frequency pairs. |
 | `20xy` | PSG noise only. Set rate x (0–2 fixed, 3 uses tone-3 period) and type y (0 periodic, 1 white). |
 
+Neo Geo CD (`ngcd`) shares common commands `0`–`4`, `A`, `B`, `D`, `F`,
+`09`, `EC`, and `ED`, with channel-specific differences: FM channels 1–4
+accept `10` (LFO), `11`/`61` (feedback/algorithm), `12`–`15` (operator
+TLs), and `21` (pan `0`–`3`, mute/R/L/both), rejecting `17` and `18`;
+SSG channels 1–3 use `20` for output mode (`0` tone, `1` noise, `2`
+both, `3` mute) and `22` for shared noise period (`0`–`31`); ADPCM-A
+channels 1–6 accept `21` pan (`0`–`3`) and play packed samples one-shot
+at fixed hardware rate, ignoring pitch effects `0`–`4` and
+`Sample::loop_bounds`.
+
 The public manuals supply names and conventions for these TopEmu choices.
 [Furnace manual, pp. 104–107, 346–347 and 372–373](https://tildearrow.org/furnace/doc/latest/manual.pdf),
 [DefleMask manual, pp. 24–32 and 34](https://www.deflemask.com/manual.pdf)

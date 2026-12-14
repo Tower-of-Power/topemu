@@ -15,7 +15,8 @@ use top_music::{
     midi::{ExportOptions as MidiExportOptions, ImportOptions},
     patch::{PatchFormat, Y12Metadata},
     render::{
-        Channel, MdChannel, Options, OutputSource, RATE, Renderer, SmsChannel, resample_44100, wav,
+        Channel, MdChannel, NgcdChannel, Options, OutputSource, RATE, Renderer, SmsChannel,
+        resample_44100, wav,
     },
     rom, vgm, xgm,
 };
@@ -33,8 +34,8 @@ const USAGE: &str = "Usage:
   top-music export <song.topsong> --echo DIR [--subsong N] [--echo-pcm-rate HZ]
                    (DIR must not exist)
   top-music import-midi <in.mid> -o out.topsong
-                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm]
-                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc]
+                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd]
+                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1]
                    [--speed N] [--rows N]
   top-music patch export <song.topsong> --instrument ID -o out.(tfi|vgi|eif|y12)
                    [--name S] [--dumper S] [--game S]
@@ -92,6 +93,23 @@ fn stems_for(song: &Song) -> Vec<(&'static str, Channel)> {
             Expansion::None => (),
         }
         return stems;
+    }
+    if target == System::Ngcd {
+        return vec![
+            ("fm1", Channel::Ngcd(NgcdChannel::Fm(0))),
+            ("fm2", Channel::Ngcd(NgcdChannel::Fm(1))),
+            ("fm3", Channel::Ngcd(NgcdChannel::Fm(2))),
+            ("fm4", Channel::Ngcd(NgcdChannel::Fm(3))),
+            ("ssg1", Channel::Ngcd(NgcdChannel::Ssg(0))),
+            ("ssg2", Channel::Ngcd(NgcdChannel::Ssg(1))),
+            ("ssg3", Channel::Ngcd(NgcdChannel::Ssg(2))),
+            ("adpcm-a1", Channel::Ngcd(NgcdChannel::AdpcmA(0))),
+            ("adpcm-a2", Channel::Ngcd(NgcdChannel::AdpcmA(1))),
+            ("adpcm-a3", Channel::Ngcd(NgcdChannel::AdpcmA(2))),
+            ("adpcm-a4", Channel::Ngcd(NgcdChannel::AdpcmA(3))),
+            ("adpcm-a5", Channel::Ngcd(NgcdChannel::AdpcmA(4))),
+            ("adpcm-a6", Channel::Ngcd(NgcdChannel::AdpcmA(5))),
+        ];
     }
     let mut stems = ["psg1", "psg2", "psg3", "noise"]
         .into_iter()
@@ -412,9 +430,11 @@ fn parse_system(value: &OsStr) -> Result<System, String> {
         Ok(System::SmsFm)
     } else if value == "sms-fm-rhythm" {
         Ok(System::SmsFmRhythm)
+    } else if value == "ngcd" {
+        Ok(System::Ngcd)
     } else {
         Err(format!(
-            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm)",
+            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd)",
             value.to_string_lossy()
         ))
     }
@@ -435,10 +455,12 @@ fn parse_profile(value: &OsStr) -> Result<RenderProfile, String> {
         Ok(RenderProfile::SgNtsc)
     } else if value == "sms-fm-ntsc" {
         Ok(RenderProfile::SmsFmNtsc)
+    } else if value == "ngcd-v1" {
+        Ok(RenderProfile::NgcdV1)
     } else {
         Err(format!(
             "invalid --profile value: {} (expected \
-             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc)",
+             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1)",
             value.to_string_lossy()
         ))
     }
@@ -451,6 +473,7 @@ fn default_profile(target: System) -> RenderProfile {
         System::Gg => RenderProfile::GgNtsc,
         System::Sg1000 => RenderProfile::SgNtsc,
         System::SmsFm | System::SmsFmRhythm => RenderProfile::SmsFmNtsc,
+        System::Ngcd => RenderProfile::NgcdV1,
     }
 }
 
@@ -637,9 +660,9 @@ fn patch_import(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dy
     let imported = top_music::patch::import_patch(format, &bytes)?;
     let mut song =
         load_song(&song_input).map_err(|error| format!("{}: {error}", song_input.display()))?;
-    if song.target != System::Md {
+    if !matches!(song.target, System::Md | System::Ngcd) {
         return Err(format!(
-            "patch import requires an MD song, {} is not MD",
+            "patch import requires an MD or Neo Geo CD song, {} is not MD or NGCD",
             song_input.display()
         )
         .into());
@@ -702,6 +725,26 @@ fn write_atomic(
 fn check(song: &Song) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
     for index in 0..song.subsongs.len() {
+        if song.target == System::Ngcd {
+            match compiler::ngcd::compile(song, index, compiler::Options::default()) {
+                Ok(compiled) => {
+                    let peak = compiled.fields.iter().map(Vec::len).max().unwrap_or(0);
+                    let capacity = compiler::ngcd::capacity(compiled.profile);
+                    println!("subsong {index}");
+                    println!("  budget: {peak}/{capacity} peak sound strobes per field");
+                    println!("  conflicts: none");
+                    match compiled.loop_field {
+                        Some(field) => println!("  loop point: field {field}"),
+                        None => println!("  loop point: none"),
+                    }
+                }
+                Err(error) => {
+                    eprintln!("subsong {index}: {error}");
+                    status = ExitCode::FAILURE;
+                }
+            }
+            continue;
+        }
         if song.target != System::Md {
             match compiler::sms::compile(song, index, compiler::Options::default()) {
                 Ok(compiled) => {

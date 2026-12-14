@@ -267,6 +267,7 @@ fn is_percussion_channel(target: System, channel: usize) -> bool {
         System::Md => channel == 9,
         System::Sms | System::Gg | System::Sg1000 | System::SmsFm => channel == 3,
         System::SmsFmRhythm => channel == 3 || channel >= 10,
+        System::Ngcd => channel >= 7,
     }
 }
 
@@ -334,7 +335,11 @@ fn write_vlq(out: &mut Vec<u8>, mut value: u32) {
 
 fn instrument_default_volume(instrument: &Instrument, vol_max: u8) -> u8 {
     match instrument {
-        Instrument::Fm(_) | Instrument::Dac(_) | Instrument::Pcm(_) | Instrument::Pwm(_) => vol_max,
+        Instrument::Fm(_)
+        | Instrument::Dac(_)
+        | Instrument::Pcm(_)
+        | Instrument::Pwm(_)
+        | Instrument::AdpcmA(_) => vol_max,
         Instrument::Psg(psg) => psg.volume.min(vol_max),
         Instrument::Ym2413(opll) => opll.volume.min(vol_max),
         Instrument::Rhythm(rhythm) => rhythm.volume.min(vol_max),
@@ -810,7 +815,14 @@ pub fn import_smf(bytes: &[u8], options: ImportOptions) -> Result<ImportResult, 
     let target = options.target;
     let channels = target.channel_names().len();
     let melodic = melodic_channels(target);
-    let percussion = percussion_channels(target);
+    // Neo Geo CD import allocates every note to the seven melodic
+    // FM/SSG channels; the ADPCM-A channels stay unused so no dummy
+    // sample instrument is needed to pass validation.
+    let percussion = if target == System::Ngcd {
+        Vec::new()
+    } else {
+        percussion_channels(target)
+    };
 
     // Convert ticks through the tempo map into VBlank fields.
     let mut pending: Vec<PendingNote> = Vec::new();
@@ -1089,6 +1101,21 @@ fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
                         preset: 1,
                         volume: 15,
                         custom: None,
+                    }),
+                )
+            }
+        }
+        System::Ngcd => {
+            if channel < 4 {
+                (0, Instrument::Fm(default_fm()))
+            } else {
+                // SSG channels and the unused ADPCM-A channels share the
+                // PSG default; imported notes never land on ADPCM-A.
+                (
+                    1,
+                    Instrument::Psg(PsgInstrument {
+                        volume: 15,
+                        macros: BTreeMap::new(),
                     }),
                 )
             }

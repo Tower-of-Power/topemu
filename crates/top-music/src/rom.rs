@@ -92,6 +92,10 @@ pub fn export(
     subsong: usize,
     region: Option<RenderProfile>,
 ) -> Result<Vec<u8>, Error> {
+    if song.target == crate::System::Ngcd {
+        // The Neo Geo CD Z80/68k package lands in M14-14c.
+        return Err(Error::Compile(compiler::Error::Target));
+    }
     if song.target != crate::System::Md {
         return sms::export(song, subsong, region);
     }

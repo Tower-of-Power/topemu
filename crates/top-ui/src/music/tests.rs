@@ -571,6 +571,54 @@ fn inspector_auditions_psg_on_a_compatible_channel() {
 }
 
 #[test]
+fn neo_geo_cd_blank_project_validates_auditions_and_imports_wav_as_adpcm_a() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("backup"));
+    music.finish_replace(
+        Replace::New(System::Ngcd, RenderProfile::NgcdV1, Expansion::None),
+        Instant::now(),
+    );
+    assert_eq!(music.song().target, System::Ngcd);
+    assert_eq!(music.song().channel_names().len(), 13);
+    // The blank project keeps the FM and PSG instruments and validates.
+    assert!(matches!(
+        music.song().instruments.get(&Id(0)),
+        Some(Instrument::Fm(_))
+    ));
+    assert!(matches!(
+        music.song().instruments.get(&Id(1)),
+        Some(Instrument::Psg(_))
+    ));
+    format::validate_song(music.song()).unwrap();
+    compiler::ngcd::compile(music.song(), 0, compiler::Options::default()).unwrap();
+
+    // Auditions land on compatible NGCD channels (FM1 for FM, SSG1 for PSG).
+    let _ = music.take_actions();
+    music.instrument = Some(Id(1));
+    music.note(Note::Pitch(48), true, Instant::now());
+    assert_eq!(
+        music.take_actions(),
+        vec![Action::Audition(Note::Pitch(48), 4, Id(1))]
+    );
+    let preview = music.audition(Note::Pitch(48), 4, Id(1)).unwrap();
+    compiler::ngcd::compile(&preview, 0, compiler::Options::default()).unwrap();
+    let preview = music.audition(Note::Pitch(48), 0, Id(0)).unwrap();
+    compiler::ngcd::compile(&preview, 0, compiler::Options::default()).unwrap();
+
+    // WAV import creates an ADPCM-A instrument on NGCD.
+    let wav = dir.path().join("sample.wav");
+    std::fs::write(&wav, b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x04\0\0\0\0\x80\xff\x80").unwrap();
+    music.import_wav(&wav, None, Instant::now()).unwrap();
+    let id = music.instrument.unwrap();
+    assert!(
+        matches!(music.song().instruments[&id], Instrument::AdpcmA(_)),
+        "NGCD WAV import must create an ADPCM-A instrument"
+    );
+    format::validate_song(music.song()).unwrap();
+    compiler::ngcd::compile(music.song(), 0, compiler::Options::default()).unwrap();
+}
+
+#[test]
 fn eight_bit_layouts_play_from_their_outer_channels() {
     let dir = tempfile::tempdir().unwrap();
     let mut music = Music::new(dir.path().join("backup"));

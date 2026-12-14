@@ -5,7 +5,7 @@ use egui::{Align2, DragValue, Frame, Rect, Response, Sense, Stroke, Ui, pos2, ve
 use toml::Value;
 use top_music::{
     DacInstrument, FM_CARRIERS, FmInstrument, Id, Instrument, Macro, MacroTarget, Operator, Sample,
-    SampleLoop, format, wav_import,
+    SampleLoop, System, format, wav_import,
 };
 
 use super::{
@@ -275,7 +275,10 @@ impl Music {
                     number(ui, &mut patch.volume, 0..=15, "Rhythm volume");
                 });
             }
-            Instrument::Dac(dac) | Instrument::Pcm(dac) | Instrument::Pwm(dac) => {
+            Instrument::Dac(dac)
+            | Instrument::Pcm(dac)
+            | Instrument::Pwm(dac)
+            | Instrument::AdpcmA(dac) => {
                 if ui.add(Button::secondary("Import WAV…").small()).clicked() {
                     self.actions.push(Action::ImportWav(Some(id)));
                 }
@@ -357,6 +360,8 @@ impl Music {
         };
         let replacement = match previous {
             Some(Instrument::Dac(_)) => Instrument::Dac(dac),
+            Some(Instrument::AdpcmA(_)) => Instrument::AdpcmA(dac),
+            _ if song.target == System::Ngcd => Instrument::AdpcmA(dac),
             _ => match song.expansion {
                 top_music::Expansion::None => Instrument::Dac(dac),
                 top_music::Expansion::MegaCd => Instrument::Pcm(dac),
