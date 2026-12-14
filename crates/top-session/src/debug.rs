@@ -2,6 +2,7 @@
 
 mod access_observer;
 mod cdl;
+mod dma_fifo;
 mod kdebug;
 mod mutation;
 mod source;
@@ -134,6 +135,8 @@ pub(crate) struct DebugState {
     trace_next_seq: u64,
     cdl: Option<cdl::CdlLog>,
     cdl_epoch: u64,
+    dma_fifo: Option<dma_fifo::DmaFifoLog>,
+    dma_fifo_epoch: u64,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
     source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -166,6 +169,8 @@ impl Default for DebugState {
             trace_next_seq: 0,
             cdl: None,
             cdl_epoch: 0,
+            dma_fifo: None,
+            dma_fifo_epoch: 0,
             ceiling: None,
             rules: BTreeMap::new(),
             source_rule_pcs: BTreeMap::new(),
@@ -366,6 +371,10 @@ impl DebugState {
             self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
             cdl.discontinuity(self.cdl_epoch);
         }
+        if let Some(dma_fifo) = &mut self.dma_fifo {
+            self.dma_fifo_epoch = self.dma_fifo_epoch.wrapping_add(1);
+            dma_fifo.discontinuity(self.dma_fifo_epoch);
+        }
         self.exec.invalidate_history();
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
@@ -410,6 +419,9 @@ impl DebugState {
         if self.cdl.take().is_some() {
             self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
         }
+        if self.dma_fifo.take().is_some() {
+            self.dma_fifo_epoch = self.dma_fifo_epoch.wrapping_add(1);
+        }
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
         self.cancel_step();
@@ -449,16 +461,44 @@ impl DebugState {
         self.cdl.is_some()
     }
 
+    pub(crate) fn dma_fifo_active(&self) -> bool {
+        self.dma_fifo.is_some()
+    }
+
     pub(crate) fn reset_writers(&mut self, cut: Time) {
         if let Some(writers) = &mut self.writers {
             writers.reset(cut);
         }
+        if let Some(dma_fifo) = &mut self.dma_fifo {
+            self.dma_fifo_epoch = self.dma_fifo_epoch.wrapping_add(1);
+            dma_fifo.discontinuity(self.dma_fifo_epoch);
+        }
+    }
+
+    /// Apply retained DMA/FIFO commits to the writers table (M4-1).
+    pub(crate) fn apply_dma_fifo_writers(&mut self, cut: Time) {
+        let Some(log) = &mut self.dma_fifo else {
+            return;
+        };
+        if self.writers.is_none() {
+            log.pending_commits.clear();
+            return;
+        }
+        if log.pending_commits.is_empty() {
+            return;
+        }
+        let writers = self.writers.as_mut().expect("checked above");
+        for (commit, origin, source) in log.pending_commits.drain(..) {
+            writers.record_vdp_commit(commit, origin, source);
+        }
+        writers.retain(cut);
     }
 
     pub(crate) fn chunked(&self) -> bool {
         self.armed()
             || self.tracing()
             || self.cdl_active()
+            || self.dma_fifo_active()
             || self.pause.as_ref().is_some_and(|handle| {
                 Arc::strong_count(&handle.0) > 1 || handle.0.load(Ordering::Acquire) != 0
             })
@@ -531,12 +571,24 @@ impl DebugState {
         use top_core::RunOutcome as Core;
         loop {
             self.observe_from(system);
+            if self
+                .dma_fifo
+                .as_ref()
+                .is_some_and(dma_fifo::DmaFifoLog::needs_sync)
+            {
+                let view = system.debug_fifo_view();
+                let cut = system.cut();
+                if let Some(log) = &mut self.dma_fifo {
+                    log.sync(cut, &view);
+                }
+            }
             let armed = self.armed();
             if !armed {
                 if self.writers.is_some()
                     || journal.is_some()
                     || self.trace.is_some()
                     || self.cdl.is_some()
+                    || self.dma_fifo.is_some()
                 {
                     let writers = self.writers.as_mut();
                     let outcome = self.exec.with_observer(
@@ -549,6 +601,7 @@ impl DebugState {
                                     journal.as_deref_mut(),
                                     self.trace.as_mut(),
                                     self.cdl.as_mut(),
+                                    self.dma_fifo.as_mut(),
                                 ),
                                 system,
                                 target,
@@ -557,6 +610,7 @@ impl DebugState {
                             )
                         },
                     );
+                    self.apply_dma_fifo_writers(system.cut());
                     self.observed_until = Some(system.cut());
                     return outcome;
                 }
@@ -576,6 +630,7 @@ impl DebugState {
             let console = self.console.as_mut();
             let trace = self.trace.as_mut();
             let cdl = self.cdl.as_mut();
+            let dma_fifo = self.dma_fifo.as_mut();
             let journal = journal.as_deref_mut();
             let plain_mux = !self.access.armed()
                 && self.writes.is_empty()
@@ -584,7 +639,8 @@ impl DebugState {
                 && book.is_empty()
                 && console.is_none()
                 && trace.is_none()
-                && cdl.is_none();
+                && cdl.is_none()
+                && dma_fifo.is_none();
             let outcome = if plain_mux {
                 // Fast path: plain breakpoints and stepping without collectors
                 // or access/write watches keep a direct `Inspect<Mux>` driver.
@@ -597,13 +653,14 @@ impl DebugState {
                         &self.writes,
                         self.writers.as_mut(),
                     ),
-                    (book, (journal, console, trace, cdl)),
+                    (book, (journal, console, trace, cdl, dma_fifo)),
                     system,
                     target,
                     (recovery, ceiling),
                     (video, audio),
                 )
             };
+            self.apply_dma_fifo_writers(system.cut());
             self.observed_until = Some(system.cut());
             let (mut stop, hits) = match outcome {
                 Core::Reached(t) if t == target => return Ok(()),
@@ -774,10 +831,11 @@ impl DebugState {
 fn run_unarmed_observed(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
     writers: Option<&mut Writers>,
-    (journal, trace, cdl): (
+    (journal, trace, cdl, dma_fifo): (
         Option<&mut crate::Observation>,
         Option<&mut trace::TraceLog>,
         Option<&mut cdl::CdlLog>,
+        Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -788,24 +846,22 @@ fn run_unarmed_observed(
     ),
 ) -> Result<(), StopReason> {
     let outcome = if let Some(writers) = writers {
-        let outcome = push_shared!(
-            exec,
-            |base| WriterObserver { base, writers },
-            |exec| run_unarmed_journal(
+        let outcome = push_shared!(exec, |base| WriterObserver { base, writers }, |exec| {
+            run_unarmed_journal(
                 exec,
-                (journal, trace, cdl),
+                (journal, trace, cdl, dma_fifo),
                 system,
                 target,
                 (recovery, output),
                 (video, audio),
             )
-        );
+        });
         retain_writers(writers, &outcome, system.cut());
         outcome
     } else {
         run_unarmed_journal(
             exec,
-            (journal, trace, cdl),
+            (journal, trace, cdl, dma_fifo),
             system,
             target,
             (recovery, output),
@@ -818,10 +874,11 @@ fn run_unarmed_observed(
 #[allow(clippy::type_complexity)] // Fixed unarmed observer-layer tuple.
 fn run_unarmed_journal(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (journal, trace, cdl): (
+    (journal, trace, cdl, dma_fifo): (
         Option<&mut crate::Observation>,
         Option<&mut trace::TraceLog>,
         Option<&mut cdl::CdlLog>,
+        Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -830,14 +887,14 @@ fn run_unarmed_journal(
         &mut impl top_core::av::FrameSink,
         &mut impl top_core::av::AudioSink,
     ),
-) -> top_core::RunOutcome<MdDebugReason> {
+) -> top_core::RunOutcome<Vec<top_core::RuleMatch<MdDebugReason>>> {
     if let Some(journal) = journal {
         push_shared!(
             exec,
             |base| crate::observe::CaptureJournal(journal.into(), base),
             |exec| run_unarmed_trace(
                 exec,
-                (trace, cdl),
+                (trace, cdl, dma_fifo),
                 system,
                 target,
                 (recovery, output),
@@ -847,7 +904,7 @@ fn run_unarmed_journal(
     } else {
         run_unarmed_trace(
             exec,
-            (trace, cdl),
+            (trace, cdl, dma_fifo),
             system,
             target,
             (recovery, output),
@@ -856,9 +913,14 @@ fn run_unarmed_journal(
     }
 }
 
+#[allow(clippy::type_complexity)] // Fixed unarmed observer-layer tuple.
 fn run_unarmed_trace(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (trace, cdl): (Option<&mut trace::TraceLog>, Option<&mut cdl::CdlLog>),
+    (trace, cdl, dma_fifo): (
+        Option<&mut trace::TraceLog>,
+        Option<&mut cdl::CdlLog>,
+        Option<&mut dma_fifo::DmaFifoLog>,
+    ),
     system: &mut System<Md>,
     target: Time,
     (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
@@ -866,7 +928,7 @@ fn run_unarmed_trace(
         &mut impl top_core::av::FrameSink,
         &mut impl top_core::av::AudioSink,
     ),
-) -> top_core::RunOutcome<MdDebugReason> {
+) -> top_core::RunOutcome<Vec<top_core::RuleMatch<MdDebugReason>>> {
     if let Some(trace) = trace {
         let capture_regs = trace.config().capture_registers;
         let mut pass = trace.begin();
@@ -874,13 +936,27 @@ fn run_unarmed_trace(
             push_shared!(
                 exec,
                 |base| trace::TraceObserver::<_, true>::new(base, &mut pass),
-                |exec| run_unarmed_cdl(exec, cdl, system, target, (recovery, output), (video, audio))
+                |exec| run_unarmed_dma_fifo(
+                    exec,
+                    (cdl, dma_fifo),
+                    system,
+                    target,
+                    (recovery, output),
+                    (video, audio),
+                )
             )
         } else {
             push_shared!(
                 exec,
                 |base| trace::TraceObserver::<_, false>::new(base, &mut pass),
-                |exec| run_unarmed_cdl(exec, cdl, system, target, (recovery, output), (video, audio))
+                |exec| run_unarmed_dma_fifo(
+                    exec,
+                    (cdl, dma_fifo),
+                    system,
+                    target,
+                    (recovery, output),
+                    (video, audio),
+                )
             )
         };
         if is_retained_outcome(&outcome) {
@@ -890,7 +966,57 @@ fn run_unarmed_trace(
         }
         outcome
     } else {
-        run_unarmed_cdl(exec, cdl, system, target, (recovery, output), (video, audio))
+        run_unarmed_dma_fifo(
+            exec,
+            (cdl, dma_fifo),
+            system,
+            target,
+            (recovery, output),
+            (video, audio),
+        )
+    }
+}
+
+fn run_unarmed_dma_fifo(
+    exec: &mut Inspect<access_observer::SharedObserver<'_>>,
+    (cdl, dma_fifo): (Option<&mut cdl::CdlLog>, Option<&mut dma_fifo::DmaFifoLog>),
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<Vec<top_core::RuleMatch<MdDebugReason>>> {
+    if let Some(dma_fifo) = dma_fifo {
+        let mut pass = dma_fifo.begin();
+        let outcome = push_shared!(
+            exec,
+            |base| dma_fifo::DmaFifoObserver::new(base, &mut pass),
+            |exec| run_unarmed_cdl(
+                exec,
+                cdl,
+                system,
+                target,
+                (recovery, output),
+                (video, audio)
+            )
+        );
+        if is_retained_outcome(&outcome) {
+            dma_fifo.retain(pass);
+        } else {
+            dma_fifo.discard(pass);
+        }
+        outcome
+    } else {
+        run_unarmed_cdl(
+            exec,
+            cdl,
+            system,
+            target,
+            (recovery, output),
+            (video, audio),
+        )
     }
 }
 
@@ -904,7 +1030,7 @@ fn run_unarmed_cdl(
         &mut impl top_core::av::FrameSink,
         &mut impl top_core::av::AudioSink,
     ),
-) -> top_core::RunOutcome<MdDebugReason> {
+) -> top_core::RunOutcome<Vec<top_core::RuleMatch<MdDebugReason>>> {
     if let Some(cdl) = cdl {
         let mut pass = cdl.begin();
         let outcome = push_shared!(
@@ -941,7 +1067,7 @@ fn is_retained_outcome<R>(outcome: &top_core::RunOutcome<R>) -> bool {
 
 #[allow(clippy::type_complexity)] // Fixed observer-layer tuple.
 fn run_armed_shared(
-    (exec, access, writes, writers): (
+    (exec, access, write_rules, writers): (
         &mut Inspect<Mux>,
         &AccessRules,
         &[WriteRule],
@@ -954,6 +1080,7 @@ fn run_armed_shared(
             Option<&mut kdebug::Console>,
             Option<&mut trace::TraceLog>,
             Option<&mut cdl::CdlLog>,
+            Option<&mut dma_fifo::DmaFifoLog>,
         ),
     ),
     system: &mut System<Md>,
@@ -969,7 +1096,7 @@ fn run_armed_shared(
             exec,
             |base| AccessObserver {
                 base,
-                writes,
+                writes: write_rules,
                 rules: access,
             },
             |exec| run_armed_writers(
@@ -982,18 +1109,25 @@ fn run_armed_shared(
                 sinks
             )
         )
-    } else if !writes.is_empty() {
-        push_shared!(exec, |base| WriteObserver { base, rules: writes }, |exec| {
-            run_armed_writers(
-                exec,
-                (writers, book),
-                observation,
-                system,
-                target,
-                slots,
-                sinks,
-            )
-        })
+    } else if !write_rules.is_empty() {
+        push_shared!(
+            exec,
+            |base| WriteObserver {
+                base,
+                rules: write_rules,
+            },
+            |exec| {
+                run_armed_writers(
+                    exec,
+                    (writers, book),
+                    observation,
+                    system,
+                    target,
+                    slots,
+                    sinks,
+                )
+            }
+        )
     } else {
         exec.with_observer(
             |base| access_observer::SharedObserver(base),
@@ -1021,6 +1155,7 @@ fn run_armed_writers(
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
         Option<&mut cdl::CdlLog>,
+        Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -1054,11 +1189,12 @@ fn retain_writers<R>(writers: &mut Writers, outcome: &top_core::RunOutcome<R>, c
 fn run_armed(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
     book: &mut Book,
-    (journal, console, trace, cdl): (
+    (journal, console, trace, cdl, dma_fifo): (
         Option<&mut crate::Observation>,
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
         Option<&mut cdl::CdlLog>,
+        Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -1079,28 +1215,58 @@ fn run_armed(
             |exec| {
                 if advanced {
                     push_shared!(exec, |base| RuleObserver::new(base, book), |exec| {
-                        run_console(exec, (console, trace, cdl), system, target, slots, sinks)
+                        run_console(
+                            exec,
+                            (console, trace, cdl, dma_fifo),
+                            system,
+                            target,
+                            slots,
+                            sinks,
+                        )
                     })
                 } else {
-                    run_console(exec, (console, trace, cdl), system, target, slots, sinks)
+                    run_console(
+                        exec,
+                        (console, trace, cdl, dma_fifo),
+                        system,
+                        target,
+                        slots,
+                        sinks,
+                    )
                 }
             }
         )
     } else if advanced {
         push_shared!(exec, |base| RuleObserver::new(base, book), |exec| {
-            run_console(exec, (console, trace, cdl), system, target, slots, sinks)
+            run_console(
+                exec,
+                (console, trace, cdl, dma_fifo),
+                system,
+                target,
+                slots,
+                sinks,
+            )
         })
     } else {
-        run_console(exec, (console, trace, cdl), system, target, slots, sinks)
+        run_console(
+            exec,
+            (console, trace, cdl, dma_fifo),
+            system,
+            target,
+            slots,
+            sinks,
+        )
     }
 }
 
+#[allow(clippy::type_complexity)] // Fixed observer-layer tuple.
 fn run_console(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (console, trace, cdl): (
+    (console, trace, cdl, dma_fifo): (
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
         Option<&mut cdl::CdlLog>,
+        Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -1114,7 +1280,7 @@ fn run_console(
     let Some(console) = console else {
         return run_trace_armed(
             exec,
-            (trace, cdl),
+            (trace, cdl, dma_fifo),
             system,
             target,
             (recovery, ceiling),
@@ -1127,7 +1293,7 @@ fn run_console(
         |base| kdebug::ConsoleObserver::new(base, &mut pass),
         |exec| run_trace_armed(
             exec,
-            (trace, cdl),
+            (trace, cdl, dma_fifo),
             system,
             target,
             (recovery, ceiling),
@@ -1143,9 +1309,14 @@ fn run_console(
     outcome
 }
 
+#[allow(clippy::type_complexity)] // Fixed observer-layer tuple.
 fn run_trace_armed(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (trace, cdl): (Option<&mut trace::TraceLog>, Option<&mut cdl::CdlLog>),
+    (trace, cdl, dma_fifo): (
+        Option<&mut trace::TraceLog>,
+        Option<&mut cdl::CdlLog>,
+        Option<&mut dma_fifo::DmaFifoLog>,
+    ),
     system: &mut System<Md>,
     target: Time,
     (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
@@ -1155,7 +1326,14 @@ fn run_trace_armed(
     ),
 ) -> top_core::RunOutcome<top_probe::MdDebugReason> {
     let Some(trace) = trace else {
-        return run_cdl_armed(exec, cdl, system, target, (recovery, ceiling), (video, audio));
+        return run_dma_fifo_armed(
+            exec,
+            (cdl, dma_fifo),
+            system,
+            target,
+            (recovery, ceiling),
+            (video, audio),
+        );
     };
     let capture_regs = trace.config().capture_registers;
     let mut pass = trace.begin();
@@ -1163,19 +1341,75 @@ fn run_trace_armed(
         push_shared!(
             exec,
             |base| trace::TraceObserver::<_, true>::new(base, &mut pass),
-            |exec| run_cdl_armed(exec, cdl, system, target, (recovery, ceiling), (video, audio))
+            |exec| run_dma_fifo_armed(
+                exec,
+                (cdl, dma_fifo),
+                system,
+                target,
+                (recovery, ceiling),
+                (video, audio),
+            )
         )
     } else {
         push_shared!(
             exec,
             |base| trace::TraceObserver::<_, false>::new(base, &mut pass),
-            |exec| run_cdl_armed(exec, cdl, system, target, (recovery, ceiling), (video, audio))
+            |exec| run_dma_fifo_armed(
+                exec,
+                (cdl, dma_fifo),
+                system,
+                target,
+                (recovery, ceiling),
+                (video, audio),
+            )
         )
     };
     if is_retained_outcome(&outcome) {
         trace.retain(pass, system);
     } else {
         trace.discard(pass);
+    }
+    outcome
+}
+
+fn run_dma_fifo_armed(
+    exec: &mut Inspect<access_observer::SharedObserver<'_>>,
+    (cdl, dma_fifo): (Option<&mut cdl::CdlLog>, Option<&mut dma_fifo::DmaFifoLog>),
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<top_probe::MdDebugReason> {
+    let Some(dma_fifo) = dma_fifo else {
+        return run_cdl_armed(
+            exec,
+            cdl,
+            system,
+            target,
+            (recovery, ceiling),
+            (video, audio),
+        );
+    };
+    let mut pass = dma_fifo.begin();
+    let outcome = push_shared!(
+        exec,
+        |base| dma_fifo::DmaFifoObserver::new(base, &mut pass),
+        |exec| run_cdl_armed(
+            exec,
+            cdl,
+            system,
+            target,
+            (recovery, ceiling),
+            (video, audio)
+        )
+    );
+    if is_retained_outcome(&outcome) {
+        dma_fifo.retain(pass);
+    } else {
+        dma_fifo.discard(pass);
     }
     outcome
 }
@@ -1195,9 +1429,11 @@ fn run_cdl_armed(
         return system.run_stoppable(exec, target, recovery, ceiling, video, audio);
     };
     let mut pass = cdl.begin();
-    let outcome = push_shared!(exec, |base| cdl::CdlObserver::new(base, &mut pass), |exec| {
-        system.run_stoppable(exec, target, recovery, ceiling, video, audio)
-    });
+    let outcome = push_shared!(
+        exec,
+        |base| cdl::CdlObserver::new(base, &mut pass),
+        |exec| { system.run_stoppable(exec, target, recovery, ceiling, video, audio) }
+    );
     if is_retained_outcome(&outcome) {
         cdl.retain(pass);
     } else {
@@ -1960,9 +2196,92 @@ impl Probe for DebugSession {
                 .debug
                 .writers
                 .get_or_insert_with(|| Writers::new(cut));
+            // VDP attribution rides the DMA/FIFO shadow (M4-1).
+            self.staging
+                .debug
+                .dma_fifo
+                .get_or_insert_with(|| dma_fifo::DmaFifoLog::new(false));
         } else {
             self.staging.debug.writers = None;
+            if self
+                .staging
+                .debug
+                .dma_fifo
+                .as_ref()
+                .is_none_or(|log| !log.view_enabled())
+            {
+                self.staging.debug.dma_fifo = None;
+            }
         }
+        Ok(())
+    }
+
+    fn dma_fifo_tracking(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        (!self.is_pbc()).then(|| {
+            self.staging
+                .debug
+                .dma_fifo
+                .as_ref()
+                .is_some_and(dma_fifo::DmaFifoLog::view_enabled)
+        })
+    }
+
+    fn set_dma_fifo_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let debug = &mut self.staging.debug;
+        if enabled {
+            debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
+            let epoch = debug.dma_fifo_epoch;
+            debug
+                .dma_fifo
+                .get_or_insert_with(|| dma_fifo::DmaFifoLog::new(true));
+            if let Some(log) = &mut debug.dma_fifo {
+                log.set_view_enabled(true);
+                log.clear(epoch);
+            }
+        } else if let Some(log) = &mut debug.dma_fifo {
+            log.set_view_enabled(false);
+            if debug.writers.is_none() {
+                debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
+                debug.dma_fifo = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn dma_fifo_view(&self) -> Result<top_host_api::DmaFifoView, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let log = self
+            .staging
+            .debug
+            .dma_fifo
+            .as_ref()
+            .filter(|log| log.view_enabled())
+            .ok_or(DebugError::Unavailable)?;
+        Ok(log.view())
+    }
+
+    fn clear_dma_fifo_history(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let debug = &mut self.staging.debug;
+        let log = debug
+            .dma_fifo
+            .as_mut()
+            .filter(|log| log.view_enabled())
+            .ok_or(DebugError::Unavailable)?;
+        debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
+        let epoch = debug.dma_fifo_epoch;
+        log.clear(epoch);
         Ok(())
     }
 
@@ -1975,7 +2294,7 @@ impl Probe for DebugSession {
         let master = match space {
             M68K_SPACE => MasterSlot::M68000,
             Z80_SPACE => MasterSlot::Z80,
-            WORK_RAM | Z80_RAM => {
+            WORK_RAM | Z80_RAM | VRAM | CRAM | VSRAM => {
                 return (address < self.memory_len(space)?).then_some((space, address));
             }
             _ => return None,
@@ -1994,13 +2313,8 @@ impl Probe for DebugSession {
 
     fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
         self.admit_debug()?;
-        let (ram, len) = match storage {
-            WORK_RAM if !self.is_pbc() => (top_core::MdRam::Work, 0x1_0000),
-            Z80_RAM if !self.is_pbc() => (top_core::MdRam::Sound, 0x2000),
-            _ => return Err(DebugError::Unsupported),
-        };
-        if offset >= len {
-            return Err(DebugError::InvalidTarget);
+        if self.is_pbc() || !matches!(storage, WORK_RAM | Z80_RAM | VRAM | CRAM | VSRAM) {
+            return Err(DebugError::Unsupported);
         }
         let writers = self
             .staging
@@ -2008,7 +2322,32 @@ impl Probe for DebugSession {
             .writers
             .as_ref()
             .ok_or(DebugError::Unavailable)?;
-        Ok(writers.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
+        match storage {
+            VRAM | CRAM | VSRAM => {
+                let (space, len) = match storage {
+                    VRAM => (top_core::VdpSpace::Vram, 0x1_0000),
+                    CRAM => (top_core::VdpSpace::Cram, 0x80),
+                    _ => (top_core::VdpSpace::Vsram, 0x50),
+                };
+                if offset >= len {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok(writers
+                    .last_writer_vdp(space, u32::try_from(offset).expect("physical VDP offset")))
+            }
+            WORK_RAM | Z80_RAM => {
+                let (ram, len) = if storage == WORK_RAM {
+                    (top_core::MdRam::Work, 0x1_0000)
+                } else {
+                    (top_core::MdRam::Sound, 0x2000)
+                };
+                if offset >= len {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok(writers.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
+            }
+            _ => unreachable!("guarded above"),
+        }
     }
     fn write(
         &mut self,

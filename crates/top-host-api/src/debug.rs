@@ -821,6 +821,109 @@ pub struct CdlSummary {
     pub spaces: Vec<CdlSpaceSummary>,
 }
 
+/// Which kind of VDP DMA transfer a [`DmaTransferRecord`] describes (M4-1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DmaKind {
+    /// 68000-bus source words pushed through the FIFO.
+    Bus,
+    /// VRAM fill generated beats after the trigger data-port word.
+    Fill,
+    /// Internal VRAM-to-VRAM byte copy.
+    Copy,
+}
+
+/// Physical VDP space a DMA transfer or FIFO commit targets (M4-1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DmaDestSpace {
+    Vram,
+    Cram,
+    Vsram,
+}
+
+/// One completed or active VDP DMA transfer (M4-1). `beats_done` counts
+/// transferred beats (bus words pushed, fill/copy beats committed);
+/// `completed` is false while the transfer is the live snapshot's active
+/// DMA or was aborted by a discontinuity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DmaTransferRecord {
+    /// Monotonic transfer sequence number starting at `0` for finalized
+    /// (completed or aborted) transfers, or `u64::MAX` for an in-flight
+    /// active transfer appended to [`DmaFifoView::transfers`].
+    pub seq: u64,
+    pub kind: DmaKind,
+    /// Programmed 68000 source byte address (bus DMA); for fill/copy the
+    /// programmed low source bits are reported as-is.
+    pub source: u32,
+    pub dest_space: Option<DmaDestSpace>,
+    /// Programmed destination (command address register at start).
+    pub dest_address: u32,
+    /// Programmed length in beats (65,536 when the register held zero).
+    pub length_beats: u32,
+    /// Beats completed when the record was finalized.
+    pub beats_done: u64,
+    /// True when the transfer ran to length zero without discontinuity.
+    pub completed: bool,
+    /// 68000 bus-hold ticks charged to this transfer (bus kind only).
+    pub bus_hold_ticks: u64,
+    /// Start edge in the machine's reference domain.
+    pub started_at: Time,
+    /// Completion/abort edge, when known.
+    pub ended_at: Option<Time>,
+}
+
+/// One FIFO-full CPU stall (M4-1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FifoWaitRecord {
+    /// Waiting CPU (`M68K` or `Z80` source IDs).
+    pub source: SourceId,
+    /// Wait duration in master ticks.
+    pub wait_ticks: u64,
+    /// Edge at which the write was readied.
+    pub at: Time,
+}
+
+/// Live FIFO/DMA snapshot (M4-1): occupancy `0..=4` plus the active DMA
+/// phase, if any.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FifoSnapshot {
+    pub occupancy: u8,
+    /// Active DMA kind while a transfer is running.
+    pub active_kind: Option<DmaKind>,
+    /// Beats remaining in the active transfer, when known.
+    pub active_remaining: Option<u32>,
+    /// Current programmed source address of the active transfer.
+    pub active_source: Option<u32>,
+    /// Current destination address of the active transfer.
+    pub active_dest: Option<u32>,
+}
+
+/// Owned snapshot of the opt-in DMA/FIFO telemetry log (M4-1).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DmaFifoView {
+    /// Whether telemetry recording is enabled on this probe.
+    pub enabled: bool,
+    /// Live FIFO/DMA snapshot.
+    pub snapshot: FifoSnapshot,
+    /// Finalized (completed or aborted) transfers, oldest first with
+    /// monotonic `seq` starting at `0`, followed when a DMA is currently
+    /// active by its in-flight snapshot using sentinel `seq == u64::MAX`
+    /// (`completed == false`, `ended_at == None`), bounded.
+    pub transfers: Vec<DmaTransferRecord>,
+    /// Recorded FIFO-full waits, oldest first, bounded.
+    pub waits: Vec<FifoWaitRecord>,
+    /// Transfers evicted by the ring bound since the last clear.
+    pub dropped_transfers: u64,
+    /// Waits evicted by the ring bound since the last clear.
+    pub dropped_waits: u64,
+    /// Monotonic discontinuity epoch (clear, load, reset, rewind, integrity).
+    pub epoch: u64,
+}
+
+/// Hard bound retained for completed DMA transfer records (M4-1).
+pub const MAX_DMA_FIFO_TRANSFERS: usize = 256;
+/// Hard bound retained for FIFO-full wait records (M4-1).
+pub const MAX_DMA_FIFO_WAITS: usize = 256;
+
 pub trait Probe {
     /// Available on CPUs supporting `Over`, `Out` and `RunTo`. The accompanying
     /// bank is meaningful only on the Z80.
@@ -1007,6 +1110,32 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if the query or view is unavailable.
     fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError>;
+    /// Whether this probe supports DMA/FIFO telemetry and whether it is enabled.
+    fn dma_fifo_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable opt-in VDP DMA/FIFO telemetry (M4-1). Disabling
+    /// clears retained records and restores zero-cost execution.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported (such as PBC), `Refused` in integrity mode.
+    fn set_dma_fifo_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned snapshot of the DMA/FIFO telemetry view.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported or `Refused` in integrity mode,
+    /// `Unavailable` when telemetry is disabled.
+    fn dma_fifo_view(&self) -> Result<DmaFifoView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear retained DMA/FIFO records, bumping the discontinuity epoch
+    /// without disabling telemetry.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
+    /// or `Unavailable` when telemetry is disabled.
+    fn clear_dma_fifo_history(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
     /// # Errors
     /// Returns an error if admission fails or the write is unsupported.
     fn write(

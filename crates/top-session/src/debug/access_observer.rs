@@ -31,6 +31,8 @@ pub(super) trait Collectors {
     fn fact(&self, fact: &ObservationFact);
     fn wants_registers(&self, master: u8, pc: u32) -> bool;
     fn registers(&mut self, regs: Option<RegisterSample>);
+    fn wants_vdp_fifo(&self) -> bool;
+    fn vdp_fifo(&self, event: top_core::VdpFifoEvent);
 }
 
 impl<O> Collectors for O
@@ -106,6 +108,12 @@ where
     fn registers(&mut self, regs: Option<RegisterSample>) {
         self.md_registers(regs);
     }
+    fn wants_vdp_fifo(&self) -> bool {
+        Observer::wants_vdp_fifo(self)
+    }
+    fn vdp_fifo(&self, event: top_core::VdpFifoEvent) {
+        self.md_vdp_fifo(event);
+    }
 }
 
 impl Rewind for SharedObserver<'_> {
@@ -123,10 +131,22 @@ impl Observer for SharedObserver<'_> {
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = bus_probes::WRITE | bus_probes::READ | bus_probes::RMW_WRITE;
     const BUS_STREAMS: bool = false;
+    // Shared debug paths only (never Play): keep one monomorphized scheduler
+    // instantiation across CDL and M4 telemetry collectors while
+    // `wants_vdp_fifo()` gates per-dot FIFO tracking at runtime.
+    const VDP_DMA_FIFO: bool = true;
     const STACK_BOUNDARIES: bool = true;
     const MD_RAM_WRITES: bool = true;
     const MD_EVENTS: bool = true;
     const RULE_EVENTS: bool = true;
+
+    fn wants_vdp_fifo(&self) -> bool {
+        self.0.wants_vdp_fifo()
+    }
+
+    fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
+        self.0.vdp_fifo(event);
+    }
 
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
     fn event(&mut self, _: u8, _: &top_core::Event) {}
