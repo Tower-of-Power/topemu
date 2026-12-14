@@ -1,66 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The general access observer runs directly. When extra collectors are armed,
-//! their callbacks share one MD scheduler instantiation.
-use super::{Book, WriterObserver, Writers, cdl, kdebug, run_armed, trace};
+//! Shared non-generic MD observer multiplexer (`ADR-0004` #8, #96). Debug
+//! collector combinations route through one `SharedObserver` scheduler
+//! instantiation per run mode (`run_stoppable` / `run_with_output`), leaving
+//! `Play` and the plain `Mux` breakpoint path unshared and untouched.
 use alloc::{boxed::Box, vec::Vec};
 use core::any::Any;
 use top_core::{
-    Flow, Inspect, Md, MdMachine, MdRamWrite, Observer, ProbeEvent, Rewind, RuleMatch, RunOutcome,
-    Slot, System, Time,
-    av::{AudioSink, FrameSink},
-    bus_probes,
+    Flow, MdRamWrite, Observer, ProbeEvent, Rewind, RuleMatch, Time, bus_probes,
     observe::{InstructionStart, ObservationFact, RegisterSample, StackBoundary},
 };
-use top_probe::{MdDebugReason, access::AccessObserver};
-
-pub(super) fn run_access_rules(
-    (exec, writers): (&mut Inspect<AccessObserver<'_>>, Option<&mut Writers>),
-    book: &mut Book,
-    observation: (
-        Option<&mut crate::Observation>,
-        Option<&mut kdebug::Console>,
-        Option<&mut trace::TraceLog>,
-        Option<&mut cdl::CdlLog>,
-    ),
-    system: &mut System<Md>,
-    target: Time,
-    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
-    (video, audio): (&mut impl FrameSink, &mut impl AudioSink),
-) -> RunOutcome<MdDebugReason> {
-    if let Some(writers) = writers {
-        exec.with_observer(
-            |base| WriterObserver { base, writers },
-            |exec| {
-                run_armed::<_, true>(
-                    exec,
-                    book,
-                    observation,
-                    system,
-                    target,
-                    (recovery, ceiling),
-                    (video, audio),
-                )
-            },
-        )
-    } else if observation.0.is_some()
-        || observation.1.is_some()
-        || observation.2.is_some()
-        || observation.3.is_some()
-        || !book.is_empty()
-    {
-        run_armed::<_, true>(
-            exec,
-            book,
-            observation,
-            system,
-            target,
-            (recovery, ceiling),
-            (video, audio),
-        )
-    } else {
-        system.run_stoppable(exec, target, recovery, ceiling, video, audio)
-    }
-}
+use top_probe::MdDebugReason;
 
 type Matches = Vec<RuleMatch<MdDebugReason>>;
 type Stop<'a> = dyn FnMut(u16, Time, u64, u16, Matches) + 'a;
@@ -102,6 +51,35 @@ where
         self.md_finish(from, until, stop)
     }
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Matches> {
+        if O::BUS_PROBES & bus_probes::READ == 0
+            && let ProbeEvent::AfterWithStatus {
+                master,
+                addr,
+                size,
+                pc,
+                data,
+                kind,
+                at,
+                ..
+            } = *event
+        {
+            if O::BUS_PROBES == bus_probes::NONE || !kind.is_write() {
+                return Flow::Continue;
+            }
+            return Observer::probe(
+                self,
+                &ProbeEvent::After {
+                    master,
+                    addr,
+                    size,
+                    pc,
+                    data,
+                    kind,
+                    at,
+                },
+                resumed,
+            );
+        }
         Observer::probe(self, event, resumed)
     }
     fn stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
