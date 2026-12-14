@@ -3,7 +3,7 @@
 
 - System — `32xcd`
 - Impact — high — loader correctness
-- Source keys and contract — [composition §4](../specs/32xcd/system.md#4-firmware-handoff)
+- Source keys and contract — [composition §4](../../crates/top-core/src/x32cd/mod.rs (note 8))
 
 ## Question
 

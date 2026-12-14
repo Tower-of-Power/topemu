@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Authored ROM integration from megasd-mdplus.md §§1–3 (official contract).
+//! Authored ROM integration from `crates/top-cart/src/megasd.rs` (official contract).
 //! HACK-0020 timing/reset choices are emulator policy, not hardware measurements.
 use std::{fs, num::NonZeroU64, path::PathBuf, process::Command};
 use top_cart::megasd::{Config, Track};

@@ -1,6 +1,104 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CHD v5 CD admission and hunk streaming, from disc-media.md §1.2–1.4.
-//! No container padding, decoder state or cache policy enters disc identity.
+//! CHD v5 CD admission and hunk streaming. No container padding, decoder
+//! state or cache policy enters disc identity.
+//!
+//! # Used in
+//!
+//! Host import of Redump-style CHD v5 images (and `chdman createcd` output)
+//! for Mega CD discs and MSU-MD packs. The frame source it publishes feeds
+//! `stream.rs`; the timeline it builds is the one in `timeline.rs` /
+//! `model.rs`.
+//!
+//! # Overview
+//!
+//! Each CHD unit is one frame: 2,352 main bytes, then 96 subcode bytes.
+//! Tracks occupy `ceil(FRAMES/4)*4` units (padding units are not disc
+//! frames); stored (`V*`) pregaps are part of the track, other pregaps are
+//! virtual disc time. Audio is big-endian in CHD and little-endian in BIN;
+//! normalize to the canonical little-endian layout. A CHD made from a
+//! CUE/BIN produces the same canonical fingerprint as that CUE/BIN when
+//! CONTROL flags and subcode agree. The heavy codecs come from the pinned
+//! `chd` crate, wrapped here so `top-core` never sees it.
+//!
+//! # Behaviour and quirks
+//!
+//! ### 1.2 CHD layout (Redump Mega CD set)
+//!
+//! **O:** one corpus image, *Lunar - Eternal Blue (Japan) (Demo)*
+//! (file SHA-256 `aedd5e9e…7ad1`, header raw SHA-1
+//! `632e0ff15100112b11ee9d9be3c0ee82d0836f5d`):
+//!
+//! - CHD **v5**, compressors `cdlz`, `cdzl`, `cdfl`.
+//! - Hunk = 19,584 bytes = 8 frames. Unit = 2,448 bytes (2,352 + 96).
+//! - Logical size 41,978,304 = 17,148 frames. Two `CHT2` metadata entries:
+//!   - `TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:16457 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0`
+//!   - `TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:685 PREGAP:150 PGTYPE:VAUDIO PGSUB:NONE POSTGAP:0`
+//! - 16,457 pads to 16,460 and 685 pads to 688, and 16,460 + 688 = 17,148.
+//!   This confirms the 4-frame track padding.
+//!
+//! These rules follow from that layout, from the chdman CD format (MAME,
+//! `official` for the tool) and from G's reader (`cdd.c:424–600`,
+//! `single-source` for G's interpretation, matched by the observation):
+//!
+//! ```text
+//! | Rule | Contract |
+//! | Frame | Each CHD unit is one frame: 2,352 main bytes, then 96 subcode bytes. |
+//! | Track order | `CHT2` (or legacy `CHTR`) entries, one per track, in track-number order starting at 1. A missing, duplicate or non-increasing number, or a negative count, is an import error. G stops reading tracks there (`cdd.c:506–508`). We fail closed instead. |
+//! | Padding | Each track occupies `ceil(FRAMES / 4) × 4` units in the CHD. The padding units are not disc frames. G `cdd.c:566`. |
+//! | Pregap stored | `PGTYPE` starting with `V` means `PREGAP` frames are stored at the start of the track's `FRAMES` (they are part of the file). They become the track's INDEX 00 interval. G `cdd.c:549–557`. |
+//! | Pregap not stored | Any other `PGTYPE` means `PREGAP` frames are a virtual gap that occupies disc time but no CHD units. Synthesize it as DC does for a CUE `PREGAP` (silence or a generated data sector, per track type). |
+//! | `POSTGAP` | Virtual frames after the track, like CUE `POSTGAP`. G `cdd.c:563`. |
+//! | Track types | `MODE1_RAW` (2,352), `MODE1` (2,048 cooked; synthesize sync/header/EDC/ECC), `AUDIO`. `MODE2_RAW`, `MODE2_FORM1/2` and others are refused in M2 (DC refuses Mode 2 today). |
+//! | Audio byte order | **Big-endian** 16-bit samples in CHD, little-endian in BIN. Normalize to the canonical little-endian layout. G `cdd.c:1517–1540` (CHD, "big-endian") versus `:1655–1690` (BIN). |
+//! | Subcode | `SUBTYPE:NONE` (the Redump case) means the 96 bytes are absent or zero. Synthesize P/Q with DC `pq-position-v1` exactly as for CUE+BIN. `RW` or `RW_RAW` means the CHD carries subcode. The two layouts are uncited (U-0571). R–W come from the file, converted to the packed form DC uses. P/Q (and CONTROL) come from the file only when the stored Q passes its CRC-16; otherwise keep the synthesized P/Q. Record the provenance. |
+//! | Control flags | CHT2 has no PRE/DCP/4CH field. CONTROL is data (4) for data tracks and 0 for audio unless the CHD's own subcode Q says otherwise. A CUE with `FLAGS PRE` and its CHD conversion therefore differ in identity. That is correct: the information is lost in the container. |
+//! | Parent CHD | Refused in M2 (`parent` SHA-1 non-zero, or any map entry that references a parent hunk). Redump sets are standalone. |
+//! | Header checks | Validate the v5 header, hunk size a multiple of 2,448 and at most 1 MiB (chdman CD hunks are 19,584 bytes), unit size 2,448, and logical size equal to the sum of padded track units. Bound the map length by the file before it is read. At admission, check every map entry: a compressed hunk needs room for its CD codec header plus data, at most the hunk size plus that header, inside the file; an uncompressed hunk must lie inside the file; a self reference must name an earlier hunk that holds data (no self or parent chain). Refuse the file otherwise. During play, a short read of an uncompressed hunk or a decoder panic is a media fault, never zero-filled data. Verify each decompressed hunk's CRC from the CHD map, and refuse a mismatch (§2.4). |
+//! ```
+//!
+//!
+//! ### 1.3 CUE/BIN/ISO alike
+//!
+//! A CHD made by `chdman createcd` from a CUE/BIN produces the **same
+//! canonical fingerprint** (DC `disc-canon-v1`) as that CUE/BIN when CONTROL
+//! flags and subcode agree. This holds because gap materialization, padding
+//! removal, byte order and P/Q synthesis are all specified above.
+//! Equivalence is tested with an authored CUE/BIN and its chdman-built CHD
+//! (§6).
+//!
+//!
+//! ### 1.4 CHD reader: crate or our own
+//!
+//! ```text
+//! | Criterion | `chd` 0.4.0 (chd-rs) | Own reader |
+//! | Licence | BSD-3-Clause. Default dependencies: `claxon` (Apache-2.0), `flate2` with `zlib-rs` (MIT/Apache-2.0 + Zlib), `lzma-rust2` (Apache-2.0), `zrip` (MIT), `crc`/`bitreader`/`arrayvec`/`text_io` (MIT OR Apache-2.0), `zerocopy` (BSD-2/Apache/MIT), `byteorder` (Unlicense/MIT). All are compatible with MPL-2.0 distribution and need NOTICE attribution only. The GPL-3.0 `rc-chd` is **excluded**. | No new licences. |
+//! | Scope | v1–v5, every CD codec (`cdlz`, `cdzl`, `cdfl`, `cdzs`), hunk CRC, metadata access by tag. CHT2 parsing is ours (raw metadata only). | Would have to reimplement LZMA, Deflate, FLAC and Huffman decoders, or depend on the same crates anyway. |
+//! | Safety | No `unsafe` in the crate (O, grep). Library code returns `Result` with no `unwrap`/`panic!` outside tests (O). | Ours to audit. |
+//! | Determinism | Pure integer decoders. FLAC and LZMA are lossless, so the output is the stored bytes whatever the decoder's internals. | Same. |
+//! | Errors | Typed errors for header, codec and CRC. | Ours. |
+//! | Precedent | ADR-0001 already lists "CHD (pure-Rust `chd` crate)". | — |
+//! ```
+//!
+//! **Recommendation: use `chd` = "=0.4.0", `default-features = false`,
+//! features `std` + `want_subcode` + `want_raw_data_sector` (needed for CD
+//! frames) + `verify_block_crc` (hunk CRC checks).** Leave out `fast_lzma`
+//! unless it measurably helps, `fast_zstd` (C `zstd-safe`) and `encode`.
+//! Pin the version like `symphonia`. Add the dependency rows to the
+//! licence/NOTICE check. Wrap it in `top-content` so `top-core` never sees
+//! it. Any defect found becomes a local fix or an upstream report decided by
+//! the owner (upstream contribution policy).
+//!
+//!
+//! # Known unknowns
+//!
+//! - U-0571 — which of `RW` / `RW_RAW` has which subcode layout (uncited; synthesized P/Q otherwise).
+//!
+//! # References
+//!
+//! 1. **MAME** — [chdman documentation, `createcd`/`extractcd`](https://docs.mamedev.org/tools/chdman.html#createcd); `official` for the CHD tool's CD layout options.
+//! 2. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/cd_hw/cdd.c` CHD reader (track stop, padding, pregap storage, byte order); `single-source` for G's interpretation, matched by the observed Redump layout.
+//! 3. **C** — `chd` crate 0.4.0 (SnowflakePowered/chd-rs), BSD-3-Clause, pinned `=0.4.0` with `std` + `want_subcode` + `want_raw_data_sector` + `verify_block_crc` (see the reader-choice note; licence rows in `NOTICE`, GPL-3.0 `rc-chd` excluded).
+//! 4. **O** — one corpus CHD observed by hash/metadata only (Lunar - Eternal Blue (Japan) (Demo): file SHA-256 `aedd5e9e…7ad1`, header raw SHA-1 `632e0ff15100112b11ee9d9be3c0ee82d0836f5d`, v5, `cdlz/cdzl/cdfl`, 19,584-byte hunks).
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -147,7 +245,7 @@ fn map_offset(h: &Header) -> u64 {
 }
 // SHA-256 over raw metadata entries and raw map bytes. The v5 header SHA-1 is
 // never verified by the reader, and uncompressed maps carry no CRC, so the
-// identity cache binds these bytes directly (disc-media.md §2.5).
+// identity cache binds these bytes directly (`crates/top-core/src/mcd/mod.rs` §2.5).
 fn structure(file: &mut File, path: &Path, h: &Header) -> Result<[u8; 32], DiscError> {
     let (_, meta) = metadata(file, path, h)?;
     let at = map_offset(h);
@@ -973,7 +1071,7 @@ fn chd_manifest(
     manifest
 }
 
-// Identity-cache key (disc-media.md §2.5): size, header SHA-1, raw metadata
+// Identity-cache key (`crates/top-content/src/disc/stream.rs` §2.5): size, header SHA-1, raw metadata
 // and map bytes, and the parsed layout including Q-derived CONTROL.
 fn identity_key(source: &Source) -> [u8; 32] {
     let mut key = Sha256::new();

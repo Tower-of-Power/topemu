@@ -15,7 +15,7 @@ Serial save access still needs the actual cartridge wiring and chip.
 
 ## What the references say
 
-[Cartridge spec X1](../specs/md/cartridge.md#nor-flash-save-and-other-serial-save-boards)
+[Cartridge spec X1](../../crates/top-cart/src/flash.rs)
 identifies the product family, `/TIME` read and write paths and a
 512 Kbit-class 25-series device (`single-source`). The specified evidence
 gives no register or pin map for this board. Pier Solar's SPI wiring

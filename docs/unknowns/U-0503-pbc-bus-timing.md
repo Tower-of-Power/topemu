@@ -7,7 +7,7 @@ Does the host stretch Z80 cartridge, WRAM or VDP cycles? What happens on overlap
 
 ## What the references say
 
-The [Genesis SMS-program VRAM trace](https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#95841) measures active-line service (hw-measured). It does not record Z80 /WAIT or a PAL frame. [Host timing](../specs/md/vdp.md#clocks) gives nominal regional clock ratios (consensus) and measured H32 geometry.
+The [Genesis SMS-program VRAM trace](https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming#95841) measures active-line service (hw-measured). It does not record Z80 /WAIT or a PAL frame. Host timing (`crates/top-vdp/src/lib.rs`) gives nominal regional clock ratios (consensus) and measured H32 geometry.
 
 ## How it could be settled
 
@@ -15,4 +15,4 @@ On identified NTSC and PAL boards record MCLK, Z80 clock, /WAIT, /M1, /MREQ, /IO
 
 ## Current implementation choice
 
-Use the regional ratios, zero added waits and ordered byte-service rule in the [PBC timing table](../specs/sms/pbc.md#timing-and-clocks). [HACK-0012](../hacks/HACK-0012-md-pbc-mode4-slot-phase.md) tracks the provisional phase and blanking service.
+Use the regional ratios, zero added waits and ordered byte-service rule in the `PBC timing table` (`crates/top-vdp/src/ports/pbc.rs`). [HACK-0012](../hacks/HACK-0012-md-pbc-mode4-slot-phase.md) tracks the provisional phase and blanking service.

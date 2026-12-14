@@ -1,6 +1,6 @@
 # HACK-0001 — H32 slot phase
 
-- Status: replaced-by-model. See [VDP specification](../specs/md/vdp.md#h32-x-column-die-model).
+- Status: replaced-by-model. See VDP specification (`crates/top-vdp/src/slots.rs`).
 - Component: `top-vdp`, `HackId::H32Phase`.
 - Affects: Mode 5 software that exercises this case, independent of title.
 - Former symptom with the switch disabled: rendering stops before the affected dot and reports the disabled hypothesis.

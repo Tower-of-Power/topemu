@@ -8,6 +8,7 @@ pub mod content;
 pub mod diagnostics;
 mod driver;
 mod events;
+pub mod gdb;
 pub use top_content::firmware;
 mod bram_backup;
 pub mod input;
@@ -61,6 +62,8 @@ use top_session::{GuardError, PauseHandle};
 #[derive(Debug)]
 pub enum Command {
     NativeCapture,
+    /// Replace the session's enabled cheat patches (session state).
+    SetCheats(top_cheats::Patches),
     Palette(top_session::PaletteEdit),
     CapturePalettePixels(bool),
     CaptureEvents(Option<u64>),
@@ -115,6 +118,8 @@ pub enum Reply {
     NativeCapture(Option<Box<top_gfx::OwnedFrame>>),
     EventSymbols(Arc<top_probe::symbols::Symbols>),
     Done,
+    /// Which cheat patch kinds the session can apply.
+    Cheats(top_cheats::Support),
     State(Vec<u8>),
     Rule(RuleId),
     /// The cut the pause was admitted at. Status may have moved on by the

@@ -500,6 +500,321 @@ fn a_refused_load_keeps_the_resume_keys_and_an_accepted_load_drops_them() {
     }
 }
 
+#[test]
+fn debug_write_memory_boundary_prefetch_refill_and_straddle() {
+    use crate::md::{DebugMemorySpace, DebugMemoryWrite, DebugWriteMemoryError};
+    // Park the 68000 at a genuine Boundary x Running cut (the session
+    // run loop's own parks are mid-instruction).
+    let park = |pc: u32| -> System<Md> {
+        let mut md = machine();
+        let mut regs = crate::md::initial_main();
+        regs.au = pc.wrapping_add(4);
+        regs.ird = 0x60fe;
+        regs.irc = 0x0000;
+        md.machine.sys.island.main =
+            top_m68000::M68000::from_registers(crate::md::MAIN_CONFIG, regs, 0);
+        md
+    };
+    // Refill: poking the opcode word at pc re-derives ir/ird/irc.
+    let mut md = park(0xff_1000);
+    assert_eq!(md.main_debug_pc(), 0xff_1000);
+    let _ = md
+        .machine
+        .sys
+        .island
+        .board
+        .work
+        .write(0x1000, &[0x4e, 0x71, 0x60, 0xfe]);
+    let changes = md
+        .debug_write_memory(&[DebugMemoryWrite {
+            space: DebugMemorySpace::WorkRam,
+            address: 0x1000,
+            bytes: alloc::vec![0x70],
+        }])
+        .unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(md.main_registers().ird, 0x7071);
+    assert_eq!(md.main_registers().irc, 0x60fe);
+    assert_eq!(md.debug_epoch(), 1);
+    // Straddle: at pc = $A03FFE (Z80 RAM held by the 68000), window
+    // bytes 2..4 land on the YM port at $A04000 and are unreadable
+    // storage, so an aliased poke of the mirrored sound-RAM byte
+    // refuses the whole batch atomically.
+    let mut md = park(0xa0_3ffe);
+    md.machine.sys.island.board.state.busack.level = 1;
+    md.machine.sys.island.board.state.busreq.level = 1;
+    md.machine.sys.island.board.state.reset[1].level = 0;
+    let _ = md.machine.sys.island.board.sound.set(0x1ffe, 0x60);
+    let _ = md.machine.sys.island.board.sound.set(0x1fff, 0xfe);
+    let result = md.debug_write_memory(&[DebugMemoryWrite {
+        space: DebugMemorySpace::SoundRam,
+        address: 0x1ffe,
+        bytes: alloc::vec![0x61],
+    }]);
+    assert_eq!(result, Err(DebugWriteMemoryError::Unavailable));
+    assert_eq!(md.machine.sys.island.board.sound.bytes()[0x1ffe], 0x60);
+    assert_eq!(md.debug_epoch(), 0);
+    // An unrelated poke outside pc..pc+4 succeeds in the same park,
+    // even though the window itself is unreadable.
+    let changes = md
+        .debug_write_memory(&[DebugMemoryWrite {
+            space: DebugMemorySpace::SoundRam,
+            address: 0x1000,
+            bytes: alloc::vec![0x42],
+        }])
+        .unwrap();
+    assert_eq!(changes.len(), 1);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One §4.1 table walk.
+fn debug_poke_registers_m68k_admission_and_pc_refill() {
+    use crate::md::{DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError};
+    use top_m68000::DebugRegister as M;
+    // Park at a genuine Boundary x Running cut (see the memory refill
+    // test above for why the session parks cannot serve here).
+    let park = |pc: u32| -> System<Md> {
+        let mut md = machine();
+        let mut regs = crate::md::initial_main();
+        regs.au = pc.wrapping_add(4);
+        regs.ird = 0x60fe;
+        regs.irc = 0x0000;
+        regs.usp = 0x1111;
+        regs.ssp = 0x2222;
+        md.machine.sys.island.main =
+            top_m68000::M68000::from_registers(crate::md::MAIN_CONFIG, regs, 0);
+        md
+    };
+    let poke = |id, value| DebugRegisterPoke {
+        id: DebugRegisterId::M68k(id),
+        value,
+    };
+    let mut md = park(0xff_2000);
+    let _ = md
+        .machine
+        .sys
+        .island
+        .board
+        .work
+        .write(0x1000, &[0x70, 0x01, 0x60, 0xfe]);
+    // Plain data/address pokes: one epoch bump for the batch.
+    let changes = md
+        .debug_poke_registers(&[poke(M::D(0), 0xdead_beef), poke(M::A(0), 0x1234)])
+        .unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(md.main_registers().d[0], 0xdead_beef);
+    assert_eq!(md.main_registers().a[0], 0x1234);
+    assert_eq!(md.debug_epoch(), 1);
+    // Identical poke is a no-op: no changes, no epoch movement.
+    let changes = md
+        .debug_poke_registers(&[poke(M::D(0), 0xdead_beef)])
+        .unwrap();
+    assert!(changes.is_empty());
+    assert_eq!(md.debug_epoch(), 1);
+    // SR masking: bits outside 0xa71f are discarded, not refused.
+    let changes = md.debug_poke_registers(&[poke(M::Sr, 0xffff)]).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(md.main_registers().sr, 0xa71f);
+    assert_eq!(md.debug_epoch(), 2);
+    // Combined SR+A7+USP+SSP in pinned order: SR flips to user mode
+    // first, USP names the post-flip active slot, A7 (last) wins it,
+    // SSP names the inactive slot directly.
+    let changes = md
+        .debug_poke_registers(&[
+            poke(M::A7, 0xaaaa),
+            poke(M::Usp, 0xbbbb),
+            poke(M::Sr, 0x0700),
+            poke(M::Ssp, 0xcccc),
+        ])
+        .unwrap();
+    let regs = md.main_registers();
+    assert_eq!(regs.sr & 0x2000, 0);
+    assert_eq!(regs.usp, 0xaaaa, "A7 last wins the active (user) slot");
+    assert_eq!(regs.ssp, 0xcccc);
+    assert!(changes.iter().any(|c| c.id == DebugRegisterId::M68k(M::Sr)));
+    // PC poke at Boundary x Running: refill words and au move coherently.
+    let epoch = md.debug_epoch();
+    let changes = md.debug_poke_registers(&[poke(M::Pc, 0xff_1000)]).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(md.debug_epoch(), epoch + 1);
+    assert_eq!(md.main_debug_pc(), 0xff_1000);
+    let regs = md.main_registers();
+    assert_eq!(regs.ird, 0x7001);
+    assert_eq!(regs.irc, 0x60fe);
+    assert_eq!(regs.au, 0xff_1004);
+    // Odd / out-of-range PC and device-port PC refuse atomically.
+    for (value, expected) in [
+        (0xff_1001u64, DebugRegisterPokeError::InvalidTarget),
+        (0xc0_0000u64, DebugRegisterPokeError::Unavailable),
+    ] {
+        assert_eq!(
+            md.debug_poke_registers(&[poke(M::Pc, value)]),
+            Err(expected),
+            "pc {value:#x}"
+        );
+        assert_eq!(md.main_debug_pc(), 0xff_1000, "refusal leaves PC alone");
+        assert_eq!(md.debug_epoch(), epoch + 1);
+    }
+    // One million exceeds 24 bits.
+    assert_eq!(
+        md.debug_poke_registers(&[poke(M::Pc, 0x100_0000)]),
+        Err(DebugRegisterPokeError::InvalidTarget)
+    );
+    // Direct prefetch-register pokes are refused outright.
+    for reg in [M::Ird, M::Irc, M::Au] {
+        assert_eq!(
+            md.debug_poke_registers(&[poke(reg, 0)]),
+            Err(DebugRegisterPokeError::Refused),
+            "{reg:?}"
+        );
+    }
+    // PC = $FFFFFE wraps the 24-bit prefetch window: bytes 2..4 come
+    // from $000000/$000001 (the cartridge header, readable storage).
+    let _ = md
+        .machine
+        .sys
+        .island
+        .board
+        .work
+        .write(0xfffe, &[0x12, 0x34]);
+    md.debug_poke_registers(&[poke(M::Pc, 0x00ff_fffe)])
+        .unwrap();
+    assert_eq!(md.main_debug_pc(), 0x00ff_fffe);
+    let regs = md.main_registers();
+    assert_eq!(regs.ird, 0x1234);
+    assert_eq!(regs.irc, 0x00ff, "wrapped window bytes from $000000");
+    assert_eq!(regs.au, 0x0100_0002);
+    // Mixed batch with one bad component applies nothing at all.
+    let before = md.main_registers();
+    let epoch = md.debug_epoch();
+    assert_eq!(
+        md.debug_poke_registers(&[poke(M::D(1), 0x99), poke(M::Pc, 0xff_1001)]),
+        Err(DebugRegisterPokeError::InvalidTarget)
+    );
+    assert_eq!(md.main_registers().d, before.d);
+    assert_eq!(md.debug_epoch(), epoch);
+}
+
+#[test]
+fn debug_poke_registers_z80_admission() {
+    use crate::md::{DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError};
+    use top_z80::DebugRegister as Z;
+    let poke = |id, value| DebugRegisterPoke {
+        id: DebugRegisterId::Z80(id),
+        value,
+    };
+    // A fresh machine's Z80 is held in Reset: every poke refuses.
+    let mut md = machine();
+    assert_eq!(
+        md.debug_poke_registers(&[poke(Z::Bc, 0x1234)]),
+        Err(DebugRegisterPokeError::Unavailable)
+    );
+    assert_eq!(md.debug_epoch(), 0);
+    // Park the sound CPU at a plain boundary.
+    md.machine.sys.island.sound =
+        top_z80::Z80::new(crate::md::SOUND_CONFIG, top_z80::Registers::power_on(), 0);
+    let changes = md
+        .debug_poke_registers(&[
+            poke(Z::Bc, 0x1234),
+            poke(Z::Pc, 0x8000),
+            poke(Z::Iff1, 1),
+            poke(Z::R, 0x80),
+            poke(Z::Im, 2),
+            poke(Z::AfAlt, 0xbeef),
+        ])
+        .unwrap();
+    assert_eq!(changes.len(), 6);
+    assert_eq!(md.debug_epoch(), 1);
+    let regs = md.sound_registers();
+    assert_eq!(regs.bc, 0x1234);
+    assert_eq!(regs.pc, 0x8000);
+    assert!(regs.iff1 && !regs.ei, "IFF1 poke never sets the ei latch");
+    assert_eq!(regs.r, 0x80, "R writes all 8 bits");
+    assert_eq!(regs.im, 2);
+    assert_eq!(regs.af_alt, 0xbeef);
+    // IM = 3 refuses the whole batch atomically.
+    assert_eq!(
+        md.debug_poke_registers(&[poke(Z::Bc, 0x9999), poke(Z::Im, 3)]),
+        Err(DebugRegisterPokeError::InvalidTarget)
+    );
+    assert_eq!(md.sound_registers().bc, 0x1234);
+    assert_eq!(md.debug_epoch(), 1);
+    // Internal latches refuse.
+    for reg in [Z::Wz, Z::Q, Z::Ei, Z::P] {
+        assert_eq!(
+            md.debug_poke_registers(&[poke(reg, 1)]),
+            Err(DebugRegisterPokeError::Refused),
+            "{reg:?}"
+        );
+    }
+    // Identical poke is a no-op.
+    let changes = md.debug_poke_registers(&[poke(Z::Bc, 0x1234)]).unwrap();
+    assert!(changes.is_empty());
+    assert_eq!(md.debug_epoch(), 1);
+}
+
+#[test]
+fn debug_poke_registers_matches_handbuilt_equivalent() {
+    use crate::md::{DebugRegisterId, DebugRegisterPoke};
+    use top_m68000::DebugRegister as M;
+    let park = |pc: u32| -> System<Md> {
+        let mut md = machine();
+        let mut regs = crate::md::initial_main();
+        regs.au = pc.wrapping_add(4);
+        regs.ird = 0x60fe;
+        regs.irc = 0x0000;
+        md.machine.sys.island.main =
+            top_m68000::M68000::from_registers(crate::md::MAIN_CONFIG, regs, 0);
+        md
+    };
+    let mut poked = park(0xff_2000);
+    let _ = poked
+        .machine
+        .sys
+        .island
+        .board
+        .work
+        .write(0x1000, &[0x70, 0x01, 0x60, 0xfe]);
+    let _ = poked
+        .debug_poke_registers(&[
+            DebugRegisterPoke {
+                id: DebugRegisterId::M68k(M::D(0)),
+                value: 7,
+            },
+            DebugRegisterPoke {
+                id: DebugRegisterId::M68k(M::Pc),
+                value: 0xff_1000,
+            },
+        ])
+        .unwrap();
+    // Hand-built equivalent: same storage, registers installed directly.
+    let mut hand = park(0xff_1000);
+    let _ = hand
+        .machine
+        .sys
+        .island
+        .board
+        .work
+        .write(0x1000, &[0x70, 0x01, 0x60, 0xfe]);
+    hand.machine.sys.island.main =
+        top_m68000::M68000::from_registers(crate::md::MAIN_CONFIG, poked.main_registers(), 0);
+    let hash = |md: &mut System<Md>| {
+        let (mut scratch, mut cache) = md.hash_tools();
+        md.state_hash(&mut scratch, &mut cache).unwrap()
+    };
+    // debug_epoch is session metadata, not machine state: the hashes
+    // compare machine state, which must be identical by construction.
+    assert_eq!(hash(&mut poked), hash(&mut hand));
+    // Resume both to the same edge: canonical state stays identical.
+    let mut exec_a = Inspect::trace(Counts::default(), TableKind::Fast);
+    let mut exec_b = Inspect::trace(Counts::default(), TableKind::Fast);
+    let _ = run(&mut poked, &mut exec_a, 200_000);
+    let _ = run(&mut hand, &mut exec_b, 200_000);
+    assert_eq!(poked.main_registers(), hand.main_registers());
+    assert_eq!(poked.work_ram(), hand.work_ram());
+    assert_eq!(hash(&mut poked), hash(&mut hand));
+}
+
 // Replace the chunk `tag` of the File image `into` with the same chunk of
 // `from`. Each chunk carries its own checksum, so the result is well formed.
 fn transplant(into: &mut [u8], from: &[u8], tag: [u8; 4]) {

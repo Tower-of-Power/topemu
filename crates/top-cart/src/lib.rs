@@ -1,6 +1,147 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega Drive cartridge device. The composition owns bus arbitration,
-//! external-window selects, data residue and deterministic peer events.
+//! Mega Drive cartridge bus device — connector selects, driven-lane reads and deterministic board state.
+//!
+//! # Used in
+//!
+//! Mega Drive / Genesis cartridge slot (B-series connector), bare and under Mega CD / 32X composition.
+//! Image normalization in `image`, PCB wiring and loader selection in `board`, register decode in `mapper`,
+//! serial EEPROM in `eeprom`, NOR flash in `flash`, exception rows in `profiles`.
+//!
+//! # Overview
+//!
+//! An image supplies bytes; a board profile supplies address decode, wiring, mapper state and memory devices.
+//! Selection order is project policy: explicit board metadata, then a verified revision match, then unambiguous
+//! format/header declarations; ambiguous saves and nonstandard banking need profile selection or an unresolved
+//! diagnostic rather than speculative RAM. A plain image can use a linear board profile.
+//!
+//! # Register / port map
+//!
+//!
+//!```text
+//! Connector signal | Behaviour | Evidence
+//! B17 `/CE0`, also called `/C_CE` | Primary cartridge select. Normally selects `$000000–$3FFFFF`. In the swapped cartridge/expansion configuration selects the upper 4 MiB window instead. | \[1\], K2
+//! B26 `/ASEL` or `/LO_MEM` | Low-memory select spans `$000000–$7FFFFF` in the pinout. Custom boards can qualify addresses independently of `/CE0`. | \[1\]
+//! B16 `/OE`, B18 `/AS`, B28 `/LWR`, B29 `/UWR` | Read enable and address strobe, plus independent low and high write strobes. Odd byte uses D7–D0 and `/LWR`. Even byte uses D15–D8 and `/UWR`. A word write asserts both. A1 is the lowest address pin. | \[1\]
+//! B31 `/TIME` | Selects `$A13000–$A130FF` on reads and writes. The selected board decodes the register, byte lane and direction. Include read side effects. The 32X adapter also uses `$A130EC–$A130EF` for its ID. | \[1\], \[3\], \[4\]
+//! B32 `/CART`, B27 `/VRES`, B20 `/DTACK` | Cartridge presence input to console, reset signal, and cartridge-access acknowledge input to console. Keep these as bus-level hooks for profiles that use them. | \[1\]
+//!```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Cartridge selection and bus cycles.**
+//!
+//! An image supplies bytes. A board profile supplies address decode, wiring, mapper
+//! state, and memory devices. The project requires all documented mapper profiles,
+//! including flash cartridges, all open ROM formats and no emulator-imposed
+//! image size ceiling. The capacity and unreachable banks of each hardware
+//! profile still apply. Use explicit board metadata where available, then a
+//! verified revision match, then unambiguous format/header declarations. A plain
+//! image can use a linear board profile. Ambiguous saves and nonstandard banking
+//! need profile selection or an unresolved diagnostic rather than speculative RAM.
+//! This selection order is project policy. Companion
+//! crates/top-cart/src/board.rs documents the default loader policy per
+//! header declaration, the > 4 MiB banking catalog (including Terraonion `MegaSD`
+//! and Mega `EverDrive` PRO/X7), and the secondary known-exceptions table
+//! (board-profiles.csv).
+//! [U-0018]
+//! tracks the remaining open fallback and > 32 MiB questions.
+//!
+//!
+//!```text
+//! Connector signal | Behaviour | Evidence
+//! B17 `/CE0`, also called `/C_CE` | Primary cartridge select. Normally selects `$000000–$3FFFFF`. In the swapped cartridge/expansion configuration selects the upper 4 MiB window instead. | \[1\], K2
+//! B26 `/ASEL` or `/LO_MEM` | Low-memory select spans `$000000–$7FFFFF` in the pinout. Custom boards can qualify addresses independently of `/CE0`. | \[1\]
+//! B16 `/OE`, B18 `/AS`, B28 `/LWR`, B29 `/UWR` | Read enable and address strobe, plus independent low and high write strobes. Odd byte uses D7–D0 and `/LWR`. Even byte uses D15–D8 and `/UWR`. A word write asserts both. A1 is the lowest address pin. | \[1\]
+//! B31 `/TIME` | Selects `$A13000–$A130FF` on reads and writes. The selected board decodes the register, byte lane and direction. Include read side effects. The 32X adapter also uses `$A130EC–$A130EF` for its ID. | \[1\], \[3\], \[4\]
+//! B32 `/CART`, B27 `/VRES`, B20 `/DTACK` | Cartridge presence input to console, reset signal, and cartridge-access acknowledge input to console. Keep these as bus-level hooks for profiles that use them. | \[1\]
+//!```
+//!
+//! Read results carry a driven-bit mask. A window miss or unconnected lane has
+//! no cartridge driver unless another decoded device drives it. Delegate
+//! composition with bus residue, transfer timing and master-specific visibility
+//! to the MD bus header in `crates/top-core/src/md/board.rs`. Feed 68000, banked Z80 and VDP DMA transactions
+//! through the bus with their own strobes and ownership. A mapper latch takes
+//! effect at the target write's effect edge for subsequent accesses. Exact
+//! assertion and sampling edges remain [U-0120].
+//! Use an address mask only for physically unwired lines or a documented alias.
+//! A missing byte, absent ROM chip and an intentional driven constant are
+//! distinct decode outcomes. Puggsy identifies a fake save device via write/read
+//! probing and Fido Dido is reported to fail with forced zero on a cartridge miss
+//! (\[2\]). Both are reasons to test undriven cycles using the bus specification.
+//!
+//!
+//! 2. **Sega Channel, `TeraDrive` and SVP boundaries.**
+//!
+//! - Sega Channel is an add-on cartridge/receiver with downloadable program
+//!   storage. Its downloaded image and physical adapter are different media
+//!   profiles. The reviewed GPGX source contains a commented stub that passes
+//!   through the bus. It is no register-level reference (\[10\]).
+//! - `TeraDrive` combines a PC and Mega Drive with cartridge support. The
+//!   PC/MD sharing and boot logic belong to the machine configuration.
+//!   BlastEm’s `TeraDrive` hardware notes describe boot firmware probing both
+//!   cartridge/expansion ranges for nonempty data and looking for a
+//!   shifted Sega signature. This is `TeraDrive` boot software behavior (\[11\]).
+//! - SVP implementation is E2.10. Preserve cartridge ROM at
+//!   `$000000–$1FFFFF`, shared DRAM `$300000–$31FFFF` and aliases through
+//!   `$37FFFF`, cell-arranged windows `$390000–$39FFFF` and
+//!   `$3A0000–$3AFFFF`, and system I/O hooks at `$A15000–$A1500F`
+//!   (command/result at `$A15000/02`, status at `$A15004`, other hooks for
+//!   the SVP spec). Forward eligible VDP DMA and CPU cycles through the bus.
+//!   Reserve the `SV` declaration at `$1C8` for SVP interpretation (\[12\]).
+//!
+//!
+//! 3. **Deterministic state and timing.**
+//!
+//! This is the project integration contract. A profile owns selection
+//! latches, protection and reset state, writable cartridge memory, pending
+//! serial/flash operations and board-controlled signals. A checkpoint stores
+//! all guest-observable state and outstanding deadlines. Persistence stores
+//! the committed retained bytes, following the project's confirmation policy.
+//! Powered device state and reset of the console or a bus master are separate
+//! events. Use master clock timestamps for device deadlines and bus access
+//! edges, with no independent wall-clock scheduling. The sources establish
+//! some peripheral timings (\[5\]–\[7\], \[8\], \[9\]). Exact select and reset edge offsets,
+//! reset classes, DMA and Z80 strobes, and any board-inserted wait states
+//! are covered by the bus specification and [U-0120]
+//! or the board-specific questions below. A convenient zero-cycle mapper
+//! delay beyond the bus cycle is a modeling choice pending those measurements.
+//!
+//!
+//! # Known unknowns
+//!
+//! - [U-0120] — exact cartridge select assertion and sampling edges.
+//! - [U-0018] — reliable generic fallback for missing or bad board metadata, and > 32 MiB questions (see `board` and `profiles`).
+//! - [U-0010] — unseeded SRAM power-up patterns and physical alias extents are board-specific.
+//!
+//! # References
+//!
+//! 1. Connector wiring and access selects | [Melair cartridge pinout](https://mrmelair.com/2019/01/17/sega-megadrive-genesis-cartridge-pinout/), [ChN cartridge build and pinout](https://www.chn-dev.net/Projects/MultiConsoleCopier/), Sega MDII service manuals 001, 001-2, 001-3 schematics for board connections | `single-source` for select windows and timing interpretation
+//!
+//! 2. Protection and compatibility symptoms | Known-bugs research, MD-073–088, 106, 110–111, 120–124, 130, 132, 134–135 and CD-044 | `single-source` per report
+//!
+//! 3. 32X ID window | Sega Mega Drive Technical Info #9, MD-TECH-09-100694, Address Checker Memory Mapping p. 6 | `official`
+//!
+//! 4. Standard mapper write widths and reset at startup | ref: PicoDrive@91a378c:pico/carthw/carthw.c:15–101 | `single-source`
+//!
+//! 5. X24C01/02 protocol and part timings | [Xicor Data Book](https://bitsavers.trailing-edge.com/components/xicor/1990_Xicor_Data_Book.pdf), X24C01 and X24C02 individual data sheets | `official`
+//!
+//! 6. Conventional 24C01C/02C/04C/08C/16C protocol, timing and addressing | [Microchip DS20006141A](https://ww1.microchip.com/downloads/en/DeviceDoc/AT24C01C-AT24C02C-AT24C04C-AT24C08C-Data-Sheet-20006141A.pdf), AC characteristics and device operation; [DS20006051](https://ww1.microchip.com/downloads/aemDocuments/documents/MPD/ProductDocuments/DataSheets/AT24C16C-16-Kbit-I2C-Serial-EEPROM-DS20006051.pdf), same sections | `official`
+//!
+//! 7. 24C65 cache, pointer and programming times | [Microchip DS21073J](https://ww1.microchip.com/downloads/en/DeviceDoc/21073j.pdf), §§1, 3–5, 7–8 | `official`
+//!
+//! 8. PRO/CORE EDIO, addressing, status and FIFO behaviour | ref: mega-ed-pub@7064f45:edio/everdrive.h:13–141; ref: mega-ed-pub@7064f45:fpga/mapper/lib_base/base_io.sv:32–139, 146–238, 243–364; ref: mega-ed-pub@7064f45:fpga/mapper/lib_base/everdrive.sv:185–193 | `official`
+//!
+//! 9. FM1208S Sonic 3 variant and FM1808 part behaviours | [Sonic 3 FeRAM adapter](https://test.hackaday.io/project/13425-sonic-3-feram-adapter/discussion-173644); [Radio 2005-11, Japanese Sonic 3 PCB tracing, fig. 9](https://tehnoarhiv.cc/ra/2005-11.pdf); [Ramtron FM1808 data sheet](https://www.tme.eu/Document/c5908833f432af44bdcf17ff6a3c32df/fm1808ds_r3_1.pdf), AC characteristics | `single-source` for mapped board details, `official` for FM1808
+//!
+//! 10. Sega Channel device preservation record and stub | [Video Game History Foundation, Sega Channel recovery](https://gamehistory.org/segachannel/); ref: Genesis-Plus-GX@2499cd3:core/cart_hw/md_cart.c:2581–2590 | `single-source`
+//!
+//! 11. `TeraDrive` machine identity and cartridge | [BlastEm TeraDrive hardware notes](https://www.retrodev.com/blastem/trac/wiki/TeradriveHardwareNotes), TMSS Firmware; [MAME's TeraDrive machine definition](https://github.com/mamedev/mame/blob/master/src/mame/pc/teradrive.cpp) | `single-source`
+//!
+//! 12. SVP bus hooks | archived project notes `knowledge/platforms/sega-mega-drive-svp.md`, “External memory” and “68000-side registers,” citing notaz SVP documentation and ares | `single-source` for unverified hooks
+//!
+//! [U-0010]: archived source
+//! [U-0018]: archived source
+//! [U-0120]: archived source
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -80,12 +221,17 @@ impl Driven {
 pub struct LinearRom<'a> {
     bytes: &'a [u8],
     mask: u32,
+    cheats: Option<&'a top_cheats::Patches>,
 }
 
 impl<'a> LinearRom<'a> {
     #[must_use]
     pub const fn new(bytes: &'a [u8], mask: u32) -> Self {
-        Self { bytes, mask }
+        Self {
+            bytes,
+            mask,
+            cheats: None,
+        }
     }
 
     #[must_use]
@@ -98,8 +244,13 @@ impl<'a> LinearRom<'a> {
         }
         let [high, low] = [beat.addr, beat.addr + 1]
             .map(|addr| self.bytes.get((addr & self.mask) as usize).copied());
-        let data = u16::from_be_bytes([high.unwrap_or(0), low.unwrap_or(0)]);
         let mask = u16::from_be_bytes([high.map_or(0, |_| 0xff), low.map_or(0, |_| 0xff)]);
+        let mut bytes = [high.unwrap_or(0), low.unwrap_or(0)];
+        if let Some(word) = self.cheats.and_then(|patches| patches.rom_word(beat.addr)) {
+            let replaced = (word & mask) | (u16::from_be_bytes(bytes) & !mask);
+            bytes = replaced.to_be_bytes();
+        }
+        let data = u16::from_be_bytes(bytes);
         Driven::from_word(beat, data, mask)
     }
 }
@@ -374,6 +525,9 @@ pub struct Cartridge {
     /// Mega Net UART registers and both byte queues.
     meganet: Option<MemBlock>,
     xband_game: Option<Box<Cartridge>>,
+    /// Session cheat patches consulted on ROM reads. Empty unless the
+    /// host enabled cheats; never serialized (see top-cheats).
+    cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
@@ -483,12 +637,32 @@ impl Cartridge {
             megasd_tracks: Box::new([]),
             meganet,
             xband_game: None,
+            cheats: top_cheats::Patches::new(),
         })
     }
 
     #[must_use]
     pub const fn board(&self) -> Board {
         self.config.board
+    }
+
+    /// Install the session's enabled cheat patches. Only the ROM part
+    /// is consulted here, on cartridge reads; the session applies the
+    /// RAM part itself. Passing an empty set restores the stock read
+    /// path. The patches also go to a nested XBAND game cartridge,
+    /// whose reads sit behind the same connector pins.
+    pub fn set_cheats(&mut self, patches: top_cheats::Patches) {
+        if let Some(game) = &mut self.xband_game {
+            game.set_cheats(patches);
+        } else {
+            self.cheats = patches;
+        }
+    }
+
+    /// The installed cheat patches, empty when cheats are off.
+    #[must_use]
+    pub fn cheats(&self) -> &top_cheats::Patches {
+        &self.cheats
     }
 
     /// MD+ intent and diagnostic status for explicit `MegaSD` profiles.
@@ -902,6 +1076,12 @@ impl Cartridge {
         self.device_window.clone()
     }
 
+    /// Whether ROM reads can be affected by an active cheat.
+    #[must_use]
+    pub fn rom_patched(&self) -> bool {
+        !self.cheats.rom_is_empty() || self.xband_game.as_deref().is_some_and(Self::rom_patched)
+    }
+
     /// Borrow immutable storage for a ROM-only beat at this bus address.
     /// Keep the entire parallel-save window on the device path even while
     /// disabled. A latch write can change either lane there at its effect
@@ -911,6 +1091,7 @@ impl Cartridge {
         (addr < APERTURE && !self.device_window().contains(&addr)).then_some(LinearRom {
             bytes: &self.rom,
             mask: self.config.board.rom_mask,
+            cheats: (!self.cheats.rom_is_empty()).then_some(&self.cheats),
         })
     }
 
@@ -936,6 +1117,27 @@ impl Cartridge {
             }
             _ => None,
         }
+    }
+
+    /// Debug parallel-SRAM byte write through the write barrier. `None`
+    /// when no parallel SRAM is fitted (absent, flash or EEPROM save), or
+    /// the offset is outside it; `Some(false)` on a no-op.
+    pub fn debug_set_sram_byte(&mut self, offset: usize, value: u8) -> Option<bool> {
+        let Save::Parallel(save) = self.config.board.save else {
+            return None;
+        };
+        if save.kind != ParallelKind::Sram {
+            return None;
+        }
+        let mem = self.save.as_mut()?;
+        if offset >= mem.len() {
+            return None;
+        }
+        if mem.bytes()[offset] == value {
+            return Some(false);
+        }
+        let _ = mem.set(offset, value);
+        Some(true)
     }
 
     /// Whether a strobed lane selects persistent cartridge storage.
@@ -1137,14 +1339,15 @@ impl Cartridge {
         if serial.1 != 0 {
             return serial;
         }
-        let hi = self.read_byte(addr);
-        let lo = self.read_byte(addr + 1);
+        let replacement = (!self.cheats.rom_is_empty())
+            .then(|| self.cheats.rom_word(addr))
+            .flatten()
+            .map(u16::to_be_bytes);
+        let hi = self.read_byte(addr, replacement.map(|bytes| bytes[0]));
+        let lo = self.read_byte(addr + 1, replacement.map(|bytes| bytes[1]));
         (
             u16::from_be_bytes([hi.unwrap_or(0), lo.unwrap_or(0)]),
-            u16::from_be_bytes([
-                if hi.is_some() { 0xff } else { 0 },
-                if lo.is_some() { 0xff } else { 0 },
-            ]),
+            u16::from_be_bytes([hi.map_or(0, |_| 0xff), lo.map_or(0, |_| 0xff)]),
         )
     }
 
@@ -1207,10 +1410,10 @@ impl Cartridge {
         (enabled && p.aperture(addr)).then_some((p, writable))
     }
 
-    fn read_byte(&self, addr: u32) -> Option<u8> {
+    fn read_byte(&self, addr: u32, replacement: Option<u8>) -> Option<u8> {
         if let Some(mem) = &self.paprium {
             return self.scalars.paprium.read(addr, mem, || {
-                self.mapped_rom(addr & self.config.board.rom_mask)
+                self.mapped_rom(addr & self.config.board.rom_mask, replacement)
             });
         }
         if let Some((p, _)) = self.parallel(addr) {
@@ -1232,7 +1435,7 @@ impl Cartridge {
                 .then(|| {
                     self.rom
                         .get((addr & self.config.board.rom_mask) as usize)
-                        .copied()
+                        .map(|&byte| replacement.unwrap_or(byte))
                 })
                 .flatten();
         }
@@ -1248,21 +1451,21 @@ impl Cartridge {
                 .mapper
                 .rom_index(self.config.board.mapper, addr, self.rom.len())?
                 & self.config.board.rom_mask;
-        self.mapped_rom(index)
+        self.mapped_rom(index, replacement)
     }
 
-    fn mapped_rom(&self, index: u32) -> Option<u8> {
+    fn mapped_rom(&self, index: u32, replacement: Option<u8>) -> Option<u8> {
         let index = index as usize;
         self.writable
             .as_ref()
             .and_then(|m| m.get(index))
-            .or_else(|| self.rom.get(index).copied())
+            .or_else(|| self.rom.get(index).map(|&byte| replacement.unwrap_or(byte)))
     }
 
     fn indirect_read(&self) -> Option<u8> {
         let addr = self.scalars.transport.indirect & 0x7fff_ffff;
         match addr {
-            0..=0x00ff_ffff => self.mapped_rom(addr),
+            0..=0x00ff_ffff => self.mapped_rom(addr, None),
             0x0100_0000..=0x0107_ffff if matches!(self.config.board.save, Save::Parallel(_)) => {
                 self.save.as_ref()?.get((addr - 0x0100_0000) as usize)
             }

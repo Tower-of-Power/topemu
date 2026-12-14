@@ -33,6 +33,17 @@ pub enum RuleSelector {
         line: u32,
         bound_line: Option<u32>,
     },
+    /// On stand-alone MD, use the CPU's logical address space for RAM and
+    /// memory-mapped ports. Port rules match the exact issued address. Install
+    /// a rule at each mirror you want to observe. Read and write rules use
+    /// `Post` and report the sampled value or write payload with the bus status.
+    /// Port rules may filter by the numeric [`top_bus::CycleStatus`].
+    ///
+    /// An MD Execute rule also uses `Post`, but observes the instruction
+    /// start at its PC. Set lanes to zero and omit value and status filters.
+    /// The snapshot's `pending` flag describes whether the start is still due
+    /// at the stop cut.
+    /// MD rejects `Pre` rules as unsupported.
     Access {
         space: AccessSpace,
         addresses: RangeInclusive<u64>,
@@ -313,6 +324,81 @@ pub enum LastWriter {
     },
 }
 
+/// Who admitted a debug mutation transaction (A0-mut, docs/debug-mutation.md §5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MutationOrigin {
+    UserEdit,
+    RegisterPoke,
+    PaletteEdit,
+    Freeze,
+    GdbWrite,
+    FutureLua,
+}
+
+/// One changed component of a mutation transaction (A0-mut §5.1).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MutationChange {
+    /// A changed physical or resolved-logical byte range, in the
+    /// submitted space. `before`/`after` are the stored (post-masking)
+    /// images; their lengths are equal.
+    Memory {
+        space: AddressSpace,
+        address: u64,
+        before: Vec<u8>,
+        after: Vec<u8>,
+    },
+    /// One changed register (post-masking projected values). 68000
+    /// stack-pointer changes are recorded against the `USP`/`SSP`
+    /// slots; with `SR` they determine the active `A7` exactly.
+    Register {
+        master: SourceId,
+        name: &'static str,
+        before: u64,
+        after: u64,
+    },
+}
+
+/// One submitted register poke (A0-mut §4). `name` is a register name as
+/// reported by [`Probe::registers`] (plus the internal names the session
+/// refuses), e.g. `"D0"`, `"SR"`, `"PC"`, `"BC"`, `"IFF1"`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RegisterPoke {
+    pub master: SourceId,
+    pub name: &'static str,
+    pub value: u64,
+}
+
+/// One registered general freeze (A0-mut §6): a physical byte range and
+/// the masked image captured at admission. Palette locks are session
+/// state too but keep their own [`Probe::vdp_palette_locks`] view.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FreezeEntry {
+    pub id: u64,
+    pub space: AddressSpace,
+    pub address: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// One atomic admitted mutation transaction in the bounded transcript.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranscriptEntry {
+    pub seq: u64,
+    pub cut: Time,
+    pub epoch: u64,
+    pub origin: MutationOrigin,
+    pub changes: Vec<MutationChange>,
+}
+
+/// A retained transcript with its eviction counters and head state.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TranscriptView {
+    pub entries: Vec<TranscriptEntry>,
+    pub lost_entries: u64,
+    pub lost_bytes: u64,
+    pub can_undo: bool,
+    pub can_redo: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DebugError {
     InvalidCondition { offset: usize },
@@ -476,7 +562,8 @@ pub trait Probe {
         None
     }
 
-    /// Logical RAM range and lane mask accepting post-write Stop and Mark rules.
+    /// MD watchpoint editor support: the logical RAM range and lane mask.
+    /// The same logical CPU space accepts memory-mapped port and Execute rules.
     fn ram_write_watch(&self, _master: SourceId) -> Option<(RangeInclusive<u64>, u8)> {
         None
     }
@@ -627,4 +714,110 @@ pub trait Probe {
         value: u64,
         at: Time,
     ) -> Result<(), DebugError>;
+
+    /// Admit one memory-edit transaction between runs (A0-mut §2/§3).
+    /// A transaction whose post-masking image equals storage is an
+    /// `Ok` no-op: no epoch, outside-write or transcript movement.
+    ///
+    /// # Errors
+    /// Returns the §2 refusal for a gated, non-canonical, oversized or
+    /// inadmissible target, applying nothing.
+    fn edit_memory(
+        &mut self,
+        _space: AddressSpace,
+        _address: u64,
+        _bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Undo the newest changing entry, at the same cut and epoch, after
+    /// an exact value-match check (A0-mut §5.2). The undo is itself a
+    /// recorded transaction.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when no head may be undone or the stored
+    /// image has drifted, applying nothing.
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Redo an entry produced by an undo, under the same head, cut,
+    /// epoch and value-match rules as [`Self::undo_mutation`].
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when no redo head exists or the stored
+    /// image has drifted, applying nothing.
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The bounded mutation transcript, when this probe keeps one.
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        None
+    }
+
+    /// Atomically poke a batch of architectural registers between runs
+    /// (A0-mut §4). The whole batch is validated first — admissibility
+    /// table, value ranges, 68000 PC prefetch window — and a refusal
+    /// applies nothing. A batch whose post-masking image equals the
+    /// current registers is an `Ok` no-op: no epoch, outside-write or
+    /// transcript movement. Combined `SR`+`A7`/`USP`/`SSP` batches apply
+    /// in the §4.1 pinned order.
+    ///
+    /// # Errors
+    /// Returns the §2/§4 refusal (`Refused`, `Unavailable`,
+    /// `InvalidTarget`, `Unsupported`) applying nothing.
+    fn poke_registers(&mut self, _pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Poke one register; see [`Self::poke_registers`].
+    ///
+    /// # Errors
+    /// Returns the §2/§4 refusal, applying nothing.
+    fn poke_register(&mut self, poke: RegisterPoke) -> Result<(), DebugError> {
+        self.poke_registers(&[poke])
+    }
+
+    /// Register a general freeze over a physical writable range
+    /// (A0-mut §6), capturing its current masked image. Admission
+    /// changes no machine storage, epoch or outside-write count.
+    /// Returns the freeze id. The table holds at most 256 entries and
+    /// 64 KiB of frozen bytes across freezes and palette locks.
+    ///
+    /// # Errors
+    /// `Refused` in integrity mode or for ROM/logical spaces,
+    /// `Unavailable` for absent SRAM, `InvalidTarget` for a bad range,
+    /// `QueueFull` when a bound would be exceeded.
+    fn add_freeze(
+        &mut self,
+        _space: AddressSpace,
+        _address: u64,
+        _len: u64,
+    ) -> Result<u64, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Remove one freeze by id; other freezes and palette locks stay.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` for an unknown id.
+    fn remove_freeze(&mut self, _id: u64) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The registered general freezes, oldest first.
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        Vec::new()
+    }
+
+    /// Remove every general freeze. Palette locks are untouched;
+    /// `PaletteEdit::ResetLocks` removes those.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when the probe keeps no freezes.
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
 }

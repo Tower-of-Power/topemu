@@ -14,7 +14,7 @@
 
 ## Why it matters
 
-The board observes the pin. On a 32X revision that routes the master's WDTOVF to system reset ([system.md](../specs/32x/system.md), hot-reset paragraph, TI Attachment 1), the pulse length decides the board reset. reference 234 exposes a deadline query for the pin, so the model's answer becomes visible to the machine scheduler. Item 2 decides what a register read returns just after an overflow.
+The board observes the pin. On a 32X revision that routes the master's WDTOVF to system reset ([system.md](../../crates/top-core/src/x32/mod.rs), hot-reset paragraph, TI Attachment 1), the pulse length decides the board reset. reference 234 exposes a deadline query for the pin, so the model's answer becomes visible to the machine scheduler. Item 2 decides what a register read returns just after an overflow.
 
 ## What the references say
 

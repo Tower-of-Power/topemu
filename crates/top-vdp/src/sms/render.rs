@@ -1,4 +1,52 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Mode 4 picture and sprites, colour RAM, DAC levels and the Game Gear LCD. Citations refer to the numbered references in `crates/top-vdp/src/sms/mod.rs`.
+//!
+//! ### Mode 4 picture and sprites
+//!
+//! A 192-line picture shows 32 × 24 tiles from a 32 × 28 name table. The taller pictures use a 32 × 32 table. Entries are little-endian words in row-major order. Bits 8–0 select one of 512 patterns, D9 reverses X, D10 reverses Y, D11 selects the palette and D12 gives an opaque tile pixel priority over sprites. D15–13 are stored in VRAM and ignored by the renderer. Each pattern is 32 bytes. Row r starts at byte 4r, with planes from least to most significant. Bit 7 is the left pixel. Tables and patterns share the same 16 KiB, so a table placed over patterns consumes those bytes. \[1] pp. 6–11, \[2] pp. 26–29 (`official` for base layout), \[6] §§8–9, \[40], \[39] (`consensus` for extended dimensions and fields).
+//!
+//! Increasing R8 moves the picture **right**. The first complete column is number −floor(R8/8) modulo 32, starting at output X = R8 modulo 8. Increasing R9 moves the picture **up**. The source row for line y is (y + sampled R9) modulo 224 in 192-line mode or modulo 256 in extended modes. The horizontal lock applies to screen lines 0–15. The vertical lock forces Y displacement to zero for the last eight rendered tile columns. **Demo implementation choice.** Count columns from the first complete, fine-displaced column. \[6] §9 and \[39] use the rendered column index. \[40] compares the horizontally scrolled coordinate. The models differ with R8 nonzero. The exact lock boundary remains [U-0407] (`single-source` for each model). On SMS, R0.D5 replaces the final background and sprite pixels at X = 0–7 with the R7 backdrop. Sega illustrates a sprite at X = 0 disappearing into the blanked column. \[1] pp. 7–8, 15 (`official`). With the mask off and fine X nonzero, the exposed 1–7 pixels do not wrap the previous tile into view. Their colour source is [U-0407]. \[1] pp. 7–8, 15–17 (`official` for locks, mask and direction), \[6] §9, \[39], \[22] (`single-source` for fine-scroll edges).
+//!
+//! R8 is sampled once per line, so a raster split depends on which side of that line's latch a port write reaches. \[2] pp. 24–25 gives H = $F4 (`official` for GG). \[18] places the SMS sampling boundary between dot clocks −18 and −17 (H = $F3), and on MD between −15 and −14 ($F5/$F6) in its own clock convention (`single-source`). R9 is frame-latched. Sega identifies the pre-active line (internal line 511 on GG). A write during the active period, even with display switched off, does not scroll the lower part of that frame. \[1] p. 17, \[2] p. 24 (`official`), \[6] §9 (`single-source` for forced blank). Write/read coincidences within a dot remain [U-0401].
+//!
+//! The SAT describes 64 sprites. Bytes $00–3F hold Y in SAT order, $40–7F are unused by the normal layout, and $80 + 2n / $81 + 2n hold sprite n's X and pattern. A stored Y of zero starts on line 1, $FF starts on line 0. Only the 192-line mode interprets $D0 as a terminator. At extended heights it is an ordinary Y. Sprites clip at the left/right boundaries with no horizontal wrap. In tall mode the upper tile number is made even and the lower tile is the next one. Sprite colour comes from the second palette, and pixel code 0 is transparent. \[1] pp. 7–9, \[2] pp. 30–33 (`official` for ordinary layout), \[6] §10, \[42], \[43] (`consensus` for terminator and tall pattern pair).
+//!
+//! For each upcoming line, take the first eight Y matches in SAT order. A ninth match causes overflow regardless of its X or pattern opacity. The lowest SAT number wins sprite-to-sprite priority. Two nonzero sprite pixels at the same dot cause collision even when hidden behind a priority tile. The ninth excluded sprite cannot collide. A zero background pattern code lets a sprite show through even on a priority tile. If no sprite covers it, the background still displays entry zero of its selected palette. \[1] pp. 7–9, \[2] pp. 16, 29–33 (`official` for display priority and flags), \[6] §10, \[18] sprite cases (`single-source` for edge cases).
+//!
+//! | R1.D0 set | Effect on selected scanline slots | Example with 8 × 16 source |
+//! |---|---|---|
+//! | SMS1 | All selected sprites double vertically. Horizontal width for fewer than eight matches is disputed. | 8 × 32 or 16 × 32 according to the disputed selection rule |
+//! | SMS2 and GG | All selected sprites double both ways, up to eight | 16 × 32 throughout |
+//! | MD in PBC | Zoom bit has no effect | 8 × 16 throughout |
+//!
+//! \[6] §10, \[9] R1.D0 and \[16] describe the SMS2/GG and MD rows (`single-source`). **SMS1 divergence.** For N matches in SAT order (1–8), `MacDonald` describes the first four as double-width. The later forum reply applies that rule even at low occupancy. The register wiki instead widens the first max(0, N−4). They agree at N=8. After detecting vertical zoom, sverx places two solid sprites on the same line at X=0 and 15. A collision requires sprite 0 to reach X=15. The detector classifies no collision as partial zoom (SMS1) and collision as full (SMS2/GG). This discriminates the rules at N=2, but the code supplies neither a hardware run nor the widths at N=1…8. \[6] §10, \[16], \[9], \[46] (`single-source` for each account and test expectation), [U-0410] (`unknown` for the SMS1 width rule).
+//! ### Colour and the handheld display
+//!
+//! **SMS colour RAM.** There are 32 write-only byte entries. Address bits 4–0 select the entry. D5–4 encode blue, D3–2 green, D1–0 red. D7–6 do not affect colour. A background tile can select either group of 16 colours, while sprites always select the upper group. These are 64 RGB choices, not 64 independently programmable entries. \[1] pp. 6–13 (`official`).
+//!
+//! | Board measured by `TmEE` | Reported millivolts for component codes 0, 1, 2, 3 | Author's 8-bit equivalents |
+//! |---|---|---|
+//! | SMS1, divider output | 0, 324, 620, 916 | 0, 90, 173, 255 |
+//! | SMS2, VDP output (divider had high DC offset) | 0, 364, 720, 1052 | 0, 89, 174, 255 |
+//! | MD1 / MD2 in SMS mode, divider output | 0, 368, 604, 952 | 0, 99, 162, 255 |
+//!
+//! \[31] (`hw-measured` for the boards and probe points). Preserve the published codes separately from the millivolts. For example, 364/1052 differs slightly from the SMS2 ratio of 0.350 printed by the author. The 315-5124 also has an elevated first nonzero **blue** tap relative to red and green, found in console measurements and a die inspection. The 315-5246 measurements do not show the same blue excess. The table therefore cannot establish a single channel-independent SMS1 transfer curve. Analogue board load and encoder matter to a comparison. \[32], \[31] (`hw-measured`), `crates/top-vdp/src/lib.rs` and [U-0106] for MD revision/load scope.
+//!
+//! **GG native.** The programmer sees 32 colours of 4096. Address bits 5–1 select a word. An even address stores green (D7–4) and red (D3–0) in a latch. The display does not change until an odd address writes blue (D3–0, D7–4 ignored) and commits the combined 12-bit word to the entry selected by that **odd** address. The even address need not belong to the same entry. For example, write $A3 to colour byte $02 and $07 to byte $09, with a new control command between them. The first entry stays unchanged and entry 4 becomes $7A3 (B,G,R). An ordinary data read still fetches VRAM. \[2] pp. 19–21, 28–29 (`official`), \[6] §§3, 5 (`single-source` for nonconsecutive example). Intervening VRAM traffic or successive odd writes are [U-0409].
+//!
+//! In the normal 256 × 192 raster the LCD displays X = **48…207** and Y = **24…167**, inclusive. This is a centred 20 × 18 tile window. The VDP still fetches the surrounding area. A sprite outside the LCD but on the same scanline can exhaust a sprite slot. The right scroll lock overlaps the final two visible tile columns. `VBlank`, H timing and access restrictions follow the source raster. \[2] pp. 14–16, 21, 32–34 (`official` for the aperture, scan and sprite limit), \[12] (`single-source` for the two-column overlap).
+//!
+//! **GG with an SMS-mode cartridge.** The hardware mode input selects byte-per-entry SMS CRAM packing and scales the central 240 source pixels (eight removed on each side). For successive pixels A, B, C, \[33] gives two LCD outputs that read as (A.r, A.g, B.b) and (B.r, C.g, C.b). A lone white A gives yellow, a lone white B gives blue then red, and a lone white C gives cyan. `MacDonald` instead reports cyan, magenta or yellow according to position. Splitting B across two pixels differs from a magenta output pixel. The channel assignment remains unmeasured in [U-0405]. \[33], \[34], \[6] §§5, 14 (`single-source` for the conflicting accounts), \[12] (`single-source` for mode selection).
+//!
+//! For 192-line content, observers report **128 picture rows** with eight rows of border above and below in the visible 144. The LCD wiki describes a 146-row panel drive from 218 input rows (192 plus 13 at each end), or from a 224-line picture clipped by three at each end. These use different vertical apertures. Published accounts disagree about line duplication/blending and its phase. No board-resolved scaler impulse response or native 224-line crop origin was found. \[34], \[33], \[35], [U-0405] (`single-source` for the reported geometries, `unknown` for exact row mix). For SMS RGB component codes 0–3, ares models GG drive nibbles 0,5,10,15 and MAME models 0,4,8,12. Neither source supplies a matched electrical capture. The choice, mode-switch palette retention and revision scope are [U-0404] (`unknown`). \[44], \[45], \[6] §5.
+//!
+//! [U-0106]: archived source
+//! [U-0401]: archived source
+//! [U-0404]: archived source
+//! [U-0405]: archived source
+//! [U-0407]: archived source
+//! [U-0409]: archived source
+//! [U-0410]: archived source
 extern crate alloc;
 
 use alloc::{boxed::Box, vec};

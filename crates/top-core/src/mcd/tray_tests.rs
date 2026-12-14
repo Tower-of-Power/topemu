@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! disc-media.md S6/S9; generated sectors and authored BIOS only.
+//! `crates/top-content/src/disc/stream.rs` S6/S9; generated sectors and authored BIOS only.
 use super::*;
 use crate::{Inspect, Play, RunOutcome, Silent};
 use alloc::vec;

@@ -169,6 +169,7 @@ pub struct LibraryView {
     pub details_width: u16,
     pub system: System,
     pub performance: bool,
+    pub cheats: bool,
     pub all_sort: Sort,
     pub recent_sort: Sort,
     pub columns: [ColumnStyle; Column::ALL.len()],
@@ -186,6 +187,7 @@ impl Default for LibraryView {
             details_width: 360,
             system: System::All,
             performance: false,
+            cheats: false,
             all_sort: Sort::new(Column::Title),
             recent_sort: Sort::new(Column::LastPlayed),
             columns: Column::ALL.map(|column| ColumnStyle {

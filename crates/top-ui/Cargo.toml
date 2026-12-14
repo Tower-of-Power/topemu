@@ -10,6 +10,7 @@ rust-version = "1.95"
 top-music = { path = "../top-music" }
 top-probe = { path = "../top-probe" }
 png = "0.18"
+top-cheats = { path = "../top-cheats" }
 toml = "0.9"
 top-host-api = { path = "../top-host-api" }
 top-gfx = { path = "../top-gfx" }

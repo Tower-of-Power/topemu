@@ -31,6 +31,95 @@ struct PassResult<R> {
 pub(super) mod activity;
 pub(crate) use activity::M68kPhaseRegisters;
 
+/// A memory space a debug mutation may name (A0-mut §3). `Rom` is named
+/// only so it can be refused explicitly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugMemorySpace {
+    WorkRam,
+    SoundRam,
+    Vram,
+    Cram,
+    Vsram,
+    Sram,
+    Rom,
+    M68000,
+    Z80,
+}
+
+/// One contiguous submitted byte range for [`System::debug_write_memory`].
+/// For physical spaces `address` is a byte offset into backing storage;
+/// for `M68000`/`Z80` it is a logical CPU address, resolved to RAM
+/// backing only.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DebugMemoryWrite {
+    pub space: DebugMemorySpace,
+    pub address: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// One changed range of an admitted transaction: the submitted space and
+/// address, with the exact stored before/after images (post-masking).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DebugMemoryChange {
+    pub space: DebugMemorySpace,
+    pub address: u64,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+/// One register a debugger poke may name, on either CPU (§4.1/§4.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugRegisterId {
+    M68k(top_m68000::DebugRegister),
+    Z80(top_z80::DebugRegister),
+}
+
+/// One submitted register poke for [`System::debug_poke_registers`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DebugRegisterPoke {
+    pub id: DebugRegisterId,
+    pub value: u64,
+}
+
+/// One changed register of an admitted poke batch: the projected
+/// before/after values (post-masking). 68000 stack-pointer changes are
+/// recorded against the `USP`/`SSP` slots, which together with `SR`
+/// determine the active `A7` exactly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DebugRegisterChange {
+    pub id: DebugRegisterId,
+    pub before: u64,
+    pub after: u64,
+}
+
+/// Why [`System::debug_poke_registers`] refused. A refusal applies nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugRegisterPokeError {
+    /// The machine stands at a provisional cut.
+    Provisional,
+    /// Admissibility violation (position/run state), or an unreadable
+    /// 68000 prefetch window on a PC poke.
+    Unavailable,
+    /// Direct poke to an internal prefetch/latch register.
+    Refused,
+    /// Value out of range (odd or >24-bit 68000 PC, `IM > 2`, oversized).
+    InvalidTarget,
+}
+
+/// Why [`System::debug_write_memory`] refused. A refusal applies nothing.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugWriteMemoryError {
+    /// The machine stands at a provisional cut.
+    Provisional,
+    /// Policy refusal: ROM/TMSS and device ports are never byte pokes.
+    Refused,
+    /// Absent SRAM, an unmapped target, or an unreadable byte of an
+    /// aliased prefetch window (§4.1.2).
+    Unavailable,
+    /// An out-of-range address or overlapping writes in one batch.
+    InvalidTarget,
+}
+
 /// Why a read-only debugger storage operand has no byte.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PeekError {
@@ -239,6 +328,661 @@ impl System<Md> {
         };
         let route = sys.chips.route(board.route(&req), &req);
         sys.debug_bus_byte(route, &req, self.cut(), storage_only)
+    }
+
+    /// The debug epoch: bumped once per changing admitted mutation
+    /// transaction and by the other state-replacing operations.
+    #[must_use]
+    pub const fn debug_epoch(&self) -> u64 {
+        self.debug_epoch
+    }
+
+    /// Atomically apply a batch of debug memory writes at the current
+    /// canonical cut (A0-mut §§2–3, §4.1.2), through the state write
+    /// barrier, and bump `debug_epoch` once when anything changed.
+    ///
+    /// The whole batch is validated and its exact before/after images
+    /// computed before any storage moves; a refusal applies nothing.
+    /// No-op components (post-masking equality) are dropped; an
+    /// all-no-op batch returns no changes and does not bump the epoch.
+    /// When the 68000 stands at `Boundary` x `Running` and a changed
+    /// byte aliases its 4-byte prefetch window (through either RAM
+    /// mirror), all four post-transaction window bytes are
+    /// prevalidated side-effect-free first; an unreadable non-aliased
+    /// byte refuses the batch with `Unavailable`. After the writes,
+    /// `ir`/`ird`/`irc` are refilled from the prevalidated image.
+    /// Writes in one batch must not overlap the same stored byte.
+    ///
+    /// # Errors
+    /// Returns the refusal reason; nothing is applied on error.
+    ///
+    /// # Panics
+    /// Panics only if a range validated above is inconsistent with the
+    /// storage it was validated against (an internal invariant).
+    #[allow(clippy::too_many_lines)] // One atomic validation/apply pipeline.
+    pub fn debug_write_memory(
+        &mut self,
+        writes: &[DebugMemoryWrite],
+    ) -> Result<Vec<DebugMemoryChange>, DebugWriteMemoryError> {
+        use alloc::collections::BTreeSet;
+
+        use crate::MasterSlot;
+        use top_bus::MdRam;
+        use top_state::MemId;
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Phys {
+            Work,
+            Sound,
+            Vram,
+            Cram,
+            Vsram,
+            Sram,
+        }
+        impl Phys {
+            const fn index(self) -> u8 {
+                match self {
+                    Self::Work => 0,
+                    Self::Sound => 1,
+                    Self::Vram => 2,
+                    Self::Cram => 3,
+                    Self::Vsram => 4,
+                    Self::Sram => 5,
+                }
+            }
+        }
+        struct RawByte {
+            phys: Phys,
+            offset: usize,
+            after: u8,
+        }
+        struct WordWrite {
+            phys: Phys,
+            index: u8,
+            word: u16,
+        }
+
+        if self.machine.canonical().is_err() {
+            return Err(DebugWriteMemoryError::Provisional);
+        }
+        let storage_byte = |sys: &Self, phys: Phys, offset: usize| -> u8 {
+            let sys = &sys.machine.sys;
+            match phys {
+                Phys::Work => sys.island.board.work.bytes()[offset],
+                Phys::Sound => sys.island.board.sound.bytes()[offset],
+                Phys::Vram => sys.chips.vdp.debug_view().vram[offset],
+                Phys::Cram => sys.chips.vdp.debug_view().cram[offset],
+                Phys::Vsram => sys.chips.vdp.debug_view().vsram[offset],
+                Phys::Sram => sys
+                    .chips
+                    .cart
+                    .native()
+                    .and_then(top_cart::Cartridge::debug_sram)
+                    .map_or(0, |bytes| bytes[offset]),
+            }
+        };
+        let mut changes: Vec<DebugMemoryChange> = Vec::new();
+        let mut raw: Vec<RawByte> = Vec::new();
+        let mut words: Vec<WordWrite> = Vec::new();
+        let mut seen_raw: BTreeSet<(u8, usize)> = BTreeSet::new();
+        let mut seen_word: BTreeSet<(u8, usize)> = BTreeSet::new();
+        let extend_segment = |changes: &mut Vec<DebugMemoryChange>,
+                              space: DebugMemorySpace,
+                              address: u64,
+                              before: u8,
+                              after: u8| {
+            if let Some(last) = changes.last_mut()
+                && last.space == space
+                && last.address + last.before.len() as u64 == address
+            {
+                last.before.push(before);
+                last.after.push(after);
+                return;
+            }
+            changes.push(DebugMemoryChange {
+                space,
+                address,
+                before: alloc::vec![before],
+                after: alloc::vec![after],
+            });
+        };
+
+        for write in writes {
+            if write.bytes.is_empty() {
+                continue;
+            }
+            // Resolve every submitted byte to (physical, offset) first;
+            // CRAM/VSRAM keep their word grouping for masking below.
+            let mut resolved: Vec<(Phys, usize)> = Vec::with_capacity(write.bytes.len());
+            let phys_of = |space: DebugMemorySpace| -> Option<Phys> {
+                Some(match space {
+                    DebugMemorySpace::WorkRam => Phys::Work,
+                    DebugMemorySpace::SoundRam => Phys::Sound,
+                    DebugMemorySpace::Vram => Phys::Vram,
+                    DebugMemorySpace::Cram => Phys::Cram,
+                    DebugMemorySpace::Vsram => Phys::Vsram,
+                    DebugMemorySpace::Sram => Phys::Sram,
+                    DebugMemorySpace::Rom | DebugMemorySpace::M68000 | DebugMemorySpace::Z80 => {
+                        return None;
+                    }
+                })
+            };
+            if let Some(phys) = phys_of(write.space) {
+                let len = match phys {
+                    Phys::Work | Phys::Vram => 0x1_0000,
+                    Phys::Sound => 0x2000,
+                    Phys::Cram => 128,
+                    Phys::Vsram => 80,
+                    Phys::Sram => self
+                        .debug_cart_sram()
+                        .ok_or(DebugWriteMemoryError::Unavailable)?
+                        .len(),
+                };
+                let start = usize::try_from(write.address)
+                    .map_err(|_| DebugWriteMemoryError::InvalidTarget)?;
+                let end = start
+                    .checked_add(write.bytes.len())
+                    .ok_or(DebugWriteMemoryError::InvalidTarget)?;
+                if end > len {
+                    return Err(DebugWriteMemoryError::InvalidTarget);
+                }
+                resolved.extend((start..end).map(|offset| (phys, offset)));
+            } else if write.space == DebugMemorySpace::Rom {
+                return Err(DebugWriteMemoryError::Refused);
+            } else {
+                let master = if write.space == DebugMemorySpace::M68000 {
+                    MasterSlot::M68000
+                } else {
+                    MasterSlot::Z80
+                };
+                let limit = if master == MasterSlot::M68000 {
+                    0xff_ffffu64
+                } else {
+                    0xffffu64
+                };
+                for i in 0..write.bytes.len() as u64 {
+                    let logical = write
+                        .address
+                        .checked_add(i)
+                        .filter(|a| *a <= limit)
+                        .ok_or(DebugWriteMemoryError::InvalidTarget)?;
+                    let addr =
+                        u32::try_from(logical).map_err(|_| DebugWriteMemoryError::InvalidTarget)?;
+                    match self.debug_ram_offset(master, addr) {
+                        Some((MdRam::Work, off)) => resolved.push((Phys::Work, usize::from(off))),
+                        Some((MdRam::Sound, off)) => resolved.push((Phys::Sound, usize::from(off))),
+                        None => {
+                            // Classify by the storage signal and the
+                            // board route: readable ROM/TMSS and every
+                            // device port are policy refusals; an
+                            // unmapped target inside the ROM image or
+                            // TMSS window is still ROM space; anything
+                            // else unmapped is unavailable.
+                            use super::decode::Target;
+                            use super::scheduler::Devices as _;
+                            let sys = &self.machine.sys;
+                            let req = top_bus::CycleReq {
+                                master: master as u8,
+                                addr,
+                                size: top_bus::Size::Byte,
+                                ..Default::default()
+                            };
+                            let route = sys.chips.route(sys.island.board.route(&req), &req);
+                            let in_rom_image = self
+                                .debug_cart_rom()
+                                .is_some_and(|rom| (addr as usize) < rom.len());
+                            return Err(match self.debug_storage_byte(master, addr) {
+                                Ok(_) | Err(PeekError::DevicePort | PeekError::PartiallyDriven) => {
+                                    DebugWriteMemoryError::Refused
+                                }
+                                Err(PeekError::Unmapped | PeekError::UnsupportedSpace) => {
+                                    if route.target == Target::TmssRom || in_rom_image {
+                                        DebugWriteMemoryError::Refused
+                                    } else {
+                                        DebugWriteMemoryError::Unavailable
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+            match write.space {
+                DebugMemorySpace::Cram | DebugMemorySpace::Vsram => {
+                    let phys = phys_of(write.space).expect("word space");
+                    let mask: u16 = if phys == Phys::Cram { 0x0eee } else { 0x03ff };
+                    let start = resolved[0].1;
+                    let last_word = (resolved[resolved.len() - 1].1) / 2;
+                    for word_index in start / 2..=last_word {
+                        if !seen_word.insert((phys.index(), word_index)) {
+                            return Err(DebugWriteMemoryError::InvalidTarget);
+                        }
+                        let base = word_index * 2;
+                        let before = [
+                            storage_byte(self, phys, base),
+                            storage_byte(self, phys, base + 1),
+                        ];
+                        let mut assembled = before;
+                        for (i, submitted) in write.bytes.iter().enumerate() {
+                            let pos = resolved[i].1;
+                            if pos / 2 == word_index {
+                                assembled[pos % 2] = *submitted;
+                            }
+                        }
+                        let word = u16::from_be_bytes(assembled) & mask;
+                        let after = word.to_be_bytes();
+                        let palette_stale =
+                            phys == Phys::Cram
+                                && self.machine.sys.chips.vdp.debug_palette_word(
+                                    u8::try_from(word_index).expect("word index"),
+                                ) != Some(word);
+                        if before == after && !palette_stale {
+                            continue;
+                        }
+                        words.push(WordWrite {
+                            phys,
+                            index: u8::try_from(word_index).expect("word index"),
+                            word,
+                        });
+                        changes.push(DebugMemoryChange {
+                            space: write.space,
+                            address: (base) as u64,
+                            before: before.to_vec(),
+                            after: after.to_vec(),
+                        });
+                    }
+                }
+                _ => {
+                    for (i, (phys, offset)) in resolved.into_iter().enumerate() {
+                        if !seen_raw.insert((phys.index(), offset)) {
+                            return Err(DebugWriteMemoryError::InvalidTarget);
+                        }
+                        let before = storage_byte(self, phys, offset);
+                        let after = write.bytes[i];
+                        if before == after {
+                            continue;
+                        }
+                        extend_segment(
+                            &mut changes,
+                            write.space,
+                            write.address + i as u64,
+                            before,
+                            after,
+                        );
+                        raw.push(RawByte {
+                            phys,
+                            offset,
+                            after,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Aliased-prefetch prevalidation (§4.1.2), before any write.
+        let mut refill: Option<(u16, u16)> = None;
+        let pc = self.machine.sys.island.main.debug_boundary_running_pc();
+        if let Some(pc) = pc {
+            let window: [u32; 4] = [
+                pc & 0xff_ffff,
+                pc.wrapping_add(1) & 0xff_ffff,
+                pc.wrapping_add(2) & 0xff_ffff,
+                pc.wrapping_add(3) & 0xff_ffff,
+            ];
+            let mut post: [Option<u8>; 4] = [None; 4];
+            for byte in &raw {
+                if !matches!(byte.phys, Phys::Work | Phys::Sound) {
+                    continue;
+                }
+                for (i, waddr) in window.iter().enumerate() {
+                    let hit = match (byte.phys, self.debug_ram_offset(MasterSlot::M68000, *waddr)) {
+                        (Phys::Work, Some((MdRam::Work, off)))
+                        | (Phys::Sound, Some((MdRam::Sound, off))) => {
+                            usize::from(off) == byte.offset
+                        }
+                        _ => false,
+                    };
+                    if hit {
+                        post[i] = Some(byte.after);
+                    }
+                }
+            }
+            if post.iter().any(Option::is_some) {
+                let mut image = [0u8; 4];
+                for (i, slot) in post.iter().enumerate() {
+                    image[i] = match slot {
+                        Some(byte) => *byte,
+                        None => self
+                            .debug_storage_byte(MasterSlot::M68000, window[i])
+                            .map_err(|_| DebugWriteMemoryError::Unavailable)?,
+                    };
+                }
+                refill = Some((
+                    u16::from_be_bytes([image[0], image[1]]),
+                    u16::from_be_bytes([image[2], image[3]]),
+                ));
+            }
+        }
+
+        // Apply. Every range was validated above, so no write can fail
+        // partway through the batch. Work/sound RAM goes in by whole
+        // page through the synced write barrier; page images are
+        // materialised before any storage moves.
+        let mut materialised: Vec<(MemId, usize, Vec<u8>)> = Vec::new();
+        for phys in [Phys::Work, Phys::Sound] {
+            let (id, total) = match phys {
+                Phys::Work => (self.machine.sys.island.board.work.id(), 0x1_0000usize),
+                _ => (self.machine.sys.island.board.sound.id(), 0x2000usize),
+            };
+            let mut seen_pages: Vec<usize> = Vec::new();
+            for byte in raw.iter().filter(|b| b.phys == phys) {
+                let page = byte.offset / top_state::PAGE;
+                if seen_pages.contains(&page) {
+                    continue;
+                }
+                seen_pages.push(page);
+                let start = page * top_state::PAGE;
+                let end = (start + top_state::PAGE).min(total);
+                let mut image: Vec<u8> =
+                    (start..end).map(|o| storage_byte(self, phys, o)).collect();
+                for other in raw.iter().filter(|b| b.phys == phys) {
+                    if other.offset / top_state::PAGE == page {
+                        image[other.offset - start] = other.after;
+                    }
+                }
+                materialised.push((id, page, image));
+            }
+        }
+        for (id, page, image) in &materialised {
+            let _ = self.machine.import_page(*id, *page, image);
+        }
+        for byte in &raw {
+            match byte.phys {
+                Phys::Vram => {
+                    let _ = self
+                        .machine
+                        .sys
+                        .chips
+                        .vdp
+                        .debug_set_vram_byte(byte.offset, byte.after);
+                }
+                Phys::Sram => {
+                    if let Some(cart) = self.machine.sys.chips.cart.native_mut() {
+                        let _ = cart.debug_set_sram_byte(byte.offset, byte.after);
+                    }
+                }
+                Phys::Work | Phys::Sound | Phys::Cram | Phys::Vsram => {}
+            }
+        }
+        for word in &words {
+            match word.phys {
+                Phys::Cram => {
+                    self.machine
+                        .sys
+                        .chips
+                        .vdp
+                        .debug_set_cram(word.index, word.word);
+                }
+                Phys::Vsram => {
+                    let _ = self
+                        .machine
+                        .sys
+                        .chips
+                        .vdp
+                        .debug_set_vsram(word.index, word.word);
+                }
+                _ => {}
+            }
+        }
+        if let Some((ir_ird, irc)) = refill {
+            self.machine
+                .sys
+                .island
+                .main
+                .debug_refill_prefetch(ir_ird, irc);
+        }
+        if !changes.is_empty() {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(changes)
+    }
+
+    /// Atomically apply a batch of debugger register pokes at the current
+    /// canonical cut (A0-mut §4), with `debug_epoch` bumped once when any
+    /// projected register value changed. Both CPUs are validated —
+    /// admissibility tables, value ranges, and (for a 68000 PC poke) the
+    /// side-effect-free 4-byte prefetch window — before anything moves;
+    /// a refusal applies nothing on either CPU.
+    ///
+    /// # Errors
+    /// Returns the refusal reason; nothing is applied on error.
+    ///
+    /// # Panics
+    /// Panics only if a range validated above is inconsistent with the
+    /// storage it was validated against (an internal invariant).
+    #[allow(clippy::too_many_lines)] // One atomic validate/apply pipeline.
+    pub fn debug_poke_registers(
+        &mut self,
+        pokes: &[DebugRegisterPoke],
+    ) -> Result<Vec<DebugRegisterChange>, DebugRegisterPokeError> {
+        use top_m68000::DebugRegister as MReg;
+        use top_z80::DebugRegister as ZReg;
+
+        if self.machine.canonical().is_err() {
+            return Err(DebugRegisterPokeError::Provisional);
+        }
+        let mut m68k: Vec<(MReg, u64)> = Vec::new();
+        let mut z80: Vec<(ZReg, u64)> = Vec::new();
+        for poke in pokes {
+            match poke.id {
+                DebugRegisterId::M68k(reg) => {
+                    let wide = match reg {
+                        MReg::D(_) | MReg::A(_) | MReg::Usp | MReg::Ssp | MReg::A7 => {
+                            poke.value > 0xffff_ffff
+                        }
+                        // SR excess bits are discarded by set_sr masking.
+                        MReg::Sr | MReg::Ird | MReg::Irc | MReg::Au => false,
+                        MReg::Pc => {
+                            if poke.value > 0x00ff_ffff || poke.value & 1 != 0 {
+                                return Err(DebugRegisterPokeError::InvalidTarget);
+                            }
+                            false
+                        }
+                    };
+                    if wide {
+                        return Err(DebugRegisterPokeError::InvalidTarget);
+                    }
+                    m68k.push((reg, poke.value));
+                }
+                DebugRegisterId::Z80(reg) => {
+                    let wide = match reg {
+                        ZReg::A | ZReg::F | ZReg::I | ZReg::R | ZReg::Im => poke.value > 0xff,
+                        ZReg::Iff1 | ZReg::Iff2 => poke.value > 1,
+                        ZReg::Bc
+                        | ZReg::De
+                        | ZReg::Hl
+                        | ZReg::AfAlt
+                        | ZReg::BcAlt
+                        | ZReg::DeAlt
+                        | ZReg::HlAlt
+                        | ZReg::Ix
+                        | ZReg::Iy
+                        | ZReg::Sp
+                        | ZReg::Pc => poke.value > 0xffff,
+                        ZReg::Wz | ZReg::Q | ZReg::Ei | ZReg::P => false,
+                    };
+                    if wide {
+                        return Err(DebugRegisterPokeError::InvalidTarget);
+                    }
+                    z80.push((reg, poke.value));
+                }
+            }
+        }
+        let m68k_regs: Vec<MReg> = m68k.iter().map(|(r, _)| *r).collect();
+        if !m68k_regs.is_empty() {
+            self.machine
+                .sys
+                .island
+                .main
+                .debug_validate_registers(&m68k_regs)
+                .map_err(|e| match e {
+                    top_m68000::DebugPokeError::Unavailable => DebugRegisterPokeError::Unavailable,
+                    top_m68000::DebugPokeError::Refused => DebugRegisterPokeError::Refused,
+                    top_m68000::DebugPokeError::InvalidTarget => {
+                        DebugRegisterPokeError::InvalidTarget
+                    }
+                })?;
+        }
+        if !z80.is_empty() {
+            self.machine
+                .sys
+                .island
+                .sound
+                .debug_validate_registers(&z80)
+                .map_err(|e| match e {
+                    top_z80::DebugPokeError::Unavailable => DebugRegisterPokeError::Unavailable,
+                    top_z80::DebugPokeError::Refused => DebugRegisterPokeError::Refused,
+                    top_z80::DebugPokeError::InvalidTarget => DebugRegisterPokeError::InvalidTarget,
+                })?;
+        }
+        // 68000 PC prefetch refill (§4.1.1): read the 4-byte window
+        // side-effect-free, wrapping per byte in 24 bits, before applying.
+        let pc_refill = m68k
+            .iter()
+            .rev()
+            .find(|(r, _)| *r == MReg::Pc)
+            .map(|(_, v)| *v)
+            .map(|pc| -> Result<(u32, u16, u16), DebugRegisterPokeError> {
+                let mut image = [0u8; 4];
+                for (i, byte) in image.iter_mut().enumerate() {
+                    // pc + i cannot overflow: pc <= 0xff_ffff proven above.
+                    let base = u32::try_from(pc).expect("pc <= 0xff_ffff");
+                    let addr = (base + u32::try_from(i).expect("i < 4")) & 0x00ff_ffff;
+                    *byte = self
+                        .debug_storage_byte(crate::MasterSlot::M68000, addr)
+                        .map_err(|_| DebugRegisterPokeError::Unavailable)?;
+                }
+                Ok((
+                    u32::try_from(pc).expect("pc <= 0xff_ffff"),
+                    u16::from_be_bytes([image[0], image[1]]),
+                    u16::from_be_bytes([image[2], image[3]]),
+                ))
+            })
+            .transpose()?;
+
+        let m_before = self.machine.sys.island.main.registers();
+        let m_pc_before = u64::from(self.machine.sys.island.main.debug_pc() & 0x00ff_ffff);
+        let z_before = self.machine.sys.island.sound.state().regs;
+
+        let m_pokes: Vec<(MReg, u32)> = m68k
+            .iter()
+            .map(|(r, v)| {
+                (
+                    *r,
+                    u32::try_from(*v & 0xffff_ffff).expect("masked to 32 bits"),
+                )
+            })
+            .collect();
+        self.machine
+            .sys
+            .island
+            .main
+            .debug_apply_registers(&m_pokes, pc_refill);
+        self.machine.sys.island.sound.debug_apply_registers(&z80);
+
+        let m_after = self.machine.sys.island.main.registers();
+        let m_pc_after = u64::from(self.machine.sys.island.main.debug_pc() & 0x00ff_ffff);
+        let z_after = self.machine.sys.island.sound.state().regs;
+
+        let mut changes = Vec::new();
+        let mut push = |id: DebugRegisterId, before: u64, after: u64| {
+            if before != after {
+                changes.push(DebugRegisterChange { id, before, after });
+            }
+        };
+        for i in 0..8u8 {
+            push(
+                DebugRegisterId::M68k(MReg::D(i)),
+                u64::from(m_before.d[usize::from(i)]),
+                u64::from(m_after.d[usize::from(i)]),
+            );
+        }
+        for i in 0..7u8 {
+            push(
+                DebugRegisterId::M68k(MReg::A(i)),
+                u64::from(m_before.a[usize::from(i)]),
+                u64::from(m_after.a[usize::from(i)]),
+            );
+        }
+        push(
+            DebugRegisterId::M68k(MReg::Usp),
+            u64::from(m_before.usp),
+            u64::from(m_after.usp),
+        );
+        push(
+            DebugRegisterId::M68k(MReg::Ssp),
+            u64::from(m_before.ssp),
+            u64::from(m_after.ssp),
+        );
+        push(
+            DebugRegisterId::M68k(MReg::Sr),
+            u64::from(m_before.sr),
+            u64::from(m_after.sr),
+        );
+        push(DebugRegisterId::M68k(MReg::Pc), m_pc_before, m_pc_after);
+        let z_value = |regs: &top_z80::Registers, reg: ZReg| -> u64 {
+            match reg {
+                ZReg::A => u64::from(regs.a),
+                ZReg::F => u64::from(regs.f),
+                ZReg::Bc => u64::from(regs.bc),
+                ZReg::De => u64::from(regs.de),
+                ZReg::Hl => u64::from(regs.hl),
+                ZReg::AfAlt => u64::from(regs.af_alt),
+                ZReg::BcAlt => u64::from(regs.bc_alt),
+                ZReg::DeAlt => u64::from(regs.de_alt),
+                ZReg::HlAlt => u64::from(regs.hl_alt),
+                ZReg::Ix => u64::from(regs.ix),
+                ZReg::Iy => u64::from(regs.iy),
+                ZReg::Sp => u64::from(regs.sp),
+                ZReg::Pc => u64::from(regs.pc),
+                ZReg::I => u64::from(regs.i),
+                ZReg::R => u64::from(regs.r),
+                ZReg::Im => u64::from(regs.im),
+                ZReg::Iff1 => u64::from(regs.iff1),
+                ZReg::Iff2 => u64::from(regs.iff2),
+                ZReg::Wz | ZReg::Q | ZReg::Ei | ZReg::P => 0,
+            }
+        };
+        for reg in [
+            ZReg::A,
+            ZReg::F,
+            ZReg::Bc,
+            ZReg::De,
+            ZReg::Hl,
+            ZReg::AfAlt,
+            ZReg::BcAlt,
+            ZReg::DeAlt,
+            ZReg::HlAlt,
+            ZReg::Ix,
+            ZReg::Iy,
+            ZReg::Sp,
+            ZReg::Pc,
+            ZReg::I,
+            ZReg::R,
+            ZReg::Im,
+            ZReg::Iff1,
+            ZReg::Iff2,
+        ] {
+            push(
+                DebugRegisterId::Z80(reg),
+                z_value(&z_before, reg),
+                z_value(&z_after, reg),
+            );
+        }
+        if !changes.is_empty() {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(changes)
     }
 
     /// Sample a PBC Z80 I/O address at the current cut without a strobe.

@@ -1,6 +1,6 @@
 # HACK-0002 — NTSC V30 picture
 
-- Status: replaced-by-model. See [VDP specification](../specs/md/vdp.md#vertical-counter).
+- Status: replaced-by-model. See VDP specification (`crates/top-vdp/src/lib.rs`).
 - Component: `top-vdp`, `HackId::NtscV30`.
 - Affects: Mode 5 software that exercises this case, independent of title.
 - Former symptom with the switch disabled: rendering stops before the affected dot and reports the disabled hypothesis.

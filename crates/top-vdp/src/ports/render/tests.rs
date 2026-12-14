@@ -424,7 +424,7 @@ fn display_transition_is_observed_in_border_but_not_dac_vblank() {
     }
 }
 
-/// vdp.md § R10. The prohibited cases and 8 KiB truncation are single-source.
+/// crates/top-vdp/src/lib.rs § R10. The prohibited cases and 8 KiB truncation are single-source.
 #[test]
 fn name_fetch_plane_size_vectors() {
     // At every even VRAM address store that byte address as the name word.
@@ -614,7 +614,7 @@ fn debug_freezes_preserve_entries_for_the_consumer() {
     assert_eq!(&p.picture.pixels[..8], &[0; 8]);
 }
 
-/// Model 1, vdp.md §128 KiB mode. Scroll register A16 and the plane B
+/// Model 1, crates/top-vdp/src/lib.rs §128 KiB mode. Scroll register A16 and the plane B
 /// bank coupling are single-source. Place distinct bytes at the physical
 /// pins for each bank and both word lanes, independent of the remap helper.
 #[test]
@@ -1446,7 +1446,7 @@ fn play<const SPANS: bool>(
 
 const LINE: u64 = 3420;
 
-/// Each scenario raises the listed active hypotheses (vdp.md, HACKS.md).
+/// Each scenario raises the listed active hypotheses (crates/top-vdp/src/lib.rs, HACKS.md).
 fn hypothesis_scenarios() -> Vec<(&'static str, Vec<Step>, VideoHacks)> {
     use Step::{Control, Data, Debug, Run};
     let transition = vec![Run(2 * LINE + 1500), Control(0x8104), Run(2 * LINE)];
@@ -1614,7 +1614,7 @@ fn strict_stop_precedes_slot_service_at_every_dot() {
 /// HACK-0004 covers the rest of the line only: the dot carrying the line's
 /// first slot (slot 0) and the dots after it do not report it. Display enable
 /// and each width change (`$0C` both bits, or bit 7 alone) raise it. Bit 7 set
-/// with bit 0 clear is the unsettled fast H32 row (vdp.md) and stops instead.
+/// with bit 0 clear is the unsettled fast H32 row (crates/top-vdp/src/lib.rs) and stops instead.
 #[test]
 fn display_transition_ends_at_the_line_slot() {
     for word in [0x8104, 0x8c00, 0x8c01] {
@@ -1698,7 +1698,7 @@ fn palette_attribution_marks_operator_gain_and_backdrop_by_layer_not_colour() {
     assert_eq!(p.palette_attribution(PixelCode(1 << 18)), PixelCode(0));
 }
 
-// overlay-audio §4 (single-source, ares). Same palette entry and RGB,
+// crates/top-core/src/mld/video.rs note 5 (single-source, ares). Same palette entry and RGB,
 // alternating opaque and transparent lanes, including operator sprites.
 #[test]
 fn pac_backdrop_follows_the_underlying_winner_in_groups_and_scalar_dots() {

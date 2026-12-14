@@ -3,8 +3,8 @@
 - System: `md`
 - Component: SVP gate array / VDP DMA source
 - Impact: **medium** — retail software compensates with source + 2; the first destination word and edge cases differ between models
-- Filed by: review R45 (opus-5.5), 2026-11-30, from the [SVP spec](../specs/md/svp.md) proposals
-- Source keys: as in the [SVP spec](../specs/md/svp.md#claims-citations-and-confidence) (confidence per `docs/process/CLEAN-ROOM.md`).
+- Filed by: review R45 (opus-5.5), 2026-11-30, from the SVP header in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs) proposals
+- Source keys: as in the SVP header in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs) (confidence per `docs/process/CLEAN-ROOM.md`).
 
 ## Question
 

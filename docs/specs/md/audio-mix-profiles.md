@@ -47,11 +47,11 @@ passband on either side of the crossover. FM and DAC share the ladder
 discontinuity at the sign transition. Full scale is 32768 counts per side.
 This is the discrete YM2612 reference level for the MD portion of the
 mix. The preset rows above continue to set the relative PSG level.
-[Reference derivation and captures](ym2612.md#channel-level-in-canonical-pcm).
+[Reference derivation and captures](../../../crates/top-audio/src/lib.rs) (canonical MD output level).
 
 | Decision | Adopted value | Confidence |
 |---|---|---|
-| DAC relative to a driven FM channel | Equal output for equal signed input code, including crossover and pan | `consensus`, [C7/C9 and reference comparison](ym2612.md#channel-level-in-canonical-pcm) |
+| DAC relative to a driven FM channel | Equal output for equal signed input code, including crossover and pan | `consensus`, [C7/C9 and reference comparison](../../../crates/top-audio/src/lib.rs) (canonical MD output level) |
 | MD output reference | 2528/15 PCM counts per averaged YM2612 pin unit, or 79/15 times the previous MD scale | `single-source (BlastEm)` for the slope, Tower engineering choice for integer projection |
 | PSG relative to FM | Preserve the VA3 fit and apply the selected preset percentage once | `hw-measured` for specimen ratios, `single-source` for the [model fit](../../../crates/top-audio/src/lib.rs) |
 

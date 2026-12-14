@@ -17,7 +17,7 @@ If a spec needs a sample at a half-period, the edge unit has to be refined befor
 
 - **docs/adr/0002-timebase-and-scheduling.md §2.1** — "Whether the tick resolves every offset a spec will need is `unknown`: a clock of 7 MCLK periods has no half-period on the tick grid (10.5 ticks). If a spec needs one, the edge unit is refined before any state format is frozen." The 68000 row is 21 ticks per clock (7 MCLK × 3). The Z80 row is 45 ticks (15 MCLK × 3). Confidence: the arithmetic is exact. Whether a sample sits at the half-period is `unknown`.
 - **docs/adr/0002-timebase-and-scheduling.md §14** — "Sub-clock offsets: the duty cycle of the ÷7 and ÷15 clocks and whether every sampling point lies on the tick grid." The same section requires every CPU spec to state its sampling points as offsets inside a cycle. Those offsets are not yet written, so the grid question cannot be closed from the specs as they stand.
-- **docs/specs/md/m68000.md §1.1** — The E clock, which is the 68000 clock divided by 10, is specified as 6 clocks low and 4 high (`official`). That is a duty cycle of a *slower* clock, not a measurement of the ÷7 pin. It does not answer the 10.5-tick question.
+- **crates/top-m68000/src/lib.rs §1.1** — The E clock, which is the 68000 clock divided by 10, is specified as 6 clocks low and 4 high (`official`). That is a duty cycle of a *slower* clock, not a measurement of the ÷7 pin. It does not answer the 10.5-tick question.
 
 ## How it could be settled
 

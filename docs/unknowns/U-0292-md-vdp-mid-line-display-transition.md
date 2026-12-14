@@ -1,6 +1,6 @@
 # U-0292 — Mid-line display transition
 
-The exact mid-line display transition behaviour remains unresolved for Mode 5 software that exercises it. See [the VDP spec](../specs/md/vdp.md) and the part 2 review. Confidence in the interim choice is `unknown`.
+The exact mid-line display transition behaviour remains unresolved for Mode 5 software that exercises it. See the VDP spec (`crates/top-vdp/src/lib.rs`) and the part 2 review. Confidence in the interim choice is `unknown`.
 
 Sweep display-enable and width writes through a line while recording DAC and VRAM changes.
 

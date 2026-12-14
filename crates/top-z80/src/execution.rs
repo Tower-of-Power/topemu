@@ -1,4 +1,117 @@
 // SPDX-License-Identifier: MPL-2.0
+//! # Z80 instruction execution: the WZ register and per-family semantics
+//!
+//! Spec sections 4 and 6. Opcode-space decoding rules are in `actions.rs`
+//! and `operands.rs`; timing is in `engine.rs` (section 9).
+//! ## 4. The internal WZ (MEMPTR) register
+//!
+//! `WZ` is a 16-bit internal register (the Z80's address-incrementer latch).
+//! It is never directly readable, but (a) bits 5/3 of its high byte surface
+//! through `BIT n,(HL)` (§3.4 rule 2), and (b) the SST/z80 vectors carry
+//! `wz` in both initial and final state, so a conforming core must maintain
+//! it exactly. Rules below are the ares/MAME consensus \[A-14]; `PC` means
+//! the address of the *next* instruction byte at the relevant moment, and
+//! "after operands" means PC has advanced past the full instruction.
+//!
+//! | Instruction(s) | WZ after execution |
+//! |---|---|
+//! | `LD rr,nn`; `LD IX/IY,nn` | unchanged (WZ is not loaded from nn) |
+//! | `LD rr,(nn)` (incl. `LD HL,(nn)`, ED forms, `LD IX/IY,(nn)`) | `nn + 1` (WZ←nn, then WZ incremented after the low-byte read) |
+//! | `LD (nn),rr` (incl. IX/IY forms) | `nn + 1`; additionally `WZH←` high byte of the stored register pair is *not* applied here — that side effect belongs to the 8-bit forms below. (ares `LD_inn_rr`: WZ←nn, writes, WZ++.) |
+//! | `LD A,(nn)` | `nn + 1` |
+//! | `LD (nn),A` | `nn + 1`, and `WZH←A` after the write |
+//! | `LD A,(BC)` / `LD A,(DE)` | `BC+1` / `DE+1` (WZ←address, then WZ++) |
+//! | `LD (BC),A` / `LD (DE),A` | WZ←address; `WZL←WZL+1`; `WZH←A` |
+//! | Any `(IX+d)` / `(IY+d)` memory access (loads, stores, ALU, INC/DEC, CB) | `IX+d` / `IY+d` (the effective address) |
+//! | `JP nn`, `JP cc,nn` (taken or not) | `nn` (operand value, loaded during operand fetch regardless of condition) |
+//! | `CALL cc,nn` (not taken) | `nn`; (taken) `nn` (then PC←WZ) |
+//! | `JR e`, `JR cc,e` (taken) | target address `PC_after + e`; (not taken) unchanged by the jump itself |
+//! | `DJNZ e` (taken) | target address; (not taken) unchanged |
+//! | `JP (HL)` / `JP (IX)` / `JP (IY)` | unchanged (PC←register; WZ not loaded) |
+//! | `RET`, `RET cc` (taken), `RETI`, `RETN` | popped return address |
+//! | `RET cc` (not taken) | unchanged by the return (WZ retains prior value) |
+//! | `RST n` | vector address `n*8` |
+//! | `EX (SP),HL/IX/IY` | the 16-bit value read from `(SP)` (before the swap completes) |
+//! | `ADD HL,rr / ADC HL,rr / SBC HL,rr` (and IX/IY forms) | `HL+1` (resp. `IX+1`/`IY+1`) — the *pre-addition* register + 1 |
+//! | `IN A,(n)` | `((A<<8) \| n) + 1` as a 16-bit sum. `n = $FF` carries into `WZH` (`A = $12`, `n = $FF` → `WZ = $1300`). Not a low-byte-only increment \[A-14]. |
+//! | `OUT (n),A` | `WZH ← A` and `WZL ← (n + 1) mod 256`. A wrap of `n` does not change `WZH`. |
+//! | `IN r,(C)` / `IN (C)` / `OUT (C),r` / `OUT (C),0` | `BC + 1` |
+//! | Block I/O single-step (`INI/IND/OUTI/OUTD`) | IN-forms use the `BC` value **before** the `B` decrement: `INI` → `BC_before+1`, `IND` → `BC_before−1`. OUT-forms use the `BC` value **after** the `B` decrement: `OUTI` → `BC_after+1`, `OUTD` → `BC_after−1`. (Direction of the ±1 follows HL: inc-forms +1, dec-forms −1.) |
+//! | Block compare single-step (`CPI/CPD`) | `WZ+1` (CPI) / `WZ−1` (CPD), applied to the *incoming* WZ |
+//! | Block transfer single-step (`LDI/LDD`) | **unchanged** — LDI/LDD do not write WZ at all (every `ED A0/A8` vector keeps the incoming WZ; a later `BIT n,(HL)` must therefore still see the pre-LDI value) |
+//! | Any repeating block instruction, on an iteration that repeats | `PC+1` where PC is the *already-decremented* PC (i.e. address of the ED prefix byte + 1); and `YF←bit13(PC)`, `XF←bit11(PC)` of that same PC value — bits 5/3 of its high byte, **not** bits 5/3 of the 16-bit PC taken literally (the literal reading fails most repeat vectors). This is the second observable WZ-adjacent leak and is visible in SST/z80 finals. |
+//! | `RLD` / `RRD` | `HL + 1` |
+//! | Interrupt acceptance | IM 0/1: WZ←the bus byte (then the executed instruction sets WZ per its own rule, e.g. RST). IM 2: WZ←vector-table entry (the handler address) as it is read. NMI: WZ←`$0066`. |
+//! | Everything else (register ops, ALU reg/imm, stack PUSH/POP except RET-family, `EX`, shifts on registers, `INC/DEC rr`, …) | unchanged |
+//!
+//! Two subtleties a bus-cycle core must not miss:
+//!
+//! 1. During `LD (nn),A` and `LD (BC/DE),A`, `WZH` is overwritten with `A`
+//!    *in addition* to the address update (ares `LD_inn_a`, `LD_irr_a`).
+//!    During `LD rr,(nn)`, WZ ends at `nn+1`, i.e. WZH is the high byte of
+//!    `nn+1`, not of `nn`.
+//! 2. `BIT n,(HL)` reads `WZH` but does not modify WZ. Conversely every
+//!    `(IX+d)` access *sets* WZ to the effective address, so a
+//!    `BIT n,(IX+d)` followed by `BIT m,(HL)` sees the indexed address's
+//!    high byte — order matters and is testable.
+//! 3. `IN A,(n)` is the 16-bit add above. `OUT (n),A`, `LD (nn),A` and
+//!    `LD (BC),A` / `LD (DE),A` replace `WZH` and therefore must not carry
+//!    a low-byte wrap into it. `boo_boo`'s MEMPTR measurements (29 March 2006;
+//!    CPUs exercised by Wlodek, Roman Chunin, Andreas Kaiser, Aleksandr
+//!    Molodtsov and Yuriy Vasin), as collected at
+//!    <https://github.com/redcode/Z80/wiki/MEMPTR>. Confidence:
+//!    `hw-measured`. The nine pinned `db` / `dd db` / `fd db` vectors in
+//!    which `n = $FF` carries into `WZH` match that add. They are not
+//!    exceptions. A core that increments only `WZL` is wrong on those
+//!    nine and on any later `BIT n,(HL)` that reads the carried `WZH`.
+//!
+//! ## 6. Instruction semantics reference
+//!
+//! Semantics of each mnemonic family (flag behaviour is §3; timing §9;
+//! WZ §4). This is the implementable contract — an implementation that
+//! satisfies §3–§5, §9 and this section satisfies Part A.
+//!
+//! - **8-bit loads.** `LD r,r'` (incl. half-registers under prefix), `LD r,n`,
+//!   `LD r,(HL)/(IX+d)/(nn-via-A forms)`, `LD (HL)/(IX+d),r/n`, `LD A,(BC/DE/
+//!   nn)`, `LD (BC/DE/nn),A`: pure data movement, no flags. `LD A,I / LD A,R /
+//!   LD I,A / LD R,A`: §3.5.
+//! - **16-bit loads.** `LD rr,nn`, `LD rr,(nn)`, `LD (nn),rr` (incl. IX/IY
+//!   and ED forms), `LD SP,HL/IX/IY`, `PUSH qq` (store high byte first at
+//!   SP−1, then low at SP−2), `POP qq` (load low from (SP), high from
+//!   (SP+1), SP+=2). No flags (except `POP AF` loads F wholesale; Q not set).
+//! - **Exchanges.** `EX DE,HL` is never redirected by `DD`/`FD`. It
+//!   exchanges the true `DE` and `HL` and consumes the prefix (§5.4). The
+//!   prefix does not apply to the next instruction. `EX AF,AF'`, `EXX`
+//!   (also not redirected), `EX (SP),HL/IX/IY` (WZ = the value read, §4;
+//!   bus order §9.2).
+//! - **8-bit ALU.** `ADD/ADC/SUB/SBC/AND/XOR/OR/CP A,src` for src =
+//!   r / n / (HL) / (IX+d): §3.1/§3.2. `INC/DEC` on r / (HL) / (IX+d): §3.7.
+//!   `DAA, CPL, NEG, SCF, CCF`: §§3.3, 3.7.
+//! - **16-bit arithmetic.** `ADD HL/IX/IY,rr`, `ADC/SBC HL,rr`, `INC/DEC rr`
+//!   (incl. IX/IY/SP): §3.7.
+//! - **Rotates/shifts/digits.** A-forms (`RLCA,RRCA,RLA,RRA`): §3.7. CB
+//!   forms on r/(HL)/(IX+d): §5.2/§5.5. `RLD/RRD`: rotate BCD digits between
+//!   A low nibble and (HL) nibbles; flags from resulting A; WZ=HL+1.
+//! - **Bit ops.** §5.2, §3.4.
+//! - **Jumps.** `JP nn` (WZ=nn), `JP cc,nn` (WZ=nn taken or not), `JP (HL/IX/
+//!   IY)` (PC←register, 4 T base / 8 T prefixed, WZ unchanged), `JR e`
+//!   (12 T taken / 7 T not), `JR cc,e` (same), `DJNZ e` (13 T taken / 8 T
+//!   not; decrements B first — B is an 8-bit counter, so DJNZ with B=0 loops
+//!   256 times). Relative target = PC after the 2-byte instruction + signed
+//!   e. No flags.
+//! - **Calls/returns/restarts.** `CALL nn` (17 T taken — there is no
+//!   "not-taken" CALL), `CALL cc,nn` (17 T taken / 10 T not), `RET` (10 T),
+//!   `RET cc` (11 T taken / 5 T not), `RST n` (11 T, vector n*8, n=0..7),
+//!   `RETN/RETI` (§5.6, 14 T). Push order and WZ per §4.
+//! - **I/O.** `IN A,(n)` / `OUT (n),A`: port address = `(A<<8)|n` (full
+//!   16-bit bus, Sean Young §4.4). `IN r,(C)` / `OUT (C),r` / `IN (C)` /
+//!   `OUT (C),0`: port address = BC. Block I/O: §3.6. On the Mega Drive the
+//!   I/O space is undecoded (Part B §16), but the CPU core must still emit
+//!   the full 16-bit port address and correct cycles, because SST/z80 checks
+//!   them and a generic core may be reused.
+//! - **CPU control.** `NOP, DI, EI, IM 0/1/2, HALT`: §7. `DI` clears both
+//!   IFFs immediately and also cancels a pending EI-delayed acceptance for
+//!   the following boundary (interrupts are sampled with the new IFF state).
 use crate::actions::{Action, Op, Phase};
 use crate::alu::{C, H, N, PV, S, WordAlu, X, XY, Z, flag, parity, szp, szxy};
 use crate::operands::{hi, lo, pair, signed};

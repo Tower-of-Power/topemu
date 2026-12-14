@@ -1,4 +1,4 @@
-# spec: docs/specs/md/ym2612.md#lfo-time-and-depth
+# spec: crates/top-opn2/src/synthesis.rs (advance_lfo; crate header Behaviour note 4)
 id lfo-pm-am
 chip opn2
 mode both

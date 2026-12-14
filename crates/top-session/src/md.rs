@@ -232,6 +232,7 @@ impl NativeSession<Md> {
             next_index: 0,
             field_info: None,
             digests: None,
+            cheats: top_cheats::Patches::new(),
             port_movie: None,
         }
     }
@@ -498,6 +499,7 @@ impl CoreSession for NativeSession<Md> {
         ctl: RunControl,
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
+        self.apply_cheats_at_cut();
         if let Some(run_ahead) = &mut self.staging.run_ahead {
             run_ahead.published = false;
         }
@@ -671,8 +673,15 @@ impl NativeSession<Md> {
                 self.staging.pbc_save_start.extend_from_slice(save.bytes);
             }
         }
-        if partial.is_none() && !self.integrity_gate.forced {
-            self.staging.debug.apply_pending_palette(&mut self.system);
+        if partial.is_none()
+            && !self.integrity_gate.forced
+            && ctl.phase == top_host_api::ExecutionPhase::Retained
+            && self
+                .staging
+                .debug
+                .apply_boundary_locks(&mut self.system, true)
+        {
+            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
         }
         let Some(interval) = partial
             .map(|(interval, _)| interval)
@@ -741,8 +750,14 @@ impl NativeSession<Md> {
         let field = video.finish(metadata);
         let field_id = self.next_index;
         self.next_index = field_id.wrapping_add(1);
-        if !self.integrity_gate.forced {
-            self.staging.debug.apply_palette(&mut self.system);
+        if !self.integrity_gate.forced
+            && ctl.phase == top_host_api::ExecutionPhase::Retained
+            && self
+                .staging
+                .debug
+                .apply_boundary_locks(&mut self.system, false)
+        {
+            self.integrity_gate.outside_writes = self.integrity_gate.outside_writes.wrapping_add(1);
         }
         let mut info = project(&field, projected);
         info.complete &= pcm.complete;

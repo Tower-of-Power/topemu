@@ -78,6 +78,10 @@ pub(super) fn load(config: &Config) -> LibraryView {
         .get("performance")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    view.cheats = table
+        .get("cheats")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     for column in Column::ALL {
         let style = &mut view.columns[column as usize];
         let key = column.key();
@@ -148,6 +152,9 @@ pub(super) fn store(config: &mut Config, old: LibraryView, view: LibraryView) {
     }
     if old.performance != view.performance {
         table.insert("performance".into(), view.performance.into());
+    }
+    if old.cheats != view.cheats {
+        table.insert("cheats".into(), view.cheats.into());
     }
     for (legacy, current) in [
         ("type_width", "system_width"),

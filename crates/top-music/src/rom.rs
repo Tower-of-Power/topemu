@@ -4,11 +4,13 @@
 
 use std::{borrow::Cow, fmt};
 
+mod mode1;
 pub mod package;
 mod sms;
+mod x32;
 
 use crate::{
-    RenderProfile, Song, compiler,
+    Expansion, RenderProfile, Song, compiler,
     driver::{DriverStream, STOP, Tick},
 };
 
@@ -32,6 +34,10 @@ const _: () = {
 pub enum Error {
     Compile(compiler::Error),
     Region,
+    Expansion,
+    X32Boot,
+    X32Capacity { required: usize, available: usize },
+    Mode1Capacity { required: usize, available: usize },
     SmsCapacity { tick: usize, limit: usize },
     BankControl { tick: usize },
     CartridgeCapacity { tick: usize },
@@ -41,6 +47,14 @@ impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Compile(error) => error.fmt(out),
+            Self::Expansion => out.write_str("use Mode 1 cartridge export for a Mega CD project"),
+            Self::X32Boot => out.write_str("standalone 32X cartridges are blocked by U-0052. Export a 32X homebrew package instead"),
+            Self::X32Capacity { required, available } => write!(
+                out, "32X PWM player and data require {required} bytes of SDRAM. The adapter has {available} bytes"
+            ),
+            Self::Mode1Capacity { required, available } => write!(
+                out, "Mega CD program and sample data require {required} bytes of PRG-RAM. The Mode 1 player can upload {available} bytes"
+            ),
             Self::Region => out.write_str("PAL export is unavailable for this 8-bit board"),
             Self::SmsCapacity { tick, limit } => {
                 write!(
@@ -81,11 +95,17 @@ pub fn export(
     if song.target != crate::System::Md {
         return sms::export(song, subsong, region);
     }
+    if song.expansion == Expansion::X32 {
+        return Err(Error::X32Boot);
+    }
     let song = song_in_region(song, region);
     let compiled =
         compiler::compile(&song, subsong, compiler::Options::default()).map_err(Error::Compile)?;
     let mut rom = shell(&song, compiled.driver.uses_dac());
     pack(&compiled.driver, &mut rom, 0)?;
+    if song.expansion == Expansion::MegaCd {
+        mode1::append(&mut rom, &compiled)?;
+    }
     finish(&mut rom);
     Ok(rom)
 }
@@ -105,7 +125,12 @@ fn player(dac: bool) -> &'static [u8] {
 fn shell(song: &Song, dac: bool) -> Vec<u8> {
     let player = player(dac);
     let mut rom = vec![0; BANK];
-    rom[..SHELL.len()].copy_from_slice(SHELL);
+    let startup = if song.expansion == Expansion::MegaCd {
+        mode1::SHELL
+    } else {
+        SHELL
+    };
+    rom[..startup.len()].copy_from_slice(startup);
     rom[PLAYER_SIZE..PLAYER].copy_from_slice(
         &u16::try_from(player.len())
             .expect("player fits Z80 RAM")

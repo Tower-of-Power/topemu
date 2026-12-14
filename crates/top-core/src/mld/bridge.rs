@@ -1,5 +1,266 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PD6103A bridge per pac-bridge.md §§1–5 (single-source, ares).
+//! PD6103A player-interface bridge — the Sega PAC's `LaserDisc` register bank.
+//!
+//! # Used in
+//!
+//! Mega LD (`LaserActive` with the Sega PAC), PAC-S1 and PAC-S10 provisionally.
+//! Pioneer ARP2779 p. 4 (official \[4]) separates LD control from the CD
+//! interface on PAC-S10. Nemesis identifies the processor as PD6103A \[5]
+//! (single-source). The contract modelled here is the register interface;
+//! it does not expose a player CPU. Register indices and byte values are
+//! hex, bit numbers and counts decimal. Ranges cited are inclusive and
+//! assign single-source (ares) \[1]\[2]\[3] unless marked otherwise.
+//!
+//! # Overview
+//!
+//! The bridge stages Sub-CPU input writes, snapshots live outputs, commits
+//! staged groups in a fixed order, and reports mechanism, transport and
+//! stop state through 32 input (`I`) and 32 output (`O`) bytes. Transport
+//! motion is in [`super::transport`]; picture/field acceptance and the
+//! video mix are in [`super::video`]; disc-sound routing levels are in
+//! [`super::audio`]. The Mega CD gate array owns the surrounding CD
+//! banking, grants and local resets (`crates/top-core/src/mcd/gate.rs`).
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Select    Sub $FD0000-$FDFFFF on the 24-bit address before the 20-bit decode
+//!           I[n] = $FDFE41 + 2n, O[n] = $FDFE81 + 2n, n = 00-1F
+//!           A7: 0 = input, 1 = output. A5-A1 select the byte.
+//!           A6 and A15-A8 alias.
+//! Strobes   Neither/upper alone: read incoming bus, write ignored
+//!           Lower alone (odd):   read/write register on D7-D0
+//!           Both (aligned word): read $00rr, write D7-D0 once (D15-D8 ignored)
+//! ```
+//!
+//! On a Sega PAC the select applies to reads, writes and deferred effects
+//! alike, before the ordinary 20-bit decode; otherwise `$FDFE41` would land
+//! at `$DFE41` in the 1M Word RAM window \[3] (`bus-internal.cpp:1–36,95–108`,
+//! \[1] `megald.cpp:185–225`). `$0DFE41` and ordinary Mega CD aliases are
+//! unchanged. The word-read zero extension is the pin's \[1]; electrical
+//! drive on D15–D8 is unknown (U-0860). Main has no direct LD window \[3]
+//! (`bus-external.cpp:1–88`, `io-external.cpp:1–160`); it can use the normal
+//! command/status mailboxes at `$A12010–1F` and `$A12020–2F` and force reset
+//! (§Reset below). Sub BIOS calls are a separate software interface \[5]
+//! (`L:961–1077`, single-source, Nemesis).
+//!
+//! ```text
+//! Input   Meaning
+//! I00     .7 commit/live, .6 snapshot, .0 handshake trigger
+//! I01     7-6 display mode: 0 game only, 1 overlay one disc source,
+//!         2/3 overlay with field choice and two sources
+//! I02     3-0 mechanism, .4 pause, .5 enable seek
+//! I03     7-4 play/skip/step/scan (0-3), .3 direction, 2-0 rate
+//! I04, 10-18, 1C-1D  stored, no active effect established
+//! I05     TOC query selector (drives O11-O14)
+//! I06     1-0 retain/relative/absolute/stop, .2 domain, .7 repeat at stop
+//! I07-0B  BCD track/chapter, hours or high pair, minutes or middle pair,
+//!         seconds or low pair, fraction. FF in I07 cancels a stop in stop mode
+//! I0C     .7 cancel picture stop, .5 hold, .3 sync, .2 blank, .1 memory, .0 field
+//! I0D-0F  digital route/source, analog route/mute, digital level
+//! I19,1A,1B  possible near-black key (inactive), graphics weight, backdrop weight
+//! I1E,1F  analog attenuation control and value
+//! ```
+//!
+//! Input effects: \[1] `megald.cpp:233–323,1184–1245,1246–1305,1375–1519,
+//! 1599–1666,1667–1700,1822–1952,1953–1995,2041–2112,2113–2161,2162–2181,
+//! 2182–2256,2254,2257–2319,2321–2332,2334–2396,2536–2571,2717–2776,
+//! 2730–2732,3162–3171`; \[2] `cdd.cpp:203–254`.
+//!
+//! ```text
+//! Output  Meaning ("present" = connected disc with digital stream,
+//!         "loaded" = present in state >=4, "running" = present in state 5)
+//! O00-01  O00: .7 high, .6 low, .0 live I00.0, bits 5-1 retained. O01 fixed 80
+//! O02     open 00, empty 10, CD 20, LD 80 before load then C5 CAV / C6 CLV
+//! O03     zero open, retained in 2/3; from 4: .3 present, 7-6 LD side
+//!         (1 for side <=1, else 2; non-LD 0)
+//! O04     low nibble: loaded LD audio C or data E, loaded CD 2, else 0.
+//!         .5 high except loaded LD. .7 mirrors I0D.4 unless a CD is
+//!         present and closed, then zero
+//! O05     remote idle 7F
+//! O06     3-0 reported state, .7 busy, .5 seeking, .4 current/requested pause
+//! O07     effective mode, direction and rate; 20 at stop or still
+//! O08     .7 running LD, .6 present CD from 2 or LD from 4, .0 loaded
+//! O09     flags .4/.1/.0: 00 clear, 10/11/12 errors, 01 VBI stop, 03 programmed stop
+//! O0A-0F,10  live I06-0B then I05, even when the saved target differs
+//! O11-14  TOC control and three BCD fields (I05 query, below)
+//! O15     BCD current track running; 01 present and closed before run; else 0
+//! O16-19  zero unless running: BCD CAV one-based picture high-to-low then 00,
+//!         CLV H:M:S:F, CD fixed 01 then track-relative MSF
+//! O1A-1F  chapter (00 becomes FF), fraction (CAV 00), seconds, minutes,
+//!         hours (low nibble; CD zero), flag 01. CAV places low/middle/high
+//!         digits at 1C-1E. Cancel fills 1A-1E with FF and leaves 01;
+//!         consumption fills FF and clears 1F
+//! ```
+//!
+//! Output evidence: \[1] `megald.cpp:369–742,743–1060,2257–2282,2557–2571`;
+//! \[2] `cdd.cpp:633–680,660–665,695–712`.
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Input staging.** Writing I00.7 clear while live copies live `I` once;
+//!    reads then see edits, including I00. Further writes with .7 clear retain
+//!    staged edits. I01–18 wait for commit; I19–1F also take effect
+//!    immediately. Setting .7 releases the group. I00.6 controls `O`
+//!    independently, even during staging \[1] (`megald.cpp:185–217,233–323`).
+//! 2. **Snapshot.** On the .6 rising sample all 32 live outputs are sampled
+//!    **before** the new handshake or input commit; this evaluates O06 once.
+//!    Holding .6 high retains that sample. Clearing it returns to live reads.
+//!    No automatic refresh on another high write \[1] (`megald.cpp:233–254,
+//!    355–369,589–620`).
+//! 3. **Commit order.** On release the staged I00 includes the releasing byte:
+//!    (a) copy I06–0B together and try to latch a target against the old
+//!    mechanism if the selector specifies a destination; (b) apply I02
+//!    (mechanism); (c) apply I03 (playback mode); (d) apply the staged bank
+//!    in ascending order 00–1F (the I00.0 edge precedes I01 and I04 onward;
+//!    I02 and I03 are inert repeats; compare I06–0B against pre-commit values
+//!    for change effects); (e) process the releasing I00 write itself against
+//!    the now-live I00 — its bit 0 already matches, so there is no second
+//!    edge. Releasing an unchanged trigger does not itself seek. A deferred
+//!    I02=25/35 on an already loaded drive needs the trigger for a fresh seek,
+//!    whereas a newly loaded side can seek as part of that command \[1]
+//!    (`megald.cpp:233–323,1184–1245,1375–1519,1599–1657,1822–1952,2254,
+//!    2334–2396`).
+//! 4. **Trigger.** Either change of effective I00.0 clears error and
+//!    reached-stop indications. If armed, try the current target or reuse the
+//!    saved destination in retain/stop mode. Retrigger a spent single step or
+//!    reset the one-shot skip base. In state 5 reapply pause or play. A staged
+//!    change that returns to the old bit has no edge \[1]
+//!    (`megald.cpp:1184–1245`).
+//! 5. **Live parameters.** In state 5 with seek enabled, a mode change to 05,
+//!    02 or 06 or a direct I07–0B write in those modes can attempt an immediate
+//!    seek. The pin evaluates a live I06 mode change before storing that byte,
+//!    so the latch can still see the old selector; use staged vectors for
+//!    unambiguous addresses. Latching requires media and both current and
+//!    requested state 5. Invalid state or track sets O09=11. Stop programming
+//!    is independent \[1] (`megald.cpp:1822–1952,2334–2382`). Transport target
+//!    decoding is in [`super::transport`].
+//! 6. **Output writes and echoes.** Live writes echo the whole byte on the next
+//!    five reads of that index, ahead of even a snapshot. A frozen write edits
+//!    its snapshot, preserving O00.7. In either case O00 bits 5–1 and all
+//!    O1A–1F also update backing bytes. Editing the stop display does not
+//!    program the comparator. These counts are reference approximations, with
+//!    no established time equivalent (U-0861) \[1]
+//!    (`megald.cpp:185–209,323–352,369–386,1047–1131`).
+//! 7. **Mechanism requests (I02).** 1 opens and ejects, 2 closes and stops,
+//!    3 unloads and stops; all three reset the seek destination to
+//!    track-relative zero. From states ≤3, 4 and 5 insert and seek track 1
+//!    paused, resetting that destination: 4 stays loaded and paused, 5 enters
+//!    running state with requested pause and possible seek (25 to play, 35 to
+//!    pause). Repeating load 4 from ≥4 gives O09=10. Requests 0 and 7 leave
+//!    the mechanism state unchanged; they send pause/play to the drive only
+//!    with media present in state 5. Without media, 4/5/7 give O09=12 and 0
+//!    gives O09=00. Invalid requests give 10 or 12 if empty \[1]
+//!    (`megald.cpp:1392–1519,2321–2332`); \[2] (`cdd.cpp:538–596`).
+//! 8. **Pause before the media check.** A transition of I02.4 with request 0,
+//!    5 or 7 updates both current and requested pause before checking for a
+//!    disc. Thus I02=10 requests 0 while the closed empty mechanism stays in
+//!    state 2; once the reporting delay expires O06 reads 12. Clearing I02.4
+//!    with I02=00 returns O06 to 02 (single-source (ares) \[1]
+//!    `megald.cpp:1375–1406,1493–1512,589–620,3056–3066`).
+//! 9. **I02/I03 change rules.** Only changes in I02 bits 5–0 reissue and clear
+//!    errors; a pause-bit transition updates the pause request with 0, 5 or
+//!    7 \[1] (`megald.cpp:1375–1519`). I03: same byte inert; a changed valid
+//!    mode clears stop and errors, an invalid mode sets O09=10 \[1]
+//!    (`megald.cpp:1599–1657`). I05 decodes BCD below 99, otherwise literal,
+//!    including 99 \[1] (`megald.cpp:1667–1700`).
+//! 10. **O06 reporting delay.** An evaluation is a live, unfrozen O06 read
+//!     without a write echo, or the snapshot on the rising edge of I00.6;
+//!     echo-served and frozen reads do not count. The snapshot evaluates O06
+//!     once even if an echo is pending. On a state mismatch a ten-count delay
+//!     starts: ten evaluations show busy and the old nibble, the eleventh
+//!     publishes the then-current state. A reported 5 additionally sets .7
+//!     and .5 while seeking or playing before the first post-seek picture
+//!     update. A stop indication alone need not set .4 \[1]
+//!     (`megald.cpp:185–209,243–249,589–620,2574–2584`). Tests: empty tray
+//!     O00/01/02 = 80/80/10 and O06 = 80 ten times then 02.
+//! 11. **I05 → O11–14 TOC query.** 00 gives current control in the high nibble
+//!     with low nibble 1, then absolute MSF. An ordinary valid track gives its
+//!     control and index-1 MSF. Above track count O11 is zero and the fields
+//!     are FF except A0/B0 (first track, count, 00), A1/B1 (lead-out MSF) and
+//!     FF (current MSF if tracks exist). The pin compares against count even
+//!     when the first track differs from 1 \[1] (`megald.cpp:835–927,1699`).
+//!     Empty tray with I05=00: live O11 reads **F1** — selector zero passes
+//!     the above-count check and queries track slot zero, whose default
+//!     control nibble is F with the pin supplying 1 in the low nibble even
+//!     without a valid track; this does not establish that a disc is present
+//!     (single-source (ares) \[1]\[2]\[3] `megald.cpp:835–842,1699,3062`,
+//!     `cdd.cpp:538–542,565–571,633–635,645–647,674–680,714–724`,
+//!     `nall/nall/cd/session.hpp:94–98,149–154`).
+//! 12. **Reset and recognition.** Main writes word `$FF00` to `$A12002`, then
+//!     bytes `03,02,00` to `$A12001` (Sega Mega-CD Hardware Manual pp. 56–57,
+//!     official \[7]; `crates/top-core/src/mcd/gate.rs`). The pin tests the gate
+//!     state and the incoming byte; it does not require a history of 03 then
+//!     02 \[3]. Before the write: bus request asserted, run clear, PRG RAM
+//!     protection FF, bank zero, Word RAM switch request set — a sticky latch
+//!     set by any low-lane write at `$A12002` with bit 1 clear (writing bit 1
+//!     set leaves it unchanged; a Sub write at `$FF8002` that changes the bank
+//!     select bit clears it). The incoming write selects the low lane at
+//!     `$A12000` (byte `$A12001`) with bits 1–0 clear. On match, skip that
+//!     write's ordinary SRES/SBRQ update and reset CDD first, then the PAC.
+//!     Both resets clear I00–0B, staged and output images, echoes, freeze
+//!     flags, errors, pause, seek/stop state, rate/direction, delays and TOC
+//!     selection, and start closed (2) with CDD clock enabled and banks live
+//!     despite I00 reading 00. Cold initialization also clears I0C–1F except
+//!     I1A–1D = FF and invalidates stored video; forced gate reset preserves
+//!     live I0C–1F and does not perform that video clear. Separate gain
+//!     latches are not explicitly reset there \[1]\[2]\[3]
+//!     (`megald.cpp:3018–3083`, `cdd.cpp:714–726`, `mcd.cpp:194–226`,
+//!     `io-external.cpp:72–119`, `io-internal.cpp:206–214`). Player
+//!     identification/spin-up (Pioneer ARP2757 pp. 95, 98, 104, official \[4])
+//!     does not establish which sectors each PAC firmware accepts; do not
+//!     equate host metadata or O04=E with Sega recognition (U-0862). Tests:
+//!     write I02=10 then 00, expect live O06=12 then 02 with O09=00 after each
+//!     write; stage I00=01 then commit C1; frozen O00 still reads 80, release
+//!     with 81 gives 81; from cold reset write O06=55 live, then snapshot —
+//!     five reads of 55 followed by frozen 80 for any number of reads; release
+//!     the snapshot and expect nine more busy reads before 02; also reset
+//!     mid-echo, and compare cold and forced reset after setting hold and
+//!     both weights. Sentinel Word RAM survives only the PAC select; write via
+//!     an alias, read the aligned word, and verify an even write and an even
+//!     read of O06 have no effect.
+//! 13. **Divergences.** Nemesis \[5] reports even reads 51 and hangs outside
+//!     `$FDFE40–BF` (single-source). BlastEm@5a2d25d46828 \[6]
+//!     (`segacd.c:1540–1585`, single-source) stubs the handshake and reads FFFF
+//!     on words. Pioneer ARP2757 p. 99 figs. 8-14/15 (official \[4]) gives ten
+//!     status nibbles including the previous reply, then ten request nibbles
+//!     — about 13.3 ms playing CD, 16.6 ms playing LD and 20 ms otherwise;
+//!     neither read-count approximation derives from this link. \[1]
+//!     `megald.cpp:409–428` also omits intermediate disc-type states reported
+//!     in the author's notes.
+//!
+//! # Known unknowns
+//!
+//! - [U-0860] — Lanes and aliases (D15–D8 drive, decode edges).
+//! - [U-0861] — Link, status and IRQ timing (echo counts, ten-count delay).
+//! - [U-0862] — Firmware acceptance of sectors per PAC BIOS.
+//! - [U-0863] — Reset and revision differences (also tray/side retention).
+//!
+//! # References
+//!
+//! 1. ares contributors, [ares at 99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98),
+//!    `ares/md/mcd/megald.cpp` (R). Inclusive ranges; single-source (ares).
+//! 2. ares contributors, [ares at 99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98),
+//!    `ares/md/mcd/cdd.cpp` (D), same pin.
+//! 3. ares contributors, [ares at 99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98),
+//!    `ares/md/mcd/bus-internal.cpp`, `bus-external.cpp`, `io-external.cpp`,
+//!    `io-internal.cpp`, `mcd.cpp`, and `nall/nall/cd/session.hpp`, same pin.
+//! 4. Pioneer, ARP2779 p. 4 and ARP2757
+//!    pp. 91, 95, 98, 99, 104 (official).
+//! 5. Nemesis, Mega LD research notes P0 §§1–2 and `MegaLDRegEditor`
+//!    (single-source, archived).
+//! 6. Michael Pavone, [BlastEm at 5a2d25d46828](https://www.retrodev.com/repos/blastem/file/5a2d25d46828/segacd.c),
+//!    `segacd.c:1540–1585` (single-source).
+//! 7. Sega, Mega-CD Hardware Manual v1.0, pp. 56–57 (official).
+//! 8. Tower of Power, [ADR-0017][adr17] and the Mega CD
+//!    [gate array][gate] spec (project choices, not hardware claims).
+//!
+//! [adr17]: archived source
+//! [gate]: archived source
+//! [U-0860]: archived source
+//! [U-0861]: archived source
+//! [U-0862]: archived source
+//! [U-0863]: archived source
 use top_bus::CycleReq;
 use top_state::pod_struct;
 use top_time::Time;
@@ -468,7 +729,7 @@ impl Bridge {
     ) -> [Option<super::PictureKey>; 3] {
         let mut keys = [None; 3];
         // I01[7:6] selects the picture mode and I0C.2 disables LD video
-        // (overlay-audio.md §§1–2). Neither case needs a disc picture.
+        // (crates/top-core/src/mld/video.rs notes 1-2). Neither case needs a disc picture.
         if self.input[1] >> 6 == 0 || self.input[0x0c] & 4 != 0 {
             return keys;
         }

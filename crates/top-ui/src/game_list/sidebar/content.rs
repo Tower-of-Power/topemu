@@ -561,7 +561,9 @@ fn cheats(ui: &mut Ui, model: &Model<'_>) {
     } else {
         ui.label(text::help("No cheats listed."));
     }
-    ui.label(text::help("The emulator cannot apply cheats yet."));
+    ui.label(text::help(
+        "Enable cheats while playing from View, then Cheats.",
+    ));
 }
 
 pub(super) fn paint_picture(ui: &Ui, texture: &egui::TextureHandle, slot: Rect) {

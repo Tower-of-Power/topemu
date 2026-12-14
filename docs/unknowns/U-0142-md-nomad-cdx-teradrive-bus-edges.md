@@ -17,7 +17,7 @@ A stock-MD baseline that is right for a VA6 tower is the wrong machine if a comp
 
 - **SEGAChips Models inventory** — Names the ASIC set per board, including Nomad and CDX. Confidence: `single-source` where an entry has no board photo or schematic. An inventory is not a timing capture.
 - **Mask of Destiny, Teradrive hardware notes** — Version register reads 0. `$A14000` gates 286 access rather than acting as MD TMSS. Quadrants route to cartridge, expansion or the PC. `$AE0000–$AE0003` is the bus switch, `$AF0000–$AFFFFF` is PC I/O, and `$B00000–$BFFFFF` is PC memory. Z80 RAM is described as 16 KiB and VRAM as 128 KiB, and the 68000 can run at 10 MHz. Confidence: `single-source` for the compiled map. The notes do not time the switch’s grant and restart edges.
-- **docs/specs/md/bus.md** — Bare-board holes stay open waits until an add-on or this class of board supplies a responder. Teradrive is not folded into the TMSS or version-register baseline.
+- **../../crates/top-core/src/md/board.rs** — Bare-board holes stay open waits until an add-on or this class of board supplies a responder. Teradrive is not folded into the TMSS or version-register baseline.
 - **archived project notes question 1579** — Reported no extra board-tagged traces that close this question. That absence is not a measurement.
 
 ## How it could be settled

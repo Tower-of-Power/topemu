@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Clean-room QOI2 picture encoder per `docs/specs/mld/media-mmi.md` §2.
+//! Clean-room QOI2 picture encoder per `crates/top-content/src/mmi/mod.rs` notes 5-8.
 //!
 //! Emits raw QOI2 payload bytes (no per-picture header, no QOI trailer)
 //! supporting all seven opcode classes:

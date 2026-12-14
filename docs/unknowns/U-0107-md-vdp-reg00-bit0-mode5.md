@@ -15,7 +15,7 @@ A bit the hardware ignores can stay ignored. A bit that selects a diagnostic pat
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, new unknowns item 9** — "ares latches it and never uses it. Effect is unknown." Confidence: `single-source` that ares stores the bit. The effect is `unknown`.
+- **crates/top-vdp/src/lib.rs, new unknowns item 9** — "ares latches it and never uses it. Effect is unknown." Confidence: `single-source` that ares stores the bit. The effect is `unknown`.
 - **docs/research/reviews/spec-vdp-review-muse.md** — "No problems found in the Mode-5 register bit maps (`$00–$17` as scoped in §3)" apart from the items that review filed separately. That clean bill does not include a measured effect for this bit. The manual's OCR, where a bit was unclear, was taken from Plutiedev and checked against ares; this bit was not given a function by that check.
 
 ## How it could be settled
@@ -26,4 +26,4 @@ A self-measuring ROM that sets and clears the bit in Mode 5 and records HV timin
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/vdp.md`, new unknowns item 9): latch the bit if the register is latched as a whole. Do not attach an effect. No function is specified.
+Spec interim (`crates/top-vdp/src/lib.rs`, new unknowns item 9): latch the bit if the register is latched as a whole. Do not attach an effect. No function is specified.

@@ -4,7 +4,7 @@
 //! Produces distinct Field A (top half) and Field B (bottom half) backgrounds,
 //! region-coded colour bands, and visible pixel-encoded side/region/picture/field
 //! markers. VBI rows (`15/16` and `278/279`, Field B start `263`) are painted
-//! exclusively on the full `910 × 525` raster (`media-mmi.md` §§2, 4); smaller
+//! exclusively on the full `910 × 525` raster (`crates/top-content/src/mmi/mod.rs` notes 5-8 and 12); smaller
 //! rasters such as `160 × 120` carry no VBI.
 
 use crate::vbi::{
@@ -28,7 +28,7 @@ impl VideoDimensions {
         height: 120,
     };
 
-    /// Full NTSC `LaserDisc` profile layout (`910 × 525`, `media-mmi.md` §§2, 4).
+    /// Full NTSC `LaserDisc` profile layout (`910 × 525`, `crates/top-content/src/mmi/mod.rs` notes 5-8 and 12).
     /// Required for VBI extraction and display aperture tests.
     pub const NTSC_FULL: Self = Self {
         width: VBI_REQUIRED_WIDTH,
@@ -48,7 +48,7 @@ impl Default for VideoDimensions {
     }
 }
 
-/// Picture region inside a QON stream (`media-mmi.md` §2, `ld-drive.md` §2).
+/// Picture region inside a QON stream (`crates/top-content/src/mmi/mod.rs` notes 5-8, `crates/top-core/src/mld/transport.rs` §2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoRegion {
     /// Lead-in region (`0..lead_in`).

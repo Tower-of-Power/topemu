@@ -16,7 +16,7 @@ declared save span does not specify which cells an erase may change.
 
 ## What the references say
 
-[Cartridge spec X1](../specs/md/cartridge.md#nor-flash-save-and-other-serial-save-boards)
+[Cartridge spec X1](../../crates/top-cart/src/flash.rs)
 describes the NOR layouts and command family (`single-source` for board
 layouts and instant completion). The header supplies a save span and the
 spec assigns the missing values to per-device data.

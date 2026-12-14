@@ -2447,7 +2447,7 @@ impl Observer for RvWindowTrace {
     }
 }
 
-/// Official: docs/specs/32x/system.md, "RV and the live cartridge bus".
+/// Official: crates/top-core/src/x32/map.rs, "RV and the live cartridge bus".
 /// The program is synthetic; an already-prefetched word may survive, but the
 /// first high-window fetch issued after the RV write must no longer select ROM.
 #[test]
@@ -3000,7 +3000,7 @@ fn live_reset_instruction_emits_both_adapter_pin_edges() {
         (pins[0].0, pins[0].1, pins[1].0, pins[1].1),
         (0, true, 0, false)
     );
-    // The pin pulse is 124 68000 clocks of 21 ticks each (m68000.md §5.5).
+    // The pin pulse is 124 68000 clocks of 21 ticks each (crates/top-m68000/src/execute/mod.rs §5.5).
     assert_eq!(pins[1].2 - pins[0].2, 124 * 21);
 }
 
@@ -4980,7 +4980,7 @@ mod palette_bank;
 
 #[test]
 fn palette_wait_precedes_the_banked_z80_byte() {
-    // bus.md, 32X palette waits. Single-source (ares) PEN blocking,
+    // crates/top-core/src/md/board.rs, 32X palette waits. Single-source (ares) PEN blocking,
     // single-source (BlastEm) byte budget on Tower's sound clock grid.
     let make = || {
         let (cart, firmware) = palette_bank::cartridge();

@@ -1,5 +1,60 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Cartridge wiring and byte-wide storage for the SMS/GG and SG/SC boards.
+//!
+//! Cartridge identification and board selection (demo policy, system §2.1). Citations refer to the numbered references in `crates/top-core/src/sms/mod.rs`.
+//!
+//! #### 2.1 Image and board selection (demo policy)
+//!
+//! Keep the entire input. Use a 64-bit length and checked host offsets that can represent the full payload. A raw input is all payload, including any 512-byte tail. Only skip a 512-byte prefix when the caller identifies a copier container with that explicit header length, or a supported container parser verifies its format and payload bounds. A size remainder, filename or incidental signature alone never removes bytes. Hash the entire extracted payload, in order, before mapping, without padding, mirroring or header-based clipping. A declared container too short for its header is a format error. Project vision, `cartridge policy` (`crates/top-cart/src/lib.rs`).
+//!
+//! 1. An explicit user board selection wins, followed by an explicit board in the manifest. Each names a supported mapping and optional physical SRAM geometry. Report an unsupported explicit board rather than substituting another.
+//! 2. Next, an optional exception matches SHA-256 of the full payload. Each entry needs a board reference and the particular wiring difference (e.g. serial EEPROM at $8000 instead of parallel SRAM). A title or filename cannot select a board. No game database is required.
+//! 3. Otherwise use Linear for lengths up to and including 48 KiB, Sega above 48 KiB. Read a complete Sega header if present (§2.2) for platform/region/size metadata. Headerless images take the same size path. Neither a header checksum nor bytes that resemble CPU stores select Codemasters, Korean, MSX, Janggun or another board. Broader detection belongs to a separate CART2 review.
+//!
+//! **Linear.** In $0000–$BFFF read the byte at the CPU address when present, otherwise $FF. Ignore ROM writes. A 16 KiB raw image therefore returns $FF at $4000. GPGX repeats small images across the lower two slots and handles the upper window separately. The demo chooses direct offsets so partial and arbitrary-size raw images have a defined end. `ref: Genesis-Plus-GX@2499cd3:core/cart_hw/sms_cart.c:1039-1097` (single-source for the alternative).
+//!
+//! **Physical width.** The documented Sega boards have differing connected page bits. The largest known revision in \[5], “ROM mapping”, uses six significant bits for 64 × 16 KiB (1 MiB). The early 315-5208 uses three, 315-5235 uses five. \[6], \[5] (single-source for board widths).
+//!
+//! **Sega image policy.** For the default mapper choose three bits through 128 KiB, five through 512 KiB, six through 1 MiB, and eight above 1 MiB. The eight-bit compatibility extension can address 4 MiB. An explicit physical board always uses its specified width. For each slot, add any applied page shift (§2.3), then keep the selected low bits. If the payload is a power-of-two number of *complete* 16 KiB pages, wrap that page number modulo the page count. For all other sizes use the resulting page directly. Read $FF at any resulting offset beyond the actual end, including missing bytes of a partial page. The fixed first KiB always uses offset zero plus the CPU address. For example, a 65 KiB image exposes just the first 1 KiB of page 4 and returns $FF for page 5. A 5 MiB image loads in full with only its first 4 MiB reachable on the default board. An explicitly selected supported extended board takes precedence and uses its own addressing contract. Payload size alone never creates extra register bits.
+//!
+//!
+//! SG/SC program media, RAM decoding and headerless media resolution (project policy). Citations refer to the numbered references in the SG/SC section of `crates/top-core/src/sms/mod.rs`.
+//!
+//! ### Program media and RAM decoding
+//!
+//! | Board or medium | CPU-visible behaviour | Evidence |
+//! |---|---|---|
+//! | Plain game or My Card | Up to 48 KiB linear from zero. Small boards can have holes or aliases depending on chip enables. Safari Hunting enables ROM only at $0000–3FFF. Card Catcher inserts a Sega My Card in the cartridge connector of SG, II, SC or OMV. Released cards are up to 32 KiB. | \[2] §3 (`hw-measured` for Safari wiring), \[10] (`official`). |
+//! | Split ROM | A documented arrangement maps an 8 KiB device at $0000 with repetitions to $7FFF and another at $8000. A 40 KiB address-layout image can contain those repetitions. Preserve the layout. | \[12] (`single-source`). |
+//! | Othello cartridge / The Castle | Both decode writable RAM at $8000–9FFF. Othello has 2 KiB, tentatively repeated four times. The Castle has 8 KiB. These are cartridge chips independent of base work RAM. | \[4] lines 458–504 (`single-source`), [U-0523] for mirrors. |
+//! | Taiwanese Dahjee pass-through A / B | A supplies 8 KiB at $2000–3FFF, upper work RAM present. B supplies 8 KiB at $C000–DFFF repeated at $E000–FFFF. A's upper RAM owner/size is disputed. | \[4] lines 653–711, \[11], [U-0523] (`single-source`). |
+//! | SC BASIC II A / II B / III A / III B | All have 32 KiB ROM at $0000–7FFF. II A uses internal RAM only. II B adds 2 KiB at $8000–87FF. III A adds 16 KiB at $8000–BFFF. These retain internal RAM at $C000. III B supplies 32 KiB at $8000–FFFF and supplants internal RAM. These are distinct physical configurations even when ROM size matches. | \[1] §2-8 (`official`), \[2] §§2–3 (`hw-measured` RAM-disable experiment on one Level III). |
+//! | Loretta no Shouzou | Reported PCB 171-5363-01 with Sega 315-5208. Use the `Sega mapper protocol` (`crates/top-core/src/sms/mod.rs`) for banked ROM (three 16 KiB windows, first KiB fixed, $FFFD–FFFF page latches). CPU writes through the upper work-RAM region still strobe cartridge registers. This part uses three page bits, exposing up to 128 KiB. Its physical power-on page selection is open in [U-0456]. | \[13] (`single-source` for this cartridge). |
+//! | Terebi Oekaki | 8 KiB ROM at zero. $6000 selects tablet axis, $8000 reads pen/busy status, $A000 reads axis data. | \[2] §3 (`single-source`). |
+//! | SC Survivors Mk II multicart | Lower 32 KiB is a selected ROM block, upper 32 KiB RAM. Writes $E0–FF select ROM. D7 clear selects block 63, D7 set uses D6 as block bit 5 and D4:0 as low bits. | \[4] lines 1117–1153 (`single-source`). |
+//!
+//! **Othello Multivision.** The FG-1000/2000 model has 2 KiB RAM mirrored every $800 at $C000–FFFF, onboard Othello when empty, and a cartridge window through $BFFF. Sound and VDP use the SG ranges. In $C0–FF the low three address bits select keypad groups 0–3 (1–6, 7–0, A–F, G/H), or pad banks 4/6 and 5/7. Keys pull low, starting at D0 in each group. FG-2000 adds the second controller. Cartridge insertion takes precedence in the model. The electrical selection is [U-0523]. \[3] lines 174–193, 244–268, 353–408, 545–571 (`single-source`).
+//!
+//! ### Headerless media resolution · proposed Phase 7 policy
+//!
+//! Apply after the Phase 7 ADR amendment. The earlier demo's rejection of SG is an explicit staging decision. Use the same resolver for scan, open and pathless libretro loads. `ADR-0015` (`docs/adr/0015-sms-gg-family.md`), Phase 7 plan.
+//!
+//! 1. An explicit supported system choice wins. Otherwise a headerless .sg selects SG and .sc selects SC. Strong conflicting family headers produce a typed ambiguity with candidates and a retry path. Preserve the existing MD/SMS/GG resolver for their media. With only neutral bytes or .bin, length and Z80-like bytes cannot identify SG versus SC. Honour existing successful loads and allow a system override.
+//! 2. After verified extraction hash **all** payload bytes with SHA-256 and checked 64-bit length. Strip a prefix only if verified as a container/copier structure. Keep duplicate-looking pages, odd tails and every over-addressable byte. Names, opcode scans and mandatory catalogues play no role.
+//! 3. Resolve the board within the selected family in this order: explicit override, manifest wiring, full-payload SHA-256 board-evidence exception, provisional compatibility exception, then default. Report the selection source and addressable extent. A board-evidence exception requires confirmed physical wiring for the payload.
+//!
+//!    A compatibility exception is provisional loader policy for a payload whose wiring lacks board evidence and cannot be selected by a structural rule. With the same payload and input schedule, reproduce a failure on the default board and recovery on the chosen wiring. In the `SG/SC exception table` (`crates/top-cart/src/sms/sg_exceptions.rs`), tie the full SHA-256 to an issue recording the build, fields and class before and after the board change. Track the physical question in U-0530 or a dedicated unknown. Identify the selection to the user as “board chosen by compatibility exception” and allow an override. Promote the entry when the physical wiring is confirmed, replace it when a structural rule can decide, and remove it if the comparison stops reproducing. A change in the automatically selected wiring can cause a pre-existing state to fail its identity check before public release. `A-SG decision` (`docs/adr/0015-sms-gg-family.md` system resolution board resolution and persistence)
+//!
+//!    For either system the default board is plain linear through 48 KiB inclusive and Sega paged above that. Both defaults retain the base work RAM at $C000–FFFF (1 KiB mirrored on SG, 2 KiB mirrored on SC). The plain board maps each supplied byte at its file offset. From the first absent byte through $BFFF reads return $FF and writes have no effect. Never repeat a short image at 16 KiB boundaries. For example, a 16 KiB image ends at $3FFF and reads $FF at both $4000 and $8000. This fill is a project choice under ADR-0015. Safari Hunting's ROM enable supports a hole, while a split board can alias ROM. The byte seen in a physical hole is `unknown` ([U-0523]).
+//!
+//!    Thus a bare 32 KiB `.sc` defaults to internal RAM only (BASIC II A memory layout). $8000–BFFF reads $FF and ignores writes. A 32 KiB `.sg` has the same hole with SG work RAM above it. Equal ROM lengths cannot identify a BASIC pack's RAM wiring ([U-0529]). A typed SC board override selects BASIC II A, II B, III A or III B. For II B, add RAM only at $8000–87FF and leave $8800–BFFF as a hole. For III A, add RAM throughout $8000–BFFF. Both retain the internal RAM mirrors. For III B, replace the entire $8000–FFFF range with 32 KiB of cartridge RAM and disable internal RAM. The physical capacities are documented in \[1] §2-8 (`official`), and the hole fill for an unspecified decode follows project policy.
+//! 4. A 48 KiB+1 image retains its partial fourth page. A 5 MiB image hashes and loads in full, even though eight page bits expose at most 4 MiB. Preserve selectable alternatives and identify a known board needing additional hardware. Never reject a working image because its length is unusual, an exception is missing, or a hardware aperture is smaller than the file.
+//!
+//!
+//! [U-0456]: archived source
+//! [U-0523]: archived source
+//! [U-0529]: archived source
+//! [U-0530]: archived source
 
 mod header;
 mod mapper;
@@ -562,6 +617,9 @@ pub struct Cartridge {
     wrap_mask: usize,
     save_key: Option<SaveKey>,
     ram: Option<MemBlock>,
+    /// Session cheat patches consulted on ROM reads. Empty unless the
+    /// host enabled cheats; never serialized (see top-cheats).
+    cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
@@ -630,12 +688,20 @@ impl Cartridge {
             wrap_mask,
             save_key: key,
             ram,
+            cheats: top_cheats::Patches::new(),
         })
     }
 
     #[must_use]
     pub const fn board(&self) -> Board {
         self.board
+    }
+
+    /// Install the session's enabled cheat patches. Only the ROM part
+    /// is consulted here, on payload reads; the session applies the
+    /// RAM part itself.
+    pub fn set_cheats(&mut self, patches: top_cheats::Patches) {
+        self.cheats = patches;
     }
 
     #[must_use]
@@ -716,7 +782,15 @@ impl Cartridge {
                     .mapped_offset(mapper, address, self.payload.len(), self.wrap_mask)
             }
         };
-        self.payload.get(offset).copied().unwrap_or(0xff)
+        let byte = self.payload.get(offset).copied().unwrap_or(0xff);
+        // A Game Genie substitutes this byte when the Z80 address and
+        // the compare byte match. The empty set pays one branch.
+        if !self.cheats.rom_is_empty()
+            && let Some(value) = self.cheats.rom_byte(u32::from(address), byte)
+        {
+            return value;
+        }
+        byte
     }
 
     /// Store to the selected SRAM aperture as decoded before any mapper strobe.

@@ -15,7 +15,7 @@ The manual's 17/21 wording matches the count cap (one past 16/20). Software that
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, status and sprite caps** — Genesis Plus GX sets the bit when the Y/size scan's count reaches the per-line maximum and then stops the scan. The walk bound (64 or 80) is a separate limit and is not this flag. Exodus separates a sprite-overflow flag from a dot-overflow flag and leaves a TODO asking whether the status bit is the count, the dots, or both. ares has the flag, clears it on status read and on power, and no site in the tree sets it; that is an ares gap, not evidence against the count cap. Confidence: count-cap SOVR is `consensus`, and the manual's 17/21 wording agrees. Pixel-cap SOVR is `unknown`.
+- **crates/top-vdp/src/lib.rs, status and sprite caps** — Genesis Plus GX sets the bit when the Y/size scan's count reaches the per-line maximum and then stops the scan. The walk bound (64 or 80) is a separate limit and is not this flag. Exodus separates a sprite-overflow flag from a dot-overflow flag and leaves a TODO asking whether the status bit is the count, the dots, or both. ares has the flag, clears it on status read and on power, and no site in the tree sets it; that is an ares gap, not evidence against the count cap. Confidence: count-cap SOVR is `consensus`, and the manual's 17/21 wording agrees. Pixel-cap SOVR is `unknown`.
 - **docs/research/reviews/spec-vdp-review-muse.md, V-10** — The same Exodus TODO, and upstream ares never sets `sprite.overflow`. "Downgrade pixel-cap SOVR to `unknown` with the ROM as oracle; keep count-cap." The spec did that.
 
 ## How it could be settled
@@ -26,4 +26,4 @@ Nemesis's Sprite Masking and Overflow Test ROM on hardware. Record SOVR for a co
 
 `top-vdp` (prior discussion): the count cap sets SOVR; the pixel cap drops the tiles that do not fit and does not set it (`pixel_cap_truncates_without_setting_sovr`).
 
-Spec interim (`docs/specs/md/vdp.md`, status SOVR): the count cap sets SOVR. Do not set SOVR on a pixel-cap drop.
+Spec interim (`crates/top-vdp/src/lib.rs`, status SOVR): the count cap sets SOVR. Do not set SOVR on a pixel-cap drop.

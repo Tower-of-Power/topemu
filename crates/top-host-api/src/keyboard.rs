@@ -1,7 +1,66 @@
 // SPDX-License-Identifier: MPL-2.0
-//! US key positions from docs/specs/md/io.md, “Scan codes”. No text/IME conversion.
+//! Mega Drive keyboard host mapping — US scan positions and the Mega Anser Ten Key Pad matrix.
+//!
+//! # Used in
+//!
+//! Host-side input translation for the Mega Drive attachments modelled in `top-io`'s keyboard header.
+//!
+//! # Overview
+//!
+//! US key positions (wire scan codes, not ASCII) for the documented Saturn-adapter layout, and the Ten Key Pad
+//! wire-bit matrix. No text/IME conversion. The Ten Key Pad reads ten byte pairs with TH low (low nibble with
+//! TR high, high nibble with TR low), keys active high, unlisted bits zero (single-source).
+//!
+//! # Register / port map
+//!
+//!
+//!```text
+//! High | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | A | B | C | D | E | F
+//! 0 | — | F9 | — | F5 | F3 | F1 | F2 | F12 | — | F10 | F8 | F6 | F4 | Tab | Grave | —
+//! 1 | — | LAlt | LShift | — | LCtrl | Q | 1 | RAlt | RCtrl | KP Enter | Z | S | A | W | 2 | LGUI
+//! 2 | — | C | X | D | E | 4 | 3 | RGUI | — | Space | V | F | T | R | 5 | Menu
+//! 3 | — | N | B | H | G | Y | 6 | — | — | — | M | J | U | 7 | 8 | —
+//! 4 | — | Comma | K | I | O | 0 | 9 | — | — | Period | Slash | L | Semicolon | P | Minus | —
+//! 5 | — | Quote | — | — | LBracket | Equals | — | — | Cap | RShift | Enter | RBracket | — | Backslash | — | —
+//! 6 | — | — | — | — | — | — | Backspace | — | — | KP1 | — | KP4 | KP7 | — | — | —
+//! 7 | KP0 | KP Dot | KP2 | KP5 | KP6 | KP8 | Esc | Num | F11 | KP Plus | KP3 | KP Minus | KP Multiply | KP9 | Scroll | —
+//! 8 | KP Divide | Insert | Pause | F7 | Print Screen | Delete | Left | Home | End | Up | Down | Page Up | Page Down | Right | — | —
+//!```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Scan-code conventions.**
+//!
+//! Each row covers 16 values, indexed by the column heading. A dash is unassigned in this table. Cap/Num/Scroll below are physical lock keys. The bytes are key positions and differ from ASCII. \[1\] Scancode list (`single-source`).
+//!
+//!
+//!```text
+//! High | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | A | B | C | D | E | F
+//! 0 | — | F9 | — | F5 | F3 | F1 | F2 | F12 | — | F10 | F8 | F6 | F4 | Tab | Grave | —
+//! 1 | — | LAlt | LShift | — | LCtrl | Q | 1 | RAlt | RCtrl | KP Enter | Z | S | A | W | 2 | LGUI
+//! 2 | — | C | X | D | E | 4 | 3 | RGUI | — | Space | V | F | T | R | 5 | Menu
+//! 3 | — | N | B | H | G | Y | 6 | — | — | — | M | J | U | 7 | 8 | —
+//! 4 | — | Comma | K | I | O | 0 | 9 | — | — | Period | Slash | L | Semicolon | P | Minus | —
+//! 5 | — | Quote | — | — | LBracket | Equals | — | — | Cap | RShift | Enter | RBracket | — | Backslash | — | —
+//! 6 | — | — | — | — | — | — | Backspace | — | — | KP1 | — | KP4 | KP7 | — | — | —
+//! 7 | KP0 | KP Dot | KP2 | KP5 | KP6 | KP8 | Esc | Num | F11 | KP Plus | KP3 | KP Minus | KP Multiply | KP9 | Scroll | —
+//! 8 | KP Divide | Insert | Pause | F7 | Print Screen | Delete | Left | Home | End | Up | Down | Page Up | Page Down | Right | — | —
+//!```
+//!
+//!
+//! # Known unknowns
+//!
+//! - [U-0172] — keyboard variants beyond the documented US layout.
+//!
+//! # References
+//!
+//! 1. Plutiedev [Sega multitap](https://plutiedev.com/sega-multitap), [EA multitap](https://plutiedev.com/ea-multitap), [peripheral ID](https://plutiedev.com/peripheral-id), [Saturn keyboard](https://plutiedev.com/saturn-keyboard) and [hardware issues](https://plutiedev.com/hardware-issues).
+//!
+//! 2. [Plutiedev Ten Key Pad](https://plutiedev.com/ten-key-pad).
+//!
+//! [U-0172]: archived source
 
-/// (wire bit, label, default USB usage, libretro key) from the Ten Key Pad matrix in io.md.
+/// (wire bit, label, default USB usage, libretro key) from the Ten Key Pad matrix in crates/top-io/src/lib.rs.
 pub const TEN_KEYS: &[(u16, &str, u16, u32)] = &[
     (7, "Delete", 0x2a, 8),
     (6, "Cancel", 0x29, 27),
@@ -155,7 +214,7 @@ pub fn saturn_retro_code(symbol: u32) -> Option<u8> {
 
 /// Deliver a mapped key position on either MD homebrew keyboard adapter.
 /// The shared key ID is the Saturn position in the table above. PS/2 uses
-/// the set-2 sequences documented in the keyboard section of io.md.
+/// the set-2 sequences documented in the keyboard section of crates/top-io/src/lib.rs.
 /// # Errors
 /// Returns the host event sink's first refusal.
 pub fn send_key<E>(

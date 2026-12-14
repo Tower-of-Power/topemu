@@ -35,6 +35,7 @@ top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 top-z80 = { path = "../top-z80" }
 top-cart = { path = "../top-cart" }
+top-cheats = { path = "../top-cheats" }
 top-io = { path = "../top-io" }
 top-opn2 = { path = "../top-opn2" }
 top-opnb = { path = "../top-opnb" }

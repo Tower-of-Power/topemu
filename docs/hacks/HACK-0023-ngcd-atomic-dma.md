@@ -22,7 +22,7 @@
   strobes and IPL on both controller families during one-word and sector
   transfers, with each destination width and a coincident VBlank.
 - References: [ADR-0016](../adr/0016-neo-geo-cd-family.md#provisional-dma-bus-time),
-  [system §5](../specs/ngcd/system.md#5-upload-and-dma),
+  system §5 (`crates/top-core/src/ngcd/board.rs`),
   [U-0709](../unknowns/U-0709-ngcd-dma-bus-timing.md).
 - prior discussion.
 

@@ -1,4 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Mega Net link framing: stop-and-wait frames between the cartridge and
+//! the HTTPS gateway (`gateway.rs` in the parent module).
+//!
+//! Frames carry at most 127 payload bytes. The checksum is the 16-bit sum
+//! of length, sequence and all payload bytes; the cartridge sends it low
+//! byte first and the gateway sends it high byte first. Valid frames and
+//! duplicates are `ACKed` and delivered only once; valid empty cartridge
+//! frames are `ACKed` and dropped without starting an exchange. Bad frames
+//! are `NAKed` and ten bad frames end the call without accepting a new one.
+//! Server frames are nonempty, stop-and-wait, with ten attempts and ten
+//! seconds per ACK. One reader recognizes ACK and NAK bytes outside frames
+//! and can ACK incoming frames while an HTTP request is pending
+//! (single-source \[1] §4 and the reference bridge, see `gateway.rs` \[3]).
 use std::{io, sync::mpsc, thread, time::Duration};
 
 use super::{Output, send};
@@ -58,6 +71,8 @@ fn wire_error(error: mpsc::RecvTimeoutError) -> io::Error {
     io::Error::new(kind, error)
 }
 
+/// 16-bit sum of length, sequence and payload bytes. The cartridge sends
+/// it low byte first; gateway frames carry it high byte first.
 fn checksum(seq: u8, data: &[u8]) -> u16 {
     data.iter().fold(
         u16::from(seq) + u16::try_from(data.len()).expect("frame length fits in u16"),
@@ -164,6 +179,8 @@ impl Link {
         })
     }
 
+    /// Nonempty server frames, stop-and-wait: ten attempts, ten seconds
+    /// per ACK. Duplicate or late ACKs are consumed by the reader thread.
     pub(super) fn transmit(&mut self, data: &[u8]) -> io::Result<()> {
         for chunk in data.chunks(MAX_PAYLOAD) {
             let frame = server_frame(self.seq, chunk);

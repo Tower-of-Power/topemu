@@ -14,7 +14,7 @@ Interrupt acceptance timing on the 68000 (main and Mega CD sub-CPU) and other re
 
 ## What the references say
 
-docs/specs/md/m68000.md §6.3 (two-sample rule, `consensus`); edge not stated — `unknown`. Raised in docs/adr/0002-timebase-and-scheduling.md r4 §14.
+crates/top-m68000/src/engine.rs §6.3 (two-sample rule, `consensus`); edge not stated — `unknown`. Raised in docs/adr/0002-timebase-and-scheduling.md r4 §14.
 
 ## How it could be settled
 

@@ -1,5 +1,336 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host-side Mega LD MMI admission. See media-mmi.md and ADR-0017.
+//! Mega LD Mixed Media Image (MMI) reader and admission.
+//!
+//! # Used in
+//!
+//! Mega LD (`LaserActive` with the Sega PAC) media sets. The transport that
+//! plays an admitted side is `top-core`'s `mld` transport; the QON/QOI2
+//! writer used for synthetic fixtures is the dev-only `top-mmi-synth` crate.
+//! **Profile** below marks admission, diagnostic and identity decisions for
+//! this reader (plans D3/D4, C2), not claims about all released images.
+//! Inclusive ranges assign single-source (ares) \[1] unless marked
+//! otherwise. Timing/counts are decimal.
+//!
+//! # Overview
+//!
+//! An `.mmi` is a ZIP archive (ZIP64 for large sizes/offsets) whose root
+//! member `MediaInfo.json` describes the set. `RawVideo` **must be stored**,
+//! permitting random access inside QON; no separate manifest or index file
+//! is needed. ZIP member lookup in the pin ignores case; it can extract
+//! stored or deflated members \[1] (`zip.hpp:11–81,86–170,178–205`,
+//! `mmi.hpp:9–105,120–155`, `mega-ld.cpp:7–62`, `megald.cpp:14–86`).
+//!
+//! ```text
+//! JSON scope     Fields
+//! root           name, catalogId (optional), system, regionCode,
+//!                nonempty media array
+//! each medium    name (selection key), type (LD), format (suffix CLV => CLV),
+//!                sequenceNo, volumeNo, sideNo (numeric), physicalType,
+//!                masterReference, streams array
+//! each stream    name, type, file (archive member), format, channels;
+//!                video adds framesInLeadInRegion / framesInActiveRegion /
+//!                framesInLeadOutRegion (integer picture counts)
+//! ```
+//!
+//! # Register / port map
+//!
+//! ```text
+//! QON header (little-endian, offsets from the uncompressed video member)
+//! 0    4    ASCII qon1
+//! 4,8  4+4  width, height
+//! 12,13 1+1 channels 3 or 4; colour space 0 sRGB or 1 linear
+//! 14   2    flags: bit 0 interframe, bit 1 loop
+//! 16   4    picture count N > 0
+//! 20   4    duration of one picture in microseconds
+//! 24   8xN  index in presentation order: low 48 bits offset,
+//!           high 16 bits picture flags
+//! 24+8N ..  base for all index offsets; each points to a 4-byte length
+//!           followed by that many QOI2 payload bytes
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Side selection.** Sort numerically by increasing `sequenceNo`. The
+//!    pin selects the named entry, falling back to the first; its drive
+//!    classifies LD from the **first** entry's type even when another
+//!    provides the selected format and side number \[1]
+//!    (`megald.cpp:22–51`, `cdd.cpp:538–563`). The loader accepts `MegaLD`,
+//!    `LD`, `MegaCD` and `CD`; for `MegaCD`, J/U can select the corresponding
+//!    region. The loader does not establish guest recognition (see
+//!    `top-core` `mld::bridge` §5) \[1] (`mega-ld.cpp:7–51`).
+//! 2. **Manifest parsing.** The pin converts both JSON numbers and quoted
+//!    digits through text, so `1` and `"1"` sort alike. It tests the trimmed
+//!    medium `format` for a case-sensitive `CLV` suffix, otherwise CAV
+//!    \[1] (`mmi.hpp:20–30,45–56,102–104`, `json.hpp:136–164,173–178`,
+//!    `node.hpp:68–71`, `megald.cpp:43–49`, `compare.hpp:48–55`). It reads
+//!    stream `format` and `channels` but selects streams by type and name
+//!    and takes the picture channel count from QON \[1]
+//!    (`mmi.hpp:20–30`, `mega-ld.cpp:54–60`, `megald.cpp:36–51,73–92`).
+//! 3. **Profile: side identity.** Use one unique sequence and unambiguous
+//!    name per side, retain volume and side separately, select the first
+//!    only when no side was requested, and reject ambiguous identities and
+//!    mixed CD/LD sets. Require `sequenceNo`, `volumeNo` and `sideNo` as
+//!    unsigned decimal JSON integer tokens in 0…2,147,483,647; reject
+//!    strings, signs, fractions and exponents. The LD medium `format` may
+//!    have any prefix, including none, followed by exactly `CAV` or `CLV`
+//!    after trimming (`NTSC-CAV` and `NTSC-CLV` qualify); the prefix has no
+//!    timing effect.
+//! 4. **Profile: stream declarations.** A Mega LD side has one stream each
+//!    of types `RawVideo`, `RawAudio` and `Redbook`; the latter must also
+//!    have name `DigitalAudio` because the pin publishes by name and opens
+//!    by type \[1] (`mega-ld.cpp:54–60`, `megald.cpp:36–55`). Stream
+//!    `format` and `channels` are optional declarations; if present require
+//!    exact case-sensitive strings and JSON integers, and validate the
+//!    actual data even when both are omitted: `RawVideo` requires
+//!    `format = "QON"` and channels matching the QON header (3 or 4);
+//!    `RawAudio` requires `"PCM"` and 2; `Redbook` requires `"CUE"` and 2,
+//!    including mixed data/audio layouts. Treat plain CD metadata as a
+//!    separate digital-only experiment. No claim of support for analog-only
+//!    movies, NEC `LDROM2`, raw RF, TBC, bare CUE or a derivative conversion
+//!    format (plan D3). No retail sample establishes additional mandatory
+//!    spellings for descriptive fields (U-0870).
+//! 5. **QON layout and regions.** N equals the sum of lead-in, active and
+//!    lead-out counts in that order (**profile**); require active > 0.
+//!    Region indices start at zero. Reject interframe dependency at file or
+//!    picture level (picture flag 8000 hex). The header supplies dimensions
+//!    for every picture; there is no per-picture `qoi2` header, alpha blend,
+//!    previous frame or ordinary QOI trailer. Offset 20 (picture duration)
+//!    is independent of N \[2] (`qon.h:28–36,130–133,156–165`). At
+//!    30000/1001 pictures/s a 35-picture fixture can use 33,367 µs, the
+//!    rounded period of one picture. Duration and loop metadata do not
+//!    retime or loop the player. Positional lookup is in `top-core`'s
+//!    transport \[1] (`megald.cpp:83–117,2494–2523,2801–2828`); \[2]
+//!    (`qoi2.h:60–70,437–468,531–553`).
+//! 6. **QOI2 codebook.** Each picture starts with previous RGBA (0,0,0,255)
+//!    and 64 transparent-black slots. Emit in row order, left to right with
+//!    no row reset. For every emitted colour the slot is
+//!    `(3R + 5G + 7B + 11A) mod 64` and holds that RGBA, including each
+//!    literal in a block. Channel arithmetic wraps modulo 256. Preserve
+//!    alpha unless replaced, including for the hash. Deliver RGB24 \[2]
+//!    (`qoi2.h:32–39,107–126,437–553`).
+//!
+//!    ```text
+//!    First byte    Following bytes        Pixels
+//!    00-3F         none                   one colour from the numbered slot
+//!    40-7F (!=6A)  none                   one delta from previous; low six
+//!                                         bits = three 2-bit R,G,B deltas
+//!                                         biased by 2 (-2..1)
+//!    6A            R,G,B,A                one replacement including alpha
+//!    80-BF         two nibbles in one byte green delta = low six bits - 32;
+//!                                         red/blue deltas = green + high/low
+//!                                         nibble, each biased by 8
+//!    C0-DF         none                   repeat previous 1 + low 5 bits times
+//!    E0-FB         none                   repeat previous (2 + low 5) x 32
+//!                                         times (64..928)
+//!    FC-FF         1..4 RGB triples       1 + low 2 bits literal colours
+//!    ```
+//!
+//! 7. **QOI2 initial run.** Both repeat opcodes write the slot on the first
+//!    pixel of the run; further repeats leave it unchanged. Thus a run at
+//!    pixel zero stores opaque black in slot 53 (hex `35`). In a four-pixel
+//!    payload `C0 35 FC 01 00 00 38`, the index read retains alpha 255, so
+//!    the literal hashes to slot 56 (hex `38`); the last pixel is RGB
+//!    (1,0,0) (single-source (ares) \[2]
+//!    `qoi2.h:118,437–441,464–478,506–507,524–532`).
+//! 8. **Raster.** The full raster is 910 × 525 (477,750 pixels, 1,433,250
+//!    RGB bytes), single-source per reader \[1][3]
+//!    (`megald.cpp:3181–3187`, `mcd.hpp:469–478`,
+//!    `MiSTer converter main.c:61–85`). Retain the full coded rows for VBI.
+//!    First field starts at row 0, second at 263. Only display (see
+//!    `top-core` `mld::video`) drops the first 118 columns, leaving 792. No
+//!    alternating-row deinterleave. **Profile:** admit coded widths 1…910
+//!    and heights 1…525; only the full 910 × 525 raster qualifies for VBI
+//!    extraction and the display geometry. Smaller rasters (e.g. 160 × 120)
+//!    qualify for reader/codec tests with the explicit no-VBI result of
+//!    note 11. Validate complete picture payloads against coded dimensions.
+//! 9. **Digital channel.** `Redbook.file` identifies a CUE in the ZIP.
+//!    Resolve each BINARY file from the CUE's archive directory. This is
+//!    the digital channel even for a data track. Preserve track order,
+//!    control, index boundaries and virtual versus stored gaps. The pin
+//!    expands cooked Mode 1, retains 2,352-byte raw sectors or stereo PCM,
+//!    and synthesizes 96 bytes of subcode per sector; its matching
+//!    CUE-stem `.sub` overlays channel-major P–W bytes from LBA 0, then
+//!    `.sbi` can patch Q. Do not confuse that byte layout with 96 packed
+//!    symbols \[1] (`cdrom.hpp:33–40,110–180,194–260,367–430`,
+//!    `cdd.cpp:176–188,302–326,538–563`). **Profile:** use
+//!    `crates/top-content/src/disc/mod.rs` (CUE grammar, sectors, subcode) for
+//!    BINARY AUDIO, MODE1/2352 and MODE1/2048, and
+//!    `crates/top-content/src/disc/stream.rs` for large members. CUE times are
+//!    file-relative; only the session adds the 150-sector origin offset.
+//!    Convert supported subcode overlays to canonical symbols before
+//!    hashing or delivery; diagnose unsupported overlays explicitly; never
+//!    consult external siblings. A full-length BIN over 256 MiB is
+//!    admissible. Neither ZIP offsets nor the virtual 7,500-sector lead-in
+//!    (`cdrom.hpp:114–116,167,227`) belongs in an ABA-based analog address.
+//! 10. **`RawAudio` alignment.** Headerless signed 16-bit little-endian L then
+//!     R, 44,100 pairs/s. Let B be the number of **video** lead-in pictures.
+//!     The first active analog pair is at index
+//!     `skip = floor(B × 44100 × 1001 / 30000)`. At address (ABA `a`, pair
+//!     `j`) the byte offset is `4 × (skip + 588a + j)`, 0 ≤ j < 588.
+//!     Truncate once for the entire lead-in: B=3 gives 4,414, not 4,413.
+//!     This mapping is separate from the pin's post-advance analog sampling
+//!     order (see `top-core` `mld::audio`). Do not align to LBA zero or
+//!     infer an integral pair count per picture \[1]
+//!     (`megald.cpp:57–71`, `mcd.hpp:473–478`, `cdd.cpp:176–190,233–240`).
+//! 11. **Normalized extent** (ADR-0017, **profile**). The raw lead-in
+//!     precedes the playable origin: keep its bytes in the source digest
+//!     but declare silence for requests before ABA 0. For T complete raw
+//!     pairs require T ≥ skip and let A = T − skip. The normalized extent
+//!     starts at pair zero and contains `ceil(A/588)` groups; copy A pairs
+//!     beginning at skip; declare just the remaining 0…587 pairs in the
+//!     final group silent. Each group has 96 zero subcode bytes. Bind the
+//!     origin, real pair count and padding; no other hole or failed read
+//!     authorizes synthesized sound. Example: 589 pairs after skip give two
+//!     groups with 587 silent pairs at the tail.
+//! 12. **Picture → VBI table.** **Profile:** use 910 × 525 fixtures for VBI
+//!     extraction. For any smaller admitted raster, skip the row search
+//!     entirely even if all four rows exist, and return **no VBI** for each
+//!     picture: record an explicit absence for each field (valid false,
+//!     code 0, stop false), included in the identity digest of note 15.
+//!     Never scale row numbers or infer a stop from compact markers. The
+//!     pin uses fixed lines and a 525-line time base even though QON
+//!     carries its own dimensions (single-source (ares) \[1]
+//!     `megald.cpp:89–92,126–143,2766–2777,2971–2974`, `mcd.hpp:469–478`).
+//!     On the full raster use **one-based** lines 16 then 17 for field A,
+//!     279 then 280 for B (array rows 15/16 and 278/279); work on the
+//!     uncropped decoded RGB picture and record a 24-bit code per field or
+//!     zero if none, retaining field identity, validity and whether the
+//!     accepted code is a stop. For each field the secondary row is used
+//!     only if the primary returns zero; a valid non-stop primary masks a
+//!     secondary stop \[1] (`megald.cpp:119–143,2755–2798,2950–3016`).
+//!     - At width W a 2 µs cell spans `c = W × 525 × (30000/1001) × 2/1000000`
+//!       samples (about 28.636 at W=910). Find the smallest `x` in
+//!       `[floor(0.15W), floor(0.25W))` such that pixels `x…x+floor(c/4)−1`
+//!       all have every channel ≥128; the window may extend past the upper
+//!       bound. At W=910, x=136…226 and the last candidate covers pixels
+//!       226…232. If no candidate qualifies return zero. The origin is
+//!       `x − floor(c/2)`.
+//!     - For bit `i = 0…23` sample at origin plus `floor((i + ¼)c)` and
+//!       `floor((i + ¾)c)`; each is high only if all channels are ≥192.
+//!       Equal levels invalidate the row; low-then-high is 1, high-then-low
+//!       is 0, most significant bit first. Use the first candidate only.
+//!       The pin expects a rising key but does not separately validate
+//!       bit 23.
+//!     - Preserve both results in QON order including non-active regions. A
+//!       CAV `$82CFFF` in either selected row can stop the drive subject to
+//!       the transport's landing order. Do not test just the visible field,
+//!       gate extraction on playback, or replace an invalid row with its
+//!       neighbour in time. Tests: malformed primary with valid fallback,
+//!       conflicting valid codes, a second-field-only stop.
+//! 13. **Validation** (**profile**, plans C2a/C2b and A1). Fail before
+//!     accepting a malformed side, keeping the error category and including
+//!     side, stream, member, offset or picture number and expected versus
+//!     observed values as applicable. Categories (observable failures, not
+//!     prescribed API names): Archive/member — invalid ZIP64 bounds,
+//!     conflicting local/directory metadata, encryption, unsupported
+//!     compression, bad CRC on a referenced member, ambiguous names
+//!     including case collisions, unsafe paths, missing references;
+//!     Manifest/side — missing/malformed root JSON, duplicate keys, wrong
+//!     system, absent or ambiguous sides, invalid types, negative or
+//!     overflowing counts; Unsupported stream — unknown stream type
+//!     (report spelling), ambiguous roles, compressed `RawVideo`, unsupported
+//!     format/channels, interframe dependency; Video index — bad magic or
+//!     dimensions, region-sum mismatch, truncated index, invalid flags,
+//!     overflowing or out-of-member length/offset, overlapping records;
+//!     Picture data — truncated literal/delta, run past final pixel,
+//!     incomplete raster, trailing payload (absence of a VBI code is valid);
+//!     Audio extent — misaligned stereo length, missing lead-in, or
+//!     normalized groups short of the playable digital interval after the
+//!     declared final padding; Digital layout — invalid CUE/index or gap,
+//!     unsupported overlay, unavailable extent, incompatible track size
+//!     (preserve the underlying disc diagnostic); Identity mismatch — any
+//!     required side or input digest differs on rebind. Use checked wide
+//!     arithmetic before allocation or access, including `24 + 8N`, the
+//!     48-bit relative offsets and full records. Support stored members
+//!     throughout; the pin also accepts deflated audio, BIN and text \[1]
+//!     (`zip.hpp:178–205`, `cdrom.hpp:200–211`, `megald.cpp:61–71`).
+//!     Distinguish unsupported compression from bad data.
+//! 14. **Auxiliary members and coverage.** The pin looks up members by name
+//!     (single-source (ares) \[1] `zip.hpp:26–33,166–175`, `mmi.hpp:62–72`,
+//!     `megald.cpp:61–80`, `cdrom.hpp:33–40,171–172,200–211`). **Profile:**
+//!     allow unreferenced ZIP entries, including a stored pad that places a
+//!     stream beyond 4 GiB; apply archive structure, method, encryption,
+//!     path and collision checks to every entry, but only read, CRC-check
+//!     and hash payloads for the manifest and members used by any side,
+//!     including CUE dependencies and matching subcode overlays. Adding or
+//!     moving unused padding cannot change side identity; an unknown stream
+//!     declared in the manifest still fails validation. Fold ASCII letters
+//!     only when looking up ZIP member names and checking collisions.
+//!     Before staging payloads, cap a side's sum of uncompressed CUE BINARY
+//!     lengths at `(450000 − 150 − 1) × 2352` bytes and cap `RawAudio` at
+//!     `4 × (skip + 450000 × 588)` bytes, where `skip` is the lead-in pair
+//!     count of note 10; the limits apply to declared lengths for stored
+//!     and deflated members. The pin indexes the three regions independently
+//!     of the digital TOC and clamps picture lookup in lead-out
+//!     (single-source (ares) \[1] `megald.cpp:95–117,2584–2596,2801–2813`).
+//!     **Profile:** require `RawAudio` coverage as above;
+//!     `framesInActiveRegion` need only be positive and satisfy the region
+//!     sum — it need not span the digital duration or align with the last
+//!     sector (a 3 + 30 + 2 picture side may accompany a 30-minute digital
+//!     extent). Beyond active video, the transport selects lead-out, holding
+//!     its last picture or returning no picture if lead-out is empty.
+//! 15. **Side identity inputs** (plans D4/A1, ADR-0017 \[4]). Bind the
+//!     ordered sequence/volume/side, medium type, CAV/CLV and region
+//!     counts, stream lengths and analog alignment to these SHA-256
+//!     digests: (1) canonical digital TOC, sectors and effective subcode
+//!     (`disc-canon-v1`, `crates/top-content/src/disc/mod.rs`) plus the media
+//!     digest over each raw sector followed by packed subcode; (2) complete
+//!     uncompressed `RawAudio` member including skipped material, plus
+//!     normalized `mld-analog-v1` identity and the digest over each
+//!     normalized group followed by its zero subcode, including tail
+//!     silence; (3) complete stored QON member including header, index and
+//!     VBI rows; (4) versioned VBI table in picture order, first field then
+//!     second, with validity, code and stop status for each, including
+//!     absent entries and retaining the extraction version even if two
+//!     tables agree. The `mld-vbi-v1` SHA-256 input begins with the domain
+//!     string, then a u64 little-endian picture count, then two seven-byte
+//!     entries per picture in field A, field B order; an entry is
+//!     `[field, valid, code u32 LE, stop]` with A/B as 0/1 and booleans as
+//!     0/1. Prefix the domain string, the picture count and each entry with
+//!     its byte length as a u64 little-endian integer. Keep manifest and
+//!     source-member hashes for provenance; a filename, catalogue label,
+//!     ZIP CRC or digital digest alone cannot identify the playback inputs.
+//!     Use ordered side identities for the set; the enclosing state identity
+//!     and serialization belong to the composition layer.
+//! 16. **Divergences.** The pin falls back on a missing side name and may
+//!     return early from video setup or tolerate surplus index entries
+//!     \[1] (`megald.cpp:22–26,73–117`); the profile diagnoses those
+//!     conditions. A metadata-only LD without digital content does not
+//!     survive initial connection \[1] (`mcd.cpp:78–97`). No verified
+//!     complete public RF-to-MMI workflow was found; format acceptance
+//!     alone cannot validate a capture. Tests: author two sides in reverse
+//!     JSON sequence order with CAV/CLV markers, a nested CUE, stereo ramps
+//!     and distinct fields; check all seven opcode classes, multi-literal
+//!     slot reuse, first/last picture of each region, B=3, ABA 0 and 150,
+//!     the pair-587 rollover; include a ZIP64 member offset above 4 GiB and
+//!     a full digital extent. Mutate each error category independently;
+//!     swap only analog, QON or effective subcode and require identity
+//!     mismatch; reorder ZIP entries without changing selected content and
+//!     retain the same side digests; report indexing time separately from
+//!     playback.
+//!
+//! # Known unknowns
+//!
+//! - [U-0870] — Retail layouts, field and audio alignment, VBI and
+//!   independent capture qualification.
+//!
+//! # References
+//!
+//! 1. ares contributors, [ares at 99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98),
+//!    `nall/nall/decode/zip.hpp` (Z), `nall/nall/decode/mmi.hpp` (M),
+//!    `nall/nall/vfs/cdrom.hpp` (C), `mia/medium/mega-ld.cpp` (L),
+//!    `ares/md/mcd/megald.cpp` (R), `ares/md/mcd/cdd.cpp` (D),
+//!    `nall/nall/string/markup/json.hpp`, `node.hpp`, `compare.hpp`, and
+//!    `ares/md/mcd/mcd.hpp`, same pin. Inclusive ranges; single-source (ares).
+//! 2. QON/QOI2 authors in the pin, `thirdparty/qon/qon.h` (Q) and
+//!    `thirdparty/qon/qoi2.h` (P) at
+//!    [99a40a486770](https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98).
+//! 3. `MukiEX`, [MiSTer MegaCD converter `main.c:61–85`](https://github.com/MukiEX/MegaCD_MiSTer/blob/1d812165429f7914c734f17ce4e3c947e668225a/tools/mmidsc/src/main.c#L61-L85)
+//!    (single-source per reader).
+//! 4. Tower of Power, [ADR-0017][adr17] (identity and replay contract).
+//!
+//! [adr17]: archived source
+//! [U-0870]: archived source
 
 mod analog;
 mod archive;
@@ -26,7 +357,7 @@ pub use video::{RgbPicture, VideoSource};
 
 const PAIRS_PER_ABA: u64 = 588;
 
-/// The failure categories in media-mmi.md §5.
+/// The failure categories in crates/top-content/src/mmi/mod.rs notes 13-15.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ErrorKind {

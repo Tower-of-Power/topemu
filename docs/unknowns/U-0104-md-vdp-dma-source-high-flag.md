@@ -15,8 +15,8 @@ Homebrew that sets the DMA source in the order the manual suggests can take this
 
 ## What the references say
 
-- **docs/specs/md/vdp.md, register $17** — "Writing `$17` with bit 7 clear sets a flag that Kabuto found is cleared only by a DMA actually running. A later VRAM address command while the flag is set crashed the console he measured." Confidence: `hw-measured`, one author, one board generation. "The flag's exact reset conditions beyond 'a DMA clears it' are" open.
-- **docs/specs/md/vdp.md, new unknowns item 6** — The question left open is the identity of the flag and every clear condition other than a completed DMA. No second source is cited.
+- **crates/top-vdp/src/lib.rs, register $17** — "Writing `$17` with bit 7 clear sets a flag that Kabuto found is cleared only by a DMA actually running. A later VRAM address command while the flag is set crashed the console he measured." Confidence: `hw-measured`, one author, one board generation. "The flag's exact reset conditions beyond 'a DMA clears it' are" open.
+- **crates/top-vdp/src/lib.rs, new unknowns item 6** — The question left open is the identity of the flag and every clear condition other than a completed DMA. No second source is cited.
 
 ## How it could be settled
 

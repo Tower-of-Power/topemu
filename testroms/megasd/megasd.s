@@ -1,5 +1,5 @@
 | SPDX-License-Identifier: MPL-2.0
-| Authored from docs/specs/md/megasd-mdplus.md, no third-party source.
+| Authored from crates/top-cart/src/megasd.rs, no third-party source.
 .equ DATA, 0xc00000
 .equ CTRL, 0xc00004
 .equ R, 0xff0000

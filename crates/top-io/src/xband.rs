@@ -1,5 +1,146 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Port-2 keyboard from docs/specs/md/xband-keyboard.md.
+//! Genesis XBAND keyboard — Catapult controller-port-2 keyboard protocol.
+//!
+//! # Used in
+//!
+//! Mega Drive / Genesis controller port 2, with Catapult's Genesis
+//! client. The Dih Shin and `QTronix` Genesis firmware revisions in the
+//! archive for this protocol; no reviewed build was identified as a
+//! Brazilian Mega Net 2 keyboard or client (see the XBAND cartridge in
+//! `crates/top-cart/src/xband.rs`).
+//!
+//! # Overview
+//!
+//! The client uses controller port 2. The console drives TH (D6, select)
+//! and TR (D5, request), and the keyboard drives TL (D4, acknowledge).
+//! D0–D3 carry four bits at a time and change direction during a command
+//! write. Sega's port-2 data and direction bytes are at `$A10005` and
+//! `$A1000B`. The client clears the port-2 serial control byte at
+//! `$A10019` before transacting (`official (vendor source)` \[1]\[2]).
+//! After the initial TH edge, the console advances each nibble by toggling
+//! TR. The peripheral changes TL to match TR when the data is ready.
+//! Raising TH ends the exchange and the keyboard returns to its idle
+//! signature.
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Step  Console drives             Keyboard drives
+//! 1     TH high, TR high           C on D0-D3, TL high
+//! 2     TH low, TR high (poll)     3 on D0-D3, TL unchanged (no TL edge)
+//! 3     TR low                     6 on D0-D3, TL low
+//! 4     TR high                    9 on D0-D3, TL high; a discovery-only
+//!                                  transaction raises TH after this nibble
+//! ```
+//!
+//! The canonical raw nibble sequence is **C, 3, 6, 9** for the Dih Shin
+//! and `QTronix` Genesis firmware revisions. See behaviour note 1.
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Identification and polling.** While TH and TR are high, the
+//!    keyboard drives `C` and TL high; the console lowers TH, keeps TR
+//!    high and polls for `3` (no TL edge); lowers TR, and the keyboard
+//!    presents `6` and lowers TL; raises TR, and for a read the keyboard
+//!    presents `9` and raises TL. A discovery-only transaction raises TH
+//!    after this nibble. The vendor protocol description and both archived
+//!    Genesis keyboard firmwares agree on that sequence, and earlier Dih
+//!    Shin and Samsung development sources use the same ordering
+//!    (`official (vendor source)` for firmware behavior \[1]\[3]\[4]\[5]).
+//!    This agrees with the project's single-source `BlastEm` baseline \[6].
+//!    The host compares the four samples against an ID taken from its
+//!    loaded keymap, one nibble per byte. The archived OS also defines a
+//!    value of `$030C0609`, consistent with the older `SpritesMind`
+//!    observation \[7]; that value does not establish which keymap a
+//!    specific retail ROM loads. Actual retail client compatibility
+//!    remains U-0594. The vendor protocol describes settling on the order
+//!    of a few microseconds; this model allows about 2 µs per TR
+//!    acknowledgment (`ACK_TICKS`, pending measurements of production
+//!    units, U-0594). The client inserts short instruction delays and
+//!    bounds its waits with 100 poll iterations. The archived client
+//!    schedules reads every four video fields and periodically redetects
+//!    the keyboard, about every two seconds at 60 fields per second.
+//!    Those figures describe the software. Minimum pulse widths,
+//!    production-device acknowledgment delays and the effects of polling
+//!    with other controllers remain hardware questions (`official (vendor
+//!    source)` \[1]\[2]).
+//! 2. **Reads.** After the four-nibble ID, the next TR falling edge
+//!    requests a count nibble from 0 to 15. Zero means no bytes and
+//!    therefore no type byte. For nonzero lengths, the count includes a
+//!    type byte. Each byte travels high nibble first, with TR high for the
+//!    high nibble and low for the low nibble. The client queues type `00`
+//!    bytes as key codes and other types as status. The reviewed firmware
+//!    builds emit type `00`. They preserve staged key data for
+//!    discovery-only reads and clear the staged packet after transferring
+//!    it or aborting during the byte-transfer loop. The data-phase
+//!    behavior does not establish the response of unexamined retail
+//!    revisions or host queue overflow (`official (vendor source)`
+//!    \[3]\[4]\[2]). This model buffers 16 complete Set 2 transitions
+//!    (`KEY_SLOTS`), preserving transition boundaries when forming read
+//!    packets; discovery and count-only reads retain staged data, and
+//!    raising TH once the guest requests the first payload nibble drops
+//!    the staged packet and preserves later events (U-0594). See
+//!    `stage_read` and `consume_staged`.
+//! 3. **Payload encoding.** The payload carries PC/AT Set 2-style make and
+//!    break codes. A press of A produces `1C`. Release adds the `F0`
+//!    prefix. Extended events may use `E0`, including `E0 F0` for an
+//!    extended release. The OS uses a keymap to turn codes into text and
+//!    updates modifiers from the scan stream. The firmware also has repeat
+//!    and matrix-specific behavior. These findings describe the wire
+//!    encoding (`official (vendor source)` \[3]\[4]\[2]); the individual
+//!    key mappings and regional variants need separate verification.
+//! 4. **Writes and lock LED.** After receiving the third ID nibble the
+//!    console takes over D0–D3 and presents zero for the next TR rising
+//!    edge. The keyboard samples the bus as input and uses the zero to
+//!    select write mode, acknowledging that slot with TL high. The console
+//!    puts the byte-count nibble on the following falling edge. The
+//!    Genesis client sends count `2`, type `00` and one command byte per
+//!    transaction, high nibble first. The reviewed firmware consumes the
+//!    type field and queues the command bytes. On completion the console
+//!    releases D0–D3 and restores TH/TR high (`official (vendor source)`
+//!    \[1]\[3]\[2]). See `command`.
+//! 5. **Command bytes.** The client queues `FF` as a reset command. In the
+//!    reviewed firmware it is consumed without a reset action or an
+//!    AT-style acknowledgment byte. The client sends `ED` followed by a
+//!    separate argument transaction; the firmware waits for the argument
+//!    and uses D2 to control the Caps Lock LED. The client supplies three
+//!    lock bits, but these firmware builds only apply the Caps Lock bit.
+//!    The Dih Shin build also handles `E1` with an argument for break-code
+//!    reporting, `E5` for repeat delay and `EA` for repeat interval; the
+//!    Genesis client path reviewed here sends reset and LED commands.
+//!    These command effects have confidence `official (vendor source)`
+//!    \[3]\[4]\[2]. This model decodes each following byte as a new
+//!    command, so an `ED` argument following one of those unsupported
+//!    commands would arm the LED write (U-0594).
+//!
+//! # Known unknowns
+//!
+//! - [U-0594] — Which devices and client revisions use each discovery ID
+//!   order (`C,3,6,9` vs `$030C0609`); retail acknowledgment timing, queue
+//!   limits and partial-transfer behaviour; unsupported command arguments.
+//!
+//! # References
+//!
+//! 1. Catapult, *Genesis Keyboard Protocol* and client, in
+//!    `MiscCatapult.zip` (`official (vendor source)`).
+//! 2. Catapult Genesis client `controls.c`, in `catapult.tar.gz`
+//!    (`Catapult/Box-16bit-Feb96/Box/Genesis/Hardware/controls.c`), and
+//!    `DBConstants.h` (`official (vendor source)`).
+//! 3. Dih Shin Genesis keyboard firmware `catakybd.SRC.CES.1.0` in
+//!    `MiscCatapult.zip`, and `Keyboard.zip` `GenesisDihShin/catakybd.SRC`
+//!    (`official (vendor source)`).
+//! 4. `QTronix` Genesis keyboard firmware `catakybd.SRC` in `Keyboard.zip`
+//!    (`official (vendor source)`).
+//! 5. Samsung development keyboard firmware `catakybd.SRC.V1` in
+//!    `MiscCatapult.zip` (`official (vendor source)`).
+//! 6. `BlastEm` baseline at `b9db24172309d3d56456bc649d1e25cfbce1ff95`,
+//!    `io.c` (single-source): [BlastEm `io.c#l1722`](https://www.retrodev.com/repos/blastem/file/b9db24172309d3d56456bc649d1e25cfbce1ff95/io.c#l1722).
+//! 7. [SpritesMind discussion](https://gendev.spritesmind.net/forum/viewtopic.php?start=15&t=2556)
+//!    (single-source); public compilation at
+//!    `bd4caa16fb400c129fc82a6ede5b106f8c9ad82c`,
+//!    [Cinghialotto/xband](https://github.com/Cinghialotto/xband/tree/bd4caa16fb400c129fc82a6ede5b106f8c9ad82c).
+//!
+//! [U-0594]: archived source
 use top_state::{pod_enum, pod_struct};
 
 use crate::{NEVER, TH, TL, TR, deadline, nibble::Pins};
@@ -182,6 +323,10 @@ impl XbandKeyboard {
         Pins::new(mask, if self.tl { TL } else { 0 } | self.data)
     }
 
+    /// Stage whole Set 2 transitions into one packet: a count nibble
+    /// (type byte `00` plus complete transitions, at most 14 payload
+    /// bytes), preserving transition boundaries. Staged keys survive
+    /// discovery-only and count-only reads; see `consume_staged`.
     fn stage_read(&mut self) {
         let mut bytes = 0;
         for scan in &self.keys[..usize::from(self.queued)] {
@@ -219,6 +364,13 @@ impl XbandKeyboard {
         self.staged_keys = 0;
     }
 
+    /// Write-mode command byte. `ED` arms the lock-LED argument (D2 is
+    /// Caps Lock; the other two client lock bits are ignored by the
+    /// reviewed firmware). `FF` is consumed without a reset action or an
+    /// AT-style acknowledgment. The Dih Shin `E1`/`E5`/`EA` commands and
+    /// their arguments are outside the reviewed Genesis client path; each
+    /// following byte is decoded as a new command here, so an argument to
+    /// one of them would arm the LED write (behaviour note 5, U-0594).
     fn command(&mut self, byte: u8) {
         if self.led_argument {
             self.caps_led = byte & 4 != 0;

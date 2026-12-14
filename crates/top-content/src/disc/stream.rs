@@ -1,6 +1,141 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host-only bounded frame cache and speculative I/O. No cache or worker state
-//! is visible to the core, its identity, or its savestates.
+//! Host-only bounded frame cache and speculative I/O for streaming raw disc
+//! members. No cache or worker state is visible to the core, its identity,
+//! or its savestates.
+//!
+//! # Used in
+//!
+//! Streaming CUE/BIN, cooked ISO and CHD (`chd.rs`) media behind the
+//! core's `FrameSource` interface (`crates/top-core/src/mcd/cdd.rs`).
+//! Decoded compressed audio members keep the resident path and its
+//! ceiling (`budget.rs`).
+//!
+//! # Overview
+//!
+//! The core reads a frame when the drive needs it and keeps a one-frame
+//! cache that is not state; a load or cut refetches it. Host timing never
+//! moves guest time — a slow read blocks the host thread and pacing shows
+//! a stall; no sector is skipped, delayed or zero-filled because the host
+//! was slow. Read-ahead is host-only (prefetch next hunks/blocks on a
+//! worker): output, state and digests are bit-identical with prefetch on
+//! or off while media remains available. The canonical fingerprint and
+//! `media_digest` are computed in one full pass at import (worker,
+//! streaming through a hasher, never resident) and cached together under
+//! the app's data root; the library default disables disk caching and
+//! reads no environment variables.
+//!
+//! # Behaviour and quirks
+//!
+//! ### 2.3 Determinism contract
+//!
+//! - **Host timing never moves guest time.** A slow read blocks the host
+//!   thread. Emulated time does not advance during the block, and pacing
+//!   shows a stall. No sector is skipped, delayed or zero-filled because the
+//!   host was slow.
+//! - **Read-ahead is host-only.** `top-content` may prefetch the next hunks
+//!   on a worker thread from the head position and direction. The core
+//!   never sees whether a read hit the cache. Output, state and digests are
+//!   bit-identical with prefetch on or off whenever the media remains available.
+//!   That comparison is a gate test. If a host file vanishes, cached or in-flight
+//!   reads may still succeed, so the first fault can differ with read-ahead on/off.
+//! - **No speculative fill.** The core never fabricates frame bytes for a
+//!   missing or failed read.
+//!
+//!
+//! ### 2.4 Faults
+//!
+//! A read that fails, or a CHD hunk whose CRC does not match, raises a
+//! **media stop**. It works like the existing `Unknown` stops:
+//!
+//! - The machine stops **before** the drive edge that needed the frame. The
+//!   cut is valid, and state has no partial effect.
+//! - The run reports `MediaFault { frame, container, path, reason }`. It is
+//!   not guest-visible and not part of state.
+//! - Retrying after the host problem is fixed (file restored, disk
+//!   remounted) continues identically from the cut. If the media changed,
+//!   the identity check (§2.5) refuses instead.
+//! - Once a host file vanishes or becomes unreadable, a previously cached frame
+//!   may remain available. Read-ahead on/off can therefore fault at different
+//!   frames; this host availability exception does not change results while all
+//!   media is available. Speculative failures are discarded; demand retries them.
+//! - Both profiles, strict and non-strict, stop. Emulating a drive read
+//!   error to the guest (CDC error status, retry behaviour) is a separate,
+//!   future model and never a substitute for a host fault.
+//!
+//!
+//! ### 2.5 Identity and fingerprint
+//!
+//! - The **canonical fingerprint** (DC `disc-canon-v1`) stays the media
+//!   identity. Streaming does not change its definition.
+//! - It needs one full pass over the timeline. Compute it at first import,
+//!   on a worker with progress and cancellation, streaming through a hasher,
+//!   never resident. Cache it in the data folder, keyed by:
+//!   - CHD: file size + header SHA-1 + SHA-256 over the raw metadata entries
+//!     and the raw map bytes + the parsed layout (track formats, gaps, frame
+//!     counts, CONTROL) + `CANON_SCHEMA`. The header SHA-1 alone is not enough:
+//!     the reader never verifies it, and an uncompressed map has no CRC, so an
+//!     edited metadata entry or map could otherwise reuse a stale identity.
+//!   - CUE/ISO: CUE bytes hash + each member's resolved path, size and
+//!     modification time + `CANON_SCHEMA`. Unix also binds ctime (nanoseconds),
+//!     device and inode. Windows volume/file-index identifiers are not collected
+//!     by this importer; other hosts currently use path/size/mtime.
+//!     Preserved-mtime edits on those hosts require a full re-hash.
+//! - `media_digest` is SHA-256 of every normalized frame's 2,352 raw bytes
+//!   followed by its 96 packed subcode bytes, in absolute timeline order. The
+//!   host computes it alongside `disc-canon-v1` in the same full pass. The
+//!   verified source publishes both hashes; `CdMedia::with_frame_source` does
+//!   not accept a separate caller-supplied digest. Both hashes are cached together.
+//! - A cache miss recomputes the fingerprint. CUE/ISO cache entries also bind the
+//!   resolved member paths to avoid reusing equal size/mtime tuples from another
+//!   directory, and the PCM/decoder policy versions. ISO uses its equivalent
+//!   single-track CUE description plus the same member metadata. An unavailable
+//!   or pre-epoch mtime disables caching, without refusing the disc. Each entry
+//!   carries a SHA-256 integrity hash over its lookup key and payload; a mismatch
+//!   recomputes both identities. `with_frame_source` trusts the provider hashes;
+//!   a metadata cache hit does not verify the current bytes with a full pass.
+//! - The application explicitly supplies the identity cache directory under its
+//!   configured data Root; the library default disables disk caching and reads no
+//!   environment variables. Empty and relative cache paths are ignored. Headless
+//!   imports currently disable this optional cache. Entries are bounded to 16 MiB,
+//!   evicting the oldest written entries (hits refresh them). At import startup,
+//!   abandoned `.pid-n.tmp` files older than 24 hours are cleaned; fresh temporary
+//!   files are retained for concurrent imports. A successful write also enforces
+//!   the bound. Cache housekeeping is best effort and never refuses media.
+//! - At open time, re-check member sizes. A CHD's header SHA-1, raw metadata
+//!   and raw map must match the cached key. A mismatch recomputes before launch and never silently
+//!   reuses an old fingerprint.
+//! - During play, CHD hunk CRCs catch corruption (§2.4). A BIN changed in
+//!   place after fingerprinting is not detected per sector. Size and mtime
+//!   are checked at open. `StreamOptions::bypass_cache` forces a full re-hash for
+//!   a future "Verify disc" action and refreshes the cache after success.
+//!   State the per-sector limitation in the session status.
+//!
+//!
+//! ### 2.6 Memory bounds
+//!
+//! ```text
+//! | Item | Bound |
+//! | Decoded hunk/frame cache | **32 MiB** default payload, LRU by hunk (CHD) or 64-frame block (BIN). Metadata, at most two in-flight 64-frame output blocks (demand + worker), and one raw 64-frame input buffer per reader are extra bounded overhead. A setting, not identity. |
+//! | Read-ahead window | At most 16 hunks / 128 frames ahead of the head. BIN queues one next 64-frame block (at most 127 ahead); completed blocks share the cache bound, in-flight blocks use the overhead above. A worker already reading an older request may finish it after a head move. |
+//! | Resident audio tracks (WAV/FLAC/MP3 members) | Keep DC's resident path and 256 MiB admission ceiling for **decoded PCM** only (including the existing metadata/staging allowances). Raw disc members (BINARY, ISO, CHD) no longer count against this cap. |
+//! | MD+ cartridge packs | Explicit exception: `import_mdplus_cue` admits the entire WAV or raw BINARY pack as resident PCM under the resident admission ceiling. `install_megasd_audio` refuses source-backed media. MD+ per-sample playback therefore performs no host I/O. |
+//! | Timeline metadata | DC metadata bounds unchanged. |
+//! ```
+//!
+//! A CUE that mixes raw BINARY data with FLAC/MP3 audio (MSU-style) streams
+//! the raw part and keeps the decoded audio resident. Its identity is still
+//! the one canonical fingerprint.
+//!
+//!
+//! # Known unknowns
+//!
+//! - U-0571 — CHD RW vs `RW_RAW` subcode layouts feed this stream (`chd.rs`).
+//!
+//! # References
+//!
+//! 1. Core/host interface contract: `crates/top-core/src/mcd/cdd.rs` (`CdMedia`, `FrameSource`, `MediaFault`).
+//! 2. Canonical fingerprint definition: `crates/top-content/src/disc/model.rs` (`disc-canon-v1`, `media_digest`).
+//! 3. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0` (libretro eject/image-index behaviour for tray events, in `crate::mcd::cdd`).
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

@@ -483,7 +483,7 @@ impl NativeSession<Md> {
         }
         ring.fork();
         states.undo = None;
-        self.restored_timeline(false);
+        self.restored_rewind_timeline();
         self.note_user_rewind(self.cut());
         self.staging.deferred.published = picture.is_some();
         self.staging.deferred.latest = picture;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Generate Q48 bilinear sixth-order Butterworth sections for PWM (32x/pwm.md)."""
+"""Generate Q48 bilinear sixth-order Butterworth sections for PWM (crates/top-audio/src/pwm.rs)."""
 import math
 from pathlib import Path
 

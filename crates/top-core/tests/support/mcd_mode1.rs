@@ -1261,3 +1261,163 @@ fn wrong_bios_savestate_identity_rejected_without_mutation() {
         assert_eq!(tests::digest(&mut target), before_hash);
     }
 }
+
+#[test]
+fn topsound_mode1_cartridge_matches_pcm_writes_and_audio() {
+    use top_music::{Expansion, compiler, rom};
+    use top_sound_rig::{MdWrite, expansion::PcmWrite};
+
+    let song = crate::topsound_expansion::music(Expansion::MegaCd);
+    let compiled = compiler::compile(&song, 0, compiler::Options::default()).unwrap();
+    let rom = rom::export(&song, 0, None).unwrap();
+
+    let mut core = System::<MdCd>::power_on_mode1(
+        mode1_config(
+            Board::EARLY_NTSC,
+            authored_bios(CdRegion::Usa, CdModel::Model1, CdBiosStatus::Candidate),
+            0,
+            false,
+        ),
+        cartridge::Image::from_raw(rom.into_boxed_slice()),
+        Box::default(),
+        &[],
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    core.machine.sys.md.set_audio_mix(top_audio::MdAudioMix {
+        fm_percent: 0,
+        psg_percent: 0,
+        ..top_audio::MdAudioMix::VA3
+    });
+    let end = Time::md(14_000_000);
+    let mut trace = Inspect::trace(MusicTrace::default(), TableKind::Exact);
+    let mut audio = Audio::default();
+    assert_eq!(
+        core.run_cd_with_sinks(&mut trace, end, &mut core.slot(), &mut (), &mut audio),
+        RunOutcome::Reached(end)
+    );
+    let (marker, writes) = topsound_pcm_trace(&trace.obs.0);
+    let epoch = top_time::Epoch::NTSC_CD;
+    let expected: Vec<_> = compiled
+        .events
+        .as_slice()
+        .iter()
+        .filter_map(|event| {
+            if let MdWrite::Pcm(write) = event.write {
+                Some((event.tick, write))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Discard the Sub program's initial enable and mute. Compare sample and
+    // register writes with the compiled stream, with a separate startup epoch.
+    let actual: Vec<_> = writes
+        .iter()
+        .copied()
+        .filter(|(at, write)| {
+            matches!(write, PcmWrite::Wave { .. })
+                || *at >= marker
+                    && epoch.md_ceiling(*at) < epoch.md_ceiling(marker) + compiled.driver.end_time()
+        })
+        .collect();
+    assert_eq!(actual.len(), expected.len());
+    for ((edge, actual), (tick, expected)) in actual.into_iter().zip(expected) {
+        assert_eq!(actual, expected);
+        if matches!(actual, PcmWrite::Register { .. }) {
+            let at = epoch.md_ceiling(edge) - epoch.md_ceiling(marker);
+            assert!(at.abs_diff(tick) <= 2048, "tick {tick}, observed {at}");
+        }
+    }
+
+    let mut feed = top_sound_rig::expansion::PcmFeed::new(false, 0);
+    let mut writes = writes.into_iter().peekable();
+    assert!(audio.0.iter().any(|&(_, frame)| frame != [0; 2]));
+    for (index, frame) in audio.0 {
+        let grid = top_sound_rig::sample_tick(index, false);
+        while writes
+            .peek()
+            .is_some_and(|&(edge, _)| epoch.md_ceiling(edge) <= grid)
+        {
+            let (edge, write) = writes.next().unwrap();
+            feed.write(edge, write);
+        }
+        assert_eq!(
+            top_audio::MdMixer::mix_expansion([0; 2], feed.sample(grid)),
+            frame,
+            "frame {index}"
+        );
+    }
+}
+
+#[derive(Default)]
+struct MusicTrace(Vec<top_bus::Apply>);
+
+impl crate::Rewind for MusicTrace {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+        self.0.len()
+    }
+
+    fn rewind(&mut self, mark: &usize) {
+        self.0.truncate(*mark);
+    }
+}
+
+impl crate::Observer for MusicTrace {
+    const ENABLED: bool = true;
+    type Reason = core::convert::Infallible;
+
+    fn event(&mut self, _: u8, _: &top_bus::Event) {}
+
+    fn apply(&mut self, _: u16, event: &top_bus::Apply) {
+        if event.source == top_bus::SourceId::Master(sub::SUB)
+            && event.class == top_bus::Class::Change
+            && matches!(event.addr, 0x7_fff0 | 0xff_0001..=0xff_3fff)
+        {
+            self.0.push(*event);
+        }
+    }
+
+    fn probe(&mut self, _: &top_bus::ProbeEvent, _: bool) -> top_bus::Flow<Self::Reason> {
+        top_bus::Flow::Continue
+    }
+}
+
+fn topsound_pcm_trace(
+    events: &[top_bus::Apply],
+) -> (u64, Vec<(u64, top_sound_rig::expansion::PcmWrite)>) {
+    use top_sound_rig::expansion::PcmWrite;
+    let mut marker = None;
+    let mut bank = 0;
+    let mut writes = Vec::new();
+    for &top_bus::Apply {
+        addr, at, written, ..
+    } in events
+    {
+        let effect = at.edge;
+        let value = written.to_le_bytes()[0];
+        let write = match addr {
+            0x7_fff0 => {
+                marker.get_or_insert(effect);
+                continue;
+            }
+            0xff_0001..=0xff_0011 if addr & 1 != 0 => {
+                let reg = u8::try_from((addr - 0xff_0001) / 2).unwrap();
+                if reg == 7 && value & 0x40 == 0 {
+                    bank = u16::from(value & 15);
+                }
+                PcmWrite::Register { reg, value }
+            }
+            0xff_2001..=0xff_3fff if addr & 1 != 0 => {
+                let address = (bank << 12) | u16::try_from((addr - 0xff_2001) / 2).unwrap();
+                PcmWrite::Wave { address, value }
+            }
+            _ => continue,
+        };
+        writes.push((effect, write));
+    }
+    (marker.expect("Sub CPU reached its field marker"), writes)
+}

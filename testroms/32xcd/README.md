@@ -39,7 +39,7 @@ the staged payload into SDRAM. The slave double records that it saw
 at any scheduling cadence. Each double installs its VBR and publishes
 its ready token before entering its program. This path starts from cold
 SDRAM and uses the handoff in
-[the composition spec §4](../../docs/specs/32xcd/system.md#4-firmware-handoff).
+[the composition spec §4](../../crates/top-core/src/x32cd/mod.rs note 8).
 
 The firmware doubles have the catalog image sizes, with a fixture-only ABI.
 The CD double knows the fixed sector layout. The SH doubles handle the

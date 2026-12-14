@@ -1,18 +1,193 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sequential Symphonia 0.6.1 decode into [`pcm-triangle-v1`](super::normalize).
+//! Sequential Symphonia 0.6.1 decode into `pcm-triangle-v1`
+//! (`normalize.rs`), under the `mp3-gapless-v1` trim policy, plus the C2
+//! decoder/licence qualification record summarised at the end of the notes.
 //!
-//! `AudioDecoderOptions::gapless` stays at its default `true`. The samples
-//! returned by the decoder are `N`. This module does not trim them again.
+//! # Used in
 //!
-//! Compressed length is unknown until EOF, so each produced output is checked
-//! against a caller-supplied running admission total. A failure drops the
-//! buffer and publishes nothing. The source reports itself unseekable and of
-//! unknown length: that skips the MP3 bitrate duration estimate and the
-//! trailing ID3 probe. `ID3v2` prefixes are hashed and skipped; `id3v1`
-//! and `id3v2` features stay off, and iTunSMPB is not a second trim.
+//! Host import of compressed audio members (FLAC, MP3) in MSU-MD packs and
+//! mixed CUE discs. The hashing reader borrows the original descriptor:
+//! no reopen, no unsafe adapter, no filesystem object reaches the core.
+//! WAVE members take the `wave.rs` path; raw BINARY members are never
+//! decoded.
 //!
-//! The hashing reader borrows the original descriptor. No reopen, unsafe
-//! adapter or filesystem object reaches the core.
+//! # Overview
+//!
+//! `AudioDecoderOptions::gapless` stays at its default `true`; the samples
+//! returned by the decoder are `N`, and this module does not trim them
+//! again. Compressed length is unknown until EOF, so each produced output
+//! is checked against a caller-supplied running admission total (`budget.rs`)
+//! and a failure drops the buffer and publishes nothing. The source reports
+//! itself unseekable and of unknown length, which skips the MP3
+//! bitrate-derived duration estimate. MP3 cross-platform normalization is
+//! **unqualified** until a full x86-64/ARM64 byte-equality run; local
+//! playback is permitted with that label and fail-closed identity. No new
+//! hardware knowledge is claimed here: this is host decoder policy over the
+//! pinned backend.
+//!
+//! # Behaviour and quirks
+//!
+//! ## MP3 trim policy `mp3-gapless-v1`
+//!
+//! Pin Symphonia **=0.6.1**, defaults off, features `wav`, `pcm`, `flac`, `mp3`;
+//! disable **all** `opt-simd*` through the resolved feature closure. C2 audits and
+//! records transitive features, math dependencies and license inventory. The pin
+//! is a software reproducibility choice; it proves no cross-platform float parity.
+//!
+//! Decode sequentially from the beginning with `AudioDecoderOptions::gapless`
+//! left at its default `true`. Use the track's recognized, validated Xing/Info +
+//! LAME `Track::delay` and `Track::padding`, together with decoder compensation,
+//! exactly once. Do not drop those track fields, and do not trim the returned
+//! output again. Do not add a guessed universal 529/576/1152.
+//! Backend documentation DEC supports gapless operation; C2 records recognized
+//! tags and effective leading/trailing removed counts in provenance. Do not use the removed `FormatOptions::enable_gapless`
+//! field from older Symphonia APIs: it is absent from 0.6.1 `FormatOptions`.
+//! `AudioDecoderOptions::gapless` is the 0.6.1 control.
+//!
+//! C2 qualifies LAME-tagged CBR/VBR, mono/stereo and MPEG-1/2 in the authored
+//! fixture recipe (`crates/top-content/tests/fixtures/README.md`).
+//! Supported MP3 metadata is leading `ID3v2` (v2–v4), an optional `ID3v1` footer,
+//! and an initial Xing/Info frame with LAME/Lavf/Lavc trim fields. ID3 payloads
+//! are hashed/skipped, never interpreted. VBRI, free-format MP3 and other trailing
+//! metadata are outside this first adapter's qualified subset and are rejected;
+//! leading garbage and mid-stream metadata are not resynchronized away.
+//! The bounded frame scan uses the MPEG header format description <https://www.datavoyage.com/mpgscript/mpeghdr.htm>
+//! (frame lengths, version/rate/bitrate and consecutive framing) and
+//! Xing/LAME layout documentation <https://libzplay.sourceforge.net/LAMETAG.html>
+//! as file-format references, not hardware evidence. It validates complete frames
+//! and declared counts before the single decode, without buffering their payloads.
+//! A source without a length declaration cannot reveal that whole valid final
+//! frames were removed before import; it can still reject a partial frame or bytes
+//! skipped by the decoder.
+//!
+//! The v1 rule is the pinned backend's gapless PCM output, with these constraints:
+//! absent supported metadata means retain all emitted PCM (label `untrimmed`);
+//! recognized invalid/conflicting delay/padding means `InvalidTrim`, not fallback;
+//! do not infer silence, trust a VBR duration estimate, apply iTunSMPB as a second
+//! trim, or append synthesizer drain samples the backend does not emit. The adapter
+//! must reject a recognized trim declaration it cannot validate/apply. Xing/Info
+//! header frames identified as metadata are not extra soundtrack samples.
+//!
+//! For count verification, a decoder result with 10000 pre-trim pairs and effective
+//! leading/trailing removals 1105/443 has N=8452, M=8452 at 44100 Hz, 15 sectors and
+//! 368 zero pairs. The effective counts include any decoder compensation; this
+//! example does not equate them to the two encoded LAME fields. Record raw decoded,
+//! removed, retained, resampled and padded counts separately. C2 authored tagged/
+//! untagged CBR/VBR impulses must detect double trim, packet-boundary errors and
+//! invalid tags. When a requested packet trim exceeds its MPEG frame's actual
+//! sample count, count only the removal the decoder can apply (end first, then
+//! start). Do not sum unclamped trailing requests across fully removed packets.
+//! This changes accounting only, never the pinned PCM output. A backend or
+//! trim-law change requires a new policy version and qualification. The
+//! C2 qualification record (`crates/top-content/src/disc/decode.rs`) states the tested scope.
+//!
+//!
+//! ## Decoder and license audit
+//!
+//! The direct dependency is exactly `symphonia = "=0.6.1"`, defaults disabled,
+//! features `flac,mp3,pcm,wav`. The locked Symphonia family is all 0.6.1. Resolved
+//! family features: `symphonia-core: default` (empty default feature),
+//! `symphonia-bundle-mp3: mp3`, `symphonia-format-riff: wav`,
+//! `symphonia-metadata: flac,riff-info,vorbis`; FLAC/common/PCM have no enabled
+//! optional features. No `opt-simd*` or `rustfft` occurs in the resolved closure.
+//! The API's `AudioDecoderOptions::gapless` is left at its default true; FLAC
+//! verification is enabled and finalized, MP3 verification stays at its default.
+//! The backend receives a forward-only source of unknown byte length to prevent
+//! bitrate-derived duration estimates. Audio metadata never applies gain or loops.
+//!
+//! The complete 25-package dependency closure, including unified workspace feature edges and
+//! proc-macro/build dependencies, was inspected with `cargo metadata --locked`
+//! for default and all workspace features on every target in
+//! `tools/check-targets.txt`. Each license expression satisfies the code allowlist
+//! in frontend.md §2.6. No exception was needed.
+//! `NOTICE` adds the twelve newly resolved packages; pre-existing packages retain
+//! their inventory entries.
+//!
+//! ```text
+//! | Packages (locked version) | Declared SPDX expression |
+//! | symphonia, symphonia-bundle-flac, symphonia-bundle-mp3, symphonia-codec-pcm, symphonia-common, symphonia-core, symphonia-format-riff, symphonia-metadata (all 0.6.1) | MPL-2.0 |
+//! | extended 0.1.0 | MIT |
+//! | lazy_static 1.5.1; num-complex 0.4.6; num-traits 0.2.19; log 0.4.35; smallvec 1.16.6; regex-lite 0.1.9; bitflags 2.13.2; proc-macro2 1.0.107; quote 1.0.47; syn 3.0.10; serde_core 1.0.229 | MIT OR Apache-2.0 |
+//! | autocfg 1.5.1 | Apache-2.0 OR MIT |
+//! | bytemuck 1.25.2; bytemuck_derive 1.12.1 | Zlib OR Apache-2.0 OR MIT |
+//! | unicode-ident 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+//! | libm 0.2.16 | MIT |
+//! ```
+//!
+//! MP3 uses scalar floating-point decoder math; `num-complex` and `num-traits`
+//! are in the decoder closure. Workspace feature unification enables `num-traits`
+//! `std`, `i128` and `libm`, resolving `libm 0.2.16`. The normalizer itself uses
+//! integer/IEEE-bit arithmetic and calls no libm or host floating-point arithmetic.
+//! Provenance records the pin, configured features/options, math closure, rustc,
+//! architecture/OS, original encoded SHA-256 and exact sample counts. The canonical
+//! fingerprint covers normalized sectors/subcode, never just encoded source hashes.
+//! The metadata audit also verifies that Symphonia is absent from the normal
+//! transitive dependencies of `top-core` and `top-session`.
+//!
+//!
+//! ## Authored acceptance cases
+//!
+//! The recipe and expectations (`crates/top-content/tests/fixtures/README.md`)
+//! contain no media. Ordinary tests generate PCM and verbatim FLAC frames directly.
+//! MP3 qualification uses a hash-pinned LAME 4.0 binary only at fixture-generation
+//! time, then imports those files without an encoder dependency.
+//!
+//! - A separately written dense integer FIR oracle covers impulses, ramps,
+//!   asymmetric stereo, held endpoints and short inputs at 8000, 22050, 44100,
+//!   48000, 96000 and 192000 Hz. Packet/chunk splits preserve one continuous phase.
+//! - Generated FLAC and WAV normalize byte-identically at 22050/44100/48000/96000,
+//!   mono/stereo, 16/24/32 bits. FLAC declared as WAVE gives the same fingerprint.
+//! - IEEE floats cover non-finite rejection, subnormals, negative zero, clipping,
+//!   huge finite values, and ties-to-even. WAVE covers unsigned 8-bit, valid-bit
+//!   alignment, saturation, multichannel rejection and malformed extents.
+//! - Six pinned MP3 cases cover CBR/VBR, tagged/untagged, mono/stereo and alternate
+//!   rates. Retained tagged counts equal the independently authored `rate + 137`;
+//!   each MP3 has its own byte/fingerprint expectation. Lossy output is not equated
+//!   with WAV. The table records raw, effective removed, retained, resampled and
+//!   padded counts. An additional recognized CRC-zero tag spans several packets;
+//!   its PCM equals the corresponding slice of the ordinary pinned decode.
+//! - Bad LAME CRC/declarations, changed counts, partial MPEG frames, truncated or
+//!   corrupted FLAC (including unknown STREAMINFO length), declaration mismatch,
+//!   opaque metadata/artwork, source mutation, cap rejection and cancellation fail
+//!   closed. Whole valid final frames removed from an undeclared-length stream
+//!   cannot be distinguished from an intentionally shorter input.
+//! - Import twice yields the same complete canonical fingerprint. Mixed compressed,
+//!   WAV and virtual extents exercise the backwards, single-buffer placement.
+//!
+//! Local validation commands:
+//!
+//! ```sh
+//! cargo fmt --all -- --check
+//! cargo clippy --workspace --all-targets -- -D warnings
+//! cargo test -p top-content
+//! TOP_CONTENT_AUDIO_FIXTURES="$scratch" cargo test -p top-content --lib mp3_ -- --ignored
+//! ```
+//!
+//! The MP3 qualification tests are explicitly ignored in ordinary runs because their
+//! generated external fixtures are not committed. They must be run separately as
+//! shown above. No other emulator's source or game/BIOS/disc data was used. No new
+//! hardware knowledge was found; this work inspected the repository's C1 importer,
+//! its host policy spec, file-format documentation and the pinned audio library's
+//! API/behavior. It requires no archived project notes hardware submission.
+//!
+//!
+//! The debug qualification run timed individual imports of the six approximately
+//! one-second authored MP3 clips at 122–469 ms while the archive suite ran on the
+//! same host. These are smoke observations, not release throughput benchmarks.
+//! A separate serial run of both MP3 qualification tests took 2.993 s and reached
+//! 14,424 KiB process peak RSS (`resource.getrusage(RUSAGE_CHILDREN).ru_maxrss`,
+//! executing the built test binary without Cargo/compiler processes). This small
+//! fixture result measures the test process and does not qualify near-cap RSS or
+//! turn the 256 MiB admission formula into a whole-process guarantee.
+//!
+//! # Known unknowns
+//!
+//!
+//! # References
+//!
+//! 1. **DEC** — [Symphonia 0.6.1 documentation](https://docs.rs/symphonia/0.6.1/symphonia/), support and optimizations; `AudioDecoderOptions::gapless` (0.6.1 control — `FormatOptions::enable_gapless` does not exist in 0.6.1).
+//! 2. **MP3** — [LAME Technical FAQ (delay)](https://libzplay.sourceforge.net/LAMETAG.html); [LAME decoder options](https://github.com/lameproject/lame/blob/master/doc/html/detailed.html#decode-mp3delay); [MPEG header format description](https://www.datavoyage.com/mpgscript/mpeghdr.htm) for frame lengths/framing (file-format reference, not hardware evidence).
+//! 3. Synthetic fixture recipe and expectations: `crates/top-content/tests/fixtures/README.md` (no media; MP3 fixtures are generated at qualification time with a hash-pinned LAME 4.0 binary and imported without an encoder dependency). Licence inventory: `NOTICE`.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Strict elementary Layer III framing, before the tolerant backend probe.
-//! Format references and supported metadata are recorded in disc-content.md.
+//! Format references and supported metadata are recorded in `crates/top-content/src/disc/mod.rs`.
 //! No audio is decoded here; the bounded scan prevents resync/EOF recovery from
 //! silently accepting a shortened stream. All reads use the original FILE handle.
 

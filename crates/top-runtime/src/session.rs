@@ -190,6 +190,12 @@ pub trait RuntimeSession {
         None
     }
 
+    /// Replace the session's enabled cheat patches, reporting which
+    /// patch kinds the session can apply.
+    fn set_cheats(&mut self, _patches: top_cheats::Patches) -> top_cheats::Support {
+        top_cheats::Support::NONE
+    }
+
     /// # Errors
     /// The session may not support palette edits.
     fn edit_palette(
@@ -330,6 +336,10 @@ impl StateSink for StateBytes {
 }
 
 impl RuntimeSession for DebugSession {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        top_session::NativeSession::<top_core::Md>::set_cheats(self, patches)
+    }
+
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {
         Some(self)
     }
@@ -428,6 +438,11 @@ impl<const PEER: bool> RuntimeSession
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.behaviour_epoch())
     }
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        top_session::NativeSession::<top_core::S32xProfile<false, true, PEER>>::set_cheats(
+            self, patches,
+        )
+    }
     fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
         top_session::NativeSession::<top_core::S32xProfile<false, true, PEER>>::set_profiling(
             self, hooks,
@@ -515,6 +530,10 @@ impl<const PEER: bool> RuntimeSession
 }
 
 impl RuntimeSession for top_session::SmsSession {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        top_session::SmsSession::set_cheats(self, patches)
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.behaviour_epoch())
     }

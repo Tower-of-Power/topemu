@@ -283,6 +283,7 @@ mod tests {
             cheats: vec![GameCheat {
                 name: "Jump".into(),
                 kind: "ram".into(),
+                codes: vec!["000000:00".into()],
             }],
             ..Default::default()
         };

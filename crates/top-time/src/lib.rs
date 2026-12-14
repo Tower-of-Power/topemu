@@ -372,6 +372,18 @@ impl DomainTimebase {
 }
 
 /// Single-domain grid for the Neo Geo CD board (ADR-0016).
+///
+/// The board clock tree (§2 of `crates/top-core/src/ngcd/board.rs`): a
+/// 24,168,000 Hz master (294 ticks) on all four initial boards, giving
+/// 12,084,000 Hz 68000 clocks (master/2), 4,028,000 Hz Z80 clocks
+/// (master/6), an 8,056,000 Hz YM2610 input (master/3), and a 6,042,000 Hz
+/// pixel clock (master/4). One raster field is 384 dots × 264 lines =
+/// 405,504 master ticks, an exact rate of 125875/2112 fields/s. The tick
+/// is 1/7,105,392,000 s, the least common grid for the master, CD-DA
+/// (44,100 pairs/s) and the 48 kHz canonical output. The crystal choice
+/// is provisional per board (U-0703); Geolith's 59.599484 Hz presentation
+/// rate and MAME's 24 MHz master are comparison cases, not CD-board
+/// evidence.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NgcdTimebase;
 

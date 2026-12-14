@@ -25,7 +25,7 @@ between consecutive YM strobes and at least thirteen after a rotating
 register write. If a loop consumes an intro selection before its first
 address strobe, replay must inherit the same selection. A trace must
 end before the declared song cut.
-[YM2612 write capture](../md/ym2612.md#write-capture-and-busy)
+[YM2612 write capture](../../../crates/top-opn2/src/lib.rs)
 
 Project absolute song-relative times onto the 44,100 Hz sample grid
 before taking differences. Round to the nearest sample, with exact
@@ -59,8 +59,15 @@ exactly 735/882. End the command stream with `66`. [VGM header and commands][vgm
 The MD writer encodes each DAC byte as `52 2A dd` at its projected
 position. An ordinary wait carries the elapsed time. This preserves
 the DAC bytes and their order without a separate bank or playback
-cursor across loops. The MD subset emits no data blocks or stream
-commands.
+cursor across loops. The unexpanded MD subset emits no data blocks or
+stream commands. Game Gear starts with a stereo mask of $FF.
+
+Mega CD uses an RF5C164 clock of 12.5 MHz. Consecutive addressed wave
+loads at the same projected sample may share a type C1 data block.
+A standalone addressed load uses command C2. Command C1 belongs to
+RF5C68. Data blocks never combine writes across the loop marker.
+The 32X clock is the rounded SH-2 rate of the selected MD region.
+[VGM header and commands][vgm]
 
 The MD header occupies 64 bytes. Set both chip clocks from the profile,
 using the nearest integer to MCLK divided by 15 for PSG and by 7 for YM2612.

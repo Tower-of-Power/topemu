@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Field delivery for the cartridge and CD 32X compositions.
+//!
+//! `run_s32x_field` delivers the mux winner on each MD dot; the optional
+//! `S32xLayers` tap exposes both unoccluded sources and the select runs
+//! (`LayerTap::field`). The recording contract (`PixelCode` flag bits 18–23,
+//! source IDs), the native source capture and the tap/filter rules are
+//! specified in `crates/top-core/src/x32/video/scanout.rs`; bitmap decode,
+//! page switching and the H/V observations are in
+//! `crates/top-core/src/x32/video.rs`.
+
 use alloc::vec::Vec;
 use top_core::{
     Composition, Exec, FieldInterval, Observer, Rewind, RunOutcome, S32xCd, S32xCdMachine,

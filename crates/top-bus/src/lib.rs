@@ -272,6 +272,8 @@ pub trait Bus {
     const BOUNDARY_RECEIPTS: bool = false;
     /// Before/After/AddressError can change the horizon only when subscribed.
     const ACCESS_PROBES: bool = Self::OBSERVED;
+    /// Include the result status in completed bus probes.
+    const ACCESS_PROBE_STATUS: bool = false;
     const INSTRUCTION_BYTES: bool = false;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
@@ -363,6 +365,13 @@ pub trait Bus {
     /// The master committed a micro-operation at this edge. Subsequent
     /// probes at the same edge must include the commit in their stop cut.
     fn committed(&mut self, _at: u64) {}
+
+    /// Deliver a completed bus probe. Boards can opt into the bus outcome.
+    fn completed_probe(&mut self, event: ProbeEvent, _: CycleStatus) {
+        if Self::OBSERVED {
+            self.probe(&event);
+        }
+    }
 
     /// An observation hook. It cannot change the machine.
     fn probe(&mut self, _event: &ProbeEvent) {}
@@ -505,6 +514,17 @@ pub enum ProbeEvent {
     Accept {
         master: MasterId,
         kind: InputKind,
+        at: u64,
+    },
+    /// A completed MD transfer with its bus outcome.
+    AfterWithStatus {
+        master: MasterId,
+        addr: u32,
+        size: Size,
+        pc: Option<u32>,
+        data: u32,
+        status: CycleStatus,
+        kind: CycleKind,
         at: u64,
     },
 }
@@ -784,14 +804,21 @@ pub enum MdRam {
     Sound,
 }
 
+/// Compile-time subscriptions to MD CPU bus probes.
+pub mod bus_probes {
+    pub const NONE: u8 = 0;
+    pub const WRITE: u8 = 1;
+    pub const READ: u8 = 2;
+    pub const RMW_WRITE: u8 = 4;
+    /// Before/address errors and all completed cycles, including fetches.
+    pub const ALL: u8 = 8;
+}
+
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
-    /// Subscribe to `Before`, `After` and `AddressError` MD CPU probes. Observers that
-    /// only match instructions can omit these independent occurrence buckets.
-    const BUS_PROBES: bool = true;
-    /// MD observers interested only in completed writes can omit other bus sites.
-    const WRITES_ONLY: bool = false;
+    /// MD CPU bus subscription from [`bus_probes`].
+    const BUS_PROBES: u8 = bus_probes::ALL;
     const MD_RAM_WRITES: bool = false;
     fn md_ram_write(&mut self, _: MdRamWrite) {}
     const STACK_BOUNDARIES: bool = false;

@@ -41,14 +41,14 @@ the roughly 171–177 T pulse can lose the tick. The one-slot idle record
 retires HALT nominally 202 T after the marker. With the earliest marker this
 is more than 229 T after INT, past the
 maximum measured 177 T pulse. The tone cart tests an idle record
-followed by three tone ticks, then stop. See [Z80 §§12–15](../md/z80.md).
+followed by three tone ticks, then stop. See [Z80 §§12–15](../../../crates/top-z80/src/lib.rs).
 
 The feasibility build uses 221 bytes of code including vector padding
 (363 with DAC), two marker bytes and two stack bytes at
 $1FFE–1FFF. No staging, refill or sample buffer is used. Each ROM byte
 costs a six-T memory cycle including three T of arbitration. A load through
 HL plus pointer increment costs 16 T. Charge the 68k eight clocks per bank
-byte in the selected [bus model](../md/bus.md#banked-z80-requests-must-retain-their-claim--2026-12-09-amendment).
+byte in the selected [bus model](../../../crates/top-core/src/md/board.rs).
 
 * **Plain, 121 T per slot.** From slot start the FM address and data
   take effect at +60 and +87 T. PSG takes effect at +79 T, three T
@@ -200,6 +200,8 @@ the VDP status at `$BF`, and stores a marker at `$C3E0` for each field.
 The first such store defines the song epoch. Startup selects 192-line mode
 with the display blanked and VBlank interrupts enabled. The power-on
 interval before the first field is part of the cartridge's board timing.
+The Game Gear configuration enables both sides of all four PSG voices with
+a startup write of $FF to port $06. Other boards skip that write.
 
 A field record is a count (0–254), then that many `port, value` byte
 pairs, then a little-endian next address and an eight-bit next page.
@@ -220,7 +222,7 @@ SMS, 3 for Japanese SMS-FM, and 6 for export GG. Store the little-endian
 16-bit sum of the bytes in the header's checksum range, excluding the
 header. The 1 MiB form uses the 32 KiB checksum range for compatibility
 with export firmware revisions that mishandle size code 2.
-[SMS system and firmware](../sms/system.md#31-physical-configurations)
+`SMS system and firmware` (`crates/top-core/src/sms/bios.rs`)
 
 | Path | Z80 T-states in the emulated profile |
 |---|---:|
@@ -235,7 +237,7 @@ with export firmware revisions that mishandle size code 2.
 The 88-T spacing exceeds the YM2413's 12-clock address and 84-clock data
 waits and the modeled TI PSG write gap. All active-slot and blank-field
 paths preserve the HALT polling phase. The measured first-write offset is
-86 T from the marker. [YM2413 bus waits](../sms/ym2413.md#bus-interface)
+86 T from the marker. `YM2413 bus waits` (`crates/top-ym2413/src/bus.rs`)
 
 The [L2 harness](../../../crates/top-core/tests/sms_music_l2.rs) checks
 NTSC and PAL SMS, GG stereo, SG-1000, SMS-FM rhythm and a backward
@@ -249,7 +251,7 @@ and BIOS coverage remain [U-0925](../../unknowns/U-0925-topsound-sms-board-timin
 
 | Target | Delivery and qualification |
 |---|---|
-| MD / Genesis, M14-10 | Standalone cart with authored vectors, cartridge header, checksum and startup. When the hardware version nibble requires TMSS, perform the aligned unlock before touching the VDP. Verify boot and L2 with the headless ROM. [MD TMSS interface](../md/bus.md#io-width-version-and-tmss) |
+| MD / Genesis, M14-10 | Standalone cart with authored vectors, cartridge header, checksum and startup. When the hardware version nibble requires TMSS, perform the aligned unlock before touching the VDP. Verify boot and L2 with the headless ROM. [MD TMSS interface](../../../crates/top-core/src/md/board.rs) |
 | MD, M14-11 | Homebrew package under the preceding host contract. |
 | SMS / GG / SG-1000, M14-12 | Native Z80 cartridge with Sega headers for SMS/GG, linear SG-1000 data and Sega-mapper banking for larger SMS/GG scores. |
 | Mega CD, M14-13 | Mode 1 cart boots its authored sub-CPU program and plays RF5C164 PCM. Mode 2 disc export is excluded because it would require Sega security bytes. [Sega CD technical bulletin](https://segaretro.org/images/2/2e/Sega-CD_Technical_Bulletins.pdf#page=73) |
@@ -291,3 +293,33 @@ covered by
 [`old_files_retain_raw_or_complete_frame_gain_across_resaves`](../../../crates/top-core/tests/file_replay.rs).
 See [U-0924](../../unknowns/U-0924-topsound-standalone-active-display.md)
 for hardware qualification.
+
+
+## Mega CD Mode 1 cartridge
+
+The cartridge requires an attached Mega CD and the user's matching BIOS at
+run time. Its 0BSD startup checks the Mode 1 BIOS mapping, requests the Sub bus
+and copies the authored Sub program, wave data and score records into PRG-RAM
+bank 0. No Sega BIOS or disc security bytes are embedded. The export checks
+the 128 KiB upload capacity and the MD cartridge's linear addressing limit.
+
+The Main 68000 toggles the communication flag on VBlank while the ordinary
+Z80 stream supplies the MD writes. Each Sub field starts at the flag change.
+The Sub player initializes wave RAM while all voices are off and dispatches
+the scheduled register writes from big-endian field packets. The field count
+is a 16-bit word followed by register-offset/value byte pairs and a 32-bit
+next packet address. Count $FFFF mutes the channels and ends a one-shot.
+The PCM clock continues through field boundaries. Physical field skew is
+tracked in [U-0926](../../unknowns/U-0926-topsound-mode1-field-sync.md).
+
+## 32X homebrew package
+
+The export adds a stereo PWM blob and authored SH-2 and Main 68000 routines
+to the existing MD package. A host that has initialized its adapter starts
+the master player from SDRAM and signals it over COMM. The player supplies one
+pair of widths per hardware period and waits for FIFO room on the master.
+At one-shot completion it parks the output at the idle duty width. The package
+describes the memory, startup and playback contract in
+[its host notes](../../../firmware/md-sound/32x/host.md).
+Standalone 32X cartridge boot remains gated by
+[U-0052](../../unknowns/U-0052-x32-cartridge-header-mars-check.md).

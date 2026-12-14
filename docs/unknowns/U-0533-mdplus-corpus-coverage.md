@@ -18,7 +18,7 @@ justify claiming compatibility with the whole collection or absence of IPS.
 
 ## What the references say
 
-[megasd-mdplus.md §6](../specs/md/megasd-mdplus.md#6-owner-corpus-check-metadata-and-sha-1-only)
+[`crates/top-cart/src/megasd.rs` behaviour note 11](../../crates/top-cart/src/megasd.rs)
 records the 2026-12-09 metadata survey: 130 ZIPs, 73 labelled soundpacks.
 Two inspected hack-labelled ZIPs contain prepatched ROMs; one includes a CUE
 and 16 WAV members. Neither contains IPS. All recorded identities use SHA-1.
@@ -42,4 +42,4 @@ uninspected formats or universal fallback. No hack registered.
 P1 host import supports uncompressed CDDA WAV and one monolithic BINARY member.
 Per-track BIN/mixed BIN sets remain refused as unconfirmed; compressed formats
 are refused. This synthetic-test implementation adds no corpus acceptance
-claim. See [MD+ pack import policy](../specs/md/mdplus-pack-import.md).
+claim. See [MD+ pack import policy](../../crates/top-content/src/disc/mdplus.rs).

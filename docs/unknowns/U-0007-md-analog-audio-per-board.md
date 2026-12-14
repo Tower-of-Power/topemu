@@ -56,7 +56,7 @@ inspection reports it on every PWM period.
 
 ## 32X reconstruction reference (2026-12-09)
 
-The [PWM output contract](../specs/32x/pwm.md) selects ares
+The [PWM output contract](../../crates/top-audio/src/pwm.rs) selects ares
 (single-source) for the next implementation: period-rate signed sample levels,
 DC removal and cubic resampling, with unity normalized PWM stream gain
 (32768 PCM units per normalized unit). This is an explicit emulator baseline,
@@ -69,8 +69,8 @@ found in the inspected sources. Those board measurements remain open.
 
 | Question | Adopted contract | Confidence |
 |---|---|---|
-| DAC versus one FM channel | Equal driven code gives equal excursion. DAC FF is +254 against a positive FM ceiling of +255. | `consensus`, [YM transfer and independent references](../specs/md/ym2612.md#channel-level-in-canonical-pcm) |
-| Passband gain into canonical 48 kHz signed PCM | Use BlastEm VA3's slope of 316/15 counts per channel step. The next MD projection scales the reference FM and PSG levels by 79/15 together. | `single-source (BlastEm)` for digital gain, [controlled check](../specs/md/ym2612.md#controlled-check-of-the-aero-fighters-2-finding) |
+| DAC versus one FM channel | Equal driven code gives equal excursion. DAC FF is +254 against a positive FM ceiling of +255. | `consensus`, [YM transfer and independent references](../../crates/top-opn2/src/lib.rs) (note 7) and [canonical level](../../crates/top-audio/src/lib.rs) |
+| Passband gain into canonical 48 kHz signed PCM | Use BlastEm VA3's slope of 316/15 counts per channel step. The next MD projection scales the reference FM and PSG levels by 79/15 together. | `single-source (BlastEm)` for digital gain, [controlled check](../../crates/top-audio/src/lib.rs) (Aero Fighters 2) |
 | Volts per code at a loaded jack, DC coupling, broadband response and clipping by revision | Open. Isolate FM, DAC and PSG on the same board, connector, load and fixed capture gain. Include midpoint, both polarities and a passband tone. | `unknown`, [board tests](../../crates/top-audio/src/lib.rs) |
 
 New machines implement that reference scale with MACH v6; old Files retain

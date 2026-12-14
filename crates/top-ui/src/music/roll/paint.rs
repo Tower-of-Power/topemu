@@ -5,7 +5,7 @@ use egui::{
     Align2, Color32, CursorIcon, FontId, Id, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
     WidgetInfo, pos2, vec2,
 };
-use top_music::{Note, Row, System};
+use top_music::{Note, Row};
 
 use super::{Drag, Input, Position, RollCount, Selection, Span, Timeline};
 use crate::{
@@ -27,7 +27,7 @@ pub(super) struct Canvas {
     columns: Range<usize>,
     keys: Range<usize>,
     length: usize,
-    target: System,
+    layout: top_music::Layout,
 }
 
 #[derive(Default)]
@@ -55,7 +55,7 @@ impl Canvas {
         width: f32,
         step: f32,
         length: usize,
-        target: System,
+        layout: top_music::Layout,
     ) -> Self {
         let start = ui.cursor().min;
         let size = vec2(width, RULER + f32::from(PITCHES) * KEY_HEIGHT + VELOCITY);
@@ -98,7 +98,7 @@ impl Canvas {
             columns,
             keys,
             length,
-            target,
+            layout,
         }
     }
 
@@ -120,7 +120,7 @@ impl Canvas {
         egui::remap_clamp(
             y,
             self.velocity.top() + 6. ..=self.velocity.bottom() - 6.,
-            f32::from(self.target.volume_max(channel))..=0.,
+            f32::from(self.layout.volume_max(channel))..=0.,
         )
         .round() as u8
     }
@@ -174,9 +174,9 @@ impl Canvas {
             let clip = ui.clip_rect();
             ui.set_clip_rect(clip.intersect(self.grid));
             if ghosts {
-                for channel in 0..self.target.channel_names().len() {
+                for channel in 0..self.layout.channel_names().len() {
                     if channel != at.channel
-                        && self.target.volume_max(channel) == self.target.volume_max(at.channel)
+                        && self.layout.volume_max(channel) == self.layout.volume_max(at.channel)
                     {
                         for span in timeline
                             .spans(channel, self.columns.clone())
@@ -374,7 +374,7 @@ impl Canvas {
         let name = note_name(Note::Pitch(span.pitch));
         let description = format!(
             "{} {name} row 0x{row:02X} length {}",
-            self.target.channel_names()[at.channel],
+            self.layout.channel_names()[at.channel],
             span.end - span.start
         );
         response.widget_info(|| {
@@ -485,7 +485,7 @@ impl Canvas {
     ) {
         let base = self.velocity.bottom() - 6.;
         let top = self.velocity.top() + 6.;
-        let max = self.target.volume_max(at.channel);
+        let max = self.layout.volume_max(at.channel);
         let label_x = self.velocity.left() - KEYBOARD + 4.;
         label(
             ui.painter(),
@@ -537,7 +537,7 @@ impl Canvas {
                     ui.is_enabled(),
                     format!(
                         "{} row 0x{row:02X} velocity {name}",
-                        self.target.channel_names()[at.channel]
+                        self.layout.channel_names()[at.channel]
                     ),
                 )
             });

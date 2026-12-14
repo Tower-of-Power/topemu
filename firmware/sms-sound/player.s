@@ -16,6 +16,7 @@
 stream: .word 0                  ; Exporter supplies first CPU address.
 bank:   .byte 0                  ; Exporter supplies first Sega page.
 opll:   .byte 0                  ; Exporter identifies the Japanese SMS profile.
+gg:     .byte 0                  ; Exporter identifies Game Gear.
 marker  .equ 0xc3e0
 
 setup:
@@ -23,6 +24,12 @@ setup:
         ld (0xfffc),a
         ld a,(bank)
         ld (0xffff),a
+        ld a,(gg)
+        or a
+        jr z,video_setup
+        ld a,0xff
+        out (0x06),a            ; Game Gear stereo, never SMS memory control
+video_setup:
         in a,(0xbf)             ; reset the VDP command latch
         xor a
         out (0xbf),a

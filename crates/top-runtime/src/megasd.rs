@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host import and explicit `MegaSD` launch. Never used for MSU-MD.
+//!
+//! Automatic MD+ and Mode 1 discovery checks only
+//! `rom.with_extension("cue")`, then `rom.with_extension("CUE")` (see
+//! [`companion_cue`]). It never lists the ROM directory, searches
+//! subdirectories, or falls back to an unrelated CUE because it is the only
+//! one in the folder. The first regular file at those paths wins.
+//! Filesystem case rules apply: ordinary macOS/Windows volumes accept case
+//! differences; on case-sensitive Linux the stem must have the ROM's exact
+//! spelling and the extension must be `.cue` or `.CUE`. Other names use
+//! the existing manual **Choose pack…** / disc selection path. Explicitly
+//! saved pairings still apply. Discovery does not open ZIP/BIN payloads or
+//! import disc tracks. MD+ eligibility reads at most 64 KiB plus one
+//! overflow byte from the matching CUE; data tracks are rejected for MD+.
+//! Full track validation, hashing and resident import occur only after an
+//! actual pack/disc association is selected, never merely because an
+//! unrelated CUE/BIN is nearby. This is host selection policy, not hardware
+//! behavior; it does not change `MegaSD`'s device-launcher naming convention
+//! (`crates/top-content/src/disc/mdplus.rs`, behaviour note 7).
 use crate::mdcd::CartridgeLaunch;
 use std::{
     io::{self, Read},
@@ -74,7 +92,9 @@ pub fn companion_cue(rom: &Path) -> io::Result<Option<PathBuf>> {
 }
 
 /// Cheap bounded CUE classification for offering MD+ without intercepting Mode 1.
-/// Import still validates every declaration before constructing a device.
+/// Reads at most 64 KiB plus one overflow byte; data tracks are rejected
+/// for MD+. Import still validates every declaration before constructing a
+/// device, and runs only after an actual pack association is selected.
 #[must_use]
 pub fn audio_only_candidate(cue: &Path) -> bool {
     let Ok(file) = std::fs::File::open(cue) else {

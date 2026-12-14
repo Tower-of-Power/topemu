@@ -1,4 +1,153 @@
 // SPDX-License-Identifier: MPL-2.0
+//! # Z80 state: reset, power-on, latches and silicon variants
+//!
+//! Spec sections 1.1 (latches), 1.2 and the D-3 board table from section
+//! 20. The register model itself is in the crate header (`lib.rs`).
+//! Internal latches that are part of the observable state (a cycle-exact core
+//! must carry them, and the single-step harness must compare them):
+//!
+//! | Latch | Meaning | Set/cleared by |
+//! |---|---|---|
+//! | `IFF1` | Maskable-interrupt enable as seen by the interrupt logic. | §7. |
+//! | `IFF2` | Saved copy used by `RETN`/`RETI` and read back (into `PF`) by `LD A,I` / `LD A,R`. | §7. |
+//! | `IM` | Interrupt mode 0, 1 or 2. | `IM 0/1/2` (`ED 46/4E/66/6E`, `ED 56/76`, `ED 5E/7E`); reset → 0. |
+//! | `Q` | "The previous instruction modified the flag register." Gates the `SCF`/`CCF` undocumented flag rule (§3.3). In the SST/z80 vector format `q` is an **8-bit** latch: it holds the `F` byte the previous instruction wrote, or `0` if it wrote none (verified: `q ∈ {0,F}` in every sampled initial/final state). A core may carry `Q` as one boolean bit; the two forms are equivalent for all `SCF`/`CCF` outcomes (§3.3 gives the mapping). | Set when an instruction modifies flags, to the `F` byte it wrote. Cleared when an instruction does not modify flags. A `DD` or `FD` opcode fetch is that previous instruction for this latch and does not modify flags, so it clears `Q` before `SCF`/`CCF` (§3.3, §5.4). `POP AF` loads `F` and does **not** set `Q`. `SCF` and `CCF` do set `Q`. |
+//! | `P` | "The previous instruction was `LD A,I` or `LD A,R`." On NMOS silicon, if an interrupt is accepted while `P` is set, the `PF` bit copied from `IFF2` is forcibly cleared (§3.5). CMOS silicon does not have this glitch. | Set by `LD A,I`/`LD A,R`, cleared otherwise. |
+//! | EI-delay | "An `EI` has just executed." Maskable interrupts are not accepted until after the *next* instruction completes (§7.3). | Set by `EI`; consumed after one further instruction. |
+//! | HALT latch | CPU is in the halt state, executing dummy M1 cycles (§7.4). | Set by `HALT`, cleared by an accepted interrupt or by reset. |
+//! | Prefix state | Which of `HL`/`IX`/`IY` the current instruction's `HL`-operand means. | Set by each `DD` (`IX`) / `FD` (`IY`) byte — the last prefix byte wins — and consumed by the instruction that follows; it does not survive an interrupt (§5.4). |
+//!
+//! Register encoding and condition meanings are in the crate header (`lib.rs`, section 1.1).
+//!
+//! ### 1.2 Reset and power-on state
+//!
+//! `/RESET` is active low. Zilog's databooks require it low for at least three
+//! clock periods. That figure is a guarantee for an asynchronous pin that can
+//! miss setup for almost a whole clock, not a counter that ignores a shorter
+//! pulse \[A-01]. A pulse shorter than 3 T-states resets the CPU when it meets
+//! the Z80A setup and hold on a rising `CLK` edge (NMOS 60 ns / 0 ns, CMOS
+//! 60 ns / 10 ns). A pulse that misses both does nothing. Which reset results
+//! depends on which rising edges see `/RESET` low (Tony Brewer, *Z80 Special
+//! Reset*, tests by Dave Stevenson on a modified MTX Plus+, Zilog / Mostek /
+//! SGS, NMOS and CMOS, 2014, revised through 2025,
+//! <https://github.com/redcode/Z80/wiki/Z80-Special-Reset>; the function is
+//! U.S. patent 4,486,827). NEC was not in that set.
+//!
+//! **Normal reset.** `/RESET` low at any rising `CLK` edge other than M1T2
+//! alone, including any 2 T-state pulse that meets setup and hold, is a normal
+//! reset. It does the following and nothing else:
+//!
+//! - `PC ← 0`, `I ← 0`, `R ← 0` (all 8 bits), `IFF1 ← 0`, `IFF2 ← 0`, IM ← 0,
+//!   `Q` cleared.
+//! - HALT latch cleared, EI-delay cleared, prefix state cleared.
+//! - Address and data buses go high-impedance and control outputs inactive
+//!   while `/RESET` is held.
+//! - All other registers (`AF, BC, DE, HL, IX, IY, SP`, the shadows) are not
+//!   altered. `WZ` after a normal reset: MAME-lineage sets `WZ ← PC` (= 0);
+//!   ares `reset()` sets `WZ ← 0` as well. Treat `WZ = 0` after a normal reset
+//!   as part of the model.
+//!
+//! On the Mega Drive the 68000 drives `/RESET` through `$A11200` and holds it
+//! for many T-states (§13). That pulse is a normal reset. It cannot be a
+//! special reset.
+//!
+//! **Special reset.** `/RESET` low at the rising edge of M1T2 and not at the
+//! rising edge before it or after it clears `PC` only. The instruction in
+//! which the pulse falls completes, including its memory writes. The next
+//! opcode is fetched and ignored, and `PC` is zeroed during M1T1 of that
+//! dummy fetch. `I`, `R`, `IFF1`, `IFF2` and `IM` stay as they were. No
+//! return address is pushed. A run of special-reset pulses fetches and
+//! ignores opcodes until the run ends; the instruction at address 0 runs
+//! after the run. The same acceptance applies in the first or second M1 of a
+//! prefixed instruction (`CB` was tested; `DD`, `ED` and `FD` are the same
+//! mechanism). Confidence: `hw-measured` on the CPUs in that MTX fixture,
+//! `official` for the patent's "PC only" function.
+//!
+//! Special reset during `HALT` is a measured bug on those same CPUs. While
+//! `/HALT` is low, `PC` was not incremented, so the opcode after `HALT` runs
+//! before the dummy fetch, and a multi-byte instruction at that address is
+//! fetched from the wrong PC (the article's `LD (nn),A` wrote `A` to `$0032`
+//! instead of `$8000`). A special reset during the `HALT` opcode fetch itself,
+//! while `/HALT` is still high, increments `PC` normally and then does the
+//! dummy fetch. A core that models the pin must implement this. The Mega Drive
+//! reset pin does not produce it.
+//!
+//! **Reset across a write that has already started.** Special reset lets the
+//! current instruction finish, so its writes land. A normal reset sampled
+//! after `/WR` or `/IORQ` of the current instruction has already been asserted
+//! is not covered by those tests, nor by Zilog's pin description. Whether
+//! that byte is written, and which of the instruction's register updates
+//! survive, is [U-0240].
+//! The scheduler placeholder in ADR-0002 §4.3 (apply the effect, discard the
+//! master's architectural result, keep the occupancy) is not a measurement;
+//! [U-0123]
+//! remains the cross-CPU form of the same gap.
+//!
+//! Power-on (as distinct from RESET): measured on real silicon by Matt et al.
+//! and reported by Sean Young §2.4 — `AF` and `SP` power up as `$FFFF`, and
+//! every other register is undefined (value depends on chip and on how long
+//! power was off) \[A-02]. Emulator practice diverges:
+//!
+//! | Core | Power-on model |
+//! |---|---|
+//! | ares `Z80::power()` | `AF=$FFFF`; `BC,DE,HL` and shadows `=$0000`; `IX,IY,IR,WZ=$0000`; `SP=$FFFF`; PC=0; IFF/IM/Q/P/EI/HALT=0 (at `1875ec6:ares/component/processor/z80/z80.cpp:20-41`). |
+//! | jgenesis `Registers::new()` | Every byte register and `IX,IY,SP` = `$FF`/`$FFFF`; PC=0; IFF=0; IM 0 (at `c00da91:cpu/z80-emu/src/core.rs:88-121`). |
+//! | GPGX (MAME lineage) | Reset leaves most registers untouched (context zeroed at init); `z80_reset()` sets only PC, I, R, IM, IFF1/2, HALT, `WZ` (at `2499cd3:core/z80/z80.c:3402-3414`). |
+//!
+//! **Spec decision.** Because Mega Drive software never observes a bare
+//! power-on Z80 (the 68000 holds the Z80 in reset, loads its RAM, and only
+//! then releases it, §13; sound drivers set their own `SP`), the implementable
+//! contract is the *reset* state above, plus this deterministic power-on fill,
+//! chosen to match the only hardware measurement available: `AF=$FFFF`,
+//! `SP=$FFFF`, all other registers `$0000` except that an implementation may
+//! instead fill them with `$FF` bytes provided it does so consistently and
+//! documents the choice — software that reads uninitialised registers is
+//! already broken on hardware, where the values are not stable either.
+//! Confidence: `hw-measured` for `AF/SP=$FFFF` at power-on; `unknown` for the
+//! rest ([U-0098]; low impact).
+//!
+//! The MD-specific reset wiring (who asserts RESET, for how long, and what
+//! else it resets) is in §13.
+//!
+//! - **D-3 Which Z80 silicon is in which MD board.** Console5's board
+//!   photos (`TechWiki`, retrieved 2026-11-30) name a discrete Z80 on these
+//!   revisions. `Z08400` is Zilog's NMOS series and `Z84C00` is the CMOS
+//!   series (Zilog Z8400/Z84C00 product specification; cpu-world lists
+//!   `Z0840004PSC` as NMOS).
+//!
+//!   | Board | Reference | Listed CPU |
+//!   |---|---|---|
+//!   | MD1 USA VA2 | IC BD M5 USA VA2, IC6 | `Z0840004PSC` (Zilog NMOS, 4 MHz) |
+//!   | MD1 USA VA3 | 837-7071, IC6 | `Z0840004PSC` |
+//!   | MD1 USA VA6 | 315-5483, IC6 | `Z08400044PSC` |
+//!   | MD1 USA VA7 | 171-6217-11, IC4 | `Z08400044PSC` |
+//!   | MD2 VA1.8 USA, VA1.8 PAL, VA2.3 USA, VA3 | IC4 | `Z84C0006FEC` (Zilog CMOS, 6 MHz) |
+//!   | Nomad main | 837-11864, IC5 | `Z84C0006FEC` |
+//!
+//!   `Z08400044PSC` is the string printed for VA6 and VA7. The catalog
+//!   4 MHz NMOS DIP is `Z0840004PSC`. The extra digit is not a second part
+//!   I could resolve; both strings are in the Z08400 family, not Z84C00.
+//!   Nuked-MD's NMOS target for an FC1004-era board (about MD1 VA7) matches
+//!   that family. CMOS versus NMOS still changes A-10 (the `LD A,I`/`LD A,R`
+//!   PF glitch) and A-13 (`OUT (C),0`). Pattern A (§3.3) is the SCF/CCF
+//!   rule for both Zilog processes (D-1).
+//!
+//!   Not on those Mega Drive lists: NEC `D780C-1`, which Console5 records
+//!   on Master System board 837-6067 IC1. Later all-in-one parts (Yamaha
+//!   FJ3002 `315-5960` on MD2 VA4, `FQ8007` `315-6123`) contain a Z80 whose
+//!   maker is not on the photo lists. A secondary note of Sega's MD2
+//!   service manual, via a repair wiki, names Toshiba `TMPZ84C00AU-6` and
+//!   NEC `μPD9033GB` (Sega `315-5676`) as alternate IC4 parts on some PAL
+//!   and RGB boards. That manual was not opened for this spec, and
+//!   `μPD9033` is not a `μPD780`, so it does not inherit the D780C SCF
+//!   rule. Those gaps stay in U-0094. *Mandate:* pattern A and the NMOS
+//!   A-10/A-13 defaults on the Z08400 boards; pattern A and the CMOS
+//!   A-10/A-13 defaults on the Z84C0006FEC boards. Do not model an NEC
+//!   D780C on a Mega Drive from the SMS part. → N-01.
+//!
+//! [U-0098]: archived source
+//! [U-0123]: archived source
+//! [U-0240]: archived source
 use core::num::NonZeroU32;
 
 use top_bus::{AsyncIn, CycleReq, CycleStatus, MasterId, Received, Sampled};
@@ -12,7 +161,7 @@ pub enum Silicon {
     /// Baseline Zilog NMOS behavior.
     Nmos,
     Cmos,
-    /// Reported NEC NMOS SCF/CCF variant (z80.md §3.3 and D-1).
+    /// Reported NEC NMOS SCF/CCF variant (crates/top-z80/src/alu.rs §3.3 and D-1).
     NecNmos,
 }
 
@@ -60,6 +209,46 @@ impl Z80Inputs {
             nmi: self.nmi,
         }
     }
+}
+
+/// One register a debugger poke may name (§4.2). `Wz`, `Q`, `Ei` and `P`
+/// are named only so they can be refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugRegister {
+    A,
+    F,
+    Bc,
+    De,
+    Hl,
+    AfAlt,
+    BcAlt,
+    DeAlt,
+    HlAlt,
+    Ix,
+    Iy,
+    Sp,
+    Pc,
+    I,
+    R,
+    Im,
+    Iff1,
+    Iff2,
+    Wz,
+    Q,
+    Ei,
+    P,
+}
+
+/// Why `Z80::debug_validate_registers` refused a poke batch (§4.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugPokeError {
+    /// Non-boundary cut, active/owed instruction, `busack`, pending
+    /// special reset, or PC at `HaltSample` / halted `Boundary`.
+    Unavailable,
+    /// Direct poke to an internal latch.
+    Refused,
+    /// `IM > 2`.
+    InvalidTarget,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,7 +301,7 @@ impl Registers {
         })
     }
 
-    /// The deterministic power-on fill of z80.md §1.2.
+    /// The deterministic power-on fill of crates/top-z80/src/state.rs §1.2.
     #[must_use]
     pub const fn power_on() -> Self {
         Self {
@@ -374,6 +563,95 @@ impl Z80 {
     #[must_use]
     pub const fn state(&self) -> &Z80State {
         &self.st
+    }
+
+    /// Validate a debugger register-poke batch against the §4.2
+    /// admissibility table without changing state. Direct pokes to the
+    /// internal `wz`/`q`/`ei`/`p` latches are refused everywhere.
+    ///
+    /// # Errors
+    /// `Refused` for an internal latch; `InvalidTarget` for `IM > 2`;
+    /// `Unavailable` for a non-boundary cut, an active or owed
+    /// instruction, `busack`, a pending special reset, or a PC poke at
+    /// `HaltSample` / halted `Boundary`.
+    pub fn debug_validate_registers(
+        &self,
+        regs: &[(DebugRegister, u64)],
+    ) -> Result<(), DebugPokeError> {
+        if regs.iter().any(|(r, _)| {
+            matches!(
+                r,
+                DebugRegister::Wz | DebugRegister::Q | DebugRegister::Ei | DebugRegister::P
+            )
+        }) {
+            return Err(DebugPokeError::Refused);
+        }
+        if regs.iter().any(|(r, v)| *r == DebugRegister::Im && *v > 2) {
+            return Err(DebugPokeError::InvalidTarget);
+        }
+        let s = &self.st;
+        if s.busack || s.special_reset_pending {
+            return Err(DebugPokeError::Unavailable);
+        }
+        let has_pc = regs.iter().any(|(r, _)| *r == DebugRegister::Pc);
+        match s.pos {
+            Pos::Boundary if s.instruction_active || s.boundary_owed => {
+                Err(DebugPokeError::Unavailable)
+            }
+            Pos::Boundary if s.halt => {
+                if has_pc {
+                    Err(DebugPokeError::Unavailable)
+                } else {
+                    Ok(())
+                }
+            }
+            Pos::Boundary => Ok(()),
+            Pos::HaltSample => {
+                if has_pc {
+                    Err(DebugPokeError::Unavailable)
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Err(DebugPokeError::Unavailable),
+        }
+    }
+
+    /// Apply a validated debugger register-poke batch (§4.2). A PC poke
+    /// writes `regs.pc` and `instruction_pc` and nothing else; an `IFF1`
+    /// poke never sets the internal `ei` latch. Values are width-checked
+    /// by the validating caller (`debug_validate_registers` plus the
+    /// core range checks).
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn debug_apply_registers(&mut self, regs: &[(DebugRegister, u64)]) {
+        let st = &mut self.st;
+        for (reg, value) in regs {
+            let v = *value;
+            match *reg {
+                DebugRegister::A => st.regs.a = v as u8,
+                DebugRegister::F => st.regs.f = v as u8,
+                DebugRegister::Bc => st.regs.bc = v as u16,
+                DebugRegister::De => st.regs.de = v as u16,
+                DebugRegister::Hl => st.regs.hl = v as u16,
+                DebugRegister::AfAlt => st.regs.af_alt = v as u16,
+                DebugRegister::BcAlt => st.regs.bc_alt = v as u16,
+                DebugRegister::DeAlt => st.regs.de_alt = v as u16,
+                DebugRegister::HlAlt => st.regs.hl_alt = v as u16,
+                DebugRegister::Ix => st.regs.ix = v as u16,
+                DebugRegister::Iy => st.regs.iy = v as u16,
+                DebugRegister::Sp => st.regs.sp = v as u16,
+                DebugRegister::Pc => {
+                    st.regs.pc = v as u16;
+                    st.instruction_pc = v as u32;
+                }
+                DebugRegister::I => st.regs.i = v as u8,
+                DebugRegister::R => st.regs.r = v as u8,
+                DebugRegister::Im => st.regs.im = v as u8,
+                DebugRegister::Iff1 => st.regs.iff1 = v != 0,
+                DebugRegister::Iff2 => st.regs.iff2 = v != 0,
+                DebugRegister::Wz | DebugRegister::Q | DebugRegister::Ei | DebugRegister::P => {}
+            }
+        }
     }
 
     #[must_use]

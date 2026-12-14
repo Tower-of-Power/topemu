@@ -1070,7 +1070,7 @@ fn hold_waits_for_the_main_reservation_only() {
 }
 
 // Normal handoff, including the clock-grid gap after the committed main
-// beat, is inside the three extra T (bus.md amendment reference 600). An outward
+// beat, is inside the three extra T (crates/top-core/src/md/board.rs amendment reference 600). An outward
 // cartridge select may add its own wait after the bridge has opened.
 fn bank_timing<const N: usize>(
     board: &BoardState<N>,
@@ -1945,6 +1945,13 @@ pub(super) struct Scheduling<const N: usize> {
     deferred_resets: u8,
     deferred_cpus: u8,
 }
+
+impl<const N: usize> Scheduling<N> {
+    pub(super) fn invalidate_decode(&mut self) {
+        self.policy = None;
+    }
+}
+
 impl<const N: usize> Default for Scheduling<N> {
     fn default() -> Self {
         Self {
@@ -4233,28 +4240,39 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             stop
         } else {
             {
-                let mut device_port = Port::<_, _, N, 2> {
-                    board: port.board,
-                    extension: ExtraResponses(E::extra_response, E::extra_route),
-                    exec: port.exec,
-                    i,
-                    bound,
-                    horizon: 0,
-                    foreign: E::FOREIGN_STORAGE,
-                    device_deadline: port.device_deadline,
-                    effect_deadline: port.effect_deadline,
-                    at,
-                    grant,
-                    sources,
-                    decode: LocalDecode::default(),
-                    active: port.active,
-                    clock: port.clock,
-                    refusal: None,
-                    floor_audit: port.floor_audit,
+                // The device port cannot hold the device itself: its `run`
+                // borrows the device while the port is the bus. Denials
+                // observed on this port are therefore recorded here and
+                // flushed to the device once the run returns (below).
+                let mut denial = None;
+                let stop = {
+                    let mut device_port = Port::<_, _, N, 2> {
+                        board: port.board,
+                        extension: ExtraResponses(E::extra_response, E::extra_route, &mut denial),
+                        exec: port.exec,
+                        i,
+                        bound,
+                        horizon: 0,
+                        foreign: E::FOREIGN_STORAGE,
+                        device_deadline: port.device_deadline,
+                        effect_deadline: port.effect_deadline,
+                        at,
+                        grant,
+                        sources,
+                        decode: LocalDecode::default(),
+                        active: port.active,
+                        clock: port.clock,
+                        refusal: None,
+                        floor_audit: port.floor_audit,
+                    };
+                    let stop = port.extension.0.run(i, &mut device_port, reset, limit);
+                    port.bound = device_port.bound;
+                    port.refusal = device_port.refusal;
+                    stop
                 };
-                let stop = port.extension.0.run(i, &mut device_port, reset, limit);
-                port.bound = device_port.bound;
-                port.refusal = device_port.refusal;
+                if let Some((req, reset, at)) = denial {
+                    port.extension.observe_sound_denial(&req, reset, at);
+                }
                 stop
             }
         };
@@ -4537,9 +4555,25 @@ impl<E: Devices<N>, const N: usize, const PBC: bool> Responses for DeviceRespons
 
 type ExtraResponse = fn(&CycleReq, u64) -> Option<(Timing, u32, Option<u64>)>;
 
-struct ExtraResponses(ExtraResponse, fn(Route, &CycleReq) -> Route);
-impl MdExt for ExtraResponses {}
-impl Responses for ExtraResponses {
+/// Extra-master responses: route and timing come from the device's
+/// associated `extra_*` function hooks. A sound-bus denial observed on
+/// this port is recorded in the caller's cell instead of reaching the
+/// device directly: the device's `run` borrows it while this port is its
+/// bus, so the caller flushes the first recorded denial to the observer
+/// after the run (the diagnostic latch reports a kind at most once, so
+/// later denials in the same entry would not be reported either way).
+struct ExtraResponses<'a>(
+    ExtraResponse,
+    fn(Route, &CycleReq) -> Route,
+    &'a mut Option<(CycleReq, bool, u64)>,
+);
+impl MdExt for ExtraResponses<'_> {}
+impl Responses for ExtraResponses<'_> {
+    fn observe_sound_denial(&mut self, req: &CycleReq, reset: bool, at: u64) {
+        if self.2.is_none() {
+            *self.2 = Some((*req, reset, at));
+        }
+    }
     fn route(&self, route: Route, req: &CycleReq) -> Route {
         (self.1)(route, req)
     }
@@ -5133,7 +5167,16 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
             }
             return Access::Posted;
         }
-        if SLOT == 0
+        // SLOT 0 is the 68000 specialization and SLOT 1 the Z80's. The VDP
+        // DMA is a main-bus master sharing the 68000 address map but runs on
+        // the indexed device path (SLOT >= 2), so the master check, not the
+        // slot alone, admits it alongside the 68000. Both masters float the
+        // sound aperture when the board decode finds no sound grant (see
+        // decode::Map::route and BoardState's `sound_accessible`); the Z80
+        // reaches its own RAM/YM on the sound bus and never takes this
+        // main-bus Float route, so it does not fire here. The observer
+        // stays opt-in and cold (see GuestWatch::sound_denied).
+        if (SLOT == 0 || req.master == DMA)
             && route.target == Target::Float
             && (0xa0_0000..=0xa0_ffff).contains(&route.address)
         {
@@ -5365,7 +5408,8 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
     for Port<'_, '_, E, X, N, SLOT>
 {
     const OBSERVED: bool = X::OBSERVED;
-    const ACCESS_PROBES: bool = X::OBSERVED && X::Obs::BUS_PROBES;
+    const ACCESS_PROBES: bool = X::OBSERVED && X::Obs::BUS_PROBES != top_bus::bus_probes::NONE;
+    const ACCESS_PROBE_STATUS: bool = X::Obs::BUS_PROBES & top_bus::bus_probes::READ != 0;
     const INSTRUCTION_BYTES: bool = X::OBSERVED && X::Obs::MD_BYTES;
     const STACK_BOUNDARIES: bool = X::OBSERVED && X::Obs::STACK_BOUNDARIES;
     fn stack_boundary(&mut self, event: obs::StackBoundary) {
@@ -5527,23 +5571,60 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
         self.exec.last_commit[self.i] = at;
     }
 
+    #[allow(clippy::inline_always)] // Keep legacy write probes on their existing event path.
+    #[inline(always)]
+    fn completed_probe(&mut self, event: ProbeEvent, status: CycleStatus) {
+        if !Self::OBSERVED {
+            return;
+        }
+        if let ProbeEvent::After {
+            master,
+            addr,
+            size,
+            pc,
+            data,
+            kind,
+            at,
+        } = event
+        {
+            self.probe(&ProbeEvent::AfterWithStatus {
+                master,
+                addr,
+                size,
+                pc,
+                data,
+                status,
+                kind,
+                at,
+            });
+        } else {
+            self.probe(&event);
+        }
+    }
+
     #[allow(clippy::inline_always)] // Keep the CPU probe kind visible to the collector.
     #[inline(always)]
     fn probe(&mut self, event: &ProbeEvent) {
         if Self::OBSERVED {
+            use top_bus::bus_probes;
+            let probes = X::Obs::BUS_PROBES;
             match event {
                 ProbeEvent::Before { .. } | ProbeEvent::AddressError { .. }
-                    if !X::Obs::BUS_PROBES || X::Obs::WRITES_ONLY =>
+                    if probes & bus_probes::ALL == 0 =>
                 {
                     return;
                 }
-                ProbeEvent::After { kind, .. }
-                    if !X::Obs::BUS_PROBES
-                        || (X::Obs::WRITES_ONLY
-                            && *kind != CycleKind::Write
-                            && !(X::Obs::MD_RAM_WRITES && kind.is_write())) =>
+                ProbeEvent::After { kind, .. } | ProbeEvent::AfterWithStatus { kind, .. }
+                    if probes & bus_probes::ALL == 0 =>
                 {
-                    return;
+                    let subscribed = (probes & bus_probes::WRITE != 0 && *kind == CycleKind::Write)
+                        || (probes & bus_probes::READ != 0
+                            && matches!(kind, CycleKind::Read | CycleKind::RmwRead))
+                        || (probes & bus_probes::RMW_WRITE != 0 && *kind == CycleKind::RmwWrite)
+                        || (X::Obs::MD_RAM_WRITES && kind.is_write());
+                    if !subscribed {
+                        return;
+                    }
                 }
                 _ => {}
             }

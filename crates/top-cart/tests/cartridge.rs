@@ -115,7 +115,7 @@ fn xband_exchanges_rom_and_retained_sram_on_the_low_strobe() {
     assert_eq!(read_word(&mut cart, RAM + 0xfffe), 0x5678);
 }
 
-// single-source (xband.md, reference 686): reset header and selector writes.
+// single-source (`crates/top-cart/src/xband.rs`, behaviour note 10): reset header and selector writes.
 #[test]
 fn xband_pass_through_keeps_the_game_save_and_modem_sram_independent() {
     let game_board = Board {
@@ -1669,7 +1669,7 @@ fn snapshot_during_eeprom_programming_survives_reset_and_completes() {
     assert_eq!(restored.sys.export_save(), original.sys.export_save());
 }
 
-/// cartridge.md, ROM header, `$1F0–$1FF` (S1): letters and the later
+/// crates/top-cart/src/lib.rs, ROM header, `$1F0–$1FF` (S1): letters and the later
 /// hexadecimal bitfield, read for the library's Region column (reference 334).
 #[test]
 fn header_territories() {

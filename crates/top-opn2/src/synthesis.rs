@@ -59,6 +59,10 @@ const PM_SHIFTS: [[(u8, u8); 8]; 6] = [
 const CARRIERS: [u8; 8] = [8, 8, 8, 8, 12, 14, 14, 15];
 const PHASE_MASK: u32 = (1 << 20) - 1;
 
+/// Key code `4×BLOCK + note` from an 11-bit FNUM + 3-bit BLOCK pitch word,
+/// note from unmodulated `FNUM >> 7`: 0 for 0–6, 1 for 7, 2 for 8, 3 for
+/// 9–15. Used for detune, EG key scaling, and the CH3 special-pitch
+/// selection. `hw-measured` die schedule (crate header, note 3).
 pub(crate) fn key_code(pitch: u16) -> u8 {
     let note = match (pitch >> 7) & 15 {
         0..=6 => 0,
@@ -69,6 +73,26 @@ pub(crate) fn key_code(pitch: u16) -> u8 {
     ((pitch >> 11).to_le_bytes()[0] << 2) | note
 }
 
+/// LFO phase-modulation offset. With `p = Q >> 2`, the column is `p & 7`
+/// if p bit 3 is clear else `7 − (p & 7)` (forwards/backwards/forwards/
+/// backwards over the four groups of eight p values); p bit 4 selects
+/// subtraction. Let `F = FNUM >> 4` (seven bits); each cell adds truncated
+/// `F >> a` and `F >> b` (a dash in the source table is an absent term,
+/// encoded here as shifts of 7, which discard every bit of F), scales by
+/// 2 for PMS 6 or 4 for PMS 7, then truncates right by two:
+///
+/// ```text
+/// PMS    Col 0  1    2    3     4     5     6     7
+/// 0      -      -    -    -     -     -     -     -
+/// 1      -      -    -    -     2     2     2     2
+/// 2      -      -    -    2     2     2     1     1
+/// 3      -      -    2    2     1     1     1+2   1+2
+/// 4      -      -    2    1     1     1     1+2   0
+/// 5-7    -      -    1    1+2   0     0     0+2   0+1
+/// ```
+///
+/// PMS 5–7 share one row below 5 in `PM_SHIFTS` except for the final
+/// ×2/×4 scaling. `hw-measured` (crate header, note 4).
 fn pm_offset(fnum: u16, pm: u8, pms: u8) -> u16 {
     let column = if pm & 8 == 0 { pm & 7 } else { 7 - (pm & 7) };
     let (a, b) = PM_SHIFTS[usize::from(pms.min(5))][usize::from(column)];
@@ -81,6 +105,25 @@ fn pm_offset(fnum: u16, pm: u8, pms: u8) -> u16 {
     }
 }
 
+/// Phase increment (crate header, note 3): 12-bit `2×FNUM` plus the
+/// signed PM offset, wrapped modulo 4096, shifted left by BLOCK then
+/// right by two. Detune: DT magnitude 0 gives zero; magnitudes 1/2/3 use
+/// bias 0/2/3. Key code clamped to 28 for detune only; `block = code >> 2`,
+/// `note = code & 3`, `x = block + 9 + bias`; the mantissa by note and
+/// x parity is:
+///
+/// ```text
+/// x parity   note 0  1   2   3
+/// even       16      17  19  20
+/// odd        22      24  27  29
+/// ```
+///
+/// Detune magnitude is that mantissa shifted right by `9 − floor(x/2)`;
+/// DT bit 6 set subtracts, clear adds; wrap to 17 bits. Then multiply by
+/// MUL (0 = half the value truncated down), keeping the low 20 bits
+/// (shifts of unsigned magnitudes discard low bits). The current slot's
+/// increment is computed at phase 5, after the phase-reset mask for
+/// `c−4`; a phase reset zeroes the increment first, then clears phase.
 fn phase_increment(pitch: u16, pm: u8, pms: u8, dt_mul: u8) -> u32 {
     let fnum = pitch & 0x7ff;
     let pm_frequency = (fnum * 2).wrapping_add(pm_offset(fnum, pm, pms)) & 0xfff;
@@ -112,6 +155,13 @@ pub(super) const OUTPUT_CHANNELS: [usize; 6] = [1, 5, 3, 0, 4, 2];
 
 impl Opn2 {
     #[allow(clippy::inline_always)] // Fold slot coordinates into the pipeline.
+    /// Phase 7 LFO advance (crate header, note 4). Divider masks for
+    /// `$22.2:0` 0–7 are 108, 77, 71, 67, 62, 44, 8, 5 — frames per Q step
+    /// in steady state (a match consumed at slot 0 after the last divider
+    /// increment at slot 23); NTSC wave rates per 128-step wave are 3.853,
+    /// 5.405, 5.861, 6.211, 6.712, 9.458, 52.019, 83.230 Hz. With `$21.1`
+    /// each match takes one of its increment slots, so a step takes
+    /// mask+1 slots. AM/PM were latched at slot 0 before this update.
     #[inline(always)]
     pub(crate) fn advance_lfo(&mut self, slot: usize) {
         let s = &mut self.state;
@@ -128,6 +178,12 @@ impl Opn2 {
     }
 
     #[allow(clippy::inline_always)] // Fold slot coordinates into the pipeline.
+    /// Phase 7 pitch latch for the next slot's operator (crate header,
+    /// note 9): CH3 split modes (`$27.7:6` ≠ 0) take special pitch for
+    /// CH3's O1/O2/O3 at their slots (`slot/6` 0/1/2 = this channel's
+    /// O1/O2/O3 consumers per the `$A8/$AC` pairs in the header) and normal
+    /// pitch for O4; every other operator takes its channel's normal
+    /// pitch. The selected frequency also supplies EG key scaling.
     #[inline(always)]
     pub(crate) fn latch_pitch(&mut self, slot: usize) {
         let s = &mut self.state;
@@ -179,6 +235,20 @@ impl Opn2 {
         };
     }
 
+    /// Operator result for `slot` (phase 4, generated with its phase
+    /// before this slot's phase step): signed 14-bit. Angle is the upper
+    /// ten bits of running phase plus signed modulation, wrapped modulo
+    /// 1024; bit 9 is the sign, the quarter-wave index is the low eight
+    /// bits or 255 minus them when bit 8 is set. ROM contents are
+    /// reproduced for all 256 entries by `round(−256×log2(sin(π(2j+1)/1024)))`
+    /// (`LOG_SIN`) and `round(1024×(2^(j/256)−1))` (EXP, the portion below
+    /// the implicit leading 1024), generated by
+    /// `tools/gen_opn2_tables.py`. L = quarter-wave + 4×effective EG
+    /// attenuation clamped to 8191; magnitude `4×(1024+EXP[255−(L mod 256)])`
+    /// shifted right by `floor(L/256)`, two's-complement negated for phase
+    /// bit 9, bit 13 flipped first when the `$21.4` sign test is set; only
+    /// the low 14 bits signed. A logically silent envelope may still emit
+    /// very small values before DAC quantization. `hw-measured` die data.
     pub(crate) fn operator_output<const FAST: bool>(&mut self, slot: usize) {
         let op = &mut self.state.operators[slot];
         // The largest exponent mantissa is 8168. Shifting it by 13
@@ -212,6 +282,29 @@ impl Opn2 {
     }
 
     #[allow(clippy::inline_always)] // Fold slot coordinates into the pipeline.
+    /// Phase 4 modulation preparation for operator `c+6`, using histories
+    /// as they were before this slot's retirement (crate header, note 6).
+    /// O1 uses self-feedback for all algorithms: sum of its two most
+    /// recently retired signed results arithmetic-shifted by `(10−FB)`,
+    /// zero when FB=0. "Direct" reads the result retiring at `c−6` this
+    /// slot; "saved" reads stored O1/O2 history. Each non-O1 input sum is
+    /// arithmetic-shifted right by one (zero with no source):
+    ///
+    /// ```text
+    /// Alg  O3 input (first, after O1)   O2 input       O4 input              Carriers to DAC
+    /// 0    saved O2                     direct O1      direct O3           O4
+    /// 1    saved O2 + saved latest O1   zero           direct O3           O4
+    /// 2    saved O2                     zero           direct O3 + saved O1 O4
+    /// 3    zero                         direct O1      direct O3 + saved O2 O4
+    /// 4    zero                         direct O1      direct O3           O2, O4
+    /// 5    saved latest O1              direct O1      saved latest O1     O3, O2, O4
+    /// 6    zero                         direct O1      zero                O3, O2, O4
+    /// 7    zero                         zero           zero                O1, O3, O2, O4
+    /// ```
+    ///
+    /// Histories update with the result retiring at `c−6` after routing.
+    /// This schedule expresses history delays even with mid-frame register
+    /// edits.
     #[inline(always)]
     pub(crate) fn route_modulation(&mut self, slot: usize) {
         let s = &mut self.state;
@@ -248,6 +341,14 @@ impl Opn2 {
     }
 
     #[allow(clippy::inline_always)] // Fold slot coordinates into the pipeline.
+    /// Phase 3 carrier accumulation for the operator retiring at this
+    /// slot (crate header, note 6): at O1 retirement publish the previous
+    /// accumulator and restart from zero; each carrier from the routing
+    /// table's DAC column adds arithmetic `result >> 5`, saturating
+    /// immediately into [−256,255] — accumulation order matters when a
+    /// positive term follows a clamp. Under `$2C.5` (DAC test) suppress
+    /// carrier input and accumulator clear, add 1 with saturation, and
+    /// publish the prior accumulator (every slot).
     #[inline(always)]
     pub(crate) fn accumulate(&mut self, slot: usize) {
         let s = &mut self.state;
@@ -271,6 +372,24 @@ impl Opn2 {
     }
 
     #[allow(clippy::inline_always)] // Fold slot coordinates into the pipeline.
+    /// Phase 3 output pins (crate header, note 7). Six four-slot cells
+    /// capture channel/pan at their first slot, before that slot's
+    /// retirement: slots 0–3 CH2, 4–7 CH6 (PCM substitute when `$2B.7`,
+    /// CH6 FM continues internally), 8–11 CH4, 12–15 CH1, 16–19 CH5,
+    /// 20–23 CH3. The substituted PCM code gets the same +1/pedestal (and
+    /// in the reference normalization the same ×3) as FM. YM3438 profile:
+    /// signed code on the last three slots of each cell when panned on,
+    /// else 0. YM2612 profile: code+1 on nonnegative codes in the last
+    /// slot only, sign pedestal (−1 negative, +1 nonnegative) in other or
+    /// masked slots, pin codes scaled ×3 — applying the pin transfer
+    /// before the board filter (see the top-audio mixer). Under `$2C.5`
+    /// every cell drives PCM in all four slots; the channel sample latch
+    /// is not refreshed while set (pan still refreshes per cell). In the
+    /// slot model the PCM substitution is computed live each slot before
+    /// that slot's bus write commits — a candidate for exact mid-cell
+    /// behaviour (U-0151). The diagnostic channel latch is the held value
+    /// before this slot's capture, except in DAC test where the FC1004
+    /// gate model updates it (divergence D6).
     #[inline(always)]
     pub(crate) fn output_pins(&mut self, slot: usize) -> [i16; 2] {
         let s = &mut self.state;

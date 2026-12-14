@@ -61,6 +61,41 @@ impl Music {
         count
     }
 
+    fn new_project_menu(&mut self, ui: &mut Ui, now: Instant) {
+        ui.menu_button("New", |ui| {
+            for (label, target, profile) in [
+                ("Mega Drive / Genesis", System::Md, RenderProfile::Ntsc),
+                ("Master System NTSC", System::Sms, RenderProfile::SmsNtsc),
+                ("Master System PAL", System::Sms, RenderProfile::SmsPal),
+                ("Master System FM", System::SmsFm, RenderProfile::SmsFmNtsc),
+                (
+                    "Master System FM + Rhythm",
+                    System::SmsFmRhythm,
+                    RenderProfile::SmsFmNtsc,
+                ),
+                ("Game Gear", System::Gg, RenderProfile::GgNtsc),
+                ("SG-1000", System::Sg1000, RenderProfile::SgNtsc),
+            ] {
+                if ui.button(label).clicked() {
+                    self.replace(
+                        Replace::New(target, profile, top_music::Expansion::None),
+                        now,
+                    );
+                    ui.close();
+                }
+            }
+            for expansion in [top_music::Expansion::MegaCd, top_music::Expansion::X32] {
+                if ui.button(expansion.label()).clicked() {
+                    self.replace(
+                        Replace::New(System::Md, RenderProfile::Ntsc, expansion),
+                        now,
+                    );
+                    ui.close();
+                }
+            }
+        });
+    }
+
     fn toolbar(&mut self, ui: &mut Ui, now: Instant) {
         ui.horizontal_wrapped(|ui| {
             if ui.add(Button::ghost("‹ Library").small()).clicked() {
@@ -76,26 +111,7 @@ impl Music {
                 .font(text::semibold(text::BASE)),
             );
             ui.separator();
-            ui.menu_button("New", |ui| {
-                for (label, target, profile) in [
-                    ("Mega Drive / Genesis", System::Md, RenderProfile::Ntsc),
-                    ("Master System NTSC", System::Sms, RenderProfile::SmsNtsc),
-                    ("Master System PAL", System::Sms, RenderProfile::SmsPal),
-                    ("Master System FM", System::SmsFm, RenderProfile::SmsFmNtsc),
-                    (
-                        "Master System FM + Rhythm",
-                        System::SmsFmRhythm,
-                        RenderProfile::SmsFmNtsc,
-                    ),
-                    ("Game Gear", System::Gg, RenderProfile::GgNtsc),
-                    ("SG-1000", System::Sg1000, RenderProfile::SgNtsc),
-                ] {
-                    if ui.button(label).clicked() {
-                        self.replace(Replace::New(target, profile), now);
-                        ui.close();
-                    }
-                }
-            });
+            self.new_project_menu(ui, now);
             for label in ["Open…", "Save", "Save As…"] {
                 if ui.add(Button::ghost(label).small()).clicked() {
                     match label {
@@ -123,7 +139,12 @@ impl Music {
             if ui.add(Toggle::new(&mut self.looping, "Loop")).changed() {
                 self.actions.push(Action::Loop(self.looping));
             }
+            if self.song().expansion == top_music::Expansion::X32 {
+                ui.label("Standalone 32X cartridge blocked (U-0052)")
+                    .on_hover_text("Export a 32X homebrew package with the TopMusic CLI");
+            }
             if self.song().target == System::Md
+                && self.song().expansion.is_none()
                 && ui
                     .add(Toggle::new(&mut self.hardware_preview, "Hardware preview"))
                     .on_hover_text("Play the exported Mega Drive ROM from the start of the song")
@@ -555,7 +576,7 @@ impl Music {
 
     fn horizontal(&mut self, right: bool) {
         let at = self.cursor;
-        let channels = self.song().target.channel_names().len();
+        let channels = self.song().channel_names().len();
         if self.orders_focused {
             self.cursor.channel = at
                 .channel
@@ -588,7 +609,7 @@ impl Music {
     fn pattern_headers(&self, patterns: &[&[top_music::Row]]) -> Vec<&'static str> {
         let at = self.cursor;
         let target = self.song().target;
-        let mut names = target.channel_names().to_vec();
+        let mut names = self.song().channel_names().to_vec();
         if target != System::Md {
             return names;
         }
@@ -820,7 +841,7 @@ impl Music {
         self.order_controls(ui, now);
         let at = self.cursor;
         let sub = &self.project.song.subsongs[at.subsong];
-        let names = self.song().target.channel_names();
+        let names = self.song().channel_names();
         let counts: Vec<_> = (0..names.len()).map(|ch| edit::links(sub, ch)).collect();
         let width = ((ui.available_width() - INDEX - 16.)
             / f32::from(u8::try_from(names.len()).unwrap()))
@@ -922,6 +943,8 @@ fn tree_label(row: &TreeRow, song: &top_music::Song) -> String {
                 Instrument::Fm(_) => "FM",
                 Instrument::Psg(_) => "PSG",
                 Instrument::Dac(_) => "DAC",
+                Instrument::Pcm(_) => "RF5C164",
+                Instrument::Pwm(_) => "PWM",
                 Instrument::Ym2413(_) => "YM2413",
                 Instrument::Rhythm(_) => "Rhythm",
             };

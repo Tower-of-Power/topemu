@@ -24,8 +24,9 @@
 //! 1. Bus DMA advances the low 16 bits of the source word address. Crossing
 //!    the last word of the page sends the next read back to its start. CRAM
 //!    still receives the data (hw-measured, \[1]).
-//! 2. A 68000 data cycle to Z80 RAM or the YM2612 requires BUSREQ, BUSACK
-//!    and released Z80 RESET (official protocol, consensus RESET baseline, \[2]).
+//! 2. A 68000 data cycle (or a VDP DMA source read on the same main bus) to
+//!    Z80 RAM or the YM2612 requires BUSREQ, BUSACK and released Z80 RESET
+//!    (official protocol, consensus RESET baseline, \[2\]).
 //! 3. On export TMSS boards, the cartridge must write the two SEGA signature
 //!    words before using the VDP (official software protocol, single-source
 //!    die-derived region gating). Boot firmware and warm-reset behavior are
@@ -41,10 +42,10 @@
 //!
 //! References
 //!
-//! 1. `docs/specs/md/vdp.md:1001,1173`, bus DMA source and CRAM behavior.
-//! 2. `docs/specs/md/bus.md:356–375`, `docs/specs/md/z80.md:1359–1382`.
-//! 3. `docs/specs/md/bus.md:182–196`, `docs/specs/md/tmss-boot-rom.md:317–345`.
-//! 4. `docs/specs/md/vdp.md:1158–1168`, Sega Technical Overview 1.00 p. 45
+//! 1. `crates/top-vdp/src/ports.rs` (§DMA), bus DMA source and CRAM behavior.
+//! 2. `crates/top-core/src/md/board.rs:356–375`, `crates/top-z80/src/lib.rs:1359–1382`.
+//! 3. `crates/top-core/src/md/board.rs:182–196`, `crates/top-core/src/md/board.rs` (§§1, 4).
+//! 4. `crates/top-vdp/src/ports.rs` (§Copy), Sega Technical Overview 1.00 p. 45
 //!    and the copy-command measurements.
 use alloc::vec::Vec;
 use top_bus::guest::{
@@ -56,6 +57,7 @@ use top_bus::{CycleKind, CycleReq};
 use super::{
     MAIN,
     board::BoardState,
+    chips::DMA,
     decode::{self, Target},
 };
 
@@ -163,9 +165,18 @@ impl GuestWatch {
         let Some(access) = data_access(req.kind) else {
             return;
         };
+        // The 68000 and the VDP DMA share the main bus and its address map,
+        // so a denied sound-aperture cycle belongs to whichever of them
+        // issued it (`req.master`); any other master is not a main-bus
+        // sound access and stays silent here.
+        let cpu = match req.master {
+            DMA => GuestCpu::VdpDma,
+            MAIN => GuestCpu::M68000,
+            _ => return,
+        };
         self.stage(GuestDiagnostic {
             kind: Kind::MdSoundBusDenied,
-            cpu: GuestCpu::M68000,
+            cpu,
             access,
             address: req.addr & 0xff_ffff,
             at,

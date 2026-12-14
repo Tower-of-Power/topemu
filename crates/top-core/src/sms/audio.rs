@@ -1,4 +1,42 @@
 // SPDX-License-Identifier: MPL-2.0
+//! SMS/GG sound integration: PSG writes and the Sega reference variant, FM control/detection ports and board routing. Citations refer to the numbered references in `crates/top-core/src/sms/mod.rs`.
+//!
+//! ### 6. Sound integration
+//!
+//! #### 6.1 PSG
+//!
+//! Writes throughout $40–$7F feed PSG data on both demos. Use the `shared PSG spec` (`crates/top-psg/src/lib.rs`) for the tone, volume and noise registers. The Sega reference oscillator visits each channel every 16 input clocks. At period zero it toggles each visit. Filtering leaves the half-amplitude baseband component, and rate-3 noise still receives tone 2 rising edges. `crates/top-psg/src/lib.rs` “Tone channels” and “Noise channel” (consensus for the modeled Sega reference).
+//!
+//! The Genesis noise measurement supports a 16-stage right shift with white feedback from bits 0 and 3 and periodic feedback from bit 0. **Demo policy** uses that Sega variant on SMS2/GG. Discrete TI models include 15-stage variants and the SN76489 versus SN76489A output-stage difference remains unresolved. `crates/top-psg/src/lib.rs` “Variants and clocks”, [U-0290] (hw-measured for the cited captures). MAME initializes discrete TI attenuation to zero and limits its startup evidence to the tested parts. The shared PSG spec records a conflicting report of variable discrete-chip startup. `ref: mame@14a711c:src/devices/sound/sn76496.cpp:238-253` (single-source). GG power-on silence is official (\[3] PSG manual). The MD 315-5313A latch-3 report is specific to that chip. §3.2 and [U-0458] specify how to obtain repeatable SMS/GG startup phase and silence. `ref: Genesis-Plus-GX@2499cd3:core/sound/psg.c:119-140` (single-source).
+//!
+//! #### 6.2 FM control and detection
+//!
+//! | Configuration | Port effects |
+//! |---|---|
+//! | Japanese SMS with built-in YM2413 | $F0/$F1 write address/data. $F2 low bits (binary) select PSG only (00), FM only (01), mute both (10), mix both (11). Reads return the latch in bits 1–0, zero in 4–2 and C-Sync counter bits 11, 7, 3 in bits 7, 6, 5. \[16], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:360-409` (consensus for routing, single-source for counter wiring). Physical sync edge/reset in [U-0445]. |
+//! | Mark III with external FM unit | $F0/$F1 write address/data. $F2 bit 0 switches between PSG and FM, bit 1 has no routing effect. Add-on readback and analogue mixing are [U-0449]. \[16] (single-source) |
+//! | Export SMS2, FM absent | **Demo policy:** writes to $F0–$F2 do nothing. $F2 reads the even pad port ($DC) with controller I/O enabled, $FF with $3E bit 2 set. Derived from \[1] §§3–4 and 7, lines 160–175, 281–283, 492–494 (single-source). \[16] instead reports low bits binary 10 on non-Japanese SMS without FM. No board-specific reconciliation: [U-0449]. |
+//! | Export SMS1, FM absent | Same pad mirror with I/O on. With I/O off use last fetch for the immediate port read per \[1] §4 lines 281–283. GPGX starts the export FM-absent result at $FF and leaves it there with I/O off, including on SMS1. `ref: Genesis-Plus-GX@2499cd3:core/memz80.c:610-626` (single-source each), [U-0440], [U-0449]. |
+//! | GG and the MD/PBC tested by `MacDonald`, FM absent | $F2 is outside their four exact pad ports. It reads $FF regardless of the controller gate, and writes have no effect. \[1] §3 lines 189–192, 206–209, 240–243 (single-source) |
+//! | Bare Mark III | The unclaimed even peripheral offset reads the pad. An installed expansion can claim it (§1.4). \[16], `ref: mame@14a711c:src/mame/sega/sms_m.cpp:735-760` (consensus) |
+//!
+//! On consoles with $3E, FM probing software saves the slot shadow at $C000, writes the control value with bit 2 set to hide pad aliases, writes alternating 0 and 1 to $F2 and compares the low three bits on each read. It restores the saved $3E value after probing. \[17], \[1] §7 (single-source for procedure).
+//!
+//!
+//! [U-0290]: archived source
+//! [U-0440]: archived source
+//! [U-0445]: archived source
+//! [U-0449]: archived source
+//! [U-0458]: archived source
+//!
+//! SG/SC discrete sound and cold state. Citations refer to the numbered references in the SG/SC section of `crates/top-core/src/sms/mod.rs`.
+//!
+//! Three ten-bit tone periods and one noise source have independent four-bit attenuators (0 loudest, 15 mute, nominal 2 dB steps). D7=1 selects channel/register and supplies its low nibble. A subsequent data byte supplies six high period bits for a tone. Half-period is 16 input clocks times N, with zero counting as 1024. White noise on the discrete profile is a 15-stage right shift with XOR of bits 0 and 1 fed into bit 14. Periodic noise recirculates bit 0. Writing noise control reseeds the sequence (one high bit at the feedback end). Select fixed rates clock/512, /1024, /2048 or tone 2. SN76489AN READY takes about 32 input clocks per write. PSG pin polarity and output-stage phase depend on part. See the `discrete PSG evidence` (`crates/top-psg/src/lib.rs`) and \[15], operation §§1–7 (`official` for interface and nominal attenuation, `single-source` for zero reload, `consensus` for shared discrete model, [U-0524] for board startup/phase). \[1] §1-3 identifies SN76489AN (`official`).
+//!
+//! Cold WRAM/VRAM bytes and PSG latch, tone phase and volume lack a board-wide measured preset. On one SC-3000H a cold start produced a tone and a short power cycle retained audible programming. Initialize undefined state reproducibly as project policy, record the preset, and leave all device state intact on Pause/NMI except the CPU's normal NMI response. VDP reset is specified in `S-SG-VDP` (`crates/top-vdp/src/ti.rs`). \[2] §4 (`hw-measured` for audible observation), [U-0524] (`unknown` for register contents).
+//!
+//!
+//! [U-0524]: archived source
 use alloc::{boxed::Box, vec::Vec};
 
 use top_audio::{

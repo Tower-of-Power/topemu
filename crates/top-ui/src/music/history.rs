@@ -47,6 +47,7 @@ pub(super) enum Change {
         patterns: Vec<(usize, Id, Option<Vec<Row>>)>,
     },
     Patch(Box<Patch>),
+    PwmRate(Option<u32>),
 }
 
 fn swap_entry<K: Ord + Copy, V>(
@@ -99,6 +100,7 @@ impl Change {
                     swap_entry(&mut sub.patterns[*ch], *id, previous);
                 }
             }
+            Self::PwmRate(rate) => mem::swap(rate, &mut song.pwm_rate),
             Self::Patch(patch) => {
                 if let Some((id, previous)) = &mut patch.instrument {
                     swap_entry(&mut song.instruments, *id, previous);

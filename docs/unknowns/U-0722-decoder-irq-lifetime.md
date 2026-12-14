@@ -7,4 +7,4 @@
 - **How it could be settled** — Capture decoder INT, transfer requests and CDD /IRQ while varying STAT3 and board acks, then repeat at the 2× sector phase.
 - **Current implementation choice** — Publish before requesting decoder IRQ, keep IRQ latches separate, and use Geolith STAT3 and DTACK behavior until measured.
 
-See [S-NGCD-CD](../specs/ngcd/cd.md) for the behaviour contract and pinned references.
+See the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`) for the behaviour contract and pinned references.

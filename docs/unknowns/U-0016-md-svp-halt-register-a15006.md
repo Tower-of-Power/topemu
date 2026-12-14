@@ -17,7 +17,7 @@ SVP (Virtua Racing) is explicitly in scope. Detection is settled (silicon 'SV' a
 
 - **docs/research/emulator-census.md, §3.2 item 7** — Genesis Plus GX matches silicon detection ('SV' at $1C8, `hw-measured`/`consensus`); ares leaves $A15006 unimplemented (archived project notes `sega-mega-drive-svp.md:126-128`).
 - **docs/research/emulator-census.md, §2.4/§2.1** — svpdev die decap and internal ROM disassembly are the silicon evidence base; ares SSP1601 core exists but halt behaviour is the gap.
-- **[SVP spec](../specs/md/svp.md), verified in review R45 (2026-11-30)** — N §3 says retail software writes `$000A` before DRAM DMA and `$0000` afterwards ("possibly halts", `single-source`). jgenesis@c00da91 `svp.rs`:425–435 halts only on exactly `$000A`. MegaDrive_MiSTer@1b3f21f `SVP.vhd`:251–256 halts when the low nibble is `$A`. ares, PicoDrive and MAME ignore the write. svpdev Timings ties the SS pin to `$A15008`, not `$A15006`, as a conjecture. Readback, driven lanes and resume timing have no source. Related: [U-0196](U-0196-md-svp-reset-interrupts.md) (`$A15008`, SS).
+- **SVP header in [crates/top-svp/src/lib.rs](../../crates/top-svp/src/lib.rs), verified in review R45 (2026-11-30)** — N §3 says retail software writes `$000A` before DRAM DMA and `$0000` afterwards ("possibly halts", `single-source`). jgenesis@c00da91 `svp.rs`:425–435 halts only on exactly `$000A`. MegaDrive_MiSTer@1b3f21f `SVP.vhd`:251–256 halts when the low nibble is `$A`. ares, PicoDrive and MAME ignore the write. svpdev Timings ties the SS pin to `$A15008`, not `$A15006`, as a conjecture. Readback, driven lanes and resume timing have no source. Related: [U-0196](U-0196-md-svp-reset-interrupts.md) (`$A15008`, SS).
 
 ## How it could be settled
 

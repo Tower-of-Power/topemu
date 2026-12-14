@@ -1,7 +1,286 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Serial cartridge 32X composition (ADR-0012). The X owner runs the
-//! SH-2 pair and local SDRAM. Live boot connects both boards through COMM and adapter control.
-//! Scripted endpoints exercise the other inter-island routes in tests.
+//! Sega 32X system — cartridge adapter, system ASIC, VDP, PWM and Mega CD composition.
+//!
+//! # Used in
+//!
+//! Mega Drive + 32X cartridge composition (this module) and the 32XCD
+//! composition in `crates/top-core/src/x32cd/` (its composition contract is
+//! the header of `crates/top-core/src/x32cd/mod.rs`). SH-2 instruction execution, cache, on-chip
+//! peripherals, exception entry and DMAC programming are in
+//! `crates/top-sh7604/src/lib.rs` and its module headers; this header defines
+//! the board-side inputs and bus devices those cores see.
+//!
+//! # Overview
+//!
+//! The adapter overlays the host decode where indicated; the host remains
+//! responsible for its RAM, I/O, VDP, Z80 and any Mega CD apertures \[1].
+//! FM gates the VDP interface, RV gates the high cartridge windows, and the
+//! two SH-2s share one external bus behind a wired-master arbiter. Evidence
+//! tags (`official`, `consensus`, `single-source`, `hw-measured`, `unknown`)
+//! apply to the whole cell or paragraph unless qualified.
+//!
+//! # Register / port map
+//!
+//! ```text
+//! 68000   $A130EC-$A130EF   Adapter ID "MARS" (adapter control at $A15100)
+//! 68000   $A15100-$A1517F   System registers (map module)
+//! 68000   $A15180-$A1518B   VDP registers;  $A15200-$A153FF  CRAM (FM=0)
+//! 68000   $840000-$85FFFF / $860000-$87FFFF  draw page normal / overwrite (FM=0)
+//! 68000   $880000-$8FFFFF   cartridge $000000-$07FFFF (ADEN=1, RV=0)
+//! 68000   $900000-$9FFFFF   cartridge bank BK * 1 MiB + offset (ADEN=1, RV=0)
+//! SH-2    $20004000-$200040FF  system registers (cache-through)
+//! SH-2    $20004100-$2000410B  VDP registers;  $20004200-$200043FF  CRAM (FM=1)
+//! SH-2    $02000000-$023FFFFF  cartridge;  $04000000-$0403FFFF  framebuffer (+overwrite alias)
+//! SH-2    $06000000-$0603FFFF  shared SDRAM;  $00000000 boot ROM per CPU
+//! ```
+//!
+//! Section detail: address decode, system registers and the IRQ encoder in
+//! `map`; DREQ0 in `dreq`; PWM device in `pwm` (reconstruction in
+//! `top-audio`); VDP/framebuffer/mux in `video` and `video::scanout`;
+//! contract B/3 visibility in `input`.
+//!
+//! # Behaviour and quirks
+//!
+//!
+//! #### Bus timing and contention
+//!
+//! The following are nominal target costs before contention. “Waits”
+//! are in clocks of the requesting CPU. For targets with additive waits,
+//! add 2 S clocks for SH-2 or 4 MD CPU clocks for 68000. These totals
+//! follow \[14] §7.2;
+//! use the separately specified SDRAM transfer totals directly. Per-beat
+//! grant and sample points are still unmeasured. (\[1] pp. 77–78 and \[2] §4.4, `official`; additive conversion from
+//! \[14] §7.1.)
+//!
+//! | Access | SH-2 | 68000 |
+//! |---|---|---|
+//! | Cartridge ROM read | 6–15 waits, 8–17 S total | 0–5 waits, 4–9 MD CPU clocks total |
+//! | Framebuffer read | 5–12 waits, 7–14 S total | 2–4 waits, 6–8 MD CPU clocks total |
+//! | Framebuffer write | 3 S if space in four-word queue, 5 S on sustained/full queue access | 0 waits, 4 MD CPU clocks nominal |
+//! | Palette read/write | 5 waits minimum, 7 S total minimum; waits can stretch up to about 64 µs when scanout owns CRAM | 2 waits minimum read or 3 minimum write, 6 or 7 MD CPU clocks respectively; up to about 64 µs wait |
+//! | VDP register | 5 waits, 7 S total | Read 2 waits, write 0 (6 or 4 MD CPU clocks total) |
+//! | System register | 1 wait, 3 S total | 0 waits, 4 MD CPU clocks total |
+//! | Boot ROM read | 1 wait, 3 S total | No SH-2 boot ROM mapping |
+//! | SDRAM read | 12 S for fixed eight-word burst (16 bytes), including a single cache-through word read whose extra data is discarded | No direct mapping |
+//! | SDRAM write | 2 S per 16-bit word, no burst | No direct mapping |
+//!
+//! For sustained framebuffer writes, an idle gap can shorten the next
+//! access by the intervening clocks, down to the 3 S minimum. The two
+//! SH-2s share the external bus. The wired master has default
+//! ownership and grants the slave on request. Internal cache hits do not
+//! compete for external SDRAM, while fills, uncached reads and
+//! write-through stores do. The MD and SH-2 cartridge paths contend on
+//! ROM: an earlier transaction completes before the later one, with SH-2
+//! priority on simultaneous requests. RV can block a new external SH-2
+//! cartridge access independent of normal arbitration. The MD cannot
+//! contend for SDRAM directly. Its framebuffer activity is arbitrated
+//! through FM ownership, with the SH-2 buffered path and the VDP's own
+//! refresh/fill adding separate dependencies. After SH-2 framebuffer
+//! writes, a read or unbuffered VDP access waits for outstanding written
+//! words. \[7] #32 also documents that internal SH-2 I/O waits if the
+//! other bus master owns the shared bus or DMA holds it. This affects
+//! FRT-based timing probes. Use separate state for bus grant, data
+//! effect, queue drain and IRQ events. (\[1] pp. 11, 16, 18, 62, 67–78,
+//! \[3] §3 and [\[7] #32](<https://drive.google.com/file/d/1TtRFAttlplnrRoDB588VDlQpfzhbx02I/view>),
+//! `official`; order within a physical burst U-0037,
+//! grant costs U-0043,
+//! U-0049
+//! and reset during grants U-0123
+//! `unknown`.)
+//!
+//! The development serial peer profile (epoch 26) models one shared SDRAM
+//! backing store. A direct load or store completes in its existing CPU or
+//! DMAC phase, with zero extra target waits. This changes single-SH bandwidth
+//! even with the other SH idle. A cache miss captures one aligned line and
+//! charges 12 SH clocks once. Each SH keeps its own cache, including across
+//! peer writes, DMA and handoffs. TAS retains its lock through writeback.
+//! The cartridge, COMM, video and DMA FIFO paths keep their board arbitration.
+//! These are model choices. Peer contract
+//! and TAS hardware question.
+//!
+//! Independent timing observations are limited. [SpritesMind t=3229](https://gendev.spritesmind.net/forum/viewtopic.php?t=3229)
+//! and [t=3230](https://gendev.spritesmind.net/forum/viewtopic.php?t=3230)
+//! report FRT-timed SH-2 instruction and memory loops on PAL hardware
+//! (`hw-measured` for those workloads). These end-to-end measurements
+//! combine pipeline and bus effects. The \[13]’s MAME 0.287 framebuffer
+//! measurements are emulator workloads at their respective probe
+//! resolution (`single-source`). No source provides the complete
+//! parallel contention matrix in U-0049.
+//!
+//! #### Mega CD composition
+//!
+//! The 32X remains the display adapter when a Mega CD is present. The
+//! Mega CD moves or transforms data into memory. MD VDP still supplies
+//! the base RGB/sync/backdrop, and the 32X VDP still displays its own two
+//! framebuffers with the same FM and priority rules. There is no direct
+//! Mega CD video plane in the mixer and the Sub CPU has no 32X
+//! SDRAM aperture. A CD workload can stage in Word RAM, hand it to the
+//! Main CPU, then use Main CPU writes to the 32X draw page or DREQ0 to
+//! SH-2 SDRAM. Sega specifically documents undefined data for
+//! Word-RAM-to-VRAM capture DMA with CD. That warning must not be
+//! generalized to CPU-fed DREQ0. (\[1] pp. 10–18, 39–48, \[8] block
+//! diagram and [\[7] #13](<https://drive.google.com/file/d/1z8JABipS0ibNQlEle68WB0sg6emqkavF/view>)
+//! `official`; \[13] “CD32X boot” for tested software paths
+//! `single-source`.)
+//!
+//! **Pure disc and Mode 1.** Pure-disc software boots on the Mega CD
+//! side with an empty 32X slot and reaches the 32X hardware via the Main
+//! CPU. On the documented \[13] boot path, CART reads 1 and the Main
+//! CPU enables the adapter and prepares a six-longword parameter block
+//! at MD draw-page byte offset $18 (SDRAM destination and byte length,
+//! master and slave entry points, master and slave vector bases).
+//! The payload begins at offset $38. Main publishes `_CD_` in COMM0.
+//! The existence of the no-cartridge `_CD_` branch in both boot flows is
+//! `official` (\[1] Figs. 5.2–5.3, pp. 81–82); the block layout and offsets
+//! are not printed there.
+//! The master claims FM and copies from the draw page to SDRAM. The
+//! ready handshake is `M_OK` / `S_OK` as above. The \[13] reports a
+//! $1FFE0-byte size-check limit from firmware analysis. Independently,
+//! a payload starting at $38 can fit only $1FFC8 contiguous bytes
+//! before the 128 KiB page ends. Side effects above this physical fit
+//! limit are unverified. Mode 1 starts from a cartridge and can
+//! use Mega CD for storage/audio while retaining the cartridge boot
+//! path. Neither path requires a firmware implementation in this
+//! system spec. (\[13] “CD32X boot” and “Cartridge + CD in one product”,
+//! including the boot probes and [SpritesMind t=1279](https://gendev.spritesmind.net/forum/viewtopic.php?t=1279),
+//! `single-source` for exact handoff and size check.)
+//!
+//! **CD control panel and backup RAM.** Set RV before invoking the
+//! CD boot ROM backup cartridge routine or returning to the CD
+//! control panel with ADEN enabled, as specified by Sega. A ROM-cart
+//! VRES workaround for RV=1 is unnecessary for CD-based software.
+//! Region/BIOS acceptance, alternative adapter/cartridge IDs, and
+//! the exact composed map with a backup cart are
+//! U-0058.
+//! ([\[7] #33](<https://drive.google.com/file/d/1QCZoLXwDU6gc0bS8I5OptI2UOu_ceLux/view>)
+//! `official`; remaining combined behavior `unknown`.)
+//!
+//! #### Initial state and state to preserve
+//!
+//! The \[1]-documented initial settings are host decode, VDP ownership MD,
+//! BK=0, RV=0, CM=0, H Count/HEN and local interrupt enables zero,
+//! bitmap mode blank, PRI=0, V28 and display page 0. The PWM FIFOs
+//! start empty with held width zero and RTP disabled. The initialization
+//! sequence explicitly clears registers/memory that software needs
+//! initialized. Power-on contents of SDRAM, framebuffer, CRAM and COMM,
+//! reserved bits, the unprogrammed DREQ count, REN/RES sampling details,
+//! and persistence across reset types need a board-specific capture.
+//! (\[1] pp. 15, 21–29, 36–37, 59 and initialization example,
+//! `official` for documented values; U-0201
+//! and U-0205 `unknown` for the rest.)
+//!
+//! A restorable model needs the FM owner, RV and the bus transactions
+//! they can block, each local IRQ's mask and pending state, the H Count
+//! reload state, both draw pages and active/requested FS, line-latched
+//! VDP settings, palette, refresh and autofill progress, framebuffer
+//! write queue contents, both DREQ buffers and cursors, and both PWM
+//! queues, held widths, timer and DMA request phase. This is a model
+//! requirement derived from the stateful behavior above, including for
+//! save/load during `VBlank` or in the middle of a transfer.
+//!
+//! #### Divergences
+//!
+//! | Area | Sources and confidence | Resolution boundary |
+//! |---|---|---|
+//! | RV SH-2 read completion | \[1] pp. 16, 18 specifies a wait for RV=0. \[2] p. 14 and its DREQ Control text also warn of undefined returned data without specifying the read edge (`official`). \[10] bus-internal.cpp:12–21 waits and then reads normally; \[9] bus.rs:389–422 tracks a stalled cartridge read (`single-source` for each model). | Hold the external cycle while RV=1. Exact data for a read initiated under RV=1 is in U-0049. |
+//! | RV=1 native ROM holes | \[7] #12 (`official`) identifies $1070–$1073, $2070–$2073 and $3070–$3073. [jgenesis #556](https://github.com/jsgroth/jgenesis/issues/556) reports word reads resembling the prefetched instruction and varying longword results. An MD VDP DMA checksum over one hole passes the reporter's hardware Mars Check (`hw-measured` reports). \[9] api.rs:306–332 models native ROM generally with no such holes (`single-source`). | CPU reads exhibit the anomaly and one hardware VDP DMA probe succeeds. Exact driver and byte/long behavior are U-0201. |
+//! | DREQ0 | \[3] §2 specifies two four-word blocks and clears 68S on producer completion (`official`). \[10] io-external.cpp:208–260 decrements on accepted write and uses a simplified queue. \[9] registers.rs:97–148, 486–512 models two blocks but decrements on SH-2 pop and clears 68S on consumer completion. \[12] IF.sv:338–350 and \[11] memory.c:382–395 decrement on the accepted MD write like A; P's comment reports that this was tested with the SH-2s and DMAC inactive (`single-source` hardware report). Producer-side decrement is therefore `consensus` (A, P, \[12]); J alone differs. | Adopt \[3] block and completion semantics and the producer-side count. The exact read edge and abort cases are U-0203. |
+//! | DREQ metadata and TV | \[1] pp. 23–25, 32 lists SH-2 source and destination as R/W and both low bits fixed. \[2] p. 30 changes the SH-2 side to "Read Only" (`official`, later revision). \[10] io-internal.cpp:170–246 and \[9] registers.rs:306–342 omit writes from SH-2, agreeing with \[2]. Both permit a destination bit 0 through MD writes (\[10] io-external.cpp:227–243, \[9] registers.rs:470–484, `single-source` each). \[9] registers.rs:284–301 accepts an extra TV bit 8. \[10] io-external.cpp:264–269 implements only CM. | Use metadata for software handoff. Undocumented write and readback masks U-0201. |
+//! | IRQ retention and H timing | \[1] p. 31 says an enabled V/H/PWM already pending remains when masked, while CMD is hidden until enabled again (`official`). \[10] m32x.cpp:68–92 expires H at the blank edge and V at `VBlank` end. \[9] registers.rs:58–92, 208–230 expires V at `VBlank` end and reports that clear V while masked has no effect on hardware (timing/board unspecified in the source comment). J and \[12] IF.sv:636–649 latch H, PWM (J) and V (\[12]) only if the source is enabled when it occurs. The emulators are each `single-source` for their full logic. | Latch/mask/expire interactions U-0202. |
+//! | Raster phase and VDP register latch | \[1] Fig. 3.15 places `VBlank` at `HBlank` + 224 M clocks. \[9] vdp.rs:28–44 uses +176 M clocks as a timing adjustment. [jgenesis #686](https://github.com/jsgroth/jgenesis/issues/686) reports observed MD HV values mostly $E0E8–$E0F1 when sampled by a VINT probe and the last HINT just before VINT (`hw-measured`). **Register latch:** \[1] Fig. 3.17 (p. 56) gives "76 dot (668 Mck)" after `HBlank` start, i.e. 192 M clocks before `HBlank` ends (blank = 860 M clocks, Fig. 3.15) (`official`). J@c00da91 `vdp.rs:36-38` carries the same "76 dots after `HBlank` begins" count but computes it at a flat 8 M clocks per dot, latching 608 M clocks after its `HBlank` start and 252 M clocks before its `HBlank` end (`single-source`). The two agree on the dot count and disagree by 60 M clocks (≈1.12 µs NTSC at 53.693175 MHz; ≈25.7 SH-2 clocks) because \[1]'s blank dots are not uniformly 8 M clocks (76 × 8 = 608 ≠ 668; Fig. 3.15 blank averages 8.6 M clocks per dot). \[10] m32x.cpp:75–82 latches mode at `HBlank` end (860 M clocks after `HBlank` start), a third point; \[1] p. 41's prose ("read … when a horizontal return line is complete") reads closer to A. | Treat the console HV values as handler observations, including latency. Use the printed 668 M clocks as the nominal latch pending edge capture; a register write between 608 and 668 M clocks after `HBlank` start cannot be assigned to a line from current evidence. Unresolved: U-0270. |
+//! | FEN/PEN and FM | \[1] pp. 16, 18 defines denied FM reads/writes, while pp. 74–75 use “wait” language in describing software handoff (`official`). \[10] bus-internal.cpp:24–28,43–62 rejects accesses during framebuffer busy and vdp.cpp:105–112 gates fill and pending swap but leaves refresh incomplete. \[9] vdp.rs:627–660,698–739 simulates a write-queue delay, asserts refresh FEN and commits fill contents atomically before its busy timer expires (each `single-source`). \[11] memory.c:664–673 reports FEN pulsing at MD H counter $80–$F0 on hardware (`single-source`). PEN readback in direct and blank modes differs: A reports PEN=1 whenever palette access is free, J reports VBLK or HBLK regardless of mode (vdp.rs:698–712); \[1] p. 37 states access is free in those modes but not what PEN reads. | Separate FM denial, queue wait, refresh FEN and autofill FEN. Access collisions in U-0050 and U-0055. |
+//! | Autofill length | \[1] p. 38 text defines the field as count; \[2] p. 36 text as count minus one. The Fig. 3.14 example is identical in \[1] p. 53 and \[2] p. 51 and programs $10 for 16 words, so it supports count and contradicts \[2]'s own text (`official`, inconsistent). A, J, P and \[12] all fill length+1 words (`consensus`). The \[13] MAME probe observed completion before its first read at the 16-FRT-unit measurement floor (`single-source`). | Use count minus one. Verify $00, $01, $10 and $FF on hardware, including final address and each timing bound in U-0055. |
+//! | Shift and H32 | Sega's SFT narrative only explains packed mode, and \[7] #14 states the $FF exception (`official`). \[10] vdp.cpp:40–66 shifts packed only and lacks the $FF exception in this path. \[9] vdp.rs:410–503 shifts in all three modes and applies the exception. \[9] vdp.rs:62 uses an expanded-raster H32 offset of 13 units; the corresponding ares correction is described as 2.6 H32 or 3.25 H40 pixels ([ares #2362](https://github.com/ares-emulator/ares/pull/2362)). The core render rules are each `single-source` where they differ. | Test SFT in direct/RLE on hardware and retain H32/encoder delay in U-0051. |
+//! | PWM edges | \[1] pp. 27, 59 states overflow drops oldest and empty repeats held width (`official`). \[10] pwm.cpp:12–59 uses a signed converted sample with filtering/clipping, \[9] pwm.rs:373–384 clamps unsigned in its audio model, and the \[13] reports MAME remained audible with a stream that fell silent in ares (each `single-source`). \[10] io-internal.cpp:246–294 also latches writes to control bit 4, absent in \[1] and J; \[12] uses a MONO control bit to route the right FIFO to both outputs. \[5] item 11 records a PWM bug in the 315-5780 interface chip of target 2.0 boards, so development-board recordings are weak evidence. | U-0054 and U-0204. Probe duty at the PWM pin before the mixing filter. |
+//! | Reset extent | \[7] #29 checks retained ADEN/RES and supports hot restart (`official`). \[9] registers.rs:244–252 asserts VRES and clears ADEN in that entry point. \[10] m32x.cpp:45–58 clears SDRAM, DREQ and COMM in its power/reset entry point, retaining a vector on reset (each `single-source`). \[11] 32x.c:222 marks REN=1, RES=1 after reset as "verified", and J always reads REN=1 (`single-source` each). These entries may model different user reset actions. | U-0205 requires reset-button and RES-line captures separately. |
+//!
+//! #### Cartridge adapter coverage
+//!
+//! The fixture names below refer to the live S32x tests in
+//! `x32_serial.rs`, except
+//! where another file is linked. “Pass” records agreement with the stated
+//! fixture expectation. The ledger tracks the separate hardware measurements.
+//! Inspect emits adapter observations at their originating edge.
+//! `top-run --32x IMAGE TICKS --strict` reports the first observed unknown
+//! with its tick, initiating master, address and ledger number.
+//!
+//! | Crossing | Evidence and confidence | Fixture and expected event | Result and open work |
+//! |---|---|---|---|
+//! | Cartridge arbitration and ready | \[1] pp. 16, 74, 77–78, `official` priority and range. U-0332 for the handover edge | `live_cart_open_ready_and_reload` grants the tied select to SH at 315, then the MD read completes at 462. `live_cart_later_dma_clock_preserves_ready_marker` delays the waiting DMA slot past ready, restores its marker and counts one sample of $1357. | Pass. The fixed eight-SH-clock minimum reports U-0049. |
+//! | RV native holes | \[7] #12, `official` holes. CPU/DMA comparison at $1070, `hw-measured` as cited under Address decoding | `live_cart_rv_hole_selects_dma_but_floats_for_cpu` reports the CPU read at $1070, then DMA samples $1357 and $2468. | Pass. CPU float is U-0201. |
+//! | MD cartridge refresh and CM | \[1] p. 25, `official` CM output. MD refresh and U-0005 for native waits | `live_high_window_refresh_observes_cm_at_each_read` reads $880100 with CM clear and $9FFFFE with CM set. Each report names the high bus address and current CM output. | Pass. High-window wait timing is U-0323. |
+//! | SH cartridge save | \[2] §4.4, `official` ROM aperture. Save-lane reachability `unknown` | `live_sh_save_lane_marks_the_selected_beat` enables save on MD and releases a slave fetch at $22200000. Only selected save words report the attempt. | Pass. Persistence stays on MD. U-0262 |
+//! | Z80 banked reads and hazardous writes | \[1] Table 4.1 and \[5] item 15, `official` | `live_cart_z80_banked_read_uses_the_sound_initiator` samples the sentinel. `live_adapter_z80_hazards_and_pin_edges` writes to $880100 and $A15100. Each stops the 68000 work-RAM heartbeat and reports the originating grant once. | Pass. Lock-up mechanism U-0206. |
+//! | Z80 PSG access | \[5] item 22, `official` hazard, corruption window `unknown` | `live_adapter_z80_hazards_and_pin_edges` writes $7F11 with four distinct bank values. Only the two hazardous banks produce the post-PSG observation. | Pass. Register corruption and its probability remain U-0206. |
+//! | BUSREQ | MD bus, combined-board response `unknown` | `live_adapter_z80_hazards_and_pin_edges` observes BUSREQ assertion and release around sound RAM upload. | Pass. U-0053 |
+//! | 68000 RESET instruction | MD 68000, adapter response `unknown` | `live_reset_instruction_emits_both_adapter_pin_edges` runs RESET in work RAM and observes pin assertion and release with no BUSREQ transition. | Pass. U-0322 |
+//! | Adapter RES and pair hold | \[1] p. 21 and \[7] #32, `official` | `live_cart_res_cancels_open_sh_select` withdraws an open SH select. Pair fixture holds peer FRT I/O behind a cartridge grant. | Pass. Reset during a grant remains U-0123. |
+//! | IRQ masks and clears | \[1] pp. 28–31, 71, `official` levels and clear ports | `live_encoder_five_sources_and_local_clears` and `live_encoder_masks_and_command_readback` drive the MD request and SH register paths, including a pending V kept through its mask. `live_cmd_reaches_only_its_cpu_on_the_next_sh_clock` sets INTM alone with both CPUs asleep; `encoder_mask_register_lanes_and_shared_hen` checks the $4000 lanes and shared HEN; `live_encoder_clear_tied_with_arrival` reports a clear on its source's edge. The 4h live tests also drive level 6 from the PWM timer. `raster_drives_local_masks_and_shared_h_count` also checks the live raster source edges and the following SH sampling clocks. | Pass. Masked arrival and coincident effects remain U-0202. |
+//! | 32X line decode, PRI and SFT | Mux spec, C4–C6 and C9 (`official`), C13 (`single-source` for direct/RLE SFT) | `shifted_native_rows_include_the_last_source_dot` checks all 320 pixels at ordinary and $xxFF pointers. `mixed_bands_publish_native_dots_across_cuts_and_reload` checks the same timestamped pixels, grants and bus effects across Play and observed execution. | Pass for native source capture. U-0335 covers direct/RLE SFT. The 4g-2b mux and host tap consume these native dots. |
+//! | Pixel switch and host layer tap | Mux spec, C1–C4 (`official`), C13 (`single-source` for YS) | `mux_mixed_bands_match_exact_for_black_backdrops_single_source_u0333` crosses PRI and through over black at MD indices $10/$11 in packed, direct, RLE and blank bands. `host_field_exposes_both_sources_and_the_actual_mux_winners` checks source flags, select runs and tap-on/off composite equivalence on two fields. | Native composite dots match Play, Fast and single-step Exact. Register-7 YS is provisional under U-0333. Unsupported active raster phase remains U-0051. |
+//! | FS exchange | \[1] frame-buffer control and switching, PDF 37, 42–43 (`official`). In-blank exchange edge U-0055 | `active_fs_request_exchanges_both_page_roles_at_vblank` checks native sentinels. `fs_exchange_reports_outstanding_work_at_vblank_and_blank_latch` checks the non-strict observation for outstanding writes and fill at both swap edges. | Pass for the nominal edges. |
+//! | Button VRES and master WDT | \[1] pp. 83–87, Attachment 3, \[5] \[6], `official` | `live_vres_marks_only_overlapping_cart_beats` compares the marked beats with grant/effect intervals. `live_vres_hazard_window_edges` places VRES on beat edges of a reference run to pin both ends of the interval. `live_master_wdt_board_wiring` arms the master through its WDT registers and checks MD reset on both profiles; `live_wdt_and_button_compose_md_reset` checks the button and WDTOVF compose. | Pass. Boot-ROM and SDRAM accesses stay outside the cartridge hazard. See U-0320 and U-0205. |
+//!
+//! #### Test plan
+//!
+//! Use the repository test ROM census
+//! §§2.2, 2.6 and 4.1. Mars Check is a private-corpus reference only
+//! (SHA-1 `7654c6d3cf2883c30df51cf38d723ab7902280c4`). The census found
+//! no public comprehensive suite for these devices. Existing ROMs below
+//! provide regression signals. New probes should print a self-checking
+//! word/CRC result and retain a short timestamped trace for edge races.
+//! Run on NTSC and PAL where relevant and record board revision,
+//! clock domain, instruction path and baseline subtraction. Separate
+//! hardware expectations from emulator-only comparison results.
+//!
+//! | Behavior | Existing coverage | Self-measuring probe to add |
+//! |---|---|---|
+//! | Maps, enable/reset, ID, RV and cartridge banking | Mars Check and Marsdev examples, plus the console comparison in jgenesis reference 556. | Place distinct sentinels in each bank and around the first/last word of every window. Execute mapper changes from MD work RAM. Compare ROM offset equality, CPU versus VDP DMA reads at the RV holes, SH-2 stall/resume and cache hits. Repeat MD reset/RES cases with RV set and clear and timestamp first usable cartridge transfer. Covers U-0201/U-0205/U-0206. |
+//! | System register masks, widths and COMM | Mars Check, Marsdev boot handshakes. | Log both views for walking-bit and byte-lane writes, negative FM accesses and ro/wo fields. For COMM synchronize opposite-port reads and writes using a separate flag, sweep the relative phase and capture old/new/torn values plus disjoint-byte cases. Covers U-0201 and U-0120/U-0124. |
+//! | DREQ0 | Mars Check and Doom CD32X Fusion streaming regression. | Sequence numbered words with producer/consumer pauses at 0–9 writes and 0–8 reads. Log FULL, EMPTY, length, 68S, DREQ0 and destination checksum. Run aborted, overfilled, two-receiver, 65,536-word and stalled-producer variants on cartridge and pure CD. Covers U-0200/U-0203/U-0056. |
+//! | IRQ and H Count | Mars Check, Sonic Robo Blast 32X raster tests and the VINT HV probe in jgenesis reference 686. | Emit a log per CPU of every acknowledge and current latch. Sweep H Count writes around both `HBlank` edges, HEN and `VBlank`, mask sources before and after arrival, and generate overlapping CMD/PWM/H/V/VRES. Compare source pins and handler timing. Covers U-0202 and U-0032. |
+//! | VDP display, palette, shift and mixing | 240p Test Suite 32X, cross-check jgenesis reference 686 mixed-mode probe and the H32 probe cited in ares reference 2362. | Display a deterministic image with repeated line pointers, $FF and $FFFF boundary starts, all bitmap modes, smallest/longest RLE runs and direct/CRAM zero color. Step PRI, through and MD backdrop independently over both H modes. Compare output transitions and frame CRCs, plus RGB/sync timing for subpixel offset. Covers U-0051/U-0055. |
+//! | Ownership, swap, refresh and autofill | Mars Check framebuffer tests and \[13] MAME sentinel probe for comparison. | Fill each page with different sentinels. Timestamp writes at FEN/PEN and FS boundaries from both ports, read back both aliases, and verify page choice, suppress-zero behavior, changed word count and final low-byte wrap. Sweep FILL lengths and measure first and last visible word separately from busy. Covers U-0050/U-0055. |
+//! | Shared bus costs | Public PAL loop experiments in `SpritesMind` t=3229 and t=3230, and the [32X memory benchmark](https://github.com/jsgroth/jgenesis/issues/493) reference. | Read/write byte, word and long at fixed offsets from code in cache. Capture address, grant and effect with each SH-2 alone, then both in phase/opposed, then MD ROM or framebuffer contention, adding refresh and fill separately. Include uncached reads and cache fills off line base. Covers U-0037/U-0043/U-0049. |
+//! | PWM | Mars Check PWM coverage and Chilly Willy MOD playback. | Capture stereo pins, status and DREQ1 with TM=0/1/15, cycle=0/1/2/1047 and out-of-range width, one/both outputs disabled, FIFO under/overrun, unequal mono occupancy, and changes while DMA runs. Add simultaneous writes and master versus slave DMA. Covers U-0204/U-0054. |
+//! | Combined CD path | Pure-disc tests reported in the \[13], Doom CD32X Fusion and official CD32X media by corpus hash when available. | Use synthetic data with a minimal pure-disc boot fixture and a separate Mode 1 cart fixture. Validate handoff CRC, Word RAM lease, both rendered layers, backup-cart control-panel return and independent DREQ progress. Tabulate region/BIOS and adapter revision with empty slot versus backup cart. Covers U-0058. |
+//!
+//! # Known unknowns
+
+//! #### Unknowns filed
+//!
+//! The draft proposed N1–N5. All five survived review and are filed below,
+//! with two additions from review (U-0200, U-0206). Each file holds the
+//! question, the evidence with confidence levels and the settling test.
+//!
+//! | ID | Draft | Unresolved behaviour |
+//! |---|---|---|
+//! | U-0200 | new | What SH-2 $4006 bits 15/14 report: frame-buffer write-cache status (Sega's label) or DREQ FIFO status (A, J, \[12]), and at what granularity. |
+//! | U-0201 | N1 | Pre-enable apertures, boot-ROM holes, DREQ control bit 1, register read/write masks and illegal widths, standby write effect, RV-hole driven data for CPU vs VDP DMA, framebuffer CS2 alias extent. |
+//! | U-0202 | N3 | Latch/mask/expiry per source, CMD readback and write-0 edge, H Count mid-count writes, HEN/VBlank edges and the per-frame HINT count. |
+//! | U-0203 | N2 | Exact DREQ length decrement edge, readback during a partial block, zero-as-65,536 and recovery after a 68S abort. |
+//! | U-0204 | N4 | Mono register status reduction and mechanism, control bit 4, byte-write latch readback. |
+//! | U-0205 | N5 | What each reset (MD button/VRES, adapter RES, ADEN clear, watchdog correction, power-on) clears or retains, per interface ASIC. |
+//! | U-0206 | new | Mechanism and window of the documented Z80-write lock-up and the post-PSG phantom adapter access. |
+//! | U-0270 | R121 | Exact master-clock point of the 32X VDP register latch after `HBlank` start: \[1]'s printed 668 M clocks vs jgenesis's 608 M clocks (both "76 dots"), with ares at `HBlank` end as a third point. |
+//!
+//! # References
+//!
+//! 1. Sega, [32X Hardware Manual MAR-32-R4, July 1994](https://consolemods.org/wiki/images/e/e9/32X_Hardware_Manual_1994_Sega_text.pdf) (R4).
+//! 2. Sega, [32X Hardware Manual MAR-32-R8, January 1995](https://drive.google.com/file/d/1N4Ykm8mJcuWm9bBqHiEBfW__8kOqUcUD/view), Elliot Gay scan (R8).
+//! 3. Sega, [32X Hardware Manual Supplement 1](https://drive.google.com/file/d/15FPuWCSa3WqE7UqBqbDthTFaIqKHsxAZ/view) (SP1), §§1–3.
+//! 4. Sega, 32X Hardware Manual Supplement 2, MAR-32-R4-SP2-072694 (SH-2 interrupt limitations) (SP2), archived with SP1 in the project references.
+//! 5. Sega Technical Information MAR-41-R8 (TI), indexed in [Exodus TechDocs](https://techdocs.exodusemulator.com/Console/SegaMegaDrive/Documentation.html#32x-documentation).
+//! 6. Sega Technical Information Attachment 1 MAR-42 (A1), indexed ibidem.
+//! 7. Sega 32X Technical Bulletins by number (TB), indexed ibidem; cited here: #9, #12, #13, #14, #20, #27, #28, #29, #32, #33.
+//! 8. Sega, [32X Service Manual 012, 1995-06](https://segaretro.org/images/b/bd/Genesis32XUSManual.pdf) (SM), circuit/block diagrams, IC12 data (printed p. 31) and SHII interface D0–D15 (pp. 7–8).
+//! 9. jgenesis at `c00da91eaf406d7bef8775a498646b2e2db51d6c`, `backend/s32x-core/src/` (file and line references inline).
+//! 10. ares at `1875ec6ec4942e162b1ac84ed482dc8d960ed69f`, `ares/md/m32x/` (file and line inline); the contract-B cadence cites ares at `99a40a48677075c4b6b120ef69c656fe48fbed98`.
+//! 11. `PicoDrive` at `26ecb2b6358fefba24e3d68b9eb2efba7f10d5ee`, `pico/32x/` (file and line inline).
+//! 12. `S32X_MiSTer` at `28ab9a4b5e6807d339f5996fe9acc069a0879989`, `rtl/32X/` (HDL, file and line inline).
+//! 13. Desk archive, `knowledge/platforms/sega-32x.md`, named sections inline; emulator measurements there remain emulator evidence.
+//! 14. SH-2 deep dive, `docs/research/sh2-deep-dive.md` §§7.1–7.2 and the source notes for the additive wait interpretation.
+
 use crate::profile::{Hooks, Stage};
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
@@ -394,7 +673,7 @@ impl XIsland {
         let (at, phase) = md.adapter_raster();
         video.sync(at, phase);
         let mut pair = pair::Sh2Pair::with_vectors(false, slot, true);
-        // 32xcd/system.md §3 (single-source): RES high at power, ADEN low.
+        // crates/top-core/src/x32cd/mod.rs notes 6-7 (single-source): RES high at power, ADEN low.
         let (map, overlay) = Self::install_firmware(&mut pair, firmware);
         if !play {
             // The cartridge cold loader leaves the CPUs held for a RES write.
@@ -999,6 +1278,26 @@ pub struct BootFixture {
 }
 
 impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LINK, GRID, PEER>> {
+    /// Install the session's enabled cheat patches on the MD
+    /// cartridge ROM read path. Session state only.
+    pub fn set_cheats(&mut self, patches: &top_cheats::Patches) -> top_cheats::Support {
+        top_cheats::Support {
+            rom: self.machine.sys.m.board.set_cheats(patches),
+            ram: true,
+        }
+    }
+
+    /// Apply one field of cheat RAM writes to MD-side RAM at the
+    /// current cut. Returns true when a page changed.
+    pub fn apply_cheat_ram(&mut self, patches: &top_cheats::Patches) -> bool {
+        let pages = self.machine.sys.m.board.cheat_ram_pages(patches);
+        let mut changed = false;
+        for (id, page, bytes) in pages {
+            changed |= self.machine.import_page(id, page, &bytes).unwrap_or(false);
+        }
+        changed
+    }
+
     /// Saved MD output contract; include in movie/netplay compatibility.
     #[must_use]
     pub const fn audio_projection(&self) -> top_audio::MdProjection {

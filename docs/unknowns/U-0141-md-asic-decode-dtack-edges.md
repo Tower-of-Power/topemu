@@ -18,7 +18,7 @@ The bus spec’s baseline follows the FC1004 die model: the I/O chip selects onl
 - **Nuked-MD `594ca2a` arbiter, iochip and tmss** — The I/O page compare covers `$A10000–$A100FF`, while the I/O chip’s own select is only the first 32 bytes. TMSS signature compare requires both byte strobes at `$A14000–$A14003`. The selector requires `/LDS` at `$A14100/$A14101`. The arbiter’s `$A140xx` compare is not in the /DTACK equation. Confidence: `single-source` die model of one ASIC generation. It is not a discrete-board measurement, and the cart /DTACK path is a delay chain whose period was not taken as a hardware number.
 - **SpritesMind thread t=3021 (IO)** — A5–A7 mirroring of the I/O block is offered as a hypothesis and left unverified. Confidence: `single-source`.
 - **BlastEm `1935a96` and Genesis Plus GX `2499cd3`** — Both gate the 32-byte tail off. They disagree with each other on even-byte I/O writes. Confidence: `single-source` each.
-- **docs/specs/md/bus.md** — Baseline is float/discard on the I/O tail, open wait on the TMSS tails, and a four-clock beat when /DTACK is already valid at the first sample. The mirror is not promoted.
+- **../../crates/top-core/src/md/board.rs** — Baseline is float/discard on the I/O tail, open wait on the TMSS tails, and a four-clock beat when /DTACK is already valid at the first sample. The mirror is not promoted.
 
 ## How it could be settled
 

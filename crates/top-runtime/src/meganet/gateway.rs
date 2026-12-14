@@ -1,5 +1,91 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Local login and link termination for the Mega Net HTTP exchange API.
+//!
+//! # Used in
+//!
+//! The host modem in `super.rs` (`crates/top-runtime/src/meganet.rs`),
+//! behind the Tec Toy Mega Net UART in `crates/top-cart/src/meganet.rs`.
+//! Enabled by the `meganet-gateway` runtime feature (desktop app).
+//!
+//! # Overview
+//!
+//! After CONNECT, the gateway sends the Mega Net banner and login prompt.
+//! It accepts the cartridge's fixed host credentials and ACKs `MAURICIO`
+//! and the first DLE or NUL training byte once each. These steps happen
+//! locally (single-source \[1] §3).
+//!
+//! The gateway accepts frames of up to 127 bytes. The checksum is the
+//! 16-bit sum of length, sequence and all payload bytes. The cartridge
+//! sends it low byte first and the gateway sends it high byte first. The
+//! gateway ACKs valid frames and duplicates, delivering each payload only
+//! once. Valid empty cartridge frames are `ACKed` and dropped without
+//! starting an exchange. The gateway NAKs bad frames and ends the call
+//! after ten bad frames without accepting a new one. Server frames are
+//! nonempty and use stop-and-wait, with ten attempts and ten seconds per
+//! ACK. One reader recognizes ACK and NAK bytes outside frames and can ACK
+//! incoming frames while an HTTP request is pending (single-source \[1] §4
+//! and the reference bridge \[3]). See `link.rs`.
+//!
+//! The gateway posts to `/v1/exchange` with User-Agent
+//! `TowerOfPower-MegaNet/1`. It starts with
+//! `{"v":1,"state":null,"acked":null,"data":""}` and relays the Worker's
+//! welcome. Responses contain a signed `state` string, an integer
+//! `response` ID, base64 `data` and boolean `hangup`. For each subsequent
+//! request, the gateway combines queued cartridge payloads, passes the
+//! previous state and supplies the ID of the latest nonempty response
+//! whose frames were all `ACKed`. Empty responses leave that ID unchanged.
+//! There is one request in flight at a time. Each exchange has a 30 s
+//! timeout, matching the reference bridge. Network errors and HTTP 5xx
+//! responses permit three retries with backoff. The cartridge may time
+//! out before all retries finish. A retry after an ambiguous failure can
+//! repeat a side effect such as a mail upload. Exhausted retries or a
+//! Worker hang-up end the call, and input is discarded until Hayes escape.
+//! See the [Worker API contract][worker] \[2] and [reference bridge][bridge]
+//! \[3].
+//!
+//! # Register / port map
+//!
+//! ```text
+//! POST /v1/exchange  {"v":1,"state":<signed state|null>,
+//!                     "acked":<response id|null>,"data":<base64>}
+//! Response           {"state":<signed>,"response":<id>,
+//!                     "data":<base64>,"hangup":<bool>}
+//! GET  /v1/health    probed on a worker thread (10 s) before CONNECT
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Login and training** happen locally before any exchange:
+//!    `login_and_train` accepts the cartridge's fixed host credentials,
+//!    ACKs `MAURICIO`, then ACKs the first DLE or NUL training byte.
+//! 2. **Framing** is in `link.rs`: frames up to 127 bytes, 16-bit checksum
+//!    over length, sequence and payload, low byte first from the
+//!    cartridge and high byte first from the gateway; valid frames and
+//!    duplicates are `ACKed` and delivered once, empty valid frames are
+//!    dropped, bad frames are `NAKed` and ten bad frames end the call.
+//! 3. **Exchange relay.** One request in flight at a time; each subsequent
+//!    request combines queued cartridge payloads, passes the previous
+//!    signed `state`, and supplies the ID of the latest nonempty response
+//!    whose frames were all `ACKed`. Empty responses leave that ID
+//!    unchanged. Network errors and HTTP 5xx permit three retries with
+//!    backoff under a 30 s timeout; exhausted retries or a Worker hang-up
+//!    end the call. See `run` and `exchange`.
+//!
+//! # Known unknowns
+//!
+//! - [U-0592] — Modem line timing and result codes on production hardware:
+//!   `crates/top-runtime/src/meganet.rs`.
+//!
+//! # References
+//!
+//! 1. Archived project notes, *Tec Toy Mega Net (Brazil, 1995)*, MN1;
+//!    see `crates/top-runtime/src/meganet.rs` \[1].
+//! 2. Tower of Power, [Worker API contract](https://github.com/Tower-of-Power/meganet-server/blob/feat/https-worker/worker/README.md#api-v1).
+//! 3. Tower of Power, [reference bridge](https://github.com/Tower-of-Power/meganet-server/blob/feat/https-worker/meganet_server/bridge.py).
+//!
+//! [worker]: https://github.com/Tower-of-Power/meganet-server/blob/feat/https-worker/worker/README.md#api-v1
+//! [bridge]: https://github.com/Tower-of-Power/meganet-server/blob/feat/https-worker/meganet_server/bridge.py
+//! [U-0592]: archived source
 mod link;
 
 use std::{

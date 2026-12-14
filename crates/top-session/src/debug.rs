@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod access_observer;
 mod kdebug;
+mod mutation;
 mod source;
 
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
 use top_core::observe::StackLevel;
 use top_core::{
-    AddressRegister, Inspect, MasterSlot, Md, MdMachine, ProbeEvent, Slot, StopSite, System,
-    TableKind,
+    AddressRegister, CycleStatus, Inspect, MasterSlot, Md, MdMachine, ProbeEvent, Slot, StopSite,
+    System, TableKind,
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
@@ -17,7 +19,8 @@ use top_host_api::{
 };
 use top_probe::rules::{Admission, ConditionalRules as Book, RuleObserver, Subscription};
 use top_probe::{
-    MdRules, Mux,
+    MdDebugReason, MdRules, Mux,
+    access::{AccessObserver, AccessRules, BusRule, ExecuteRule},
     expression::{Context, Expression, Selector},
     listing::{self, Cpu},
     symbols::Symbols,
@@ -98,12 +101,18 @@ pub enum PaletteEdit {
 }
 
 mod writers;
+use access_observer::run_access_rules;
 use writers::{WriterObserver, Writers};
 
 pub(crate) struct DebugState {
     palette_locks: [Option<u16>; 64],
     palette_pending: [Option<u16>; 64],
+    /// General freezes (§6), unified with the palette sub-table above
+    /// for the 256-entry / 64 KiB bounds. Session metadata only.
+    freezes: Vec<top_host_api::FreezeEntry>,
+    next_freeze_id: u64,
     exec: Inspect<Mux>,
+    access: AccessRules,
     writes: Vec<WriteRule>,
     writers: Option<Writers>,
     console: Option<kdebug::Console>,
@@ -117,6 +126,7 @@ pub(crate) struct DebugState {
     next_id: u64,
     symbols: Symbols,
     pause: Option<PauseHandle>,
+    pub(crate) mutations: mutation::MutationLog,
 }
 
 impl Default for DebugState {
@@ -126,7 +136,10 @@ impl Default for DebugState {
         Self {
             palette_locks: [None; 64],
             palette_pending: [None; 64],
+            freezes: Vec::new(),
+            next_freeze_id: 1,
             exec,
+            access: AccessRules::default(),
             writes: Vec::new(),
             writers: None,
             console: None,
@@ -140,6 +153,7 @@ impl Default for DebugState {
             next_id: 1,
             symbols: Symbols::default(),
             pause: None,
+            mutations: mutation::MutationLog::default(),
         }
     }
 }
@@ -149,6 +163,26 @@ fn ram_watch(master: SourceId) -> Option<(AddressSpace, core::ops::RangeInclusiv
         M68K => Some((M68K_SPACE, 0xe0_0000..=0xff_ffff, 3)),
         Z80 => Some((Z80_SPACE, 0..=0x3fff, 1)),
         _ => None,
+    }
+}
+
+fn port_watch(master: MasterSlot, start: u64, end: u64) -> bool {
+    // Match the issued address. The VDP mirror mask is the board decoder's
+    // mask; a range stays within one 32-byte window.
+    if master == MasterSlot::M68000 {
+        match start {
+            0xa1_0000..=0xa1_001f => end <= 0xa1_001f,
+            0xa1_1100..=0xa1_12ff => end <= (start | 0xff),
+            0xc0_0000..=0xdf_ffff if start & 0xe7_00e0 == 0xc0_0000 => end <= (start | 0x1f),
+            _ => false,
+        }
+    } else {
+        match start {
+            0x4000..=0x5fff => end <= 0x5fff,
+            0x6000..=0x60ff => end <= 0x60ff,
+            0x7f11 => end == start,
+            _ => false,
+        }
     }
 }
 
@@ -182,72 +216,109 @@ impl DebugState {
         }
     }
 
-    fn install_write(&mut self, rule: &Rule) -> Result<RuleId, DebugError> {
+    fn install_access(&mut self, rule: &Rule, native_ports: bool) -> Result<RuleId, DebugError> {
         let RuleSelector::Access {
             space: AccessSpace::Architectural(space),
             ref addresses,
-            kind: AccessKind::Write,
+            kind,
             lanes,
             phase: AccessPhase::Post,
             value,
-            status: None,
+            status,
             ..
         } = rule.selector
         else {
             return Err(DebugError::Unsupported);
         };
         let (expected, ram, mask) = ram_watch(rule.source).ok_or(DebugError::Unsupported)?;
-        if space != expected || !ram.contains(addresses.start()) || !ram.contains(addresses.end()) {
+        if space != expected {
             return Err(DebugError::Unsupported);
         }
-        let max = if rule.source == M68K { 0xffff } else { 0xff };
-        if addresses.is_empty()
-            || lanes == 0
+        let (start, end) = (*addresses.start(), *addresses.end());
+        let main = rule.source == M68K;
+        let master = slot(rule.source)?;
+        if addresses.is_empty() || end > if main { 0xff_ffff } else { 0xffff } {
+            return Err(DebugError::InvalidTarget);
+        }
+        if kind == AccessKind::Execute {
+            if lanes != 0 || value.is_some() || status.is_some() {
+                return Err(DebugError::InvalidTarget);
+            }
+            let id = self.allocate()?;
+            self.access.executes.push(ExecuteRule {
+                id,
+                master,
+                addresses: addresses.clone(),
+            });
+            self.conditional.track_access(id);
+            return Ok(id);
+        }
+
+        let port = native_ports && port_watch(master, start, end);
+        if !port && (!ram.contains(&start) || !ram.contains(&end)) {
+            return Err(DebugError::Unsupported);
+        }
+        let status = match status {
+            None => None,
+            Some(0) if port => Some(CycleStatus::Ok),
+            Some(1) if port => Some(CycleStatus::BusError),
+            Some(2) if port => Some(CycleStatus::OpenBus),
+            Some(_) => return Err(DebugError::Unsupported),
+        };
+        if lanes == 0
             || lanes & !mask != 0
-            || value.is_some_and(|v| v > max)
+            || value.is_some_and(|v| v > if main { 0xffff } else { 0xff })
         {
             return Err(DebugError::InvalidTarget);
         }
         let id = self.allocate()?;
-        self.writes.push(WriteRule {
+        let memory = WriteRule {
             id,
-            master: slot(rule.source)?,
+            master,
             addresses: addresses.clone(),
             lanes,
             value,
-        });
-        self.conditional.track_write(id);
+        };
+        match kind {
+            AccessKind::Read => self.access.reads.push(BusRule { memory, status }),
+            AccessKind::Write if port => self.access.port_writes.push(BusRule { memory, status }),
+            AccessKind::Write => self.writes.push(memory),
+            AccessKind::Execute => unreachable!("instruction selector already installed"),
+        }
+        self.conditional.track_access(id);
         Ok(id)
     }
 
-    /// Commit the latest live value per entry before drawing the next field.
-    /// Returns the number of CRAM writes performed at this boundary.
-    pub(crate) fn apply_pending_palette(&mut self, system: &mut System<Md>) -> usize {
-        let mut writes = 0;
-        for (index, word) in (0_u8..64).zip(&mut self.palette_pending) {
-            if let Some(word) = word.take() {
-                system.debug_set_cram(index, word);
-                writes += 1;
-            }
-        }
-        writes
+    /// Unified lock-table totals (§6): palette locks count as 2-byte
+    /// `PaletteEdit` entries alongside general freezes.
+    pub(crate) fn freeze_totals(&self) -> (usize, usize) {
+        let palette = self.palette_locks.iter().filter(|w| w.is_some()).count();
+        let bytes: usize = self.freezes.iter().map(|f| f.bytes.len()).sum::<usize>() + palette * 2;
+        (self.freezes.len() + palette, bytes)
     }
-    pub(crate) fn apply_palette(&mut self, system: &mut System<Md>) -> usize {
-        let mut writes = 0;
-        for index in 0_u8..64 {
-            let i = usize::from(index);
-            let pending = self.palette_pending[i].take();
-            if let Some(word) = pending.or(self.palette_locks[i]) {
-                // A live edit applied at field start needs no duplicate lock
-                // write if the game has left that value alone during the field.
-                let unchanged = system.debug_vdp().cram[i * 2..i * 2 + 2] == word.to_be_bytes();
-                if pending.is_some() || !unchanged {
-                    system.debug_set_cram(index, word);
-                    writes += 1;
-                }
-            }
-        }
-        writes
+
+    /// Cheap emptiness test for the field-boundary application points:
+    /// with an empty table and nothing pending the Play path takes its
+    /// baseline route with no per-instruction work added (§§6, 7.1).
+    pub(crate) fn has_active_freezes_or_pending(&self) -> bool {
+        !self.freezes.is_empty()
+            || self.palette_pending.iter().any(Option::is_some)
+            || self.palette_locks.iter().any(Option::is_some)
+    }
+
+    /// Clear every lock/freeze/pending edit (§6 lifecycle: savestate
+    /// load, content reload, integrity-on).
+    pub(crate) fn clear_locks(&mut self) {
+        self.palette_locks.fill(None);
+        self.palette_pending.fill(None);
+        self.freezes.clear();
+    }
+
+    /// Like [`Self::loaded`], plus the §6 savestate-load clearing of
+    /// locks, freezes and pending edits.
+    pub(crate) fn loaded_clearing(&mut self) {
+        self.clear_locks();
+        self.loaded();
     }
     fn allocate(&mut self) -> Result<u64, DebugError> {
         let id = self.next_id;
@@ -255,7 +326,7 @@ impl DebugState {
         Ok(id)
     }
     pub(crate) fn has_conditional(&self) -> bool {
-        !self.conditional.is_empty() || !self.writes.is_empty()
+        !self.conditional.is_empty() || !self.writes.is_empty() || self.access.armed()
     }
     pub(crate) fn reset_rules(&mut self) {
         self.conditional.reset();
@@ -271,6 +342,7 @@ impl DebugState {
         self.cancel_step();
         self.take_pause();
         self.take_field_pause();
+        self.mutations.mark_historical();
     }
     pub(crate) fn cancel_navigation(&mut self) {
         if self.remaining != 0 {
@@ -288,13 +360,16 @@ impl DebugState {
             return false;
         }
         self.source_rule_pcs.remove(&id);
+        self.access.reads.retain(|rule| rule.memory.id != id);
+        self.access.port_writes.retain(|rule| rule.memory.id != id);
         self.writes.retain(|rule| rule.id != id);
+        self.access.executes.retain(|rule| rule.id != id);
         self.conditional.remove(id);
         self.exec.clear_rule(id);
         true
     }
 
-    fn detach(&mut self) {
+    pub(crate) fn detach(&mut self) {
         self.writers = None;
         self.console = None;
         self.exec.obs.reset_stack([None; 2]);
@@ -304,10 +379,12 @@ impl DebugState {
             self.exec.clear_rule(id);
         }
         self.source_rule_pcs.clear();
+        self.access = AccessRules::default();
         self.writes.clear();
         self.conditional = Book::default();
         self.take_pause();
         self.take_field_pause();
+        self.mutations.mark_historical();
     }
 
     pub(crate) fn armed(&self) -> bool {
@@ -447,7 +524,30 @@ impl DebugState {
             let book = &mut self.conditional;
             let console = self.console.as_mut();
             let journal = journal.as_deref_mut();
-            let outcome = if let Some(writers) = &mut self.writers {
+            let outcome = if self.access.armed() {
+                let outcome = self.exec.with_observer(
+                    |base| AccessObserver {
+                        base,
+                        writes: &self.writes,
+                        rules: &self.access,
+                    },
+                    |exec| {
+                        run_access_rules(
+                            (exec, self.writers.as_mut()),
+                            book,
+                            (journal, console),
+                            system,
+                            target,
+                            (recovery, ceiling),
+                            (video, audio),
+                        )
+                    },
+                );
+                if let Some(writers) = &mut self.writers {
+                    retain_writers(writers, &outcome, system.cut());
+                }
+                outcome
+            } else if let Some(writers) = &mut self.writers {
                 let outcome = run_writer_armed(
                     (&mut self.exec, &self.writes, writers),
                     book,
@@ -460,7 +560,7 @@ impl DebugState {
                 retain_writers(writers, &outcome, system.cut());
                 outcome
             } else if self.writes.is_empty() {
-                run_armed(
+                run_armed::<_, false>(
                     &mut self.exec,
                     book,
                     (journal, console),
@@ -476,7 +576,7 @@ impl DebugState {
                         rules: &self.writes,
                     },
                     |exec| {
-                        run_armed(
+                        run_armed::<_, false>(
                             exec,
                             book,
                             (journal, console),
@@ -542,44 +642,17 @@ impl DebugState {
         {
             return None;
         }
-        let (mut detail, pc) = match hit.site {
-            StopSite::Probe(ProbeEvent::After { addr, data, pc, .. }) => {
-                let top_probe::MdDebugReason::Write { lanes } = hit.reason else {
-                    unreachable!("only writes subscribe to MD bus probes")
-                };
-                let RuleSelector::Access { space, action, .. } = self.rules[&hit.rule_id].selector
-                else {
-                    unreachable!("write subscription")
-                };
-                if !self.conditional.apply_write(
-                    hit.rule_id,
-                    u16::try_from(source.0).expect("CPU source"),
-                    hit.at,
-                    hit.occurrence,
-                    action,
-                ) {
-                    return None;
-                }
-                (
-                    StopDetail::Access {
-                        space,
-                        address: u64::from(addr),
-                        kind: AccessKind::Write,
-                        lanes,
-                        phase: AccessPhase::Post,
-                        value: Some(u64::from(data)),
-                        status: Some(top_core::CycleStatus::Ok as u32),
-                    },
-                    pc,
-                )
+        let (mut detail, pc) = match (hit.reason, hit.site) {
+            (MdDebugReason::Write { lanes } | MdDebugReason::Access { lanes }, _) => {
+                self.access_detail(&hit, source, lanes)?
             }
-            StopSite::Probe(ProbeEvent::Insn { pc, .. }) => (
+            (_, StopSite::Probe(ProbeEvent::Insn { pc, .. })) => (
                 StopDetail::Instruction {
                     pc: pc & 0x00ff_ffff,
                 },
                 Some(pc),
             ),
-            StopSite::Probe(ProbeEvent::InsnEnd { .. }) => (
+            (_, StopSite::Probe(ProbeEvent::InsnEnd { .. })) => (
                 StopDetail::Step(StepUnit::Instruction { master: source }),
                 Some(if cpu == Cpu::M68k {
                     system.main_debug_pc()
@@ -587,9 +660,12 @@ impl DebugState {
                     u32::from(system.sound_registers().pc)
                 }),
             ),
-            StopSite::HandlerEntry {
-                pc, accepted_at, ..
-            } => (StopDetail::HandlerEntry { pc, accepted_at }, Some(pc)),
+            (
+                _,
+                StopSite::HandlerEntry {
+                    pc, accepted_at, ..
+                },
+            ) => (StopDetail::HandlerEntry { pc, accepted_at }, Some(pc)),
             _ => unreachable!("MD CPU rule site"),
         };
         if let Some((id, unit)) = self.step
@@ -610,6 +686,62 @@ impl DebugState {
             location: pc.map(|pc| self.location(system, cpu, master, pc)),
             activity: hit.activity.map(cpu_activity),
         })
+    }
+
+    fn access_detail(
+        &mut self,
+        hit: &top_core::StopRequest<MdDebugReason>,
+        source: SourceId,
+        lanes: u8,
+    ) -> Option<(StopDetail, Option<u32>)> {
+        let RuleSelector::Access {
+            space,
+            kind,
+            phase,
+            action,
+            ..
+        } = self.rules[&hit.rule_id].selector
+        else {
+            unreachable!("access subscription");
+        };
+        if !self.conditional.apply_access(
+            hit.rule_id,
+            u16::try_from(source.0).expect("CPU source"),
+            hit.at,
+            hit.occurrence,
+            action,
+        ) {
+            return None;
+        }
+        let (address, value, status, pc) = match hit.site {
+            StopSite::Probe(ProbeEvent::After { addr, data, pc, .. }) => (
+                addr,
+                Some(u64::from(data)),
+                Some(CycleStatus::Ok as u32),
+                pc,
+            ),
+            StopSite::Probe(ProbeEvent::AfterWithStatus {
+                addr,
+                data,
+                status,
+                pc,
+                ..
+            }) => (addr, Some(u64::from(data)), Some(status as u32), pc),
+            StopSite::Probe(ProbeEvent::Insn { pc, .. }) => (pc & 0xff_ffff, None, None, Some(pc)),
+            _ => unreachable!("access rule site"),
+        };
+        Some((
+            StopDetail::Access {
+                space,
+                address: u64::from(address),
+                kind,
+                lanes,
+                phase,
+                value,
+                status,
+            },
+            pc,
+        ))
     }
 
     fn location(&self, system: &System<Md>, cpu: Cpu, master: MasterSlot, pc: u32) -> Location {
@@ -672,7 +804,7 @@ fn run_writer_armed(
         |exec| {
             exec.with_observer(
                 |base| WriterObserver { base, writers },
-                |exec| run_armed(exec, book, observation, system, target, slots, sinks),
+                |exec| run_armed::<_, false>(exec, book, observation, system, target, slots, sinks),
             )
         },
     )
@@ -692,7 +824,7 @@ fn retain_writers<R>(writers: &mut Writers, outcome: &top_core::RunOutcome<R>, c
 
 // Select the bus subscription once per run. Capture and conditional rules
 // preserve the base observer's compile-time gate in every combination.
-fn run_armed<O>(
+fn run_armed<O, const SHARED: bool>(
     exec: &mut Inspect<O>,
     book: &mut Book,
     (journal, console): (
@@ -710,6 +842,7 @@ fn run_armed<O>(
 where
     O: top_core::Observer<Reason = Vec<top_core::RuleMatch<top_probe::MdDebugReason>>>
         + top_core::Rewind,
+    O::Mark: 'static,
 {
     let advanced = !book.is_empty();
     if let Some(journal) = journal {
@@ -722,24 +855,26 @@ where
                 if advanced {
                     exec.with_observer(
                         |base| RuleObserver::new(base, book),
-                        |exec| run_console(exec, console, system, target, slots, sinks),
+                        |exec| {
+                            run_console::<_, SHARED>(exec, console, system, target, slots, sinks)
+                        },
                     )
                 } else {
-                    run_console(exec, console, system, target, slots, sinks)
+                    run_console::<_, SHARED>(exec, console, system, target, slots, sinks)
                 }
             },
         )
     } else if advanced {
         exec.with_observer(
             |base| RuleObserver::new(base, book),
-            |exec| run_console(exec, console, system, target, slots, sinks),
+            |exec| run_console::<_, SHARED>(exec, console, system, target, slots, sinks),
         )
     } else {
-        run_console(exec, console, system, target, slots, sinks)
+        run_console::<_, SHARED>(exec, console, system, target, slots, sinks)
     }
 }
 
-fn run_console<O>(
+fn run_console<O, const SHARED: bool>(
     exec: &mut Inspect<O>,
     console: Option<&mut kdebug::Console>,
     system: &mut System<Md>,
@@ -753,15 +888,22 @@ fn run_console<O>(
 where
     O: top_core::Observer<Reason = Vec<top_core::RuleMatch<top_probe::MdDebugReason>>>
         + top_core::Rewind,
+    O::Mark: 'static,
 {
     use top_core::RunOutcome as Core;
     let Some(console) = console else {
-        return system.run_stoppable(exec, target, recovery, ceiling, video, audio);
+        return run_observed::<_, SHARED>(
+            exec,
+            system,
+            target,
+            (recovery, ceiling),
+            (video, audio),
+        );
     };
     let mut pass = console.begin();
     let outcome = exec.with_observer(
         |base| kdebug::ConsoleObserver::new(base, &mut pass),
-        |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+        |exec| run_observed::<_, SHARED>(exec, system, target, (recovery, ceiling), (video, audio)),
     );
     if matches!(
         outcome,
@@ -770,6 +912,32 @@ where
         console.retain(pass);
     }
     outcome
+}
+
+// Specialize the legacy paths as before. Extra collectors on the general
+// access path share a driver since their callbacks do not change bus timing.
+fn run_observed<O, const SHARED: bool>(
+    exec: &mut Inspect<O>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<MdDebugReason>
+where
+    O: top_core::Observer<Reason = Vec<top_core::RuleMatch<MdDebugReason>>> + top_core::Rewind,
+    O::Mark: 'static,
+{
+    if SHARED {
+        exec.with_observer(
+            |base| access_observer::SharedObserver(base),
+            |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
+        )
+    } else {
+        system.run_stoppable(exec, target, recovery, ceiling, video, audio)
+    }
 }
 
 pub(crate) fn decode_location(cpu: Cpu, pc: u32, peek: impl Fn(u32) -> Option<u8>) -> Location {
@@ -941,9 +1109,18 @@ impl DebugSession {
                 if index >= 64 || word & !0x0eee != 0 {
                     return Err(DebugError::InvalidTarget);
                 }
-                self.integrity_gate.outside_writes =
-                    self.integrity_gate.outside_writes.wrapping_add(1);
                 let index = usize::from(index);
+                // Admission counts nothing (§6): no outside-write or
+                // epoch movement until a boundary application actually
+                // changes CRAM. A new lock must fit the unified table.
+                if locked && self.staging.debug.palette_locks[index].is_none() {
+                    let (entries, bytes) = self.staging.debug.freeze_totals();
+                    if entries >= mutation::MAX_FREEZE_ENTRIES
+                        || bytes + 2 > mutation::MAX_FREEZE_BYTES
+                    {
+                        return Err(DebugError::QueueFull);
+                    }
+                }
                 self.staging.debug.palette_pending[index] = Some(word);
                 self.staging.debug.palette_locks[index] = locked.then_some(word);
             }
@@ -975,6 +1152,7 @@ impl DebugSession {
             self.rebuild_reset_mirror();
             self.staging.debug.palette_locks.fill(None);
             self.staging.debug.palette_pending.fill(None);
+            self.staging.debug.freezes.clear();
         }
         self.integrity_gate.forced = enabled;
         self.system.set_audio_mix(if enabled {
@@ -1021,6 +1199,7 @@ impl DebugSession {
         if matches!(rule.selector, RuleSelector::SourceLine { .. }) && self.is_pbc() {
             return Err(DebugError::Unsupported);
         }
+        let native_ports = !self.is_pbc();
         let state = &mut self.staging.debug;
         if old.is_some_and(|id| !state.rules.contains_key(&id)) {
             return Err(DebugError::UnknownRule);
@@ -1047,7 +1226,7 @@ impl DebugSession {
                 }
                 id
             }
-            RuleSelector::Access { .. } => state.install_write(&rule)?,
+            RuleSelector::Access { .. } => state.install_access(&rule, native_ports)?,
             RuleSelector::Conditional {
                 trigger,
                 ref options,
@@ -1556,9 +1735,62 @@ impl Probe for DebugSession {
             .ok_or(DebugError::Unavailable)?;
         Ok(writers.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
     }
-    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
-        self.admit_debug()?;
-        Err(DebugError::Unsupported)
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.gdb_write_inner(space, address, lanes, value, at)
+    }
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.edit_memory_inner(
+            space,
+            address,
+            bytes,
+            top_host_api::MutationOrigin::UserEdit,
+        )
+    }
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_inner(true)
+    }
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_inner(false)
+    }
+    fn mutation_transcript(&self) -> Option<top_host_api::TranscriptView> {
+        Some(
+            self.staging
+                .debug
+                .mutations
+                .view(self.cut(), self.system.debug_epoch()),
+        )
+    }
+    fn poke_registers(&mut self, pokes: &[top_host_api::RegisterPoke]) -> Result<(), DebugError> {
+        self.poke_registers_inner(pokes)
+    }
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.add_freeze_inner(space, address, len)
+    }
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.remove_freeze_inner(id)
+    }
+    fn freezes(&self) -> Vec<top_host_api::FreezeEntry> {
+        self.staging.debug.freezes.clone()
+    }
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.clear_freezes_inner()
     }
 }
 

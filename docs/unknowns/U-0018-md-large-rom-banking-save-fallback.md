@@ -3,8 +3,8 @@
 - System: `md`
 - Component: Cartridge mappers / save
 - Impact: **medium** — no artificial ROM size limit is a VISION requirement
-- Status: **partially resolved** (2026-12-04) — loader default policy and structured known-exceptions table documented in [board-profiles.md](../specs/md/board-profiles.md) and [board-profiles.csv](../specs/md/board-profiles.csv); open generic policy and hardware questions remain below.
-- Source keys: see *What the references say* and [board-profiles.md](../specs/md/board-profiles.md) §7 (confidence per `docs/process/CLEAN-ROOM.md`).
+- Status: **partially resolved** (2026-12-04) — loader default policy and structured known-exceptions table documented in [board profiles](../../crates/top-cart/src/board.rs) and [board-profiles.csv](../specs/md/board-profiles.csv); open generic policy and hardware questions remain below.
+- Source keys: see *What the references say* and [board profiles](../../crates/top-cart/src/board.rs) §7 (confidence per `docs/process/CLEAN-ROOM.md`).
 
 ## Question
 
@@ -14,9 +14,9 @@ What are the hardware-true generic rules for SSF-class large-ROM banking and for
 
 Modern homebrew (*Demons of Asteborg*, *Pier Solar* class, SGDK/SSF-FS builds up to and beyond 32 MiB) uses the largest ROMs and varied save devices, and freshly produced images will never appear in a hash database. The loader must handle unknown images through documented, non-truncating default policy while reserving per-title entries strictly for real exceptions.
 
-## What is now covered (`board-profiles.md` & `board-profiles.csv`)
+## What is now covered (`../../crates/top-cart/src/board.rs` & `board-profiles.csv`)
 
-- **Loader default policy per header declaration (`board-profiles.md` §2–§3, §6):**
+- **Loader default policy per header declaration (`../../crates/top-cart/src/board.rs` §2–§3, §6):**
   - `RA E8 40` and `RA A8 40` at exactly `$200001–$200001` select durable `Part::X24c01` with `Wiring::Sega`. Other serial EEPROM declarations and malformed `RA` leave saves disabled when the mapper is known.
   - `FL` leaves saves disabled when the mapper is known. A verified flash profile still requires the descriptors tracked in [U-0265](U-0265-md-fl-cfi-part-profiles.md).
   - `T-5740` (*Pier Solar*) → `NeedsProfile` pending per-revision `boot_offset` and physical SPI wiring ([U-0168](U-0168-md-pier-solar-spi-protection.md), [U-0263](U-0263-md-t5740-spi-wiring.md); `Mapper::PierSolar` already models the 512 Kbit-class SPI EEPROM).
@@ -24,7 +24,7 @@ Modern homebrew (*Demons of Asteborg*, *Pier Solar* class, SGDK/SSF-FS builds up
   - `SEGA SSF` (≤ 32 MiB, with or without `RA`) → `Mapper::Ssf` (Sega TB #20 6-bit, up to 32 MiB); EverDrive extended mappers stay explicit-only.
   - Any other system string (including `SEGA MEGA DRIVE`, `SEGA GENESIS`, `SEGA DOA`, and `SEGA MEGAWIFI`) with `4 MiB < len ≤ 8 MiB`, `$1A4–$1A7 == $007FFFFF`, and `$1B0–$1B1` not `"RA"` → `Mapper::Flatmap64`; otherwise `len ≤ 32 MiB` → `Mapper::Ssf`.
   - Any image `> 32 MiB` → **`NeedsProfile`** (never truncate; no wider standard is documented).
-- **Runtime evidence audit (`board-profiles.md` §4):** documented Plutiedev's legacy Kega Fusion `$A130F3..FF` write-watch note and Krikzz `SSF-FS` README's guest-side startup detection; confirmed no inspected hardware/flashcart document describes runtime I²C EEPROM wiring disambiguation from bus activity (any future heuristic would require a registered hack under `docs/process/HACKS.md`).
+- **Runtime evidence audit (`../../crates/top-cart/src/board.rs` §4):** documented Plutiedev's legacy Kega Fusion `$A130F3..FF` write-watch note and Krikzz `SSF-FS` README's guest-side startup detection; confirmed no inspected hardware/flashcart document describes runtime I²C EEPROM wiring disambiguation from bus activity (any future heuristic would require a registered hack under `docs/process/HACKS.md`).
 - **Secondary known-exceptions table (`board-profiles.csv`):** structured, one-image-per-row table (no `|` alternatives, disagreements split into `disagreement_group` rows, non-exceptions *Turma da Mônica* and *Rockman: Mega World* omitted because §2.1 covers them).
 
 ## Remaining open questions (generic policy scope)
@@ -47,7 +47,7 @@ Modern homebrew (*Demons of Asteborg*, *Pier Solar* class, SGDK/SSF-FS builds up
 
 ## What the references say
 
-- **docs/specs/md/board-profiles.md & board-profiles.csv** — loader default policy, Terraonion `MegaSD_DEV_Manual.pdf` Rev. 2 (`official`), Krikzz Extended-SSF / `SSF-FS` READMEs & `MEGAOS` changelogs (`official`/`single-source`), SGDK `flash-save` README & `Flatmap64` README (`official`), RetroShock physical PCBs (`hw-measured`), Black Falcon Games `KM28C16` teardowns (`hw-measured`), Eke-Eke `gen_eeprom.pdf` v1/v2 (`consensus`/`single-source`).
+- **../../crates/top-cart/src/board.rs & board-profiles.csv** — loader default policy, Terraonion `MegaSD_DEV_Manual.pdf` Rev. 2 (`official`), Krikzz Extended-SSF / `SSF-FS` READMEs & `MEGAOS` changelogs (`official`/`single-source`), SGDK `flash-save` README & `Flatmap64` README (`official`), RetroShock physical PCBs (`hw-measured`), Black Falcon Games `KM28C16` teardowns (`hw-measured`), Eke-Eke `gen_eeprom.pdf` v1/v2 (`consensus`/`single-source`).
 - **docs/research/known-bugs.md, Accuracy priorities and inventory** — cartridge save devices (15 records) and mappers/detection (11 records) are the #2/#8 bug classes; extensive per-title loader corrections in PicoDrive, Genesis Plus GX, jgenesis, ares and BlastEm (`single-source` each).
 - **docs/research/test-rom-census.md, §6 gap 10** — no torture ROMs for large-ROM mappers (SSF2-class banking as used by Pier Solar/modern homebrew) or save types; partially covered only by owning the titles (`unknown`).
 - **docs/research/docs-census.md, §6.10** — SSFII Genesis Technical Information documents the Sega 315-5779 bank switch (`official`).
@@ -64,12 +64,12 @@ catalog rows only add diagnostic context and use the same mapping and save
 rules as images absent from the catalog. When only save hardware is unknown,
 including the parallel-EEPROM exceptions, the selected mapper boots with
 `Save::None` and `Provenance::SaveDisabled`. Inferred mappings that cannot fit
-the image still return `NeedsProfile`. See [board-profiles.md](../specs/md/board-profiles.md)
+the image still return `NeedsProfile`. See [board profiles](../../crates/top-cart/src/board.rs)
 §6 for the selection rules.
 
 ## 2026-12-09 research follow-up
 
-[large-rom-mappers.md](../specs/md/large-rom-mappers.md) documents PicoDrive's
+[cartridge mappers](../../crates/top-cart/src/mapper.rs) documents PicoDrive's
 unmasked bank indices and SSF-FS word-write fallback with pinned citations.
 This partially answers the emulator-convention question, not physical mapper
 width or automatic selection. See [U-0534](U-0534-md-owner-large-image-mapper.md)

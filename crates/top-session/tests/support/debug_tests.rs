@@ -1009,20 +1009,18 @@ fn palette_live_changes_coalesce_to_one_write_per_entry_at_a_field_boundary() {
             .unwrap();
     }
     assert_eq!(&session.vdp().unwrap().cram[2..4], &before);
-    assert_eq!(
+    assert!(
         session
             .staging
             .debug
-            .apply_pending_palette(&mut session.system),
-        1
+            .apply_boundary_locks(&mut session.system, true)
     );
     assert_eq!(&session.vdp().unwrap().cram[2..4], &0x666_u16.to_be_bytes());
-    assert_eq!(
-        session
+    assert!(
+        !session
             .staging
             .debug
-            .apply_pending_palette(&mut session.system),
-        0
+            .apply_boundary_locks(&mut session.system, true)
     );
     session
         .edit_palette(PaletteEdit::Set {
@@ -1031,20 +1029,26 @@ fn palette_live_changes_coalesce_to_one_write_per_entry_at_a_field_boundary() {
             locked: true,
         })
         .unwrap();
-    assert_eq!(
+    assert!(
         session
             .staging
             .debug
-            .apply_pending_palette(&mut session.system),
-        1
+            .apply_boundary_locks(&mut session.system, true)
     );
-    assert_eq!(
-        session.staging.debug.apply_palette(&mut session.system),
-        0,
+    assert!(
+        !session
+            .staging
+            .debug
+            .apply_boundary_locks(&mut session.system, false),
         "field-end lock enforcement must not duplicate the live write"
     );
     session.system.debug_set_cram(1, 0x222);
-    assert_eq!(session.staging.debug.apply_palette(&mut session.system), 1);
+    assert!(
+        session
+            .staging
+            .debug
+            .apply_boundary_locks(&mut session.system, false)
+    );
     assert_eq!(&session.vdp().unwrap().cram[2..4], &0x888_u16.to_be_bytes());
     // Revert is another live value and unlocks the entry.
     let original = u16::from_be_bytes(before.try_into().unwrap()) & 0xeee;
@@ -1055,12 +1059,11 @@ fn palette_live_changes_coalesce_to_one_write_per_entry_at_a_field_boundary() {
             locked: false,
         })
         .unwrap();
-    assert_eq!(
+    assert!(
         session
             .staging
             .debug
-            .apply_pending_palette(&mut session.system),
-        1
+            .apply_boundary_locks(&mut session.system, true)
     );
     assert_eq!(&session.vdp().unwrap().cram[2..4], &original.to_be_bytes());
     assert_eq!(session.vdp_palette_locks()[1], None);
@@ -1449,26 +1452,22 @@ fn write_marks_do_not_pause_and_invalid_replacements_preserve_the_rule() {
     let mut debug = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, 1));
     let watch = ram_watch(M68K, 0xe0_0000..=0xe0_0000, Some(0x42), Mark);
     let id = debug.set_rule(watch.clone()).unwrap();
-    for (kind, phase) in [
-        (AccessKind::Read, AccessPhase::Post),
-        (AccessKind::Execute, AccessPhase::Post),
-        (AccessKind::Write, AccessPhase::Pre),
-    ] {
+    for kind in [AccessKind::Read, AccessKind::Write, AccessKind::Execute] {
         let mut bad = watch.clone();
         if let RuleSelector::Access {
             kind: k, phase: p, ..
         } = &mut bad.selector
         {
             *k = kind;
-            *p = phase;
+            *p = AccessPhase::Pre;
         }
         assert_eq!(debug.replace_rule(id, bad), Err(DebugError::Unsupported));
     }
     for (cpu, address) in [
-        (M68K, 0xc0_0000),
-        (M68K, 0xa1_0000),
-        (Z80, 0x4000),
-        (Z80, 0x7f11),
+        (M68K, 0x100),
+        (M68K, 0xc0_0024),
+        (Z80, 0x6100),
+        (Z80, 0x7f12),
     ] {
         assert_eq!(
             debug.set_rule(ram_watch(cpu, address..=address, None, Mark)),
@@ -1487,6 +1486,9 @@ fn write_marks_do_not_pause_and_invalid_replacements_preserve_the_rule() {
     assert!(!debug.armed());
     assert!(debug.rule_hits().is_empty());
 }
+
+#[path = "md_access_tests.rs"]
+mod access;
 
 mod navigation {
     use super::*;

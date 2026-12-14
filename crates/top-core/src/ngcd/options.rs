@@ -1,6 +1,244 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Neo Geo CD drive speed allowlist, copy-protection options, and rule tables
-//! (ADR-0016, S-NGCD-CD §§3, 5, HACK-0026).
+//! Neo Geo CD copy-protection compatibility and data-speed policy — recognition replies, CPY.TXT boot checks, synthetic position indexes and the per-BIOS speed allowlist.
+//!
+//! # Used in
+//!
+//! Neo Geo CD (all four board profiles; the TOP-SPD/CDZ firmware check is
+//! CDZ-specific). The drive packet and decoder mechanisms these policies gate
+//! are in `crates/top-core/src/ngcd/drive.rs` and
+//! `crates/top-core/src/ngcd/decoder.rs`.
+//!
+//! # Overview
+//!
+//! Registered compatibility policy for the three observable protection checks
+//! and for above-native data rates. Protection Off (default) uses the
+//! compatibility substitutions; Protection On exposes the mounted evidence
+//! without them.
+//!
+//! # Behaviour and quirks
+//!
+//! ## 5. Owner question — copy protection
+//!
+//! ### 5.1 Three observable checks
+//!
+//! 1. **Drive recognition.** The firmware asks TOC report `$7`. Geolith and
+//!    `NeoCD` reply with payload first byte `$02`, irrespective of sector
+//!    evidence. `FBNeo` returns `$0F` for Twinkle Star Sprites and `$02`
+//!    otherwise. Its source mentions `$02`, `$05`, `$0E` and `$0F` as accepted
+//!    values. MAME's temporary controller lacks a dedicated report `$7` branch.
+//!    Native generation of the code from the disc, and the operations behind
+//!    the extra command bytes in §1.2, remain **unknown** [U-0723]. `ref:
+//!    geolith@b165a0d:src/geo_cd.c:474-480,617-625`, `ref:
+//!    neocd_libretro@b1e04c7:src/cdromcontroller.cpp:171-179,309-322`, `ref:
+//!    fbneo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:2857-2875`, `ref:
+//!    mame@7713cf7:src/mame/shared/megacdcd.cpp:326-338` (single-source per
+//!    model).
+//!
+//! 2. **CDZ firmware boot check.** The reported TOP-SPD path reads whole
+//!    sectors for `CPY.TXT`, `BIB.TXT` and `ABS.TXT` into consecutive 2 KiB
+//!    work areas. The wiki reports a 16-bit additive checksum beginning after
+//!    the stored first word in the check record and a `NEO-GEO` NUL-terminated
+//!    marker before its flags. It describes deliberately malformed contents
+//!    with a checksum for the *corrected* result. Equality can reject the copy.
+//!    A likely prerequisite is reading the original altered contents with
+//!    correction bypassed. The available wiki description gives an ambiguous
+//!    checksum end and is inconsistent about a record at the start versus
+//!    appended to copyright text. It cannot determine exact extents and ECC
+//!    controls for every pressing. Keep the BIOS's own decisions in guest code.
+//!    The flag byte selects a region check (bit 0, with a special failing
+//!    console mode 5), an auxiliary-sector read into a cleared scratch area
+//!    (bit 1), and a flag visible to the game (bit 2). The firmware calls
+//!    disc-supplied 68000 logic following the flags and region byte and treats
+//!    a nonzero result as failure. The reported `track XX+3` does not identify
+//!    a reproducible LBA rule. Art of Fighting 3 is the worked example for the
+//!    flag and callback path. **Single-source (`NeoGeoDev`)** for the BIOS
+//!    algorithm. Independent historical patch reports support the failure
+//!    symptoms. Exact extents, ECC switch, region/mode values and
+//!    additional-sector mapping are [U-0727]. \[1], \[2], \[3].
+//!
+//! 3. **Game-side checks after boot.** The game can stop later, including in
+//!    attract mode. Geolith simulates a rising data-track position index in
+//!    report `$2`: `min(99, 1 + floor(data_lba / 300))` for its zero-based disc
+//!    LBA, encoded as BCD. `FBNeo` contains the same four-second calculation on
+//!    the image-position branch before the first track address. Its other
+//!    branch returns index 1. `NeoCD` reads the represented index and contains a
+//!    comment with a different example formula. Exact physical index origins,
+//!    reached values and other game-side checks are still [U-0728]. The
+//!    position-index workaround is emulator behaviour. The reported auxiliary
+//!    data and firmware flags could serve additional checks. Fatal Fury 3 is a
+//!    concrete later failure in two MAME software-list entries. **Single-source
+//!    (Geolith)** for the selected compatibility formula where sources differ.
+//!    **Single-source (MAME)** for the reproduction. `ref:
+//!    geolith@b165a0d:src/geo_cd.c:404-430`, `ref:
+//!    fbneo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:2786-2798`, `ref:
+//!    fbneo@c6e0c69:src/intf/cd/cd_img.inc:1739-1748,1784-1819`, `ref:
+//!    neocd_libretro@b1e04c7:src/cdromcontroller.cpp:101-113`, `ref:
+//!    mame@7713cf7:hash/neocd.xml:530-555`, \[1], \[3].
+//!
+//! ### 5.2 Boards, BIOSes and affected titles
+//!
+//! TOP-SPD on the CDZ is the firmware with the documented advanced boot check.
+//! Original FRONT-SP1 and TOP-SP1 generally accept ordinary properly mastered
+//! CD-Rs. `NeoCD` patches recognition branches in all three families. This
+//! establishes that its emulator needs accommodations in those paths, and
+//! leaves the scope of any factory front/top recognition check unresolved. A
+//! game-side check runs in the title's program and can be affected by BIOS and
+//! drive reports even on a board without TOP-SPD. Strider reports that their
+//! copies worked on their top loader. This is a witness for that board and
+//! media set, while exact firmware/game/pressing combinations are [U-0728].
+//! Universe BIOS CD runs on front/top/CDZ per its author. Its documented
+//! sector-check suppression option can weaken guest checks independently of the
+//! emulator's setting. Preserve that firmware behaviour and report its
+//! implications for On-mode and integrity, including any claim that a
+//! particular Universe configuration enforces the stock check. \[4], \[1],
+//! \[2], \[5], \[6], `ref:
+//! neocd_libretro@b1e04c7:src/bios.cpp:72-75,102-105,120-123,209-279`, `ref:
+//! mame@7713cf7:src/mame/snk/neogeocd.cpp:1125-1176` (**single-source** per
+//! report).
+//!
+//! Reported title groups, **single-source (NeoGeoDev/Strider)**, derived from
+//! the shared historical list and a pressing-by-pressing audit remains open.
+//! Use content hashes for any title-specific policy.
+//!
+//! ```text
+//! Reported checks            Titles
+//! CDZ boot and in-game       Art of Fighting 3 (Strider also lists the Japan box set), Real Bout Fatal Fury, Real Bout Fatal Fury Special, Real Bout Fatal Fury 2, The King of Fighters '96, '96 Neo Geo Collection, '97, '98 and '99, The Last Blade and The Last Blade 2, Samurai Shodown III, IV and RPG
+//! CDZ boot only              Breakers, Ironclad/Brikin'Ger, Pleasure Goal/Futsal, Magical Drop II, Metal Slug 2, Neo Drift Out, Neo Turf Masters, Ninja Master's, Ragnagard, Stakes Winner and Twinkle Star Sprites
+//! CDZ boot list discrepancy  Strider lists Metal Slug. The wiki instead lists Metal Slug X. Treat the identity and affected pressings as open [U-0728].
+//! In-game only               Fatal Fury 3, The King of Fighters '95, Neo Geo CD Special, Robo Army, Soccer Brawl and Super Sidekicks 3
+//! ```
+//!
+//! **Catalogue coverage.** The [Redump SNK – Neo Geo CD
+//! DAT](http://redump.org/datfile/ngcd/) (2026-05-06, single-source catalogue
+//! metadata) identifies 24 distinct track-1 programs for the two groups with
+//! reported in-game checks. OPT-RULES uses those raw SHA-1 values for
+//! position-index rules on stock FRONT-SP1 and TOP-SP1, and on stock TOP-SPD
+//! for the combined boot and in-game group. A catalogue match identifies the
+//! program. Individual rows carry their runtime verification status. Generic
+//! CDZ recognition also applies to the boot-only group. The CDZ boot-record
+//! overlay derives its LBA from root `CPY.TXT` with a known first-sector digest
+//! and requires the observed recognition and decoder-mode sequence (U-0727).
+//!
+//! **Protection Removed sets.** The documented patch types change the protected
+//! `CPY.TXT` sector's checksum outcome and sometimes its embedded conditionals,
+//! or change a loaded `.PRG` routine so gameplay does not execute its later
+//! originality check. Some types can be applied independently. ISO rebuilds may
+//! also change layout, indices and EDC/ECC. This describes published methods,
+//! with no claim about the unnamed contents of a specific release. The patch
+//! catalogue describes distinct CDZ and in-game patches for particular source
+//! revisions. The patch inventory and exact differences remain open. [U-0729].
+//! \[1], \[2], \[3] (**single-source** per documentation report).
+//! ### 5.3 Reference behaviour and implementation choices
+//!
+//! ```text
+//! Reference       Compatibility behaviour and limits
+//! Geolith         Fixed recognition `$02`, synthetic position index and a conditional first matching sector substitution in each decoder-reset epoch. The substitution changes a payload byte before it reaches the buffer while STAT0 reports successful decode. No evidence that this reproduces the physical malformed sector.
+//! neocd_libretro  With a real BIOS it patches recognition branches for front/top/CDZ unconditionally when the signatures match, with separate optional speed patches and selected firmware checksum patches. `$7` is also fixed at `$02`. Its data path extracts 2,048 payload bytes and `$2` uses the image index, so supplied index entries can matter. No Geolith-style payload change was found in the pinned `cdrom.cpp` and `lc8951.cpp` data path.
+//! MAME            Neo CD buffered read stages cooked payload and conditionally changes the matching copyright-record payload byte before transfer. It does this on the Neo CD shared-controller path with no strict toggle there. The shared TOC current-track result lacks the synthetic index, and Fatal Fury 3 can fail after boot.
+//! FBNeo           Uses the same style of matching sector change and a generated index on its first-index lookup path. It also supplies `$0F` for Twinkle Star Sprites using game ID and `$02` for other titles. Its CCD/SUB adapter can read some Q fields from media, while the report's index still uses the computed first-index path.
+//! ```
+//!
+//! **Single-source** per implementation. `ref:
+//! geolith@b165a0d:src/geo_lc8951.c:61-118`, `ref:
+//! geolith@b165a0d:src/geo_cd.c:404-430,474-480`, `ref:
+//! neocd_libretro@b1e04c7:src/bios.cpp:72-75,102-105,120-123,209-279`, `ref:
+//! neocd_libretro@b1e04c7:src/cdrom.cpp:213-238`, `ref:
+//! neocd_libretro@b1e04c7:src/lc8951.cpp:339-373`, `ref:
+//! neocd_libretro@b1e04c7:src/cdromcontroller.cpp:101-113,171-179`, `ref:
+//! mame@7713cf7:src/mame/shared/megacdcd.cpp:373-381,1322-1375`, `ref:
+//! mame@7713cf7:hash/neocd.xml:530-555`, `ref:
+//! fbneo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:2786-2798,2857-2875,3284-3296`,
+//! `ref: fbneo@c6e0c69:src/intf/cd/cd_img.inc:1739-1748,1784-1819`.
+//!
+//! **Project policy.** Prefer a registered drive/decoder compatibility policy
+//! for **Protection Off (default)**. Keep the image and loaded BIOS read-only.
+//! Give the supported CDZ/firmware recognition path the Geolith response and
+//! use a verified hash-scoped exception only if a title proves it needs an
+//! alternate. Prefer real Q or explicit positions when equivalent to the
+//! expected index, with the Geolith synthetic index available for missing
+//! evidence on known affected data tracks. Allow a narrowly scoped `CPY.TXT`
+//! read overlay for a known protection record found in the ISO root (ADR-0016),
+//! with the Geolith one-read substitution as evidence for the compatibility
+//! result. Preserve ordinary homebrew files and unrelated malformed sectors.
+//! Test a valid unprotected CD-R-style image with ordinary descriptor files and
+//! its original payload at Native speed through real BIOS boot. Passing just
+//! the recognition packet cannot satisfy a checksum or game callback that
+//! examines loaded bytes.
+//!
+//! Firmware patching is a possible fallback when the native recognition
+//! response cannot be reconstructed. It can selectively bypass a known firmware
+//! check and leaves media bytes alone, but is firmware-hash-specific, may
+//! interact with firmware self-checks, and cannot directly fix title-owned
+//! logic. A game patch can address a confirmed later check beyond the drive
+//! interface, but changes executed code and needs a revision-specific hash and
+//! a separate ledger entry. Prefer each fallback only on a demonstrated need.
+//! Log actually applied changes, retain option/evidence identity across
+//! restores, and let ADR-0016 resolve allowed combinations under ADR-0005.
+//! M-NGCD plan (D5), the hack registry (`docs/process/HACKS.md`), [U-0723],
+//! [U-0727], [U-0728].
+//!
+//! **Protection On** exposes the mounted evidence without the compatibility
+//! substitutions, allowing the selected firmware/game to enforce its own
+//! checks. Use supplied main-channel bytes with correction controlled by the
+//! decoder, and supplied Q or explicitly authored index positions where
+//! supported. On an ordinary unprotected disc, ordinary synthesized transport
+//! fields are sufficient for normal data/audio use. If a protection probe
+//! requires evidence the image lacks, expose only what can be reconstructed by
+//! ordinary media semantics. A cooked sector can still carry authored user
+//! bytes, but gives no original parity provenance. For a known
+//! protection-specific probe with no supported response, report a typed
+//! evidence-unavailable result to the host and allow the guest's own rejection
+//! from the actual bytes/Q or a provisional non-success recognition reply. Do
+//! not silently switch to Off, manufacture a malformed sector, or report a
+//! verified pass. Whether an unknown recognition reply has a specific physical
+//! status is [U-0723]. The recommended provisional failure is a current-state
+//! reply with zero recognition payload. Do not reject all cooked media at
+//! mount. Where a user-selected firmware already suppresses a check, On still
+//! passes through its behaviour and cannot attest to stock firmware
+//! enforcement. This is policy, with [U-0726]–[U-0729] for remaining physical
+//! and corpus questions.
+//!
+//! Proposed acceptance includes a matching-checksum failure versus a
+//! deliberately malformed raw fixture, preserved versus missing INDEX evidence,
+//! valid versus bad stored Q, and an identifiable homebrew boot with protection
+//! Off. Force the normal data read of the same synthetic anomalous sector to
+//! prove Off changes only the verified protection access. Exercise a
+//! game-side-style check after boot and require diagnostic evidence when On
+//! cannot reproduce the requested probe. Real protected-title qualification
+//! needs a documented source hash and a real-hardware comparison of both
+//! acceptance and rejection.
+//!
+//! # Known unknowns
+//!
+//! - [U-0723] — disc recognition queries
+//! - [U-0727] — cdz checksum and auxiliary sector
+//! - [U-0728] — in game checks and pressings
+//! - [U-0729] — protection removed corpus provenance
+//! - [U-0726] — media protection evidence
+//!
+//! # References
+//!
+//! 1. Copy protection, [Copy
+//!    protection](https://wiki.neogeodev.org/index.php?title=Copy_protection&oldid=5847)
+//!
+//! 2. Strider, [Strider](https://neogeocdworld.info/html/aide/protections.htm)
+//!
+//! 3. Patch catalogue, [Patch
+//!    catalogue](https://github.com/d4NY0H/neo-geo-cd-copy-protection-patches#readme)
+//!
+//! 4. System ROM, [System ROM](https://wiki.neogeodev.org/index.php/System_ROM)
+//!
+//! 5. Razoola interview, [Razoola
+//!    interview](https://neogeocdworld.info/html/interview/interview_Razoola.htm)
+//!
+//! 6. Universe BIOS, [Universe
+//!    BIOS](https://consolemods.org/wiki/Neo_Geo:UNIVERSE_BIOS_(UniBIOS)#Neo_Geo_CD_Features)
+//!
+//! [U-0723]: archived source
+//! [U-0727]: archived source
+//! [U-0728]: archived source
+//! [U-0729]: archived source
+//! [U-0726]: archived source
 
 use super::protection_catalogue::{CDZ_BOOT_RECORD_SHA256, REDUMP_POSITION_PRESSINGS};
 use super::{Board, Disc, Grid, dma};

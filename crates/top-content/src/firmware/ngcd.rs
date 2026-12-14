@@ -1,5 +1,172 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Neo Geo CD roles in the host firmware catalogue (S-NGCD-SYS §8).
+//! Neo Geo CD firmware catalogue — system ROM and zoom ROM roles, hashes and board/region rows.
+//!
+//! # Used in
+//!
+//! Neo Geo CD host firmware loading (all four board profiles). The board
+//! profiles themselves are in `crates/top-core/src/ngcd/board.rs`.
+//!
+//! # Overview
+//!
+//! Firmware identity is by SHA-1 over the file bytes, paired with the selected
+//! board and guest configuration profile.
+//!
+//! # Behaviour and quirks
+//!
+//! ## 8. Firmware inventory and region rows
+//!
+//! Firmware SHA-1 is over the file bytes. The paired MAME and `NeoCD` stock names
+//! below were confirmed as exact 16-bit byte-order aliases by hashing both byte
+//! layouts. The canonical firmware identity should be derived from the
+//! normalized image and include the selected board and guest configuration
+//! profile. The load contract always recognizes the content by hash, with human
+//! filenames given as lookup hints. the evidence index below, \[1], \[2], \[3]
+//! (consensus for recognized stock firmware families and array format,
+//! single-source (corpus) for the paired-file comparison).
+//!
+//! ```text
+//! System firmware, 512 KiB                                     SHA-1                                       Verification or catalog citation
+//! FRONT-SP1, `front-sp1.bin`                                   `53bc1f283cdf00fa2efbb79f2e36d4c8038d743a`  the evidence index below, [1], [3].
+//! FRONT-SP1 byte-order alias, `neocd_f.rom`                    `a5f4a7a627b3083c979f6ebe1fabc5d2df6d083b`  the evidence index below, [3].
+//! TOP-SP1, `top-sp1.bin`                                       `235f4d1d74364415910f73c10ae5482d90b4274f`  the evidence index below, [1], [3].
+//! TOP-SP1 byte-order alias, `neocd_t.rom`                      `cc92b54a18a8bff6e595aabe8e5c360ba9e62eb5`  the evidence index below, [3].
+//! Top prototype v0.02, `prototype_neocd_ver_0.02.bin`          `58f966724778d56c9c099c452e33e2264b5e1c0e`  the evidence index below, [1].
+//! TOP-SP1-2 / TOP-SP1-3                                        Unknown                                     Photographed markings in [4]. The reported TOP-SP1-2 dump attempt supplies no validated hash. No verified corpus member. [5], [U-0700]
+//! TOP-SPD, `neocd.bin`                                         `7bb26d1e5d1e930515219cb18bcde5b7b23e2eda`  the evidence index below, [1], [6] (CRC32), [3].
+//! TOP-SPD byte-order alias, `neocd_z.rom`                      `b0f1c4fa8d4492a04431805f6537138b842b549f`  the evidence index below, [3].
+//! Universe BIOS CD 3.2, `uni-bioscd32.rom`                     `5158b728e62b391fb69493743dcf7abbc62abc82`  the evidence index below, [1], [6] (CRC32).
+//! Universe BIOS CD 3.3, `uni-bioscd.rom` / `uni-bioscd33.rom`  `5142f205912869b673a71480c5828b1eaed782a8`  the evidence index below, [1], [6] (CRC32), [3].
+//! SMKDan front 0.07b, `neocd_sf.rom`                           `4a94719ee5d0e3f2b981498f70efc1b8f1cef325`  the evidence index below, [3].
+//! SMKDan top 0.07b, `neocd_st.rom`                             `19729b51bdab60c42aafef6e20ea9234c7eb8410`  the evidence index below, [3].
+//! SMKDan CDZ 0.07b, `neocd_sz.rom`                             `6a947457031dd3a702a296862446d7485aa89dbb`  the evidence index below, [3], [6] (CRC32).
+//! SMKDan top and CDZ 0.07 release                              Unknown                                     Patch family in [7], signatures in [2]. No SHA-1 in the pinned manifests, and no verified corpus member.
+//! ```
+//!
+//! **Auxiliary ROM.** The 128 KiB `000-lo.lo` (SHA-1
+//! `5992277debadeb64d1c1c64b0a92d9293eaf7e4a`) supplies the LSPC sprite
+//! vertical zoom lookup for every board and every system firmware. MAME lists
+//! it in both CD sets. Geolith's front/top configuration gets it from
+//! `neocdz.zip` even though the BIOS comes from `neocd.zip`. `NeoCD` synthesizes
+//! its table. Require the hashed image for the proposed profile with no
+//! inferred substitute. \[4], the evidence index below, \[1], \[8], \[9]
+//! (consensus for the CD LSPC lookup and M-NGCD policy for its input image).
+//!
+//! Stock CD nationality is board input and firmware interprets it. The
+//! photographed top-board country table and Geolith map put Japan, USA, Europe
+//! at low nibble $F, $E, $D of the high byte of $FF011C. Asia is an unverified
+//! frontend choice and Geolith aliases it to Europe there. Universe BIOS CD has
+//! its own guest settings that can override visible nationality and mode.
+//! Geolith's fresh card convenience writes come from the frontend region and
+//! use its CDZ system selection. These do not establish hardware straps and
+//! must not silently overwrite an existing card. \[10], \[11], \[1], \[12],
+//! \[13], \[14], [U-0713] (single-source for the top strap table / Geolith
+//! readback, guest behavior and historical distribution where cited).
+//!
+//! ```text
+//! Board × compatible firmware                Region rows with evidence                                                                                                                                      Override-only or still unqualified
+//! Front × FRONT-SP1                          Japan stock family and Geolith board profile                                                                                                                   US/Europe/Asia overrides. No stock front export board established. [15], [4], [16], [8]
+//! Early top × TOP-SP1                        Japan, USA and Europe top-loader region choices, with explicit strap values in Geolith's top-board documentation                                               Asia aliases Europe. Regional PCB/hash binding beyond the known early TOP-SP1 needs confirmation. [4], [10], [16]
+//! Late top × TOP-SP1-2/3                     Late physical ROM markings, Japan/US/Europe possible through the top-board interface                                                                           Exact shipped board × hash × region rows unqualified. Running early TOP-SP1 on this row is an explicit override. [4], [5], [U-0700], [U-0713]
+//! CDZ × TOP-SPD                              Japan stock; MAME/FBNeo provide CDZ export options                                                                                                             US/Europe/Asia overrides. MAME's US set name establishes an emulated choice only. [4], [16], [1], [6], [12]
+//! CDZ × Universe BIOS CD 3.2/3.3             Firmware support in MAME and FBNeo for both; Geolith profiles 3.3 as CDZ. Region chosen by guest options.                                                      Exact 3.2 vs 3.3 guest region and card defaults are unqualified here. [1], [6], [8], [13]
+//! Front / top × Universe BIOS CD 3.3         Published install and CD-player support on front/top mechanisms. Preserve the chosen mainboard with its native drive interface and use the guest region menu.  Separate early/late traces and 3.2 coverage still needed. Geolith's CD Universe selection models a CDZ and is insufficient evidence of other pairings. [13], [8], [U-0712]
+//! Front / early top / CDZ × matching SMKDan  Firmware authorship and mechanism-targeted mods, and the 0.07b hashes above                                                                                    Modified guest execution and region override rows, with late top and mismatched mechanisms unqualified. [7], [2], [6]
+//! Top prototype × early-model experiment     MAME's prototype catalog                                                                                                                                       Hardware board and region unknown. Explicit diagnostic override only. [1], [U-0700]
+//! ```
+//!
+//! **Corpus verification.** Members were verified against the hashes above.
+//! Universe BIOS CD 3.2 and 3.3 were verified. Late-top and `SMKDan` 0.07 remain
+//! unqualified. the evidence index below, [U-0714].
+//!
+//! # Known unknowns
+//!
+//! - [U-0700] — Neo Geo CD PCB assignments and late top-loader ROMs
+//! - [U-0713] — Neo Geo CD nationality straps and guest overrides
+//! - [U-0712] — Neo Geo CD ordered boot traces by firmware revision
+//! - [U-0714] — Neo Geo CD uncataloged firmware variants
+//!
+//! # References
+//!
+//! 1. M-BIOS,
+//!    [M-BIOS](https://github.com/mamedev/mame/blob/7713cf7196a5f412c206117ce2c0d01320e5379f/src/mame/snk/neogeocd.cpp#L1126-L1176)
+//!    — `ref:
+//!    MAME@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeocd.cpp:1126-1176`.
+//!
+//! 2. N-BIOS,
+//!    [N-BIOS](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/bios.cpp#L149-L288)
+//!    — `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/bios.cpp:149-288`.
+//!
+//! 3. N-catalog,
+//!    [N-catalog](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/README.md#L41-L74)
+//!    — `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:README.md:41-74`.
+//!
+//! 4. ROM, [ROM](https://wiki.neogeodev.org/index.php/System_ROM)
+//!
+//! 5. Late, [Late](https://github.com/libretro/neocd_libretro/issues/96)
+//!
+//! 6. F-catalog,
+//!    [F-catalog](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/d_neogeo.cpp#L2010-L2029)
+//!    — `ref:
+//!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/d_neogeo.cpp:2010-2029`.
+//!
+//! 7. SMK, [SMK](https://smkdan.eludevisibility.org/ngcd/)
+//!
+//! 8. G-load,
+//!    [G-load](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L204-L240)
+//!    — `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:204-240`,
+//!    `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:1193-1270`,
+//!    `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:libretro/libretro.c:1315-1333`.
+//!
+//! 9. N-map,
+//!    [N-map](https://github.com/libretro/neocd_libretro/blob/b1e04c738cb48a1dae0574b8877f6a116d270ca1/src/memory.cpp#L26-L45)
+//!    — `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:26-45`,
+//!    `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:76-104`,
+//!    `ref:
+//!    neocd_libretro@b1e04c738cb48a1dae0574b8877f6a116d270ca1:src/memory.cpp:184-253`.
+//!
+//! 10. G-reg,
+//!     [G-reg](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo_cd.c#L983-L1286)
+//!     — `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:983-1286`.
+//!
+//! 11. G-reset,
+//!     [G-reset](https://github.com/libretro/geolith-libretro/blob/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43/src/geo.c#L482-L536)
+//!     — `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:482-536`,
+//!     `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo.c:732-756`,
+//!     `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_cd.c:1982-2072`,
+//!     `ref:
+//!    Geolith@b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43:src/geo_z80.c:233-242`.
+//!
+//! 12. F-reg,
+//!     [F-reg](https://github.com/finalburnneo/FBNeo/blob/c6e0c6995e71524e90757740645c857257cefd44/src/burn/drv/neogeo/neo_run.cpp#L3351-L3580)
+//!     — `ref:
+//!    FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/neo_run.cpp:3351-3580`.
+//!
+//! 13. Universe,
+//!     [Universe](https://consolemods.org/wiki/Neo_Geo:UNIVERSE_BIOS_(UniBIOS))
+//!
+//! 14. Country straps, [Country
+//!     straps](https://www.neogeocdworld.info/medias/pdf/mod_krau.pdf#page=1)
+//!
+//! 15. Boards,
+//!     [Boards](https://wiki.neogeodev.org/index.php?title=CD_hardware_versions&oldid=8764)
+//!
+//! 16. Distribution, [Distribution](https://en.wikipedia.org/wiki/Neo_Geo_CD)
+//!
+//! [U-0700]: archived source
+//! [U-0713]: archived source
+//! [U-0712]: archived source
+//! [U-0714]: archived source
 use super::{open_image, read_image};
 use sha1::{Digest, Sha1};
 use std::path::Path;
@@ -75,7 +242,7 @@ use Revision::{
 };
 use Transform::{None as Raw, SwapWordBytes};
 
-// S-NGCD-SYS §8 (single-source catalogue identification). A private corpus
+// the NGCD board spec (`crates/top-core/src/ngcd/board.rs`) §8 (single-source catalogue identification). A private corpus
 // check of the reset vectors found guest 68000 order in neocd_f/t/z.rom.
 // The stock .bin files, top prototype, Universe CD 3.2/3.3 and all three
 // SMKDan 0.07b variants have swapped 16-bit words. 000-lo.lo stays raw.

@@ -1,6 +1,118 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Bounded virtual SD service (ram-carts.md §6, single-source F).
-//! The host prepares bytes once. Neither port access nor restore opens a path.
+//! Mega `EverDrive` PRO EDIO: bounded virtual SD file service.
+//!
+//! # Used in
+//!
+//! Mega `EverDrive` PRO on 32X/32X CD compositions (see [`super`]). The host
+//! prepares bytes once; neither port access nor restore opens a path.
+//! Single-source (F) unless marked otherwise.
+//!
+//! # Overview
+//!
+//! The PRO can expose a folder as an SD card through a byte FIFO,
+//! independent of the MD+ track table, the launcher image and the battery
+//! file. The fork uses `ARES_EDIO_SD` for the root (unset by default) and
+//! `ARES_EDIO_ROM` for a guest-visible ROM path (default `/SHFX.32X`). It
+//! has a single open file; no root means file opens fail \[1]
+//! (`everdrive-pro.cpp:1614–1624`, `edio.hpp:1–45,84–98`).
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Ports       word addresses $A130D0-$A130DF (bus write gate applies)
+//! $A130D0/D1  each write sends one byte, preferring the lower lane;
+//!             a read pops one byte duplicated across lanes, zero if empty
+//! $A130D2     D15: empty; D14-D0: available bytes capped at $7FF
+//! $A130D4     returns $55A1
+//! $A130D6     wrapping 16-bit read counter starting at zero (despite the
+//!             millisecond label)
+//! other reads preserve incoming data
+//! ```
+//!
+//! Evidence \[1]: `edio.hpp:28–45`.
+//!
+//! Request framing: send `$2B $D4`, opcode and its ones' complement, then
+//! arguments. Ignore noise until a valid header. Numbers are big-endian. A
+//! string is a 16-bit byte count and those bytes. The parser waits for the
+//! full request. Status starts at zero; distinguish immediate replies from
+//! stored status \[1] (`edio.hpp:10–18,47–83`).
+//!
+//! ```text
+//! Opcode                    Reply or effect (edio.hpp)
+//! $10                       return $A5 then stored status (78)
+//! $C0, $C5 byte+path, $D2 path
+//!                           initialize succeeds; directory load sets status
+//!                           0 with a root, 4 without; make-directory reports
+//!                           success without creating anything (79-82)
+//! $31 byte                  return ROM path string, set status 0 (83)
+//! $C9 mode byte + path      close previous file; read-only unless bit 1
+//!                           set; for writes, either bit in $0C truncates/
+//!                           creates, otherwise $10 appends/creates, else
+//!                           update existing; seek to start when mode & $30
+//!                           equals $10; status 0 on open, 4 on failure
+//!                           (84-98)
+//! $CA count32               4 without a file, else 0 and exactly count
+//!                           bytes, zero-filling short reads; no stored-
+//!                           status change (99-107)
+//! $CC count32               zero count: status 0, no reply, even without
+//!                           a file; nonzero without a file: reply 4, store
+//!                           4, expect no data (63-71,108-116); with a file
+//!                           see note 2
+//! $CE, $CF offset32         close succeeds; absolute seek sets status 0/4
+//!                           (117-118)
+//! $D0 path                  4 if absent, else 0, size32, five zero bytes
+//!                           and basename string; no stored-status change
+//!                           (119-129)
+//! other                     consume header, set success, do not implement;
+//!                           file DMA, USB and RTC are outside this model
+//!                           (1-9,130-134)
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Fork writes at capacity** (single-source, F \[1]
+//!    `everdrive-pro.cpp:1614–1624`, `edio.hpp:10–26,39–45,61–78,84–96,108–118`).
+//!    There is **no emulated capacity**. With an open file and nonzero
+//!    count, reply 0 before each block of up to 1,024 bytes; buffer each
+//!    complete block before attempting a host write; count all bytes
+//!    received toward completion, even on a short or failed write; keep the
+//!    previous status until the final block, then store 0 and attempt a
+//!    flush; neither result is checked; there is no final reply — a
+//!    following `$10` returns `$A5 $00`. The host stream alone determines
+//!    the resulting position and bytes saved; the fork neither retries nor
+//!    rolls back a partial write and specifies no fixed prefix or cursor on
+//!    failure (U-0823).
+//! 2. **Tower rule at capacity** (virtual card only; project decision). For
+//!    a nonzero write to a writable file, check the whole request before
+//!    granting the first block: start at EOF for append or the current
+//!    position otherwise; charge only growth beyond EOF, including any gap;
+//!    use non-wrapping arithmetic; allow an exact fit and overwrites on a
+//!    full card. If the bound would be exceeded, reply `$04` once, store
+//!    `$04` (so `$10` gives `$A5 $04`) and return to command parsing
+//!    immediately — grant no blocks, consume no payload, and leave the open
+//!    handle, position, length and contents unchanged. This reuses the
+//!    no-file refusal framing to avoid a partial save and makes no claim
+//!    about firmware or hardware. Tests: a 1,025-byte SD write with two
+//!    grants, short read, failed open, missing root and restore between
+//!    blocks; repeat at EOF with 1,025 then 1,024 bytes free — expect two
+//!    grants in the first case and one error with no prefix written in the
+//!    second; check status and cursor, an in-place overwrite on a full card
+//!    and append after seeking to zero.
+//!
+//! # Known unknowns
+//!
+//! - [U-0823] — EDIO full-card replies, position and partial writes on
+//!   hardware (the fork behaviour of note 1 is single-source).
+//! - [U-0822] — Firmware-specific SD behaviour (see [`super`]).
+//!
+//! # References
+//!
+//! 1. `MicroNut99`, [ares_android at 9a7010074fad](https://github.com/MicroNut99/ares_android/tree/9a7010074fadf85f4297e5fb06b016402beb278e)
+//!    (F): `cartridge/board/edio.hpp` (I) and
+//!    `cartridge/board/everdrive-pro.cpp` (E), paths under `ares/md/`.
+//!
+//! [U-0822]: archived source
+//! [U-0823]: archived source
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use sha2::{Digest, Sha256};
@@ -622,7 +734,7 @@ mod tests {
         state.read(0xa1_30d0, mem, cfg).unwrap().to_le_bytes()[0]
     }
 
-    // Single-source F plus the Tower capacity policy in ram-carts.md §6.
+    // Single-source F plus the Tower capacity policy in crates/top-core/src/x32/pro/edio.rs.
     #[test]
     fn edio_grants_two_blocks_on_exact_fit_and_refuses_growth_atomically() {
         for free in [1024_usize, 1025] {

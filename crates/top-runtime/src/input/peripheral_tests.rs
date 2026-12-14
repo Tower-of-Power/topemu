@@ -143,7 +143,7 @@ fn host_relative_motion_and_all_buttons_reach_spec_mouse_nibbles() {
                 },
             },
         );
-        // io.md's signed-low-byte baseline, including overflow and +Y up.
+        // crates/top-io/src/lib.rs's signed-low-byte baseline, including overflow and +Y up.
         assert_eq!(
             packet(&mut io, 100, 8),
             [0xb, 0xf, 0xf, 9, buttons, 15, 15, 0, 0]

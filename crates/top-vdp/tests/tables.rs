@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_vdp::{Access, Config, Level4Ack, Line, PalInterlace, Raster, Region, Width};
 
-const SPEC: &str = include_str!("../../../docs/specs/md/vdp.md");
+const SLOTS: &str = include_str!("../src/slots.rs");
+const LIB: &str = include_str!("../src/lib.rs");
+fn spec_text() -> &'static str {
+    static SPEC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SPEC.get_or_init(|| {
+        let strip = |raw: &str| {
+            raw.lines()
+                .map(|line| {
+                    line.strip_prefix("//! ")
+                        .or_else(|| line.strip_prefix("//!"))
+                        .unwrap_or(line)
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        format!("{}\n{}", strip(SLOTS), strip(LIB))
+    })
+}
 fn section(heading: &str) -> &str {
-    SPEC.split_once(heading)
+    spec_text()
+        .split_once(heading)
         .unwrap()
         .1
         .split("\n### ")

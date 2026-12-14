@@ -1,5 +1,408 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MARS VDP. See system.md, "VDP, framebuffers and composition".
+//! MARS VDP: registers, framebuffers, scanout decode, raster timing and
+//! page switching.
+//!
+//! The pixel switch (which source wins), the 4g recording contract and the
+//! host layer tap are in `video::scanout` and
+//! `crates/top-session/src/x32_video.rs`. System-level citations are numbered
+//! in the composition header (`crates/top-core/src/x32/mod.rs`); mux claims
+//! C1–C13 are the numbered references at the end of this header.
+//!
+//! #### VDP, framebuffer and composition
+//!
+//! MD / SH-2 addresses below are absolute. FM gates the VDP registers, both
+//! framebuffer aliases and CRAM. When the other side owns the interface,
+//! \[1]'s mapping rules specify undefined reads and ignored writes. \[1] states that an FM
+//! write changes access authorization immediately. The cartridge profile
+//! applies the hand-over at the next contract B boundary
+//! (rule B/3, in the `input` module header). Before SH-2 software
+//! returns ownership to the MD, drain outstanding framebuffer writes via
+//! a read of framebuffer, VDP registers or CRAM, or a VDP register/CRAM
+//! write. \[3] warns that switching before the write queue drains can
+//! disrupt the pending transaction and lock both sides. (\[1] pp. 16, 18,
+//! 21, 28, \[3] §3, `official`; see FM divergence for \[1]'s software
+//! coordination wording.)
+//!
+//! | MD | SH-2 cache-through | Register, access and defined fields | Evidence |
+//! |---|---|---|---|
+//! | $A15180 | $20004100 | Bitmap mode B/W. 15 region read-only (0 PAL, 1 NTSC), 7 PRI, 6 240-line select (PAL only), 1:0 mode (0 blank, 1 packed, 2 direct, 3 RLE). PRI, height select and mode initialize to 0. Change height during `VBlank` per the documented PAL setup constraint. \[1] warns of abnormal behavior if 240 is set on NTSC. | \[1] pp. 36, 40, 56 `official` |
+//! | $A15182 | $20004102 | Shift B/W, bit 0 SFT, one dot left when enabled. Rendering uses the line-latched setting. | \[1] pp. 38, 41, 51 and \[7] #14 `official` |
+//! | $A15184 | $20004104 | Autofill length B/W, bits 7:0. See length convention below. | \[1] pp. 38, 53 and \[2] p. 36 `official` |
+//! | $A15186 | $20004106 | Autofill start W, read/write 16-bit word address (framebuffer byte address bits 16:1). Page-local low-byte increment. | \[1] pp. 38, 53 `official` |
+//! | $A15188 | $20004108 | Autofill data W, read/write word, write starts the operation. | \[1] pp. 38, 53 `official` |
+//! | $A1518A | $2000410A | Frame control B/W. Read 15 VBLK, 14 HBLK, 13 PEN (1 palette permitted), 1 FEN (1 framebuffer busy), 0 FS (active display page). Write FS to request page; effect described below. \[1] marks FEN/FS together as R/W but defines no software FEN command. | \[1] pp. 37, 42–43, 53, 56 `official`; software FEN write U-0050 `unknown` |
+//! | $A15200–$A153FF | $20004200–$200043FF | Shared palette W. Entry i uses base + 2i. Format bit 15 through, 14:10 blue, 9:5 green, 4:0 red. CRAM persists across page swaps. | \[1] pp. 41–44 `official` |
+//!
+//! DRAM0 and DRAM1 each hold 65,536 16-bit words. FS=0 initially displays
+//! DRAM0 and maps DRAM1 for drawing. CPU access always addresses the draw
+//! page. When a swap commits, both roles change together. A request during
+//! active display waits until `VBlank`. A write in `VBlank` or while the 32X is
+//! blank is permitted to switch without waiting for the next frame. Read FS
+//! as the active page even when another is requested. Writing the same FS
+//! again requests that page again. It does not toggle. Exact commit timing
+//! inside blank and queued-beat behavior across swaps remain open.
+//! (\[1] pp. 37, 41–43, `official`; exact commit U-0055
+//! `unknown`.)
+//!
+//! A normal word write replaces both bytes including zeros. A normal byte
+//! write of zero is suppressed. For an overwrite word write, test the
+//! two lanes independently and preserve the old value wherever the new
+//! byte is zero. Overwrite byte writes also suppress zero. The two windows
+//! read the same draw-page contents in \[10] and \[9] (\[10] bus-external.cpp:10–13,
+//! bus-internal.cpp:24–28; \[9] api.rs:365–376 and vdp.rs:564–621,
+//! `consensus` for mirrored reads; \[1] pp. 41, 45, `official` for writes).
+//!
+//! **Scanout.** The first 256 words in each page are the line table. For a
+//! visible row y, take the unsigned 16-bit word at index y in the display page
+//! as the start word address in that page. A 32X nonblank line emits 320
+//! pixels. At 224 or 240 active rows, line entries beyond the active height
+//! are unused. A 320-word direct-color line consumes enough RAM that only
+//! 204 independent rows fit alongside the table. Software can reuse row
+//! pointers. Streaming across word $FFFF wraps in both emulators. \[1] warns
+//! against crossing the end of the page and describes overwrite-window data
+//! there. The physical boundary behavior remains in U-0055. A also decodes framebuffer mirrors across the broader CS2 range, including the alias at $24040000 discussed in the [32XDK video notes](https://github.com/viciious/32XDK/wiki/Video). The full physical extent and ownership behavior of those aliases are U-0201. (\[1] pp. 40,
+//! 46–52, `official`; \[10] vdp.cpp:40–66 and \[9] vdp.rs:410–497
+//! `consensus` for wrapped scanout in those models; \[10] bus-internal.cpp:24–28,43–61 `single-source` for full CS2 alias extent.)
+//!
+//! | Mode | Interpret scan data | Evidence |
+//! |---|---|---|
+//! | Blank | Suppress 32X output and preserve MD video. | \[1] pp. 36, 40, 48 `official` |
+//! | Packed | Two 8-bit CRAM indices per word, high byte first. With SFT=1 start at the low byte of the first word and take the next 320 pixels. SFT is ineffective when the line table entry's low byte is $FF. | \[1] pp. 50–51, \[7] #14 `official`; \[9] vdp.rs:499–503 also reports hardware verification |
+//! | Direct | One BGR555-plus-through word per pixel. CRAM is bypassed. SFT effects outside packed mode are disputed below. | \[1] pp. 44, 49, 51 `official` |
+//! | RLE | Each word is high-byte run field and low-byte CRAM index. Emit run field + 1 pixels, including a one-pixel run for zero, and clip the last run at x=320. | \[1] Fig. 3.13 (PDF 52), including the high-byte length-minus-one label, `official` |
+//!
+//! **Timing.** Use the MD master clock M and the SH-2 clock S. \[1] p. 54
+//! gives M=53.693175 MHz NTSC and 53.203424 MHz PAL, MD CPU=M/7 and
+//! S=3M/7 (about 23.01136 and 22.80147 MHz). \[1] Figs. 3.15–3.17 describe
+//! the nominal H40 scanline as 3420 M clocks, with 2560 active and 860
+//! blank. Use the clock values printed in the timing figures, as the blank
+//! includes unequal dot periods. They place `VBlank` assertion 224 M clocks
+//! after `HBlank` begins on the transition line (marked 27 dots), and the
+//! XHDISP offset at 24 M clocks. PEN opens 24 M clocks after `HBlank` starts
+//! in palette-driven modes. The mode, PRI and SFT latch is 668 M clocks
+//! after `HBlank` starts, 192 M clocks before it ends. A write reaching the
+//! latch before that point affects the upcoming line. \[1] Fig. 3.17 labels
+//! this point "76 dot (668 Mck)"; the dot count and the printed M clocks
+//! do not convert at a flat 8 M clocks per dot (76 × 8 = 608), because
+//! dots in blank do not all have the same period (\[1] Fig. 3.15: blank
+//! 100 dot = 860 M clocks, display 320 dot = 2560 M clocks). The printed
+//! 668 M clocks is the `official` nominal here. jgenesis instead latches
+//! 608 M clocks after its `HBlank` start (see Divergences), so a write
+//! landing between 608 and 668 M clocks after `HBlank` start is assigned
+//! to different lines by the two readings; which is right on hardware is
+//! U-0270 `unknown`. \[1] specifies 40 S
+//! clocks of FEN during VDP-side DRAM refresh, during which DRAM can still
+//! be accessed. The printed field ranges correspond to 224+38 NTSC,
+//! 224+89 PAL V28, or 240+73 PAL V30 lines. (\[1] pp. 54–56,
+//! `official`; exact MD-relative phase, same-edge behavior and observed
+//! IRQ latency in U-0055
+//! and U-0202, `unknown`.)
+//!
+//! **PEN and FEN.** In packed/RLE, CRAM is normally available during
+//! `HBlank` and `VBlank` after PEN opens. \[1] states that a palette transaction
+//! issued at PEN=0 waits until authorized, and cautions against access in
+//! the last 1 µs before PEN falls because data may be unreliable. In
+//! direct and blank modes there is no palette fetch conflict. Apply
+//! ownership before considering this availability. FEN from autofill
+//! requires software to wait before SH-2 framebuffer access. Refresh FEN
+//! still permits access. Access attempts during an active fill, pending
+//! page flip, or the PEN closing edge need hardware validation.
+//! (\[1] pp. 37, 44, 53, 56, 85, `official`; U-0050
+//! and U-0055
+//! `unknown`.)
+//!
+//! **Autofill.** DATA starts a fill on the CPU-side page. Each word receives
+//! the full DATA value, including zero. Increment only the low byte of the
+//! word address (256 words / 512 bytes per page). Use an encoded length
+//! of word count minus one, so $00 is one word and $FF is 256.
+//! For example, writing $0F at start $20FE writes 16 words through
+//! $200D and leaves $200E. Sega's documents contradict each other here:
+//! \[1]'s register text says "word length (0–255)", \[2]'s register text
+//! (p. 36) says "word length − 1 (0–255)", and the Fig. 3.14 worked example,
+//! unchanged in both revisions (\[1] p. 53, \[2] p. 51), programs $10 and shows
+//! 16 words with the address ending at $200E. The minus-one encoding is
+//! adopted because A, J, P and \[12] all implement it and \[2]'s register text
+//! agrees; the official example does not support it.
+//! \[1] and \[2] give a budget of 7 + 3 × length cycles, with "length" undefined
+//! between the two encodings. Interpret the cycle
+//! unit as S provisionally, as A and J do. For 1 and 256 words this
+//! yields 10 and 775 S clocks, roughly 0.435 and 33.68 µs NTSC.
+//! The exact units, individual word effect times, re-trigger and
+//! fill/swap interactions remain
+//! U-0055.
+//! Keep the fill busy state separate from periodic refresh.
+//! (\[1] pp. 38, 53 and \[2] pp. 36, 51, Fig. 3.14
+//! `official` but mutually inconsistent on the encoding; \[10] vdp.cpp:86–93,
+//! \[9] vdp/registers.rs:153–185 and vdp.rs:716–739, \[11] memory.c:721–736 and
+//! \[12] VDP.sv:141–151,195–204 for count minus one, `consensus`; A and J for
+//! the cycle-unit interpretation, `consensus`.)
+//!
+//! **Signal path.** The independent video mux spec defines the
+//! source flags, pixel selection and per-mode tests. In the active aperture, pass
+//! MD for bitmap blank. Otherwise pass 32X if MD signals transparency or PRI
+//! differs from through (\[1] Figs. 3.3, 3.9 and \[8] IC6/IC12, `official`).
+//! Register 7 can select a backdrop whose colour code is nonzero. Its YS
+//! qualification is U-0333.
+//! Timing at the switch and H32 alignment remain in
+//! U-0051.
+//!
+//! #### Decode the display page
+//!
+//! The first 256 words of the selected 65,536-word page are a line table. For each
+//! active line, its entry is a **word offset** within that page. Start there, even
+//! if the previous line used the same pointer or a different mode. Decode 320
+//! pixels. Shared pointers allow direct-colour images to cover 224 or 240 lines
+//! although only 204 distinct full-width rows fit after the table. \4, \5
+//!
+//! | M1:M0 | Source of colour and through |
+//! |---|---|
+//! | 00 | Blank. Pass MD video. |
+//! | 01 | Packed. Each word supplies two palette indices, high byte first. Each indexes one of 256 common CRAM words. |
+//! | 10 | Direct. Each framebuffer word supplies through at bit 15, blue at 14:10, green at 9:5 and red at 4:0. Bypass CRAM. |
+//! | 11 | Run length. The high byte encodes the number of pixels minus one, the low byte the palette index. Repeat that entry's colour **and through** for 1–256 pixels. Clip at 320 and start the next line from its own pointer. |
+//!
+//! In packed mode, SFT=1 moves the picture left one dot, starting at the first
+//! word's low byte. Sega warns that SFT becomes ineffective when the line
+//! pointer's low byte is `$FF`. R4 describes a one-dot left shift in the register
+//! definition and illustrates horizontal scrolling in packed mode. \5, \6, \9
+//!
+//! **Provisional direct and RLE rule (`single-source`, C13).** Let P be the
+//! line table's word offset for this line. Set the skip to one if the latched
+//! SFT bit is set and the low byte of P differs from `$FF`, otherwise zero.
+//! For visible dots x = 0 through 319, emit decoded pixel x + skip, including
+//! its through bit. In direct mode read the word at P + x + skip. In RLE mode
+//! start at P and consume the skip from the first expanded run. A first run of
+//! length one is exhausted by the skip, while a longer first run still emits
+//! length minus one dots before the second run begins. Clip after emitting 320
+//! dots, then restart from the next line's entry. With a skip, the final dot
+//! therefore uses source pixel 320 (zero-based). This rule assumes the source
+//! data fits on the page. U-0335 tracks confirmation at both edges and at
+//! pointers ending in `$FF`. \4–\6, \9, \13
+//!
+//! Use a normal word write to put `$0000` into a test page. Zero-byte framebuffer
+//! writes preserve the addressed lane, and a word write through the overwrite
+//! window preserves each zero lane. These are storage rules; the mux receives
+//! the resulting word. Palette access is word-wide. In packed/RLE modes observe
+//! PEN in H/V blank and finish before the final 1 µs before it drops. Direct
+//! and blank modes also permit palette access during display. \7
+//!
+//! #### Page switching and raster changes
+//!
+//! FM (MD `$A15100` or SH `$20004000`, bit 15) grants CPU access to the VDP,
+//! palette and draw page. Zero grants the MD, one grants the SH side. Complete
+//! outstanding SH framebuffer writes before returning FM to the MD. FS (MD
+//! `$A1518A` or SH `$2000410A`, bit 0) designates the **display** page. With
+//! FS=0 at reset, the VDP displays page 0 and the owner draws page 1. A write of
+//! 1 requests page 1. During active bitmap display the old page remains visible
+//! and readable as FS until the switch at the next `VBlank`. Both page roles swap
+//! together, and the palette stays common. A switch is permitted during `VBlank`
+//! or in bitmap blank mode. The precise commit edge in those intervals and a
+//! swap overlapping a queued access remain open. \7, \8; U-0055 below
+//!
+//! Bitmap mode and PRI share MD `$A15180` / SH `$20004100` (bits 1:0 and 7).
+//! SFT is bit 0 of the next word. Mode and shift can change between successive
+//! lines. Figure 3.17 places the nominal register latch 668 MD master clocks
+//! after `HBlank` begins. A write completed early in interval C supplies line n;
+//! one completed in D supplies n+1. Sega warns against a write coinciding with
+//! the latch. Decode a direct line, then a run-length line, then a blank line
+//! from the settings for **each** line. A blank band leaves the MD visible for
+//! that band. Do not assign an observed line slip to the latch from the IRQ
+//! handler's entry time alone. \9, \13; U-0270 below
+//!
+//! | Documented progressive pairing | 32X active lines | `VBlank` in lines | MD setting for active 32X |
+//! |---|---:|---:|---|
+//! | NTSC | 224 | 38 | H40 / 28 cells vertically |
+//! | PAL, 240 bit clear | 224 | 89 | H40 / 28 cells vertically |
+//! | PAL, 240 bit set | 240 | 73 | H40 / 30 cells vertically |
+//!
+//! Region readback is bit 15 of the bitmap register (1 NTSC, 0 PAL).
+//! Program the PAL height (bit 6) in `VBlank`. Sega warns of errors for 240 on
+//! NTSC. In the matched H40 diagram the active 320 dots span 2560 master
+//! clocks, blank spans 860, XHDISP follows HBLANK by 24, and VBLANK changes
+//! 224 clocks after HBLANK on the transition line. Table 3.1 permits MD H32
+//! with the 32X in bitmap blank. Active H32 overlays, interlace, unmatched
+//! heights and mid-field MD width changes have no documented crop, scaling,
+//! phase or lock-recovery rule in these figures. \9, \10; U-0051 below
+//!
+//! #### H/V observations on the SH side
+//!
+//! - Frame control bits 15 and 14 report VBLK and HBLK (one during the respective
+//!   blank). The documented SH register map supplies these flags and H Count.
+//!   It has no readable vertical line number or MD-style horizontal dot counter.
+//!   The MD's `$C00008` HV port is a separate observation on the 68000 side. \8, \11
+//! - Shared `$20004004[7:0]` programs the H interrupt interval in eligible
+//!   lines minus one. Zero requests each eligible `HBlank`. R4 uses the falling
+//!   `HBlank` edge to load the interval. Starting from zero, write 1 during `HBlank`
+//!   and the next request is the second following `HBlank`. Write it before `HBlank`
+//!   instead, and the old interval can still request at that next `HBlank`. \11
+//! - HEN (`$20004000[7]`, shared) permits H interrupts during `VBlank` when set.
+//!   H and V enables (bits 2 and 3) are independent per SH-2, reset clear, and
+//!   a set bit enables the source. H signals level 10, V level 12 at `VBlank`. Each CPU
+//!   clears its own H or V with a word write to `$20004018` or `$20004016`,
+//!   respectively. A request already asserted before masking survives until
+//!   cleared per R4. Arrival while masked, last-line eligibility and the effect
+//!   of mid-count writes are separate questions. The CPU's SR interrupt mask
+//!   governs acceptance after the board presents its level. \11; U-0202 below
+//!
+//! #### Page switching and raster changes
+//!
+//! FM (MD `$A15100` or SH `$20004000`, bit 15) grants CPU access to the VDP,
+//! palette and draw page. Zero grants the MD, one grants the SH side. Complete
+//! outstanding SH framebuffer writes before returning FM to the MD. FS (MD
+//! `$A1518A` or SH `$2000410A`, bit 0) designates the **display** page. With
+//! FS=0 at reset, the VDP displays page 0 and the owner draws page 1. A write of
+//! 1 requests page 1. During active bitmap display the old page remains visible
+//! and readable as FS until the switch at the next `VBlank`. Both page roles swap
+//! together, and the palette stays common. A switch is permitted during `VBlank`
+//! or in bitmap blank mode. The precise commit edge in those intervals and a
+//! swap overlapping a queued access remain open. \7, \8; U-0055 below
+//!
+//! Bitmap mode and PRI share MD `$A15180` / SH `$20004100` (bits 1:0 and 7).
+//! SFT is bit 0 of the next word. Mode and shift can change between successive
+//! lines. Figure 3.17 places the nominal register latch 668 MD master clocks
+//! after `HBlank` begins. A write completed early in interval C supplies line n;
+//! one completed in D supplies n+1. Sega warns against a write coinciding with
+//! the latch. Decode a direct line, then a run-length line, then a blank line
+//! from the settings for **each** line. A blank band leaves the MD visible for
+//! that band. Do not assign an observed line slip to the latch from the IRQ
+//! handler's entry time alone. \9, \13; U-0270 below
+//!
+//! | Documented progressive pairing | 32X active lines | `VBlank` in lines | MD setting for active 32X |
+//! |---|---:|---:|---|
+//! | NTSC | 224 | 38 | H40 / 28 cells vertically |
+//! | PAL, 240 bit clear | 224 | 89 | H40 / 28 cells vertically |
+//! | PAL, 240 bit set | 240 | 73 | H40 / 30 cells vertically |
+//!
+//! Region readback is bit 15 of the bitmap register (1 NTSC, 0 PAL).
+//! Program the PAL height (bit 6) in `VBlank`. Sega warns of errors for 240 on
+//! NTSC. In the matched H40 diagram the active 320 dots span 2560 master
+//! clocks, blank spans 860, XHDISP follows HBLANK by 24, and VBLANK changes
+//! 224 clocks after HBLANK on the transition line. Table 3.1 permits MD H32
+//! with the 32X in bitmap blank. Active H32 overlays, interlace, unmatched
+//! heights and mid-field MD width changes have no documented crop, scaling,
+//! phase or lock-recovery rule in these figures. \9, \10; U-0051 below
+//!
+//! #### H/V observations on the SH side
+//!
+//! - Frame control bits 15 and 14 report VBLK and HBLK (one during the respective
+//!   blank). The documented SH register map supplies these flags and H Count.
+//!   It has no readable vertical line number or MD-style horizontal dot counter.
+//!   The MD's `$C00008` HV port is a separate observation on the 68000 side. \8, \11
+//! - Shared `$20004004[7:0]` programs the H interrupt interval in eligible
+//!   lines minus one. Zero requests each eligible `HBlank`. R4 uses the falling
+//!   `HBlank` edge to load the interval. Starting from zero, write 1 during `HBlank`
+//!   and the next request is the second following `HBlank`. Write it before `HBlank`
+//!   instead, and the old interval can still request at that next `HBlank`. \11
+//! - HEN (`$20004000[7]`, shared) permits H interrupts during `VBlank` when set.
+//!   H and V enables (bits 2 and 3) are independent per SH-2, reset clear, and
+//!   a set bit enables the source. H signals level 10, V level 12 at `VBlank`. Each CPU
+//!   clears its own H or V with a word write to `$20004018` or `$20004016`,
+//!   respectively. A request already asserted before masking survives until
+//!   cleared per R4. Arrival while masked, last-line eligibility and the effect
+//!   of mid-count writes are separate questions. The CPU's SR interrupt mask
+//!   governs acceptance after the board presents its level. \11; U-0202 below
+//!
+//! #### Divergences
+//!
+//! - Sega's Fig. 3.9 uses the MD colour code. The earlier composition text treated
+//!   every backdrop as transparent. The register-7 report distinguishes them even
+//!   with MD display disabled. U-0333 tracks when the MD actually asserts YS. \1, \13
+//! - Fig. 3.17 calls the latch both 76 dots and 668 master clocks. `HBlank` has a
+//!   different dot schedule from active picture. A fixed eight-clock conversion
+//!   gives 608 and cannot resolve the capture edge. \9, \10
+//! - HW Info item 4 gives a relative displacement of ⅔ dot left on target 1.0,
+//!   ½ dot left or right on target 2.0, and a production range from ½ dot left
+//!   to ½ dot right, "undefined by MD version". Item 5 says target 1.0
+//!   brightness differs slightly from the MD while target 2.0 brightness is
+//!   identical, and that 1.x contours can be unstable with colour variation at
+//!   draw-data borders. TI item 21 says target 3.0, WS and production units use
+//!   a different encoder and filter from target 2.0x, with somewhat more vivid
+//!   colour and less blur. These observations lack a board-specific switching
+//!   delay, H32 coordinate transform or DAC transfer curve. \12, \13
+//! - R4 warns about a 320-pixel fetch extending past page end. It gives no
+//!   beat-by-beat address trace there. Keep that boundary separate from RLE
+//!   clipping within an ordinary line. [R4 PDF 47, Display precautions, `official`]
+//!
+//! #### Test expectations
+//!
+//! | Fixture | Expected observation and confidence |
+//! |---|---|
+//! | MD nonzero tile index, a transparent hole over another tile, and a hole down to register 7. Use the same black CRAM word in each. Cross all four PRI/through pairs and bitmap blank. | Compare **source IDs** to the selection table for each sampled YS state (C1, `official`). Sweep register 7 separately as a U-0333 measurement. |
+//! | Direct words `$0000/$8000`, packed word `$0001` with CRAM[0]/[1] set to those words, and RLE words `$0000/$FF01`. | Direct and packed yield two black pixels with opposite through values. RLE yields one pixel of index 0 then 256 of index 1. Add a run crossing dot 319 and check the next line starts from its own pointer. Compare unoccluded codes and select runs (C1, C4, C5, `official`). |
+//! | Alternate direct, RLE, packed and blank in bands. Complete writes well before and well after the Fig. 3.17 latch. Use repeated pointers on adjacent lines and distinguishable data under each decoder. | Only the intended lines change mode. SFT shifts packed data except at a pointer ending in FF (C5, C6, C9, `official`). Sweep the disputed latch window (U-0270). |
+//! | Toggle SFT on a direct row and on RLE rows starting with one or four red pixels followed by blue. Mark source pixel 320 green. | At an ordinary pointer, SFT=1 starts direct output at the second word. The shifted RLE rows start with blue or three reds, respectively. All three rows end in green. At a pointer ending in FF, both SFT settings give the unshifted row (C13, `single-source`; U-0335). |
+//! | Put distinct sentinels in the two pages. Write FS during active display, poll FS into `VBlank`, then write the new draw page. Repeat while bitmap blank, and change FM independently after draining writes. | Active FS and displayed sentinel agree; the old display page becomes drawable. Changing FM alone leaves the displayed sentinel unchanged (C7, C8, `official`). Record the precise swap edge as a measurement. |
+//! | Count H/V requests on both SH CPUs with opposite enables, H Count 0/1 and both HEN states. Repeat for each documented region/height. | Compare H cadence to the two R4 examples and check V level/clear locally (C11, `official`). Capture H/V status separately from ISR entry. For H32, interlace and mid-field MD width changes, record output and phase under U-0051. |
+//!
+//! # Known unknowns
+//!
+//! - U-0333 — MD transparency at register-7 backgrounds, border, gain
+//!   operators and display transitions.
+//! - U-0334 and U-0106 — Relative 32X/MD analogue transfer on identified
+//!   boards and the MD DAC levels.
+//! - U-0051 — Source phase and delay, H32/H40 transitions, height
+//!   mismatches, interlace and borders.
+//! - U-0335 — Direct/RLE one-dot skip, first-run consumption, last visible
+//!   pixel and the pointer-low-byte exception on named hardware.
+//! - U-0270 — Mode, PRI and SFT sampling near the nominal latch and writes
+//!   coincident with it.
+//! - U-0055 and U-0050 — Page end, in-blank FS commit, outstanding writes
+//!   and access boundaries.
+//! - U-0202 — H Count reload, mask/expiry races and raster IRQ ordering.
+//!
+//! # References (video mux claims)
+//!
+//! 1. Sega MAR-32-R4, Figs. 3.3 and 3.9 (PDF 39 and 48): two-stage priority,
+//!    colour-code-zero transparency, bitmap blank and both PRI/through polarities.
+//!    Black and entry-zero cases follow by varying the independent colour and
+//!    through fields in Figs. 3.6 and 3.10–13. `official` (truth table derived).
+//! 2. Sega 32X Service Manual 012, §6, IC6 pin list p. 27 (HSYNC, VSYNC, YS in,
+//!    OYS out), IC12 p. 31 (three switched pairs into the matrix): separate MD RGB
+//!    and 32X RGB inputs, MD timing/transparency input, output select before
+//!    encoding. `official`.
+//! 3. Sega Genesis Software Manual reference 106, VDP sections CRAM, Background
+//!    Color and Priority: MD CRAM, register 7 and plane transparency. `official`
+//!    (Sega fields), `hw-measured` (MD operator choice as scoped in the MD VDP spec).
+//! 4. Sega MAR-32-R4, Figs. 3.4–3.6, Table 3.2 and Figs. 3.8, 3.10–11 (PDF 41–44,
+//!    46–50): CRAM and direct BGR555 words, packed byte order, page organisation
+//!    and supported sizes. `official`.
+//! 5. Sega MAR-32-R4, Figs. 3.12–13, PDF 51–52: packed one-dot shift and RLE
+//!    count/index order, count bias and clipping (Fig. 3.13 high byte is length-1;
+//!    79 encodes 80 pixels). `official`.
+//! 6. Sega Technical Bulletin #14, 1994-09-23, also Technical Information
+//!    MAR-41-R8 item 14: line-table address low byte FF disables shift. `official`.
+//! 7. Sega MAR-32-R4, PDF 16, 18, 21, 28, 37, 41–45 and SH-2 precautions item 5
+//!    (PDF 85); Hardware Manual Supplement 1, §3: FM permissions, buffered-write
+//!    drain, zero-write handling and palette windows. `official`.
+//! 8. Sega MAR-32-R4, Frame Buffer Control Register and Switching Frame Buffers,
+//!    PDF 37, 42–43: FS request and active-page readback, VBLK/HBLK and the
+//!    blank-mode exception. `official`.
+//! 9. Sega MAR-32-R4, Bitmap Mode and Screen Shift Control registers, PDF 36, 38,
+//!    VDP Register PDF 41, Fig. 3.17 PDF 56: bitmap/SFT settings and the documented
+//!    line latch. `official` (nominal); exact capture is U-0270.
+//! 10. Sega MAR-32-R4, Tables 3.1–2 and Figs. 3.15–17, PDF 40, 46, 55–56: region,
+//!     width/height pairings, progressive output and H/V intervals. `official`.
+//! 11. Sega MAR-32-R4, SH register list and interrupt precautions, PDF 28–32, 37,
+//!     71; Genesis Software Manual reference 106, HV counter; Hitachi SH7604
+//!     Hardware Manual §5.2.3 and Table 5.3 (CPU acceptance): raster status, SH
+//!     register inventory, interval examples, masks, clear ports and IRL levels.
+//!     `official`.
+//! 12. Sega 32X Hardware Information MAR-25-R5/R6, printed p. 3 items 4–5, and
+//!     Technical Information MAR-41-R8 item 21: target-dependent displacement,
+//!     edge instability and encoder/filter revision. `official` for the
+//!     revision descriptions.
+//! 13. Developer console observations: [register 7](https://github.com/jsgroth/jgenesis/issues/688#issuecomment-4920813228),
+//!     [mixed direct/RLE](https://github.com/jsgroth/jgenesis/issues/686),
+//!     [blank bands](https://github.com/jsgroth/jgenesis/issues/692),
+//!     [SFT in three modes](https://github.com/jsgroth/jgenesis/issues/693#issuecomment-5120395915)
+//!     and [edge fringes](https://github.com/jsgroth/jgenesis/issues/584). The
+//!     stimuli are identified but lack board and calibrated pin captures.
+//!     `single-source` leads.
+//!     System-level manual citations (R4, R8, SP1, TI, TB, SM, desk notes) are
+//!     numbered in the composition header (`crates/top-core/src/x32/mod.rs`).
+//!     R4 references use PDF leaf numbers (including the cover); SM and HW Info
+//!     references use printed pages.
+
 mod scanout;
 pub(crate) use scanout::Capture;
 use top_bus::{AdapterObservation, CycleReq, Size};

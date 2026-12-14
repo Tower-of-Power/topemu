@@ -31,7 +31,7 @@
   §6; the scheduler merged by prior discussion (`crates/top-core/src/md/`
   `scheduler.rs`, `mod.rs`, `board.rs`, `decode.rs`, `exec.rs`), the
   transaction record (`crates/top-bus/src/record.rs`), both engines and
-  the test buses on main; `docs/specs/md/bus.md` ("VDP external-source
+  the test buses on main; `../../crates/top-core/src/md/board.rs` ("VDP external-source
   DMA and the 68000", and the compound bridge transfer with two ends);
   U-0120, U-0123, U-0240. For revision 3.3:
   `docs/research/reviews/adr8-k12-review-fable.md` (R-K12, the review of
@@ -41,7 +41,7 @@
 its own. Every timing it uses (a 68000 cycle of four clocks with its
 effect at `end`, a Z80 fetch with its effect two clocks before `end`, a
 bridged Z80 cycle that releases the main bus after eight 68000 clocks)
-is the `placeholder` of ADR-0002 §4.1, U-0120 and `bus.md` as main
+is the `placeholder` of ADR-0002 §4.1, U-0120 and `../../crates/top-core/src/md/board.rs` as main
 implements it. Numbers tagged `R149` were measured in that review.
 Numbers tagged `model` come from a phase-count model described in §12.
 Through revision 3.2 nothing here was measured on an implementation of
@@ -248,7 +248,7 @@ by:)* The residue latch is in the footprint of both. On a composition
 where only the 68000 reaches it, it is `Private` to the 68000. Where a
 hold engine's source beat also reads it, it is `Shared(68000, main
 bus)`: the beat mixes the latch into a partly driven source word
-(`bus.md`, "Open bus"), and it does so inside a hold of the main bus.
+(`../../crates/top-core/src/md/board.rs`, "Open bus"), and it does so inside a hold of the main bus.
 No decode and no device reads the latch in either case.
 
 **The class is the implementation, not a comment on it.** Three rules
@@ -295,7 +295,7 @@ release of each bus is latched with the timing and is never shortened.
 A compound transfer may release one bus before its `end`, never before
 its effect. On main the bridged Z80 cycle is such a transfer: granted
 at 0 without waits it holds the main bus to 168 and the sound bus to
-its `end` at 270, and its effect is at 135 (`bus.md`: "The main bus is
+its `end` at 270, and its effect is at 135 (`../../crates/top-core/src/md/board.rs`: "The main bus is
 reserved only for the overlap"; `placeholder`). This ADR does not
 change those ends.
 
@@ -360,7 +360,7 @@ ones: a 68000 cycle on work RAM or ROM, a Z80 cycle on its own RAM.
 between the 68000 and the main bus. Its accessors are 68000 cycles on
 the main bus (a fetch writes it, a partly driven read consumes it),
 68000 cycles into the Z80 aperture, which reserve the sound bus alone
-(`bus.md`: "does not take the main bus"), and source beats of the DMA
+(`../../crates/top-core/src/md/board.rs`: "does not take the main bus"), and source beats of the DMA
 hold engine, which hold the main bus. A 68000 cycle on ROM or work RAM
 is covered with the latch in its footprint. A 68000 cycle into the
 aperture is not, with or without this revision: it also appears in the
@@ -1038,7 +1038,7 @@ ahead until its exit.
   horizon takes `F(68000)`, which for an open wait is the derived
   frontier of ADR-0002 §3.1.
 - **DMA holds begin when the main bus is released, not at a cycle's
-  `end`.** `bus.md` rule 1 lets the hold begin only when the bus can be
+  `end`.** `../../crates/top-core/src/md/board.rs` rule 1 lets the hold begin only when the bus can be
   acquired, and the port grants it only at a change edge at which no
   reservation of the main bus stands. Revision 1 said this was the
   cycle's `end`. For a bridged Z80 cycle it is earlier: 168 against an
@@ -1048,7 +1048,7 @@ ahead until its exit.
   or after e (C1, C2), reserved at its grant at the same edges as in
   exact mode. So a hold begins at the same edge in both modes, at or
   after e. At equality the effect comes first and the hold's first beat
-  sees it. While the hold stands the 68000 starts nothing (`bus.md`
+  sees it. While the hold stands the 68000 starts nothing (`../../crates/top-core/src/md/board.rs`
   rule 2), so it has nothing to look ahead.
 - **A bridged cycle does not look ahead, and still orders the others.**
   It fails C1. Its effect on work RAM or ROM lies inside its main-bus
@@ -1064,7 +1064,7 @@ ahead until its exit.
   exact edge), and nothing in the present `Devices` trait lets the
   composition check it. So L7 excludes hold engines, which is what
   main does. Enabling them is listed in §14 with what it would need.
-- **A Z80 access behind a hold or behind a waiting VDP beat** (`bus.md`
+- **A Z80 access behind a hold or behind a waiting VDP beat** (`../../crates/top-core/src/md/board.rs`
   rule 4) stays Posted. Nothing is granted, so nothing looks ahead.
   "Z80 private work can run until it reaches such a beat" now includes
   its looked-ahead RAM cycles.
@@ -1684,7 +1684,7 @@ implementation code is given here.
 | `top-m68000`, `top-z80` | `src/engine.rs`, `actions.txt` | at the result's stop point of a closed cycle the engine calls `finish` at or after the bound too, and returns `Bound` on `Pending` there; the decision comes first. No state changes |
 | `top-vectors` | `src/test_bus.rs`, `src/rig.rs`, `src/toy.rs` | §11.2, K2 |
 | `tools/md-bench` | `src/main.rs` | print the `lookahead` counter with the others |
-| `docs/specs/md/bus.md` | the resource table | the objects with their access rules, the entries with their classes; a note at "one compound transaction with two ends" that the effect lies inside both reservations (I1) |
+| `../../crates/top-core/src/md/board.rs` | the resource table | the objects with their access rules, the entries with their classes; a note at "one compound transaction with two ends" that the effect lies inside both reservations (I1) |
 | `top-time`, `top-state` | | none |
 
 ### 11.2 Landing order, with the fixtures and test buses
@@ -1783,7 +1783,7 @@ small PR after its review, step **K3a**. The name K3 stays withdrawn.
 | `top-core` | `src/md/scheduler.rs` | the shortcut in `can_look_ahead` that refuses a 68000 fetch beside a third master goes, with its unit assertion: the table no longer refuses it. The audit door accepts, for a shared object, an accessor that is the master or holds the bus at that edge, and reports any other |
 | `top-core` | `src/md/board.rs` | check the actual residue access against the arbiter and record the DMA reader even for a floating or mapper-supplied response with no storage entry. A trace from the declared footprint alone misses this path |
 | `top-core` | `tests/support/scheduler.rs`, `tests/md.rs` | test 21 with its four parts; the DMA stub reads an address that nothing drives; the added cases of tests 2, 14 and 17. The pinned fast-table fingerprint and the pinned counters (`inline_completions`, `scheduler_entries`, `stops`, `lookahead`) change and are re-pinned with this revision as the reason. `cycles`, `grants`, `posts` and `refusals` by cause must not change, asserted separately as in K1 |
-| `docs/specs/md/bus.md` | the access-rule table | the residue row: "Private on the CPU-only board. Shared between the 68000 and the main bus where VDP source DMA can merge it into a partly driven word" |
+| `../../crates/top-core/src/md/board.rs` | the access-rule table | the residue row: "Private on the CPU-only board. Shared between the 68000 and the main bus where VDP source DMA can merge it into a partly driven word" |
 | `top-bus`, `top-m68000`, `top-z80`, `top-vectors`, `top-time`, `top-state` | | none. No engine edit, no lock changes, no image change |
 
 **Gate for K3a.** Every K1 and K2 gate on the combined tree: the
@@ -2000,7 +2000,7 @@ digests, the SRAM exports and the cut hashes matched the baseline.
   change. If a Z80 read's effect moves before its sample, K2 matters
   less. If a spec moves a bridged effect past the main-bus release, I1
   refuses that timing and the bridge's reservation has to be decided
-  again, in `bus.md` first.
+  again, in `../../crates/top-core/src/md/board.rs` first.
 - **Engine edits in the trusted base** (K2). Small, and behind the
   corpora, the pinned cut hashes and the trusted-base check. K1 can
   ship without them.
@@ -2072,7 +2072,7 @@ digests, the SRAM exports and the cut hashes matched the baseline.
   Drive.
 - **Nine masters against the `u8` mask** for a 32X composition.
 - **Which entries get which class.** That is the board table's, in
-  `bus.md`, with a citation where a class rests on a hardware claim.
+  `../../crates/top-core/src/md/board.rs`, with a citation where a class rests on a hardware claim.
   This ADR gives the test, and §2.2 says what it expects for the
   memories.
 - **Whether a pending effect on a covered quiet target should stop
@@ -2128,7 +2128,7 @@ digests, the SRAM exports and the cut hashes matched the baseline.
   so far would change meaning. Leaving no trace keeps main's images.
 - **Make the old coverage sentence true by holding the main bus to the
   bridge's `end`.** Rejected: it moves a DMA hold by up to 102 ticks
-  against `bus.md` to save a definition.
+  against `../../crates/top-core/src/md/board.rs` to save a definition.
 - **Refuse a lookahead while a hook is scheduled inside [g, e]**
   (for R-ADR8b). Rejected: the hook does not run only at the device's
   own edge. Main calls it at every change edge of the loop, and the
@@ -2153,7 +2153,7 @@ digests, the SRAM exports and the cut hashes matched the baseline.
   (for R-K12's finding; r3.3). The latch would then be `Witnessed` by
   the main bus and no new rule would be needed. Rejected: it changes
   the reservation streams, the arbiter's image at a cut and a sentence
-  of `bus.md` ("does not take the main bus") to save a definition. It
+  of `../../crates/top-core/src/md/board.rs` ("does not take the main bus") to save a definition. It
   is the same trade as holding the main bus to a bridge's `end`,
   rejected above.
 - **Give the hold engine a copy of the latch, taken when the hold

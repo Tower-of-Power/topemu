@@ -15,9 +15,9 @@ Mid-line CRAM writes and Overdrive 2-class effects synchronise to the H-int edge
 
 ## What the references say
 
-- **docs/specs/md/m68000.md §9 item 1** — FX68K (`fx68k@0602ee4:fx68k.sv:468-504,2314-2341`) and BlastEm (`blastem@930f80483cee:genesis.c:994-1001`, citing Genesis measurements) give **9–18** CPU clocks (49–58 clocks of interrupt latency). Motorola MC68000UM Appendix B figures B-4/B-5 draw **10–19** (50–59). ares (`ares@f14ca4059:ares/component/processor/m68000/m68000.cpp:63-66`) uses a fixed 14. Confidence: `single-source` for each endpoint; the silicon choice is `unknown`.
+- **crates/top-m68000/src/lib.rs §9 item 1** — FX68K (`fx68k@0602ee4:fx68k.sv:468-504,2314-2341`) and BlastEm (`blastem@930f80483cee:genesis.c:994-1001`, citing Genesis measurements) give **9–18** CPU clocks (49–58 clocks of interrupt latency). Motorola MC68000UM Appendix B figures B-4/B-5 draw **10–19** (50–59). ares (`ares@f14ca4059:ares/component/processor/m68000/m68000.cpp:63-66`) uses a fixed 14. Confidence: `single-source` for each endpoint; the silicon choice is `unknown`.
 - **docs/research/reviews/spec-m68000-review-sol.md, errata item 1** — FX68K `fx68k.sv:475-504,2299-2340` confirms a modulo-10 E phase and phase-gated VMA. "The exact 9–18 versus 10–19 clock endpoints and BlastEm's measurement provenance remain open." No console was used in that review.
-- **docs/specs/md/m68000.md §1.1** — the E clock is `CLK/10`, low for 6 clocks and high for 4 (`official`, UM). That duty cycle does not by itself pick the 9–18 or 10–19 window.
+- **crates/top-m68000/src/lib.rs §1.1** — the E clock is `CLK/10`, low for 6 clocks and high for 4 (`official`, UM). That duty cycle does not by itself pick the 9–18 or 10–19 window.
 
 ## How it could be settled
 
@@ -27,4 +27,4 @@ Self-measuring cartridge ROM: sweep the instruction length into a known H-int ed
 
 none yet (no emulation code exists in this repository; no hack is registered for this behaviour).
 
-Spec interim (`docs/specs/md/m68000.md` §9 item 1): model the modulo-10 E-clock counter and use **9–18** CPU clocks, following the FX68K RTL reading. Phase alignment against a real board stays open.
+Spec interim (`crates/top-m68000/src/lib.rs` §9 item 1): model the modulo-10 E-clock counter and use **9–18** CPU clocks, following the FX68K RTL reading. Phase alignment against a real board stays open.

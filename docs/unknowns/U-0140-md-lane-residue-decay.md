@@ -18,7 +18,7 @@ A byte or word read of these addresses is a normal terminated cycle. Games and b
 - **Charles MacDonald, Sega Genesis hardware notes §1** — On his sample, unused `$400000–$7FFFFF` reads return the high byte of the next instruction and a zero low byte. A denied `$A00000–$A0FFFF` read does the same, including addresses that lock up once the sound bus is granted. Writes are ignored. Confidence: `hw-measured` for that sample. It is one board, not a decay curve.
 - **Kabuto, hardware notes, “The VDP ports”** — Reading `$C00018` / `$C0001C` often returns the prefetched opcode and sometimes `$FFFF`. Status bits 15–10 are residual, typically the next opcode’s high bits, sometimes all ones. Confidence: `hw-measured` for those VDP reads. It does not transfer to expansion or the Z80 aperture.
 - **BlastEm `1935a96`, Genesis Plus GX `2499cd3`, jgenesis `c00da91`** — Prefetch, last-read, and “duplicate the selected byte” policies disagree. Confidence: `single-source` each. None is a decay measurement.
-- **docs/specs/md/bus.md, open bus** — The baseline is a per-target mask plus a prefetch fallback. Power-on residue stays [U-0010](U-0010-md-power-on-undefined-state.md) and [U-0012](U-0012-md-board-revision-fingerprint-behaviours.md). This question is the lane matrix after some driver has already run.
+- **../../crates/top-core/src/md/board.rs, open bus** — The baseline is a per-target mask plus a prefetch fallback. Power-on residue stays [U-0010](U-0010-md-power-on-undefined-state.md) and [U-0012](U-0012-md-board-revision-fingerprint-behaviours.md). This question is the lane matrix after some driver has already run.
 
 ## How it could be settled
 
