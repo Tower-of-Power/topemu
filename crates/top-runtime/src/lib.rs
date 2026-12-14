@@ -752,6 +752,10 @@ impl Runtime {
     /// Bind a non-blocking loopback GDB stub listener on the core thread for
     /// this Mega Drive session and return the bound address.
     ///
+    /// Callers with an active event stream should drain [`Self::events`] (or
+    /// send [`Command::StartGdb`] asynchronously) so a full 64-slot event
+    /// outbox cannot block the core thread while waiting for this reply.
+    ///
     /// # Errors
     /// Returns [`CommandError::Debug`] with [`DebugError::Unsupported`] for
     /// non-Mega Drive or Power Base Converter sessions, or [`CommandError::Io`]
@@ -778,6 +782,10 @@ impl Runtime {
 
     /// Stop the live GDB stub listener, clear every GDB-owned rule, and
     /// restore running if GDB paused the session.
+    ///
+    /// Callers with an active event stream should drain [`Self::events`] (or
+    /// send [`Command::StopGdb`] asynchronously) so a full 64-slot event
+    /// outbox cannot block the core thread while waiting for this reply.
     ///
     /// # Errors
     /// Returns [`CommandError::Io`] if the core thread has exited.

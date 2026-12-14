@@ -382,6 +382,11 @@ impl NonBlockingConnection {
         self.ack != AckMode::Disabled
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_awaiting_ack(&self) -> bool {
+        self.awaiting_ack.is_some()
+    }
+
     fn flush_tx(&mut self) -> io::Result<()> {
         while !self.tx.is_empty() {
             let chunk = self.tx.as_slices().0;

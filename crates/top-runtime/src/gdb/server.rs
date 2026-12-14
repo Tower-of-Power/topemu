@@ -156,12 +156,9 @@ impl GdbServer {
                             }
                         }
                         PacketAction::Detach => {
-                            let res = conn.send_packet(b"OK");
-                            handler.clear_all(session);
-                            return res;
+                            return conn.send_packet(b"OK");
                         }
                         PacketAction::Kill => {
-                            handler.clear_all(session);
                             return Ok(());
                         }
                     };
@@ -282,6 +279,16 @@ impl Handler {
         if let Some(id) = self.step_rule.take() {
             let _ = session.clear_rule(id);
         }
+    }
+
+    pub(super) fn forget_all_rules(&mut self) {
+        self.breakpoints.clear();
+        self.watchpoints.clear();
+        self.step_rule = None;
+    }
+
+    pub(super) fn forget_step(&mut self) {
+        self.step_rule = None;
     }
 
     /// Dispatch one decoded packet payload against `session`. Breakpoints,

@@ -576,6 +576,9 @@ impl Driver<'_> {
             .map_err(CommandError::Debug)?;
         if enabled {
             self.stepping = None;
+            if let Some(gdb) = &mut self.live_gdb {
+                gdb.on_rules_detached();
+            }
         }
         self.configure_rewind();
         Ok(())
@@ -770,6 +773,9 @@ impl Driver<'_> {
             previous.shutdown(session);
         }
         self.status.gdb_addr = Some(bound);
+        if std::mem::take(&mut self.gdb_paused) && self.status.paused {
+            self.resume();
+        }
         Ok(bound)
     }
 
@@ -833,7 +839,17 @@ impl Driver<'_> {
                 changed = true;
             }
             crate::gdb::live::LiveEvent::Killed => {
-                // Leave the live desktop session paused without quitting or crashing.
+                // Transfer pause ownership to the user without quitting or crashing.
+                if self.status.rewinding {
+                    self.set_rewinding(false);
+                }
+                if !self.status.paused {
+                    if let Some(probe) = self.session.core().probe() {
+                        let _ = probe.pause();
+                    }
+                    self.pause();
+                }
+                self.gdb_paused = false;
                 changed = true;
             }
         }
@@ -1025,6 +1041,9 @@ impl Driver<'_> {
 
     fn timeline_changed(&mut self) {
         self.stepping = None;
+        if let Some(gdb) = &mut self.live_gdb {
+            gdb.on_step_cancelled();
+        }
         self.status.digests = None;
         if let Some(input) = &mut self.io.input {
             input.loaded();

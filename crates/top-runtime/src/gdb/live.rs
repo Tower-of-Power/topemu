@@ -347,6 +347,20 @@ impl LiveGdb {
         }
     }
 
+    /// Drop every GDB-owned rule record after `DebugSession` detached all rules.
+    pub(crate) fn on_rules_detached(&mut self) {
+        if let Some(client) = &mut self.client {
+            client.handler.forget_all_rules();
+        }
+    }
+
+    /// Drop any armed step record after a timeline restore cancelled stepping.
+    pub(crate) fn on_step_cancelled(&mut self) {
+        if let Some(client) = &mut self.client {
+            client.handler.forget_step();
+        }
+    }
+
     /// Clear every GDB-owned rule and drop any attached client.
     pub(crate) fn shutdown(&mut self, session: &mut DebugSession) {
         if let Some(mut client) = self.client.take() {

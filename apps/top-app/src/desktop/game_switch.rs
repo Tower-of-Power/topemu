@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{collections::HashMap, io, path::Path, sync::mpsc, time::Duration};
+use std::{
+    collections::HashMap,
+    io::{self, Write as _},
+    path::Path,
+    sync::mpsc,
+    time::Duration,
+};
 use top_content::Source;
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
@@ -469,7 +475,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             match game.core.runtime.start_gdb(gdb.addr, gdb.config) {
                 Ok(bound) => {
-                    println!("gdb: listening on {bound}");
+                    let _ = writeln!(io::stdout().lock(), "gdb: listening on {bound}");
                     self.diagnostic(format_args!("gdb: listening on {bound}"));
                 }
                 Err(top_runtime::CommandError::Debug(top_host_api::DebugError::Unsupported)) => {

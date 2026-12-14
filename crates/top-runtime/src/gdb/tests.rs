@@ -967,9 +967,16 @@ fn non_blocking_connection_handles_fragmented_packets_nack_noack_and_interrupt()
         assert_eq!(server.poll_packet().unwrap(), PollPacket::None);
     }
     client.write_all(&[packet[packet.len() - 1]]).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let event = loop {
         match server.poll_packet().unwrap() {
-            PollPacket::None => thread::sleep(Duration::from_millis(1)),
+            PollPacket::None => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for fragmented packet"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
             other => break other,
         }
     };
@@ -994,7 +1001,10 @@ fn non_blocking_connection_handles_fragmented_packets_nack_noack_and_interrupt()
 
     // `QStartNoAckMode` disables ack mode only after `+` arrives.
     wait_until(
-        || server.poll_packet().unwrap() == PollPacket::None,
+        || {
+            assert_eq!(server.poll_packet().unwrap(), PollPacket::None);
+            !server.is_awaiting_ack()
+        },
         "ack consumed",
     );
     server.queue_packet(b"OK", true).unwrap();
@@ -1011,9 +1021,16 @@ fn non_blocking_connection_handles_fragmented_packets_nack_noack_and_interrupt()
 
     // Raw 0x03 Ctrl-C interrupt leaves subsequent packet bytes queued.
     client.write_all(b"\x03$?#3f").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let interrupt = loop {
         match server.poll_interrupt().unwrap() {
-            PollInterrupt::None => thread::sleep(Duration::from_millis(1)),
+            PollInterrupt::None => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for Ctrl-C interrupt"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
             other => break other,
         }
     };
@@ -1022,6 +1039,56 @@ fn non_blocking_connection_handles_fragmented_packets_nack_noack_and_interrupt()
         server.poll_packet().unwrap(),
         PollPacket::Event(PacketEvent::Packet(b"?".to_vec()))
     );
+}
+
+#[test]
+fn non_blocking_connection_unescapes_and_rejects_oversized_packet() {
+    use super::protocol::{MAX_PACKET_SIZE, NonBlockingConnection, PollPacket};
+
+    let (server_stream, mut client) = tcp_pair();
+    let mut server = NonBlockingConnection::new(server_stream).unwrap();
+
+    // Escaped payload containing `$`, `#`, and `}` unescapes accurately.
+    client.write_all(&frame_packet(b"X0,3:$#}")).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let packet = loop {
+        match server.poll_packet().unwrap() {
+            PollPacket::None => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for escaped packet"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            other => break other,
+        }
+    };
+    assert_eq!(
+        packet,
+        PollPacket::Event(PacketEvent::Packet(b"X0,3:$#}".to_vec()))
+    );
+    let mut ack = [0u8; 1];
+    client.read_exact(&mut ack).unwrap();
+    assert_eq!(ack[0], b'+');
+
+    // Oversized packet exceeds MAX_PACKET_SIZE and returns InvalidData.
+    let oversized = format!("${}#{:02x}", "a".repeat(MAX_PACKET_SIZE + 1), 0);
+    client.write_all(oversized.as_bytes()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let err = loop {
+        match server.poll_packet() {
+            Ok(PollPacket::None) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for oversized packet rejection"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            Ok(other) => panic!("expected InvalidData for oversized packet, got {other:?}"),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 }
 
 #[test]
@@ -1244,11 +1311,24 @@ fn live_gdb_ctrl_c_interrupt_and_kill_leaves_session_paused() {
     );
     assert_eq!(runtime.status().gdb_addr, Some(bound));
 
-    // Listener stays open for a subsequent reconnect.
+    // Listener stays open for a subsequent reconnect, and pause ownership stays
+    // with the user across second-client detach and `stop_gdb`.
     let mut client2 = Client::connect(bound);
     assert_eq!(client2.roundtrip("?"), "T05thread:1;");
+    assert_eq!(client2.roundtrip("Z0,206,2"), "OK");
+    wait_until(|| runtime.status().debugger_armed, "client2 armed");
     assert_eq!(client2.roundtrip("D"), "OK");
     drop(client2);
+    wait_until(|| !runtime.status().debugger_armed, "client2 detach");
+    assert!(
+        runtime.status().paused,
+        "session must stay paused after second client detaches following kill"
+    );
+    runtime.stop_gdb().unwrap();
+    assert!(
+        runtime.status().paused,
+        "session must stay paused after stop_gdb following kill"
+    );
 
     runtime.shutdown().unwrap();
 }
@@ -1349,4 +1429,200 @@ fn live_gdb_read_only_and_integrity_mode_refuse_writes() {
     assert_eq!(client.roundtrip("D"), "OK");
     drop(client);
     runtime.shutdown().unwrap();
+}
+
+#[test]
+fn live_gdb_second_client_waits_and_start_gdb_replacement_resumes_cleanly() {
+    let (runtime, mut frames) = spawn_live_md(looping_rom(), 77);
+    let bound1 = runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap();
+    runtime.send(1, crate::Command::Resume).unwrap();
+    let _ = drain_command_reply(&runtime, 1).unwrap();
+    wait_for_frame(&mut frames);
+
+    let mut client1 = Client::connect(bound1);
+    wait_until(|| runtime.status().paused, "client1 attach pause");
+    assert_eq!(client1.roundtrip("QStartNoAckMode"), "OK");
+    client1.ack = false;
+    assert_eq!(client1.roundtrip("Z0,206,2"), "OK");
+    wait_until(|| runtime.status().debugger_armed, "client1 armed");
+
+    // A second concurrent TCP connection must not disturb the active client.
+    let waiting = TcpStream::connect(bound1).unwrap();
+    assert_eq!(client1.roundtrip("?"), "T05thread:1;");
+
+    // Replacing an active listener shuts down the prior client, clears its
+    // rules, and resumes if the replaced client held the pause.
+    let bound2 = runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap();
+    assert_ne!(bound2, bound1);
+    assert_eq!(runtime.status().gdb_addr, Some(bound2));
+    assert!(!runtime.status().debugger_armed);
+    assert!(!runtime.status().paused);
+    let _ = frames.take();
+    wait_for_frame(&mut frames);
+    drop(client1);
+    drop(waiting);
+
+    let mut client2 = Client::connect(bound2);
+    wait_until(|| runtime.status().paused, "replacement attach pause");
+    assert_eq!(client2.roundtrip("?"), "T05thread:1;");
+    assert_eq!(client2.roundtrip("D"), "OK");
+    drop(client2);
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn live_gdb_integrity_mode_detaches_handler_rules() {
+    // Entering integrity mode detaches all rules in DebugSession; Handler must
+    // drop its rule table too so exiting integrity mode allows re-arming.
+    let (runtime, mut frames) = spawn_live_md(looping_rom(), 78);
+    let bound = runtime
+        .start_gdb("127.0.0.1:0".parse().unwrap(), GdbConfig::default())
+        .unwrap();
+    runtime.send(1, crate::Command::Resume).unwrap();
+    let _ = drain_command_reply(&runtime, 1).unwrap();
+    wait_for_frame(&mut frames);
+
+    let mut client = Client::connect(bound);
+    wait_until(|| runtime.status().paused, "attach pause");
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+    assert_eq!(client.roundtrip("Z0,206,2"), "OK");
+    wait_until(|| runtime.status().debugger_armed, "armed");
+
+    runtime
+        .send(2, crate::Command::SetIntegrityMode(true))
+        .unwrap();
+    assert!(matches!(
+        drain_command_reply(&runtime, 2),
+        Ok(crate::Reply::Done)
+    ));
+    assert!(!runtime.status().debugger_armed);
+    runtime
+        .send(3, crate::Command::SetIntegrityMode(false))
+        .unwrap();
+    assert!(matches!(
+        drain_command_reply(&runtime, 3),
+        Ok(crate::Reply::Done)
+    ));
+
+    assert_eq!(client.roundtrip("Z0,206,2"), "OK");
+    wait_until(
+        || runtime.status().debugger_armed,
+        "re-armed after integrity mode",
+    );
+    assert_eq!(client.roundtrip("c"), "T05thread:1;swbreak:;");
+    assert_eq!(client.roundtrip("z0,206,2"), "OK");
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+    runtime.shutdown().unwrap();
+}
+
+#[test]
+fn live_gdb_timeline_load_cancels_handler_step() {
+    use top_host_api::{
+        AudioSink, CoreSession as _, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch,
+        RunControl, RunOutcome, VideoOut,
+    };
+
+    use crate::session::RuntimeSession as _;
+
+    #[derive(Default)]
+    struct NullAudio;
+    impl AudioSink for NullAudio {
+        fn push(&mut self, _batch: PcmBatch<'_>) {}
+    }
+    #[derive(Default)]
+    struct NullEffects;
+    impl EffectSink for NullEffects {
+        fn stage(&mut self, _effect: Effect) {}
+    }
+
+    // Cancelling stepping on a timeline load clears Handler::step_rule so a
+    // later breakpoint hit is not misattributed to a completed step.
+    let rom = looping_rom();
+    let mut session = DebugSession::new(machine(&rom, 79));
+    let mut audio = NullAudio;
+    let mut effects = NullEffects;
+    let control = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    assert!(matches!(
+        session.run_frame(
+            control,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut effects,
+            },
+        ),
+        RunOutcome::FrameDone
+    ));
+    let state = session.save_user("step-cancel").unwrap();
+
+    let mut live =
+        super::LiveGdb::bind("127.0.0.1:0".parse().unwrap(), GdbConfig::default()).unwrap();
+    let bound = live.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let mut client = Client::connect(bound);
+        assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+        client.ack = false;
+        assert_eq!(client.roundtrip("Z0,206,2"), "OK");
+        client.send_only("s");
+        let stop = client.read_reply();
+        assert_eq!(client.roundtrip("D"), "OK");
+        stop
+    });
+
+    wait_until(
+        || {
+            matches!(
+                live.poll(&mut session, false).event,
+                super::live::LiveEvent::Resume { step: true }
+            )
+        },
+        "step resume",
+    );
+    assert!(live.is_stepping());
+
+    session.load_user(&state).unwrap();
+    live.on_step_cancelled();
+    assert!(!live.is_stepping());
+
+    let mut reason = None;
+    for _ in 0..8 {
+        if let RunOutcome::Stopped(stop) = session.run_frame(
+            control,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut effects,
+            },
+        ) {
+            reason = Some(stop);
+            break;
+        }
+    }
+    let reason = reason.expect("breakpoint must stop after load_user");
+    assert_eq!(
+        live.on_stop(&mut session, &reason),
+        super::live::StopOutcome::Delivered
+    );
+
+    wait_until(
+        || {
+            matches!(
+                live.poll(&mut session, false).event,
+                super::live::LiveEvent::Detached
+            )
+        },
+        "client detach",
+    );
+    assert_eq!(handle.join().unwrap(), "T05thread:1;swbreak:;");
 }
