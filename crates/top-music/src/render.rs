@@ -157,7 +157,7 @@ impl Renderer {
     /// # Panics
     /// Panics if the prepared profile has no matching audio board.
     pub fn render_source(&self, channel: Option<Channel>) -> Result<Vec<Frame>, Error> {
-        let mut rig = match &self.events {
+        let mut rig: BoardRig<&EventLog, &EventLog<SmsWrite>> = match &self.events {
             Events::Md(events) => {
                 let mut rig =
                     SoundRig::with_expansion(events, self.profile.is_pal(), self.expansion.audio());

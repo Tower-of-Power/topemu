@@ -338,7 +338,10 @@ impl Fm {
             && (self.lfo & 8 != 0 || (self.lfo_count == -2 && self.lfo_phase == 0))
     }
 
-    pub(super) fn clock(&mut self, mode: u8, csm: bool) -> [i32; 2] {
+    /// Clock every channel identically; `solo` only selects which channel
+    /// accumulates into the stereo output (`None` accumulates all, an
+    /// out-of-range index accumulates none).
+    pub(super) fn clock_solo(&mut self, mode: u8, csm: bool, solo: Option<usize>) -> [i32; 2] {
         if self.lfo & 8 != 0 {
             let period = [108, 77, 71, 67, 62, 44, 8, 5][usize::from(self.lfo & 7)];
             self.lfo_count += 1;
@@ -366,7 +369,9 @@ impl Fm {
             };
             let keys = if i == 1 && csm { 15 } else { ch.manual };
             let output = ch.clock(pitches, keys, eg, am, pm);
-            pan_add(ch.pan_depth, output, &mut stereo);
+            if solo.is_none_or(|selected| selected == i) {
+                pan_add(ch.pan_depth, output, &mut stereo);
+            }
         }
         stereo
     }

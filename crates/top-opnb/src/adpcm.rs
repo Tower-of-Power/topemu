@@ -170,8 +170,17 @@ impl Adpcm {
     }
 
     pub(super) fn mix(&self, stereo: &mut [i32; 2]) {
-        for voice in self.voices {
-            voice.mix(self.master, stereo);
+        self.mix_solo(stereo, None);
+    }
+
+    /// Add voices into `stereo` without clocking them. `None` adds all six
+    /// voices, `Some(v)` adds only voice `v`, and an out-of-range `v` adds
+    /// none.
+    pub(super) fn mix_solo(&self, stereo: &mut [i32; 2], solo: Option<u8>) {
+        for (i, voice) in self.voices.iter().enumerate() {
+            if solo.is_none_or(|selected| usize::from(selected) == i) {
+                voice.mix(self.master, stereo);
+            }
         }
     }
 }

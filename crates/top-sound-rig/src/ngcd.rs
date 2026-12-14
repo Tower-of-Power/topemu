@@ -24,6 +24,16 @@ use crate::EventLog;
 /// Length of the Neo Geo CD PCM DRAM in bytes (1 MiB).
 pub const PCM_RAM_LEN: usize = 1024 * 1024;
 
+/// YM2610 producer periods in NGCD ticks, re-exported so consumers can
+/// query exact NGCD timing without depending on `top-opnb` directly.
+pub use top_opnb::{ADPCM_PERIOD, FM_PERIOD, SSG_PERIOD, Stem as NgcdChannel};
+
+/// NGCD ticks per second (`top_time::NgcdTimebase::TICKS_PER_SECOND`).
+pub const TICKS_PER_SECOND: u64 = top_time::NgcdTimebase::TICKS_PER_SECOND;
+
+/// Ticks in one NGCD field (`top_time::NgcdTimebase::FIELD`).
+pub const FIELD_TICKS: u64 = top_time::NgcdTimebase::FIELD;
+
 /// YM2610 register bank mapped on the Z80 sound bus.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpnbBank {
@@ -57,6 +67,7 @@ pub struct NgcdRig<L> {
     mixer: NgcdMixer,
     pcm: Box<[u8]>,
     cut: u64,
+    solo: Option<NgcdChannel>,
 }
 
 impl<L: Borrow<EventLog<NgcdWrite>>> NgcdRig<L> {
@@ -71,6 +82,25 @@ impl<L: Borrow<EventLog<NgcdWrite>>> NgcdRig<L> {
             mixer: NgcdMixer::power_on(),
             pcm: ram,
             cut: 0,
+            solo: None,
+        }
+    }
+
+    /// Solo one YM2610 stem, or restore the full mix with `None`. The
+    /// selection only filters the mixed output; the chip clocks every
+    /// channel identically either way.
+    ///
+    /// Set the selection before rendering for stem export. Changing it
+    /// mid-stream advances the mixer to the current cut and clears its held
+    /// DAC and SSG levels so non-solo audio does not linger until the next
+    /// producer edge; the mixer's SSG DC estimator history still reflects
+    /// what was previously rendered.
+    pub fn solo(&mut self, channel: Option<NgcdChannel>) {
+        if self.solo != channel {
+            self.mixer.advance(self.cut);
+            self.mixer.set_dac([0; 2]);
+            self.mixer.set_ssg([0; 3]);
+            self.solo = channel;
         }
     }
 
@@ -107,10 +137,11 @@ impl<L: Borrow<EventLog<NgcdWrite>>> NgcdRig<L> {
         }
         let source_start = source.unwrap_or(0);
         let events = source.map_or(&[][..], |at| self.log.borrow().window(at..at + duration));
+        let solo = self.solo;
         let (chip, mixer, pcm) = (&mut self.chip, &mut self.mixer, &mut self.pcm);
         for event in events {
             let at = start + (event.tick - source_start);
-            advance_inclusive(chip, mixer, pcm, at, &mut emit);
+            advance_inclusive(chip, mixer, pcm, at, solo, &mut emit);
             match event.write {
                 NgcdWrite::OpnbAddress { bank, reg } => {
                     chip.write(
@@ -143,7 +174,7 @@ impl<L: Borrow<EventLog<NgcdWrite>>> NgcdRig<L> {
                 }
             }
         }
-        advance_exclusive(chip, mixer, pcm, end, &mut emit);
+        advance_exclusive(chip, mixer, pcm, end, solo, &mut emit);
         self.cut = end;
     }
 }
@@ -153,10 +184,11 @@ fn step(
     mixer: &mut NgcdMixer,
     pcm: &[u8],
     at: u64,
+    solo: Option<NgcdChannel>,
     emit: &mut impl FnMut(u64, [i16; 2]),
 ) {
     mixer.advance(at);
-    let stems = chip.service(at, pcm);
+    let stems = chip.service_solo(at, pcm, solo);
     if let Some(dac) = stems.dac {
         mixer.set_dac(dac);
     }
@@ -176,6 +208,7 @@ fn advance_inclusive(
     mixer: &mut NgcdMixer,
     pcm: &[u8],
     target: u64,
+    solo: Option<NgcdChannel>,
     emit: &mut impl FnMut(u64, [i16; 2]),
 ) {
     loop {
@@ -183,7 +216,7 @@ fn advance_inclusive(
         if at > target {
             return;
         }
-        step(chip, mixer, pcm, at, emit);
+        step(chip, mixer, pcm, at, solo, emit);
     }
 }
 
@@ -193,6 +226,7 @@ fn advance_exclusive(
     mixer: &mut NgcdMixer,
     pcm: &[u8],
     end: u64,
+    solo: Option<NgcdChannel>,
     emit: &mut impl FnMut(u64, [i16; 2]),
 ) {
     loop {
@@ -200,7 +234,7 @@ fn advance_exclusive(
         if at >= end {
             return;
         }
-        step(chip, mixer, pcm, at, emit);
+        step(chip, mixer, pcm, at, solo, emit);
     }
 }
 
@@ -453,5 +487,100 @@ mod tests {
         assert_eq!(at, after);
         assert_ne!(before, at);
         assert_eq!(render_cuts(&log_at, &[], &[deadline], end), at);
+    }
+
+    #[test]
+    fn solo_isolates_fm_ssg_and_adpcm_stems_and_silences_the_rest() {
+        fn render(
+            log: &EventLog<NgcdWrite>,
+            pcm: &[u8],
+            end: u64,
+            solo: Option<NgcdChannel>,
+        ) -> Frames {
+            let mut rig = NgcdRig::new(log, pcm);
+            rig.solo(solo);
+            let mut frames = Frames::new();
+            rig.render_until(end, |at, frame| frames.push((at, frame)));
+            frames
+        }
+
+        let log = EventLog::new(sounding_events()).unwrap();
+        let pcm = pcm_pattern();
+        let pair = top_time::NgcdTimebase::OUTPUT_PAIR;
+        // Long enough for the programmed SSG tone/noise gates to open.
+        let end = log.as_slice().last().map_or(0, |event| event.tick) + 80 * pair;
+
+        let full = render(&log, &pcm, end, None);
+        assert!(full.iter().any(|&(_, frame)| frame != [0; 2]));
+        // Restoring `None` after a solo selection restores the full mix.
+        assert_eq!(
+            {
+                let mut rig = NgcdRig::new(&log, &pcm);
+                rig.solo(Some(NgcdChannel::Fm(1)));
+                rig.solo(None);
+                let mut frames = Frames::new();
+                rig.render_until(end, |at, frame| frames.push((at, frame)));
+                frames
+            },
+            full
+        );
+        assert_eq!(render(&log, &pcm, end, None), full);
+
+        // The combined log sounds FM channels 0 and 2, SSG lane 0 and
+        // ADPCM-A voice 0; each of those solos is audible on its own...
+        for solo in [
+            NgcdChannel::Fm(0),
+            NgcdChannel::Fm(2),
+            NgcdChannel::Ssg(0),
+            NgcdChannel::AdpcmA(0),
+        ] {
+            let frames = render(&log, &pcm, end, Some(solo));
+            assert!(
+                frames.iter().any(|&(_, frame)| frame != [0; 2]),
+                "{solo:?} silent: {frames:?}"
+            );
+            assert_ne!(frames, full, "{solo:?} matches full mix");
+        }
+        // ...while every stem the log does not sound (and out-of-range
+        // indices) stays silent even though the other stems are playing.
+        for solo in [
+            NgcdChannel::Fm(1),
+            NgcdChannel::Fm(3),
+            NgcdChannel::Fm(9),
+            NgcdChannel::Ssg(1),
+            NgcdChannel::Ssg(2),
+            NgcdChannel::Ssg(9),
+            NgcdChannel::AdpcmA(1),
+            NgcdChannel::AdpcmA(5),
+            NgcdChannel::AdpcmA(9),
+        ] {
+            let frames = render(&log, &pcm, end, Some(solo));
+            assert!(
+                frames.iter().all(|&(_, frame)| frame == [0; 2]),
+                "{solo:?} leaked audio"
+            );
+        }
+    }
+
+    #[test]
+    fn solo_mid_stream_clears_held_stems() {
+        let mut events = Vec::new();
+        let (mut tick, mut seq) = (0u64, 0u64);
+        program_fm(&mut events, &mut tick, &mut seq, OpnbBank::A, 0x24, 0xc0);
+        let program_end = tick;
+        let log = EventLog::new(events).unwrap();
+        let pair = top_time::NgcdTimebase::OUTPUT_PAIR;
+        let cut = (program_end.div_ceil(pair) + 20) * pair + 1;
+
+        let mut rig = NgcdRig::new(&log, &[]);
+        let mut pre = Frames::new();
+        rig.render_until(cut, |at, frame| pre.push((at, frame)));
+        assert!(pre.iter().any(|&(_, frame)| frame != [0; 2]));
+
+        rig.solo(Some(NgcdChannel::Fm(1)));
+        let mut post = Frames::new();
+        rig.render_until(cut + 5 * pair, |at, frame| post.push((at, frame)));
+        assert!(!post.is_empty());
+        assert!(post.iter().all(|&(_, frame)| frame == [0; 2]));
     }
 }
