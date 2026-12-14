@@ -420,10 +420,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             self.report(error);
         }
-        if let Some(source) = mega_cd_retry
-            && let Err(error) = self.request_mega_cd_retry(source)
-        {
-            self.report(error);
+        if let Some(source) = mega_cd_retry {
+            self.request_mega_cd_retry(source);
         }
         if let Some(answer) = disc_answer {
             let prompt = self.disc_prompt.take();

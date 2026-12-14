@@ -278,6 +278,19 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
+    /// Attach a chosen disc and start the cartridge with it. A choice that
+    /// cannot be saved, or a cartridge that cannot be read, is the launch's
+    /// failure dialog.
+    pub(super) fn attach_disc(&mut self, source: &Source, cue: &Path) {
+        if let Err(error) = self.attach_choice(source, cue) {
+            let problem = crate::load_error::Problem::launch_setup(
+                &format!("attach {}", cue.display()),
+                &error,
+            );
+            self.refuse(source, None, problem);
+        }
+    }
+
     pub(super) fn attach_choice(&mut self, source: &Source, cue: &Path) -> io::Result<()> {
         let cue = pairing::portable_cue(&source.path, cue)?;
         let value = cue
@@ -416,10 +429,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 path.map_or(Ok(()), |path| {
                     if choice == DiscChoice::Pair32x {
                         self.request_mode1_edit(source.clone(), Some(path));
-                        Ok(())
                     } else {
-                        self.attach_choice(&source, &path)
+                        self.attach_disc(&source, &path);
                     }
+                    Ok(())
                 })
             });
             if let Err(e) = result {

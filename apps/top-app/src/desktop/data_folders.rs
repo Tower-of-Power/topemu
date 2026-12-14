@@ -141,7 +141,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     warnings.extend(self.config.warnings().iter().map(ToString::to_string));
                     self.refresh_shader();
                     self.shell.hotkeys = hotkeys;
-                    if !warnings.is_empty() {
+                    // A launch-failure dialog raised by the restart above
+                    // keeps its place; the warnings follow its lines.
+                    if let Some(dialog) = &mut self.dialog {
+                        dialog.lines.extend(warnings);
+                    } else if !warnings.is_empty() {
                         self.dialog = Some(Dialog::plain("Configuration warnings", warnings));
                     }
                     self.saved_view = library_view::load(&self.config.settings);

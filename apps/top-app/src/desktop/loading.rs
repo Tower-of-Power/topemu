@@ -33,6 +33,9 @@ use crate::{
 };
 
 type Result = std::result::Result<launch::Staged, launch::Refusal>;
+
+/// Longest launch-log entry: room for a long path, summary and detail.
+const LOG_LINE_CHARS: usize = 2000;
 type WorkResult = std::result::Result<Prepared, launch::Refusal>;
 
 enum Prepared {
@@ -187,10 +190,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Write one launch event to the console, the running game's log, and
     /// the launch log while diagnostic logs are on.
     pub(super) fn log_launch(&self, message: std::fmt::Arguments<'_>) {
-        super::say(&message.to_string());
+        // One event per line, whatever a path or an error contains.
+        let line = crate::load_error::one_line(&message.to_string(), LOG_LINE_CHARS);
+        super::say(&line);
         if self.config.settings.save_diagnostic_logs
-            && let Err(error) =
-                crate::diagnostic_log::launch_event(&self.diagnostic_directory(), message)
+            && let Err(error) = crate::diagnostic_log::launch_event(
+                &self.diagnostic_directory(),
+                format_args!("{line}"),
+            )
         {
             super::say(&format!("Could not write the launch log: {error}"));
         }
@@ -365,12 +372,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         );
     }
 
-    pub(super) fn request_mega_cd_retry(&mut self, source: Source) -> io::Result<()> {
-        self.save_disc_target(&source, top_ui::game_list::DiscTargetChoice::MegaCd)?;
+    pub(super) fn request_mega_cd_retry(&mut self, source: Source) {
+        if let Err(error) =
+            self.save_disc_target(&source, top_ui::game_list::DiscTargetChoice::MegaCd)
+        {
+            let problem = Problem::launch_setup("save Mega CD as this disc's system", &error);
+            self.refuse(&source, None, problem);
+            return;
+        }
         self.request_disc(source, |config, folders, source, trace| {
             launch::stage_disc(config, folders, source, trace, true)
         });
-        Ok(())
     }
 
     fn request_disc(
@@ -448,13 +460,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 self.finish_open(Ok(*staged))
             }
             Ok(Prepared::Mode1Edit(edit)) => {
-                let result = self.apply_mode1_edit(&edit);
-                self.load_trace.finish(if result.is_ok() {
-                    "pairing_updated"
-                } else {
-                    "pairing_failed"
-                });
-                result
+                match self.apply_mode1_edit(&edit) {
+                    Ok(()) => self.load_trace.finish("pairing_updated"),
+                    Err(error) => {
+                        self.load_trace.finish("pairing_failed");
+                        let problem = Problem::launch_setup("save the Mega CD pairing", &error);
+                        self.refuse(&load.source, None, problem);
+                    }
+                }
+                Ok(())
             }
             Err(error) => self.finish_open(Err(error)),
         };
@@ -822,6 +836,23 @@ mod desktop_tests {
         // A repeated double-click keeps the load in flight.
         app.request_library(GameId(7), &source);
         assert_eq!(app.launch_pending(), Some(&pending));
+        // A different file replaces it, and the indicator follows.
+        let other = Source::file(scratch.0.join("Other Game.md"));
+        app.request_library(GameId(9), &other);
+        let replaced = app.launch_pending().unwrap();
+        assert_eq!(
+            (replaced.title.as_str(), replaced.game),
+            ("Other Game", Some(GameId(9)))
+        );
+        assert!(
+            launch_log(&app)
+                .lines()
+                .any(|line| line.contains("Launch abandoned (superseded): ")
+                    && line.contains("Pending Game.md")),
+            "{}",
+            launch_log(&app)
+        );
+        app.request_library(GameId(7), &source);
 
         // Pending -> running.
         finish(&mut app);

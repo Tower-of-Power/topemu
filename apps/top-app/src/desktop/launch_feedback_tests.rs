@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MPL-2.0
+// Launch steps that used to end in a transient toast: each is now the
+// failure dialog and a launch-log line (PR #97 review).
+
+fn launches(app: &Desktop) -> String {
+    fs::read_to_string(app.diagnostic_directory().join(crate::diagnostic_log::LAUNCH_LOG))
+        .unwrap_or_default()
+}
+
+/// Make every later configuration save fail: the file's place is taken by
+/// a folder with something in it.
+fn block_config_saves(root: &Path) {
+    let path = root.join("config.toml");
+    let _ = fs::remove_file(&path);
+    fs::create_dir_all(path.join("blocked")).unwrap();
+}
+
+fn assert_setup_failure(app: &mut Desktop, step: &str, file: &str) {
+    let dialog = app.dialog.take().expect("a dialog, not a toast");
+    assert!(
+        dialog.lines[0].starts_with(&format!("TopEmu could not {step}")),
+        "{:?}",
+        dialog.lines
+    );
+    assert!(dialog.detail.is_some_and(|detail| !detail.is_empty()));
+    let log = launches(app);
+    assert!(
+        log.lines()
+            .any(|line| line.contains("Launch failed: ") && line.contains(file)),
+        "{file}\n{log}"
+    );
+}
+
+#[test]
+fn mdplus_setup_failures_are_launch_dialogs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config");
+    let rom = write(dir.path(), "Concert.md", &synthetic_cartridge());
+    write(dir.path(), "Concert.cue", MDPLUS_CUE);
+    write(dir.path(), "track.bin", &[7; 2352]);
+    let mut app = desktop(&root);
+    app.config.settings.save_diagnostic_logs = true;
+    let key = game_key(&synthetic_cartridge());
+    let open = |app: &mut Desktop| {
+        app.request_open(&rom);
+        wait_for("cartridge load", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        assert!(app.mdplus_prompt.is_some());
+    };
+
+    // A firmware setting the import cannot use: before, `?` into a toast.
+    app.config
+        .settings
+        .game_options
+        .entry(key.clone())
+        .or_default()
+        .insert(super::mdplus::FIRMWARE.into(), "9.99".into());
+    open(&mut app);
+    app.answer_mdplus(top_ui::notice::MdPlusAnswer::Yes).unwrap();
+    assert!(app.mdplus_import.is_none());
+    assert_setup_failure(&mut app, "use this game's MegaSD firmware setting", "Concert.md");
+
+    // The pack imports but its choice cannot be saved: before, the staged
+    // game was dropped behind a toast.
+    app.config
+        .settings
+        .game_options
+        .get_mut(&key)
+        .unwrap()
+        .remove(super::mdplus::FIRMWARE);
+    open(&mut app);
+    block_config_saves(&root);
+    app.answer_mdplus(top_ui::notice::MdPlusAnswer::Yes).unwrap();
+    finish_mdplus(&mut app);
+    assert!(app.game.is_none());
+    assert_setup_failure(&mut app, "save the MD+ pack choice", "Concert.md");
+}
+
+#[test]
+fn disc_choice_failures_are_launch_dialogs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(&dir.path().join("config"));
+    app.config.settings.save_diagnostic_logs = true;
+
+    // Retry as Mega CD for a disc that is gone: before, a toast and not
+    // even a "requested" line.
+    app.request_mega_cd_retry(top_content::Source::file(dir.path().join("Gone.cue")));
+    assert!(app.loading.is_none());
+    assert_setup_failure(&mut app, "save Mega CD as this disc's system", "Gone.cue");
+
+    // Attach a chosen disc to a cartridge that is gone: before, a toast.
+    let cue = write(dir.path(), "Music.cue", MDPLUS_CUE);
+    app.attach_disc(
+        &top_content::Source::file(dir.path().join("Vanished.md")),
+        &cue,
+    );
+    assert!(app.game.is_none());
+    assert_setup_failure(&mut app, "attach", "Vanished.md");
+}
+
+#[test]
+fn a_data_folder_change_keeps_the_launch_failure_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    let folders = Folders::load(root.clone(), dir.path().join("legacy")).unwrap();
+    let (started, _) = folders.start().unwrap();
+    // A setting that is not a string: the file opens with a warning, which
+    // a Root change shows again from the copied file.
+    let file = folders
+        .path(top_ui::settings::DataFolder::Config, &started.settings)
+        .join("config.toml");
+    let mut text = fs::read_to_string(&file).unwrap_or_default();
+    text.push_str("\n[options]\nunused_number = 5\n");
+    fs::write(&file, text).unwrap();
+    let config = ConfigFile::open(file).unwrap();
+    assert!(!config.warnings().is_empty());
+    let mut app = Desktop::new(
+        config,
+        folders,
+        SdlBackend::default(),
+        Err("no audio in tests".into()),
+        SdlInput::default(),
+    );
+    let rom = write(dir.path(), "Pair.md", &synthetic_cartridge());
+    // A pairing edit cannot be repeated on its own.
+    app.request_mode1_edit(top_content::Source::file(&rom), None);
+    app.change_location(top_ui::settings::DataFolder::Root, Some(dir.path().join("moved")));
+    let dialog = app.dialog.as_ref().unwrap_or_else(|| {
+        panic!("no dialog; notice {:?}, loading {}", app.notice, app.loading.is_some())
+    });
+    assert!(
+        dialog.lines[0].starts_with("A data folder changed while this game was loading"),
+        "{:?}",
+        dialog.lines
+    );
+    assert!(dialog.lines.len() > 1, "the warnings follow: {:?}", dialog.lines);
+}

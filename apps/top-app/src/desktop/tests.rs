@@ -18,6 +18,7 @@ include!("game_switch_tests.rs");
 include!("hack_browser_tests.rs");
 include!("disc_tests.rs");
 include!("mdplus_tests.rs");
+include!("launch_feedback_tests.rs");
 include!("controls_tests.rs");
 include!("library_view_tests.rs");
 include!("performance_tests.rs");

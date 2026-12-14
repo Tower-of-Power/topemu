@@ -540,8 +540,12 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
     assert!(!description(&idle, "Comet Courier").contains("Loading"));
 }
 
+/// The notice a launch failure is shown in, with a missing-file Problem's
+/// words: summary first, technical detail under it and in its description,
+/// and the idle status bar behind it. The host's wiring from each failure
+/// to this notice is tested in top-app.
 #[test]
-fn a_launch_failure_explains_itself_with_its_detail() {
+fn failure_notice_shows_summary_and_technical_detail() {
     let mut gallery = gallery();
     let lines = vec!["The file is no longer there. It may have been moved or renamed.".to_owned()];
     let message = Message {
