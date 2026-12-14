@@ -9,7 +9,9 @@
 //! timestamps are NGCD ticks (`top_time::NgcdTimebase`). Device deadlines at
 //! the exact tick of a port strobe are serviced before the strobe applies,
 //! and reads of the log observe the same deadlines so that chunked renders
-//! are bit-identical to a single-shot render.
+//! are bit-identical to a single-shot render. Only the YM2610 (FM, SSG,
+//! ADPCM-A) stems and 1 MiB PCM RAM are modeled; the board mixer's CD-DA stem
+//! remains silent (`[0; 2]`).
 
 use core::{borrow::Borrow, ops::Range};
 
@@ -22,17 +24,26 @@ use crate::EventLog;
 /// Length of the Neo Geo CD PCM DRAM in bytes (1 MiB).
 pub const PCM_RAM_LEN: usize = 1024 * 1024;
 
+/// YM2610 register bank mapped on the Z80 sound bus.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpnbBank {
+    /// Bank A, wired to Z80 ports `$04` (address) and `$05` (data).
     A,
+    /// Bank B, wired to Z80 ports `$06` (address) and `$07` (data).
     B,
 }
 
+/// Timed write or reset event replayed by [`NgcdRig`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NgcdWrite {
+    /// Register address strobe (`$04` for bank A, `$06` for bank B).
     OpnbAddress { bank: OpnbBank, reg: u8 },
+    /// Register data write (`$05` for bank A, `$07` for bank B).
     OpnbData { bank: OpnbBank, value: u8 },
+    /// Write to the 1 MiB PCM DRAM; addresses at or past [`PCM_RAM_LEN`] are
+    /// ignored.
     PcmByte { address: u32, value: u8 },
+    /// Sound-only reset mirroring the live board's Z80 sound reset strobe.
     SoundReset,
 }
 
@@ -51,19 +62,12 @@ pub struct NgcdRig<L> {
 impl<L: Borrow<EventLog<NgcdWrite>>> NgcdRig<L> {
     #[must_use]
     pub fn new(log: L, pcm: &[u8]) -> Self {
-        Self::with_chip_origin(log, pcm, 0)
-    }
-
-    /// Build a rig whose chip deadlines are anchored at `chip_origin`,
-    /// matching a board reset at that tick.
-    #[must_use]
-    pub fn with_chip_origin(log: L, pcm: &[u8], chip_origin: u64) -> Self {
         let mut ram = vec![0u8; PCM_RAM_LEN].into_boxed_slice();
         let len = pcm.len().min(PCM_RAM_LEN);
         ram[..len].copy_from_slice(&pcm[..len]);
         Self {
             log,
-            chip: Opnb::power_on(chip_origin),
+            chip: Opnb::power_on(0),
             mixer: NgcdMixer::power_on(),
             pcm: ram,
             cut: 0,
@@ -404,5 +408,50 @@ mod tests {
                 .iter()
                 .all(|&(_, frame)| frame == [0; 2])
         );
+    }
+
+    fn ssg_mute_at(deadline: u64, mute_tick: u64) -> EventLog<NgcdWrite> {
+        let mut events = Vec::new();
+        let (mut tick, mut seq) = (0u64, 0u64);
+        push_reg(&mut events, &mut tick, &mut seq, OpnbBank::A, 0x00, 0x01);
+        push_reg(&mut events, &mut tick, &mut seq, OpnbBank::A, 0x07, 0x3e);
+        push_reg(&mut events, &mut tick, &mut seq, OpnbBank::A, 0x08, 0x0f);
+        assert!(tick < deadline - 2);
+        events.push(TimedWrite {
+            tick: deadline - 2,
+            seq,
+            write: NgcdWrite::OpnbAddress {
+                bank: OpnbBank::A,
+                reg: 0x08,
+            },
+        });
+        seq += 1;
+        events.push(TimedWrite {
+            tick: mute_tick,
+            seq,
+            write: NgcdWrite::OpnbData {
+                bank: OpnbBank::A,
+                value: 0x00,
+            },
+        });
+        EventLog::new(events).unwrap()
+    }
+
+    #[test]
+    fn strobe_on_chip_deadline_services_deadline_first() {
+        let deadline = 2 * top_opnb::FM_PERIOD;
+        assert_eq!(deadline % top_opnb::SSG_PERIOD, 0);
+        let end = deadline + 4 * top_time::NgcdTimebase::OUTPUT_PAIR;
+        let log_before = ssg_mute_at(deadline, deadline - 1);
+        let log_at = ssg_mute_at(deadline, deadline);
+        let log_after = ssg_mute_at(deadline, deadline + 1);
+
+        let before = render_cuts(&log_before, &[], &[], end);
+        let at = render_cuts(&log_at, &[], &[], end);
+        let after = render_cuts(&log_after, &[], &[], end);
+
+        assert_eq!(at, after);
+        assert_ne!(before, at);
+        assert_eq!(render_cuts(&log_at, &[], &[deadline], end), at);
     }
 }
