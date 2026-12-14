@@ -617,6 +617,14 @@ fn top_up_bytes(
     if master == 0 && expected.is_none() && *len >= 2 {
         expected = Some(listing::m68k_bytes(u16::from_be_bytes([buf[0], buf[1]])).min(max_len));
     }
+    if master == 1
+        && *len > 0
+        && let Some(row) = listing::decode(cpu, pc, &buf[..usize::from(*len)])
+    {
+        *len = u8::try_from(row.bytes.len()).expect("Z80 instruction bytes <= 4");
+        buf[usize::from(*len)..].fill(0);
+        return;
+    }
     let mut cap = expected.unwrap_or(max_len).min(max_len);
     while *len < cap {
         let addr = pc.wrapping_add(u32::from(*len)) & mask;
@@ -638,6 +646,7 @@ fn top_up_bytes(
             break;
         }
     }
+    buf[usize::from(*len)..].fill(0);
 }
 
 const fn convert_registers(sample: RegisterSample) -> TraceRegisters {

@@ -357,6 +357,72 @@ fn install_coexistence_rules(session: &mut DebugSession) -> (u64, u64, u64) {
     (bp, cond, watchpoint)
 }
 
+fn run_coexistence_fields(
+    combined: &mut DebugSession,
+    combined_audio: &mut Sink,
+) -> Vec<FrameDigests> {
+    let (bp, cond, watchpoint) = install_coexistence_rules(combined);
+    let z80_bp = combined
+        .set_rule(Rule {
+            source: Z80,
+            selector: RuleSelector::Instruction { pc: 0x0001 },
+        })
+        .unwrap();
+    let (
+        mut saw_bp,
+        mut saw_cond,
+        mut saw_watchpoint,
+        mut saw_step,
+        mut saw_z80_bp,
+        mut saw_z80_step,
+    ) = (false, false, false, false, false, false);
+    let mut combined_digests = Vec::new();
+    while combined_digests.len() < 2 {
+        match run_retained_frame(combined, combined_audio) {
+            RunOutcome::FrameDone => combined_digests.push(combined.digests().unwrap()),
+            RunOutcome::Stopped(stop) => {
+                for s in &stop.stops {
+                    if s.rule_id == bp {
+                        saw_bp = true;
+                        combined.clear_rule(bp).unwrap();
+                        combined
+                            .step(StepUnit::Instruction { master: M68K })
+                            .unwrap();
+                    } else if s.rule_id == cond {
+                        saw_cond = true;
+                    } else if s.rule_id == watchpoint {
+                        saw_watchpoint = true;
+                        combined.clear_rule(watchpoint).unwrap();
+                    } else if s.rule_id == z80_bp {
+                        saw_z80_bp = true;
+                        combined.clear_rule(z80_bp).unwrap();
+                        combined
+                            .step(StepUnit::Instruction { master: Z80 })
+                            .unwrap();
+                    } else if matches!(
+                        s.detail,
+                        top_host_api::StopDetail::Step(StepUnit::Instruction { master })
+                            if master == M68K
+                    ) {
+                        saw_step = true;
+                    } else if matches!(
+                        s.detail,
+                        top_host_api::StopDetail::Step(StepUnit::Instruction { master })
+                            if master == Z80
+                    ) {
+                        saw_z80_step = true;
+                    }
+                }
+                if stop.field_finalized {
+                    combined_digests.push(combined.digests().unwrap());
+                }
+            }
+        }
+    }
+    assert!(saw_bp && saw_step && saw_cond && saw_watchpoint && saw_z80_bp && saw_z80_step);
+    combined_digests
+}
+
 #[test]
 fn trace_coexists_with_breakpoints_conditionals_watchpoints_steps_and_matches_play() {
     let rom = dual_cpu_rom();
@@ -375,7 +441,6 @@ fn trace_coexists_with_breakpoints_conditionals_watchpoints_steps_and_matches_pl
 
     let mut combined = new_session(&rom, 3);
     combined.set_trace_logging(Some(trace_cfg)).unwrap();
-    let (bp, cond, watchpoint) = install_coexistence_rules(&mut combined);
     let mut combined_audio = new_sink();
 
     let mut play_digests = Vec::new();
@@ -392,40 +457,7 @@ fn trace_coexists_with_breakpoints_conditionals_watchpoints_steps_and_matches_pl
         );
         traced_digests.push(traced.digests().unwrap());
     }
-
-    let (mut saw_bp, mut saw_cond, mut saw_watchpoint, mut saw_step) = (false, false, false, false);
-    let mut combined_digests = Vec::new();
-    while combined_digests.len() < 2 {
-        match run_retained_frame(&mut combined, &mut combined_audio) {
-            RunOutcome::FrameDone => combined_digests.push(combined.digests().unwrap()),
-            RunOutcome::Stopped(stop) => {
-                for s in &stop.stops {
-                    if s.rule_id == bp {
-                        saw_bp = true;
-                        combined.clear_rule(bp).unwrap();
-                        combined
-                            .step(StepUnit::Instruction { master: M68K })
-                            .unwrap();
-                    } else if s.rule_id == cond {
-                        saw_cond = true;
-                    } else if s.rule_id == watchpoint {
-                        saw_watchpoint = true;
-                        combined.clear_rule(watchpoint).unwrap();
-                    } else if matches!(
-                        s.detail,
-                        top_host_api::StopDetail::Step(StepUnit::Instruction { master })
-                            if master == M68K
-                    ) {
-                        saw_step = true;
-                    }
-                }
-                if stop.field_finalized {
-                    combined_digests.push(combined.digests().unwrap());
-                }
-            }
-        }
-    }
-    assert!(saw_bp && saw_step && saw_cond && saw_watchpoint);
+    let combined_digests = run_coexistence_fields(&mut combined, &mut combined_audio);
 
     assert_eq!(play.cut(), traced.cut());
     assert_eq!(play.cut(), combined.cut());
@@ -450,6 +482,13 @@ fn trace_coexists_with_breakpoints_conditionals_watchpoints_steps_and_matches_pl
 
     let traced_log = traced.trace_log().unwrap();
     let combined_log = combined.trace_log().unwrap();
+    for entry in traced_log.entries.iter().chain(&combined_log.entries) {
+        assert!(
+            entry.bytes[usize::from(entry.len)..]
+                .iter()
+                .all(|&b| b == 0)
+        );
+    }
     assert_eq!(traced_log.total_recorded, combined_log.total_recorded);
     assert_eq!(traced_log.dropped, combined_log.dropped);
     assert_eq!(traced_log.entries, combined_log.entries);
@@ -643,6 +682,7 @@ fn trace_lifecycle_clear_load_undo_rewind_detach_and_savestate_purity() {
 
     // 2. User rewind clears stale entries, bumps epoch, and keeps tracing enabled.
     session.rewind(1).unwrap();
+    let rewind_cut = session.cut();
     let after_rewind = session.trace_log().unwrap();
     assert!(after_rewind.entries.is_empty());
     assert_eq!(after_rewind.epoch, log_f2.epoch + 1);
@@ -657,7 +697,7 @@ fn trace_lifecycle_clear_load_undo_rewind_detach_and_savestate_purity() {
     );
     let post_rewind_log = session.trace_log().unwrap();
     assert!(!post_rewind_log.entries.is_empty());
-    assert!(post_rewind_log.entries[0].cut.edge >= session.cut().edge.saturating_sub(3_000_000));
+    assert!(post_rewind_log.entries[0].cut.edge >= rewind_cut.edge);
 
     // 3. Slot load clears stale entries and bumps epoch.
     session.load_slot(&slot_f1).unwrap();
