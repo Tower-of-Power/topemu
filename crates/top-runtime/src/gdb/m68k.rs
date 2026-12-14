@@ -14,11 +14,24 @@ use top_host_api::Register;
 /// The number of registers in the 68000 GDB register list.
 pub const REGISTER_COUNT: usize = 18;
 
+/// GDB register index for the active stack pointer (`sp` / `A7`).
+pub const SP_INDEX: usize = 15;
+/// GDB register index for the status register (`ps` / `SR`).
+pub const SR_INDEX: usize = 16;
+/// GDB register index for the program counter (`pc` / `PC`).
+pub const PC_INDEX: usize = 17;
+
 /// Probe register names in GDB register order.
 const PROBE_NAMES: [&str; REGISTER_COUNT] = [
     "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7",
     "SR", "PC",
 ];
+
+/// Look up the [`top_host_api::Probe`] register name for a GDB register index.
+#[must_use]
+pub fn register_name(index: usize) -> Option<&'static str> {
+    PROBE_NAMES.get(index).copied()
+}
 
 /// The `target.xml` document served over `qXfer:features:read`.
 pub const TARGET_XML: &str = concat!(

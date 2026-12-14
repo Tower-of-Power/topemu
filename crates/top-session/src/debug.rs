@@ -2108,6 +2108,15 @@ impl Probe for DebugSession {
     ) -> Result<(), DebugError> {
         self.gdb_write_inner(space, address, lanes, value, at)
     }
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.gdb_write_bytes_inner(space, address, bytes, at)
+    }
     fn edit_memory(
         &mut self,
         space: AddressSpace,

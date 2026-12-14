@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! A read-only GDB Remote Serial Protocol server for one Mega Drive
-//! session.
+//! A GDB Remote Serial Protocol server for one Mega Drive session.
 //!
 //! The stub serves a single client over a loopback TCP listener. It can
-//! read registers and memory, set instruction breakpoints and run or
-//! single-step the 68000, but it never writes guest state on the client's
-//! behalf: every write packet and every explicit resume address is
-//! refused, so a debug run leaves the machine exactly as Play would.
+//! read and write registers and memory (subject to [`GdbConfig`] and
+//! the session's A0-mut admission pipeline), set instruction breakpoints
+//! and read/write/access watchpoints, and continue or single-step the
+//! 68000. When [`GdbConfig::allow_writes`] is `false` (read-only mode),
+//! every write packet and explicit resume address is refused with `E30`
+//! so a debug run leaves the machine identical to Play.
 
 use std::{
     collections::BTreeMap,
@@ -15,8 +16,9 @@ use std::{
 };
 
 use top_host_api::{
-    AudioSink, CoreSession, DebugError, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch,
-    Probe, Rule, RuleId, RuleSelector, RunControl, RunOutcome, StepUnit, StopReason, VideoOut,
+    AccessKind, AccessPhase, AccessSpace, AudioSink, CoreSession, DebugError, Effect, EffectSink,
+    ExecutionPhase, FrameOutputs, PcmBatch, Probe, RegisterPoke, Rule, RuleAction, RuleId,
+    RuleSelector, RunControl, RunOutcome, StepUnit, StopDetail, StopReason, VideoOut,
 };
 use top_session::{DebugSession, M68K, M68K_SPACE};
 
@@ -25,8 +27,24 @@ use super::{
     protocol::{Connection, PacketEvent, PollInterrupt},
 };
 
-/// Largest single memory read (`m` packet) this stub serves.
-const MAX_MEMORY_READ: u64 = 4096;
+/// Largest single memory read, write, or watchpoint range this stub serves.
+const MAX_MEMORY_ACCESS: u64 = 4096;
+
+/// Configuration for one GDB stub client session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GdbConfig {
+    /// Whether write packets (`G`, `P`, `M`, `X`) and explicit resume
+    /// addresses (`c<addr>`, `s<addr>`, `C<sig>;<addr>`, `S<sig>;<addr>`)
+    /// are admitted. When `false`, every mutating packet returns `E30`
+    /// without invoking any mutation API.
+    pub allow_writes: bool,
+}
+
+impl Default for GdbConfig {
+    fn default() -> Self {
+        Self { allow_writes: true }
+    }
+}
 
 #[derive(Default)]
 struct NullAudio;
@@ -84,17 +102,32 @@ impl GdbServer {
         self.listener.local_addr()
     }
 
-    /// Serve one client session over `session` until it detaches, is
-    /// killed, or disconnects, clearing every GDB-owned rule on the way
-    /// out.
+    /// Serve one client session over `session` with [`GdbConfig::default`]
+    /// until it detaches, is killed, or disconnects, clearing every
+    /// GDB-owned rule on the way out.
     ///
     /// # Errors
     /// Propagates accept and stream errors, including oversized packets.
     pub fn serve(&self, session: &mut DebugSession) -> io::Result<()> {
+        self.serve_with_config(session, GdbConfig::default())
+    }
+
+    /// Serve one client session over `session` with `config` until it
+    /// detaches, is killed, or disconnects, clearing every GDB-owned
+    /// breakpoint and watchpoint rule on the way out while preserving
+    /// session locks and the mutation transcript.
+    ///
+    /// # Errors
+    /// Propagates accept and stream errors, including oversized packets.
+    pub fn serve_with_config(
+        &self,
+        session: &mut DebugSession,
+        config: GdbConfig,
+    ) -> io::Result<()> {
         let (stream, _) = self.listener.accept()?;
         let _ = stream.set_nodelay(true);
         let mut conn = Connection::new(stream);
-        let mut handler = Handler::default();
+        let mut handler = Handler::new(config);
         loop {
             match conn.read_packet() {
                 Ok(Some(PacketEvent::Packet(payload))) => {
@@ -143,22 +176,40 @@ enum Control {
     Disconnect,
 }
 
-#[derive(Default)]
 struct Handler {
+    config: GdbConfig,
     /// Breakpoint type (0 = software, 1 = hardware) and address to rule.
     breakpoints: BTreeMap<(u8, u32), RuleId>,
+    /// Watchpoint type (2 = write, 3 = read, 4 = access), address and
+    /// watched byte length to the underlying session access rule(s).
+    watchpoints: BTreeMap<(u8, u32, u32), Vec<RuleId>>,
     step_rule: Option<RuleId>,
     /// Set when the client disconnects while the target is running.
     eof: bool,
 }
 
 impl Handler {
+    fn new(config: GdbConfig) -> Self {
+        Self {
+            config,
+            breakpoints: BTreeMap::new(),
+            watchpoints: BTreeMap::new(),
+            step_rule: None,
+            eof: false,
+        }
+    }
+
     fn clear_all(&mut self, session: &mut DebugSession) {
         if let Some(id) = self.step_rule.take() {
             let _ = session.clear_rule(id);
         }
         for (_, id) in std::mem::take(&mut self.breakpoints) {
             let _ = session.clear_rule(id);
+        }
+        for (_, ids) in std::mem::take(&mut self.watchpoints) {
+            for id in ids {
+                let _ = session.clear_rule(id);
+            }
         }
     }
 
@@ -169,14 +220,22 @@ impl Handler {
     }
 
     /// Handle one packet payload. `session` is the debug session the
-    /// connection owns. Breakpoints live in `self`; a step rule armed by
-    /// `s` also lives there so it can be cancelled on Ctrl-C.
+    /// connection owns. Breakpoints and watchpoints live in `self`; a
+    /// step rule armed by `s` also lives there so it can be cancelled on
+    /// Ctrl-C.
     fn handle(
         &mut self,
         conn: &mut Connection<TcpStream>,
         session: &mut DebugSession,
         payload: &[u8],
     ) -> io::Result<Control> {
+        // Binary memory writes (`X`) carry arbitrary unescaped bytes
+        // after `:`, so handle them before UTF-8 decoding.
+        if let Some(rest) = payload.strip_prefix(b"X") {
+            let reply = self.memory_write_binary(session, rest);
+            conn.send_packet(reply.as_bytes())?;
+            return Ok(Control::Continue);
+        }
         let text = String::from_utf8_lossy(payload).into_owned();
         // Packets that end the session.
         if text == "D" || text.starts_with("D;") {
@@ -237,31 +296,44 @@ impl Handler {
         if let Some(rest) = text.strip_prefix('p') {
             return Ok(Some(Self::single_register(session, rest)));
         }
-        // Read-only enforcement: register/memory writes and explicit
-        // resume addresses are refused, never silently ignored.
-        if text.starts_with(['G', 'P', 'M', 'X']) {
-            return Ok(Some("E30".to_owned()));
+        if let Some(rest) = text.strip_prefix('G') {
+            return Ok(Some(self.write_all_registers(session, rest)));
+        }
+        if let Some(rest) = text.strip_prefix('P') {
+            return Ok(Some(self.write_single_register(session, rest)));
+        }
+        if let Some(rest) = text.strip_prefix('M') {
+            return Ok(Some(self.memory_write_hex(session, rest)));
         }
         if let Some(rest) = text.strip_prefix('m') {
             return Ok(Some(Self::memory_read(session, rest)));
         }
         if text.starts_with(['Z', 'z']) {
-            return Ok(Some(self.breakpoint(session, text)));
+            return Ok(Some(self.breakpoint_or_watchpoint(session, text)));
         }
-        if text == "c" || text.starts_with('C') {
-            if text.contains(';') {
-                return Ok(Some("E30".to_owned()));
+        if text == "c" {
+            return self.resume(conn, session, false);
+        }
+        if let Some(rest) = text.strip_prefix('c') {
+            return self.resume_at(conn, session, rest, false);
+        }
+        if text == "s" {
+            return self.resume(conn, session, true);
+        }
+        if let Some(rest) = text.strip_prefix('s') {
+            return self.resume_at(conn, session, rest, true);
+        }
+        if let Some(rest) = text.strip_prefix('C') {
+            if let Some((_, addr_text)) = rest.split_once(';') {
+                return self.resume_at(conn, session, addr_text, false);
             }
             return self.resume(conn, session, false);
         }
-        if text == "s" || text.starts_with('S') {
-            if text.contains(';') {
-                return Ok(Some("E30".to_owned()));
+        if let Some(rest) = text.strip_prefix('S') {
+            if let Some((_, addr_text)) = rest.split_once(';') {
+                return self.resume_at(conn, session, addr_text, true);
             }
             return self.resume(conn, session, true);
-        }
-        if text.starts_with('c') || text.starts_with('s') {
-            return Ok(Some("E30".to_owned()));
         }
         if text.starts_with('T') {
             return Ok(Some(
@@ -350,7 +422,7 @@ impl Handler {
         ) else {
             return "E22".to_owned();
         };
-        if len > MAX_MEMORY_READ || addr.checked_add(len).is_none() {
+        if len > MAX_MEMORY_ACCESS || addr.checked_add(len).is_none() {
             return "E22".to_owned();
         }
         if len == 0 {
@@ -379,15 +451,151 @@ impl Handler {
         }
     }
 
-    fn breakpoint(&mut self, session: &mut DebugSession, text: &str) -> String {
+    fn write_single_register(&self, session: &mut DebugSession, rest: &str) -> String {
+        if !self.config.allow_writes {
+            return "E30".to_owned();
+        }
+        let Some((reg_text, val_text)) = rest.split_once('=') else {
+            return "E22".to_owned();
+        };
+        let Some(index) = parse_hex_u64(reg_text.trim()).and_then(|v| usize::try_from(v).ok())
+        else {
+            return "E22".to_owned();
+        };
+        let Some(name) = m68k::register_name(index) else {
+            return "E22".to_owned();
+        };
+        let val_text = val_text.trim();
+        let Some(value) = parse_hex_u32(val_text) else {
+            return "E22".to_owned();
+        };
+        if index == m68k::SR_INDEX && value > 0xffff {
+            return "E22".to_owned();
+        }
+        match session.poke_register(RegisterPoke {
+            master: M68K,
+            name,
+            value: u64::from(value),
+        }) {
+            Ok(()) => "OK".to_owned(),
+            Err(error) => map_mutation_error(error),
+        }
+    }
+
+    fn write_all_registers(&self, session: &mut DebugSession, rest: &str) -> String {
+        if !self.config.allow_writes {
+            return "E30".to_owned();
+        }
+        if !rest.is_ascii() || rest.len() != m68k::REGISTER_COUNT * 8 {
+            return "E22".to_owned();
+        }
+        let mut parsed = [None; m68k::REGISTER_COUNT];
+        for (index, slot) in parsed.iter_mut().enumerate() {
+            let chunk = &rest[index * 8..index * 8 + 8];
+            if chunk.eq_ignore_ascii_case("xxxxxxxx") {
+                *slot = None;
+            } else if let Some(value) = parse_hex_u32(chunk) {
+                *slot = Some(value);
+            } else {
+                return "E22".to_owned();
+            }
+        }
+        if parsed[m68k::SR_INDEX].is_some_and(|sr| sr > 0xffff) {
+            return "E22".to_owned();
+        }
+        if parsed[m68k::PC_INDEX].is_some_and(|pc| pc > 0x00ff_ffff || pc & 1 != 0) {
+            return "E22".to_owned();
+        }
+        let current = match session.registers(M68K) {
+            Ok(registers) => registers,
+            Err(error) => return map_mutation_error(error),
+        };
+        let current_of = |name: &str| {
+            current
+                .iter()
+                .find(|reg| reg.name == name)
+                .map(|reg| reg.value)
+        };
+        let sr_swapped = match (parsed[m68k::SR_INDEX], current_of("SR")) {
+            (Some(new_sr), Some(cur_sr)) => ((u64::from(new_sr) ^ cur_sr) & 0x2000) != 0,
+            _ => false,
+        };
+        // Submit only changed registers in §4.1 pinned order (`D0..D7`,
+        // `A0..A6`, `SR`, `A7`, `PC`), always including `A7` when `SR.S`
+        // flips so the post-swap active stack pointer matches `G`.
+        let mut pokes = Vec::new();
+        for index in (0..15).chain([m68k::SR_INDEX, m68k::SP_INDEX, m68k::PC_INDEX]) {
+            let Some(value) = parsed[index] else {
+                continue;
+            };
+            let name = m68k::register_name(index).expect("valid register index");
+            let force = index == m68k::SP_INDEX && sr_swapped;
+            if force || current_of(name) != Some(u64::from(value)) {
+                pokes.push(RegisterPoke {
+                    master: M68K,
+                    name,
+                    value: u64::from(value),
+                });
+            }
+        }
+        if pokes.is_empty() {
+            return "OK".to_owned();
+        }
+        match session.poke_registers(&pokes) {
+            Ok(()) => "OK".to_owned(),
+            Err(error) => map_mutation_error(error),
+        }
+    }
+
+    fn memory_write_hex(&self, session: &mut DebugSession, rest: &str) -> String {
+        if !self.config.allow_writes {
+            return "E30".to_owned();
+        }
+        let Some((header, data_hex)) = rest.split_once(':') else {
+            return "E22".to_owned();
+        };
+        let Some((addr, len)) = parse_memory_range(header, MAX_MEMORY_ACCESS) else {
+            return "E22".to_owned();
+        };
+        let Some(bytes) = hex_decode_exact(data_hex, len) else {
+            return "E22".to_owned();
+        };
+        match session.write_bytes(M68K_SPACE, addr, &bytes, session.cut()) {
+            Ok(()) => "OK".to_owned(),
+            Err(error) => map_mutation_error(error),
+        }
+    }
+
+    fn memory_write_binary(&self, session: &mut DebugSession, rest: &[u8]) -> String {
+        if !self.config.allow_writes {
+            return "E30".to_owned();
+        }
+        let Some(colon) = rest.iter().position(|&byte| byte == b':') else {
+            return "E22".to_owned();
+        };
+        let Ok(header) = std::str::from_utf8(&rest[..colon]) else {
+            return "E22".to_owned();
+        };
+        let data = &rest[colon + 1..];
+        let Some((addr, len)) = parse_memory_range(header, MAX_MEMORY_ACCESS) else {
+            return "E22".to_owned();
+        };
+        if data.len() != len {
+            return "E22".to_owned();
+        }
+        match session.write_bytes(M68K_SPACE, addr, data, session.cut()) {
+            Ok(()) => "OK".to_owned(),
+            Err(error) => map_mutation_error(error),
+        }
+    }
+
+    fn breakpoint_or_watchpoint(&mut self, session: &mut DebugSession, text: &str) -> String {
         let insert = text.starts_with('Z');
         let Some(kind) = text.as_bytes().get(1).copied() else {
             return "E22".to_owned();
         };
-        // Watchpoints are unsupported in this stub; GDB expects the
-        // empty (unsupported) reply for them.
         if matches!(kind, b'2' | b'3' | b'4') {
-            return String::new();
+            return self.watchpoint(session, insert, kind - b'0', &text[2..]);
         }
         if !matches!(kind, b'0' | b'1') {
             return String::new();
@@ -400,7 +608,7 @@ impl Handler {
         let Some((addr_text, _kind)) = rest.split_once(',') else {
             return "E22".to_owned();
         };
-        let Ok(addr) = u64::from_str_radix(addr_text.trim(), 16) else {
+        let Some(addr) = parse_hex_u64(addr_text.trim()) else {
             return "E22".to_owned();
         };
         if addr > 0x00ff_ffff || addr & 1 != 0 {
@@ -422,18 +630,124 @@ impl Handler {
                     self.breakpoints.insert(key, id);
                     "OK".to_owned()
                 }
-                Err(DebugError::InvalidTarget) => "E22".to_owned(),
-                Err(_) => "E01".to_owned(),
+                Err(error) => map_rule_error(error),
             };
         }
         // Removing unknown key is refused with E01 (documented behaviour).
         match self.breakpoints.remove(&key) {
             Some(id) => match session.clear_rule(id) {
                 Ok(()) => "OK".to_owned(),
-                Err(_) => "E01".to_owned(),
+                Err(error) => map_rule_error(error),
             },
             None => "E01".to_owned(),
         }
+    }
+
+    fn watchpoint(
+        &mut self,
+        session: &mut DebugSession,
+        insert: bool,
+        wp_type: u8,
+        rest: &str,
+    ) -> String {
+        let Some(rest) = rest.strip_prefix(',') else {
+            return "E22".to_owned();
+        };
+        let Some((addr_text, len_text)) = rest.split_once(',') else {
+            return "E22".to_owned();
+        };
+        let (Some(addr), Some(len)) = (
+            parse_hex_u64(addr_text.trim()),
+            parse_hex_u64(len_text.trim()),
+        ) else {
+            return "E22".to_owned();
+        };
+        if len == 0 || len > MAX_MEMORY_ACCESS || addr > 0x00ff_ffff {
+            return "E22".to_owned();
+        }
+        let Some(end) = addr.checked_add(len - 1).filter(|&end| end <= 0x00ff_ffff) else {
+            return "E22".to_owned();
+        };
+        let (Ok(addr_u32), Ok(len_u32)) = (u32::try_from(addr), u32::try_from(len)) else {
+            return "E22".to_owned();
+        };
+        let key = (wp_type, addr_u32, len_u32);
+        if insert {
+            if self.watchpoints.contains_key(&key) {
+                return "OK".to_owned();
+            }
+            let kinds: &[AccessKind] = match wp_type {
+                2 => &[AccessKind::Write],
+                3 => &[AccessKind::Read],
+                4 => &[AccessKind::Read, AccessKind::Write],
+                _ => return String::new(),
+            };
+            let mut installed = Vec::with_capacity(kinds.len());
+            for &kind in kinds {
+                let rule = Rule {
+                    source: M68K,
+                    selector: RuleSelector::Access {
+                        space: AccessSpace::Architectural(M68K_SPACE),
+                        addresses: addr..=end,
+                        kind,
+                        lanes: 3,
+                        phase: AccessPhase::Post,
+                        value: None,
+                        status: None,
+                        action: RuleAction::Stop,
+                    },
+                };
+                match session.set_rule(rule) {
+                    Ok(id) => installed.push(id),
+                    Err(error) => {
+                        for id in installed {
+                            let _ = session.clear_rule(id);
+                        }
+                        return map_rule_error(error);
+                    }
+                }
+            }
+            self.watchpoints.insert(key, installed);
+            return "OK".to_owned();
+        }
+        let Some(ids) = self.watchpoints.remove(&key) else {
+            return "E01".to_owned();
+        };
+        let mut first_error = None;
+        for id in ids {
+            if let Err(error) = session.clear_rule(id)
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        match first_error {
+            None => "OK".to_owned(),
+            Some(error) => map_rule_error(error),
+        }
+    }
+
+    fn resume_at(
+        &mut self,
+        conn: &mut Connection<TcpStream>,
+        session: &mut DebugSession,
+        addr_text: &str,
+        step: bool,
+    ) -> io::Result<Option<String>> {
+        if !self.config.allow_writes {
+            return Ok(Some("E30".to_owned()));
+        }
+        let Some(addr) = parse_hex_u64(addr_text.trim()) else {
+            return Ok(Some("E22".to_owned()));
+        };
+        if let Err(error) = session.poke_register(RegisterPoke {
+            master: M68K,
+            name: "PC",
+            value: addr,
+        }) {
+            return Ok(Some(map_mutation_error(error)));
+        }
+        self.resume(conn, session, step)
     }
 
     fn resume(
@@ -490,30 +804,123 @@ impl Handler {
     }
 
     fn stop_reply(&self, reason: &StopReason, with_breakpoint: bool) -> String {
+        use std::fmt::Write as _;
+
         let signal = if reason.device_errors.is_empty() {
             "05"
         } else {
             "0b"
         };
         let mut reply = format!("T{signal}thread:1;");
-        if with_breakpoint {
-            for stop in &reason.stops {
-                let found = self
+        for stop in &reason.stops {
+            if let Some((wp_type, key_addr)) = self
+                .watchpoints
+                .iter()
+                .find(|(_, ids)| ids.contains(&stop.rule_id))
+                .map(|(key, _)| (key.0, key.1))
+            {
+                let tag = match wp_type {
+                    2 => "watch",
+                    3 => "rwatch",
+                    4 => "awatch",
+                    _ => unreachable!("watchpoint type is 2, 3, or 4"),
+                };
+                let addr = match stop.detail {
+                    StopDetail::Access { address, .. } => address,
+                    _ => u64::from(key_addr),
+                };
+                let _ = write!(reply, "{tag}:{addr:x};");
+                break;
+            }
+            if with_breakpoint
+                && let Some(bp_type) = self
                     .breakpoints
                     .iter()
                     .find(|(_, id)| **id == stop.rule_id)
-                    .map(|(key, _)| key.0);
-                if let Some(bp_type) = found {
-                    reply.push_str(if bp_type == 0 {
-                        "swbreak:;"
-                    } else {
-                        "hwbreak:;"
-                    });
-                    break;
-                }
+                    .map(|(key, _)| key.0)
+            {
+                reply.push_str(if bp_type == 0 {
+                    "swbreak:;"
+                } else {
+                    "hwbreak:;"
+                });
+                break;
             }
         }
         reply
+    }
+}
+
+fn map_rule_error(error: DebugError) -> String {
+    match error {
+        DebugError::InvalidTarget | DebugError::Unsupported => "E22",
+        DebugError::Refused => "E30",
+        _ => "E01",
+    }
+    .to_owned()
+}
+
+fn map_mutation_error(error: DebugError) -> String {
+    match error {
+        DebugError::InvalidTarget => "E22",
+        DebugError::Refused | DebugError::Unsupported => "E30",
+        DebugError::Unavailable => "E14",
+        _ => "E01",
+    }
+    .to_owned()
+}
+
+fn parse_hex_u64(text: &str) -> Option<u64> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(text, 16).ok()
+}
+
+fn parse_hex_u32(text: &str) -> Option<u32> {
+    if text.is_empty() || text.len() > 8 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(text, 16).ok()
+}
+
+fn parse_memory_range(header: &str, max_len: u64) -> Option<(u64, usize)> {
+    let (addr_text, len_text) = header.split_once(',')?;
+    let addr = parse_hex_u64(addr_text.trim())?;
+    let len = parse_hex_u64(len_text.trim())?;
+    if len > max_len || addr > 0x00ff_ffff {
+        return None;
+    }
+    if len > 0
+        && addr
+            .checked_add(len - 1)
+            .is_none_or(|end| end > 0x00ff_ffff)
+    {
+        return None;
+    }
+    let len_usize = usize::try_from(len).ok()?;
+    Some((addr, len_usize))
+}
+
+fn hex_decode_exact(hex: &str, expected_bytes: usize) -> Option<Vec<u8>> {
+    if hex.len() != expected_bytes.checked_mul(2)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(expected_bytes);
+    for pair in hex.as_bytes().chunks_exact(2) {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 

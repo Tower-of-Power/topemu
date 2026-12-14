@@ -1,15 +1,16 @@
-# Read-only GDB stub (`top-run --gdb`)
+# GDB stub (`top-run --gdb`)
 
 `top-run --gdb` serves a single GDB Remote Serial Protocol (RSP) client
-over a loopback TCP listener. It is a read-only debugging stub for the
-Mega Drive 68000: it can inspect registers and memory, set instruction
-breakpoints, continue and single-step, but it never writes guest state on
-the client's behalf.
+over a loopback TCP listener for the Mega Drive 68000. It supports
+register and memory inspection, instruction breakpoints, data
+watchpoints, and admitted register/memory writes (subject to the A0-mut
+admission contract in `docs/debug-mutation.md`). Pass `--read-only` to
+refuse all mutating packets and explicit resume addresses with `E30`.
 
 ## Running
 
 ```sh
-top-run --gdb ADDR IMAGE [--pal] [--strict] [--tmss] [--bios-dir DIR]
+top-run --gdb ADDR IMAGE [--read-only] [--pal] [--strict] [--tmss] [--bios-dir DIR]
 ```
 
 `ADDR` is a loopback socket address such as `127.0.0.1:2345`. The port
@@ -18,9 +19,14 @@ stub prints `gdb: listening on <bound_addr>` with the real address.
 Non-loopback addresses are refused. If the first argument is only an
 image, the address defaults to `127.0.0.1:2345`.
 
+With `--read-only`, the stub refuses `G`, `P`, `M`, `X`, and explicit
+resume addresses (`c<addr>`, `s<addr>`, `C<sig>;<addr>`, `S<sig>;<addr>`)
+with `E30` without invoking any mutation API.
+
 The stub serves one client session and exits cleanly when the client
-detaches (`D`), is killed (`k`), or disconnects. Every breakpoint rule
-the stub installed is cleared before it goes away.
+detaches (`D`), is killed (`k`), or disconnects. Every GDB-owned
+breakpoint and watchpoint rule is cleared before it goes away, while
+session locks and the mutation transcript persist for the session.
 
 ## Connecting GDB
 
@@ -32,6 +38,7 @@ With a host GDB built for the 68k target (for example
 (gdb) target remote 127.0.0.1:2345
 (gdb) info registers
 (gdb) break *0x206
+(gdb) watch *(short *)0xff0000
 (gdb) continue
 ```
 
@@ -48,30 +55,58 @@ GDB reads the register list from the stub's `target.xml` (eighteen
   `qfThreadInfo`/`qsThreadInfo` (thread `1`), `Hg`/`Hc`, `qSymbol::`,
   and `qXfer:features:read:target.xml:offset,length` with `m`/`l`
   chunking. Unknown `q`/`v` packets get the empty reply.
-- Registers: `g` and `p <reg>` (8 big-endian hex digits per register;
-  `ps` is the zero-extended status register). Register numbers at or
-  above 18 are refused with `E22`.
-- Memory: `m addr,len` for up to 4096 bytes. A read that is only
-  partially available returns the contiguous readable prefix; a read
-  with no readable byte returns `E14`.
-- Breakpoints: `Z0`/`Z1` and `z0`/`z1` install or remove non-intrusive
-  68000 instruction rules. Addresses above `0x00ffffff` or odd addresses
-  are refused with `E22`. Re-inserting an existing breakpoint is
-  idempotent (`OK`); removing one that does not exist returns `E01`.
-- Execution: `?`, `c`, `s`, `vCont?`, `vCont;c`, `vCont;s` (including
-  `:thread` qualified forms), `D` detach and `k` kill. Ctrl-C stops the
-  target with a `T02` reply; a breakpoint stop is `T05` with a
-  `swbreak:`/`hwbreak:` property; device errors stop with `T0b`.
+- Registers:
+  - `g` and `p <reg>` (8 big-endian hex digits per register; `ps` is the
+    zero-extended status register). Register numbers at or above 18 are
+    refused with `E22`.
+  - `G <hex>` and `P <reg>=<val>` admit architectural 68000 register
+    pokes atomically through the session's A0-mut pipeline (`SR` values
+    above `0xffff` and odd or >24-bit `PC` values return `E22`;
+    inadmissible CPU positions or unreadable `PC` prefetch windows
+    return `E14`; read-only or integrity mode returns `E30`). In `G`,
+    only changed registers are submitted (plus `sp` whenever `SR.S`
+    toggles) so unchanged `PC` does not spuriously fail when the CPU is
+    stopped (`STOP`).
+- Memory:
+  - `m addr,len` for up to 4096 bytes. A read that is only partially
+    available returns the contiguous readable prefix; a read with no
+    readable byte returns `E14`.
+  - `M addr,len:hex` and `X addr,len:binary` (including the `X0,0:`
+    probe) apply atomically as a single `MutationOrigin::GdbWrite`
+    transaction at the current canonical cut (`len <= 4096`, 24-bit
+    address range). Any refused byte (ROM, MMIO, integrity mode) fails
+    the whole packet atomically with `E30` (`E14` for unmapped/open bus,
+    `E22` for malformed/oversized/out-of-range packets).
+- Breakpoints and watchpoints:
+  - `Z0`/`Z1` and `z0`/`z1` install or remove non-intrusive 68000
+    instruction rules. Addresses above `0x00ffffff` or odd addresses
+    are refused with `E22`.
+  - `Z2` (write), `Z3` (read), `Z4` (read/write access) and
+    `z2`/`z3`/`z4` install or remove post-access watchpoint rules over
+    `1..=4096` bytes within the 24-bit 68000 logical address space
+    (work RAM `$E00000..$FFFFFF` and supported native MMIO windows;
+    unsupported ranges return `E22`).
+  - Re-inserting an existing breakpoint or watchpoint is idempotent
+    (`OK`); removing one that does not exist returns `E01`.
+- Execution: `?`, `c`, `s`, `C<sig>`, `S<sig>`, `vCont?`, `vCont;c`,
+  `vCont;s` (including `:thread` qualified forms), explicit resume
+  addresses (`c<addr>`, `s<addr>`, `C<sig>;<addr>`, `S<sig>;<addr>`,
+  which poke `PC` atomically before resuming and do not resume on
+  error), `D` detach and `k` kill. Ctrl-C stops the target with a `T02`
+  reply; breakpoints stop with `T05` and `swbreak:`/`hwbreak:`;
+  watchpoints stop with `T05` and `watch:<addr>;`, `rwatch:<addr>;`, or
+  `awatch:<addr>;`; device errors stop with `T0b`.
 
-## Limitations of this MVP
+## Limitations
 
-- No writes of any kind. `G`, `P`, `M` and `X` packets are refused with
-  `E30`, as are `c <addr>` and `s <addr>` with an explicit resume
-  address: the address is never silently ignored. Writes await a later
-  milestone.
-- Watchpoints (`Z2`/`Z3`/`Z4` and their removals) return the empty
-  (unsupported) reply until they are wired up.
 - Only the 68000, one thread, and one client session are supported.
+- Memory writes through the logical 68000 space target writable RAM
+  backing only (ROM and memory-mapped I/O ports are refused per A0-mut
+  §3.2).
+- Register writes follow the A0-mut §4.1 admissibility table: the 68000
+  must stand at an instruction `Boundary` cut (`Boundary × Running` for
+  all registers including `PC`, or `Boundary × Stopped/Halted` for
+  non-`PC` registers). Mid-instruction cuts and `InReset` return `E14`.
 - At cut 0, before the first instruction boundary, the session reports
   no program counter. The stub encodes `pc` as `xxxxxxxx` (the standard
   RSP unavailable-register encoding) in `g` and `p11` rather than
