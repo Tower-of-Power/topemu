@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Tests for the read-only GDB stub: protocol framing over loopback TCP
-//! and an end-to-end session against a self-authored tiny 68000 ROM.
+//! Tests for the GDB stub: protocol framing over loopback TCP, watchpoints,
+//! admitted writes, and end-to-end sessions against self-authored tiny 68000 ROMs.
 
 use std::{
     io::{self, Cursor, Read, Write},
@@ -862,4 +862,29 @@ fn disconnect_and_reconnect_preserves_transcript_and_locks() {
     let session = handle2.join().unwrap();
     assert_eq!(session.freezes().len(), 1);
     assert_eq!(session.mutation_transcript().unwrap().entries.len(), 1);
+}
+
+#[test]
+fn malformed_non_ascii_register_write_packet_returns_e22_without_panicking() {
+    let rom = tiny_rom();
+    let mut session = DebugSession::new(machine(&rom, 9));
+    let server = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let handle = thread::spawn(move || server.serve(&mut session));
+
+    let mut client = Client::connect(addr);
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+
+    // 48 raw 0x80 bytes lossy-decode to 48 U+FFFD chars = 144 UTF-8 bytes;
+    // must return E22 cleanly rather than panicking on byte slice boundaries.
+    let mut raw_g = Vec::with_capacity(49);
+    raw_g.push(b'G');
+    raw_g.extend([0x80u8; 48]);
+    client.stream.write_all(&frame_packet(&raw_g)).unwrap();
+    assert_eq!(client.read_reply(), "E22");
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+
+    handle.join().unwrap().unwrap();
 }

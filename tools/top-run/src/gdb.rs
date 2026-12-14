@@ -189,5 +189,6 @@ mod tests {
     #[test]
     fn usage_documents_the_gdb_form() {
         assert!(crate::USAGE.contains("top-run --gdb ADDR IMAGE"));
+        assert!(crate::USAGE.contains("--read-only"));
     }
 }

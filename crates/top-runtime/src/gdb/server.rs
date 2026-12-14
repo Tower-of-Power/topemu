@@ -486,7 +486,7 @@ impl Handler {
         if !self.config.allow_writes {
             return "E30".to_owned();
         }
-        if rest.len() != m68k::REGISTER_COUNT * 8 {
+        if !rest.is_ascii() || rest.len() != m68k::REGISTER_COUNT * 8 {
             return "E22".to_owned();
         }
         let mut parsed = [None; m68k::REGISTER_COUNT];
