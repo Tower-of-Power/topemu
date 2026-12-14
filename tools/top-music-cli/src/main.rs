@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, create_dir_all};
-use std::io::{self, BufWriter, Write as _};
+use std::io::{self, BufWriter, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -321,17 +321,28 @@ fn export(song: &Song, args: impl Iterator<Item = OsString>) -> Result<(), Box<d
         (path, xgm::export(song, subsong, xgm::Format::Xgz)?)
     } else if let Some(path) = flags.get("--xgm2") {
         (path, xgm::export(song, subsong, xgm::Format::Xgm2)?)
-    } else if flags.contains_key("--vgm") {
-        let path = flags.get("--vgm").unwrap();
+    } else if let Some(path) = flags.get("--vgm") {
         (path, vgm::export(song, subsong, vgm::Format::Vgm)?)
-    } else if flags.contains_key("--vgz") {
-        let path = flags.get("--vgz").unwrap();
+    } else if let Some(path) = flags.get("--vgz") {
         (path, vgm::export(song, subsong, vgm::Format::Vgz)?)
-    } else {
-        let path = flags.get("--rom").unwrap();
+    } else if let Some(path) = flags.get("--rom") {
         (path, rom::export(song, subsong, region)?)
+    } else {
+        return Err("export requires exactly one output format".into());
     };
     write_atomic(Path::new(path), |out| out.write_all(&bytes))
+}
+
+fn read_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, Box<dyn Error>> {
+    let file = fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(bytes)
 }
 
 fn validate_export_flags(
@@ -486,7 +497,7 @@ fn import_midi(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dyn
             .unwrap_or(defaults.rows_per_pattern),
         quantize_delays: defaults.quantize_delays,
     };
-    let bytes = fs::read(&input).map_err(|error| format!("{}: {error}", input.display()))?;
+    let bytes = read_bounded(&input, 16 * 1024 * 1024)?;
     let result = top_music::midi::import_smf(&bytes, import_options)?;
     // `save_song` validates and publishes atomically (same-directory
     // temp file, sync and persist) — the library has no `write_song`
@@ -622,8 +633,7 @@ fn patch_import(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dy
             .ok_or("patch import requires -o out.topsong")?,
     );
     let format = patch_format_for(&patch_input)?;
-    let bytes =
-        fs::read(&patch_input).map_err(|error| format!("{}: {error}", patch_input.display()))?;
+    let bytes = read_bounded(&patch_input, format.byte_len())?;
     let imported = top_music::patch::import_patch(format, &bytes)?;
     let mut song =
         load_song(&song_input).map_err(|error| format!("{}: {error}", song_input.display()))?;
@@ -635,7 +645,13 @@ fn patch_import(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dy
         .into());
     }
     let instrument_id = match flags.get("--instrument") {
-        Some(value) => parse_instrument_id(value)?,
+        Some(value) => {
+            let id = parse_instrument_id(value)?;
+            if song.instruments.contains_key(&Id(id)) {
+                return Err(format!("instrument 0x{id:02x} already exists").into());
+            }
+            id
+        }
         None => (0_u16..=255)
             .find_map(|id| {
                 let id = u8::try_from(id).ok()?;
@@ -646,7 +662,7 @@ fn patch_import(args: impl Iterator<Item = OsString>) -> Result<ExitCode, Box<dy
     song.instruments
         .insert(Id(instrument_id), Instrument::Fm(imported.instrument));
     top_music::format::validate_song(&song)
-        .map_err(|error| format!("{}: {error}", song_input.display()))?;
+        .map_err(|error| format!("{}: {error}", output.display()))?;
     top_music::format::save_song(&output, &song)
         .map_err(|error| format!("{}: {error}", output.display()))?;
     println!("imported instrument 0x{instrument_id:02x}");
