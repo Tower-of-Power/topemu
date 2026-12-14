@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The general access observer runs directly. When extra collectors are armed,
 //! their callbacks share one MD scheduler instantiation.
-use super::{Book, WriterObserver, Writers, kdebug, run_armed, trace};
+use super::{Book, WriterObserver, Writers, cdl, kdebug, run_armed, trace};
 use alloc::{boxed::Box, vec::Vec};
 use core::any::Any;
 use top_core::{
@@ -20,6 +20,7 @@ pub(super) fn run_access_rules(
         Option<&mut crate::Observation>,
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
+        Option<&mut cdl::CdlLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -44,6 +45,7 @@ pub(super) fn run_access_rules(
     } else if observation.0.is_some()
         || observation.1.is_some()
         || observation.2.is_some()
+        || observation.3.is_some()
         || !book.is_empty()
     {
         run_armed::<_, true>(

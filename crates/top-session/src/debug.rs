@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 mod access_observer;
+mod cdl;
 mod kdebug;
 mod mutation;
 mod source;
@@ -120,6 +121,8 @@ pub(crate) struct DebugState {
     trace: Option<trace::TraceLog>,
     trace_epoch: u64,
     trace_next_seq: u64,
+    cdl: Option<cdl::CdlLog>,
+    cdl_epoch: u64,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
     source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -150,6 +153,8 @@ impl Default for DebugState {
             trace: None,
             trace_epoch: 0,
             trace_next_seq: 0,
+            cdl: None,
+            cdl_epoch: 0,
             ceiling: None,
             rules: BTreeMap::new(),
             source_rule_pcs: BTreeMap::new(),
@@ -346,6 +351,10 @@ impl DebugState {
             self.trace_epoch = self.trace_epoch.wrapping_add(1);
             trace.discontinuity(self.trace_epoch);
         }
+        if let Some(cdl) = &mut self.cdl {
+            self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
+            cdl.discontinuity(self.cdl_epoch);
+        }
         self.exec.invalidate_history();
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
@@ -387,6 +396,9 @@ impl DebugState {
             self.trace_next_seq = trace.next_seq();
             self.trace_epoch = self.trace_epoch.wrapping_add(1);
         }
+        if self.cdl.take().is_some() {
+            self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
+        }
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
         self.cancel_step();
@@ -422,6 +434,10 @@ impl DebugState {
         self.trace.is_some()
     }
 
+    pub(crate) fn cdl_active(&self) -> bool {
+        self.cdl.is_some()
+    }
+
     pub(crate) fn reset_writers(&mut self, cut: Time) {
         if let Some(writers) = &mut self.writers {
             writers.reset(cut);
@@ -431,6 +447,7 @@ impl DebugState {
     pub(crate) fn chunked(&self) -> bool {
         self.armed()
             || self.tracing()
+            || self.cdl_active()
             || self.pause.as_ref().is_some_and(|handle| {
                 Arc::strong_count(&handle.0) > 1 || handle.0.load(Ordering::Acquire) != 0
             })
@@ -505,12 +522,17 @@ impl DebugState {
             self.observe_from(system);
             let armed = self.armed();
             if !armed {
-                if self.writers.is_some() || journal.is_some() || self.trace.is_some() {
+                if self.writers.is_some()
+                    || journal.is_some()
+                    || self.trace.is_some()
+                    || self.cdl.is_some()
+                {
                     let outcome = run_unarmed_observed(
                         &mut self.exec,
                         self.writers.as_mut(),
                         journal.as_deref_mut(),
                         self.trace.as_mut(),
+                        self.cdl.as_mut(),
                         system,
                         target,
                         (recovery, output),
@@ -534,6 +556,7 @@ impl DebugState {
             let book = &mut self.conditional;
             let console = self.console.as_mut();
             let trace = self.trace.as_mut();
+            let cdl = self.cdl.as_mut();
             let journal = journal.as_deref_mut();
             let outcome = if self.access.armed() {
                 let outcome = self.exec.with_observer(
@@ -546,7 +569,7 @@ impl DebugState {
                         run_access_rules(
                             (exec, self.writers.as_mut()),
                             book,
-                            (journal, console, trace),
+                            (journal, console, trace, cdl),
                             system,
                             target,
                             (recovery, ceiling),
@@ -562,7 +585,7 @@ impl DebugState {
                 let outcome = run_writer_armed(
                     (&mut self.exec, &self.writes, writers),
                     book,
-                    (journal, console, trace),
+                    (journal, console, trace, cdl),
                     system,
                     target,
                     (recovery, ceiling),
@@ -574,7 +597,7 @@ impl DebugState {
                 run_armed::<_, false>(
                     &mut self.exec,
                     book,
-                    (journal, console, trace),
+                    (journal, console, trace, cdl),
                     system,
                     target,
                     (recovery, ceiling),
@@ -590,7 +613,7 @@ impl DebugState {
                         run_armed::<_, false>(
                             exec,
                             book,
-                            (journal, console, trace),
+                            (journal, console, trace, cdl),
                             system,
                             target,
                             (recovery, ceiling),
@@ -771,6 +794,7 @@ fn run_unarmed_observed(
     writers: Option<&mut Writers>,
     journal: Option<&mut crate::Observation>,
     trace: Option<&mut trace::TraceLog>,
+    cdl: Option<&mut cdl::CdlLog>,
     system: &mut System<Md>,
     target: Time,
     (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
@@ -787,6 +811,7 @@ fn run_unarmed_observed(
                     exec,
                     journal,
                     trace,
+                    cdl,
                     system,
                     target,
                     (recovery, output),
@@ -801,6 +826,7 @@ fn run_unarmed_observed(
             exec,
             journal,
             trace,
+            cdl,
             system,
             target,
             (recovery, output),
@@ -810,10 +836,12 @@ fn run_unarmed_observed(
     completed(outcome, system.cut(), target)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_unarmed_journal<O>(
     exec: &mut Inspect<O>,
     journal: Option<&mut crate::Observation>,
     trace: Option<&mut trace::TraceLog>,
+    cdl: Option<&mut cdl::CdlLog>,
     system: &mut System<Md>,
     target: Time,
     (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
@@ -823,7 +851,8 @@ fn run_unarmed_journal<O>(
     ),
 ) -> top_core::RunOutcome<O::Reason>
 where
-    O: top_core::Observer + top_core::Rewind,
+    O: top_core::Observer<Reason = Vec<top_core::RuleMatch<MdDebugReason>>> + top_core::Rewind,
+    O::Mark: 'static,
 {
     if let Some(journal) = journal {
         exec.with_observer(
@@ -832,6 +861,7 @@ where
                 run_unarmed_trace(
                     exec,
                     trace,
+                    cdl,
                     system,
                     target,
                     (recovery, output),
@@ -843,6 +873,7 @@ where
         run_unarmed_trace(
             exec,
             trace,
+            cdl,
             system,
             target,
             (recovery, output),
@@ -851,9 +882,11 @@ where
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_unarmed_trace<O>(
     exec: &mut Inspect<O>,
     trace: Option<&mut trace::TraceLog>,
+    cdl: Option<&mut cdl::CdlLog>,
     system: &mut System<Md>,
     target: Time,
     (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
@@ -863,7 +896,8 @@ fn run_unarmed_trace<O>(
     ),
 ) -> top_core::RunOutcome<O::Reason>
 where
-    O: top_core::Observer + top_core::Rewind,
+    O: top_core::Observer<Reason = Vec<top_core::RuleMatch<MdDebugReason>>> + top_core::Rewind,
+    O::Mark: 'static,
 {
     if let Some(trace) = trace {
         let capture_regs = trace.config().capture_registers;
@@ -872,16 +906,28 @@ where
             exec.with_observer(
                 |base| trace::TraceObserver::<_, true>::new(base, &mut pass),
                 |exec| {
-                    exec.stopping = false;
-                    system.run_with_output(exec, target, recovery, output, video, audio)
+                    run_unarmed_cdl(
+                        exec,
+                        cdl,
+                        system,
+                        target,
+                        (recovery, output),
+                        (video, audio),
+                    )
                 },
             )
         } else {
             exec.with_observer(
                 |base| trace::TraceObserver::<_, false>::new(base, &mut pass),
                 |exec| {
-                    exec.stopping = false;
-                    system.run_with_output(exec, target, recovery, output, video, audio)
+                    run_unarmed_cdl(
+                        exec,
+                        cdl,
+                        system,
+                        target,
+                        (recovery, output),
+                        (video, audio),
+                    )
                 },
             )
         };
@@ -889,6 +935,53 @@ where
             trace.retain(pass, system);
         } else {
             trace.discard(pass);
+        }
+        outcome
+    } else {
+        run_unarmed_cdl(
+            exec,
+            cdl,
+            system,
+            target,
+            (recovery, output),
+            (video, audio),
+        )
+    }
+}
+
+fn run_unarmed_cdl<O>(
+    exec: &mut Inspect<O>,
+    cdl: Option<&mut cdl::CdlLog>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<O::Reason>
+where
+    O: top_core::Observer<Reason = Vec<top_core::RuleMatch<MdDebugReason>>> + top_core::Rewind,
+    O::Mark: 'static,
+{
+    if let Some(cdl) = cdl {
+        let mut pass = cdl.begin();
+        let outcome = exec.with_observer(
+            |base| cdl::CdlObserver::new(base, &mut pass),
+            |exec| {
+                exec.with_observer(
+                    |base| access_observer::SharedObserver(base),
+                    |exec| {
+                        exec.stopping = false;
+                        system.run_with_output(exec, target, recovery, output, video, audio)
+                    },
+                )
+            },
+        );
+        if is_retained_outcome(&outcome) {
+            cdl.retain(pass);
+        } else {
+            cdl.discard(pass);
         }
         outcome
     } else {
@@ -919,6 +1012,7 @@ fn run_writer_armed(
         Option<&mut crate::Observation>,
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
+        Option<&mut cdl::CdlLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -952,10 +1046,11 @@ fn retain_writers<R>(writers: &mut Writers, outcome: &top_core::RunOutcome<R>, c
 fn run_armed<O, const SHARED: bool>(
     exec: &mut Inspect<O>,
     book: &mut Book,
-    (journal, console, trace): (
+    (journal, console, trace, cdl): (
         Option<&mut crate::Observation>,
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
+        Option<&mut cdl::CdlLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -984,7 +1079,7 @@ where
                         |exec| {
                             run_console::<_, SHARED>(
                                 exec,
-                                (console, trace),
+                                (console, trace, cdl),
                                 system,
                                 target,
                                 slots,
@@ -993,23 +1088,36 @@ where
                         },
                     )
                 } else {
-                    run_console::<_, SHARED>(exec, (console, trace), system, target, slots, sinks)
+                    run_console::<_, SHARED>(
+                        exec,
+                        (console, trace, cdl),
+                        system,
+                        target,
+                        slots,
+                        sinks,
+                    )
                 }
             },
         )
     } else if advanced {
         exec.with_observer(
             |base| RuleObserver::new(base, book),
-            |exec| run_console::<_, SHARED>(exec, (console, trace), system, target, slots, sinks),
+            |exec| {
+                run_console::<_, SHARED>(exec, (console, trace, cdl), system, target, slots, sinks)
+            },
         )
     } else {
-        run_console::<_, SHARED>(exec, (console, trace), system, target, slots, sinks)
+        run_console::<_, SHARED>(exec, (console, trace, cdl), system, target, slots, sinks)
     }
 }
 
 fn run_console<O, const SHARED: bool>(
     exec: &mut Inspect<O>,
-    (console, trace): (Option<&mut kdebug::Console>, Option<&mut trace::TraceLog>),
+    (console, trace, cdl): (
+        Option<&mut kdebug::Console>,
+        Option<&mut trace::TraceLog>,
+        Option<&mut cdl::CdlLog>,
+    ),
     system: &mut System<Md>,
     target: Time,
     (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
@@ -1027,7 +1135,7 @@ where
     let Some(console) = console else {
         return run_trace_armed::<_, SHARED>(
             exec,
-            trace,
+            (trace, cdl),
             system,
             target,
             (recovery, ceiling),
@@ -1040,7 +1148,7 @@ where
         |exec| {
             run_trace_armed::<_, SHARED>(
                 exec,
-                trace,
+                (trace, cdl),
                 system,
                 target,
                 (recovery, ceiling),
@@ -1059,7 +1167,7 @@ where
 
 fn run_trace_armed<O, const SHARED: bool>(
     exec: &mut Inspect<O>,
-    trace: Option<&mut trace::TraceLog>,
+    (trace, cdl): (Option<&mut trace::TraceLog>, Option<&mut cdl::CdlLog>),
     system: &mut System<Md>,
     target: Time,
     (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
@@ -1074,8 +1182,9 @@ where
     O::Mark: 'static,
 {
     let Some(trace) = trace else {
-        return run_observed::<_, SHARED>(
+        return run_cdl_armed::<_, SHARED>(
             exec,
+            cdl,
             system,
             target,
             (recovery, ceiling),
@@ -1088,14 +1197,28 @@ where
         exec.with_observer(
             |base| trace::TraceObserver::<_, true>::new(base, &mut pass),
             |exec| {
-                run_observed::<_, SHARED>(exec, system, target, (recovery, ceiling), (video, audio))
+                run_cdl_armed::<_, SHARED>(
+                    exec,
+                    cdl,
+                    system,
+                    target,
+                    (recovery, ceiling),
+                    (video, audio),
+                )
             },
         )
     } else {
         exec.with_observer(
             |base| trace::TraceObserver::<_, false>::new(base, &mut pass),
             |exec| {
-                run_observed::<_, SHARED>(exec, system, target, (recovery, ceiling), (video, audio))
+                run_cdl_armed::<_, SHARED>(
+                    exec,
+                    cdl,
+                    system,
+                    target,
+                    (recovery, ceiling),
+                    (video, audio),
+                )
             },
         )
     };
@@ -1103,6 +1226,44 @@ where
         trace.retain(pass, system);
     } else {
         trace.discard(pass);
+    }
+    outcome
+}
+
+fn run_cdl_armed<O, const SHARED: bool>(
+    exec: &mut Inspect<O>,
+    cdl: Option<&mut cdl::CdlLog>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<top_probe::MdDebugReason>
+where
+    O: top_core::Observer<Reason = Vec<top_core::RuleMatch<top_probe::MdDebugReason>>>
+        + top_core::Rewind,
+    O::Mark: 'static,
+{
+    let Some(cdl) = cdl else {
+        return run_observed::<_, SHARED>(
+            exec,
+            system,
+            target,
+            (recovery, ceiling),
+            (video, audio),
+        );
+    };
+    let mut pass = cdl.begin();
+    let outcome = exec.with_observer(
+        |base| cdl::CdlObserver::new(base, &mut pass),
+        |exec| run_observed::<_, true>(exec, system, target, (recovery, ceiling), (video, audio)),
+    );
+    if is_retained_outcome(&outcome) {
+        cdl.retain(pass);
+    } else {
+        cdl.discard(pass);
     }
     outcome
 }
@@ -2070,6 +2231,90 @@ impl Probe for DebugSession {
         let log = state.trace.as_mut().ok_or(DebugError::Unavailable)?;
         state.trace_epoch = state.trace_epoch.wrapping_add(1);
         log.clear(state.trace_epoch);
+        Ok(())
+    }
+    fn cdl_config(&self) -> Option<top_host_api::CdlConfig> {
+        self.admit_debug().ok()?;
+        if self.is_pbc() {
+            return None;
+        }
+        self.staging.debug.cdl.as_ref().map(cdl::CdlLog::config)
+    }
+    fn set_cdl_logging(
+        &mut self,
+        config: Option<top_host_api::CdlConfig>,
+    ) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let system = &self.system;
+        let state = &mut self.staging.debug;
+        match config {
+            None => {
+                if state.cdl.take().is_some() {
+                    state.cdl_epoch = state.cdl_epoch.wrapping_add(1);
+                }
+                Ok(())
+            }
+            Some(cfg) => {
+                if !cfg.cpus.is_valid_md() {
+                    return Err(DebugError::InvalidTarget);
+                }
+                if let Some(existing) = &mut state.cdl {
+                    let next_epoch = state.cdl_epoch.wrapping_add(1);
+                    if existing.reconfigure(cfg, next_epoch) {
+                        state.cdl_epoch = next_epoch;
+                    }
+                } else {
+                    state.cdl = Some(cdl::CdlLog::new(system, cfg, state.cdl_epoch));
+                }
+                Ok(())
+            }
+        }
+    }
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<top_host_api::CdlFlags>, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let log = self
+            .staging
+            .debug
+            .cdl
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        log.read(space, offset, len)
+    }
+    fn cdl_summary(&self) -> Result<top_host_api::CdlSummary, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        Ok(self.staging.debug.cdl.as_ref().map_or_else(
+            || top_host_api::CdlSummary {
+                config: None,
+                epoch: self.staging.debug.cdl_epoch,
+                ram_code_writes: 0,
+                spaces: Vec::new(),
+            },
+            cdl::CdlLog::summary,
+        ))
+    }
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let state = &mut self.staging.debug;
+        let log = state.cdl.as_mut().ok_or(DebugError::Unavailable)?;
+        state.cdl_epoch = state.cdl_epoch.wrapping_add(1);
+        log.clear(state.cdl_epoch);
         Ok(())
     }
 }
