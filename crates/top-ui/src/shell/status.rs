@@ -193,33 +193,26 @@ impl Tone {
 }
 
 /// The chips, in section 6's order, each a function of the model alone.
-pub(super) fn chips(model: ShellModel<'_>, slot: SlotNumber, scan: Option<&str>) -> Vec<Chip> {
+pub(super) fn chips(
+    model: ShellModel<'_>,
+    slot: SlotNumber,
+    scan: Option<&str>,
+    launching: Option<&super::Launching>,
+) -> Vec<Chip> {
     let status = model.status;
-    let mut out: Vec<_> = scan.map(scan_chip).into_iter().collect();
+    let mut out: Vec<_> = (scan.map(scan_chip).into_iter())
+        .chain(launching.map(launching_chip))
+        .collect();
     {
         let out = &mut out;
         media_chips(out, &status);
-        if scan.is_none() || model.game.is_some() {
+        // "Ready" would contradict a launch in progress.
+        if (scan.is_none() || model.game.is_some()) && (launching.is_none() || model.game.is_some())
+        {
             speed(out, model);
         }
         playback(out, model);
-        if let Some(backend) = status.video_backend {
-            if status.video_fallback {
-                chip(
-                    out,
-                    format!("Video {backend} (fallback)"),
-                    format!("The preferred video backend failed. Drawing with {backend}."),
-                    Tone::Warning,
-                );
-            } else {
-                chip(
-                    out,
-                    format!("Video {backend}"),
-                    format!("Drawing with {backend}."),
-                    Tone::Quiet,
-                );
-            }
-        }
+        video(out, &status);
         if let Some(audio) = status.audio {
             self::audio(out, audio, status.rewinding);
         }
@@ -294,6 +287,38 @@ pub(super) fn chips(model: ShellModel<'_>, slot: SlotNumber, scan: Option<&str>)
         }
     }
     out
+}
+
+fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
+    if let Some(backend) = status.video_backend {
+        if status.video_fallback {
+            chip(
+                out,
+                format!("Video {backend} (fallback)"),
+                format!("The preferred video backend failed. Drawing with {backend}."),
+                Tone::Warning,
+            );
+        } else {
+            chip(
+                out,
+                format!("Video {backend}"),
+                format!("Drawing with {backend}."),
+                Tone::Quiet,
+            );
+        }
+    }
+}
+
+fn launching_chip(launching: &super::Launching) -> Chip {
+    Chip {
+        label: super::launching_label(launching),
+        description: format!(
+            "TopEmu is preparing {}. It starts as soon as it is ready, \
+             or a dialog says why it could not.",
+            launching.title
+        ),
+        tone: Tone::Primary,
+    }
 }
 
 fn debug_status(out: &mut Vec<Chip>, model: ShellModel<'_>) {
@@ -587,7 +612,7 @@ mod mdplus_tests {
                 },
                 ..ShellModel::default()
             };
-            let chip = chips(model, SlotNumber::default(), None).remove(0);
+            let chip = chips(model, SlotNumber::default(), None, None).remove(0);
             assert_eq!(chip.label, reading.short);
             assert_eq!(chip.description, reading.detail);
             assert_eq!(matches!(chip.tone, Tone::Warning), warning);

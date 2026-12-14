@@ -555,19 +555,41 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
     /// Start the game the player selected, including its archive
-    /// member when listed. Ignore an ID that disappeared during a rescan.
-    pub(super) fn launch(&mut self, id: GameId) -> io::Result<()> {
-        match self
+    /// member when listed. An ID that disappeared during a rescan, or a
+    /// recent XBAND file that is gone, says so in the launch dialog.
+    pub(super) fn launch(&mut self, id: GameId) {
+        let Some(source) = self
             .library
             .source_of(id)
             .or_else(|| self.recent_xband.get(&id))
             .cloned()
-        {
-            Some(source) if !self.recent_xband.contains_key(&id) || source.path.is_file() => {
-                self.request_open_source(&source)
-            }
-            _ => Ok(()),
+        else {
+            let problem = crate::load_error::Problem::not_in_library();
+            self.log_launch(format_args!(
+                "Launch failed: library entry {} kind={} stage=library: {} ({})",
+                id.0,
+                problem.log_kind(),
+                problem.summary,
+                problem.detail
+            ));
+            self.dialog = Some(super::Dialog {
+                title: "The game did not start".into(),
+                lines: vec![problem.summary],
+                detail: Some(problem.detail),
+                cartridge_action: None,
+                mega_cd_retry: None,
+            });
+            return;
+        };
+        if self.recent_xband.contains_key(&id) && !source.path.is_file() {
+            let missing = io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{}: file not found", source.path.display()),
+            );
+            self.refuse(&source, None, crate::load_error::unreadable(&missing));
+            return;
         }
+        self.request_library(id, &source);
     }
 }
 

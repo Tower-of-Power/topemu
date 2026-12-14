@@ -269,6 +269,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
     fn failed_mdplus(&mut self, staged: Staged, sentence: String, detail: String) {
+        self.log_launch(format_args!(
+            "Launch failed: {} kind=mdplus: {sentence} ({detail})",
+            staged.source.path.display()
+        ));
         self.mdplus_failure = Some(Failure {
             title: format!("“{}” did not start", staged.source.title()),
             staged,

@@ -16,7 +16,7 @@ fn unrelated_cue_and_large_track_never_start_an_import() {
     for mode in ["MODE1/2352", "AUDIO"] {
         fs::write(&cue, format!("FILE \"disc.bin\" BINARY\n TRACK 01 {mode}\n INDEX 01 00:00:00\n")).unwrap();
         let mut app = desktop(&dir.path().join("config"));
-        app.request_open(&rom).unwrap();
+        app.request_open(&rom);
         wait_for("cartridge load", || { app.poll_load(); app.loading.is_none() });
         assert!(app.game.is_some());
         assert!(app.mdplus_prompt.is_none() && app.mdplus_import.is_none() && app.import.is_none());
@@ -35,7 +35,7 @@ fn mdplus_picker_launch_replaces_a_queued_load_even_when_refused() {
     write(dir.path(), "track.bin", &[7; 2352]);
     let mut app = desktop(&root);
     for source in [selected.clone(), dir.path().join("missing.md")] {
-        app.request_open(&queued).unwrap();
+        app.request_open(&queued);
         app.loading.as_mut().unwrap().wait_until_prepared();
         app.mdplus_picker.0.send((super::mdplus::Pick {
             source: top_content::Source::file(&source),
@@ -65,7 +65,7 @@ fn mdplus_answer_refreshes_companions_after_the_prompt() {
     write(dir.path(), "Concert.cue", MDPLUS_CUE);
     write(dir.path(), "track.bin", &[7; 2352]);
     let mut app = desktop(&root);
-    app.request_open(&rom).unwrap();
+    app.request_open(&rom);
     wait_for("cartridge load", || { app.poll_load(); app.loading.is_none() });
     let prompt = app.mdplus_prompt.as_ref().unwrap();
     assert!(prompt.staged.discovery.is_some());
@@ -133,7 +133,7 @@ fn mdplus_pairing_prompt_choices_remember_failure_and_status_journey() {
     let cue = write(dir.path(), "Concert.cue", MDPLUS_CUE);
     let track = write(dir.path(), "track.bin", &[7; 2352]);
     let mut app = desktop(&root);
-    app.request_open(&rom).unwrap();
+    app.request_open(&rom);
     wait_for("cartridge load", || {
         app.poll_load();
         app.loading.is_none()

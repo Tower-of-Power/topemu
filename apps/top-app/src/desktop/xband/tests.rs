@@ -260,7 +260,7 @@ fn xband_desktop_starts_and_restarts_the_selected_pair() {
         .find(|(_, row)| row.details.xband)
         .unwrap()
         .0;
-    app.launch(row).unwrap();
+    app.launch(row);
     finish(&mut app);
     assert!(app.game.is_none());
     assert!(app.ui_owns_input());
@@ -289,7 +289,7 @@ fn xband_desktop_starts_and_restarts_the_selected_pair() {
         app.xband_prompt.as_ref().unwrap().sources[index].path,
         selected
     );
-    app.start_xband_choice(index).unwrap();
+    app.start_xband_choice(index);
     finish(&mut app);
     let running = app.game.as_ref().unwrap();
     let first = running.id;
@@ -319,7 +319,7 @@ fn xband_desktop_starts_and_restarts_the_selected_pair() {
     app.publish_library();
     let (&recent, source) = app.recent_xband.iter().next().unwrap();
     assert_eq!(source.path, modem);
-    app.launch(recent).unwrap();
+    app.launch(recent);
     finish(&mut app);
     render.settle(&mut app);
     let Some(Answer::Start(index)) = render.key(&mut app, Key::Enter) else {
@@ -369,7 +369,7 @@ fn restart_from_settings(
     let Answer::Start(index) = answer else {
         panic!("expected restart, got {answer:?}")
     };
-    app.start_xband_choice(index).unwrap();
+    app.start_xband_choice(index);
     finish(app);
 }
 

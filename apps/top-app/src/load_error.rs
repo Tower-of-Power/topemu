@@ -135,6 +135,75 @@ impl Problem {
     }
 }
 
+/// Launch failures outside the loader: the library entry, the preparation
+/// worker and the desktop's own bookkeeping. Each says what to do next.
+impl Problem {
+    /// The library entry has no file any more, usually after a rescan.
+    pub(crate) fn not_in_library() -> Self {
+        Self::new(
+            "This game is no longer in the library. Choose Refresh library, then open it again.",
+            "The library entry has no file after a rescan.",
+        )
+    }
+
+    /// The preparation thread could not be started.
+    pub(crate) fn queue_failed(error: &io::Error) -> Self {
+        Self::new(
+            "TopEmu could not start loading this game. Open it again; if this keeps \
+             happening, restart TopEmu.",
+            format!("cartridge load thread: {error}"),
+        )
+    }
+
+    /// The preparation thread ended without an answer: it panicked.
+    pub(crate) fn worker_stopped(panic: Option<&str>) -> Self {
+        Self::new(
+            "This file could not be loaded: TopEmu hit an internal error while reading \
+             it. Please report it with the diagnostic log.",
+            panic.map_or_else(
+                || "The cartridge loading worker stopped unexpectedly.".to_owned(),
+                |message| format!("The cartridge loading worker panicked: {message}"),
+            ),
+        )
+    }
+
+    /// Settings that preparation reads changed before the game could start,
+    /// and the request cannot be repeated on its own.
+    pub(crate) fn settings_changed() -> Self {
+        Self::new(
+            "Settings changed while this game was loading, so it was not started. \
+             Open it again to start it with the new settings.",
+            "Preparation settings changed before installation.",
+        )
+    }
+
+    /// A data folder moved while the game was loading.
+    pub(crate) fn data_folders_changed() -> Self {
+        Self::new(
+            "A data folder changed while this game was loading, so it was not started. \
+             Open it again.",
+            "Data folders changed before installation.",
+        )
+    }
+
+    /// The failure kind for the shared log: the problem's kind and the
+    /// error as the program names it.
+    pub(crate) fn log_kind(&self) -> String {
+        match &self.kind {
+            ProblemKind::General => "general".into(),
+            kind => format!("{kind:?}"),
+        }
+    }
+}
+
+/// The text of a panic payload, when it has one.
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+}
+
 /// The loader's refusal, carried through the runtime's `io::Error`.
 #[derive(Debug)]
 pub(crate) struct Refused(pub MdLoadError);

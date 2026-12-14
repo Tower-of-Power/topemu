@@ -1,18 +1,36 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Cartridge preparation never waits in the desktop event loop. Dropping the
 //! receiver abandons a superseded load without joining a blocked filesystem job.
+//!
+//! A launch is never silent (frontend.md, Q93). From the request until the
+//! worker answers, [`Load::pending`] is the launch state the shell draws as
+//! "Loading <title>…" on the library entry and in the status bar. The answer
+//! is the game running, a dialog with the [`Problem`], or a prompt that
+//! asks the player (disc system, MD+ music, XBAND game). Every request and
+//! outcome also goes to the launch log (`diagnostic_log::launch_event`).
+//!
+//! A second launch while one is in flight replaces it, and the indicator
+//! names the new game. A second launch of the same library file keeps the
+//! one in flight (a repeated double-click), which is already on screen.
 use std::{
     io,
+    panic::{self, AssertUnwindSafe},
     path::Path,
     sync::{Arc, mpsc},
     thread,
+    time::Duration,
 };
 
 use top_content::Source;
-use top_runtime::{config::Config, input::InputProvider};
+use top_runtime::{Clock as _, config::Config, input::InputProvider};
+use top_ui::game_list::GameId;
 
 use super::Desktop;
-use crate::{launch, load_error::Problem, load_trace::Trace};
+use crate::{
+    launch,
+    load_error::{Problem, panic_message},
+    load_trace::Trace,
+};
 
 type Result = std::result::Result<launch::Staged, launch::Refusal>;
 type WorkResult = std::result::Result<Prepared, launch::Refusal>;
@@ -22,11 +40,30 @@ enum Prepared {
     Mode1Edit(launch::mode1::Edit),
 }
 
+/// What the player sees while a launch is prepared.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Pending {
+    pub(super) title: String,
+    /// The library entry that asked for it.
+    pub(super) game: Option<GameId>,
+    /// When it was requested, on the desktop clock.
+    pub(super) started: Duration,
+}
+
 pub(super) struct Load {
     source: Source,
     settings: Arc<top_runtime::config::Config>,
     trace: crate::load_trace::Trace,
     receive: mpsc::Receiver<WorkResult>,
+    pub(super) pending: Pending,
+    /// A plain Open can be asked again with new settings. Other requests
+    /// carry state that cannot.
+    reopen: Option<Reopen>,
+}
+
+/// How to ask for a plain Open again: its XBAND game, if it had one.
+struct Reopen {
+    xband_game: Option<Source>,
 }
 
 impl Load {
@@ -34,19 +71,36 @@ impl Load {
         source: Source,
         settings: Arc<top_runtime::config::Config>,
         trace: crate::load_trace::Trace,
+        pending: Pending,
         prepare: impl FnOnce() -> WorkResult + Send + 'static,
     ) -> io::Result<Self> {
         let (send, receive) = mpsc::channel();
+        let failed = source.clone();
         thread::Builder::new()
             .name("cartridge load".into())
             .spawn(move || {
-                let _ = send.send(prepare());
+                // A panic still answers, with its message, so the dialog and
+                // the log can name it.
+                let result =
+                    panic::catch_unwind(AssertUnwindSafe(prepare)).unwrap_or_else(|payload| {
+                        Err(launch::Refusal {
+                            source: Box::new(failed),
+                            key: None,
+                            choose_system: false,
+                            disc_choice: None,
+                            problem: Problem::worker_stopped(panic_message(payload.as_ref())),
+                        })
+                    });
+                // A closed receiver is a superseded load, already logged.
+                let _ = send.send(result);
             })?;
         Ok(Self {
             source,
             settings,
             trace,
             receive,
+            pending,
+            reopen: None,
         })
     }
 
@@ -59,12 +113,13 @@ impl Load {
                 key: None,
                 choose_system: false,
                 disc_choice: None,
-                problem: Problem::new(
-                    "This file could not be loaded.",
-                    "The cartridge loading worker stopped unexpectedly.",
-                ),
+                problem: Problem::worker_stopped(None),
             })),
         }
+    }
+
+    pub(super) fn source(&self) -> &Source {
+        &self.source
     }
 
     /// Leave a completed result queued. Tests can discard publication without
@@ -90,6 +145,80 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn discard_load(&mut self, reason: &'static str) {
         if let Some(mut load) = self.loading.take() {
             load.trace.finish(reason);
+            self.log_launch(format_args!(
+                "Launch abandoned ({reason}): {}",
+                load.source.path.display()
+            ));
+        }
+    }
+
+    /// The launch being prepared, for the shell's loading state.
+    pub(super) fn launch_pending(&self) -> Option<&Pending> {
+        self.loading.as_ref().map(|load| &load.pending)
+    }
+
+    /// Settings or data folders that preparation read changed under a queued
+    /// launch. A plain Open starts again with the new ones, keeping its
+    /// indicator; any other request says it was not started.
+    pub(super) fn restart_load(&mut self, reason: &'static str, problem: fn() -> Problem) {
+        let Some(mut load) = self.loading.take() else {
+            return;
+        };
+        load.trace.finish(reason);
+        let path = load.source.path.display().to_string();
+        if let Some(Reopen { xband_game }) = load.reopen.take() {
+            self.log_launch(format_args!("Launch restarted ({reason}): {path}"));
+            self.request_open_source_traced(&load.source, xband_game, Trace::start());
+            if let Some(restarted) = &mut self.loading {
+                restarted.pending = load.pending;
+            }
+        } else {
+            self.log_launch(format_args!("Launch abandoned ({reason}): {path}"));
+            self.refused(launch::Refusal {
+                source: Box::new(load.source),
+                key: None,
+                choose_system: false,
+                disc_choice: None,
+                problem: problem(),
+            });
+        }
+    }
+
+    /// Write one launch event to the console, the running game's log, and
+    /// the launch log while diagnostic logs are on.
+    pub(super) fn log_launch(&self, message: std::fmt::Arguments<'_>) {
+        super::say(&message.to_string());
+        if self.config.settings.save_diagnostic_logs
+            && let Err(error) =
+                crate::diagnostic_log::launch_event(&self.diagnostic_directory(), message)
+        {
+            super::say(&format!("Could not write the launch log: {error}"));
+        }
+    }
+
+    fn pending(&self, source: &Source) -> Pending {
+        Pending {
+            title: source.title(),
+            game: None,
+            started: self.clock.now(),
+        }
+    }
+
+    /// Queue a library entry. The same file already loading keeps its load.
+    pub(super) fn request_library(&mut self, id: GameId, source: &Source) {
+        if let Some(load) = &mut self.loading
+            && load.source == *source
+        {
+            load.pending.game = Some(id);
+            self.log_launch(format_args!(
+                "Launch already in progress: {}",
+                source.path.display()
+            ));
+            return;
+        }
+        self.request_open_source(source);
+        if let Some(load) = &mut self.loading {
+            load.pending.game = Some(id);
         }
     }
 
@@ -125,7 +254,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.picker_span = None;
         let mut trace = self.picker_trace.take().unwrap_or_default();
         match choice {
-            Ok(Some(path)) => self.request_open_source_traced(&Source::file(path), None, trace),
+            Ok(Some(path)) => {
+                self.request_open_source_traced(&Source::file(path), None, trace);
+                Ok(())
+            }
             Ok(None) => {
                 trace.finish("picker_cancelled");
                 Ok(())
@@ -137,16 +269,18 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    pub(super) fn request_open(&mut self, rom: &Path) -> io::Result<()> {
-        self.request_open_source(&Source::file(rom))
+    /// Queue a file. Nothing here fails silently: a refusal to even queue
+    /// it is the same dialog as a refusal of its contents.
+    pub(super) fn request_open(&mut self, rom: &Path) {
+        self.request_open_source(&Source::file(rom));
     }
 
-    pub(super) fn request_open_source(&mut self, source: &Source) -> io::Result<()> {
-        self.request_open_source_traced(source, None, crate::load_trace::Trace::start())
+    pub(super) fn request_open_source(&mut self, source: &Source) {
+        self.request_open_source_traced(source, None, crate::load_trace::Trace::start());
     }
 
-    pub(super) fn request_xband(&mut self, modem: &Source, game: Source) -> io::Result<()> {
-        self.request_open_source_traced(modem, Some(game), crate::load_trace::Trace::start())
+    pub(super) fn request_xband(&mut self, modem: &Source, game: Source) {
+        self.request_open_source_traced(modem, Some(game), crate::load_trace::Trace::start());
     }
 
     fn request_open_source_traced(
@@ -154,7 +288,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         source: &Source,
         xband_game: Option<Source>,
         trace: crate::load_trace::Trace,
-    ) -> io::Result<()> {
+    ) {
         self.begin_launch();
         self.load_trace = trace;
         let trace = self.load_trace.clone();
@@ -166,11 +300,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .filter(|game| game.files.notice.is_some())
             .map(|game| (game.key.clone(), game.files.clone()));
         let owned = source.clone();
+        let reopen = xband_game.clone();
         let queued = trace.step("prepare_queue_wait");
-        self.loading = Some(Load::start(
+        self.log_launch(format_args!("Launch requested: {}", source.path.display()));
+        let started = Load::start(
             source.clone(),
             config.clone(),
             trace.clone(),
+            self.pending(source),
             move || {
                 drop(queued);
                 let fallback = fallback.as_ref().map(|(key, files)| (key.as_str(), files));
@@ -185,14 +322,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 staged.discover();
                 Ok(Prepared::Game(Box::new(staged)))
             },
-        )?);
-        Ok(())
+        );
+        match started {
+            Ok(mut load) => {
+                load.reopen = Some(Reopen { xband_game: reopen });
+                self.loading = Some(load);
+            }
+            Err(error) => self.refuse(source, None, Problem::queue_failed(&error)),
+        }
     }
 
     pub(super) fn request_ngcd(
         &mut self,
         disc: Option<(Source, launch::ngcd::Choice, top_content::DiscFamily)>,
-    ) -> io::Result<()> {
+    ) {
         let (source, imported, family) = disc.map_or_else(
             || {
                 (
@@ -205,10 +348,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         );
         self.request_disc(source, move |config, folders, source, trace| {
             launch::stage_selected_disc(config, folders, source, imported, family, trace)
-        })
+        });
     }
 
-    pub(super) fn request_mld_player(&mut self, japan: bool) -> io::Result<()> {
+    pub(super) fn request_mld_player(&mut self, japan: bool) {
         self.request_disc(
             Source::file(launch::mld::PLAYER),
             move |config, folders, source, trace| {
@@ -219,14 +362,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 };
                 launch::mld::stage(config, folders, source, Some(region), trace)
             },
-        )
+        );
     }
 
     pub(super) fn request_mega_cd_retry(&mut self, source: Source) -> io::Result<()> {
         self.save_disc_target(&source, top_ui::game_list::DiscTargetChoice::MegaCd)?;
         self.request_disc(source, |config, folders, source, trace| {
             launch::stage_disc(config, folders, source, trace, true)
-        })
+        });
+        Ok(())
     }
 
     fn request_disc(
@@ -235,21 +379,21 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         prepare: impl FnOnce(&Config, &crate::folders::Folders, &Source, &Trace) -> Result
         + Send
         + 'static,
-    ) -> io::Result<()> {
+    ) {
         self.request_preparation(source, move |config, folders, source, trace| {
             prepare(config, folders, source, trace).map(|staged| Prepared::Game(Box::new(staged)))
-        })
+        });
     }
 
     pub(super) fn request_mode1_edit(
         &mut self,
         source: Source,
         selection: Option<std::path::PathBuf>,
-    ) -> io::Result<()> {
+    ) {
         self.request_preparation(source, move |config, folders, source, _| {
             launch::mode1::prepare_edit(config, folders, source, selection.as_deref())
                 .map(Prepared::Mode1Edit)
-        })
+        });
     }
 
     fn request_preparation(
@@ -258,20 +402,22 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         prepare: impl FnOnce(&Config, &crate::folders::Folders, &Source, &Trace) -> WorkResult
         + Send
         + 'static,
-    ) -> io::Result<()> {
+    ) {
         self.begin_launch();
         let trace = crate::load_trace::Trace::start();
         self.load_trace = trace.clone();
         let config = Arc::new(self.config.settings.clone());
         let folders = self.folders.clone();
         let owned = source.clone();
-        self.loading = Some(Load::start(
-            source,
-            config.clone(),
-            trace.clone(),
-            move || prepare(&config, &folders, &owned, &trace),
-        )?);
-        Ok(())
+        self.log_launch(format_args!("Launch requested: {}", source.path.display()));
+        let pending = self.pending(&source);
+        let failed = source.clone();
+        match Load::start(source, config.clone(), trace.clone(), pending, move || {
+            prepare(&config, &folders, &owned, &trace)
+        }) {
+            Ok(load) => self.loading = Some(load),
+            Err(error) => self.refuse(&failed, None, Problem::queue_failed(&error)),
+        }
     }
 
     pub(super) fn poll_load(&mut self) -> bool {
@@ -285,15 +431,22 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 || load.settings.game_options != current.game_options
                 || load.settings.game_boards != current.game_boards
         }) {
-            self.discard_load("settings_changed");
+            self.restart_load("settings_changed", Problem::settings_changed);
             return true;
         }
         let Some(result) = self.loading.as_ref().and_then(Load::poll) else {
             return false;
         };
-        self.loading = None;
+        let load = self.loading.take().expect("polled load");
         let result = match result {
-            Ok(Prepared::Game(staged)) => self.finish_open(Ok(*staged)),
+            Ok(Prepared::Game(staged)) => {
+                self.log_launch(format_args!(
+                    "Launch prepared: {} ({:.1} s)",
+                    load.source.path.display(),
+                    (self.clock.now().saturating_sub(load.pending.started)).as_secs_f64()
+                ));
+                self.finish_open(Ok(*staged))
+            }
             Ok(Prepared::Mode1Edit(edit)) => {
                 let result = self.apply_mode1_edit(&edit);
                 self.load_trace.finish(if result.is_ok() {
@@ -326,6 +479,11 @@ mod tests {
             source.clone(),
             Arc::new(top_runtime::config::Config::default()),
             crate::load_trace::Trace::default(),
+            Pending {
+                title: "blocked".into(),
+                game: None,
+                started: Duration::ZERO,
+            },
             move || {
                 entered.send(()).unwrap();
                 blocked
@@ -356,6 +514,50 @@ mod tests {
 }
 
 #[cfg(test)]
+mod panic_tests {
+    use super::*;
+
+    #[test]
+    fn a_panicking_worker_answers_with_its_message() {
+        // Before: the panic dropped the sender, and the dialog could only
+        // say that the worker stopped.
+        let load = Load::start(
+            Source::file("panics.md"),
+            Arc::new(top_runtime::config::Config::default()),
+            crate::load_trace::Trace::default(),
+            Pending {
+                title: "panics".into(),
+                game: None,
+                started: Duration::ZERO,
+            },
+            || panic!("synthetic preparation fault"),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let result = loop {
+            if let Some(result) = load.poll() {
+                break result;
+            }
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            thread::yield_now();
+        };
+        let Err(refusal) = result else {
+            panic!("a panic is a refusal")
+        };
+        assert!(
+            refusal
+                .problem
+                .detail
+                .contains("panicked: synthetic preparation fault"),
+            "{:?}",
+            refusal.problem
+        );
+        assert!(refusal.problem.summary.contains("internal error"));
+        assert_eq!(refusal.source.path, Path::new("panics.md"));
+    }
+}
+
+#[cfg(test)]
 mod desktop_tests {
     use super::*;
     use crate::{folders::Folders, launch::tests::Scratch, load_error::tests::synthetic_cartridge};
@@ -375,15 +577,14 @@ mod desktop_tests {
         std::fs::write(&rom, &cartridge).unwrap();
         let (disc, _) = crate::disc_target::tests::cue(&media, "Companion", false);
         let source = Source::file(&rom);
-        app.request_mode1_edit(source.clone(), Some(disc.clone()))
-            .unwrap();
+        app.request_mode1_edit(source.clone(), Some(disc.clone()));
         finish(&mut app);
         assert!(app.game.is_none(), "pairing saves the choice for Play");
         let config_path = scratch.0.join("config.toml");
         let moved = scratch.0.join("moved");
         std::fs::rename(&media, &moved).unwrap();
         let relocated_rom = moved.join("cart.32x");
-        app.request_open(&relocated_rom).unwrap();
+        app.request_open(&relocated_rom);
         finish(&mut app);
         assert!(app.game.as_ref().unwrap().cd.as_ref().unwrap().x32cd);
         let saved = ConfigFile::open(config_path.clone()).unwrap();
@@ -400,15 +601,15 @@ mod desktop_tests {
         assert!(!app.stage(&source).unwrap().is_x32cd());
         let running = app.game.as_ref().unwrap().id;
         std::fs::remove_file(moved.join(disc.file_name().unwrap())).unwrap();
-        app.request_open(&relocated_rom).unwrap();
+        app.request_open(&relocated_rom);
         finish(&mut app);
         assert_eq!(app.game.as_ref().unwrap().id, running);
         assert!(app.dialog.is_some());
-        app.request_mode1_edit(relocated, None).unwrap();
+        app.request_mode1_edit(relocated, None);
         finish(&mut app);
         let saved = ConfigFile::open(config_path).unwrap();
         assert_eq!(crate::pairing::Mode1::entries(&saved.settings).count(), 0);
-        app.request_open(&relocated_rom).unwrap();
+        app.request_open(&relocated_rom);
         finish(&mut app);
         let standalone = app.game.as_ref().unwrap();
         assert_ne!(standalone.id, running);
@@ -428,23 +629,22 @@ mod desktop_tests {
         );
         let rom = scratch.0.join("game.md");
         std::fs::write(&rom, synthetic_cartridge()).unwrap();
-        app.request_open(&rom).unwrap();
+        app.request_open(&rom);
         assert!(app.game.is_none(), "request only queues filesystem work");
         finish(&mut app);
         let running = app.game.as_ref().unwrap().id;
-        app.request_open(&scratch.0.join("missing.md")).unwrap();
+        app.request_open(&scratch.0.join("missing.md"));
         finish(&mut app);
         assert_eq!(app.game.as_ref().unwrap().id, running);
         assert!(app.dialog.is_some());
 
         // A second request owns publication even when the first one finishes
         // later. Closing also prevents a queued result from reopening a game.
-        app.request_open(&rom).unwrap();
-        app.request_open(&scratch.0.join("also-missing.md"))
-            .unwrap();
+        app.request_open(&rom);
+        app.request_open(&scratch.0.join("also-missing.md"));
         finish(&mut app);
         assert_eq!(app.game.as_ref().unwrap().id, running);
-        app.request_open(&rom).unwrap();
+        app.request_open(&rom);
         app.close().unwrap();
         assert!(app.loading.is_none());
         assert!(!app.poll_load());
@@ -458,8 +658,7 @@ mod desktop_tests {
         let rom = scratch.0.join("game.md");
         std::fs::write(&rom, synthetic_cartridge()).unwrap();
         let queued = crate::load_trace::Trace::for_test();
-        app.request_open_source_traced(&Source::file(&rom), None, queued.clone())
-            .unwrap();
+        app.request_open_source_traced(&Source::file(&rom), None, queued.clone());
         app.loading.as_mut().unwrap().wait_until_prepared();
 
         app.begin_game_picker();
@@ -494,18 +693,22 @@ mod desktop_tests {
     }
 
     #[test]
-    fn changed_preparation_settings_or_data_folders_discard_queued_results() {
+    fn changed_preparation_settings_or_data_folders_restart_queued_opens() {
         use top_ui::settings::{ApplySetting, DataFolder, SettingsChange};
         let scratch = Scratch::new("load-snapshot");
         let mut app = desktop(&scratch);
         app.folders = Folders::load(scratch.0.clone(), scratch.0.clone()).unwrap();
+        // The restarted launch runs, so its data folders must exist.
+        for which in DataFolder::ALL {
+            std::fs::create_dir_all(app.folders.path(which, &app.config.settings)).unwrap();
+        }
         let source = Source::file(scratch.0.join("game.md"));
         std::fs::write(&source.path, synthetic_cartridge()).unwrap();
         for edit in 0..4 {
             let trace = crate::load_trace::Trace::for_test();
-            app.request_open_source_traced(&source, None, trace.clone())
-                .unwrap();
+            app.request_open_source_traced(&source, None, trace.clone());
             app.loading.as_mut().unwrap().wait_until_prepared();
+            let pending = app.launch_pending().cloned().unwrap();
             match edit {
                 0 => app
                     .apply(SettingsChange {
@@ -529,16 +732,182 @@ mod desktop_tests {
                 }
                 _ => {
                     app.change_location(DataFolder::Saves, Some(scratch.0.join("new-saves")));
-                    assert!(app.loading.is_none());
                 }
             }
             app.poll_load();
-            assert!(app.loading.is_none());
             assert!(app.game.is_none(), "stale prepared result was installed");
             assert!(trace.step("discarded_snapshot").is_none());
+            // Before: the load was dropped and nothing said so. Now the
+            // same request starts again under the same indicator.
+            assert_eq!(app.launch_pending(), Some(&pending), "edit {edit}");
+            finish(&mut app);
+            assert!(
+                app.game.is_some(),
+                "edit {edit}: restarted launch ran; dialog {:?}, mdplus {}, import {}",
+                app.dialog.as_ref().map(|d| (&d.title, &d.lines, &d.detail)),
+                app.mdplus_prompt.is_some(),
+                app.import.is_some()
+            );
+            assert!(app.dialog.is_none(), "edit {edit}");
+            app.close().unwrap();
         }
     }
 
+    #[test]
+    fn changed_settings_under_a_request_that_cannot_restart_say_so() {
+        let scratch = Scratch::new("load-snapshot-refused");
+        let mut app = desktop(&scratch);
+        let source = Source::file(scratch.0.join("game.md"));
+        std::fs::write(&source.path, synthetic_cartridge()).unwrap();
+        app.request_mode1_edit(source, None);
+        app.loading.as_mut().unwrap().wait_until_prepared();
+        app.config
+            .settings
+            .bios
+            .insert("folder".into(), "new-bios".into());
+        assert!(app.poll_load());
+        assert!(app.loading.is_none());
+        let dialog = app.dialog.as_ref().expect("a dialog, not silence");
+        assert!(
+            dialog.lines[0].starts_with("Settings changed while this game was loading"),
+            "{:?}",
+            dialog.lines
+        );
+    }
+
+    fn launch_log(app: &Desktop) -> String {
+        std::fs::read_to_string(
+            app.diagnostic_directory()
+                .join(crate::diagnostic_log::LAUNCH_LOG),
+        )
+        .unwrap_or_default()
+    }
+
+    fn input() -> top_ui::UiInput {
+        top_ui::UiInput {
+            size: [1152, 720],
+            scale: 1.,
+            time: 0.,
+            focused: true,
+        }
+    }
+
+    fn has_label(frame: &top_ui::UiFrame, label: &str) -> bool {
+        frame.accessibility.as_ref().is_some_and(|tree| {
+            tree.nodes.iter().any(|(_, node)| {
+                node.role() == top_ui::accesskit::Role::Label
+                    && (node.label() == Some(label) || node.value() == Some(label))
+            })
+        })
+    }
+
+    #[test]
+    fn a_launch_is_pending_from_the_request_until_it_runs_or_fails() {
+        let scratch = Scratch::new("launch-state");
+        let mut app = desktop(&scratch);
+        app.config.settings.save_diagnostic_logs = true;
+        let rom = scratch.0.join("Pending Game.md");
+        std::fs::write(&rom, synthetic_cartridge()).unwrap();
+        let source = Source::file(&rom);
+
+        // Pending as soon as it is asked for, before any filesystem work.
+        app.request_library(GameId(7), &source);
+        let pending = app.launch_pending().cloned().expect("pending at once");
+        assert_eq!(pending.title, "Pending Game");
+        assert_eq!(pending.game, Some(GameId(7)));
+        let (mut frame, _, _) = app.layout(input(), false, Vec::new());
+        frame.textures.clear();
+        assert!(has_label(&frame, "Loading Pending Game…"));
+        assert!(!has_label(&frame, "Ready"));
+        // A repeated double-click keeps the load in flight.
+        app.request_library(GameId(7), &source);
+        assert_eq!(app.launch_pending(), Some(&pending));
+
+        // Pending -> running.
+        finish(&mut app);
+        assert!(app.launch_pending().is_none());
+        assert!(app.game.is_some());
+        assert!(app.dialog.is_none());
+        let running = app.game.as_ref().unwrap().id;
+        let (mut frame, _, _) = app.layout(input(), false, Vec::new());
+        frame.textures.clear();
+        assert!(!has_label(&frame, "Loading Pending Game…"));
+
+        // Pending -> failed: the dialog says what and the game stays.
+        let gone = scratch.0.join("Gone.md");
+        app.request_library(GameId(8), &Source::file(&gone));
+        assert_eq!(app.launch_pending().unwrap().title, "Gone");
+        finish(&mut app);
+        assert!(app.launch_pending().is_none());
+        assert_eq!(app.game.as_ref().unwrap().id, running);
+        let dialog = app.dialog.as_ref().expect("a failure dialog");
+        assert_eq!(dialog.title, "\u{201c}Gone\u{201d} did not start");
+        assert!(dialog.lines[0].starts_with("The file is no longer there."));
+
+        let log = launch_log(&app);
+        for line in [
+            "Launch requested: ",
+            "Launch already in progress: ",
+            "Launch prepared: ",
+            "Launch started: ",
+        ] {
+            assert!(
+                log.lines()
+                    .any(|entry| entry.contains(line) && entry.contains("Pending Game.md")),
+                "{line}\n{log}"
+            );
+        }
+        assert!(
+            log.lines().any(|entry| entry.contains("Launch failed: ")
+                && entry.contains("Gone.md")
+                && entry.contains("kind=general")
+                && entry.contains("The file is no longer there.")),
+            "{log}"
+        );
+        app.close().unwrap();
+    }
+
+    #[test]
+    fn launch_log_is_written_only_with_diagnostic_logs_on() {
+        let scratch = Scratch::new("launch-log-off");
+        let mut app = desktop(&scratch);
+        app.request_open(&scratch.0.join("missing.md"));
+        finish(&mut app);
+        assert!(app.dialog.is_some());
+        assert!(
+            !app.diagnostic_directory()
+                .join(crate::diagnostic_log::LAUNCH_LOG)
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_library_entry_without_a_file_says_so() {
+        let scratch = Scratch::new("launch-not-in-library");
+        let mut app = desktop(&scratch);
+        app.config.settings.save_diagnostic_logs = true;
+        // Before: an ID the rescan dropped returned Ok(()) and drew nothing.
+        app.launch(GameId(4242));
+        assert!(app.loading.is_none());
+        let dialog = app.dialog.as_ref().expect("a dialog, not silence");
+        assert_eq!(dialog.title, "The game did not start");
+        assert!(dialog.lines[0].contains("no longer in the library"));
+        assert!(
+            launch_log(&app).contains("Launch failed: library entry 4242 kind=general"),
+            "{}",
+            launch_log(&app)
+        );
+
+        // Before: a recent XBAND entry whose file is gone did the same.
+        let gone = Source::file(scratch.0.join("XBAND Modem.md"));
+        app.recent_xband.insert(GameId(77), gone);
+        app.dialog = None;
+        app.launch(GameId(77));
+        assert!(app.loading.is_none());
+        let dialog = app.dialog.as_ref().expect("a dialog, not silence");
+        assert!(dialog.lines[0].starts_with("The file is no longer there."));
+        assert!(launch_log(&app).contains("XBAND Modem.md"));
+    }
     fn desktop(scratch: &Scratch) -> Desktop {
         Desktop::new(
             ConfigFile::open(scratch.0.join("config.toml")).unwrap(),
@@ -650,7 +1019,7 @@ mod desktop_tests {
                         .bios
                         .insert("folder".into(), bios.display().to_string().into());
                     let now = std::time::Instant::now();
-                    app.request_open(&rom).unwrap();
+                    app.request_open(&rom);
                     finish(&mut app);
                     let prepared = now.elapsed();
                     let deadline = now + std::time::Duration::from_secs(10);

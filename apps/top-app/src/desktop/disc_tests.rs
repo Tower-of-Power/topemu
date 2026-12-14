@@ -21,7 +21,7 @@ fn companion_failures_off_and_cancellation_preserve_the_selected_machine() {
     let rom = write(dir.path(), "Sound Test.md", &counter(b'F'));
     let source = top_content::Source::file(&rom);
     let cue = write(dir.path(), "Sound Test.CUE", CUE);
-    app.request_open(&rom).unwrap();
+    app.request_open(&rom);
     wait_for("cartridge load", || {
         app.poll_load();
         app.loading.is_none()
@@ -567,7 +567,7 @@ fn mega_cd_disc_is_listed_under_mega_cd_and_starts_from_the_library() {
         &crate::launch::no_disc_tests::stand_in(),
     );
     crate::bios::set_path(&mut app.config.settings, "mega_cd_usa", bios.to_str());
-    app.launch(id).unwrap();
+    app.launch(id);
     wait_for("Mega CD library launch", || {
         app.poll_load();
         app.loading.is_none()

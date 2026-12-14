@@ -21,9 +21,9 @@ use top_ui::{
     notice::{Answer, Message, ask},
     settings::{DataFolder, MasterVolumePage, PlaybackPage, SettingsModel, SettingsWindow},
     shell::{
-        AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, RunningGame,
-        SLOT_COUNT, SavedSlot, Shell, ShellModel, ShellOutput, ShellStatus, SpeedBand,
-        SpeedReading,
+        AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Launching,
+        RunningGame, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel, ShellOutput,
+        ShellStatus, SpeedBand, SpeedReading,
     },
 };
 
@@ -494,6 +494,105 @@ fn notice_leads_with_its_action() {
     );
     shown.node(Role::Button, "Done");
     shown.dump("modal");
+}
+
+/// The row's accessible description, which carries the loading state.
+fn description<'a>(state: &'a State, name: &str) -> &'a str {
+    state.node(Role::Button, name).1.description().unwrap_or("")
+}
+
+#[test]
+fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
+    use top_ui::game_list::ViewMode;
+
+    let mut gallery = gallery();
+    let launching = |elapsed| {
+        Some(Launching {
+            title: "Comet Courier".into(),
+            game: Some(GameId(2)),
+            elapsed,
+        })
+    };
+    let model = ShellModel::default();
+    // Under a second: no counter yet.
+    gallery.shell.set_launching(launching(0.2));
+    let state = gallery.settled(model);
+    state.node(Role::Label, "Loading Comet Courier…");
+    assert!(state.find(Role::Label, "Ready").is_none());
+    assert!(description(&state, "Comet Courier").starts_with("Loading Comet Courier…"));
+    assert!(!description(&state, "Alpine Rally '94").contains("Loading"));
+    // Past a second, whole seconds.
+    gallery.shell.set_launching(launching(3.6));
+    let state = gallery.settled(model);
+    state.node(Role::Label, "Loading Comet Courier… 3 s");
+    state.dump("launching");
+
+    gallery.shell.library.view.mode = ViewMode::Grid;
+    let grid = gallery.settled(model);
+    assert!(description(&grid, "Comet Courier").starts_with("Loading Comet Courier…"));
+    grid.dump("launching-grid");
+
+    // The host's answer clears it: the game runs, or a dialog explains.
+    gallery.shell.library.view.mode = ViewMode::Table;
+    gallery.shell.set_launching(None);
+    let idle = gallery.settled(model);
+    idle.node(Role::Label, "Ready");
+    assert!(!description(&idle, "Comet Courier").contains("Loading"));
+}
+
+#[test]
+fn a_launch_failure_explains_itself_with_its_detail() {
+    let mut gallery = gallery();
+    let lines = vec!["The file is no longer there. It may have been moved or renamed.".to_owned()];
+    let message = Message {
+        title: "\u{201c}Comet Courier\u{201d} did not start",
+        lines: &lines,
+        detail: Some("No such file or directory (os error 2)"),
+        action: None,
+        secondary: None,
+        dismiss: None,
+    };
+    let model = ShellModel::default();
+    for _ in 0..2 {
+        gallery.frame(model, [], |ui, _| {
+            let _ = ask(ui, &message);
+        });
+    }
+    let shown = gallery.see().frame(model, [], |ui, _| {
+        let _ = ask(ui, &message);
+    });
+    let dialog = shown.node(Role::Dialog, message.title).1;
+    assert_eq!(
+        dialog.description(),
+        Some("Technical detail: No such file or directory (os error 2)")
+    );
+    shown.node(Role::Button, "Done");
+    shown.node(Role::Label, "Ready");
+    shown.dump("launch-failed");
+}
+
+#[test]
+fn a_missing_file_still_launches_so_the_host_can_say_why() {
+    let mut gallery = gallery();
+    let mut games = library();
+    games[3].title = "Deep Harbor (file missing)".into();
+    games[3].details.missing = true;
+    gallery.shell.library.set_games(games);
+    let model = ShellModel::default();
+    let idle = gallery.settled(model);
+    let click = idle.click(Role::Button, "Deep Harbor (file missing)");
+    let clicked = gallery.frame(model, [click], |_, _| {});
+    assert!(
+        clicked
+            .output
+            .commands
+            .contains(&ShellCommand::Launch(GameId(3))),
+        "{:?}",
+        clicked.output.commands
+    );
+    // Marked in the same pass as the click, before the host answers.
+    assert_eq!(gallery.shell.library.launching(), Some(GameId(3)));
+    assert!(description(&clicked, "Deep Harbor (file missing)").starts_with("Loading"));
 }
 
 /// Every component on one page, in its states.

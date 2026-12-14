@@ -170,10 +170,8 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
     app.gdb = launch.gdb;
     app.shell.hotkeys = hotkeys;
     app.bridge.set_font_fallbacks(fonts::system_cjk());
-    if let Some(path) = launch.rom
-        && let Err(error) = app.request_open(&path)
-    {
-        app.report(error);
+    if let Some(path) = launch.rom {
+        app.request_open(&path);
     }
     if !warnings.is_empty() {
         if let Some(dialog) = &mut app.dialog {
@@ -320,16 +318,11 @@ fn event_loop(
         let files = batch.dropped_files;
         dirty |= app.poll_choices();
         if let Some(path) = files.first() {
-            match app.request_open(path) {
-                Ok(()) => {
-                    // The new runtime did not exist during this iteration's pump.
-                    redraw = Instant::now();
-                    ui_events.clear();
-                    continue;
-                }
-                Err(error) => app.report(error),
-            }
-            dirty = true;
+            app.request_open(path);
+            // The new runtime did not exist during this iteration's pump.
+            redraw = Instant::now();
+            ui_events.clear();
+            continue;
         }
         let input = ui_input(window, app.clock.now().as_secs_f64());
         let fullscreen = is_fullscreen(window);
@@ -985,7 +978,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
-            ShellCommand::Launch(id) => self.launch(id)?,
+            ShellCommand::Launch(id) => self.launch(id),
             ShellCommand::RemoveFromRecents(id) => self.remove_xband_recent(id),
             ShellCommand::LinkGameGears(id) => self.offer_link(id),
             ShellCommand::GgSameCartridge => self.link_same_cartridge()?,
@@ -1004,8 +997,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::RefreshLibrary => self.refresh_library(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
-            ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan)?,
-            ShellCommand::OpenNeoGeoCd => self.request_ngcd(None)?,
+            ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),
+            ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();

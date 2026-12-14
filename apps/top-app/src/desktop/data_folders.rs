@@ -131,7 +131,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let previous = self.config.settings.content_paths.clone();
         match self.folders.remap(location, path, &mut self.config) {
             Ok(()) => {
-                self.discard_load("data_folders_changed");
+                self.restart_load(
+                    "data_folders_changed",
+                    crate::load_error::Problem::data_folders_changed,
+                );
                 if matches!(location, DataFolder::Root | DataFolder::Config) {
                     let (hotkeys, mut warnings) =
                         library::load_hotkeys(&self.config.settings.hotkeys);

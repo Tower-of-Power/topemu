@@ -339,9 +339,23 @@ pub struct GameList {
     changed: bool,
     status: LibraryStatus,
     scan_progress: Option<String>,
+    /// The entry the host is loading, drawn with a spinner over it.
+    launching: Option<GameId>,
 }
 
 impl GameList {
+    /// Mark the entry the host is loading. A Launch this list emits marks
+    /// its entry itself, in the same pass as the click; the host's answer
+    /// replaces it on the next pass.
+    pub fn set_launching(&mut self, game: Option<GameId>) {
+        self.launching = game;
+    }
+
+    #[must_use]
+    pub fn launching(&self) -> Option<GameId> {
+        self.launching
+    }
+
     pub fn set_report_logs(&mut self, names: HashMap<GameId, String>) {
         self.report_logs = names;
     }
@@ -1216,11 +1230,16 @@ impl GameList {
             let removable = self.filter.recently_played && game.details.xband;
             if removable && remove_recent_shortcut(ui, &response) {
                 command = Some(GameListCommand::RemoveFromRecents(*id));
-            } else if !game.details.missing
-                && (response.double_clicked()
-                    || (response.clicked() && !response.clicked_by(PointerButton::Primary)))
+            } else if response.double_clicked()
+                || (response.clicked() && !response.clicked_by(PointerButton::Primary))
             {
+                // A missing file launches too: the host says why it cannot
+                // start rather than the click doing nothing.
                 command = Some(GameListCommand::Launch(*id));
+                self.launching = Some(*id);
+            }
+            if self.launching == Some(*id) {
+                draw_launching(ui, &response, &game.title);
             }
             design::context_menu(&response, |ui| {
                 if removable && remove_recent_button(ui) {
@@ -1952,6 +1971,49 @@ fn remove_recent_button(ui: &mut Ui) -> bool {
 
 fn sidebar_height(ui: &Ui, slot: MediaSlot) -> u16 {
     media::pixel_height(ui, if slot == MediaSlot::Front { 120. } else { 38. })
+}
+
+/// A spinner and "Loading…" over the entry being loaded, and the same
+/// words in its accessible description.
+fn draw_launching(ui: &Ui, response: &Response, title: &str) {
+    let rect = response.rect;
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(design::radius::MD),
+        design::DARK.surface.gamma_multiply(0.88),
+    );
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let label = painter.layout_no_wrap("Loading…".into(), font, design::DARK.strong);
+    let size = (rect.height() - 2. * design::space::XS).clamp(8., 20.);
+    let width = size + design::space::SM + label.size().x;
+    let left = (rect.center().x - width / 2.).max(rect.left() + design::space::SM);
+    let spinner = egui::Rect::from_min_size(
+        egui::pos2(left, rect.center().y - size / 2.),
+        egui::vec2(size, size),
+    );
+    egui::Spinner::new()
+        .size(size)
+        .color(design::DARK.accent_text)
+        .paint_at(ui, spinner);
+    painter.galley(
+        egui::pos2(
+            spinner.right() + design::space::SM,
+            rect.center().y - label.size().y / 2.,
+        ),
+        label,
+        design::DARK.strong,
+    );
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        let said = node.description().map_or_else(
+            || format!("Loading {title}…"),
+            |row| format!("Loading {title}… {row}"),
+        );
+        node.set_description(said);
+    });
 }
 
 fn draw_row(

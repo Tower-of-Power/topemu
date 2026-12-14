@@ -223,7 +223,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     top_platform_sdl::choose_disc(window, selected)
                 }
             }
-            DiscChoice::Unpair32x => self.request_mode1_edit(source, None),
+            DiscChoice::Unpair32x => {
+                self.request_mode1_edit(source, None);
+                Ok(())
+            }
             DiscChoice::Auto | DiscChoice::Off => {
                 self.set_disc_choice(&source, (choice == DiscChoice::Off).then_some("off"))?;
                 if id.is_none() {
@@ -387,6 +390,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn disc_refusal(&mut self, staged: &Staged, message: String) {
+        self.log_launch(format_args!(
+            "Launch failed: {} kind=companion-disc: {message}",
+            staged.source.path.display()
+        ));
         self.dialog = Some(Dialog::plain(
             &format!("Could not attach CD to {}", staged.source.title()),
             vec![message],
@@ -408,7 +415,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             let result = selection.and_then(|path| {
                 path.map_or(Ok(()), |path| {
                     if choice == DiscChoice::Pair32x {
-                        self.request_mode1_edit(source.clone(), Some(path))
+                        self.request_mode1_edit(source.clone(), Some(path));
+                        Ok(())
                     } else {
                         self.attach_choice(&source, &path)
                     }

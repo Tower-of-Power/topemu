@@ -51,8 +51,7 @@ fn library_and_open_share_disc_evidence_and_explicit_retry() {
     app.open(&dual).unwrap();
     let (source, imported, problem) = app.disc_prompt.take().unwrap();
     assert!(problem.summary.contains("both Sega and Neo Geo CD"));
-    app.request_ngcd(Some((source, imported, DiscFamily::NeoGeoCd)))
-        .unwrap();
+    app.request_ngcd(Some((source, imported, DiscFamily::NeoGeoCd)));
     wait_for("explicitly selected disc", || {
         app.poll_load();
         app.loading.is_none()
@@ -76,8 +75,7 @@ fn x32cd_refusal_retries_an_ambiguous_disc_as_mega_cd_and_saves_the_choice() {
     app.open(&dual).unwrap();
     let choose_sega = |app: &mut Desktop| {
         let (source, imported, _) = app.disc_prompt.take().unwrap();
-        app.request_ngcd(Some((source, imported, DiscFamily::Sega)))
-            .unwrap();
+        app.request_ngcd(Some((source, imported, DiscFamily::Sega)));
         wait_for("32X CD refusal", || {
             app.poll_load();
             app.loading.is_none()
@@ -241,7 +239,7 @@ fn ngcd_settings_and_firmware_refusal_render_offscreen() {
     );
 
     let mut app = desktop(&root.0);
-    app.request_ngcd(None).unwrap();
+    app.request_ngcd(None);
     wait_for("missing player firmware", || {
         app.poll_load();
         app.loading.is_none()
@@ -299,7 +297,7 @@ fn private_ngcd_desktop_smoke() {
     let refusal = app.stage(&top_content::Source::file(&disc)).err().unwrap();
     assert!(refusal.problem.summary.contains("000-lo.lo"));
     app.config.settings.bios.remove("ngcd-zoom");
-    app.request_ngcd(None).unwrap();
+    app.request_ngcd(None);
     wait_for("empty Neo Geo CD player", || {
         app.poll_load();
         app.loading.is_none()
@@ -326,7 +324,7 @@ fn private_ngcd_desktop_smoke() {
     assert!(matches!(row.disc, Some(ListedDisc::NeoGeoCd)));
     pass_smoke(&mut app);
     assert!(app.shell.library.visible_games().contains(&id));
-    app.launch(id).unwrap();
+    app.launch(id);
     wait_for("Neo Geo CD launch", || {
         app.poll_load();
         app.loading.is_none()

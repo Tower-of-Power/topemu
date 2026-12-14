@@ -228,7 +228,7 @@ fn enter_after_a_rescan_starts_the_focused_file() {
     let [ShellCommand::Launch(id)] = commands[..] else {
         panic!("Enter launches one row: {commands:?}");
     };
-    app.launch(id).unwrap();
+    app.launch(id);
     wait_for("cartridge load", || {
         app.poll_choices();
         app.loading.is_none()
@@ -244,7 +244,7 @@ fn enter_after_a_rescan_starts_the_focused_file() {
         app.poll_choices();
         !app.library.scanning()
     });
-    app.launch(id).unwrap();
+    app.launch(id);
     wait_for("cartridge load", || {
         app.poll_choices();
         app.loading.is_none()
@@ -286,7 +286,7 @@ fn the_library_launches_the_selected_archive_member() {
     let id = app.library.listed().into_iter()
         .find(|(_, game)| game.source.game_path() == Path::new("Second.bin"))
         .unwrap().0;
-    app.launch(id).unwrap();
+    app.launch(id);
     wait_for("cartridge load", || {
         app.poll_choices();
         app.loading.is_none()
@@ -318,7 +318,7 @@ fn a_single_rom_archive_uses_its_filename_in_the_library_and_during_play() {
     let (frame, _) = pass(&mut app, Vec::new());
     row(&frame, "My Game");
     let id = app.library.listed()[0].0;
-    app.launch(id).unwrap();
+    app.launch(id);
     wait_for("cartridge load", || {
         app.poll_choices();
         app.loading.is_none()
