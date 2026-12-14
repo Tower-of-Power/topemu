@@ -678,6 +678,149 @@ pub struct TraceLogView {
     pub epoch: u64,
 }
 
+/// Strict hard ceiling on the ROM Code/Data Logger table in bytes (8 MiB).
+pub const MAX_CDL_ROM_BYTES: usize = 8 * 1024 * 1024;
+/// Strict hard ceiling on the cartridge SRAM Code/Data Logger table in bytes (256 KiB).
+pub const MAX_CDL_SRAM_BYTES: usize = 256 * 1024;
+
+/// Per-byte classification flags recorded by the bounded Code/Data Logger (CDL).
+///
+/// Uniform byte-level instruction convention across both 68000 and Z80:
+/// - Byte `0` of every executed instruction sets [`Self::CODE`] along with the
+///   executing CPU bit ([`Self::M68K`] or [`Self::Z80`]).
+/// - Subsequent bytes `1..len` of every executed instruction set [`Self::OPERAND`]
+///   along with the executing CPU bit.
+/// - Instruction opcode and operand fetches never set [`Self::DATA_READ`].
+/// - Non-fetch CPU data reads set [`Self::DATA_READ`] and CPU data writes set
+///   [`Self::DATA_WRITE`].
+/// - Writing to a writable physical backing byte (`WORK_RAM`, `SOUND_RAM`, or `SRAM`)
+///   that already has [`Self::CODE`] or [`Self::OPERAND`] set also sets
+///   [`Self::MODIFIED_CODE`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub struct CdlFlags(u8);
+
+impl CdlFlags {
+    pub const NONE: Self = Self(0);
+    /// First byte (byte 0) of an executed instruction.
+    pub const CODE: Self = Self(1 << 0);
+    /// Subsequent byte (`1..len`) of an executed instruction.
+    pub const OPERAND: Self = Self(1 << 1);
+    /// Non-fetch CPU data read.
+    pub const DATA_READ: Self = Self(1 << 2);
+    /// CPU data write.
+    pub const DATA_WRITE: Self = Self(1 << 3);
+    /// Executed or accessed by the 68000.
+    pub const M68K: Self = Self(1 << 4);
+    /// Executed or accessed by the Z80.
+    pub const Z80: Self = Self(1 << 5);
+    /// Writable-backing byte written after already having `CODE` or `OPERAND` set.
+    pub const MODIFIED_CODE: Self = Self(1 << 6);
+
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+impl core::ops::BitOr for CdlFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        Self(self.0 | rhs.0)
+    }
+}
+
+impl core::ops::BitOrAssign for CdlFlags {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl core::ops::BitAnd for CdlFlags {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self::Output {
+        Self(self.0 & rhs.0)
+    }
+}
+
+impl core::ops::BitAndAssign for CdlFlags {
+    fn bitand_assign(&mut self, rhs: Self) {
+        self.0 &= rhs.0;
+    }
+}
+
+/// Configuration for the opt-in bounded Code/Data Logger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CdlConfig {
+    /// Which CPUs to log (`M68K`, `Z80`, or `BOTH`).
+    pub cpus: TraceCpuMask,
+}
+
+impl Default for CdlConfig {
+    fn default() -> Self {
+        Self {
+            cpus: TraceCpuMask::BOTH,
+        }
+    }
+}
+
+/// Aggregated byte classification counts for one physical CDL storage space.
+///
+/// Because a single byte can carry multiple flags (for example both `CODE` and
+/// `DATA_READ`, or `CODE` and `MODIFIED_CODE`), the per-flag counts are
+/// independent and may overlap. `unclassified_bytes` counts bytes with
+/// [`CdlFlags::NONE`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CdlSpaceSummary {
+    pub space: AddressSpace,
+    pub total_bytes: u64,
+    pub code_bytes: u64,
+    pub operand_bytes: u64,
+    pub data_read_bytes: u64,
+    pub data_write_bytes: u64,
+    pub modified_code_bytes: u64,
+    pub unclassified_bytes: u64,
+}
+
+/// Owned summary snapshot of the bounded Code/Data Logger.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CdlSummary {
+    /// Active configuration, or `None` when CDL is disabled.
+    pub config: Option<CdlConfig>,
+    /// Monotonic discontinuity epoch incremented on clear, reconfiguration, load, undo-load, rewind, or disable.
+    pub epoch: u64,
+    /// Total retained CPU byte-writes to writable bytes that already had `CODE` or `OPERAND` set.
+    pub ram_code_writes: u64,
+    /// Per-space byte summaries (empty when CDL is disabled).
+    pub spaces: Vec<CdlSpaceSummary>,
+}
+
 pub trait Probe {
     /// Available on CPUs supporting `Over`, `Out` and `RunTo`. The accompanying
     /// bank is meaningful only on the Z80.
@@ -1010,6 +1153,55 @@ pub trait Probe {
     /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
     /// or `Unavailable` when trace logging is disabled.
     fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Active Code/Data Logger configuration, or `None` when disabled or unsupported.
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        None
+    }
+
+    /// Enable (`Some(config)`) or disable (`None`) bounded Code/Data Logging.
+    /// Disabling drops CDL tables and restores zero-cost execution.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when unsupported (such as PBC), `Refused` in integrity mode,
+    /// or `InvalidTarget` when the CPU mask is invalid.
+    fn set_cdl_logging(&mut self, _config: Option<CdlConfig>) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read a slice of retained [`CdlFlags`] bytes from a physical CDL space
+    /// (`ROM`, `WORK_RAM`, `SOUND_RAM`, or `SRAM`).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
+    /// `Unavailable` when CDL is disabled, or `InvalidTarget` for an unsupported space
+    /// or out-of-range `offset`/`len`.
+    fn cdl_read(
+        &self,
+        _space: AddressSpace,
+        _offset: u64,
+        _len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Owned summary snapshot of the bounded Code/Data Logger.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when unsupported or `Refused` in integrity mode.
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Clear retained CDL byte flags and `ram_code_writes`, bumping the discontinuity epoch
+    /// without disabling logging.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
+    /// or `Unavailable` when CDL is disabled.
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 }
