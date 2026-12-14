@@ -113,9 +113,11 @@ pub fn wrap_i12(value: i32) -> i16 {
 }
 
 /// Decode one nibble exactly as the hardware does, returning the next
-/// `(predictor, step)`. The predictor wraps modulo 4096.
+/// `(predictor, step)`. `step` is clamped to `0..=48`, only the low four
+/// bits of `nibble` are used, and the predictor wraps modulo 4096.
 #[must_use]
 pub fn decode_nibble(predictor: i16, step: i8, nibble: u8) -> (i16, i8) {
+    let step = step.clamp(0, 48);
     let step_index = usize::try_from(step).unwrap_or(0);
     let delta = i32::from(2 * i16::from(nibble & 7) + 1) * i32::from(STEPS[step_index]) / 8;
     let raw = i32::from(predictor) + if nibble & 8 == 0 { delta } else { -delta };
@@ -225,8 +227,8 @@ impl Encoder {
     }
 }
 
-/// Pack nibble values into bytes, high nibble first, padding a trailing
-/// odd nibble with `0x0`.
+/// Pack nibble values (low four bits of each element) into bytes, high
+/// nibble first, padding a trailing odd nibble with `0x0`.
 #[must_use]
 pub fn pack_nibbles(nibbles: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(nibbles.len().div_ceil(2));
@@ -274,11 +276,13 @@ pub fn output_nibbles(rate: u32, input_len: usize) -> usize {
 }
 
 /// Resample unsigned 8-bit PCM at `rate` Hz to 12-bit targets at the exact
-/// ADPCM-A nibble rate, using integer linear interpolation.
+/// ADPCM-A nibble rate, using integer linear interpolation truncating toward
+/// zero.
 ///
 /// # Errors
-/// Returns [`Error::EmptySample`] for empty input and
-/// [`Error::InvalidSampleRate`] for a zero rate.
+/// Returns [`Error::EmptySample`] for empty input, [`Error::InvalidSampleRate`]
+/// for a zero rate, and [`Error::PcmRamFull`] if the resampled output would
+/// exceed [`MAX_BYTES`] * 2 nibbles.
 pub fn resample_to_adpcm_a(pcm: &[u8], rate: u32) -> Result<Vec<i16>, Error> {
     if pcm.is_empty() {
         return Err(Error::EmptySample);
@@ -287,6 +291,9 @@ pub fn resample_to_adpcm_a(pcm: &[u8], rate: u32) -> Result<Vec<i16>, Error> {
         return Err(Error::InvalidSampleRate);
     }
     let count = output_nibbles(rate, pcm.len());
+    if count > MAX_BYTES * 2 {
+        return Err(Error::PcmRamFull);
+    }
     Ok(resample_with_count(pcm, rate, count))
 }
 

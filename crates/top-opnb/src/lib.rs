@@ -1248,7 +1248,11 @@ impl Opnb {
     /// Every timer, FM channel, SSG channel and ADPCM-A voice clocks
     /// identically regardless of `solo`, so chip state stays bit-identical
     /// to full-mix playback; only the emitted stems are filtered. With
-    /// `solo == None` the output is exactly the full mix.
+    /// `solo == None` the output is exactly the full mix. When neither the
+    /// full mix nor any individual stem clips to `i16`, the sum of the
+    /// ten DAC solos (`Fm(0..4)` and `AdpcmA(0..6)`) equals the full DAC
+    /// output, and the three `Ssg(0..3)` lanes reconstruct the full SSG
+    /// vector.
     pub fn service_solo(&mut self, at: u64, pcm: &[u8], solo: Option<Stem>) -> Stems {
         debug_assert!(at <= self.next());
         let mut stems = Stems::default();

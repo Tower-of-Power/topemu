@@ -89,8 +89,19 @@ impl<L: Borrow<EventLog<NgcdWrite>>> NgcdRig<L> {
     /// Solo one YM2610 stem, or restore the full mix with `None`. The
     /// selection only filters the mixed output; the chip clocks every
     /// channel identically either way.
+    ///
+    /// Set the selection before rendering for stem export. Changing it
+    /// mid-stream advances the mixer to the current cut and clears its held
+    /// DAC and SSG levels so non-solo audio does not linger until the next
+    /// producer edge; the mixer's SSG DC estimator history still reflects
+    /// what was previously rendered.
     pub fn solo(&mut self, channel: Option<NgcdChannel>) {
-        self.solo = channel;
+        if self.solo != channel {
+            self.mixer.advance(self.cut);
+            self.mixer.set_dac([0; 2]);
+            self.mixer.set_ssg([0; 3]);
+            self.solo = channel;
+        }
     }
 
     /// Render to the exclusive NGCD cut.
@@ -549,5 +560,27 @@ mod tests {
                 "{solo:?} leaked audio"
             );
         }
+    }
+
+    #[test]
+    fn solo_mid_stream_clears_held_stems() {
+        let mut events = Vec::new();
+        let (mut tick, mut seq) = (0u64, 0u64);
+        program_fm(&mut events, &mut tick, &mut seq, OpnbBank::A, 0x24, 0xc0);
+        let program_end = tick;
+        let log = EventLog::new(events).unwrap();
+        let pair = top_time::NgcdTimebase::OUTPUT_PAIR;
+        let cut = (program_end.div_ceil(pair) + 20) * pair + 1;
+
+        let mut rig = NgcdRig::new(&log, &[]);
+        let mut pre = Frames::new();
+        rig.render_until(cut, |at, frame| pre.push((at, frame)));
+        assert!(pre.iter().any(|&(_, frame)| frame != [0; 2]));
+
+        rig.solo(Some(NgcdChannel::Fm(1)));
+        let mut post = Frames::new();
+        rig.render_until(cut + 5 * pair, |at, frame| post.push((at, frame)));
+        assert!(!post.is_empty());
+        assert!(post.iter().all(|&(_, frame)| frame == [0; 2]));
     }
 }

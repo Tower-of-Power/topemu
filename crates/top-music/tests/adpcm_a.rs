@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 use top_music::{
     Sample,
     adpcm_a::{
-        Encoder, Error, MAX_PAGES, PAGE_SIZE, decode, encode_pcm_i12, encode_u8, output_nibbles,
-        pack_sample, pack_samples, u8_to_i12,
+        Encoder, Error, MAX_PAGES, PAGE_SIZE, Packer, decode, decode_nibble, encode_pcm_i12,
+        encode_u8, output_nibbles, pack_sample, pack_samples, resample_to_adpcm_a, u8_to_i12,
     },
 };
 use top_sound_rig::{
@@ -389,4 +389,72 @@ fn board_rig_ngcd_dispatches_replay() {
         None,
     );
     assert_eq!(via_board, direct);
+}
+
+#[test]
+fn rig_matches_decode_bit_for_bit_across_all_512_nibbles() {
+    let packed_sine = pack_sample(&sample(18_648, sine_u8(512, 1400, 0))).unwrap();
+    assert_eq!(packed_sine.bytes.len(), PAGE_SIZE);
+
+    let mut stress_page = Vec::with_capacity(PAGE_SIZE);
+    stress_page.extend(core::iter::repeat_n(0x77, 16));
+    stress_page.extend(core::iter::repeat_n(0xff, 16));
+    let pattern = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+    while stress_page.len() < PAGE_SIZE {
+        stress_page.extend(pattern);
+    }
+
+    let output_pair = TICKS_PER_SECOND / 48_000;
+    for page in [&packed_sine.bytes[..], &stress_page[..]] {
+        let decoded = decode(page);
+        assert_eq!(decoded.len(), 512);
+        let frames = render(page, &[(0, 0, 0)], 514 * ADPCM_PERIOD, None);
+        for (k, &sample_i12) in decoded.iter().enumerate() {
+            let start = (k as u64 + 1) * ADPCM_PERIOD;
+            let end = (k as u64 + 2) * ADPCM_PERIOD;
+            let expected = i16::try_from(((i32::from(sample_i12) * 15) >> 1) & !3).unwrap();
+            let mut matched = 0usize;
+            for &(at, frame) in &frames {
+                if at >= output_pair && at - output_pair >= start && at <= end {
+                    assert_eq!(
+                        frame,
+                        [expected, expected],
+                        "mismatch at nibble {k} tick {at}"
+                    );
+                    matched += 1;
+                }
+            }
+            assert!(matched >= 1, "no interior frame for nibble {k}");
+        }
+    }
+}
+
+#[test]
+fn decode_nibble_clamps_out_of_range_inputs_and_resample_caps_size() {
+    assert_eq!(decode_nibble(100, -10, 0xff), decode_nibble(100, 0, 0x0f));
+    assert_eq!(decode_nibble(100, 49, 0x07), decode_nibble(100, 48, 0x07));
+    assert_eq!(
+        decode_nibble(-2000, 127, 0x0f),
+        decode_nibble(-2000, 48, 0x0f)
+    );
+    assert_eq!(resample_to_adpcm_a(&[128; 1024], 1), Err(Error::PcmRamFull));
+}
+
+#[test]
+fn packer_accepts_4095_page_boundary_and_start_1_wrap() {
+    let mut exact = Packer::new();
+    let max_single = vec![0i16; 4095 * 2 * PAGE_SIZE];
+    let span = exact.pack_i12(&max_single).unwrap();
+    assert_eq!(span.start_page, 0);
+    assert_eq!(span.end_page, 4094);
+
+    let mut wrapped = Packer::new();
+    let first = wrapped.pack_i12(&[0i16; 1]).unwrap();
+    assert_eq!(first.start_page, 0);
+    assert_eq!(first.end_page, 0);
+    let second = wrapped.pack_i12(&max_single).unwrap();
+    assert_eq!(second.start_page, 1);
+    assert_eq!(second.end_page, 4095);
+    assert_eq!(wrapped.bytes().len(), MAX_PAGES * PAGE_SIZE);
+    assert_eq!(wrapped.pack_i12(&[0i16; 1]), Err(Error::PcmRamFull));
 }
