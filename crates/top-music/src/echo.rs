@@ -59,6 +59,15 @@
 //! with no volume or arpeggio macro is the canonical flat envelope
 //! `[0xFE, 0x00, 0xFF]`.
 //!
+//! # Unsupported effects and profile caveats
+//!
+//! FM control effects (`10xx` LFO, `11xx` feedback, `61xx` algorithm,
+//! `12xx..15xx` per-operator TL overrides, `18xx` FM3 split) and FM
+//! `Tl1..Tl4` macros are not emitted as raw `$F8`/`$F9` register writes
+//! in this data-only exporter. [`crate::RenderProfile::Pal`] songs are
+//! exported using one `.esf` delay tick per 50 Hz engine field because
+//! raw `.esf` files have no rate header and assume 60 Hz NTSC timing.
+//!
 //! # `.ewf` waveform format and U-0923
 //!
 //! Unsigned 8-bit mono PCM in `$00..=$FE` (`0xFF` samples clamp to
@@ -168,7 +177,7 @@ pub struct EchoBundle {
 pub enum Error {
     /// The song does not compile for the Mega Drive driver format.
     Compile(compiler::Error),
-    /// Echo export supports unexpanded Mega Drive songs only.
+    /// Encoding an FM instrument as `.eif` failed.
     Patch(patch::Error),
     /// Echo export supports unexpanded Mega Drive songs only.
     UnsupportedTarget,
@@ -656,6 +665,9 @@ impl Encoder<'_> {
         if let Some(&idx) = self.fm_index.get(&id) {
             return Ok(idx);
         }
+        if self.instruments.len() >= 256 {
+            return Err(Error::TooManyInstruments);
+        }
         let Instrument::Fm(fm) = &self.song.instruments[&id] else {
             return Err(Error::UnsupportedTarget);
         };
@@ -667,6 +679,9 @@ impl Encoder<'_> {
         if let Some(&idx) = self.psg_index.get(&id) {
             return Ok(idx);
         }
+        if self.instruments.len() >= 256 {
+            return Err(Error::TooManyInstruments);
+        }
         let Instrument::Psg(psg) = &self.song.instruments[&id] else {
             return Err(Error::UnsupportedTarget);
         };
@@ -677,6 +692,9 @@ impl Encoder<'_> {
     fn assign_ewf(&mut self, sample_id: Id) -> Result<u8, Error> {
         if let Some(&idx) = self.ewf_index.get(&sample_id) {
             return Ok(idx);
+        }
+        if self.instruments.len() >= 256 {
+            return Err(Error::TooManyInstruments);
         }
         let rate = self.options.ewf_pcm_rate.ok_or(Error::UnresolvedPcmRate)?;
         let sample = self
@@ -1087,10 +1105,13 @@ impl Encoder<'_> {
             let semitone = pitch % 12;
             let nn = 32 * octave + 2 * semitone + 1;
             self.push(&[nibble, nn]);
-            let raw = fm_pitch(
-                self.pitch_now(self.song, channel),
-                self.song.render_profile.mclk_hz(),
-            );
+            let mclk = self.song.render_profile.mclk_hz();
+            let nominal = fm_pitch(i32::from(pitch) * SEMITONE, mclk);
+            let raw = fm_pitch(self.pitch_now(self.song, channel), mclk);
+            if raw != nominal {
+                let [low, high] = raw.to_le_bytes();
+                self.push(&[0x30 | nibble, high, low]);
+            }
             self.channels[channel].last_fm_pitch = Some(raw);
         } else {
             self.emit_fm_volume(channel);
@@ -1148,10 +1169,16 @@ impl Encoder<'_> {
             let semitone = pitch % 12;
             let nn = 24 * octave + 2 * semitone;
             self.push(&[0x08 | u8::try_from(p).expect("PSG index fits u8"), nn]);
-            let period = psg_period(
-                self.pitch_now(self.song, channel),
-                self.song.render_profile.mclk_hz(),
-            );
+            let mclk = self.song.render_profile.mclk_hz();
+            let nominal = psg_period(i32::from(pitch) * SEMITONE, mclk);
+            let period = psg_period(self.pitch_now(self.song, channel), mclk);
+            if period != nominal {
+                self.push(&[
+                    0x38 | u8::try_from(p).expect("PSG index fits u8"),
+                    u8::try_from(period & 0x0F).expect("period low nibble fits u8"),
+                    u8::try_from((period >> 4) & 0x3F).expect("period high bits fit u8"),
+                ]);
+            }
             self.channels[channel].last_psg_period = Some(period);
         } else {
             self.emit_psg_volume(channel, id);
@@ -1257,12 +1284,21 @@ pub fn export_song(
                 enc.channels[ch].effects = effects;
             }
         }
-        // Loop marker at the loop field, before its events.
+        // Loop marker at the loop field, before its events. Clear emission
+        // suppression trackers so `$FD..$FC` is self-contained across repeats.
         if loop_tick == Some(field) {
             let delay = field.saturating_sub(last_event_field);
             flush_delay(&mut enc.esf, delay);
             enc.esf.push(0xFD);
             last_event_field = field;
+            for ch in &mut enc.channels {
+                ch.emitted_patch = None;
+                ch.pan_emitted = false;
+                ch.last_attenuation = None;
+                ch.last_fm_pitch = None;
+                ch.last_psg_period = None;
+                ch.last_noise = None;
+            }
         }
         // DAC mode switch (channel 5, 17xx) precedes voice advances.
         let mut mode_switched_on = false;

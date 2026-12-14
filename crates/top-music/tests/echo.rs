@@ -1441,3 +1441,155 @@ fn deterministic_bundle_digest() {
         "44993c919471036a75f3a1d5649fdeb0fd3fee1663b924abf650a61c3acdf986"
     );
 }
+
+#[test]
+fn loop_resets_suppression_state_for_second_iteration() {
+    // Intro (order 0): FM1 plays Id(1) at vol 127 (att 0), then EC00 cut
+    // (silences Echo without `$20`, resetting `Voice.levels` to 127).
+    // Loop body (order 1): row 0 plays Id(1) at vol 127; row 1 plays vol 40
+    // (att 87); row 2 cuts via EC00 while restoring row volume to 127 and
+    // jumps back to order 1 (`B01`). `$FD..$FC` must re-emit patch/pan/attenuation
+    // 0 after `$FD` so pass 2 does not inherit att 87 from row 1.
+    let mut s = song(
+        1,
+        &[(
+            0,
+            vec![
+                vrow(Note::Pitch(60), Some(Id(1)), Some(127), vec![None]),
+                trow(Note::Empty, None, vec![fx(0xEC, 0x00)]),
+            ],
+        )],
+        BTreeMap::from([(Id(1), fm_instrument())]),
+        BTreeMap::new(),
+    );
+    let mut order1_patterns: Vec<BTreeMap<Id, Vec<Row>>> = s.subsongs[0].patterns.clone();
+    order1_patterns[0].insert(
+        Id(1),
+        vec![
+            vrow(Note::Pitch(60), Some(Id(1)), Some(127), vec![None]),
+            vrow(Note::Pitch(60), Some(Id(1)), Some(40), vec![None]),
+            vrow(
+                Note::Empty,
+                None,
+                Some(127),
+                vec![fx(0xEC, 0x00), fx(0x0B, 0x01)],
+            ),
+        ],
+    );
+    s.subsongs[0].patterns = order1_patterns;
+    let mut order1 = vec![Id(0); 10];
+    order1[0] = Id(1);
+    s.subsongs[0].orders.push(order1);
+
+    let bundle = echo::export_song(&s, 0, ExportOptions::default()).unwrap();
+    let parsed = parse_esf(&bundle);
+    assert_eq!(parsed.termination, Termination::LoopEnd);
+    let loop_tick = parsed.loop_tick.expect("loop tick present");
+    assert_eq!(loop_tick, 2);
+
+    // Simulate intro + pass 1 + pass 2 tracking Echo channel 0 attenuation.
+    let mut simulated_att: Option<u8> = None;
+    let mut simulated_patch: Option<u8> = None;
+    let mut pass2_loop_head_att: Option<u8> = None;
+    let mut pass2_loop_head_patch: Option<u8> = None;
+    let intro: Vec<&Event> = parsed
+        .events
+        .iter()
+        .filter(|e| e.tick < loop_tick)
+        .collect();
+    let body: Vec<&Event> = parsed
+        .events
+        .iter()
+        .filter(|e| e.tick >= loop_tick)
+        .collect();
+    let loop_head_tick = loop_tick;
+    for (pass, slice) in [(0usize, &intro), (1, &body), (2, &body)] {
+        for ev in slice {
+            match ev.opcode {
+                0x40 => simulated_patch = Some(ev.operands[0]),
+                0x20 => simulated_att = Some(ev.operands[0]),
+                0x00 if pass == 2 && ev.tick == loop_head_tick => {
+                    pass2_loop_head_att = simulated_att;
+                    pass2_loop_head_patch = simulated_patch;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(pass2_loop_head_patch, Some(0));
+    assert_eq!(pass2_loop_head_att, Some(0x00));
+    assert!(
+        body.iter()
+            .any(|e| e.tick == loop_head_tick && e.opcode == 0xF0),
+        "loop head must re-emit FM pan after $FD: {body:?}"
+    );
+}
+
+#[test]
+fn retrigger_emits_raw_pitch_when_macro_or_vibrato_shifts_attack() {
+    // FM1 with +2 semitone Arp macro on step 0 playing C-4 (48) at speed 2:
+    // tick 0 must emit `$00 <C-4 nn>` immediately followed by `$30` for D-4
+    // (50, NTSC F-num 723 = 0x02D3 -> 0x22D3), and tick 1 must not re-emit `$30`.
+    let Instrument::Fm(mut fm) = fm_instrument() else {
+        unreachable!();
+    };
+    fm.macros.insert(
+        MacroTarget::Arp,
+        Macro {
+            values: vec![2],
+            loop_start: None,
+        },
+    );
+    let fm_song_macro = song(
+        2,
+        &[(
+            0,
+            vec![
+                trow(Note::Pitch(48), Some(Id(1)), vec![None]),
+                trow(Note::Off, None, vec![None]),
+            ],
+        )],
+        BTreeMap::from([(Id(1), Instrument::Fm(fm))]),
+        BTreeMap::new(),
+    );
+    let fm_bundle = echo::export_song(&fm_song_macro, 0, ExportOptions::default()).unwrap();
+    let fm_parsed = parse_esf(&fm_bundle);
+    let fm_raw = events_with(&fm_parsed, 0x30);
+    assert_eq!(fm_raw.len(), 1, "fm raw writes: {fm_raw:?}");
+    assert_eq!(fm_raw[0].tick, 0);
+    // D-4 (pitch 50 = block 4, fnum 723 = 0x02D3 -> 0x22D3) at NTSC 53,693,175 Hz.
+    assert_eq!(fm_raw[0].operands, vec![0x22, 0xD3]);
+
+    // PSG1 playing C-4 (48) with 442 vibrato on row 0: tick 0 triangle = -128
+    // shifts pitch by -32 units, so `$38` must emit right on attack tick 0.
+    let psg_vib = song(
+        2,
+        &[(
+            6,
+            vec![
+                trow(Note::Pitch(48), Some(Id(2)), vec![fx(0x04, 0x42)]),
+                trow(Note::Off, None, vec![None]),
+            ],
+        )],
+        BTreeMap::from([(Id(2), psg_instrument(12, BTreeMap::new()))]),
+        BTreeMap::new(),
+    );
+    let psg_bundle = echo::export_song(&psg_vib, 0, ExportOptions::default()).unwrap();
+    let psg_parsed = parse_esf(&psg_bundle);
+    let psg_raw = events_with(&psg_parsed, 0x38);
+    assert!(
+        psg_raw.iter().any(|e| e.tick == 0),
+        "expected attack-tick $38 write for tick-0 vibrato offset: {psg_raw:?}"
+    );
+}
+
+#[test]
+fn pal_profile_exports_and_too_many_instruments_display() {
+    let mut pal = fm_song(0, 60);
+    pal.render_profile = RenderProfile::Pal;
+    let bundle = echo::export_song(&pal, 0, ExportOptions::default()).unwrap();
+    let parsed = parse_esf(&bundle);
+    assert_eq!(parsed.termination, Termination::End);
+    assert_eq!(parsed.total_ticks, 2);
+    assert!(echo::Error::TooManyInstruments.to_string().contains("256"));
+}
