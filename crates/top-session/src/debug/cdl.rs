@@ -5,6 +5,14 @@
 //! by default for zero Play overhead, and retained strictly from
 //! `ExecutionPhase::Retained` passes after any provisional discovery or tie-check
 //! rewinds.
+//!
+//! Scope boundaries (v1 without touching `top-core`):
+//! - ROM addresses resolve linearly via `rom_mask` (banked ROM mappers such as
+//!   SSF are not decoded).
+//! - `SaveGate::Mapper` is treated as enabled and writable; TMSS internal boot
+//!   ROM (`0..=0x3f_ffff` while locked) is not excluded.
+//! - `z80_bank` and `sram_ctrl` shadow latches start at `0` on mid-game CDL
+//!   enable or savestate load/rewind until the next observed bus write.
 
 use super::{ROM, SRAM, WORK_RAM, Z80_RAM};
 use alloc::{vec, vec::Vec};
@@ -98,11 +106,14 @@ impl CartMap {
                         && (addr & !1) >= (save.start & !1)
                         && (addr & !1) <= (save.end & !1)
                     {
-                        if let Some(offset) = sram_index(save, addr, self.sram_len) {
-                            return Some((CdlSpace::Sram, offset));
-                        }
-                        if !save.other_lane_rom {
-                            return None;
+                        match sram_index(save, addr, self.sram_len) {
+                            SramLookup::Mapped(offset) => return Some((CdlSpace::Sram, offset)),
+                            SramLookup::Capped => return None,
+                            SramLookup::Miss => {
+                                if !save.other_lane_rom {
+                                    return None;
+                                }
+                            }
                         }
                     }
                 }
@@ -148,18 +159,31 @@ impl CartMap {
     }
 }
 
-fn sram_index(save: ParallelSave, addr: u32, sram_len: usize) -> Option<usize> {
-    let rel = addr.checked_sub(save.start)?;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SramLookup {
+    Mapped(usize),
+    Capped,
+    Miss,
+}
+
+fn sram_index(save: ParallelSave, addr: u32, sram_len: usize) -> SramLookup {
+    let Some(rel) = addr.checked_sub(save.start) else {
+        return SramLookup::Miss;
+    };
     if addr > save.end || save.bytes == 0 {
-        return None;
+        return SramLookup::Miss;
     }
     let offset = match save.lane {
         Lane::Both => rel,
         Lane::Odd | Lane::Even if rel & 1 == 0 => rel / 2,
-        Lane::Odd | Lane::Even => return None,
+        Lane::Odd | Lane::Even => return SramLookup::Miss,
     };
     let physical = (offset % save.bytes) as usize;
-    (physical < sram_len).then_some(physical)
+    if physical < sram_len {
+        SramLookup::Mapped(physical)
+    } else {
+        SramLookup::Capped
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -196,6 +220,7 @@ enum Z80FetchState {
 #[derive(Clone, Copy, Debug)]
 struct Z80Active {
     first_byte: bool,
+    emit: bool,
     fetch_state: Z80FetchState,
     suppress_read_addr: Option<u32>,
     insn_at: u64,
@@ -253,11 +278,11 @@ impl Pass {
     }
 
     fn record_insn(&mut self, master: u8, pc: u32, at: u64) {
-        if !self.wants_master(master) {
-            return;
-        }
         match master {
             0 => {
+                if !self.wants_master(0) {
+                    return;
+                }
                 self.active_m68k = Some(M68kActive {
                     pc: pc & 0x00ff_ffff,
                     len: 0,
@@ -268,6 +293,7 @@ impl Pass {
             1 => {
                 self.active_z80 = Some(Z80Active {
                     first_byte: true,
+                    emit: self.wants_master(1),
                     fetch_state: Z80FetchState::M1Base,
                     suppress_read_addr: None,
                     insn_at: at,
@@ -330,10 +356,16 @@ impl Pass {
                 }
             }
             1 => {
-                let Some(mut active) = self.active_z80 else {
-                    return;
-                };
-                let wants = self.wants_master(1);
+                // If CDL was enabled or cleared mid-instruction, suppress the
+                // paired operand read probe without emitting partial OPERAND bytes.
+                let mut active = self.active_z80.unwrap_or(Z80Active {
+                    first_byte: false,
+                    emit: false,
+                    fetch_state: Z80FetchState::Operand,
+                    suppress_read_addr: None,
+                    insn_at: 0,
+                });
+                let wants = active.emit && self.wants_master(1);
                 for (i, &byte) in bytes.iter().enumerate() {
                     let masked_addr = addr.wrapping_add(u32::try_from(i).unwrap_or(0)) & 0xffff;
                     let is_read_cycle = active.fetch_state == Z80FetchState::Operand;
@@ -400,12 +432,15 @@ impl Pass {
         at: u64,
     ) {
         // Track bank/SRAM control writes even when the writing CPU is filtered out,
-        // so the other CPU's banked/cartridge lookups stay accurate.
-        if master == 1 && (0x6000..=0x60ff).contains(&(addr & 0xffff)) && kind.is_write() {
+        // so the other CPU's banked/cartridge lookups stay accurate. Only memory
+        // writes update the bus/SRAM control latches (Z80 OUT into $6000..=$60FF
+        // routes to SoundFloat, and $A130F3..=$A130FF are SSF bank registers).
+        let is_mem_write = matches!(kind, CycleKind::Write | CycleKind::RmwWrite);
+        if master == 1 && (0x6000..=0x60ff).contains(&(addr & 0xffff)) && is_mem_write {
             self.z80_bank = (self.z80_bank >> 1) | (u16::from((data & 1) as u8) << 8);
         } else if master == 0
-            && (0xa1_30f0..=0xa1_30ff).contains(&(addr & 0x00ff_ffff))
-            && kind.is_write()
+            && (0xa1_30f0..=0xa1_30f1).contains(&(addr & 0x00ff_ffff))
+            && is_mem_write
             && (size_bytes != 1 || (addr & 1) != 0)
         {
             self.sram_ctrl = (data & 0xff) as u8;
@@ -414,11 +449,15 @@ impl Pass {
         // Suppress the CycleKind::Read probe emitted for Z80 operand/indexed fetches,
         // which were already classified as OPERAND via md_bytes in the same cycle.
         if master == 1
-            && matches!(kind, CycleKind::Read | CycleKind::RmwRead)
             && let Some(active) = &mut self.active_z80
-            && active.suppress_read_addr.take() == Some(addr & 0xffff)
         {
-            return;
+            if kind == CycleKind::Fetch {
+                active.suppress_read_addr = None;
+            } else if matches!(kind, CycleKind::Read | CycleKind::RmwRead)
+                && active.suppress_read_addr.take() == Some(addr & 0xffff)
+            {
+                return;
+            }
         }
 
         if status != CycleStatus::Ok || !self.wants_master(master) {
@@ -427,8 +466,17 @@ impl Pass {
         let Some(cpu) = cpu_flag(master) else {
             return;
         };
-        let count = bus_bytes(master, size_bytes);
         let mask = pc_mask(master);
+        let count = if master == 0
+            && matches!(kind, CycleKind::Read | CycleKind::RmwRead)
+            && (0xa0_0000..=0xa0_ffff).contains(&(addr & mask))
+        {
+            // A 68000 word read from Sound RAM fetches only the addressed byte
+            // and duplicates it across the 16-bit bus.
+            1
+        } else {
+            bus_bytes(master, size_bytes)
+        };
         if matches!(kind, CycleKind::Read | CycleKind::RmwRead) {
             let flags = CdlFlags::DATA_READ | cpu;
             for i in 0..count {
@@ -510,13 +558,16 @@ impl CdlLog {
         self.ram_code_writes = 0;
         self.epoch = new_epoch;
         self.in_flight_m68k = None;
-        self.in_flight_z80 = None;
-        self.z80_bank = 0;
-        self.sram_ctrl = 0;
+        if let Some(active) = &mut self.in_flight_z80 {
+            active.emit = false;
+        }
     }
 
     pub(super) fn discontinuity(&mut self, new_epoch: u64) {
         self.clear(new_epoch);
+        self.in_flight_z80 = None;
+        self.z80_bank = 0;
+        self.sram_ctrl = 0;
     }
 
     pub(super) fn read(
@@ -875,5 +926,117 @@ const fn bus_bytes(master: u8, size_bytes: u8) -> u32 {
             4 => 4,
             _ => 1,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cart(sram: Option<ParallelSave>, sram_len: usize) -> CartMap {
+        CartMap {
+            rom_len: 0x1000,
+            rom_mask: 0x0fff,
+            sram,
+            sram_len,
+        }
+    }
+
+    fn test_log(cart: CartMap) -> CdlLog {
+        CdlLog {
+            config: CdlConfig::default(),
+            epoch: 0,
+            rom: vec![CdlFlags::NONE; cart.rom_len],
+            work_ram: vec![CdlFlags::NONE; WORK_RAM_BYTES],
+            sound_ram: vec![CdlFlags::NONE; SOUND_RAM_BYTES],
+            sram: (cart.sram_len > 0).then(|| vec![CdlFlags::NONE; cart.sram_len]),
+            cart,
+            ram_code_writes: 0,
+            in_flight_m68k: None,
+            in_flight_z80: None,
+            z80_bank: 0,
+            sram_ctrl: 0,
+            scratch: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mem_write_latches_ignore_io_write_and_ssf_bank_ports() {
+        let mut log = test_log(test_cart(None, 0));
+        let mut pass = log.begin();
+        pass.record_bus_after(1, 0x6000, 1, 1, CycleStatus::Ok, CycleKind::IoWrite, 1);
+        assert_eq!(pass.z80_bank, 0);
+        pass.record_bus_after(1, 0x6000, 1, 1, CycleStatus::Ok, CycleKind::Write, 2);
+        assert_eq!(pass.z80_bank, 0x100);
+
+        pass.record_bus_after(0, 0xa1_30f1, 1, 1, CycleStatus::Ok, CycleKind::Write, 3);
+        assert_eq!(pass.sram_ctrl, 1);
+        pass.record_bus_after(0, 0xa1_30f3, 1, 2, CycleStatus::Ok, CycleKind::Write, 4);
+        assert_eq!(pass.sram_ctrl, 1);
+        log.retain(pass);
+
+        log.clear(1);
+        assert_eq!(log.z80_bank, 0x100);
+        assert_eq!(log.sram_ctrl, 1);
+
+        log.discontinuity(2);
+        assert_eq!(log.z80_bank, 0);
+        assert_eq!(log.sram_ctrl, 0);
+    }
+
+    #[test]
+    fn mid_instruction_z80_clear_and_enable_suppress_operand_data_read() {
+        let mut log = test_log(test_cart(None, 0));
+        let mut pass1 = log.begin();
+        pass1.record_insn(1, 0x0003, 10);
+        pass1.record_bytes(1, 0x0003, &[0x3a]);
+        pass1.record_bus_after(1, 0x0003, 1, 0x3a, CycleStatus::Ok, CycleKind::Fetch, 11);
+        log.retain(pass1);
+        assert!(log.in_flight_z80.is_some());
+
+        log.clear(1);
+        assert!(log.in_flight_z80.is_some_and(|a| !a.emit));
+
+        let mut pass2 = log.begin();
+        pass2.record_bytes(1, 0x0004, &[0x00]);
+        pass2.record_bus_after(1, 0x0004, 1, 0x00, CycleStatus::Ok, CycleKind::Read, 20);
+        log.retain(pass2);
+        assert_eq!(log.sound_ram[0x0004], CdlFlags::NONE);
+
+        // Newly enabled CDL mid-instruction also suppresses the operand read probe.
+        let mut fresh = test_log(test_cart(None, 0));
+        let mut pass3 = fresh.begin();
+        pass3.record_bytes(1, 0x0004, &[0x00]);
+        pass3.record_bus_after(1, 0x0004, 1, 0x00, CycleStatus::Ok, CycleKind::Read, 21);
+        fresh.retain(pass3);
+        assert_eq!(fresh.sound_ram[0x0004], CdlFlags::NONE);
+    }
+
+    #[test]
+    fn capped_sram_does_not_fall_through_to_rom() {
+        let save = ParallelSave {
+            kind: ParallelKind::Sram,
+            lane: Lane::Odd,
+            start: 0x20_0000,
+            end: 0x2f_ffff,
+            bytes: 0x8_0000,
+            gate: SaveGate::Always,
+            retained: true,
+            other_lane_rom: true,
+        };
+        let cart = test_cart(Some(save), 0x100);
+        assert!(matches!(
+            sram_index(save, 0x20_0001, 0x100),
+            SramLookup::Miss
+        ));
+        assert!(matches!(
+            sram_index(save, 0x20_1000, 0x100),
+            SramLookup::Capped
+        ));
+        assert_eq!(
+            cart.resolve_main_bus(0x20_0001, false, 0),
+            Some((CdlSpace::Rom, 0x0001))
+        );
+        assert_eq!(cart.resolve_main_bus(0x20_1000, false, 0), None);
     }
 }

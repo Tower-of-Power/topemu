@@ -872,3 +872,104 @@ fn cdl_lifecycle_clear_reconfigure_load_undo_rewind_detach_and_savestate_purity(
     assert_eq!(session.cdl_config(), None);
     assert_eq!(session.cdl_summary().unwrap().epoch, after_detach.epoch + 1);
 }
+
+fn sound_ram_word_and_z80_loop_rom() -> Vec<u8> {
+    let mut rom = fixture::header();
+    fixture::emit(
+        &mut rom,
+        &[
+            // Request and wait for Z80 bus grant with Z80 RESET released, write
+            // Sound RAM byte at $A00100, and issue a 68000 word read from $A00100.
+            0x33fc, 0x0100, 0x00a1, 0x1100, // MOVE.W #$0100, $00A11100.L
+            0x33fc, 0x0100, 0x00a1, 0x1200, // MOVE.W #$0100, $00A11200.L
+            0x0839, 0x0000, 0x00a1, 0x1100, 0x66f6, // poll BTST #0, $00A11100.L
+            0x33fc, 0x1122, 0x00a0, 0x0100, // MOVE.W #$1122, $00A00100.L
+            0x3039, 0x00a0, 0x0100, // MOVE.W $00A00100.L, D0
+        ],
+    );
+    fixture::sound_boot(
+        &mut rom,
+        &[
+            0x21, 0x34, 0x12, // 0x0000: LD HL, $1234 (3 bytes)
+            0x18, 0xfb, // 0x0003: JR $0000 (2 bytes)
+        ],
+    );
+    fixture::emit(
+        &mut rom,
+        &[
+            0x5280, // ADDQ.L #1, D0
+            0x60fc, // BRA.S -4
+        ],
+    );
+    rom
+}
+
+#[test]
+fn cdl_m68k_sound_ram_word_read_and_mid_instruction_z80_clear_or_enable() {
+    let rom = sound_ram_word_and_z80_loop_rom();
+    let loop_pc = u32::try_from(rom.len() - 4).expect("loop pc");
+    let mut session = new_session(&rom, 1);
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    let mut audio = new_sink();
+    assert_eq!(
+        run_retained_frame(&mut session, &mut audio),
+        RunOutcome::FrameDone
+    );
+
+    // 68000 word read from $A00100 marks only even offset 0x0100, never 0x0101.
+    let sound_slice = session.cdl_read(SOUND_RAM_SP, 0x0100, 2).unwrap();
+    assert!(sound_slice[0].contains(CdlFlags::DATA_READ | CdlFlags::DATA_WRITE | CdlFlags::M68K));
+    assert_eq!(sound_slice[1], CdlFlags::NONE);
+
+    // Stop at 68000 loop PC while Z80 is executing, clear CDL, resume across cuts.
+    let bp = session
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: loop_pc },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(_) = run_retained_frame(&mut session, &mut audio) else {
+        panic!("expected stop at 68000 loop PC");
+    };
+    session.clear_cdl().unwrap();
+    session.clear_rule(bp).unwrap();
+    for _ in 0..4 {
+        session
+            .step(StepUnit::Instruction { master: M68K })
+            .unwrap();
+        let RunOutcome::Stopped(_) = run_retained_frame(&mut session, &mut audio) else {
+            panic!("expected M68K step stop");
+        };
+    }
+    for byte in session.cdl_read(SOUND_RAM_SP, 0, 5).unwrap() {
+        assert!(!byte.contains(CdlFlags::DATA_READ));
+    }
+
+    // Enabling CDL mid-run while Z80 is active must never classify operand fetches as DATA_READ.
+    let mut mid = new_session(&rom, 2);
+    let mut mid_audio = new_sink();
+    assert_eq!(
+        run_retained_frame(&mut mid, &mut mid_audio),
+        RunOutcome::FrameDone
+    );
+    let bp2 = mid
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: loop_pc },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(_) = run_retained_frame(&mut mid, &mut mid_audio) else {
+        panic!("expected stop before mid-run CDL enable");
+    };
+    mid.clear_rule(bp2).unwrap();
+    mid.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    for _ in 0..4 {
+        mid.step(StepUnit::Instruction { master: M68K }).unwrap();
+        let RunOutcome::Stopped(_) = run_retained_frame(&mut mid, &mut mid_audio) else {
+            panic!("expected M68K step stop");
+        };
+    }
+    for byte in mid.cdl_read(SOUND_RAM_SP, 0, 5).unwrap() {
+        assert!(!byte.contains(CdlFlags::DATA_READ));
+    }
+}
