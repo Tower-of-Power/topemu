@@ -10,11 +10,11 @@ use std::{
 };
 
 use top_core::{Board, Md, MdOptions, Play, System};
-use top_host_api::Probe;
+use top_host_api::{MutationOrigin, Probe};
 use top_session::{DebugSession, M68K_SPACE};
 
 use super::{
-    GdbServer,
+    GdbConfig, GdbServer,
     m68k::{self, TARGET_XML},
     protocol::{Connection, PacketEvent, checksum, escape_payload, frame_packet, unescape_payload},
 };
@@ -218,13 +218,15 @@ impl Client {
     }
 
     fn roundtrip(&mut self, payload: &str) -> String {
-        self.stream
-            .write_all(&frame_packet(payload.as_bytes()))
-            .unwrap();
+        self.roundtrip_bytes(payload.as_bytes())
+    }
+
+    fn roundtrip_bytes(&mut self, payload: &[u8]) -> String {
+        self.stream.write_all(&frame_packet(payload)).unwrap();
         if self.ack {
             let mut byte = [0u8; 1];
             self.stream.read_exact(&mut byte).unwrap();
-            assert_eq!(byte[0], b'+', "expected ack for {payload}");
+            assert_eq!(byte[0], b'+', "expected ack");
         }
         let reply = self.read_reply();
         if self.ack {
@@ -293,7 +295,14 @@ fn loopback_end_to_end_read_only_session() {
     let addr = server.local_addr().unwrap();
     let mut session = DebugSession::new(machine(&rom, 1));
     let handle = thread::spawn(move || {
-        server.serve(&mut session).unwrap();
+        server
+            .serve_with_config(
+                &mut session,
+                GdbConfig {
+                    allow_writes: false,
+                },
+            )
+            .unwrap();
         session
     });
     let mut client = Client::connect(addr);
@@ -358,10 +367,10 @@ fn loopback_end_to_end_read_only_session() {
     ] {
         assert_eq!(client.roundtrip(packet), "E30", "{packet}");
     }
-    assert_eq!(client.roundtrip("Z2,206,2"), "");
-    assert_eq!(client.roundtrip("Z3,206,2"), "");
-    assert_eq!(client.roundtrip("Z4,206,2"), "");
-    assert_eq!(client.roundtrip("z2,206,2"), "");
+    assert_eq!(client.roundtrip("Z2,206,2"), "E22");
+    assert_eq!(client.roundtrip("Z3,206,2"), "E22");
+    assert_eq!(client.roundtrip("Z4,206,2"), "E22");
+    assert_eq!(client.roundtrip("z2,206,2"), "E01");
     assert_eq!(client.roundtrip("Z0,201,2"), "E22");
     assert_eq!(client.roundtrip("Z0,1000000,2"), "E22");
 
@@ -448,4 +457,409 @@ fn loopback_end_to_end_read_only_session() {
     let (mut scratch, mut cache) = reference.hash_tools();
     let play_hash = reference.state_hash(&mut scratch, &mut cache).unwrap();
     assert_eq!(debug_hash, play_hash);
+}
+
+fn rom_with_program(program: &[u16]) -> Vec<u8> {
+    let mut rom = vec![0u8; 0x400];
+    rom[0..4].copy_from_slice(&0x00ff_fff0_u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&0x200_u32.to_be_bytes());
+    rom[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
+    for (offset, word) in program.iter().enumerate() {
+        rom[0x200 + offset * 2..0x202 + offset * 2].copy_from_slice(&word.to_be_bytes());
+    }
+    rom
+}
+
+fn replace_reg(g_reply: &str, index: usize, value_hex: &str) -> String {
+    assert_eq!(value_hex.len(), 8);
+    let mut out = g_reply.to_owned();
+    out.replace_range(index * 8..index * 8 + 8, value_hex);
+    out
+}
+
+#[test]
+fn default_config_without_writes_matches_play() {
+    let rom = tiny_rom();
+    let server = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let mut session = DebugSession::new(machine(&rom, 11));
+    let handle = thread::spawn(move || {
+        server.serve(&mut session).unwrap();
+        session
+    });
+    let mut client = Client::connect(addr);
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+
+    assert_eq!(client.roundtrip("Z2,ff0000,2"), "OK");
+    assert_eq!(client.roundtrip("c"), "T05thread:1;watch:ff0000;");
+    assert_eq!(client.roundtrip("mff0000,2"), "0003");
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+
+    let mut session = handle.join().unwrap();
+    assert_eq!(session.outside_writes(), 0);
+    assert!(session.rules().is_empty());
+
+    let cut = session.cut();
+    let debug_hash = session.state_hash().unwrap();
+    let mut reference = machine(&rom, 12);
+    let mut recovery = reference.slot();
+    assert_eq!(
+        reference.run_until(&mut Play, cut, &mut recovery),
+        top_core::RunOutcome::Reached(cut)
+    );
+    let (mut scratch, mut cache) = reference.hash_tools();
+    let play_hash = reference.state_hash(&mut scratch, &mut cache).unwrap();
+    assert_eq!(debug_hash, play_hash);
+}
+
+#[test]
+fn watchpoints_write_read_access_and_cleanup() {
+    // 0x200: MOVE.W #$1234,($FF0010).L
+    // 0x208: MOVE.W ($FF0010).L,D2
+    // 0x20e: MOVE.W D2,($FF0020).L
+    // 0x214: MOVE.W ($FF0020).L,D3
+    // 0x21a: BRA.S -2
+    let rom = rom_with_program(&[
+        0x33fc, 0x1234, 0x00ff, 0x0010, // MOVE.W #$1234,($FF0010).L
+        0x3439, 0x00ff, 0x0010, // MOVE.W ($FF0010).L,D2
+        0x33c2, 0x00ff, 0x0020, // MOVE.W D2,($FF0020).L
+        0x3639, 0x00ff, 0x0020, // MOVE.W ($FF0020).L,D3
+        0x60fe, // BRA.S -2
+    ]);
+    let server = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let mut session = DebugSession::new(machine(&rom, 21));
+    let handle = thread::spawn(move || {
+        server.serve(&mut session).unwrap();
+        session
+    });
+    let mut client = Client::connect(addr);
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+
+    // Invalid, oversized, out-of-range, and unsupported ROM watchpoints.
+    for bad in [
+        "Z2,ff0010,0",
+        "Z2,ff0010,1001",
+        "Z2,1000000,2",
+        "Z2,fffffe,4",
+        "Z2,200,2",
+        "Z2,ff0010",
+    ] {
+        assert_eq!(client.roundtrip(bad), "E22", "{bad}");
+    }
+    assert_eq!(client.roundtrip("z2,ff0010,2"), "E01");
+
+    // Write watchpoint (Z2): duplicate insert is idempotent.
+    assert_eq!(client.roundtrip("Z2,ff0010,2"), "OK");
+    assert_eq!(client.roundtrip("Z2,ff0010,2"), "OK");
+    assert_eq!(client.roundtrip("c"), "T05thread:1;watch:ff0010;");
+    assert_eq!(client.roundtrip("mff0010,2"), "1234");
+    assert_eq!(client.roundtrip("z2,ff0010,2"), "OK");
+    assert_eq!(client.roundtrip("z2,ff0010,2"), "E01");
+
+    // Read watchpoint (Z3).
+    assert_eq!(client.roundtrip("Z3,ff0010,2"), "OK");
+    assert_eq!(client.roundtrip("c"), "T05thread:1;rwatch:ff0010;");
+    assert_eq!(client.roundtrip("z3,ff0010,2"), "OK");
+
+    // Access watchpoint (Z4): fires on both write and read of $FF0020.
+    assert_eq!(client.roundtrip("Z4,ff0020,2"), "OK");
+    assert_eq!(client.roundtrip("c"), "T05thread:1;awatch:ff0020;");
+    assert_eq!(client.roundtrip("mff0020,2"), "1234");
+    assert_eq!(client.roundtrip("c"), "T05thread:1;awatch:ff0020;");
+
+    // Leave Z4 armed across detach and confirm all rules are cleaned up.
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+    let session = handle.join().unwrap();
+    assert!(
+        session.rules().is_empty(),
+        "leaked rules: {:?}",
+        session.rules()
+    );
+}
+
+#[test]
+fn memory_writes_hex_binary_atomic_refusal_and_integrity() {
+    let rom = tiny_rom();
+    let server = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let mut session = DebugSession::new(machine(&rom, 31));
+    let handle = thread::spawn(move || {
+        server.serve(&mut session).unwrap();
+        session
+    });
+    let mut client = Client::connect(addr);
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+
+    // Empty X0,0: probe succeeds as a no-op.
+    assert_eq!(client.roundtrip("X0,0:"), "OK");
+
+    // Multi-byte hex write (M).
+    assert_eq!(client.roundtrip("Mff0040,4:deadbeef"), "OK");
+    assert_eq!(client.roundtrip("mff0040,4"), "deadbeef");
+
+    // Multi-byte binary write (X) with escaped RSP delimiters and non-UTF-8 bytes.
+    let mut x_pkt = b"Xff0050,8:".to_vec();
+    let raw_bytes: [u8; 8] = [b'$', b'#', b'}', b'*', 0x80, 0xff, 0xfe, 0x00];
+    x_pkt.extend_from_slice(&raw_bytes);
+    assert_eq!(client.roundtrip_bytes(&x_pkt), "OK");
+    assert_eq!(client.roundtrip("mff0050,8"), "24237d2a80fffe00");
+
+    // Malformed / oversized packets return E22.
+    for bad in [
+        "Mff0040,2:aa",
+        "Mff0040,1:zz",
+        "Mff0040,1001:aa",
+        "Mfffffe,3:112233",
+        "Xff0040,4:ab",
+    ] {
+        assert_eq!(client.roundtrip(bad), "E22", "{bad}");
+    }
+
+    // ROM and MMIO writes are refused atomically with E30.
+    assert_eq!(client.roundtrip("M200,2:1234"), "E30");
+    assert_eq!(client.roundtrip("m200,2"), "7001");
+    assert_eq!(client.roundtrip_bytes(b"X200,2:\x12\x34"), "E30");
+    assert_eq!(client.roundtrip("m200,2"), "7001");
+    assert_eq!(client.roundtrip("Mc00000,2:0000"), "E30");
+    assert_eq!(client.roundtrip("mff0040,4"), "deadbeef");
+
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+    let mut session = handle.join().unwrap();
+    assert_eq!(session.outside_writes(), 2);
+    let transcript = session.mutation_transcript().unwrap();
+    assert_eq!(transcript.entries.len(), 2);
+    assert!(
+        transcript
+            .entries
+            .iter()
+            .all(|entry| entry.origin == MutationOrigin::GdbWrite)
+    );
+
+    // Integrity mode refuses every GDB write without mutating storage.
+    session.set_integrity_mode(true).unwrap();
+    let server2 = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr2 = server2.local_addr().unwrap();
+    let handle2 = thread::spawn(move || {
+        server2.serve(&mut session).unwrap();
+        session
+    });
+    let mut client2 = Client::connect(addr2);
+    assert_eq!(client2.roundtrip("QStartNoAckMode"), "OK");
+    client2.ack = false;
+    assert_eq!(client2.roundtrip("Mff0040,4:00000000"), "E30");
+    assert_eq!(client2.roundtrip("X0,0:"), "E30");
+    assert_eq!(client2.roundtrip("P0=00000099"), "E30");
+    assert_eq!(client2.roundtrip("D"), "OK");
+    drop(client2);
+    let mut session = handle2.join().unwrap();
+    assert_eq!(session.outside_writes(), 2);
+    session.set_integrity_mode(false).unwrap();
+    let mut check = [0u8; 4];
+    session.peek(M68K_SPACE, 0x00ff_0040, &mut check).unwrap();
+    assert_eq!(check, [0xde, 0xad, 0xbe, 0xef]);
+}
+
+#[test]
+fn register_writes_p_g_and_resume_with_address() {
+    // 0x200: MOVEQ #1,D0
+    // 0x202: MOVEQ #2,D1
+    // 0x204: ADD.L D1,D0         (8 cycles: internal idle tail parks at Boundary x Running)
+    // 0x206: BRA.S -2
+    // 0x208..0x20f: NOP padding
+    // 0x210: MOVEQ #7,D0
+    // 0x212: ADD.L D1,D0         (8 cycles -> Boundary x Running on step/break at 0x214)
+    // 0x214: MOVE.W D0,($FF0000).L
+    // 0x21a: BRA.S -2
+    let rom = rom_with_program(&[
+        0x7001, 0x7202, 0xd081, 0x60fe, 0x4e71, 0x4e71, 0x4e71, 0x4e71, 0x7007, 0xd081, 0x33c0,
+        0x00ff, 0x0000, 0x60fe,
+    ]);
+    let server = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let mut session = DebugSession::new(machine(&rom, 41));
+    let handle = thread::spawn(move || {
+        server.serve(&mut session).unwrap();
+        session
+    });
+    let mut client = Client::connect(addr);
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+
+    // Cut 0 (InReset): validation errors vs unavailable position.
+    assert_eq!(client.roundtrip("P0=00000001"), "E14");
+    assert_eq!(client.roundtrip("P10=00012700"), "E22");
+    assert_eq!(client.roundtrip("P11=00000201"), "E22");
+    assert_eq!(client.roundtrip("P12=00000000"), "E22");
+    assert_eq!(client.roundtrip("G0000"), "E22");
+
+    // Break at 0x206 right after the 8-cycle ADD.L D1,D0: parks at Boundary x Running.
+    assert_eq!(client.roundtrip("Z0,206,2"), "OK");
+    assert_eq!(client.roundtrip("c"), "T05thread:1;swbreak:;");
+    assert_eq!(client.roundtrip("z0,206,2"), "OK");
+    assert_eq!(client.roundtrip("p11"), "00000206");
+
+    // P single register poke + odd/unreadable PC refusals.
+    assert_eq!(client.roundtrip("P0=00000042"), "OK");
+    assert_eq!(client.roundtrip("p0"), "00000042");
+    assert_eq!(client.roundtrip("P11=00000201"), "E22");
+    assert_eq!(client.roundtrip("P11=00c00000"), "E14");
+    assert_eq!(client.roundtrip("p11"), "00000206");
+
+    // G batch write updates D1 and jumps PC to 0x210 with prefetch refill.
+    let g = client.roundtrip("g");
+    let g_new = replace_reg(&replace_reg(&g, 1, "00000010"), 17, "00000210");
+    assert_eq!(client.roundtrip(&format!("G{g_new}")), "OK");
+    assert_eq!(client.roundtrip("p1"), "00000010");
+    assert_eq!(client.roundtrip("p11"), "00000210");
+
+    // Stepping executes the refilled instructions at 0x210 (MOVEQ #7,D0)
+    // and 0x212 (ADD.L D1,D0 -> 0x17, parking again at Boundary x Running).
+    assert_eq!(client.roundtrip("s"), "T05thread:1;");
+    assert_eq!(client.roundtrip("p0"), "00000007");
+    assert_eq!(client.roundtrip("p11"), "00000212");
+    assert_eq!(client.roundtrip("s"), "T05thread:1;");
+    assert_eq!(client.roundtrip("p0"), "00000017");
+    assert_eq!(client.roundtrip("p11"), "00000214");
+
+    // s<addr> pokes PC and steps; odd address refuses without resuming.
+    assert_eq!(client.roundtrip("s211"), "E22");
+    assert_eq!(client.roundtrip("p11"), "00000214");
+    assert_eq!(client.roundtrip("s210"), "T05thread:1;");
+    assert_eq!(client.roundtrip("p0"), "00000007");
+    assert_eq!(client.roundtrip("p11"), "00000212");
+
+    // Step across ADD.L D1,D0 back to Boundary x Running at 0x214, then c<addr>.
+    assert_eq!(client.roundtrip("s"), "T05thread:1;");
+    assert_eq!(client.roundtrip("p11"), "00000214");
+    assert_eq!(client.roundtrip("Z0,21a,2"), "OK");
+    let stop = client.roundtrip("c210");
+    assert_eq!(stop, "T05thread:1;swbreak:;");
+    assert_eq!(client.roundtrip("p11"), "0000021a");
+    assert_eq!(client.roundtrip("mff0000,2"), "0017");
+
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+    let session = handle.join().unwrap();
+    assert!(session.outside_writes() > 0);
+}
+
+#[test]
+fn register_write_g_at_stopped_cpu_keeps_unchanged_pc() {
+    struct NullAudio;
+    impl top_host_api::AudioSink for NullAudio {
+        fn push(&mut self, _batch: top_host_api::PcmBatch<'_>) {}
+    }
+    struct NullEffects;
+    impl top_host_api::EffectSink for NullEffects {
+        fn stage(&mut self, _effect: top_host_api::Effect) {}
+    }
+    // 0x200: STOP #$2700 ; 0x204: BRA.S -2
+    let rom = rom_with_program(&[0x4e72, 0x2700, 0x60fe]);
+    let mut session = DebugSession::new(machine(&rom, 51));
+    // Run one frame so the 68000 parks at Boundary x Stopped.
+    let mut audio = NullAudio;
+    let mut effects = NullEffects;
+    let _ = top_host_api::CoreSession::run_frame(
+        &mut session,
+        top_host_api::RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: top_host_api::ExecutionPhase::Retained,
+        },
+        &mut top_host_api::FrameOutputs {
+            video: top_host_api::VideoOut::None,
+            audio: &mut audio,
+            effects: &mut effects,
+        },
+    );
+
+    let server = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        server.serve(&mut session).unwrap();
+        session
+    });
+    let mut client = Client::connect(addr);
+    assert_eq!(client.roundtrip("QStartNoAckMode"), "OK");
+    client.ack = false;
+
+    // Changing only D0 in G succeeds even though PC pokes are Unavailable at Stopped.
+    let g = client.roundtrip("g");
+    let g_d0 = replace_reg(&g, 0, "12345678");
+    assert_eq!(client.roundtrip(&format!("G{g_d0}")), "OK");
+    assert_eq!(client.roundtrip("p0"), "12345678");
+
+    // Changing D0 AND PC in G refuses atomically with E14 and leaves D0 untouched.
+    let other_pc = if reg(&g, 17) == "00000200" {
+        "00000204"
+    } else {
+        "00000200"
+    };
+    let g_pc = replace_reg(&replace_reg(&g_d0, 0, "87654321"), 17, other_pc);
+    assert_eq!(client.roundtrip(&format!("G{g_pc}")), "E14");
+    assert_eq!(client.roundtrip("p0"), "12345678");
+
+    assert_eq!(client.roundtrip("D"), "OK");
+    drop(client);
+    let _ = handle.join().unwrap();
+}
+
+#[test]
+fn disconnect_and_reconnect_preserves_transcript_and_locks() {
+    let rom = tiny_rom();
+    let mut session = DebugSession::new(machine(&rom, 61));
+    let work_ram = session
+        .address_spaces()
+        .iter()
+        .find(|(_, name)| *name == "68000 work RAM")
+        .unwrap()
+        .0;
+    let freeze_id = session.add_freeze(work_ram, 0x60, 2).unwrap();
+
+    // First client writes memory, installs a breakpoint + watchpoint, and drops TCP.
+    let server1 = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr1 = server1.local_addr().unwrap();
+    let handle1 = thread::spawn(move || {
+        server1.serve(&mut session).unwrap();
+        session
+    });
+    let mut client1 = Client::connect(addr1);
+    assert_eq!(client1.roundtrip("QStartNoAckMode"), "OK");
+    client1.ack = false;
+    assert_eq!(client1.roundtrip("Z0,206,2"), "OK");
+    assert_eq!(client1.roundtrip("Z2,ff0000,2"), "OK");
+    assert_eq!(client1.roundtrip("Mff0040,2:cafe"), "OK");
+    drop(client1);
+
+    let mut session = handle1.join().unwrap();
+    assert!(session.rules().is_empty(), "disconnect clears GDB rules");
+    assert_eq!(session.freezes().len(), 1);
+    assert_eq!(session.freezes()[0].id, freeze_id);
+    assert_eq!(session.mutation_transcript().unwrap().entries.len(), 1);
+
+    // Second client reconnects to the same session and sees the mutation.
+    let server2 = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr2 = server2.local_addr().unwrap();
+    let handle2 = thread::spawn(move || {
+        server2.serve(&mut session).unwrap();
+        session
+    });
+    let mut client2 = Client::connect(addr2);
+    assert_eq!(client2.roundtrip("QStartNoAckMode"), "OK");
+    client2.ack = false;
+    assert_eq!(client2.roundtrip("mff0040,2"), "cafe");
+    assert_eq!(client2.roundtrip("D"), "OK");
+    drop(client2);
+
+    let session = handle2.join().unwrap();
+    assert_eq!(session.freezes().len(), 1);
+    assert_eq!(session.mutation_transcript().unwrap().entries.len(), 1);
 }

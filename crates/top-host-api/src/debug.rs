@@ -1018,6 +1018,26 @@ pub trait Probe {
         at: Time,
     ) -> Result<(), DebugError>;
 
+    /// Admit one atomic multi-byte GDB memory write at the canonical cut
+    /// `at` (A0-mut §5.3, §7.4). Succeeds iff `at` equals the current cut
+    /// exactly, applying all bytes as a single `GdbWrite` transaction or
+    /// refusing atomically without modifying storage.
+    ///
+    /// # Errors
+    /// Returns `Refused` when integrity-gated, `at < cut`, or the target
+    /// space/address is refused; `InvalidTarget` when `at.domain != cut.domain`,
+    /// `at > cut`, or the write exceeds transaction bounds; `Unavailable`
+    /// when storage is absent or unreadable; `Unsupported` when unsupported.
+    fn write_bytes(
+        &mut self,
+        _space: AddressSpace,
+        _address: u64,
+        _bytes: &[u8],
+        _at: Time,
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Admit one memory-edit transaction between runs (A0-mut §2/§3).
     /// A transaction whose post-masking image equals storage is an
     /// `Ok` no-op: no epoch, outside-write or transcript movement.

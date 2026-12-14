@@ -17,7 +17,7 @@ use top_core::{Board, Md, MdLoadError, MdOptions, Play, RunOutcome, S32x, System
 
 use top_runtime::firmware::{Folder, Slot};
 
-const USAGE: &str = "usage: top-run IMAGE FIELDS [--pal] [--strict] [--bios-dir DIR] [--tmss] [--svp-irom PATH] [--xband-game PATH] [--sram-in PATH] [--sram-out PATH] [--game-sram-in PATH] [--game-sram-out PATH] [--audio-option KEY=VALUE]...\n       top-run --32x IMAGE TICKS [--pal] [--strict] [--synthetic-boot DIR] [--measure-json | --measure-summary]\n       top-run --gdb ADDR IMAGE [--pal] [--strict] [--tmss] [--bios-dir DIR]";
+const USAGE: &str = "usage: top-run IMAGE FIELDS [--pal] [--strict] [--bios-dir DIR] [--tmss] [--svp-irom PATH] [--xband-game PATH] [--sram-in PATH] [--sram-out PATH] [--game-sram-in PATH] [--game-sram-out PATH] [--audio-option KEY=VALUE]...\n       top-run --32x IMAGE TICKS [--pal] [--strict] [--synthetic-boot DIR] [--measure-json | --measure-summary]\n       top-run --gdb ADDR IMAGE [--read-only] [--pal] [--strict] [--tmss] [--bios-dir DIR]";
 
 /// The serial 32X report: every segment, or frame totals and histograms only.
 #[derive(Clone, Copy, Eq, PartialEq)]

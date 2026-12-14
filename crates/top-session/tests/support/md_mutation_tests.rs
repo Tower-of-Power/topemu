@@ -433,6 +433,75 @@ fn gdb_write_at_cut_only_and_lane_order() {
 }
 
 #[test]
+fn gdb_write_bytes_atomic_multibyte_and_refusal() {
+    let mut session = debug_session(&bra_rom(&[]), 1);
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert_eq!(frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    let cut = session.cut();
+    assert!(cut.edge > 0);
+    // Past and future timestamps refuse atomically.
+    assert_eq!(
+        session.write_bytes(
+            M68K_SPACE,
+            0x00ff_00a0,
+            &[1, 2, 3, 4],
+            Time::md(cut.edge - 1)
+        ),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        session.write_bytes(
+            M68K_SPACE,
+            0x00ff_00a0,
+            &[1, 2, 3, 4],
+            Time::md(cut.edge + 1)
+        ),
+        Err(DebugError::InvalidTarget)
+    );
+    let before = counts(&session);
+    // Multi-byte write lands as one GdbWrite transaction.
+    let payload = [0xde, 0xad, 0xbe, 0xef];
+    session
+        .write_bytes(M68K_SPACE, 0x00ff_00a0, &payload, cut)
+        .unwrap();
+    assert_eq!(peek(&session, M68K_SPACE, 0x00ff_00a0, 4), payload);
+    let after = counts(&session);
+    assert_eq!(after.0, before.0 + 1);
+    assert_eq!(after.1, before.1 + 1);
+    assert_eq!(after.2, before.2 + 1);
+    let entry = transcript(&session).entries.last().unwrap().clone();
+    assert_eq!(entry.origin, MutationOrigin::GdbWrite);
+    // ROM, MMIO, and mid-batch out-of-range refusals leave RAM untouched.
+    let tail_before = peek(&session, M68K_SPACE, 0x00ff_fffe, 2);
+    assert_eq!(
+        session.write_bytes(M68K_SPACE, 0x0000_0100, &[0x11, 0x22], cut),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        session.write_bytes(M68K_SPACE, 0x00c0_0000, &[0x11, 0x22], cut),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        session.write_bytes(M68K_SPACE, 0x00ff_fffe, &[0xaa, 0xbb, 0xcc], cut),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(peek(&session, M68K_SPACE, 0x00ff_fffe, 2), tail_before);
+    assert_eq!(counts(&session), after);
+    // Integrity gate refuses untouched.
+    session.integrity_gate.forced = true;
+    assert_eq!(
+        session.write_bytes(M68K_SPACE, 0x00ff_00a0, &[0, 0, 0, 0], cut),
+        Err(DebugError::Refused)
+    );
+    session.integrity_gate.forced = false;
+    assert_eq!(peek(&session, M68K_SPACE, 0x00ff_00a0, 4), payload);
+    assert_eq!(counts(&session), after);
+}
+
+#[test]
 fn last_writer_is_never_forged_by_a_poke() {
     // Guest stores $42 to $FF0010 in a loop.
     let rom = bra_rom(&[0x13fc, 0x0042, 0x00ff, 0x0010]);

@@ -489,6 +489,27 @@ impl DebugSession {
         self.edit_memory_inner(space, address, &bytes, MutationOrigin::GdbWrite)
     }
 
+    pub(crate) fn gdb_write_bytes_inner(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let cut = self.cut();
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at.edge < cut.edge {
+            return Err(DebugError::Refused);
+        }
+        self.edit_memory_inner(space, address, bytes, MutationOrigin::GdbWrite)
+    }
+
     fn read_range(&self, space: AddressSpace, address: u64, len: usize) -> Option<Vec<u8>> {
         let master = match space {
             M68K_SPACE => Some(MasterSlot::M68000),

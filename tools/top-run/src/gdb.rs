@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `top-run --gdb ADDR IMAGE ...`: serve one read-only GDB client
-//! session over a loopback listener and exit on detach or kill.
+//! `top-run --gdb ADDR IMAGE ...`: serve one GDB client session over a
+//! loopback listener and exit on detach or kill.
 
 use std::{ffi::OsString, net::SocketAddr, path::PathBuf};
 
 use top_core::{Md, System};
+use top_runtime::gdb::GdbConfig;
 use top_session::DebugSession;
 
 /// The default GDB stub address when only an image is given.
@@ -12,9 +13,11 @@ pub const DEFAULT_ADDR: &str = "127.0.0.1:2345";
 
 /// Parsed `--gdb` arguments.
 #[derive(Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent CLI flags.
 pub struct GdbOptions {
     pub addr: SocketAddr,
     pub image: PathBuf,
+    pub read_only: bool,
     pub pal: bool,
     pub strict: bool,
     pub tmss: bool,
@@ -22,7 +25,7 @@ pub struct GdbOptions {
 }
 
 impl GdbOptions {
-    /// Parse `ADDR IMAGE [--pal] [--strict] [--tmss] [--bios-dir DIR]`.
+    /// Parse `ADDR IMAGE [--read-only] [--pal] [--strict] [--tmss] [--bios-dir DIR]`.
     /// When the first positional does not parse as a socket address it is
     /// taken as the image and the address defaults to
     /// [`DEFAULT_ADDR`].
@@ -34,6 +37,7 @@ impl GdbOptions {
         let mut out = Self {
             addr: DEFAULT_ADDR.parse().unwrap(),
             image: PathBuf::new(),
+            read_only: false,
             pal: false,
             strict: false,
             tmss: false,
@@ -42,6 +46,7 @@ impl GdbOptions {
         let mut args = args.peekable();
         while let Some(arg) = args.next() {
             match arg.to_str() {
+                Some("--read-only") => out.read_only = true,
                 Some("--pal") => out.pal = true,
                 Some("--strict") => out.strict = true,
                 Some("--tmss") => out.tmss = true,
@@ -106,7 +111,12 @@ pub fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     println!("gdb: listening on {bound}");
     let mut session = DebugSession::new(system);
     server
-        .serve(&mut session)
+        .serve_with_config(
+            &mut session,
+            GdbConfig {
+                allow_writes: !opts.read_only,
+            },
+        )
         .map_err(|error| format!("gdb: {error}"))
 }
 
@@ -130,6 +140,7 @@ mod tests {
         let opts = parse(&[
             "127.0.0.1:0",
             "game.md",
+            "--read-only",
             "--pal",
             "--strict",
             "--tmss",
@@ -139,7 +150,7 @@ mod tests {
         .unwrap();
         assert_eq!(opts.addr, "127.0.0.1:0".parse::<SocketAddr>().unwrap());
         assert_eq!(opts.image, PathBuf::from("game.md"));
-        assert!(opts.pal && opts.strict && opts.tmss);
+        assert!(opts.read_only && opts.pal && opts.strict && opts.tmss);
         assert_eq!(opts.bios_dir, Some(PathBuf::from("bios")));
     }
 
@@ -148,6 +159,15 @@ mod tests {
         let opts = parse(&["game.md"]).unwrap();
         assert_eq!(opts.addr, DEFAULT_ADDR.parse().unwrap());
         assert_eq!(opts.image, PathBuf::from("game.md"));
+        assert!(!opts.read_only);
+    }
+
+    #[test]
+    fn read_only_flag_parses_with_default_address() {
+        let opts = parse(&["game.md", "--read-only"]).unwrap();
+        assert_eq!(opts.addr, DEFAULT_ADDR.parse().unwrap());
+        assert_eq!(opts.image, PathBuf::from("game.md"));
+        assert!(opts.read_only);
     }
 
     #[test]
