@@ -133,7 +133,7 @@ pub(crate) fn say(message: &str) {
     crate::diagnostic_log::console(format_args!("topemu: {message}"));
 }
 
-pub(crate) fn run(initial: Option<PathBuf>) -> io::Result<()> {
+pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
     crate::diagnostic_log::runtime_console();
     let legacy = config_directory()?;
     let (folders, config, mut warnings) = crate::folders::startup(legacy)?;
@@ -167,9 +167,10 @@ pub(crate) fn run(initial: Option<PathBuf>) -> io::Result<()> {
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
     app.library.set_wake(std::sync::Arc::clone(&waker));
     app.frame_wake = Some(waker);
+    app.gdb = launch.gdb;
     app.shell.hotkeys = hotkeys;
     app.bridge.set_font_fallbacks(fonts::system_cjk());
-    if let Some(path) = initial
+    if let Some(path) = launch.rom
         && let Err(error) = app.request_open(&path)
     {
         app.report(error);
@@ -571,6 +572,8 @@ struct Desktop<I = SdlInput> {
     /// Guest diagnostics waiting behind the open one, and whether opening
     /// the first paused the game (frontend.md, "Guest diagnostics").
     guest: guest::Queue,
+    /// Optional live GDB stub launch parameters (`--gdb [ADDR] [--gdb-read-only]`).
+    gdb: Option<crate::GdbLaunch>,
 }
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Assemble the desktop shell and its host-owned services.
@@ -689,6 +692,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             gun_presses: gun::PointerState::default(),
             clock: MonotonicClock::default(),
             guest: guest::Queue::default(),
+            gdb: None,
         };
         app.load_report_logs();
         app.restore_library();

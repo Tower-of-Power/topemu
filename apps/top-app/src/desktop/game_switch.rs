@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{collections::HashMap, io, path::Path, sync::mpsc, time::Duration};
+use std::{
+    collections::HashMap,
+    io::{self, Write as _},
+    path::Path,
+    sync::mpsc,
+    time::Duration,
+};
 use top_content::Source;
 use top_platform_sdl::SdlAudio;
 use top_runtime::{
@@ -463,6 +469,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.enable_diagnostic_log();
             self.load_report_logs();
             self.publish_library();
+        }
+        if let Some(gdb) = self.gdb
+            && let Some(game) = &self.game
+        {
+            match game.core.runtime.start_gdb(gdb.addr, gdb.config) {
+                Ok(bound) => {
+                    let _ = writeln!(io::stdout().lock(), "gdb: listening on {bound}");
+                    self.diagnostic(format_args!("gdb: listening on {bound}"));
+                }
+                Err(top_runtime::CommandError::Debug(top_host_api::DebugError::Unsupported)) => {
+                    self.report("GDB stub is only supported for Mega Drive sessions.");
+                }
+                Err(top_runtime::CommandError::Io(error)) => {
+                    self.report(format!("GDB stub failed on {}: {error}", gdb.addr));
+                }
+                Err(error) => {
+                    self.report(format!("GDB stub failed on {}: {error:?}", gdb.addr));
+                }
+            }
         }
         if svp_cartridge_boot {
             self.notify(

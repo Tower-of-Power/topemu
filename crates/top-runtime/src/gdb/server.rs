@@ -27,6 +27,9 @@ use super::{
     protocol::{Connection, PacketEvent, PollInterrupt},
 };
 
+/// Default loopback address for the GDB stub when no address is specified.
+pub const DEFAULT_ADDR: &str = "127.0.0.1:2345";
+
 /// Largest single memory read, write, or watchpoint range this stub serves.
 const MAX_MEMORY_ACCESS: u64 = 4096;
 
@@ -69,6 +72,18 @@ fn run_control() -> RunControl {
     }
 }
 
+/// Bind a loopback-only TCP listener, refusing any non-loopback address
+/// with [`io::ErrorKind::PermissionDenied`].
+pub(super) fn bind_loopback(addr: SocketAddr) -> io::Result<TcpListener> {
+    if !addr.ip().is_loopback() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("gdb: refusing non-loopback address {addr}"),
+        ));
+    }
+    TcpListener::bind(addr)
+}
+
 /// A loopback-only GDB stub listener.
 pub struct GdbServer {
     listener: TcpListener,
@@ -83,14 +98,8 @@ impl GdbServer {
     /// Returns [`io::ErrorKind::PermissionDenied`] for a non-loopback
     /// address, or the listener's bind error.
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
-        if !addr.ip().is_loopback() {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("gdb: refusing non-loopback address {addr}"),
-            ));
-        }
         Ok(Self {
-            listener: TcpListener::bind(addr)?,
+            listener: bind_loopback(addr)?,
         })
     }
 
@@ -131,16 +140,31 @@ impl GdbServer {
         loop {
             match conn.read_packet() {
                 Ok(Some(PacketEvent::Packet(payload))) => {
-                    match handler.handle(&mut conn, session, &payload) {
-                        Ok(Control::Continue) => {}
-                        Ok(Control::Detach | Control::Kill | Control::Disconnect) => {
-                            handler.clear_all(session);
+                    let result = match handler.dispatch(session, &payload) {
+                        PacketAction::Reply(reply) => conn.send_packet(reply.as_bytes()),
+                        PacketAction::StartNoAckMode => conn.send_packet(b"OK").map(|()| {
+                            conn.set_ack_mode(false);
+                        }),
+                        PacketAction::Resume { .. } => {
+                            match run_blocking(&mut handler, &mut conn, session) {
+                                Ok(Some(reply)) => conn.send_packet(reply.as_bytes()),
+                                Ok(None) => {
+                                    handler.clear_all(session);
+                                    return Ok(());
+                                }
+                                Err(error) => Err(error),
+                            }
+                        }
+                        PacketAction::Detach => {
+                            return conn.send_packet(b"OK");
+                        }
+                        PacketAction::Kill => {
                             return Ok(());
                         }
-                        Err(error) => {
-                            handler.clear_all(session);
-                            return Err(error);
-                        }
+                    };
+                    if let Err(error) = result {
+                        handler.clear_all(session);
+                        return Err(error);
                     }
                 }
                 Ok(Some(PacketEvent::Interrupt)) => {}
@@ -168,15 +192,52 @@ impl GdbServer {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Control {
-    Continue,
-    Detach,
-    Kill,
-    Disconnect,
+fn run_blocking(
+    handler: &mut Handler,
+    conn: &mut Connection<TcpStream>,
+    session: &mut DebugSession,
+) -> io::Result<Option<String>> {
+    let mut audio = NullAudio;
+    let mut effects = NullEffects;
+    loop {
+        match conn.poll_interrupt()? {
+            PollInterrupt::Interrupt => return Ok(Some(handler.finish_interrupt(session))),
+            PollInterrupt::Eof => {
+                handler.cancel_step(session);
+                return Ok(None);
+            }
+            PollInterrupt::None => {}
+        }
+        let outcome = session.run_frame(
+            run_control(),
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut effects,
+            },
+        );
+        match outcome {
+            RunOutcome::FrameDone => {}
+            RunOutcome::Stopped(reason) => return Ok(Some(handler.finish_stop(session, &reason))),
+        }
+    }
 }
 
-struct Handler {
+/// Transport-independent result of handling one decoded RSP packet.
+pub(super) enum PacketAction {
+    /// Send a reply packet and stay at the GDB prompt.
+    Reply(String),
+    /// Send `"OK"` and disable `+`/`-` acknowledgements once acknowledged.
+    StartNoAckMode,
+    /// Resume execution (`step` means a single-step rule was already armed).
+    Resume { step: bool },
+    /// Client sent `D` (detach); GDB-owned rules have already been cleared.
+    Detach,
+    /// Client sent `k` (kill); GDB-owned rules have already been cleared.
+    Kill,
+}
+
+pub(super) struct Handler {
     config: GdbConfig,
     /// Breakpoint type (0 = software, 1 = hardware) and address to rule.
     breakpoints: BTreeMap<(u8, u32), RuleId>,
@@ -184,22 +245,23 @@ struct Handler {
     /// watched byte length to the underlying session access rule(s).
     watchpoints: BTreeMap<(u8, u32, u32), Vec<RuleId>>,
     step_rule: Option<RuleId>,
-    /// Set when the client disconnects while the target is running.
-    eof: bool,
 }
 
 impl Handler {
-    fn new(config: GdbConfig) -> Self {
+    pub(super) fn new(config: GdbConfig) -> Self {
         Self {
             config,
             breakpoints: BTreeMap::new(),
             watchpoints: BTreeMap::new(),
             step_rule: None,
-            eof: false,
         }
     }
 
-    fn clear_all(&mut self, session: &mut DebugSession) {
+    pub(super) const fn is_stepping(&self) -> bool {
+        self.step_rule.is_some()
+    }
+
+    pub(super) fn clear_all(&mut self, session: &mut DebugSession) {
         if let Some(id) = self.step_rule.take() {
             let _ = session.clear_rule(id);
         }
@@ -219,133 +281,113 @@ impl Handler {
         }
     }
 
-    /// Handle one packet payload. `session` is the debug session the
-    /// connection owns. Breakpoints and watchpoints live in `self`; a
-    /// step rule armed by `s` also lives there so it can be cancelled on
-    /// Ctrl-C.
-    fn handle(
-        &mut self,
-        conn: &mut Connection<TcpStream>,
-        session: &mut DebugSession,
-        payload: &[u8],
-    ) -> io::Result<Control> {
+    pub(super) fn forget_all_rules(&mut self) {
+        self.breakpoints.clear();
+        self.watchpoints.clear();
+        self.step_rule = None;
+    }
+
+    pub(super) fn forget_step(&mut self) {
+        self.step_rule = None;
+    }
+
+    /// Dispatch one decoded packet payload against `session`. Breakpoints,
+    /// watchpoints, and any armed step rule live in `self` so both blocking
+    /// [`GdbServer`] and non-blocking live desktop attach share identical
+    /// protocol behaviour and cleanup.
+    pub(super) fn dispatch(&mut self, session: &mut DebugSession, payload: &[u8]) -> PacketAction {
         // Binary memory writes (`X`) carry arbitrary unescaped bytes
         // after `:`, so handle them before UTF-8 decoding.
         if let Some(rest) = payload.strip_prefix(b"X") {
-            let reply = self.memory_write_binary(session, rest);
-            conn.send_packet(reply.as_bytes())?;
-            return Ok(Control::Continue);
+            return PacketAction::Reply(self.memory_write_binary(session, rest));
         }
         let text = String::from_utf8_lossy(payload).into_owned();
-        // Packets that end the session.
         if text == "D" || text.starts_with("D;") {
             self.clear_all(session);
-            conn.send_packet(b"OK")?;
-            return Ok(Control::Detach);
+            return PacketAction::Detach;
         }
         if text == "k" {
             self.clear_all(session);
-            return Ok(Control::Kill);
+            return PacketAction::Kill;
         }
-        if let Some(reply) = self.reply(conn, session, &text)? {
-            conn.send_packet(reply.as_bytes())?;
-        }
-        if self.eof {
-            self.eof = false;
-            return Ok(Control::Disconnect);
-        }
-        Ok(Control::Continue)
-    }
-
-    /// Compute the reply for one packet, or `None` when the packet is
-    /// answered with no reply at all (kill is handled in [`Self::handle`]).
-    fn reply(
-        &mut self,
-        conn: &mut Connection<TcpStream>,
-        session: &mut DebugSession,
-        text: &str,
-    ) -> io::Result<Option<String>> {
-        // `QStartNoAckMode` is answered, then acknowledgements stop.
         if text == "QStartNoAckMode" {
-            conn.send_packet(b"OK")?;
-            conn.set_ack_mode(false);
-            return Ok(None);
+            return PacketAction::StartNoAckMode;
         }
         if text == "vCont?" {
-            return Ok(Some("vCont;c;C;s;S;t".to_owned()));
+            return PacketAction::Reply("vCont;c;C;s;S;t".to_owned());
         }
         if let Some(rest) = text.strip_prefix("vCont;") {
-            return self.vcont_action(conn, session, rest);
+            return self.vcont_action(session, rest);
         }
-        if let Some(reply) = Self::query(text) {
-            return Ok(Some(reply));
+        if let Some(reply) = Self::query(&text) {
+            return PacketAction::Reply(reply);
         }
         if text.starts_with("Hg") || text.starts_with("Hc") {
-            return Ok(Some(Self::thread_selection(text).to_owned()));
+            return PacketAction::Reply(Self::thread_selection(&text).to_owned());
         }
-        match text {
-            "?" => return Ok(Some("T05thread:1;".to_owned())),
+        match text.as_str() {
+            "?" => return PacketAction::Reply("T05thread:1;".to_owned()),
             "g" => {
-                return Ok(Some(match session.registers(M68K) {
+                return PacketAction::Reply(match session.registers(M68K) {
                     Ok(registers) => m68k::format_registers(&registers),
                     Err(_) => "E01".to_owned(),
-                }));
+                });
             }
             _ => {}
         }
         if let Some(rest) = text.strip_prefix('p') {
-            return Ok(Some(Self::single_register(session, rest)));
+            return PacketAction::Reply(Self::single_register(session, rest));
         }
         if let Some(rest) = text.strip_prefix('G') {
-            return Ok(Some(self.write_all_registers(session, rest)));
+            return PacketAction::Reply(self.write_all_registers(session, rest));
         }
         if let Some(rest) = text.strip_prefix('P') {
-            return Ok(Some(self.write_single_register(session, rest)));
+            return PacketAction::Reply(self.write_single_register(session, rest));
         }
         if let Some(rest) = text.strip_prefix('M') {
-            return Ok(Some(self.memory_write_hex(session, rest)));
+            return PacketAction::Reply(self.memory_write_hex(session, rest));
         }
         if let Some(rest) = text.strip_prefix('m') {
-            return Ok(Some(Self::memory_read(session, rest)));
+            return PacketAction::Reply(Self::memory_read(session, rest));
         }
         if text.starts_with(['Z', 'z']) {
-            return Ok(Some(self.breakpoint_or_watchpoint(session, text)));
+            return PacketAction::Reply(self.breakpoint_or_watchpoint(session, &text));
         }
         if text == "c" {
-            return self.resume(conn, session, false);
+            return self.prepare_resume(session, false);
         }
         if let Some(rest) = text.strip_prefix('c') {
-            return self.resume_at(conn, session, rest, false);
+            return self.prepare_resume_at(session, rest, false);
         }
         if text == "s" {
-            return self.resume(conn, session, true);
+            return self.prepare_resume(session, true);
         }
         if let Some(rest) = text.strip_prefix('s') {
-            return self.resume_at(conn, session, rest, true);
+            return self.prepare_resume_at(session, rest, true);
         }
         if let Some(rest) = text.strip_prefix('C') {
             if let Some((_, addr_text)) = rest.split_once(';') {
-                return self.resume_at(conn, session, addr_text, false);
+                return self.prepare_resume_at(session, addr_text, false);
             }
-            return self.resume(conn, session, false);
+            return self.prepare_resume(session, false);
         }
         if let Some(rest) = text.strip_prefix('S') {
             if let Some((_, addr_text)) = rest.split_once(';') {
-                return self.resume_at(conn, session, addr_text, true);
+                return self.prepare_resume_at(session, addr_text, true);
             }
-            return self.resume(conn, session, true);
+            return self.prepare_resume(session, true);
         }
         if text.starts_with('T') {
-            return Ok(Some(
-                if matches!(text, "T0" | "T1") {
+            return PacketAction::Reply(
+                if matches!(text.as_str(), "T0" | "T1") {
                     "OK"
                 } else {
                     ""
                 }
                 .to_owned(),
-            ));
+            );
         }
-        Ok(Some(String::new()))
+        PacketAction::Reply(String::new())
     }
 
     fn thread_selection(text: &str) -> &'static str {
@@ -378,19 +420,14 @@ impl Handler {
         Some(reply.to_owned())
     }
 
-    fn vcont_action(
-        &mut self,
-        conn: &mut Connection<TcpStream>,
-        session: &mut DebugSession,
-        rest: &str,
-    ) -> io::Result<Option<String>> {
+    fn vcont_action(&mut self, session: &mut DebugSession, rest: &str) -> PacketAction {
         let action = rest.split(';').next().unwrap_or("");
         let action = action.split(':').next().unwrap_or("");
         match action.chars().next() {
-            Some('c' | 'C') => self.resume(conn, session, false),
-            Some('s' | 'S') => self.resume(conn, session, true),
-            Some('t') => Ok(Some("T02thread:1;".to_owned())),
-            _ => Ok(Some(String::new())),
+            Some('c' | 'C') => self.prepare_resume(session, false),
+            Some('s' | 'S') => self.prepare_resume(session, true),
+            Some('t') => PacketAction::Reply("T02thread:1;".to_owned()),
+            _ => PacketAction::Reply(String::new()),
         }
     }
 
@@ -727,80 +764,61 @@ impl Handler {
         }
     }
 
-    fn resume_at(
+    fn prepare_resume_at(
         &mut self,
-        conn: &mut Connection<TcpStream>,
         session: &mut DebugSession,
         addr_text: &str,
         step: bool,
-    ) -> io::Result<Option<String>> {
+    ) -> PacketAction {
         if !self.config.allow_writes {
-            return Ok(Some("E30".to_owned()));
+            return PacketAction::Reply("E30".to_owned());
         }
         let Some(addr) = parse_hex_u64(addr_text.trim()) else {
-            return Ok(Some("E22".to_owned()));
+            return PacketAction::Reply("E22".to_owned());
         };
         if let Err(error) = session.poke_register(RegisterPoke {
             master: M68K,
             name: "PC",
             value: addr,
         }) {
-            return Ok(Some(map_mutation_error(error)));
+            return PacketAction::Reply(map_mutation_error(error));
         }
-        self.resume(conn, session, step)
+        self.prepare_resume(session, step)
     }
 
-    fn resume(
-        &mut self,
-        conn: &mut Connection<TcpStream>,
-        session: &mut DebugSession,
-        step: bool,
-    ) -> io::Result<Option<String>> {
-        let mut audio = NullAudio;
-        let mut effects = NullEffects;
+    fn prepare_resume(&mut self, session: &mut DebugSession, step: bool) -> PacketAction {
         if step {
             match session.step(StepUnit::Instruction { master: M68K }) {
                 Ok(id) => self.step_rule = Some(id),
-                Err(DebugError::InvalidTarget) => return Ok(Some("E22".to_owned())),
-                Err(_) => return Ok(Some("E01".to_owned())),
+                Err(DebugError::InvalidTarget) => return PacketAction::Reply("E22".to_owned()),
+                Err(_) => return PacketAction::Reply("E01".to_owned()),
             }
         }
-        loop {
-            match conn.poll_interrupt()? {
-                PollInterrupt::Interrupt => {
-                    if step {
-                        self.cancel_step(session);
-                    }
-                    return Ok(Some("T02thread:1;".to_owned()));
-                }
-                PollInterrupt::Eof => {
-                    self.cancel_step(session);
-                    self.eof = true;
-                    return Ok(None);
-                }
-                PollInterrupt::None => {}
-            }
-            let outcome = session.run_frame(
-                run_control(),
-                &mut FrameOutputs {
-                    video: VideoOut::None,
-                    audio: &mut audio,
-                    effects: &mut effects,
-                },
-            );
-            match outcome {
-                RunOutcome::FrameDone => {}
-                RunOutcome::Stopped(reason) => {
-                    if step && reason.step_pending {
-                        self.cancel_step(session);
-                    }
-                    if step {
-                        self.step_rule = None;
-                    }
-                    return Ok(Some(self.stop_reply(&reason, !step)));
-                }
-            }
+        PacketAction::Resume { step }
+    }
+
+    /// Consume a Ctrl-C interrupt while running, cancelling any armed step
+    /// rule and formatting the `T02` reply.
+    pub(super) fn finish_interrupt(&mut self, session: &mut DebugSession) -> String {
+        self.cancel_step(session);
+        "T02thread:1;".to_owned()
+    }
+
+    /// Consume a [`StopReason`] while running, clearing any armed step rule
+    /// and formatting the exact RSP stop reply.
+    pub(super) fn finish_stop(
+        &mut self,
+        session: &mut DebugSession,
+        reason: &StopReason,
+    ) -> String {
+        let was_step = self.step_rule.is_some();
+        if was_step && reason.step_pending {
+            self.cancel_step(session);
         }
+        if was_step {
+            self.step_rule = None;
+        }
+        self.stop_reply(reason, !was_step)
     }
 
     fn stop_reply(&self, reason: &StopReason, with_breakpoint: bool) -> String {

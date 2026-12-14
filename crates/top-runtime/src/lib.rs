@@ -111,6 +111,13 @@ pub enum Command {
     /// Run to the next field boundary or debugger stop while host-paused.
     /// The reply follows frame publication and any stop notification.
     RunField,
+    /// Bind a live non-blocking loopback GDB stub for this Mega Drive session.
+    StartGdb {
+        addr: std::net::SocketAddr,
+        config: gdb::GdbConfig,
+    },
+    /// Stop the live GDB stub, clear GDB-owned rules, and resume if GDB paused.
+    StopGdb,
 }
 
 #[derive(Debug)]
@@ -127,6 +134,8 @@ pub enum Reply {
     Paused(Time),
     /// Whether `NoticePause` found the game running and paused it.
     NoticePaused(bool),
+    /// Bound loopback address of the live GDB stub.
+    Gdb(std::net::SocketAddr),
 }
 
 #[derive(Debug)]
@@ -135,6 +144,7 @@ pub enum CommandError {
     State(StateError),
     Load(GuardError),
     Debug(DebugError),
+    Io(io::Error),
     MustBePaused,
 }
 
@@ -301,6 +311,8 @@ pub struct Status {
     /// failure produces a coalescible `Event::SaveFailed`. Retry delays
     /// double from one second up to one minute.
     pub save_failures: u64,
+    /// Bound loopback address when a live GDB stub listener is active.
+    pub gdb_addr: Option<std::net::SocketAddr>,
 }
 
 type MldOperation = Box<dyn FnOnce(Option<&mut top_session::mld::MldSession>) + Send>;
@@ -320,6 +332,12 @@ enum Message {
     Presented(u64, top_gfx::PresentFeedback),
     CommitSave(mpsc::Sender<io::Result<()>>),
     Hold(mpsc::Sender<io::Result<bool>>),
+    StartGdb {
+        addr: std::net::SocketAddr,
+        config: gdb::GdbConfig,
+        reply: mpsc::Sender<Result<std::net::SocketAddr, CommandError>>,
+    },
+    StopGdb(mpsc::Sender<Result<(), CommandError>>),
     Shutdown,
 }
 
@@ -729,6 +747,58 @@ impl Runtime {
     /// Returns an error if the core thread has exited.
     pub fn set_diagnostic_sink(&self, sink: Option<diagnostics::Sink>) -> io::Result<()> {
         self.send_message(Message::Diagnostics(sink))
+    }
+
+    /// Bind a non-blocking loopback GDB stub listener on the core thread for
+    /// this Mega Drive session and return the bound address.
+    ///
+    /// Callers with an active event stream should drain [`Self::events`] (or
+    /// send [`Command::StartGdb`] asynchronously) so a full 64-slot event
+    /// outbox cannot block the core thread while waiting for this reply.
+    ///
+    /// # Errors
+    /// Returns [`CommandError::Debug`] with [`DebugError::Unsupported`] for
+    /// non-Mega Drive or Power Base Converter sessions, or [`CommandError::Io`]
+    /// if the bind fails or the core thread has exited.
+    pub fn start_gdb(
+        &self,
+        addr: std::net::SocketAddr,
+        config: gdb::GdbConfig,
+    ) -> Result<std::net::SocketAddr, CommandError> {
+        let (sender, receiver) = mpsc::channel();
+        self.send_message(Message::StartGdb {
+            addr,
+            config,
+            reply: sender,
+        })
+        .map_err(CommandError::Io)?;
+        receiver.recv().map_err(|_| {
+            CommandError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "core thread disconnected",
+            ))
+        })?
+    }
+
+    /// Stop the live GDB stub listener, clear every GDB-owned rule, and
+    /// restore running if GDB paused the session.
+    ///
+    /// Callers with an active event stream should drain [`Self::events`] (or
+    /// send [`Command::StopGdb`] asynchronously) so a full 64-slot event
+    /// outbox cannot block the core thread while waiting for this reply.
+    ///
+    /// # Errors
+    /// Returns [`CommandError::Io`] if the core thread has exited.
+    pub fn stop_gdb(&self) -> Result<(), CommandError> {
+        let (sender, receiver) = mpsc::channel();
+        self.send_message(Message::StopGdb(sender))
+            .map_err(CommandError::Io)?;
+        receiver.recv().map_err(|_| {
+            CommandError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "core thread disconnected",
+            ))
+        })?
     }
 
     /// Drain on every shell pump, including while paused or skipping drawing.

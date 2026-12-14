@@ -11,11 +11,13 @@
 //! cleared when the client detaches, is killed, or disconnects, while
 //! session locks and mutation history persist.
 
+pub mod live;
 pub mod m68k;
 pub mod protocol;
 mod server;
 
-pub use server::{GdbConfig, GdbServer};
+pub use live::LiveGdb;
+pub use server::{DEFAULT_ADDR, GdbConfig, GdbServer};
 
 #[cfg(test)]
 mod tests;
