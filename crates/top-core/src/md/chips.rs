@@ -819,7 +819,19 @@ impl Chips {
                 }
                 outcome = self.vdp.sample_dots(hacks, cur, cur + 1, &mut sink);
                 let after = self.vdp.fifo_view();
-                fifo_diff(sink.hooks, &before, &after, head, internal, Time::md(cur));
+                let enqueued = sink
+                    .fifo_queue
+                    .as_ref()
+                    .map_or(0u8, |q| u8::try_from(q.len()).expect("bounded dot queue"));
+                fifo_diff(
+                    sink.hooks,
+                    &before,
+                    &after,
+                    enqueued,
+                    head,
+                    internal,
+                    Time::md(cur),
+                );
                 if let Some(queue) = &mut sink.fifo_queue {
                     for event in queue.drain(..) {
                         sink.hooks.vdp_fifo(event);
@@ -1251,6 +1263,10 @@ impl Chips {
         {
             let write = wait.kind.is_write();
             if self.vdp.data_ready(write) {
+                // `edges.open_request` holds only accesses whose initial grant
+                // stayed open (`timing.end.is_none()`): for `Target::VdpData`
+                // writes that happens iff `fifo_wait` returned true (FIFO
+                // full), so every `write` reaching here was a real stall.
                 if H::VDP_DMA_FIFO && write {
                     hooks.vdp_fifo(VdpFifoEvent::FifoWait {
                         master: wait.master,
@@ -1653,6 +1669,7 @@ fn fifo_diff<H: Hooks>(
     hooks: H,
     before: &FifoView,
     after: &FifoView,
+    enqueued: u8,
     head: Option<CommitPreview>,
     internal: Option<CommitPreview>,
     at: Time,
@@ -1678,17 +1695,26 @@ fn fifo_diff<H: Hooks>(
                 });
             }
         } else if let Some(commit) = head {
-            let popped = after.count < before.count;
+            // `service_bus_slot` pops before enqueuing in the same dot, so a
+            // completing pop co-scheduled with a bus-DMA enqueue preserves
+            // `after.count == before.count`. Account for `enqueued` words.
+            let popped =
+                usize::from(after.count) < usize::from(before.count) + usize::from(enqueued);
             let first_byte =
                 !popped && !before.entries[0].second_byte && after.entries[0].second_byte;
             if (commit.completes_entry && popped) || (first_byte && !commit.completes_entry) {
+                let fifo_count = if commit.completes_entry {
+                    before.count - 1
+                } else {
+                    before.count
+                };
                 hooks.vdp_fifo(VdpFifoEvent::Pop {
                     space: commit.space.filter(|_| !commit.suppressed),
                     offset: commit.offset,
                     lanes: commit.lanes,
                     value: commit.value,
                     entry_complete: commit.completes_entry,
-                    fifo_count: after.count,
+                    fifo_count,
                     at,
                 });
             }
@@ -1700,14 +1726,52 @@ fn fifo_diff<H: Hooks>(
 /// enqueues are flushed so the final beat is counted first.
 fn fifo_end<H: Hooks>(hooks: H, before: &FifoView, after: &FifoView, at: Time) {
     if H::VDP_DMA_FIFO
-        && after.dma_phase == DmaPhase::Idle
+        && matches!(after.dma_phase, DmaPhase::Idle | DmaPhase::Unsupported)
         && let Some(kind) = dma_kind(before.dma_phase)
     {
         hooks.vdp_fifo(VdpFifoEvent::DmaEnd {
             kind,
-            completed: true,
+            completed: after.dma_phase == DmaPhase::Idle,
             at,
         });
+    }
+}
+
+/// Emit `DmaEnd` / `DmaStart` transitions caused by a control-port write (M4-1).
+fn fifo_control_diff<H: Hooks>(
+    hooks: H,
+    before: &FifoView,
+    after: &FifoView,
+    result: Control,
+    at: Time,
+) {
+    let before_kind = dma_kind(before.dma_phase);
+    let after_kind = dma_kind(after.dma_phase);
+    let rearm_fill = matches!(result, Control::Command { .. })
+        && before.dma_phase == DmaPhase::AwaitFillWord
+        && after.dma_phase == DmaPhase::AwaitFillWord;
+    if before_kind != after_kind || rearm_fill {
+        if let Some(old) = before_kind {
+            hooks.vdp_fifo(VdpFifoEvent::DmaEnd {
+                kind: old,
+                completed: false,
+                at,
+            });
+        }
+        if let Some(kind) = after_kind {
+            hooks.vdp_fifo(VdpFifoEvent::DmaStart {
+                kind,
+                source: after.source_address,
+                dest_space: dest_space(after.code),
+                dest_address: after.address,
+                length_beats: match after.dma_length {
+                    0 => 65_536,
+                    n => u32::from(n),
+                },
+                increment: after.registers[15],
+                at,
+            });
+        }
     }
 }
 
@@ -1766,23 +1830,7 @@ impl Chips {
             && let Some(before) = fifo_before
         {
             let after = self.vdp.fifo_view();
-            if let (Some(kind), true) = (
-                dma_kind(after.dma_phase),
-                dma_kind(before.dma_phase) != dma_kind(after.dma_phase),
-            ) {
-                hooks.vdp_fifo(VdpFifoEvent::DmaStart {
-                    kind,
-                    source: after.source_address,
-                    dest_space: dest_space(after.code),
-                    dest_address: after.address,
-                    length_beats: match after.dma_length {
-                        0 => 65_536,
-                        n => u32::from(n),
-                    },
-                    increment: after.registers[15],
-                    at: time,
-                });
-            }
+            fifo_control_diff(hooks, &before, &after, result, time);
         }
         if matches!(result, Control::Register)
             && matches!((word >> 8) & 31, 1 | 12)

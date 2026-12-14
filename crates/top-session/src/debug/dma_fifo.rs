@@ -323,7 +323,10 @@ impl DmaFifoLog {
     }
 
     /// Rebuild the shadow from the device FIFO at this cut: queued entries
-    /// predate tracking and shadow as `Unknown` (M4-1).
+    /// predate tracking and shadow as `Unknown` (M4-1). If a DMA is already
+    /// in flight at `cut`, the resumed active snapshot is approximate:
+    /// `beats_done` starts from `0` and `remaining` resets from the current
+    /// length register.
     pub(super) fn sync(&mut self, cut: Time, view: &top_core::FifoView) {
         self.live.fifo.clear();
         for _ in 0..view.count.min(4) {
@@ -361,6 +364,7 @@ impl DmaFifoLog {
         self.waits.clear();
         self.dropped_transfers = 0;
         self.dropped_waits = 0;
+        self.pending_commits.clear();
     }
 
     /// Timeline discontinuity (load/reset/rewind/integrity): records and

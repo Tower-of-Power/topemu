@@ -81,7 +81,7 @@ impl Writers {
 
     /// Stage one physical VDP commit with its resolved origin (M4-1).
     /// Folded into the VDP tables by [`Self::retain`], discarded with the
-    /// pass by [`Self::discard_vdp`].
+    /// pass by [`Self::discard`].
     pub fn record_vdp_commit(&mut self, commit: VdpCommit, origin: WriterOrigin, source: SourceId) {
         self.vdp_journal.push((commit, origin, source));
     }

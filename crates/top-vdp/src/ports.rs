@@ -1200,7 +1200,7 @@ impl Ports {
             return None;
         }
         let address = self.raster.state.address;
-        let vram = (self.vram_address(address) & 0xffff) ^ 1;
+        let vram = (address & 0xffff) ^ 1;
         match self.dma.phase {
             DmaPhase::Fill
                 if self.raster.state.reg[23] >> 6 == 2 && matches!(self.fifo[3].code & 15, 1) =>
@@ -1220,7 +1220,7 @@ impl Ports {
             DmaPhase::Fill
                 if self.raster.state.reg[23] >> 6 == 2
                     && self.raster.state.reg[1] & 4 != 0
-                    && matches!(self.fifo[0].code & 15, 3) =>
+                    && matches!(self.fifo[3].code & 15, 3) =>
             {
                 Some(CommitPreview {
                     space: Some(top_bus::VdpSpace::Cram),
@@ -1234,7 +1234,7 @@ impl Ports {
             DmaPhase::Fill
                 if self.raster.state.reg[23] >> 6 == 2
                     && self.raster.state.reg[1] & 4 != 0
-                    && matches!(self.fifo[0].code & 15, 5) =>
+                    && matches!(self.fifo[3].code & 15, 5) =>
             {
                 let index = address as usize & 0x7e;
                 Some(CommitPreview {

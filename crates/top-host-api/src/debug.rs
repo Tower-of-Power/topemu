@@ -846,7 +846,9 @@ pub enum DmaDestSpace {
 /// DMA or was aborted by a discontinuity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DmaTransferRecord {
-    /// Monotonic transfer sequence number.
+    /// Monotonic transfer sequence number starting at `0` for finalized
+    /// (completed or aborted) transfers, or `u64::MAX` for an in-flight
+    /// active transfer appended to [`DmaFifoView::transfers`].
     pub seq: u64,
     pub kind: DmaKind,
     /// Programmed 68000 source byte address (bus DMA); for fill/copy the
@@ -902,7 +904,10 @@ pub struct DmaFifoView {
     pub enabled: bool,
     /// Live FIFO/DMA snapshot.
     pub snapshot: FifoSnapshot,
-    /// Completed (and aborted) transfers, oldest first, bounded.
+    /// Finalized (completed or aborted) transfers, oldest first with
+    /// monotonic `seq` starting at `0`, followed when a DMA is currently
+    /// active by its in-flight snapshot using sentinel `seq == u64::MAX`
+    /// (`completed == false`, `ended_at == None`), bounded.
     pub transfers: Vec<DmaTransferRecord>,
     /// Recorded FIFO-full waits, oldest first, bounded.
     pub waits: Vec<FifoWaitRecord>,

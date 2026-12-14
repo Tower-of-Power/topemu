@@ -70,7 +70,7 @@ type Stop<'a> = dyn FnMut(u16, Time, u64, u16, Matches) + 'a;
 
 // These collectors use MD-specific facts and probes. A rewind mark belongs to
 // the same collector stack for the lifetime of a single run.
-pub(super) struct SharedObserver<'a>(pub(super) &'a mut dyn Collectors);
+pub(super) struct SharedObserver<'a, const VDP_DMA_FIFO: bool>(pub(super) &'a mut dyn Collectors);
 
 pub(super) trait Collectors {
     fn mark(&mut self) -> Box<dyn Any>;
@@ -137,7 +137,7 @@ where
     }
 }
 
-impl Rewind for SharedObserver<'_> {
+impl<const VDP_DMA_FIFO: bool> Rewind for SharedObserver<'_, VDP_DMA_FIFO> {
     type Mark = Box<dyn Any>;
     fn mark(&mut self) -> Self::Mark {
         self.0.mark()
@@ -147,14 +147,14 @@ impl Rewind for SharedObserver<'_> {
     }
 }
 
-impl Observer for SharedObserver<'_> {
+impl<const VDP_DMA_FIFO: bool> Observer for SharedObserver<'_, VDP_DMA_FIFO> {
     type Reason = Matches;
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = bus_probes::WRITE | bus_probes::READ | bus_probes::RMW_WRITE;
     const BUS_STREAMS: bool = false;
-    // Shared debug paths only (never Play): forwards to the collector
-    // chain, which records only when a DmaFifoObserver is present.
-    const VDP_DMA_FIFO: bool = true;
+    // Shared debug paths only (never Play): opt-in `VDP_DMA_FIFO` is enabled
+    // only when a DMA/FIFO collector is active in this run.
+    const VDP_DMA_FIFO: bool = VDP_DMA_FIFO;
     const STACK_BOUNDARIES: bool = true;
     const MD_RAM_WRITES: bool = true;
     const MD_EVENTS: bool = true;

@@ -450,6 +450,10 @@ impl DebugState {
         self.cdl.is_some()
     }
 
+    pub(crate) fn dma_fifo_active(&self) -> bool {
+        self.dma_fifo.is_some()
+    }
+
     pub(crate) fn reset_writers(&mut self, cut: Time) {
         if let Some(writers) = &mut self.writers {
             writers.reset(cut);
@@ -483,7 +487,7 @@ impl DebugState {
         self.armed()
             || self.tracing()
             || self.cdl_active()
-            || self.dma_fifo.is_some()
+            || self.dma_fifo_active()
             || self.pause.as_ref().is_some_and(|handle| {
                 Arc::strong_count(&handle.0) > 1 || handle.0.load(Ordering::Acquire) != 0
             })
@@ -1033,7 +1037,7 @@ where
         let outcome = exec.with_observer(
             |base| dma_fifo::DmaFifoObserver::new(base, &mut pass),
             |exec| {
-                run_unarmed_cdl_inner(
+                run_unarmed_cdl_inner::<_, true>(
                     exec,
                     cdl,
                     system,
@@ -1050,7 +1054,7 @@ where
         }
         outcome
     } else {
-        run_unarmed_cdl_inner(
+        run_unarmed_cdl_inner::<_, false>(
             exec,
             cdl,
             system,
@@ -1062,7 +1066,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_unarmed_cdl_inner<O>(
+fn run_unarmed_cdl_inner<O, const VDP_DMA_FIFO: bool>(
     exec: &mut Inspect<O>,
     cdl: Option<&mut cdl::CdlLog>,
     system: &mut System<Md>,
@@ -1083,7 +1087,7 @@ where
             |base| cdl::CdlObserver::new(base, &mut pass),
             |exec| {
                 exec.with_observer(
-                    |base| access_observer::SharedObserver(base),
+                    |base| access_observer::SharedObserver::<VDP_DMA_FIFO>(base),
                     |exec| {
                         exec.stopping = false;
                         system.run_with_output(exec, target, recovery, output, video, audio)
@@ -1391,7 +1395,7 @@ where
         let outcome = exec.with_observer(
             |base| dma_fifo::DmaFifoObserver::new(base, &mut pass),
             |exec| {
-                run_cdl_armed_inner::<_, SHARED>(
+                run_cdl_armed_inner::<_, SHARED, true>(
                     exec,
                     cdl,
                     system,
@@ -1408,7 +1412,7 @@ where
         }
         return outcome;
     }
-    run_cdl_armed_inner::<_, SHARED>(
+    run_cdl_armed_inner::<_, SHARED, false>(
         exec,
         cdl,
         system,
@@ -1418,7 +1422,7 @@ where
     )
 }
 
-fn run_cdl_armed_inner<O, const SHARED: bool>(
+fn run_cdl_armed_inner<O, const SHARED: bool, const VDP_DMA_FIFO: bool>(
     exec: &mut Inspect<O>,
     cdl: Option<&mut cdl::CdlLog>,
     system: &mut System<Md>,
@@ -1435,7 +1439,7 @@ where
     O::Mark: 'static,
 {
     let Some(cdl) = cdl else {
-        return run_observed::<_, SHARED>(
+        return run_observed::<_, SHARED, VDP_DMA_FIFO>(
             exec,
             system,
             target,
@@ -1446,7 +1450,15 @@ where
     let mut pass = cdl.begin();
     let outcome = exec.with_observer(
         |base| cdl::CdlObserver::new(base, &mut pass),
-        |exec| run_observed::<_, true>(exec, system, target, (recovery, ceiling), (video, audio)),
+        |exec| {
+            run_observed::<_, true, VDP_DMA_FIFO>(
+                exec,
+                system,
+                target,
+                (recovery, ceiling),
+                (video, audio),
+            )
+        },
     );
     if is_retained_outcome(&outcome) {
         cdl.retain(pass);
@@ -1458,7 +1470,7 @@ where
 
 // Specialize the legacy paths as before. Extra collectors on the general
 // access path share a driver since their callbacks do not change bus timing.
-fn run_observed<O, const SHARED: bool>(
+fn run_observed<O, const SHARED: bool, const VDP_DMA_FIFO: bool>(
     exec: &mut Inspect<O>,
     system: &mut System<Md>,
     target: Time,
@@ -1474,7 +1486,7 @@ where
 {
     if SHARED {
         exec.with_observer(
-            |base| access_observer::SharedObserver(base),
+            |base| access_observer::SharedObserver::<VDP_DMA_FIFO>(base),
             |exec| system.run_stoppable(exec, target, recovery, ceiling, video, audio),
         )
     } else {
@@ -2274,18 +2286,19 @@ impl Probe for DebugSession {
         }
         let debug = &mut self.staging.debug;
         if enabled {
+            debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
+            let epoch = debug.dma_fifo_epoch;
             debug
                 .dma_fifo
                 .get_or_insert_with(|| dma_fifo::DmaFifoLog::new(true));
             if let Some(log) = &mut debug.dma_fifo {
                 log.set_view_enabled(true);
-                log.clear(debug.dma_fifo_epoch);
+                log.clear(epoch);
             }
         } else if let Some(log) = &mut debug.dma_fifo {
             log.set_view_enabled(false);
             if debug.writers.is_none() {
-                let epoch = debug.dma_fifo_epoch;
-                let _ = epoch;
+                debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
                 debug.dma_fifo = None;
             }
         }
@@ -2352,34 +2365,41 @@ impl Probe for DebugSession {
 
     fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
         self.admit_debug()?;
+        if self.is_pbc() || !matches!(storage, WORK_RAM | Z80_RAM | VRAM | CRAM | VSRAM) {
+            return Err(DebugError::Unsupported);
+        }
         let writers = self
             .staging
             .debug
             .writers
             .as_ref()
             .ok_or(DebugError::Unavailable)?;
-        if !self.is_pbc() && matches!(storage, VRAM | CRAM | VSRAM) {
-            let (space, len) = match storage {
-                VRAM => (top_core::VdpSpace::Vram, 0x1_0000),
-                CRAM => (top_core::VdpSpace::Cram, 0x80),
-                _ => (top_core::VdpSpace::Vsram, 0x50),
-            };
-            if offset >= len {
-                return Err(DebugError::InvalidTarget);
+        match storage {
+            VRAM | CRAM | VSRAM => {
+                let (space, len) = match storage {
+                    VRAM => (top_core::VdpSpace::Vram, 0x1_0000),
+                    CRAM => (top_core::VdpSpace::Cram, 0x80),
+                    _ => (top_core::VdpSpace::Vsram, 0x50),
+                };
+                if offset >= len {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok(writers
+                    .last_writer_vdp(space, u32::try_from(offset).expect("physical VDP offset")))
             }
-            return Ok(
-                writers.last_writer_vdp(space, u32::try_from(offset).expect("physical VDP offset"))
-            );
+            WORK_RAM | Z80_RAM => {
+                let (ram, len) = if storage == WORK_RAM {
+                    (top_core::MdRam::Work, 0x1_0000)
+                } else {
+                    (top_core::MdRam::Sound, 0x2000)
+                };
+                if offset >= len {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok(writers.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
+            }
+            _ => unreachable!("guarded above"),
         }
-        let (ram, len) = match storage {
-            WORK_RAM if !self.is_pbc() => (top_core::MdRam::Work, 0x1_0000),
-            Z80_RAM if !self.is_pbc() => (top_core::MdRam::Sound, 0x2000),
-            _ => return Err(DebugError::Unsupported),
-        };
-        if offset >= len {
-            return Err(DebugError::InvalidTarget);
-        }
-        Ok(writers.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
     }
     fn write(
         &mut self,

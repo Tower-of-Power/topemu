@@ -147,6 +147,8 @@ fn cpu_fifo_writes_attribute_vram_cram_vsram_to_the_instruction() {
         Some((video_ram, 0x20))
     );
     session.set_last_writer_tracking(true).unwrap();
+    session.set_dma_fifo_tracking(true).unwrap();
+    let initial_epoch = session.dma_fifo_view().unwrap().epoch;
     assert_eq!(
         session.last_writer_storage(video_ram, 0x20),
         Some((video_ram, 0x20))
@@ -155,6 +157,18 @@ fn cpu_fifo_writes_attribute_vram_cram_vsram_to_the_instruction() {
     let mut audio = new_sink();
     assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
     assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
+
+    // Non-full CPU writes must never record FIFO-full stalls.
+    let view = session.dma_fifo_view().unwrap();
+    assert!(
+        view.waits.is_empty(),
+        "unexpected waits on non-full CPU writes: {:?}",
+        view.waits
+    );
+    // Disabling and re-enabling DMA/FIFO tracking bumps its epoch.
+    session.set_dma_fifo_tracking(false).unwrap();
+    session.set_dma_fifo_tracking(true).unwrap();
+    assert!(session.dma_fifo_view().unwrap().epoch > initial_epoch);
 
     // 64 KiB VRAM: high byte commits first at addr^1, low byte at addr.
     let high = covered(&session, video_ram, 0x21);
@@ -224,16 +238,144 @@ fn bus_dma_attributes_beats_and_records_the_transfer() {
     );
     assert!(rec.ended_at.is_some());
 
-    let first = covered(&session, vram, 0x101);
+    for beat in 0..4u64 {
+        let addr = 0x100 + beat * 2;
+        let expected_byte = 0x11 * (beat + 1);
+        let high = covered(&session, vram, addr ^ 1);
+        assert_eq!(
+            (high.source, high.lanes, high.value, high.origin),
+            (crate::VDP, 1, expected_byte, WriterOrigin::Dma { beat })
+        );
+        let low = covered(&session, vram, addr);
+        assert_eq!(
+            (low.source, low.lanes, low.value, low.origin),
+            (crate::VDP, 1, expected_byte, WriterOrigin::Dma { beat })
+        );
+    }
+}
+
+#[test]
+fn cram_bus_dma_same_slot_pop_and_enqueue_attributes_every_beat() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xc0_0004, 0x8154, true); // reg1: display + DMA enable
+    fixture::write(&mut rom, 0xc0_0004, 0x8f02, true); // reg15 inc 2
+    fixture::write(&mut rom, 0xc0_0004, 0x9310, true); // reg19 length lo = 16
+    fixture::write(&mut rom, 0xc0_0004, 0x9400, true); // reg20 length hi = 0
+    fixture::write(&mut rom, 0xc0_0004, 0x9500, true); // reg21 source word lo (0x400>>1)&0xff
+    fixture::write(&mut rom, 0xc0_0004, 0x9602, true); // reg22 source word hi
+    fixture::write(&mut rom, 0xc0_0004, 0x9700, true); // reg23 type 00 (bus)
+    fixture::write(&mut rom, 0xc0_0004, 0xc000, true); // CRAM write word 1, addr 0x00
+    fixture::write(&mut rom, 0xc0_0004, 0x0080, true); // word 2 with CD5 -> bus DMA
+    fixture::write(&mut rom, 0xc0_0004, 0xc020, true); // follow-up CPU CRAM write at 0x20
+    fixture::write(&mut rom, 0xc0_0004, 0x0000, true);
+    let cpu_write_pc = u32::try_from(rom.len()).unwrap();
+    fixture::write(&mut rom, 0xc0_0000, 0x0e0e, true);
+    fixture::emit(&mut rom, &[0x60fe]);
+    assert!(rom.len() <= 0x400);
+    rom.resize(0x420, 0);
+    let colors: Vec<u16> = (0..16u16)
+        .map(|i| (((i & 7) << 1) | (((i >> 3) & 1) << 5) | 0x0200) & 0x0eee)
+        .collect();
+    for (i, &w) in colors.iter().enumerate() {
+        let base = 0x400 + i * 2;
+        rom[base..base + 2].copy_from_slice(&w.to_be_bytes());
+    }
+
+    let mut session = new_session(&rom, 1);
+    let cram = space(&session, "CRAM");
+    session.set_last_writer_tracking(true).unwrap();
+    session.set_dma_fifo_tracking(true).unwrap();
+    let mut audio = new_sink();
+    assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
+
+    let view = session.dma_fifo_view().unwrap();
+    assert_eq!(view.snapshot.occupancy, 0);
+    assert_eq!(view.snapshot.active_kind, None);
+    let bus: Vec<_> = view
+        .transfers
+        .iter()
+        .filter(|t| t.kind == DmaKind::Bus)
+        .collect();
+    assert_eq!(bus.len(), 1, "transfers: {:?}", view.transfers);
+    let rec = bus[0];
+    assert_eq!(rec.dest_space, Some(top_host_api::DmaDestSpace::Cram));
+    assert_eq!(rec.length_beats, 16);
+    assert_eq!(rec.beats_done, 16);
+    assert!(rec.completed);
+    assert!(rec.bus_hold_ticks > 0);
+
+    for (i, &w) in colors.iter().enumerate() {
+        let beat = u64::try_from(i).unwrap();
+        let hi = covered(&session, cram, beat * 2);
+        assert_eq!(
+            (hi.source, hi.lanes, hi.value, hi.origin),
+            (crate::VDP, 3, u64::from(w >> 8), WriterOrigin::Dma { beat }),
+            "CRAM hi beat {i}"
+        );
+        let lo = covered(&session, cram, beat * 2 + 1);
+        assert_eq!(
+            (lo.source, lo.lanes, lo.value, lo.origin),
+            (
+                crate::VDP,
+                3,
+                u64::from(w & 0xff),
+                WriterOrigin::Dma { beat }
+            ),
+            "CRAM lo beat {i}"
+        );
+    }
+
+    let cpu_hi = covered(&session, cram, 0x20);
     assert_eq!(
-        (first.source, first.lanes, first.value, first.origin),
-        (crate::VDP, 1, 0x11, WriterOrigin::Dma { beat: 0 })
+        (cpu_hi.source, cpu_hi.lanes, cpu_hi.value, cpu_hi.origin),
+        (
+            M68K,
+            3,
+            0x0e,
+            WriterOrigin::Instruction { pc: cpu_write_pc }
+        )
     );
-    let last = covered(&session, vram, 0x107);
+    let cpu_lo = covered(&session, cram, 0x21);
     assert_eq!(
-        (last.source, last.value, last.origin),
-        (crate::VDP, 0x44, WriterOrigin::Dma { beat: 3 })
+        (cpu_lo.source, cpu_lo.lanes, cpu_lo.value, cpu_lo.origin),
+        (
+            M68K,
+            3,
+            0x0e,
+            WriterOrigin::Instruction { pc: cpu_write_pc }
+        )
     );
+}
+
+#[test]
+fn aborted_fill_emits_incomplete_dma_end_and_clears_active_snapshot() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xc0_0004, 0x8154, true); // reg1: display + DMA enable
+    fixture::write(&mut rom, 0xc0_0004, 0x8f02, true); // reg15 inc 2
+    fixture::write(&mut rom, 0xc0_0004, 0x9304, true); // reg19 length lo = 4
+    fixture::write(&mut rom, 0xc0_0004, 0x9400, true); // reg20 length hi = 0
+    fixture::write(&mut rom, 0xc0_0004, 0x9780, true); // reg23 type 10 (fill)
+    fixture::write(&mut rom, 0xc0_0004, 0x4200, true); // VRAM write word 1 -> AwaitFillWord
+    fixture::write(&mut rom, 0xc0_0004, 0x0080, true);
+    fixture::write(&mut rom, 0xc0_0004, 0x4000, true); // abort via non-DMA command pair -> Idle
+    fixture::write(&mut rom, 0xc0_0004, 0x0000, true);
+    fixture::emit(&mut rom, &[0x60fe]);
+
+    let mut session = new_session(&rom, 1);
+    session.set_dma_fifo_tracking(true).unwrap();
+    let mut audio = new_sink();
+    assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
+
+    let view = session.dma_fifo_view().unwrap();
+    assert_eq!(view.snapshot.active_kind, None);
+    assert_eq!(view.transfers.len(), 1, "transfers: {:?}", view.transfers);
+    let rec = &view.transfers[0];
+    assert_eq!(rec.seq, 0);
+    assert_eq!(rec.kind, DmaKind::Fill);
+    assert!(!rec.completed);
+    assert!(rec.ended_at.is_some());
 }
 
 #[test]
@@ -471,6 +613,14 @@ fn integrity_detaches_and_pbc_refuses_dma_fifo_tracking() {
 
     let mut pbc = pbc_battery();
     assert_eq!(pbc.dma_fifo_tracking(), None);
+    assert_eq!(
+        pbc.last_writer(AddressSpace(5), 0),
+        Err(DebugError::Unsupported)
+    );
+    assert_eq!(
+        pbc.last_writer(AddressSpace(3), 0),
+        Err(DebugError::Unsupported)
+    );
     assert_eq!(
         pbc.set_dma_fifo_tracking(true),
         Err(DebugError::Unsupported)
