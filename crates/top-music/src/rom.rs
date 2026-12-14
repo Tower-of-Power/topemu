@@ -5,6 +5,7 @@
 use std::{borrow::Cow, fmt};
 
 mod mode1;
+mod ngcd;
 pub mod package;
 mod sms;
 mod x32;
@@ -41,6 +42,9 @@ pub enum Error {
     SmsCapacity { tick: usize, limit: usize },
     BankControl { tick: usize },
     CartridgeCapacity { tick: usize },
+    NgcdDisc,
+    NgcdRegion,
+    Capacity { required: usize, available: usize },
 }
 
 impl fmt::Display for Error {
@@ -75,6 +79,17 @@ impl fmt::Display for Error {
                     "tick {tick} exceeds the 4 MiB linear cartridge capacity"
                 )
             }
+            Self::NgcdDisc => out.write_str(
+                "standalone Neo Geo CD disc export is blocked by U-0922. \
+                 Export a Neo Geo CD homebrew package instead",
+            ),
+            Self::NgcdRegion => out.write_str(
+                "Neo Geo CD has only the ngcd-v1 profile; --region is unsupported",
+            ),
+            Self::Capacity { required, available } => write!(
+                out,
+                "Neo Geo CD Z80 stream requires {required} bytes. The player has {available} bytes"
+            ),
         }
     }
 }
@@ -93,8 +108,9 @@ pub fn export(
     region: Option<RenderProfile>,
 ) -> Result<Vec<u8>, Error> {
     if song.target == crate::System::Ngcd {
-        // The Neo Geo CD Z80/68k package lands in M14-14c.
-        return Err(Error::Compile(compiler::Error::Target));
+        // Standalone disc boot remains gated on U-0922; only the
+        // host-loaded package export is available.
+        return Err(Error::NgcdDisc);
     }
     if song.target != crate::System::Md {
         return sms::export(song, subsong, region);

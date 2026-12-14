@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use crate::{Expansion, RenderProfile, Song, compiler};
+use crate::{Expansion, RenderProfile, Song, System, compiler};
 
 use super::{BANK, Error, NOTICE, pack, player, song_in_region};
 
@@ -27,6 +27,12 @@ pub fn export(
     region: Option<RenderProfile>,
     options: compiler::Options,
 ) -> Result<Files, Error> {
+    if song.target == System::Ngcd {
+        if region.is_some() {
+            return Err(Error::NgcdRegion);
+        }
+        return super::ngcd::files(song, subsong, options);
+    }
     if song.expansion == Expansion::MegaCd {
         return Err(Error::Expansion);
     }

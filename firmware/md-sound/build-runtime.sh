@@ -35,3 +35,4 @@ done
 cd "$out"
 sha256sum -c "$src/runtime.sha256"
 bash "$src/../sms-sound/build-runtime.sh" "$out"
+bash "$src/../ngcd-sound/build-runtime.sh" "$out"
