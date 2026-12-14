@@ -5,40 +5,19 @@
 
 use super::{M68K, Z80};
 use alloc::{vec, vec::Vec};
-use top_core::{
-    Apply, Event, Flow, MdRam, MdRamWrite, Observer, ProbeEvent, Rewind, Time, VdpFifoEvent,
-    VdpSpace,
-};
-use top_host_api::{AppliedWrite, LastWriter, SourceId, WriterOrigin};
+use top_core::{Apply, Event, Flow, MdRam, MdRamWrite, Observer, ProbeEvent, Rewind, Time};
+use top_host_api::{AppliedWrite, LastWriter, WriterOrigin};
 
 const WORK_BYTES: usize = 0x1_0000;
 const SOUND_BYTES: usize = 0x2000;
-pub(super) const VRAM_BYTES: usize = 0x1_0000;
-pub(super) const CRAM_BYTES: usize = 0x80;
-pub(super) const VSRAM_BYTES: usize = 0x50;
-
-/// One staged physical VDP commit (M4-1), folded into the VDP tables on
-/// retention in the order the DMA/FIFO pass recorded it.
-#[derive(Clone, Copy)]
-pub(super) struct VdpCommit {
-    pub space: VdpSpace,
-    pub offset: u32,
-    pub lanes: u8,
-    pub value: u16,
-    pub at: Time,
-}
 
 pub(super) struct Writers {
     from: Time,
     through: Time,
     bytes: Vec<Option<AppliedWrite>>,
-    /// VRAM + CRAM + VSRAM last-writer tables (M4-1), same layout rules
-    /// as `bytes`: word commits fill both byte slots.
-    vdp_bytes: Vec<Option<AppliedWrite>>,
     // Only the current core call is staged. Retention folds it into the
     // fixed-size table in board application order.
     journal: Vec<(MdRamWrite, WriterOrigin)>,
-    vdp_journal: Vec<(VdpCommit, WriterOrigin, SourceId)>,
     shadow: Shadow,
     #[cfg(test)]
     pub(crate) publications: usize,
@@ -58,9 +37,7 @@ impl Writers {
             from: cut,
             through: cut,
             bytes: vec![None; WORK_BYTES + SOUND_BYTES],
-            vdp_bytes: vec![None; VRAM_BYTES + CRAM_BYTES + VSRAM_BYTES],
             journal: Vec::new(),
-            vdp_journal: Vec::new(),
             shadow: Shadow::default(),
             #[cfg(test)]
             publications: 0,
@@ -73,31 +50,8 @@ impl Writers {
         self.from = cut;
         self.through = cut;
         self.bytes.fill(None);
-        self.vdp_bytes.fill(None);
         self.journal.clear();
-        self.vdp_journal.clear();
         self.shadow = Shadow::default();
-    }
-
-    /// Stage one physical VDP commit with its resolved origin (M4-1).
-    /// Folded into the VDP tables by [`Self::retain`], discarded with the
-    /// pass by [`Self::discard`].
-    pub fn record_vdp_commit(&mut self, commit: VdpCommit, origin: WriterOrigin, source: SourceId) {
-        self.vdp_journal.push((commit, origin, source));
-    }
-
-    pub fn last_writer_vdp(&self, space: VdpSpace, offset: u32) -> LastWriter {
-        self.vdp_bytes[vdp_index(space, offset) as usize].map_or(
-            LastWriter::UnknownBeforeCoverage {
-                from: self.from,
-                through: self.through,
-            },
-            |write| LastWriter::Covered {
-                from: self.from,
-                through: self.through,
-                write,
-            },
-        )
     }
 
     pub fn retain(&mut self, cut: Time) {
@@ -127,31 +81,10 @@ impl Writers {
                 self.bytes[index] = Some(record);
             }
         }
-        for (commit, origin, source) in self.vdp_journal.drain(..) {
-            let index = vdp_index(commit.space, commit.offset) as usize;
-            let record = AppliedWrite {
-                origin,
-                source,
-                lanes: commit.lanes,
-                value: u64::from(commit.value & 0xff),
-                at: commit.at,
-            };
-            if commit.lanes == 3 {
-                debug_assert_eq!(commit.offset & 1, 0, "word commits start even");
-                self.vdp_bytes[index] = Some(AppliedWrite {
-                    value: u64::from(commit.value >> 8),
-                    ..record
-                });
-                self.vdp_bytes[index + 1] = Some(record);
-            } else {
-                self.vdp_bytes[index] = Some(record);
-            }
-        }
     }
 
     pub fn discard(&mut self) {
         self.journal.clear();
-        self.vdp_journal.clear();
         self.shadow.pending = [None; 2];
     }
 
@@ -168,15 +101,6 @@ impl Writers {
             },
         )
     }
-}
-
-fn vdp_index(space: VdpSpace, offset: u32) -> u32 {
-    offset
-        + match space {
-            VdpSpace::Vram => 0,
-            VdpSpace::Cram => u32::try_from(VRAM_BYTES).expect("VRAM_BYTES fits u32"),
-            VdpSpace::Vsram => u32::try_from(VRAM_BYTES + CRAM_BYTES).expect("VDP tables fit u32"),
-        }
 }
 
 fn index(storage: MdRam, offset: u16) -> usize {
@@ -204,13 +128,8 @@ impl<O: Observer> Observer for WriterObserver<'_, O> {
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = O::BUS_PROBES | top_core::bus_probes::WRITE;
     const BUS_STREAMS: bool = O::BUS_STREAMS;
-    const VDP_DMA_FIFO: bool = O::VDP_DMA_FIFO;
     const MD_RAM_WRITES: bool = true;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
-
-    fn md_vdp_fifo(&self, event: VdpFifoEvent) {
-        self.base.md_vdp_fifo(event);
-    }
 
     fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
         self.base.md_stack(master, event, bank);
@@ -307,7 +226,7 @@ impl<O: Observer> Observer for WriterObserver<'_, O> {
 }
 
 impl<O: Rewind> Rewind for WriterObserver<'_, O> {
-    type Mark = (O::Mark, Shadow, usize, [Option<WriterOrigin>; 2], usize);
+    type Mark = (O::Mark, Shadow, usize, [Option<WriterOrigin>; 2]);
 
     fn mark(&mut self) -> Self::Mark {
         (
@@ -318,15 +237,13 @@ impl<O: Rewind> Rewind for WriterObserver<'_, O> {
                 .shadow
                 .pending
                 .map(|i| i.map(|i| self.writers.journal[i].1)),
-            self.writers.vdp_journal.len(),
         )
     }
 
-    fn rewind(&mut self, (base, shadow, len, origins, vdp_len): &Self::Mark) {
+    fn rewind(&mut self, (base, shadow, len, origins): &Self::Mark) {
         self.base.rewind(base);
         self.writers.shadow = *shadow;
         self.writers.journal.truncate(*len);
-        self.writers.vdp_journal.truncate(*vdp_len);
         for (index, origin) in shadow.pending.into_iter().zip(*origins) {
             if let Some((index, origin)) = index.zip(origin) {
                 self.writers.journal[index].1 = origin;
@@ -379,36 +296,5 @@ mod tests {
                 },
             }
         );
-    }
-
-    #[test]
-    fn vdp_word_commit_fills_both_byte_slots() {
-        let mut writers = Writers::new(Time::md(0));
-        writers.record_vdp_commit(
-            VdpCommit {
-                space: top_core::VdpSpace::Cram,
-                offset: 2,
-                lanes: 3,
-                value: 0x0eee,
-                at: Time::md(7),
-            },
-            WriterOrigin::Dma { beat: 3 },
-            SourceId(0),
-        );
-        writers.retain(Time::md(8));
-        let hi = writers.last_writer_vdp(top_core::VdpSpace::Cram, 2);
-        let lo = writers.last_writer_vdp(top_core::VdpSpace::Cram, 3);
-        let LastWriter::Covered { write: hi, .. } = hi else {
-            panic!("expected covered CRAM high byte");
-        };
-        let LastWriter::Covered { write: lo, .. } = lo else {
-            panic!("expected covered CRAM low byte");
-        };
-        assert_eq!(
-            (hi.lanes, hi.value, hi.origin),
-            (3, 0x0e, WriterOrigin::Dma { beat: 3 })
-        );
-        assert_eq!((lo.lanes, lo.value), (3, 0xee));
-        assert_eq!(hi.source, SourceId(0));
     }
 }

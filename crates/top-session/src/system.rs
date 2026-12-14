@@ -242,8 +242,7 @@ impl MdStaging {
                 let track = allowed && retained && self.debug.tracking_writers();
                 let tracing = allowed && retained && self.debug.tracing();
                 let cdl = allowed && retained && self.debug.cdl_active();
-                let dma_fifo = allowed && retained && self.debug.dma_fifo_active();
-                let result = if capture || armed || track || tracing || cdl || dma_fifo {
+                let result = if capture || armed || track || tracing || cdl {
                     let journal = if capture {
                         self.observation.as_deref_mut()
                     } else {

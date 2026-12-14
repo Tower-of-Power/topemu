@@ -149,10 +149,6 @@ const _: () = assert!(Stage::ALL.len() <= u64::BITS as usize);
 pub trait Hooks: Copy {
     type Guard;
     const OBSERVED: bool = false;
-    /// Compile-time gate for VDP FIFO/DMA telemetry (`vdp_fifo`). Plain
-    /// Play instantiates `()` hooks, so every call site is erased.
-    const VDP_DMA_FIFO: bool = false;
-    fn vdp_fifo(self, _event: top_bus::VdpFifoEvent) {}
     /// Attribute direct SH turns to the individual CPUs and count Sub
     /// retirements on the combined Play path.
     const SPLIT_SH: bool = false;
@@ -183,10 +179,6 @@ pub(crate) struct Inclusive<H>(pub H);
 impl<H: Hooks> Hooks for Inclusive<H> {
     type Guard = H::Guard;
     const OBSERVED: bool = H::OBSERVED;
-    const VDP_DMA_FIFO: bool = H::VDP_DMA_FIFO;
-    fn vdp_fifo(self, event: top_bus::VdpFifoEvent) {
-        self.0.vdp_fifo(event);
-    }
     fn cause(self) -> top_bus::observe::Cause {
         self.0.cause()
     }
