@@ -10,7 +10,8 @@ use top_bus::guest::{GuestAccess, GuestCpu, GuestDiagnosticKind as GuestKind};
 use top_bus::observe::{self as obs, Detail, ObservationFact};
 use top_bus::{
     Access, AsyncIn, Bus, CycleKind, CycleReq, CycleStatus, Device, EdgeRule, Filter, Limit,
-    LineId, LineSink, Receiving, SampleAt, Size, Stop, Target as _, Timing,
+    LineId, LineSink, Receiving, SampleAt, Size, Stop, Target as _, Timing, VdpDmaKind,
+    VdpFifoEvent, VdpSpace,
     av::{PixelCode, Span},
 };
 use top_cart::Driven;
@@ -20,7 +21,10 @@ use top_psg::Psg;
 use top_state::pod_struct;
 use top_svp::Svp;
 use top_time::Time;
-use top_vdp::{Control, DotSink, HackId, PortRead, Ports, RenderError, VideoDot, VideoHacks};
+use top_vdp::{
+    CommitPreview, Control, DmaPhase, DotSink, FifoView, HackId, PortRead, Ports, RenderError,
+    VideoDot, VideoHacks,
+};
 
 use super::{
     Board, MAIN, MAIN_CLOCK, MdExt, RESETS, Receiver, Resource, SOUND, SOUND_CLOCK, TIMEBASE,
@@ -789,8 +793,10 @@ impl Chips {
     fn render_md_dots<H: Hooks, const PRO: bool>(&mut self, hooks: H, until: u64) -> bool {
         let hacks = self.video_hacks;
         let first = self.timing.next_dot;
+        let mut fifo_queue = Vec::new();
         let mut sink = Dots::<H, PRO> {
             hooks,
+            fifo_queue: H::VDP_DMA_FIFO.then_some(&mut fifo_queue),
             pro: if PRO { self.pro.as_deref_mut() } else { None },
             #[cfg(feature = "serial-measurement")]
             work: self.work.as_mut(),
@@ -799,7 +805,47 @@ impl Chips {
             output: self.output.as_mut(),
             observation: &mut self.observation,
         };
-        let result = self.vdp.sample_dots(hacks, first, until, &mut sink);
+        let result = if H::VDP_DMA_FIFO {
+            // One dot at a time so each pop/internal beat is attributed.
+            // Only reachable in observed debug runs; Play batches spans.
+            let mut outcome = Ok(());
+            while sink.timing.next_dot < until {
+                let cur = sink.timing.next_dot;
+                let before = self.vdp.fifo_view();
+                let head = self.vdp.head_commit();
+                let internal = self.vdp.internal_commit();
+                if let Some(queue) = &mut sink.fifo_queue {
+                    queue.clear();
+                }
+                outcome = self.vdp.sample_dots(hacks, cur, cur + 1, &mut sink);
+                let after = self.vdp.fifo_view();
+                let enqueued = sink
+                    .fifo_queue
+                    .as_ref()
+                    .map_or(0u8, |q| u8::try_from(q.len()).expect("bounded dot queue"));
+                fifo_diff(
+                    sink.hooks,
+                    &before,
+                    &after,
+                    enqueued,
+                    head,
+                    internal,
+                    Time::md(cur),
+                );
+                if let Some(queue) = &mut sink.fifo_queue {
+                    for event in queue.drain(..) {
+                        sink.hooks.vdp_fifo(event);
+                    }
+                }
+                fifo_end(sink.hooks, &before, &after, Time::md(cur));
+                if outcome.is_err() || sink.timing.next_dot == cur {
+                    break;
+                }
+            }
+            outcome
+        } else {
+            self.vdp.sample_dots(hacks, first, until, &mut sink)
+        };
         if H::LD
             && let Some(at) = *sink.hooks.ld_line_zero()
         {
@@ -816,6 +862,7 @@ impl Chips {
     fn clock_pbc_dots<H: Hooks>(&mut self, hooks: H, until: u64) -> bool {
         let mut sink = Dots::<H, false> {
             hooks,
+            fifo_queue: None,
             pro: None,
             #[cfg(feature = "serial-measurement")]
             work: self.work.as_mut(),
@@ -1210,12 +1257,23 @@ impl Chips {
         svp.next_edge().edge
     }
 
-    fn ready_fifo(&mut self, edges: &mut DeviceEdges<'_, 3>, i: usize) {
+    fn ready_fifo<H: Hooks>(&mut self, hooks: H, edges: &mut DeviceEdges<'_, 3>, i: usize) {
         if let Some(wait) = edges.open_request(i)
             && wait.route.target == Target::VdpData
         {
             let write = wait.kind.is_write();
             if self.vdp.data_ready(write) {
+                // `edges.open_request` holds only accesses whose initial grant
+                // stayed open (`timing.end.is_none()`): for `Target::VdpData`
+                // writes that happens iff `fifo_wait` returned true (FIFO
+                // full), so every `write` reaching here was a real stall.
+                if H::VDP_DMA_FIFO && write {
+                    hooks.vdp_fifo(VdpFifoEvent::FifoWait {
+                        master: wait.master,
+                        ticks: edges.at().saturating_sub(wait.grant),
+                        at: Time::md(edges.at()),
+                    });
+                }
                 let effect = align(i, edges.at().saturating_add(1));
                 let sample = if i == usize::from(SOUND) {
                     SampleAt::At(effect)
@@ -1233,6 +1291,9 @@ impl Chips {
 /// source beat, the hypotheses seen, the dot clock and the frame sink.
 struct Dots<'a, H, const PRO: bool> {
     hooks: H,
+    /// Bus-DMA enqueue events collected during one dot, flushed after the
+    /// dot's pop diff so the order matches `service_bus_slot` (M4-1).
+    fifo_queue: Option<&'a mut Vec<VdpFifoEvent>>,
     pro: Option<&'a mut crate::x32::pro::Cart>,
     #[cfg(feature = "serial-measurement")]
     work: Option<&'a mut Vec<crate::measurement::Measurement>>,
@@ -1336,7 +1397,24 @@ impl<H: Hooks, const PRO: bool> DotSink for Dots<'_, H, PRO> {
     }
 
     fn source(&mut self, address: u32, at: u64) -> Option<u16> {
-        self.timing.dma.slot(address, at)
+        let word = self.timing.dma.slot(address, at);
+        if H::VDP_DMA_FIFO
+            && let (Some(word), Some(queue)) = (word, self.fifo_queue.as_deref_mut())
+        {
+            // Destination/count are derived by the observer from the
+            // active DMA record and its FIFO shadow (see M4-1).
+            queue.push(VdpFifoEvent::Enqueue {
+                master: DMA,
+                source: Some(address),
+                dest_space: None,
+                dest_address: 0,
+                code: 0,
+                value: word,
+                fifo_count: u8::MAX,
+                at: Time::md(at),
+            });
+        }
+        word
     }
 
     fn dot(&mut self, at: u64, dot: &VideoDot) {
@@ -1566,6 +1644,137 @@ fn data_detail(word: u16, command: obs::Command) -> Detail {
     }
 }
 
+const fn dest_space(code: u8) -> Option<VdpSpace> {
+    match code & 15 {
+        1 => Some(VdpSpace::Vram),
+        3 => Some(VdpSpace::Cram),
+        5 => Some(VdpSpace::Vsram),
+        _ => None,
+    }
+}
+
+const fn dma_kind(phase: DmaPhase) -> Option<VdpDmaKind> {
+    match phase {
+        DmaPhase::Bus => Some(VdpDmaKind::Bus),
+        DmaPhase::AwaitFillWord | DmaPhase::Fill => Some(VdpDmaKind::Fill),
+        DmaPhase::CopyRead | DmaPhase::CopyWrite => Some(VdpDmaKind::Copy),
+        _ => None,
+    }
+}
+
+/// Emit the pop/internal/end events one serviced slot performed, from the
+/// before/after FIFO snapshots and the pre-slot commit previews (M4-1).
+/// Compiled away unless the observer chain enables `VDP_DMA_FIFO`.
+fn fifo_diff<H: Hooks>(
+    hooks: H,
+    before: &FifoView,
+    after: &FifoView,
+    enqueued: u8,
+    head: Option<CommitPreview>,
+    internal: Option<CommitPreview>,
+    at: Time,
+) {
+    if H::VDP_DMA_FIFO {
+        if before.count == 0 {
+            let beaten = before.dma_length != after.dma_length
+                || (before.dma_phase == DmaPhase::CopyWrite
+                    && after.dma_phase == DmaPhase::CopyRead);
+            if beaten
+                && let Some(kind) = dma_kind(before.dma_phase)
+                && kind != VdpDmaKind::Bus
+                && let Some(commit) = internal
+            {
+                hooks.vdp_fifo(VdpFifoEvent::InternalCommit {
+                    kind,
+                    space: commit.space.filter(|_| !commit.suppressed),
+                    offset: commit.offset,
+                    lanes: commit.lanes,
+                    value: commit.value,
+                    suppressed: commit.suppressed,
+                    at,
+                });
+            }
+        } else if let Some(commit) = head {
+            // `service_bus_slot` pops before enqueuing in the same dot, so a
+            // completing pop co-scheduled with a bus-DMA enqueue preserves
+            // `after.count == before.count`. Account for `enqueued` words.
+            let popped =
+                usize::from(after.count) < usize::from(before.count) + usize::from(enqueued);
+            let first_byte =
+                !popped && !before.entries[0].second_byte && after.entries[0].second_byte;
+            if (commit.completes_entry && popped) || (first_byte && !commit.completes_entry) {
+                let fifo_count = if commit.completes_entry {
+                    before.count - 1
+                } else {
+                    before.count
+                };
+                hooks.vdp_fifo(VdpFifoEvent::Pop {
+                    space: commit.space.filter(|_| !commit.suppressed),
+                    offset: commit.offset,
+                    lanes: commit.lanes,
+                    value: commit.value,
+                    entry_complete: commit.completes_entry,
+                    fifo_count,
+                    at,
+                });
+            }
+        }
+    }
+}
+
+/// The DMA-end half of [`fifo_diff`], emitted after the dot's bus-beat
+/// enqueues are flushed so the final beat is counted first.
+fn fifo_end<H: Hooks>(hooks: H, before: &FifoView, after: &FifoView, at: Time) {
+    if H::VDP_DMA_FIFO
+        && matches!(after.dma_phase, DmaPhase::Idle | DmaPhase::Unsupported)
+        && let Some(kind) = dma_kind(before.dma_phase)
+    {
+        hooks.vdp_fifo(VdpFifoEvent::DmaEnd {
+            kind,
+            completed: after.dma_phase == DmaPhase::Idle,
+            at,
+        });
+    }
+}
+
+/// Emit `DmaEnd` / `DmaStart` transitions caused by a control-port write (M4-1).
+fn fifo_control_diff<H: Hooks>(
+    hooks: H,
+    before: &FifoView,
+    after: &FifoView,
+    result: Control,
+    at: Time,
+) {
+    let before_kind = dma_kind(before.dma_phase);
+    let after_kind = dma_kind(after.dma_phase);
+    let rearm_fill = matches!(result, Control::Command { .. })
+        && before.dma_phase == DmaPhase::AwaitFillWord
+        && after.dma_phase == DmaPhase::AwaitFillWord;
+    if before_kind != after_kind || rearm_fill {
+        if let Some(old) = before_kind {
+            hooks.vdp_fifo(VdpFifoEvent::DmaEnd {
+                kind: old,
+                completed: false,
+                at,
+            });
+        }
+        if let Some(kind) = after_kind {
+            hooks.vdp_fifo(VdpFifoEvent::DmaStart {
+                kind,
+                source: after.source_address,
+                dest_space: dest_space(after.code),
+                dest_address: after.address,
+                length_beats: match after.dma_length {
+                    0 => 65_536,
+                    n => u32::from(n),
+                },
+                increment: after.registers[15],
+                at,
+            });
+        }
+    }
+}
+
 fn port<H: Hooks>(
     hooks: H,
     req: &CycleReq,
@@ -1615,7 +1824,14 @@ impl Chips {
         let word = bus_word(req);
         let watch_bus_start =
             self.guest.wants_md(GuestKind::MdDmaSourceWrap) && !self.vdp.bus_request();
+        let fifo_before = H::VDP_DMA_FIFO.then(|| self.vdp.fifo_view());
         let result = self.vdp.write_control(word);
+        if H::VDP_DMA_FIFO
+            && let Some(before) = fifo_before
+        {
+            let after = self.vdp.fifo_view();
+            fifo_control_diff(hooks, &before, &after, result, time);
+        }
         if matches!(result, Control::Register)
             && matches!((word >> 8) & 31, 1 | 12)
             && self.diagnostics.enabled()
@@ -1860,6 +2076,12 @@ impl Devices<3> for Chips {
         hooks.work(Stage::Vdp, 1);
         if self.cart.native().is_some() && self.vdp.bus_request() && !self.timing.dma.held {
             self.timing.dma.held = edges.hold_main(DMA);
+            if H::VDP_DMA_FIFO && self.timing.dma.held {
+                hooks.vdp_fifo(VdpFifoEvent::BusHold {
+                    held: true,
+                    at: Time::md(at),
+                });
+            }
         }
         if self.timing.next_dot == at {
             for i in [usize::from(MAIN), usize::from(SOUND)] {
@@ -1883,8 +2105,8 @@ impl Devices<3> for Chips {
             {
                 self.timing.dma.post(address, at);
             }
-            self.ready_fifo(edges, usize::from(MAIN));
-            self.ready_fifo(edges, usize::from(SOUND));
+            self.ready_fifo(hooks, edges, usize::from(MAIN));
+            self.ready_fifo(hooks, edges, usize::from(SOUND));
         }
         if self.timing.dma.request.is_some() {
             edges.wake(DMA);
@@ -1893,6 +2115,12 @@ impl Devices<3> for Chips {
             self.timing.dma.held = false;
             let released = edges.release_main(DMA);
             debug_assert!(released);
+            if H::VDP_DMA_FIFO {
+                hooks.vdp_fifo(VdpFifoEvent::BusHold {
+                    held: false,
+                    at: Time::md(at),
+                });
+            }
         }
         self.settle_ipl(hooks, at);
         if self.cart.native().is_none() {
@@ -2232,8 +2460,24 @@ impl Devices<3> for Chips {
             Target::Psg => self.write_psg(hooks, req, at),
             Target::VdpData if req.kind.is_write() => {
                 let before = H::OBSERVED.then(|| self.vdp.raster().observed_command());
+                let fifo_before = H::VDP_DMA_FIFO.then(|| self.vdp.fifo_view());
                 let word = bus_word(req);
                 let accepted = self.vdp.write_data(word);
+                if H::VDP_DMA_FIFO
+                    && accepted
+                    && let Some(before) = fifo_before
+                {
+                    hooks.vdp_fifo(VdpFifoEvent::Enqueue {
+                        master: req.master,
+                        source: None,
+                        dest_space: dest_space(before.code),
+                        dest_address: before.address,
+                        code: before.code,
+                        value: word,
+                        fifo_count: self.vdp.fifo_view().count,
+                        at: time,
+                    });
+                }
                 if H::OBSERVED
                     && accepted
                     && let Some(command) = before

@@ -524,6 +524,10 @@ impl<O: Observer<Reason = Matches>> Observer for RuleObserver<'_, O> {
     }
     const BUS_PROBES: u8 = O::BUS_PROBES;
     const BUS_STREAMS: bool = O::BUS_STREAMS;
+    const VDP_DMA_FIFO: bool = O::VDP_DMA_FIFO;
+    fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
+        self.base.md_vdp_fifo(event);
+    }
     const MD_EVENTS: bool = true;
     const MD_BYTES: bool = O::MD_BYTES;
     const RULE_EVENTS: bool = true;

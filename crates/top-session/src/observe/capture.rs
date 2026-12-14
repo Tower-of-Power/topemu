@@ -47,6 +47,10 @@ impl<O: top_core::Observer> top_core::Observer for CaptureJournal<'_, O> {
     }
     const BUS_PROBES: u8 = O::BUS_PROBES;
     const BUS_STREAMS: bool = O::BUS_STREAMS;
+    const VDP_DMA_FIFO: bool = O::VDP_DMA_FIFO;
+    fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
+        self.1.md_vdp_fifo(event);
+    }
     const MD_EVENTS: bool = true;
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
     fn event(&mut self, _: u8, _: &top_core::Event) {}
