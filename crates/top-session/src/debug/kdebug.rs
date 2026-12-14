@@ -226,6 +226,7 @@ impl<O: Observer<Reason = Matches>> Observer for ConsoleObserver<'_, O> {
     const RULE_EVENTS: bool = true;
     const MD_BYTES: bool = O::MD_BYTES;
     const BUS_PROBES: u8 = O::BUS_PROBES;
+    const BUS_STREAMS: bool = O::BUS_STREAMS;
     const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
 

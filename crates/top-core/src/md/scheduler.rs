@@ -1544,7 +1544,7 @@ impl Effect {
         // built only when this execution is observed, so Play never
         // constructs it (debug observation, zero disabled cost).
         exec.count(|c| c.masters[usize::from(self.req.master)].cycles += 1);
-        if !X::OBSERVED {
+        if !X::OBSERVED || !X::Obs::BUS_STREAMS {
             return;
         }
         exec.event(
@@ -1578,7 +1578,7 @@ fn observe_adapter<E: Responses, X: Exec, const N: usize>(
     exec: &mut Execution<'_, X>,
 ) {
     use top_bus::AdapterObservation;
-    if !E::ADAPTER || !X::OBSERVED {
+    if !E::ADAPTER || !X::OBSERVED || !X::Obs::BUS_STREAMS {
         return;
     }
     let observation = match route.target {
@@ -1614,7 +1614,7 @@ fn trace<X: Exec>(
     data: u32,
     status: CycleStatus,
 ) {
-    if !X::OBSERVED {
+    if !X::OBSERVED || !X::Obs::BUS_STREAMS {
         return;
     }
     let touched = resources(route, req);
@@ -2924,6 +2924,13 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         value
     }
 
+    #[inline]
+    fn defer_devices(&self) -> bool {
+        (!X::OBSERVED || (!X::Obs::BUS_STREAMS && !self.island.board.svp))
+            && !self.exec.exact()
+            && !self.exec.checking_ties()
+    }
+
     fn next_change_uncounted(&mut self) -> u64 {
         let board = &self.island.board.state;
         let mut next = board.host[0].at.min(board.ack_pending.at);
@@ -2943,7 +2950,11 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 deadline
             } else {
                 // Both the observer and the exact schedule keep every edge.
-                let deferred = !X::OBSERVED && !self.exec.exact();
+                // An observer without bus streams matches CPU probes only,
+                // so quiet dots may batch like Play; SVP boards stay
+                // non-deferred because `next_change(..., true)` skips
+                // `svp.next_edge()`.
+                let deferred = self.defer_devices();
                 #[cfg(feature = "x32-bench")]
                 let deadline = if X::STRUCTURAL {
                     self.extension.next_change_with_queries(
@@ -3026,7 +3037,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 self.extension.next_change(
                     DeviceView::from_board(self.island.board),
                     self.at,
-                    !X::OBSERVED && !self.exec.exact(),
+                    self.defer_devices(),
                 )
             });
             if device == edge {
@@ -3325,6 +3336,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             );
         }
         if X::OBSERVED
+            && X::Obs::BUS_STREAMS
             && let Some(event) = self.extension.observation(edge)
         {
             self.exec.event(super::chips::DMA, &event);
@@ -3717,6 +3729,25 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     crate::profile::Inclusive(self.exec.exec.md_device_hooks()),
                     self.exec.target,
                 );
+                // Quiet-dot deferral during the main loop can jump past `target`,
+                // hiding a quiet dot that lands exactly on `target`. Now that
+                // `advance` has rendered all dots strictly before `target`,
+                // recompute the non-deferred device edge so `Pass::Ties` still
+                // runs for any `RenderError` landing on a quiet dot at `target`.
+                if X::OBSERVED
+                    && self.defer_devices()
+                    && !self.exec.frontier_at_target
+                    && !self.extension.stopped()
+                {
+                    let device = self.extension.next_change(
+                        DeviceView::from_board(self.island.board),
+                        self.exec.target,
+                        false,
+                    );
+                    if device == self.exec.target {
+                        self.exec.check_frontier(device);
+                    }
+                }
             }
         }
         // No phase at the target is part of this cut. Dormant clocks and
@@ -4984,7 +5015,7 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
                 };
                 arbiter.reserve(req, end);
                 self.exec.count(|c| c.buses[i].grants += 1);
-                if X::OBSERVED {
+                if X::OBSERVED && X::Obs::BUS_STREAMS {
                     self.exec.reserve(
                         bus as u16,
                         &Reservation {

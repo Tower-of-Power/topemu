@@ -127,6 +127,7 @@ impl<O: Observer> Observer for WriterObserver<'_, O> {
     type Reason = O::Reason;
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = O::BUS_PROBES | top_core::bus_probes::WRITE;
+    const BUS_STREAMS: bool = O::BUS_STREAMS;
     const MD_RAM_WRITES: bool = true;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
 

@@ -764,6 +764,7 @@ impl<O: Observer> Observer for CdlObserver<'_, O> {
         | top_core::bus_probes::READ
         | top_core::bus_probes::WRITE
         | top_core::bus_probes::RMW_WRITE;
+    const BUS_STREAMS: bool = O::BUS_STREAMS;
     const MD_RAM_WRITES: bool = true;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
     const MD_EVENTS: bool = true;

@@ -1245,7 +1245,37 @@ impl Boundary {
     }
 }
 
-type MatchProbe<O, R> = fn(&mut O, &ProbeEvent, bool) -> Flow<R>;
+/// Resumed exact matching, installed only by `with_exact_matches`. The
+/// `Rewind` bound cannot live on every `Exec` observer, so the triple
+/// (match privately, rewind, publish resumed) is carried as a cold
+/// function pointer while the hot path calls `Observer::probe` directly.
+type ExactProbe<O, R> = fn(&mut O, &ProbeEvent) -> Flow<R>;
+
+#[cold]
+#[inline(never)]
+fn exact_resumed_probe<O>(obs: &mut O, event: &ProbeEvent) -> Flow<O::Reason>
+where
+    O: Observer + Rewind,
+{
+    // Some observers skip matching on a resumed notification. Match
+    // against all current rules privately, then publish the resumed
+    // probe once and let the collector remove the waived rule IDs.
+    let mark = obs.mark();
+    let matched = obs.probe(event, false);
+    obs.rewind(&mark);
+    obs.probe(event, true);
+    matched
+}
+
+#[cold]
+#[inline(never)]
+fn run_exact_probe<O: Observer>(
+    probe: ExactProbe<O, O::Reason>,
+    obs: &mut O,
+    event: &ProbeEvent,
+) -> Flow<O::Reason> {
+    probe(obs, event)
+}
 
 /// An observer without a stop matcher never enters the armed collector.
 type Filter<R> = fn(&mut R, StopSite, Time, u64, &ResumeSet) -> bool;
@@ -1266,7 +1296,7 @@ pub struct Execution<'a, X: Exec> {
     pub(crate) through: Option<u64>,
     pub(crate) last_commit: [u64; MAX_MASTERS],
     filter: Option<Filter<Reason<X>>>,
-    match_probe: MatchProbe<X::Obs, Reason<X>>,
+    exact_probe: Option<ExactProbe<X::Obs, Reason<X>>>,
     // Each kind's ordinal is local to the master and exact edge. Different
     // kinds already have distinct event identities.
     ordinals: [[(u64, u64); 7]; MAX_MASTERS],
@@ -1311,7 +1341,7 @@ impl<'a, X: Exec> Execution<'a, X> {
             frontier_at_target: false,
             through: None,
             filter: None,
-            match_probe: X::Obs::probe,
+            exact_probe: None,
             last_commit: [u64::MAX; MAX_MASTERS],
             ordinals: [[(u64::MAX, 0); 7]; MAX_MASTERS],
             from: 0,
@@ -1410,19 +1440,7 @@ impl<'a, X: Exec> Execution<'a, X> {
         X::Obs: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
         self.with_matches();
-        self.match_probe = |obs, event, resumed| {
-            if !resumed {
-                return obs.probe(event, false);
-            }
-            // Some observers skip matching on a resumed notification. Match
-            // against all current rules privately, then publish the resumed
-            // probe once and let the collector remove the waived rule IDs.
-            let mark = obs.mark();
-            let matched = obs.probe(event, false);
-            obs.rewind(&mark);
-            obs.probe(event, true);
-            matched
-        };
+        self.exact_probe = Some(exact_resumed_probe);
     }
 }
 
@@ -1689,14 +1707,18 @@ impl<X: Exec> Execution<'_, X> {
             let shared = !sh_instruction && self.last_commit[usize::from(master)] == at.edge;
             let pending = pending && !shared;
             let resumed = pending
-                && self
-                    .exec
-                    .resume_set()
-                    .is_some_and(|set| set.includes(site(), at, occurrence));
+                && self.exec.resume_set().is_some_and(|set| {
+                    !set.events.is_empty() && set.includes(site(), at, occurrence)
+                });
             let Some(obs) = self.exec.observer() else {
                 return;
             };
-            let Flow::Stop(reason) = (self.match_probe)(obs, event, resumed) else {
+            let flow = if resumed && let Some(probe) = self.exact_probe {
+                run_exact_probe(probe, obs, event)
+            } else {
+                obs.probe(event, resumed)
+            };
+            let Flow::Stop(reason) = flow else {
                 return;
             };
             let post = shared
@@ -2069,7 +2091,12 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         let Some(obs) = self.0.exec.observer() else {
             return;
         };
-        let Flow::Stop(reason) = (self.0.match_probe)(obs, &event, resumed) else {
+        let flow = if resumed && let Some(probe) = self.0.exact_probe {
+            run_exact_probe(probe, obs, &event)
+        } else {
+            obs.probe(&event, resumed)
+        };
+        let Flow::Stop(reason) = flow else {
             return;
         };
         self.0.collect_hit(
