@@ -3486,7 +3486,34 @@ fn interrupt_machine_md_profile<const GRID: bool>(
 ) -> System<S32xProfile<false, GRID>> {
     interrupt_board::<GRID, false>(id, boot, corrected, writer)
 }
+fn interrupt_machine_md_pal(
+    id: u64,
+    boot: [Box<[u8]>; 2],
+    corrected: bool,
+    writer: Vec<u8>,
+) -> System<S32x> {
+    interrupt_board_with::<true, false>(
+        Board {
+            pal: true,
+            ..Board::EARLY_NTSC
+        },
+        id,
+        boot,
+        corrected,
+        writer,
+    )
+}
 fn interrupt_board<const GRID: bool, const PEER: bool>(
+    id: u64,
+    boot: [Box<[u8]>; 2],
+    corrected: bool,
+    writer: Vec<u8>,
+) -> System<S32xProfile<false, GRID, PEER>> {
+    interrupt_board_with::<GRID, PEER>(Board::EARLY_NTSC, id, boot, corrected, writer)
+}
+
+fn interrupt_board_with<const GRID: bool, const PEER: bool>(
+    board: Board,
     id: u64,
     boot: [Box<[u8]>; 2],
     corrected: bool,
@@ -3495,7 +3522,7 @@ fn interrupt_board<const GRID: bool, const PEER: bool>(
     let mut overlay = vec![0; 256];
     overlay[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0xff, 0x10, 0]);
     System::build_serial_wiring(
-        Board::EARLY_NTSC,
+        board,
         vec![0; 512].into(),
         Box::default(),
         NonZeroU64::new(id).unwrap(),

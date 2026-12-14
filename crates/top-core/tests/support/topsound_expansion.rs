@@ -3,7 +3,7 @@
 use alloc::{vec, vec::Vec};
 
 use top_music::{
-    DacInstrument, Expansion, Id, Instrument, Note, Row, Sample, SampleLoop, Song, format,
+    DacInstrument, Effect, Expansion, Id, Instrument, Note, Row, Sample, SampleLoop, Song, format,
 };
 
 pub(super) fn music(expansion: Expansion) -> Song {
@@ -59,5 +59,17 @@ pub(super) fn music(expansion: Expansion) -> Song {
             },
         ],
     );
+    song
+}
+
+/// The same expansion song with a `B00` position jump on the last row, so
+/// compilation records a loop point and both players must repeat it.
+pub(super) fn music_looping(expansion: Expansion) -> Song {
+    let mut song = music(expansion);
+    let row = &mut song.subsongs[0].patterns[10].get_mut(&Id(0)).unwrap()[2];
+    row.effects[0] = Some(Effect {
+        command: 0xb,
+        value: 0,
+    });
     song
 }

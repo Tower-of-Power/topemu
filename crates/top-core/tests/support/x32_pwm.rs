@@ -16,10 +16,18 @@ impl top_bus::av::AudioSink for Audio {
 pub(super) fn writers(id: u64, md: bool) -> System<S32x> {
     writers_profile::<true>(id, md)
 }
+pub(super) fn writers_pal(id: u64, md: bool) -> System<S32x> {
+    let (boot, m) = writers_program(md);
+    interrupt_machine_md_pal(id, boot, false, m)
+}
 pub(super) fn writers_profile<const GRID: bool>(
     id: u64,
     md: bool,
 ) -> System<S32xProfile<false, GRID>> {
+    let (boot, m) = writers_program(md);
+    interrupt_machine_md_profile::<GRID>(id, boot, false, m)
+}
+fn writers_program(md: bool) -> ([Box<[u8]>; 2], Vec<u8>) {
     let mut m = Vec::new();
     let mut sh = vec![(0, 0x4000, 1), (0, 0x4030, 0x100)];
     for n in 1..=4 {
@@ -46,13 +54,11 @@ pub(super) fn writers_profile<const GRID: bool>(
     }
     emit(&mut m, &[0x4e72, 0x2700]);
     sh.push((200, 0x401c, 0));
-    interrupt_machine_md_profile::<GRID>(
-        id,
+    (
         [
             irq_writer(&sh),
             irq_writer(&[(0, 0x4000, 1), (250, 0x401c, 0)]),
         ],
-        false,
         m,
     )
 }
@@ -334,9 +340,19 @@ fn synthetic_sh2_midpoint_underrun_is_silent_after_dc_settles() {
 
 #[test]
 fn sound_rig_pwm_matches_core_atomic_strobes() {
+    for pal in [false, true] {
+        sound_rig_pwm_matches_core_atomic_strobes_region(pal);
+    }
+}
+
+fn sound_rig_pwm_matches_core_atomic_strobes_region(pal: bool) {
     use top_sound_rig::expansion::{PwmFeed, PwmPort};
 
-    let mut system = writers(1, false);
+    let mut system = if pal {
+        writers_pal(1, false)
+    } else {
+        writers(1, false)
+    };
     system.set_audio_mix(top_audio::MdAudioMix {
         fm_percent: 0,
         psg_percent: 0,
@@ -375,10 +391,10 @@ fn sound_rig_pwm_matches_core_atomic_strobes() {
     writes.sort_by_key(|&(at, _, _)| at);
     assert_eq!(writes.len(), 11);
     let mut writes = writes.into_iter().peekable();
-    let mut feed = PwmFeed::new(false);
+    let mut feed = PwmFeed::new(pal);
     assert!(audio.0.iter().any(|&[left, right]| left != right));
     for (index, frame) in audio.0.into_iter().enumerate() {
-        let at = top_sound_rig::sample_tick(index as u64, false);
+        let at = top_sound_rig::sample_tick(index as u64, pal);
         while writes.peek().is_some_and(|&(edge, _, _)| edge <= at) {
             let (edge, port, value) = writes.next().unwrap();
             feed.write_word(edge, port, value, false);
@@ -386,7 +402,7 @@ fn sound_rig_pwm_matches_core_atomic_strobes() {
         assert_eq!(
             top_audio::MdMixer::mix_expansion([0; 2], feed.sample(at)),
             frame,
-            "frame {index}"
+            "pal={pal} frame {index}"
         );
     }
     assert!(writes.next().is_none());
@@ -442,16 +458,12 @@ fn topsound_32x_package_matches_pwm_words_and_audio() {
     capture(&mut core, &mut trace, 2_900_000, &mut audio);
     let writes = topsound_pwm_trace(&trace.obs.0);
 
-    let expected: Vec<_> = payload[12..]
-        .chunks_exact(4)
-        .flat_map(|bytes| {
-            [
-                (PwmPort::Left, u16::from_be_bytes([bytes[0], bytes[1]])),
-                (PwmPort::Right, u16::from_be_bytes([bytes[2], bytes[3]])),
-            ]
-        })
-        .chain([(PwmPort::Mono, u16::from_be_bytes([payload[2], payload[3]]))])
-        .collect();
+    // Expected writes are derived from the compiled event stream, not by
+    // reading the payload back: an encoder bug such as swapping the L/R
+    // widths in `pwm-data.bin` must not be able to pass circularly.
+    let compiled = compiler::compile(&song, 0, compiler::Options::default()).unwrap();
+    assert!(compiled.driver.loop_tick().is_none(), "one-shot fixture");
+    let expected = expected_pwm_writes(&compiled, song.render_profile.field_ticks());
     let data: Vec<_> = writes
         .iter()
         .filter_map(|&(_, port, word)| {
@@ -470,6 +482,211 @@ fn topsound_32x_package_matches_pwm_words_and_audio() {
     for (index, (got, wanted)) in data.into_iter().zip(expected).enumerate() {
         assert_eq!(got, wanted, "PWM write {index}");
     }
+    let mut feed = PwmFeed::new(false);
+    let mut writes = writes.into_iter().peekable();
+    assert!(audio.0.iter().any(|&[left, right]| left != right));
+    for (index, frame) in audio.0.into_iter().enumerate() {
+        let grid = top_sound_rig::sample_tick(index as u64, false);
+        while writes.peek().is_some_and(|&(edge, _, _)| edge <= grid) {
+            let (edge, port, value) = writes.next().unwrap();
+            feed.write_word(edge, port, value, false);
+        }
+        assert_eq!(
+            top_audio::MdMixer::mix_expansion([0; 2], feed.sample(grid)),
+            frame,
+            "frame {index}"
+        );
+    }
+}
+
+/// Stereo pairs and the loop pair index derived from the compiled events:
+/// events sharing a tick form one pair, a mono event fills both channels,
+/// and the loop starts at the first pair at or after the loop field.
+fn expected_pwm_pairs(
+    compiled: &top_music::compiler::Compiled,
+    field_ticks: u64,
+) -> (Vec<[u16; 2]>, Option<usize>, u16) {
+    use top_sound_rig::{MdWrite, expansion::PwmPort};
+    let loop_start = compiled
+        .driver
+        .loop_tick()
+        .map(|field| field as u64 * field_ticks);
+    let mut cycle = 0u16;
+    let mut pairs: Vec<[u16; 2]> = Vec::new();
+    let mut at_tick: Option<u64> = None;
+    let mut loop_pair = None;
+    for event in compiled.events.as_slice() {
+        let MdWrite::Pwm { port, value } = event.write else {
+            continue;
+        };
+        match port {
+            PwmPort::Cycle => {
+                cycle = value;
+                continue;
+            }
+            PwmPort::Control => continue,
+            _ => {}
+        }
+        if at_tick != Some(event.tick) {
+            if loop_start.is_some_and(|start| event.tick >= start) {
+                loop_pair.get_or_insert(pairs.len());
+            }
+            pairs.push([0; 2]);
+            at_tick = Some(event.tick);
+        }
+        let pair = pairs.last_mut().expect("pair for this tick");
+        match port {
+            PwmPort::Left => pair[0] = value,
+            PwmPort::Right => pair[1] = value,
+            PwmPort::Mono => *pair = [value; 2],
+            PwmPort::Control | PwmPort::Cycle => unreachable!(),
+        }
+    }
+    let idle = ((cycle - 1) / 2).min(1023) + 1;
+    (pairs, loop_pair, idle)
+}
+
+fn pwm_writes(
+    pairs: &[[u16; 2]],
+    idle: Option<u16>,
+) -> Vec<(top_sound_rig::expansion::PwmPort, u16)> {
+    use top_sound_rig::expansion::PwmPort;
+    pairs
+        .iter()
+        .flat_map(|&[left, right]| [(PwmPort::Left, left), (PwmPort::Right, right)])
+        .chain(idle.map(|value| (PwmPort::Mono, value)))
+        .collect()
+}
+
+fn expected_pwm_writes(
+    compiled: &top_music::compiler::Compiled,
+    field_ticks: u64,
+) -> Vec<(top_sound_rig::expansion::PwmPort, u16)> {
+    let (pairs, loop_pair, idle) = expected_pwm_pairs(compiled, field_ticks);
+    pwm_writes(&pairs, loop_pair.is_none().then_some(idle))
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One staged package capture and replay comparison.
+fn topsound_32x_looping_package_repeats_pwm_pairs() {
+    use top_music::{Expansion, compiler, rom};
+    use top_sound_rig::expansion::{PwmFeed, PwmPort};
+
+    // One-row pattern with the jump on the note row: the player reaches its
+    // loop point after two fields, well inside the capture window.
+    let mut song = crate::topsound_expansion::music_looping(Expansion::X32);
+    let pattern = song.subsongs[0].patterns[10]
+        .get_mut(&top_music::Id(0))
+        .unwrap();
+    pattern.truncate(1);
+    pattern[0].effects[0] = Some(top_music::Effect {
+        command: 0xb,
+        value: 0,
+    });
+    // A one-shot sample: the voice returns to its idle state by the second
+    // pass, so compilation stops after two fields and the player reaches
+    // its loop point well inside the capture window.
+    song.samples
+        .get_mut(&top_music::Id(0xf0))
+        .unwrap()
+        .loop_bounds = None;
+    let compiled = compiler::compile(&song, 0, compiler::Options::default()).unwrap();
+    let loop_tick = compiled.driver.loop_tick().expect("looping fixture");
+    assert!(loop_tick > 0, "loop starts after the intro pass");
+    let (pairs, loop_pair, idle) = expected_pwm_pairs(&compiled, song.render_profile.field_ticks());
+    let loop_pair = loop_pair.expect("loop pair derived from events");
+    assert!(loop_pair > 0 && loop_pair < pairs.len());
+    let _ = idle;
+
+    let package = rom::package::export(&song, 0, None, compiler::Options::default()).unwrap();
+    let file = |name| {
+        package
+            .iter()
+            .find(|(path, _)| *path == name)
+            .unwrap()
+            .1
+            .as_ref()
+    };
+    let player = file("pwm-player.bin");
+    let payload = file("pwm-data.bin");
+    // The payload header must carry a real loop offset, not the one-shot
+    // all-ones marker, and it must point at the derived loop pair.
+    let loop_offset = u32::from_be_bytes(payload[8..12].try_into().unwrap());
+    assert_ne!(loop_offset, u32::MAX, "looping payload loop offset");
+    assert_eq!(loop_offset, 12 + 4 * u32::try_from(loop_pair).unwrap());
+
+    let mut sh = vec![0, 0, 0, 8, 0x06, 3, 0xf0, 0];
+    emit(&mut sh, &[0xd402, 0xb005, 0x0009, 0x001b, 0xaffe, 0x0009]);
+    sh.extend(0x2600_1000u32.to_be_bytes());
+    sh.extend(player);
+    // Park the MD host and the slave in spin loops rather than STOP/SLEEP:
+    // over this longer capture their wake-on-interrupt paths would leave
+    // the fixture park routines and could scribble over SDRAM.
+    let mut md = Vec::new();
+    emit(&mut md, &[0x6106, 0x6110, 0x60fe, 0x4e71]);
+    md.extend(file("pwm-host.bin"));
+    let slave = vec![0, 0, 0, 8, 0x06, 3, 0xf0, 0, 0xaf, 0xfe];
+    let mut core = interrupt_machine_md(1, [sh.into(), slave.into()], false, md);
+    core.machine.sys.blocks_mut(|block| {
+        if block.id().path == *b"X32 " && block.id().key == 1 {
+            assert!(block.write(0x1000, payload));
+        }
+    });
+    core.set_audio_mix(top_audio::MdAudioMix {
+        fm_percent: 0,
+        psg_percent: 0,
+        ..top_audio::MdAudioMix::VA3
+    });
+    // Run past the end of the first pass plus the whole loop segment so the
+    // SH-2 player must take its loop branch and replay pairs from loop_pair.
+    let one_shot_writes = 2 * pairs.len();
+    let end = (pairs.len() as u64 + 60) * 21_000;
+    let mut trace = Inspect::trace(PackageTrace::default(), TableKind::Exact);
+    let mut audio = Audio::default();
+    capture(&mut core, &mut trace, end, &mut audio);
+    let writes = topsound_pwm_trace(&trace.obs.0);
+    let data: Vec<_> = writes
+        .iter()
+        .filter_map(|&(_, port, word)| {
+            matches!(port, PwmPort::Left | PwmPort::Right | PwmPort::Mono).then_some((port, word))
+        })
+        .collect();
+    let mut repeated = pairs.clone();
+    repeated.extend_from_slice(&pairs[loop_pair..]);
+    repeated.extend_from_slice(&pairs[loop_pair..]);
+    let expected = pwm_writes(&repeated, None);
+    assert!(
+        data.len() > one_shot_writes,
+        "player stopped after one pass: {} writes",
+        data.len()
+    );
+    assert!(
+        !data.iter().any(|&(port, _)| port == PwmPort::Mono),
+        "looping player must not push the one-shot idle mono word"
+    );
+    let mismatch = data
+        .iter()
+        .zip(&expected)
+        .position(|(got, wanted)| got != wanted);
+    if let Some(index) = mismatch {
+        std::eprintln!(
+            "actual[{}..{}]={:?} expected={:?}",
+            index.saturating_sub(6),
+            index + 6,
+            &data[index.saturating_sub(6)..(index + 6).min(data.len())],
+            &expected[index.saturating_sub(6)..(index + 6).min(expected.len())],
+        );
+    }
+    assert_eq!(
+        mismatch,
+        None,
+        "PWM write mismatch at {mismatch:?} (pairs={}, loop_pair={loop_pair}, writes={}): \
+         got {:?}, expected {:?}",
+        pairs.len(),
+        data.len(),
+        mismatch.map(|index| data[index]),
+        mismatch.map(|index| expected[index]),
+    );
     let mut feed = PwmFeed::new(false);
     let mut writes = writes.into_iter().peekable();
     assert!(audio.0.iter().any(|&[left, right]| left != right));

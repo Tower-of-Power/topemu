@@ -26,7 +26,15 @@ The data starts with a big-endian 16-bit cycle word and a 16-bit idle width.
 Two big-endian longwords give the exclusive data end and loop offset,
 relative to the blob. An all-ones loop offset indicates a one-shot. The
 rest is one left and one right big-endian width for each PWM period. The
-player waits for FIFO room, then supplies a final pair at the idle width for a one-shot.
+player waits for FIFO room; at the end of a one-shot it pushes the idle
+width as a mono word to both FIFOs and returns.
+
+Layout in SDRAM: the player comes first, then padding up to a 4-byte
+boundary, then the payload at a 4-byte-aligned address — `player`,
+4-byte pad, `payload`. The exporter reserves the player size rounded up
+to a multiple of 4 bytes plus the payload size against the adapter's
+256 KiB SDRAM; hosts must keep the payload 4-byte aligned in the same
+layout.
 
 The sources and their assembled binaries are covered by the included 0BSD
 notice. The data and samples retain their owners' rights.
