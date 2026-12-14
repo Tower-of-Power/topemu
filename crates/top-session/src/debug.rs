@@ -4,6 +4,7 @@ mod access_observer;
 mod kdebug;
 mod mutation;
 mod source;
+mod trace;
 
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -116,6 +117,9 @@ pub(crate) struct DebugState {
     writes: Vec<WriteRule>,
     writers: Option<Writers>,
     console: Option<kdebug::Console>,
+    trace: Option<trace::TraceLog>,
+    trace_epoch: u64,
+    trace_next_seq: u64,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
     source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -143,6 +147,9 @@ impl Default for DebugState {
             writes: Vec::new(),
             writers: None,
             console: None,
+            trace: None,
+            trace_epoch: 0,
+            trace_next_seq: 0,
             ceiling: None,
             rules: BTreeMap::new(),
             source_rule_pcs: BTreeMap::new(),
@@ -335,6 +342,10 @@ impl DebugState {
         if let Some(console) = &mut self.console {
             console.new_history();
         }
+        if let Some(trace) = &mut self.trace {
+            self.trace_epoch = self.trace_epoch.wrapping_add(1);
+            trace.discontinuity(self.trace_epoch);
+        }
         self.exec.invalidate_history();
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
@@ -372,6 +383,10 @@ impl DebugState {
     pub(crate) fn detach(&mut self) {
         self.writers = None;
         self.console = None;
+        if let Some(trace) = self.trace.take() {
+            self.trace_next_seq = trace.next_seq();
+            self.trace_epoch = self.trace_epoch.wrapping_add(1);
+        }
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
         self.cancel_step();
@@ -403,6 +418,10 @@ impl DebugState {
         self.writers.is_some()
     }
 
+    pub(crate) fn tracing(&self) -> bool {
+        self.trace.is_some()
+    }
+
     pub(crate) fn reset_writers(&mut self, cut: Time) {
         if let Some(writers) = &mut self.writers {
             writers.reset(cut);
@@ -411,6 +430,7 @@ impl DebugState {
 
     pub(crate) fn chunked(&self) -> bool {
         self.armed()
+            || self.tracing()
             || self.pause.as_ref().is_some_and(|handle| {
                 Arc::strong_count(&handle.0) > 1 || handle.0.load(Ordering::Acquire) != 0
             })
@@ -485,11 +505,12 @@ impl DebugState {
             self.observe_from(system);
             let armed = self.armed();
             if !armed {
-                if let Some(writers) = &mut self.writers {
-                    let outcome = run_writer_trace(
+                if self.writers.is_some() || journal.is_some() || self.trace.is_some() {
+                    let outcome = run_unarmed_observed(
                         &mut self.exec,
-                        writers,
+                        self.writers.as_mut(),
                         journal.as_deref_mut(),
+                        self.trace.as_mut(),
                         system,
                         target,
                         (recovery, output),
@@ -497,17 +518,6 @@ impl DebugState {
                     );
                     self.observed_until = Some(system.cut());
                     return outcome;
-                }
-                if let Some(journal) = journal.as_deref_mut() {
-                    let outcome = self.exec.with_observer(
-                        |rules| crate::observe::CaptureJournal(journal.into(), rules),
-                        |exec| {
-                            exec.stopping = false;
-                            system.run_with_output(exec, target, recovery, output, video, audio)
-                        },
-                    );
-                    self.observed_until = Some(system.cut());
-                    return completed(outcome, system.cut(), target);
                 }
                 let outcome = system.run_with_output(
                     &mut top_core::Play,
@@ -523,6 +533,7 @@ impl DebugState {
             let ceiling = self.ceiling.get_or_insert_with(|| system.slot());
             let book = &mut self.conditional;
             let console = self.console.as_mut();
+            let trace = self.trace.as_mut();
             let journal = journal.as_deref_mut();
             let outcome = if self.access.armed() {
                 let outcome = self.exec.with_observer(
@@ -535,7 +546,7 @@ impl DebugState {
                         run_access_rules(
                             (exec, self.writers.as_mut()),
                             book,
-                            (journal, console),
+                            (journal, console, trace),
                             system,
                             target,
                             (recovery, ceiling),
@@ -551,7 +562,7 @@ impl DebugState {
                 let outcome = run_writer_armed(
                     (&mut self.exec, &self.writes, writers),
                     book,
-                    (journal, console),
+                    (journal, console, trace),
                     system,
                     target,
                     (recovery, ceiling),
@@ -563,7 +574,7 @@ impl DebugState {
                 run_armed::<_, false>(
                     &mut self.exec,
                     book,
-                    (journal, console),
+                    (journal, console, trace),
                     system,
                     target,
                     (recovery, ceiling),
@@ -579,7 +590,7 @@ impl DebugState {
                         run_armed::<_, false>(
                             exec,
                             book,
-                            (journal, console),
+                            (journal, console, trace),
                             system,
                             target,
                             (recovery, ceiling),
@@ -754,10 +765,12 @@ impl DebugState {
     }
 }
 
-fn run_writer_trace(
+#[allow(clippy::too_many_arguments)]
+fn run_unarmed_observed(
     exec: &mut Inspect<Mux>,
-    writers: &mut Writers,
+    writers: Option<&mut Writers>,
     journal: Option<&mut crate::Observation>,
+    trace: Option<&mut trace::TraceLog>,
     system: &mut System<Md>,
     target: Time,
     (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
@@ -766,22 +779,137 @@ fn run_writer_trace(
         &mut impl top_core::av::AudioSink,
     ),
 ) -> Result<(), StopReason> {
-    let outcome = exec.with_observer(
-        |base| WriterObserver { base, writers },
-        |exec| {
-            exec.stopping = false;
-            if let Some(journal) = journal {
-                exec.with_observer(
-                    |base| crate::observe::CaptureJournal(journal.into(), base),
-                    |exec| system.run_with_output(exec, target, recovery, output, video, audio),
+    let outcome = if let Some(writers) = writers {
+        let outcome = exec.with_observer(
+            |base| WriterObserver { base, writers },
+            |exec| {
+                run_unarmed_journal(
+                    exec,
+                    journal,
+                    trace,
+                    system,
+                    target,
+                    (recovery, output),
+                    (video, audio),
                 )
-            } else {
-                system.run_with_output(exec, target, recovery, output, video, audio)
-            }
-        },
-    );
-    retain_writers(writers, &outcome, system.cut());
+            },
+        );
+        retain_writers(writers, &outcome, system.cut());
+        outcome
+    } else {
+        run_unarmed_journal(
+            exec,
+            journal,
+            trace,
+            system,
+            target,
+            (recovery, output),
+            (video, audio),
+        )
+    };
     completed(outcome, system.cut(), target)
+}
+
+fn run_unarmed_journal<O>(
+    exec: &mut Inspect<O>,
+    journal: Option<&mut crate::Observation>,
+    trace: Option<&mut trace::TraceLog>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<O::Reason>
+where
+    O: top_core::Observer + top_core::Rewind,
+{
+    if let Some(journal) = journal {
+        exec.with_observer(
+            |base| crate::observe::CaptureJournal(journal.into(), base),
+            |exec| {
+                run_unarmed_trace(
+                    exec,
+                    trace,
+                    system,
+                    target,
+                    (recovery, output),
+                    (video, audio),
+                )
+            },
+        )
+    } else {
+        run_unarmed_trace(
+            exec,
+            trace,
+            system,
+            target,
+            (recovery, output),
+            (video, audio),
+        )
+    }
+}
+
+fn run_unarmed_trace<O>(
+    exec: &mut Inspect<O>,
+    trace: Option<&mut trace::TraceLog>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<O::Reason>
+where
+    O: top_core::Observer + top_core::Rewind,
+{
+    if let Some(trace) = trace {
+        let capture_regs = trace.config().capture_registers;
+        let mut pass = trace.begin();
+        let outcome = if capture_regs {
+            exec.with_observer(
+                |base| trace::TraceObserver::<_, true>::new(base, &mut pass),
+                |exec| {
+                    exec.stopping = false;
+                    system.run_with_output(exec, target, recovery, output, video, audio)
+                },
+            )
+        } else {
+            exec.with_observer(
+                |base| trace::TraceObserver::<_, false>::new(base, &mut pass),
+                |exec| {
+                    exec.stopping = false;
+                    system.run_with_output(exec, target, recovery, output, video, audio)
+                },
+            )
+        };
+        if is_retained_outcome(&outcome) {
+            trace.retain(pass, system);
+        } else {
+            trace.discard(pass);
+        }
+        outcome
+    } else {
+        let was_stopping = exec.stopping;
+        exec.stopping = false;
+        let outcome = system.run_with_output(exec, target, recovery, output, video, audio);
+        exec.stopping = was_stopping;
+        outcome
+    }
+}
+
+fn is_retained_outcome<R>(outcome: &top_core::RunOutcome<R>) -> bool {
+    use top_core::RunOutcome as Core;
+    matches!(
+        outcome,
+        Core::Reached(_)
+            | Core::Stopped { .. }
+            | Core::DeviceStopped { .. }
+            | Core::UnknownHardware { .. }
+            | Core::MediaFault { .. }
+    )
 }
 
 fn run_writer_armed(
@@ -790,6 +918,7 @@ fn run_writer_armed(
     observation: (
         Option<&mut crate::Observation>,
         Option<&mut kdebug::Console>,
+        Option<&mut trace::TraceLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -811,14 +940,10 @@ fn run_writer_armed(
 }
 
 fn retain_writers<R>(writers: &mut Writers, outcome: &top_core::RunOutcome<R>, cut: Time) {
-    use top_core::RunOutcome as Core;
-    match outcome {
-        Core::Reached(_)
-        | Core::Stopped { .. }
-        | Core::DeviceStopped { .. }
-        | Core::UnknownHardware { .. }
-        | Core::MediaFault { .. } => writers.retain(cut),
-        _ => writers.discard(),
+    if is_retained_outcome(outcome) {
+        writers.retain(cut);
+    } else {
+        writers.discard();
     }
 }
 
@@ -827,9 +952,10 @@ fn retain_writers<R>(writers: &mut Writers, outcome: &top_core::RunOutcome<R>, c
 fn run_armed<O, const SHARED: bool>(
     exec: &mut Inspect<O>,
     book: &mut Book,
-    (journal, console): (
+    (journal, console, trace): (
         Option<&mut crate::Observation>,
         Option<&mut kdebug::Console>,
+        Option<&mut trace::TraceLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -856,27 +982,34 @@ where
                     exec.with_observer(
                         |base| RuleObserver::new(base, book),
                         |exec| {
-                            run_console::<_, SHARED>(exec, console, system, target, slots, sinks)
+                            run_console::<_, SHARED>(
+                                exec,
+                                (console, trace),
+                                system,
+                                target,
+                                slots,
+                                sinks,
+                            )
                         },
                     )
                 } else {
-                    run_console::<_, SHARED>(exec, console, system, target, slots, sinks)
+                    run_console::<_, SHARED>(exec, (console, trace), system, target, slots, sinks)
                 }
             },
         )
     } else if advanced {
         exec.with_observer(
             |base| RuleObserver::new(base, book),
-            |exec| run_console::<_, SHARED>(exec, console, system, target, slots, sinks),
+            |exec| run_console::<_, SHARED>(exec, (console, trace), system, target, slots, sinks),
         )
     } else {
-        run_console::<_, SHARED>(exec, console, system, target, slots, sinks)
+        run_console::<_, SHARED>(exec, (console, trace), system, target, slots, sinks)
     }
 }
 
 fn run_console<O, const SHARED: bool>(
     exec: &mut Inspect<O>,
-    console: Option<&mut kdebug::Console>,
+    (console, trace): (Option<&mut kdebug::Console>, Option<&mut trace::TraceLog>),
     system: &mut System<Md>,
     target: Time,
     (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
@@ -892,8 +1025,9 @@ where
 {
     use top_core::RunOutcome as Core;
     let Some(console) = console else {
-        return run_observed::<_, SHARED>(
+        return run_trace_armed::<_, SHARED>(
             exec,
+            trace,
             system,
             target,
             (recovery, ceiling),
@@ -903,13 +1037,72 @@ where
     let mut pass = console.begin();
     let outcome = exec.with_observer(
         |base| kdebug::ConsoleObserver::new(base, &mut pass),
-        |exec| run_observed::<_, SHARED>(exec, system, target, (recovery, ceiling), (video, audio)),
+        |exec| {
+            run_trace_armed::<_, SHARED>(
+                exec,
+                trace,
+                system,
+                target,
+                (recovery, ceiling),
+                (video, audio),
+            )
+        },
     );
     if matches!(
         outcome,
         Core::Reached(_) | Core::Stopped { .. } | Core::DeviceStopped { .. }
     ) {
         console.retain(pass);
+    }
+    outcome
+}
+
+fn run_trace_armed<O, const SHARED: bool>(
+    exec: &mut Inspect<O>,
+    trace: Option<&mut trace::TraceLog>,
+    system: &mut System<Md>,
+    target: Time,
+    (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
+    (video, audio): (
+        &mut impl top_core::av::FrameSink,
+        &mut impl top_core::av::AudioSink,
+    ),
+) -> top_core::RunOutcome<top_probe::MdDebugReason>
+where
+    O: top_core::Observer<Reason = Vec<top_core::RuleMatch<top_probe::MdDebugReason>>>
+        + top_core::Rewind,
+    O::Mark: 'static,
+{
+    let Some(trace) = trace else {
+        return run_observed::<_, SHARED>(
+            exec,
+            system,
+            target,
+            (recovery, ceiling),
+            (video, audio),
+        );
+    };
+    let capture_regs = trace.config().capture_registers;
+    let mut pass = trace.begin();
+    let outcome = if capture_regs {
+        exec.with_observer(
+            |base| trace::TraceObserver::<_, true>::new(base, &mut pass),
+            |exec| {
+                run_observed::<_, SHARED>(exec, system, target, (recovery, ceiling), (video, audio))
+            },
+        )
+    } else {
+        exec.with_observer(
+            |base| trace::TraceObserver::<_, false>::new(base, &mut pass),
+            |exec| {
+                run_observed::<_, SHARED>(exec, system, target, (recovery, ceiling), (video, audio))
+            },
+        )
+    };
+    if is_retained_outcome(&outcome) {
+        trace.retain(pass, system);
+    } else {
+        trace.discard(pass);
     }
     outcome
 }
@@ -1166,6 +1359,15 @@ impl DebugSession {
     /// Author symbols shared by command replies and label breakpoints.
     pub fn symbols(&mut self) -> &mut Symbols {
         &mut self.staging.debug.symbols
+    }
+
+    /// Format a trace entry using `top-probe::trace` and this session's symbols.
+    #[must_use]
+    pub fn format_trace_entry(
+        &self,
+        entry: &top_host_api::TraceEntry,
+    ) -> Option<alloc::string::String> {
+        trace::format_entry(entry, &self.staging.debug.symbols)
     }
 
     /// # Errors
@@ -1791,6 +1993,84 @@ impl Probe for DebugSession {
     }
     fn clear_freezes(&mut self) -> Result<(), DebugError> {
         self.clear_freezes_inner()
+    }
+    fn trace_config(&self) -> Option<top_host_api::TraceConfig> {
+        self.admit_debug().ok()?;
+        if self.is_pbc() {
+            return None;
+        }
+        self.staging
+            .debug
+            .trace
+            .as_ref()
+            .map(trace::TraceLog::config)
+    }
+    fn set_trace_logging(
+        &mut self,
+        config: Option<top_host_api::TraceConfig>,
+    ) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let state = &mut self.staging.debug;
+        match config {
+            None => {
+                if let Some(old) = state.trace.take() {
+                    state.trace_next_seq = old.next_seq();
+                    state.trace_epoch = state.trace_epoch.wrapping_add(1);
+                }
+                Ok(())
+            }
+            Some(cfg) => {
+                if cfg.capacity == 0
+                    || cfg.capacity > top_host_api::MAX_TRACE_CAPACITY
+                    || !cfg.cpus.is_valid_md()
+                {
+                    return Err(DebugError::InvalidTarget);
+                }
+                if let Some(existing) = &mut state.trace {
+                    let next_epoch = state.trace_epoch.wrapping_add(1);
+                    if existing.reconfigure(cfg, next_epoch) {
+                        state.trace_epoch = next_epoch;
+                    }
+                } else {
+                    state.trace = Some(trace::TraceLog::new(
+                        cfg,
+                        state.trace_epoch,
+                        state.trace_next_seq,
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+    fn trace_log(&self) -> Result<top_host_api::TraceLogView, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        Ok(self.staging.debug.trace.as_ref().map_or_else(
+            || top_host_api::TraceLogView {
+                config: None,
+                entries: Vec::new(),
+                total_recorded: 0,
+                dropped: 0,
+                epoch: self.staging.debug.trace_epoch,
+            },
+            trace::TraceLog::view,
+        ))
+    }
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let state = &mut self.staging.debug;
+        let log = state.trace.as_mut().ok_or(DebugError::Unavailable)?;
+        state.trace_epoch = state.trace_epoch.wrapping_add(1);
+        log.clear(state.trace_epoch);
+        Ok(())
     }
 }
 

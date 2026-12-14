@@ -1,0 +1,716 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Opt-in bounded dual-CPU instruction trace logger for stand-alone MD.
+//!
+//! Host-only session metadata: never serialized into savestates, disabled (`None`)
+//! by default for zero Play overhead, and retained strictly from `ExecutionPhase::Retained`
+//! passes after any provisional discovery or tie-check rewinds.
+
+use super::{M68K, Z80};
+use alloc::{collections::VecDeque, string::String, vec::Vec};
+use core::cell::RefCell;
+use top_core::{
+    Apply, AudioStem, Event, Flow, MasterSlot, Md, MdRamWrite, Observer, ProbeEvent, Reservation,
+    Rewind, System, Time,
+    observe::{InputKind, InstructionStart, ObservationFact, RegisterSample, StackBoundary},
+};
+use top_host_api::{
+    MAX_TRACE_BYTES, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
+};
+use top_probe::{
+    listing::{self, Cpu},
+    symbols::Symbols,
+    trace::{TraceRecord, TraceRegisterSnapshot},
+};
+
+const M68K_MAX_BYTES: u8 = 10;
+const Z80_MAX_BYTES: u8 = 4;
+
+#[derive(Clone, Copy, Debug)]
+struct CarryTarget {
+    seq: u64,
+    pc: u32,
+    len: u8,
+    expected: Option<u8>,
+    bytes: [u8; MAX_TRACE_BYTES],
+    dirty: bool,
+}
+
+#[derive(Clone, Copy)]
+struct StagedActive {
+    ord: u32,
+    bytes: [u8; MAX_TRACE_BYTES],
+    len: u8,
+    expected: Option<u8>,
+    pc: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StagedEntry {
+    cut: Time,
+    master: u8,
+    pass_ord: u32,
+    pc: u32,
+    bytes: [u8; MAX_TRACE_BYTES],
+    len: u8,
+    expected: Option<u8>,
+    registers: Option<TraceRegisters>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ActiveSlot {
+    /// Entry started in an earlier retained pass (stored in `TraceLog::entries`).
+    Carry(CarryTarget),
+    /// Entry started during this pass (index into `Pass::entries`).
+    Staged {
+        index: usize,
+        pc: u32,
+        len: u8,
+        expected: Option<u8>,
+        bytes: [u8; MAX_TRACE_BYTES],
+    },
+}
+
+pub(super) struct Pass {
+    mask: u8,
+    entries: Vec<StagedEntry>,
+    active: [Option<ActiveSlot>; 2],
+    finished_carry: [Option<CarryTarget>; 2],
+    pending_regs: [Option<RegisterSample>; 2],
+}
+
+impl Pass {
+    const fn wants_master(&self, master: u8) -> bool {
+        match master {
+            0 => self.mask & TraceCpuMask::M68K.bits() != 0,
+            1 => self.mask & TraceCpuMask::Z80.bits() != 0,
+            _ => false,
+        }
+    }
+
+    fn record_insn(&mut self, master: u8, pc: u32, at: u64, capture_regs: bool) {
+        if !self.wants_master(master) {
+            return;
+        }
+        let m = usize::from(master);
+        if let Some(ActiveSlot::Carry(carry)) = self.active[m]
+            && carry.dirty
+        {
+            self.finished_carry[m] = Some(carry);
+        }
+        let mask = pc_mask(master);
+        let masked_pc = pc & mask;
+        let registers = if capture_regs {
+            self.pending_regs[m].take().map(convert_registers)
+        } else {
+            None
+        };
+        let index = self.entries.len();
+        let pass_ord = u32::try_from(index).unwrap_or(u32::MAX);
+        self.entries.push(StagedEntry {
+            cut: Time::md(at),
+            master,
+            pass_ord,
+            pc: masked_pc,
+            bytes: [0; MAX_TRACE_BYTES],
+            len: 0,
+            expected: None,
+            registers,
+        });
+        self.active[m] = Some(ActiveSlot::Staged {
+            index,
+            pc: masked_pc,
+            len: 0,
+            expected: None,
+            bytes: [0; MAX_TRACE_BYTES],
+        });
+    }
+
+    fn end_insn(&mut self, master: u8) {
+        let m = usize::from(master);
+        if m >= 2 {
+            return;
+        }
+        if let Some(ActiveSlot::Carry(carry)) = self.active[m]
+            && carry.dirty
+        {
+            self.finished_carry[m] = Some(carry);
+        }
+        self.active[m] = None;
+    }
+
+    fn record_bytes(&mut self, master: u8, addr: u32, incoming: &[u8]) {
+        let m = usize::from(master);
+        let Some(slot) = self.active.get_mut(m).and_then(Option::as_mut) else {
+            return;
+        };
+        let max_len = max_bytes(master);
+        let mask = pc_mask(master);
+        match slot {
+            ActiveSlot::Carry(carry) => {
+                if append_bytes(
+                    master,
+                    mask,
+                    max_len,
+                    carry.pc,
+                    &mut carry.bytes,
+                    &mut carry.len,
+                    &mut carry.expected,
+                    addr,
+                    incoming,
+                ) {
+                    carry.dirty = true;
+                }
+            }
+            ActiveSlot::Staged {
+                index,
+                pc,
+                len,
+                expected,
+                bytes,
+            } => {
+                if append_bytes(
+                    master, mask, max_len, *pc, bytes, len, expected, addr, incoming,
+                ) && let Some(entry) = self.entries.get_mut(*index)
+                {
+                    entry.bytes = *bytes;
+                    entry.len = *len;
+                    entry.expected = *expected;
+                }
+            }
+        }
+    }
+}
+
+pub(super) struct TraceLog {
+    config: TraceConfig,
+    entries: VecDeque<TraceEntry>,
+    total_recorded: u64,
+    dropped: u64,
+    epoch: u64,
+    next_seq: u64,
+    in_flight: [Option<CarryTarget>; 2],
+    scratch: Vec<StagedEntry>,
+}
+
+impl TraceLog {
+    pub(super) fn new(config: TraceConfig, epoch: u64, next_seq: u64) -> Self {
+        Self {
+            config,
+            entries: VecDeque::new(),
+            total_recorded: 0,
+            dropped: 0,
+            epoch,
+            next_seq,
+            in_flight: [None; 2],
+            scratch: Vec::new(),
+        }
+    }
+
+    pub(super) const fn config(&self) -> TraceConfig {
+        self.config
+    }
+
+    pub(super) const fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    pub(super) fn reconfigure(&mut self, config: TraceConfig, new_epoch: u64) -> bool {
+        if self.config == config {
+            return false;
+        }
+        self.config = config;
+        self.entries.clear();
+        if self.entries.capacity() > config.capacity {
+            self.entries.shrink_to(config.capacity);
+        }
+        self.total_recorded = 0;
+        self.dropped = 0;
+        self.epoch = new_epoch;
+        self.in_flight = [None; 2];
+        true
+    }
+
+    pub(super) fn clear(&mut self, new_epoch: u64) {
+        self.entries.clear();
+        self.total_recorded = 0;
+        self.dropped = 0;
+        self.epoch = new_epoch;
+        self.in_flight = [None; 2];
+    }
+
+    pub(super) fn discontinuity(&mut self, new_epoch: u64) {
+        self.clear(new_epoch);
+    }
+
+    pub(super) fn view(&self) -> TraceLogView {
+        TraceLogView {
+            config: Some(self.config),
+            entries: self.entries.iter().copied().collect(),
+            total_recorded: self.total_recorded,
+            dropped: self.dropped,
+            epoch: self.epoch,
+        }
+    }
+
+    pub(super) fn begin(&mut self) -> Pass {
+        let mut entries = core::mem::take(&mut self.scratch);
+        entries.clear();
+        Pass {
+            mask: self.config.cpus.bits(),
+            entries,
+            active: self.in_flight.map(|c| c.map(ActiveSlot::Carry)),
+            finished_carry: [None; 2],
+            pending_regs: [None; 2],
+        }
+    }
+
+    pub(super) fn discard(&mut self, mut pass: Pass) {
+        pass.entries.clear();
+        self.restore_scratch(pass.entries);
+    }
+
+    pub(super) fn retain(&mut self, mut pass: Pass, system: &System<Md>) {
+        // 1. Apply any carry-over byte completions for instructions that began in an earlier pass.
+        for carry in pass.finished_carry.into_iter().flatten() {
+            self.apply_carry(carry);
+        }
+        let mut next_in_flight: [Option<CarryTarget>; 2] = [None; 2];
+        let mut staged_active: [Option<StagedActive>; 2] = [None; 2];
+        for m in 0..2 {
+            match pass.active[m] {
+                Some(ActiveSlot::Carry(mut carry)) => {
+                    if carry.dirty {
+                        self.apply_carry(carry);
+                        carry.dirty = false;
+                    }
+                    if let Some(entry) = self.entry_mut(carry.seq) {
+                        top_up_bytes(
+                            system,
+                            u8::try_from(m).expect("CPU slot"),
+                            entry.pc,
+                            &mut entry.bytes,
+                            &mut entry.len,
+                            carry.expected,
+                        );
+                    }
+                    next_in_flight[m] = Some(carry);
+                }
+                Some(ActiveSlot::Staged {
+                    index,
+                    pc,
+                    len,
+                    expected,
+                    bytes,
+                }) => {
+                    if let Some(entry) = pass.entries.get_mut(index) {
+                        staged_active[m] = Some(StagedActive {
+                            ord: entry.pass_ord,
+                            bytes,
+                            len,
+                            expected,
+                            pc,
+                        });
+                        top_up_bytes(
+                            system,
+                            entry.master,
+                            entry.pc,
+                            &mut entry.bytes,
+                            &mut entry.len,
+                            entry.expected,
+                        );
+                    }
+                }
+                None => {}
+            }
+        }
+
+        // 2. Sort the retained pass chronologically across both CPUs (M68K ranks before Z80 on equal ticks).
+        pass.entries
+            .sort_unstable_by_key(|e| (e.cut.edge, e.master, e.pass_ord));
+
+        // 3. Assign monotonic sequence numbers and append to the bounded ring buffer.
+        for staged in pass.entries.drain(..) {
+            let seq = self.next_seq;
+            self.next_seq = self.next_seq.wrapping_add(1);
+            let m = usize::from(staged.master);
+            if let Some(active) = staged_active[m]
+                && active.ord == staged.pass_ord
+            {
+                next_in_flight[m] = Some(CarryTarget {
+                    seq,
+                    pc: active.pc,
+                    len: active.len,
+                    expected: active.expected,
+                    bytes: active.bytes,
+                    dirty: false,
+                });
+            }
+            self.total_recorded = self.total_recorded.saturating_add(1);
+            if self.entries.len() == self.config.capacity {
+                self.entries.pop_front();
+                self.dropped = self.dropped.saturating_add(1);
+            }
+            self.entries.push_back(TraceEntry {
+                seq,
+                cut: staged.cut,
+                source: if staged.master == 0 { M68K } else { Z80 },
+                pc: staged.pc,
+                bytes: staged.bytes,
+                len: staged.len,
+                registers: staged.registers,
+            });
+        }
+        self.in_flight = next_in_flight;
+        self.restore_scratch(pass.entries);
+    }
+
+    fn apply_carry(&mut self, carry: CarryTarget) {
+        if let Some(entry) = self.entry_mut(carry.seq) {
+            entry.bytes = carry.bytes;
+            entry.len = carry.len;
+        }
+    }
+
+    fn entry_mut(&mut self, seq: u64) -> Option<&mut TraceEntry> {
+        let oldest = self.entries.front()?.seq;
+        let offset = usize::try_from(seq.checked_sub(oldest)?).ok()?;
+        let entry = self.entries.get_mut(offset)?;
+        (entry.seq == seq).then_some(entry)
+    }
+
+    fn restore_scratch(&mut self, mut buf: Vec<StagedEntry>) {
+        if buf.capacity() > 32_768 {
+            buf.shrink_to(4_096);
+        }
+        self.scratch = buf;
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TraceMark<M> {
+    base: M,
+    entries_len: usize,
+    active: [Option<ActiveSlot>; 2],
+    finished_carry: [Option<CarryTarget>; 2],
+    pending_regs: [Option<RegisterSample>; 2],
+}
+
+pub(super) struct TraceObserver<'a, O, const REGISTERS: bool> {
+    base: &'a mut O,
+    pass: RefCell<&'a mut Pass>,
+}
+
+impl<'a, O, const REGISTERS: bool> TraceObserver<'a, O, REGISTERS> {
+    pub(super) fn new(base: &'a mut O, pass: &'a mut Pass) -> Self {
+        Self {
+            base,
+            pass: pass.into(),
+        }
+    }
+}
+
+impl<O: Rewind, const REGISTERS: bool> Rewind for TraceObserver<'_, O, REGISTERS> {
+    type Mark = TraceMark<O::Mark>;
+
+    fn mark(&mut self) -> Self::Mark {
+        let pass = self.pass.get_mut();
+        TraceMark {
+            base: self.base.mark(),
+            entries_len: pass.entries.len(),
+            active: pass.active,
+            finished_carry: pass.finished_carry,
+            pending_regs: pass.pending_regs,
+        }
+    }
+
+    fn rewind(&mut self, mark: &Self::Mark) {
+        self.base.rewind(&mark.base);
+        let pass = self.pass.get_mut();
+        pass.entries.truncate(mark.entries_len);
+        pass.active = mark.active;
+        pass.finished_carry = mark.finished_carry;
+        pass.pending_regs = mark.pending_regs;
+        for slot in pass.active.into_iter().flatten() {
+            if let ActiveSlot::Staged {
+                index,
+                len,
+                expected,
+                bytes,
+                ..
+            } = slot
+                && let Some(entry) = pass.entries.get_mut(index)
+            {
+                entry.bytes = bytes;
+                entry.len = len;
+                entry.expected = expected;
+            }
+        }
+    }
+}
+
+impl<O: Observer, const REGISTERS: bool> Observer for TraceObserver<'_, O, REGISTERS> {
+    type Reason = O::Reason;
+    const ENABLED: bool = true;
+    const BUS_PROBES: u8 = O::BUS_PROBES;
+    const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
+    const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
+    const MD_EVENTS: bool = O::MD_EVENTS;
+    const RULE_EVENTS: bool = O::RULE_EVENTS || REGISTERS;
+    const MD_BYTES: bool = true;
+
+    fn md_ram_write(&mut self, write: MdRamWrite) {
+        self.base.md_ram_write(write);
+    }
+
+    fn md_stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
+        self.base.md_stack(master, event, bank);
+    }
+
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        if REGISTERS && self.pass.borrow().wants_master(master) {
+            return true;
+        }
+        self.base.wants_pc_registers(master, pc)
+    }
+
+    fn md_registers(&mut self, regs: Option<RegisterSample>) {
+        if REGISTERS && let Some(sample) = regs {
+            let slot = match sample {
+                RegisterSample::M68k { .. } => 0,
+                RegisterSample::Z80(_) => 1,
+            };
+            self.pass.get_mut().pending_regs[slot] = Some(sample);
+        }
+        self.base.md_registers(regs);
+    }
+
+    fn md_finish(
+        &mut self,
+        from: Time,
+        until: Time,
+        stop: impl FnMut(u16, Time, u64, u16, Self::Reason),
+    ) -> Time {
+        self.base.md_finish(from, until, stop)
+    }
+
+    fn audio_stem(&mut self, stem: AudioStem, at: Time, level: [i16; 2]) {
+        self.base.audio_stem(stem, at, level);
+    }
+
+    fn md_fact(&self, fact: ObservationFact) {
+        self.base.md_fact(fact);
+    }
+
+    fn md_announced_handler(&self, fact: &ObservationFact) {
+        self.base.md_announced_handler(fact);
+    }
+
+    fn md_instruction(&self, master: u8, start: InstructionStart) {
+        self.base.md_instruction(master, start);
+    }
+
+    fn md_bytes(&self, master: u8, addr: u32, bytes: &[u8]) {
+        self.pass.borrow_mut().record_bytes(master, addr, bytes);
+        self.base.md_bytes(master, addr, bytes);
+    }
+
+    fn event(&mut self, master: u8, event: &Event) {
+        self.base.event(master, event);
+    }
+
+    fn apply(&mut self, resource: u16, event: &Apply) {
+        self.base.apply(resource, event);
+    }
+
+    fn reserve(&mut self, resource: u16, reservation: &Reservation) {
+        self.base.reserve(resource, reservation);
+    }
+
+    fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        let pass = self.pass.get_mut();
+        match *event {
+            ProbeEvent::Insn { master, pc, at } => {
+                pass.record_insn(master, pc, at, REGISTERS);
+            }
+            ProbeEvent::InsnEnd { master, .. }
+            | ProbeEvent::Accept {
+                master,
+                kind: InputKind::Interrupt | InputKind::Reset,
+                ..
+            } => {
+                pass.end_insn(master);
+            }
+            _ => {}
+        }
+        self.base.probe(event, resumed)
+    }
+}
+
+const fn pc_mask(master: u8) -> u32 {
+    if master == 0 { 0x00ff_ffff } else { 0xffff }
+}
+
+const fn max_bytes(master: u8) -> u8 {
+    if master == 0 {
+        M68K_MAX_BYTES
+    } else {
+        Z80_MAX_BYTES
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_bytes(
+    master: u8,
+    mask: u32,
+    max_len: u8,
+    pc: u32,
+    buf: &mut [u8; MAX_TRACE_BYTES],
+    len: &mut u8,
+    expected: &mut Option<u8>,
+    addr: u32,
+    incoming: &[u8],
+) -> bool {
+    if master == 0
+        && *len == 0
+        && (addr & mask) == pc
+        && let [hi, lo] = *incoming
+    {
+        *expected = Some(listing::m68k_bytes(u16::from_be_bytes([hi, lo])).min(max_len));
+    }
+    let cap = expected.unwrap_or(max_len).min(max_len);
+    if *len >= cap {
+        return false;
+    }
+    if (addr & mask) != pc.wrapping_add(u32::from(*len)) & mask {
+        return false;
+    }
+    let used = usize::from(*len);
+    let copied = incoming.len().min(usize::from(cap).saturating_sub(used));
+    if copied == 0 {
+        return false;
+    }
+    buf[used..used + copied].copy_from_slice(&incoming[..copied]);
+    *len += u8::try_from(copied).expect("bounded trace instruction bytes");
+    true
+}
+
+/// Opportunistically fill remaining bytes of an instruction still in-flight at a stop
+/// cut using side-effect-free `debug_byte` peeks, without crossing into the next instruction.
+fn top_up_bytes(
+    system: &System<Md>,
+    master: u8,
+    pc: u32,
+    buf: &mut [u8; MAX_TRACE_BYTES],
+    len: &mut u8,
+    mut expected: Option<u8>,
+) {
+    let (cpu, slot, mask, max_len) = if master == 0 {
+        (
+            Cpu::M68k,
+            MasterSlot::M68000,
+            0x00ff_ffff_u32,
+            M68K_MAX_BYTES,
+        )
+    } else {
+        (Cpu::Z80, MasterSlot::Z80, 0xffff_u32, Z80_MAX_BYTES)
+    };
+    if master == 0 && expected.is_none() && *len >= 2 {
+        expected = Some(listing::m68k_bytes(u16::from_be_bytes([buf[0], buf[1]])).min(max_len));
+    }
+    let mut cap = expected.unwrap_or(max_len).min(max_len);
+    while *len < cap {
+        let addr = pc.wrapping_add(u32::from(*len)) & mask;
+        let Some(byte) = system.debug_byte(slot, addr) else {
+            break;
+        };
+        buf[usize::from(*len)] = byte;
+        *len += 1;
+        if master == 0 && expected.is_none() && *len == 2 {
+            let decoded_len =
+                listing::m68k_bytes(u16::from_be_bytes([buf[0], buf[1]])).min(max_len);
+            expected = Some(decoded_len);
+            cap = decoded_len;
+        }
+        if master == 1
+            && let Some(row) = listing::decode(cpu, pc, &buf[..usize::from(*len)])
+        {
+            *len = u8::try_from(row.bytes.len()).expect("Z80 instruction bytes <= 4");
+            break;
+        }
+    }
+}
+
+const fn convert_registers(sample: RegisterSample) -> TraceRegisters {
+    match sample {
+        RegisterSample::M68k {
+            data, address, sr, ..
+        } => TraceRegisters::M68k {
+            d: data,
+            a: address,
+            sr,
+        },
+        RegisterSample::Z80(z) => TraceRegisters::Z80 {
+            af: z.pairs[0],
+            bc: z.pairs[1],
+            de: z.pairs[2],
+            hl: z.pairs[3],
+            ix: z.ix,
+            iy: z.iy,
+            sp: z.sp,
+            i: z.i,
+            r: z.r,
+            iff1: z.iff1,
+            iff2: z.iff2,
+            im: z.im,
+        },
+    }
+}
+
+/// Format a host-API [`TraceEntry`] using `top-probe::trace` and the session's symbols.
+#[must_use]
+pub(super) fn format_entry(entry: &TraceEntry, symbols: &Symbols) -> Option<String> {
+    let cpu = match entry.source {
+        M68K => Cpu::M68k,
+        Z80 => Cpu::Z80,
+        _ => return None,
+    };
+    let registers = entry.registers.map(|regs| match regs {
+        TraceRegisters::M68k { d, a, sr } => TraceRegisterSnapshot::M68k { d, a, sr },
+        TraceRegisters::Z80 {
+            af,
+            bc,
+            de,
+            hl,
+            ix,
+            iy,
+            sp,
+            i,
+            r,
+            iff1,
+            iff2,
+            im,
+        } => TraceRegisterSnapshot::Z80 {
+            af,
+            bc,
+            de,
+            hl,
+            ix,
+            iy,
+            sp,
+            i,
+            r,
+            iff1,
+            iff2,
+            im,
+        },
+    });
+    let record = TraceRecord {
+        seq: entry.seq,
+        cut: entry.cut,
+        cpu,
+        pc: entry.pc,
+        bytes: entry.instruction_bytes(),
+        registers,
+    };
+    Some(top_probe::trace::format_line(&record, symbols))
+}

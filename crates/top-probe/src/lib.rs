@@ -10,6 +10,7 @@ pub mod listing;
 pub mod rules;
 pub mod stack;
 pub mod symbols;
+pub mod trace;
 pub mod writes;
 
 use alloc::vec::Vec;

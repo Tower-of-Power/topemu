@@ -240,7 +240,8 @@ impl MdStaging {
                     armed = allowed && retained && self.debug.armed();
                 }
                 let track = allowed && retained && self.debug.tracking_writers();
-                let result = if capture || armed || track {
+                let tracing = allowed && retained && self.debug.tracing();
+                let result = if capture || armed || track || tracing {
                     let journal = if capture {
                         self.observation.as_deref_mut()
                     } else {
