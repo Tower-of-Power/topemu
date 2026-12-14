@@ -2,6 +2,10 @@
 use super::*;
 use top_bus::av::{AudioSink, PcmBatch};
 use top_opnb::{ADPCM_PERIOD, FM_PERIOD, Opnb, SSG_PERIOD};
+use top_sound_rig::{
+    EventLog, TimedWrite,
+    ngcd::{NgcdRig, NgcdWrite, OpnbBank},
+};
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 struct Samples {
@@ -612,4 +616,164 @@ fn play_matches_single_step_with_pad_and_tray_inside_a_batch() {
     let (play, _) = lockstep(fixture, &[Grid::OUTPUT_PAIR], &[]);
     assert_eq!(play.machine.sys.controls.pads[0], 0x51);
     assert!(play.machine.sys.controls.open);
+}
+
+#[test]
+fn core_pcm_matches_sound_rig_replay_bit_for_bit() {
+    fn wr(code: &mut Vec<u8>, bank: u8, reg: u8, value: u8) {
+        code.extend_from_slice(&[
+            0x3e,
+            reg,
+            0xd3,
+            4 + 2 * bank,
+            0x3e,
+            value,
+            0xd3,
+            5 + 2 * bank,
+        ]);
+    }
+
+    fn fm(code: &mut Vec<u8>, bank: u8, pitch_high: u8, pan: u8, key: u8) {
+        wr(code, bank, 0xa5, pitch_high);
+        wr(code, bank, 0xa1, 0);
+        wr(code, bank, 0xb1, 7);
+        wr(code, bank, 0xb5, pan);
+        for offset in [0, 4, 8, 12] {
+            wr(code, bank, 0x31 + offset, 1);
+            wr(code, bank, 0x51 + offset, 31);
+            wr(code, bank, 0x81 + offset, 0x0f);
+        }
+        wr(code, 0, 0x28, key);
+    }
+
+    let pattern: Vec<u8> = (0..256u32)
+        .map(|i| {
+            u8::try_from(i)
+                .unwrap()
+                .wrapping_mul(0x35)
+                .wrapping_add(0x11)
+        })
+        .collect();
+
+    let mut sys = boot(&[0x60fe]);
+    let m = &mut sys.machine.sys;
+    assert!(m.memory.ram[PCM].write(0, &pattern));
+    let pcm_ram = m.memory.ram[PCM].bytes().to_vec();
+
+    let mut code = Vec::new();
+    // FM voices on both banks, hard-left and hard-right.
+    fm(&mut code, 0, 0x24, 0x80, 0xf1);
+    fm(&mut code, 1, 0x28, 0x40, 0xf5);
+    // SSG tone A plus noise through the shared envelope.
+    wr(&mut code, 0, 0x00, 0x22);
+    wr(&mut code, 0, 0x06, 0x08);
+    wr(&mut code, 0, 0x07, 0x36);
+    wr(&mut code, 0, 0x08, 0x10);
+    wr(&mut code, 0, 0x0b, 0x10);
+    wr(&mut code, 0, 0x0d, 0x0a);
+    // Ignored ADPCM-B programming on bank A.
+    for (reg, value) in [(0x10, 0xd0), (0x11, 0xc0), (0x1b, 0xff)] {
+        wr(&mut code, 0, reg, value);
+    }
+    // ADPCM-A voice 0 from the synthetic PCM RAM block, stereo at full level.
+    wr(&mut code, 1, 0x01, 0x3f);
+    wr(&mut code, 1, 0x08, 0xdf);
+    wr(&mut code, 1, 0x10, 0);
+    wr(&mut code, 1, 0x18, 0);
+    wr(&mut code, 1, 0x20, 0);
+    wr(&mut code, 1, 0x28, 0);
+    wr(&mut code, 1, 0x00, 0x01);
+    code.push(0x76);
+    sound_program(m, 0, &code);
+
+    let end = 32 * Grid::OUTPUT_PAIR;
+    let mut slot = sys.slot();
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let mut core_pcm = Samples::default();
+    capture(&mut sys, &mut trace, end, &mut slot, &mut core_pcm);
+    assert_eq!(
+        core_pcm.frames.len() as u64,
+        end.div_ceil(Grid::OUTPUT_PAIR)
+    );
+    assert!(
+        core_pcm
+            .frames
+            .iter()
+            .any(|&[l, r]| l != 0 && r != 0 && l != r),
+        "parity fixture must produce non-zero stereo output with L != R"
+    );
+
+    let mut seq = 0;
+    let timed: Vec<TimedWrite<NgcdWrite>> = trace
+        .obs
+        .events
+        .iter()
+        .filter_map(|(master, event)| match event {
+            Event::Cycle {
+                kind: CycleKind::IoWrite,
+                addr,
+                data,
+                effect,
+                ..
+            } if *master == SOUND => {
+                let value = u8::try_from(*data).unwrap();
+                let write = match addr & 0xff {
+                    4 => NgcdWrite::OpnbAddress {
+                        bank: OpnbBank::A,
+                        reg: value,
+                    },
+                    5 => NgcdWrite::OpnbData {
+                        bank: OpnbBank::A,
+                        value,
+                    },
+                    6 => NgcdWrite::OpnbAddress {
+                        bank: OpnbBank::B,
+                        reg: value,
+                    },
+                    7 => NgcdWrite::OpnbData {
+                        bank: OpnbBank::B,
+                        value,
+                    },
+                    _ => return None,
+                };
+                let timed = TimedWrite {
+                    tick: *effect,
+                    seq,
+                    write,
+                };
+                seq += 1;
+                Some(timed)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!timed.is_empty());
+    assert!(timed.iter().any(|event| matches!(
+        event.write,
+        NgcdWrite::OpnbAddress {
+            bank: OpnbBank::A,
+            reg: 0x10
+        }
+    )));
+
+    let log = EventLog::new(timed).unwrap();
+    let mut rig = NgcdRig::new(&log, &pcm_ram);
+    let mut rig_frames = Vec::new();
+    rig.render_until(end, |_at, frame| rig_frames.push(frame));
+    assert_eq!(rig_frames, core_pcm.frames);
+
+    let mut split = NgcdRig::new(&log, &pcm_ram);
+    let mut split_frames = Vec::new();
+    for cut in [
+        0,
+        1,
+        Grid::OUTPUT_PAIR - 1,
+        Grid::OUTPUT_PAIR,
+        5 * Grid::OUTPUT_PAIR + 123,
+        end - 1,
+    ] {
+        split.render_until(cut, |_at, frame| split_frames.push(frame));
+    }
+    split.render_until(end, |_at, frame| split_frames.push(frame));
+    assert_eq!(split_frames, core_pcm.frames);
 }

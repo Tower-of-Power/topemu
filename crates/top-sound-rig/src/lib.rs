@@ -14,6 +14,7 @@
 extern crate alloc;
 
 pub mod expansion;
+pub mod ngcd;
 pub mod sms;
 
 use alloc::{boxed::Box, vec::Vec};
