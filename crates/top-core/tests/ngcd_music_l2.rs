@@ -38,24 +38,24 @@ const PCM_BASE: u32 = 0x00c0_2000;
 const Z80_HARDWARE_TICKS: u64 = 1764;
 
 /// 68000 harness assembled with GNU Binutils 2.44 from:
-/// move.b #1,$FF016F; move.w #$30,$FF0004; move.w #$2000,sr;
-/// lea PCM,%a0; move.l #PCMLEN,%d0; jsr LOADER;
-/// lea Z80,%a0; move.l #Z80LEN,%d0; jsr LOADER+4;
-/// loop: stop #$2000; bra loop
-/// handler at +0x100: move.w #4,$3C000C; jsr LOADER+8; rte.
+/// `move.b #1,$FF016F; move.w #$30,$FF0004; move.w #$2000,sr;`
+/// `topsound_ngcd_load_pcm(PCM, PCMLEN);`
+/// `topsound_ngcd_load_z80(Z80, Z80LEN);`
+/// `loop: stop #$2000; bra loop`
+/// handler at `+0x100`: `move.w #4,$3C000C; jsr LOADER+8; rte`.
 /// Enabling `VBlank` before the uploads keeps every tick on the
 /// regular raster cadence (no latched replay), and the handler is
-/// register-transparent while the loader copies.
+/// register-transparent while the loader runs.
 /// Longword placeholders `0x1111_0000` (+offset), `0x2222_2222`,
 /// `0x3333_3333`, `0x4444_4444` and `0x5555_5555` are patched to the
-/// loader base and the
-/// uploaded image addresses/lengths before the ROM is built.
+/// loader base and the uploaded image addresses/lengths before the ROM
+/// is built.
 const HARNESS: [u8; 272] = [
     0x13, 0xfc, 0x00, 0x01, 0x00, 0xff, 0x01, 0x6f, 0x33, 0xfc, 0x00, 0x30, 0x00, 0xff, 0x00, 0x04,
-    0x46, 0xfc, 0x20, 0x00, 0x41, 0xf9, 0x22, 0x22, 0x22, 0x22, 0x20, 0x3c, 0x33, 0x33, 0x33, 0x33,
-    0x4e, 0xb9, 0x11, 0x11, 0x00, 0x00, 0x41, 0xf9, 0x44, 0x44, 0x44, 0x44, 0x20, 0x3c, 0x55, 0x55,
-    0x55, 0x55, 0x4e, 0xb9, 0x11, 0x11, 0x00, 0x04, 0x4e, 0x72, 0x20, 0x00, 0x60, 0xfa, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x46, 0xfc, 0x20, 0x00, 0x2f, 0x3c, 0x33, 0x33, 0x33, 0x33, 0x2f, 0x3c, 0x22, 0x22, 0x22, 0x22,
+    0x4e, 0xb9, 0x11, 0x11, 0x00, 0x00, 0x50, 0x8f, 0x2f, 0x3c, 0x55, 0x55, 0x55, 0x55, 0x2f, 0x3c,
+    0x44, 0x44, 0x44, 0x44, 0x4e, 0xb9, 0x11, 0x11, 0x00, 0x04, 0x50, 0x8f, 0x4e, 0x72, 0x20, 0x00,
+    0x60, 0xfa, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -71,29 +71,72 @@ const HARNESS: [u8; 272] = [
 ];
 
 /// Multi-bank upload harness: fills program DRAM at $100000 with a
-/// descending-counter pattern, uploads it through `load_pcm` and
-/// spins. Placeholders are patched like [`HARNESS`].
-const MULTIBANK_HARNESS: [u8; 52] = [
+/// descending-counter pattern, loads callee-saved sentinels
+/// (`d2/d3/a2`), exercises the NULL and zero-length no-op guards on
+/// both upload routines, uploads the full image through `load_pcm`,
+/// and corrupts byte 0 if any callee-saved register changed.
+/// Placeholders are patched like [`HARNESS`].
+const MULTIBANK_HARNESS: [u8; 202] = [
     0x13, 0xfc, 0x00, 0x01, 0x00, 0xff, 0x01, 0x6f, 0x2e, 0x7c, 0x00, 0x1f, 0xf0, 0x00, 0x20, 0x7c,
     0x00, 0x10, 0x00, 0x00, 0x20, 0x3c, 0x66, 0x66, 0x66, 0x66, 0x20, 0xc0, 0x59, 0x80, 0x66, 0xfa,
-    0x20, 0x7c, 0x00, 0x10, 0x00, 0x00, 0x20, 0x3c, 0x66, 0x66, 0x66, 0x66, 0x4e, 0xb9, 0x11, 0x11,
-    0x00, 0x00, 0x60, 0xfe,
+    0x24, 0x3c, 0xca, 0xfe, 0xba, 0xbe, 0x26, 0x3c, 0xde, 0xad, 0xbe, 0xef, 0x24, 0x7c, 0x13, 0x57,
+    0x9b, 0xdf, 0x2f, 0x3c, 0x00, 0x00, 0x10, 0x00, 0x2f, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x4e, 0xb9,
+    0x11, 0x11, 0x00, 0x00, 0x50, 0x8f, 0x2f, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x2f, 0x3c, 0x00, 0x10,
+    0x00, 0x00, 0x4e, 0xb9, 0x11, 0x11, 0x00, 0x00, 0x50, 0x8f, 0x2f, 0x3c, 0x00, 0x00, 0x01, 0x00,
+    0x2f, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x4e, 0xb9, 0x11, 0x11, 0x00, 0x04, 0x50, 0x8f, 0x2f, 0x3c,
+    0x00, 0x00, 0x00, 0x00, 0x2f, 0x3c, 0x00, 0x10, 0x00, 0x00, 0x4e, 0xb9, 0x11, 0x11, 0x00, 0x04,
+    0x50, 0x8f, 0x2f, 0x3c, 0x66, 0x66, 0x66, 0x66, 0x2f, 0x3c, 0x00, 0x10, 0x00, 0x00, 0x4e, 0xb9,
+    0x11, 0x11, 0x00, 0x00, 0x50, 0x8f, 0x0c, 0x82, 0xca, 0xfe, 0xba, 0xbe, 0x66, 0x10, 0x0c, 0x83,
+    0xde, 0xad, 0xbe, 0xef, 0x66, 0x08, 0xb5, 0xfc, 0x13, 0x57, 0x9b, 0xdf, 0x67, 0x1a, 0x42, 0x39,
+    0x00, 0x10, 0x00, 0x00, 0x2f, 0x3c, 0x00, 0x00, 0x00, 0x01, 0x2f, 0x3c, 0x00, 0x10, 0x00, 0x00,
+    0x4e, 0xb9, 0x11, 0x11, 0x00, 0x00, 0x50, 0x8f, 0x60, 0xfe,
+];
+
+/// Mailbox control harness: uploads PCM and Z80 with `VBlank` masked off
+/// in software (`$100001 = 0`), then arms `VBlank` (`$100001 = 1`) and
+/// sequences step `$100000`: tick (0, 1), stop (2), ignored tick (3),
+/// restart (4), tick (5, 6, ...). Placeholders are patched like
+/// [`HARNESS`].
+const CONTROL_HARNESS: [u8; 324] = [
+    0x13, 0xfc, 0x00, 0x01, 0x00, 0xff, 0x01, 0x6f, 0x42, 0x39, 0x00, 0x10, 0x00, 0x00, 0x42, 0x39,
+    0x00, 0x10, 0x00, 0x01, 0x33, 0xfc, 0x00, 0x30, 0x00, 0xff, 0x00, 0x04, 0x46, 0xfc, 0x20, 0x00,
+    0x2f, 0x3c, 0x33, 0x33, 0x33, 0x33, 0x2f, 0x3c, 0x22, 0x22, 0x22, 0x22, 0x4e, 0xb9, 0x11, 0x11,
+    0x00, 0x00, 0x50, 0x8f, 0x2f, 0x3c, 0x55, 0x55, 0x55, 0x55, 0x2f, 0x3c, 0x44, 0x44, 0x44, 0x44,
+    0x4e, 0xb9, 0x11, 0x11, 0x00, 0x04, 0x50, 0x8f, 0x13, 0xfc, 0x00, 0x01, 0x00, 0x10, 0x00, 0x01,
+    0x4e, 0x72, 0x20, 0x00, 0x60, 0xfa, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x33, 0xfc, 0x00, 0x04, 0x00, 0x3c, 0x00, 0x0c, 0x4a, 0x39, 0x00, 0x10, 0x00, 0x01, 0x67, 0x32,
+    0x2f, 0x00, 0x10, 0x39, 0x00, 0x10, 0x00, 0x00, 0x52, 0x39, 0x00, 0x10, 0x00, 0x00, 0x0c, 0x00,
+    0x00, 0x02, 0x67, 0x0e, 0x0c, 0x00, 0x00, 0x04, 0x67, 0x10, 0x4e, 0xb9, 0x11, 0x11, 0x00, 0x08,
+    0x60, 0x0e, 0x4e, 0xb9, 0x11, 0x11, 0x00, 0x0c, 0x60, 0x06, 0x4e, 0xb9, 0x11, 0x11, 0x00, 0x10,
+    0x20, 0x1f, 0x4e, 0x73,
 ];
 
 #[derive(Default)]
 struct Trace {
     markers: Vec<u64>,
     strobes: Vec<(u64, NgcdWrite)>,
+    status: Vec<(u64, u8)>,
     sound_resets: Vec<u64>,
 }
 
 impl Rewind for Trace {
-    type Mark = (usize, usize, usize);
+    type Mark = (usize, usize, usize, usize);
 
     fn mark(&mut self) -> Self::Mark {
         (
             self.markers.len(),
             self.strobes.len(),
+            self.status.len(),
             self.sound_resets.len(),
         )
     }
@@ -101,7 +144,8 @@ impl Rewind for Trace {
     fn rewind(&mut self, mark: &Self::Mark) {
         self.markers.truncate(mark.0);
         self.strobes.truncate(mark.1);
-        self.sound_resets.truncate(mark.2);
+        self.status.truncate(mark.2);
+        self.sound_resets.truncate(mark.3);
     }
 }
 
@@ -142,6 +186,10 @@ impl Observer for Trace {
                             bank: OpnbBank::B,
                             value,
                         },
+                        0x0c => {
+                            self.status.push((effect, value));
+                            return;
+                        }
                         _ => return,
                     };
                     self.strobes.push((effect, write));
@@ -622,7 +670,8 @@ fn ngcd_load_pcm_crosses_bank_boundary() {
     let loader = &files["loader.bin"];
     let mut harness = MULTIBANK_HARNESS.to_vec();
     assert_eq!(patch_long(&mut harness, 0x6666_6666, LEN), 2);
-    assert_eq!(patch_long(&mut harness, 0x1111_0000, LOADER_BASE), 1);
+    assert_eq!(patch_long(&mut harness, 0x1111_0000, LOADER_BASE), 4);
+    assert_eq!(patch_long(&mut harness, 0x1111_0004, LOADER_BASE + 4), 2);
     let firmware = synthetic_firmware(&harness, loader, None, None);
     let mut sys = boot(firmware);
     let mut slot = sys.slot();
@@ -648,7 +697,254 @@ fn ngcd_load_pcm_crosses_bank_boundary() {
             .zip(&expected)
             .position(|(got, want)| got != want),
         None,
-        "first mismatching PCM byte in multi-bank upload"
+        "first mismatching PCM byte in multi-bank upload (ram[..8]={:02x?}, want[..8]={:02x?}, dram[..8]={:02x?})",
+        &ram[..8],
+        &expected[..8],
+        &sys.ngcd_ram_slice(0).expect("DRAM")[0x10_0000..0x10_0008]
     );
     assert!(ram[expected.len()..].iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn ngcd_stop_and_restart_commands_mute_and_resume() {
+    let song = fixture(false);
+    let compiled = compiler::ngcd::compile(&song, 0, compiler::Options::default()).unwrap();
+    let files = package_files(&song);
+    let z80 = &files["z80.bin"];
+    let pcm = &files["pcm.bin"];
+    let loader = &files["loader.bin"];
+    let z80_base = PCM_BASE + u32::try_from(pcm.len()).unwrap().div_ceil(0x1000) * 0x1000;
+    assert!(z80_base as usize + z80.len() < 0xc0_0000 + 0x80000);
+
+    let mut harness = CONTROL_HARNESS.to_vec();
+    assert_eq!(patch_long(&mut harness, 0x1111_0000, LOADER_BASE), 1);
+    assert_eq!(patch_long(&mut harness, 0x1111_0004, LOADER_BASE + 4), 1);
+    assert_eq!(patch_long(&mut harness, 0x1111_0008, LOADER_BASE + 8), 1);
+    assert_eq!(patch_long(&mut harness, 0x1111_000c, LOADER_BASE + 12), 1);
+    assert_eq!(patch_long(&mut harness, 0x1111_0010, LOADER_BASE + 16), 1);
+    assert_eq!(patch_long(&mut harness, 0x2222_2222, PCM_BASE), 1);
+    assert_eq!(
+        patch_long(&mut harness, 0x3333_3333, u32::try_from(pcm.len()).unwrap()),
+        1
+    );
+    assert_eq!(patch_long(&mut harness, 0x4444_4444, z80_base), 1);
+    assert_eq!(
+        patch_long(&mut harness, 0x5555_5555, u32::try_from(z80.len()).unwrap()),
+        1
+    );
+
+    let firmware = synthetic_firmware(
+        &harness,
+        loader,
+        Some((pcm, PCM_BASE)),
+        Some((z80, z80_base)),
+    );
+    let mut sys = boot(firmware);
+    let mut slot = sys.slot();
+    let mut obs = Inspect::trace(Trace::default(), TableKind::Exact);
+
+    let probe_end = Time::ngcd(4 * FIELD);
+    assert_eq!(
+        sys.run_until(&mut obs, probe_end, &mut slot),
+        RunOutcome::Reached(probe_end)
+    );
+    assert!(!obs.obs.markers.is_empty(), "expected initial field marker");
+    let epoch = obs.obs.markers[0];
+
+    let cut = Time::ngcd(epoch + 6 * FIELD + FIELD / 2);
+    assert_eq!(
+        sys.run_until(&mut obs, cut, &mut slot),
+        RunOutcome::Reached(cut)
+    );
+
+    assert_eq!(obs.obs.markers.len(), 4, "markers across stop and restart");
+    assert_eq!(obs.obs.markers[1], epoch + FIELD, "field 1 marker drift");
+    let resumed = obs.obs.markers[2];
+    assert!(
+        resumed.abs_diff(epoch + 5 * FIELD) <= 4 * Z80_HARDWARE_TICKS,
+        "resumed field 0 arrived at {resumed}, expected near {}",
+        epoch + 5 * FIELD
+    );
+    assert_eq!(
+        obs.obs.markers[3],
+        resumed + FIELD,
+        "resumed field 1 marker drift"
+    );
+
+    let statuses: Vec<u8> = obs.obs.status.iter().map(|&(_, s)| s).collect();
+    assert_eq!(statuses, [1, 2, 2, 0, 1, 2, 2], "port $0C status bytes");
+
+    let first_pass: Vec<TimedWrite<NgcdWrite>> = compiled
+        .events
+        .as_slice()
+        .iter()
+        .copied()
+        .take_while(|event| event.tick < 2 * FIELD)
+        .collect();
+    let pass_len = first_pass.len();
+    let mute = mute_sequence();
+    assert_eq!(obs.obs.strobes.len(), pass_len * 2 + mute.len());
+
+    for (index, (&(tick, write), event)) in obs.obs.strobes[..pass_len]
+        .iter()
+        .zip(&first_pass)
+        .enumerate()
+    {
+        assert_eq!(write, event.write, "pre-stop strobe {index}");
+        assert_eq!(tick, epoch + event.tick, "pre-stop strobe {index} timing");
+    }
+    let mute_slice = &obs.obs.strobes[pass_len..pass_len + mute.len()];
+    let mute_writes: Vec<NgcdWrite> = mute_slice.iter().map(|&(_, write)| write).collect();
+    assert_eq!(mute_writes, mute, "stop command mute sequence");
+    for &(tick, _) in mute_slice {
+        assert!(tick > epoch + 2 * FIELD && tick < epoch + 3 * FIELD);
+    }
+    for (index, (&(tick, write), event)) in obs.obs.strobes[pass_len + mute.len()..]
+        .iter()
+        .zip(&first_pass)
+        .enumerate()
+    {
+        assert_eq!(write, event.write, "resumed strobe {index}");
+        assert_eq!(tick, resumed + event.tick, "resumed strobe {index} timing");
+    }
+}
+
+fn full_capacity_z80(
+    player_prefix: &[u8],
+    cap: usize,
+) -> (Vec<u8>, Vec<NgcdWrite>, [NgcdWrite; 2]) {
+    let mut z80 = player_prefix.to_vec();
+    let mut expected_f0 = Vec::with_capacity(cap);
+    z80.extend_from_slice(&u16::try_from(cap).unwrap().to_le_bytes());
+    for slot in 0..cap {
+        let (port, value, write) = if slot % 2 == 0 {
+            (
+                0x04,
+                0x07,
+                NgcdWrite::OpnbAddress {
+                    bank: OpnbBank::A,
+                    reg: 0x07,
+                },
+            )
+        } else {
+            (
+                0x05,
+                0x3f,
+                NgcdWrite::OpnbData {
+                    bank: OpnbBank::A,
+                    value: 0x3f,
+                },
+            )
+        };
+        z80.push(port);
+        z80.push(value);
+        expected_f0.push(write);
+    }
+    let field1_addr = u16::try_from(0x0200 + 4 + cap * 2).unwrap();
+    z80.extend_from_slice(&field1_addr.to_le_bytes());
+
+    let expected_f1 = [
+        NgcdWrite::OpnbAddress {
+            bank: OpnbBank::A,
+            reg: 0x08,
+        },
+        NgcdWrite::OpnbData {
+            bank: OpnbBank::A,
+            value: 0x00,
+        },
+    ];
+    z80.extend_from_slice(&2u16.to_le_bytes());
+    z80.extend_from_slice(&[0x04, 0x08, 0x05, 0x00]);
+    let stop_addr = field1_addr + 8;
+    z80.extend_from_slice(&stop_addr.to_le_bytes());
+    z80.extend_from_slice(&0xffffu16.to_le_bytes());
+    (z80, expected_f0, expected_f1)
+}
+
+#[test]
+fn ngcd_full_capacity_field_completes_without_lost_wakeup() {
+    let cap = compiler::ngcd::capacity(RenderProfile::NgcdV1);
+    assert_eq!(cap, 879);
+
+    let files = package_files(&fixture(false));
+    let loader = &files["loader.bin"];
+    let player_prefix = &files["z80.bin"][..0x200];
+    assert_eq!(&player_prefix[0x100..0x102], &0x0200u16.to_le_bytes());
+    let (z80, expected_f0, expected_f1) = full_capacity_z80(player_prefix, cap);
+
+    let z80_base = PCM_BASE + 0x1000;
+    let mut harness = HARNESS.to_vec();
+    assert_eq!(patch_long(&mut harness, 0x1111_0000, LOADER_BASE), 1);
+    assert_eq!(patch_long(&mut harness, 0x1111_0004, LOADER_BASE + 4), 1);
+    assert_eq!(patch_long(&mut harness, 0x1111_0008, LOADER_BASE + 8), 1);
+    assert_eq!(patch_long(&mut harness, 0x2222_2222, PCM_BASE), 1);
+    assert_eq!(patch_long(&mut harness, 0x3333_3333, 0), 1);
+    assert_eq!(patch_long(&mut harness, 0x4444_4444, z80_base), 1);
+    assert_eq!(
+        patch_long(&mut harness, 0x5555_5555, u32::try_from(z80.len()).unwrap()),
+        1
+    );
+
+    let firmware = synthetic_firmware(&harness, loader, None, Some((&z80, z80_base)));
+    let mut sys = boot(firmware);
+    let mut slot = sys.slot();
+    let mut obs = Inspect::trace(Trace::default(), TableKind::Exact);
+
+    let probe_end = Time::ngcd(2 * FIELD);
+    assert_eq!(
+        sys.run_until(&mut obs, probe_end, &mut slot),
+        RunOutcome::Reached(probe_end)
+    );
+    assert!(
+        !obs.obs.markers.is_empty(),
+        "expected field 0 marker (sound_resets={:?}, status={:?}, strobes={})",
+        obs.obs.sound_resets,
+        obs.obs.status,
+        obs.obs.strobes.len()
+    );
+    let epoch = obs.obs.markers[0];
+
+    let cut = Time::ngcd(epoch + 3 * FIELD + FIELD / 2);
+    assert_eq!(
+        sys.run_until(&mut obs, cut, &mut slot),
+        RunOutcome::Reached(cut)
+    );
+
+    assert_eq!(
+        obs.obs.markers,
+        [epoch, epoch + FIELD, epoch + 2 * FIELD],
+        "full-capacity field must not lose the next VBlank NMI"
+    );
+    let statuses: Vec<u8> = obs.obs.status.iter().map(|&(_, s)| s).collect();
+    assert_eq!(statuses, [1, 2, 2, 0], "port $0C status bytes");
+
+    let mute = mute_sequence();
+    assert_eq!(obs.obs.strobes.len(), cap + expected_f1.len() + mute.len());
+
+    for (index, (&(tick, write), &want)) in
+        obs.obs.strobes[..cap].iter().zip(&expected_f0).enumerate()
+    {
+        let expected_tick = epoch
+            + (compiler::ngcd::FIRST_WRITE_T + index as u64 * compiler::ngcd::SLOT_T)
+                * Z80_HARDWARE_TICKS;
+        assert_eq!(write, want, "field 0 strobe {index}");
+        assert_eq!(tick, expected_tick, "field 0 strobe {index} timing");
+    }
+    for (index, (&(tick, write), &want)) in obs.obs.strobes[cap..cap + expected_f1.len()]
+        .iter()
+        .zip(&expected_f1)
+        .enumerate()
+    {
+        let expected_tick = epoch
+            + FIELD
+            + (compiler::ngcd::FIRST_WRITE_T + index as u64 * compiler::ngcd::SLOT_T)
+                * Z80_HARDWARE_TICKS;
+        assert_eq!(write, want, "field 1 strobe {index}");
+        assert_eq!(tick, expected_tick, "field 1 strobe {index} timing");
+    }
+    let observed_mute: Vec<NgcdWrite> = obs.obs.strobes[cap + expected_f1.len()..]
+        .iter()
+        .map(|&(_, write)| write)
+        .collect();
+    assert_eq!(observed_mute, mute, "stop record mute sequence");
 }

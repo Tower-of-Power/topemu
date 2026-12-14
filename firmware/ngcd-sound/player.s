@@ -29,7 +29,6 @@
         .equ tick_pending,0xfe02
         .equ stop_pending,0xfe03
         .equ restart_pending,0xfe04
-        .equ playing,0xfe05
 
         .org 0x66
 nmi_handler:
@@ -58,13 +57,14 @@ nmi_done:
 stream_start: .word 0x0200     ; Exporter patches the first record address.
 
 setup:
+        ; $FE00 (marker) is intentionally untouched here because L2
+        ; observers record every write to $FE00 as a field dispatch.
         ld hl,marker_count
         xor a
         ld b,4
 1:      ld (hl),a
         inc hl
         djnz 1b
-        ld (hl),1              ; playing = 1
         ld hl,(stream_start)
         xor a
         out (0x00),a           ; clear any stale command
@@ -74,7 +74,6 @@ setup:
         jp wait
 
 wait:
-        halt
         ld a,(restart_pending)
         or a
         jp nz,do_restart
@@ -83,8 +82,9 @@ wait:
         jp nz,do_stop_mute
         ld a,(tick_pending)
         or a
-        jr z,wait
-        jp dispatch
+        jp nz,dispatch
+        halt
+        jp wait                ; 10 T keeps wake-to-halt total 0 mod 4
 
 do_restart:
         xor a
@@ -93,17 +93,15 @@ do_restart:
         ld (tick_pending),a
         ld hl,(stream_start)
         ld a,1
-        ld (playing),a
-        ld a,2
-        out (0x0c),a           ; PLAYING
+        out (0x0c),a           ; READY until the first field dispatches
         jp wait
 
 park:
-        halt
         ld a,(restart_pending)
         or a
-        jr z,park
-        jp do_restart
+        jp nz,do_restart
+        halt
+        jp park
 
 dispatch:
         xor a
@@ -159,7 +157,6 @@ empty_field:
 
 do_stop_mute:
         xor a
-        ld (playing),a
         ld (tick_pending),a
         ld (stop_pending),a
         ld hl,mutes

@@ -2,12 +2,27 @@
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, process::Command};
 
+fn watch(path: &std::path::Path) {
+    println!("cargo:rerun-if-changed={}", path.display());
+    if let Ok(entries) = fs::read_dir(path) {
+        let mut children: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+        children.sort();
+        for child in children {
+            watch(&child);
+        }
+    }
+}
+
 fn main() {
     const SOURCE: &str = "../../firmware/md-sound";
     const PREBUILT: &str = "TOP_MD_SOUND_RUNTIME";
-    println!("cargo:rerun-if-changed={SOURCE}");
-    println!("cargo:rerun-if-changed=../../firmware/sms-sound");
-    println!("cargo:rerun-if-changed=../../firmware/ngcd-sound");
+    for dir in [
+        SOURCE,
+        "../../firmware/sms-sound",
+        "../../firmware/ngcd-sound",
+    ] {
+        watch(std::path::Path::new(dir));
+    }
     println!("cargo:rerun-if-env-changed=TOP_X32_SDK");
     println!("cargo:rerun-if-env-changed={PREBUILT}");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());

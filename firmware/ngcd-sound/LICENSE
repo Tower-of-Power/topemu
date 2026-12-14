@@ -1,6 +1,6 @@
 SPDX-License-Identifier: 0BSD
 
-The player, cartridge startup, fixture data and their source are available
+The Neo Geo CD player, 68000 loader, headers, documentation and their source are available
 under the BSD Zero Clause License.
 
 Copyright (C) 2026 Tower of Power contributors

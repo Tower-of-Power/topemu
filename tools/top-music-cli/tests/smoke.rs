@@ -361,15 +361,18 @@ fn export_ngcd_homebrew_package() {
     let readme = fs::read_to_string(package.join("README.md")).unwrap();
     assert!(readme.contains("U-0922"), "{readme}");
     assert!(readme.contains("SPDX-License-Identifier: 0BSD"), "{readme}");
-    assert!(
-        fs::read_to_string(package.join("LICENSE"))
-            .unwrap()
-            .contains("Permission to use")
-    );
+    let license = fs::read_to_string(package.join("LICENSE")).unwrap();
+    assert!(license.contains("SPDX-License-Identifier: 0BSD"));
+    assert!(license.contains("Permission to use"));
     assert!(
         fs::read_to_string(package.join("topsound_ngcd.h"))
             .unwrap()
             .contains("topsound_ngcd_load_pcm")
+    );
+    assert!(
+        fs::read_to_string(package.join("topsound_ngcd.inc"))
+            .unwrap()
+            .contains("TOPSOUND_NGCD_LOAD_PCM")
     );
 }
 

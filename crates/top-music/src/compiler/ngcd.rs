@@ -51,6 +51,13 @@ pub const SLOT_T: u64 = 76;
 
 const SLOT_TICKS: u64 = SLOT_T * Z80_TICK;
 const FIRST_TICKS: u64 = FIRST_WRITE_T * Z80_TICK;
+/// Z80 T-states reserved outside the strobe window per field: NMI
+/// entry/return, `wait:` checks and marker store (265 T), post-slot
+/// footer and pre-HALT `wait:` checks (172 T), plus margin (203 T)
+/// so a full-capacity field always reaches `HALT` before the next
+/// `VBlank` NMI.
+const FIELD_RESERVE_T: u64 = 640;
+const RESERVE_TICKS: u64 = FIELD_RESERVE_T * Z80_TICK;
 /// YM2610 input clock in Hz (`crates/top-opnb` grid).
 const OPNB_CLOCK_HZ: u128 = 8_056_000;
 /// FM phase-accumulator input clocks per period (`FM_PERIOD = 144`).
@@ -91,15 +98,16 @@ impl CompiledNgcd {
     }
 }
 
-/// Strobes that fit strictly inside one field: the first strobe lands at
-/// `FIRST_WRITE_T` and each strobe consumes one slot.
+/// Strobes that fit inside one field while keeping [`FIELD_RESERVE_T`]
+/// free for NMI entry, `wait:` flag checks and field-footer dispatch.
 #[must_use]
 pub fn capacity(profile: RenderProfile) -> usize {
     let field = profile.field_ticks();
-    if field <= FIRST_TICKS {
+    let overhead = FIRST_TICKS + RESERVE_TICKS;
+    if field <= overhead {
         0
     } else {
-        usize::try_from((field - FIRST_TICKS - 1) / SLOT_TICKS + 1).unwrap_or(0)
+        usize::try_from((field - overhead) / SLOT_TICKS + 1).unwrap_or(0)
     }
 }
 

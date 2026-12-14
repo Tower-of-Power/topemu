@@ -66,6 +66,12 @@ pub(super) fn files(
     options: compiler::Options,
 ) -> Result<Files, Error> {
     let compiled = compiler::ngcd::compile(song, subsong, options).map_err(Error::Compile)?;
+    if compiled.pcm.len() > crate::adpcm_a::MAX_BYTES {
+        return Err(Error::Capacity {
+            required: compiled.pcm.len(),
+            available: crate::adpcm_a::MAX_BYTES,
+        });
+    }
     let mut offsets = Vec::with_capacity(compiled.fields.len());
     let mut offset = STREAM;
     for field in &compiled.fields {
@@ -76,8 +82,8 @@ pub(super) fn files(
     let required = offset + usize::from(stop) * 2;
     if required > LIMIT {
         return Err(Error::Capacity {
-            required,
-            available: LIMIT,
+            required: required.saturating_sub(STREAM),
+            available: LIMIT - STREAM,
         });
     }
     let mut z80 = vec![0; required];
@@ -87,8 +93,8 @@ pub(super) fn files(
     for (index, field) in compiled.fields.iter().enumerate() {
         let start = offsets[index];
         let count = u16::try_from(field.len()).map_err(|_| Error::Capacity {
-            required,
-            available: LIMIT,
+            required: required.saturating_sub(STREAM),
+            available: LIMIT - STREAM,
         })?;
         z80[start..start + 2].copy_from_slice(&count.to_le_bytes());
         for (slot, pair) in field
