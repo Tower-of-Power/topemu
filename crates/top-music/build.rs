@@ -7,6 +7,7 @@ fn main() {
     const PREBUILT: &str = "TOP_MD_SOUND_RUNTIME";
     println!("cargo:rerun-if-changed={SOURCE}");
     println!("cargo:rerun-if-changed=../../firmware/sms-sound");
+    println!("cargo:rerun-if-changed=../../firmware/ngcd-sound");
     println!("cargo:rerun-if-env-changed=TOP_X32_SDK");
     println!("cargo:rerun-if-env-changed={PREBUILT}");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -15,6 +16,7 @@ fn main() {
         for line in include_str!("../../firmware/md-sound/runtime.sha256")
             .lines()
             .chain(include_str!("../../firmware/sms-sound/runtime.sha256").lines())
+            .chain(include_str!("../../firmware/ngcd-sound/runtime.sha256").lines())
         {
             let (digest, name) = line.split_once("  ").expect("runtime manifest entry");
             let path = built.join(name);

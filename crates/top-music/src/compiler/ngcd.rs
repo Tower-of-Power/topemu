@@ -39,12 +39,15 @@ use crate::{
 
 /// Native Z80 T-states between consecutive NGCD strobes.
 pub const Z80_TICK: u64 = 1_764;
-/// Native Z80 T-states from the field marker to the first write.
-pub const FIRST_WRITE_T: u64 = 128;
-/// Native Z80 T-states between output slots. One strobe slot is
-/// `SLOT_T * Z80_TICK` NGCD ticks (128 YM clocks), above the 83-clock
-/// busy wait between YM2610 register accesses.
-pub const SLOT_T: u64 = 64;
+/// Native Z80 T-states from the field marker to the first write,
+/// measured on the NGCD core (`firmware/ngcd-sound/player.s`).
+pub const FIRST_WRITE_T: u64 = 159;
+/// Native Z80 T-states between output slots, measured on the NGCD
+/// core. One strobe slot is `SLOT_T * Z80_TICK` NGCD ticks (152 YM
+/// clocks), above the 83-clock busy wait between YM2610 register
+/// accesses, and a multiple of four T so the HALT polling phase
+/// repeats every field.
+pub const SLOT_T: u64 = 76;
 
 const SLOT_TICKS: u64 = SLOT_T * Z80_TICK;
 const FIRST_TICKS: u64 = FIRST_WRITE_T * Z80_TICK;

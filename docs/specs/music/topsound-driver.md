@@ -138,6 +138,53 @@ from each idle field budget. The [package README](../../../firmware/md-sound/pac
 defines the ABI and measured host limits. The L2 harness assembles the
 package's example host and checks its scheduled strobes and PCM.
 
+## Neo Geo CD homebrew package
+
+`top-music export song.topsong --package DIR` for an `ngcd` song writes
+`z80.bin` (the 0BSD Z80 player plus the field stream), `pcm.bin` (the
+packed ADPCM-A image), `loader.bin` (the 0BSD position-independent
+68000 loader), the loader and player assembly sources, a C header and
+GNU include file, the README and the 0BSD licence. Every shipped file
+is 0BSD. NGCD has only the `ngcd-v1` profile, so `--region` is
+rejected for this target.
+
+The loader uploads PCM RAM through the `$E00000` aperture (bank 0,
+then bank 1 past 512 KiB, up to 1 MiB), uploads the Z80 image under
+sound-CPU reset and polls the mailbox at `$320000` until the player
+posts READY (1). The host then calls the tick entry once per LSPC
+VBlank (level 1, `$FF0004` = `$0030`, acknowledge bit 2 at
+`$3C000C`); each call writes one command byte to `$320000`, which
+pulses the Z80 NMI at `$0066`. The player records the command, clears
+the latch and dispatches one field: a little-endian strobe count,
+that many `(port, value)` pairs for YM2610 ports `$04`–`$07`, then a
+little-endian next-record address. Count `$FFFF` (or a stop command)
+runs the mute sequence — FM key-off at A:`$28`, SSG mixer `$07` =
+`$3F` with channel volumes zeroed, ADPCM-A key-off `B:$00` = `$BF` —
+posts STOPPED (0) and parks until a restart command. After each
+dispatched field the player posts PLAYING (2). It writes an
+incrementing marker byte to `$FE00` at every dispatch and keeps its
+stack at `$FFF0`, clear of the stream limit `$FE00`.
+
+Confirmed timing on the NGCD core: the first strobe lands 159 Z80
+T-states after the marker and consecutive strobes are 76 T-states
+apart (152 YM2610 clocks, above the 83-clock busy wait), for at most
+888 strobes per field. The constants are `FIRST_WRITE_T` and
+`SLOT_T` in `crates/top-music/src/compiler/ngcd.rs`; the 76 T slot
+is a multiple of four T and every dispatch path is congruent modulo
+four T, so the HALT polling phase repeats and intra-field spacing
+has zero jitter. The [L2 harness](../../../crates/top-core/tests/ngcd_music_l2.rs)
+boots a synthetic system ROM with no stock firmware, uploads the
+package through the loader over a 512 KiB image, and checks a
+one-shot FM/SSG/ADPCM-A song and a three-pass loop for exact strobe
+sequence, PCM RAM contents (`ngcd_ram_slice`) including a
+multi-bank upload past 512 KiB, and bit-exact 48 kHz PCM against an
+`NgcdRig` replay of the captured strobes.
+
+Standalone disc export (`rom::export`) rejects `System::Ngcd`
+because the minimum bootable disc layout is still open in
+[U-0922](../../unknowns/U-0922-ngcd-music-disc-boot.md); only the
+host-loaded package is available.
+
 ## Standalone MD cartridge
 
 | ROM offset | Content |

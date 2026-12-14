@@ -274,6 +274,106 @@ fn export_homebrew_package() {
 }
 
 #[test]
+fn export_ngcd_homebrew_package() {
+    let scratch = Scratch::new();
+    let input = scratch.0.join("ngcd.topsong");
+    fs::write(
+        &input,
+        include_str!("../../../crates/top-music/tests/fixtures/ngcd.topsong"),
+    )
+    .unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    let package = scratch.0.join("ngcd-package");
+
+    // NGCD has only the ngcd-v1 profile, so --region is rejected.
+    let refused = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--package")
+        .arg(&package)
+        .args(["--region", "pal"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("ngcd-v1"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(!package.exists());
+
+    // Standalone disc export remains gated on U-0922.
+    let rom = scratch.0.join("ngcd.bin");
+    let refused = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--rom")
+        .arg(&rom)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("U-0922"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(!rom.exists());
+
+    let exported = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--package")
+        .arg(&package)
+        .args(["--subsong", "0"])
+        .output()
+        .unwrap();
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let mut names: Vec<String> = fs::read_dir(&package)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "LICENSE",
+            "README.md",
+            "loader.bin",
+            "loader.s",
+            "pcm.bin",
+            "player.s",
+            "topsound_ngcd.h",
+            "topsound_ngcd.inc",
+            "z80.bin",
+        ]
+    );
+    for name in ["z80.bin", "loader.bin", "pcm.bin", "player.s", "loader.s"] {
+        assert!(!fs::read(package.join(name)).unwrap().is_empty(), "{name}");
+    }
+    assert_eq!(
+        &fs::read(package.join("z80.bin")).unwrap()[0x100..0x102],
+        &0x0200_u16.to_le_bytes()
+    );
+    let readme = fs::read_to_string(package.join("README.md")).unwrap();
+    assert!(readme.contains("U-0922"), "{readme}");
+    assert!(readme.contains("SPDX-License-Identifier: 0BSD"), "{readme}");
+    assert!(
+        fs::read_to_string(package.join("LICENSE"))
+            .unwrap()
+            .contains("Permission to use")
+    );
+    assert!(
+        fs::read_to_string(package.join("topsound_ngcd.h"))
+            .unwrap()
+            .contains("topsound_ngcd_load_pcm")
+    );
+}
+
+#[test]
 fn midi_export_and_import_round_trip() {
     let scratch = Scratch::new();
     let input = scratch.0.join("groove.topsong");
