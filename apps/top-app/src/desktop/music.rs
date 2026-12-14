@@ -72,6 +72,15 @@ impl Schedule {
                 field_ticks,
                 rows: compiled.rows,
             })
+        } else if song.target == System::Ngcd {
+            let compiled = compiler::ngcd::compile(song, subsong, options)?;
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::Ngcd(Arc::new(compiled.events), Arc::from(compiled.pcm)),
+                field_ticks,
+                rows: compiled.rows,
+            })
         } else {
             let compiled = compiler::sms::compile(song, subsong, options)?;
             let board = profile.sms_board().ok_or(compiler::Error::Target)?;
@@ -495,7 +504,11 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_music::format;
+    use std::collections::BTreeMap;
+    use top_music::{
+        DacInstrument, Effect, Expansion, FmInstrument, Id, Instrument, Note, Operator,
+        PsgInstrument, RenderProfile, Row, Sample, Subsong, format,
+    };
 
     #[test]
     fn song_pattern_and_cursor_cuts_keep_loop_points_inside_their_windows() {
@@ -534,5 +547,145 @@ mod tests {
             );
             assert_eq!(pattern.restart, pattern.start);
         }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn neo_geo_cd_schedule_and_cuts_work_for_a_looping_song() {
+        let operator = Operator {
+            detune: 0,
+            multiplier: 1,
+            tl: 12,
+            rate_scale: 0,
+            attack: 31,
+            am: false,
+            decay: 4,
+            sustain_rate: 0,
+            sustain_level: 2,
+            release: 8,
+            ssg_eg: 0,
+        };
+        let mut patterns: Vec<BTreeMap<Id, Vec<Row>>> = (0..13)
+            .map(|_| BTreeMap::from([(Id(0), vec![Row::default(); 4])]))
+            .collect();
+        let mut set = |ch: usize, at: usize, value: Row| {
+            patterns[ch].get_mut(&Id(0)).expect("pattern")[at] = value;
+        };
+        set(
+            0,
+            0,
+            Row {
+                note: Note::Pitch(60),
+                instrument: Some(Id(0)),
+                volume: Some(40),
+                effects: vec![None],
+            },
+        );
+        set(
+            0,
+            1,
+            Row {
+                note: Note::Off,
+                ..Row::default()
+            },
+        );
+        set(
+            0,
+            3,
+            Row {
+                effects: vec![Some(Effect {
+                    command: 0xB,
+                    value: 0,
+                })],
+                ..Row::default()
+            },
+        );
+        set(
+            4,
+            0,
+            Row {
+                note: Note::Pitch(60),
+                instrument: Some(Id(1)),
+                volume: Some(6),
+                effects: vec![None],
+            },
+        );
+        set(
+            7,
+            0,
+            Row {
+                note: Note::Pitch(48),
+                instrument: Some(Id(2)),
+                volume: Some(10),
+                effects: vec![None],
+            },
+        );
+        let song = Song {
+            version: top_music::SCHEMA,
+            engine: top_music::ENGINE,
+            render_profile: RenderProfile::NgcdV1,
+            target: System::Ngcd,
+            expansion: Expansion::None,
+            pwm_rate: None,
+            instruments: BTreeMap::from([
+                (
+                    Id(0),
+                    Instrument::Fm(FmInstrument {
+                        algorithm: 7,
+                        feedback: 0,
+                        ams: 0,
+                        fms: 0,
+                        operators: [operator; 4],
+                        macros: BTreeMap::new(),
+                    }),
+                ),
+                (
+                    Id(1),
+                    Instrument::Psg(PsgInstrument {
+                        volume: 12,
+                        macros: BTreeMap::new(),
+                    }),
+                ),
+                (
+                    Id(2),
+                    Instrument::AdpcmA(DacInstrument {
+                        sample: Id(0),
+                        root_note: 48,
+                    }),
+                ),
+            ]),
+            samples: BTreeMap::from([(
+                Id(0),
+                Sample {
+                    rate: 8000,
+                    pcm: (0..64u32)
+                        .map(|i| u8::try_from((i * 37 + 11) & 0xff).expect("byte"))
+                        .collect(),
+                    loop_bounds: None,
+                },
+            )]),
+            subsongs: vec![Subsong {
+                speed: 4,
+                grooves: BTreeMap::new(),
+                orders: vec![vec![Id(0); 13]],
+                patterns,
+            }],
+            ext: BTreeMap::new().into_iter().collect(),
+        };
+        let schedule = Schedule::new(&song, 0).unwrap();
+        let loop_tick = schedule.loop_tick.expect("looping NGCD schedule");
+        assert!(matches!(&schedule.events, EditorEvents::Ngcd(_, _)));
+        assert_eq!(schedule.events.tick_hz(), song.render_profile.tick_hz());
+        assert_eq!(song.render_profile.tick_hz(), 7_105_392_000);
+        let at = Position {
+            order: 0,
+            row: 1,
+            ..Position::default()
+        };
+        let song_cut = schedule.cut(Play::Song, at).unwrap();
+        assert_eq!(song_cut.loop_tick, Some(loop_tick));
+        let cursor = schedule.cut(Play::Cursor, at).unwrap();
+        assert_eq!(cursor.loop_tick, Some(loop_tick));
+        assert!(cursor.start > song_cut.start);
     }
 }

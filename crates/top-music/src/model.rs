@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CHANNELS: usize = 10;
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
 pub const ENGINE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -19,6 +19,8 @@ pub enum System {
     SmsFm,
     #[serde(rename = "sms-fm-rhythm")]
     SmsFmRhythm,
+    #[serde(rename = "ngcd")]
+    Ngcd,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -75,6 +77,10 @@ const PSG_NAMES: &[&str] = &["PSG1", "PSG2", "PSG3", "Noise"];
 const OPLL_NAMES: &[&str] = &[
     "PSG1", "PSG2", "PSG3", "Noise", "FM1", "FM2", "FM3", "FM4", "FM5", "FM6", "FM7", "FM8", "FM9",
 ];
+pub const NGCD_NAMES: &[&str] = &[
+    "FM1", "FM2", "FM3", "FM4", "SSG1", "SSG2", "SSG3", "ADPCM-A1", "ADPCM-A2", "ADPCM-A3",
+    "ADPCM-A4", "ADPCM-A5", "ADPCM-A6",
+];
 const RHYTHM_NAMES: &[&str] = &[
     "PSG1",
     "PSG2",
@@ -101,6 +107,7 @@ impl System {
             Self::Sms | Self::Gg | Self::Sg1000 => PSG_NAMES,
             Self::SmsFm => OPLL_NAMES,
             Self::SmsFmRhythm => RHYTHM_NAMES,
+            Self::Ngcd => NGCD_NAMES,
         }
     }
 
@@ -111,7 +118,13 @@ impl System {
 
     #[must_use]
     pub const fn volume_max(self, channel: usize) -> u8 {
-        if matches!(self, Self::Md) && channel < 6 {
+        if matches!(self, Self::Ngcd) {
+            match channel {
+                0..=3 => 127,
+                7..=12 => 31,
+                _ => 15,
+            }
+        } else if matches!(self, Self::Md) && channel < 6 {
             127
         } else {
             15
@@ -124,14 +137,20 @@ impl System {
             return false;
         }
         match instrument {
-            Instrument::Fm(_) => matches!(self, Self::Md) && channel < 6,
+            Instrument::Fm(_) => {
+                (matches!(self, Self::Md) && channel < 6)
+                    || (matches!(self, Self::Ngcd) && channel < 4)
+            }
             Instrument::Psg(_) => {
                 if matches!(self, Self::Md) {
                     channel >= 6
+                } else if matches!(self, Self::Ngcd) {
+                    matches!(channel, 4..7)
                 } else {
                     channel < 4
                 }
             }
+            Instrument::AdpcmA(_) => matches!(self, Self::Ngcd) && matches!(channel, 7..13),
             Instrument::Dac(_) => matches!(self, Self::Md) && channel == 5,
             Instrument::Pcm(_) | Instrument::Pwm(_) => false,
             Instrument::Ym2413(_) => {
@@ -160,6 +179,8 @@ pub enum RenderProfile {
     SgNtsc,
     #[serde(rename = "sms-fm-ntsc-v1")]
     SmsFmNtsc,
+    #[serde(rename = "ngcd-v1")]
+    NgcdV1,
 }
 
 impl RenderProfile {
@@ -173,6 +194,7 @@ impl RenderProfile {
             Self::GgNtsc => "gg-ntsc-v1",
             Self::SgNtsc => "sg1000-ntsc-v1",
             Self::SmsFmNtsc => "sms-fm-ntsc-v1",
+            Self::NgcdV1 => "ngcd-v1",
         }
     }
 
@@ -195,6 +217,7 @@ impl RenderProfile {
                 | (Self::GgNtsc, System::Gg)
                 | (Self::SgNtsc, System::Sg1000)
                 | (Self::SmsFmNtsc, System::SmsFm | System::SmsFmRhythm)
+                | (Self::NgcdV1, System::Ngcd)
         )
     }
 
@@ -202,7 +225,7 @@ impl RenderProfile {
     pub const fn sms_board(self) -> Option<top_sound_rig::sms::Board> {
         use top_sound_rig::sms::Board;
         match self {
-            Self::Ntsc | Self::Pal => None,
+            Self::Ntsc | Self::Pal | Self::NgcdV1 => None,
             Self::SmsNtsc => Some(Board::SmsNtsc),
             Self::SmsPal => Some(Board::SmsPal),
             Self::GgNtsc => Some(Board::GameGear),
@@ -213,14 +236,20 @@ impl RenderProfile {
 
     #[must_use]
     pub const fn field_ticks(self) -> u64 {
-        self.field_mclk() * 3
+        match self {
+            Self::NgcdV1 => top_sound_rig::ngcd::FIELD_TICKS,
+            _ => self.field_mclk() * 3,
+        }
     }
 
     #[must_use]
     pub const fn tick_hz(self) -> u64 {
-        match self.sms_board() {
-            Some(board) => board.ticks_per_second(),
-            None => top_sound_rig::ticks_per_second(self.is_pal()),
+        match self {
+            Self::NgcdV1 => top_sound_rig::ngcd::TICKS_PER_SECOND,
+            _ => match self.sms_board() {
+                Some(board) => board.ticks_per_second(),
+                None => top_sound_rig::ticks_per_second(self.is_pal()),
+            },
         }
     }
 
@@ -392,6 +421,8 @@ pub enum Instrument {
     Dac(DacInstrument),
     Pcm(DacInstrument),
     Pwm(DacInstrument),
+    #[serde(rename = "adpcm-a")]
+    AdpcmA(DacInstrument),
     Ym2413(Ym2413Instrument),
     Rhythm(RhythmInstrument),
 }
@@ -462,7 +493,9 @@ impl Instrument {
     #[must_use]
     pub const fn sample_patch(&self) -> Option<DacInstrument> {
         match self {
-            Self::Dac(patch) | Self::Pcm(patch) | Self::Pwm(patch) => Some(*patch),
+            Self::Dac(patch) | Self::Pcm(patch) | Self::Pwm(patch) | Self::AdpcmA(patch) => {
+                Some(*patch)
+            }
             _ => None,
         }
     }

@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# Spec — .topsong and .topinst v3
+# Spec — .topsong and .topinst v4
 
 - Authority [ADR-0018 D6](../../adr/0018-music-editor.md#d6--three-versions)
 
@@ -9,15 +9,18 @@ Both formats use UTF-8 TOML. Four root keys are required.
 
 | Key | Value |
 |---|---|
-| `version` | Integer 3, the file schema |
+| `version` | Integer 4, the file schema |
 | `engine` | Integer 1, the playback semantics in [engine.md](engine.md) |
-| `render_profile` | `"md-va3-ntsc-v1"` or `"md-va3-pal-v1"`, selecting YM2612, Sega VDP PSG, VA3, the named clock, power-on chip state and the reference 48 kHz projection |
-| `target` | `"md"`, `"sms"`, `"gg"`, `"sg1000"`, `"sms-fm"` or `"sms-fm-rhythm"` |
+| `render_profile` | `"md-va3-ntsc-v1"` or `"md-va3-pal-v1"`, selecting YM2612, Sega VDP PSG, VA3, the named clock, power-on chip state and the reference 48 kHz projection, or `"ngcd-v1"` for Neo Geo CD |
+| `target` | `"md"`, `"sms"`, `"gg"`, `"sg1000"`, `"sms-fm"`, `"sms-fm-rhythm"` or `"ngcd"` |
 
 The 8-bit profiles share the native board audio feed and 48 kHz grid. Use
 `sms-ntsc-v1` or `sms-pal-v1` with `sms`, `gg-ntsc-v1` with `gg`,
 `sg1000-ntsc-v1` with `sg1000`, and `sms-fm-ntsc-v1` with either FM
 layout. SMS-FM models the Japanese Master System with its built-in OPLL.
+Neo Geo CD (`target = "ngcd"`, `render_profile = "ngcd-v1"`) models the
+YM2610 (OPNB): four FM channels, three SSG channels and six ADPCM-A
+voices over the board's 1 MiB PCM RAM. It requires schema 4.
 
 An ID is a string containing two uppercase hex digits (`00`–`FF`).
 IDs are scoped to their table. Table-like values below may use inline TOML
@@ -52,6 +55,7 @@ Both arrays use the target's channel order.
 | SMS, GG, SG-1000 | PSG1–3, Noise |
 | SMS-FM | PSG1–3, Noise, FM1–FM9 |
 | SMS-FM rhythm | PSG1–3, Noise, FM1–FM6, Bass Drum, Snare, Tom, Cymbal, Hi-Hat |
+| Neo Geo CD | FM1–FM4, SSG1–SSG3, ADPCM-A1–ADPCM-A6 |
 
 Each order reference must resolve in its channel table. Reusing an ID on
 that channel links the pattern. An order lasts as long as its longest
@@ -61,6 +65,10 @@ referenced pattern. Shorter patterns contribute empty rows at the end.
 
 `kind` selects the instrument table. FM instruments can be used on FM1–FM6,
 PSG instruments on the four PSG channels and DAC instruments on FM6.
+On Neo Geo CD, FM instruments play FM1–FM4, PSG instruments play
+SSG1–SSG3 and `adpcm-a` instruments play ADPCM-A1–ADPCM-A6. ADPCM-A
+samples are encoded and packed into the 1 MiB PCM RAM at compile time;
+the voice plays at the fixed ADPCM-A hardware rate.
 
 | Kind | Fields |
 |---|---|
@@ -69,6 +77,7 @@ PSG instruments on the four PSG channels and DAC instruments on FM6.
 | `"dac"` | `sample` (ID in the file), `root_note` (0–119, with C-0 at 0) |
 | `"pcm"` | Same fields as DAC, for PCM1–8. |
 | `"pwm"` | Same fields as DAC, for PWM L/R. |
+| `"adpcm-a"` | Same fields as DAC, for ADPCM-A1–A6 (Neo Geo CD). |
 | `"ym2413"` | `preset` 1–15 or 0 for a custom patch, `volume` (0–15). Preset 0 requires `custom`, the eight register bytes in address order. |
 | `"rhythm"` | `volume` (0–15). The channel selects one of the chip's five rhythm voices. |
 
@@ -128,9 +137,19 @@ hex        = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" |
 
 Placeholders omit that action. `OFF` releases the voice. `C-4 01 40 A04`
 plays C-4 with instrument 01, FM volume 64 and volume slide 04. Volume
-is `00`–`7F` for MD FM/DAC and `00`–`0F` elsewhere. Instrument references
+is `00`–`7F` for MD FM/DAC, `00`–`0F` on PSG/SSG channels and `00`–`1F`
+on ADPCM-A channels. Instrument references
 must resolve and match the channel. The [engine table](engine.md#effects)
-defines which commands, argument values and channels are valid. Canonical
+defines which commands, argument values and channels are valid.
+
+Neo Geo CD effect commands: arrangement and timing commands `09`, `0B`,
+`0D`, `0F`, `EC` and `ED` plus volume slide `0A` are valid on all thirteen
+channels. Arpeggio/portamento/vibrato `00`–`04` are valid on the melodic
+FM and SSG channels only. FM channels also accept `10` (LFO), `11`
+(feedback), `12`–`15` (operator TL), `21` (pan) and `61` (algorithm);
+`17` and `18` are rejected. SSG channels accept `20` (mode: 0 tone,
+1 noise, 2 tone+noise, 3 mute) and `22` (noise period 0–31). ADPCM-A
+channels accept `21` (pan: 0 mute, 1 right, 2 left, 3 both). Canonical
 output uses one digit for the base command and two for `09`, `10` and
 higher. Readers also accept a leading zero for base commands. Canonical
 output retains all effect columns including empty columns, writes ordered
@@ -154,7 +173,10 @@ the release behavior in the engine spec.
 Open the declared schema, validate it and apply each migration in
 sequence. Schema 3 defaults migrated projects to no expansion. The v1-to-v2 migration keeps all MD data and changes only the
 schema number. V1 readers reject other target values and array dimensions,
-so new target projects require v2. Newer schemas, engine versions and unknown profiles are rejected.
+so new target projects require v2. Schema 4 adds the Neo Geo CD target
+(`"ngcd"`), the `ngcd-v1` profile and the `adpcm-a` instrument kind;
+schema 3 Mega CD and 32X projects migrate unchanged, while an `ngcd`
+target under schema 3 is rejected. Newer schemas, engine versions and unknown profiles are rejected.
 Saves use the current schema and keep the engine and profile unchanged.
 An engine upgrade is explicit.
 

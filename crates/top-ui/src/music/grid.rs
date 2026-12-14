@@ -75,6 +75,7 @@ impl Music {
                 ),
                 ("Game Gear", System::Gg, RenderProfile::GgNtsc),
                 ("SG-1000", System::Sg1000, RenderProfile::SgNtsc),
+                ("Neo Geo CD", System::Ngcd, RenderProfile::NgcdV1),
             ] {
                 if ui.button(label).clicked() {
                     self.replace(
@@ -260,7 +261,7 @@ impl Music {
                     .chain([TreeRow::Instruments])
                     .chain(song.instruments.keys().copied().map(TreeRow::Instrument))
                     .chain(
-                        (song.target == System::Md)
+                        matches!(song.target, System::Md | System::Ngcd)
                             .then_some([TreeRow::Samples, TreeRow::ImportWav])
                             .into_iter()
                             .flatten(),
@@ -943,6 +944,7 @@ fn tree_label(row: &TreeRow, song: &top_music::Song) -> String {
                 Instrument::Fm(_) => "FM",
                 Instrument::Psg(_) => "PSG",
                 Instrument::Dac(_) => "DAC",
+                Instrument::AdpcmA(_) => "ADPCM-A",
                 Instrument::Pcm(_) => "RF5C164",
                 Instrument::Pwm(_) => "PWM",
                 Instrument::Ym2413(_) => "YM2413",

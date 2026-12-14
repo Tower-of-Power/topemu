@@ -2,7 +2,8 @@
 # Spec — VGM and VGZ export
 
 - Status: M14-9 implements the MD subset and checks it against L1.
-  Additional targets follow their system cuts.
+  Neo Geo CD (YM2610) export follows the same L1 checks; other targets
+  follow their system cuts.
 - Authority: [ADR-0018 D5](../../adr/0018-music-editor.md#d5--exactness-boundaries)
 - Format reference: [public VGM 1.71 specification][vgm]
 
@@ -68,6 +69,16 @@ A standalone addressed load uses command C2. Command C1 belongs to
 RF5C68. Data blocks never combine writes across the loop marker.
 The 32X clock is the rounded SH-2 rate of the selected MD region.
 [VGM header and commands][vgm]
+
+The Neo Geo CD header occupies 80 bytes (`0x50`, so the data offset field
+at `0x34` is `0x1C`). The YM2610 clock is `8,056,000` Hz at `0x4C` with
+bit 31 clear (the non-B clock); the PSG clock at `0x0C`, the YM2413 clock
+at `0x10` and the PSG/YM2612 fields at `0x28`–`0x30` stay zero. When the
+song packs ADPCM-A samples, a `67 66 82` data block carrying the image
+size, a zero start offset and the PCM RAM image precedes the command
+stream and the recorded loop offset. Register writes use `58` (bank A)
+and `59` (bank B); ADPCM-B registers have no `58`/`59` representation and
+are rejected. GD3 reports the system as `SNK Neo Geo CD` / `ネオジオCD`.
 
 The MD header occupies 64 bytes. Set both chip clocks from the profile,
 using the nearest integer to MCLK divided by 15 for PSG and by 7 for YM2612.
