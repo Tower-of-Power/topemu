@@ -1136,6 +1136,18 @@ pod_struct!(Opnb {
     5 => next_adpcm: u64, 6 => timers: Timers, 7 => fm: Fm, 8 => ssg: Ssg, 9 => adpcm: Adpcm,
 });
 
+/// One addressable OPNB voice stem, used only to filter the mixed output
+/// of [`Opnb::service_solo`]. Valid indices are `Fm(0..=3)`, `Ssg(0..=2)`
+/// and `AdpcmA(0..=5)`; out-of-range indices produce silence instead of
+/// panicking. The selection is a runtime argument and is never stored in
+/// chip savestate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stem {
+    Fm(u8),
+    Ssg(u8),
+    AdpcmA(u8),
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Stems {
     pub dac: Option<[i16; 2]>,
@@ -1228,13 +1240,34 @@ impl Opnb {
     /// Service the producer and timer edges due at this tick, before any
     /// same-tick CPU access. The caller schedules `next()` as a board event.
     pub fn service(&mut self, at: u64, pcm: &[u8]) -> Stems {
+        self.service_solo(at, pcm, None)
+    }
+
+    /// Like [`Opnb::service`], but filter the mixed output to one stem.
+    ///
+    /// Every timer, FM channel, SSG channel and ADPCM-A voice clocks
+    /// identically regardless of `solo`, so chip state stays bit-identical
+    /// to full-mix playback; only the emitted stems are filtered. With
+    /// `solo == None` the output is exactly the full mix.
+    pub fn service_solo(&mut self, at: u64, pcm: &[u8], solo: Option<Stem>) -> Stems {
         debug_assert!(at <= self.next());
         let mut stems = Stems::default();
         let fm_due = at == self.next_fm;
         let csm = fm_due && self.timers.clock();
         if at == self.next_ssg {
             self.next_ssg = at.saturating_add(SSG_PERIOD);
-            stems.ssg = Some(self.ssg.clock());
+            let raw = self.ssg.clock();
+            stems.ssg = Some(match solo {
+                None => raw,
+                Some(Stem::Ssg(ch)) => {
+                    let mut filtered = [0; 3];
+                    if let Some(lane) = filtered.get_mut(usize::from(ch)) {
+                        *lane = raw[usize::from(ch)];
+                    }
+                    filtered
+                }
+                Some(_) => [0; 3],
+            });
         }
         if at == self.next_adpcm {
             self.next_adpcm = at.saturating_add(ADPCM_PERIOD);
@@ -1243,8 +1276,17 @@ impl Opnb {
         if fm_due {
             self.next_fm = at.saturating_add(FM_PERIOD);
             self.busy = self.busy.saturating_sub(144);
-            let mut stereo = self.fm.clock(self.timers.control >> 6, csm);
-            self.adpcm.mix(&mut stereo);
+            let fm_solo = match solo {
+                None => None,
+                Some(Stem::Fm(ch)) => Some(usize::from(ch)),
+                Some(_) => Some(usize::MAX),
+            };
+            let mut stereo = self.fm.clock_solo(self.timers.control >> 6, csm, fm_solo);
+            match solo {
+                None => self.adpcm.mix(&mut stereo),
+                Some(Stem::AdpcmA(voice)) => self.adpcm.mix_solo(&mut stereo, Some(voice)),
+                Some(_) => self.adpcm.mix_solo(&mut stereo, Some(u8::MAX)),
+            }
             stems.dac = Some(
                 stereo.map(|x| i16::try_from(x).unwrap_or(if x < 0 { i16::MIN } else { i16::MAX })),
             );
@@ -1266,3 +1308,258 @@ impl Opnb {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod solo_tests {
+    extern crate alloc;
+
+    use super::*;
+    use alloc::{vec, vec::Vec};
+
+    fn reg(chip: &mut Opnb, bank: u8, address: u8, data: u8) {
+        chip.write(4 + 2 * bank, address);
+        chip.write(5 + 2 * bank, data);
+    }
+
+    fn solo_pcm() -> Vec<u8> {
+        let patterns = [0x10u8, 0x01, 0x11, 0x21, 0x12, 0x22];
+        let mut pcm = vec![0u8; 6 * 256];
+        for (voice, pattern) in patterns.iter().enumerate() {
+            for byte in &mut pcm[voice * 256..(voice + 1) * 256] {
+                *byte = *pattern;
+            }
+        }
+        pcm
+    }
+
+    /// Program all four FM channels, all three SSG lanes and all six
+    /// ADPCM-A voices at the modest levels used by the solo tests, plus
+    /// the LFO and both timers so their state is exercised too.
+    fn programmed_chip() -> Opnb {
+        let mut chip = Opnb::power_on(0);
+        for index in 0..4u8 {
+            let bank = index / 2;
+            let suffix = if index % 2 == 0 { 1 } else { 2 };
+            reg(&mut chip, bank, 0xa4 + suffix, 0x24 + (index & 3));
+            reg(&mut chip, bank, 0xa0 + suffix, 0);
+            reg(&mut chip, bank, 0xb0 + suffix, 7);
+            reg(&mut chip, bank, 0xb4 + suffix, 0xf7);
+            for offset in [0, 4, 8, 12] {
+                reg(&mut chip, bank, 0x30 + suffix + offset, 1);
+                // Modest total level so the four-channel full mix stays
+                // well below DAC clipping for the exact-sum checks.
+                reg(&mut chip, bank, 0x40 + suffix + offset, 40);
+                reg(&mut chip, bank, 0x50 + suffix + offset, 31);
+                reg(&mut chip, bank, 0x80 + suffix + offset, 0x0f);
+            }
+        }
+        for code in [1u8, 2, 5, 6] {
+            reg(&mut chip, 0, 0x28, 0xf0 | code);
+        }
+        for lane in 0..3u8 {
+            reg(&mut chip, 0, 2 * lane, [2, 3, 5][usize::from(lane)]);
+            reg(&mut chip, 0, 2 * lane + 1, 0);
+        }
+        reg(&mut chip, 0, 6, 1);
+        reg(&mut chip, 0, 7, 0x38);
+        reg(&mut chip, 0, 8, 15);
+        reg(&mut chip, 0, 9, 11);
+        reg(&mut chip, 0, 10, 7);
+        reg(&mut chip, 1, 1, 0x3f);
+        for voice in 0..6u8 {
+            reg(&mut chip, 1, 8 + voice, 0xdf);
+            reg(&mut chip, 1, 0x10 + voice, voice);
+            reg(&mut chip, 1, 0x18 + voice, 0);
+            reg(&mut chip, 1, 0x20 + voice, voice);
+            reg(&mut chip, 1, 0x28 + voice, 0);
+        }
+        reg(&mut chip, 1, 0, 0x3f);
+        reg(&mut chip, 0, 0x22, 0x0e);
+        reg(&mut chip, 0, 0x24, 0xff);
+        reg(&mut chip, 0, 0x25, 3);
+        reg(&mut chip, 0, 0x26, 0xff);
+        reg(&mut chip, 0, 0x27, 0x0f);
+        chip
+    }
+
+    struct Run {
+        chip: Opnb,
+        dac: Vec<[i16; 2]>,
+        ssg: Vec<[u16; 3]>,
+    }
+
+    fn run_solo(chip: &Opnb, pcm: &[u8], solo: Option<Stem>, fm_edges: usize) -> Run {
+        let mut run = Run {
+            chip: *chip,
+            dac: Vec::new(),
+            ssg: Vec::new(),
+        };
+        while run.dac.len() < fm_edges {
+            let at = run.chip.next();
+            let stems = run.chip.service_solo(at, pcm, solo);
+            if let Some(dac) = stems.dac {
+                run.dac.push(dac);
+            }
+            if let Some(ssg) = stems.ssg {
+                run.ssg.push(ssg);
+            }
+        }
+        run
+    }
+
+    fn run_full(chip: &Opnb, pcm: &[u8], fm_edges: usize) -> Run {
+        let mut run = Run {
+            chip: *chip,
+            dac: Vec::new(),
+            ssg: Vec::new(),
+        };
+        while run.dac.len() < fm_edges {
+            let at = run.chip.next();
+            let stems = run.chip.service(at, pcm);
+            if let Some(dac) = stems.dac {
+                run.dac.push(dac);
+            }
+            if let Some(ssg) = stems.ssg {
+                run.ssg.push(ssg);
+            }
+        }
+        run
+    }
+
+    #[test]
+    fn service_solo_none_matches_service_bit_for_bit() {
+        let pcm = solo_pcm();
+        let via_service = run_full(&programmed_chip(), &pcm, 96);
+        let via_solo_none = run_solo(&programmed_chip(), &pcm, None, 96);
+        assert_eq!(via_service.dac, via_solo_none.dac);
+        assert_eq!(via_service.ssg, via_solo_none.ssg);
+        assert_eq!(via_service.chip.next(), via_solo_none.chip.next());
+        assert_eq!(via_service.chip.irq(), via_solo_none.chip.irq());
+        for port in [4, 5, 6, 7] {
+            assert_eq!(via_service.chip.read(port), via_solo_none.chip.read(port));
+        }
+        assert!(via_service.dac.iter().any(|&frame| frame != [0; 2]));
+        assert!(via_service.ssg.iter().any(|&frame| frame != [0; 3]));
+    }
+
+    #[test]
+    fn every_solo_leaves_chip_state_bit_identical_to_full_mix() {
+        let pcm = solo_pcm();
+        let mut solos: Vec<Option<Stem>> = vec![None];
+        for ch in 0..4u8 {
+            solos.push(Some(Stem::Fm(ch)));
+        }
+        solos.push(Some(Stem::Fm(9)));
+        for ch in 0..3u8 {
+            solos.push(Some(Stem::Ssg(ch)));
+        }
+        solos.push(Some(Stem::Ssg(9)));
+        for voice in 0..6u8 {
+            solos.push(Some(Stem::AdpcmA(voice)));
+        }
+        solos.push(Some(Stem::AdpcmA(9)));
+
+        let reference = run_full(&programmed_chip(), &pcm, 64);
+        // Continuation in the full mix: any state divergence accumulated
+        // during the solo phase shows up here.
+        let reference_tail = {
+            let tail = run_full(&reference.chip, &pcm, 32);
+            (tail.dac, tail.ssg)
+        };
+        for solo in solos {
+            let run = run_solo(&programmed_chip(), &pcm, solo, 64);
+            assert_eq!(run.chip.next(), reference.chip.next(), "{solo:?}");
+            assert_eq!(run.chip.irq(), reference.chip.irq(), "{solo:?}");
+            for port in [4, 6] {
+                assert_eq!(run.chip.read(port), reference.chip.read(port), "{solo:?}");
+            }
+            let tail = run_full(&run.chip, &pcm, 32);
+            assert_eq!(tail.dac, reference_tail.0, "{solo:?}");
+            assert_eq!(tail.ssg, reference_tail.1, "{solo:?}");
+        }
+    }
+
+    #[test]
+    fn solo_isolates_each_voice_and_unclipped_solos_sum_to_full_mix() {
+        let pcm = solo_pcm();
+        let full = run_full(&programmed_chip(), &pcm, 96);
+        // The scenario must stay unclipped for the sum check to be exact.
+        assert!(
+            full.dac.iter().all(|&frame| frame != [i16::MIN; 2]
+                && frame != [i16::MAX; 2]
+                && frame[0] != i16::MIN
+                && frame[0] != i16::MAX
+                && frame[1] != i16::MIN
+                && frame[1] != i16::MAX),
+            "full mix clipped: {:?}",
+            full.dac.iter().max()
+        );
+        for lane in 0..3 {
+            assert!(full.ssg.iter().any(|&frame| frame[lane] != 0));
+        }
+
+        let mut fm_runs = Vec::new();
+        for ch in 0..4u8 {
+            let run = run_solo(&programmed_chip(), &pcm, Some(Stem::Fm(ch)), 96);
+            assert!(
+                run.dac.iter().any(|&frame| frame != [0; 2]),
+                "Fm({ch}) silent"
+            );
+            assert!(
+                run.ssg.iter().all(|&frame| frame == [0; 3]),
+                "Fm({ch}) SSG leak"
+            );
+            assert_eq!(run.ssg.len(), full.ssg.len());
+            fm_runs.push(run);
+        }
+        let mut adpcm_runs = Vec::new();
+        for voice in 0..6u8 {
+            let run = run_solo(&programmed_chip(), &pcm, Some(Stem::AdpcmA(voice)), 96);
+            assert!(
+                run.dac.iter().any(|&frame| frame != [0; 2]),
+                "AdpcmA({voice}) silent"
+            );
+            assert!(
+                run.ssg.iter().all(|&frame| frame == [0; 3]),
+                "AdpcmA({voice}) SSG leak"
+            );
+            adpcm_runs.push(run);
+        }
+        for lane in 0..3u8 {
+            let run = run_solo(&programmed_chip(), &pcm, Some(Stem::Ssg(lane)), 96);
+            assert!(
+                run.dac.iter().all(|&frame| frame == [0; 2]),
+                "Ssg({lane}) DAC leak"
+            );
+            let keep = usize::from(lane);
+            for (solo_frame, full_frame) in run.ssg.iter().zip(&full.ssg) {
+                for (other, &value) in solo_frame.iter().enumerate() {
+                    if other != keep {
+                        assert_eq!(value, 0, "Ssg({lane}) lane {other} leak");
+                    }
+                }
+                assert_eq!(solo_frame[keep], full_frame[keep]);
+            }
+        }
+
+        for (index, &expected) in full.dac.iter().enumerate() {
+            let mut sum = [0i32; 2];
+            for run in fm_runs.iter().chain(&adpcm_runs) {
+                sum[0] += i32::from(run.dac[index][0]);
+                sum[1] += i32::from(run.dac[index][1]);
+            }
+            assert_eq!(
+                sum,
+                [i32::from(expected[0]), i32::from(expected[1])],
+                "dac {index}"
+            );
+        }
+
+        // Out-of-range solo indices are silent instead of panicking.
+        for solo in [Stem::Fm(4), Stem::Ssg(3), Stem::AdpcmA(6)] {
+            let run = run_solo(&programmed_chip(), &pcm, Some(solo), 32);
+            assert!(run.dac.iter().all(|&frame| frame == [0; 2]), "{solo:?}");
+            assert!(run.ssg.iter().all(|&frame| frame == [0; 3]), "{solo:?}");
+        }
+    }
+}

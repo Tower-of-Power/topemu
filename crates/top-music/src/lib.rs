@@ -3,6 +3,7 @@
 //! See docs/specs/music/engine.md and docs/specs/music/topsong-format.md.
 #![deny(clippy::float_arithmetic)]
 
+pub mod adpcm_a;
 pub mod compiler;
 pub mod driver;
 pub mod echo;

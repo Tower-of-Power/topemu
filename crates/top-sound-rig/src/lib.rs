@@ -365,12 +365,15 @@ impl Chips {
 }
 
 /// Alternate board feeds with the same half-open replay API.
-pub enum BoardRig<M, S> {
+pub enum BoardRig<M, S, N = EventLog<ngcd::NgcdWrite>> {
     Md(Box<SoundRig<M>>),
     Sms(Box<sms::SmsRig<S>>),
+    Ngcd(Box<ngcd::NgcdRig<N>>),
 }
 
-impl<M: Borrow<EventLog>, S: Borrow<EventLog<sms::SmsWrite>>> BoardRig<M, S> {
+impl<M: Borrow<EventLog>, S: Borrow<EventLog<sms::SmsWrite>>, N: Borrow<EventLog<ngcd::NgcdWrite>>>
+    BoardRig<M, S, N>
+{
     /// Replay a half-open source window on the current board.
     ///
     /// # Panics
@@ -379,6 +382,7 @@ impl<M: Borrow<EventLog>, S: Borrow<EventLog<sms::SmsWrite>>> BoardRig<M, S> {
         match self {
             Self::Md(rig) => rig.replay_window(ticks, emit),
             Self::Sms(rig) => rig.replay_window(ticks, emit),
+            Self::Ngcd(rig) => rig.replay_window(ticks, emit),
         }
     }
 
@@ -390,6 +394,7 @@ impl<M: Borrow<EventLog>, S: Borrow<EventLog<sms::SmsWrite>>> BoardRig<M, S> {
         match self {
             Self::Md(rig) => rig.render_tail(ticks, emit),
             Self::Sms(rig) => rig.render_tail(ticks, emit),
+            Self::Ngcd(rig) => rig.render_tail(ticks, emit),
         }
     }
 }
