@@ -37,8 +37,16 @@ top-time = { path = "../top-time" }
 top-session = { path = "../top-session", features = ["packet-allocation-count", "pac-test-fixtures"] }
 top-test-pattern = { path = "../top-test-pattern" }
 
-[lints]
-workspace = true
+# Not `workspace = true`: the workspace forbids unsafe_code, and forbid cannot
+# be lifted locally. top-runtime has two audited macOS-only FFI sites
+# (thread_priority.rs, macos_activity.rs) that need #[allow(unsafe_code)].
+[lints.rust]
+warnings = "deny"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 base64 = { version = "0.23", optional = true }

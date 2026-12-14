@@ -135,6 +135,8 @@ PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
 }
 UNSAFE_ALLOWLIST = {
     "top-libretro", "top-libretro-host", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
+    # Two audited macOS-only FFI sites (thread_priority.rs, macos_activity.rs).
+    "top-runtime",
 }
 DEVICE_CRATES = {"top-gfx-sdl", "top-gfx-gl", "top-shader", "top-platform-sdl", "top-app"}
 SDL_PACKAGES = {"sdl3", "sdl3-sys"}
