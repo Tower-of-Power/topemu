@@ -2924,6 +2924,13 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         value
     }
 
+    #[inline]
+    fn defer_devices(&self) -> bool {
+        (!X::OBSERVED || (!X::Obs::BUS_STREAMS && !self.island.board.svp))
+            && !self.exec.exact()
+            && !self.exec.checking_ties()
+    }
+
     fn next_change_uncounted(&mut self) -> u64 {
         let board = &self.island.board.state;
         let mut next = board.host[0].at.min(board.ack_pending.at);
@@ -2947,9 +2954,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 // so quiet dots may batch like Play; SVP boards stay
                 // non-deferred because `next_change(..., true)` skips
                 // `svp.next_edge()`.
-                let deferred = (!X::OBSERVED || (!X::Obs::BUS_STREAMS && !self.island.board.svp))
-                    && !self.exec.exact()
-                    && !self.exec.checking_ties();
+                let deferred = self.defer_devices();
                 #[cfg(feature = "x32-bench")]
                 let deadline = if X::STRUCTURAL {
                     self.extension.next_change_with_queries(
@@ -3032,7 +3037,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 self.extension.next_change(
                     DeviceView::from_board(self.island.board),
                     self.at,
-                    !X::OBSERVED && !self.exec.exact(),
+                    self.defer_devices(),
                 )
             });
             if device == edge {
@@ -3617,23 +3622,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                         self.exec.target - self.at,
                     ));
                 }
-                // A deferred quiet-dot frontier past the target can hide
-                // a dot exactly at the target. Recompute without
-                // deferral (bypassing the cached deferred deadline) so
-                // `check_frontier` still marks the target frontier and
-                // the Ties pass runs for any `RenderError` landing on
-                // that dot, preserving exact-stop rollback.
-                let frontier = if X::OBSERVED && !X::Obs::BUS_STREAMS && edge > self.exec.target {
-                    let device = self.extension.next_change(
-                        DeviceView::from_board(self.island.board),
-                        self.at,
-                        false,
-                    );
-                    edge.min(device)
-                } else {
-                    edge
-                };
-                self.exec.check_frontier(frontier);
+                self.exec.check_frontier(edge);
                 break;
             }
             debug_assert!(edge >= self.at);
@@ -3740,6 +3729,25 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     crate::profile::Inclusive(self.exec.exec.md_device_hooks()),
                     self.exec.target,
                 );
+                // Quiet-dot deferral during the main loop can jump past `target`,
+                // hiding a quiet dot that lands exactly on `target`. Now that
+                // `advance` has rendered all dots strictly before `target`,
+                // recompute the non-deferred device edge so `Pass::Ties` still
+                // runs for any `RenderError` landing on a quiet dot at `target`.
+                if X::OBSERVED
+                    && self.defer_devices()
+                    && !self.exec.frontier_at_target
+                    && !self.extension.stopped()
+                {
+                    let device = self.extension.next_change(
+                        DeviceView::from_board(self.island.board),
+                        self.exec.target,
+                        false,
+                    );
+                    if device == self.exec.target {
+                        self.exec.check_frontier(device);
+                    }
+                }
             }
         }
         // No phase at the target is part of this cut. Dormant clocks and

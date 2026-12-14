@@ -361,6 +361,115 @@ fn deferred_quiet_dots_keep_the_device_stop_at_the_horizon() {
     }
 }
 
+fn fault_machine() -> System<Md> {
+    let mut rom = alloc::vec![0; 0x11a];
+    rom[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 1, 0]);
+    let words: [u16; 13] = [
+        0x33fc, 0x8144, 0x00c0, 0x0004, // MOVE.W #$8144,($00C00004).L
+        0x7023, 0x51c8, 0xfffe, // MOVEQ #35,D0; DBRA D0,-2 (wait into HBlank)
+        0x33fc, 0x9004, 0x00c0, 0x0004, // MOVE.W #$9004,($00C00004).L
+        0x4e72, 0x2700, // STOP #$2700
+    ];
+    for (i, word) in words.iter().enumerate() {
+        rom[0x100 + i * 2..0x102 + i * 2].copy_from_slice(&word.to_be_bytes());
+    }
+    System::load_image(
+        Board::EARLY_NTSC,
+        &rom,
+        crate::cartridge::Format::Raw,
+        Box::new([]),
+        &[],
+        crate::MdOptions::default(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+#[test]
+fn deferred_quiet_dot_render_error_stops_at_horizon_with_batched_prefix() {
+    // Mode 5 + invalid R16 ($04 => `plane_size = None`) + `STOP #$2700`:
+    // early quiet dots (`h = 1..=9`) batch while active `Access::NameA`
+    // raises `UnsupportedPlaneSize` with zero CPU source at `fault_cut`.
+    let mut discover_md = fault_machine();
+    let mut discover = Inspect::trace(Counts::default(), TableKind::Fast);
+    discover.stopping = true;
+    let RunOutcome::DeviceStopped {
+        cut: fault_cut,
+        errors,
+        ..
+    } = run(&mut discover_md, &mut discover, 500_000)
+    else {
+        panic!("expected UnsupportedPlaneSize stop");
+    };
+    assert_eq!(
+        errors,
+        [(
+            super::super::VDP_FAULT_SOURCE,
+            top_vdp::RenderError::UnsupportedPlaneSize,
+        )]
+    );
+    assert!(
+        fault_cut.edge > 1_200,
+        "unexpected early fault {fault_cut:?}"
+    );
+
+    for horizon in [fault_cut.edge, fault_cut.edge + 100] {
+        let mut streaming_md = fault_machine();
+        let mut streaming = Inspect::trace(Counts::default(), TableKind::Fast);
+        streaming.stopping = true;
+        let streaming_result = run(&mut streaming_md, &mut streaming, horizon);
+
+        let mut quiet_md = fault_machine();
+        let mut quiet = Inspect::trace(
+            QuietCounts {
+                inner: Counts::default(),
+            },
+            TableKind::Fast,
+        );
+        quiet.stopping = true;
+        let quiet_result = quiet_md.run_stoppable(
+            &mut quiet,
+            Time::md(horizon),
+            &mut quiet_md.slot(),
+            &mut quiet_md.slot(),
+            &mut (),
+            &mut (),
+        );
+
+        let expect_hash = hash(&mut streaming_md);
+        for (result, md) in [
+            (&streaming_result, &mut streaming_md),
+            (&quiet_result, &mut quiet_md),
+        ] {
+            let RunOutcome::DeviceStopped { cut, errors, stops } = result else {
+                panic!("horizon {horizon}: unexpected {result:?}");
+            };
+            assert_eq!(*cut, fault_cut, "horizon {horizon}");
+            assert_eq!(
+                *errors,
+                [(
+                    super::super::VDP_FAULT_SOURCE,
+                    top_vdp::RenderError::UnsupportedPlaneSize,
+                )],
+                "horizon {horizon}"
+            );
+            assert!(stops.is_empty(), "horizon {horizon}");
+            assert_eq!(hash(md), expect_hash, "horizon {horizon}");
+        }
+        assert!(streaming.obs.bus_events > 0, "horizon {horizon}");
+        assert_eq!(quiet.obs.inner.bus_events, 0, "horizon {horizon}");
+        assert!(
+            quiet.obs.inner.seen.iter().all(|(probe, _)| {
+                !matches!(
+                    probe,
+                    Insn { at, .. } | ProbeEvent::InsnEnd { at, .. } if *at >= fault_cut.edge - 100
+                )
+            }),
+            "horizon {horizon}: expected zero CPU events near {fault_cut:?}"
+        );
+    }
+}
+
 #[test]
 fn svp_board_stays_non_deferred_under_a_quiet_observer() {
     // Deferred quiet-dot batching is disabled on SVP boards (the deferred

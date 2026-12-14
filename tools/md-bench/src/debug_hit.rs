@@ -8,6 +8,7 @@ struct Threshold(u64);
 impl Observer for Threshold {
     type Reason = Vec<RuleMatch<()>>;
     const ENABLED: bool = true;
+    const BUS_STREAMS: bool = false;
     fn event(&mut self, _: u8, _: &Event) {}
     fn apply(&mut self, _: u16, _: &Apply) {}
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {

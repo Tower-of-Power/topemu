@@ -1296,7 +1296,6 @@ pub struct Execution<'a, X: Exec> {
     pub(crate) through: Option<u64>,
     pub(crate) last_commit: [u64; MAX_MASTERS],
     filter: Option<Filter<Reason<X>>>,
-    exact_resumed: bool,
     exact_probe: Option<ExactProbe<X::Obs, Reason<X>>>,
     // Each kind's ordinal is local to the master and exact edge. Different
     // kinds already have distinct event identities.
@@ -1342,7 +1341,6 @@ impl<'a, X: Exec> Execution<'a, X> {
             frontier_at_target: false,
             through: None,
             filter: None,
-            exact_resumed: false,
             exact_probe: None,
             last_commit: [u64::MAX; MAX_MASTERS],
             ordinals: [[(u64::MAX, 0); 7]; MAX_MASTERS],
@@ -1442,7 +1440,6 @@ impl<'a, X: Exec> Execution<'a, X> {
         X::Obs: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
         self.with_matches();
-        self.exact_resumed = true;
         self.exact_probe = Some(exact_resumed_probe);
     }
 }
@@ -1716,11 +1713,8 @@ impl<X: Exec> Execution<'_, X> {
             let Some(obs) = self.exec.observer() else {
                 return;
             };
-            let flow = if resumed && self.exact_resumed {
-                match self.exact_probe {
-                    Some(probe) => run_exact_probe(probe, obs, event),
-                    None => obs.probe(event, resumed),
-                }
+            let flow = if resumed && let Some(probe) = self.exact_probe {
+                run_exact_probe(probe, obs, event)
             } else {
                 obs.probe(event, resumed)
             };
@@ -2097,11 +2091,8 @@ impl<X: Exec> CdEvents<'_, '_, X> {
         let Some(obs) = self.0.exec.observer() else {
             return;
         };
-        let flow = if resumed && self.0.exact_resumed {
-            match self.0.exact_probe {
-                Some(probe) => run_exact_probe(probe, obs, &event),
-                None => obs.probe(&event, resumed),
-            }
+        let flow = if resumed && let Some(probe) = self.0.exact_probe {
+            run_exact_probe(probe, obs, &event)
         } else {
             obs.probe(&event, resumed)
         };
