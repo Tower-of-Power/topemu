@@ -5,6 +5,7 @@
 
 pub mod compiler;
 pub mod driver;
+pub mod echo;
 pub mod format;
 pub mod midi;
 mod model;
