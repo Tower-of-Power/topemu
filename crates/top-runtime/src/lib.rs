@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native core-thread runtime with timer and vsync pacing and a software-frame mailbox.
+#![deny(unsafe_code)]
 mod audio;
 pub use audio::editor as editor_audio;
 mod clock;
