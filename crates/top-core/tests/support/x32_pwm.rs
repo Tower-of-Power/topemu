@@ -569,34 +569,41 @@ fn expected_pwm_writes(
 #[test]
 #[allow(clippy::too_many_lines)] // One staged package capture and replay comparison.
 fn topsound_32x_looping_package_repeats_pwm_pairs() {
-    use top_music::{Expansion, compiler, rom};
+    use top_music::{Expansion, Id, compiler, rom};
     use top_sound_rig::expansion::{PwmFeed, PwmPort};
 
-    // One-row pattern with the jump on the note row: the player reaches its
-    // loop point after two fields, well inside the capture window.
+    // Two one-row orders (`PWM L` intro, `PWM R` with `B01` loop): the
+    // one-shot sample lets the voice return to idle by pass 2 so compilation
+    // stops cleanly after three fields with distinct intro and loop pairs.
     let mut song = crate::topsound_expansion::music_looping(Expansion::X32);
-    let pattern = song.subsongs[0].patterns[10]
-        .get_mut(&top_music::Id(0))
-        .unwrap();
-    pattern.truncate(1);
-    pattern[0].effects[0] = Some(top_music::Effect {
-        command: 0xb,
-        value: 0,
-    });
-    // A one-shot sample: the voice returns to its idle state by the second
-    // pass, so compilation stops after two fields and the player reaches
-    // its loop point well inside the capture window.
-    song.samples
-        .get_mut(&top_music::Id(0xf0))
-        .unwrap()
-        .loop_bounds = None;
+    for pat_id in [Id(0), Id(1)] {
+        for channel in &mut song.subsongs[0].patterns {
+            channel.get_mut(&pat_id).unwrap().truncate(1);
+        }
+    }
+    song.subsongs[0].patterns[11].get_mut(&Id(1)).unwrap()[0].effects[0] =
+        Some(top_music::Effect {
+            command: 0xb,
+            value: 1,
+        });
+    song.samples.get_mut(&Id(0xf0)).unwrap().loop_bounds = None;
     let compiled = compiler::compile(&song, 0, compiler::Options::default()).unwrap();
     let loop_tick = compiled.driver.loop_tick().expect("looping fixture");
     assert!(loop_tick > 0, "loop starts after the intro pass");
-    let (pairs, loop_pair, idle) = expected_pwm_pairs(&compiled, song.render_profile.field_ticks());
+    let (pairs, loop_pair, _) = expected_pwm_pairs(&compiled, song.render_profile.field_ticks());
     let loop_pair = loop_pair.expect("loop pair derived from events");
     assert!(loop_pair > 0 && loop_pair < pairs.len());
-    let _ = idle;
+    let loop_segment = &pairs[loop_pair..];
+    assert!(
+        !loop_segment.is_empty(),
+        "loop segment must carry PWM pairs"
+    );
+    let cmp_len = loop_segment.len().min(pairs.len());
+    assert_ne!(
+        &pairs[..cmp_len],
+        &loop_segment[..cmp_len],
+        "loop segment must differ from intro so resetting to payload start cannot pass"
+    );
 
     let package = rom::package::export(&song, 0, None, compiler::Options::default()).unwrap();
     let file = |name| {
@@ -619,13 +626,13 @@ fn topsound_32x_looping_package_repeats_pwm_pairs() {
     emit(&mut sh, &[0xd402, 0xb005, 0x0009, 0x001b, 0xaffe, 0x0009]);
     sh.extend(0x2600_1000u32.to_be_bytes());
     sh.extend(player);
-    // Park the MD host and the slave in spin loops rather than STOP/SLEEP:
-    // over this longer capture their wake-on-interrupt paths would leave
-    // the fixture park routines and could scribble over SDRAM.
+    // Park the MD host and the slave in spin loops rather than STOP/SLEEP;
+    // the SH-2 `bra -4` (`0xaffe`) needs a trailing `nop` (`0x0009`) in its
+    // delay slot so it does not fault and walk `r15` across SDRAM.
     let mut md = Vec::new();
     emit(&mut md, &[0x6106, 0x6110, 0x60fe, 0x4e71]);
     md.extend(file("pwm-host.bin"));
-    let slave = vec![0, 0, 0, 8, 0x06, 3, 0xf0, 0, 0xaf, 0xfe];
+    let slave = vec![0, 0, 0, 8, 0x06, 3, 0xf0, 0, 0xaf, 0xfe, 0x00, 0x09];
     let mut core = interrupt_machine_md(1, [sh.into(), slave.into()], false, md);
     core.machine.sys.blocks_mut(|block| {
         if block.id().path == *b"X32 " && block.id().key == 1 {
@@ -637,10 +644,13 @@ fn topsound_32x_looping_package_repeats_pwm_pairs() {
         psg_percent: 0,
         ..top_audio::MdAudioMix::VA3
     });
-    // Run past the end of the first pass plus the whole loop segment so the
-    // SH-2 player must take its loop branch and replay pairs from loop_pair.
-    let one_shot_writes = 2 * pairs.len();
-    let end = (pairs.len() as u64 + 60) * 21_000;
+    let mut repeated = pairs.clone();
+    repeated.extend_from_slice(loop_segment);
+    repeated.extend_from_slice(loop_segment);
+    let expected = pwm_writes(&repeated, None);
+    // Cover startup/handshake, the full initial stream and two complete loop
+    // replays so the test verifies the entire loop body rather than a prefix.
+    let end = (repeated.len() as u64 + 32) * 21_000;
     let mut trace = Inspect::trace(PackageTrace::default(), TableKind::Exact);
     let mut audio = Audio::default();
     capture(&mut core, &mut trace, end, &mut audio);
@@ -651,20 +661,18 @@ fn topsound_32x_looping_package_repeats_pwm_pairs() {
             matches!(port, PwmPort::Left | PwmPort::Right | PwmPort::Mono).then_some((port, word))
         })
         .collect();
-    let mut repeated = pairs.clone();
-    repeated.extend_from_slice(&pairs[loop_pair..]);
-    repeated.extend_from_slice(&pairs[loop_pair..]);
-    let expected = pwm_writes(&repeated, None);
     assert!(
-        data.len() > one_shot_writes,
-        "player stopped after one pass: {} writes",
-        data.len()
+        data.len() >= expected.len(),
+        "looping player emitted only {} of {} expected writes (pairs={}, loop_pair={loop_pair})",
+        data.len(),
+        expected.len(),
+        pairs.len(),
     );
     assert!(
         !data.iter().any(|&(port, _)| port == PwmPort::Mono),
         "looping player must not push the one-shot idle mono word"
     );
-    let mismatch = data
+    let mismatch = data[..expected.len()]
         .iter()
         .zip(&expected)
         .position(|(got, wanted)| got != wanted);

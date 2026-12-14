@@ -62,14 +62,56 @@ pub(super) fn music(expansion: Expansion) -> Song {
     song
 }
 
-/// The same expansion song with a `B00` position jump on the last row, so
-/// compilation records a loop point and both players must repeat it.
+/// Two-order expansion song: order 0 triggers channel 10 (`PCM1` / `PWM L`)
+/// and order 1 triggers channel 11 (`PCM2` / `PWM R`) with a `B01` jump on
+/// the last row, so the intro and loop segment differ and resetting to the
+/// stream start cannot pass as a loop replay.
 pub(super) fn music_looping(expansion: Expansion) -> Song {
     let mut song = music(expansion);
-    let row = &mut song.subsongs[0].patterns[10].get_mut(&Id(0)).unwrap()[2];
-    row.effects[0] = Some(Effect {
+    let channels = song.channel_names().len();
+    let sub = &mut song.subsongs[0];
+    sub.orders = vec![vec![Id(0); channels], vec![Id(1); channels]];
+    sub.patterns = (0..channels)
+        .map(|_| {
+            [
+                (Id(0), vec![Row::default(); 2]),
+                (Id(1), vec![Row::default(); 2]),
+            ]
+            .into()
+        })
+        .collect::<Vec<_>>();
+    sub.patterns[10].insert(
+        Id(0),
+        vec![
+            Row {
+                note: Note::Pitch(48),
+                instrument: Some(Id(0xf0)),
+                ..Row::default()
+            },
+            Row {
+                note: Note::Off,
+                ..Row::default()
+            },
+        ],
+    );
+    let mut loop_end = Row {
+        note: Note::Off,
+        ..Row::default()
+    };
+    loop_end.effects[0] = Some(Effect {
         command: 0xb,
-        value: 0,
+        value: 1,
     });
+    sub.patterns[11].insert(
+        Id(1),
+        vec![
+            Row {
+                note: Note::Pitch(55),
+                instrument: Some(Id(0xf0)),
+                ..Row::default()
+            },
+            loop_end,
+        ],
+    );
     song
 }

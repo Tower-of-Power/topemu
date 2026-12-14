@@ -1409,16 +1409,34 @@ fn topsound_mode1_looping_cartridge_replays_loop_field() {
             }
         })
         .collect();
-    let first_registers: Vec<_> = compiled_pcm
+    let compiled_registers: Vec<_> = compiled_pcm
         .iter()
         .filter(|(_, write)| matches!(write, PcmWrite::Register { .. }))
         .copied()
         .collect();
+    let loop_registers: Vec<_> = compiled_registers
+        .iter()
+        .filter(|(tick, _)| *tick >= loop_start)
+        .map(|&(_, write)| write)
+        .collect();
+    let intro_prefix: Vec<_> = compiled_registers
+        .iter()
+        .take(loop_registers.len())
+        .map(|&(_, write)| write)
+        .collect();
+    assert!(
+        !loop_registers.is_empty(),
+        "loop segment must emit registers"
+    );
+    assert_ne!(
+        intro_prefix, loop_registers,
+        "loop segment must differ from intro so jumping to field 0 cannot pass"
+    );
     // The Sub player must replay the loop segment's register writes after
     // the last field's `next` pointer jumps back to the loop field.
-    let mut expected_registers = first_registers.clone();
+    let mut expected_registers = compiled_registers.clone();
     expected_registers.extend(
-        first_registers
+        compiled_registers
             .iter()
             .filter(|(tick, _)| *tick >= loop_start)
             .map(|&(tick, write)| (tick + loop_duration, write)),
@@ -1454,7 +1472,7 @@ fn topsound_mode1_looping_cartridge_replays_loop_field() {
         })
         .collect();
     assert!(
-        actual_registers.len() > first_registers.len(),
+        actual_registers.len() > compiled_registers.len(),
         "player stopped after one pass: {} register writes",
         actual_registers.len()
     );
