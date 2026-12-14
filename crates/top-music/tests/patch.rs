@@ -777,6 +777,19 @@ fn y12_padding_ignored_and_metadata_nul_trimmed() {
             game: String::new(),
         })
     );
+    // Non-UTF-8 bytes in historical .y12 metadata decode lossily on import
+    // and are rejected on strict ASCII re-export.
+    let mut bytes = Y12_BYTES;
+    bytes[80..96].fill(0);
+    bytes[80] = b'A';
+    bytes[81] = 0xFF;
+    let imported = import_patch(PatchFormat::Y12, &bytes).unwrap();
+    let meta = imported.metadata.unwrap();
+    assert_eq!(meta.name, "A\u{FFFD}");
+    assert_eq!(
+        export_y12(&imported.instrument, &meta).unwrap_err(),
+        Error::InvalidMetadata { field: "name" }
+    );
 }
 
 #[test]

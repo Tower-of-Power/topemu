@@ -87,7 +87,11 @@
 //! no AMS/FMS and no per-operator AM, so import sets `ams = fms = 0`
 //! and `am = false`. `.eif` and `.y12` store no AMS/FMS, so import
 //! sets `ams = fms = 0`. `.tfi`/`.vgi` round-trips additionally
-//! normalize detune `-0` to `+0` as described above.
+//! normalize detune `-0` to `+0` as described above. `.y12` import
+//! decodes each 16-byte metadata slot up to the first NUL with lossy
+//! UTF-8 so historical dumps containing non-ASCII bytes still load,
+//! whereas [`export_y12`] requires pure ASCII metadata (at most 16
+//! bytes, no NUL).
 //!
 //! # References
 //!
@@ -605,6 +609,8 @@ fn import_y12(bytes: &[u8]) -> Result<ImportedPatch, Error> {
     })
 }
 
+// Historical .y12 dumps occasionally contain non-ASCII bytes; decode
+// lossily up to the first NUL while keeping export strictly ASCII.
 fn decode_slot(slot: &[u8]) -> String {
     let end = slot.iter().position(|&b| b == 0).unwrap_or(slot.len());
     String::from_utf8_lossy(&slot[..end]).into_owned()
