@@ -818,6 +818,7 @@
 //! [U-0737]: archived source
 //! [U-0738]: archived source
 #![no_std]
+#![forbid(unsafe_code)]
 
 mod raster;
 mod render;

@@ -1364,6 +1364,7 @@
 //! [U-0489]: archived source
 //! [U-0490]: archived source
 #![no_std]
+#![forbid(unsafe_code)]
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
 mod bus;

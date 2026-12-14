@@ -482,6 +482,9 @@ where
         .flatten()
         .filter(|b| t.cmp(b.at, from).is_ge() && t.cmp(b.at, target).is_le())
         .filter_map(|b| {
+            if !O::ENABLED {
+                return None;
+            }
             let Flow::Stop(reason) = exec.obs.probe(&b.event(), false) else {
                 return None;
             };

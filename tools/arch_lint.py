@@ -118,6 +118,8 @@ CHIP_CRATES = {
     "top-cart", "top-m68000", "top-z80", "top-sh7604", "top-vdp", "top-opn2", "top-opnb", "top-ym2413",
     "top-sn76489", "top-psg", "top-io", "top-rf5c164", "top-lc8951", "top-cdd",
     "top-mcd-asic", "top-32x-vdp", "top-pwm", "top-svp",
+    # Passive Neo Geo CD video device (ADR-0016): foundation deps only.
+    "top-lspc",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
@@ -158,14 +160,20 @@ DERIVE_ALLOWED_EXTERNAL = {"syn", "quote", "proc-macro2"}
 TEST_ONLY_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-content": {"top-mmi-synth"},
     "top-session": {"top-mmi-synth"},
-    "top-core": {"top-sound-rig"},
+    # Dev-only test edges of the composition crate (sound-rig conformance,
+    # synth/music render fixtures); none of them ship in the core layer.
+    "top-core": {"top-sound-rig", "top-mmi-synth", "top-music"},
     "top-ui": {"top-core", "top-session", "top-test-pattern"},
     "top-gfx-sdl": {"top-ui"},
+    "top-libretro": {"top-test-pattern"},
     "top-libretro-host": {"top-content", "top-core", "top-session"},
     "top-gfx-gl": {"top-ui"},
     "top-app": {"top-core", "top-mmi-synth"},
-    "top-runtime": {"top-core", "top-test-pattern", "top-mmi-synth"},
-    "top-platform-sdl": {"top-host-api", "top-test-pattern"},
+    # top-cart/top-io/top-music are dev-dependencies of the runtime (tests
+    # and fixtures); top-content/top-core ship and are allowed edges below.
+    "top-runtime": {"top-cart", "top-io", "top-music", "top-test-pattern", "top-mmi-synth"},
+    "top-platform-sdl": {"top-host-api", "top-test-pattern", "top-core", "top-session",
+                         "top-sound-rig"},
 }
 
 # Allowed workspace (top-*) dependencies per crate. A crate under crates/
@@ -181,7 +189,9 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-state": {"top-time", DERIVE_CRATE},
     "top-bus": {"top-time", "top-state"},
     "top-vectors": FOUNDATION | CHIP_CRATES,
-    "top-audio": FOUNDATION | {"top-opn2", "top-psg"},
+    # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
+    # the OPN2/PSG chips whose pins the mixer likewise accumulates.
+    "top-audio": FOUNDATION | {"top-opn2", "top-psg", "top-ym2413"},
     "top-sound-rig": {"top-audio", "top-opn2", "top-psg", "top-state", "top-time"},
     "top-music": {"top-sound-rig"},
     "top-music-cli": {"top-music"},
@@ -206,9 +216,11 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "md-bench": {"top-core", "top-host-api", "top-probe", "top-session", "top-state",
                  "top-runtime", "top-gfx"},
     "join-bench": set(),
-    "top-bench": {"top-core", "top-runtime", "top-session", "top-host-api"},
+    # Host bench tool: loads media through top-content like the desktop does.
+    "top-bench": {"top-core", "top-runtime", "top-session", "top-host-api", "top-content"},
     "top-run": {"top-content", "top-core", "top-session", "top-runtime"},  # shared audio options and firmware lookup
-    "compat-sweep": {"top-core", "top-session"},
+    # Headless sweep tool driving cartridge systems through core/session.
+    "compat-sweep": {"top-core", "top-session", "top-cart", "top-host-api"},
     "top-tablegen": set(),
     # Pure-logic session/media layer (ADR-0001 layer 2).
     "top-media": FOUNDATION | {"top-core"},
@@ -221,18 +233,26 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-gfx-gl": {"top-gfx", "top-shader"},
     "top-shader": set(),
     "top-platform-sdl": {"top-gfx", "top-gfx-sdl", "top-runtime", "top-ui"},
-    "top-content": {"top-cart"},
+    # The disc importer produces the core's normalized media types
+    # (ADR-0016: a typed media interface carries the normalized frame to
+    # the board; the core never depends on top-content).
+    "top-content": {"top-cart", "top-core"},
     "top-mmi-synth": set(),
+    # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
-                "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl", "top-cheats"},
+                "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl", "top-cheats", "top-music"},
     # Presentation-only enhancements: never a mutable system (no top-core).
     "top-enhance": FOUNDATION | {"top-probe"},
-    # Runtime and above.
+    # Runtime and above. The runtime driver imports media through
+    # top-content and names core machine types directly (ADR-0010 §3:
+    # top-runtime owns the worker and the run driver above the session).
     "top-runtime": FOUNDATION | {
         "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
-        "top-sound-rig",
+        "top-sound-rig", "top-content", "top-core",
     },
-    "top-ui": {"top-host-api", "top-gfx", "top-cheats"},
+    # Debugger panels (ADR-0013/0014) read probe listings/symbols; the
+    # Music mode module edits the top-music model (ADR-0018 D1).
+    "top-ui": {"top-host-api", "top-gfx", "top-cheats", "top-probe", "top-music"},
     "top-ffi": FOUNDATION | {
         "top-core", "top-media", "top-probe", "top-session", "top-enhance",
         "top-runtime",
@@ -256,6 +276,16 @@ for _chip in CHIP_CRATES:
 # Default std features are disabled for SHA-1 profile lookup and SHA-256
 # cartridge/firmware identity at construction.
 ALLOWED_EXTERNAL_DEPS = {"sha1", "sha2"}
+
+# External (crates.io) dependencies a non-chip CORE_LAYER crate may carry
+# as a dev-dependency only (chip crates always count dev-dependencies per
+# ADR-0004 section 11). The same dependency in a normal or build section
+# still fails.
+TEST_ONLY_EXTERNAL_DEPS: dict[str, set[str]] = {
+    # Tempdir helper for top-core integration fixtures; never links into the
+    # shipped no_std core layer.
+    "top-core": {"tempfile"},
+}
 
 # (crate, forbidden workspace dependency) pairs, checked transitively.
 FORBIDDEN_TRANSITIVE: list[tuple[str, str, str]] = [
@@ -295,7 +325,15 @@ MEM_PTR_RE = re.compile(r"\*mut\s+u8\b|\bas_mut_ptr\b")
 # `ProbeEvent` variant. Declaring, importing or naming the type (or
 # matching on it, a line with `=>`) is not a call.
 HOOK_CALL_RE = re.compile(r"\.probe\s*\(|\btap\.(?:fetch|native|state)\s*\(|\bProbeEvent::\w+")
-GUARD_RE = re.compile(r"\b(?:OBSERVED|ENABLED)\b")
+# Bus::ACCESS_PROBES defaults to Self::OBSERVED (top-bus) and is the guard
+# the chip engines use at their probe sites (ADR-0004 section 9).
+GUARD_RE = re.compile(r"\b(?:OBSERVED|ENABLED|ACCESS_PROBES)\b")
+NEGATED_GUARD_RE = re.compile(
+    r"^!\s*[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*::\s*(?:OBSERVED|ENABLED|ACCESS_PROBES)$"
+)
+NEGATED_GUARD_PART_RE = re.compile(
+    r"!\s*(?:[A-Za-z_]\w*\s*::\s*)*(?:OBSERVED|ENABLED|ACCESS_PROBES)\b"
+)
 UPC_ASSIGN_RE = re.compile(r"(?:\bupc|\.upc)\s*(?:<<|>>|[+\-*/%])?=(?!=)")
 INSPECT_RE = re.compile(r"\bInspect\s*<\s*([A-Za-z_][\w:]*)")
 ACTION_SCRUTINEE_RE = re.compile(r"\b(?:act|action|Act|Action)\b")
@@ -560,7 +598,12 @@ def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
                     f"crate '{dep}' (chips depend only on top-time/top-state/top-bus)"
                 )
         if package in CORE_LAYER:
-            for dep in sorted(external - ALLOWED_EXTERNAL_DEPS):
+            allowed_external = set(ALLOWED_EXTERNAL_DEPS)
+            test_only_ext = TEST_ONLY_EXTERNAL_DEPS.get(package, set())
+            if test_only_ext and package not in CHIP_CRATES:
+                shipped_ext = dependency_names(without_dev_dependencies(manifest), workspace_deps)[1]
+                allowed_external = allowed_external | (test_only_ext - shipped_ext)
+            for dep in sorted(external - allowed_external):
                 errors.append(
                     f"{rel}: core-layer crate '{package}' may not depend on "
                     f"external crate '{dep}' (std-only or unverified; add a "
@@ -859,6 +902,24 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
         for key, package in packages.items() if package["name"] == "zip"
         for dep in nodes[key]["deps"] if packages[dep["pkg"]]["name"] == "windows-sys"
     }
+    tempfile_windows_bindings = {
+        dep["pkg"]
+        for key, package in packages.items() if package["name"] == "tempfile"
+        for dep in nodes[key]["deps"] if packages[dep["pkg"]]["name"] == "windows-sys"
+    }
+    ring_windows_bindings = {
+        dep["pkg"]
+        for key, package in packages.items() if package["name"] == "ring"
+        for dep in nodes[key]["deps"] if packages[dep["pkg"]]["name"] == "windows-sys"
+    }
+
+    def shipped(dep) -> bool:
+        # A dev-dependency edge never links into the shipped crate that
+        # declares it (or into a crate that depends on that crate), so the
+        # resolve walks below follow only normal/build edges. Feature
+        # unification over the whole workspace still applies.
+        return any(kind["kind"] != "dev" for kind in dep["dep_kinds"])
+
     for member in sorted(members):
         name = packages[member]["name"]
         # Workspace members check their own dependencies. External wrappers
@@ -866,7 +927,7 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
         # workspace crate that brought them in.
         seen = set()
         direct = {dep["pkg"] for dep in nodes[member]["deps"]}
-        todo = list(direct)
+        todo = [dep["pkg"] for dep in nodes[member]["deps"] if shipped(dep)]
         while todo:
             dep_id = todo.pop()
             if dep_id in seen:
@@ -891,13 +952,20 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
                 # rustls backend as the desktop app. Permit its crypto
                 # implementation transitively.
                 meganet_tls_binding = name == "top-runtime" and dep_id not in direct and (
-                    binding in {"aws-lc-rs", "aws-lc-sys"}
+                    binding in {"aws-lc-rs", "aws-lc-sys", "ring"}
+                    or dep_id in ring_windows_bindings
                 )
-                if not (archive_binding or meganet_tls_binding
+                # top-music's atomic save uses tempfile in the destination
+                # directory, as zip's extractor does for archives; its
+                # Windows bindings are target-gated host filesystem calls.
+                tempfile_binding = name in {"top-music", "top-music-cli"} and (
+                    dep_id in tempfile_windows_bindings and dep_id not in direct
+                )
+                if not (archive_binding or meganet_tls_binding or tempfile_binding
                         or name in DEVICE_CRATES or name.startswith("top-gfx-")):
                     errors.append(f"'{name}' may not depend on system binding '{binding}'")
             if dep_id not in members:
-                todo.extend(dep["pkg"] for dep in nodes[dep_id]["deps"])
+                todo.extend(dep["pkg"] for dep in nodes[dep_id]["deps"] if shipped(dep))
 
         if name not in PURE_FRONTEND:
             continue
@@ -924,7 +992,8 @@ def check_frontend_resolve(root: Path, errors: list[str]) -> None:
             if any("proc-macro" in target["kind"] for target in packages[dep_id]["targets"]):
                 continue
             todo.extend(dep["pkg"] for dep in nodes[dep_id]["deps"]
-                        if {kind["kind"] for kind in dep["dep_kinds"]} != {"build"})
+                        if shipped(dep)
+                        and {kind["kind"] for kind in dep["dep_kinds"]} != {"build"})
 
 
 def check_features(root: Path, errors: list[str]) -> None:
@@ -980,9 +1049,10 @@ def check_core_source_rules(root: Path, errors: list[str]) -> None:
     for package, crate_dir in sorted(crate_dirs(root).items()):
         if package not in CORE_LAYER:
             continue
-        for path in rs_files(crate_dir):
+        for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
-            for lineno, line in enumerate(_stripped_lines(path), start=1):
+            lines = strip_noncode(production_source(path.read_text(encoding="utf-8"))).splitlines()
+            for lineno, line in enumerate(lines, start=1):
                 if FLOAT_RE.search(line):
                     errors.append(
                         f"{rel}:{lineno}: no f32/f64 in core-layer crate "
@@ -1004,38 +1074,127 @@ def check_core_source_rules(root: Path, errors: list[str]) -> None:
                     )
 
 
+def _body_unconditionally_returns(rust: RustText, brace: int, end: int) -> bool:
+    """True when the block contains a top-level `return ...;` before `}`."""
+    stmt_start = True
+    for t in rust.top(brace + 1, end):
+        word = rust.words[t]
+        if stmt_start and word == "return":
+            if rust.find(t + 1, end, {";"}) < end:
+                return True
+        if word == ";":
+            stmt_start = True
+        elif word == "{" and t in rust.ends:
+            stmt_start = True
+        else:
+            stmt_start = False
+    return False
+
+
+def _in_spans(offset: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= offset < end for start, end in spans)
+
+
 def check_hook_guards(root: Path, errors: list[str]) -> None:
     """Hook calls only inside an OBSERVED / ENABLED guard (ADR-0004 s.9).
 
-    Textual approximation: a call counts as guarded when it sits on a
-    line mentioning OBSERVED/ENABLED or inside a brace block opened by
-    an `if` whose condition mentions one of them. This is not an AST
-    check; unguarded shapes it cannot see remain a review item.
+    Textual approximation over balanced tokens: a call counts as guarded
+    inside an `if` block whose condition has a positive OBSERVED / ENABLED /
+    ACCESS_PROBES guard, or in the remainder of an enclosing block after an
+    exact early-return guard `if !<path>::(OBSERVED|ENABLED|ACCESS_PROBES)
+    { ... return ...; }`. `ProbeEvent::` is suppressed only inside match-arm
+    patterns (before `=>`) and the pattern argument of `matches!(...)`.
     """
     for package, crate_dir in sorted(crate_dirs(root).items()):
         if package not in CORE_LAYER:
             continue
-        for path in rs_files(crate_dir):
+        for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
-            depth = 0
-            stack: list[tuple[int, bool]] = []  # (depth the block returns to, guarded)
-            for lineno, line in enumerate(_stripped_lines(path), start=1):
-                while stack and depth <= stack[-1][0]:
-                    stack.pop()
-                guarded = any(g for _, g in stack) or bool(GUARD_RE.search(line))
-                if HOOK_CALL_RE.search(line) and "=>" not in line and not guarded:
-                    errors.append(
-                        f"{rel}:{lineno}: hook call outside an OBSERVED / "
-                        "ENABLED guard in core-layer crate "
-                        f"'{package}' (ADR-0004 section 9)"
-                    )
-                opens_guard = (
-                    bool(re.search(r"\bif\b", line)) and bool(GUARD_RE.search(line))
+            code = strip_noncode(production_source(path.read_text(encoding="utf-8")))
+            if not HOOK_CALL_RE.search(code):
+                continue
+            rust = RustText(code)
+            words = rust.words
+            tokens = rust.tokens
+
+            # Innermost enclosing `{ ... }` closing token index for each token.
+            enclosing_end: list[int | None] = [None] * len(words)
+            brace_stack: list[int] = []
+            for i, word in enumerate(words):
+                if word == "}" and brace_stack and rust.ends.get(brace_stack[-1]) == i:
+                    brace_stack.pop()
+                enclosing_end[i] = rust.ends[brace_stack[-1]] if brace_stack else None
+                if word == "{" and i in rust.ends:
+                    brace_stack.append(i)
+
+            # Pattern spans where `ProbeEvent::` is a match pattern, not a construction.
+            pattern_spans: list[tuple[int, int]] = []
+            match_braces: set[int] = set()
+            for _, brace, end in rust.matches():
+                match_braces.add(brace)
+                for pattern, guard, _arrow, _stop in rust.arms(brace, end):
+                    if pattern < guard:
+                        pattern_spans.append((tokens[pattern].start(), tokens[guard].start()))
+            for i, word in enumerate(words):
+                if word == "matches" and words[i + 1:i + 2] == ["!"] and i + 2 in rust.ends:
+                    end = rust.ends[i + 2]
+                    comma = rust.find(i + 3, end, {","})
+                    if comma < end:
+                        pat_end = rust.find(comma + 1, end, {"if"})
+                        if comma + 1 < pat_end:
+                            pattern_spans.append((tokens[comma + 1].start(), tokens[pat_end].start()))
+
+            # Guarded character spans from positive `if` guards and exact early returns.
+            guarded_spans: list[tuple[int, int]] = []
+            for i, word in enumerate(words):
+                if word != "if":
+                    continue
+                brace = None
+                for tok in rust.top(i + 1, len(words)):
+                    w = words[tok]
+                    if w in {";", "=>", "}"}:
+                        break
+                    if w == "{":
+                        if tok in match_braces or (tok > 0 and words[tok - 1] == "!"):
+                            continue
+                        if tok in rust.ends:
+                            brace = tok
+                        break
+                if brace is None:
+                    continue
+                body_end = rust.ends[brace]
+                cond_text = rust.text(i + 1, brace).strip()
+                if NEGATED_GUARD_RE.fullmatch(cond_text):
+                    # Exact negated guard: guards the remainder of the enclosing
+                    # block only when it is a top-level statement (not `else if`
+                    # or part of a compound expression) and its body exits
+                    # unconditionally via a top-level `return ...;`.
+                    at_stmt_start = i == 0 or words[i - 1] in {"{", ";", "}", "]"}
+                    outer_end = enclosing_end[i]
+                    if (at_stmt_start and outer_end is not None
+                            and _body_unconditionally_returns(rust, brace, body_end)):
+                        guarded_spans.append((tokens[body_end].end(), tokens[outer_end].start()))
+                else:
+                    # Positive guard: condition contains a non-negated guard constant.
+                    positive_cond = NEGATED_GUARD_PART_RE.sub("", cond_text)
+                    if GUARD_RE.search(positive_cond):
+                        guarded_spans.append((tokens[brace].start(), tokens[body_end].end()))
+
+            reported_lines: set[int] = set()
+            for match in HOOK_CALL_RE.finditer(code):
+                offset = match.start()
+                if _in_spans(offset, guarded_spans):
+                    continue
+                if match.group(0).startswith("ProbeEvent::") and _in_spans(offset, pattern_spans):
+                    continue
+                lineno = code.count("\n", 0, offset) + 1
+                reported_lines.add(lineno)
+            for lineno in sorted(reported_lines):
+                errors.append(
+                    f"{rel}:{lineno}: hook call outside an OBSERVED / "
+                    "ENABLED guard in core-layer crate "
+                    f"'{package}' (ADR-0004 section 9)"
                 )
-                opens = line.count("{") - line.count("}")
-                if "{" in line:
-                    stack.append((depth, opens_guard and "{" in line))
-                depth += opens
 
 
 # ADR-0007 §§9, 12.2. Parse delimiters and the Rust forms named in the
@@ -1123,18 +1282,212 @@ class RustText:
             yield pattern, guard, arrow, min(start, end)
 
 
+TEST_ATTR_RE = r"#\[\s*(?:cfg\s*\(\s*test\s*\)|test)\s*\]"
+CFG_TEST_ATTR_RE = re.compile(
+    r"^#\[\s*cfg\s*\(\s*(?:test|all\s*\((?:[^()]*,\s*)*test(?:\s*,[^()]*)?\))\s*\)\s*\]$"
+)
+INNER_CFG_TEST_RE = re.compile(
+    r"\s*cfg\s*\(\s*(?:test|all\s*\((?:[^()]*,\s*)*test(?:\s*,[^()]*)?\))\s*\)\s*"
+)
+PATH_ATTR_RE = re.compile(r'^#\[\s*path\s*=\s*"([^"]+)"\s*\]$')
+
+
+def starts_with_cfg_test(code: str) -> bool:
+    """True when the file's leading inner attributes include #![cfg(test)]."""
+    rust = RustText(code)
+    i = 0
+    while rust.words[i:i + 3] == ["#", "!", "["] and i + 2 in rust.ends:
+        end = rust.ends[i + 2]
+        if INNER_CFG_TEST_RE.fullmatch(rust.text(i + 3, end)):
+            return True
+        i = end + 1
+    return False
+
+
+def _mod_declarations(
+    file_path: Path,
+    raw: str,
+    rust: RustText,
+    start: int,
+    end: int,
+    in_cfg_test: bool,
+    inline_mods: tuple[str, ...],
+    base_override: Path | None = None,
+) -> list[tuple[Path, bool]]:
+    """Return (resolved_child_path, is_cfg_test) for out-of-line `mod` items."""
+    out: list[tuple[Path, bool]] = []
+    words = rust.words
+    tokens = rust.tokens
+    if base_override is not None:
+        base_dir = base_override
+    elif file_path.name in {"lib.rs", "main.rs", "mod.rs"}:
+        base_dir = file_path.parent
+    else:
+        base_dir = file_path.parent / file_path.stem
+
+    attrs: list[str] = []
+    i = start
+    while i < end:
+        word = words[i]
+        if word == "#" and words[i + 1:i + 2] == ["["] and i + 1 in rust.ends:
+            attr_end = rust.ends[i + 1]
+            attrs.append(raw[tokens[i].start():tokens[attr_end].end()])
+            i = attr_end + 1
+            continue
+        if word == "#" and words[i + 1:i + 3] == ["!", "["] and i + 2 in rust.ends:
+            i = rust.ends[i + 2] + 1
+            attrs.clear()
+            continue
+        j = i
+        if words[j:j + 1] == ["pub"]:
+            j += 1
+            if words[j:j + 1] == ["("] and j in rust.ends:
+                j = rust.ends[j] + 1
+        if j + 2 < end and words[j] == "mod" and re.fullmatch(r"[A-Za-z_]\w*", words[j + 1]):
+            mod_name = words[j + 1]
+            delim = words[j + 2]
+            has_cfg_test = any(CFG_TEST_ATTR_RE.fullmatch(a.strip()) for a in attrs)
+            path_attr = next(
+                (m.group(1) for a in attrs if (m := PATH_ATTR_RE.fullmatch(a.strip()))),
+                None,
+            )
+            child_is_test = in_cfg_test or has_cfg_test
+            attrs.clear()
+            if delim == ";":
+                if path_attr is not None:
+                    if inline_mods:
+                        target_dir = base_dir.joinpath(*inline_mods)
+                    else:
+                        target_dir = base_override if base_override is not None else file_path.parent
+                    candidate = (target_dir / path_attr).resolve()
+                    if candidate.is_file():
+                        out.append((candidate, child_is_test))
+                else:
+                    search_dir = base_dir.joinpath(*inline_mods)
+                    for candidate in (search_dir / f"{mod_name}.rs", search_dir / mod_name / "mod.rs"):
+                        if candidate.is_file():
+                            out.append((candidate.resolve(), child_is_test))
+                            break
+                i = j + 3
+                continue
+            if delim == "{" and j + 2 in rust.ends:
+                body_end = rust.ends[j + 2]
+                if path_attr is not None:
+                    if inline_mods:
+                        next_override = (base_dir.joinpath(*inline_mods) / path_attr).resolve()
+                    else:
+                        parent = base_override if base_override is not None else file_path.parent
+                        next_override = (parent / path_attr).resolve()
+                    next_inline: tuple[str, ...] = ()
+                else:
+                    next_override = base_override
+                    next_inline = inline_mods + (mod_name,)
+                out.extend(_mod_declarations(
+                    file_path, raw, rust, j + 3, body_end,
+                    child_is_test, next_inline, next_override,
+                ))
+                i = body_end + 1
+                continue
+        attrs.clear()
+        if word in DELIMITERS and i in rust.ends:
+            i = rust.ends[i] + 1
+        else:
+            i += 1
+    return out
+
+
+def test_module_files(crate_dir: Path) -> set[Path]:
+    """Files under crate_dir/src compiled only under cfg(test).
+
+    A file counts as test code only when it starts with #![cfg(test)] or is
+    included solely via #[cfg(test)] mod declarations (including nested
+    submodules). File names alone are never trusted.
+    """
+    src = crate_dir / "src"
+    if not src.is_dir():
+        return set()
+    all_files = {p.resolve() for p in rs_files(crate_dir)}
+    inner_test: set[Path] = set()
+    cache: dict[Path, tuple[str, str, RustText]] = {}
+
+    def parsed(path: Path) -> tuple[str, str, RustText]:
+        entry = cache.get(path)
+        if entry is None:
+            raw = path.read_text(encoding="utf-8")
+            code = strip_noncode(raw)
+            rust = RustText(code)
+            entry = (raw, code, rust)
+            cache[path] = entry
+        return entry
+
+    for path in all_files:
+        _, code, _ = parsed(path)
+        if starts_with_cfg_test(code):
+            inner_test.add(path)
+
+    roots: list[Path] = []
+    for root_name in ("lib.rs", "main.rs"):
+        candidate = (src / root_name).resolve()
+        if candidate in all_files:
+            roots.append(candidate)
+    bin_dir = src / "bin"
+    if bin_dir.is_dir():
+        for p in sorted(bin_dir.rglob("*.rs")):
+            rp = p.resolve()
+            if rp in all_files:
+                roots.append(rp)
+
+    shipped: set[Path] = set()
+    test_reached: set[Path] = set()
+    queue: list[tuple[Path, bool]] = [(r, r in inner_test) for r in roots]
+    for path in inner_test:
+        queue.append((path, True))
+
+    while queue:
+        current, is_test = queue.pop()
+        if is_test:
+            if current in test_reached:
+                continue
+            test_reached.add(current)
+        else:
+            if current in shipped:
+                continue
+            shipped.add(current)
+        raw, _, rust = parsed(current)
+        for child, child_is_test in _mod_declarations(
+            current, raw, rust, 0, len(rust.words), is_test, ()
+        ):
+            if child not in all_files:
+                continue
+            effective_test = is_test or child_is_test or (child in inner_test)
+            queue.append((child, effective_test))
+
+    return inner_test | (test_reached - shipped)
+
+
+def production_rs_files(crate_dir: Path) -> list[Path]:
+    test_only = test_module_files(crate_dir)
+    return [p for p in rs_files(crate_dir) if p.resolve() not in test_only]
+
+
 def production_source(source):
-    """Blank direct #[cfg(test)] items, preserving diagnostic locations."""
+    """Blank direct #[cfg(test)]/#[test] items, preserving locations."""
     code = strip_noncode(source)
     rust = RustText(code)
     spans = []
-    if re.search(r"#!\[\s*cfg\s*\(\s*test\s*\)\s*\]", code):
+    if starts_with_cfg_test(code):
         return "".join("\n" if ch == "\n" else " " for ch in source)
-    for attr in re.finditer(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]", code):
+    for attr in re.finditer(TEST_ATTR_RE, code):
         start = next((i for i, tok in enumerate(rust.tokens)
                       if tok.start() >= attr.end()), len(rust.words))
         while rust.words[start:start + 2] == ["#", "["]:
             start = rust.ends[start + 1] + 1
+        # A #[cfg(test)] enum variant (`Legacy,`) is not an item with a
+        # body: blank only the variant, not the enclosing block beyond it.
+        if (start + 1 < len(rust.words) and rust.words[start + 1] == ","
+                and re.fullmatch(r"[A-Za-z_]\w*", rust.words[start])):
+            spans.append((attr.start(), rust.tokens[start + 1].end()))
+            continue
         stop = rust.find(start, len(rust.words), {"{", ";"})
         if stop < len(rust.words):
             end = rust.tokens[rust.ends.get(stop, stop)].end()
@@ -1237,7 +1590,7 @@ class RustFile:
 def rust_files(root, packages):
     return [RustFile(package, file, crate)
             for package, crate in sorted(crate_dirs(root).items()) if package in packages
-            for file in rs_files(crate)]
+            for file in production_rs_files(crate)]
 
 
 # The existing VDP integration test counts paths in an opt-in feature build.
@@ -1290,7 +1643,7 @@ def check_island_ownership(root: Path, errors: list[str], target_dir: Path | Non
     sources = []
     for package, crate in sorted(crate_dirs(root).items()):
         if package in CORE_LAYER or package == DERIVE_CRATE:
-            sources.extend(rs_files(crate))
+            sources.extend(production_rs_files(crate))
     if (root / "crates/top-state/Cargo.toml").is_file():
         cargo_out = target_dir if target_dir is not None else root / "target"
         for pattern in ("*/build/top-state-*/out/schemas.rs",
@@ -1663,9 +2016,10 @@ def check_inspect_mux(root: Path, errors: list[str]) -> None:
     for package, crate_dir in sorted(crate_dirs(root).items()):
         if package.endswith("-tests") or "tests" in crate_dir.parts:
             continue
-        for path in rs_files(crate_dir):
+        for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
-            for lineno, line in enumerate(_stripped_lines(path), start=1):
+            lines = strip_noncode(production_source(path.read_text(encoding="utf-8"))).splitlines()
+            for lineno, line in enumerate(lines, start=1):
                 for match in INSPECT_RE.finditer(line):
                     observer = match.group(1).split("::")[-1]
                     if len(observer) == 1:
@@ -1674,6 +2028,8 @@ def check_inspect_mux(root: Path, errors: list[str]) -> None:
                         continue  # the definition site, not an instantiation
                     if observer == "Breakpoints" and rel == Path("crates/top-session/src/mars_debug.rs"):
                         continue  # The bounded SH-2 debugger stop/replay observer.
+                    if observer == "MuxSms" and rel == Path("crates/top-session/src/debug/sms.rs"):
+                        continue  # The bounded SMS debugger observer (ADR-0013).
                     if observer != "Mux":
                         errors.append(
                             f"{rel}:{lineno}: 'Inspect<{observer}>' outside "

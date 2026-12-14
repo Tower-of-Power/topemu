@@ -166,7 +166,7 @@ impl NgcdMachine {
                 status,
             },
         );
-        if exec.stopping() {
+        if X::OBSERVED && exec.stopping() {
             exec.probe(&ProbeEvent::After {
                 master,
                 addr: req.addr,
@@ -411,6 +411,9 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     fn probe(&mut self, event: &ProbeEvent) {
+        if !Self::OBSERVED {
+            return;
+        }
         if !self.exec.stopping()
             || !matches!(
                 event,

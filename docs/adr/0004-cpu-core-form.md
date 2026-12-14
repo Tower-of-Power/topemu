@@ -988,6 +988,13 @@ harness (§11).
 - **No floats.** `clippy::float_arithmetic` is denied in core-layer
   crates. A lint in `arch_lint` that rejects `f32` and `f64` there is a
   follow-up (§17); it does not exist today.
+
+  *Amendment (§10, test-only analytical oracles):* `f32` and `f64` are
+  permitted in `#[cfg(test)]` code inside core-layer crates as analytical
+  reference oracles (for example DFT, filter-response, or sine-reference
+  checks in unit tests). Shipped core-layer code remains strictly
+  float-free; `arch_lint` exempts only items and modules gated by
+  `#[cfg(test)]` or `#![cfg(test)]`.
 - **No panic is reachable from guest data.** Arithmetic that can wrap says
   so (`wrapping_*`); tests run with overflow checks on. Each core is fuzzed
   with random opcodes, memory and inputs on the rig; a panic is a bug. A

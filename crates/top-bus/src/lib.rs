@@ -368,7 +368,9 @@ pub trait Bus {
 
     /// Deliver a completed bus probe. Boards can opt into the bus outcome.
     fn completed_probe(&mut self, event: ProbeEvent, _: CycleStatus) {
-        self.probe(&event);
+        if Self::OBSERVED {
+            self.probe(&event);
+        }
     }
 
     /// An observation hook. It cannot change the machine.

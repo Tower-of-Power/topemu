@@ -892,6 +892,9 @@ impl<X: Exec, const MASTER: u8> Bus for SmsBus<'_, '_, X, MASTER> {
     }
 
     fn probe(&mut self, event: &ProbeEvent) {
+        if !Self::OBSERVED {
+            return;
+        }
         if !self.exec.exec.stopping()
             || !matches!(
                 event,

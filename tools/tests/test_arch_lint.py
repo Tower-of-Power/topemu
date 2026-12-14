@@ -114,6 +114,18 @@ class IslandOwnershipTests(FixtureCase):
         """})
         self.assertEqual(self.errors_of(arch_lint.check_island_ownership), [])
 
+    def test_test_attr_blanked_but_cfg_variant_keeps_production_visible(self) -> None:
+        self.add_crate("top-vdp", files={"render.rs": """
+            enum Pass { Run, #[cfg(test)] Legacy, }
+            struct S;
+            impl S { fn f() { let _c = core::cell::RefCell::new(0); } }
+            #[test]
+            fn t() { let _c = core::cell::RefCell::new(0); }
+        """})
+        errors = self.errors_of(arch_lint.check_island_ownership)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("render.rs:4:", errors[0])
+
     def test_generated_ownership_paths(self) -> None:
         self.add_crate("top-state-derive", "[lib]\nproc-macro = true\n",
                        files={"emit.rs": "quote! { static mut SHARED: u8 = 0; }"})
@@ -488,6 +500,8 @@ class FrontendRulesTests(FixtureCase):
         leaf = "std-leaf = { path = \"../../external\" }"
         for section, expected in [
             ("[build-dependencies]\n" + leaf, []),
+            # A dev-dependency never links into the shipped pure crate.
+            ("[dev-dependencies]\n" + leaf, []),
             ('[dependencies]\nderive = { path = "../../derive" }',
              ["'top-host-api' may not resolve external dependency 'derive'"]),
             ("[dependencies]\n" + leaf,
@@ -623,6 +637,25 @@ class CrateRegistrationTests(FixtureCase):
         )
         self.assertTrue(self.errors_of(arch_lint.check_crates))
 
+    def test_test_only_external_deps_are_explicit_and_dev_only(self) -> None:
+        for section, dep, allowed in [
+            ("[dev-dependencies]\n", 'tempfile = "3"\n', True),
+            ("[target.'cfg(unix)'.dev-dependencies]\n", 'tempfile = "3"\n', True),
+            ("[dependencies]\n", 'tempfile = "3"\n', False),
+            ("[build-dependencies]\n", 'tempfile = "3"\n', False),
+            ("[dependencies]\ntempfile = \"3\"\n[dev-dependencies]\n", 'tempfile = "3"\n', False),
+            ("[dev-dependencies]\n", 'serde_json = "1"\n', False),
+        ]:
+            with self.subTest(section=section, dep=dep):
+                self.add_crate("top-core", section + dep)
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(not errors, allowed, errors)
+                (self.root / "crates/top-core/Cargo.toml").unlink()
+        # DERIVE_ALLOWED_EXTERNAL still catches proc-macro crates in dev-dependencies.
+        self.add_crate("top-core", '[dev-dependencies]\nsyn = "2"\n')
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertTrue(any("only 'top-state-derive' may" in e for e in errors), errors)
+
 
 class FeatureRuleTests(FixtureCase):
     def test_bench_nostamp_only_in_benchmark_manifest(self) -> None:
@@ -677,6 +710,31 @@ class CoreSourceRuleTests(FixtureCase):
         self.add_crate("top-probe", files={"calc.rs": "pub fn f(x: f32) {}\n"})
         self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
 
+    def test_shipped_foo_tests_module_without_cfg_test_is_still_linted(self) -> None:
+        self.add_crate(
+            "top-audio",
+            files={
+                "lib.rs": CORE_LIB + "mod foo_tests;\n",
+                "foo_tests.rs": "pub fn oracle(x: f32) -> f64 { x as f64 }\n",
+            },
+        )
+        errors = self.errors_of(arch_lint.check_core_source_rules)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("foo_tests.rs:1:", errors[0])
+
+        # Gating the mod declaration with #[cfg(test)] exempts it.
+        write(self.root, "crates/top-audio/src/lib.rs", CORE_LIB + "#[cfg(test)]\nmod foo_tests;\n")
+        self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
+
+        # Starting the file itself with #![cfg(test)] also exempts it.
+        write(self.root, "crates/top-audio/src/lib.rs", CORE_LIB + "mod foo_tests;\n")
+        write(
+            self.root,
+            "crates/top-audio/src/foo_tests.rs",
+            "#![cfg(test)]\npub fn oracle(x: f32) -> f64 { x as f64 }\n",
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
+
     def test_dyn_allowlist(self) -> None:
         self.add_crate("top-bus", files={"sink.rs": "pub fn f(s: &mut dyn LineSink) {}\n"})
         self.assertEqual(self.errors_of(arch_lint.check_core_source_rules), [])
@@ -705,6 +763,82 @@ class HookGuardTests(FixtureCase):
             "fn run(b: &mut B) {\n    if B::OBSERVED {\n        b.probe(ev);\n    }\n}\n",
         )
         self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+
+    def test_access_probes_and_early_return_guards_accepted(self) -> None:
+        self.add_crate(
+            "top-m68000",
+            files={"engine.rs": "fn run(b: &mut B) {\n    if B::ACCESS_PROBES {\n        b.probe(ev);\n    }\n}\n"},
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+        write(
+            self.root,
+            "crates/top-m68000/src/engine.rs",
+            "fn run(b: &mut B) {\n    if !B::OBSERVED {\n        return;\n    }\n    b.probe(ev);\n}\n",
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+
+    def test_multiline_match_pattern_is_not_a_hook_call(self) -> None:
+        self.add_crate(
+            "top-core",
+            files={"sys.rs": (
+                "fn f(e: &ProbeEvent) -> u64 {\n"
+                "    let _ = matches!(e, ProbeEvent::Insn { .. } | ProbeEvent::Before { .. });\n"
+                "    match e {\n"
+                "        ProbeEvent::Insn { at }\n"
+                "        | ProbeEvent::Before { at } => *at,\n"
+                "    }\n"
+                "}\n"
+            )},
+        )
+        self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
+
+    def test_multiline_probe_event_construction_is_still_reported(self) -> None:
+        self.add_crate(
+            "top-core",
+            files={"sys.rs": (
+                "fn f() {\n"
+                "    let _ev =\n"
+                "        ProbeEvent::Insn { at: 0 };\n"
+                "}\n"
+            )},
+        )
+        errors = self.errors_of(arch_lint.check_hook_guards)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("sys.rs:3:", errors[0])
+
+    def test_early_return_guard_requires_exact_negation_and_unconditional_exit(self) -> None:
+        for label, source in [
+            ("compound_condition", (
+                "fn run(b: &mut B, cond: bool) {\n"
+                "    if !X::OBSERVED && cond {\n"
+                "        return;\n"
+                "    }\n"
+                "    b.probe(ev);\n"
+                "}\n"
+            )),
+            ("conditional_return", (
+                "fn run(b: &mut B, cond: bool) {\n"
+                "    if !X::OBSERVED {\n"
+                "        if cond {\n"
+                "            return;\n"
+                "        }\n"
+                "    }\n"
+                "    b.probe(ev);\n"
+                "}\n"
+            )),
+            ("call_inside_negated_branch", (
+                "fn run(b: &mut B) {\n"
+                "    if !X::OBSERVED {\n"
+                "        b.probe(ev);\n"
+                "        return;\n"
+                "    }\n"
+                "}\n"
+            )),
+        ]:
+            with self.subTest(case=label):
+                self.add_crate("top-m68000", files={"engine.rs": source})
+                errors = self.errors_of(arch_lint.check_hook_guards)
+                self.assertEqual(len(errors), 1, errors)
 
     def test_layer_fetch_requires_enabled_guard(self):
         self.add_crate("top-vdp", files={"video.rs": "fn run() { tap.fetch(f, bytes); }"})

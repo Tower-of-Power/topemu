@@ -5574,6 +5574,9 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
     #[allow(clippy::inline_always)] // Keep legacy write probes on their existing event path.
     #[inline(always)]
     fn completed_probe(&mut self, event: ProbeEvent, status: CycleStatus) {
+        if !Self::OBSERVED {
+            return;
+        }
         if let ProbeEvent::After {
             master,
             addr,

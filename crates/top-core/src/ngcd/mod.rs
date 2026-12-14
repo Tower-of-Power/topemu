@@ -582,11 +582,13 @@ impl NgcdMachine {
         );
         exec.boundaries[..4].fill(None);
         exec.irq_at[..2].fill(None);
-        exec.probe(&ProbeEvent::Accept {
-            master: MAIN,
-            kind: InputKind::Reset,
-            at,
-        });
+        if X::OBSERVED {
+            exec.probe(&ProbeEvent::Accept {
+                master: MAIN,
+                kind: InputKind::Reset,
+                at,
+            });
+        }
     }
 
     fn reset_sound<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
@@ -600,11 +602,13 @@ impl NgcdMachine {
         );
         exec.boundaries[2..4].fill(None);
         exec.irq_at[1] = None;
-        exec.probe(&ProbeEvent::Accept {
-            master: SOUND,
-            kind: InputKind::Reset,
-            at,
-        });
+        if X::OBSERVED {
+            exec.probe(&ProbeEvent::Accept {
+                master: SOUND,
+                kind: InputKind::Reset,
+                at,
+            });
+        }
     }
 
     fn run_main<X: Exec>(
