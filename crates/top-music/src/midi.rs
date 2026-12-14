@@ -35,7 +35,9 @@
 //! Tracker pitch `Note::Pitch(p)` (`0..=119`, `C-0 = 0`, `A-4 = 57`)
 //! maps to MIDI note `p + 12` (`C-0 = 12`, `C-4 = 60`, `A-4 = 69`,
 //! `G-9 = 127`). Tracker pitches `116..=119` exceed MIDI note 127 and
-//! are rejected on export with [`Error::PitchOutOfRange`]. On import,
+//! are rejected on export with [`Error::PitchOutOfRange`] when reached
+//! during playback (rows skipped because `EDxx >= speed` or unreachable
+//! rows are not evaluated, matching engine semantics). On import,
 //! MIDI notes below 12 clamp to tracker pitch 0 and are counted in
 //! [`ImportReport::notes_clamped_pitch`].
 //!
@@ -44,26 +46,40 @@
 //! Track 0 is the conductor track: optional track name from
 //! `ext.metadata.title`, the initial tempo, optional `loopStart` /
 //! `loopEnd` text markers (`FF 06`) when the subsong loops, and the
-//! end-of-track meta event. One further track per target channel
-//! follows, named with the channel name from
-//! [`System::channel_names`], terminated by `FF 2F 00`.
+//! end-of-track meta event. One further track per target/expansion
+//! channel follows, named with the channel name from
+//! [`Song::channel_names`], terminated by `FF 2F 00`.
 //!
 //! Melodic tracker channels take MIDI channels `0..=15` in order,
-//! skipping channel 9; two melodic channels never share a MIDI
-//! channel. Percussion tracker channels (MD/SMS-family noise and the
+//! skipping channel 9; on layouts with more than 15 melodic channels
+//! (such as Mega CD with 17 melodic channels) tracks past 15 wrap
+//! across the 15 melodic MIDI channels while keeping separate `MTrk`
+//! chunks. Percussion tracker channels (MD/SMS-family noise and the
 //! five SMS-FM rhythm voices) use MIDI channel 9, the conventional
 //! percussion channel, so their notes keep their tracker pitches.
 //!
 //! # Velocity scaling
 //!
-//! Channel volume `0..=vol_max` (`vol_max = 127` for MD FM/DAC, 15
-//! elsewhere) scales to MIDI velocity `1..=127` on export and back on
-//! import with the integer formulas in the code below. When a row has
-//! no volume, the selected instrument's default volume (or the
-//! channel maximum for FM/DAC) applies.
+//! Channel volume `0..=vol_max` (`vol_max = 127` for MD FM/DAC, 255 for
+//! Mega CD PCM, 15 elsewhere) scales to MIDI velocity `1..=127` on export
+//! and back on import with the integer formulas in the code below. When
+//! a row has no volume, the selected instrument's default volume (or the
+//! channel maximum for FM/DAC/PCM/PWM) applies.
 //!
 //! # Caveats
 //!
+//! - Export loop detection keys on arrangement and tempo entry state
+//!   `(order, row, speed, groove, groove_step)` rather than full chip
+//!   voice, macro or slide state. Expanded loop passes are subject to the
+//!   same 8,192-row / 32,768-field traversal caps.
+//! - Export assigns GM program numbers matching instrument IDs `0..=127`
+//!   and remaps IDs `128..=255` onto remaining unused `0..=127` slots in
+//!   ascending ID order; if more than 128 distinct instruments are used,
+//!   program changes for overflow instruments are omitted.
+//! - Import reads only track name (`FF 03`) and tempo (`FF 51`) meta
+//!   events and ignores loop markers (`FF 06`) and program changes
+//!   (`0xC0`), so exported looping songs re-import as linear
+//!   arrangements.
 //! - Import is lossy by design: tracker playback is monophonic per
 //!   channel, so simultaneous notes are spread over free compatible
 //!   channels and overflow is reported, not preserved.
@@ -82,8 +98,8 @@
 //!   (song model, pitch and volume ranges).
 
 use crate::{
-    ENGINE, Effect, FmInstrument, Id, Instrument, Note, Operator, PsgInstrument, RenderProfile,
-    RhythmInstrument, Row, SCHEMA, Song, System, Ym2413Instrument, format,
+    ENGINE, Effect, Expansion, FmInstrument, Id, Instrument, Layout, Note, Operator, PsgInstrument,
+    RenderProfile, RhythmInstrument, Row, SCHEMA, Song, System, Ym2413Instrument, format,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -173,6 +189,7 @@ pub enum Error {
     SmpteTimebase,
     ZeroDivision,
     Truncated,
+    TrackCountMismatch,
     InvalidVlq,
     MissingRunningStatus,
     InvalidData,
@@ -199,6 +216,7 @@ impl fmt::Display for Error {
             Self::SmpteTimebase => out.write_str("SMPTE timebase is not supported"),
             Self::ZeroDivision => out.write_str("division (PPQN) must be nonzero"),
             Self::Truncated => out.write_str("truncated SMF chunk or event"),
+            Self::TrackCountMismatch => out.write_str("SMF track count does not match MThd header"),
             Self::InvalidVlq => out.write_str("invalid variable-length quantity"),
             Self::MissingRunningStatus => out.write_str("data byte before any running status byte"),
             Self::InvalidData => out.write_str("invalid MIDI data byte"),
@@ -212,50 +230,69 @@ impl std::error::Error for Error {}
 // Shared helpers
 // ---------------------------------------------------------------------
 
+const MELODIC_MIDI: [u8; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+
 fn scale_volume_to_midi(volume: u8, vol_max: u8) -> u8 {
-    if vol_max == 127 {
-        volume.max(1)
-    } else {
-        // vol_max is 15 for every other channel.
-        u8::try_from((u16::from(volume) * 127 + 7) / 15)
-            .unwrap_or(127)
-            .max(1)
-    }
+    let max = u32::from(vol_max.max(1));
+    let scaled = (u32::from(volume) * 127 + max / 2) / max;
+    u8::try_from(scaled).unwrap_or(127).clamp(1, 127)
 }
 
 fn scale_midi_to_volume(velocity: u8, vol_max: u8) -> u8 {
-    if vol_max == 127 {
-        velocity.min(127)
-    } else {
-        u8::try_from((u16::from(velocity) * 15 + 63) / 127).unwrap_or(15)
-    }
+    let scaled = (u32::from(velocity.min(127)) * u32::from(vol_max) + 63) / 127;
+    u8::try_from(scaled).unwrap_or(vol_max).min(vol_max)
 }
 
 /// The MIDI channel for a tracker channel: percussion channels take
-/// channel 9, melodic channels take the remaining channels in order.
-fn midi_channel(target: System, channel: usize) -> u8 {
-    if is_percussion_channel(target, channel) {
+/// channel 9, melodic channels take the remaining 15 channels in order
+/// (wrapping only when a layout exceeds 15 melodic channels).
+fn midi_channel(layout: Layout, channel: usize) -> u8 {
+    if is_percussion_channel(layout.target, channel) {
         return 9;
     }
-    let mut melodic = 0u8;
-    for ch in 0..=channel {
-        if !is_percussion_channel(target, ch) {
-            if ch == channel {
-                break;
-            }
+    let mut melodic = 0usize;
+    for ch in 0..channel {
+        if !is_percussion_channel(layout.target, ch) {
             melodic += 1;
         }
     }
-    // Skip the percussion channel 9.
-    if melodic >= 9 { melodic + 1 } else { melodic }
+    MELODIC_MIDI[melodic % MELODIC_MIDI.len()]
 }
 
 fn is_percussion_channel(target: System, channel: usize) -> bool {
+    if channel >= target.channel_names().len() {
+        return false;
+    }
     match target {
         System::Md => channel == 9,
         System::Sms | System::Gg | System::Sg1000 | System::SmsFm => channel == 3,
         System::SmsFmRhythm => channel == 3 || channel >= 10,
     }
+}
+
+fn instrument_programs(song: &Song) -> BTreeMap<Id, u8> {
+    let mut programs = BTreeMap::new();
+    let mut used = [false; 128];
+    for &id in song.instruments.keys() {
+        if id.0 <= 127 {
+            programs.insert(id, id.0);
+            used[usize::from(id.0)] = true;
+        }
+    }
+    let mut next_free = 0u8;
+    for &id in song.instruments.keys() {
+        if id.0 >= 128 {
+            while usize::from(next_free) < used.len() && used[usize::from(next_free)] {
+                next_free += 1;
+            }
+            if usize::from(next_free) < used.len() {
+                used[usize::from(next_free)] = true;
+                programs.insert(id, next_free);
+                next_free += 1;
+            }
+        }
+    }
+    programs
 }
 
 fn melodic_channels(target: System) -> Vec<usize> {
@@ -297,7 +334,7 @@ fn write_vlq(out: &mut Vec<u8>, mut value: u32) {
 
 fn instrument_default_volume(instrument: &Instrument, vol_max: u8) -> u8 {
     match instrument {
-        Instrument::Fm(_) | Instrument::Dac(_) => vol_max,
+        Instrument::Fm(_) | Instrument::Dac(_) | Instrument::Pcm(_) | Instrument::Pwm(_) => vol_max,
         Instrument::Psg(psg) => psg.volume.min(vol_max),
         Instrument::Ym2413(opll) => opll.volume.min(vol_max),
         Instrument::Rhythm(rhythm) => rhythm.volume.min(vol_max),
@@ -392,7 +429,8 @@ struct VisitedRow {
 /// Returns an error for an invalid song, an out-of-range subsong,
 /// `loops == 0`, tracker pitches above 115, a tempo outside 24 bits,
 /// an arrangement break into a missing row, or traversal-limit
-/// overflow (8,192 row entries / 32,768 fields).
+/// overflow (8,192 row entries / 32,768 fields, including expanded loop
+/// passes).
 #[allow(clippy::too_many_lines)]
 pub fn export_smf(song: &Song, subsong: usize, options: ExportOptions) -> Result<Vec<u8>, Error> {
     format::validate_song(song).map_err(Error::InvalidSong)?;
@@ -402,10 +440,12 @@ pub fn export_smf(song: &Song, subsong: usize, options: ExportOptions) -> Result
     }
     let tempo_us = initial_tempo_us(song.render_profile)?;
 
-    // Deterministic arrangement walk, mirroring the engine traversal:
-    // loop detection on the repeated (order, row, speed, groove,
-    // groove_step) entry state.
-    let channels = song.target.channel_names().len();
+    // Deterministic arrangement walk with loop detection keyed on
+    // arrangement and tempo entry state `(order, row, speed, groove,
+    // groove_step)` (not full voice/macro/slide state).
+    let layout = song.layout();
+    let channels = layout.channel_names().len();
+    let program_map = instrument_programs(song);
     let blank = Row::default();
     let mut tempo = TempoState {
         speed: sub.speed,
@@ -464,6 +504,13 @@ pub fn export_smf(song: &Song, subsong: usize, options: ExportOptions) -> Result
     let (loop_start_field, total_fields) = if let Some(index) = loop_row {
         let loop_start = rows[index].field;
         let loop_len = field - loop_start;
+        let body_rows = rows.len() - index;
+        let expanded_rows =
+            index.saturating_add(usize::from(options.loops).saturating_mul(body_rows));
+        let total = loop_start.saturating_add(u64::from(options.loops).saturating_mul(loop_len));
+        if expanded_rows > MAX_ROWS || total > MAX_FIELDS {
+            return Err(Error::TraversalLimit);
+        }
         for (i, entry) in rows.iter().enumerate().take(index) {
             timeline.push((entry.field, i));
         }
@@ -473,7 +520,6 @@ pub fn export_smf(song: &Song, subsong: usize, options: ExportOptions) -> Result
                 timeline.push((base + (entry.field - loop_start), i));
             }
         }
-        let total = loop_start + u64::from(options.loops) * loop_len;
         (Some(loop_start), total)
     } else {
         for (i, entry) in rows.iter().enumerate() {
@@ -523,8 +569,8 @@ pub fn export_smf(song: &Song, subsong: usize, options: ExportOptions) -> Result
     for channel in 0..channels {
         let mut events: Vec<(u64, u64, Vec<u8>)> = Vec::new();
         let mut channel_seq = 0u64;
-        let midi_ch = midi_channel(song.target, channel);
-        let vol_max = song.target.volume_max(channel);
+        let midi_ch = midi_channel(layout, channel);
+        let vol_max = layout.volume_max(channel);
         let mut active: Option<u8> = None;
         let mut current_instrument: Option<Id> = None;
         let mut current_volume: Option<u8> = None;
@@ -556,8 +602,10 @@ pub fn export_smf(song: &Song, subsong: usize, options: ExportOptions) -> Result
                 if let Some(id) = row.instrument {
                     if current_instrument != Some(id) {
                         current_instrument = Some(id);
-                        events.push((at, channel_seq, vec![0xC0 | midi_ch, id.0 & 0x7F]));
-                        channel_seq += 1;
+                        if let Some(&program) = program_map.get(&id) {
+                            events.push((at, channel_seq, vec![0xC0 | midi_ch, program]));
+                            channel_seq += 1;
+                        }
                         if row.volume.is_none() {
                             if let Some(instrument) = song.instruments.get(&id) {
                                 current_volume =
@@ -602,7 +650,7 @@ pub fn export_smf(song: &Song, subsong: usize, options: ExportOptions) -> Result
         let mut name = Vec::new();
         name.push(0xFF);
         name.push(0x03);
-        let channel_name = song.target.channel_names()[channel].as_bytes();
+        let channel_name = layout.channel_names()[channel].as_bytes();
         write_vlq(&mut name, u32_len(channel_name.len()));
         name.extend_from_slice(channel_name);
         named.push((0, 0, name));
@@ -714,6 +762,13 @@ struct PendingNote {
     seq: usize,
 }
 
+#[derive(Clone, Copy)]
+struct ChannelBusy {
+    start_row: u64,
+    end_row: u64,
+    end_field: u64,
+}
+
 struct PlacedNote {
     channel: usize,
     start_row: u64,
@@ -809,9 +864,12 @@ pub fn import_smf(bytes: &[u8], options: ImportOptions) -> Result<ImportResult, 
         tracks_read: parsed.tracks_read,
         ..ImportReport::default()
     };
-    let mut busy_until: Vec<u64> = vec![0; channels];
+    let mut channel_state: Vec<Option<ChannelBusy>> = vec![None; channels];
     let mut placed: Vec<PlacedNote> = Vec::new();
     for note in &pending {
+        if note.clamped {
+            report.notes_clamped_pitch += 1;
+        }
         let start_row = note.start_field / speed;
         let sub_tick = note.start_field % speed;
         let end_row = note.end_field / speed;
@@ -837,22 +895,26 @@ pub fn import_smf(bytes: &[u8], options: ImportOptions) -> Result<ImportResult, 
         } else {
             None
         };
+        let is_free = |ch: usize| -> bool {
+            let Some(last) = channel_state[ch] else {
+                return true;
+            };
+            last.end_field <= note.start_field
+                && last.start_row < start_row
+                && (last.end_field == note.start_field || last.end_row < start_row)
+        };
         let chosen = preferred
-            .filter(|&ch| busy_until[ch] <= start_row)
-            .or_else(|| pool.iter().copied().find(|&ch| busy_until[ch] <= start_row));
+            .filter(|&ch| is_free(ch))
+            .or_else(|| pool.iter().copied().find(|&ch| is_free(ch)));
         let Some(channel) = chosen else {
             report.notes_dropped_polyphony += 1;
             continue;
         };
-        let off_row = if end_row > start_row {
-            end_row
-        } else {
-            start_row + 1
-        };
-        busy_until[channel] = off_row.max(start_row + 1);
-        if note.clamped {
-            report.notes_clamped_pitch += 1;
-        }
+        channel_state[channel] = Some(ChannelBusy {
+            start_row,
+            end_row,
+            end_field: note.end_field,
+        });
         report.notes_imported += 1;
         placed.push(PlacedNote {
             channel,
@@ -972,6 +1034,8 @@ pub fn import_smf(bytes: &[u8], options: ImportOptions) -> Result<ImportResult, 
         engine: ENGINE,
         render_profile: options.render_profile,
         target,
+        expansion: Expansion::None,
+        pwm_rate: None,
         instruments,
         samples: BTreeMap::new(),
         subsongs: vec![crate::Subsong {
@@ -1080,8 +1144,8 @@ fn default_fm() -> FmInstrument {
 
 fn tick_to_us(tick: u64, tempos: &[TempoEvent], ppqn: u16) -> u128 {
     // Accumulate tick * (us per quarter note) over each tempo segment
-    // and divide by PPQN once, keeping the conversion exact to the
-    // integer microsecond.
+    // and divide by PPQN once; final division floors to the integer
+    // microsecond.
     let mut numerator: u128 = 0;
     let mut prev_tick: u64 = 0;
     let mut current: u128 = u128::from(DEFAULT_TEMPO_US);
@@ -1164,7 +1228,7 @@ fn parse_smf(bytes: &[u8]) -> Result<ParsedSmf, Error> {
         pos += chunk_len;
     }
     if track_index == 0 || track_index != declared_tracks {
-        return Err(Error::Truncated);
+        return Err(Error::TrackCountMismatch);
     }
     Ok(ParsedSmf {
         notes,
@@ -1300,11 +1364,11 @@ fn parse_track(
                 reader.skip(length)?;
             }
             0xF1 | 0xF3 => {
-                let _ = reader.byte()?;
+                let _ = reader.data_byte()?;
             }
             0xF2 => {
-                let _ = reader.byte()?;
-                let _ = reader.byte()?;
+                let _ = reader.data_byte()?;
+                let _ = reader.data_byte()?;
             }
             0xFF => {
                 let meta_type = reader.byte()?;
