@@ -40,6 +40,8 @@ struct Counts {
     seen: Vec<(ProbeEvent, bool)>,
     breaks: bool,
     step: bool,
+    bus_events: usize,
+    input_events: usize,
 }
 
 impl Rewind for Counts {
@@ -60,7 +62,12 @@ impl Observer for Counts {
     type Reason = Vec<RuleMatch<()>>;
     const ENABLED: bool = true;
 
-    fn event(&mut self, _: u8, _: &Event) {}
+    fn event(&mut self, _: u8, event: &Event) {
+        match event {
+            Event::Input { .. } => self.input_events += 1,
+            _ => self.bus_events += 1,
+        }
+    }
     fn apply(&mut self, _: u16, _: &Apply) {}
 
     fn probe(&mut self, probe: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
@@ -92,6 +99,43 @@ impl Observer for Counts {
         } else {
             Flow::Continue
         }
+    }
+}
+
+/// A `Counts` probe matcher that consumes no bus streams, like the
+/// shipping MD debugger observers: the scheduler must skip bus-record
+/// construction and may batch quiet VDP dots.
+struct QuietCounts {
+    inner: Counts,
+}
+
+impl Rewind for QuietCounts {
+    type Mark = usize;
+
+    fn mark(&mut self) -> usize {
+        self.inner.mark()
+    }
+
+    fn rewind(&mut self, to: &usize) {
+        self.inner.rewind(to);
+    }
+}
+
+impl Observer for QuietCounts {
+    type Reason = Vec<RuleMatch<()>>;
+    const ENABLED: bool = true;
+    const BUS_STREAMS: bool = false;
+
+    fn event(&mut self, _: u8, event: &Event) {
+        match event {
+            Event::Input { .. } => self.inner.input_events += 1,
+            _ => self.inner.bus_events += 1,
+        }
+    }
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, probe: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        self.inner.probe(probe, resumed)
     }
 }
 
@@ -235,6 +279,143 @@ fn device_stop_keeps_other_eligible_sources_at_the_fault_cut() {
                 .all(|(probe, _)| !matches!(probe, Insn { at: FIRST, .. }))
         );
     }
+}
+
+#[test]
+fn deferred_quiet_dots_keep_the_device_stop_at_the_horizon() {
+    // Parity for a `!BUS_STREAMS` shipping observer: quiet VDP dots may
+    // batch, but a `RenderError` fault keeps the exact stop cut, the
+    // eligible tie stops and the canonical hash of the streaming
+    // observer, including when the fault lands exactly on the horizon.
+    for horizon in [FIRST, FIRST + 100] {
+        let mut reference = machine();
+        reference.run_until(&mut Play, Time::md(FIRST), &mut reference.slot());
+        let expect = hash(&mut reference);
+
+        let mut streaming_md = machine();
+        streaming_md.machine.sys.chips.fault_at = Some(FIRST);
+        let mut streaming = Inspect::trace(
+            Counts {
+                breaks: true,
+                ..Counts::default()
+            },
+            TableKind::Fast,
+        );
+        streaming.stopping = true;
+        let streaming_result = run(&mut streaming_md, &mut streaming, horizon);
+
+        let mut quiet_md = machine();
+        quiet_md.machine.sys.chips.fault_at = Some(FIRST);
+        let mut quiet = Inspect::trace(
+            QuietCounts {
+                inner: Counts {
+                    breaks: true,
+                    ..Counts::default()
+                },
+            },
+            TableKind::Fast,
+        );
+        quiet.stopping = true;
+        let quiet_result = quiet_md.run_stoppable(
+            &mut quiet,
+            Time::md(horizon),
+            &mut quiet_md.slot(),
+            &mut quiet_md.slot(),
+            &mut (),
+            &mut (),
+        );
+
+        for (result, md) in [
+            (&streaming_result, &mut streaming_md),
+            (&quiet_result, &mut quiet_md),
+        ] {
+            let RunOutcome::DeviceStopped { cut, errors, stops } = result else {
+                panic!("{result:?}")
+            };
+            assert_eq!(*cut, Time::md(FIRST), "horizon {horizon}");
+            assert_eq!(
+                *errors,
+                [(
+                    super::super::VDP_FAULT_SOURCE,
+                    top_vdp::RenderError::UnknownClock
+                )]
+            );
+            assert_eq!(
+                stops.iter().map(|stop| stop.rule_id).collect::<Vec<_>>(),
+                [3, 7]
+            );
+            assert_eq!(hash(md), expect, "horizon {horizon}");
+        }
+        // The streaming observer really consumed bus records; the quiet
+        // one received none (input acceptances are a separate stream).
+        assert!(streaming.obs.bus_events > 0, "horizon {horizon}");
+        assert_eq!(quiet.obs.inner.bus_events, 0, "horizon {horizon}");
+        assert!(
+            quiet
+                .obs
+                .inner
+                .seen
+                .iter()
+                .all(|(probe, _)| !matches!(probe, Insn { at: FIRST, .. }))
+        );
+    }
+}
+
+#[test]
+fn svp_board_stays_non_deferred_under_a_quiet_observer() {
+    // Deferred quiet-dot batching is disabled on SVP boards (the deferred
+    // deadline skips `svp.next_edge()`); a `!BUS_STREAMS` armed run must
+    // still land on the Play hash.
+    fn svp_machine() -> System<Md> {
+        let mut rom = alloc::vec![0; 0x100];
+        rom[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 1, 0]);
+        rom.extend([0x60, 0xfe]);
+        rom.resize(0x800, 0);
+        rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+        let mut bytes = [0_u8; 2048];
+        bytes[0x7f8..0x7fa].copy_from_slice(&0xfc00_u16.to_be_bytes());
+        bytes[2..6].copy_from_slice(&[0x4c, 0, 0xfc, 0]);
+        System::load_image(
+            Board::EARLY_NTSC,
+            &rom,
+            crate::cartridge::Format::Raw,
+            Box::new([]),
+            &bytes,
+            crate::MdOptions::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
+    let target = Time::md(10_001);
+    let mut reference = svp_machine();
+    assert!(reference.machine.sys.island.board.svp);
+    assert_eq!(
+        reference.run_until(&mut Play, target, &mut reference.slot()),
+        RunOutcome::Reached(target)
+    );
+    let expect = hash(&mut reference);
+
+    let mut quiet_md = svp_machine();
+    let mut quiet = Inspect::trace(
+        QuietCounts {
+            inner: Counts::default(),
+        },
+        TableKind::Fast,
+    );
+    quiet.stopping = true;
+    assert_eq!(
+        quiet_md.run_stoppable(
+            &mut quiet,
+            target,
+            &mut quiet_md.slot(),
+            &mut quiet_md.slot(),
+            &mut (),
+            &mut (),
+        ),
+        RunOutcome::Reached(target)
+    );
+    assert_eq!(hash(&mut quiet_md), expect);
 }
 
 #[test]

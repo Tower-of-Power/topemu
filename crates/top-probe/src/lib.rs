@@ -104,6 +104,7 @@ impl MdRules for Inspect<Mux> {
 impl Observer for Mux {
     type Reason = Vec<RuleMatch<MdDebugReason>>;
     const ENABLED: bool = true;
+    const BUS_STREAMS: bool = false;
     const STACK_BOUNDARIES: bool = true;
     fn md_stack(&mut self, master: u8, event: top_core::observe::StackBoundary, bank: u16) {
         self.observe_stack(master, event, bank);

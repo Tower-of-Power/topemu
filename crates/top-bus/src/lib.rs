@@ -815,6 +815,12 @@ pub mod bus_probes {
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
+    /// Whether this observer consumes the per-cycle bus streams
+    /// (`event`/`apply`/`reserve`). Observers that only match CPU probes
+    /// set this to `false` so the scheduler can skip constructing bus
+    /// records and keep the deferred quiet-dot VDP batching. The default
+    /// keeps every existing stream unchanged.
+    const BUS_STREAMS: bool = true;
     /// MD CPU bus subscription from [`bus_probes`].
     const BUS_PROBES: u8 = bus_probes::ALL;
     const MD_RAM_WRITES: bool = false;

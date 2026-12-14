@@ -44,6 +44,7 @@ pub struct AccessObserver<'a> {
 impl Observer for AccessObserver<'_> {
     type Reason = Vec<RuleMatch<MdDebugReason>>;
     const ENABLED: bool = true;
+    const BUS_STREAMS: bool = false;
     const STACK_BOUNDARIES: bool = true;
     const BUS_PROBES: u8 = bus_probes::WRITE | bus_probes::RMW_WRITE | bus_probes::READ;
 

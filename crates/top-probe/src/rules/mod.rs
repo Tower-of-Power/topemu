@@ -523,6 +523,7 @@ impl<O: Observer<Reason = Matches>> Observer for RuleObserver<'_, O> {
         self.base.md_ram_write(write);
     }
     const BUS_PROBES: u8 = O::BUS_PROBES;
+    const BUS_STREAMS: bool = O::BUS_STREAMS;
     const MD_EVENTS: bool = true;
     const MD_BYTES: bool = O::MD_BYTES;
     const RULE_EVENTS: bool = true;

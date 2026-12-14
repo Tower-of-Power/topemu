@@ -452,6 +452,7 @@ impl<O: Observer, const REGISTERS: bool> Observer for TraceObserver<'_, O, REGIS
     type Reason = O::Reason;
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = O::BUS_PROBES;
+    const BUS_STREAMS: bool = O::BUS_STREAMS;
     const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
     const MD_EVENTS: bool = O::MD_EVENTS;

@@ -144,6 +144,7 @@ impl Observer for SharedObserver<'_> {
     type Reason = Matches;
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = bus_probes::WRITE | bus_probes::READ | bus_probes::RMW_WRITE;
+    const BUS_STREAMS: bool = false;
     const STACK_BOUNDARIES: bool = true;
     const MD_RAM_WRITES: bool = true;
     const MD_EVENTS: bool = true;

@@ -239,6 +239,7 @@ fn hold_fixed(name: &str, seconds: u64, rom: &[u8], mode: &str) {
     impl Observer for Mux {
         type Reason = Vec<RuleMatch<()>>;
         const ENABLED: bool = true;
+        const BUS_STREAMS: bool = false;
 
         fn event(&mut self, _: u8, _: &Event) {}
         fn apply(&mut self, _: u16, _: &Apply) {}
