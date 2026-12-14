@@ -12,8 +12,20 @@ use top_time::Epoch;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcmWrite {
-    Register { reg: u8, value: u8 },
-    Wave { address: u16, value: u8 },
+    Register {
+        reg: u8,
+        value: u8,
+    },
+    /// One wave-RAM byte at its absolute 16-bit address
+    /// (`bank << 12 | aperture offset`), exactly as
+    /// `rf5c164::Pcm::write_wave` expects. This is not the bank-relative
+    /// Sub-bus aperture offset the core's `Pcm::access` translates: callers
+    /// bridging bus strobes must apply `(bank << 12) | (offset & 4095)`
+    /// themselves before constructing this write.
+    Wave {
+        address: u16,
+        value: u8,
+    },
 }
 
 /// RF5C164 with its independent oscillator and the Mega CD reconstruction.

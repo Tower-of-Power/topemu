@@ -13,7 +13,7 @@ fi
 prefix=$(realpath -m "${1:-${TOP_X32_SDK:-$HOME/.local/opt/top-x32-binutils-2.44}}")
 missing=()
 for arch in "${targets[@]}"; do
-    if [[ ! -x "$prefix/bin/$arch-elf-as" || ! -x "$prefix/bin/$arch-elf-ld" ]]; then
+    if [[ ! -x "$prefix/bin/$arch-elf-as" || ! -x "$prefix/bin/$arch-elf-ld" || ! -x "$prefix/bin/$arch-elf-objcopy" ]]; then
         missing+=("$arch")
     fi
 done

@@ -1,7 +1,8 @@
 SPDX-License-Identifier: 0BSD
 
-The player, cartridge startup, fixture data and their source are available
-under the BSD Zero Clause License.
+The player, cartridge startup, fixture data, the Mega CD Mode 1 and 32X
+expansion players, and their sources are available under the BSD Zero
+Clause License.
 
 Copyright (C) 2026 Tower of Power contributors
 

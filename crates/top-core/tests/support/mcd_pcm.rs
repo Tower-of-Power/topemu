@@ -909,9 +909,12 @@ fn sound_rig_pcm_matches_core_wave_and_register_strobes() {
             }
         };
         // Banked wave loads, loop-marker reload, stereo panning and a write on
-        // the frame edge. The core receives actual Sub bus strobes.
+        // the frame edge. The core receives actual Sub bus strobes. Bank 2 is
+        // used deliberately: the aperture offset 0x1000 then differs from the
+        // absolute wave address 0x2000, so a rig write that forgot the bank
+        // translation cannot pass by coincidence (bank 1 would coincide).
         let writes = [
-            (16, 7, 0x81),
+            (16, 7, 0x82),
             (32, 0x1000, 0xfe),
             (48, 0x1001, 0x30),
             (64, 0x1002, 0xff),
@@ -919,13 +922,14 @@ fn sound_rig_pcm_matches_core_wave_and_register_strobes() {
             (96, 0, 200),
             (112, 1, 0x6f),
             (128, 3, 8),
-            (144, 5, 0x10),
-            (160, 6, 0x10),
+            (144, 5, 0x20),
+            (160, 6, 0x20),
             (176, 8, 0xfe),
             (3072, 1, 0xf6),
             (9216, 7, 0x40),
             (12288, 7, 0xc0),
         ];
+        let mut bank: u16 = 0;
         for (edge, reg, value) in writes {
             let time = cd(edge);
             assert_eq!(
@@ -935,11 +939,16 @@ fn sound_rig_pcm_matches_core_wave_and_register_strobes() {
             inject(&mut core, request(reg, value, true), edge);
             grid(epoch.md_ceiling(edge), &mut feed);
             let write = if reg >= 0x1000 {
+                // `PcmWrite::Wave` takes the absolute wave-RAM address; the
+                // Sub aperture offset must be translated by the selected bank.
                 PcmWrite::Wave {
-                    address: u16::try_from(reg).unwrap(),
+                    address: (bank << 12) | (u16::try_from(reg).unwrap() & 4095),
                     value,
                 }
             } else {
+                if reg == 7 && value & 0x40 == 0 {
+                    bank = u16::from(value & 15);
+                }
                 PcmWrite::Register {
                     reg: u8::try_from(reg).unwrap(),
                     value,

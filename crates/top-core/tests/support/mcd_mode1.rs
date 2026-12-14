@@ -1351,6 +1351,168 @@ fn topsound_mode1_cartridge_matches_pcm_writes_and_audio() {
     }
 }
 
+#[test]
+#[allow(clippy::too_many_lines)] // One staged cartridge capture and replay comparison.
+fn topsound_mode1_looping_cartridge_replays_loop_field() {
+    use top_music::{Expansion, compiler, rom};
+    use top_sound_rig::{MdWrite, expansion::PcmWrite};
+
+    let song = crate::topsound_expansion::music_looping(Expansion::MegaCd);
+    let compiled = compiler::compile(&song, 0, compiler::Options::default()).unwrap();
+    let field_ticks = song.render_profile.field_ticks();
+    let loop_field = compiled.driver.loop_tick().expect("looping fixture");
+    assert!(loop_field > 0, "loop starts after the intro pass");
+    let loop_start = loop_field as u64 * field_ticks;
+    let end_time = compiled.driver.end_time();
+    let loop_duration = end_time - loop_start;
+    assert!(loop_duration > 0);
+    let rom_image = rom::export(&song, 0, None).unwrap();
+
+    let mut core = System::<MdCd>::power_on_mode1(
+        mode1_config(
+            Board::EARLY_NTSC,
+            authored_bios(CdRegion::Usa, CdModel::Model1, CdBiosStatus::Candidate),
+            0,
+            false,
+        ),
+        cartridge::Image::from_raw(rom_image.into_boxed_slice()),
+        Box::default(),
+        &[],
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    core.machine.sys.md.set_audio_mix(top_audio::MdAudioMix {
+        fm_percent: 0,
+        psg_percent: 0,
+        ..top_audio::MdAudioMix::VA3
+    });
+    // Past the first pass plus one full replay of the loop segment.
+    let end = Time::md(14_000_000 + end_time + loop_duration);
+    let mut trace = Inspect::trace(MusicTrace::default(), TableKind::Exact);
+    let mut audio = Audio::default();
+    assert_eq!(
+        core.run_cd_with_sinks(&mut trace, end, &mut core.slot(), &mut (), &mut audio),
+        RunOutcome::Reached(end)
+    );
+    let (marker, writes) = topsound_pcm_trace(&trace.obs.0);
+    let epoch = top_time::Epoch::NTSC_CD;
+    let compiled_pcm: Vec<_> = compiled
+        .events
+        .as_slice()
+        .iter()
+        .filter_map(|event| {
+            if let MdWrite::Pcm(write) = event.write {
+                Some((event.tick, write))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let compiled_registers: Vec<_> = compiled_pcm
+        .iter()
+        .filter(|(_, write)| matches!(write, PcmWrite::Register { .. }))
+        .copied()
+        .collect();
+    let loop_registers: Vec<_> = compiled_registers
+        .iter()
+        .filter(|(tick, _)| *tick >= loop_start)
+        .map(|&(_, write)| write)
+        .collect();
+    let intro_prefix: Vec<_> = compiled_registers
+        .iter()
+        .take(loop_registers.len())
+        .map(|&(_, write)| write)
+        .collect();
+    assert!(
+        !loop_registers.is_empty(),
+        "loop segment must emit registers"
+    );
+    assert_ne!(
+        intro_prefix, loop_registers,
+        "loop segment must differ from intro so jumping to field 0 cannot pass"
+    );
+    // The Sub player must replay the loop segment's register writes after
+    // the last field's `next` pointer jumps back to the loop field.
+    let mut expected_registers = compiled_registers.clone();
+    expected_registers.extend(
+        compiled_registers
+            .iter()
+            .filter(|(tick, _)| *tick >= loop_start)
+            .map(|&(tick, write)| (tick + loop_duration, write)),
+    );
+
+    let actual_waves: Vec<_> = writes
+        .iter()
+        .copied()
+        .filter(|(_, write)| matches!(write, PcmWrite::Wave { .. }))
+        .collect();
+    let expected_waves: Vec<_> = compiled_pcm
+        .iter()
+        .filter(|(_, write)| matches!(write, PcmWrite::Wave { .. }))
+        .copied()
+        .collect();
+    assert_eq!(
+        actual_waves.len(),
+        expected_waves.len(),
+        "wave loads run once"
+    );
+    for ((_, actual), (_, expected)) in actual_waves.into_iter().zip(expected_waves) {
+        assert_eq!(actual, expected);
+    }
+
+    let actual_registers: Vec<_> = writes
+        .iter()
+        .copied()
+        .filter(|(at, write)| {
+            matches!(write, PcmWrite::Register { .. })
+                && *at >= marker
+                && epoch.md_ceiling(*at)
+                    < epoch.md_ceiling(marker) + end_time + loop_duration + field_ticks
+        })
+        .collect();
+    assert!(
+        actual_registers.len() > compiled_registers.len(),
+        "player stopped after one pass: {} register writes",
+        actual_registers.len()
+    );
+    assert!(
+        actual_registers.len() >= expected_registers.len(),
+        "loop segment replayed {} of {} writes",
+        actual_registers.len(),
+        expected_registers.len()
+    );
+    for (index, ((edge, actual), (tick, expected))) in
+        actual_registers.iter().zip(&expected_registers).enumerate()
+    {
+        assert_eq!(actual, expected, "register write {index}");
+        let at = epoch.md_ceiling(*edge) - epoch.md_ceiling(marker);
+        assert!(
+            at.abs_diff(*tick) <= 2048,
+            "write {index}: tick {tick}, observed {at}"
+        );
+    }
+
+    let mut feed = top_sound_rig::expansion::PcmFeed::new(false, 0);
+    let mut writes = writes.into_iter().peekable();
+    assert!(audio.0.iter().any(|&(_, frame)| frame != [0; 2]));
+    for (index, frame) in audio.0 {
+        let grid = top_sound_rig::sample_tick(index, false);
+        while writes
+            .peek()
+            .is_some_and(|&(edge, _)| epoch.md_ceiling(edge) <= grid)
+        {
+            let (edge, write) = writes.next().unwrap();
+            feed.write(edge, write);
+        }
+        assert_eq!(
+            top_audio::MdMixer::mix_expansion([0; 2], feed.sample(grid)),
+            frame,
+            "frame {index}"
+        );
+    }
+}
+
 #[derive(Default)]
 struct MusicTrace(Vec<top_bus::Apply>);
 

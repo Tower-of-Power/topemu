@@ -81,9 +81,10 @@ impl Schedule {
             }
             Expansion::X32 => {
                 let rate = u64::from(song.pwm_rate.unwrap_or(DEFAULT_PWM_RATE));
-                schedule.pwm_period =
-                    u16::try_from((song.render_profile.tick_hz() + rate * 3) / (rate * SH_TICKS))
-                        .expect("validated PWM clock");
+                schedule.pwm_period = u16::try_from(
+                    (song.render_profile.tick_hz() + (rate * SH_TICKS) / 2) / (rate * SH_TICKS),
+                )
+                .expect("validated PWM clock");
                 schedule.pwm_next = u64::from(schedule.pwm_period) * SH_TICKS / 2;
             }
             Expansion::None => (),
