@@ -1405,8 +1405,8 @@ mod slots;
 pub mod sms;
 pub mod ti;
 pub use ports::{
-    CommitPreview, DebugView, DmaPhase, DotSink, FifoEntryView, FifoView, HackId, PortRead,
-    PortScalars, PortView, Ports, RenderError, VideoDot, VideoHacks,
+    DebugView, DmaPhase, DotSink, HackId, PortRead, PortScalars, PortView, Ports, RenderError,
+    VideoDot, VideoHacks,
 };
 pub use slots::{Access, Line, Width};
 pub use ti::TiVdp;

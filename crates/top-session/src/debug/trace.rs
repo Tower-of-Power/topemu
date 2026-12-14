@@ -453,10 +453,6 @@ impl<O: Observer, const REGISTERS: bool> Observer for TraceObserver<'_, O, REGIS
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = O::BUS_PROBES;
     const BUS_STREAMS: bool = O::BUS_STREAMS;
-    const VDP_DMA_FIFO: bool = O::VDP_DMA_FIFO;
-    fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
-        self.base.md_vdp_fifo(event);
-    }
     const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
     const MD_EVENTS: bool = O::MD_EVENTS;

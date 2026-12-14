@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The general access observer runs directly. When extra collectors are armed,
 //! their callbacks share one MD scheduler instantiation.
-use super::{Book, WriterObserver, Writers, cdl, dma_fifo, kdebug, run_armed, trace};
+use super::{Book, WriterObserver, Writers, cdl, kdebug, run_armed, trace};
 use alloc::{boxed::Box, vec::Vec};
 use core::any::Any;
 use top_core::{
@@ -13,7 +13,6 @@ use top_core::{
 };
 use top_probe::{MdDebugReason, access::AccessObserver};
 
-#[allow(clippy::type_complexity)] // Fixed observer-layer tuple, as in debug.rs.
 pub(super) fn run_access_rules(
     (exec, writers): (&mut Inspect<AccessObserver<'_>>, Option<&mut Writers>),
     book: &mut Book,
@@ -22,7 +21,6 @@ pub(super) fn run_access_rules(
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
         Option<&mut cdl::CdlLog>,
-        Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
     target: Time,
@@ -48,7 +46,6 @@ pub(super) fn run_access_rules(
         || observation.1.is_some()
         || observation.2.is_some()
         || observation.3.is_some()
-        || observation.4.is_some()
         || !book.is_empty()
     {
         run_armed::<_, true>(
@@ -70,7 +67,7 @@ type Stop<'a> = dyn FnMut(u16, Time, u64, u16, Matches) + 'a;
 
 // These collectors use MD-specific facts and probes. A rewind mark belongs to
 // the same collector stack for the lifetime of a single run.
-pub(super) struct SharedObserver<'a, const VDP_DMA_FIFO: bool>(pub(super) &'a mut dyn Collectors);
+pub(super) struct SharedObserver<'a>(pub(super) &'a mut dyn Collectors);
 
 pub(super) trait Collectors {
     fn mark(&mut self) -> Box<dyn Any>;
@@ -85,7 +82,6 @@ pub(super) trait Collectors {
     fn fact(&self, fact: &ObservationFact);
     fn wants_registers(&self, master: u8, pc: u32) -> bool;
     fn registers(&mut self, regs: Option<RegisterSample>);
-    fn vdp_fifo(&self, event: top_core::VdpFifoEvent);
 }
 
 impl<O> Collectors for O
@@ -132,12 +128,9 @@ where
     fn registers(&mut self, regs: Option<RegisterSample>) {
         self.md_registers(regs);
     }
-    fn vdp_fifo(&self, event: top_core::VdpFifoEvent) {
-        self.md_vdp_fifo(event);
-    }
 }
 
-impl<const VDP_DMA_FIFO: bool> Rewind for SharedObserver<'_, VDP_DMA_FIFO> {
+impl Rewind for SharedObserver<'_> {
     type Mark = Box<dyn Any>;
     fn mark(&mut self) -> Self::Mark {
         self.0.mark()
@@ -147,22 +140,15 @@ impl<const VDP_DMA_FIFO: bool> Rewind for SharedObserver<'_, VDP_DMA_FIFO> {
     }
 }
 
-impl<const VDP_DMA_FIFO: bool> Observer for SharedObserver<'_, VDP_DMA_FIFO> {
+impl Observer for SharedObserver<'_> {
     type Reason = Matches;
     const ENABLED: bool = true;
     const BUS_PROBES: u8 = bus_probes::WRITE | bus_probes::READ | bus_probes::RMW_WRITE;
     const BUS_STREAMS: bool = false;
-    // Shared debug paths only (never Play): opt-in `VDP_DMA_FIFO` is enabled
-    // only when a DMA/FIFO collector is active in this run.
-    const VDP_DMA_FIFO: bool = VDP_DMA_FIFO;
     const STACK_BOUNDARIES: bool = true;
     const MD_RAM_WRITES: bool = true;
     const MD_EVENTS: bool = true;
     const RULE_EVENTS: bool = true;
-
-    fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
-        self.0.vdp_fifo(event);
-    }
 
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
     fn event(&mut self, _: u8, _: &top_core::Event) {}

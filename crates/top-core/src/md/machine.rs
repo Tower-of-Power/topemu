@@ -2864,12 +2864,6 @@ impl System<Md> {
         self.machine.sys.chips.vdp.debug_view()
     }
 
-    /// Side-effect-free VDP FIFO/DMA snapshot at this system cut (M4-1).
-    #[must_use]
-    pub fn debug_fifo_view(&self) -> top_vdp::FifoView {
-        self.machine.sys.chips.vdp.fifo_view()
-    }
-
     #[must_use]
     pub fn video_hacks(&self) -> VideoHacks {
         self.machine.sys.video_hacks_at()
