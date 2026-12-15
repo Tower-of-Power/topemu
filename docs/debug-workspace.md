@@ -1,0 +1,66 @@
+# Mega Drive debugger workspace
+
+Start a stand-alone Mega Drive game and choose **Debug → Open debugger**.
+Integrity mode blocks debugging. The additional panels described here are
+specific to the native Mega Drive. Choose **68000** or **Z80** in the top
+row to switch CPU context. Use Tab and Shift+Tab to move between controls
+and Enter to activate a focused button. The default F5 binding pauses or
+continues, and F10 steps the selected CPU.
+
+## Find and hold a value
+
+1. Pause, open **Search** and choose a physical space. Offsets are hexadecimal.
+   Leave the length blank to search up to 256 KiB from that offset. A length
+   entered by hand is a decimal byte count. Larger regions need separate
+   searches.
+2. Select the width, signedness and byte order. The search includes
+   overlapping values. Use **Start unknown** or enter a decimal value
+   and choose **Start exact**.
+3. Run until the value changes, then pause. Choose **Changed**, **Increased**
+   or **Decreased** to compare against the last successful sample. Use
+   **Unchanged** when the value should have stayed the same. **Filter**
+   compares with a decimal number using the selected operator.
+4. Choose **Freeze** beside a match. If execution advanced or those bytes
+   changed, refine again before freezing. The debugger checks both the sample
+   and the current bytes. Remove a freeze under **Edit & freeze**.
+
+A freeze reapplies the stored bytes at field boundaries. To set a different
+value, pause and use **Write bytes** first. Enter hex pairs such as
+`00 2A` at a physical offset. **Freeze current bytes** captures storage,
+ignoring any unsubmitted text in the byte editor. Register values are also
+hexadecimal. Undo and redo require a matching machine state at the same
+cut. See the [mutation rules](debug-mutation.md) for storage masks, register
+restrictions and the effect on session integrity.
+
+## Measure a run
+
+Start capture before the event of interest, then run or step and pause to
+inspect the result. Changing panels leaves active collectors running.
+Stopping capture discards its history. Check gap and eviction counters
+before drawing conclusions from missing records.
+
+| Panel | What to look for |
+| --- | --- |
+| Trace | Select the CPUs, ring size and optional registers before starting. Instructions appear newest first. |
+| Code / data | Select a storage row and enter a hex offset to see executed bytes, operands, reads, writes and modified code. A byte can have several classifications. |
+| DMA / FIFO | Inspect transfer destinations, completion and FIFO stalls. Enable **Track last writer** for attribution in the memory viewer. |
+| Bus / IRQ | Compare waits by CPU and inspect interrupt masking and latency. |
+| Raster | Compare sprite evaluation, fetches and scroll or window latches. The target sprite line can differ from the current beam line. Only Mode 5 is covered. |
+| Audio | Inspect live YM2612 channels, operators, DAC and timers alongside PSG tones and noise. No capture is required. |
+| Profiler | Switch between functions and hot PCs for each CPU. Self time excludes callees. Inclusive time counts every active frame, including recursive calls. |
+
+Profiler ticks measure emulated instruction time, including waits. The CPUs
+can overlap, so adding their ticks does not give elapsed frame time. Banked
+Z80 addresses include the bank. A tilde marks inferred costs, for example
+when capture starts inside a function. Unmarked tail calls and mapper
+generations cannot be distinguished. Z80 IM0 interrupt instructions can
+lose attribution, reflected in the loss counters. Load
+[symbols](debug-symbols.md) to identify function entries.
+
+## Connect a local debugger
+
+Open **GDB**, choose a port and select **Start GDB server**. Use
+`target remote 127.0.0.1:2345` in `m68k-elf-gdb` with the displayed port.
+The desktop binds to loopback. Memory and register writes require opting in
+before starting the server. Select **Stop GDB server** when finished.
+Enabling integrity mode from the desktop also stops the server.

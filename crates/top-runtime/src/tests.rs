@@ -1822,3 +1822,67 @@ fn gun_device_and_overlays_global_and_game_options_round_trip() {
     let file = ConfigFile::open_desktop(path).unwrap();
     assert_eq!(file.settings, expected);
 }
+
+#[test]
+fn workspace_admits_edits_only_when_paused_and_publishes_changes() {
+    let (rt, _) = Runtime::spawn(VirtualClock::default(), None, |_| Ok(native(None))).unwrap();
+    let send = |tag, cmd| {
+        rt.send(tag, cmd).unwrap();
+        rt.events()
+            .iter()
+            .find_map(|event| match event {
+                Event::Command {
+                    tag: received,
+                    result,
+                } if received == tag => Some(result),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let space = AddressSpace(3);
+    let read = || {
+        rt.inspect(move |probe, _| {
+            let mut bytes = [0; 2];
+            probe.unwrap().peek(space, 0, &mut bytes).unwrap();
+            bytes
+        })
+        .unwrap()
+        .recv()
+        .unwrap()
+    };
+    let before = read();
+    let after = before.map(|b| !b);
+    let write = || Command::Workspace(WorkspaceCommand::Write(space, 0, after.to_vec()));
+    assert!(matches!(send(1, write()), Ok(Reply::Done)));
+    assert_eq!(read(), after);
+    assert!(rt.status().debug_modified);
+    send(2, Command::Workspace(WorkspaceCommand::Undo)).unwrap();
+    assert_eq!(read(), before);
+    send(3, Command::Resume).unwrap();
+    assert!(matches!(send(4, write()), Err(CommandError::MustBePaused)));
+    assert_eq!(read(), before);
+    for action in [
+        WorkspaceCommand::Undo,
+        WorkspaceCommand::Redo,
+        WorkspaceCommand::Freeze(space, 0, 1),
+        WorkspaceCommand::Poke(top_host_api::RegisterPoke {
+            master: top_session::M68K,
+            name: "D0",
+            value: 1,
+        }),
+        WorkspaceCommand::Refine(top_host_api::MemorySearchRefinement::Changed),
+    ] {
+        assert!(matches!(
+            send(6, Command::Workspace(action)),
+            Err(CommandError::MustBePaused)
+        ));
+    }
+    send(5, Command::Workspace(WorkspaceCommand::Bus(true))).unwrap();
+    assert_eq!(
+        rt.inspect(|probe, _| probe.unwrap().bus_irq_telemetry())
+            .unwrap()
+            .recv()
+            .unwrap(),
+        Some(true)
+    );
+}

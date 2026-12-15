@@ -53,7 +53,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.notice = Some(("State restored a different controller; the attached device is used for this session.".into(), self.clock.now().as_secs_f64()+5.));
             }
         }
+        self.debugger.set_gdb_address(status.gdb_addr);
         if status.integrity {
+            self.debugger.clear_tools();
             self.show_debugger = false;
             self.debugger.close_memory_windows();
             if self.vdp_viewers.any_open() {
@@ -92,6 +94,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Ok(view) => {
                     game.reader = None;
                     game.view = view;
+                    self.debugger.accept_tools(&mut game.view);
                     if let Some(stop) = game.stop.take() {
                         self.debugger
                             .observe(&game.view, &RunOutcome::Stopped(stop));
@@ -178,6 +181,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (_, Ok(Reply::EventSymbols(symbols))) if game.event_feed.is_some() => {
                         self.events.symbols = Some(symbols);
                     }
+                    (Some(Pending::EnableIntegrity), Ok(_)) => {
+                        // Only an admitted transition hides the desktop Stop control.
+                        if let Err(error) = game.core.send(Command::StopGdb) {
+                            self.report(error);
+                        }
+                    }
                     (Some(Pending::Events), Err(error)) => {
                         game.event_feed = None;
                         if !game.core.runtime.status().integrity {
@@ -215,6 +224,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             // the status read now, which may have moved on.
                             Ok(Reply::Paused(cut)) => Ok(Some(cut)),
                             Ok(_) => Ok(None),
+                            Err(CommandError::MustBePaused) => {
+                                self.debugger.command_failed("Stop rewinding and pause before retrying.".into());
+                                game.refresh = true;
+                                return;
+                            }
+                            Err(CommandError::Io(error)) if matches!(action, debugger::Command::StartGdb { .. }) => {
+                                self.debugger.command_failed(format!("Could not start the local GDB server: {error}"));
+                                game.refresh = true;
+                                return;
+                            }
                             Err(CommandError::Debug(error)) => Err(error),
                             Err(_) => Err(DebugError::Unsupported),
                         };
@@ -459,7 +478,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             ShellCommand::SetIntegrityMode(enabled) => {
                 game.refresh = true;
-                (Command::SetIntegrityMode(enabled), None)
+                (
+                    Command::SetIntegrityMode(enabled),
+                    enabled.then_some(Pending::EnableIntegrity),
+                )
             }
             _ => return Ok(()),
         };
@@ -503,6 +525,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         };
         let command = match &action {
+            debugger::Command::Workspace(action) => Command::Workspace(action.clone()),
+            debugger::Command::StartGdb { port, allow_writes } => Command::StartGdb {
+                addr: ([127, 0, 0, 1], *port).into(),
+                config: top_runtime::gdb::GdbConfig {
+                    allow_writes: *allow_writes,
+                },
+            },
+            debugger::Command::StopGdb => Command::StopGdb,
             debugger::Command::TrackLastWriter(enabled) => Command::TrackLastWriter(*enabled),
             debugger::Command::SetKDebugConsole(enabled) => Command::SetKDebugConsole(*enabled),
             debugger::Command::ClearKDebugConsole => Command::ClearKDebugConsole,

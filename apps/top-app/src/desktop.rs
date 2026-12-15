@@ -485,6 +485,7 @@ impl Running {
 }
 
 enum Pending {
+    EnableIntegrity,
     ExportBram(PathBuf),
     Events,
     Palette(bool),

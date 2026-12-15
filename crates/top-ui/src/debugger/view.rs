@@ -10,6 +10,7 @@ use top_host_api::{
 /// thread, then paint from the resulting view on the UI thread.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ViewRequest {
+    pub(super) tools: Option<super::tools::Request>,
     pub(super) memory: Vec<String>,
     pub(super) cpus: bool,
     pub(super) listing_at: Option<(SourceId, u32)>,
@@ -24,6 +25,7 @@ impl ViewRequest {
     #[must_use]
     pub fn vdp_only(capture: crate::vdp::Capture) -> Self {
         Self {
+            tools: None,
             memory: Vec::new(),
             cpus: false,
             listing_at: None,
@@ -115,6 +117,7 @@ impl ViewRequest {
             })
             .collect();
         View {
+            tools: self.tools.and_then(|request| request.capture(probe)),
             console,
             data,
             memory,
@@ -213,6 +216,7 @@ impl CpuView {
 /// Side-effect-free answers captured together at one runtime command boundary.
 #[derive(Default)]
 pub struct View {
+    pub(super) tools: Option<super::tools::Data>,
     pub(super) console: Option<top_host_api::ConsoleView>,
     cpus: Vec<DebugCpu>,
     /// The session's names for its sources and spaces. Without them a

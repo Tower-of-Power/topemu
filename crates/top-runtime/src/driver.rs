@@ -700,6 +700,12 @@ impl Driver<'_> {
                 self.run(true);
             }
             Command::SetIntegrityMode(enabled) => self.set_integrity(enabled)?,
+            Command::Workspace(action) => {
+                if self.status.rewinding || (action.requires_pause() && !self.status.paused) {
+                    return Err(CommandError::MustBePaused);
+                }
+                action.apply(self.probe()?).map_err(CommandError::Debug)?;
+            }
             Command::TrackLastWriter(enabled) => self
                 .probe()?
                 .set_last_writer_tracking(enabled)
