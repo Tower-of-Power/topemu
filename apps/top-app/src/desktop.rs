@@ -183,7 +183,7 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
 
     // One way out, for returns, errors and panics alike (`shutdown`).
     let leave = shutdown::shut_down(&mut app, |app| {
-        let result = event_loop(&window, app, &mut platform);
+        let result = event_loop(&sdl, &window, app, &mut platform);
         if let Err(error) = &result {
             app.diagnostic(format_args!("Desktop event loop failed: {error}"));
         }
@@ -233,10 +233,12 @@ impl shutdown::Shutdown for Desktop {
 
 #[allow(clippy::too_many_lines)] // Keep each main-loop pump, UI pass and present in order.
 fn event_loop(
+    sdl: &top_platform_sdl::Sdl,
     window: &Window,
     app: &mut Desktop,
     platform: &mut SdlPlatform<impl top_platform_sdl::AccessibilityAdapter>,
 ) -> io::Result<()> {
+    let mut editor: Option<music::EditorWindow> = None;
     let mut redraw = Instant::now();
     let mut previous_input = None;
     let mut previous_mouse_capture = false;
@@ -259,11 +261,25 @@ fn event_loop(
             platform.set_mouse_capture(window, capture);
         }
         let pump_span = app.load_trace.repeated("event_pump");
-        let batch = platform.pump(
+        if std::mem::take(&mut app.music.requested) {
+            if let Some(tool) = &mut editor {
+                tool.raise();
+            } else {
+                match music::EditorWindow::new(sdl, window, platform) {
+                    Ok(tool) => {
+                        editor = Some(tool);
+                        app.open_music();
+                    }
+                    Err(error) => app.report(error),
+                }
+            }
+        }
+        let (batch, music_events) = platform.pump_with_tool(
             window,
             &app.bridge,
             app.game.as_ref().map(|game| &game.core.runtime),
             captures_keys,
+            editor.as_mut().map(music::EditorWindow::target),
         );
         drop(pump_span);
         // Pump, including the runtime drain, precedes every skip, resize,
@@ -317,6 +333,21 @@ fn event_loop(
         }
         let files = batch.dropped_files;
         dirty |= app.poll_choices();
+        if let Some(tool) = &mut editor {
+            if let Err(error) = tool.frame(app, music_events) {
+                app.report(error);
+                if app.music_can_close() {
+                    app.close_music_scene();
+                    if let Err(error) = app.leave_editor_audio() {
+                        app.report(error);
+                    }
+                }
+            }
+            if !app.music.active {
+                editor = None;
+                dirty = true;
+            }
+        }
         if let Some(path) = files.first() {
             app.request_open(path);
             // The new runtime did not exist during this iteration's pump.
@@ -837,14 +868,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         window: &Window,
     ) -> bool {
         for command in output.commands {
-            if command == ShellCommand::Quit {
+            if command == ShellCommand::Quit && self.music_can_close() {
                 return true;
             }
             if let Err(error) = self.command(command, window) {
                 self.report(error);
             }
         }
-        self.handle_music(window);
         let shell = if self.ui_owns_input() {
             self.shell.release_playback_keys();
             playback::Holds::default()
@@ -972,7 +1002,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .step(command == ShellCommand::VolumeUp),
                 );
             }
-            ShellCommand::OpenMusic => self.open_music(),
+            ShellCommand::OpenMusic => self.music.requested = true,
             ShellCommand::ReturnToGame => self.shell.background_game = false,
             ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,

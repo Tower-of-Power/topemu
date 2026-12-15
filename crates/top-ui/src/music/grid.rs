@@ -99,8 +99,8 @@ impl Music {
 
     fn toolbar(&mut self, ui: &mut Ui, now: Instant) {
         ui.horizontal_wrapped(|ui| {
-            if ui.add(Button::ghost("‹ Library").small()).clicked() {
-                self.actions.push(Action::Library);
+            if ui.add(Button::ghost("Close").small()).clicked() {
+                self.actions.push(Action::Close);
             }
             ui.separator();
             ui.label(

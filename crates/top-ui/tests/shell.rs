@@ -2216,6 +2216,20 @@ fn toolbar_and_library_controls_never_overlap_when_narrow() {
 }
 
 #[test]
+fn music_is_only_in_tools() {
+    let mut script = UiScript::default();
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let library = script.frame(model, []);
+    assert!(library.find(Role::Button, "Music").is_none());
+    script.frame(model, [library.click("Tools")]);
+    let tools = script.frame(model, []);
+    tools.node(Role::MenuItem, "Music");
+    let opened = script.frame(model, [tools.click("Music")]);
+    assert!(opened.output.commands.contains(&ShellCommand::OpenMusic));
+}
+
+#[test]
 fn library_toolbar_and_cartridge_table() {
     let mut script = UiScript {
         surface: Some(([1152, 720], 1.)),

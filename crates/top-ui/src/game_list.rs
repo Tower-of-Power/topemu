@@ -125,7 +125,6 @@ impl Game {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GameListCommand {
-    Music,
     FindHacks(GameId),
     FindHack(GameId, usize),
     GameSettings(GameId),
@@ -666,19 +665,14 @@ impl GameList {
             self.details.reset();
             None
         };
-        let music = if self.sidebar.drawer_is_open() {
-            self.draw_systems_drawer(ui, area, drawer_id)
-        } else {
-            matches!(action, Some(systems::Action::Music))
-        };
+        if self.sidebar.drawer_is_open() {
+            self.draw_systems_drawer(ui, area, drawer_id);
+        }
         self.plan_pictures(
             ui,
             (!narrow_details && self.view.details_open) || self.details.modal(),
         );
-        music
-            .then_some(GameListCommand::Music)
-            .or(command)
-            .or(details)
+        command.or(details)
     }
 
     fn draw_systems(
@@ -1012,7 +1006,7 @@ impl GameList {
         }
     }
 
-    fn draw_systems_drawer(&mut self, ui: &Ui, area: egui::Rect, drawer_id: egui::Id) -> bool {
+    fn draw_systems_drawer(&mut self, ui: &Ui, area: egui::Rect, drawer_id: egui::Id) {
         let w = systems::OPEN_WIDTH.min(area.width());
         let drawer = design::modal(drawer_id)
             .backdrop_color(Color32::TRANSPARENT)
@@ -1048,9 +1042,7 @@ impl GameList {
             || fold
             || matches!(
                 drawer.inner,
-                Some(
-                    systems::Action::Toggle | systems::Action::Collection | systems::Action::Music
-                )
+                Some(systems::Action::Toggle | systems::Action::Collection)
             )
         {
             self.sidebar.drawer = systems::Drawer::Closed;
@@ -1060,7 +1052,6 @@ impl GameList {
             self.choose_system(system);
             ui.ctx().request_repaint();
         }
-        matches!(drawer.inner, Some(systems::Action::Music))
     }
 
     fn systems_action(&mut self, ui: &Ui, action: Option<systems::Action>, narrow: bool) {
@@ -1074,7 +1065,7 @@ impl GameList {
                 self.focus.enter();
                 ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
-            Some(systems::Action::Music) | None => {}
+            None => {}
         }
     }
 

@@ -17,6 +17,7 @@ use super::{Desktop, FileChoice, Window};
 pub(super) struct DesktopMusic {
     scene: Music,
     pub active: bool,
+    pub requested: bool,
     picker: Option<(Action, mpsc::Receiver<FileChoice>)>,
     compiled: Option<Schedule>,
     playing: Option<Cut>,
@@ -171,6 +172,7 @@ impl DesktopMusic {
         Self {
             scene: Music::new(backup),
             active: false,
+            requested: false,
             picker: None,
             compiled: None,
             playing: None,
@@ -291,12 +293,11 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
 
     fn music_action(&mut self, action: Action, window: &Window) -> io::Result<()> {
         match action {
-            Action::Library => {
+            Action::Close => {
                 if !self.music_can_close() {
                     return Ok(());
                 }
                 self.close_music_scene();
-                self.shell.background_game = self.game.is_some();
                 self.leave_editor_audio()?;
             }
             Action::Open | Action::SaveAs | Action::ImportWav(_) => {
@@ -498,6 +499,106 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => self.music.scene.status(error.to_string()),
         }
         true
+    }
+}
+
+type ToolPlatform = top_platform_sdl::SdlPlatform<top_platform_sdl::DesktopAccessibility>;
+
+/// Native, independently resizable editor. Drop the renderer before its window.
+pub(super) struct EditorWindow {
+    presenter: super::Presenter<super::SdlBackend>,
+    window: Window,
+    platform: ToolPlatform,
+    bridge: top_ui::UiBridge,
+    redraw: Instant,
+}
+
+impl EditorWindow {
+    pub(super) fn new(
+        sdl: &top_platform_sdl::Sdl,
+        main: &Window,
+        platform: &top_platform_sdl::SdlPlatform<impl top_platform_sdl::AccessibilityAdapter>,
+    ) -> io::Result<Self> {
+        let window = super::create_window(main.subsystem(), "TopEmu Music", [1152, 720], false)?;
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        let window = super::window_icon::set(window);
+        let mut backend = super::SdlBackend::default();
+        backend.attach_window(super::create_canvas(&window, None)?);
+        let bridge = top_ui::UiBridge::default();
+        bridge.set_font_fallbacks(super::fonts::system_cjk());
+        Ok(Self {
+            presenter: super::Presenter::new(backend),
+            window,
+            platform: platform.tool_platform(sdl)?,
+            bridge,
+            redraw: Instant::now(),
+        })
+    }
+
+    pub(super) fn target(&mut self) -> (&Window, &top_ui::UiBridge, &mut ToolPlatform) {
+        (&self.window, &self.bridge, &mut self.platform)
+    }
+
+    pub(super) fn raise(&mut self) {
+        if self.window.is_minimized() {
+            self.window.restore();
+        }
+        self.window.raise();
+    }
+
+    pub(super) fn frame(
+        &mut self,
+        app: &mut Desktop,
+        events: top_platform_sdl::PumpEvents,
+    ) -> io::Result<()> {
+        use top_runtime::Clock as _;
+        if events.quit {
+            app.music_action(Action::Close, &self.window)?;
+            if !app.music.active {
+                return Ok(());
+            }
+            self.raise();
+        }
+        for error in events.errors {
+            app.music.scene.status(error.to_string());
+        }
+        for event in events.render {
+            super::recover_renderer(&self.window, &mut self.presenter.backend, event, None)?;
+        }
+        let now = Instant::now();
+        if events.ui.is_empty() && now < self.redraw && !events.quit {
+            return Ok(());
+        }
+        self.redraw = now + Duration::from_millis(16);
+        app.update_music_head();
+        let input = super::ui_input(&self.window, app.clock.now().as_secs_f64());
+        if self.window.is_minimized() || input.size.contains(&0) {
+            return Ok(());
+        }
+        let octave = events
+            .ui
+            .iter()
+            .filter_map(|event| match event {
+                top_ui::UiEvent::MusicOctave(delta) => Some(*delta),
+                _ => None,
+            })
+            .fold(0_i8, i8::saturating_add);
+        let mut frame = self
+            .bridge
+            .run(input, events.ui, |ui| app.music.show(ui, octave));
+        // Keep polling asynchronous file/preview results even when egui is idle.
+        if app.music.playing.is_none() && app.music.preview_pending.is_none() {
+            self.redraw = now
+                + frame
+                    .repaint_after
+                    .clamp(Duration::from_millis(16), Duration::from_millis(100));
+        }
+        self.platform.apply_frame(&self.window, &mut frame)?;
+        self.presenter
+            .draw(input.size, None, frame, super::Vsync::Off, None, None)
+            .map_err(|error| io::Error::other(format!("Music window: {error:?}")))?;
+        app.handle_music(&self.window);
+        Ok(())
     }
 }
 

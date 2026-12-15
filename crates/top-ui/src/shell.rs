@@ -240,7 +240,6 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::DiscTarget(id, target) => ShellCommand::DiscTarget(id, target),
         GameListCommand::AddFolder => ShellCommand::AddLibraryFolder,
         GameListCommand::Refresh => ShellCommand::RefreshLibrary,
-        GameListCommand::Music => ShellCommand::OpenMusic,
     }
 }
 

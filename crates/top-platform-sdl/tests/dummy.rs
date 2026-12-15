@@ -179,6 +179,7 @@ mod desktop {
         let mut platform = SdlPlatform::new(&sdl, adapter.clone()).unwrap();
         let mut bridge = UiBridge::default();
         queued_input(&window, &events, &mut platform, &bridge, pad);
+        tool_events(&sdl, &window, &events, &mut platform, &bridge);
         quit_paths(&window, &events, &mut platform, &bridge);
         // SAFETY: the unrelated fixture ID is still attached. The platform
         // must never have opened it, whichever order SDL enumerated the devices.
@@ -269,6 +270,45 @@ mod desktop {
             assert!(platform.pump(window, bridge, None, false).quit, "{name}");
         }
         assert!(!platform.pump(window, bridge, None, false).quit);
+    }
+
+    fn tool_events(
+        sdl: &sdl3::Sdl,
+        window: &Window,
+        events: &EventSubsystem,
+        platform: &mut SdlPlatform<Recording>,
+        bridge: &UiBridge,
+    ) {
+        use sdl3_sys::everything::{SDL_WINDOW_BORDERLESS, SDL_WINDOW_RESIZABLE};
+        let tool = create_window(window.subsystem(), "Music", [400, 300], true).unwrap();
+        assert_eq!(
+            tool.window_flags() & SDL_WINDOW_RESIZABLE,
+            SDL_WINDOW_RESIZABLE
+        );
+        assert_ne!(
+            tool.window_flags() & SDL_WINDOW_BORDERLESS,
+            SDL_WINDOW_BORDERLESS
+        );
+        let mut input = platform.tool_platform(sdl).unwrap();
+        let editor = UiBridge::default();
+        push_key(events, tool.id(), Keycode::A, Scancode::A, Mod::NOMOD);
+        events
+            .push_event(Event::Window {
+                timestamp: 0,
+                window_id: tool.id(),
+                win_event: WindowEvent::CloseRequested,
+            })
+            .unwrap();
+        let (main, secondary) = platform.pump_with_tool(
+            window,
+            bridge,
+            None,
+            false,
+            Some((&tool, &editor, &mut input)),
+        );
+        assert!(!main.quit && main.pressed.is_empty());
+        assert!(secondary.quit);
+        assert_eq!(secondary.pressed.len(), 1);
     }
 
     fn queued_input(

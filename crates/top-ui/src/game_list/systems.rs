@@ -169,7 +169,6 @@ pub(super) struct Sidebar {
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Toggle,
-    Music,
     Select(System),
     Collection,
 }
@@ -184,11 +183,7 @@ impl Sidebar {
     }
 
     pub fn focused(ui: &Ui, id: Id, system: System) -> bool {
-        ui.memory(|m| {
-            m.has_focus(id.with("fold"))
-                || m.has_focus(Self::row_id(id, system))
-                || m.has_focus(id.with("music"))
-        })
+        ui.memory(|m| m.has_focus(id.with("fold")) || m.has_focus(Self::row_id(id, system)))
     }
 
     pub fn draw(
@@ -284,9 +279,6 @@ impl Sidebar {
                     ui.add_space(space::MD + space::XS - space::XXS);
                 }
             }
-            if music_entry(ui, id.with("music"), rail) {
-                action = Some(Action::Music);
-            }
         });
         let focused_row = match &action {
             Some(Action::Select(row)) => *row,
@@ -314,27 +306,22 @@ impl Sidebar {
         let mut selected = system;
         let mut action = None;
         let fold = id.with("fold");
-        let music = id.with("music");
         if has_keyboard {
             let at_fold = ui.memory(|m| m.has_focus(fold));
-            let at_music = ui.memory(|m| m.has_focus(music));
             let take = |key| ui.input_mut(|input| input.consume_key(Modifiers::NONE, key));
             let tab = self.drawer_is_open()
                 && ui.input_mut(|input| {
                     input.consume_key(Modifiers::SHIFT, Key::Tab)
                         || input.consume_key(Modifiers::NONE, Key::Tab)
                 });
-            let enter = !at_fold && !at_music && take(Key::Enter);
+            let enter = !at_fold && take(Key::Enter);
             let right = take(Key::ArrowRight);
             let escape = take(Key::Escape);
             let mut target = None;
             if enter || right || escape {
                 action = Some(Action::Collection);
             } else if take(Key::ArrowUp) {
-                if at_music {
-                    selected = counts.rows().last().unwrap_or_default();
-                    target = Some(Self::row_id(id, selected));
-                } else if system == System::All || at_fold {
+                if system == System::All || at_fold {
                     target = Some(fold);
                 } else {
                     selected = counts.step(system, false);
@@ -346,11 +333,7 @@ impl Sidebar {
                 } else {
                     counts.step(system, true)
                 };
-                target = Some(if !at_fold && selected == system {
-                    music
-                } else {
-                    Self::row_id(id, selected)
-                });
+                target = Some(Self::row_id(id, selected));
             } else if take(Key::Home) {
                 selected = System::All;
                 target = Some(Self::row_id(id, selected));
@@ -362,8 +345,6 @@ impl Sidebar {
                 tab.then(|| {
                     if at_fold {
                         fold
-                    } else if at_music {
-                        music
                     } else {
                         Self::row_id(id, selected)
                     }
@@ -389,32 +370,6 @@ impl Sidebar {
             m.request_focus(Self::row_id(id, system));
         });
     }
-}
-
-fn music_entry(ui: &mut Ui, id: Id, rail: bool) -> bool {
-    ui.add_space(space::SM);
-    let access_focus =
-        ui.input(|input| input.has_accesskit_action_request(id, egui::accesskit::Action::Focus));
-    let sense = if access_focus || ui.memory(|m| m.has_focus(id)) {
-        Sense::click()
-    } else {
-        Sense::CLICK
-    };
-    let response = ui.add(
-        design::Button::ghost(if rail { "♫" } else { "Music" })
-            .small()
-            .min_width(if rail { 32. } else { 96. })
-            .interaction(id, sense),
-    );
-    ui.ctx().accesskit_node_builder(id, |node| {
-        node.set_label("Music");
-        node.add_action(egui::accesskit::Action::Focus);
-    });
-    if response.gained_focus() || access_focus || response.clicked() {
-        response.request_focus();
-        response.scroll_to_me(None);
-    }
-    response.on_hover_text("Open Music mode").clicked()
 }
 
 fn control(

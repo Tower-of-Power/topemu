@@ -145,6 +145,12 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         let _stream = staged.trace.step("audio_stream_setup_on_retained_device");
         match self.audio.output.as_ref().unwrap().stream() {
             Ok((owner, device)) => {
+                // A game can now start while the editor owns the output.
+                if self.audio.editor.is_some()
+                    && let Err(error) = owner.pause()
+                {
+                    self.report(format!("Could not pause game audio for Music: {error}"));
+                }
                 options.audio_device = Box::new(device);
                 Some(owner)
             }
