@@ -8,7 +8,7 @@ use std::{
 };
 
 use sha1::{Digest, Sha1};
-use top_core::{ProFpgaModel, ProMount, ProSdFile, ProVirtualSd};
+use top_core::{ProFpgaModel, ProLoadError, ProMount, ProSdFile, ProVirtualSd};
 
 pub const KEY: &str = "mega-everdrive-pro-32x";
 pub const LABEL: &str = "Mega EverDrive PRO (emulator-only)";
