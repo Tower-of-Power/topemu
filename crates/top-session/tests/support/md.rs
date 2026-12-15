@@ -1017,6 +1017,8 @@ mod md_dma_fifo_tests;
 
 mod md_bus_irq_tests;
 
+mod md_vdp_raster_tests;
+
 mod debug_differential;
 
 #[path = "run_ahead_tests.rs"]

@@ -234,6 +234,13 @@ impl<O: Observer<Reason = Matches>> Observer for ConsoleObserver<'_, O> {
     fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
         self.base.md_vdp_fifo(event);
     }
+    const VDP_RASTER: bool = O::VDP_RASTER;
+    fn wants_vdp_raster(&self) -> bool {
+        self.base.wants_vdp_raster()
+    }
+    fn md_vdp_raster(&self, event: top_core::av::md_raster::MdRasterEvent) {
+        self.base.md_vdp_raster(event);
+    }
     const BUS_IRQ_TELEMETRY: bool = O::BUS_IRQ_TELEMETRY;
     fn wants_bus_irq(&self) -> bool {
         self.base.wants_bus_irq()

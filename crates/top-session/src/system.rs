@@ -239,12 +239,8 @@ impl MdStaging {
                 if old_epoch.is_some() {
                     armed = allowed && retained && self.debug.armed();
                 }
-                let track = allowed && retained && self.debug.tracking_writers();
-                let tracing = allowed && retained && self.debug.tracing();
-                let cdl = allowed && retained && self.debug.cdl_active();
-                let dma_fifo = allowed && retained && self.debug.dma_fifo_active();
-                let bus_irq = allowed && retained && self.debug.bus_irq_active();
-                let result = if capture || armed || track || tracing || cdl || dma_fifo || bus_irq {
+                let collect = allowed && retained && self.debug.collecting();
+                let result = if capture || armed || collect {
                     let journal = if capture {
                         self.observation.as_deref_mut()
                     } else {

@@ -744,6 +744,13 @@ impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O,
     fn bus_irq(self, event: top_bus::BusIrqEvent) {
         self.0.md_bus_irq(event);
     }
+    const VDP_RASTER: bool = O::ENABLED && O::VDP_RASTER;
+    fn wants_vdp_raster(self) -> bool {
+        Self::VDP_RASTER && self.0.wants_vdp_raster()
+    }
+    fn vdp_raster(self, event: top_bus::av::md_raster::MdRasterEvent) {
+        self.0.md_vdp_raster(event);
+    }
     fn scope(self, _: crate::profile::Stage) {}
     fn cause(self) -> top_bus::observe::Cause {
         self.1.cause()

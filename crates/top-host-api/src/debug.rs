@@ -1140,6 +1140,52 @@ pub const MAX_BUS_WAIT_EVENTS: usize = 256;
 /// Hard bound retained for finalized IRQ latency records (M4-2).
 pub const MAX_IRQ_RECORDS: usize = 256;
 
+pub use top_bus::av::md_raster::{
+    MdRasterBeam, MdRasterEvent, MdRasterEventKind, SpriteScanDecision, SpriteScanEnd,
+    SpriteTileResult,
+};
+
+/// Hard record limit per finalized or partial field.
+pub const MAX_VDP_RASTER_FIELD_EVENTS: usize = 32_768;
+
+/// Owned observations from a retained interval of an MD field.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VdpRasterField {
+    /// Set when the session finalizes the field.
+    pub field_index: Option<u64>,
+    pub start: Time,
+    /// Exclusive retained cut for this interval.
+    pub end: Time,
+    /// The retained interval spans the entire finalized field. Consult
+    /// `lost` and unsupported-mode events for holes within that interval.
+    pub complete: bool,
+    /// Absolute tick order, stable in observation order at ties. A sprite's
+    /// target line can cross a field boundary or differ from the beam line.
+    pub records: Vec<MdRasterEvent>,
+    /// Events lost to the field record limit.
+    pub lost: u64,
+    pub first_lost_tick: Option<u64>,
+}
+
+/// Owned stand-alone MD snapshot. Coordinates are emulated counters and
+/// reference ticks. They carry no pixel projection or hardware measurement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VdpRasterView {
+    /// Changes on clear, load, rewind or disable/re-enable.
+    pub epoch: u64,
+    /// Current machine cut. Can differ from the last observed cut after a
+    /// speculative or otherwise unrecorded advance.
+    pub cut: Time,
+    pub observed_until: Option<Time>,
+    /// Up to two finalized intervals, oldest first, and one open interval.
+    pub fields: Vec<VdpRasterField>,
+    /// Finalized intervals evicted by the history limit.
+    pub evicted_fields: u64,
+    /// Forward gaps in capture. Each gap drops the previously open interval
+    /// because its continuation was unobserved.
+    pub gaps: u64,
+}
+
 pub trait Probe {
     /// Available on CPUs supporting `Over`, `Out` and `RunTo`. The accompanying
     /// bank is meaningful only on the Z80.
@@ -1377,6 +1423,32 @@ pub trait Probe {
     /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
     /// or `Unavailable` when telemetry is disabled.
     fn clear_bus_irq_history(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports stand-alone MD sprite/raster capture and
+    /// whether capture is enabled.
+    fn vdp_raster_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable opt-in raster capture. Disabling releases history.
+    /// # Errors
+    /// Returns `Unsupported` for other compositions or PBC, or `Refused`
+    /// if integrity mode denies access.
+    fn set_vdp_raster_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Read the retained raster history, including any stopped partial field.
+    /// # Errors
+    /// Returns `Unsupported` for other compositions or PBC, `Refused` in
+    /// integrity mode, or `Unavailable` when capture is disabled.
+    fn vdp_raster_view(&self) -> Result<VdpRasterView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear raster history and start a new capture epoch.
+    /// # Errors
+    /// Returns `Unsupported` for other compositions or PBC, `Refused` in
+    /// integrity mode, or `Unavailable` when capture is disabled.
+    fn clear_vdp_raster_history(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// # Errors
