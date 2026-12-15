@@ -77,7 +77,7 @@ fn load(
     })
 }
 
-fn resolve(path: PathBuf, saved: Option<String>, archived: bool) -> Result<PathBuf, String> {
+fn resolve(path: PathBuf, saved: Option<&str>, archived: bool) -> Result<PathBuf, String> {
     let ext = path
         .extension()
         .unwrap_or_default()
@@ -89,7 +89,7 @@ fn resolve(path: PathBuf, saved: Option<String>, archived: bool) -> Result<PathB
         "m3u" => return Err("Select an individual disc to play its audio tracks.".into()),
         _ => {}
     }
-    if let Some(cue) = saved.as_deref().filter(|s| *s != "off") {
+    if let Some(cue) = saved.filter(|s| *s != "off") {
         return Ok(path.parent().unwrap_or(Path::new(".")).join(cue));
     }
     if !archived
@@ -284,7 +284,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .spawn(move || {
                 let cancelled = || flag.load(Ordering::Relaxed);
                 let options = ImportOptions::cancelling(&cancelled);
-                let album = resolve(source.path, saved, source.member.is_some())
+                let album = resolve(source.path, saved.as_deref(), source.member.is_some())
                     .and_then(|path| load(&path, &options, &streaming));
                 let _ = send.send(album);
             })?;
@@ -337,7 +337,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 }
                 Ok(Err(message)) => player.view.message = Some(message),
                 Err(TryRecvError::Disconnected) => {
-                    player.view.message = Some("Could not read the track list.".into())
+                    player.view.message = Some("Could not read the track list.".into());
                 }
                 Err(TryRecvError::Empty) => return false,
             }
@@ -417,7 +417,7 @@ mod tests {
             }
         );
         assert_eq!(album.toc.sector(album.starts[0]).unwrap()[0], 7);
-        assert!(resolve(path, Some("off".into()), false).is_err());
+        assert!(resolve(path, Some("off"), false).is_err());
     }
 
     #[test]
