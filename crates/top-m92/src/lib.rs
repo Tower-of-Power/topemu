@@ -33,6 +33,7 @@
 //!    single-source unless indicated in the contract.
 //! 2. [V33 instruction contract](../../../docs/specs/m92-v33.md).
 #![no_std]
+#![forbid(unsafe_code)]
 extern crate alloc;
 
 mod cpu;

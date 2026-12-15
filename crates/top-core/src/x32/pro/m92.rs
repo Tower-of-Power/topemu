@@ -90,10 +90,6 @@ struct Native {
     failure: Option<String>,
 }
 
-pub(super) fn native() -> Box<dyn Host> {
-    Box::<Native>::default()
-}
-
 impl Host for Native {
     fn init(&mut self, psram: &[u8], board: u8) -> Result<(), String> {
         self.board = None;
@@ -176,6 +172,10 @@ pub(super) struct Window {
 }
 
 impl Window {
+    pub(super) fn onboard() -> Self {
+        Self::new(Box::<Native>::default())
+    }
+
     pub(super) fn new(host: Box<dyn Host>) -> Self {
         Self {
             host,
@@ -531,7 +531,7 @@ mod tests {
         // FF: reset overlay at program byte 7FFF0. MOV AL,5A / OUT 0,AL / HLT.
         staged[0x13_fff8..0x13_fffc].copy_from_slice(&[0x5a, 0xb0, 0, 0xf4]);
         staged[0x83_fff8..0x83_fffa].copy_from_slice(&[0, 0xe6]);
-        let mut window = Window::new(native());
+        let mut window = Window::onboard();
         window.write(0x4_13fc, 0x4d39, &staged);
         window.write(0x4_13fe, 0x324b, &staged);
         window.read(0x4_0080, &staged);

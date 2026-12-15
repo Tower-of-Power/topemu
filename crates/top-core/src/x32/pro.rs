@@ -416,8 +416,10 @@ impl Cart {
                 if program.is_none() || mount.battery != Battery::PerGame {
                     return Err(ProLoadError::UnsupportedFpga(mount.fpga));
                 }
-                let board = mount.m92_host.map_or_else(m92::native, |factory| factory());
-                Some(Box::new(m92::Window::new(board)))
+                let window = mount
+                    .m92_host
+                    .map_or_else(m92::Window::onboard, |factory| m92::Window::new(factory()));
+                Some(Box::new(window))
             }
         };
         if program.as_ref().is_some_and(|p| p.len() > CAPACITY) {
