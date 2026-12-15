@@ -25,8 +25,12 @@ fn assert_setup_failure(app: &mut Desktop, step: &str, file: &str) {
     assert!(dialog.detail.is_some_and(|detail| !detail.is_empty()));
     let log = launches(app);
     assert!(
-        log.lines()
-            .any(|line| line.contains("Launch failed: ") && line.contains(file)),
+        log.lines().any(|line| {
+            line.contains("Launch failed: ")
+                && line.contains(file)
+                && line.contains(" kind=")
+                && line.contains(step)
+        }),
         "{file}\n{log}"
     );
 }
@@ -76,6 +80,35 @@ fn mdplus_setup_failures_are_launch_dialogs() {
     finish_mdplus(&mut app);
     assert!(app.game.is_none());
     assert_setup_failure(&mut app, "save the MD+ pack choice", "Concert.md");
+}
+
+#[test]
+fn mode1_pairing_save_failure_shows_a_dialog_and_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config");
+    let mut app = desktop(&root);
+    app.config.settings.save_diagnostic_logs = true;
+    crate::launch::no_disc_tests::x32cd_bios(&mut app.config.settings, dir.path());
+    let rom = write(
+        dir.path(),
+        "cart.32x",
+        &crate::launch::mars_fixture::cartridge(),
+    );
+    let (disc, _) = crate::disc_target::tests::cue(dir.path(), "Companion", false);
+    block_config_saves(&root);
+
+    app.request_mode1_edit(top_content::Source::file(&rom), Some(disc));
+    wait_for("Mode 1 pairing", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+
+    assert_setup_failure(&mut app, "save the Mega CD pairing", "cart.32x");
+    assert!(
+        crate::pairing::Mode1::entries(&app.config.settings)
+            .next()
+            .is_none()
+    );
 }
 
 #[test]
