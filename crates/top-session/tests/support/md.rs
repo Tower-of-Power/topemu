@@ -1019,6 +1019,8 @@ mod md_bus_irq_tests;
 
 mod md_vdp_raster_tests;
 
+mod md_profiler_tests;
+
 mod debug_differential;
 
 #[path = "run_ahead_tests.rs"]

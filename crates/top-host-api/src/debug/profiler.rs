@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Stand-alone Mega Drive instruction profiling data.
+
+use alloc::{string::String, vec::Vec};
+
+use crate::Time;
+
+/// Distinct PC keys admitted per CPU, including bank identity.
+pub const MAX_PROFILE_PCS: usize = 4096;
+/// Distinct function entry keys admitted per CPU.
+pub const MAX_PROFILE_FUNCTIONS: usize = 1024;
+/// Live call, exception, and interrupt frames kept per CPU.
+pub const MAX_PROFILE_STACK_DEPTH: usize = 64;
+/// Callbacks staged per CPU in one scheduler pass.
+pub const MAX_PROFILE_PASS_EVENTS: usize = 32_768;
+/// Callbacks per CPU with timestamps beyond the last retained cut.
+pub const MAX_PROFILE_PENDING_EVENTS: usize = 8;
+/// UTF-8 bytes copied per function label in a view.
+pub const MAX_PROFILE_SYMBOL_BYTES: usize = 128;
+
+/// A logical address on the CPU whose profile owns this row.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ProfileAddress {
+    pub pc: u32,
+    /// MD bank register sampled at this address, present for Z80 $8000–$FFFF.
+    pub bank: Option<u16>,
+}
+
+/// Completed instruction executions and elapsed MD reference ticks from
+/// instruction start to its stack boundary. Elapsed time can include bus waits.
+/// The two CPUs can overlap. Idle time between instructions and interrupt
+/// entry without an instruction are outside this measurement.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ProfileCost {
+    pub executions: u64,
+    pub ticks: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProfilePc {
+    pub address: ProfileAddress,
+    pub cost: ProfileCost,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProfileFunction {
+    pub entry: ProfileAddress,
+    /// Optional label at the entry, truncated to [`MAX_PROFILE_SYMBOL_BYTES`].
+    /// Banked Z80 entries use labels at the translated 68000 bus address.
+    pub symbol: Option<String>,
+    /// Observed calls and handler entries that pushed a tracked return frame.
+    pub entries: u64,
+    pub self_cost: ProfileCost,
+    /// Includes descendants, with one contribution per active frame. Recursion
+    /// can contribute several times to this row for a single instruction.
+    pub inclusive_cost: ProfileCost,
+    /// Subset of `self_cost` inferred without a matching observed entry frame.
+    /// The inference uses the nearest preceding label or the first observed PC.
+    pub approximate_self: ProfileCost,
+    /// Subset of `inclusive_cost` inferred from the same root.
+    pub approximate_inclusive: ProfileCost,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProfileLoss {
+    /// Cost of PCs and function contributions excluded by the table limits.
+    pub omitted_pcs: ProfileCost,
+    pub omitted_function_self: ProfileCost,
+    pub omitted_function_inclusive: ProfileCost,
+    /// Observed function entries excluded by the function table limit.
+    pub omitted_function_entries: u64,
+    /// Callbacks excluded by the per-pass or pending-event limit.
+    pub dropped_events: u64,
+    /// Instruction boundaries with no observed instruction start.
+    pub unpaired_boundaries: u64,
+    /// Starts invalidated before a matching boundary was observed.
+    pub abandoned_starts: u64,
+    /// Context lost to an unmatched return, stack change, bank change, or
+    /// handler entry without a known return frame.
+    pub stack_discontinuities: u64,
+    /// Times the live stack was discarded on reaching its depth limit.
+    pub stack_overflows: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProfileCpu {
+    /// Totals include measured executions omitted from a full table.
+    pub total: ProfileCost,
+    /// First-seen admission, sorted by descending ticks, then executions and PC.
+    pub pcs: Vec<ProfilePc>,
+    /// First-seen admission, sorted by descending self ticks, then executions and entry.
+    pub functions: Vec<ProfileFunction>,
+    /// CPU resets cut off in-flight instructions and frames, preserving totals.
+    pub resets: u64,
+    pub loss: ProfileLoss,
+}
+
+/// Bounded totals from retained execution. All limits apply independently to
+/// each CPU. Counters saturate. Stack attribution tracks observed calls,
+/// exceptions and interrupts. Inlined code and unmarked tail calls cannot be
+/// separated from the active function. Bank identity uses the MD window
+/// register at instruction start or entry. It does not track mapper changes.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MdProfilerView {
+    /// Changes on enable, clear and replacement of the emulated timeline.
+    pub epoch: u64,
+    /// Latest retained cut seen by this capture, if any.
+    pub through: Option<Time>,
+    /// Intervals skipped or invalidated between retained runs. Each gap
+    /// discards incomplete instructions and stack context.
+    pub gaps: u64,
+    pub m68k: ProfileCpu,
+    pub z80: ProfileCpu,
+}
