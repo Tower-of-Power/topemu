@@ -329,6 +329,16 @@ fn load_discs(
         .collect()
 }
 
+fn mode1_label(pro: bool, model: Option<ProFpgaModel>) -> &'static str {
+    if model == Some(ProFpgaModel::CartFxHur) {
+        "32X CD Mode 1 · CartFX-HUR"
+    } else if pro {
+        "32X CD Mode 1 · Mega EverDrive PRO"
+    } else {
+        "32X CD Mode 1"
+    }
+}
+
 pub(super) fn stage(
     config: &Config,
     folders: &Folders,
@@ -422,15 +432,13 @@ pub(super) fn stage(
         unreachable!()
     };
     launch.mode1 = Some(Mode1Boot { tmss, slot_dir });
-    staged.board.short = if model == Some(ProFpgaModel::CartFxHur) {
-        "32X CD Mode 1 · CartFX-HUR"
-    } else if pro {
-        "32X CD Mode 1 · Mega EverDrive PRO"
-    } else {
-        "32X CD Mode 1"
-    }
-    .into();
-    staged.board.full = format!("32X CD Mode 1 · {}\n{}", source.title(), staged.board.full);
+    staged.board.short = mode1_label(pro, model).into();
+    staged.board.full = format!(
+        "{} · {}\n{}",
+        staged.board.short,
+        source.title(),
+        staged.board.full
+    );
     if pro && !super::pro_selected(config, &cart_key) {
         staged.board.source = BoardSource::CartridgeFiles;
     }

@@ -124,9 +124,9 @@ in 32X CD Mode 1 with the PRO mapper. Never pick an unrelated nearby CUE.
 
 The same module occurs with separate FPGA bitstreams in
 `11c88e6fa2b2515e6a1425185c017de71030330e` and
-`d3c523de3480adb6e447f23c27ecba7868171b34`. Suppress automatic tray
-discovery for a folder RBF or per-image model declaration. The latter
-kit's RBF matches the [published cartfx-hur v4 digest](https://raw.githubusercontent.com/MicroNut99/CD32X-BootCamp/main/cartfx/quartus/RBF_SHA256.txt)
-(direct file comparison). The former has ORFX indicators, but the
-bitstream revision is unconfirmed. Neither observation establishes
-M92 compatibility. No program digest participates in these decisions.
+`d3c523de3480adb6e447f23c27ecba7868171b34`. The first kit has a verified
+[ORFX kit 14 RBF](pro-orfx.md) with MD+ audio. The second matches
+[CartFX-HUR v4](pro-cartfx-hur.md) and uses a Mode 1 disc with a same-stem
+CUE in the CD directory (local observation). Suppress automatic tray
+discovery for other FPGA declarations. Neither kit uses the M92 model.
+No program digest participates in these decisions.

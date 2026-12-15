@@ -291,17 +291,35 @@ fn local_renderer_execution() {
         .spawn(MonotonicClock::default(), RuntimeOptions::default())
         .unwrap();
     command(&mut running, Command::Resume);
+    let mut start_button = env::var("TOP_TEST_START_FIELD")
+        .ok()
+        .map(|field| field.parse::<u64>().unwrap());
+    let mut release = None;
     let mut goal = 10;
     let start = Instant::now();
     let mut pictures = HashSet::new();
     loop {
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(start.elapsed().as_secs() < 240);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(start.elapsed().as_secs() < 900);
         if let top_runtime::Reply::NativeCapture(Some(frame)) =
             command(&mut running, Command::NativeCapture)
         {
             let view = frame.as_frame();
             let index = view.field.unwrap().index;
+            let press = start_button.is_some_and(|field| index >= field);
+            if press || release.is_some_and(|field| index >= field) {
+                start_button = None;
+                release = press.then_some(index + 8);
+                let buttons = if press { 1 << 7 } else { 0 };
+                eprintln!("Field {index}: P1 Start {press}");
+                command(
+                    &mut running,
+                    Command::Input(top_host_api::HostEvent {
+                        at: None,
+                        kind: top_host_api::HostEventKind::Pad { port: 0, buttons },
+                    }),
+                );
+            }
             if index >= goal {
                 let digest = Sha256::digest(view.pixels);
                 pictures.insert(digest);

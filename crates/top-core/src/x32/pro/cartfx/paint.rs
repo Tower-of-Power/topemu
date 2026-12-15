@@ -68,9 +68,9 @@ impl Scene {
                 }
                 clocks += 90 + u32::try_from(self.sprites.len()).unwrap() + cell.cost / 2;
                 cells += 1;
-                for (line, pixels) in cell.pixels.as_chunks::<16>().0.iter().enumerate() {
+                for (line, pixels) in cell.pixels.chunks(16).enumerate() {
                     let dest = base + ((row * 8 + line) * self.columns + col) * 8;
-                    for (i, pair) in pixels.as_chunks::<2>().0.iter().enumerate() {
+                    for (i, pair) in pixels.chunks(2).enumerate() {
                         sram[dest + i] = u16::from_be_bytes([pair[0], pair[1]]);
                     }
                 }
@@ -218,5 +218,47 @@ impl Cell<'_> {
                 col += len;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    // Single-source layer contract, docs/specs/pro-cartfx-hur.md.
+    #[test]
+    fn tile_flip_shade_break_mask_blend_and_foreground_order() {
+        let mut scene = Scene {
+            columns: 1,
+            rows: 1,
+            full: true,
+            shade: vec![0; 4096],
+            breaks: 110,
+            blend: 256,
+            ..Scene::default()
+        };
+        let mut ram = vec![0; 1024];
+        let mut sram = vec![0; MASK + 1];
+        // Tile 1, horizontal flip and shade table 1.
+        sram[100] = 0x1001;
+        ram[4..8].copy_from_slice(&[3, 4, 5, 6]);
+        scene.layers[0] = [0x38c, 0, 0, 1, 1, 0x100, 2, 0, 100, 0, 0];
+        scene.shade[260] = 9;
+        scene.shade[259] = 8;
+        scene.paint(&ram, &mut sram, 1);
+        assert_eq!(sram[0x8000], 0x0908);
+        sram[110] = 1;
+        scene.paint(&ram, &mut sram, 1);
+        assert_eq!(sram[0x8000], 0);
+        sram[110] = 0;
+        ram[32] = 1;
+        ram[512 + 9] = 20;
+        scene.sprite([4, 0, 0, 1, 1, 1, 0, 32, 0, 0, 0]);
+        scene.paint(&ram, &mut sram, 1);
+        assert_eq!(sram[0x8000], 0x1408);
+        scene.layers[0][0] |= 16;
+        scene.paint(&ram, &mut sram, 1);
+        assert_eq!(sram[0x8000], 0x0908);
     }
 }

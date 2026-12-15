@@ -85,7 +85,7 @@ which the app reads:
 
 Never attach ROMs, BIOS files or disc images to either repository.
 
-## 32X homebrew and R-Type Leo V27 on the Mega EverDrive PRO
+## 32X homebrew on the Mega EverDrive PRO
 
 Put the V27 cartridge and its matching `mega-pro.rbf` in the same folder.
 TopEmu checks the `SEGA SSF` header and identifies the board from its RBF.
@@ -101,6 +101,21 @@ over folder settings. An SSF kit with an RBF can also declare its model in
 `mega-pro.rbf.ares`. An explicit headless `--device m92` overrides both.
 An unknown RBF requires a model declaration or an explicit standard PRO
 selection. Selecting a mapper cannot supply a missing FPGA renderer.
+
+Two additional graphics boards are experimental. Open the cartridge
+from the desktop library with the kit folder structure intact.
+
+- **ORFX kit 14** (`orfx`, OutRun v38) includes the ORDBG monitor and
+  uses the same-stem CUE and BIN for optional MD+ music.
+- **CartFX-HUR v4** (`cartfx-hur`, Hurrican B58) uses the Mega CD drive.
+  The EDCD launcher looks for a same-stem CUE beside the cartridge or
+  in the `CD` subfolder. Supply both 32X and regional Mega CD BIOS files.
+  The standalone board test cartridge can run without a disc.
+
+These model names also work in the per-image declaration above. Use Play
+with Strict video off. Save states, rewind, exact debugging and deterministic
+replay are unavailable for both accelerators. Timing and contention are
+[unverified on hardware](docs/unknowns/U-0965-pro-renderer-timing.md).
 
 For a standalone EDCD launcher with no FPGA files, the desktop app looks
 for a same-stem CUE, then pairs `name_EDCD.32X` with `name_MegaEverDrivePro.cue`
