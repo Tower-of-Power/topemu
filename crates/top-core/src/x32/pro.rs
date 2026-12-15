@@ -273,7 +273,6 @@ impl FpgaModel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProLoadError {
     UnsupportedFpga(FpgaModel),
-    MissingM92Host,
     LiveM92PlayOnly,
     ProgramTooLarge,
     InvalidSdCard,
@@ -286,8 +285,6 @@ impl core::fmt::Display for ProLoadError {
             Self::UnsupportedFpga(FpgaModel::IremM92) =>
                 "The live Irem M92 board requires a standalone 32X cartridge.",
             Self::UnsupportedFpga(FpgaModel::Ssf) => "Unsupported Mega EverDrive PRO FPGA model.",
-            Self::MissingM92Host =>
-                "This cartridge requires a trusted m92host library. Set TOP_M92_HOST to its absolute path.",
             Self::LiveM92PlayOnly =>
                 "Live Irem M92 requires the 32X Play profile with Strict video off.",
             Self::ProgramTooLarge => "The program exceeds the 16 MiB Mega EverDrive PRO capacity.",
@@ -330,8 +327,7 @@ pub struct Mount {
     pub write_protected: bool,
     pub music: Option<MusicPack>,
     pub sd: Option<VirtualSd>,
-    /// Factory for a live board connection. Loading ordinary PRO media never
-    /// calls this factory.
+    /// Optional embedder override. The default uses the built-in board.
     pub m92_host: Option<M92HostFactory>,
 }
 
@@ -420,8 +416,8 @@ impl Cart {
                 if program.is_none() || mount.battery != Battery::PerGame {
                     return Err(ProLoadError::UnsupportedFpga(mount.fpga));
                 }
-                let host = mount.m92_host.ok_or(ProLoadError::MissingM92Host)?;
-                Some(Box::new(m92::Window::new(host())))
+                let board = mount.m92_host.map_or_else(m92::native, |factory| factory());
+                Some(Box::new(m92::Window::new(board)))
             }
         };
         if program.as_ref().is_some_and(|p| p.len() > CAPACITY) {
@@ -903,10 +899,7 @@ mod tests {
         window.write(0x4_13fe, 0x324b, &staged);
         window.read(0x4_0080, &staged);
         window.advance(1);
-        assert_eq!(
-            window.failure(),
-            Some("m92host sound queue did not terminate.")
-        );
+        assert_eq!(window.failure(), Some("m92 sound queue did not terminate."));
         assert_eq!(window.read(0x4_0008, &staged), None);
     }
 
@@ -1178,7 +1171,7 @@ mod tests {
     }
 
     #[test]
-    fn pro_m92_has_a_typed_launch_refusal() {
+    fn pro_m92_mount_defaults_to_builtin_board() {
         let model = FpgaModel::from_sha1([
             0xb9, 0x7c, 0x69, 0xdd, 0xa9, 0x7f, 0xd9, 0x05, 0x12, 0x9e, 0x92, 0x97, 0x8d, 0xaa,
             0x58, 0x8e, 0x20, 0xfe, 0xca, 0x56,
@@ -1196,10 +1189,7 @@ mod tests {
             },
             &[],
         );
-        assert_eq!(
-            result.err(),
-            Some(MdLoadError::MegaEverDrivePro(ProLoadError::MissingM92Host))
-        );
+        assert!(result.unwrap().live_m92());
     }
 
     fn edio_send(cart: &mut Cart, bytes: &[u8]) {

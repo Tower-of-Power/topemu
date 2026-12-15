@@ -74,27 +74,30 @@ TopEmu identifies both files by SHA-1 and mounts the Mega EverDrive PRO
 board. A same-stem CUE supplies optional MD+ music. The normal 32X BIOS
 requirements apply.
 
-Set `TOP_M92_HOST` to the absolute path of a trusted native library that
-implements the m92host ABI and matches the OS and CPU architecture of
-your TopEmu build. The library runs in the TopEmu process and starts
-the live arcade board when the cartridge requests it.
+The built-in Rust M92 core runs the arcade program and graphics from
+the cartridge. The RBF identifies the board. No plug-in or separate
+arcade ROM set is required. This experimental model targets board 0
+(Leo) and uses estimated V33 instruction timing.
 
 Open the cartridge in the desktop app or run it headless.
 
 ```sh
-TOP_M92_HOST=/absolute/path/to/m92host.so topemu --headless leo.32x --device m92 --fields 120
+topemu --headless leo.32x --device m92 --fields 120
 ```
 
-Live M92 runs in Play with Strict video off. The host has no state export,
-so save states, rewind, exact debugging and deterministic replay are unavailable.
-The desktop stores ordinary cartridge saves in the game's PRO battery file.
+Use Play with Strict video off. Save states, rewind, exact debugging
+and deterministic replay remain unavailable until the complete board
+state can be serialized. Ordinary cartridge saves use the PRO battery file.
+See the [board contract](docs/specs/m92-board.md) and
+[V33 notes](docs/specs/m92-v33.md).
 
 The focused tests exercise the bank window, frame encoder, and native
-loader refusal paths with synthetic media. The guest fixture arms the
+CPU and video paths with synthetic media. The guest fixture arms the
 board and reads a frame, palette, and sound command. Verifying V27 gameplay
-requires the matching kit, 32X BIOS and an independently supplied m92host.
+requires the matching kit and 32X BIOS.
 
 ```sh
+cargo test -p top-m92
 cargo test -p top-core -p top-runtime -p top-app --lib --bins m92
 ```
 

@@ -176,11 +176,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let pcb_path = staged.pcb_path().map(Path::to_owned);
         let live_m92 = staged.live_m92();
-        if self.game.as_ref().is_some_and(|game| {
-            (pcb_path.is_some() && game.pcb_path == pcb_path) || (live_m92 && game.live_m92)
-        }) {
-            // The outgoing game was flushed by hold(). Release the physical
-            // slot or live host before the incoming game can take ownership.
+        if pcb_path.is_some()
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.pcb_path == pcb_path)
+        {
+            // Release the physical slot before the next game takes ownership.
             self.close()?;
         }
         // spawn reads the flushed save, even on a same-cartridge restart.

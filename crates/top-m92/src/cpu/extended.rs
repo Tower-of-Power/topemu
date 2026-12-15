@@ -76,10 +76,10 @@ impl Cpu {
         let bits = (1_u32 << count) - 1;
         if insert {
             data = (data & !(bits << offset)) | ((u32::from(self.regs[AX]) & bits) << offset);
-            let [a, b, c, d] = data.to_le_bytes();
-            write(bus, base, true, u16::from_le_bytes([a, b]));
+            let [lo0, lo1, hi0, hi1] = data.to_le_bytes();
+            write(bus, base, true, u16::from_le_bytes([lo0, lo1]));
             if end > 16 {
-                write(bus, next, true, u16::from_le_bytes([c, d]));
+                write(bus, next, true, u16::from_le_bytes([hi0, hi1]));
             }
         } else {
             let [a, b, ..] = ((data >> offset) & bits).to_le_bytes();

@@ -148,7 +148,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         }
     }
 
-    /// Whether this cartridge has a live external M92 board.
+    /// Whether this cartridge has a live embedded M92 board.
     #[must_use]
     pub fn live_m92(&self) -> bool {
         self.system.live_m92()
@@ -630,7 +630,7 @@ fn live_m92_stop(cut: Time, target: Time, field: u64, error: &str) -> RunOutcome
             code: 0,
             diagnostics: alloc::vec![top_host_api::Diagnostic::Media {
                 frame: u32::try_from(field).unwrap_or(u32::MAX),
-                container: "m92host".into(),
+                container: "m92".into(),
                 path: "Live Irem M92".into(),
                 reason: error.into(),
             }],

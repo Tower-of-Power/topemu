@@ -38,8 +38,7 @@ top-session = { path = "../top-session", features = ["packet-allocation-count", 
 top-test-pattern = { path = "../top-test-pattern" }
 
 # Not `workspace = true`: the workspace forbids unsafe_code, and forbid cannot
-# be lifted locally. The macOS platform adapters and the opt-in M92 ABI
-# adapter need #[allow(unsafe_code)].
+# be lifted locally. The macOS platform adapters need #[allow(unsafe_code)].
 [lints.rust]
 warnings = "deny"
 unsafe_code = "deny"
@@ -54,7 +53,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"], optiona
 
 [target.'cfg(any(unix, windows))'.dependencies]
 fs2 = "0.4"
-libloading = "0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

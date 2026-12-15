@@ -83,6 +83,68 @@ pub trait Host: Send + Sync {
     fn picture(&mut self, output: &mut [u16]) -> Result<(), String>;
 }
 
+// One cartridge, one board. No dynamic loader or process-global state.
+#[derive(Default)]
+struct Native {
+    board: Option<top_m92::Board>,
+    failure: Option<String>,
+}
+
+pub(super) fn native() -> Box<dyn Host> {
+    Box::<Native>::default()
+}
+
+impl Host for Native {
+    fn init(&mut self, psram: &[u8], board: u8) -> Result<(), String> {
+        self.board = None;
+        self.failure = None;
+        self.board = Some(top_m92::Board::new(psram, board)?);
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.failure = None;
+        if let Some(board) = &mut self.board {
+            board.reset();
+        }
+    }
+
+    fn inputs(&mut self, p1: u16, p2: u16, dip: u32) {
+        if let Some(board) = &mut self.board {
+            board.inputs(p1, p2, dip);
+        }
+    }
+
+    fn frame(&mut self) {
+        if let Some(board) = &mut self.board {
+            self.failure = board.frame().err();
+        }
+    }
+
+    fn poke(&mut self, address: u32, byte: u8) {
+        if let Some(board) = &mut self.board {
+            board.poke(address, byte);
+        }
+    }
+
+    fn peek(&mut self, address: u32) -> u8 {
+        self.board.as_ref().map_or(0, |board| board.peek(address))
+    }
+
+    fn sound_command(&mut self) -> Option<u8> {
+        self.board.as_mut()?.sound_command()
+    }
+
+    fn picture(&mut self, output: &mut [u16]) -> Result<(), String> {
+        if let Some(reason) = self.failure.take() {
+            return Err(reason);
+        }
+        let board = self.board.as_ref().ok_or("M92 board is not armed")?;
+        output.copy_from_slice(board.picture());
+        Ok(())
+    }
+}
+
 pub(super) struct Window {
     host: Box<dyn Host>,
     failure: Option<String>,
@@ -206,7 +268,7 @@ impl Window {
             let mut remaining = 65_536;
             while let Some(command) = self.host.sound_command() {
                 if remaining == 0 {
-                    self.failure = Some("m92host sound queue did not terminate.".into());
+                    self.failure = Some("m92 sound queue did not terminate.".into());
                     self.disarm();
                     return;
                 }
@@ -365,7 +427,7 @@ impl Window {
                 4 => 0x4d39,
                 6 => self.version,
                 7 => u16::from(self.running) | 2 | (u16::from(self.paused) << 2),
-                8 => return None, // The live RAM read calls the external board.
+                8 => return None, // The live RAM read calls the board.
                 _ => 0,
             },
             0x4_8000..=0x4_87fe => self.effects[word & 511],
@@ -462,6 +524,26 @@ fn encode(pixels: &[u16], frame: u16, buffer: &mut [u16], indices: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_v33_command_reaches_cartridge_ring() {
+        let mut staged = vec![0; STAGED_BYTES];
+        // FF: reset overlay at program byte 7FFF0. MOV AL,5A / OUT 0,AL / HLT.
+        staged[0x13_fff8..0x13_fffc].copy_from_slice(&[0x5a, 0xb0, 0, 0xf4]);
+        staged[0x83_fff8..0x83_fffa].copy_from_slice(&[0, 0xe6]);
+        let mut window = Window::new(native());
+        window.write(0x4_13fc, 0x4d39, &staged);
+        window.write(0x4_13fe, 0x324b, &staged);
+        window.read(0x4_0080, &staged);
+        window.advance(1);
+        assert_eq!(window.failure(), None);
+        assert_eq!(window.peek(0x4_0000), Some(1));
+        assert_eq!(window.peek(0x4_0006), Some(1));
+        assert_eq!(window.peek(0x4_e000), Some(0x015a));
+        window.advance(16_667);
+        assert_eq!(window.peek(0x4_0000), Some(2));
+        assert_eq!(window.peek(0x4_0006), Some(1));
+    }
 
     // Single-source W, docs/specs/m92-live.md.
     #[test]
