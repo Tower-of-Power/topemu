@@ -1003,16 +1003,42 @@ pub(crate) fn pro_selected(config: &Config, key: &str) -> bool {
         .is_some_and(|board| board == top_runtime::pro::KEY)
 }
 
-fn prepare_pro(config: &Config, key: &str, source: &Path) -> io::Result<top_session::ProMount> {
+fn pro_cue(config: &Config, key: &str, source: &Path) -> Option<Option<std::path::PathBuf>> {
     let dir = source.parent().unwrap_or_else(|| Path::new("."));
-    let cue = config
+    config
         .game_options
         .get(key)
         .and_then(|options| options.get("mdplus_cue"))
-        .filter(|value| *value != "off")
-        .map(|path| dir.join(path));
+        .map(|value| (value != "off").then(|| dir.join(value)))
+}
+
+fn prepare_pro(config: &Config, key: &str, source: &Path) -> io::Result<top_session::ProMount> {
+    let cue = pro_cue(config, key, source).flatten();
     let sd = std::env::var_os("TOP_PRO_SD").map(std::path::PathBuf::from);
-    top_runtime::pro::prepare(source, cue.as_deref(), sd.as_deref())
+    top_runtime::pro::prepare(cue.as_deref(), sd.as_deref())
+}
+
+pub(crate) fn prepare_cartridge_pro(
+    config: &Config,
+    key: &str,
+    source: &Path,
+    bytes: &[u8],
+    require_m92: bool,
+    explicit_cue: Option<&Path>,
+) -> io::Result<Option<top_session::ProMount>> {
+    let cue = pro_cue(config, key, source);
+    let cue = explicit_cue
+        .map(Some)
+        .or_else(|| cue.as_ref().map(Option::as_deref));
+    let sd = std::env::var_os("TOP_PRO_SD").map(std::path::PathBuf::from);
+    top_runtime::pro::prepare_cartridge(
+        source,
+        bytes,
+        pro_selected(config, key),
+        require_m92,
+        cue,
+        sd.as_deref(),
+    )
 }
 
 fn stage_x32cd(
@@ -1156,23 +1182,39 @@ fn stage_bytes_with_key(
             .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?,
     };
     drop(span);
-    let pro = if resolution.family == Family::S32x && pro_selected(config, &key) {
-        let pro = prepare_pro(config, &key, rom)
-            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
-        let root = folders.path(top_ui::settings::DataFolder::Saves, config);
-        files.save = root.join(format!("{key}.pro.ram"));
-        files.notice = None;
-        Some(pro)
+    let pro = if resolution.family == Family::S32x {
+        prepare_cartridge_pro(config, &key, rom, &bytes, false, None)
+            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?
     } else {
         None
     };
+    if pro.is_some() {
+        let root = folders.path(top_ui::settings::DataFolder::Saves, config);
+        files.save = root.join(format!("{key}.pro.ram"));
+        files.notice = None;
+    }
     let span = trace.step("board_profile");
     // The loader's own selection, so the board shown is the one in use.
-    let mut board = if pro.is_some() {
+    let mut board = if let Some(pro) = &pro {
+        let live = pro.fpga == top_session::ProFpgaModel::IremM92;
         BoardStatus {
-            short: "32X · Mega EverDrive PRO".into(),
-            full: top_runtime::pro::LABEL.into(),
-            source: BoardSource::Explicit,
+            short: if live {
+                "32X · Live Irem M92"
+            } else {
+                "32X · Mega EverDrive PRO"
+            }
+            .into(),
+            full: if live {
+                top_runtime::pro::M92_LABEL
+            } else {
+                top_runtime::pro::LABEL
+            }
+            .into(),
+            source: if live && !pro_selected(config, &key) {
+                BoardSource::Revision
+            } else {
+                BoardSource::Explicit
+            },
             sms_profile: None,
         }
     } else {
@@ -1300,7 +1342,7 @@ pub(crate) fn mars_session(
         .map_err(|e| io::Error::other(format!("32X cartridge launch failed: {e:?}")))
 }
 
-fn mars_pro_session(
+pub(crate) fn mars_pro_session(
     settings: &MdSettings,
     bytes: &[u8],
     firmware: &crate::bios::MdFirmware,
@@ -1860,6 +1902,12 @@ impl Staged {
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
         }
+    }
+
+    pub(crate) fn live_m92(&self) -> bool {
+        self.md()
+            .and_then(|md| md.pro.as_ref())
+            .is_some_and(|pro| pro.fpga == top_session::ProFpgaModel::IremM92)
     }
 
     pub fn enhanced_psg(&self) -> Option<bool> {

@@ -2,8 +2,8 @@
 //! System compositions and their schedulers for `TopEmu`.
 //!
 //! This is the only public core API. It is `no_std`, forbids unsafe code,
-//! performs no I/O and reads no clock: determinism is a property of this
-//! crate and everything below it (see ADR-0001).
+//! performs no I/O and reads no clock (see ADR-0001). A live external
+//! cartridge board explicitly restricts the session to retained Play.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -88,8 +88,9 @@ pub use top_z80::Registers as Z80Registers;
 #[doc(hidden)]
 pub use x32::pro::SD_IDENTITY_FIELD as PRO_SD_IDENTITY_FIELD;
 pub use x32::pro::{
-    Battery as ProBattery, FpgaModel as ProFpgaModel, Mount as ProMount, MusicPack as ProMusicPack,
-    ProLoadError, SdFile as ProSdFile, Track as ProTrack, VirtualSd as ProVirtualSd,
+    Battery as ProBattery, FpgaModel as ProFpgaModel, M92_PICTURE_PIXELS, M92Host, M92HostFactory,
+    Mount as ProMount, MusicPack as ProMusicPack, ProLoadError, SdFile as ProSdFile,
+    Track as ProTrack, VirtualSd as ProVirtualSd,
 };
 pub use x32::{
     BootFixture, S32x, S32xAdapterView, S32xBufferedView, S32xDebugView, S32xDreqView,

@@ -1568,6 +1568,11 @@ impl System<S32xCd> {
         } = power;
         let pro = pro
             .map(|mount| {
+                if mount.fpga != crate::ProFpgaModel::Ssf {
+                    return Err(MdLoadError::MegaEverDrivePro(
+                        crate::ProLoadError::UnsupportedFpga(mount.fpga),
+                    ));
+                }
                 crate::x32::pro::Cart::new(
                     mount,
                     cartridge.as_ref().map(|image| image.bytes().into()),
@@ -1959,9 +1964,9 @@ mod tests {
         let cart = source.machine.sys.md.pro_mut().unwrap();
         cart.time_write(&q(0xa1_30f2, 31));
         assert_eq!(cart.time_read(0xa1_30d6), Some(0));
-        cart.write(&q(0x03_f7fa, 0xcd54), 0x03_f7fa, false);
-        cart.write(&q(0x03_f7fe, 0x1202), 0x03_f7fe, false);
-        cart.write(&q(0x03_f7fe, 0x1300), 0x03_f7fe, false);
+        cart.write(&q(0x03_f7fa, 0xcd54), 0x03_f7fa, false, 0);
+        cart.write(&q(0x03_f7fe, 0x1202), 0x03_f7fe, false, 0);
+        cart.write(&q(0x03_f7fe, 0x1300), 0x03_f7fe, false, 0);
         assert_eq!(cart.pcm(0), [0; 2]);
 
         let mut tools = source.x32cd_file_tools(0).unwrap();
@@ -2092,6 +2097,11 @@ mod tests {
     {
         use top_bus::Size;
         const OFFSET: u32 = 0x08_0000;
+        let read = top_bus::CycleReq {
+            size: Size::Word,
+            kind: top_bus::CycleKind::Read,
+            ..top_bus::CycleReq::default()
+        };
         for (addr, datum) in [
             (0xff_0800, 0x5678), // work RAM
             (0xa0_0000, 0x9a9a), // Z80 RAM
@@ -2120,7 +2130,7 @@ mod tests {
 
             let mut system = pro_main_write_system(profile, addr, datum, false);
             let cart = system.machine.sys.md.pro_mut().unwrap();
-            let original = cart.sh_read(OFFSET, Size::Word, at - 1);
+            let original = cart.sh_access(&read, OFFSET, at - 1);
             let stored = u32::from(datum);
             assert_ne!(original, stored);
             advance(&mut system, &mut exec);
@@ -2130,13 +2140,13 @@ mod tests {
                 stored,
                 "{profile:?} addr={addr:x}"
             );
-            assert_eq!(cart.sh_read(OFFSET + 2, Size::Word, at + 1), 0);
+            assert_eq!(cart.sh_access(&read, OFFSET + 2, at + 1), 0);
             assert_eq!(cart.read(OFFSET + 2, Size::Word), stored);
 
             if addr == 0xff_0800 {
                 let mut protected = pro_main_write_system(profile, addr, datum, true);
                 let cart = protected.machine.sys.md.pro_mut().unwrap();
-                assert_eq!(cart.sh_read(OFFSET, Size::Word, at - 1), original);
+                assert_eq!(cart.sh_access(&read, OFFSET, at - 1), original);
                 advance(&mut protected, &mut exec);
                 let cart = protected.machine.sys.md.pro().unwrap();
                 assert_eq!(cart.read(OFFSET, Size::Word), original);

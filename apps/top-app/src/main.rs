@@ -35,13 +35,15 @@ const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only]\n
 topemu --headless --script FILE\n       \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       \
-topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]";
+topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n       \
+topemu --headless ROM --device m92 [--cue PATH] [--fields N]";
 
 const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only], \
 topemu --headless --script FILE, \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS], \
-or topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]";
+topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04], \
+or topemu --headless ROM --device m92 [--cue PATH] [--fields N]";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GdbLaunch {
@@ -247,26 +249,43 @@ fn run() -> io::Result<()> {
             headless::run_cd(Path::new(rom), Path::new(cue), Path::new(bios), fields)
         }
         [mode, rom, device, name, rest @ ..]
-            if mode == "--headless" && device == "--device" && name == "megasd" =>
+            if mode == "--headless"
+                && device == "--device"
+                && matches!(name.to_str(), Some("megasd" | "m92")) =>
         {
             let mut cue = None;
             let mut firmware = None;
+            let mut fields = 3;
             for pair in rest.chunks(2) {
                 match pair {
                     [key, value] if key == "--cue" => cue = Some(Path::new(value)),
-                    [key, value] if key == "--firmware" => {
+                    [key, value] if key == "--firmware" && name == "megasd" => {
                         firmware = Some(value.to_str().ok_or_else(|| {
                             io::Error::other("MegaSD firmware must be 1.03 or 1.04.")
                         })?);
                     }
+                    [key, value] if key == "--fields" && name == "m92" => {
+                        fields = value
+                            .to_string_lossy()
+                            .parse()
+                            .map_err(|_| io::Error::other("FIELDS must be a number."))?;
+                    }
                     _ => {
-                        return Err(io::Error::other(
-                            "Expected --cue PATH or --firmware 1.03|1.04.",
-                        ));
+                        return Err(io::Error::other(if name == "m92" {
+                            "Expected --cue PATH or --fields N."
+                        } else {
+                            "Expected --cue PATH or --firmware 1.03|1.04."
+                        }));
                     }
                 }
             }
-            headless::run_megasd(Path::new(rom), cue, firmware)
+            headless::run_cartridge_device(
+                Path::new(rom),
+                name.to_str().unwrap(),
+                cue,
+                firmware,
+                fields,
+            )
         }
         _ => desktop::run(parse_desktop_args(&args)?),
     }

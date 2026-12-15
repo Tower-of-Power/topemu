@@ -1587,7 +1587,7 @@ impl MdMachine {
     ) -> Result<u32, ShCartOpen> {
         if PRO {
             let cart = self.pro_mut().expect("mounted PRO");
-            return Ok(cart.sh_read(offset, req.size, at));
+            return Ok(cart.sh_access(req, offset, at));
         }
         self.chips.read_sh_cart(req, offset, at)
     }
@@ -3053,7 +3053,7 @@ impl crate::x32::cooperative::Host for Chips {
         self.pro
             .as_deref_mut()
             .expect("mounted PRO")
-            .sh_read(offset, req.size, at)
+            .sh_access(req, offset, at)
     }
 
     fn pro_bootable(&self) -> bool {

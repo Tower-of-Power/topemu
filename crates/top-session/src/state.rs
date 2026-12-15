@@ -1244,13 +1244,16 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
 
     fn slot_field(&self) -> Option<top_host_api::FieldInfo> {
         self.field_info
-            .filter(|i| i.complete && i.end == self.cut())
+            .filter(|i| !self.live_m92() && i.complete && i.end == self.cut())
     }
 
     /// Encode a user slot at the end of a complete field.
     /// # Errors
     /// Refuses a missing field or a failed core encode.
     pub fn save_slot(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        if self.live_m92() {
+            return Err(StateError::Unsupported);
+        }
         let info = self.slot_field().ok_or(StateError::Invalid)?;
         let thumb = thumbnail(self.staging.picture.frame(&info));
         let tools = self.staging.states.tools(&self.system)?;
@@ -1319,6 +1322,9 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     }
 
     pub(crate) fn check_load(&self) -> Result<(), StateError> {
+        if self.live_m92() {
+            return Err(StateError::Unsupported);
+        }
         self.integrity_gate.check().map_err(|_| StateError::Refused)
     }
 
@@ -1344,6 +1350,9 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         ctx: StateContext,
         sink: &mut dyn StateSink,
     ) -> Result<(), StateError> {
+        if self.live_m92() {
+            return Err(StateError::Unsupported);
+        }
         let states = &mut self.staging.states;
         match ctx {
             StateContext::File => {

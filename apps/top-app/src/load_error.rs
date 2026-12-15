@@ -270,9 +270,15 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
     {
         let detail = match pro {
             top_session::ProLoadError::UnsupportedFpga(top_session::ProFpgaModel::IremM92) => {
-                "Found mega-pro.rbf beside the cartridge. Tower’s Mega EverDrive PRO board supports only the standard SSF mapper."
+                "Open the R-Type Leo V27 cartridge alongside its matching mega-pro.rbf."
             }
             top_session::ProLoadError::UnsupportedFpga(_) => "Use a standard SSF configuration.",
+            top_session::ProLoadError::MissingM92Host => {
+                "Set TOP_M92_HOST to the absolute path of a trusted m92host library."
+            }
+            top_session::ProLoadError::LiveM92PlayOnly => {
+                "Turn off Strict video before opening the cartridge."
+            }
             top_session::ProLoadError::ProgramTooLarge => {
                 "Select a cartridge image of 16 MiB or less."
             }
@@ -453,17 +459,11 @@ pub(crate) mod tests {
     use top_session::StateError;
 
     #[test]
-    fn pro_m92_refusal_names_the_configuration_and_supported_mapper() {
-        let error = io::Error::other(top_session::ProLoadError::UnsupportedFpga(
-            top_session::ProFpgaModel::IremM92,
-        ));
+    fn pro_m92_refusal_names_the_explicit_host_setting() {
+        let error = io::Error::other(top_session::ProLoadError::MissingM92Host);
         let problem = from_start(&error, Path::new(""));
-        assert_eq!(
-            problem.summary,
-            "This game needs the Irem M92 FPGA core, which Tower does not emulate."
-        );
-        assert!(problem.detail.contains("mega-pro.rbf"));
-        assert!(problem.detail.contains("standard SSF mapper"));
+        assert!(problem.summary.contains("m92host library"));
+        assert!(problem.detail.contains("TOP_M92_HOST"));
     }
 
     fn rom(system: &[u8]) -> Vec<u8> {
