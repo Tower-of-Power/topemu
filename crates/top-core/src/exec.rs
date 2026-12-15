@@ -227,6 +227,11 @@ pub trait Composition: 'static {
     fn admits<X: Exec>(_machine: &Self::Machine, _exec: &X, _kind: TableKind) -> bool {
         true
     }
+    /// An external live device can make machine state operations unavailable.
+    #[doc(hidden)]
+    fn state_refusal(_machine: &Self::Machine) -> Option<&'static str> {
+        None
+    }
     #[doc(hidden)]
     fn master_rank(_machine: &Self::Machine, master: u8) -> u8 {
         master
@@ -743,6 +748,13 @@ impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O,
     }
     fn bus_irq(self, event: top_bus::BusIrqEvent) {
         self.0.md_bus_irq(event);
+    }
+    const VDP_RASTER: bool = O::ENABLED && O::VDP_RASTER;
+    fn wants_vdp_raster(self) -> bool {
+        Self::VDP_RASTER && self.0.wants_vdp_raster()
+    }
+    fn vdp_raster(self, event: top_bus::av::md_raster::MdRasterEvent) {
+        self.0.md_vdp_raster(event);
     }
     fn scope(self, _: crate::profile::Stage) {}
     fn cause(self) -> top_bus::observe::Cause {
@@ -2517,12 +2529,14 @@ impl<C: Composition> System<C> {
     /// # Errors
     /// Propagates errors from the snapshot codec.
     pub fn save(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
+        self.check_state_support()?;
         top_state::save(&mut self.machine, slot)
     }
 
     /// # Errors
     /// Rejects snapshots with a different identity or invalid state.
     pub fn load(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
+        self.check_state_support()?;
         top_state::load(&mut self.machine, slot)?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
@@ -2535,6 +2549,7 @@ impl<C: Composition> System<C> {
         scratch: &mut Scratch<C::Machine>,
         cache: &mut HashCache,
     ) -> Result<top_state::StateHash, StateError> {
+        self.check_state_support()?;
         top_state::hash(&mut self.machine, cache, scratch)
     }
 
@@ -2559,6 +2574,7 @@ impl<C: Composition> System<C> {
         out: &mut [u8],
         scratch: &mut Scratch<C::Machine>,
     ) -> Result<Pending, StateError> {
+        self.check_state_support()?;
         top_state::positional_checkpoint(&mut self.machine, out, scratch)
     }
 
@@ -2573,7 +2589,13 @@ impl<C: Composition> System<C> {
         out: &mut impl Put,
         scratch: &mut Scratch<C::Machine>,
     ) -> Result<Pending, StateError> {
+        self.check_state_support()?;
         top_state::positional_delta(&mut self.machine, cursor, out, scratch)
+    }
+
+    pub(crate) fn check_state_support(&self) -> Result<(), StateError> {
+        C::state_refusal(&self.machine.sys)
+            .map_or(Ok(()), |reason| Err(StateError::IncompatibleOption(reason)))
     }
 
     /// Reusable scalar workspace for this configuration's state operations.

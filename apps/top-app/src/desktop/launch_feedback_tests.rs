@@ -83,6 +83,62 @@ fn mdplus_setup_failures_are_launch_dialogs() {
 }
 
 #[test]
+fn missing_m92_host_keeps_the_setting_in_the_dialog_and_launch_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(dir.path());
+    app.config.settings.save_diagnostic_logs = true;
+    let source = top_content::Source::file(dir.path().join("kit.32x"));
+    let error = io::Error::other(top_session::ProLoadError::MissingM92Host);
+    let problem = crate::load_error::from_start(&error, &source.path);
+    app.refuse(&source, None, problem);
+
+    let dialog = app.dialog.take().unwrap();
+    assert!(dialog.lines[0].contains("m92host library"));
+    assert!(dialog.detail.unwrap().contains("TOP_M92_HOST"));
+    assert!(launches(&app).lines().any(|line| {
+        line.contains("Launch failed: ") && line.contains("kit.32x") && line.contains("TOP_M92_HOST")
+    }));
+}
+
+#[test]
+fn live_m92_stop_keeps_the_host_reason_and_identifies_the_running_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(dir.path());
+    app.config.settings.save_diagnostic_logs = true;
+    let rom = write(dir.path(), "sample.md", &synthetic_cartridge());
+    app.open(&rom).unwrap();
+    // Inject the runtime event without loading a native host or external media.
+    let running = game(&mut app);
+    running.live_m92 = true;
+    let cut = running.core.runtime.status().cut;
+    let reason = "Synthetic M92 host failure";
+    app.event(Event::Stopped(top_host_api::StopReason {
+        cut,
+        field_target: cut,
+        stops: Vec::new(),
+        step_pending: false,
+        field_finalized: false,
+        device_errors: vec![top_host_api::DeviceFault {
+            source: top_session::M68K,
+            code: 0,
+            diagnostics: vec![top_host_api::Diagnostic::Media {
+                frame: 0,
+                container: "m92host".into(),
+                path: "Live Irem M92".into(),
+                reason: reason.into(),
+            }],
+        }],
+    }));
+
+    assert!(game(&mut app).stop.is_some());
+    assert_eq!(app.notice.as_ref().unwrap().0, reason);
+    assert!(launches(&app).lines().any(|line| {
+        line.contains("sample.md") && line.contains("kind=m92host") && line.contains(reason)
+    }));
+    app.close().unwrap();
+}
+
+#[test]
 fn mode1_pairing_save_failure_shows_a_dialog_and_rolls_back() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("config");

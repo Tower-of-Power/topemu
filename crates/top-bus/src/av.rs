@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native video-source observations (ADR-0005 §§3, 7).
+pub mod md_raster;
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 /// Read the source ID in bits 24–27 before interpreting bit 19. MD uses
 /// [`Self::MD_TRANSPARENT`] and the 32X VDP uses [`Self::MARS_THROUGH`].
@@ -48,6 +49,10 @@ pub struct Fetch {
 
 pub trait LayerSink {
     const ENABLED: bool;
+    #[doc(hidden)]
+    const MD_RASTER: bool = false;
+    #[doc(hidden)]
+    fn md_raster(&mut self, _beam: md_raster::MdRasterBeam, _kind: md_raster::MdRasterEventKind) {}
     /// Beginning of a source line, a palette commit, or a control-register change.
     fn state(&mut self, _at: Position, _regs: &[u8; 24], _cram: &[u8]) {}
     /// A pixel the layer compositor must copy from the canonical source.

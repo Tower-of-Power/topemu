@@ -8,32 +8,24 @@ use std::{
 };
 
 use sha1::{Digest, Sha1};
-use top_core::{ProFpgaModel, ProLoadError, ProMount, ProSdFile, ProVirtualSd};
+use top_core::{M92HostFactory, ProFpgaModel, ProLoadError, ProMount, ProSdFile, ProVirtualSd};
+
+#[cfg(any(unix, windows))]
+#[allow(unsafe_code)] // Explicitly trusted native code, confined to the M92 C ABI adapter.
+mod m92_host;
 
 pub const KEY: &str = "mega-everdrive-pro-32x";
 pub const LABEL: &str = "Mega EverDrive PRO (emulator-only)";
+pub const M92_LABEL: &str = "Mega EverDrive PRO · Live Irem M92";
 pub const SHARED_BYTES: usize = 16 * 1024 * 1024;
 pub const PER_GAME_BYTES: usize = 512 * 1024;
 const MAX_FILES: usize = 64;
 
-/// Resolve the optional sibling configuration before importing audio.
+/// Prepare the standard PRO board for the selected music and SD media.
 ///
 /// # Errors
-/// Returns a typed refusal for the known Irem M92 configuration or a
-/// bounded host-media import error.
-pub fn prepare(source: &Path, cue: Option<&Path>, sd: Option<&Path>) -> io::Result<ProMount> {
-    let path = source.with_file_name("mega-pro.rbf");
-    match fs::File::open(&path) {
-        Ok(mut file) => {
-            let bytes = read_bounded(&mut file, SHARED_BYTES)?;
-            let model = ProFpgaModel::from_sha1(Sha1::digest(&bytes).into());
-            if model == ProFpgaModel::IremM92 {
-                return Err(io::Error::other(ProLoadError::UnsupportedFpga(model)));
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
+/// Returns a bounded host-media import error.
+pub fn prepare(cue: Option<&Path>, sd: Option<&Path>) -> io::Result<ProMount> {
     let music = cue
         .map(|cue| top_content::import_pro_cue(cue, &top_content::ImportOptions::default()))
         .transpose()
@@ -44,6 +36,87 @@ pub fn prepare(source: &Path, cue: Option<&Path>, sd: Option<&Path>) -> io::Resu
         sd,
         ..ProMount::default()
     })
+}
+
+/// Prepare a cartridge PRO mount when selected, or recognise the live M92 kit
+/// by both media hashes. An explicit M92 request requires the matching kit.
+/// With no CUE preference, the live kit uses a same-stem CUE when present.
+/// An explicit empty preference disables music.
+///
+/// # Errors
+/// Returns errors for unreadable kit media, missing native host or invalid attachments.
+pub fn prepare_cartridge(
+    source: &Path,
+    program: &[u8],
+    standard_pro: bool,
+    require_m92: bool,
+    cue: Option<Option<&Path>>,
+    sd: Option<&Path>,
+) -> io::Result<Option<ProMount>> {
+    let m92 = is_m92_kit(source, program)?;
+    if !m92 {
+        if require_m92 {
+            return Err(io::Error::other(
+                "Live M92 requires the R-Type Leo V27 cartridge and its matching sibling mega-pro.rbf.",
+            ));
+        }
+        return standard_pro.then(|| prepare(cue.flatten(), sd)).transpose();
+    }
+
+    let host = std::env::var_os("TOP_M92_HOST")
+        .ok_or_else(|| io::Error::other(ProLoadError::MissingM92Host))?;
+    let m92_host = trusted_host(Path::new(&host))?;
+    let sibling = [source.with_extension("cue"), source.with_extension("CUE")]
+        .into_iter()
+        .find(|path| path.is_file());
+    let mut mount = prepare(cue.unwrap_or(sibling.as_deref()), sd)?;
+    mount.fpga = ProFpgaModel::IremM92;
+    mount.m92_host = Some(m92_host);
+    Ok(Some(mount))
+}
+
+fn is_m92_kit(source: &Path, program: &[u8]) -> io::Result<bool> {
+    const V27: [u8; 20] = [
+        0x40, 0xbe, 0x0f, 0x7e, 0x04, 0xbb, 0x26, 0xdc, 0xaa, 0x75, 0x51, 0xf3, 0xdf, 0x7e, 0x68,
+        0xfd, 0x7a, 0xc8, 0xb3, 0xf2,
+    ];
+    if program.len() != 23 * PER_GAME_BYTES || Sha1::digest(program)[..] != V27 {
+        return Ok(false);
+    }
+    let path = source.with_file_name("mega-pro.rbf");
+    match fs::File::open(path) {
+        Ok(mut file) => {
+            let bytes = read_bounded(&mut file, SHARED_BYTES)?;
+            Ok(ProFpgaModel::from_sha1(Sha1::digest(bytes).into()) == ProFpgaModel::IremM92)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+fn trusted_host(path: &Path) -> io::Result<M92HostFactory> {
+    if !path.is_absolute() {
+        return Err(io::Error::other(
+            "TOP_M92_HOST must be an absolute path to a trusted native library.",
+        ));
+    }
+    let path = fs::canonicalize(path)
+        .map_err(|error| io::Error::other(format!("TOP_M92_HOST {}: {error}", path.display())))?;
+    if !path.is_file() {
+        return Err(io::Error::other(
+            "TOP_M92_HOST must name a regular native library file.",
+        ));
+    }
+    #[cfg(any(unix, windows))]
+    {
+        Ok(std::sync::Arc::new(move || {
+            Box::new(m92_host::NativeHost::new(path.clone()))
+        }))
+    }
+    #[cfg(not(any(unix, windows)))]
+    Err(io::Error::other(
+        "Live M92 native libraries are unavailable on this platform.",
+    ))
 }
 
 fn import_sd(root: &Path) -> io::Result<ProVirtualSd> {
@@ -104,4 +177,38 @@ fn read_bounded(file: &mut fs::File, bound: usize) -> io::Result<Vec<u8>> {
         ));
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m92_sibling_configuration_does_not_select_an_unrelated_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = dir.path().join("unrelated.32x");
+        // An unrelated game must never attempt to read even an invalid RBF.
+        fs::create_dir(dir.path().join("mega-pro.rbf")).unwrap();
+        let rom_bytes = vec![0; PER_GAME_BYTES * 23];
+        assert!(
+            prepare_cartridge(&rom, &rom_bytes, false, false, None, None)
+                .unwrap()
+                .is_none()
+        );
+        let pro = prepare_cartridge(&rom, &rom_bytes, true, false, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pro.fpga, ProFpgaModel::Ssf);
+        assert!(pro.m92_host.is_none());
+        let error = prepare_cartridge(&rom, &rom_bytes, false, true, None, None)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("R-Type Leo V27"));
+    }
+
+    #[test]
+    fn m92_requires_an_absolute_host_path() {
+        let error = trusted_host(Path::new("m92host.so")).err().unwrap();
+        assert!(error.to_string().contains("absolute path"));
+    }
 }

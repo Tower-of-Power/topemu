@@ -1022,6 +1022,12 @@ pub trait Observer {
         Self::BUS_IRQ_TELEMETRY
     }
     fn md_bus_irq(&self, _event: BusIrqEvent) {}
+    /// Compile-time gate for stand-alone MD sprite and raster observations.
+    const VDP_RASTER: bool = false;
+    fn wants_vdp_raster(&self) -> bool {
+        Self::VDP_RASTER
+    }
+    fn md_vdp_raster(&self, _event: av::md_raster::MdRasterEvent) {}
     /// Whether this observer consumes the per-cycle bus streams
     /// (`event`/`apply`/`reserve`). Observers that only match CPU probes
     /// set this to `false` so the scheduler can skip constructing bus

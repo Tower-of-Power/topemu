@@ -806,6 +806,7 @@ impl NativeSession<Md> {
             });
         }
         if ctl.phase == top_host_api::ExecutionPhase::Retained {
+            self.staging.debug.finish_vdp_raster_field(field.info);
             self.staging.confirm_xband_game_save(&self.system);
             if let Ok(bytes) = self.system.export_save()
                 && (!self.system.is_pbc()

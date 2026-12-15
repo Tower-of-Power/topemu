@@ -16,7 +16,14 @@ type Stop<'a> = dyn FnMut(u16, Time, u64, u16, Matches) + 'a;
 
 // These collectors use MD-specific facts and probes. A rewind mark belongs to
 // the same collector stack for the lifetime of a single run.
-pub(super) struct SharedObserver<'a>(pub(super) &'a mut dyn Collectors);
+pub(super) struct SharedObserver<'a>(&'a mut dyn Collectors, bool);
+
+impl<'a> SharedObserver<'a> {
+    pub(super) fn new(base: &'a mut dyn Collectors) -> Self {
+        let raster = base.wants_vdp_raster();
+        Self(base, raster)
+    }
+}
 
 pub(super) trait Collectors {
     fn mark(&mut self) -> Box<dyn Any>;
@@ -33,6 +40,8 @@ pub(super) trait Collectors {
     fn registers(&mut self, regs: Option<RegisterSample>);
     fn wants_vdp_fifo(&self) -> bool;
     fn vdp_fifo(&self, event: top_core::VdpFifoEvent);
+    fn wants_vdp_raster(&self) -> bool;
+    fn vdp_raster(&self, event: top_core::av::md_raster::MdRasterEvent);
     fn wants_bus_irq(&self) -> bool;
     fn bus_irq(&self, event: top_core::BusIrqEvent);
 }
@@ -116,6 +125,12 @@ where
     fn vdp_fifo(&self, event: top_core::VdpFifoEvent) {
         self.md_vdp_fifo(event);
     }
+    fn wants_vdp_raster(&self) -> bool {
+        O::VDP_RASTER && Observer::wants_vdp_raster(self)
+    }
+    fn vdp_raster(&self, event: top_core::av::md_raster::MdRasterEvent) {
+        self.md_vdp_raster(event);
+    }
     fn wants_bus_irq(&self) -> bool {
         Observer::wants_bus_irq(self)
     }
@@ -154,6 +169,14 @@ impl Observer for SharedObserver<'_> {
 
     fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
         self.0.vdp_fifo(event);
+    }
+
+    const VDP_RASTER: bool = true;
+    fn wants_vdp_raster(&self) -> bool {
+        self.1
+    }
+    fn md_vdp_raster(&self, event: top_core::av::md_raster::MdRasterEvent) {
+        self.0.vdp_raster(event);
     }
 
     const BUS_IRQ_TELEMETRY: bool = true;

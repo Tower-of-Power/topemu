@@ -221,18 +221,24 @@
 //! [U-0823]: archived source
 
 mod edio;
+mod m92;
 mod music;
 
-use alloc::{collections::BTreeSet, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeSet, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 use top_bus::{CycleReq, Size};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 
 pub use edio::{SdFile, VirtualSd};
+pub use m92::{Host as M92Host, PICTURE_PIXELS as M92_PICTURE_PIXELS};
 pub use music::{MusicPack, Track};
+
+/// Creates the live board interface used by one cartridge mount.
+pub type M92HostFactory = Arc<dyn Fn() -> Box<dyn M92Host> + Send + Sync>;
 
 const BANK_BYTES: usize = 0x8_0000;
 const CAPACITY: usize = 32 * BANK_BYTES;
+const M92_BANK: usize = 26;
 const IDENTITY_MAP: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 const X: u8 = 8;
 const W: u8 = 4;
@@ -267,6 +273,8 @@ impl FpgaModel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProLoadError {
     UnsupportedFpga(FpgaModel),
+    MissingM92Host,
+    LiveM92PlayOnly,
     ProgramTooLarge,
     InvalidSdCard,
     InvalidMusicPack,
@@ -276,8 +284,12 @@ impl core::fmt::Display for ProLoadError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(match self {
             Self::UnsupportedFpga(FpgaModel::IremM92) =>
-                "This game needs the Irem M92 FPGA core, which Tower does not emulate.",
+                "The live Irem M92 board requires a standalone 32X cartridge.",
             Self::UnsupportedFpga(FpgaModel::Ssf) => "Unsupported Mega EverDrive PRO FPGA model.",
+            Self::MissingM92Host =>
+                "This cartridge requires a trusted m92host library. Set TOP_M92_HOST to its absolute path.",
+            Self::LiveM92PlayOnly =>
+                "Live Irem M92 requires the 32X Play profile with Strict video off.",
             Self::ProgramTooLarge => "The program exceeds the 16 MiB Mega EverDrive PRO capacity.",
             Self::InvalidSdCard => "The Mega EverDrive PRO virtual SD card exceeds its limits or contains invalid paths.",
             Self::InvalidMusicPack => "The Mega EverDrive PRO MD+ pack has invalid tracks or exceeds its size limit.",
@@ -318,6 +330,9 @@ pub struct Mount {
     pub write_protected: bool,
     pub music: Option<MusicPack>,
     pub sd: Option<VirtualSd>,
+    /// Factory for a live board connection. Loading ordinary PRO media never
+    /// calls this factory.
+    pub m92_host: Option<M92HostFactory>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -389,6 +404,7 @@ pub(crate) struct Cart {
     protected: bool,
     written: BTreeSet<usize>,
     pal: bool,
+    m92: Option<Box<m92::Window>>,
 }
 
 impl Cart {
@@ -398,9 +414,16 @@ impl Cart {
         battery: &[u8],
         pal: bool,
     ) -> Result<Self, ProLoadError> {
-        if mount.fpga != FpgaModel::Ssf {
-            return Err(ProLoadError::UnsupportedFpga(mount.fpga));
-        }
+        let m92 = match mount.fpga {
+            FpgaModel::Ssf => None,
+            FpgaModel::IremM92 => {
+                if program.is_none() || mount.battery != Battery::PerGame {
+                    return Err(ProLoadError::UnsupportedFpga(mount.fpga));
+                }
+                let host = mount.m92_host.ok_or(ProLoadError::MissingM92Host)?;
+                Some(Box::new(m92::Window::new(host())))
+            }
+        };
         if program.as_ref().is_some_and(|p| p.len() > CAPACITY) {
             return Err(ProLoadError::ProgramTooLarge);
         }
@@ -430,6 +453,9 @@ impl Cart {
         edio_state.identity(&sd, &mut sd_hash);
         let sd_identity: [u8; 32] = sd_hash.finalize().into();
         identity.update(sd_identity);
+        if m92.is_some() {
+            identity.update(b"live Irem M92");
+        }
 
         let mut cart = Self {
             state: State {
@@ -456,6 +482,7 @@ impl Cart {
             protected: mount.write_protected,
             written: BTreeSet::new(),
             pal,
+            m92,
         };
         match cart.battery {
             Battery::PerGame => {
@@ -505,6 +532,9 @@ impl Cart {
         self.state.controls = if self.program.is_none() { W | C } else { 0 };
         self.state.overlap = Overlap::default();
         self.state.music.reset();
+        if let Some(window) = &mut self.m92 {
+            window.power_reset();
+        }
         if self.program.is_some() && matches!(self.battery, Battery::Shared(_)) {
             self.fill_pattern(30 * BANK_BYTES);
             self.stage_program();
@@ -585,14 +615,80 @@ impl Cart {
         (0..size as u32).fold(0, |result, byte| {
             let at = offset.wrapping_add(byte);
             let value = self.state.music.read(at & !1).map_or_else(
-                || self.ram.bytes()[self.index(at)],
+                || {
+                    let index = self.index(at);
+                    self.m92
+                        .as_ref()
+                        .filter(|_| index / BANK_BYTES == M92_BANK)
+                        .and_then(|window| window.peek(m92_offset(index)))
+                        .map_or_else(
+                            || self.ram.bytes()[index],
+                            |word| word.to_be_bytes()[index & 1],
+                        )
+                },
                 |word| word.to_be_bytes()[(at & 1) as usize],
             );
             (result << 8) | u32::from(value)
         })
     }
 
-    pub(crate) fn write(&mut self, req: &CycleReq, offset: u32, direct_low: bool) {
+    pub(crate) fn read_at(&mut self, offset: u32, size: Size, at: u64) -> u32 {
+        self.m92_read(offset, size, at)
+            .unwrap_or_else(|| self.read(offset, size))
+    }
+
+    fn m92_read(&mut self, offset: u32, size: Size, at: u64) -> Option<u32> {
+        if !self.m92_mapped(offset) {
+            return None;
+        }
+        let index = self.index(offset);
+        let next = self.index(offset.wrapping_add(2));
+        let window = self.m92.as_mut().unwrap();
+        let now = emulated_us(at, self.pal);
+        window.advance(now);
+        let high = window.read(m92_offset(index), self.ram.bytes());
+        match size {
+            Size::Byte => high.map(|word| u32::from(word.to_be_bytes()[index & 1])),
+            Size::Word => high.map(u32::from),
+            Size::Long => {
+                let low = (next / BANK_BYTES == M92_BANK)
+                    .then(|| window.read(m92_offset(next), self.ram.bytes()))
+                    .flatten();
+                if high.is_none() && low.is_none() {
+                    return None;
+                }
+                let high = high.map_or_else(|| self.read(offset, Size::Word), u32::from);
+                let low =
+                    low.map_or_else(|| self.read(offset.wrapping_add(2), Size::Word), u32::from);
+                Some((high << 16) | low)
+            }
+        }
+    }
+
+    pub(crate) fn m92_mapped(&self, offset: u32) -> bool {
+        self.live_m92() && self.index(offset) / BANK_BYTES == M92_BANK
+    }
+
+    pub(crate) fn live_m92(&self) -> bool {
+        self.m92.is_some()
+    }
+
+    pub(crate) fn m92_failure(&self) -> Option<&str> {
+        self.m92.as_ref().and_then(|window| window.failure())
+    }
+
+    pub(crate) fn write(&mut self, req: &CycleReq, offset: u32, direct_low: bool, at: u64) {
+        let index = self.index(offset);
+        if let Some(window) = self.m92.as_mut().filter(|_| index / BANK_BYTES == M92_BANK) {
+            window.advance(emulated_us(at, self.pal));
+            if req.size == Size::Word {
+                window.write(
+                    m92_offset(index),
+                    u16::try_from(req.data & 0xffff).unwrap(),
+                    self.ram.bytes(),
+                );
+            }
+        }
         if direct_low && offset < 0x8_0000 && !(0x03_f7f6..=0x03_f7ff).contains(&offset) {
             return;
         }
@@ -602,7 +698,6 @@ impl Cart {
                 .write(offset, u16::try_from(req.data & 0xffff).unwrap());
         }
         if self.writable() {
-            let index = self.index(offset);
             if req.size == Size::Byte {
                 let old = self.ram.bytes()[index & !1..][..2].try_into().unwrap();
                 let mut bytes: [u8; 2] = old;
@@ -651,7 +746,12 @@ impl Cart {
         self.state.overlap.burst.map(|b| (b.end, b.data))
     }
 
-    pub(crate) fn sh_read(&mut self, offset: u32, size: Size, at: u64) -> u32 {
+    pub(crate) fn sh_access(&mut self, req: &CycleReq, offset: u32, at: u64) -> u32 {
+        if !req.kind.is_write()
+            && let Some(value) = self.m92_read(offset, req.size, at)
+        {
+            return value;
+        }
         let index = self.index(offset) & !1;
         self.state.overlap.read = Some(Read {
             at,
@@ -665,7 +765,7 @@ impl Cart {
             self.write_word(index, b.data);
             return 0;
         }
-        self.read(offset, size)
+        self.read(offset, req.size)
     }
 
     pub(crate) fn vblank(&mut self, at: u64) {
@@ -682,6 +782,15 @@ impl Cart {
     }
 }
 
+fn m92_offset(index: usize) -> u32 {
+    u32::try_from((index % BANK_BYTES) & !1).unwrap()
+}
+
+fn emulated_us(tick: u64, pal: bool) -> u64 {
+    let hz = master_hz(pal);
+    tick / hz * 1_000_000 + tick % hz * 1_000_000 / hz
+}
+
 fn master_hz(pal: bool) -> u64 {
     crate::md::ticks_per_second(pal)
 }
@@ -690,7 +799,7 @@ fn master_hz(pal: bool) -> u64 {
 mod tests {
     use super::*;
     use crate::{Board, MdLoadError, MdOptions, S32x, S32xFirmware, System};
-    use alloc::{boxed::Box, vec};
+    use alloc::{boxed::Box, string::String, vec};
     use core::num::NonZeroU64;
     use top_bus::CycleKind;
 
@@ -720,6 +829,263 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct SyntheticM92 {
+        ram: [u8; 2],
+        pads: [u16; 2],
+        dip: u32,
+        command: Option<u8>,
+        endless_sound: bool,
+        reject: bool,
+    }
+
+    impl M92Host for SyntheticM92 {
+        fn init(&mut self, psram: &[u8], board: u8) -> Result<(), String> {
+            assert_eq!(psram.len(), 0xb8_0000);
+            assert_eq!(&psram[..4], &[0, 0xff, 0xff, 0xf0]);
+            assert_eq!(&psram[0x400..0x402], &0x1234_u16.to_be_bytes());
+            assert!(matches!(board, 0 | 6));
+            if self.reject {
+                Err("Synthetic init rejection".into())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn reset(&mut self) {
+            self.ram = [0; 2];
+        }
+
+        fn inputs(&mut self, p1: u16, p2: u16, dip: u32) {
+            self.pads = [p1, p2];
+            self.dip = dip;
+        }
+
+        fn frame(&mut self) {
+            self.command =
+                Some((self.pads[0] ^ self.pads[1]).to_le_bytes()[0] ^ self.dip.to_le_bytes()[0]);
+        }
+
+        fn poke(&mut self, address: u32, byte: u8) {
+            assert_eq!(address & !1, 0xe_0020);
+            self.ram[(address & 1) as usize] = byte;
+        }
+
+        fn peek(&mut self, address: u32) -> u8 {
+            assert_eq!(address & !1, 0xe_0020);
+            self.ram[(address & 1) as usize]
+        }
+
+        fn sound_command(&mut self) -> Option<u8> {
+            if self.endless_sound {
+                return Some(1);
+            }
+            self.command.take()
+        }
+
+        fn picture(&mut self, output: &mut [u16]) -> Result<(), String> {
+            output.fill(0x001f);
+            output[8 * 320..].fill(0x7c00);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn m92_unterminated_sound_queue_disarms_the_window() {
+        let mut window = m92::Window::new(Box::new(SyntheticM92 {
+            endless_sound: true,
+            ..SyntheticM92::default()
+        }));
+        let mut staged = vec![0; 0xb8_0000];
+        staged[..4].copy_from_slice(&[0, 0xff, 0xff, 0xf0]);
+        staged[0x400..0x402].copy_from_slice(&0x1234_u16.to_be_bytes());
+        window.write(0x4_13fc, 0x4d39, &staged);
+        window.write(0x4_13fe, 0x324b, &staged);
+        window.read(0x4_0080, &staged);
+        window.advance(1);
+        assert_eq!(
+            window.failure(),
+            Some("m92host sound queue did not terminate.")
+        );
+        assert_eq!(window.read(0x4_0008, &staged), None);
+    }
+
+    fn m92_mount(reject: bool) -> Mount {
+        Mount {
+            fpga: FpgaModel::IremM92,
+            m92_host: Some(Arc::new(move || {
+                Box::new(SyntheticM92 {
+                    reject,
+                    ..SyntheticM92::default()
+                })
+            })),
+            ..Mount::default()
+        }
+    }
+
+    // Single-source W, docs/specs/m92-live.md.
+    #[test]
+    fn m92_bank_window_only_decodes_after_mapping_and_successful_arm() {
+        const BASE: u32 = 0x08_0000;
+        let program = program();
+        let mut cart =
+            Cart::new(m92_mount(false), Some(program.bytes().into()), &[], false).unwrap();
+        let write_word = |cart: &mut Cart, address, data| {
+            cart.write(&write(address, Size::Word, data), address, false, 0);
+        };
+        let read = |cart: &mut Cart, offset, at| cart.read_at(BASE + offset, Size::Word, at);
+        cart.time_write(&write(0xa1_30f0, Size::Word, 0xa000));
+        write_word(&mut cart, 0x400, 0x1234);
+        let signature = read(&mut cart, 0x4_0008, 0);
+        write_word(&mut cart, BASE + 0x4_13fc, 0x4d39);
+        write_word(&mut cart, BASE + 0x4_13fe, 0x324b);
+        assert_eq!(read(&mut cart, 0x4_0008, 0), signature);
+
+        cart.time_write(&write(0xa1_30f2, Size::Word, 26));
+        let configure = |cart: &mut Cart, offset, high, low| {
+            write_word(cart, BASE + offset, high);
+            write_word(cart, BASE + offset + 2, low);
+        };
+        // The register holds nine bits, but the spec selects by board byte.
+        configure(&mut cart, 0x4_1000, 0, 0x106);
+        configure(&mut cart, 0x4_1004, 0xaffe, 0x0003);
+        // A high word written to a different aligned long feeds the arm latch.
+        write_word(&mut cart, BASE + 0x4_1020, 0x4d39);
+        write_word(&mut cart, BASE + 0x4_13fe, 0x324b);
+        assert_eq!(read(&mut cart, 0x4_0008, 0), 0x4d39);
+        assert_eq!(read(&mut cart, 0x4_004c, 0), 0x0219);
+        assert_eq!(read(&mut cart, 0x4_000e, 0), 2);
+
+        read(&mut cart, 0x5_0020, 0);
+        read(&mut cart, 0x4_c0aa, 0); // even = $55
+        read(&mut cart, 0x4_c4cc, 0); // odd = $66
+        assert_eq!(read(&mut cart, 0x4_0010, 0), 0x6655);
+        read(&mut cart, 0x4_c6ee, 0); // both = $77
+        assert_eq!(read(&mut cart, 0x4_0010, 0), 0x7777);
+
+        read(&mut cart, 0x4_4400, 0); // Fetch PSRAM word $200 onwards.
+        read(&mut cart, 0x4_6000, 0);
+        assert_eq!(read(&mut cart, 0x4_8000, 0), 0x1234);
+        assert_eq!(read(&mut cart, 0x4_8400, 0), 0x1234);
+        assert_eq!(read(&mut cart, 0x4_0020, 0), 1);
+        assert_eq!(read(&mut cart, 0x4_0060, 0), 1);
+        assert_eq!(read(&mut cart, 0x4_0020, 0), 0);
+
+        read(&mut cart, 0x6_0002, 0); // P1=1
+        read(&mut cart, 0x7_0004, 0); // P2=2
+        assert_eq!(read(&mut cart, 0x4_0080, 0), 0);
+        assert_eq!(read(&mut cart, 0x4_0000, 0), 1);
+        assert_eq!(read(&mut cart, 0x4_0002, 0), 0);
+        let sound_read = CycleReq {
+            size: Size::Word,
+            kind: CycleKind::Read,
+            ..CycleReq::default()
+        };
+        assert_eq!(cart.sh_access(&sound_read, BASE + 0x4_e000, 0), 0x0100);
+        assert_eq!(read(&mut cart, 0x2, 0), 0); // Unlocked reads slot 2.
+        read(&mut cart, 0x4_0100, 0);
+        assert_eq!(read(&mut cart, 0x2, 0), 0x7c00);
+        assert_eq!(read(&mut cart, 0x204, 0), 1);
+        let second = master_hz(false);
+        assert_eq!(read(&mut cart, 0x4_0000, second), 5); // Limit the backlog.
+        assert_eq!(read(&mut cart, 0x4_0004, second), 5);
+        assert_ne!(read(&mut cart, 0x4_0002, second), 0);
+        assert_eq!(read(&mut cart, 0x204, second), 1); // Locked data is stable.
+        read(&mut cart, 0x4_0180, second);
+        assert_eq!(read(&mut cart, 0x4_000e, 2 * second), 7);
+        assert_eq!(read(&mut cart, 0x4_0000, 2 * second), 5);
+        read(&mut cart, 0x4_0182, 2 * second);
+        assert_eq!(read(&mut cart, 0x4_0000, 2 * second), 6);
+        read(&mut cart, 0x4_0184, 2 * second);
+        assert_eq!(read(&mut cart, 0x4_0002, 2 * second), 3);
+        assert_eq!(read(&mut cart, 0x4_0006, 2 * second), 0);
+        assert_eq!(read(&mut cart, 0x4_0010, 2 * second), 0);
+
+        configure(&mut cart, 0x4_13fc, 0, 0);
+        assert_ne!(read(&mut cart, 0x4_0008, 0), 0x4d39);
+        cart.time_write(&write(0xa1_30f2, Size::Word, 31));
+        write_word(&mut cart, BASE + 0x4_1000, 0xbeef);
+        assert_eq!(&cart.battery()[0x4_1000..0x4_1002], &[0xbe, 0xef]);
+    }
+
+    #[test]
+    fn m92_guest_bus_runs_in_play_and_refuses_incomplete_state_operations() {
+        let mut bytes = program().bytes().to_vec();
+        let code = [
+            0x33fc_u16, 0xa000, 0x00a1, 0x30f0, // PRO write enable
+            0x33fc, 0x1234, 0x0000, 0x0400, // Live data written into the host staging area
+            0x33fc, 26, 0x00a1, 0x30f2, // Map physical bank 26 to $080000
+            0x23fc, 0x4d39, 0x324b, 0x000c, 0x13fc, // Arm with a long write
+            0x3039, 0x000c, 0x0080, // Start by reading the status mirror
+            0x3039, 0x000c, 0x0008, // Read and save the live signature
+            0x33c0, 0x00ff, 0x0100, 0x3039, 0x000c, 0x0000, // Read and save the frame counter
+            0x33c0, 0x00ff, 0x0102, 0x3039, 0x000c, 0x0100, // Lock slot 0
+            0x3039, 0x0008, 0x0002, // Read and save the first non-black palette entry
+            0x33c0, 0x00ff, 0x0104, 0x3039, 0x000c,
+            0xe000, // Read and save the first sound command
+            0x33c0, 0x00ff, 0x0106, 0x60fe,
+        ];
+        for (destination, word) in bytes[0x200..].chunks_exact_mut(2).zip(code) {
+            destination.copy_from_slice(&word.to_be_bytes());
+        }
+        let image = crate::cartridge::Image::from_raw(bytes.into());
+        let launch = |mount, options| {
+            System::<S32x>::load_pro_cartridge(
+                Board::EARLY_NTSC,
+                &image,
+                Box::default(),
+                options,
+                firmware(),
+                NonZeroU64::MIN,
+                mount,
+                &[],
+            )
+        };
+        let mut system = launch(m92_mount(false), MdOptions::default()).unwrap();
+        let mut recovery = system.slot();
+        assert!(system.save(&mut recovery).is_err());
+        assert!(system.load(&mut recovery).is_err());
+        assert!(system.file_tools(0).is_err());
+        assert!(system.encode(&mut [], &mut system.state_scratch()).is_err());
+        assert!(matches!(
+            launch(
+                m92_mount(false),
+                MdOptions {
+                    strict_video: true,
+                    ..MdOptions::default()
+                }
+            ),
+            Err(MdLoadError::MegaEverDrivePro(ProLoadError::LiveM92PlayOnly))
+        ));
+        let target = crate::Time::md(20_000);
+        let mut exact = crate::Inspect::trace(crate::Silent, crate::TableKind::Exact);
+        assert_eq!(
+            system.run_until(&mut exact, target, &mut recovery),
+            crate::RunOutcome::InvalidPolicy
+        );
+        assert_eq!(
+            system.run_until(&mut crate::Play, target, &mut recovery),
+            crate::RunOutcome::Reached(target)
+        );
+        assert_eq!(
+            &system.machine.sys.m.board.work_ram()[0x100..0x108],
+            &[0x4d, 0x39, 0, 1, 0x7c, 0, 1, 0]
+        );
+        assert_eq!(system.live_m92_failure(), None);
+
+        let mut failed = launch(m92_mount(true), MdOptions::default()).unwrap();
+        let mut recovery = failed.slot();
+        assert_eq!(
+            failed.run_until(&mut crate::Play, target, &mut recovery),
+            crate::RunOutcome::Reached(target)
+        );
+        assert_eq!(failed.live_m92_failure(), Some("Synthetic init rejection"));
+        assert_ne!(
+            &failed.machine.sys.m.board.work_ram()[0x100..0x102],
+            &[0x4d, 0x39]
+        );
+    }
+
     // Single-source F, crates/top-core/src/x32cd/ram_cart.rs §§2, 4.
     #[test]
     fn pro_ctrl0_protection_and_all_windows_reset() {
@@ -728,14 +1094,14 @@ mod tests {
             Cart::new(Mount::default(), Some(program.bytes().into()), &[], false).unwrap();
         assert_eq!(cart.state.banks, IDENTITY_MAP);
         let datum = write(0x20, Size::Word, 0x1234);
-        cart.write(&datum, datum.addr, false);
+        cart.write(&datum, datum.addr, false, 0);
         assert_eq!(cart.read(0x20, Size::Word), 0);
         cart.time_write(&write(0xa1_30f0, Size::Word, 0x201f));
         assert_eq!(cart.state.banks, IDENTITY_MAP);
         cart.time_write(&write(0xa1_30f0, Size::Word, 0xa000));
-        cart.write(&datum, datum.addr, true);
+        cart.write(&datum, datum.addr, true, 0);
         assert_eq!(cart.read(0x20, Size::Word), 0);
-        cart.write(&datum, datum.addr, false);
+        cart.write(&datum, datum.addr, false, 0);
         assert_eq!(cart.read(0x20, Size::Word), 0x1234);
         for window in 1..8_u32 {
             let port = 0xa1_30f0 + 2 * window;
@@ -797,7 +1163,7 @@ mod tests {
             (0x03_f7fe, Size::Word, 0x1103),
             (0x03_f7fa, Size::Word, 0xcd54),
         ] {
-            cart.write(&write(addr, size, value), addr, false);
+            cart.write(&write(addr, size, value), addr, false, 0);
         }
         assert_eq!(cart.read(0x03_f7fe, Size::Word), 0xffff);
         cart.vblank(0);
@@ -806,7 +1172,7 @@ mod tests {
         cart.vblank(10_000_000);
         assert_eq!(cart.pcm(10_000_000), [0; 2]);
         assert_eq!(cart.read(0x03_f7fe, Size::Word), 0);
-        cart.write(&write(0x03_f7fe, Size::Word, 0x1400), 0x03_f7fe, false);
+        cart.write(&write(0x03_f7fe, Size::Word, 0x1400), 0x03_f7fe, false, 0);
         cart.vblank(20_000_000);
         assert_eq!(cart.pcm(20_000_000), [111, -111]);
     }
@@ -832,9 +1198,7 @@ mod tests {
         );
         assert_eq!(
             result.err(),
-            Some(MdLoadError::MegaEverDrivePro(
-                ProLoadError::UnsupportedFpga(FpgaModel::IremM92)
-            ))
+            Some(MdLoadError::MegaEverDrivePro(ProLoadError::MissingM92Host))
         );
     }
 

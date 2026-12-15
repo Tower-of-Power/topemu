@@ -3372,6 +3372,7 @@ dependencies = [
  "base64",
  "fs2",
  "libc",
+ "libloading",
  "log",
  "objc2",
  "objc2-foundation",

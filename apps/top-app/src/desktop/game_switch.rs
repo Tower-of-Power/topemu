@@ -175,14 +175,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         let pcb_path = staged.pcb_path().map(Path::to_owned);
-        if pcb_path.is_some()
-            && self
-                .game
-                .as_ref()
-                .is_some_and(|game| game.pcb_path == pcb_path)
-        {
+        let live_m92 = staged.live_m92();
+        if self.game.as_ref().is_some_and(|game| {
+            (pcb_path.is_some() && game.pcb_path == pcb_path) || (live_m92 && game.live_m92)
+        }) {
             // The outgoing game was flushed by hold(). Release the physical
-            // slot so the incoming game can mount that same battery file.
+            // slot or live host before the incoming game can take ownership.
             self.close()?;
         }
         // spawn reads the flushed save, even on a same-cartridge restart.
@@ -263,6 +261,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             |media| media.title.clone(),
         );
         let running = Running {
+            live_m92,
             diagnostic_run,
             diagnostic_media,
             diagnostic_sha1,

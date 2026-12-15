@@ -163,6 +163,11 @@ pub trait Hooks: Copy {
         Self::BUS_IRQ_TELEMETRY
     }
     fn bus_irq(self, _event: top_bus::BusIrqEvent) {}
+    const VDP_RASTER: bool = false;
+    fn wants_vdp_raster(self) -> bool {
+        Self::VDP_RASTER
+    }
+    fn vdp_raster(self, _event: top_bus::av::md_raster::MdRasterEvent) {}
     /// Attribute direct SH turns to the individual CPUs and count Sub
     /// retirements on the combined Play path.
     const SPLIT_SH: bool = false;
@@ -206,6 +211,13 @@ impl<H: Hooks> Hooks for Inclusive<H> {
     }
     fn bus_irq(self, event: top_bus::BusIrqEvent) {
         self.0.bus_irq(event);
+    }
+    const VDP_RASTER: bool = H::VDP_RASTER;
+    fn wants_vdp_raster(self) -> bool {
+        self.0.wants_vdp_raster()
+    }
+    fn vdp_raster(self, event: top_bus::av::md_raster::MdRasterEvent) {
+        self.0.vdp_raster(event);
     }
     fn cause(self) -> top_bus::observe::Cause {
         self.0.cause()

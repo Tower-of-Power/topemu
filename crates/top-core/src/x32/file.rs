@@ -491,6 +491,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         &self,
         session_chunks: usize,
     ) -> Result<S32xFileTools<LINK, GRID, PEER>, Error> {
+        self.check_state_support()?;
         let mut scratch = Scratch::new(S32xProfile::<LINK, GRID, PEER>::scalar_seed(
             &self.machine.sys,
         ));
@@ -528,6 +529,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         tools: &mut S32xFileTools<LINK, GRID, PEER>,
         session: &[SessionChunk<'_>],
     ) -> Result<usize, Error> {
+        self.check_state_support()?;
         self.machine.sys.config.with_identity(|id| {
             file::encode_with_session(&self.machine, id, out, &mut tools.scratch, session)
         })
@@ -559,6 +561,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         ),
         Error,
     > {
+        self.check_state_support()?;
         let config = self.machine.sys.config.clone();
         let loaded = config.with_identity(|id| {
             file::decode_with_session(
@@ -587,6 +590,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         out: &mut [u8],
         scratch: &mut Scratch<S32xMachine<LINK, GRID, PEER>>,
     ) -> Result<(), StateError> {
+        self.check_state_support()?;
         top_state::encode(&self.machine, top_state::Form::Positional, out, scratch)
     }
 
@@ -598,6 +602,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LI
         input: &[u8],
         scratch: &mut Scratch<S32xMachine<LINK, GRID, PEER>>,
     ) -> Result<(), StateError> {
+        self.check_state_support()?;
         top_state::decode_checked(
             &mut self.machine,
             top_state::Form::Positional,
