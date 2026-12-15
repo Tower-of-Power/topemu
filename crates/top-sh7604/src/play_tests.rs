@@ -241,3 +241,40 @@ fn timer_service_uses_the_updated_mask_and_keyed_clear() {
     devices.play_access(0xffff_fe11, true, 0);
     assert_eq!(devices.play_irq(0, 0), None);
 }
+
+#[test]
+fn immediate_sdram_keeps_the_completion_latches_at_the_next_cut() {
+    // With CCR off both aliases use the same physical bus. The low alias
+    // goes through Phase::Memory, the high one uses the immediate path.
+    for word in [
+        0x6010, 0x6011, 0x6012, 0x6016, 0x2100, 0x2101, 0x2102, 0x2106,
+    ] {
+        let run = |alias| {
+            let (mut cpu, mut p) = machine(0x0600_1000);
+            cpu.s.cache.play_configure(0);
+            cpu.s.regs.r[0] = 0x1234_5678;
+            cpu.s.regs.r[1] = alias + 0x100;
+            cpu.s.word = word;
+            p.phase = Phase::Execute;
+            p.value = 123;
+            let mut bus = Memory {
+                backing: 0x8877_6655,
+                ..Memory::default()
+            };
+            assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, TICK, true), TICK);
+            assert!(p.matches_cpu(&cpu.s, TICK));
+            assert!(p.resume == Phase::Execute && p.phase == Phase::Fetch);
+            (
+                cpu.s.regs.r[0],
+                cpu.s.regs.r[1] - alias,
+                cpu.s.values,
+                cpu.s.operand,
+                cpu.s.retired,
+                p.value,
+                p.owed,
+                bus.backing,
+            )
+        };
+        assert_eq!(run(0x2600_0000), run(0x0600_0000));
+    }
+}
