@@ -281,14 +281,14 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         self.staging.debugger.rules()
     }
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
-        if self.live_m92() || self.integrity_mode() {
+        if self.has_accelerator() || self.integrity_mode() {
             return Err(DebugError::Refused);
         }
         chip(rule.source)?;
         self.staging.debugger.set_rule(rule)
     }
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
-        if self.live_m92() || self.integrity_mode() {
+        if self.has_accelerator() || self.integrity_mode() {
             return Err(DebugError::Refused);
         }
         chip(rule.source)?;
@@ -298,7 +298,7 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
         self.staging.debugger.clear_rule(id)
     }
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
-        if self.live_m92() || self.integrity_mode() {
+        if self.has_accelerator() || self.integrity_mode() {
             return Err(DebugError::Refused);
         }
         let StepUnit::Instruction { master } = unit else {

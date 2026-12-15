@@ -984,6 +984,9 @@ impl CoreSession for NativeSession<S32xCd> {
             return HostOutcome::Stopped(stopped(self.cut(), self.cut()));
         };
         let retained = ctl.phase == ExecutionPhase::Retained;
+        if !retained && self.system.has_graphics_board() {
+            return HostOutcome::Stopped(stopped(self.cut(), self.cut()));
+        }
         if !retained {
             self.stage_live_pcb_battery();
         }

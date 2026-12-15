@@ -1605,7 +1605,7 @@ impl MdMachine {
         at: u64,
     ) -> Result<u32, ShCartOpen> {
         if PRO {
-            return Ok(self.pro().expect("mounted PRO").read(offset, req.size));
+            return Ok(self.pro().expect("mounted PRO").peek_sh(offset, req.size));
         }
         self.chips.read_sh_cart(req, offset, at)
     }

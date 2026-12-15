@@ -1212,20 +1212,20 @@ fn stage_bytes_with_key(
     let span = trace.step("board_profile");
     // The loader's own selection, so the board shown is the one in use.
     let mut board = if let Some(pro) = &pro {
-        let live = pro.fpga == top_session::ProFpgaModel::IremM92;
+        let live = pro.fpga != top_session::ProFpgaModel::Ssf;
+        let label = match pro.fpga {
+            top_session::ProFpgaModel::Orfx => "ORFX",
+            top_session::ProFpgaModel::CartFxHur => "CartFX-HUR",
+            top_session::ProFpgaModel::IremM92 => "Live Irem M92",
+            top_session::ProFpgaModel::Ssf => "Mega EverDrive PRO",
+        };
         BoardStatus {
-            short: if live {
-                "32X · Live Irem M92"
-            } else {
-                "32X · Mega EverDrive PRO"
-            }
-            .into(),
+            short: format!("32X · {label}"),
             full: if live {
-                top_runtime::pro::M92_LABEL
+                format!("Mega EverDrive PRO · {label}")
             } else {
-                top_runtime::pro::LABEL
-            }
-            .into(),
+                top_runtime::pro::LABEL.into()
+            },
             source: if live || !pro_selected(config, &key) {
                 BoardSource::CartridgeFiles
             } else {

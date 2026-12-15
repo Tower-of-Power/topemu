@@ -1102,6 +1102,13 @@ impl Composition for S32xCd {
         !X::STEPPED && !X::OBSERVED && !X::COUNTED && exec.table_kind() == TableKind::Fast
     }
 
+    fn state_refusal(machine: &Machine) -> Option<&'static str> {
+        machine
+            .md
+            .pro()
+            .and_then(crate::x32::pro::Cart::accelerator)
+    }
+
     fn device_can_stop(_: &Machine) -> bool {
         true
     }
@@ -1278,6 +1285,16 @@ fn fingerprint(id: &Identity<'_>) -> [u8; 16] {
 }
 
 impl System<S32xCd> {
+    /// A PRO renderer with device state outside the checkpoint.
+    #[must_use]
+    pub fn has_graphics_board(&self) -> bool {
+        self.machine
+            .sys
+            .md
+            .pro()
+            .is_some_and(|cart| cart.accelerator().is_some())
+    }
+
     /// Power on a pure-disc 32X CD machine in the Exact profile.
     ///
     /// # Errors
@@ -1568,7 +1585,16 @@ impl System<S32xCd> {
         } = power;
         let pro = pro
             .map(|mount| {
-                if mount.fpga != crate::ProFpgaModel::Ssf {
+                if mount.fpga == crate::ProFpgaModel::CartFxHur
+                    && (profile != Profile::Play || options.strict_video)
+                {
+                    return Err(MdLoadError::MegaEverDrivePro(
+                        crate::ProLoadError::RendererPlayOnly,
+                    ));
+                }
+                if mount.fpga != crate::ProFpgaModel::Ssf
+                    && !(mount.fpga == crate::ProFpgaModel::CartFxHur && cartridge.is_some())
+                {
                     return Err(MdLoadError::MegaEverDrivePro(
                         crate::ProLoadError::UnsupportedFpga(mount.fpga),
                     ));
@@ -1714,6 +1740,7 @@ impl System<S32xCd> {
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
+        self.check_state_support()?;
         top_state::encode(&self.machine, Form::Positional, out, scratch)
     }
 
@@ -1726,6 +1753,7 @@ impl System<S32xCd> {
         input: &[u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
+        self.check_state_support()?;
         top_state::decode_checked(
             &mut self.machine,
             Form::Positional,

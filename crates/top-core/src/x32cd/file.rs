@@ -94,6 +94,7 @@ impl System<S32xCd> {
     /// # Errors
     /// Refuses unrepresentable sizes.
     pub fn x32cd_file_tools(&self, session_chunks: usize) -> Result<S32xCdFileTools, Error> {
+        self.check_state_support()?;
         let mut scratch = self.state_scratch();
         let (bound, chunks) = self
             .machine
@@ -133,6 +134,7 @@ impl System<S32xCd> {
         tools: &mut S32xCdFileTools,
         session: &[SessionChunk<'_>],
     ) -> Result<usize, Error> {
+        self.check_state_support()?;
         self.machine
             .sys
             .config
@@ -164,6 +166,7 @@ impl System<S32xCd> {
         input: &'a [u8],
         tools: &'a mut S32xCdFileTools,
     ) -> Result<(LoadReport, impl Iterator<Item = SessionChunk<'a>> + use<'a>), Error> {
+        self.check_state_support()?;
         let epoch = file::image_epoch(input)?;
         if epoch > BEHAVIOUR_EPOCH {
             return Err(Error::Newer);

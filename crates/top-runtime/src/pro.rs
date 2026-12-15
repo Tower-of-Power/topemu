@@ -54,17 +54,21 @@ pub fn prepare_cartridge(
     } else {
         cartridge_model(source, program, standard_pro)?
     };
-    if model != Some(ProFpgaModel::IremM92) {
+    let Some(selected) = model.filter(|&model| model != ProFpgaModel::Ssf) else {
         return (standard_pro || model.is_some())
             .then(|| prepare(cue.flatten(), sd))
             .transpose();
-    }
-
+    };
     let sibling = [source.with_extension("cue"), source.with_extension("CUE")]
         .into_iter()
         .find(|path| path.is_file());
-    let mut mount = prepare(cue.unwrap_or(sibling.as_deref()), sd)?;
-    mount.fpga = ProFpgaModel::IremM92;
+    let music = if selected == ProFpgaModel::CartFxHur {
+        cue.flatten()
+    } else {
+        cue.unwrap_or(sibling.as_deref())
+    };
+    let mut mount = prepare(music, sd)?;
+    mount.fpga = selected;
     Ok(Some(mount))
 }
 
@@ -78,7 +82,11 @@ pub fn model_path(source: &Path) -> std::path::PathBuf {
 
 // A per-image declaration also works for homebrew with a custom header.
 // Folder-level hints apply only to SSF cartridges. Never execute an RBF.
-fn cartridge_model(
+/// Detect a PRO board without opening the disc or the save file.
+///
+/// # Errors
+/// Returns an error for unreadable declarations and unsupported configurations.
+pub fn cartridge_model(
     source: &Path,
     program: &[u8],
     standard_pro: bool,
@@ -128,6 +136,8 @@ fn model_file(path: &Path) -> io::Result<Option<ProFpgaModel>> {
     let model = std::str::from_utf8(&bytes).unwrap_or_default().trim();
     match model {
         "m92" => Ok(Some(ProFpgaModel::IremM92)),
+        "orfx" => Ok(Some(ProFpgaModel::Orfx)),
+        "cartfx-hur" => Ok(Some(ProFpgaModel::CartFxHur)),
         "ssf" => Ok(Some(ProFpgaModel::Ssf)),
         name if !name.is_empty()
             && name
@@ -135,12 +145,12 @@ fn model_file(path: &Path) -> io::Result<Option<ProFpgaModel>> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) =>
         {
             Err(io::Error::other(format!(
-                "Unsupported Mega EverDrive PRO FPGA model '{name}' in {}. This build supports ssf and m92 (board 0).",
+                "Unsupported Mega EverDrive PRO FPGA model '{name}' in {}. This build supports ssf, m92 (board 0), orfx and cartfx-hur.",
                 path.display()
             )))
         }
         _ => Err(io::Error::other(format!(
-            "Invalid FPGA model in {}. Expected ssf or m92.",
+            "Invalid FPGA model in {}. Expected ssf, m92, orfx or cartfx-hur.",
             path.display()
         ))),
     }
@@ -263,9 +273,17 @@ mod tests {
         fs::write(dir.path().join("mega-pro.rbf"), b"unknown").unwrap();
         assert!(select().err().unwrap().to_string().contains("mega-pro.rbf"));
         let hint = dir.path().join("mega-pro.rbf.ares");
-        for name in ["orfx", "cartfx-hur"] {
+        {
+            let name = "unknown-engine";
             fs::write(&hint, name).unwrap();
             assert!(select().err().unwrap().to_string().contains(name));
+        }
+        for (name, model) in [
+            ("orfx", ProFpgaModel::Orfx),
+            ("cartfx-hur", ProFpgaModel::CartFxHur),
+        ] {
+            fs::write(&hint, name).unwrap();
+            assert_eq!(select().unwrap().unwrap().fpga, model);
         }
         fs::write(&hint, "m92").unwrap();
         assert_eq!(select().unwrap().unwrap().fpga, ProFpgaModel::IremM92);

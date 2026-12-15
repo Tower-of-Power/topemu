@@ -547,12 +547,7 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
     }
 
     fn state_refusal(machine: &Self::Machine) -> Option<&'static str> {
-        machine
-            .m
-            .board
-            .pro()
-            .filter(|cart| cart.live_m92())
-            .map(|_| "Live Irem M92 cartridge")
+        machine.m.board.pro().and_then(pro::Cart::accelerator)
     }
 
     fn device_can_stop(machine: &Self::Machine) -> bool {
@@ -1438,6 +1433,17 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
         self.machine.sys.m.board.md_board()
     }
 
+    /// Name of the mounted board with device-local, noncheckpointable state.
+    #[must_use]
+    pub fn accelerator(&self) -> Option<&'static str> {
+        self.machine
+            .sys
+            .m
+            .board
+            .pro()
+            .and_then(pro::Cart::accelerator)
+    }
+
     /// Whether this cartridge has a live embedded M92 board.
     #[must_use]
     pub fn live_m92(&self) -> bool {
@@ -1829,6 +1835,13 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         pro: crate::ProMount,
         battery: &[u8],
     ) -> Result<Self, MdLoadError> {
+        if matches!(pro.fpga, pro::FpgaModel::Orfx | pro::FpgaModel::CartFxHur)
+            && (options.strict_video || PEER)
+        {
+            return Err(MdLoadError::MegaEverDrivePro(
+                pro::ProLoadError::RendererPlayOnly,
+            ));
+        }
         if pro.fpga == pro::FpgaModel::IremM92 && (options.strict_video || PEER) {
             return Err(MdLoadError::MegaEverDrivePro(
                 pro::ProLoadError::LiveM92PlayOnly,
