@@ -835,6 +835,7 @@ mod tests {
         pads: [u16; 2],
         dip: u32,
         command: Option<u8>,
+        endless_sound: bool,
         reject: bool,
     }
 
@@ -876,6 +877,9 @@ mod tests {
         }
 
         fn sound_command(&mut self) -> Option<u8> {
+            if self.endless_sound {
+                return Some(1);
+            }
             self.command.take()
         }
 
@@ -884,6 +888,26 @@ mod tests {
             output[8 * 320..].fill(0x7c00);
             Ok(())
         }
+    }
+
+    #[test]
+    fn m92_unterminated_sound_queue_disarms_the_window() {
+        let mut window = m92::Window::new(Box::new(SyntheticM92 {
+            endless_sound: true,
+            ..SyntheticM92::default()
+        }));
+        let mut staged = vec![0; 0xb8_0000];
+        staged[..4].copy_from_slice(&[0, 0xff, 0xff, 0xf0]);
+        staged[0x400..0x402].copy_from_slice(&0x1234_u16.to_be_bytes());
+        window.write(0x4_13fc, 0x4d39, &staged);
+        window.write(0x4_13fe, 0x324b, &staged);
+        window.read(0x4_0080, &staged);
+        window.advance(1);
+        assert_eq!(
+            window.failure(),
+            Some("m92host sound queue did not terminate.")
+        );
+        assert_eq!(window.read(0x4_0008, &staged), None);
     }
 
     fn m92_mount(reject: bool) -> Mount {
@@ -922,7 +946,8 @@ mod tests {
             write_word(cart, BASE + offset, high);
             write_word(cart, BASE + offset + 2, low);
         };
-        configure(&mut cart, 0x4_1000, 0, 6);
+        // The register holds nine bits, but the spec selects by board byte.
+        configure(&mut cart, 0x4_1000, 0, 0x106);
         configure(&mut cart, 0x4_1004, 0xaffe, 0x0003);
         // A high word written to a different aligned long feeds the arm latch.
         write_word(&mut cart, BASE + 0x4_1020, 0x4d39);

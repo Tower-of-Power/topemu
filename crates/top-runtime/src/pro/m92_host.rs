@@ -89,10 +89,6 @@ impl NativeHost {
     pub(super) const fn new(path: PathBuf) -> Self {
         Self { path, loaded: None }
     }
-
-    fn ready(&mut self) -> &mut Loaded {
-        self.loaded.as_mut().expect("successful m92h_init")
-    }
 }
 
 impl M92Host for NativeHost {
@@ -120,33 +116,49 @@ impl M92Host for NativeHost {
     }
 
     fn reset(&mut self) {
+        let Some(host) = &self.loaded else {
+            return;
+        };
         // SAFETY: All operations require successful init and the exclusive lease.
-        unsafe { (self.ready().reset)() };
+        unsafe { (host.reset)() };
     }
 
     fn inputs(&mut self, p1: u16, p2: u16, dip: u32) {
+        let Some(host) = &self.loaded else {
+            return;
+        };
         // SAFETY: The live ABI is exclusively owned by this session.
-        unsafe { (self.ready().inputs)(p1, p2, dip) };
+        unsafe { (host.inputs)(p1, p2, dip) };
     }
 
     fn frame(&mut self) {
+        let Some(host) = &self.loaded else {
+            return;
+        };
         // SAFETY: The live ABI is exclusively owned by this session.
-        unsafe { (self.ready().frame)() };
+        unsafe { (host.frame)() };
     }
 
     fn poke(&mut self, address: u32, byte: u8) {
+        let Some(host) = &self.loaded else {
+            return;
+        };
         // SAFETY: The live ABI is exclusively owned by this session.
-        unsafe { (self.ready().poke)(address, byte) };
+        unsafe { (host.poke)(address, byte) };
     }
 
     fn peek(&mut self, address: u32) -> u8 {
+        let Some(host) = &self.loaded else {
+            return 0;
+        };
         // SAFETY: The live ABI is exclusively owned by this session.
-        unsafe { (self.ready().peek)(address) }
+        unsafe { (host.peek)(address) }
     }
 
     fn sound_command(&mut self) -> Option<u8> {
+        let host = self.loaded.as_ref()?;
         // SAFETY: The live ABI is exclusively owned by this session.
-        let command = unsafe { (self.ready().sound)() };
+        let command = unsafe { (host.sound)() };
         (command >= 0).then(|| command.to_le_bytes()[0])
     }
 
@@ -154,8 +166,9 @@ impl M92Host for NativeHost {
         if output.len() != M92_PICTURE_PIXELS {
             return Err("The M92 picture destination is not 320×240.".into());
         }
+        let host = self.loaded.as_ref().ok_or("m92host is not initialized.")?;
         // SAFETY: The live ABI is exclusively owned by this session.
-        let pixels = unsafe { (self.ready().picture)() };
+        let pixels = unsafe { (host.picture)() };
         if pixels.is_null() || !pixels.is_aligned() {
             return Err("m92h_picture returned an invalid picture pointer.".into());
         }
@@ -181,5 +194,12 @@ mod tests {
         drop(lease);
         assert!(host.init(&[], 0).unwrap_err().contains("invalid-m92host"));
         assert!(Lease::acquire().is_ok());
+        host.reset();
+        host.inputs(0, 0, 0);
+        host.frame();
+        host.poke(0, 1);
+        assert_eq!(host.peek(0), 0);
+        assert_eq!(host.sound_command(), None);
+        assert!(host.picture(&mut vec![0; M92_PICTURE_PIXELS]).is_err());
     }
 }

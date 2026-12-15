@@ -40,6 +40,10 @@
 //!    above 35,840 runs \[1] (W:120–176,301–343).
 //!
 //! # Known unknowns
+//! Direct SH-2 writes remain unsupported (U-0262). Bit 8 of the board
+//! latch has no established meaning beyond the byte selector in \[1].
+//! Console reset resets an armed host and requires fresh init on re-arm.
+//! The physical reset sequence is unverified.
 //! Physical board timing and pin behaviour have no measurements in \[1].
 //!
 //! # References
@@ -166,6 +170,9 @@ impl Window {
     }
 
     pub(super) fn power_reset(&mut self) {
+        if self.armed {
+            self.host.reset();
+        }
         self.disarm();
         self.failure = None;
         self.high = 0;
@@ -194,7 +201,16 @@ impl Window {
             self.host.inputs(self.pads[0], self.pads[1], self.dip);
             self.host.frame();
             self.frame = self.frame.wrapping_add(1);
+            // Host watchdog, not a hardware limit. Never spin forever on
+            // a library that fails to return its end-of-queue sentinel.
+            let mut remaining = 65_536;
             while let Some(command) = self.host.sound_command() {
+                if remaining == 0 {
+                    self.failure = Some("m92host sound queue did not terminate.".into());
+                    self.disarm();
+                    return;
+                }
+                remaining -= 1;
                 self.sound[self.sound_cursor] =
                     u16::from_be_bytes([self.frame.to_le_bytes()[0], command]);
                 self.sound_cursor = (self.sound_cursor + 1) & 511;
@@ -401,6 +417,20 @@ mod tests {
         assert_eq!(&buffer[0x100..0x104], &[35_840, 1, 2, 4]);
         assert_eq!(&buffer[0x300..0x303], &[0x0100, 0x0101, 0]);
         assert_eq!(buffer[0x201], 0x1a0);
+
+        // A shorter frame reuses the same slot. Poison reserved words too.
+        buffer[0x104..0x200].fill(0xffff);
+        buffer[0x2e0..0x300].fill(0xffff);
+        pixels.fill(0);
+        encode(&pixels, 3, &mut buffer, &mut indices);
+        assert_eq!(buffer[0x100], 448);
+        for gap in [
+            &buffer[0x104..0x200],
+            &buffer[0x2e0..0x300],
+            &buffer[0x300 + 448..],
+        ] {
+            assert!(gap.iter().all(|&word| word == 0));
+        }
     }
 
     #[test]
@@ -444,7 +474,7 @@ fn encode(pixels: &[u16], frame: u16, buffer: &mut [u16], indices: &mut [u8]) {
     const PAYLOAD: usize = 0x300;
     const PACKED_WORDS: usize = WIDTH * HEIGHT / 2;
     indices.fill(0);
-    buffer[..256].fill(0);
+    buffer.fill(0);
     let mut colours = 0;
     for &pixel in pixels {
         let colour = usize::from(pixel & 0x7fff);
