@@ -618,8 +618,7 @@ fn play_matches_single_step_with_pad_and_tray_inside_a_batch() {
     assert!(play.machine.sys.controls.open);
 }
 
-#[test]
-fn core_pcm_matches_sound_rig_replay_bit_for_bit() {
+fn sound_rig_parity_program() -> Vec<u8> {
     fn wr(code: &mut Vec<u8>, bank: u8, reg: u8, value: u8) {
         code.extend_from_slice(&[
             0x3e,
@@ -646,20 +645,6 @@ fn core_pcm_matches_sound_rig_replay_bit_for_bit() {
         wr(code, 0, 0x28, key);
     }
 
-    let pattern: Vec<u8> = (0..256u32)
-        .map(|i| {
-            u8::try_from(i)
-                .unwrap()
-                .wrapping_mul(0x35)
-                .wrapping_add(0x11)
-        })
-        .collect();
-
-    let mut sys = boot(&[0x60fe]);
-    let m = &mut sys.machine.sys;
-    assert!(m.memory.ram[PCM].write(0, &pattern));
-    let pcm_ram = m.memory.ram[PCM].bytes().to_vec();
-
     let mut code = Vec::new();
     // FM voices on both banks, hard-left and hard-right.
     fm(&mut code, 0, 0x24, 0x80, 0xf1);
@@ -684,7 +669,19 @@ fn core_pcm_matches_sound_rig_replay_bit_for_bit() {
     wr(&mut code, 1, 0x28, 0);
     wr(&mut code, 1, 0x00, 0x01);
     code.push(0x76);
-    sound_program(m, 0, &code);
+    code
+}
+
+#[test]
+fn core_pcm_matches_sound_rig_replay_bit_for_bit() {
+    let mut sys = boot(&[0x60fe]);
+    let m = &mut sys.machine.sys;
+    let pattern: Vec<_> = (0..=u8::MAX)
+        .map(|i| i.wrapping_mul(0x35).wrapping_add(0x11))
+        .collect();
+    assert!(m.memory.ram[PCM].write(0, &pattern));
+    let pcm_ram = m.memory.ram[PCM].bytes().to_vec();
+    sound_program(m, 0, &sound_rig_parity_program());
 
     let end = 32 * Grid::OUTPUT_PAIR;
     let mut slot = sys.slot();

@@ -9,6 +9,7 @@ use egui::{
 /// The toolbar's groups: file, session, playback, state, window and
 /// settings. Each number is the index of a group's first command.
 const GROUPS: [usize; 5] = [1, 4, 6, 9, 10];
+const GAP: f32 = 2. * space::XS + 1.;
 
 /// Why Game Settings is disabled: no running game and no library selection.
 const GAME_SETTINGS_NEEDS_GAME: &str =
@@ -88,6 +89,23 @@ impl Shell {
         use ShellCommand as Cmd;
         let tools = self.toolbar_tools(model);
         top_bar(ui, model.fullscreen, "shell toolbar", |ui| {
+            // Work in logical points. The system scale already applies to the
+            // icons and hit targets. Reserve the wider Pause/Resume state.
+            let gaps = GROUPS.iter().map(|_| GAP + space::XXS).sum::<f32>();
+            let row_width = |buttons: f32| buttons + gaps - space::XXS;
+            let compact = row_width(
+                tools
+                    .iter()
+                    .map(|(title, ..)| {
+                        ToolButton::new(if *title == "Pause" { "Resume" } else { title })
+                            .labeled_width(ui)
+                            + space::XXS
+                    })
+                    .sum(),
+            ) > ui.available_width();
+            let separators = !compact
+                || row_width(tools.iter().map(|_| size::TOOL_COMPACT + space::XXS).sum())
+                    <= ui.available_width();
             ui.horizontal_wrapped(|ui| {
                 ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                     node.set_role(Role::Toolbar);
@@ -95,8 +113,8 @@ impl Shell {
                 });
                 ui.spacing_mut().item_spacing = vec2(space::XXS, space::XXS);
                 for (index, (title, icon, enabled, command)) in tools.into_iter().enumerate() {
-                    if GROUPS.contains(&index) {
-                        group_gap(ui);
+                    if separators && GROUPS.contains(&index) {
+                        group_gap(ui, compact);
                     }
                     let selected = match command {
                         Cmd::RewindField => Some(model.status.rewinding),
@@ -104,7 +122,7 @@ impl Shell {
                         _ => None,
                     };
                     let response = ui.add_enabled(enabled, |ui: &mut Ui| {
-                        toolbar_button(ui, title, icon, command, selected)
+                        toolbar_button(ui, title, icon, command, selected, compact)
                     });
                     let response = if !model.status.rewind_supported()
                         && command == Cmd::RewindField
@@ -114,7 +132,7 @@ impl Shell {
                             .accesskit_node_builder(response.id, |node| node.set_description(hint));
                         response.on_disabled_hover_text(hint)
                     } else {
-                        self.toolbar_hint(ui, response, title, command)
+                        self.toolbar_hint(ui, response, title, command, compact)
                     };
                     let response = match game_settings_hint(model, command) {
                         Some(hint) if !enabled => {
@@ -165,7 +183,7 @@ impl Shell {
     fn toolbar_tools(
         &self,
         model: ShellModel<'_>,
-    ) -> impl IntoIterator<Item = (&'static str, Icon, bool, ShellCommand)> {
+    ) -> [(&'static str, Icon, bool, ShellCommand); 12] {
         use ShellCommand as Cmd;
         let enabled = |key: Hotkey| key.enabled(model, self.slot);
         [
@@ -253,6 +271,7 @@ impl Shell {
         response: egui::Response,
         title: &str,
         command: ShellCommand,
+        compact: bool,
     ) -> egui::Response {
         use ShellCommand as Cmd;
         let hotkey = match command {
@@ -269,7 +288,9 @@ impl Shell {
             } else {
                 format!("{title} ({key})")
             };
-            response.on_hover_text(hint)
+            response.on_hover_text(&hint).on_disabled_hover_text(hint)
+        } else if compact {
+            response.on_hover_text(title).on_disabled_hover_text(title)
         } else {
             response
         }
@@ -282,8 +303,10 @@ fn toolbar_button(
     icon: Icon,
     command: ShellCommand,
     selected: Option<bool>,
+    compact: bool,
 ) -> egui::Response {
     let response = ToolButton::new(title)
+        .compact(compact)
         .sense(if command == ShellCommand::RewindField {
             Sense::click_and_drag()
         } else {
@@ -320,9 +343,13 @@ fn toolbar_button(
 }
 
 /// A hairline between two groups of commands.
-fn group_gap(ui: &mut Ui) {
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(2. * space::XS + 1., size::TOOL[1]), Sense::hover());
+fn group_gap(ui: &mut Ui, compact: bool) {
+    let height = if compact {
+        size::TOOL_COMPACT
+    } else {
+        size::TOOL[1]
+    };
+    let (rect, _) = ui.allocate_exact_size(vec2(GAP, height), Sense::hover());
     ui.painter().vline(
         rect.center().x,
         rect.shrink2(vec2(0., space::LG)).y_range(),
@@ -382,7 +409,7 @@ mod tests {
                                 egui::CentralPanel::default().show(ui, |ui| {
                                     button = ui
                                         .add_enabled(enabled, |ui: &mut Ui| {
-                                            toolbar_button(ui, title, icon, command, None)
+                                            toolbar_button(ui, title, icon, command, None, false)
                                         })
                                         .rect;
                                 });

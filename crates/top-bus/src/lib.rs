@@ -362,6 +362,12 @@ pub trait Bus {
     /// Track the acceptance associated with a later handler receipt.
     fn interrupt_at(&mut self, _accepted: Option<u64>) {}
 
+    /// Record the level latched by the accepting CPU, even if the input
+    /// changed after polling. Other buses only need the acceptance edge.
+    fn interrupt_accepted(&mut self, at: u64, _level: u8) {
+        self.interrupt_at(Some(at));
+    }
+
     /// The master committed a micro-operation at this edge. Subsequent
     /// probes at the same edge must include the commit in their stop cut.
     fn committed(&mut self, _at: u64) {}
@@ -814,9 +820,208 @@ pub mod bus_probes {
     pub const ALL: u8 = 8;
 }
 
+/// Physical VDP storage a FIFO pop or internal DMA beat writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VdpSpace {
+    Vram,
+    Cram,
+    Vsram,
+}
+
+/// Which VDP DMA operation a telemetry event belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VdpDmaKind {
+    Bus,
+    Fill,
+    Copy,
+}
+
+/// One opt-in VDP FIFO/DMA telemetry event (M4-1). Emitted only when the
+/// observer chain compiles in `VDP_DMA_FIFO`; carries physical, lane-level
+/// facts in application order. Host-only: never serialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VdpFifoEvent {
+    /// A word entered the FIFO. `master` is the CPU master for CPU writes
+    /// (0 = 68000, 1 = Z80) and 2 for a bus-DMA beat. `source` is the bus
+    /// source address for bus beats. `fifo_count` is the count after push.
+    Enqueue {
+        master: u8,
+        source: Option<u32>,
+        dest_space: Option<VdpSpace>,
+        dest_address: u32,
+        code: u8,
+        value: u16,
+        fifo_count: u8,
+        at: Time,
+    },
+    /// A FIFO entry committed physically (one byte or one word).
+    /// `entry_complete` is false for the first byte of a 64 KiB VRAM word.
+    /// `space` is `None` for an invalid write or a suppressed VSRAM store:
+    /// no byte changes, but the entry still retires in order.
+    Pop {
+        space: Option<VdpSpace>,
+        offset: u32,
+        lanes: u8,
+        value: u16,
+        entry_complete: bool,
+        fifo_count: u8,
+        at: Time,
+    },
+    /// A DMA operation was armed by a command word.
+    DmaStart {
+        kind: VdpDmaKind,
+        source: u32,
+        dest_space: Option<VdpSpace>,
+        dest_address: u32,
+        length_beats: u32,
+        increment: u8,
+        at: Time,
+    },
+    /// A DMA operation finished (`completed`) or was aborted/reset.
+    DmaEnd {
+        kind: VdpDmaKind,
+        completed: bool,
+        at: Time,
+    },
+    /// One internal fill/copy beat committed (or was suppressed past the
+    /// populated VSRAM words, `suppressed`).
+    InternalCommit {
+        kind: VdpDmaKind,
+        space: Option<VdpSpace>,
+        offset: u32,
+        lanes: u8,
+        value: u16,
+        suppressed: bool,
+        at: Time,
+    },
+    /// A CPU write waited on a full FIFO; `ticks` is the wait duration in
+    /// master ticks from grant to the ready edge.
+    FifoWait { master: u8, ticks: u64, at: Time },
+    /// The bus-DMA hold on the 68000 bus was taken (`held`) or released.
+    BusHold { held: bool, at: Time },
+}
+
+/// Why a master waited for a bus (M4-2). Host-only classification of a
+/// `BusIrqEvent::Wait`; never serialized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BusWaitCategory {
+    /// Blocked while VDP bus DMA held the main bus.
+    DmaHold = 0,
+    /// Z80 accesses to the `$8000-$FFFF` main-bus bank window, and the
+    /// 68000 bank-stolen clocks those accesses impose.
+    #[default]
+    Z80Bank = 1,
+    /// Blocked while `$A11100` BUSREQ held the Z80, or bridging to the
+    /// sound bus behind it.
+    BusReq = 2,
+    /// A data-port write stalled on a full VDP FIFO.
+    VdpFifo = 3,
+    /// External/work DRAM refresh penalty added to a cycle.
+    Refresh = 4,
+    /// Remaining arbitration delay not attributed above.
+    Arbitration = 5,
+}
+
+/// Which interrupt source asserted (M4-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum IrqSource {
+    /// 68000 level 6 (VINT).
+    M68kVint = 6,
+    /// 68000 level 4 (HINT).
+    M68kHint = 4,
+    /// 68000 level 2 (EXT).
+    M68kExt = 2,
+    /// Z80 INT from the VDP.
+    Z80Int = 1,
+}
+
+impl IrqSource {
+    /// The 68000 IPL level for a main-CPU source, or 1 for the Z80.
+    #[must_use]
+    pub const fn level(self) -> u8 {
+        self as u8
+    }
+
+    /// The source for a 68000 IPL transition level (6/4, otherwise EXT).
+    #[must_use]
+    pub const fn m68k(level: u8) -> Self {
+        match level {
+            6 => Self::M68kVint,
+            4 => Self::M68kHint,
+            _ => Self::M68kExt,
+        }
+    }
+}
+
+/// One opt-in bus-contention / IRQ-latency telemetry event (M4-2). Emitted
+/// only when the observer chain compiles in `BUS_IRQ_TELEMETRY`; Play
+/// erases every call site. Host-only: never serialized. Edges are master
+/// ticks in the MD reference domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusIrqEvent {
+    /// Pre-grant waits span request to grant. FIFO waits span grant to
+    /// ready. Refresh penalties are attributed at the grant edge.
+    Wait {
+        master: u8,
+        category: BusWaitCategory,
+        ticks: u64,
+        request: u64,
+        grant: u64,
+        at: Time,
+    },
+    /// The VDP bus-DMA hold on the main bus was taken or released.
+    DmaHold { held: bool, at: Time },
+    /// `$A11100` BUSREQ asserted (Z80 halted) or was released.
+    BusReq { asserted: bool, at: Time },
+    /// Z80 bank-stolen clocks applied to 68000 execution, in master ticks.
+    BankStolen { ticks: u64, at: Time },
+    /// An interrupt line asserted. `masked` is the CPU mask sampled at the
+    /// assertion edge (68000 `level <= SR` mask, or Z80 `!IFF1 || EI delay`).
+    IrqAssert {
+        source: IrqSource,
+        level: u8,
+        masked: bool,
+        at: Time,
+    },
+    /// The CPU acknowledged the interrupt (its IACK/accept edge).
+    IrqAck {
+        source: IrqSource,
+        level: u8,
+        at: Time,
+    },
+    /// The line deasserted before acknowledgement.
+    IrqDeassert {
+        source: IrqSource,
+        level: u8,
+        at: Time,
+    },
+}
+
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
+    /// Whether this observer consumes VDP FIFO/DMA telemetry events
+    /// (`md_vdp_fifo`). Default false: Play and shipping observers pay
+    /// nothing and the deferred quiet-dot batching is preserved.
+    const VDP_DMA_FIFO: bool = false;
+    /// Runtime gate paired with [`Self::VDP_DMA_FIFO`]: lets the shared debug
+    /// observer share one MD scheduler instantiation while skipping per-dot
+    /// FIFO diffing when no DMA/FIFO collector is active.
+    fn wants_vdp_fifo(&self) -> bool {
+        Self::VDP_DMA_FIFO
+    }
+    fn md_vdp_fifo(&self, _event: VdpFifoEvent) {}
+    /// Whether this observer consumes bus-contention/IRQ telemetry events
+    /// (`md_bus_irq`, M4-2). Default false: Play erases every call site.
+    const BUS_IRQ_TELEMETRY: bool = false;
+    fn wants_bus_irq(&self) -> bool {
+        Self::BUS_IRQ_TELEMETRY
+    }
+    fn md_bus_irq(&self, _event: BusIrqEvent) {}
     /// Whether this observer consumes the per-cycle bus streams
     /// (`event`/`apply`/`reserve`). Observers that only match CPU probes
     /// set this to `false` so the scheduler can skip constructing bus

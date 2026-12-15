@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 use serde::{Deserialize, Serialize};
 
-// MD/PBC, Mega CD and 32X canonical PCM now uses the reference gain.
-// Only standalone Sega 8-bit systems retain the former quiet scale and
-// its 2× desktop makeup. This selection is runtime/session configuration,
-// never a persisted master-volume preference or canonical machine state.
+// Match the two PSG conversion slopes in top-audio (MdProjection::Reference
+// versus PsgMixer). Apply the ratio to the whole 8-bit board mix so its
+// FM/PSG balance, canonical PCM and saved master volume stay unchanged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AudioFamily {
     MegaDrive,
@@ -12,10 +11,10 @@ pub enum AudioFamily {
 }
 
 impl AudioFamily {
-    const fn makeup(self) -> u16 {
+    const fn makeup(self) -> f64 {
         match self {
-            Self::MegaDrive => 1,
-            Self::Sega8Bit => 2,
+            Self::MegaDrive => 1.0,
+            Self::Sega8Bit => 79.0 / 15.0,
         }
     }
 }
@@ -83,7 +82,7 @@ impl MasterVolume {
         if self.muted {
             0.0
         } else {
-            f64::from(self.percent() * family.makeup()) / 100.0
+            f64::from(self.percent()) / 100.0 * family.makeup()
         }
     }
     #[cfg(test)]
@@ -149,12 +148,12 @@ mod tests {
     #[test]
     fn gain_and_readout() {
         assert_eq!(
-            MasterVolume::new(50, false).sample(10000, AudioFamily::Sega8Bit),
-            10000
+            MasterVolume::new(50, false).sample(3000, AudioFamily::Sega8Bit),
+            7900
         );
         assert_eq!(
-            MasterVolume::new(100, false).sample(10000, AudioFamily::Sega8Bit),
-            20000
+            MasterVolume::new(100, false).sample(3000, AudioFamily::Sega8Bit),
+            15800
         );
         assert!((MasterVolume::new(50, false).decibels() + 6.0206).abs() < 0.0001);
         assert_eq!(MasterVolume::default().readout(), "100% (+0.0 dB)");
@@ -162,16 +161,34 @@ mod tests {
         assert!((MasterVolume::new(200, false).decibels() - 6.0206).abs() < 0.0001);
     }
     #[test]
+    fn standalone_psg_matches_the_md_reference_at_default_volume() {
+        // Canonical PCM at 1000 and 4000 milli-levels, respectively.
+        // PsgMixer truncates before host gain, losing less than one input count.
+        for (sms, md) in [(682, 3595), (2730, 14381)] {
+            let volume = MasterVolume::default();
+            let out = volume.sample(sms, AudioFamily::Sega8Bit);
+            assert!(out.abs_diff(volume.sample(md, AudioFamily::MegaDrive)) <= 6);
+        }
+    }
+
+    #[test]
     fn linear_below_the_knee_and_bounded_at_every_slider_level() {
+        // Multiples of 15 project to whole counts up to the last step below the knee.
+        for step in -331..=331 {
+            assert_eq!(
+                MasterVolume::default().sample(step * 15, AudioFamily::Sega8Bit),
+                step * 79
+            );
+        }
         for sample in i16::MIN..=i16::MAX {
             if i32::from(sample).abs() <= 26214 {
                 assert_eq!(
-                    MasterVolume::new(50, false).sample(sample, AudioFamily::Sega8Bit),
+                    MasterVolume::new(100, false).sample(sample, AudioFamily::MegaDrive),
                     sample
                 );
             }
             assert_eq!(
-                MasterVolume::new(25, false).sample(sample, AudioFamily::Sega8Bit),
+                MasterVolume::new(50, false).sample(sample, AudioFamily::MegaDrive),
                 sample / 2
             );
             for percent in [0, 25, 50, 51, 100, 150, 200] {

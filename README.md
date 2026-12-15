@@ -30,6 +30,17 @@ and Arm64) are published on the
 without the pre-release mark are the stable builds. macOS builds are not
 notarized: open the app the first time with right-click > Open.
 
+## Capture a game in OBS
+
+Start a game and choose **View → Game only (OBS)**. In OBS, add **Game Capture**,
+choose **Capture specific window**, and select TopEmu. Turn off cursor capture
+in OBS if needed. The game keeps its aspect ratio and scaling settings.
+
+This mode hides the interface in the TopEmu window as well as in the recording.
+Moving the pointer to the top edge leaves the picture alone. Press **Esc** in
+TopEmu to restore the controls and see pending messages. Closing the game
+also restores the interface.
+
 ## Reporting problems
 
 Use [this repository's issue tracker](https://github.com/Tower-of-Power/topemu/issues)

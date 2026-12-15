@@ -1565,7 +1565,7 @@ impl Z80 {
             return;
         }
 
-        bus.interrupt_at(Some(at));
+        bus.interrupt_accepted(at, 1);
         self.signal(bus, InputKind::Interrupt, at);
         self.st.halt = false;
         let r = &mut self.st.regs;

@@ -821,6 +821,325 @@ pub struct CdlSummary {
     pub spaces: Vec<CdlSpaceSummary>,
 }
 
+/// Which kind of VDP DMA transfer a [`DmaTransferRecord`] describes (M4-1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DmaKind {
+    /// 68000-bus source words pushed through the FIFO.
+    Bus,
+    /// VRAM fill generated beats after the trigger data-port word.
+    Fill,
+    /// Internal VRAM-to-VRAM byte copy.
+    Copy,
+}
+
+/// Physical VDP space a DMA transfer or FIFO commit targets (M4-1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DmaDestSpace {
+    Vram,
+    Cram,
+    Vsram,
+}
+
+/// One completed or active VDP DMA transfer (M4-1). `beats_done` counts
+/// transferred beats (bus words pushed, fill/copy beats committed);
+/// `completed` is false while the transfer is the live snapshot's active
+/// DMA or was aborted by a discontinuity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DmaTransferRecord {
+    /// Monotonic transfer sequence number starting at `0` per epoch for finalized
+    /// (completed or aborted) transfers, or `u64::MAX` for an in-flight
+    /// active transfer appended to [`DmaFifoView::transfers`].
+    pub seq: u64,
+    pub kind: DmaKind,
+    /// Programmed 68000 source byte address (bus DMA); for fill/copy the
+    /// programmed low source bits are reported as-is.
+    pub source: u32,
+    pub dest_space: Option<DmaDestSpace>,
+    /// Programmed destination (command address register at start).
+    pub dest_address: u32,
+    /// Programmed length in beats (65,536 when the register held zero).
+    pub length_beats: u32,
+    /// Beats completed when the record was finalized.
+    pub beats_done: u64,
+    /// True when the transfer ran to length zero without discontinuity.
+    pub completed: bool,
+    /// 68000 bus-hold ticks charged to this transfer (bus kind only).
+    pub bus_hold_ticks: u64,
+    /// Start edge in the machine's reference domain.
+    pub started_at: Time,
+    /// Completion/abort edge, when known.
+    pub ended_at: Option<Time>,
+}
+
+/// One FIFO-full CPU stall (M4-1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FifoWaitRecord {
+    /// Waiting CPU (`M68K` or `Z80` source IDs).
+    pub source: SourceId,
+    /// Wait duration in master ticks.
+    pub wait_ticks: u64,
+    /// Edge at which the write was readied.
+    pub at: Time,
+}
+
+/// Live FIFO/DMA snapshot (M4-1): occupancy `0..=4` plus the active DMA
+/// phase, if any.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FifoSnapshot {
+    pub occupancy: u8,
+    /// Active DMA kind while a transfer is running.
+    pub active_kind: Option<DmaKind>,
+    /// Beats remaining in the active transfer, when known.
+    pub active_remaining: Option<u32>,
+    /// Current programmed source address of the active transfer.
+    pub active_source: Option<u32>,
+    /// Current destination address of the active transfer.
+    pub active_dest: Option<u32>,
+}
+
+/// Owned snapshot of the opt-in DMA/FIFO telemetry log (M4-1).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DmaFifoView {
+    /// Whether telemetry recording is enabled on this probe.
+    pub enabled: bool,
+    /// Live FIFO/DMA snapshot.
+    pub snapshot: FifoSnapshot,
+    /// Finalized (completed or aborted) transfers, oldest first with
+    /// monotonic `seq` starting at `0`, followed when a DMA is currently
+    /// active by its in-flight snapshot using sentinel `seq == u64::MAX`
+    /// (`completed == false`, `ended_at == None`), bounded.
+    pub transfers: Vec<DmaTransferRecord>,
+    /// Recorded FIFO-full waits, oldest first, bounded.
+    pub waits: Vec<FifoWaitRecord>,
+    /// Transfers evicted by the ring bound since the last clear.
+    pub dropped_transfers: u64,
+    /// Waits evicted by the ring bound since the last clear.
+    pub dropped_waits: u64,
+    /// Monotonic discontinuity epoch (clear, load, reset, rewind, integrity).
+    pub epoch: u64,
+}
+
+/// Hard bound retained for completed DMA transfer records (M4-1).
+pub const MAX_DMA_FIFO_TRANSFERS: usize = 256;
+/// Hard bound retained for FIFO-full wait records (M4-1).
+pub const MAX_DMA_FIFO_WAITS: usize = 256;
+
+/// Why a master waited for a bus (M4-2). Mirrors the core classification;
+/// the breakdown is coherent: every attributed wait tick lands in exactly
+/// one category per master, except bank-stolen clocks, which are totaled
+/// separately in [`BusContentionTotals::bank_stolen_ticks`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WaitCategory {
+    /// Blocked while VDP bus DMA held the main bus.
+    DmaHold,
+    /// Z80 `$8000-$FFFF` bank-window contention.
+    Z80Bank,
+    /// `$A11100` BUSREQ held the Z80, or a 68000 bridge behind it.
+    BusReq,
+    /// A data-port write stalled on a full VDP FIFO.
+    VdpFifo,
+    /// DRAM/external refresh penalty added to a cycle.
+    Refresh,
+    /// Remaining arbitration delay not attributed above.
+    #[default]
+    Arbitration,
+}
+
+/// Per-master cumulative wait ticks and counts by category (M4-2).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MasterWaitBreakdown {
+    pub dma_hold_ticks: u64,
+    pub dma_hold_count: u64,
+    pub z80_bank_ticks: u64,
+    pub z80_bank_count: u64,
+    pub busreq_ticks: u64,
+    pub busreq_count: u64,
+    pub vdp_fifo_ticks: u64,
+    pub vdp_fifo_count: u64,
+    pub refresh_ticks: u64,
+    pub refresh_count: u64,
+    pub arbitration_ticks: u64,
+    pub arbitration_count: u64,
+}
+
+impl MasterWaitBreakdown {
+    /// Add one attributed wait.
+    pub fn add(&mut self, category: WaitCategory, ticks: u64) {
+        let (total, count) = match category {
+            WaitCategory::DmaHold => (&mut self.dma_hold_ticks, &mut self.dma_hold_count),
+            WaitCategory::Z80Bank => (&mut self.z80_bank_ticks, &mut self.z80_bank_count),
+            WaitCategory::BusReq => (&mut self.busreq_ticks, &mut self.busreq_count),
+            WaitCategory::VdpFifo => (&mut self.vdp_fifo_ticks, &mut self.vdp_fifo_count),
+            WaitCategory::Refresh => (&mut self.refresh_ticks, &mut self.refresh_count),
+            WaitCategory::Arbitration => (&mut self.arbitration_ticks, &mut self.arbitration_count),
+        };
+        *total = total.saturating_add(ticks);
+        *count = count.saturating_add(1);
+    }
+
+    /// Ticks attributed to `category`.
+    #[must_use]
+    pub const fn ticks_for(self, category: WaitCategory) -> u64 {
+        match category {
+            WaitCategory::DmaHold => self.dma_hold_ticks,
+            WaitCategory::Z80Bank => self.z80_bank_ticks,
+            WaitCategory::BusReq => self.busreq_ticks,
+            WaitCategory::VdpFifo => self.vdp_fifo_ticks,
+            WaitCategory::Refresh => self.refresh_ticks,
+            WaitCategory::Arbitration => self.arbitration_ticks,
+        }
+    }
+}
+
+/// Cumulative bus-contention and IRQ totals since the last clear or
+/// discontinuity (M4-2). `dma_hold_ticks` is the total duration the VDP
+/// bus DMA held the main bus; the per-master `DmaHold` breakdown counts
+/// only the ticks a specific master was blocked behind that hold.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BusContentionTotals {
+    pub m68k: MasterWaitBreakdown,
+    pub z80: MasterWaitBreakdown,
+    /// Completed VDP bus-DMA holds on the main bus.
+    pub dma_hold_count: u64,
+    /// Total master ticks the DMA held the main bus (completed holds).
+    pub dma_hold_ticks: u64,
+    /// Completed BUSREQ assertions (Z80 halted intervals).
+    pub busreq_hold_count: u64,
+    /// Total master ticks the Z80 spent halted under completed BUSREQ holds.
+    pub busreq_hold_ticks: u64,
+    /// Scheduler bank-stolen drains for Z80 bank-window accesses.
+    pub bank_stolen_count: u64,
+    /// Total Z80 bank-stolen clocks converted to master ticks.
+    pub bank_stolen_ticks: u64,
+    /// Interrupt assertions observed (including still-pending ones).
+    pub irqs_asserted: u64,
+    /// Interrupt assertions sampled while masked (SR mask / `!IFF1 || EI delay`).
+    pub irqs_masked: u64,
+    /// Interrupts acknowledged by their CPU.
+    pub irqs_acknowledged: u64,
+    /// Interrupts whose line deasserted before acknowledgement.
+    pub irqs_missed: u64,
+}
+
+/// One attributed bus wait (M4-2), oldest first in [`BusIrqView::waits`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BusWaitEvent {
+    /// Waiting master (`M68K` or `Z80` source IDs; other masters are not
+    /// attributed here).
+    pub source: SourceId,
+    pub category: WaitCategory,
+    /// Wait duration in master ticks.
+    pub wait_ticks: u64,
+    /// Request edge in the machine reference domain.
+    pub request_edge: u64,
+    /// Grant (ready) edge in the machine reference domain.
+    pub grant_edge: u64,
+    /// Edge at which the wait was attributed.
+    pub at: Time,
+}
+
+/// Which interrupt source a record describes (M4-2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IrqSource {
+    /// 68000 level 6 (VINT).
+    M68kVint,
+    /// 68000 level 4 (HINT).
+    M68kHint,
+    /// 68000 level 2 (EXT).
+    M68kExt,
+    /// Z80 INT from the VDP.
+    Z80Int,
+}
+
+impl IrqSource {
+    /// The asserted IPL level (6/4/2 for the 68000, 1 for the Z80).
+    #[must_use]
+    pub const fn level(self) -> u8 {
+        match self {
+            Self::M68kVint => 6,
+            Self::M68kHint => 4,
+            Self::M68kExt => 2,
+            Self::Z80Int => 1,
+        }
+    }
+}
+
+/// One finalized interrupt observation (M4-2). `masked` is the mask sampled
+/// at assertion (68000: `level <= SR` interrupt priority mask; Z80:
+/// `!IFF1 || EI delay`), so a record acknowledged after the mask was lowered still
+/// reports `masked == true` with a latency that includes the masked delay.
+/// `acknowledged == false` means the line deasserted first (missed), or the
+/// record is a still-pending snapshot (see [`PendingIrq`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IrqLatencyRecord {
+    /// Monotonic record sequence starting at `0`.
+    pub seq: u64,
+    pub source: IrqSource,
+    pub level: u8,
+    /// Assertion edge. For an acknowledgement observed without a sampled
+    /// assertion (the line predates tracking), this equals `ended_at` and
+    /// `latency_ticks` is `None`.
+    pub asserted_at: Time,
+    /// Acknowledgement or deassertion edge, when finalized.
+    pub ended_at: Option<Time>,
+    /// `ended_at - asserted_at` in master ticks, when finalized.
+    pub latency_ticks: Option<u64>,
+    pub acknowledged: bool,
+    pub masked: bool,
+}
+
+/// A still-asserted interrupt in the live snapshot (M4-2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PendingIrq {
+    pub source: IrqSource,
+    pub level: u8,
+    pub asserted_at: Time,
+    pub masked: bool,
+}
+
+/// Live bus/IRQ snapshot (M4-2). `dma_hold_since`/`busreq_since` are the
+/// start edges of the currently open hold intervals, if any; their
+/// durations are only totaled when the interval completes.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BusIrqSnapshot {
+    pub dma_held: bool,
+    pub dma_hold_since: Option<Time>,
+    pub busreq_asserted: bool,
+    pub busreq_since: Option<Time>,
+    /// Still-asserted interrupts, oldest assertion first.
+    pub pending_irqs: Vec<PendingIrq>,
+}
+
+/// Owned snapshot of the opt-in bus-contention/IRQ telemetry log (M4-2).
+///
+/// Line transitions are sampled around device changes and at the end of
+/// a run. Pending intervals that started before tracking or span an
+/// unobserved gap cannot be reconstructed.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BusIrqView {
+    /// Whether telemetry recording is enabled on this probe.
+    pub enabled: bool,
+    /// Cumulative totals since the last clear/discontinuity.
+    pub totals: BusContentionTotals,
+    /// Live hold/pending snapshot.
+    pub snapshot: BusIrqSnapshot,
+    /// Recorded attributed waits, oldest first, bounded.
+    pub waits: Vec<BusWaitEvent>,
+    /// Finalized interrupt records, oldest first, bounded.
+    pub irqs: Vec<IrqLatencyRecord>,
+    /// Waits evicted by the ring bound since the last clear.
+    pub dropped_waits: u64,
+    /// Interrupt records evicted by the ring bound since the last clear.
+    pub dropped_irqs: u64,
+    /// Monotonic discontinuity epoch (clear, load, reset, rewind, integrity).
+    pub epoch: u64,
+}
+
+/// Hard bound retained for attributed bus-wait records (M4-2).
+pub const MAX_BUS_WAIT_EVENTS: usize = 256;
+/// Hard bound retained for finalized IRQ latency records (M4-2).
+pub const MAX_IRQ_RECORDS: usize = 256;
+
 pub trait Probe {
     /// Available on CPUs supporting `Over`, `Out` and `RunTo`. The accompanying
     /// bank is meaningful only on the Z80.
@@ -1007,6 +1326,59 @@ pub trait Probe {
     /// # Errors
     /// Returns an error if the query or view is unavailable.
     fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError>;
+    /// Whether this probe supports DMA/FIFO telemetry and whether it is enabled.
+    fn dma_fifo_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable opt-in VDP DMA/FIFO telemetry (M4-1). Disabling
+    /// clears retained records and restores zero-cost execution.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported (such as PBC), `Refused` in integrity mode.
+    fn set_dma_fifo_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned snapshot of the DMA/FIFO telemetry view.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported or `Refused` in integrity mode,
+    /// `Unavailable` when telemetry is disabled.
+    fn dma_fifo_view(&self) -> Result<DmaFifoView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear retained DMA/FIFO records, bumping the discontinuity epoch
+    /// without disabling telemetry.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
+    /// or `Unavailable` when telemetry is disabled.
+    fn clear_dma_fifo_history(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports bus-contention/IRQ telemetry (M4-2) and
+    /// whether it is enabled.
+    fn bus_irq_telemetry(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable opt-in bus-contention/IRQ telemetry (M4-2).
+    /// Disabling clears retained records and restores zero-cost execution.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported (such as PBC), `Refused` in integrity mode.
+    fn set_bus_irq_telemetry(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned snapshot of the bus-contention/IRQ telemetry view.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported or `Refused` in integrity mode,
+    /// `Unavailable` when telemetry is disabled.
+    fn bus_irq_view(&self) -> Result<BusIrqView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear retained bus/IRQ records and totals, bumping the discontinuity
+    /// epoch without disabling telemetry.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
+    /// or `Unavailable` when telemetry is disabled.
+    fn clear_bus_irq_history(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
     /// # Errors
     /// Returns an error if admission fails or the write is unsupported.
     fn write(
