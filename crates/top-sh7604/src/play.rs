@@ -262,7 +262,14 @@ impl Sh7604 {
                             continue;
                         }
                         p.phase = Phase::Fetch;
-                        if self.play_charge(p, 1, until) {
+                        // Specialize the one-clock issue step. Multi-clock
+                        // transfers still use the same endpoint below.
+                        s.now += TICK;
+                        if s.now >= until {
+                            p.owed = 1;
+                            break;
+                        }
+                        if self.endpoint(p, 1) {
                             break;
                         }
                     }
@@ -298,6 +305,12 @@ impl Sh7604 {
                     if register_only(op) {
                         s.regs.register_effect(op, s.word);
                         s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
+                    } else if matches!(op, crate::decode::Instruction::Sleep) && s.slot.is_none() {
+                        // Repeat the cached instruction until an IRQ is sampled.
+                        // Every issue still clocks peripherals and offers the peer.
+                        if p.irq {
+                            s.regs.pc = pc.wrapping_add(2);
+                        }
                     } else if s.slot.is_none() && branch(op) {
                         (s.regs.pc, s.slot, _) = s.regs.branch_flow(op, s.word, false);
                     } else if let Some(load) = Load::decode(op) {

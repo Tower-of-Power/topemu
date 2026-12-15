@@ -242,8 +242,11 @@ impl<'a> LinearRom<'a> {
         if beat.addr >= APERTURE {
             return Driven::OPEN;
         }
-        let [high, low] = [beat.addr, beat.addr + 1]
-            .map(|addr| self.bytes.get((addr & self.mask) as usize).copied());
+        let high = self.bytes.get((beat.addr & self.mask) as usize).copied();
+        let low = self
+            .bytes
+            .get(((beat.addr + 1) & self.mask) as usize)
+            .copied();
         let mask = u16::from_be_bytes([high.map_or(0, |_| 0xff), low.map_or(0, |_| 0xff)]);
         let mut bytes = [high.unwrap_or(0), low.unwrap_or(0)];
         if let Some(word) = self.cheats.and_then(|patches| patches.rom_word(beat.addr)) {

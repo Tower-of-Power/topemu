@@ -278,3 +278,19 @@ fn immediate_sdram_keeps_the_completion_latches_at_the_next_cut() {
         assert_eq!(run(0x2600_0000), run(0x0600_0000));
     }
 }
+
+#[test]
+fn sleep_repeats_until_sampled_irq_without_skipping_the_issue_clock() {
+    for irq in [false, true] {
+        let pc = 0x2600_1000;
+        let (mut cpu, mut p) = machine(pc);
+        cpu.s.word = 0x001b;
+        p.phase = Phase::Execute;
+        p.irq = irq;
+        let mut bus = Memory::default();
+        assert_eq!(cpu.play_turn(&mut p, &mut bus, 0, TICK, true), TICK);
+        assert_eq!(cpu.s.regs.pc, pc + if irq { 2 } else { 0 });
+        assert_eq!((cpu.s.retired, p.owed, p.peer), (1, 1, 4));
+        assert!(p.matches_cpu(&cpu.s, TICK));
+    }
+}
