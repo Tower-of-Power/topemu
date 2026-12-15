@@ -291,6 +291,9 @@ pub(super) fn chips(model: ShellModel<'_>, slot: SlotNumber, scan: Option<&str>)
                 },
                 board.source.tone(),
             );
+            if matches!(board.source.tone(), Tone::Quiet) {
+                out.last_mut().unwrap().short = Some(board.short.to_owned());
+            }
         }
     }
     out
@@ -433,6 +436,7 @@ fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool) {
 
 pub(super) struct Chip {
     label: String,
+    short: Option<String>,
     description: String,
     tone: Tone,
 }
@@ -474,6 +478,7 @@ fn media_chips(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
 fn scan_chip(scan: &str) -> Chip {
     Chip {
         label: scan.into(),
+        short: None,
         description: scan.into(),
         tone: Tone::Primary,
     }
@@ -482,6 +487,7 @@ fn scan_chip(scan: &str) -> Chip {
 fn chip(out: &mut Vec<Chip>, label: impl Into<String>, description: impl Into<String>, tone: Tone) {
     out.push(Chip {
         label: label.into(),
+        short: None,
         description: description.into(),
         tone,
     });
@@ -502,13 +508,33 @@ pub(super) fn lines(
 ) -> (Vec<Vec<Placed>>, f32) {
     let spacing = ui.spacing().item_spacing;
     let width = width - panel.sum().x;
+    let mut placed: Vec<_> = chips
+        .into_iter()
+        .map(|chip| {
+            let laid = design::Chip::new(&chip.label, chip.tone.design()).layout(ui.painter());
+            Placed { chip, laid }
+        })
+        .collect();
+    let needed = placed
+        .iter()
+        .map(|item| item.laid.size().x + spacing.x)
+        .sum::<f32>()
+        - spacing.x;
+    if needed > width {
+        // Keep every warning and its text. Only quiet board provenance
+        // moves to a tooltip. The accessible name always stays complete.
+        for item in &mut placed {
+            let chip = &item.chip;
+            let text = chip.short.as_deref().unwrap_or(&chip.label);
+            item.laid = design::Chip::new(text, chip.tone.design())
+                .small()
+                .layout(ui.painter());
+        }
+    }
     let mut lines: Vec<Vec<Placed>> = Vec::new();
     let (mut used, mut tallest) = (0_f32, 0_f32);
-    for chip in chips {
-        // Laid out here, once: the same galley is painted below.
-        let laid = design::Chip::new(&chip.label, chip.tone.design()).layout(ui.painter());
-        let size = laid.size();
-        let placed = Placed { chip, laid };
+    for placed in placed {
+        let size = placed.laid.size();
         tallest = tallest.max(size.y);
         match lines.last_mut() {
             Some(line) if used + spacing.x + size.x <= width => {
@@ -536,7 +562,7 @@ pub(super) fn show(ui: &mut Ui, lines: Vec<Vec<Placed>>) {
     for line in lines {
         ui.horizontal(|ui| {
             for Placed { chip, laid } in line {
-                let label = laid.show(ui, &chip.label);
+                let label = laid.show(ui, &chip.label).on_hover_text(&chip.label);
                 ui.ctx().accesskit_node_builder(label.id, |node| {
                     node.set_description(chip.description);
                 });

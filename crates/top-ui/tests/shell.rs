@@ -3072,3 +3072,46 @@ fn library_controls_do_not_shift_while_typing_or_scanning_at_1000_points() {
         );
     }
 }
+
+#[test]
+fn scaled_game_window_keeps_controls_and_status_on_single_rows() {
+    let board = BoardReading {
+        short: "SRAM",
+        full: "SRAM",
+        source: BoardSource::Header,
+    };
+    let mut model = running(&EMPTY);
+    model.status.board = Some(&board);
+    model.status.speed = Some(SpeedReading {
+        ratio: 1.,
+        band: SpeedBand::Full,
+    });
+    model.status.rewind_seconds = Some(10.);
+    model.status.video_backend = Some("direct3d11");
+    model.status.audio = Some(AudioState {
+        band: AudioBand::Recovering,
+        muted: false,
+    });
+    model.status.fired_hacks = &[("A", "A"), ("B", "B")];
+    for (surface, scale) in [([1152, 720], 2.), ([1152, 720], 1.5), ([1920, 1080], 2.)] {
+        let mut script = UiScript {
+            surface: Some((surface, scale)),
+            ..Default::default()
+        };
+        script.frame(model, []);
+        let shown = script.frame(model, []);
+        let bounds = |role, name| shown.node(role, name).1.bounds().unwrap();
+        let start = bounds(Role::Button, "Start File");
+        let settings = bounds(Role::Button, "Open settings");
+        assert!((settings.y0 - start.y0).abs() < 1.);
+        assert!(settings.x1 <= f64::from(surface[0]));
+        let first = bounds(Role::Label, "Speed 100 %");
+        let last = bounds(Role::Label, "Board SRAM · Inferred from header");
+        assert!((last.y0 - first.y0).abs() < 1., "{first:?} {last:?}");
+        assert!(last.x1 <= f64::from(surface[0]));
+        let game = shown.output.game_rect.unwrap();
+        assert!(game.height >= surface[1] - 224, "{game:?}");
+        let clicked = script.frame(model, [shown.click("Open settings")]);
+        assert_eq!(clicked.output.commands, [ShellCommand::OpenSettings]);
+    }
+}

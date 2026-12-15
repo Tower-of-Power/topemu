@@ -11,6 +11,7 @@ pub struct ToolButton<'a> {
     title: &'a str,
     sense: Sense,
     selected: bool,
+    compact: bool,
 }
 
 impl<'a> ToolButton<'a> {
@@ -23,6 +24,7 @@ impl<'a> ToolButton<'a> {
             title,
             sense: Sense::click(),
             selected: false,
+            compact: false,
         }
     }
 
@@ -37,14 +39,37 @@ impl<'a> ToolButton<'a> {
         self
     }
 
+    pub(crate) const COMPACT_SIZE: f32 = 36.;
+
+    pub(crate) const fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    fn label(&self, ui: &Ui) -> std::sync::Arc<egui::Galley> {
+        ui.painter().layout_no_wrap(
+            self.title.to_owned(),
+            text::regular(text::XS),
+            Color32::PLACEHOLDER,
+        )
+    }
+
+    pub(crate) fn labeled_width(&self, ui: &Ui) -> f32 {
+        Self::width(&self.label(ui))
+    }
+
+    fn width(label: &egui::Galley) -> f32 {
+        (label.size().x + 2. * space::SM).max(size::TOOL[0])
+    }
+
     /// `icon` paints at the centre and in the colour it is given.
     pub fn show(self, ui: &mut Ui, icon: impl FnOnce(&Ui, Pos2, Color32)) -> Response {
-        let font = text::regular(text::XS);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(self.title.to_owned(), font, Color32::PLACEHOLDER);
-        let width = (galley.size().x + 2. * space::SM).max(size::TOOL[0]);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, size::TOOL[1]), self.sense);
+        let label = (!self.compact).then(|| self.label(ui));
+        let size = label.as_ref().map_or_else(
+            || egui::Vec2::splat(Self::COMPACT_SIZE),
+            |galley| vec2(Self::width(galley), size::TOOL[1]),
+        );
+        let (rect, response) = ui.allocate_exact_size(size, self.sense);
         if ui.is_rect_visible(rect) {
             let pressed = response.is_pointer_button_down_on();
             let lit = response.hovered() || response.has_focus();
@@ -66,11 +91,15 @@ impl<'a> ToolButton<'a> {
             };
             ui.painter().rect_filled(rect, radius::MD, fill);
             let center = rect.center();
-            icon(ui, pos2(center.x, center.y - Self::ICON_RISE), mark);
-            let at = Align2::CENTER_CENTER
-                .anchor_size(pos2(center.x, center.y + Self::LABEL_DROP), galley.size())
-                .min;
-            ui.painter().galley(at, galley, name);
+            if let Some(galley) = label {
+                icon(ui, pos2(center.x, center.y - Self::ICON_RISE), mark);
+                let at = Align2::CENTER_CENTER
+                    .anchor_size(pos2(center.x, center.y + Self::LABEL_DROP), galley.size())
+                    .min;
+                ui.painter().galley(at, galley, name);
+            } else {
+                icon(ui, center, mark);
+            }
             if response.has_focus() {
                 focus_ring_at(ui, rect, radius::MD);
             }
