@@ -13,8 +13,7 @@ use std::{
     },
     thread,
 };
-use top_content::CddaReader;
-use top_content::{ImportOptions, StreamOptions};
+use top_content::{CddaReader, ImportOptions, StreamOptions};
 use top_platform_sdl::CddaStream;
 use top_runtime::{MasterVolume, input::InputProvider};
 use top_ui::game_list::{AudioTrack, GameId, Soundtrack, Transport};
@@ -25,33 +24,36 @@ struct Album {
     tracks: Arc<[AudioTrack]>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Media {
+    Disc(PathBuf),
+    MdPlus(PathBuf),
+}
+
 fn load(
-    path: &Path,
+    media: &Media,
     options: &ImportOptions<'_>,
     streaming: &StreamOptions,
 ) -> Result<Album, String> {
-    let (toc, manifest) = if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("cue"))
-        && top_runtime::megasd::audio_only_candidate(path)
-    {
-        let pack = top_content::import_mdplus_cue(path, options).map_err(|e| e.to_string())?;
-        let (toc, tracks, _) = pack.into_parts();
-        return Ok(Album {
-            toc: Arc::new(CddaReader::new(toc)),
-            starts: tracks.iter().map(|t| t.start_sector).collect(),
-            tracks: tracks
-                .iter()
-                .map(|t| AudioTrack {
-                    number: t.number,
-                    sectors: t.length_sectors,
-                })
-                .collect(),
-        });
-    } else {
-        top_content::stream_disc(path, options, streaming)
+    let (toc, manifest) = match media {
+        Media::MdPlus(path) => {
+            let pack = top_content::import_mdplus_cue(path, options).map_err(|e| e.to_string())?;
+            let (toc, tracks, _) = pack.into_parts();
+            return Ok(Album {
+                toc: Arc::new(CddaReader::new(toc)),
+                starts: tracks.iter().map(|t| t.start_sector).collect(),
+                tracks: tracks
+                    .iter()
+                    .map(|t| AudioTrack {
+                        number: t.number,
+                        sectors: t.length_sectors,
+                    })
+                    .collect(),
+            });
+        }
+        Media::Disc(path) => top_content::stream_disc(path, options, streaming)
             .map_err(|e| e.to_string())?
-            .into_parts()
+            .into_parts(),
     };
     let (starts, tracks): (Vec<_>, Vec<_>) = manifest
         .tracks
@@ -77,26 +79,43 @@ fn load(
     })
 }
 
-fn resolve(path: PathBuf, saved: Option<&str>, archived: bool) -> Result<PathBuf, String> {
+fn resolve(
+    path: PathBuf,
+    pack: Option<&str>,
+    disc: Option<&str>,
+    archived: bool,
+) -> Result<Media, String> {
     let ext = path
         .extension()
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
     match ext.as_str() {
-        "cue" | "chd" => return Ok(path),
+        "cue" | "chd" => return Ok(Media::Disc(path)),
         "iso" => return Err("ISO images contain no CD audio tracks.".into()),
         "m3u" => return Err("Select an individual disc to play its audio tracks.".into()),
         _ => {}
     }
-    if let Some(cue) = saved.filter(|s| *s != "off") {
-        return Ok(path.parent().unwrap_or(Path::new(".")).join(cue));
+    let parent = path.parent().unwrap_or(Path::new("."));
+    if let Some(cue) = pack.filter(|s| *s != "off") {
+        return Ok(Media::MdPlus(parent.join(cue)));
     }
+    if let Some(cue) = disc.filter(|s| *s != "off") {
+        return Ok(Media::Disc(parent.join(cue)));
+    }
+    // Only an unclassified cartridge companion needs a CUE content probe.
+    // Standalone audio discs can have multiple BINs and stored pregaps.
     if !archived
-        && saved.is_none()
+        && (pack.is_none() || disc.is_none())
         && let Some(cue) = top_runtime::megasd::companion_cue(&path).map_err(|e| e.to_string())?
     {
-        return Ok(cue);
+        if top_runtime::megasd::audio_only_candidate(&cue) {
+            if pack.is_none() {
+                return Ok(Media::MdPlus(cue));
+            }
+        } else if disc.is_none() {
+            return Ok(Media::Disc(cue));
+        }
     }
     Err("No companion audio found. Music stored inside ROMs is not supported yet.".into())
 }
@@ -270,11 +289,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .ok_or_else(|| io::Error::other("Game unavailable."))?
             .clone();
         let config = &self.config.settings;
-        let saved = self.library_data.local(id).and_then(|local| {
-            mdplus::option(config, &local.save_key, mdplus::OPTION)
-                .or_else(|| crate::pairing::saved(config, &local.save_key))
-                .map(str::to_owned)
-        });
+        let local = self.library_data.local(id);
+        let pack = local
+            .as_ref()
+            .and_then(|local| mdplus::option(config, &local.save_key, mdplus::OPTION))
+            .map(str::to_owned);
+        let disc = local
+            .as_ref()
+            .and_then(|local| crate::pairing::saved(config, &local.save_key))
+            .map(str::to_owned);
         let streaming = crate::launch::ngcd::stream_options(&self.folders, config);
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
@@ -284,8 +307,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .spawn(move || {
                 let cancelled = || flag.load(Ordering::Relaxed);
                 let options = ImportOptions::cancelling(&cancelled);
-                let album = resolve(source.path, saved.as_deref(), source.member.is_some())
-                    .and_then(|path| load(&path, &options, &streaming));
+                let album = resolve(
+                    source.path,
+                    pack.as_deref(),
+                    disc.as_deref(),
+                    source.member.is_some(),
+                )
+                .and_then(|media| load(&media, &options, &streaming));
                 let _ = send.send(album);
             })?;
         Ok(Loading { cancel, result })
@@ -371,7 +399,12 @@ mod tests {
         bytes[2352 * 12..2352 * 87].fill(42);
         bytes[2352 * 87..].fill(7);
         fs::write(dir.path().join("disc.bin"), bytes).unwrap();
-        let album = load(&cue, &ImportOptions::new(), &StreamOptions::default()).unwrap();
+        let album = load(
+            &Media::Disc(cue),
+            &ImportOptions::new(),
+            &StreamOptions::default(),
+        )
+        .unwrap();
         (dir, album)
     }
 
@@ -397,17 +430,60 @@ mod tests {
     }
 
     #[test]
+    fn soundtrack_audio_cd_with_separate_bins_skips_stored_pregap() {
+        let dir = tempfile::tempdir().unwrap();
+        let cue = dir.path().join("concert.cue");
+        fs::write(
+            &cue,
+            r#"FILE "a.bin" BINARY
+ TRACK 01 AUDIO
+ INDEX 01 00:00:00
+FILE "b.bin" BINARY
+ TRACK 02 AUDIO
+ INDEX 00 00:00:00
+ INDEX 01 00:00:02
+"#,
+        )
+        .unwrap();
+        fs::write(dir.path().join("a.bin"), vec![11; 2352 * 75]).unwrap();
+        let mut second = vec![22; 2352 * 77];
+        second[..2352 * 2].fill(99);
+        fs::write(dir.path().join("b.bin"), second).unwrap();
+
+        let media = resolve(cue.clone(), None, None, false).unwrap();
+        assert_eq!(media, Media::Disc(cue.clone()));
+        assert_eq!(
+            resolve(
+                cue.with_extension("md"),
+                Some("off"),
+                Some("concert.cue"),
+                false
+            )
+            .unwrap(),
+            media
+        );
+        let album = load(&media, &ImportOptions::new(), &StreamOptions::default()).unwrap();
+        assert_eq!(album.tracks.len(), 2);
+        assert_eq!(album.tracks[0].sectors, 75);
+        assert_eq!(album.tracks[1].sectors, 75);
+        assert_eq!(album.toc.sector(album.starts[0] + 74).unwrap()[0], 11);
+        assert_eq!(album.toc.sector(album.starts[1] - 1).unwrap()[0], 99);
+        assert_eq!(album.toc.sector(album.starts[1]).unwrap()[0], 22);
+    }
+
+    #[test]
     fn soundtrack_recognizes_companion_audio_without_booting() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("concert.md");
-        assert!(resolve(path.clone(), None, false).is_err());
+        assert!(resolve(path.clone(), None, None, false).is_err());
         fs::write(
             path.with_extension("cue"),
             "FILE \"track.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n",
         )
         .unwrap();
         fs::write(dir.path().join("track.bin"), [7; 2352]).unwrap();
-        let cue = resolve(path.clone(), None, false).unwrap();
+        let cue = resolve(path.clone(), None, None, false).unwrap();
+        assert!(matches!(cue, Media::MdPlus(_)));
         let album = load(&cue, &ImportOptions::new(), &StreamOptions::default()).unwrap();
         assert_eq!(
             album.tracks[0],
@@ -417,7 +493,7 @@ mod tests {
             }
         );
         assert_eq!(album.toc.sector(album.starts[0]).unwrap()[0], 7);
-        assert!(resolve(path, Some("off"), false).is_err());
+        assert!(resolve(path, Some("off"), None, false).is_err());
     }
 
     #[test]

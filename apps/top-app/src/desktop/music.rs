@@ -201,6 +201,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         if self.music.active {
             return;
         }
+        self.soundtrack.reset();
         let error = self.enter_editor_audio().err();
         self.music.active = true;
         self.music.scene.check_unsaved_recovery();

@@ -135,6 +135,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         staged: &crate::launch::Staged,
         options: &mut RuntimeOptions,
     ) -> Option<SdlAudio> {
+        self.soundtrack.reset();
         if self.audio.output.is_none() {
             let _open = staged.trace.step("audio_device_open");
             if let Err(error) = self.audio.ensure_output() {
