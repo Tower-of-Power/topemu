@@ -270,3 +270,51 @@ fn raster_capture_reports_when_scroll_and_window_changes_are_consumed() {
             )));
     }
 }
+
+#[test]
+fn raster_capture_uses_scan_width_and_skipped_opportunities_at_checkpoint() {
+    use top_bus::av::md_raster::{SpriteScanEnd, SpriteScanWindow};
+
+    for (freeze_slot, expected, scanned) in [
+        (None, SpriteScanEnd::SlotsEnded, 70),
+        (Some(185), SpriteScanEnd::Frozen, 68),
+        (Some(181), SpriteScanEnd::Frozen, 0),
+    ] {
+        let mut p = sprite_tables();
+        p.picture.target = 39;
+        p.picture.count = 8;
+        p.picture.scanned = 16;
+        let mut window = SpriteScanWindow::default();
+        let mut ends = Vec::new();
+        let mut emit = |mut event: MdRasterEvent| {
+            window.observe(&mut event.kind);
+            if matches!(event.kind, RasterEvent::SpriteScanEnd { .. }) {
+                ends.push(event.kind);
+            }
+        };
+        let mut tap = RasterTap {
+            tick: 0,
+            emit: &mut emit,
+        };
+        // 28 tail opportunities plus seven head slots at H40.
+        for slot in (181..210).chain(0..7) {
+            p.write_debug(if freeze_slot == Some(slot) { 0x4000 } else { 0 })
+                .unwrap();
+            p.service_render_slot(slot, &mut tap, |_| None).unwrap();
+        }
+        // Neither the narrower walk limit nor a late debug change applies.
+        p.write_control(0x8c00);
+        p.write_debug(if freeze_slot.is_none() { 0x4000 } else { 0 })
+            .unwrap();
+        p.service_render_slot(13, &mut tap, |_| None).unwrap();
+        assert_eq!(
+            ends,
+            [RasterEvent::SpriteScanEnd {
+                target: 42,
+                scanned,
+                selected: 0,
+                reason: expected
+            }]
+        );
+    }
+}

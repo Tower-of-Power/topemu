@@ -104,7 +104,16 @@ pub enum MdRasterEventKind {
         row: u16,
         decision: SpriteScanDecision,
     },
-    /// The scan counters at the attribute-phase checkpoint.
+    /// A skipped scan opportunity. A skipped reset
+    /// opens a frozen window without reusing the previous selection.
+    SpriteScanFrozen {
+        reset_target: Option<u16>,
+    },
+    /// Attribute-phase boundary. Retained as-is only when capture missed
+    /// the scan opening. Otherwise the session substitutes `SpriteScanEnd`.
+    SpriteScanCheckpoint,
+    /// Visits and selections in this window only. Omitted if capture missed
+    /// the opening reset. Frozen means at least one opportunity was skipped.
     SpriteScanEnd {
         target: u16,
         scanned: u8,
@@ -145,6 +154,7 @@ pub enum MdRasterEventKind {
     },
     /// The pattern budget ended with these counters. The unserviced tile
     /// columns in the next sprite and later attributes missed the budget.
+    /// On inactive lines these latches may still describe a previous line.
     SpriteFetchEnd {
         target: u16,
         attributes: u8,
@@ -161,4 +171,81 @@ pub enum MdRasterEventKind {
         before: u8,
         after: u8,
     },
+}
+
+/// Debugger-only scan history. Fold retained observations in service order
+/// across pass and field boundaries, discarding the window on any gap.
+#[derive(Default)]
+pub struct SpriteScanWindow(Option<Scan>);
+
+#[derive(Default)]
+struct Scan {
+    target: u16,
+    limit: u8,
+    scanned: u8,
+    selected: u8,
+    terminated: bool,
+    frozen: bool,
+    skipped_reset: bool,
+}
+
+impl SpriteScanWindow {
+    /// Replace a checkpoint with its summary if the opening edge is known.
+    pub fn observe(&mut self, kind: &mut MdRasterEventKind) {
+        use MdRasterEventKind as Event;
+        match *kind {
+            Event::SpriteScanStart { target, limit } => {
+                self.0 = Some(Scan {
+                    target,
+                    limit,
+                    ..Scan::default()
+                });
+            }
+            Event::SpriteScanFrozen { reset_target } => {
+                if let Some(target) = reset_target {
+                    self.0 = Some(Scan {
+                        target,
+                        frozen: true,
+                        skipped_reset: true,
+                        ..Scan::default()
+                    });
+                } else if let Some(scan) = &mut self.0 {
+                    scan.frozen = true;
+                }
+            }
+            Event::SpriteScan { link, decision, .. } => {
+                if let Some(scan) = &mut self.0
+                    && !scan.skipped_reset
+                {
+                    scan.scanned = scan.scanned.saturating_add(1);
+                    if matches!(decision, SpriteScanDecision::Selected { .. }) {
+                        scan.selected = scan.selected.saturating_add(1);
+                    }
+                    scan.terminated = link == 0 || link >= 80;
+                }
+            }
+            Event::SpriteScanCheckpoint => {
+                let Some(scan) = self.0.take() else {
+                    return;
+                };
+                let reason = if scan.frozen {
+                    SpriteScanEnd::Frozen
+                } else if scan.terminated {
+                    SpriteScanEnd::EndOfList
+                } else if scan.scanned >= scan.limit.saturating_mul(4) {
+                    SpriteScanEnd::WalkLimit
+                } else {
+                    SpriteScanEnd::SlotsEnded
+                };
+                *kind = Event::SpriteScanEnd {
+                    target: scan.target,
+                    scanned: scan.scanned,
+                    selected: scan.selected,
+                    reason,
+                };
+            }
+            Event::UnsupportedMode { .. } => self.0 = None,
+            _ => {}
+        }
+    }
 }

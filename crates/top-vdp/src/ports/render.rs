@@ -202,7 +202,7 @@ use crate::{Access, Line, Raster, Width};
 use crate::{Control, Region};
 use top_bus::av::md_raster::{
     MdRasterBeam, MdRasterEvent, MdRasterEventKind as RasterEvent, SpriteScanDecision,
-    SpriteScanEnd, SpriteTileResult,
+    SpriteTileResult,
 };
 use top_bus::av::{Fetch, FieldCut, Layer, LayerSink, PixelCode, Position};
 use top_state::pod_struct;
@@ -1061,12 +1061,18 @@ impl Ports {
             };
             if slot <= 13 || slot >= tail {
                 self.line_events(slot, w, tail, line, tap);
-                if self.picture.debug & 0x4000 == 0
-                    && line == Line::Active
+                if line == Line::Active
                     && slot != hole
                     && (slot >= tail + 6 || slot < if w == Width::H40 { 12 } else { 11 })
                 {
-                    self.scan(cap, tap);
+                    if self.picture.debug & 0x4000 == 0 {
+                        self.scan(cap, tap);
+                    } else if T::MD_RASTER && slot != tail + 6 {
+                        self.raster_event(
+                            tap,
+                            RasterEvent::SpriteScanFrozen { reset_target: None },
+                        );
+                    }
                 }
             }
         }
@@ -1137,7 +1143,7 @@ impl Ports {
             }
         }
         if T::MD_RASTER && slot == 13 {
-            self.observe_sprite_checkpoint(w, tap);
+            self.observe_sprite_checkpoint(tap);
         }
         if slot == 13 && line == Line::Active && self.picture.debug & 0x1000 == 0 {
             self.picture.attr_count = 0;
@@ -1172,10 +1178,17 @@ impl Ports {
                     },
                 );
             }
+        } else if T::MD_RASTER && slot == tail + 6 {
+            self.raster_event(
+                tap,
+                RasterEvent::SpriteScanFrozen {
+                    reset_target: Some((self.picture.line + 2) & 511),
+                },
+            );
         }
     }
 
-    fn observe_sprite_checkpoint(&self, w: Width, tap: &mut impl LayerSink) {
+    fn observe_sprite_checkpoint(&self, tap: &mut impl LayerSink) {
         let p = &self.picture;
         self.raster_event(
             tap,
@@ -1186,25 +1199,7 @@ impl Ports {
                 partial_tiles: p.column,
             },
         );
-        let walk_limit = if w == Width::H40 { 80 } else { 64 };
-        let reason = if p.debug & 0x4000 != 0 {
-            SpriteScanEnd::Frozen
-        } else if p.link >= 80 {
-            SpriteScanEnd::EndOfList
-        } else if p.scanned >= walk_limit {
-            SpriteScanEnd::WalkLimit
-        } else {
-            SpriteScanEnd::SlotsEnded
-        };
-        self.raster_event(
-            tap,
-            RasterEvent::SpriteScanEnd {
-                target: p.target,
-                scanned: p.scanned,
-                selected: p.count,
-                reason,
-            },
-        );
+        self.raster_event(tap, RasterEvent::SpriteScanCheckpoint);
     }
 
     pub(super) fn refresh_line(&mut self) {
@@ -1366,13 +1361,6 @@ impl Ports {
         while next < until {
             let mut tap = RasterTap { tick: next, emit };
             let window_latched = next != 0 && self.tick_for(sink, next);
-            let plan = plan.as_ref().map_err(|e| *e)?;
-            let source = |address| sink.source(address, next);
-            let dot = if mux {
-                self.dot_with_mux::<true, _>(plan, hack, &mut tap, source)?
-            } else {
-                self.dot(plan, hack, &mut tap, source)?
-            };
             if window_latched {
                 self.raster_event(
                     &mut tap,
@@ -1381,6 +1369,13 @@ impl Ports {
                     },
                 );
             }
+            let plan = plan.as_ref().map_err(|e| *e)?;
+            let source = |address| sink.source(address, next);
+            let dot = if mux {
+                self.dot_with_mux::<true, _>(plan, hack, &mut tap, source)?
+            } else {
+                self.dot(plan, hack, &mut tap, source)?
+            };
             if S::BACKDROP {
                 sink.backdrop(self.ld_backdrop(dot.code));
             }

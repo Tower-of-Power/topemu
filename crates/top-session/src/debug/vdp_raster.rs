@@ -5,6 +5,7 @@
 
 use alloc::{collections::VecDeque, vec::Vec};
 use core::cell::RefCell;
+use top_core::av::md_raster::SpriteScanWindow;
 use top_core::{Apply, Event, Flow, Observer, ProbeEvent, Rewind, RunOutcome, Time};
 use top_host_api::{MAX_VDP_RASTER_FIELD_EVENTS, MdRasterEvent, VdpRasterField, VdpRasterView};
 
@@ -20,16 +21,18 @@ pub(super) struct Log {
     partial: Option<VdpRasterField>,
     evicted_fields: u64,
     gaps: u64,
+    scan: SpriteScanWindow,
 }
 
 impl Log {
-    pub(super) const fn new(epoch: u64) -> Self {
+    pub(super) fn new(epoch: u64) -> Self {
         Self {
             epoch,
             fields: VecDeque::new(),
             partial: None,
             evicted_fields: 0,
             gaps: 0,
+            scan: SpriteScanWindow::default(),
         }
     }
 
@@ -70,10 +73,15 @@ impl Log {
                     .is_some_and(|field| field.end != pass.from))
         {
             self.partial = None;
+            self.scan = SpriteScanWindow::default();
             self.gaps = self.gaps.saturating_add(1);
         }
 
+        // Fold only committed events, after all scheduler rollback and cut filtering.
         pass.records.retain(|event| event.tick < end.edge);
+        for event in &mut pass.records {
+            self.scan.observe(&mut event.kind);
+        }
         let field = self.partial.get_or_insert_with(|| VdpRasterField {
             field_index: None,
             start: pass.from,
@@ -95,6 +103,7 @@ impl Log {
             field.records.append(&mut pass.records);
         }
         if let Some(tick) = pass.loss.first.filter(|&tick| tick < end.edge) {
+            self.scan = SpriteScanWindow::default();
             field.lost = field.lost.saturating_add(pass.loss.count);
             field.first_lost_tick = Some(field.first_lost_tick.map_or(tick, |old| old.min(tick)));
         }
@@ -286,6 +295,51 @@ mod tests {
             },
             kind: MdRasterEventKind::WindowLatch { window: [0; 2] },
         }
+    }
+
+    #[test]
+    fn raster_capture_keeps_scan_across_cuts_but_discards_it_on_gaps() {
+        use MdRasterEventKind::{SpriteScanCheckpoint, SpriteScanEnd, SpriteScanFrozen};
+        let mut log = Log::new(1);
+        for (start, tick, kind) in [
+            (
+                0,
+                1,
+                SpriteScanFrozen {
+                    reset_target: Some(44),
+                },
+            ),
+            (10, 11, SpriteScanCheckpoint),
+            (
+                20,
+                21,
+                SpriteScanFrozen {
+                    reset_target: Some(45),
+                },
+            ),
+            (40, 41, SpriteScanCheckpoint),
+        ] {
+            let mut pass = log.begin(Time::md(start));
+            pass.record(MdRasterEvent {
+                kind,
+                ..event(tick)
+            });
+            log.retain(pass, &RunOutcome::<()>::Reached(Time::md(start + 10)));
+            if start == 10 {
+                assert_eq!(
+                    log.view(Time::md(20)).fields[0].records[1].kind,
+                    SpriteScanEnd {
+                        target: 44,
+                        scanned: 0,
+                        selected: 0,
+                        reason: top_host_api::SpriteScanEnd::Frozen,
+                    }
+                );
+            }
+        }
+        let view = log.view(Time::md(50));
+        assert_eq!(view.gaps, 1);
+        assert_eq!(view.fields[0].records[0].kind, SpriteScanCheckpoint);
     }
 
     #[test]
