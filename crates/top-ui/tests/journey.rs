@@ -3185,6 +3185,9 @@ fn game_sidebar_is_the_next_zone_in_every_view() {
         frame(vec![]);
         frame(key(Key::ArrowRight, Modifiers::NONE).into());
         let panel = frame(vec![]).0;
+        assert_eq!(panel.tree.focus, panel.node(Role::Tab, "Music").0);
+        frame(key(Key::ArrowRight, Modifiers::NONE).into());
+        let panel = frame(vec![]).0;
         assert_eq!(panel.tree.focus, panel.node(Role::Tab, "Hacks").0);
         assert!(panel.shows("No hacks listed."));
         frame(key(Key::Tab, Modifiers::SHIFT).into());

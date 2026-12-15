@@ -518,6 +518,78 @@ unsafe extern "C" fn pull(
     }
 }
 
+/// Main-thread push stream for normalized CD audio. SDL resamples to the device.
+pub struct CddaStream(SdlAudio);
+
+impl SdlAudioOutput {
+    /// # Errors
+    /// Returns SDL stream creation or binding errors.
+    pub fn cdda_stream(&self) -> io::Result<CddaStream> {
+        self.create_stream(NonZeroU32::new(44_100))
+            .map(|(stream, _)| CddaStream(stream))
+    }
+}
+
+impl CddaStream {
+    /// # Errors
+    /// Returns SDL playback errors. The last sector flushes resampler lookahead.
+    pub fn put(&self, raw: &[u8; 2352], last: bool) -> io::Result<()> {
+        #[cfg(target_endian = "big")]
+        let swapped = {
+            let mut bytes = *raw;
+            for pair in bytes.chunks_exact_mut(2) {
+                pair.swap(0, 1);
+            }
+            bytes
+        };
+        #[cfg(target_endian = "big")]
+        let raw = &swapped;
+        self.0.with_playback(|p| {
+            // SAFETY: the playback lock keeps the bound stream live. SDL copies
+            // exactly one sector from the fixed-size buffer before returning.
+            unsafe {
+                super::sdl_ok(SDL_PutAudioStreamData(
+                    p.stream.as_ptr(),
+                    raw.as_ptr().cast(),
+                    2352,
+                ))?;
+                if last {
+                    super::sdl_ok(sdl3_sys::audio::SDL_FlushAudioStream(p.stream.as_ptr()))?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// # Errors
+    /// Returns SDL errors querying unconsumed source bytes.
+    pub fn queued_sectors(&self) -> io::Result<u32> {
+        self.0.with_playback(|p| {
+            // SAFETY: the guard keeps the stream alive during this query.
+            let bytes = unsafe { sdl3_sys::audio::SDL_GetAudioStreamQueued(p.stream.as_ptr()) };
+            u32::try_from(bytes)
+                .map(|n| n.div_ceil(2352))
+                .map_err(|_| super::sdl_error())
+        })
+    }
+
+    /// # Errors
+    /// Returns SDL gain errors.
+    pub fn set_volume(&self, master: MasterVolume, level: u8) -> io::Result<()> {
+        let gain = if master.muted {
+            0.
+        } else {
+            f32::from(master.percent()) * f32::from(level.min(100)) / 10_000.
+        };
+        self.0.with_playback(|p| {
+            // SAFETY: the guard keeps the stream alive and gain is finite.
+            super::sdl_ok(unsafe {
+                sdl3_sys::audio::SDL_SetAudioStreamGain(p.stream.as_ptr(), gain)
+            })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

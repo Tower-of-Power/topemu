@@ -30,6 +30,19 @@ and Arm64) are published on the
 without the pre-release mark are the stable builds. macOS builds are not
 notarized: open the app the first time with right-click > Open.
 
+## Listen to a game soundtrack
+
+Select a game in the library and open **Music** between **Details** and
+**Hacks**. Choose a track or **Play track** to listen without starting the
+game or loading a BIOS. The list preserves disc numbering and skips data
+tracks. Playback advances through the list. **Repeat** loops the current
+track. Leaving the tab or changing games stops playback.
+
+The player reads individual CUE/BIN and CHD discs with CD audio, plus
+supported MD+ packs with a saved or same-name CUE. It cannot yet extract
+music from a ROM. Stop a running game and close the separate **Tools →
+Music** editor before listening.
+
 ## Capture a game in OBS
 
 Start a game and choose **View → Game only (OBS)**. In OBS, add **Game Capture**,

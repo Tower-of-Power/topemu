@@ -15,7 +15,7 @@ pub use database::{
     CartridgeHashes, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, MediaFile,
 };
 pub use media::{MediaGame, MediaKey, MediaPlan, MediaRequest, MediaSlot};
-pub use sidebar::{SidebarData, SidebarFacts, SidebarSlot};
+pub use sidebar::{AudioTrack, SidebarData, SidebarFacts, SidebarSlot, Soundtrack, Transport};
 pub use systems::{System, SystemInfo};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
 
@@ -319,6 +319,7 @@ pub struct GameList {
     sidebar: systems::Sidebar,
     details: sidebar::Sidebar,
     details_game: Option<GameId>,
+    soundtrack_request: Option<GameId>,
     details_request: Option<(GameId, SidebarData)>,
     report_logs: HashMap<GameId, String>,
     details_facts: Option<((GameId, SidebarData), std::sync::Arc<SidebarFacts>)>,
@@ -343,6 +344,22 @@ pub struct GameList {
 }
 
 impl GameList {
+    pub(crate) fn begin_soundtrack_frame(&mut self) {
+        self.soundtrack_request = None;
+    }
+
+    pub fn soundtrack_request(&mut self) -> (Option<GameId>, Option<Transport>) {
+        (self.soundtrack_request, self.details.transport.take())
+    }
+
+    pub fn set_soundtrack(&mut self, value: Option<(GameId, Soundtrack)>) -> bool {
+        if self.details.soundtrack == value {
+            return false;
+        }
+        self.details.soundtrack = value;
+        true
+    }
+
     /// Mark the entry the host is loading. A Launch this list emits marks
     /// its entry itself, in the same pass as the click; the host's answer
     /// replaces it on the next pass.
@@ -595,6 +612,7 @@ impl GameList {
         self.cover_height = 0;
         self.lookahead = 0..0;
         self.pictures.prepare(ui.ctx());
+        self.begin_soundtrack_frame();
         self.details_request = None;
         let previous_system = self.filter.system;
         self.refresh();
@@ -924,6 +942,9 @@ impl GameList {
         if ((!narrow && self.view.details_open) || self.details.sheet)
             && !entry.game.details.missing
         {
+            if self.details.tab == sidebar::Tab::Music {
+                self.soundtrack_request = Some(selected);
+            }
             self.details_request = self.details.tab.data().map(|data| (selected, data));
         }
         if output.collection {

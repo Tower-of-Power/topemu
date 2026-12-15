@@ -36,3 +36,26 @@ pub use identify::{
 
 mod xband;
 pub use xband::{is_xband, read_xband_game, read_xband_pair, xband_compatible};
+
+/// Checked stereo PCM access for host-side players. Reads may block on media.
+pub struct CddaReader(top_core::CdToc);
+
+impl CddaReader {
+    #[must_use]
+    pub fn new(toc: top_core::CdToc) -> Self {
+        Self(toc)
+    }
+
+    /// # Errors
+    /// Rejects data sectors, out-of-range frames and media faults.
+    pub fn sector(&self, at: u32) -> Result<Box<[u8; 2352]>, String> {
+        let mut frame = top_core::Frame::default();
+        self.0
+            .read_normalized(at, &mut frame)
+            .map_err(|e| e.reason)?;
+        if frame.kind != top_core::SectorKind::Audio {
+            return Err("Expected an audio sector.".into());
+        }
+        Ok(Box::new(frame.raw))
+    }
+}

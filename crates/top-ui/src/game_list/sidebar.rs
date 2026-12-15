@@ -20,6 +20,8 @@ pub(super) struct Sidebar {
     enter: bool,
     pub sheet: bool,
     pub tab: Tab,
+    pub soundtrack: Option<(super::GameId, Soundtrack)>,
+    pub transport: Option<Transport>,
     viewer: Option<usize>,
     viewer_origin: usize,
     enter_viewer: bool,
@@ -33,16 +35,24 @@ pub(super) struct Sidebar {
 pub(super) enum Tab {
     #[default]
     Details,
+    Music,
     Hacks,
     Cheats,
     Saves,
 }
 
 impl Tab {
-    const ALL: [Self; 4] = [Self::Details, Self::Hacks, Self::Cheats, Self::Saves];
+    const ALL: [Self; 5] = [
+        Self::Details,
+        Self::Music,
+        Self::Hacks,
+        Self::Cheats,
+        Self::Saves,
+    ];
     const fn label(self) -> &'static str {
         match self {
             Self::Details => "Details",
+            Self::Music => "Music",
             Self::Hacks => "Hacks",
             Self::Cheats => "Cheats",
             Self::Saves => "Saves",
@@ -50,7 +60,7 @@ impl Tab {
     }
 
     fn step(self, forward: bool) -> Self {
-        Self::ALL[(self as usize + if forward { 1 } else { 3 }) % Self::ALL.len()]
+        Self::ALL[(self as usize + if forward { 1 } else { Self::ALL.len() - 1 }) % Self::ALL.len()]
     }
 }
 
@@ -66,7 +76,7 @@ impl Tab {
         match self {
             Self::Details => Some(SidebarData::Board),
             Self::Saves => Some(SidebarData::Saves),
-            Self::Hacks | Self::Cheats => None,
+            Self::Music | Self::Hacks | Self::Cheats => None,
         }
     }
 }
@@ -497,4 +507,46 @@ fn chevron(ui: &Ui, button: &Response, right: bool) {
         egui::Stroke::new(1.5, DARK.text),
     );
     design::focus_ring(ui, button);
+}
+
+/// One playable track. CD times use 75 sectors per second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioTrack {
+    pub number: u8,
+    pub sectors: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Soundtrack {
+    pub tracks: std::sync::Arc<[AudioTrack]>,
+    pub selected: usize,
+    pub position: u32,
+    pub playing: bool,
+    pub repeat: bool,
+    pub volume: u8,
+    pub message: Option<String>,
+}
+
+impl Default for Soundtrack {
+    fn default() -> Self {
+        Self {
+            tracks: std::sync::Arc::default(),
+            selected: 0,
+            position: 0,
+            playing: false,
+            repeat: false,
+            volume: 100,
+            message: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Play(usize),
+    Toggle,
+    Stop,
+    Seek(u32),
+    Repeat,
+    Volume(u8),
 }

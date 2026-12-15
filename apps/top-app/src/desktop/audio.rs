@@ -32,7 +32,7 @@ impl DesktopAudio {
         self.output = None;
     }
 
-    fn ensure_output(&mut self) -> io::Result<&SdlAudioOutput> {
+    pub(super) fn ensure_output(&mut self) -> io::Result<&SdlAudioOutput> {
         if self.output.is_none() {
             let audio = self.subsystem.clone().map_err(io::Error::other)?;
             self.output = Some(SdlAudioOutput::open(audio)?);
