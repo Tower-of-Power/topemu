@@ -36,6 +36,7 @@ mod screenshots;
 mod settings_ui;
 mod shutdown;
 mod slots;
+mod soundtrack;
 mod vdp;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_icon;
@@ -589,6 +590,7 @@ struct Desktop<I = SdlInput> {
     integer_scaling: bool,
     audio: audio::DesktopAudio,
     music: music::DesktopMusic,
+    soundtrack: soundtrack::Player,
     audio_config: AudioConfig,
     rewind_controller: Option<Control>,
     input: I,
@@ -651,6 +653,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_viewers: top_ui::vdp::Viewers::default(),
             events: top_ui::events::Viewer::default(),
             settings_window: SettingsWindow::default(),
+            soundtrack: soundtrack::Player::default(),
             music: music::DesktopMusic::new(
                 folders
                     .path(DataFolder::Root, &config.settings)
@@ -799,6 +802,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_hacks();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
+        changed |= self.poll_soundtrack();
         changed |= self.poll_library_media();
         let update = self.library.poll_updates();
         if update.rows {

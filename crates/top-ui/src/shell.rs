@@ -589,6 +589,7 @@ impl Shell {
         performance: Option<&mut dyn FnMut(&mut Ui)>,
         cheats: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> ShellOutput {
+        self.library.begin_soundtrack_frame();
         let game = model.game.map(|game| game.id);
         if self.game != game {
             self.game = game;

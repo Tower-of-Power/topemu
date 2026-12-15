@@ -36,6 +36,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn invalidate_library_details(&mut self) {
         self.library_data.details = Details::default();
         self.shell.library.clear_sidebar_facts();
+        self.soundtrack.reset();
+        self.shell.library.set_soundtrack(None);
     }
 
     pub(super) fn poll_library_details(&mut self) -> bool {

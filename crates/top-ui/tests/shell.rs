@@ -3224,3 +3224,53 @@ fn game_only_capture_keeps_aspect_and_restores_library() {
     library.node(Role::Button, "View");
     assert!(!script.frame(model, []).output.game_only);
 }
+
+#[test]
+fn game_music_tab_controls_the_selected_disc_only() {
+    use top_ui::game_list::{AudioTrack, Soundtrack, Transport};
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let first = script.frame(model, []);
+    let tabs = ["Details", "Music", "Hacks", "Cheats", "Saves"]
+        .map(|name| first.node(Role::Tab, name).1.bounds().unwrap());
+    assert!(tabs.windows(2).all(|pair| pair[0].x1 <= pair[1].x0));
+    let tab = |frame: &State, name: &str| {
+        UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: frame.node(Role::Tab, name).0,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })
+    };
+    script.frame(model, [tab(&first, "Music")]);
+    let game = script.shell.library.soundtrack_request().0.unwrap();
+    script.shell.library.set_soundtrack(Some((
+        game,
+        Soundtrack {
+            tracks: [
+                AudioTrack {
+                    number: 2,
+                    sectors: 7500,
+                },
+                AudioTrack {
+                    number: 3,
+                    sectors: 9000,
+                },
+            ]
+            .into(),
+            ..Soundtrack::default()
+        },
+    )));
+    let player = script.frame(model, []);
+    script.frame(model, [player.click("Next")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request(),
+        (Some(game), Some(Transport::Play(1)))
+    );
+    script.frame(model, [tab(&player, "Details")]);
+    assert_eq!(script.shell.library.soundtrack_request(), (None, None));
+}

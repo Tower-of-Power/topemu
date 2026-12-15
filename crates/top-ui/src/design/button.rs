@@ -133,7 +133,12 @@ impl Widget for Button<'_> {
             interaction,
         } = self;
         let (height, padding, font, floor) = if small {
-            (size::CONTROL_SM, space::LG - 2., text::SM, 0.)
+            (
+                size::CONTROL_SM,
+                if compact { space::SM } else { space::LG - 2. },
+                text::SM,
+                0.,
+            )
         } else if compact {
             (size::CONTROL, space::MD, text::BASE, 0.)
         } else {
