@@ -7,7 +7,9 @@ use core::ops::RangeInclusive;
 use crate::{Field, FieldInfo, SourceId, Time};
 
 mod audio;
+mod memory_search;
 pub use audio::*;
+pub use memory_search::*;
 
 pub type RuleId = u64;
 
@@ -1229,6 +1231,76 @@ pub trait Probe {
     /// Length of a physical debugger memory view in bytes, when supported.
     fn memory_len(&self, _space: AddressSpace) -> Option<u64> {
         None
+    }
+
+    /// Sample a writable physical range on native stand-alone MD. A
+    /// successful start replaces the previous search and enables refinement.
+    ///
+    /// # Errors
+    /// `Unsupported` on other probes, `Refused` in integrity mode,
+    /// `Unavailable` for absent SRAM, or `InvalidTarget` for an invalid
+    /// space, range, or exact value. Errors preserve the previous search.
+    fn memory_search_start(
+        &mut self,
+        _request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Filter the retained candidates at the current cut. Relative conditions
+    /// compare against the most recent successful sample. Every successful
+    /// refinement takes a new sample and issues a new revision.
+    ///
+    /// # Errors
+    /// `Unsupported` on other probes, `Refused` in integrity mode,
+    /// `Unavailable` without an active search, or `InvalidTarget` for an
+    /// unrepresentable comparison value. Errors preserve the previous sample.
+    fn memory_search_refine(
+        &mut self,
+        _refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read up to `limit` rows from the latest sample in ascending physical
+    /// address order. `offset` is a zero-based result index. An offset equal
+    /// to the result count returns an empty page.
+    ///
+    /// # Errors
+    /// `Unsupported` on other probes, `Refused` in integrity mode,
+    /// `Unavailable` without an active search, or `InvalidTarget` for an
+    /// out-of-range index or a limit outside `1..=MAX_MEMORY_SEARCH_PAGE`.
+    fn memory_search_page(
+        &self,
+        _offset: usize,
+        _limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Release search results and their comparison baseline. Load, rewind,
+    /// host reset admission, detach and integrity-on also clear the search.
+    ///
+    /// # Errors
+    /// `Unsupported` on other probes or `Refused` in integrity mode.
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Register a general freeze for the result at this physical address.
+    /// The revision, cut and bytes must still agree with the latest sample.
+    /// Uses the search format's width and the normal freeze admission rules.
+    ///
+    /// # Errors
+    /// `Unsupported` on other probes, `Refused` in integrity mode,
+    /// `Unavailable` for a missing or stale sample, `InvalidTarget` for
+    /// an address absent from the sample, or `QueueFull` at the freeze limit.
+    fn freeze_memory_search_result(
+        &mut self,
+        _revision: &MemorySearchRevision,
+        _address: u64,
+    ) -> Result<u64, DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     /// Resolve debugger address text at this cut in a logical CPU space.

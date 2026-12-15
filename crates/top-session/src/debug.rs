@@ -6,6 +6,7 @@ mod bus_irq;
 mod cdl;
 mod dma_fifo;
 mod kdebug;
+mod memory_search;
 mod mutation;
 mod source;
 mod trace;
@@ -155,6 +156,7 @@ pub(crate) struct DebugState {
     symbols: Symbols,
     pause: Option<PauseHandle>,
     pub(crate) mutations: mutation::MutationLog,
+    memory_search: Option<alloc::boxed::Box<memory_search::Search>>,
 }
 
 impl Default for DebugState {
@@ -193,6 +195,7 @@ impl Default for DebugState {
             symbols: Symbols::default(),
             pause: None,
             mutations: mutation::MutationLog::default(),
+            memory_search: None,
         }
     }
 }
@@ -379,7 +382,11 @@ impl DebugState {
     pub(crate) fn reset_rules(&mut self) {
         self.conditional.reset();
     }
+    pub(crate) fn clear_memory_search(&mut self) {
+        self.memory_search = None;
+    }
     pub(crate) fn loaded(&mut self) {
+        self.clear_memory_search();
         if let Some(console) = &mut self.console {
             console.new_history();
         }
@@ -438,6 +445,7 @@ impl DebugState {
     }
 
     pub(crate) fn detach(&mut self) {
+        self.clear_memory_search();
         self.writers = None;
         self.console = None;
         if let Some(trace) = self.trace.take() {
@@ -1883,27 +1891,25 @@ impl DebugSession {
     }
 
     fn physical_storage(&self, space: AddressSpace) -> Result<&[u8], DebugError> {
-        if self.is_pbc() {
-            return Err(DebugError::Unsupported);
-        }
-        Ok(match space {
-            ROM => self
-                .system
-                .debug_cart_rom()
-                .ok_or(DebugError::Unavailable)?,
-            WORK_RAM => self.system.work_ram(),
-            Z80_RAM => self.system.sound_ram(),
-            VRAM => self.system.debug_vdp().vram,
-            // Both are big-endian: byte 2*n is the high byte of word n.
-            CRAM => self.system.debug_vdp().cram,
-            VSRAM => self.system.debug_vdp().vsram,
-            SRAM => self
-                .system
-                .debug_cart_sram()
-                .ok_or(DebugError::Unavailable)?,
-            _ => return Err(DebugError::Unsupported),
-        })
+        physical_storage(&self.system, space)
     }
+}
+
+fn physical_storage(system: &System<Md>, space: AddressSpace) -> Result<&[u8], DebugError> {
+    if system.is_pbc() {
+        return Err(DebugError::Unsupported);
+    }
+    Ok(match space {
+        ROM => system.debug_cart_rom().ok_or(DebugError::Unavailable)?,
+        WORK_RAM => system.work_ram(),
+        Z80_RAM => system.sound_ram(),
+        VRAM => system.debug_vdp().vram,
+        // Both are big-endian: byte 2*n is the high byte of word n.
+        CRAM => system.debug_vdp().cram,
+        VSRAM => system.debug_vdp().vsram,
+        SRAM => system.debug_cart_sram().ok_or(DebugError::Unavailable)?,
+        _ => return Err(DebugError::Unsupported),
+    })
 }
 
 impl Probe for DebugSession {
@@ -2127,6 +2133,35 @@ impl Probe for DebugSession {
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
         self.admit_debug().ok()?;
         Some(self.physical_storage(space).ok()?.len() as u64)
+    }
+    fn memory_search_start(
+        &mut self,
+        request: top_host_api::MemorySearchRequest,
+    ) -> Result<top_host_api::MemorySearchSummary, DebugError> {
+        self.memory_search_start_inner(request)
+    }
+    fn memory_search_refine(
+        &mut self,
+        refinement: top_host_api::MemorySearchRefinement,
+    ) -> Result<top_host_api::MemorySearchSummary, DebugError> {
+        self.memory_search_refine_inner(refinement)
+    }
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<top_host_api::MemorySearchPage, DebugError> {
+        self.memory_search_page_inner(offset, limit)
+    }
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.memory_search_clear_inner()
+    }
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &top_host_api::MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.freeze_memory_search_result_inner(revision, address)
     }
     fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
         self.admit_debug()?;
