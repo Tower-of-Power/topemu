@@ -1009,6 +1009,8 @@ mod md_mutation_tests;
 
 mod md_register_freeze_tests;
 
+mod md_memory_search_tests;
+
 mod md_trace_tests;
 
 mod md_cdl_tests;
