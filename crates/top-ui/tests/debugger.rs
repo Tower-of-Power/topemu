@@ -1847,6 +1847,10 @@ fn workspace_search_freezes_a_sample_and_exposes_it_in_edits() {
     state = tool_click(&mut script, &mut session, &state, "Freeze $000020");
     assert_eq!(session.freezes()[0].address, 32);
     state = tool_click(&mut script, &mut session, &state, "Edit & freeze");
-    tool_click(&mut script, &mut session, &state, "Remove");
+    let remove = format!(
+        "Remove freeze #{} · 68000 work RAM $000020",
+        session.freezes()[0].id
+    );
+    tool_click(&mut script, &mut session, &state, &remove);
     assert!(session.freezes().is_empty());
 }

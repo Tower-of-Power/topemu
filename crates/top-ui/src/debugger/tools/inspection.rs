@@ -94,7 +94,16 @@ impl Inspection {
         ui.strong(format!("Frozen ranges · {}", freezes.len()));
         for freeze in freezes {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Remove").clicked() {
+                let remove = ui.button("Remove");
+                ui.ctx().accesskit_node_builder(remove.id, |node| {
+                    node.set_label(format!(
+                        "Remove freeze #{} · {} ${:06X}",
+                        freeze.id,
+                        name(probe, freeze.space),
+                        freeze.address
+                    ));
+                });
+                if remove.clicked() {
                     action = Some(Action::RemoveFreeze(freeze.id));
                 }
                 ui.monospace(format!(

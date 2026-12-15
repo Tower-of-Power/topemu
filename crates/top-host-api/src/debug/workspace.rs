@@ -30,7 +30,7 @@ pub enum WorkspaceCommand {
 }
 
 impl WorkspaceCommand {
-    /// Desktop edits are admitted only at a stable pause.
+    /// Desktop edits and search samples are admitted only at a stable pause.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
         matches!(
@@ -41,6 +41,8 @@ impl WorkspaceCommand {
                 | Self::Redo
                 | Self::Freeze(..)
                 | Self::FreezeResult(..)
+                | Self::Search(_)
+                | Self::Refine(_)
         )
     }
 

@@ -181,6 +181,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (_, Ok(Reply::EventSymbols(symbols))) if game.event_feed.is_some() => {
                         self.events.symbols = Some(symbols);
                     }
+                    (Some(Pending::EnableIntegrity), Ok(_)) => {
+                        // Only an admitted transition hides the desktop Stop control.
+                        if let Err(error) = game.core.send(Command::StopGdb) {
+                            self.report(error);
+                        }
+                    }
                     (Some(Pending::Events), Err(error)) => {
                         game.event_feed = None;
                         if !game.core.runtime.status().integrity {
@@ -218,6 +224,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             // the status read now, which may have moved on.
                             Ok(Reply::Paused(cut)) => Ok(Some(cut)),
                             Ok(_) => Ok(None),
+                            Err(CommandError::MustBePaused) => {
+                                self.debugger.command_failed("Stop rewinding and pause before retrying.".into());
+                                game.refresh = true;
+                                return;
+                            }
+                            Err(CommandError::Io(error)) if matches!(action, debugger::Command::StartGdb { .. }) => {
+                                self.debugger.command_failed(format!("Could not start the local GDB server: {error}"));
+                                game.refresh = true;
+                                return;
+                            }
                             Err(CommandError::Debug(error)) => Err(error),
                             Err(_) => Err(DebugError::Unsupported),
                         };
@@ -462,7 +478,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             ShellCommand::SetIntegrityMode(enabled) => {
                 game.refresh = true;
-                (Command::SetIntegrityMode(enabled), None)
+                (
+                    Command::SetIntegrityMode(enabled),
+                    enabled.then_some(Pending::EnableIntegrity),
+                )
             }
             _ => return Ok(()),
         };

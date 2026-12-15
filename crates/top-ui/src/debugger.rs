@@ -456,6 +456,12 @@ impl Debugger {
         result.map(|_| ())
     }
 
+    /// Report a host failure that has no corresponding probe error.
+    pub fn command_failed(&mut self, message: String) {
+        self.entered = false;
+        self.error = Some(message);
+    }
+
     /// The runtime admitted or refused the command. A pause reply carries its cut.
     pub fn command_result(
         &mut self,

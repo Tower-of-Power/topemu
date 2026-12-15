@@ -202,7 +202,12 @@ impl Search {
         ui.heading("Memory search");
         let Some(page) = page else {
             self.offset = 0;
-            return self.setup(ui, probe);
+            if running {
+                ui.label("Pause to take the first sample.");
+            }
+            return ui
+                .add_enabled_ui(!running, |ui| self.setup(ui, probe))
+                .inner;
         };
         let summary = &page.summary;
         ui.label(format!(
@@ -215,7 +220,7 @@ impl Search {
             summary.cut.edge
         ));
         ui.weak("Compare with the last sample. Pause and refine before freezing a result.");
-        let mut action = self.filters(ui);
+        let mut action = ui.add_enabled_ui(!running, |ui| self.filters(ui)).inner;
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(offset > 0, Button::new("Previous"))

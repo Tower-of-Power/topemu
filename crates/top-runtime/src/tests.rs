@@ -1861,6 +1861,22 @@ fn workspace_admits_edits_only_when_paused_and_publishes_changes() {
     send(3, Command::Resume).unwrap();
     assert!(matches!(send(4, write()), Err(CommandError::MustBePaused)));
     assert_eq!(read(), before);
+    for action in [
+        WorkspaceCommand::Undo,
+        WorkspaceCommand::Redo,
+        WorkspaceCommand::Freeze(space, 0, 1),
+        WorkspaceCommand::Poke(top_host_api::RegisterPoke {
+            master: top_session::M68K,
+            name: "D0",
+            value: 1,
+        }),
+        WorkspaceCommand::Refine(top_host_api::MemorySearchRefinement::Changed),
+    ] {
+        assert!(matches!(
+            send(6, Command::Workspace(action)),
+            Err(CommandError::MustBePaused)
+        ));
+    }
     send(5, Command::Workspace(WorkspaceCommand::Bus(true))).unwrap();
     assert_eq!(
         rt.inspect(|probe, _| probe.unwrap().bus_irq_telemetry())

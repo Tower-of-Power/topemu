@@ -9,7 +9,7 @@ continues, and F10 steps the selected CPU.
 
 ## Find and hold a value
 
-1. Open **Search** and choose a physical space. Offsets are hexadecimal.
+1. Pause, open **Search** and choose a physical space. Offsets are hexadecimal.
    Leave the length blank to search up to 256 KiB from that offset. A length
    entered by hand is a decimal byte count. Larger regions need separate
    searches.
@@ -63,3 +63,4 @@ Open **GDB**, choose a port and select **Start GDB server**. Use
 `target remote 127.0.0.1:2345` in `m68k-elf-gdb` with the displayed port.
 The desktop binds to loopback. Memory and register writes require opting in
 before starting the server. Select **Stop GDB server** when finished.
+Enabling integrity mode from the desktop also stops the server.

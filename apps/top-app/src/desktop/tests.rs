@@ -298,3 +298,30 @@ fn diagnostic_logging_applies_live_and_reuses_the_current_run_file() {
     assert!(!log.contains("Logging disabled notice"));
     assert_eq!(log.matches("Run summary").count(), 1);
 }
+
+#[test]
+fn debugger_gdb_binds_loopback_and_stops_on_desktop_integrity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(&dir.path().join("config"));
+    let rom = write(dir.path(), "Counter.bin", &counter(b'E'));
+    app.open(&rom).unwrap();
+    settle(&mut app);
+    app.debug(debugger::Command::StartGdb {
+        port: 0,
+        allow_writes: false,
+    })
+    .unwrap();
+    barrier(&mut app);
+    let addr = game(&mut app).core.runtime.status().gdb_addr.unwrap();
+    assert!(addr.ip().is_loopback());
+    app.game_command(ShellCommand::SetIntegrityMode(true))
+        .unwrap();
+    barrier(&mut app);
+    pump(&mut app);
+    barrier(&mut app);
+    let status = game(&mut app).core.runtime.status();
+    assert!(status.integrity);
+    assert!(status.gdb_addr.is_none());
+    let _released = std::net::TcpListener::bind(addr).unwrap();
+    app.close().unwrap();
+}
