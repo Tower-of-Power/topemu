@@ -72,8 +72,9 @@ pub use md::{
     application_rank, cartridge_ticks_per_ms,
 };
 pub use top_bus::{
-    AdapterObservation, Apply, AudioStem, Class as ApplyClass, CycleKind, CycleStatus, DreqChannel,
-    Event, Flow, MdRam, MdRamWrite, Observer, ProbeEvent, Reservation, SourceId,
+    AdapterObservation, Apply, AudioStem, BusIrqEvent, BusWaitCategory, Class as ApplyClass,
+    CycleKind, CycleStatus, DreqChannel, Event, Flow, IrqSource, MdRam, MdRamWrite, Observer,
+    ProbeEvent, Reservation, SourceId, VdpDmaKind, VdpFifoEvent, VdpSpace,
 };
 pub use top_m68000::DebugRegister as M68kDebugRegister;
 pub use top_sh7604::{decode as sh2_decode, isa::Registers as Sh2Registers};
@@ -82,6 +83,7 @@ pub use top_state::{
     StateHash, ack,
 };
 pub use top_time::Time;
+pub use top_vdp::{CommitPreview, DmaPhase, FifoEntryView, FifoView};
 pub use top_z80::DebugPokeError as Z80DebugPokeError;
 pub use top_z80::DebugRegister as Z80DebugRegister;
 pub use top_z80::Registers as Z80Registers;

@@ -266,24 +266,7 @@ pub(super) fn chips(
             );
         }
         if let Some(board) = status.board.filter(|_| model.game.is_some()) {
-            chip(
-                out,
-                if board.source == BoardSource::Converter {
-                    board.short.to_owned()
-                } else {
-                    format!("Board {} · {}", board.short, board.source.label())
-                },
-                if board.source == BoardSource::Converter {
-                    board.full.to_owned()
-                } else {
-                    format!(
-                        "Cartridge board: {}, {}.",
-                        board.full,
-                        board.source.description()
-                    )
-                },
-                board.source.tone(),
-            );
+            out.push(board_chip(board));
         }
     }
     out
@@ -299,12 +282,12 @@ fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
                 Tone::Warning,
             );
         } else {
-            chip(
-                out,
-                format!("Video {backend}"),
-                format!("Drawing with {backend}."),
-                Tone::Quiet,
-            );
+            out.push(Chip {
+                label: format!("Video {backend}"),
+                short: Some(backend.to_owned()),
+                description: format!("Drawing with {backend}."),
+                tone: Tone::Quiet,
+            });
         }
     }
 }
@@ -312,12 +295,36 @@ fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
 fn launching_chip(launching: &super::Launching) -> Chip {
     Chip {
         label: super::launching_label(launching),
+        short: None,
         description: format!(
             "TopEmu is preparing {}. It starts as soon as it is ready, \
              or a dialog says why it could not.",
             launching.title
         ),
         tone: Tone::Primary,
+    }
+}
+
+fn board_chip(board: &BoardReading<'_>) -> Chip {
+    let tone = board.source.tone();
+    let converter = board.source == BoardSource::Converter;
+    Chip {
+        label: if converter {
+            board.short.to_owned()
+        } else {
+            format!("Board {} · {}", board.short, board.source.label())
+        },
+        short: matches!(tone, Tone::Quiet).then(|| board.short.to_owned()),
+        description: if converter {
+            board.full.to_owned()
+        } else {
+            format!(
+                "Cartridge board: {}, {}.",
+                board.full,
+                board.source.description()
+            )
+        },
+        tone,
     }
 }
 
@@ -458,6 +465,7 @@ fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool) {
 
 pub(super) struct Chip {
     label: String,
+    short: Option<String>,
     description: String,
     tone: Tone,
 }
@@ -499,6 +507,7 @@ fn media_chips(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
 fn scan_chip(scan: &str) -> Chip {
     Chip {
         label: scan.into(),
+        short: None,
         description: scan.into(),
         tone: Tone::Primary,
     }
@@ -507,6 +516,7 @@ fn scan_chip(scan: &str) -> Chip {
 fn chip(out: &mut Vec<Chip>, label: impl Into<String>, description: impl Into<String>, tone: Tone) {
     out.push(Chip {
         label: label.into(),
+        short: None,
         description: description.into(),
         tone,
     });
@@ -527,13 +537,42 @@ pub(super) fn lines(
 ) -> (Vec<Vec<Placed>>, f32) {
     let spacing = ui.spacing().item_spacing;
     let width = width - panel.sum().x;
+    let mut placed: Vec<_> = chips
+        .into_iter()
+        .map(|chip| {
+            let laid = design::Chip::new(&chip.label, chip.tone.design()).layout(ui.painter());
+            Placed { chip, laid }
+        })
+        .collect();
+    let needed = |items: &[Placed]| {
+        items
+            .iter()
+            .map(|item| item.laid.size().x + spacing.x)
+            .sum::<f32>()
+            - spacing.x
+    };
+    if needed(&placed) > width {
+        // Preserve the text size, row height and all warnings. Only shorten
+        // quiet readings, keeping full names for tooltips and screen readers.
+        for item in &mut placed {
+            if let Some(text) = &item.chip.short {
+                item.laid = design::Chip::new(text, item.chip.tone.design()).layout(ui.painter());
+            }
+        }
+        if needed(&placed) > width {
+            for item in &mut placed {
+                item.laid.tighten();
+            }
+        }
+    } else {
+        for item in &mut placed {
+            item.chip.short = None;
+        }
+    }
     let mut lines: Vec<Vec<Placed>> = Vec::new();
     let (mut used, mut tallest) = (0_f32, 0_f32);
-    for chip in chips {
-        // Laid out here, once: the same galley is painted below.
-        let laid = design::Chip::new(&chip.label, chip.tone.design()).layout(ui.painter());
-        let size = laid.size();
-        let placed = Placed { chip, laid };
+    for placed in placed {
+        let size = placed.laid.size();
         tallest = tallest.max(size.y);
         match lines.last_mut() {
             Some(line) if used + spacing.x + size.x <= width => {
@@ -562,6 +601,9 @@ pub(super) fn show(ui: &mut Ui, lines: Vec<Vec<Placed>>) {
         ui.horizontal(|ui| {
             for Placed { chip, laid } in line {
                 let label = laid.show(ui, &chip.label);
+                if chip.short.is_some() {
+                    label.clone().on_hover_text(&chip.label);
+                }
                 ui.ctx().accesskit_node_builder(label.id, |node| {
                     node.set_description(chip.description);
                 });

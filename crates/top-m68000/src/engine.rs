@@ -750,7 +750,7 @@ impl M68000 {
             s.au.wrapping_sub(4)
         };
         self.enter(EXCEPTIONS.interrupt);
-        bus.interrupt_at(Some(self.st.now));
+        bus.interrupt_accepted(self.st.now, self.st.inl);
         if B::OBSERVED {
             bus.probe(&ProbeEvent::Accept {
                 master: self.cfg.master,

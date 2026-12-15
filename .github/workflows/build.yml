@@ -83,7 +83,7 @@ jobs:
     name: ${{ matrix.os }} ${{ matrix.arch }}
     needs: tmss
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180 # macOS arm64 release (fat LTO) took >90 min on 2026-12-14; see the build-cost issue
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:

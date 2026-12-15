@@ -206,7 +206,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut mega_cd_retry = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
-        let frame = self.bridge.run(input, events, |ui| {
+        let mut frame = self.bridge.run(input, events, |ui| {
             if status_model.recording_seconds.is_some() {
                 ui.request_repaint_after(Duration::from_secs(1));
             }
@@ -227,6 +227,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Some(&mut panel),
                 Some(&mut draw_cheats),
             );
+            if output.game_only {
+                gun.sample(
+                    ui,
+                    output.video_rect,
+                    output.game_rect,
+                    &self.input,
+                    true,
+                    self.shell.justifier_reload_down(ui),
+                );
+                return;
+            }
             self.vdp_viewers.pick_picture(
                 ui,
                 output.video_rect,
@@ -409,6 +420,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.shell.justifier_reload_down(ui),
             );
         });
+        if output.game_only {
+            // Discard any fading popup meshes, but deliver the atlas updates
+            // so the normal UI can resume on the next Escape.
+            frame.meshes.clear();
+            frame.cursor_icon = top_ui::CursorIcon::None;
+            self.presenter.preview = None;
+            self.presenter.crosshair = None;
+            self.presenter.shot_marker = None;
+            self.gun_presses = gun.presses;
+            return (frame, output, changes);
+        }
         self.presenter.preview = self.presenter.picture.as_ref().and_then(|p| {
             self.vdp_viewers
                 .preview_frame(p.as_frame(), p.palette.as_deref())

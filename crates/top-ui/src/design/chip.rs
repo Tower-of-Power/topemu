@@ -69,6 +69,11 @@ impl<'a> Chip<'a> {
 }
 
 impl LaidChip {
+    /// Keep the text and height intact when a status row needs less padding.
+    pub(crate) fn tighten(&mut self) {
+        self.size.x = self.galley.size().x + 2. * space::XS;
+    }
+
     #[must_use]
     pub const fn size(&self) -> Vec2 {
         self.size

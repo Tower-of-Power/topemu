@@ -765,6 +765,20 @@ impl<O: Observer> Observer for CdlObserver<'_, O> {
         | top_core::bus_probes::WRITE
         | top_core::bus_probes::RMW_WRITE;
     const BUS_STREAMS: bool = O::BUS_STREAMS;
+    const VDP_DMA_FIFO: bool = O::VDP_DMA_FIFO;
+    fn wants_vdp_fifo(&self) -> bool {
+        self.base.wants_vdp_fifo()
+    }
+    const BUS_IRQ_TELEMETRY: bool = O::BUS_IRQ_TELEMETRY;
+    fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
+        self.base.md_vdp_fifo(event);
+    }
+    fn wants_bus_irq(&self) -> bool {
+        self.base.wants_bus_irq()
+    }
+    fn md_bus_irq(&self, event: top_core::BusIrqEvent) {
+        self.base.md_bus_irq(event);
+    }
     const MD_RAM_WRITES: bool = true;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
     const MD_EVENTS: bool = true;

@@ -277,3 +277,24 @@ fn append_control(
     data.extend(control);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standalone_32x_cartridge_export_is_blocked_by_u0052() {
+        let mut song =
+            crate::format::read_song(include_str!("../tests/fixtures/groove.topsong")).unwrap();
+        song.expansion = Expansion::X32;
+        let error = export(&song, 0, None).unwrap_err();
+        assert!(
+            matches!(error, Error::X32Boot),
+            "expected the U-0052 standalone-boot block, got {error}"
+        );
+        assert!(
+            error.to_string().contains("U-0052"),
+            "diagnostic must name the unknown: {error}"
+        );
+    }
+}

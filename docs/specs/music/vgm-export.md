@@ -80,8 +80,12 @@ stream and the recorded loop offset. Register writes use `58` (bank A)
 and `59` (bank B); ADPCM-B registers have no `58`/`59` representation and
 are rejected. GD3 reports the system as `SNK Neo Geo CD` / `ネオジオCD`.
 
-The MD header occupies 64 bytes. Set both chip clocks from the profile,
-using the nearest integer to MCLK divided by 15 for PSG and by 7 for YM2612.
+The unexpanded MD header occupies 64 bytes; this paragraph applies only
+to that subset. Expansion VGMs are larger: the Mega CD header occupies
+`0x70` bytes, the 32X header `0x74` bytes, and the Neo Geo CD header
+`0x50` bytes (see above). Set both chip clocks
+from the profile, using the nearest integer to MCLK divided by 15 for PSG
+and by 7 for YM2612.
 
 | Profile | Sega PSG (Hz) | YM2612 (Hz) |
 |---|---:|---:|

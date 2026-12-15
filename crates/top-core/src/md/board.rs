@@ -2502,6 +2502,17 @@ impl<const N: usize> BoardState<N> {
                     self.state
                         .busreq
                         .drive(&TIMEBASE, &BUSREQ, level, Time::md(at));
+                    if X::OBSERVED
+                        && <X::Obs as top_bus::Observer>::BUS_IRQ_TELEMETRY
+                        && let Some(observer) = exec.exec.observer()
+                        && top_bus::Observer::wants_bus_irq(observer)
+                    {
+                        use top_bus::Observer;
+                        observer.md_bus_irq(top_bus::BusIrqEvent::BusReq {
+                            asserted: level != 0,
+                            at: Time::md(at),
+                        });
+                    }
                     if X::OBSERVED && <X::Obs as top_bus::Observer>::MD_EVENTS {
                         use top_bus::{Observer, observe as obs};
                         let (timing, status) = receipt();
