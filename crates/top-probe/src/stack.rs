@@ -173,6 +173,7 @@ mod tests {
                 return_pc: 8,
                 caller,
             },
+            interrupt_frame: None,
         };
         mux.observe_stack(cpu as u8, call, 3);
         let mark = mux.mark();
@@ -188,6 +189,7 @@ mod tests {
             pc: 8,
             level: caller,
             flow: StackFlow::Return { popped: caller },
+            interrupt_frame: None,
         };
         mux.observe_stack(cpu as u8, ret, 3);
         assert!(mux.complete(cpu, ret.at));

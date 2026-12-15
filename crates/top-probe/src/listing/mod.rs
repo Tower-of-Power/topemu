@@ -18,7 +18,9 @@ pub enum Cpu {
     Z80,
 }
 impl Cpu {
-    pub(crate) const fn mask(self) -> u32 {
+    /// Mask of addresses representable on this CPU's logical bus.
+    #[must_use]
+    pub const fn mask(self) -> u32 {
         match self {
             Self::M68k => 0xff_ffff,
             Self::Z80 => 0xffff,

@@ -7,11 +7,12 @@ mod cdl;
 mod dma_fifo;
 mod kdebug;
 mod mutation;
+mod profiler;
 mod source;
 mod trace;
 mod vdp_raster;
 
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
 use top_core::observe::StackLevel;
 use top_core::{
@@ -144,6 +145,8 @@ pub(crate) struct DebugState {
     bus_irq_epoch: u64,
     vdp_raster: Option<vdp_raster::Log>,
     vdp_raster_epoch: u64,
+    profiler: Option<Box<profiler::Log>>,
+    profiler_epoch: u64,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
     source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -182,6 +185,8 @@ impl Default for DebugState {
             bus_irq_epoch: 0,
             vdp_raster: None,
             vdp_raster_epoch: 0,
+            profiler: None,
+            profiler_epoch: 0,
             ceiling: None,
             rules: BTreeMap::new(),
             source_rule_pcs: BTreeMap::new(),
@@ -243,6 +248,9 @@ fn stack_level(system: &System<Md>, master: MasterSlot) -> StackLevel {
 
 impl DebugState {
     fn observe_from(&mut self, system: &System<Md>) {
+        if let Some(log) = self.profiler.as_deref_mut() {
+            log.sync(system.cut(), system.debug_epoch());
+        }
         let gap = self.observed_until != Some(system.cut());
         if let Some(log) = &mut self.dma_fifo
             && (gap || log.needs_sync())
@@ -403,6 +411,10 @@ impl DebugState {
             self.vdp_raster_epoch = self.vdp_raster_epoch.wrapping_add(1);
             *log = vdp_raster::Log::new(self.vdp_raster_epoch);
         }
+        if let Some(log) = self.profiler.as_deref_mut() {
+            self.profiler_epoch = self.profiler_epoch.wrapping_add(1);
+            *log = profiler::Log::new(self.profiler_epoch);
+        }
         self.exec.invalidate_history();
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
@@ -456,6 +468,9 @@ impl DebugState {
         if self.vdp_raster.take().is_some() {
             self.vdp_raster_epoch = self.vdp_raster_epoch.wrapping_add(1);
         }
+        if self.profiler.take().is_some() {
+            self.profiler_epoch = self.profiler_epoch.wrapping_add(1);
+        }
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
         self.cancel_step();
@@ -501,6 +516,7 @@ impl DebugState {
             || self.dma_fifo.is_some()
             || self.bus_irq.is_some()
             || self.vdp_raster_active()
+            || self.profiler.is_some()
     }
 
     pub(crate) fn collecting(&self) -> bool {
@@ -514,6 +530,12 @@ impl DebugState {
     pub(crate) fn finish_vdp_raster_field(&mut self, field: top_core::av::FieldInfo) {
         if let Some(log) = &mut self.vdp_raster {
             log.finish_field(field);
+        }
+    }
+
+    pub(crate) fn restore_profiler_prediction(&mut self, cut: Time, previous: u64, current: u64) {
+        if let Some(log) = self.profiler.as_deref_mut() {
+            log.restore_prediction(cut, previous, current);
         }
     }
 
@@ -613,10 +635,12 @@ impl DebugState {
         loop {
             self.observe_from(system);
             let armed = self.armed();
+            let collecting = !armed && self.collecting();
+            let collectors = (self.bus_irq.as_mut(), self.vdp_raster.as_mut());
+            let profile = self.profiler.as_deref_mut().map(|log| (log, &self.symbols));
             if !armed {
-                if self.collecting() || journal.is_some() {
+                if collecting || journal.is_some() {
                     let writers = self.writers.as_mut();
-                    let collectors = (self.bus_irq.as_mut(), self.vdp_raster.as_mut());
                     let from = system.cut();
                     let outcome = self.exec.with_observer(
                         |base| access_observer::SharedObserver::new(base),
@@ -628,7 +652,7 @@ impl DebugState {
                                     (
                                         journal.as_deref_mut(),
                                         self.trace.as_mut(),
-                                        self.cdl.as_mut(),
+                                        (self.cdl.as_mut(), profile),
                                         self.dma_fifo.as_mut(),
                                     ),
                                     system,
@@ -670,8 +694,9 @@ impl DebugState {
                 && trace.is_none()
                 && cdl.is_none()
                 && dma_fifo.is_none()
-                && self.bus_irq.is_none()
-                && self.vdp_raster.is_none();
+                && collectors.0.is_none()
+                && collectors.1.is_none()
+                && profile.is_none();
             let outcome = if plain_mux {
                 // Fast path: plain breakpoints and stepping without collectors
                 // or access/write watches keep a direct `Inspect<Mux>` driver.
@@ -686,8 +711,8 @@ impl DebugState {
                     ),
                     (
                         book,
-                        (self.bus_irq.as_mut(), self.vdp_raster.as_mut()),
-                        (journal, console, trace, cdl, dma_fifo),
+                        collectors,
+                        (journal, console, trace, (cdl, profile), dma_fifo),
                     ),
                     system,
                     target,
@@ -866,10 +891,10 @@ impl DebugState {
 fn run_unarmed_observed(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
     writers: Option<&mut Writers>,
-    (journal, trace, cdl, dma_fifo): (
+    (journal, trace, cpu, dma_fifo): (
         Option<&mut crate::Observation>,
         Option<&mut trace::TraceLog>,
-        Option<&mut cdl::CdlLog>,
+        CpuCollectors<'_>,
         Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
@@ -884,7 +909,7 @@ fn run_unarmed_observed(
         let outcome = push_shared!(exec, |base| WriterObserver { base, writers }, |exec| {
             run_unarmed_journal(
                 exec,
-                (journal, trace, cdl, dma_fifo),
+                (journal, trace, cpu, dma_fifo),
                 system,
                 target,
                 (recovery, output),
@@ -896,7 +921,7 @@ fn run_unarmed_observed(
     } else {
         run_unarmed_journal(
             exec,
-            (journal, trace, cdl, dma_fifo),
+            (journal, trace, cpu, dma_fifo),
             system,
             target,
             (recovery, output),
@@ -908,10 +933,10 @@ fn run_unarmed_observed(
 #[allow(clippy::type_complexity)] // Fixed unarmed observer-layer tuple.
 fn run_unarmed_journal(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (journal, trace, cdl, dma_fifo): (
+    (journal, trace, cpu, dma_fifo): (
         Option<&mut crate::Observation>,
         Option<&mut trace::TraceLog>,
-        Option<&mut cdl::CdlLog>,
+        CpuCollectors<'_>,
         Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
@@ -928,7 +953,7 @@ fn run_unarmed_journal(
             |base| crate::observe::CaptureJournal(journal.into(), base),
             |exec| run_unarmed_trace(
                 exec,
-                (trace, cdl, dma_fifo),
+                (trace, cpu, dma_fifo),
                 system,
                 target,
                 (recovery, output),
@@ -938,7 +963,7 @@ fn run_unarmed_journal(
     } else {
         run_unarmed_trace(
             exec,
-            (trace, cdl, dma_fifo),
+            (trace, cpu, dma_fifo),
             system,
             target,
             (recovery, output),
@@ -950,9 +975,9 @@ fn run_unarmed_journal(
 #[allow(clippy::type_complexity)] // Fixed unarmed observer-layer tuple.
 fn run_unarmed_trace(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (trace, cdl, dma_fifo): (
+    (trace, cpu, dma_fifo): (
         Option<&mut trace::TraceLog>,
-        Option<&mut cdl::CdlLog>,
+        CpuCollectors<'_>,
         Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
@@ -972,7 +997,7 @@ fn run_unarmed_trace(
                 |base| trace::TraceObserver::<_, true>::new(base, &mut pass),
                 |exec| run_unarmed_dma_fifo(
                     exec,
-                    (cdl, dma_fifo),
+                    (cpu, dma_fifo),
                     system,
                     target,
                     (recovery, output),
@@ -985,7 +1010,7 @@ fn run_unarmed_trace(
                 |base| trace::TraceObserver::<_, false>::new(base, &mut pass),
                 |exec| run_unarmed_dma_fifo(
                     exec,
-                    (cdl, dma_fifo),
+                    (cpu, dma_fifo),
                     system,
                     target,
                     (recovery, output),
@@ -1002,7 +1027,7 @@ fn run_unarmed_trace(
     } else {
         run_unarmed_dma_fifo(
             exec,
-            (cdl, dma_fifo),
+            (cpu, dma_fifo),
             system,
             target,
             (recovery, output),
@@ -1013,7 +1038,7 @@ fn run_unarmed_trace(
 
 fn run_unarmed_dma_fifo(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (cdl, dma_fifo): (Option<&mut cdl::CdlLog>, Option<&mut dma_fifo::DmaFifoLog>),
+    (cpu, dma_fifo): (CpuCollectors<'_>, Option<&mut dma_fifo::DmaFifoLog>),
     system: &mut System<Md>,
     target: Time,
     (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
@@ -1029,7 +1054,7 @@ fn run_unarmed_dma_fifo(
             |base| dma_fifo::DmaFifoObserver::new(base, &mut pass),
             |exec| run_unarmed_cdl(
                 exec,
-                cdl,
+                cpu,
                 system,
                 target,
                 (recovery, output),
@@ -1045,7 +1070,7 @@ fn run_unarmed_dma_fifo(
     } else {
         run_unarmed_cdl(
             exec,
-            cdl,
+            cpu,
             system,
             target,
             (recovery, output),
@@ -1056,7 +1081,7 @@ fn run_unarmed_dma_fifo(
 
 fn run_unarmed_cdl(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    cdl: Option<&mut cdl::CdlLog>,
+    (cdl, profile): CpuCollectors<'_>,
     system: &mut System<Md>,
     target: Time,
     (recovery, output): (&mut Slot<MdMachine>, &mut top_core::MdOutput),
@@ -1065,16 +1090,15 @@ fn run_unarmed_cdl(
         &mut impl top_core::av::AudioSink,
     ),
 ) -> top_core::RunOutcome<Vec<top_core::RuleMatch<MdDebugReason>>> {
+    let run = |exec: &mut Inspect<access_observer::SharedObserver<'_>>| {
+        with_profiler(exec, profile, |exec| {
+            exec.stopping = false;
+            system.run_with_output(exec, target, recovery, output, video, audio)
+        })
+    };
     if let Some(cdl) = cdl {
         let mut pass = cdl.begin();
-        let outcome = push_shared!(
-            exec,
-            |base| cdl::CdlObserver::new(base, &mut pass),
-            |exec| {
-                exec.stopping = false;
-                system.run_with_output(exec, target, recovery, output, video, audio)
-            }
-        );
+        let outcome = push_shared!(exec, |base| cdl::CdlObserver::new(base, &mut pass), run);
         if is_retained_outcome(&outcome) {
             cdl.retain(pass);
         } else {
@@ -1082,8 +1106,7 @@ fn run_unarmed_cdl(
         }
         outcome
     } else {
-        exec.stopping = false;
-        system.run_with_output(exec, target, recovery, output, video, audio)
+        run(exec)
     }
 }
 
@@ -1111,6 +1134,29 @@ fn with_device_collectors<R>(
         log.retain(pass, &outcome);
         outcome
     })
+}
+
+type ProfileCapture<'a> = Option<(&'a mut profiler::Log, &'a Symbols)>;
+type CpuCollectors<'a> = (Option<&'a mut cdl::CdlLog>, ProfileCapture<'a>);
+
+// Wrap the scheduler-facing observer so profiling sees instruction starts even
+// when another collector (such as CaptureJournal) consumes its own copy.
+fn with_profiler<R>(
+    exec: &mut Inspect<access_observer::SharedObserver<'_>>,
+    profile: ProfileCapture<'_>,
+    run: impl FnOnce(&mut Inspect<access_observer::SharedObserver<'_>>) -> top_core::RunOutcome<R>,
+) -> top_core::RunOutcome<R> {
+    let Some((log, symbols)) = profile else {
+        return run(exec);
+    };
+    let mut pass = log.begin();
+    let outcome = push_shared!(
+        exec,
+        |base| profiler::ProfilerObserver::new(base, &mut pass),
+        run
+    );
+    log.finish(pass, &outcome, symbols);
+    outcome
 }
 
 fn with_bus_irq<R>(
@@ -1162,7 +1208,7 @@ fn run_armed_shared(
             Option<&mut crate::Observation>,
             Option<&mut kdebug::Console>,
             Option<&mut trace::TraceLog>,
-            Option<&mut cdl::CdlLog>,
+            CpuCollectors<'_>,
             Option<&mut dma_fifo::DmaFifoLog>,
         ),
     ),
@@ -1242,7 +1288,7 @@ fn run_armed_writers(
         Option<&mut crate::Observation>,
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
-        Option<&mut cdl::CdlLog>,
+        CpuCollectors<'_>,
         Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
@@ -1277,11 +1323,11 @@ fn retain_writers<R>(writers: &mut Writers, outcome: &top_core::RunOutcome<R>, c
 fn run_armed(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
     book: &mut Book,
-    (journal, console, trace, cdl, dma_fifo): (
+    (journal, console, trace, cpu, dma_fifo): (
         Option<&mut crate::Observation>,
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
-        Option<&mut cdl::CdlLog>,
+        CpuCollectors<'_>,
         Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
@@ -1305,7 +1351,7 @@ fn run_armed(
                     push_shared!(exec, |base| RuleObserver::new(base, book), |exec| {
                         run_console(
                             exec,
-                            (console, trace, cdl, dma_fifo),
+                            (console, trace, cpu, dma_fifo),
                             system,
                             target,
                             slots,
@@ -1315,7 +1361,7 @@ fn run_armed(
                 } else {
                     run_console(
                         exec,
-                        (console, trace, cdl, dma_fifo),
+                        (console, trace, cpu, dma_fifo),
                         system,
                         target,
                         slots,
@@ -1328,7 +1374,7 @@ fn run_armed(
         push_shared!(exec, |base| RuleObserver::new(base, book), |exec| {
             run_console(
                 exec,
-                (console, trace, cdl, dma_fifo),
+                (console, trace, cpu, dma_fifo),
                 system,
                 target,
                 slots,
@@ -1338,7 +1384,7 @@ fn run_armed(
     } else {
         run_console(
             exec,
-            (console, trace, cdl, dma_fifo),
+            (console, trace, cpu, dma_fifo),
             system,
             target,
             slots,
@@ -1350,10 +1396,10 @@ fn run_armed(
 #[allow(clippy::type_complexity)] // Fixed observer-layer tuple.
 fn run_console(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (console, trace, cdl, dma_fifo): (
+    (console, trace, cpu, dma_fifo): (
         Option<&mut kdebug::Console>,
         Option<&mut trace::TraceLog>,
-        Option<&mut cdl::CdlLog>,
+        CpuCollectors<'_>,
         Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
@@ -1368,7 +1414,7 @@ fn run_console(
     let Some(console) = console else {
         return run_trace_armed(
             exec,
-            (trace, cdl, dma_fifo),
+            (trace, cpu, dma_fifo),
             system,
             target,
             (recovery, ceiling),
@@ -1381,7 +1427,7 @@ fn run_console(
         |base| kdebug::ConsoleObserver::new(base, &mut pass),
         |exec| run_trace_armed(
             exec,
-            (trace, cdl, dma_fifo),
+            (trace, cpu, dma_fifo),
             system,
             target,
             (recovery, ceiling),
@@ -1400,9 +1446,9 @@ fn run_console(
 #[allow(clippy::type_complexity)] // Fixed observer-layer tuple.
 fn run_trace_armed(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (trace, cdl, dma_fifo): (
+    (trace, cpu, dma_fifo): (
         Option<&mut trace::TraceLog>,
-        Option<&mut cdl::CdlLog>,
+        CpuCollectors<'_>,
         Option<&mut dma_fifo::DmaFifoLog>,
     ),
     system: &mut System<Md>,
@@ -1416,7 +1462,7 @@ fn run_trace_armed(
     let Some(trace) = trace else {
         return run_dma_fifo_armed(
             exec,
-            (cdl, dma_fifo),
+            (cpu, dma_fifo),
             system,
             target,
             (recovery, ceiling),
@@ -1431,7 +1477,7 @@ fn run_trace_armed(
             |base| trace::TraceObserver::<_, true>::new(base, &mut pass),
             |exec| run_dma_fifo_armed(
                 exec,
-                (cdl, dma_fifo),
+                (cpu, dma_fifo),
                 system,
                 target,
                 (recovery, ceiling),
@@ -1444,7 +1490,7 @@ fn run_trace_armed(
             |base| trace::TraceObserver::<_, false>::new(base, &mut pass),
             |exec| run_dma_fifo_armed(
                 exec,
-                (cdl, dma_fifo),
+                (cpu, dma_fifo),
                 system,
                 target,
                 (recovery, ceiling),
@@ -1462,7 +1508,7 @@ fn run_trace_armed(
 
 fn run_dma_fifo_armed(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    (cdl, dma_fifo): (Option<&mut cdl::CdlLog>, Option<&mut dma_fifo::DmaFifoLog>),
+    (cpu, dma_fifo): (CpuCollectors<'_>, Option<&mut dma_fifo::DmaFifoLog>),
     system: &mut System<Md>,
     target: Time,
     (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
@@ -1474,7 +1520,7 @@ fn run_dma_fifo_armed(
     let Some(dma_fifo) = dma_fifo else {
         return run_cdl_armed(
             exec,
-            cdl,
+            cpu,
             system,
             target,
             (recovery, ceiling),
@@ -1487,7 +1533,7 @@ fn run_dma_fifo_armed(
         |base| dma_fifo::DmaFifoObserver::new(base, &mut pass),
         |exec| run_cdl_armed(
             exec,
-            cdl,
+            cpu,
             system,
             target,
             (recovery, ceiling),
@@ -1504,7 +1550,7 @@ fn run_dma_fifo_armed(
 
 fn run_cdl_armed(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
-    cdl: Option<&mut cdl::CdlLog>,
+    (cdl, profile): CpuCollectors<'_>,
     system: &mut System<Md>,
     target: Time,
     (recovery, ceiling): (&mut Slot<MdMachine>, &mut Slot<MdMachine>),
@@ -1513,15 +1559,16 @@ fn run_cdl_armed(
         &mut impl top_core::av::AudioSink,
     ),
 ) -> top_core::RunOutcome<top_probe::MdDebugReason> {
+    let run = |exec: &mut Inspect<access_observer::SharedObserver<'_>>| {
+        with_profiler(exec, profile, |exec| {
+            system.run_stoppable(exec, target, recovery, ceiling, video, audio)
+        })
+    };
     let Some(cdl) = cdl else {
-        return system.run_stoppable(exec, target, recovery, ceiling, video, audio);
+        return run(exec);
     };
     let mut pass = cdl.begin();
-    let outcome = push_shared!(
-        exec,
-        |base| cdl::CdlObserver::new(base, &mut pass),
-        |exec| { system.run_stoppable(exec, target, recovery, ceiling, video, audio) }
-    );
+    let outcome = push_shared!(exec, |base| cdl::CdlObserver::new(base, &mut pass), run);
     if is_retained_outcome(&outcome) {
         cdl.retain(pass);
     } else {
@@ -2478,6 +2525,56 @@ impl Probe for DebugSession {
         let log = debug.vdp_raster.as_mut().ok_or(DebugError::Unavailable)?;
         debug.vdp_raster_epoch = debug.vdp_raster_epoch.wrapping_add(1);
         *log = vdp_raster::Log::new(debug.vdp_raster_epoch);
+        Ok(())
+    }
+
+    fn md_profiler_enabled(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        (!self.is_pbc()).then_some(self.staging.debug.profiler.is_some())
+    }
+
+    fn set_md_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let cut = self.cut();
+        let debug = &mut self.staging.debug;
+        if enabled != debug.profiler.is_some() {
+            debug.profiler_epoch = debug.profiler_epoch.wrapping_add(1);
+            debug.profiler = enabled.then(|| {
+                let mut log = profiler::Log::new(debug.profiler_epoch);
+                log.sync(cut, self.system.debug_epoch());
+                Box::new(log)
+            });
+        }
+        Ok(())
+    }
+
+    fn md_profiler_view(&self) -> Result<top_host_api::MdProfilerView, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let debug = &self.staging.debug;
+        let log = debug.profiler.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(log.view(&debug.symbols))
+    }
+
+    fn clear_md_profiler(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let cut = self.cut();
+        let debug = &mut self.staging.debug;
+        let log = debug
+            .profiler
+            .as_deref_mut()
+            .ok_or(DebugError::Unavailable)?;
+        debug.profiler_epoch = debug.profiler_epoch.wrapping_add(1);
+        *log = profiler::Log::new(debug.profiler_epoch);
+        log.sync(cut, self.system.debug_epoch());
         Ok(())
     }
 

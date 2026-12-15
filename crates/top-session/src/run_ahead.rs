@@ -137,6 +137,7 @@ impl NativeSession<Md> {
         if self.system.save(&mut state.slot).is_ok() {
             let retained_index = self.next_index;
             let retained_digests = self.digests;
+            let retained_epoch = self.system.debug_epoch();
             mem::swap(&mut self.capture, &mut state.capture);
             let observation_mark = self
                 .staging
@@ -191,6 +192,11 @@ impl NativeSession<Md> {
             self.system
                 .load(&mut state.slot)
                 .expect("private run-ahead slot");
+            self.staging.debug.restore_profiler_prediction(
+                self.cut(),
+                retained_epoch,
+                self.system.debug_epoch(),
+            );
             self.system.suspend_diagnostics(false);
             if let Some(mark) = observation_mark {
                 if let Some(journal) = &mut self.staging.observation {
