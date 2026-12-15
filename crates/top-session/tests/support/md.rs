@@ -1013,6 +1013,8 @@ mod md_trace_tests;
 
 mod md_cdl_tests;
 
+mod md_dma_fifo_tests;
+
 mod debug_differential;
 
 #[path = "run_ahead_tests.rs"]

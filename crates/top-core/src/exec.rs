@@ -730,6 +730,13 @@ impl<O, C: Copy> Clone for CaptureHooks<'_, O, C> {
 impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O, C> {
     type Guard = ();
     const OBSERVED: bool = O::ENABLED && O::MD_EVENTS;
+    const VDP_DMA_FIFO: bool = O::ENABLED && O::VDP_DMA_FIFO;
+    fn wants_vdp_fifo(self) -> bool {
+        Self::VDP_DMA_FIFO && self.0.wants_vdp_fifo()
+    }
+    fn vdp_fifo(self, event: top_bus::VdpFifoEvent) {
+        self.0.md_vdp_fifo(event);
+    }
     fn scope(self, _: crate::profile::Stage) {}
     fn cause(self) -> top_bus::observe::Cause {
         self.1.cause()

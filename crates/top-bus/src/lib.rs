@@ -814,9 +814,103 @@ pub mod bus_probes {
     pub const ALL: u8 = 8;
 }
 
+/// Physical VDP storage a FIFO pop or internal DMA beat writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VdpSpace {
+    Vram,
+    Cram,
+    Vsram,
+}
+
+/// Which VDP DMA operation a telemetry event belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum VdpDmaKind {
+    Bus,
+    Fill,
+    Copy,
+}
+
+/// One opt-in VDP FIFO/DMA telemetry event (M4-1). Emitted only when the
+/// observer chain compiles in `VDP_DMA_FIFO`; carries physical, lane-level
+/// facts in application order. Host-only: never serialized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VdpFifoEvent {
+    /// A word entered the FIFO. `master` is the CPU master for CPU writes
+    /// (0 = 68000, 1 = Z80) and 2 for a bus-DMA beat. `source` is the bus
+    /// source address for bus beats. `fifo_count` is the count after push.
+    Enqueue {
+        master: u8,
+        source: Option<u32>,
+        dest_space: Option<VdpSpace>,
+        dest_address: u32,
+        code: u8,
+        value: u16,
+        fifo_count: u8,
+        at: Time,
+    },
+    /// A FIFO entry committed physically (one byte or one word).
+    /// `entry_complete` is false for the first byte of a 64 KiB VRAM word.
+    /// `space` is `None` for an invalid write or a suppressed VSRAM store:
+    /// no byte changes, but the entry still retires in order.
+    Pop {
+        space: Option<VdpSpace>,
+        offset: u32,
+        lanes: u8,
+        value: u16,
+        entry_complete: bool,
+        fifo_count: u8,
+        at: Time,
+    },
+    /// A DMA operation was armed by a command word.
+    DmaStart {
+        kind: VdpDmaKind,
+        source: u32,
+        dest_space: Option<VdpSpace>,
+        dest_address: u32,
+        length_beats: u32,
+        increment: u8,
+        at: Time,
+    },
+    /// A DMA operation finished (`completed`) or was aborted/reset.
+    DmaEnd {
+        kind: VdpDmaKind,
+        completed: bool,
+        at: Time,
+    },
+    /// One internal fill/copy beat committed (or was suppressed past the
+    /// populated VSRAM words, `suppressed`).
+    InternalCommit {
+        kind: VdpDmaKind,
+        space: Option<VdpSpace>,
+        offset: u32,
+        lanes: u8,
+        value: u16,
+        suppressed: bool,
+        at: Time,
+    },
+    /// A CPU write waited on a full FIFO; `ticks` is the wait duration in
+    /// master ticks from grant to the ready edge.
+    FifoWait { master: u8, ticks: u64, at: Time },
+    /// The bus-DMA hold on the 68000 bus was taken (`held`) or released.
+    BusHold { held: bool, at: Time },
+}
+
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
+    /// Whether this observer consumes VDP FIFO/DMA telemetry events
+    /// (`md_vdp_fifo`). Default false: Play and shipping observers pay
+    /// nothing and the deferred quiet-dot batching is preserved.
+    const VDP_DMA_FIFO: bool = false;
+    /// Runtime gate paired with [`Self::VDP_DMA_FIFO`]: lets the shared debug
+    /// observer share one MD scheduler instantiation while skipping per-dot
+    /// FIFO diffing when no DMA/FIFO collector is active.
+    fn wants_vdp_fifo(&self) -> bool {
+        Self::VDP_DMA_FIFO
+    }
+    fn md_vdp_fifo(&self, _event: VdpFifoEvent) {}
     /// Whether this observer consumes the per-cycle bus streams
     /// (`event`/`apply`/`reserve`). Observers that only match CPU probes
     /// set this to `false` so the scheduler can skip constructing bus
