@@ -45,9 +45,9 @@ enum Modify {
 #[derive(Clone, Copy)]
 enum Operand {
     Reg(u8),
-    Pointer(usize),
+    Pointer(u8),
     Indirect(u8),
-    Ram(usize),
+    Ram(u16),
     Extension,
     Program(u8),
     AtAh,
@@ -58,9 +58,9 @@ enum Operand {
 #[derive(Clone, Copy)]
 enum Destination {
     Reg(u8),
-    Pointer(usize),
+    Pointer(u8),
     Indirect(u8),
-    Ram(usize),
+    Ram(u16),
 }
 
 // tablegen: selector
@@ -77,6 +77,25 @@ enum Op {
 }
 
 impl Op {
+    #[inline]
+    fn decode(opcode: u16) -> Self {
+        // Decode the fetched word, never its address: writes to IRAM and
+        // changes to the cartridge overlay need no invalidation. The same
+        // entry also serves retries and restored mid-instruction phases.
+        static OPS: [Op; 65_536] = {
+            let mut table = [Op::Unresolved; 65_536];
+            let mut i = 0u16;
+            loop {
+                table[i as usize] = Op::from_bits(i);
+                if i == u16::MAX {
+                    break table;
+                }
+                i += 1;
+            }
+        };
+        OPS[usize::from(opcode)]
+    }
+
     /// Canonical instruction encoding (crate header, note 3). Each row is
     /// the high byte of a 16-bit first word plus low-byte fields (hex unless
     /// written as bit fields). `j` is bit 8 (RAM bank), `pp` the pointer in
@@ -114,13 +133,13 @@ impl Op {
     /// Sources: N §2.4, svpdev assembler encoders (crate header ref. \[10\]),
     /// ares `instructions.cpp` (`consensus` canonical shared forms).
     #[allow(clippy::verbose_bit_mask)] // Fixed instruction fields follow the encoding table.
-    fn decode(opcode: u16) -> Self {
+    const fn from_bits(opcode: u16) -> Self {
         let [hi, lo] = opcode.to_be_bytes();
-        let bank = usize::from(hi & 1);
-        let pointer = usize::from(lo & 3) + bank * 4;
+        let bank = hi & 1;
+        let pointer = (lo & 3) + bank * 4;
         let indirect = (lo & 15) | ((hi & 1) << 4);
         let reg = lo >> 4;
-        let ram = bank * 256 + usize::from(lo);
+        let ram = opcode & 0x1ff;
         match hi {
             0 if lo == 0x37 => Self::LoadProduct,
             0 => Self::Load(Operand::Reg(lo & 15), Destination::Reg(reg)),
@@ -141,7 +160,7 @@ impl Op {
             0x14..=0x15 if lo & 0xc == 0 => {
                 Self::Load(Operand::Reg(reg), Destination::Pointer(pointer))
             }
-            0x18..=0x1f => Self::Load(Operand::Imm(lo), Destination::Pointer(usize::from(hi & 7))),
+            0x18..=0x1f => Self::Load(Operand::Imm(lo), Destination::Pointer(hi & 7)),
             0x37 => Self::Mac(Mac::Sub),
             0x48..=0x49 if lo & 15 == 0 => Self::Branch { call: true },
             0x4a if lo & 15 == 0 => Self::Load(Operand::AtAh, Destination::Reg(reg)),
@@ -321,6 +340,8 @@ impl Svp<'_> {
 
     /// The cartridge can answer missing IROM reads only when the caller
     /// allows HACK-0010's external overlay at this edge.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Let the caller discard unused event payloads.
     pub fn clock_with_irom_overlay(
         &mut self,
         before: u64,
@@ -345,6 +366,8 @@ impl Svp<'_> {
         }
     }
 
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Let the caller discard unused event payloads.
     fn clock_edge(
         &mut self,
         at: Time,
@@ -427,6 +450,8 @@ impl Svp<'_> {
     }
 
     /// Opcode fetch, decode and, for one-slot forms, execution.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Let the caller discard unused event payloads.
     fn opcode(
         &mut self,
         at: Time,
@@ -544,6 +569,8 @@ impl Svp<'_> {
         Ok(word(&self.rom, address))
     }
 
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
     fn execute(
         &mut self,
         op: Op,
@@ -596,6 +623,8 @@ impl Svp<'_> {
         Ok(self.retire(op))
     }
 
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
     fn complete_load(
         &mut self,
         op: Op,
@@ -617,12 +646,12 @@ impl Svp<'_> {
             Destination::Reg(reg) => {
                 self.write_reg(reg, matches!(source, Operand::Reg(0)), value, at, grant)?;
             }
-            Destination::Pointer(index) => self.put_pointer(index, value),
+            Destination::Pointer(index) => self.put_pointer(usize::from(index), value),
             Destination::Indirect(pointer) => {
                 let index = self.indirect(pointer, true);
                 self.put_data(index, value);
             }
-            Destination::Ram(index) => self.put_data(index, value),
+            Destination::Ram(index) => self.put_data(usize::from(index), value),
         }
         if matches!(destination, Destination::Reg(6)) {
             self.arm(Phase::Delay, 1);
@@ -631,6 +660,7 @@ impl Svp<'_> {
         Ok(self.retire(op))
     }
 
+    #[inline]
     fn retire(&mut self, op: Op) -> Event {
         let opcode = self.s.pipe.opcode;
         self.boundary();
@@ -646,6 +676,8 @@ impl Svp<'_> {
         Event::Unresolved(opcode)
     }
 
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
     fn read_operand(
         &mut self,
         source: Operand,
@@ -655,12 +687,12 @@ impl Svp<'_> {
     ) -> Result<u16, Request> {
         Ok(match source {
             Operand::Reg(reg) => self.read_reg(reg, blind, at, grant)?,
-            Operand::Pointer(index) => self.pointer(index),
+            Operand::Pointer(index) => self.pointer(usize::from(index)),
             Operand::Indirect(pointer) => {
                 let index = self.indirect(pointer, false);
                 self.data_word(index)
             }
-            Operand::Ram(index) => self.data_word(index),
+            Operand::Ram(index) => self.data_word(usize::from(index)),
             Operand::Extension | Operand::Program(_) | Operand::AtAh => self.s.pipe.operand,
             Operand::Imm(value) => u16::from(value),
         })
@@ -919,6 +951,8 @@ impl Svp<'_> {
     /// and Y from RAM1, applying both pointer modifiers once; the next
     /// instruction sees the new product. Pipelined multiply is `official`
     /// \[1\]; ordering and N/Z behaviour are `consensus`.
+    #[inline(always)]
+    #[allow(clippy::inline_always)] // Keep the decoded operands in the DSP dispatch loop.
     fn mac(&mut self, mac: Mac) {
         let old = self.product();
         self.s.a = match mac {

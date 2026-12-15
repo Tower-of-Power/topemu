@@ -618,6 +618,8 @@ struct OracleResponses<'a, E, const N: usize>(&'a mut E);
 #[cfg(any(test, feature = "calendar-verify"))]
 impl<E: Devices<N>, const N: usize> crate::MdExt for OracleResponses<'_, E, N> {}
 #[cfg(any(test, feature = "calendar-verify"))]
+impl<E: Devices<N>, const N: usize> super::PortResponses<N> for OracleResponses<'_, E, N> {}
+#[cfg(any(test, feature = "calendar-verify"))]
 impl<E: Devices<N>, const N: usize> Responses for OracleResponses<'_, E, N> {
     const CPU_CLOCKS: [top_time::ClockDef; 2] = [E::RECEIVERS[0].clock, E::RECEIVERS[1].clock];
     fn route(&self, r: super::Route, q: &CycleReq) -> super::Route {
