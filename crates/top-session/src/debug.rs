@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 mod access_observer;
+mod audio;
 mod bus_irq;
 mod cdl;
 mod dma_fifo;
@@ -1906,6 +1907,10 @@ impl DebugSession {
 }
 
 impl Probe for DebugSession {
+    fn md_audio_view(&self) -> Result<top_host_api::MdAudioDebug, DebugError> {
+        audio::view(self)
+    }
+
     fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {
         self.admit_debug().ok()?;
         (!self.is_pbc()).then(|| {
