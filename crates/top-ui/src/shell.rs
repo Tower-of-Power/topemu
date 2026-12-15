@@ -203,6 +203,8 @@ fn library_command(command: GameListCommand) -> ShellCommand {
 
 #[derive(Debug, Default)]
 pub struct ShellOutput {
+    /// This frame uses the full client area for capture. Omit host overlays.
+    pub game_only: bool,
     pub commands: Vec<ShellCommand>,
     pub settings_opener: Option<Response>,
     pub debug_command: Option<crate::debugger::Command>,
@@ -461,6 +463,7 @@ pub struct Shell {
     slot_notice_until: f64,
     rewind_key: bool,
     fast_forward_key: bool,
+    game_only: bool,
     fullscreen_overlay_bottom: Option<f32>,
     fullscreen_cursor_until: Option<f64>,
     sc_capture: Option<bool>,
@@ -534,6 +537,7 @@ impl Shell {
         let game = model.game.map(|game| game.id);
         if self.game != game {
             self.game = game;
+            self.game_only = false;
             self.slot = SlotNumber::default();
             self.picker = SlotPicker::default();
             self.slot_notice_until = 0.;
@@ -569,6 +573,9 @@ impl Shell {
         }
         output.rewind_held = self.rewind_key;
         output.fast_forward_held = self.fast_forward_key;
+        if self.game_only && self.capture_view(ui, model, &mut output) {
+            return output;
+        }
         if model.fullscreen {
             self.fullscreen(ui, model, workspace.is_some(), &mut output);
             return output;
@@ -643,6 +650,34 @@ impl Shell {
         self.picker
             .show(ui, game.slots, &mut self.slot, model, &mut output.commands);
         output
+    }
+
+    /// OBS captures the presented surface, including anything painted on it.
+    /// Use the entire client area even when the pointer touches the top edge.
+    fn capture_view(
+        &mut self,
+        ui: &mut Ui,
+        model: ShellModel<'_>,
+        output: &mut ShellOutput,
+    ) -> bool {
+        let exit = ui.input_mut(|input| {
+            input.focused && input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+        });
+        if exit || model.game.is_none() {
+            self.game_only = false;
+            self.fullscreen_overlay_bottom = None;
+            self.fullscreen_cursor_until = None;
+            ui.ctx().request_repaint();
+            return false;
+        }
+        let area = ui.available_rect_before_wrap();
+        output.game_only = true;
+        output.game_rect = Some(physical_rect(ui, area));
+        if let Some(video) = model.game.and_then(|game| game.video) {
+            output.video_rect = draw_game(ui, area, Some(video), model.integer_scaling, None);
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        true
     }
 
     fn fullscreen(
@@ -1306,6 +1341,18 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 ui.close();
             }
             menu_item(ui, "Fullscreen", true, ShellCommand::ToggleFullscreen, out);
+            let capture = ui.add_enabled(
+                model.game.is_some(),
+                Button::new("Game only (OBS)").shortcut_text("Esc to exit"),
+            );
+            menu_role(ui, &capture, Role::MenuItem);
+            item_focus(ui, &capture);
+            if capture.clicked() {
+                self.game_only = true;
+                capture.surrender_focus();
+                ui.close();
+                ui.ctx().request_repaint();
+            }
             mars_view_menu(ui, model, out);
             if let Some(linked) = model.status.linked_gg {
                 ui.menu_button("Game Gear screens", |ui| {
