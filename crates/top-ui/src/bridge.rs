@@ -170,7 +170,26 @@ pub struct UiInput {
     pub focused: bool,
 }
 
-/// A field is being edited and the window has focus.
+// SDL only delivers composed text after text input is enabled. Keep it
+// available for type-to-search without taking keyboard focus from the list.
+#[derive(Clone, Copy)]
+pub(crate) struct TypeAhead {
+    pub field: egui::Id,
+    pub caret: egui::Rect,
+    pub started: bool,
+}
+
+impl TypeAhead {
+    fn key() -> egui::Id {
+        egui::Id::unique("type ahead target")
+    }
+
+    pub fn register(self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(Self::key(), self));
+    }
+}
+
+/// A focused window accepts text for editing or type-to-search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextInput {
     /// The caret, clipped to the surface: a thin bar as tall as the line.
@@ -203,7 +222,7 @@ pub struct UiFrame {
     /// Links to open, in the order the UI emitted them.
     pub open_urls: Vec<egui::OpenUrl>,
     /// A level, not a transition: present on every frame while a field is
-    /// edited. The shell starts the device's text input when it appears,
+    /// edited or awaiting typing. The shell starts the device's text input when it appears,
     /// stops it when it goes, and moves the input area when the caret does.
     pub text_input: Option<TextInput>,
     pub accessibility: Option<accesskit::TreeUpdate>,
@@ -285,6 +304,43 @@ impl UiBridge {
         }
     }
 
+    fn text_input(
+        &mut self,
+        platform: &egui::PlatformOutput,
+        focused: bool,
+        pixels: impl Fn(egui::Rect) -> Rect,
+    ) -> Option<TextInput> {
+        if !focused {
+            self.editing = None;
+            return None;
+        }
+        // egui asks for the composition to end when a widget requests the
+        // focus, and not when Tab or an accessibility action moves it.
+        let editing = platform
+            .ime
+            .and_then(|ime| Some((self.ctx.memory(egui::Memory::focused)?, ime)));
+        let moved = editing.map(|(id, _)| id) != self.editing;
+        self.editing = editing.map(|(id, _)| id);
+        let target = self
+            .ctx
+            .data(|data| data.get_temp::<TypeAhead>(TypeAhead::key()));
+        editing
+            .map(|(id, ime)| TextInput {
+                caret: pixels(ime.cursor_rect),
+                secret: ime.purpose == egui::IMEPurpose::Password,
+                // Auto-focus continues the composition that triggered it.
+                reset: (moved || ime.should_interrupt_composition)
+                    && !target.is_some_and(|t| t.started && t.field == id),
+            })
+            .or_else(|| {
+                target.map(|t| TextInput {
+                    caret: pixels(t.caret),
+                    secret: false,
+                    reset: moved,
+                })
+            })
+    }
+
     /// One frame: lays out `draw` and returns what the device side applies.
     #[allow(clippy::cast_precision_loss)]
     pub fn run(
@@ -333,7 +389,10 @@ impl UiBridge {
             }
             Some(event.into_egui(ppp))
         }));
-        self.ctx.data_mut(|data| data.insert_temp(source, pad));
+        self.ctx.data_mut(|data| {
+            data.insert_temp(source, pad);
+            data.remove::<TypeAhead>(TypeAhead::key());
+        });
         let output = self.ctx.run_ui(raw, draw);
         let platform = output.platform_output;
         let ppp = output.pixels_per_point;
@@ -349,14 +408,7 @@ impl UiBridge {
                 height: edge(r.max.y, height).saturating_sub(y),
             }
         };
-        // egui asks for the composition to end when a widget requests the
-        // focus, and not when Tab or an accessibility action moves it.
-        let editing = platform
-            .ime
-            .filter(|_| input.focused)
-            .and_then(|ime| Some((self.ctx.memory(egui::Memory::focused)?, ime)));
-        let moved = editing.map(|(id, _)| id) != self.editing;
-        self.editing = editing.map(|(id, _)| id);
+        let text_input = self.text_input(&platform, input.focused, pixels);
         let mut clipboard = None;
         let mut clipboard_image = None;
         let mut open_urls = Vec::new();
@@ -386,11 +438,7 @@ impl UiBridge {
                 .get(&egui::ViewportId::ROOT)
                 .map_or(Duration::MAX, |root| root.repaint_delay),
             open_urls,
-            text_input: editing.map(|(_, ime)| TextInput {
-                caret: pixels(ime.cursor_rect),
-                secret: ime.purpose == egui::IMEPurpose::Password,
-                reset: moved || ime.should_interrupt_composition,
-            }),
+            text_input,
             accessibility: platform.accesskit_update,
         }
     }

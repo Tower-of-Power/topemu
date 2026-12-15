@@ -1126,10 +1126,11 @@ impl GameList {
         }
 
         let switch = ui.make_persistent_id("library view switch");
-        if keyboard && !egui::Popup::is_any_open(ui.ctx()) {
+        let shortcuts = keyboard && !egui::Popup::is_any_open(ui.ctx());
+        if shortcuts {
             self.view_shortcut(ui, switch);
         }
-        let refresh = self.draw_toolbar(ui, filter_id, switch);
+        let refresh = self.draw_toolbar(ui, filter_id, switch, shortcuts);
         let (removed, enter_collection) = self.filter.facets.chips(ui);
         if removed {
             self.changed = true;
@@ -1357,12 +1358,32 @@ impl GameList {
         }
     }
 
+    fn typing_in_list(&self, ui: &Ui) -> bool {
+        let in_list = self.focus.has_focus(ui)
+            || ui.memory(|m| {
+                m.focused().is_none() || self.empty_widget.is_some_and(|id| m.has_focus(id))
+            });
+        in_list
+            && ui.input(|input| {
+                input.focused
+                    && input.events.iter().any(|event| match event {
+                        egui::Event::Text(text)
+                        | egui::Event::Paste(text)
+                        | egui::Event::Ime(
+                            egui::ImeEvent::Commit(text) | egui::ImeEvent::Preedit { text, .. },
+                        ) => text.chars().any(|c| !c.is_control() && !c.is_whitespace()),
+                        _ => false,
+                    })
+            })
+    }
+
     /// The library controls: filter, view, game count and Refresh.
     fn draw_toolbar(
         &mut self,
         ui: &mut Ui,
         filter_id: egui::Id,
         switch: egui::Id,
+        type_ahead: bool,
     ) -> Option<GameListCommand> {
         let refresh_id = ui.make_persistent_id("library refresh");
         let facets_id = ui.make_persistent_id("library filters");
@@ -1381,6 +1402,11 @@ impl GameList {
                     |ui| ui.label("Filter"),
                 )
                 .inner;
+            // Leave the original events for TextEdit, including IME preedit.
+            let started = type_ahead && self.typing_in_list(ui);
+            if started {
+                ui.memory_mut(|m| m.request_focus(filter_id));
+            }
             let show_hint =
                 self.filter.text.is_empty() && !ui.memory(|memory| memory.has_focus(filter_id));
             let mut field = TextEdit::singleline(&mut self.filter.text)
@@ -1391,7 +1417,18 @@ impl GameList {
             if show_hint {
                 field = field.hint_text("Title, system or region");
             }
-            if ui.add(field).labelled_by(label.id).changed() {
+            let response = ui.add(field).labelled_by(label.id);
+            if type_ahead {
+                let mut caret = response.rect;
+                caret.set_width(1.);
+                crate::bridge::TypeAhead {
+                    field: filter_id,
+                    caret,
+                    started,
+                }
+                .register(ui.ctx());
+            }
+            if response.changed() {
                 self.changed = true;
                 ui.ctx().request_repaint();
             }
