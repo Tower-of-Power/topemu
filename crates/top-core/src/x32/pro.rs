@@ -1002,12 +1002,19 @@ mod tests {
         };
         assert_eq!(cart.sh_access(&long, 0x3f_0010, 0), 0x0c01_0005);
         assert_eq!(cart.state.banks[7], 19);
+        // A retry must recover the private key latch as well as the mapper.
+        let saved = cart.state;
+        assert!(cart.mark_graphics());
         cart.reset();
         assert_eq!(
             cart.sh_access(&read, key[2], 0),
             cart.read(key[2], Size::Word)
         );
+        cart.restore(&saved);
+        assert_eq!(cart.sh_access(&long, 0x3f_0010, 0), 0x0c01_0005);
+        assert_eq!(cart.state.banks[7], 19);
         let mut cart = make(FpgaModel::Orfx);
+        assert!(!cart.mark_graphics());
         for addr in [0x3d_3e1e, 0x3d_3eb0, 0x3d_3fc2] {
             cart.sh_access(&read, addr, 0);
         }
