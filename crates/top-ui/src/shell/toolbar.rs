@@ -91,18 +91,21 @@ impl Shell {
         top_bar(ui, model.fullscreen, "shell toolbar", |ui| {
             // Work in logical points. The system scale already applies to the
             // icons and hit targets. Reserve the wider Pause/Resume state.
-            let compact = (model.game.is_some() && ui.ctx().content_rect().height() <= 540.)
-                || tools
+            let gaps = GROUPS.iter().map(|_| GAP + space::XXS).sum::<f32>();
+            let row_width = |buttons: f32| buttons + gaps - space::XXS;
+            let compact = row_width(
+                tools
                     .iter()
                     .map(|(title, ..)| {
                         ToolButton::new(if *title == "Pause" { "Resume" } else { title })
                             .labeled_width(ui)
                             + space::XXS
                     })
-                    .sum::<f32>()
-                    + GROUPS.iter().map(|_| GAP + space::XXS).sum::<f32>()
-                    - space::XXS
-                    > ui.available_width();
+                    .sum(),
+            ) > ui.available_width();
+            let separators = !compact
+                || row_width(tools.iter().map(|_| size::TOOL_COMPACT + space::XXS).sum())
+                    <= ui.available_width();
             ui.horizontal_wrapped(|ui| {
                 ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                     node.set_role(Role::Toolbar);
@@ -110,7 +113,7 @@ impl Shell {
                 });
                 ui.spacing_mut().item_spacing = vec2(space::XXS, space::XXS);
                 for (index, (title, icon, enabled, command)) in tools.into_iter().enumerate() {
-                    if GROUPS.contains(&index) {
+                    if separators && GROUPS.contains(&index) {
                         group_gap(ui, compact);
                     }
                     let selected = match command {
@@ -129,7 +132,7 @@ impl Shell {
                             .accesskit_node_builder(response.id, |node| node.set_description(hint));
                         response.on_disabled_hover_text(hint)
                     } else {
-                        self.toolbar_hint(ui, response, title, command)
+                        self.toolbar_hint(ui, response, title, command, compact)
                     };
                     let response = match game_settings_hint(model, command) {
                         Some(hint) if !enabled => {
@@ -268,6 +271,7 @@ impl Shell {
         response: egui::Response,
         title: &str,
         command: ShellCommand,
+        compact: bool,
     ) -> egui::Response {
         use ShellCommand as Cmd;
         let hotkey = match command {
@@ -285,8 +289,10 @@ impl Shell {
                 format!("{title} ({key})")
             };
             response.on_hover_text(&hint).on_disabled_hover_text(hint)
-        } else {
+        } else if compact {
             response.on_hover_text(title).on_disabled_hover_text(title)
+        } else {
+            response
         }
     }
 }
@@ -339,7 +345,7 @@ fn toolbar_button(
 /// A hairline between two groups of commands.
 fn group_gap(ui: &mut Ui, compact: bool) {
     let height = if compact {
-        ToolButton::COMPACT_SIZE
+        size::TOOL_COMPACT
     } else {
         size::TOOL[1]
     };

@@ -39,8 +39,6 @@ impl<'a> ToolButton<'a> {
         self
     }
 
-    pub(crate) const COMPACT_SIZE: f32 = 36.;
-
     pub(crate) const fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
         self
@@ -66,7 +64,7 @@ impl<'a> ToolButton<'a> {
     pub fn show(self, ui: &mut Ui, icon: impl FnOnce(&Ui, Pos2, Color32)) -> Response {
         let label = (!self.compact).then(|| self.label(ui));
         let size = label.as_ref().map_or_else(
-            || egui::Vec2::splat(Self::COMPACT_SIZE),
+            || egui::Vec2::splat(size::TOOL_COMPACT),
             |galley| vec2(Self::width(galley), size::TOOL[1]),
         );
         let (rect, response) = ui.allocate_exact_size(size, self.sense);

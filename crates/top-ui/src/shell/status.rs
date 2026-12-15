@@ -212,12 +212,12 @@ pub(super) fn chips(model: ShellModel<'_>, slot: SlotNumber, scan: Option<&str>)
                     Tone::Warning,
                 );
             } else {
-                chip(
-                    out,
-                    format!("Video {backend}"),
-                    format!("Drawing with {backend}."),
-                    Tone::Quiet,
-                );
+                out.push(Chip {
+                    label: format!("Video {backend}"),
+                    short: Some(backend.to_owned()),
+                    description: format!("Drawing with {backend}."),
+                    tone: Tone::Quiet,
+                });
             }
         }
         if let Some(audio) = status.audio {
@@ -273,30 +273,33 @@ pub(super) fn chips(model: ShellModel<'_>, slot: SlotNumber, scan: Option<&str>)
             );
         }
         if let Some(board) = status.board.filter(|_| model.game.is_some()) {
-            chip(
-                out,
-                if board.source == BoardSource::Converter {
-                    board.short.to_owned()
-                } else {
-                    format!("Board {} · {}", board.short, board.source.label())
-                },
-                if board.source == BoardSource::Converter {
-                    board.full.to_owned()
-                } else {
-                    format!(
-                        "Cartridge board: {}, {}.",
-                        board.full,
-                        board.source.description()
-                    )
-                },
-                board.source.tone(),
-            );
-            if matches!(board.source.tone(), Tone::Quiet) {
-                out.last_mut().unwrap().short = Some(board.short.to_owned());
-            }
+            out.push(board_chip(board));
         }
     }
     out
+}
+
+fn board_chip(board: &BoardReading<'_>) -> Chip {
+    let tone = board.source.tone();
+    let converter = board.source == BoardSource::Converter;
+    Chip {
+        label: if converter {
+            board.short.to_owned()
+        } else {
+            format!("Board {} · {}", board.short, board.source.label())
+        },
+        short: matches!(tone, Tone::Quiet).then(|| board.short.to_owned()),
+        description: if converter {
+            board.full.to_owned()
+        } else {
+            format!(
+                "Cartridge board: {}, {}.",
+                board.full,
+                board.source.description()
+            )
+        },
+        tone,
+    }
 }
 
 fn debug_status(out: &mut Vec<Chip>, model: ShellModel<'_>) {
@@ -515,20 +518,29 @@ pub(super) fn lines(
             Placed { chip, laid }
         })
         .collect();
-    let needed = placed
-        .iter()
-        .map(|item| item.laid.size().x + spacing.x)
-        .sum::<f32>()
-        - spacing.x;
-    if needed > width {
-        // Keep every warning and its text. Only quiet board provenance
-        // moves to a tooltip. The accessible name always stays complete.
+    let needed = |items: &[Placed]| {
+        items
+            .iter()
+            .map(|item| item.laid.size().x + spacing.x)
+            .sum::<f32>()
+            - spacing.x
+    };
+    if needed(&placed) > width {
+        // Preserve the text size, row height and all warnings. Only shorten
+        // quiet readings, keeping full names for tooltips and screen readers.
         for item in &mut placed {
-            let chip = &item.chip;
-            let text = chip.short.as_deref().unwrap_or(&chip.label);
-            item.laid = design::Chip::new(text, chip.tone.design())
-                .small()
-                .layout(ui.painter());
+            if let Some(text) = &item.chip.short {
+                item.laid = design::Chip::new(text, item.chip.tone.design()).layout(ui.painter());
+            }
+        }
+        if needed(&placed) > width {
+            for item in &mut placed {
+                item.laid.tighten();
+            }
+        }
+    } else {
+        for item in &mut placed {
+            item.chip.short = None;
         }
     }
     let mut lines: Vec<Vec<Placed>> = Vec::new();
@@ -562,7 +574,10 @@ pub(super) fn show(ui: &mut Ui, lines: Vec<Vec<Placed>>) {
     for line in lines {
         ui.horizontal(|ui| {
             for Placed { chip, laid } in line {
-                let label = laid.show(ui, &chip.label).on_hover_text(&chip.label);
+                let label = laid.show(ui, &chip.label);
+                if chip.short.is_some() {
+                    label.clone().on_hover_text(&chip.label);
+                }
                 ui.ctx().accesskit_node_builder(label.id, |node| {
                     node.set_description(chip.description);
                 });

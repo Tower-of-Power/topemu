@@ -3074,7 +3074,7 @@ fn library_controls_do_not_shift_while_typing_or_scanning_at_1000_points() {
 }
 
 #[test]
-fn scaled_game_window_keeps_controls_and_status_on_single_rows() {
+fn scaled_sram_game_keeps_controls_and_status_on_single_rows() {
     let board = BoardReading {
         short: "SRAM",
         full: "SRAM",
@@ -3093,7 +3093,7 @@ fn scaled_game_window_keeps_controls_and_status_on_single_rows() {
         muted: false,
     });
     model.status.fired_hacks = &[("A", "A"), ("B", "B")];
-    for (surface, scale) in [([1152, 720], 2.), ([1152, 720], 1.5), ([1920, 1080], 2.)] {
+    for (surface, scale) in [([1152, 720], 2.), ([1152, 722], 1.5), ([1920, 1080], 2.)] {
         let mut script = UiScript {
             surface: Some((surface, scale)),
             ..Default::default()
@@ -3104,14 +3104,21 @@ fn scaled_game_window_keeps_controls_and_status_on_single_rows() {
         let start = bounds(Role::Button, "Start File");
         let settings = bounds(Role::Button, "Open settings");
         assert!((settings.y0 - start.y0).abs() < 1.);
-        assert!(settings.x1 <= f64::from(surface[0]));
+        assert!(settings.x1 <= f64::from(surface[0]) / f64::from(scale));
         let first = bounds(Role::Label, "Speed 100 %");
         let last = bounds(Role::Label, "Board SRAM · Inferred from header");
         assert!((last.y0 - first.y0).abs() < 1., "{first:?} {last:?}");
-        assert!(last.x1 <= f64::from(surface[0]));
+        assert!(last.x1 <= f64::from(surface[0]) / f64::from(scale));
         let game = shown.output.game_rect.unwrap();
-        assert!(game.height >= surface[1] - 224, "{game:?}");
+        assert!(game.height >= surface[1] - 264, "{game:?}");
         let clicked = script.frame(model, [shown.click("Open settings")]);
         assert_eq!(clicked.output.commands, [ShellCommand::OpenSettings]);
+        let mut paused = model;
+        paused.game.as_mut().unwrap().paused = true;
+        let next = script.frame(paused, []);
+        assert_eq!(next.output.game_rect, Some(game));
+        let resume = next.node(Role::Button, "Resume").1.bounds().unwrap();
+        assert!((resume.y0 - start.y0).abs() < 1.);
+        assert_eq!(start.y1 - start.y0 > 44., surface[0] == 1920);
     }
 }

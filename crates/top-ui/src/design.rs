@@ -55,6 +55,7 @@ pub mod size {
     pub const MENU_ITEM: f32 = 26.;
     /// A toolbar command: an icon over its name.
     pub const TOOL: [f32; 2] = [48., 52.];
+    pub const TOOL_COMPACT: f32 = 36.;
     /// A dialog's reading measure.
     pub const DIALOG: f32 = 460.;
 }
