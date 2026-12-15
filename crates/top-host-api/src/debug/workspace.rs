@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Commands shared by desktop debugger panels and the runtime driver.
+use super::{AddressSpace, CdlConfig, DebugError, Probe, RegisterPoke, TraceConfig};
+use alloc::vec::Vec;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorkspaceCommand {
+    Dma(bool),
+    ClearDma,
+    Bus(bool),
+    ClearBus,
+    Raster(bool),
+    ClearRaster,
+    Profiler(bool),
+    ClearProfile,
+    Trace(Option<TraceConfig>),
+    ClearTrace,
+    Cdl(Option<CdlConfig>),
+    ClearCdl,
+    Write(AddressSpace, u64, Vec<u8>),
+    Poke(RegisterPoke),
+    Undo,
+    Redo,
+    Freeze(AddressSpace, u64, u64),
+    RemoveFreeze(u64),
+    Search(super::MemorySearchRequest),
+    Refine(super::MemorySearchRefinement),
+    ClearSearch,
+    FreezeResult(super::MemorySearchRevision, u64),
+}
+
+impl WorkspaceCommand {
+    /// Desktop edits are admitted only at a stable pause.
+    #[must_use]
+    pub const fn requires_pause(&self) -> bool {
+        matches!(
+            self,
+            Self::Write(..)
+                | Self::Poke(_)
+                | Self::Undo
+                | Self::Redo
+                | Self::Freeze(..)
+                | Self::FreezeResult(..)
+        )
+    }
+
+    /// Apply at the driver's command boundary. The next view contains the result.
+    ///
+    /// # Errors
+    /// Forwards the session's debugger admission errors.
+    pub fn apply(self, probe: &mut dyn Probe) -> Result<(), DebugError> {
+        match self {
+            Self::Dma(on) => probe.set_dma_fifo_tracking(on),
+            Self::ClearDma => probe.clear_dma_fifo_history(),
+            Self::Bus(on) => probe.set_bus_irq_telemetry(on),
+            Self::ClearBus => probe.clear_bus_irq_history(),
+            Self::Raster(on) => probe.set_vdp_raster_tracking(on),
+            Self::Profiler(on) => probe.set_md_profiler(on),
+            Self::ClearProfile => probe.clear_md_profiler(),
+            Self::ClearRaster => probe.clear_vdp_raster_history(),
+            Self::Trace(config) => probe.set_trace_logging(config),
+            Self::ClearTrace => probe.clear_trace_log(),
+            Self::Cdl(config) => probe.set_cdl_logging(config),
+            Self::ClearCdl => probe.clear_cdl(),
+            Self::Write(space, address, bytes) => probe.edit_memory(space, address, &bytes),
+            Self::Poke(poke) => probe.poke_register(poke),
+            Self::Undo => probe.undo_mutation(),
+            Self::Redo => probe.redo_mutation(),
+            Self::Freeze(space, address, len) => probe.add_freeze(space, address, len).map(drop),
+            Self::Search(request) => probe.memory_search_start(request).map(drop),
+            Self::Refine(filter) => probe.memory_search_refine(filter).map(drop),
+            Self::ClearSearch => probe.memory_search_clear(),
+            Self::FreezeResult(revision, address) => probe
+                .freeze_memory_search_result(&revision, address)
+                .map(drop),
+            Self::RemoveFreeze(id) => probe.remove_freeze(id),
+        }
+    }
+}

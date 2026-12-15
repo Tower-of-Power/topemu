@@ -101,6 +101,7 @@ pub enum Command {
     ClearRule(RuleId),
     Step(StepUnit),
     BreakAtLabel(String),
+    Workspace(top_host_api::WorkspaceCommand),
     TrackLastWriter(bool),
     SetKDebugConsole(bool),
     ClearKDebugConsole,

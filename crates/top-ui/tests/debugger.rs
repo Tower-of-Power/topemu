@@ -121,9 +121,12 @@ impl UiScript {
         };
         let probe = session.probe().unwrap();
         let mut cmd = None;
-        let captured = self
+        let mut captured = self
             .capture_view
             .then(|| self.workspace.view_request().capture(probe));
+        if let Some(view) = captured.as_mut() {
+            self.workspace.accept_tools(view);
+        }
         let displayed: &dyn Probe = captured.as_ref().map_or(&*probe, |view| view);
         let out = self.bridge.run(input, events, |ui| {
             if let Some(action) = self.workspace.show(ui, displayed) {
@@ -1731,7 +1734,7 @@ fn symbol_browser_filters_for_the_selected_cpu_and_activates_actions_from_the_ke
     let state = script.frame(&mut session, []);
     golden(
         &state,
-        "417a03ea14ba3124b9f082cd3a7a168299f513cf5d4dd00828b7e21701708f6e",
+        "f65bafd9bda44efcb11ccb6ad5407970dd8fa30f9cdc5593790e2f618d8b57a1",
     );
     script.frame(
         &mut session,
@@ -1767,4 +1770,83 @@ fn symbol_browser_filters_for_the_selected_cpu_and_activates_actions_from_the_ke
     script.workspace.clear_symbols();
     let state = script.frame(&mut session, []);
     assert!(state.find(Role::DisclosureTriangle, "Symbols").is_none());
+}
+
+fn tool_click(
+    script: &mut UiScript,
+    session: &mut DebugSession,
+    state: &State,
+    label: &str,
+) -> State {
+    let (id, _) = state
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(label) && n.supports_action(Action::Click))
+        .unwrap_or_else(|| panic!("missing tool {label}: {:?}", state.texts()));
+    script.frame(
+        session,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: *id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+    );
+    script.frame(session, [])
+}
+
+#[test]
+fn workspace_tools_capture_only_the_requested_md_panel() {
+    let mut session = native();
+    let mut script = UiScript {
+        capture_view: true,
+        ..UiScript::default()
+    };
+    let initial = script.frame(&mut session, []);
+    let mut state = tool_click(&mut script, &mut session, &initial, "Audio");
+    assert!(state.contains("YM2612"));
+    assert_ne!(initial.hash, state.hash);
+    assert!(!session.armed());
+    for name in ["DMA / FIFO", "Bus / IRQ", "Raster", "Profiler"] {
+        state = tool_click(&mut script, &mut session, &state, name);
+        assert!(!state.contains("YM2612"));
+        state = tool_click(&mut script, &mut session, &state, "Start capture");
+        assert!(state.contains("Clear history"));
+        state = tool_click(&mut script, &mut session, &state, "Stop capture");
+    }
+    state = tool_click(&mut script, &mut session, &state, "Trace");
+    state = tool_click(&mut script, &mut session, &state, "Start trace");
+    assert!(session.trace_config().is_some());
+    state = tool_click(&mut script, &mut session, &state, "Stop and discard");
+    state = tool_click(&mut script, &mut session, &state, "Code / data");
+    state = tool_click(&mut script, &mut session, &state, "Start logging");
+    assert!(session.cdl_config().is_some());
+    state = tool_click(&mut script, &mut session, &state, "Stop and discard");
+    state = tool_click(&mut script, &mut session, &state, "GDB");
+    assert!(state.contains("Start GDB server"));
+    assert!(!session.armed());
+}
+
+#[test]
+fn workspace_search_freezes_a_sample_and_exposes_it_in_edits() {
+    let mut session = native();
+    let mut script = UiScript {
+        capture_view: true,
+        ..UiScript::default()
+    };
+    let initial = script.frame(&mut session, []);
+    let mut state = tool_click(&mut script, &mut session, &initial, "Search");
+    script.frame(
+        &mut session,
+        [state.action(Role::Button, "Start unknown", Action::Focus)],
+    );
+    script.key(&mut session, Key::Enter);
+    state = script.frame(&mut session, []);
+    state = tool_click(&mut script, &mut session, &state, "Next");
+    state = tool_click(&mut script, &mut session, &state, "Freeze $000020");
+    assert_eq!(session.freezes()[0].address, 32);
+    state = tool_click(&mut script, &mut session, &state, "Edit & freeze");
+    tool_click(&mut script, &mut session, &state, "Remove");
+    assert!(session.freezes().is_empty());
 }

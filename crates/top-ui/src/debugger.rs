@@ -6,9 +6,11 @@
 //! record of past answers, and the answers of the last stop, which only
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
 mod console;
+mod hardware;
 mod memory;
 mod source;
 mod symbols;
+mod tools;
 mod view;
 pub use view::{View, ViewRequest};
 
@@ -34,6 +36,9 @@ pub const NEXT: &str = "Next instruction";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
     BreakAtLabel(String),
+    Workspace(top_host_api::WorkspaceCommand),
+    StartGdb { port: u16, allow_writes: bool },
+    StopGdb,
     TrackLastWriter(bool),
     SetKDebugConsole(bool),
     ClearKDebugConsole,
@@ -87,6 +92,7 @@ pub struct Debugger {
     memory: Vec<String>,
     storage: Option<AddressSpace>,
     memory_windows: memory::Windows,
+    tools: tools::Tools,
     console_open: bool,
     source: source::Pane,
     symbols: symbols::Browser,
@@ -428,6 +434,11 @@ impl Debugger {
     /// The session's admission error, also displayed beside the controls.
     pub fn dispatch(&mut self, probe: &mut dyn Probe, cmd: &Command) -> Result<(), DebugError> {
         let result = match cmd {
+            Command::Workspace(action) if self.running && action.requires_pause() => {
+                Err(DebugError::Unavailable)
+            }
+            Command::Workspace(action) => action.clone().apply(probe).map(|()| None),
+            Command::StartGdb { .. } | Command::StopGdb => Err(DebugError::Unsupported),
             Command::TrackLastWriter(enabled) => {
                 probe.set_last_writer_tracking(*enabled).map(|()| None)
             }
@@ -491,6 +502,7 @@ impl Debugger {
 
     fn request_view(&self, cpus: bool) -> ViewRequest {
         ViewRequest {
+            tools: cpus.then(|| self.tools.request()),
             memory: if cpus {
                 self.memory.clone()
             } else {
@@ -691,6 +703,15 @@ impl Debugger {
         let rules = probe.rules();
         let mut cmd = self.controls(ui, probe, cpus);
         let cpu = &cpus[self.cpu];
+        if self.tools.select(ui) {
+            ui.separator();
+            let action = ScrollArea::vertical()
+                .id_salt("debug tools")
+                .auto_shrink(false)
+                .show(ui, |ui| self.tools.show(ui, probe, cpu, self.running))
+                .inner;
+            return cmd.or(action);
+        }
         // Asked once per pass: the location line, the listing's first row
         // and the marker on it are one answer.
         let current = probe.location(cpu.source).ok();
@@ -1782,6 +1803,18 @@ fn describe_rule(probe: &dyn Probe, rule: &Rule) -> String {
 /// What was refused, why, and what to do next.
 fn explain(cmd: &Command, error: DebugError) -> String {
     match (cmd, error) {
+        (Command::Workspace(_), DebugError::InvalidTarget) => {
+            "Check the selected range, register and value.".into()
+        }
+        (Command::Workspace(_), DebugError::QueueFull) => {
+            "The debugger storage limit has been reached.".into()
+        }
+        (Command::Workspace(_), DebugError::Unavailable) => {
+            "Unavailable at this cut. Refresh the sample or pause and retry.".into()
+        }
+        (Command::Workspace(_), DebugError::Refused) => {
+            "This action is blocked by the current mode or storage policy.".into()
+        }
         (Command::BreakAtLabel(name), DebugError::InvalidTarget) => {
             format!("No label \"{name}\". If both CPUs have one, write m68k:{name} or z80:{name}.")
         }

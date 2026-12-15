@@ -6,6 +6,8 @@ use core::ops::RangeInclusive;
 
 use crate::{Field, FieldInfo, SourceId, Time};
 
+mod workspace;
+pub use workspace::WorkspaceCommand;
 mod audio;
 mod memory_search;
 mod profiler;

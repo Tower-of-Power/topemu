@@ -43,6 +43,11 @@ supported MD+ packs with a saved or same-name CUE. It cannot yet extract
 music from a ROM. Stop a running game and close the separate **Tools →
 Music** editor before listening.
 
+## Debug a Mega Drive game
+
+Choose **Debug → Open debugger**. The [workspace guide](docs/debug-workspace.md)
+covers memory search, edits, CPU profiling, hardware diagnostics and local GDB.
+
 ## Capture a game in OBS
 
 Start a game and choose **View → Game only (OBS)**. In OBS, add **Game Capture**,

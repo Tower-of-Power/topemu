@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Per-CPU emulated time, independent of host performance counters.
+use egui::{ScrollArea, TextStyle, Ui};
+use top_host_api::{DebugCpu, MdProfilerView, ProfileAddress, ProfileLoss, SourceId};
+
+fn location(address: ProfileAddress) -> String {
+    match address.bank {
+        Some(bank) => format!("bank ${bank:03X} · ${:04X}", address.pc),
+        None => format!("${:06X}", address.pc),
+    }
+}
+
+fn coverage(ui: &mut Ui, loss: &ProfileLoss) {
+    if *loss == ProfileLoss::default() {
+        return;
+    }
+    ui.colored_label(ui.visuals().warn_fg_color, "Partial profile");
+    ui.label(format!("{} events dropped · {} unpaired boundaries · {} abandoned starts · {} stack gaps · {} stack overflows",loss.dropped_events,loss.unpaired_boundaries,loss.abandoned_starts,loss.stack_discontinuities,loss.stack_overflows));
+    ui.label(format!(
+        "Omitted sites · {} PC ticks · {} entries · {} self ticks · {} inclusive ticks",
+        loss.omitted_pcs.ticks,
+        loss.omitted_function_entries,
+        loss.omitted_function_self.ticks,
+        loss.omitted_function_inclusive.ticks
+    ));
+}
+
+pub(super) fn show(ui: &mut Ui, cpu: &DebugCpu, view: &MdProfilerView, hot: &mut bool) {
+    let data = if cpu.source == SourceId(1) {
+        &view.m68k
+    } else {
+        &view.z80
+    };
+    ui.heading(format!("{} profile", cpu.name));
+    ui.label(format!(
+        "{} instructions · {} MD ticks · {} resets · {} gaps",
+        data.total.executions, data.total.ticks, data.resets, view.gaps
+    ));
+    ui.weak("Ticks include instruction waits. The two CPUs can overlap.");
+    coverage(ui, &data.loss);
+    ui.horizontal(|ui| {
+        ui.selectable_value(hot, false, "Functions");
+        ui.selectable_value(hot, true, "Hot PCs");
+    });
+    let count = if *hot {
+        data.pcs.len()
+    } else {
+        data.functions.len()
+    };
+    if count == 0 {
+        ui.label("Run or step the selected CPU to collect samples.");
+        return;
+    }
+    if *hot {
+        ui.monospace("       Ticks   Executions   Address");
+    } else {
+        ui.weak(
+            "Self excludes callees. Inclusive counts each recursive frame. ~ marks inferred costs.",
+        );
+        ui.monospace("        Self    Inclusive    Entries   Function");
+    }
+    let height = ui.text_style_height(&TextStyle::Monospace);
+    ScrollArea::both()
+        .id_salt(("profile", cpu.source, *hot))
+        .max_height(480.)
+        .show_rows(ui, height, count, |ui, range| {
+            for i in range {
+                if *hot {
+                    let row = &data.pcs[i];
+                    ui.monospace(format!(
+                        "{:>12} {:>12}   {}",
+                        row.cost.ticks,
+                        row.cost.executions,
+                        location(row.address)
+                    ));
+                } else {
+                    let row = &data.functions[i];
+                    let approx = if row.approximate_inclusive.executions > 0 {
+                        "~"
+                    } else {
+                        " "
+                    };
+                    ui.monospace(format!(
+                        "{:>12} {:>12} {:>10}   {approx}{}  {}",
+                        row.self_cost.ticks,
+                        row.inclusive_cost.ticks,
+                        row.entries,
+                        location(row.entry),
+                        row.symbol.as_deref().unwrap_or("")
+                    ));
+                }
+            }
+        });
+}
