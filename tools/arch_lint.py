@@ -117,7 +117,7 @@ FOUNDATION = {"top-time", "top-state", "top-bus", "top-cheats"}
 CHIP_CRATES = {
     "top-cart", "top-m68000", "top-z80", "top-sh7604", "top-vdp", "top-opn2", "top-opnb", "top-ym2413",
     "top-sn76489", "top-psg", "top-io", "top-rf5c164", "top-lc8951", "top-cdd",
-    "top-mcd-asic", "top-32x-vdp", "top-pwm", "top-svp",
+    "top-mcd-asic", "top-32x-vdp", "top-pwm", "top-svp", "top-m92",
     # Passive Neo Geo CD video device (ADR-0016): foundation deps only.
     "top-lspc",
 }

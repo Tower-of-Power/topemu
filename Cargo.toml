@@ -29,6 +29,7 @@ members = [
     "crates/top-mmi-synth",
     "crates/top-test-pattern",
     "crates/top-io",
+    "crates/top-m92",
     "crates/top-m68000",
     "crates/top-vdp",
     "crates/top-lspc",
