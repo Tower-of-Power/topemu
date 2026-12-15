@@ -278,3 +278,19 @@ fn masked_irq_wakes_halt_without_push_and_popf_shadows_an_irq() {
     assert!(cpu.interrupt(&mut mem, 0x50));
     assert_eq!(cpu.regs[BX], 1);
 }
+
+#[test]
+fn powered_reset_preserves_general_registers() {
+    let (mut cpu, _) = fixture(&[]);
+    let regs = [1, 2, 3, 4, 5, 6, 7, 8];
+    cpu.regs = regs;
+    cpu.seg = [42; 4];
+    cpu.flags |= IF;
+    cpu.halted = true;
+    cpu.reset();
+    assert_eq!(cpu.regs, regs);
+    assert_eq!(cpu.pc(), 0xffff0);
+    assert_eq!(cpu.seg, [0, 0xffff, 0, 0]);
+    assert_eq!(cpu.flags, FIXED);
+    assert!(!cpu.halted);
+}

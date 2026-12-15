@@ -138,7 +138,7 @@ impl Board {
 
     /// Keep the staged media and EEPROM contents on reset.
     pub fn reset(&mut self) {
-        self.cpu = Cpu::new();
+        self.cpu.reset();
         self.debt = 0;
         let h = &mut self.hardware;
         h.work.fill(0);

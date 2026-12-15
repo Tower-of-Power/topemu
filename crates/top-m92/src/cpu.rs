@@ -165,6 +165,13 @@ impl Cpu {
         }
     }
 
+    pub(crate) fn reset(&mut self) {
+        *self = Self {
+            regs: self.regs,
+            ..Self::new()
+        };
+    }
+
     fn fetch(&mut self, bus: &mut impl Bus) -> u8 {
         let value = bus.read(linear(self.seg[CS], self.ip));
         self.ip = self.ip.wrapping_add(1);
