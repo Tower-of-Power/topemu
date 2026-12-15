@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Shared non-generic MD observer multiplexer (`ADR-0004` #8, #96). Debug
-//! collector combinations route through one `SharedObserver` scheduler
-//! instantiation per run mode (`run_stoppable` / `run_with_output`), leaving
+//! collector combinations route through `SharedObserver` for both
+//! `Inspect` and the stoppable fast pass (`FastInspect`), leaving
 //! `Play` and the plain `Mux` breakpoint path unshared and untouched.
 use alloc::{boxed::Box, vec::Vec};
 use core::any::Any;

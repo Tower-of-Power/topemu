@@ -232,7 +232,13 @@ fn stack_level(system: &System<Md>, master: MasterSlot) -> StackLevel {
 
 impl DebugState {
     fn observe_from(&mut self, system: &System<Md>) {
-        if self.observed_until != Some(system.cut()) {
+        let gap = self.observed_until != Some(system.cut());
+        if let Some(log) = &mut self.dma_fifo
+            && (gap || log.needs_sync())
+        {
+            log.sync(system.cut(), &system.debug_fifo_view());
+        }
+        if gap {
             self.exec
                 .obs
                 .reset_stack([MasterSlot::M68000, MasterSlot::Z80].map(|master| {
@@ -476,22 +482,15 @@ impl DebugState {
     }
 
     /// Apply retained DMA/FIFO commits to the writers table (M4-1).
-    pub(crate) fn apply_dma_fifo_writers(&mut self, cut: Time) {
+    pub(crate) fn apply_dma_fifo_writers(&mut self) {
         let Some(log) = &mut self.dma_fifo else {
             return;
         };
-        if self.writers.is_none() {
+        if let Some(writers) = &mut self.writers {
+            writers.retain_vdp_commits(log.pending_commits.drain(..));
+        } else {
             log.pending_commits.clear();
-            return;
         }
-        if log.pending_commits.is_empty() {
-            return;
-        }
-        let writers = self.writers.as_mut().expect("checked above");
-        for (commit, origin, source) in log.pending_commits.drain(..) {
-            writers.record_vdp_commit(commit, origin, source);
-        }
-        writers.retain(cut);
     }
 
     pub(crate) fn chunked(&self) -> bool {
@@ -571,17 +570,6 @@ impl DebugState {
         use top_core::RunOutcome as Core;
         loop {
             self.observe_from(system);
-            if self
-                .dma_fifo
-                .as_ref()
-                .is_some_and(dma_fifo::DmaFifoLog::needs_sync)
-            {
-                let view = system.debug_fifo_view();
-                let cut = system.cut();
-                if let Some(log) = &mut self.dma_fifo {
-                    log.sync(cut, &view);
-                }
-            }
             let armed = self.armed();
             if !armed {
                 if self.writers.is_some()
@@ -610,7 +598,7 @@ impl DebugState {
                             )
                         },
                     );
-                    self.apply_dma_fifo_writers(system.cut());
+                    self.apply_dma_fifo_writers();
                     self.observed_until = Some(system.cut());
                     return outcome;
                 }
@@ -660,7 +648,7 @@ impl DebugState {
                     (video, audio),
                 )
             };
-            self.apply_dma_fifo_writers(system.cut());
+            self.apply_dma_fifo_writers();
             self.observed_until = Some(system.cut());
             let (mut stop, hits) = match outcome {
                 Core::Reached(t) if t == target => return Ok(()),
@@ -2244,9 +2232,10 @@ impl Probe for DebugSession {
                 log.clear(epoch);
             }
         } else if let Some(log) = &mut debug.dma_fifo {
+            debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
             log.set_view_enabled(false);
+            log.clear(debug.dma_fifo_epoch);
             if debug.writers.is_none() {
-                debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
                 debug.dma_fifo = None;
             }
         }
@@ -2265,7 +2254,11 @@ impl Probe for DebugSession {
             .as_ref()
             .filter(|log| log.view_enabled())
             .ok_or(DebugError::Unavailable)?;
-        Ok(log.view())
+        Ok(log.view(
+            self.cut(),
+            &self.system.debug_fifo_view(),
+            self.staging.debug.observed_until == Some(self.cut()),
+        ))
     }
 
     fn clear_dma_fifo_history(&mut self) -> Result<(), DebugError> {
@@ -2321,7 +2314,7 @@ impl Probe for DebugSession {
             .debug
             .writers
             .as_ref()
-            .ok_or(DebugError::Unavailable)?;
+            .ok_or(DebugError::Unavailable);
         match storage {
             VRAM | CRAM | VSRAM => {
                 let (space, len) = match storage {
@@ -2332,7 +2325,7 @@ impl Probe for DebugSession {
                 if offset >= len {
                     return Err(DebugError::InvalidTarget);
                 }
-                Ok(writers
+                Ok(writers?
                     .last_writer_vdp(space, u32::try_from(offset).expect("physical VDP offset")))
             }
             WORK_RAM | Z80_RAM => {
@@ -2344,7 +2337,7 @@ impl Probe for DebugSession {
                 if offset >= len {
                     return Err(DebugError::InvalidTarget);
                 }
-                Ok(writers.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
+                Ok(writers?.last_writer(ram, u16::try_from(offset).expect("physical RAM offset")))
             }
             _ => unreachable!("guarded above"),
         }

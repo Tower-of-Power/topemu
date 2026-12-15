@@ -426,6 +426,7 @@ fn fill_and_copy_attribute_generated_beats_to_dma() {
         .filter(|t| t.kind == DmaKind::Copy)
         .collect();
     assert_eq!(copy.len(), 1, "transfers: {:?}", view.transfers);
+    assert_eq!(copy[0].source, 0x300);
     assert_eq!(copy[0].beats_done, 4);
     assert!(copy[0].completed);
     let first = covered(&session, vram, 0x401);
@@ -459,6 +460,78 @@ fn fifo_full_burst_records_waits() {
     );
 }
 
+fn run_to(session: &mut DebugSession, target: Time) {
+    session
+        .staging
+        .debug
+        .run(
+            &mut session.system,
+            target,
+            &mut session.staging.recovery,
+            &mut session.staging.output,
+            None,
+            &mut (),
+            &mut (),
+        )
+        .unwrap();
+}
+
+#[test]
+fn paused_copy_resyncs_after_an_unobserved_interval() {
+    let mut session = new_session(&copy_rom(), 1);
+    for edge in (64..100_000).step_by(64) {
+        run_to(&mut session, Time::md(edge));
+        let device = session.system.debug_fifo_view();
+        if matches!(
+            device.dma_phase,
+            top_core::DmaPhase::CopyRead | top_core::DmaPhase::CopyWrite
+        ) && device.dma_length < 4
+        {
+            session.set_dma_fifo_tracking(true).unwrap();
+            let paused = session.dma_fifo_view().unwrap();
+            assert_eq!(
+                paused.snapshot.active_source,
+                Some(0x304 - u32::from(device.dma_length))
+            );
+            assert_eq!(paused.snapshot.active_dest, Some(device.address));
+            assert_eq!(paused.transfers[0].seq, u64::MAX);
+            run_to(&mut session, Time::md(edge + 1));
+            let _ = session.system.run_with_output(
+                &mut top_core::Play,
+                Time::md(200_000),
+                &mut session.staging.recovery,
+                &mut session.staging.output,
+                &mut (),
+                &mut (),
+            );
+            assert!(session.dma_fifo_view().unwrap().transfers.is_empty());
+            run_to(&mut session, Time::md(201_000));
+            assert!(session.dma_fifo_view().unwrap().transfers.is_empty());
+            return;
+        }
+    }
+    panic!("expected a partially completed copy");
+}
+
+#[test]
+fn writer_only_dma_does_not_consume_history_sequence_numbers() {
+    let mut session = new_session(&bus_dma_rom(), 1);
+    session.set_last_writer_tracking(true).unwrap();
+    session.set_dma_fifo_tracking(true).unwrap();
+    let epoch = session.dma_fifo_view().unwrap().epoch;
+    session.set_dma_fifo_tracking(false).unwrap();
+    let mut audio = new_sink();
+    assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert!(matches!(
+        covered(&session, space(&session, "VRAM"), 0x100).origin,
+        WriterOrigin::Dma { .. }
+    ));
+    session.set_dma_fifo_tracking(true).unwrap();
+    let view = session.dma_fifo_view().unwrap();
+    assert!(view.epoch > epoch);
+    assert!(view.transfers.is_empty());
+}
+
 #[test]
 fn entries_predating_tracking_shadow_as_unknown() {
     // Enable tracking at a mid-frame cut where the FIFO holds entries that
@@ -471,24 +544,13 @@ fn entries_predating_tracking_shadow_as_unknown() {
     ] {
         let mut session = new_session(&burst_rom(), 1);
         let vram = space(&session, "VRAM");
-        let run_to = |session: &mut DebugSession, target: Time| {
-            session
-                .staging
-                .debug
-                .run(
-                    &mut session.system,
-                    target,
-                    &mut session.staging.recovery,
-                    &mut session.staging.output,
-                    None,
-                    &mut (),
-                    &mut (),
-                )
-                .unwrap();
-        };
         run_to(&mut session, Time::md(delta));
         session.set_last_writer_tracking(true).unwrap();
         session.set_dma_fifo_tracking(true).unwrap();
+        assert_eq!(
+            session.dma_fifo_view().unwrap().snapshot.occupancy,
+            session.system.debug_fifo_view().count
+        );
         run_to(&mut session, Time::md(delta + 400_000));
         let mut saw_unknown = false;
         let mut saw_instruction = false;

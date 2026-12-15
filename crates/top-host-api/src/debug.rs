@@ -846,7 +846,7 @@ pub enum DmaDestSpace {
 /// DMA or was aborted by a discontinuity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DmaTransferRecord {
-    /// Monotonic transfer sequence number starting at `0` for finalized
+    /// Monotonic transfer sequence number starting at `0` per epoch for finalized
     /// (completed or aborted) transfers, or `u64::MAX` for an in-flight
     /// active transfer appended to [`DmaFifoView::transfers`].
     pub seq: u64,

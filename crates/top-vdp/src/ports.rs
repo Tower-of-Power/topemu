@@ -595,6 +595,7 @@ pub struct FifoView {
     pub dma_phase: DmaPhase,
     /// Raw length register; zero encodes 65,536 beats.
     pub dma_length: u16,
+    /// Bus byte address for bus DMA, raw low register pair for fill/copy.
     pub source_address: u32,
     pub wide: bool,
     pub registers: [u8; 24],
@@ -1103,7 +1104,13 @@ impl Ports {
             code: s.code,
             dma_phase: self.dma.phase,
             dma_length: self.dma_length(),
-            source_address: self.source_address(),
+            source_address: match self.dma.phase {
+                DmaPhase::AwaitFillWord
+                | DmaPhase::Fill
+                | DmaPhase::CopyRead
+                | DmaPhase::CopyWrite => u32::from(u16::from_le_bytes([s.reg[21], s.reg[22]])),
+                _ => self.source_address(),
+            },
             wide: self.wide(),
             registers: s.reg,
         }

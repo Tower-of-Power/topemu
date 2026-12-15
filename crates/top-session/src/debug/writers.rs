@@ -38,7 +38,6 @@ pub(super) struct Writers {
     // Only the current core call is staged. Retention folds it into the
     // fixed-size table in board application order.
     journal: Vec<(MdRamWrite, WriterOrigin)>,
-    vdp_journal: Vec<(VdpCommit, WriterOrigin, SourceId)>,
     shadow: Shadow,
     #[cfg(test)]
     pub(crate) publications: usize,
@@ -60,7 +59,6 @@ impl Writers {
             bytes: vec![None; WORK_BYTES + SOUND_BYTES],
             vdp_bytes: vec![None; VRAM_BYTES + CRAM_BYTES + VSRAM_BYTES],
             journal: Vec::new(),
-            vdp_journal: Vec::new(),
             shadow: Shadow::default(),
             #[cfg(test)]
             publications: 0,
@@ -75,15 +73,7 @@ impl Writers {
         self.bytes.fill(None);
         self.vdp_bytes.fill(None);
         self.journal.clear();
-        self.vdp_journal.clear();
         self.shadow = Shadow::default();
-    }
-
-    /// Stage one physical VDP commit with its resolved origin (M4-1).
-    /// Folded into the VDP tables by [`Self::retain`], discarded with the
-    /// pass by [`Self::discard`].
-    pub fn record_vdp_commit(&mut self, commit: VdpCommit, origin: WriterOrigin, source: SourceId) {
-        self.vdp_journal.push((commit, origin, source));
     }
 
     pub fn last_writer_vdp(&self, space: VdpSpace, offset: u32) -> LastWriter {
@@ -127,7 +117,14 @@ impl Writers {
                 self.bytes[index] = Some(record);
             }
         }
-        for (commit, origin, source) in self.vdp_journal.drain(..) {
+    }
+
+    /// The DMA observer has already discarded provisional commits.
+    pub fn retain_vdp_commits(
+        &mut self,
+        commits: impl IntoIterator<Item = (VdpCommit, WriterOrigin, SourceId)>,
+    ) {
+        for (commit, origin, source) in commits {
             let index = vdp_index(commit.space, commit.offset) as usize;
             let record = AppliedWrite {
                 origin,
@@ -151,7 +148,6 @@ impl Writers {
 
     pub fn discard(&mut self) {
         self.journal.clear();
-        self.vdp_journal.clear();
         self.shadow.pending = [None; 2];
     }
 
@@ -311,7 +307,7 @@ impl<O: Observer> Observer for WriterObserver<'_, O> {
 }
 
 impl<O: Rewind> Rewind for WriterObserver<'_, O> {
-    type Mark = (O::Mark, Shadow, usize, [Option<WriterOrigin>; 2], usize);
+    type Mark = (O::Mark, Shadow, usize, [Option<WriterOrigin>; 2]);
 
     fn mark(&mut self) -> Self::Mark {
         (
@@ -322,15 +318,13 @@ impl<O: Rewind> Rewind for WriterObserver<'_, O> {
                 .shadow
                 .pending
                 .map(|i| i.map(|i| self.writers.journal[i].1)),
-            self.writers.vdp_journal.len(),
         )
     }
 
-    fn rewind(&mut self, (base, shadow, len, origins, vdp_len): &Self::Mark) {
+    fn rewind(&mut self, (base, shadow, len, origins): &Self::Mark) {
         self.base.rewind(base);
         self.writers.shadow = *shadow;
         self.writers.journal.truncate(*len);
-        self.writers.vdp_journal.truncate(*vdp_len);
         for (index, origin) in shadow.pending.into_iter().zip(*origins) {
             if let Some((index, origin)) = index.zip(origin) {
                 self.writers.journal[index].1 = origin;
@@ -388,7 +382,7 @@ mod tests {
     #[test]
     fn vdp_word_commit_fills_both_byte_slots() {
         let mut writers = Writers::new(Time::md(0));
-        writers.record_vdp_commit(
+        writers.retain_vdp_commits([(
             VdpCommit {
                 space: top_core::VdpSpace::Cram,
                 offset: 2,
@@ -398,7 +392,7 @@ mod tests {
             },
             WriterOrigin::Dma { beat: 3 },
             SourceId(0),
-        );
+        )]);
         writers.retain(Time::md(8));
         let hi = writers.last_writer_vdp(top_core::VdpSpace::Cram, 2);
         let lo = writers.last_writer_vdp(top_core::VdpSpace::Cram, 3);

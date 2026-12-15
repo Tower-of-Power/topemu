@@ -33,14 +33,10 @@ struct FifoOrigin {
 #[derive(Clone)]
 struct ActiveDma {
     kind: DmaKind,
-    source_current: u32,
     source_start: u32,
-    dest_current: u32,
     dest_start: u32,
     dest_space: Option<DmaDestSpace>,
     length_beats: u32,
-    remaining: u32,
-    increment: u8,
     beats_done: u64,
     next_beat: u64,
     bus_hold_ticks: u64,
@@ -68,7 +64,6 @@ impl ActiveDma {
 #[derive(Clone, Default)]
 struct LiveState {
     fifo: VecDeque<FifoOrigin>,
-    occupancy: u8,
     pcs: [Option<u32>; 2],
     active: Option<ActiveDma>,
     hold_start: Option<Time>,
@@ -93,37 +88,15 @@ impl Pass {
     #[allow(clippy::too_many_lines)] // One arm per event kind keeps application order obvious.
     fn record(&mut self, event: VdpFifoEvent) {
         match event {
-            VdpFifoEvent::Enqueue {
-                master,
-                source,
-                dest_space,
-                dest_address,
-                code: _,
-                value: _,
-                fifo_count,
-                at: _,
-            } => {
+            VdpFifoEvent::Enqueue { master, .. } => {
                 if master == DMA_MASTER {
                     let beat = self.live.active.as_mut().map_or(0, |active| {
                         let beat = active.next_beat;
                         active.next_beat += 1;
                         active.beats_done += 1;
-                        active.remaining = active.remaining.saturating_sub(1);
-                        active.dest_current = active
-                            .dest_current
-                            .wrapping_add(u32::from(active.increment));
-                        if let Some(source) = source {
-                            active.source_current = source;
-                        }
                         beat
                     });
                     self.push_fifo(WriterOrigin::Dma { beat }, VDP);
-                    if fifo_count == u8::MAX {
-                        self.live.occupancy =
-                            u8::try_from(self.live.fifo.len().min(4)).expect("ring bounded");
-                    } else {
-                        self.live.occupancy = fifo_count;
-                    }
                 } else {
                     let index = usize::from(master);
                     let pc = self.live.pcs.get(index).copied().flatten();
@@ -132,9 +105,7 @@ impl Pass {
                         pc: pc & mask,
                     });
                     let source = if master == 0 { M68K } else { Z80 };
-                    let _ = (dest_space, dest_address);
                     self.push_fifo(origin, source);
-                    self.live.occupancy = fifo_count;
                 }
             }
             VdpFifoEvent::Pop {
@@ -143,8 +114,8 @@ impl Pass {
                 lanes,
                 value,
                 entry_complete,
-                fifo_count,
                 at,
+                ..
             } => {
                 let origin = if entry_complete {
                     self.live.fifo.pop_front().unwrap_or(FifoOrigin {
@@ -170,7 +141,6 @@ impl Pass {
                         origin.source,
                     ));
                 }
-                self.live.occupancy = fifo_count;
             }
             VdpFifoEvent::DmaStart {
                 kind,
@@ -178,8 +148,8 @@ impl Pass {
                 dest_space,
                 dest_address,
                 length_beats,
-                increment,
                 at,
+                ..
             } => {
                 if let Some(previous) = self.live.active.take() {
                     self.finished.push(previous);
@@ -191,9 +161,7 @@ impl Pass {
                         VdpDmaKind::Fill => DmaKind::Fill,
                         VdpDmaKind::Copy => DmaKind::Copy,
                     },
-                    source_current: source,
                     source_start: source,
-                    dest_current: dest_address,
                     dest_start: dest_address,
                     dest_space: dest_space.map(|space| match space {
                         VdpSpace::Vram => DmaDestSpace::Vram,
@@ -201,8 +169,6 @@ impl Pass {
                         VdpSpace::Vsram => DmaDestSpace::Vsram,
                     }),
                     length_beats,
-                    remaining: length_beats,
-                    increment,
                     beats_done: 0,
                     next_beat: 0,
                     bus_hold_ticks: 0,
@@ -240,10 +206,6 @@ impl Pass {
                     let beat = active.next_beat;
                     active.next_beat += 1;
                     active.beats_done += 1;
-                    active.remaining = active.remaining.saturating_sub(1);
-                    active.dest_current = active
-                        .dest_current
-                        .wrapping_add(u32::from(active.increment));
                     beat
                 });
                 if let Some(space) = space.filter(|_| !suppressed) {
@@ -335,20 +297,9 @@ impl DmaFifoLog {
                 source: VDP,
             });
         }
-        self.live.occupancy = view.count.min(4);
         self.live.pcs = [None; 2];
         self.live.hold_start = None;
-        let previous_beat = self.live.active.take().map_or(0, |a| a.next_beat);
-        self.live.active = match view.dma_phase {
-            top_core::DmaPhase::Bus => Some(synced_active(cut, view, DmaKind::Bus, previous_beat)),
-            top_core::DmaPhase::AwaitFillWord | top_core::DmaPhase::Fill => {
-                Some(synced_active(cut, view, DmaKind::Fill, 0))
-            }
-            top_core::DmaPhase::CopyRead | top_core::DmaPhase::CopyWrite => {
-                Some(synced_active(cut, view, DmaKind::Copy, 0))
-            }
-            _ => None,
-        };
+        self.live.active = synced_active(cut, view);
         self.needs_sync = false;
     }
 
@@ -360,6 +311,7 @@ impl DmaFifoLog {
     /// shadow survives so attribution continues across a history clear.
     pub(super) fn clear(&mut self, new_epoch: u64) {
         self.epoch = new_epoch;
+        self.next_seq = 0;
         self.transfers.clear();
         self.waits.clear();
         self.dropped_transfers = 0;
@@ -375,19 +327,32 @@ impl DmaFifoLog {
         self.needs_sync = true;
     }
 
-    pub(super) fn view(&self) -> DmaFifoView {
+    pub(super) fn view(
+        &self,
+        cut: Time,
+        device: &top_core::FifoView,
+        continuous: bool,
+    ) -> DmaFifoView {
+        // Read live registers at the requested cut, including paused and speculative cuts.
+        // Preserve the original start and beat count only across observed intervals.
+        let current = synced_active(cut, device);
+        let active = if continuous && !self.needs_sync {
+            self.live.active.as_ref()
+        } else {
+            current.as_ref()
+        };
         let mut transfers: Vec<DmaTransferRecord> = self.transfers.iter().copied().collect();
-        if let Some(active) = &self.live.active {
+        if let Some(active) = active {
             transfers.push(active.record(u64::MAX, false, None));
         }
         DmaFifoView {
             enabled: self.view_enabled,
             snapshot: FifoSnapshot {
-                occupancy: self.live.occupancy,
-                active_kind: self.live.active.as_ref().map(|a| a.kind),
-                active_remaining: self.live.active.as_ref().map(|a| a.remaining),
-                active_source: self.live.active.as_ref().map(|a| a.source_current),
-                active_dest: self.live.active.as_ref().map(|a| a.dest_current),
+                occupancy: device.count,
+                active_kind: current.as_ref().map(|a| a.kind),
+                active_remaining: current.as_ref().map(|a| a.length_beats),
+                active_source: current.as_ref().map(|a| a.source_start),
+                active_dest: current.as_ref().map(|a| a.dest_start),
             },
             transfers,
             waits: self.waits.iter().copied().collect(),
@@ -415,6 +380,9 @@ impl DmaFifoLog {
     pub(super) fn retain(&mut self, pass: Pass) {
         self.live = pass.live;
         self.pending_commits.extend(pass.commits);
+        if !self.view_enabled {
+            return;
+        }
         for (active, (completed, ended_at)) in pass.finished.into_iter().zip(pass.finished_ends) {
             let seq = self.next_seq;
             self.next_seq = self.next_seq.wrapping_add(1);
@@ -435,16 +403,21 @@ impl DmaFifoLog {
     }
 }
 
-fn synced_active(cut: Time, view: &top_core::FifoView, kind: DmaKind, next_beat: u64) -> ActiveDma {
+fn synced_active(cut: Time, view: &top_core::FifoView) -> Option<ActiveDma> {
+    use top_core::DmaPhase;
+    let kind = match view.dma_phase {
+        DmaPhase::Bus => DmaKind::Bus,
+        DmaPhase::AwaitFillWord | DmaPhase::Fill => DmaKind::Fill,
+        DmaPhase::CopyRead | DmaPhase::CopyWrite => DmaKind::Copy,
+        _ => return None,
+    };
     let length = match view.dma_length {
         0 => 65_536,
         n => u32::from(n),
     };
-    ActiveDma {
+    Some(ActiveDma {
         kind,
-        source_current: view.source_address,
         source_start: view.source_address,
-        dest_current: view.address,
         dest_start: view.address,
         dest_space: match view.code & 15 {
             1 => Some(DmaDestSpace::Vram),
@@ -453,13 +426,11 @@ fn synced_active(cut: Time, view: &top_core::FifoView, kind: DmaKind, next_beat:
             _ => None,
         },
         length_beats: length,
-        remaining: length,
-        increment: view.registers[15],
         beats_done: 0,
-        next_beat,
+        next_beat: 0,
         bus_hold_ticks: 0,
         started_at: cut,
-    }
+    })
 }
 
 pub(super) struct DmaFifoMark<M> {
@@ -512,7 +483,7 @@ impl<O: Rewind> Rewind for DmaFifoObserver<'_, O> {
 impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
     type Reason = O::Reason;
     const ENABLED: bool = true;
-    const BUS_PROBES: u8 = O::BUS_PROBES | top_core::bus_probes::WRITE;
+    const BUS_PROBES: u8 = O::BUS_PROBES;
     const BUS_STREAMS: bool = O::BUS_STREAMS;
     const VDP_DMA_FIFO: bool = true;
     const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
@@ -625,6 +596,39 @@ mod tests {
             fifo_count: 0,
             at: Time::md(at),
         }
+    }
+
+    #[test]
+    fn writer_only_passes_skip_history_and_sequences_restart_per_epoch() {
+        let transfer = |log: &mut DmaFifoLog| {
+            let mut pass = log.begin();
+            pass.record(VdpFifoEvent::DmaStart {
+                kind: VdpDmaKind::Bus,
+                source: 0x400,
+                dest_space: Some(VdpSpace::Vram),
+                dest_address: 0x100,
+                length_beats: 4,
+                increment: 2,
+                at: Time::md(4),
+            });
+            pass.record(VdpFifoEvent::DmaEnd {
+                kind: VdpDmaKind::Bus,
+                completed: true,
+                at: Time::md(8),
+            });
+            log.retain(pass);
+        };
+        let mut log = DmaFifoLog::new(false);
+        transfer(&mut log);
+        assert!(log.transfers.is_empty());
+        assert_eq!(log.next_seq, 0);
+        log.set_view_enabled(true);
+        transfer(&mut log);
+        transfer(&mut log);
+        assert_eq!(log.transfers[1].seq, 1);
+        log.clear(1);
+        transfer(&mut log);
+        assert_eq!(log.transfers[0].seq, 0);
     }
 
     #[test]
