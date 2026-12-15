@@ -163,6 +163,10 @@ enum Action {
     Quit,
 }
 
+struct M92Request<'a> {
+    cue: Option<&'a Path>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AdapterFiles {
@@ -392,6 +396,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                         "A CUE requires device megasd or m92. Firmware selection requires device megasd.",
                     ))
                 } else {
+                    let cue = cue.map(|path| base.join(path));
                     self.open(
                         &path,
                         symbols.map(|path| base.join(path)),
@@ -403,7 +408,9 @@ impl<B: GfxBackend> Runner<'_, B> {
                             slave: base.join(files.slave),
                             sram: files.sram.map(|path| base.join(path)),
                         }),
-                        device.map(|_| cue.map(|path| base.join(path))),
+                        device.map(|_| M92Request {
+                            cue: cue.as_deref(),
+                        }),
                     )
                 }
             }
@@ -447,7 +454,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         profile: Option<DacProfile>,
         config: Option<&top_runtime::config::Config>,
         adapter: Option<AdapterFiles>,
-        m92: Option<Option<PathBuf>>,
+        m92: Option<M92Request<'_>>,
     ) -> io::Result<()> {
         if self.shutdown || self.game.is_some() {
             return Err(io::Error::other(
@@ -493,7 +500,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 &source.path,
                 &rom,
                 m92.is_some(),
-                m92.as_ref().and_then(Option::as_deref),
+                m92.and_then(|request| request.cue),
             )?;
             let settings = crate::family_settings(config, &key, top_content::Family::S32x);
             let firmware = crate::bios::MdFirmware::resolve(Some(config), path, None, &settings);

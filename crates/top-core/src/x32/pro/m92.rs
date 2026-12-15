@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Live Irem M92 window for the Mega EverDrive PRO, physical bank 26.
+//! Live Irem M92 window for the `Mega EverDrive PRO`, physical bank 26.
 //!
 //! # Used in
 //! R-Type Leo MD+FX V27 on 32X. The FPGA file identifies the board.
@@ -313,12 +313,8 @@ impl Window {
             0x4_4000..=0x4_5ffe => self.effects_low = (word_address & 0xfff) as usize,
             0x4_6000..=0x4_7ffe => {
                 let from = (((word_address & 0x3ff) as usize) << 12 | self.effects_low) * 2;
-                for (out, &bytes) in self
-                    .effects
-                    .iter_mut()
-                    .zip(&psram[from..].as_chunks::<2>().0[..512])
-                {
-                    *out = u16::from_be_bytes(bytes);
+                for (out, bytes) in self.effects.iter_mut().zip(psram[from..].chunks_exact(2)) {
+                    *out = u16::from_be_bytes([bytes[0], bytes[1]]);
                 }
                 self.effects_busy = 2;
             }
@@ -377,6 +373,90 @@ impl Window {
             _ => return None,
         })
     }
+}
+
+fn colour_index(colour: u16) -> u8 {
+    // BGR555 stores red in the low five bits.
+    ((colour << 3).to_le_bytes()[0] & 0xe0)
+        | ((colour >> 5).to_le_bytes()[0] & 0x1c)
+        | ((colour >> 13).to_le_bytes()[0] & 0x03)
+}
+
+fn fixed_colour(index: u8) -> u16 {
+    let red = u16::from(index >> 5);
+    let green = u16::from(index >> 2 & 7);
+    let blue = u16::from(index & 3);
+    let expand_three = |channel: u16| (channel << 2) | (channel >> 1);
+    expand_three(red) | expand_three(green) << 5 | (blue << 3 | blue << 1 | blue >> 1) << 10
+}
+
+fn encode(pixels: &[u16], frame: u16, buffer: &mut [u16], indices: &mut [u8]) {
+    const LINE_TABLE: usize = 0x200;
+    const PAYLOAD: usize = 0x300;
+    const PACKED_WORDS: usize = WIDTH * HEIGHT / 2;
+    indices.fill(0);
+    buffer.fill(0);
+    let mut colours = 0;
+    for &pixel in pixels {
+        let colour = usize::from(pixel & 0x7fff);
+        if colour != 0 && indices[colour] == 0 {
+            colours += 1;
+            if colours == 256 {
+                break;
+            }
+            indices[colour] = u8::try_from(colours).unwrap();
+            buffer[colours] = u16::try_from(colour).unwrap();
+        }
+    }
+    let fixed = colours == 256;
+    if fixed {
+        for (index, colour) in buffer[..256].iter_mut().enumerate() {
+            *colour = fixed_colour(u8::try_from(index).unwrap());
+        }
+    }
+    let index = |pixel| {
+        if fixed {
+            colour_index(pixel)
+        } else {
+            indices[usize::from(pixel & 0x7fff)]
+        }
+    };
+    let mut end = PAYLOAD;
+    let mut packed = false;
+    'rows: for (y, line) in pixels.chunks_exact(WIDTH).enumerate() {
+        buffer[LINE_TABLE + y] = u16::try_from(end - LINE_TABLE).unwrap();
+        let mut start = 0;
+        while start < WIDTH {
+            if end == PAYLOAD + PACKED_WORDS {
+                packed = true;
+                break 'rows;
+            }
+            let colour = index(line[start]);
+            let count = 1 + line[start + 1..]
+                .iter()
+                .take(255)
+                .take_while(|&&pixel| index(pixel) == colour)
+                .count();
+            buffer[end] = u16::from_be_bytes([u8::try_from(count - 1).unwrap(), colour]);
+            end += 1;
+            start += count;
+        }
+    }
+    if packed {
+        end = PAYLOAD + PACKED_WORDS;
+        for (word, pair) in buffer[PAYLOAD..end].iter_mut().zip(pixels.chunks_exact(2)) {
+            *word = u16::from_be_bytes([index(pair[0]), index(pair[1])]);
+        }
+        for y in 0..HEIGHT {
+            buffer[LINE_TABLE + y] = u16::try_from(PAYLOAD - LINE_TABLE + y * (WIDTH / 2)).unwrap();
+        }
+    }
+    buffer[0x100..0x104].copy_from_slice(&[
+        u16::try_from(end - PAYLOAD).unwrap(),
+        u16::try_from(colours).unwrap(),
+        frame,
+        (u16::from(fixed) << 1) | (u16::from(packed) << 2),
+    ]);
 }
 
 #[cfg(test)]
@@ -452,91 +532,4 @@ mod tests {
         assert_eq!(buffer[3], 0x7c00);
         assert_eq!(buffer[0x25], 0x2884);
     }
-}
-
-fn colour_index(colour: u16) -> u8 {
-    // BGR555 stores red in the low five bits.
-    ((colour << 3).to_le_bytes()[0] & 0xe0)
-        | ((colour >> 5).to_le_bytes()[0] & 0x1c)
-        | ((colour >> 13).to_le_bytes()[0] & 0x03)
-}
-
-fn fixed_colour(index: u8) -> u16 {
-    let red = u16::from(index >> 5);
-    let green = u16::from(index >> 2 & 7);
-    let blue = u16::from(index & 3);
-    let expand_three = |channel: u16| (channel << 2) | (channel >> 1);
-    expand_three(red) | expand_three(green) << 5 | (blue << 3 | blue << 1 | blue >> 1) << 10
-}
-
-fn encode(pixels: &[u16], frame: u16, buffer: &mut [u16], indices: &mut [u8]) {
-    const LINE_TABLE: usize = 0x200;
-    const PAYLOAD: usize = 0x300;
-    const PACKED_WORDS: usize = WIDTH * HEIGHT / 2;
-    indices.fill(0);
-    buffer.fill(0);
-    let mut colours = 0;
-    for &pixel in pixels {
-        let colour = usize::from(pixel & 0x7fff);
-        if colour != 0 && indices[colour] == 0 {
-            colours += 1;
-            if colours == 256 {
-                break;
-            }
-            indices[colour] = u8::try_from(colours).unwrap();
-            buffer[colours] = u16::try_from(colour).unwrap();
-        }
-    }
-    let fixed = colours == 256;
-    if fixed {
-        for (index, colour) in buffer[..256].iter_mut().enumerate() {
-            *colour = fixed_colour(u8::try_from(index).unwrap());
-        }
-    }
-    let index = |pixel| {
-        if fixed {
-            colour_index(pixel)
-        } else {
-            indices[usize::from(pixel & 0x7fff)]
-        }
-    };
-    let mut end = PAYLOAD;
-    let mut packed = false;
-    'rows: for (y, line) in pixels.chunks_exact(WIDTH).enumerate() {
-        buffer[LINE_TABLE + y] = u16::try_from(end - LINE_TABLE).unwrap();
-        let mut start = 0;
-        while start < WIDTH {
-            if end == PAYLOAD + PACKED_WORDS {
-                packed = true;
-                break 'rows;
-            }
-            let colour = index(line[start]);
-            let count = 1 + line[start + 1..]
-                .iter()
-                .take(255)
-                .take_while(|&&pixel| index(pixel) == colour)
-                .count();
-            buffer[end] = u16::from_be_bytes([u8::try_from(count - 1).unwrap(), colour]);
-            end += 1;
-            start += count;
-        }
-    }
-    if packed {
-        end = PAYLOAD + PACKED_WORDS;
-        for (word, &[a, b]) in buffer[PAYLOAD..end]
-            .iter_mut()
-            .zip(pixels.as_chunks::<2>().0)
-        {
-            *word = u16::from_be_bytes([index(a), index(b)]);
-        }
-        for y in 0..HEIGHT {
-            buffer[LINE_TABLE + y] = u16::try_from(PAYLOAD - LINE_TABLE + y * (WIDTH / 2)).unwrap();
-        }
-    }
-    buffer[0x100..0x104].copy_from_slice(&[
-        u16::try_from(end - PAYLOAD).unwrap(),
-        u16::try_from(colours).unwrap(),
-        frame,
-        (u16::from(fixed) << 1) | (u16::from(packed) << 2),
-    ]);
 }

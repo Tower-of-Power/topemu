@@ -1003,17 +1003,30 @@ pub(crate) fn pro_selected(config: &Config, key: &str) -> bool {
         .is_some_and(|board| board == top_runtime::pro::KEY)
 }
 
-fn pro_cue(config: &Config, key: &str, source: &Path) -> Option<Option<std::path::PathBuf>> {
+enum ProCue {
+    Auto,
+    Off,
+    File(std::path::PathBuf),
+}
+
+fn pro_cue(config: &Config, key: &str, source: &Path) -> ProCue {
     let dir = source.parent().unwrap_or_else(|| Path::new("."));
-    config
+    match config
         .game_options
         .get(key)
         .and_then(|options| options.get("mdplus_cue"))
-        .map(|value| (value != "off").then(|| dir.join(value)))
+    {
+        None => ProCue::Auto,
+        Some(value) if value == "off" => ProCue::Off,
+        Some(value) => ProCue::File(dir.join(value)),
+    }
 }
 
 fn prepare_pro(config: &Config, key: &str, source: &Path) -> io::Result<top_session::ProMount> {
-    let cue = pro_cue(config, key, source).flatten();
+    let cue = match pro_cue(config, key, source) {
+        ProCue::File(path) => Some(path),
+        ProCue::Auto | ProCue::Off => None,
+    };
     let sd = std::env::var_os("TOP_PRO_SD").map(std::path::PathBuf::from);
     top_runtime::pro::prepare(cue.as_deref(), sd.as_deref())
 }
@@ -1027,9 +1040,12 @@ pub(crate) fn prepare_cartridge_pro(
     explicit_cue: Option<&Path>,
 ) -> io::Result<Option<top_session::ProMount>> {
     let cue = pro_cue(config, key, source);
-    let cue = explicit_cue
-        .map(Some)
-        .or_else(|| cue.as_ref().map(Option::as_deref));
+    let cue = match (explicit_cue, &cue) {
+        (Some(path), _) => Some(Some(path)),
+        (None, ProCue::Auto) => None,
+        (None, ProCue::Off) => Some(None),
+        (None, ProCue::File(path)) => Some(Some(path.as_path())),
+    };
     let sd = std::env::var_os("TOP_PRO_SD").map(std::path::PathBuf::from);
     top_runtime::pro::prepare_cartridge(
         source,
