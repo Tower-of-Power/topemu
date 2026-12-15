@@ -65,17 +65,25 @@ fn pbc() -> NativeSession<Md> {
         )
         .unwrap()
 }
-fn mode1() -> NativeSession<MdCd> {
+fn mode1_cart(row: &str) -> &'static str {
+    if row == "mode1-active" {
+        "active-main.bin"
+    } else {
+        "main.bin"
+    }
+}
+
+fn mode1(row: &str) -> NativeSession<MdCd> {
     // The existing authored fixture uploads and executes the Sub program.
     let root = std::path::PathBuf::from(
         env::var_os("TOP_MCD_FIXTURE_DIR").expect("build testroms/mcd and set TOP_MCD_FIXTURE_DIR"),
     );
-    let cart = fs::read(root.join("main.bin")).unwrap();
+    let cart = fs::read(root.join(mode1_cart(row))).unwrap();
     let expected = include_str!("../../../testroms/mcd/SHA256SUMS");
     assert!(
         expected
             .lines()
-            .any(|line| line == format!("{:x}  main.bin", Sha256::digest(&cart))),
+            .any(|line| line == format!("{:x}  {}", Sha256::digest(&cart), mode1_cart(row))),
         "wrong authored MCD fixture"
     );
     let mut bios = vec![0; top_core::CD_BIOS_LEN];
@@ -150,9 +158,9 @@ fn hold<C: Composition>(
     println!("DONE");
     handshake();
     assert!(pixels > 0 && audio.frames > 0);
-    let payload_identity = if row == "mode1" {
+    let payload_identity = if matches!(row, "mode1" | "mode1-active") {
         let root = std::path::PathBuf::from(env::var_os("TOP_MCD_FIXTURE_DIR").unwrap());
-        super::sha(&fs::read(root.join("main.bin")).unwrap())
+        super::sha(&fs::read(root.join(mode1_cart(row))).unwrap())
     } else {
         include_str!("../../../testroms/shared-bench.sha1")
             .lines()
@@ -164,7 +172,7 @@ fn hold<C: Composition>(
             .to_string()
     };
     let report = json!({"row":row,"payload_sha1":payload_identity,"mounted_media":media,
-        "profile":if row=="mode1" {top_core::MSU_MD_NONSTRICT_PROFILE} else {"native/default"},"fields":fields,"warmup_fields":60,"start":start.edge,"end":session.cut().edge,
+        "profile":if matches!(row, "mode1" | "mode1-active") {top_core::MSU_MD_NONSTRICT_PROFILE} else {"native/default"},"fields":fields,"warmup_fields":60,"start":start.edge,"end":session.cut().edge,
         "ticks":session.cut().edge-start.edge,"pcm_frames":audio.frames,"pixels":pixels,"wall":wall,
         "final_hash":format!("{:016x}",session.state_hash().unwrap()),"native_digests":format!("{:?}",session.digests())});
     fs::write(
@@ -261,8 +269,8 @@ pub fn run(row: &str, fields: u32) {
         "sonic2" => sonic2(fields),
         "md" => hold(md(), row, fields, &json!(null)),
         "pbc" => hold(pbc(), row, fields, &json!(null)),
-        "mode1" => {
-            let session = mode1();
+        "mode1" | "mode1-active" => {
+            let session = mode1(row);
             let mounted = session.mounted_media();
             let media = json!({"disc_canon_v1":mounted.fingerprint,"sector_digest":mounted.media_digest,
                 "bios_sha256":mounted.bios.sha256,"bios_provenance":"authored candidate stand-in","profile":mounted.profile});
@@ -337,7 +345,7 @@ mod tests {
     #[test]
     #[ignore = "requires testroms/mcd/build.sh in TOP_MCD_FIXTURE_DIR"]
     fn mode1_imported_disc_delivers_a_native_field() {
-        let mut session = mode1();
+        let mut session = mode1("mode1");
         let mut audio = Sink::default();
         assert_eq!(
             session.mounted_media().profile,
