@@ -1957,7 +1957,7 @@ fn master_volume_page(ui: &mut Ui, volume: &MasterVolumePage, edits: &mut Vec<Se
         edits.push(SettingsEdit::AudioMuted(muted));
     }
     ui.label(text::help(
-        "100% is the calibrated host level (+6 dB makeup). Output boost uses soft limiting.",
+        "100% uses the default level for each system. Loud peaks are softened to reduce distortion.",
     ));
 }
 
