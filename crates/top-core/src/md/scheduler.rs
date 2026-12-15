@@ -1118,6 +1118,19 @@ pub(super) fn timing<const N: usize>(
     grant: u64,
     ticks: u64,
 ) -> (Timing, u32, Option<u64>) {
+    let (timing, clocks, main_end, _) = timing_with_refresh(board, route, req, grant, ticks);
+    (timing, clocks, main_end)
+}
+
+#[inline(always)]
+#[allow(clippy::inline_always)] // Shared with `Port::grant` to report refresh waits without duplicating timing rules.
+fn timing_with_refresh<const N: usize>(
+    board: &BoardState<N>,
+    route: Route,
+    req: &CycleReq,
+    grant: u64,
+    ticks: u64,
+) -> (Timing, u32, Option<u64>, u64) {
     let from_sound = req.master == SOUND;
     let bridged = from_sound && route.uses(Resource::Main);
     let bridge_in = !from_sound && route.uses(Resource::Sound);
@@ -1191,6 +1204,7 @@ pub(super) fn timing<const N: usize>(
         },
         clocks,
         (!open).then_some(main_end),
+        wait,
     )
 }
 
@@ -2242,6 +2256,9 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         } else {
             None
         };
+        if X::Obs::BUS_IRQ_TELEMETRY && exec.exec.md_device_hooks().wants_bus_irq() {
+            exec.md_irq_levels = extension.interrupts().map(|line| line.after.level);
+        }
         let mut runtime = Self {
             table: exec.table,
             island: IslandView {
@@ -3194,6 +3211,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 _ => {}
             }
         }
+        self.observe_irq_edges();
         if E::HAS_CHANGES {
             if let Some(deadline) = audit_deadline
                 && device_delivered
@@ -3208,6 +3226,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 }
             }
             let device_updates = self.device_change(edge);
+            self.observe_irq_edges();
             updated |= device_updates;
             if !E::RESET_SOURCE_IS_BOARD_ONLY {
                 reset_inputs |= device_updates;
@@ -3729,6 +3748,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     crate::profile::Inclusive(self.exec.exec.md_device_hooks()),
                     self.exec.target,
                 );
+                self.observe_irq_edges();
                 // Quiet-dot deferral during the main loop can jump past `target`,
                 // hiding a quiet dot that lands exactly on `target`. Now that
                 // `advance` has rendered all dots strictly before `target`,
@@ -4187,6 +4207,9 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             };
             assert_eq!(bound, expected_bound, "entry bound {selected} at {at}");
         }
+        if X::Obs::BUS_IRQ_TELEMETRY {
+            self.exec.md_irq_input = interrupt.level;
+        }
         let before_ack = i == usize::from(SOUND) && self.island.sound.busack();
         let mut port = Port::<_, _, N, SLOT> {
             board,
@@ -4386,6 +4409,18 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         }
         if !PBC && i == usize::from(SOUND) && self.island.board.bank_stolen != 0 {
             let clocks = core::mem::take(&mut self.island.board.bank_stolen);
+            if X::Obs::BUS_IRQ_TELEMETRY
+                && self.exec.exec.md_device_hooks().wants_bus_irq()
+                && self.island.board.state.mode[usize::from(MAIN)] != Mode::Dormant
+            {
+                self.exec
+                    .exec
+                    .md_device_hooks()
+                    .bus_irq(top_bus::BusIrqEvent::BankStolen {
+                        ticks: u64::from(clocks) * M,
+                        at: Time::md(at),
+                    });
+            }
             self.bank_budget(clocks);
         }
         if mode == Mode::Dormant || stop == Stop::Dormant {
@@ -4395,6 +4430,108 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 self.close_inactive();
             }
         }
+    }
+
+    fn observe_irq_edges(&mut self) {
+        if !X::Obs::BUS_IRQ_TELEMETRY || !self.exec.exec.md_device_hooks().wants_bus_irq() {
+            return;
+        }
+        let lines = self.extension.interrupts();
+        let hooks = self.exec.exec.md_device_hooks();
+        let levels = &mut self.exec.md_irq_levels;
+        if lines[0].after.level != levels[0] || lines[1].after.level != levels[1] {
+            emit_irq_edges(
+                lines,
+                levels,
+                ((self.island.main.registers().sr >> 8) & 7) as u8,
+                !self.island.sound.state().regs.iff1,
+                &mut |event| hooks.bus_irq(event),
+            );
+        }
+    }
+}
+
+#[inline(never)]
+fn emit_irq_edges(
+    lines: &[InterruptLine; 2],
+    levels: &mut [u8; 2],
+    main_mask: u8,
+    sound_masked: bool,
+    emit: &mut dyn FnMut(top_bus::BusIrqEvent),
+) {
+    for (i, line) in lines.iter().enumerate() {
+        let level = line.after.level;
+        let previous = levels[i];
+        if level != previous {
+            if previous != 0 {
+                emit(top_bus::BusIrqEvent::IrqDeassert {
+                    source: if i == usize::from(SOUND) {
+                        top_bus::IrqSource::Z80Int
+                    } else {
+                        top_bus::IrqSource::m68k(previous)
+                    },
+                    level: previous,
+                    at: line.drive,
+                });
+            }
+            if level != 0 {
+                let masked = if i == usize::from(SOUND) {
+                    sound_masked
+                } else {
+                    level <= main_mask
+                };
+                emit(top_bus::BusIrqEvent::IrqAssert {
+                    source: if i == usize::from(SOUND) {
+                        top_bus::IrqSource::Z80Int
+                    } else {
+                        top_bus::IrqSource::m68k(level)
+                    },
+                    level,
+                    masked,
+                    at: line.drive,
+                });
+            }
+            levels[i] = level;
+        }
+    }
+}
+
+#[inline(never)]
+fn emit_grant_waits(
+    req: &CycleReq,
+    route: Route,
+    at: u64,
+    busreq: bool,
+    refresh_wait: u64,
+    emit: &mut dyn FnMut(top_bus::BusIrqEvent),
+) {
+    let delay = at.saturating_sub(req.request.edge);
+    if delay > 0 {
+        let category = if req.master == SOUND && route.uses(Resource::Main) && req.addr >= 0x8000 {
+            top_bus::BusWaitCategory::Z80Bank
+        } else if req.master == MAIN && route.uses(Resource::Sound) && busreq {
+            top_bus::BusWaitCategory::BusReq
+        } else {
+            top_bus::BusWaitCategory::Arbitration
+        };
+        emit(top_bus::BusIrqEvent::Wait {
+            master: req.master,
+            category,
+            ticks: delay,
+            request: req.request.edge,
+            grant: at,
+            at: Time::md(at),
+        });
+    }
+    if refresh_wait > 0 {
+        emit(top_bus::BusIrqEvent::Wait {
+            master: req.master,
+            category: top_bus::BusWaitCategory::Refresh,
+            ticks: refresh_wait,
+            request: req.request.edge,
+            grant: at,
+            at: Time::md(at),
+        });
     }
 }
 
@@ -5149,15 +5286,16 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
             Some(Access::Done(_)) => unreachable!("outward grant requires a continuation"),
             None => self.extension.response(route, req, at),
         };
-        let (mut timing, charged, mut main_end) = response.unwrap_or_else(|| {
-            timing(
+        let (mut timing, charged, mut main_end, refresh_wait) = match response {
+            Some((timing, charged, main_end)) => (timing, charged, main_end, 0),
+            None => timing_with_refresh(
                 self.board,
                 route,
                 req,
                 at,
                 u64::from(self.clock().period.get()),
-            )
-        });
+            ),
+        };
         let fifo_wait = self.extension.fifo_wait(route, req);
         if fifo_wait {
             timing.effect = None;
@@ -5313,6 +5451,30 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
             self.board.state.bank_resume = align(usize::from(SOUND), end);
         }
         self.reserve(req, route, timing, main_end);
+        // M4-2: attribute this grant's contention. The delay is the posted
+        // wait from the request edge to this grant; a FIFO-full grant is
+        // reported by the device (`ready_fifo`) instead, never here. DMA hold
+        // attribution for 68000 `Arbitration` delays overlapping a hold is
+        // refined in `BusIrqLog::record`.
+        if X::Obs::BUS_IRQ_TELEMETRY
+            && self.exec.exec.md_device_hooks().wants_bus_irq()
+            && req.master <= SOUND
+            && !fifo_wait
+        {
+            let hooks = self.exec.exec.md_device_hooks();
+            emit_grant_waits(
+                req,
+                route,
+                at,
+                self.board.state.busreq.level != 0,
+                if timing.end.is_some() {
+                    refresh_wait
+                } else {
+                    0
+                },
+                &mut |event| hooks.bus_irq(event),
+            );
+        }
         if timing.end.is_none() {
             *self.device_deadline = None;
             if self.exec.audit() && route.target == Target::VdpData {
@@ -5585,6 +5747,26 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
 
     fn interrupt_at(&mut self, accepted: Option<u64>) {
         self.exec.irq_at[self.i] = accepted.map(Time::md);
+        if X::Obs::BUS_IRQ_TELEMETRY
+            && self.exec.exec.md_device_hooks().wants_bus_irq()
+            && self.i < 2
+            && let Some(accepted) = accepted
+        {
+            let level = self.exec.md_irq_input.max(1);
+            let source = if self.i == usize::from(SOUND) {
+                top_bus::IrqSource::Z80Int
+            } else {
+                top_bus::IrqSource::m68k(level)
+            };
+            self.exec
+                .exec
+                .md_device_hooks()
+                .bus_irq(top_bus::BusIrqEvent::IrqAck {
+                    source,
+                    level,
+                    at: Time::md(accepted),
+                });
+        }
     }
 
     fn instruction_retired(&mut self, _: u64) {

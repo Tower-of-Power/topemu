@@ -72,9 +72,9 @@ pub use md::{
     application_rank, cartridge_ticks_per_ms,
 };
 pub use top_bus::{
-    AdapterObservation, Apply, AudioStem, Class as ApplyClass, CycleKind, CycleStatus, DreqChannel,
-    Event, Flow, MdRam, MdRamWrite, Observer, ProbeEvent, Reservation, SourceId, VdpDmaKind,
-    VdpFifoEvent, VdpSpace,
+    AdapterObservation, Apply, AudioStem, BusIrqEvent, BusWaitCategory, Class as ApplyClass,
+    CycleKind, CycleStatus, DreqChannel, Event, Flow, IrqSource, MdRam, MdRamWrite, Observer,
+    ProbeEvent, Reservation, SourceId, VdpDmaKind, VdpFifoEvent, VdpSpace,
 };
 pub use top_m68000::DebugRegister as M68kDebugRegister;
 pub use top_sh7604::{decode as sh2_decode, isa::Registers as Sh2Registers};

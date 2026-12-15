@@ -33,6 +33,8 @@ pub(super) trait Collectors {
     fn registers(&mut self, regs: Option<RegisterSample>);
     fn wants_vdp_fifo(&self) -> bool;
     fn vdp_fifo(&self, event: top_core::VdpFifoEvent);
+    fn wants_bus_irq(&self) -> bool;
+    fn bus_irq(&self, event: top_core::BusIrqEvent);
 }
 
 impl<O> Collectors for O
@@ -114,6 +116,12 @@ where
     fn vdp_fifo(&self, event: top_core::VdpFifoEvent) {
         self.md_vdp_fifo(event);
     }
+    fn wants_bus_irq(&self) -> bool {
+        Observer::wants_bus_irq(self)
+    }
+    fn bus_irq(&self, event: top_core::BusIrqEvent) {
+        self.md_bus_irq(event);
+    }
 }
 
 impl Rewind for SharedObserver<'_> {
@@ -146,6 +154,14 @@ impl Observer for SharedObserver<'_> {
 
     fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
         self.0.vdp_fifo(event);
+    }
+
+    const BUS_IRQ_TELEMETRY: bool = true;
+    fn wants_bus_irq(&self) -> bool {
+        self.0.wants_bus_irq()
+    }
+    fn md_bus_irq(&self, event: top_core::BusIrqEvent) {
+        self.0.bus_irq(event);
     }
 
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}

@@ -737,6 +737,13 @@ impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O,
     fn vdp_fifo(self, event: top_bus::VdpFifoEvent) {
         self.0.md_vdp_fifo(event);
     }
+    const BUS_IRQ_TELEMETRY: bool = O::ENABLED && O::BUS_IRQ_TELEMETRY;
+    fn wants_bus_irq(self) -> bool {
+        self.0.wants_bus_irq()
+    }
+    fn bus_irq(self, event: top_bus::BusIrqEvent) {
+        self.0.md_bus_irq(event);
+    }
     fn scope(self, _: crate::profile::Stage) {}
     fn cause(self) -> top_bus::observe::Cause {
         self.1.cause()
@@ -1308,6 +1315,9 @@ pub struct Execution<'a, X: Exec> {
     // kinds already have distinct event identities.
     ordinals: [[(u64, u64); 7]; MAX_MASTERS],
     pub(crate) from: u64,
+    // Run-local MD diagnostic samples. Only the bus/IRQ observer reads them.
+    pub(crate) md_irq_levels: [u8; 2],
+    pub(crate) md_irq_input: u8,
     pub(crate) irq_at: [Option<Time>; MAX_MASTERS],
     cd: Option<alloc::boxed::Box<CdObservations>>,
 }
@@ -1352,6 +1362,8 @@ impl<'a, X: Exec> Execution<'a, X> {
             last_commit: [u64::MAX; MAX_MASTERS],
             ordinals: [[(u64::MAX, 0); 7]; MAX_MASTERS],
             from: 0,
+            md_irq_levels: [0; 2],
+            md_irq_input: 0,
             irq_at: [None; MAX_MASTERS],
             cd: None,
         }

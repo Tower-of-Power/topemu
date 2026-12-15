@@ -897,6 +897,105 @@ pub enum VdpFifoEvent {
     BusHold { held: bool, at: Time },
 }
 
+/// Why a master waited for a bus (M4-2). Host-only classification of a
+/// `BusIrqEvent::Wait`; never serialized.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BusWaitCategory {
+    /// Blocked while VDP bus DMA held the main bus.
+    DmaHold = 0,
+    /// Z80 accesses to the `$8000-$FFFF` main-bus bank window, and the
+    /// 68000 bank-stolen clocks those accesses impose.
+    #[default]
+    Z80Bank = 1,
+    /// Blocked while `$A11100` BUSREQ held the Z80, or bridging to the
+    /// sound bus behind it.
+    BusReq = 2,
+    /// A data-port write stalled on a full VDP FIFO.
+    VdpFifo = 3,
+    /// External/work DRAM refresh penalty added to a cycle.
+    Refresh = 4,
+    /// Remaining arbitration delay not attributed above.
+    Arbitration = 5,
+}
+
+/// Which interrupt source asserted (M4-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum IrqSource {
+    /// 68000 level 6 (VINT).
+    M68kVint = 6,
+    /// 68000 level 4 (HINT).
+    M68kHint = 4,
+    /// 68000 level 2 (EXT).
+    M68kExt = 2,
+    /// Z80 INT from the VDP.
+    Z80Int = 1,
+}
+
+impl IrqSource {
+    /// The 68000 IPL level for a main-CPU source, or 1 for the Z80.
+    #[must_use]
+    pub const fn level(self) -> u8 {
+        self as u8
+    }
+
+    /// The source for a 68000 IPL transition level (6/4, otherwise EXT).
+    #[must_use]
+    pub const fn m68k(level: u8) -> Self {
+        match level {
+            6 => Self::M68kVint,
+            4 => Self::M68kHint,
+            _ => Self::M68kExt,
+        }
+    }
+}
+
+/// One opt-in bus-contention / IRQ-latency telemetry event (M4-2). Emitted
+/// only when the observer chain compiles in `BUS_IRQ_TELEMETRY`; Play
+/// erases every call site. Host-only: never serialized. Edges are master
+/// ticks in the MD reference domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusIrqEvent {
+    /// A master waited `ticks` master ticks between issuing a cycle at
+    /// `request` and its grant at `grant` (grant == `at` in the event
+    /// accepted by collectors as the ready edge).
+    Wait {
+        master: u8,
+        category: BusWaitCategory,
+        ticks: u64,
+        request: u64,
+        grant: u64,
+        at: Time,
+    },
+    /// The VDP bus-DMA hold on the main bus was taken or released.
+    DmaHold { held: bool, at: Time },
+    /// `$A11100` BUSREQ asserted (Z80 halted) or was released.
+    BusReq { asserted: bool, at: Time },
+    /// Z80 bank-stolen clocks applied to 68000 execution, in master ticks.
+    BankStolen { ticks: u64, at: Time },
+    /// An interrupt line asserted. `masked` is the CPU mask sampled at the
+    /// assertion edge (68000 `level <= SR` mask, or Z80 `!IFF1`).
+    IrqAssert {
+        source: IrqSource,
+        level: u8,
+        masked: bool,
+        at: Time,
+    },
+    /// The CPU acknowledged the interrupt (its IACK/accept edge).
+    IrqAck {
+        source: IrqSource,
+        level: u8,
+        at: Time,
+    },
+    /// The line deasserted before acknowledgement.
+    IrqDeassert {
+        source: IrqSource,
+        level: u8,
+        at: Time,
+    },
+}
+
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
@@ -911,6 +1010,13 @@ pub trait Observer {
         Self::VDP_DMA_FIFO
     }
     fn md_vdp_fifo(&self, _event: VdpFifoEvent) {}
+    /// Whether this observer consumes bus-contention/IRQ telemetry events
+    /// (`md_bus_irq`, M4-2). Default false: Play erases every call site.
+    const BUS_IRQ_TELEMETRY: bool = false;
+    fn wants_bus_irq(&self) -> bool {
+        Self::BUS_IRQ_TELEMETRY
+    }
+    fn md_bus_irq(&self, _event: BusIrqEvent) {}
     /// Whether this observer consumes the per-cycle bus streams
     /// (`event`/`apply`/`reserve`). Observers that only match CPU probes
     /// set this to `false` so the scheduler can skip constructing bus

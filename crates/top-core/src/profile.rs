@@ -156,6 +156,13 @@ pub trait Hooks: Copy {
         Self::VDP_DMA_FIFO
     }
     fn vdp_fifo(self, _event: top_bus::VdpFifoEvent) {}
+    /// Compile-time gate for bus-contention/IRQ telemetry (`bus_irq`, M4-2).
+    /// Plain Play instantiates `()` hooks, so every call site is erased.
+    const BUS_IRQ_TELEMETRY: bool = false;
+    fn wants_bus_irq(self) -> bool {
+        Self::BUS_IRQ_TELEMETRY
+    }
+    fn bus_irq(self, _event: top_bus::BusIrqEvent) {}
     /// Attribute direct SH turns to the individual CPUs and count Sub
     /// retirements on the combined Play path.
     const SPLIT_SH: bool = false;
@@ -192,6 +199,13 @@ impl<H: Hooks> Hooks for Inclusive<H> {
     }
     fn vdp_fifo(self, event: top_bus::VdpFifoEvent) {
         self.0.vdp_fifo(event);
+    }
+    const BUS_IRQ_TELEMETRY: bool = H::BUS_IRQ_TELEMETRY;
+    fn wants_bus_irq(self) -> bool {
+        self.0.wants_bus_irq()
+    }
+    fn bus_irq(self, event: top_bus::BusIrqEvent) {
+        self.0.bus_irq(event);
     }
     fn cause(self) -> top_bus::observe::Cause {
         self.0.cause()

@@ -486,6 +486,7 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
     const BUS_PROBES: u8 = O::BUS_PROBES;
     const BUS_STREAMS: bool = O::BUS_STREAMS;
     const VDP_DMA_FIFO: bool = true;
+    const BUS_IRQ_TELEMETRY: bool = O::BUS_IRQ_TELEMETRY;
     const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;
     const MD_EVENTS: bool = O::MD_EVENTS;
@@ -498,6 +499,12 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
     fn md_vdp_fifo(&self, event: VdpFifoEvent) {
         self.pass.borrow_mut().record(event);
         self.base.md_vdp_fifo(event);
+    }
+    fn wants_bus_irq(&self) -> bool {
+        self.base.wants_bus_irq()
+    }
+    fn md_bus_irq(&self, event: top_core::BusIrqEvent) {
+        self.base.md_bus_irq(event);
     }
 
     fn md_ram_write(&mut self, write: top_core::MdRamWrite) {

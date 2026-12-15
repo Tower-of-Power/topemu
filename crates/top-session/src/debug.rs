@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 mod access_observer;
+mod bus_irq;
 mod cdl;
 mod dma_fifo;
 mod kdebug;
@@ -137,6 +138,8 @@ pub(crate) struct DebugState {
     cdl_epoch: u64,
     dma_fifo: Option<dma_fifo::DmaFifoLog>,
     dma_fifo_epoch: u64,
+    bus_irq: Option<bus_irq::BusIrqLog>,
+    bus_irq_epoch: u64,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
     source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -171,6 +174,8 @@ impl Default for DebugState {
             cdl_epoch: 0,
             dma_fifo: None,
             dma_fifo_epoch: 0,
+            bus_irq: None,
+            bus_irq_epoch: 0,
             ceiling: None,
             rules: BTreeMap::new(),
             source_rule_pcs: BTreeMap::new(),
@@ -239,6 +244,9 @@ impl DebugState {
             log.sync(system.cut(), &system.debug_fifo_view());
         }
         if gap {
+            if let Some(log) = &mut self.bus_irq {
+                log.forget_pending();
+            }
             self.exec
                 .obs
                 .reset_stack([MasterSlot::M68000, MasterSlot::Z80].map(|master| {
@@ -381,6 +389,10 @@ impl DebugState {
             self.dma_fifo_epoch = self.dma_fifo_epoch.wrapping_add(1);
             dma_fifo.discontinuity(self.dma_fifo_epoch);
         }
+        if let Some(bus_irq) = &mut self.bus_irq {
+            self.bus_irq_epoch = self.bus_irq_epoch.wrapping_add(1);
+            bus_irq.discontinuity(self.bus_irq_epoch);
+        }
         self.exec.invalidate_history();
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
@@ -428,6 +440,9 @@ impl DebugState {
         if self.dma_fifo.take().is_some() {
             self.dma_fifo_epoch = self.dma_fifo_epoch.wrapping_add(1);
         }
+        if self.bus_irq.take().is_some() {
+            self.bus_irq_epoch = self.bus_irq_epoch.wrapping_add(1);
+        }
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
         self.cancel_step();
@@ -471,6 +486,10 @@ impl DebugState {
         self.dma_fifo.is_some()
     }
 
+    pub(crate) fn bus_irq_active(&self) -> bool {
+        self.bus_irq.is_some()
+    }
+
     pub(crate) fn reset_writers(&mut self, cut: Time) {
         if let Some(writers) = &mut self.writers {
             writers.reset(cut);
@@ -478,6 +497,10 @@ impl DebugState {
         if let Some(dma_fifo) = &mut self.dma_fifo {
             self.dma_fifo_epoch = self.dma_fifo_epoch.wrapping_add(1);
             dma_fifo.discontinuity(self.dma_fifo_epoch);
+        }
+        if let Some(bus_irq) = &mut self.bus_irq {
+            self.bus_irq_epoch = self.bus_irq_epoch.wrapping_add(1);
+            bus_irq.discontinuity(self.bus_irq_epoch);
         }
     }
 
@@ -498,6 +521,7 @@ impl DebugState {
             || self.tracing()
             || self.cdl_active()
             || self.dma_fifo_active()
+            || self.bus_irq_active()
             || self.pause.as_ref().is_some_and(|handle| {
                 Arc::strong_count(&handle.0) > 1 || handle.0.load(Ordering::Acquire) != 0
             })
@@ -577,30 +601,34 @@ impl DebugState {
                     || self.trace.is_some()
                     || self.cdl.is_some()
                     || self.dma_fifo.is_some()
+                    || self.bus_irq.is_some()
                 {
                     let writers = self.writers.as_mut();
+                    let irq = self.bus_irq.as_mut();
                     let outcome = self.exec.with_observer(
                         |base| access_observer::SharedObserver(base),
                         |exec| {
-                            run_unarmed_observed(
-                                exec,
-                                writers,
-                                (
-                                    journal.as_deref_mut(),
-                                    self.trace.as_mut(),
-                                    self.cdl.as_mut(),
-                                    self.dma_fifo.as_mut(),
-                                ),
-                                system,
-                                target,
-                                (recovery, output),
-                                (video, audio),
-                            )
+                            with_bus_irq(exec, irq, |exec| {
+                                run_unarmed_observed(
+                                    exec,
+                                    writers,
+                                    (
+                                        journal.as_deref_mut(),
+                                        self.trace.as_mut(),
+                                        self.cdl.as_mut(),
+                                        self.dma_fifo.as_mut(),
+                                    ),
+                                    system,
+                                    target,
+                                    (recovery, output),
+                                    (video, audio),
+                                )
+                            })
                         },
                     );
                     self.apply_dma_fifo_writers();
                     self.observed_until = Some(system.cut());
-                    return outcome;
+                    return completed(outcome, system.cut(), target);
                 }
                 let outcome = system.run_with_output(
                     &mut top_core::Play,
@@ -628,7 +656,8 @@ impl DebugState {
                 && console.is_none()
                 && trace.is_none()
                 && cdl.is_none()
-                && dma_fifo.is_none();
+                && dma_fifo.is_none()
+                && self.bus_irq.is_none();
             let outcome = if plain_mux {
                 // Fast path: plain breakpoints and stepping without collectors
                 // or access/write watches keep a direct `Inspect<Mux>` driver.
@@ -641,7 +670,11 @@ impl DebugState {
                         &self.writes,
                         self.writers.as_mut(),
                     ),
-                    (book, (journal, console, trace, cdl, dma_fifo)),
+                    (
+                        book,
+                        self.bus_irq.as_mut(),
+                        (journal, console, trace, cdl, dma_fifo),
+                    ),
                     system,
                     target,
                     (recovery, ceiling),
@@ -832,8 +865,8 @@ fn run_unarmed_observed(
         &mut impl top_core::av::FrameSink,
         &mut impl top_core::av::AudioSink,
     ),
-) -> Result<(), StopReason> {
-    let outcome = if let Some(writers) = writers {
+) -> top_core::RunOutcome<Vec<top_core::RuleMatch<MdDebugReason>>> {
+    if let Some(writers) = writers {
         let outcome = push_shared!(exec, |base| WriterObserver { base, writers }, |exec| {
             run_unarmed_journal(
                 exec,
@@ -855,8 +888,7 @@ fn run_unarmed_observed(
             (recovery, output),
             (video, audio),
         )
-    };
-    completed(outcome, system.cut(), target)
+    }
 }
 
 #[allow(clippy::type_complexity)] // Fixed unarmed observer-layer tuple.
@@ -1041,6 +1073,28 @@ fn run_unarmed_cdl(
     }
 }
 
+fn with_bus_irq<R>(
+    exec: &mut Inspect<access_observer::SharedObserver<'_>>,
+    log: Option<&mut bus_irq::BusIrqLog>,
+    run: impl FnOnce(&mut Inspect<access_observer::SharedObserver<'_>>) -> top_core::RunOutcome<R>,
+) -> top_core::RunOutcome<R> {
+    let Some(log) = log else {
+        return run(exec);
+    };
+    let mut pass = log.begin();
+    let outcome = push_shared!(
+        exec,
+        |base| bus_irq::BusIrqObserver::new(base, &mut pass),
+        run
+    );
+    if is_retained_outcome(&outcome) {
+        log.retain(pass);
+    } else {
+        log.discard(pass);
+    }
+    outcome
+}
+
 fn is_retained_outcome<R>(outcome: &top_core::RunOutcome<R>) -> bool {
     use top_core::RunOutcome as Core;
     matches!(
@@ -1061,8 +1115,9 @@ fn run_armed_shared(
         &[WriteRule],
         Option<&mut Writers>,
     ),
-    (book, observation): (
+    (book, irq, observation): (
         &mut Book,
+        Option<&mut bus_irq::BusIrqLog>,
         (
             Option<&mut crate::Observation>,
             Option<&mut kdebug::Console>,
@@ -1087,7 +1142,7 @@ fn run_armed_shared(
                 writes: write_rules,
                 rules: access,
             },
-            |exec| run_armed_writers(
+            |exec| with_bus_irq(exec, irq, |exec| run_armed_writers(
                 exec,
                 (writers, book),
                 observation,
@@ -1095,7 +1150,7 @@ fn run_armed_shared(
                 target,
                 slots,
                 sinks
-            )
+            ))
         )
     } else if !write_rules.is_empty() {
         push_shared!(
@@ -1105,30 +1160,34 @@ fn run_armed_shared(
                 rules: write_rules,
             },
             |exec| {
-                run_armed_writers(
-                    exec,
-                    (writers, book),
-                    observation,
-                    system,
-                    target,
-                    slots,
-                    sinks,
-                )
+                with_bus_irq(exec, irq, |exec| {
+                    run_armed_writers(
+                        exec,
+                        (writers, book),
+                        observation,
+                        system,
+                        target,
+                        slots,
+                        sinks,
+                    )
+                })
             }
         )
     } else {
         exec.with_observer(
             |base| access_observer::SharedObserver(base),
             |exec| {
-                run_armed_writers(
-                    exec,
-                    (writers, book),
-                    observation,
-                    system,
-                    target,
-                    slots,
-                    sinks,
-                )
+                with_bus_irq(exec, irq, |exec| {
+                    run_armed_writers(
+                        exec,
+                        (writers, book),
+                        observation,
+                        system,
+                        target,
+                        slots,
+                        sinks,
+                    )
+                })
             },
         )
     }
@@ -2274,6 +2333,61 @@ impl Probe for DebugSession {
             .ok_or(DebugError::Unavailable)?;
         debug.dma_fifo_epoch = debug.dma_fifo_epoch.wrapping_add(1);
         let epoch = debug.dma_fifo_epoch;
+        log.clear(epoch);
+        Ok(())
+    }
+
+    fn bus_irq_telemetry(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        (!self.is_pbc()).then_some(self.staging.debug.bus_irq.is_some())
+    }
+
+    fn set_bus_irq_telemetry(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let debug = &mut self.staging.debug;
+        if enabled {
+            debug.bus_irq_epoch = debug.bus_irq_epoch.wrapping_add(1);
+            let epoch = debug.bus_irq_epoch;
+            debug.bus_irq.get_or_insert_with(bus_irq::BusIrqLog::new);
+            if let Some(log) = &mut debug.bus_irq {
+                log.clear(epoch);
+            }
+        } else if debug.bus_irq.take().is_some() {
+            debug.bus_irq_epoch = debug.bus_irq_epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn bus_irq_view(&self) -> Result<top_host_api::BusIrqView, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let log = self
+            .staging
+            .debug
+            .bus_irq
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        let mut view = log.view();
+        if self.staging.debug.observed_until != Some(self.cut()) {
+            view.snapshot = top_host_api::BusIrqSnapshot::default();
+        }
+        Ok(view)
+    }
+
+    fn clear_bus_irq_history(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let debug = &mut self.staging.debug;
+        let log = debug.bus_irq.as_mut().ok_or(DebugError::Unavailable)?;
+        debug.bus_irq_epoch = debug.bus_irq_epoch.wrapping_add(1);
+        let epoch = debug.bus_irq_epoch;
         log.clear(epoch);
         Ok(())
     }

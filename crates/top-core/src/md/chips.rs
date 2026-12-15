@@ -1239,6 +1239,16 @@ impl Chips {
                         at: Time::md(edges.at()),
                     });
                 }
+                if H::BUS_IRQ_TELEMETRY && hooks.wants_bus_irq() && write {
+                    hooks.bus_irq(top_bus::BusIrqEvent::Wait {
+                        master: wait.master,
+                        category: top_bus::BusWaitCategory::VdpFifo,
+                        ticks: edges.at().saturating_sub(wait.grant),
+                        request: wait.request.edge,
+                        grant: wait.grant,
+                        at: Time::md(edges.at()),
+                    });
+                }
                 let effect = align(i, edges.at().saturating_add(1));
                 let sample = if i == usize::from(SOUND) {
                     SampleAt::At(effect)
@@ -1790,6 +1800,21 @@ fn fifo_control_diff(
     }
 }
 
+fn emit_dma_hold<H: Hooks>(hooks: H, held: bool, at: u64) {
+    if H::VDP_DMA_FIFO && hooks.wants_vdp_fifo() {
+        hooks.vdp_fifo(VdpFifoEvent::BusHold {
+            held,
+            at: Time::md(at),
+        });
+    }
+    if H::BUS_IRQ_TELEMETRY && hooks.wants_bus_irq() {
+        hooks.bus_irq(top_bus::BusIrqEvent::DmaHold {
+            held,
+            at: Time::md(at),
+        });
+    }
+}
+
 fn port<H: Hooks>(
     hooks: H,
     req: &CycleReq,
@@ -2093,11 +2118,8 @@ impl Devices<3> for Chips {
         hooks.work(Stage::Vdp, 1);
         if self.cart.native().is_some() && self.vdp.bus_request() && !self.timing.dma.held {
             self.timing.dma.held = edges.hold_main(DMA);
-            if H::VDP_DMA_FIFO && self.timing.dma.held && hooks.wants_vdp_fifo() {
-                hooks.vdp_fifo(VdpFifoEvent::BusHold {
-                    held: true,
-                    at: Time::md(at),
-                });
+            if self.timing.dma.held {
+                emit_dma_hold(hooks, true, at);
             }
         }
         if self.timing.next_dot == at {
@@ -2132,12 +2154,7 @@ impl Devices<3> for Chips {
             self.timing.dma.held = false;
             let released = edges.release_main(DMA);
             debug_assert!(released);
-            if H::VDP_DMA_FIFO && hooks.wants_vdp_fifo() {
-                hooks.vdp_fifo(VdpFifoEvent::BusHold {
-                    held: false,
-                    at: Time::md(at),
-                });
-            }
+            emit_dma_hold(hooks, false, at);
         }
         self.settle_ipl(hooks, at);
         if self.cart.native().is_none() {
