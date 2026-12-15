@@ -8,6 +8,7 @@ mod kdebug;
 mod mutation;
 mod source;
 mod trace;
+mod vdp_raster;
 
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -114,7 +115,7 @@ use writers::{WriterObserver, Writers};
 macro_rules! push_shared {
     ($exec:expr, $adapt:expr, $run:expr) => {
         $exec.with_observer($adapt, |exec| {
-            exec.with_observer(|base| access_observer::SharedObserver(base), $run)
+            exec.with_observer(|base| access_observer::SharedObserver::new(base), $run)
         })
     };
 }
@@ -140,6 +141,8 @@ pub(crate) struct DebugState {
     dma_fifo_epoch: u64,
     bus_irq: Option<bus_irq::BusIrqLog>,
     bus_irq_epoch: u64,
+    vdp_raster: Option<vdp_raster::Log>,
+    vdp_raster_epoch: u64,
     ceiling: Option<Slot<MdMachine>>,
     rules: BTreeMap<RuleId, Rule>,
     source_rule_pcs: BTreeMap<RuleId, Vec<u32>>,
@@ -176,6 +179,8 @@ impl Default for DebugState {
             dma_fifo_epoch: 0,
             bus_irq: None,
             bus_irq_epoch: 0,
+            vdp_raster: None,
+            vdp_raster_epoch: 0,
             ceiling: None,
             rules: BTreeMap::new(),
             source_rule_pcs: BTreeMap::new(),
@@ -393,6 +398,10 @@ impl DebugState {
             self.bus_irq_epoch = self.bus_irq_epoch.wrapping_add(1);
             bus_irq.discontinuity(self.bus_irq_epoch);
         }
+        if let Some(log) = &mut self.vdp_raster {
+            self.vdp_raster_epoch = self.vdp_raster_epoch.wrapping_add(1);
+            *log = vdp_raster::Log::new(self.vdp_raster_epoch);
+        }
         self.exec.invalidate_history();
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
@@ -443,6 +452,9 @@ impl DebugState {
         if self.bus_irq.take().is_some() {
             self.bus_irq_epoch = self.bus_irq_epoch.wrapping_add(1);
         }
+        if self.vdp_raster.take().is_some() {
+            self.vdp_raster_epoch = self.vdp_raster_epoch.wrapping_add(1);
+        }
         self.exec.obs.reset_stack([None; 2]);
         self.observed_until = None;
         self.cancel_step();
@@ -482,12 +494,26 @@ impl DebugState {
         self.cdl.is_some()
     }
 
-    pub(crate) fn dma_fifo_active(&self) -> bool {
-        self.dma_fifo.is_some()
+    fn telemetry_active(&self) -> bool {
+        self.tracing()
+            || self.cdl_active()
+            || self.dma_fifo.is_some()
+            || self.bus_irq.is_some()
+            || self.vdp_raster_active()
     }
 
-    pub(crate) fn bus_irq_active(&self) -> bool {
-        self.bus_irq.is_some()
+    pub(crate) fn collecting(&self) -> bool {
+        self.tracking_writers() || self.telemetry_active()
+    }
+
+    fn vdp_raster_active(&self) -> bool {
+        self.vdp_raster.is_some()
+    }
+
+    pub(crate) fn finish_vdp_raster_field(&mut self, field: top_core::av::FieldInfo) {
+        if let Some(log) = &mut self.vdp_raster {
+            log.finish_field(field);
+        }
     }
 
     pub(crate) fn reset_writers(&mut self, cut: Time) {
@@ -512,10 +538,7 @@ impl DebugState {
 
     pub(crate) fn chunked(&self) -> bool {
         self.armed()
-            || self.tracing()
-            || self.cdl_active()
-            || self.dma_fifo_active()
-            || self.bus_irq_active()
+            || self.telemetry_active()
             || self.pause.as_ref().is_some_and(|handle| {
                 Arc::strong_count(&handle.0) > 1 || handle.0.load(Ordering::Acquire) != 0
             })
@@ -590,19 +613,14 @@ impl DebugState {
             self.observe_from(system);
             let armed = self.armed();
             if !armed {
-                if self.writers.is_some()
-                    || journal.is_some()
-                    || self.trace.is_some()
-                    || self.cdl.is_some()
-                    || self.dma_fifo.is_some()
-                    || self.bus_irq.is_some()
-                {
+                if self.collecting() || journal.is_some() {
                     let writers = self.writers.as_mut();
-                    let irq = self.bus_irq.as_mut();
+                    let collectors = (self.bus_irq.as_mut(), self.vdp_raster.as_mut());
+                    let from = system.cut();
                     let outcome = self.exec.with_observer(
-                        |base| access_observer::SharedObserver(base),
+                        |base| access_observer::SharedObserver::new(base),
                         |exec| {
-                            with_bus_irq(exec, irq, |exec| {
+                            with_device_collectors(exec, collectors, from, |exec| {
                                 run_unarmed_observed(
                                     exec,
                                     writers,
@@ -651,7 +669,8 @@ impl DebugState {
                 && trace.is_none()
                 && cdl.is_none()
                 && dma_fifo.is_none()
-                && self.bus_irq.is_none();
+                && self.bus_irq.is_none()
+                && self.vdp_raster.is_none();
             let outcome = if plain_mux {
                 // Fast path: plain breakpoints and stepping without collectors
                 // or access/write watches keep a direct `Inspect<Mux>` driver.
@@ -666,7 +685,7 @@ impl DebugState {
                     ),
                     (
                         book,
-                        self.bus_irq.as_mut(),
+                        (self.bus_irq.as_mut(), self.vdp_raster.as_mut()),
                         (journal, console, trace, cdl, dma_fifo),
                     ),
                     system,
@@ -1067,6 +1086,32 @@ fn run_unarmed_cdl(
     }
 }
 
+type DeviceCollectors<'a> = (
+    Option<&'a mut bus_irq::BusIrqLog>,
+    Option<&'a mut vdp_raster::Log>,
+);
+
+fn with_device_collectors<R>(
+    exec: &mut Inspect<access_observer::SharedObserver<'_>>,
+    (irq, raster): DeviceCollectors<'_>,
+    from: Time,
+    run: impl FnOnce(&mut Inspect<access_observer::SharedObserver<'_>>) -> top_core::RunOutcome<R>,
+) -> top_core::RunOutcome<R> {
+    with_bus_irq(exec, irq, |exec| {
+        let Some(log) = raster else {
+            return run(exec);
+        };
+        let mut pass = log.begin(from);
+        let outcome = push_shared!(
+            exec,
+            |base| vdp_raster::RasterObserver::new(base, &mut pass),
+            run
+        );
+        log.retain(pass, &outcome);
+        outcome
+    })
+}
+
 fn with_bus_irq<R>(
     exec: &mut Inspect<access_observer::SharedObserver<'_>>,
     log: Option<&mut bus_irq::BusIrqLog>,
@@ -1109,9 +1154,9 @@ fn run_armed_shared(
         &[WriteRule],
         Option<&mut Writers>,
     ),
-    (book, irq, observation): (
+    (book, collectors, observation): (
         &mut Book,
-        Option<&mut bus_irq::BusIrqLog>,
+        DeviceCollectors<'_>,
         (
             Option<&mut crate::Observation>,
             Option<&mut kdebug::Console>,
@@ -1128,6 +1173,7 @@ fn run_armed_shared(
         &mut impl top_core::av::AudioSink,
     ),
 ) -> top_core::RunOutcome<top_probe::MdDebugReason> {
+    let from = system.cut();
     if access.armed() {
         push_shared!(
             exec,
@@ -1136,7 +1182,7 @@ fn run_armed_shared(
                 writes: write_rules,
                 rules: access,
             },
-            |exec| with_bus_irq(exec, irq, |exec| run_armed_writers(
+            |exec| with_device_collectors(exec, collectors, from, |exec| run_armed_writers(
                 exec,
                 (writers, book),
                 observation,
@@ -1154,7 +1200,7 @@ fn run_armed_shared(
                 rules: write_rules,
             },
             |exec| {
-                with_bus_irq(exec, irq, |exec| {
+                with_device_collectors(exec, collectors, from, |exec| {
                     run_armed_writers(
                         exec,
                         (writers, book),
@@ -1169,9 +1215,9 @@ fn run_armed_shared(
         )
     } else {
         exec.with_observer(
-            |base| access_observer::SharedObserver(base),
+            |base| access_observer::SharedObserver::new(base),
             |exec| {
-                with_bus_irq(exec, irq, |exec| {
+                with_device_collectors(exec, collectors, from, |exec| {
                     run_armed_writers(
                         exec,
                         (writers, book),
@@ -2383,6 +2429,50 @@ impl Probe for DebugSession {
         debug.bus_irq_epoch = debug.bus_irq_epoch.wrapping_add(1);
         let epoch = debug.bus_irq_epoch;
         log.clear(epoch);
+        Ok(())
+    }
+
+    fn vdp_raster_tracking(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        (!self.is_pbc()).then_some(self.staging.debug.vdp_raster_active())
+    }
+
+    fn set_vdp_raster_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let debug = &mut self.staging.debug;
+        if enabled != debug.vdp_raster_active() {
+            debug.vdp_raster_epoch = debug.vdp_raster_epoch.wrapping_add(1);
+            debug.vdp_raster = enabled.then(|| vdp_raster::Log::new(debug.vdp_raster_epoch));
+        }
+        Ok(())
+    }
+
+    fn vdp_raster_view(&self) -> Result<top_host_api::VdpRasterView, DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let log = self
+            .staging
+            .debug
+            .vdp_raster
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?;
+        Ok(log.view(self.cut()))
+    }
+
+    fn clear_vdp_raster_history(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.is_pbc() {
+            return Err(DebugError::Unsupported);
+        }
+        let debug = &mut self.staging.debug;
+        let log = debug.vdp_raster.as_mut().ok_or(DebugError::Unavailable)?;
+        debug.vdp_raster_epoch = debug.vdp_raster_epoch.wrapping_add(1);
+        *log = vdp_raster::Log::new(debug.vdp_raster_epoch);
         Ok(())
     }
 

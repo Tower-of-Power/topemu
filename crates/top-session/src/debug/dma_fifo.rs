@@ -486,6 +486,13 @@ impl<O: Observer> Observer for DmaFifoObserver<'_, O> {
     const BUS_PROBES: u8 = O::BUS_PROBES;
     const BUS_STREAMS: bool = O::BUS_STREAMS;
     const VDP_DMA_FIFO: bool = true;
+    const VDP_RASTER: bool = O::VDP_RASTER;
+    fn wants_vdp_raster(&self) -> bool {
+        self.base.wants_vdp_raster()
+    }
+    fn md_vdp_raster(&self, event: top_core::av::md_raster::MdRasterEvent) {
+        self.base.md_vdp_raster(event);
+    }
     const BUS_IRQ_TELEMETRY: bool = O::BUS_IRQ_TELEMETRY;
     const MD_RAM_WRITES: bool = O::MD_RAM_WRITES;
     const STACK_BOUNDARIES: bool = O::STACK_BOUNDARIES;

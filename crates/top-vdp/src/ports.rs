@@ -741,12 +741,17 @@ impl Ports {
     }
     #[inline]
     pub fn tick_pixel(&mut self) {
+        self.tick_pixel_latches();
+    }
+
+    #[inline]
+    fn tick_pixel_latches(&mut self) -> bool {
         self.tick_dac();
         // Both horizontal orbits simply count up between the first-blank
         // IRQ/field edges and the earliest possible window latch (H32).
         if (2..0x107).contains(&self.raster.state.h) {
             self.raster.state.h += 1;
-            return;
+            return false;
         }
         let border = self.raster.state.border;
         self.raster.tick_pixel();
@@ -764,6 +769,7 @@ impl Ports {
                 self.picture.window[1] = self.raster.state.reg[18];
             }
         }
+        self.raster.state.h == latch
     }
     #[inline]
     pub fn hl_falling(&mut self) {

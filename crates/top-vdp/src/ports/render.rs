@@ -192,9 +192,18 @@
 //!
 //! Disabling the display only in the border is the case that preserves the active picture, at the cost of sprite slots. Disabling it mid-picture breaks both planes and sprites.
 //!
+//! C3 telemetry timestamps these model operations at their service slots.
+//! Sprite targets follow the two-line scan and one-line attribute lead.
+//! The window latch is sampled at the counter tick, while vertical scroll
+//! reports the actual input used by each nametable fetch.
+//!
 use super::Ports;
 use crate::{Access, Line, Raster, Width};
 use crate::{Control, Region};
+use top_bus::av::md_raster::{
+    MdRasterBeam, MdRasterEvent, MdRasterEventKind as RasterEvent, SpriteScanDecision,
+    SpriteScanEnd, SpriteTileResult,
+};
 use top_bus::av::{Fetch, FieldCut, Layer, LayerSink, PixelCode, Position};
 use top_state::pod_struct;
 
@@ -437,12 +446,84 @@ pub enum RenderError {
     PbcTransferBusy,
 }
 
+struct RasterTap<'a> {
+    tick: u64,
+    emit: &'a mut dyn FnMut(MdRasterEvent),
+}
+
+impl LayerSink for RasterTap<'_> {
+    const ENABLED: bool = false;
+    const MD_RASTER: bool = true;
+
+    fn fetch(&mut self, _: Fetch, _: &[u8]) {}
+
+    fn md_raster(&mut self, beam: MdRasterBeam, kind: RasterEvent) {
+        (self.emit)(MdRasterEvent {
+            tick: self.tick,
+            beam,
+            kind,
+        });
+    }
+}
+
 impl Ports {
     #[inline]
-    fn tick_for(&mut self, sink: &mut impl DotSink, at: u64) {
+    fn tick_for(&mut self, sink: &mut impl DotSink, at: u64) -> bool {
         let before = sink.raster_before(&self.raster);
-        self.tick_pixel();
+        let window_latched = self.tick_pixel_latches();
         sink.ticked_from(&self.raster, at, before);
+        window_latched
+    }
+
+    fn raster_beam(&self) -> MdRasterBeam {
+        MdRasterBeam {
+            counters: self.raster.observed_position(),
+            line: if self.raster.mode4() {
+                self.mode4_output_line()
+            } else {
+                self.picture.line
+            },
+            h40: self.raster.width() == Width::H40,
+        }
+    }
+
+    #[inline]
+    fn raster_event(&self, tap: &mut impl LayerSink, kind: RasterEvent) {
+        if self.raster.state.reg[1] & 4 != 0 {
+            tap.md_raster(self.raster_beam(), kind);
+        }
+    }
+
+    /// Observe the accepted register effect at the control port.
+    #[doc(hidden)]
+    pub fn write_control_raster(
+        &mut self,
+        word: u16,
+        tick: u64,
+        master: u8,
+        emit: &mut dyn FnMut(MdRasterEvent),
+    ) -> Control {
+        let beam = self.raster_beam();
+        let [high, after] = word.to_be_bytes();
+        let register = high & 31;
+        let before = self.raster.state.reg.get(usize::from(register)).copied();
+        let result = self.write_control(word);
+        if result == Control::Register
+            && let Some(before) = before
+            && before != after
+        {
+            emit(MdRasterEvent {
+                tick,
+                beam,
+                kind: RasterEvent::RegisterChange {
+                    master,
+                    register,
+                    before,
+                    after,
+                },
+            });
+        }
+        result
     }
 
     pub(super) fn sat_base(&self) -> u32 {
@@ -505,7 +586,13 @@ impl Ports {
         let mode5_64k = self.raster.state.reg[1] & 0x84 == 4;
         self.plane_size = (legal || (mode5_64k && reg & !0x33 == 0)).then_some((stride, rows));
     }
-    fn names(&mut self, plane: usize, group: u16, dimensions: (u16, u16)) {
+    fn names<T: LayerSink>(
+        &mut self,
+        plane: usize,
+        group: u16,
+        dimensions: (u16, u16),
+        tap: &mut T,
+    ) {
         let r = &self.raster.state.reg;
         let (w, row_mask) = dimensions;
 
@@ -536,11 +623,25 @@ impl Ports {
             0
         };
         let vi = usize::from(col) * 4 + plane * 2;
-        let vs = if window || (group == 0 && r[11] & 4 != 0 && self.raster.width() == Width::H32) {
+        let zero = window || (group == 0 && r[11] & 4 != 0 && self.raster.width() == Width::H32);
+        let vs = if zero {
             0
         } else {
             u16::from_be_bytes([self.vsram.bytes()[vi], self.vsram.bytes()[vi + 1]]) & 1023
         };
+        if T::MD_RASTER {
+            self.raster_event(
+                tap,
+                RasterEvent::PlaneScroll {
+                    plane: u8::from(plane != 0),
+                    group,
+                    hscroll: scroll,
+                    vscroll: vs,
+                    vsram_word: (!zero).then(|| (vi / 2).to_le_bytes()[0]),
+                    window,
+                },
+            );
+        }
         let y = self.field_y(self.picture.line) + vs;
         let base = if window {
             let mask = if self.raster.width() == Width::H40 {
@@ -680,7 +781,7 @@ impl Ports {
         let bias = if self.height() == 16 { 256 } else { 128 };
         (self.field_y(line) + bias).wrapping_sub(y) & self.y_mask()
     }
-    fn scan(&mut self, cap: u8) {
+    fn scan<T: LayerSink>(&mut self, cap: u8, tap: &mut T) {
         for _ in 0..2 {
             let index = usize::from(self.picture.link);
             if self.picture.scanned >= cap * 4 || index >= 80 {
@@ -689,13 +790,32 @@ impl Ports {
             let [yl, yh, link, size] = self.picture.sat[index];
             let y = u16::from_le_bytes([yl, yh]) & self.y_mask();
             let row = self.sprite_y_row(self.picture.target, y);
-            if row < self.height() * u16::from(1 + (size & 3)) {
-                if self.picture.count == cap {
-                    self.picture.flags |= 0x40;
-                } else if self.picture.count < cap {
-                    self.picture.selected[usize::from(self.picture.count)] = self.picture.link;
-                    self.picture.count += 1;
-                }
+            let order = self.picture.count;
+            let decision = if row >= self.height() * u16::from(1 + (size & 3)) {
+                SpriteScanDecision::OutsideLine
+            } else if order == cap {
+                self.picture.flags |= 0x40;
+                SpriteScanDecision::LineLimit
+            } else if order < cap {
+                self.picture.selected[usize::from(order)] = self.picture.link;
+                self.picture.count += 1;
+                SpriteScanDecision::Selected { order }
+            } else {
+                SpriteScanDecision::SelectionFull
+            };
+            if T::MD_RASTER {
+                self.raster_event(
+                    tap,
+                    RasterEvent::SpriteScan {
+                        target: self.picture.target,
+                        index: self.picture.link,
+                        link: link & 127,
+                        y,
+                        size,
+                        row,
+                        decision,
+                    },
+                );
             }
             self.picture.scanned += 1;
             self.picture.link = if link.trailing_zeros() >= 7 {
@@ -705,7 +825,7 @@ impl Ports {
             };
         }
     }
-    fn sprite_attr(&mut self, slot: u16) {
+    fn sprite_attr<T: LayerSink>(&mut self, slot: u16, tap: &mut T) {
         let i = ((slot - 18) / 8).to_le_bytes()[0];
         if i != self.picture.attr_count || i >= self.picture.count {
             return;
@@ -721,8 +841,9 @@ impl Ports {
         };
         let addr = self.sat_base() + u32::from(alias) * 8;
         let y = u16::from_le_bytes([yl, yh]) & self.y_mask();
-        let row = self.sprite_y_row((self.picture.line + 1) & 511, y);
-        self.picture.sprites[usize::from(i)] = Sprite {
+        let target = (self.picture.line + 1) & 511;
+        let row = self.sprite_y_row(target, y);
+        let sprite = Sprite {
             attr: self.word(addr + 4),
             x: self.word(addr + 6) & 511,
             row: (row % (self.height() * 4)).to_le_bytes()[0],
@@ -730,7 +851,25 @@ impl Ports {
             width: 1 + ((size >> 2) & 3),
             height: 1 + (size & 3),
         };
+        self.picture.sprites[usize::from(i)] = sprite;
         self.picture.attr_count += 1;
+        if T::MD_RASTER {
+            self.raster_event(
+                tap,
+                RasterEvent::SpriteAttribute {
+                    target,
+                    order: i,
+                    index,
+                    address: addr + 4,
+                    y,
+                    x: sprite.x,
+                    row: sprite.row,
+                    width: sprite.width,
+                    height: sprite.height,
+                    attribute: sprite.attr,
+                },
+            );
+        }
     }
     #[inline]
     fn sprite_row<T: LayerSink>(&mut self, slot: u16, tap: &mut T) {
@@ -764,6 +903,11 @@ impl Ports {
         };
         let tile = (s.attr & 2047) + u16::from(tile_x) * u16::from(s.height) + u16::from(tile_y);
         let x = i16::from_ne_bytes(s.x.to_ne_bytes()) - 128 + i16::from(column) * 8;
+        let target = if slot >= 143 {
+            (self.picture.line + 1) & 511
+        } else {
+            self.picture.line
+        };
         let pixels = self.pattern(
             tile & 2047,
             self.raster.state.reg[6] & 32 != 0,
@@ -773,11 +917,7 @@ impl Ports {
             |pattern| Fetch {
                 layer: Layer::Sprite(s.index),
                 slot,
-                line: if slot >= 143 {
-                    (self.picture.line + 1) & 511
-                } else {
-                    self.picture.line
-                },
+                line: target,
                 x,
                 pattern,
                 row: s.row % height,
@@ -785,26 +925,68 @@ impl Ports {
                 masked: self.picture.masked,
             },
         );
-        if !self.picture.masked && self.picture.debug & 0x2000 == 0 {
-            for (i, color) in pixels.into_iter().enumerate() {
-                if let Some(old) = usize::try_from(i32::from(x) + i32::from(i.to_le_bytes()[0]))
-                    .ok()
-                    .and_then(|n| self.picture.pixels.get_mut(n))
-                {
-                    if color & 15 != 0 {
-                        if old.trailing_zeros() >= 4 {
-                            *old = color;
-                        } else {
-                            self.picture.flags |= 0x20;
-                        }
-                    }
-                }
-            }
+        let result = self.compose_sprite_tile::<T>(x, pixels);
+        if T::MD_RASTER {
+            self.raster_event(
+                tap,
+                RasterEvent::SpriteTile {
+                    target,
+                    order: self.picture.sprite,
+                    index: s.index,
+                    column,
+                    x,
+                    tile: tile & 2047,
+                    row: s.row % height,
+                    result,
+                },
+            );
         }
         self.picture.column += 1;
         if self.picture.column >= s.width {
             self.picture.column = 0;
             self.picture.sprite += 1;
+        }
+    }
+    #[inline]
+    fn compose_sprite_tile<T: LayerSink>(&mut self, x: i16, pixels: [u8; 8]) -> SpriteTileResult {
+        if self.picture.masked {
+            return SpriteTileResult::Masked;
+        }
+        if self.picture.debug & 0x2000 != 0 {
+            return SpriteTileResult::DebugInhibited;
+        }
+        let mut written = 0;
+        let mut collisions = 0;
+        for (i, color) in pixels.into_iter().enumerate() {
+            if let Some(old) = usize::try_from(i32::from(x) + i32::from(i.to_le_bytes()[0]))
+                .ok()
+                .and_then(|n| self.picture.pixels.get_mut(n))
+                && color & 15 != 0
+            {
+                if old.trailing_zeros() >= 4 {
+                    *old = color;
+                    if T::MD_RASTER {
+                        written += 1;
+                    }
+                } else {
+                    self.picture.flags |= 0x20;
+                    if T::MD_RASTER {
+                        collisions += 1;
+                    }
+                }
+            }
+        }
+        let opaque = if T::MD_RASTER {
+            pixels
+                .into_iter()
+                .fold(0, |n, color| n + u8::from(color & 15 != 0))
+        } else {
+            0
+        };
+        SpriteTileResult::Composited {
+            opaque,
+            written,
+            collisions,
         }
     }
     /// Service a composition-supplied slot, including DMA and FIFO.
@@ -866,9 +1048,9 @@ impl Ports {
             // or bus side effects, so the slot can be retried.
             let size = self.plane_size.ok_or(RenderError::UnsupportedPlaneSize)?;
             if access == Access::NameA {
-                self.names(0, (slot - 5) / 8, size);
+                self.names(0, (slot - 5) / 8, size, tap);
             } else {
-                self.names(1, (slot - 9) / 8, size);
+                self.names(1, (slot - 9) / 8, size, tap);
             }
         }
         if EVENTS {
@@ -878,26 +1060,39 @@ impl Ports {
                 (143, 16, 157)
             };
             if slot <= 13 || slot >= tail {
-                self.line_events(slot, w, tail, line);
+                self.line_events(slot, w, tail, line, tap);
                 if self.picture.debug & 0x4000 == 0
                     && line == Line::Active
                     && slot != hole
                     && (slot >= tail + 6 || slot < if w == Width::H40 { 12 } else { 11 })
                 {
-                    self.scan(cap);
+                    self.scan(cap, tap);
                 }
             }
         }
         match access {
             Access::HScroll => {
                 let r = &self.raster.state.reg;
-                let line = self.picture.line & [0, 7, 248, 255][usize::from(r[11] & 3)];
+                let mode = r[11] & 3;
+                let line = self.picture.line & [0, 7, 248, 255][usize::from(mode)];
                 let addr = (u32::from(r[13] & 127) << 10) + u32::from(line) * 4;
                 self.picture.scroll = [self.word(addr) & 1023, self.word(addr + 2) & 1023];
+                if T::MD_RASTER {
+                    self.raster_event(
+                        tap,
+                        RasterEvent::HScrollLatch {
+                            address: addr,
+                            mode,
+                            scroll: self.picture.scroll,
+                        },
+                    );
+                }
             }
             Access::PatternA => self.plane_row(0, slot, tap),
             Access::PatternB => self.plane_row(1, slot, tap),
-            Access::SpriteAttributes if self.picture.debug & 0x1000 == 0 => self.sprite_attr(slot),
+            Access::SpriteAttributes if self.picture.debug & 0x1000 == 0 => {
+                self.sprite_attr(slot, tap);
+            }
             Access::SpritePattern => self.sprite_row(slot, tap),
             _ => (),
         }
@@ -906,18 +1101,58 @@ impl Ports {
     /// Line-boundary latches: the H slot starts the line, slot 13 the
     /// attribute fetch, the tail burst phase 3, and tail + 6 phase 1.
     #[inline]
-    fn line_events(&mut self, slot: u16, w: Width, tail: u16, line: Line) {
+    fn line_events<T: LayerSink>(
+        &mut self,
+        slot: u16,
+        w: Width,
+        tail: u16,
+        line: Line,
+        tap: &mut T,
+    ) {
         if slot == 0 {
             self.picture.transition = false;
             self.picture.line = self.raster.state.v;
             self.refresh_line();
             self.picture.holding = false;
             self.picture.sliver_x = u16::MAX;
+            if T::MD_RASTER {
+                if self.raster.state.reg[1] & 4 != 0 {
+                    self.raster_event(
+                        tap,
+                        RasterEvent::LineStart {
+                            scroll: self.picture.scroll,
+                            window: self.picture.window,
+                            display_active: self.line_active,
+                            sprite_debug: self.picture.debug,
+                        },
+                    );
+                } else {
+                    tap.md_raster(
+                        self.raster_beam(),
+                        RasterEvent::UnsupportedMode {
+                            native_mode4: false,
+                        },
+                    );
+                }
+            }
+        }
+        if T::MD_RASTER && slot == 13 {
+            self.observe_sprite_checkpoint(w, tap);
         }
         if slot == 13 && line == Line::Active && self.picture.debug & 0x1000 == 0 {
             self.picture.attr_count = 0;
         }
         if slot == tail {
+            if T::MD_RASTER {
+                self.raster_event(
+                    tap,
+                    RasterEvent::SpriteFetchStart {
+                        target: (self.picture.line + 1) & 511,
+                        selected: self.picture.count,
+                        attributes: self.picture.attr_count,
+                    },
+                );
+            }
             self.picture.sprite = 0;
             self.picture.column = 0;
             self.picture.masked = false;
@@ -928,8 +1163,50 @@ impl Ports {
             self.picture.count = 0;
             self.picture.scanned = 0;
             self.picture.target = (self.picture.line + 2) & 511;
+            if T::MD_RASTER {
+                self.raster_event(
+                    tap,
+                    RasterEvent::SpriteScanStart {
+                        target: self.picture.target,
+                        limit: if w == Width::H40 { 20 } else { 16 },
+                    },
+                );
+            }
         }
     }
+
+    fn observe_sprite_checkpoint(&self, w: Width, tap: &mut impl LayerSink) {
+        let p = &self.picture;
+        self.raster_event(
+            tap,
+            RasterEvent::SpriteFetchEnd {
+                target: p.line,
+                attributes: p.attr_count,
+                completed: p.sprite,
+                partial_tiles: p.column,
+            },
+        );
+        let walk_limit = if w == Width::H40 { 80 } else { 64 };
+        let reason = if p.debug & 0x4000 != 0 {
+            SpriteScanEnd::Frozen
+        } else if p.link >= 80 {
+            SpriteScanEnd::EndOfList
+        } else if p.scanned >= walk_limit {
+            SpriteScanEnd::WalkLimit
+        } else {
+            SpriteScanEnd::SlotsEnded
+        };
+        self.raster_event(
+            tap,
+            RasterEvent::SpriteScanEnd {
+                target: p.target,
+                scanned: p.scanned,
+                selected: p.count,
+                reason,
+            },
+        );
+    }
+
     pub(super) fn refresh_line(&mut self) {
         let line = self.picture.line;
         self.line_schedule = self.raster.line_at(line);
@@ -1046,7 +1323,7 @@ impl Ports {
         sink: &mut S,
     ) -> Result<(), RenderError> {
         if self.raster.mode4() {
-            return self.sample_native_mode4(hack, next, until, sink);
+            return self.sample_native_mode4(hack, next, until, sink, |_, _| {});
         }
         if sink.wants_palette() {
             return self.sample_palette_dots(hack, next, until, sink);
@@ -1056,6 +1333,65 @@ impl Ports {
         } else {
             self.sample_spans::<false, S>(hack, next, until, sink)
         }
+    }
+
+    /// Sample the same dot and slot operations with an enabled raster tap.
+    /// Use the scalar slot path so each observation has its exact edge.
+    /// # Errors
+    /// Returns the first unsupported rendering mode or disabled hypothesis.
+    #[cold]
+    #[inline(never)]
+    pub fn sample_dots_raster<S: DotSink>(
+        &mut self,
+        hack: VideoHacks,
+        mut next: u64,
+        until: u64,
+        sink: &mut S,
+        emit: &mut dyn FnMut(MdRasterEvent),
+    ) -> Result<(), RenderError> {
+        if self.raster.mode4() {
+            return self.sample_native_mode4(hack, next, until, sink, |ports, tick| {
+                if ports.raster.state.h == 0 {
+                    emit(MdRasterEvent {
+                        tick,
+                        beam: ports.raster_beam(),
+                        kind: RasterEvent::UnsupportedMode { native_mode4: true },
+                    });
+                }
+            });
+        }
+        let plan = self.sample_plan.clone();
+        let palette = sink.wants_palette();
+        let mux = !palette && sink.wants_md_transparency();
+        while next < until {
+            let mut tap = RasterTap { tick: next, emit };
+            let window_latched = next != 0 && self.tick_for(sink, next);
+            let plan = plan.as_ref().map_err(|e| *e)?;
+            let source = |address| sink.source(address, next);
+            let dot = if mux {
+                self.dot_with_mux::<true, _>(plan, hack, &mut tap, source)?
+            } else {
+                self.dot(plan, hack, &mut tap, source)?
+            };
+            if window_latched {
+                self.raster_event(
+                    &mut tap,
+                    RasterEvent::WindowLatch {
+                        window: self.picture.window,
+                    },
+                );
+            }
+            if S::BACKDROP {
+                sink.backdrop(self.ld_backdrop(dot.code));
+            }
+            if palette {
+                sink.palette(self.palette_attribution(dot.code));
+            }
+            self.observe_backdrop(sink, core::slice::from_ref(&dot.code));
+            sink.dot(next, &dot);
+            next = next.saturating_add(u64::from(dot.period));
+        }
+        Ok(())
     }
 
     fn sample_spans<const MUX: bool, S: DotSink>(
@@ -1172,6 +1508,7 @@ impl Ports {
         mut next: u64,
         until: u64,
         sink: &mut impl DotSink,
+        mut observe: impl FnMut(&Self, u64),
     ) -> Result<(), RenderError> {
         if next >= until {
             return Ok(());
@@ -1181,6 +1518,7 @@ impl Ports {
         }
         let required = self.native_mode4_hypothesis(hacks)?;
         loop {
+            observe(self, next);
             self.native_mode4_slot(|address| sink.source(address, next));
             self.emit_mode4_dot(next, required, sink);
             next = next.saturating_add(u64::from(super::pbc::DOT_TICKS));
@@ -1404,12 +1742,12 @@ impl Ports {
                 if op.latch {
                     #[cfg(feature = "span-coverage")]
                     crate::span_coverage::record(|hits| hits.tail_latch += 1);
-                    self.line_events(slot, width, tail, op.column);
+                    self.line_events(slot, width, tail, op.column, &mut ());
                 }
                 if op.scan && self.picture.debug & 0x4000 == 0 {
                     #[cfg(feature = "span-coverage")]
                     crate::span_coverage::record(|hits| hits.tail_scan += 1);
-                    self.scan(cap);
+                    self.scan(cap, &mut ());
                 }
                 self.fetch_slot::<false, _>(slot, width, op.column, op.access, &mut ())?;
                 self.service_bus_slot(op.access, |addr| {
@@ -1879,15 +2217,15 @@ impl Ports {
                     .ok_or(RenderError::Slot)?
             };
             match access {
-                Access::NameA => self.names(0, (slot - 5) / 8, size),
-                Access::NameB => self.names(1, (slot - 9) / 8, size),
+                Access::NameA => self.names(0, (slot - 5) / 8, size, &mut ()),
+                Access::NameB => self.names(1, (slot - 9) / 8, size, &mut ()),
                 a @ (Access::PatternA | Access::PatternB) => {
                     let plane = usize::from(a == Access::PatternB);
                     self.plane_row(plane, slot, &mut ());
                     planes[plane][i..]
                         .copy_from_slice(&self.picture.planes[plane][offset + i..offset + 8]);
                 }
-                Access::SpriteAttributes => self.sprite_attr(slot),
+                Access::SpriteAttributes => self.sprite_attr(slot, &mut ()),
                 _ => (),
             }
             if bus {

@@ -447,7 +447,7 @@ fn name_fetch_plane_size_vectors() {
                     p.picture.line = y * 8 + 1;
                     p.raster.state.odd = true;
                     assert!(p.vsram.set16(plane * 2, 0));
-                    p.names(plane, 1, p.plane_size.unwrap());
+                    p.names(plane, 1, p.plane_size.unwrap(), &mut ());
                     let cell = p.picture.cells[plane][usize::from(x & 1 != 0)];
                     assert_eq!(cell.attr, expected, "R10={r10:02x} plane={plane} ({x},{y})");
                     assert_eq!(cell.row, if interlace { 3 } else { 1 });
@@ -641,12 +641,12 @@ fn wide_fetches_decode_table_and_pattern_banks() {
     p.raster.state.reg[2] = 0x40;
     p.raster.state.reg[4] = 8;
     for plane in 0..2 {
-        p.names(plane, 1, (32, 31));
+        p.names(plane, 1, (32, 31), &mut ());
         assert_eq!(p.picture.cells[plane][0].attr, 0x1212);
     }
     p.picture.window[0] = 0x80;
     p.raster.state.reg[3] = 0x40;
-    p.names(0, 1, (32, 31));
+    p.names(0, 1, (32, 31), &mut ());
     assert!(p.picture.cells[0][0].window);
     assert_eq!(p.picture.cells[0][0].attr, 0x1212);
 
@@ -671,7 +671,7 @@ fn partial_column_only_uses_the_vertical_window_test() {
     for horizontal in [5, 0x80] {
         for (vertical, window) in [(0, false), (1, true), (0x80, true)] {
             p.picture.window = [horizontal, vertical];
-            p.names(0, 0, (32, 31));
+            p.names(0, 0, (32, 31), &mut ());
             assert_eq!(p.picture.cells[0][0].window, window);
         }
     }
@@ -1753,3 +1753,5 @@ fn pac_backdrop_follows_the_underlying_winner_in_groups_and_scalar_dots() {
         }
     }
 }
+
+mod raster;

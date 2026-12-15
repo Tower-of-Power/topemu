@@ -51,6 +51,13 @@ impl<O: top_core::Observer> top_core::Observer for CaptureJournal<'_, O> {
     fn wants_vdp_fifo(&self) -> bool {
         self.1.wants_vdp_fifo()
     }
+    const VDP_RASTER: bool = O::VDP_RASTER;
+    fn wants_vdp_raster(&self) -> bool {
+        self.1.wants_vdp_raster()
+    }
+    fn md_vdp_raster(&self, event: top_core::av::md_raster::MdRasterEvent) {
+        self.1.md_vdp_raster(event);
+    }
     const BUS_IRQ_TELEMETRY: bool = O::BUS_IRQ_TELEMETRY;
     fn md_vdp_fifo(&self, event: top_core::VdpFifoEvent) {
         self.1.md_vdp_fifo(event);

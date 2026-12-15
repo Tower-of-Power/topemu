@@ -12,7 +12,7 @@ use top_bus::{
     Access, AsyncIn, Bus, CycleKind, CycleReq, CycleStatus, Device, EdgeRule, Filter, Limit,
     LineId, LineSink, Receiving, SampleAt, Size, Stop, Target as _, Timing, VdpDmaKind,
     VdpFifoEvent, VdpSpace,
-    av::{PixelCode, Span},
+    av::{PixelCode, Span, md_raster::MdRasterEvent},
 };
 use top_cart::Driven;
 use top_io::{Io, PortId};
@@ -806,8 +806,14 @@ impl Chips {
             output: self.output.as_mut(),
             observation: &mut self.observation,
         };
+        let raster_active = H::VDP_RASTER && hooks.wants_vdp_raster();
+        let mut raster = |event| hooks.vdp_raster(event);
         let result = if fifo_active {
-            sample_md_dots_fifo(&mut self.vdp, hacks, until, &mut sink)
+            let raster = raster_active.then_some(&mut raster as &mut dyn FnMut(MdRasterEvent));
+            sample_md_dots_fifo(&mut self.vdp, hacks, until, &mut sink, raster)
+        } else if raster_active {
+            self.vdp
+                .sample_dots_raster(hacks, first, until, &mut sink, &mut raster)
         } else {
             self.vdp.sample_dots(hacks, first, until, &mut sink)
         };
@@ -1647,6 +1653,7 @@ fn sample_md_dots_fifo<H: Hooks, const PRO: bool>(
     hacks: VideoHacks,
     until: u64,
     sink: &mut Dots<'_, H, PRO>,
+    mut raster: Option<&mut dyn FnMut(MdRasterEvent)>,
 ) -> Result<(), RenderError> {
     if !H::VDP_DMA_FIFO {
         return Ok(());
@@ -1661,7 +1668,13 @@ fn sample_md_dots_fifo<H: Hooks, const PRO: bool>(
         if let Some(queue) = &mut sink.fifo_queue {
             queue.clear();
         }
-        outcome = vdp.sample_dots(hacks, cur, cur + 1, sink);
+        outcome = if H::VDP_RASTER
+            && let Some(emit) = raster.as_deref_mut()
+        {
+            vdp.sample_dots_raster(hacks, cur, cur + 1, sink, emit)
+        } else {
+            vdp.sample_dots(hacks, cur, cur + 1, sink)
+        };
         let after = vdp.fifo_view();
         let enqueued = sink
             .fifo_queue
@@ -1865,7 +1878,12 @@ impl Chips {
         let watch_bus_start =
             self.guest.wants_md(GuestKind::MdDmaSourceWrap) && !self.vdp.bus_request();
         let fifo_before = (H::VDP_DMA_FIFO && hooks.wants_vdp_fifo()).then(|| self.vdp.fifo_view());
-        let result = self.vdp.write_control(word);
+        let result = if H::VDP_RASTER && hooks.wants_vdp_raster() {
+            self.vdp
+                .write_control_raster(word, at, req.master, &mut |event| hooks.vdp_raster(event))
+        } else {
+            self.vdp.write_control(word)
+        };
         if H::VDP_DMA_FIFO
             && let Some(before) = fifo_before
         {
