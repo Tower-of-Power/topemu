@@ -283,7 +283,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             .find_map(|diagnostic| match diagnostic {
                                 top_host_api::Diagnostic::Media {
                                     container, reason, ..
-                                } if container == "m92host" => Some(reason.clone()),
+                                } if container == "m92" => Some(reason.clone()),
                                 _ => None,
                             })
                     })
@@ -302,7 +302,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     // The host can fail after the launch was logged as started.
                     let path = game.source.path.clone();
                     self.log_launch(format_args!(
-                        "Runtime stopped: {} kind=m92host: {error}",
+                        "Runtime stopped: {} kind=m92: {error}",
                         path.display()
                     ));
                     self.notify(error, 6.);

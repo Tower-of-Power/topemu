@@ -62,7 +62,11 @@ at 300. Runs cannot span lines, high byte length minus one, low index.
 Above 35840 runs use packed pairs for the entire image, earlier pixel high.
 Unpopulated buffer space starts at zero.
 
-## Optional native interface
+## Historical reference interface
+
+The desktop and CLI use the [built-in M92 board](m92-board.md).
+The following ABI and isolated measurements describe the original
+comparison target only. The project does not load a shared library.
 
 H:14–25, tools/m92host/README.md:3–14. C ABI, global state. m92h_init
 (const uint8_t*, uint32_t length, int board) returns int zero on success.

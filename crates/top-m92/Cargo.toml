@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-m92"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Irem M92 cartridge board for the R-Type Leo 32X kit"
+
+[lints]
+workspace = true

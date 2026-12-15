@@ -83,20 +83,20 @@ fn mdplus_setup_failures_are_launch_dialogs() {
 }
 
 #[test]
-fn missing_m92_host_keeps_the_setting_in_the_dialog_and_launch_log() {
+fn m92_play_only_refusal_explains_strict_video() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = desktop(dir.path());
     app.config.settings.save_diagnostic_logs = true;
     let source = top_content::Source::file(dir.path().join("kit.32x"));
-    let error = io::Error::other(top_session::ProLoadError::MissingM92Host);
+    let error = io::Error::other(top_session::ProLoadError::LiveM92PlayOnly);
     let problem = crate::load_error::from_start(&error, &source.path);
     app.refuse(&source, None, problem);
 
     let dialog = app.dialog.take().unwrap();
-    assert!(dialog.lines[0].contains("m92host library"));
-    assert!(dialog.detail.unwrap().contains("TOP_M92_HOST"));
+    assert!(dialog.lines[0].contains("Play profile"));
+    assert!(dialog.detail.unwrap().contains("Strict video"));
     assert!(launches(&app).lines().any(|line| {
-        line.contains("Launch failed: ") && line.contains("kit.32x") && line.contains("TOP_M92_HOST")
+        line.contains("Launch failed: ") && line.contains("kit.32x") && line.contains("Strict video")
     }));
 }
 
@@ -107,11 +107,11 @@ fn live_m92_stop_keeps_the_host_reason_and_identifies_the_running_file() {
     app.config.settings.save_diagnostic_logs = true;
     let rom = write(dir.path(), "sample.md", &synthetic_cartridge());
     app.open(&rom).unwrap();
-    // Inject the runtime event without loading a native host or external media.
+    // Inject the runtime event without loading external media.
     let running = game(&mut app);
     running.live_m92 = true;
     let cut = running.core.runtime.status().cut;
-    let reason = "Synthetic M92 host failure";
+    let reason = "Synthetic M92 board failure";
     app.event(Event::Stopped(top_host_api::StopReason {
         cut,
         field_target: cut,
@@ -123,7 +123,7 @@ fn live_m92_stop_keeps_the_host_reason_and_identifies_the_running_file() {
             code: 0,
             diagnostics: vec![top_host_api::Diagnostic::Media {
                 frame: 0,
-                container: "m92host".into(),
+                container: "m92".into(),
                 path: "Live Irem M92".into(),
                 reason: reason.into(),
             }],
@@ -133,7 +133,7 @@ fn live_m92_stop_keeps_the_host_reason_and_identifies_the_running_file() {
     assert!(game(&mut app).stop.is_some());
     assert_eq!(app.notice.as_ref().unwrap().0, reason);
     assert!(launches(&app).lines().any(|line| {
-        line.contains("sample.md") && line.contains("kind=m92host") && line.contains(reason)
+        line.contains("sample.md") && line.contains("kind=m92") && line.contains(reason)
     }));
     app.close().unwrap();
 }

@@ -27,6 +27,7 @@ span-coverage = ["top-vdp/span-coverage"]
 psg-coverage = ["top-psg/path-coverage"]
 
 [dependencies]
+top-m92 = { path = "../top-m92" }
 sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
 top-audio = { path = "../top-audio" }

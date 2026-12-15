@@ -1437,7 +1437,7 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
         self.machine.sys.m.board.md_board()
     }
 
-    /// Whether this cartridge has a live external M92 board.
+    /// Whether this cartridge has a live embedded M92 board.
     #[must_use]
     pub fn live_m92(&self) -> bool {
         self.machine

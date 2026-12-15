@@ -8,11 +8,7 @@ use std::{
 };
 
 use sha1::{Digest, Sha1};
-use top_core::{M92HostFactory, ProFpgaModel, ProLoadError, ProMount, ProSdFile, ProVirtualSd};
-
-#[cfg(any(unix, windows))]
-#[allow(unsafe_code)] // Explicitly trusted native code, confined to the M92 C ABI adapter.
-mod m92_host;
+use top_core::{ProFpgaModel, ProLoadError, ProMount, ProSdFile, ProVirtualSd};
 
 pub const KEY: &str = "mega-everdrive-pro-32x";
 pub const LABEL: &str = "Mega EverDrive PRO (emulator-only)";
@@ -44,7 +40,7 @@ pub fn prepare(cue: Option<&Path>, sd: Option<&Path>) -> io::Result<ProMount> {
 /// An explicit empty preference disables music.
 ///
 /// # Errors
-/// Returns errors for unreadable kit media, missing native host or invalid attachments.
+/// Returns errors for unreadable kit media or invalid attachments.
 pub fn prepare_cartridge(
     source: &Path,
     program: &[u8],
@@ -63,15 +59,11 @@ pub fn prepare_cartridge(
         return standard_pro.then(|| prepare(cue.flatten(), sd)).transpose();
     }
 
-    let host = std::env::var_os("TOP_M92_HOST")
-        .ok_or_else(|| io::Error::other(ProLoadError::MissingM92Host))?;
-    let m92_host = trusted_host(Path::new(&host))?;
     let sibling = [source.with_extension("cue"), source.with_extension("CUE")]
         .into_iter()
         .find(|path| path.is_file());
     let mut mount = prepare(cue.unwrap_or(sibling.as_deref()), sd)?;
     mount.fpga = ProFpgaModel::IremM92;
-    mount.m92_host = Some(m92_host);
     Ok(Some(mount))
 }
 
@@ -92,31 +84,6 @@ fn is_m92_kit(source: &Path, program: &[u8]) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
-}
-
-fn trusted_host(path: &Path) -> io::Result<M92HostFactory> {
-    if !path.is_absolute() {
-        return Err(io::Error::other(
-            "TOP_M92_HOST must be an absolute path to a trusted native library.",
-        ));
-    }
-    let path = fs::canonicalize(path)
-        .map_err(|error| io::Error::other(format!("TOP_M92_HOST {}: {error}", path.display())))?;
-    if !path.is_file() {
-        return Err(io::Error::other(
-            "TOP_M92_HOST must name a regular native library file.",
-        ));
-    }
-    #[cfg(any(unix, windows))]
-    {
-        Ok(std::sync::Arc::new(move || {
-            Box::new(m92_host::NativeHost::new(path.clone()))
-        }))
-    }
-    #[cfg(not(any(unix, windows)))]
-    Err(io::Error::other(
-        "Live M92 native libraries are unavailable on this platform.",
-    ))
 }
 
 fn import_sd(root: &Path) -> io::Result<ProVirtualSd> {
@@ -204,11 +171,5 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("R-Type Leo V27"));
-    }
-
-    #[test]
-    fn m92_requires_an_absolute_host_path() {
-        let error = trusted_host(Path::new("m92host.so")).err().unwrap();
-        assert!(error.to_string().contains("absolute path"));
     }
 }

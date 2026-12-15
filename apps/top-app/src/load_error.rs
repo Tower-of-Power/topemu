@@ -378,9 +378,6 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
                 "Open the R-Type Leo V27 cartridge alongside its matching mega-pro.rbf."
             }
             top_session::ProLoadError::UnsupportedFpga(_) => "Use a standard SSF configuration.",
-            top_session::ProLoadError::MissingM92Host => {
-                "Set TOP_M92_HOST to the absolute path of a trusted m92host library."
-            }
             top_session::ProLoadError::LiveM92PlayOnly => {
                 "Turn off Strict video before opening the cartridge."
             }
@@ -564,11 +561,11 @@ pub(crate) mod tests {
     use top_session::StateError;
 
     #[test]
-    fn pro_m92_refusal_names_the_explicit_host_setting() {
-        let error = io::Error::other(top_session::ProLoadError::MissingM92Host);
+    fn m92_play_only_refusal_explains_strict_video() {
+        let error = io::Error::other(top_session::ProLoadError::LiveM92PlayOnly);
         let problem = from_start(&error, Path::new(""));
-        assert!(problem.summary.contains("m92host library"));
-        assert!(problem.detail.contains("TOP_M92_HOST"));
+        assert!(problem.summary.contains("Play profile"));
+        assert!(problem.detail.contains("Strict video"));
     }
 
     fn rom(system: &[u8]) -> Vec<u8> {
