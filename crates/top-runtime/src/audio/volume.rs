@@ -173,6 +173,13 @@ mod tests {
 
     #[test]
     fn linear_below_the_knee_and_bounded_at_every_slider_level() {
+        // Multiples of 15 project to whole counts up to the last step below the knee.
+        for step in -331..=331 {
+            assert_eq!(
+                MasterVolume::default().sample(step * 15, AudioFamily::Sega8Bit),
+                step * 79
+            );
+        }
         for sample in i16::MIN..=i16::MAX {
             if i32::from(sample).abs() <= 26214 {
                 assert_eq!(
