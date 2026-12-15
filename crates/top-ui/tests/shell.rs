@@ -3166,7 +3166,9 @@ fn game_only_capture_ignores_chrome_notices_and_pointer_motion() {
         assert!(
             frame
                 .pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| p == &frame.pixels[..4])
         );
         assert_ne!(&frame.pixels[..4], &[0, 0, 0, 255]);

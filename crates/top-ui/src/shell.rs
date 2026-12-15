@@ -786,6 +786,12 @@ impl Shell {
         }
     }
 
+    /// Deferred dialogs must not take input from the visible game.
+    #[must_use]
+    pub const fn game_only(&self) -> bool {
+        self.game_only
+    }
+
     /// Whether the window's own UI holds the input: an open menu or popup,
     /// the slot picker, or a focused text field (including the debugger's).
     /// A host then sends controller input to the UI, never to the game
@@ -794,7 +800,8 @@ impl Shell {
     pub fn owns_input(&self, bridge: &crate::UiBridge) -> bool {
         // The guest modals have only buttons, so a pad-only player needs the
         // pad on the UI to reach Close.
-        self.picker.is_open() || self.guest_open() || bridge.captures_keyboard()
+        !self.game_only
+            && (self.picker.is_open() || self.guest_open() || bridge.captures_keyboard())
     }
 
     /// The Continue and Step shortcuts of the hotkey table, as the debugger
@@ -1294,6 +1301,25 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         }
     }
 
+    fn capture_menu_item(&mut self, ui: &mut Ui, running: bool) {
+        let capture = ui.add_enabled(
+            running,
+            Button::new("Game only (OBS)").shortcut_text("Esc to exit"),
+        );
+        menu_role(ui, &capture, Role::MenuItem);
+        ui.ctx().accesskit_node_builder(capture.id, |node| {
+            node.set_label("Game only (OBS)");
+            node.set_description("Hide the interface for capture. Press Escape to restore it.");
+        });
+        item_focus(ui, &capture);
+        if capture.clicked() {
+            self.game_only = true;
+            capture.surrender_focus();
+            ui.close();
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn view_menu(&mut self, ui: &mut Ui, model: ShellModel<'_>, out: &mut Vec<ShellCommand>) {
         let menu = bar_menu(ui, "View", |ui| {
             let shortcut = self
@@ -1341,18 +1367,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 ui.close();
             }
             menu_item(ui, "Fullscreen", true, ShellCommand::ToggleFullscreen, out);
-            let capture = ui.add_enabled(
-                model.game.is_some(),
-                Button::new("Game only (OBS)").shortcut_text("Esc to exit"),
-            );
-            menu_role(ui, &capture, Role::MenuItem);
-            item_focus(ui, &capture);
-            if capture.clicked() {
-                self.game_only = true;
-                capture.surrender_focus();
-                ui.close();
-                ui.ctx().request_repaint();
-            }
+            self.capture_menu_item(ui, model.game.is_some());
             mars_view_menu(ui, model, out);
             if let Some(linked) = model.status.linked_gg {
                 ui.menu_button("Game Gear screens", |ui| {
