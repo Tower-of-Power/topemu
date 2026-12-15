@@ -249,7 +249,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True)
     parser.add_argument("--counter-binary", required=True)
-    parser.add_argument("--row", choices=("synthetic", "after-burner", "chaotix", "brutal", "md", "pbc", "mode1"), default="synthetic")
+    parser.add_argument("--row", choices=("synthetic", "after-burner", "chaotix", "brutal", "md", "pbc", "mode1", "mode1-active"), default="synthetic")
     parser.add_argument("--fields", type=int, default=8)
     parser.add_argument("--cpu", type=int, help="default: least-loaded physical pair after a 3-second /proc/stat sample")
     parser.add_argument("--json", required=True)
@@ -274,12 +274,13 @@ def main():
         result = {"schema": 1,"captured_at":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),
                   "workload_source_sha256":{name:hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in (
                       "testroms/x32/bench.rs","testroms/x32/bench.sha1","testroms/shared-bench.sha1",
-                      "testroms/mcd/bench.cue.in","testroms/mcd/main.s","testroms/mcd/sub.s","testroms/mcd/SHA256SUMS")},
+                      "testroms/mcd/bench.cue.in","testroms/mcd/main.s","testroms/mcd/sub.s",
+                      "testroms/mcd/active-main.s","testroms/mcd/active-sub.s","testroms/mcd/SHA256SUMS")},
                   "protocol": {"runs": RUNS, "metric": "retired user instructions; no multiplexing", "cpu": args.cpu,"selection":selection,"qualifying_metric":"user instructions","wall":"indicative (shared host); no wall threshold"},
                   "binary": identity(binary), "counter_binary": identity(counter_binary), "host": {"platform": platform.platform(), "load": os.getloadavg(),
                   "cpu_model":next(line.split(":",1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("model name")),
                   "smt_siblings": Path(f"/sys/devices/system/cpu/cpu{args.cpu}/topology/thread_siblings_list").read_text().strip()},
-                  "rows": {args.row: campaign(binary, counter_binary, args.row, args.fields, args.cpu, directory) if args.row not in ("md","pbc","mode1") else shared_campaign(binary,args.row,args.fields,args.cpu,directory)},
+                  "rows": {args.row: campaign(binary, counter_binary, args.row, args.fields, args.cpu, directory) if args.row not in ("md","pbc","mode1","mode1-active") else shared_campaign(binary,args.row,args.fields,args.cpu,directory)},
                   "corpus": {name: "unavailable; private SHA-1-addressed files optional" for name in ("after-burner", "chaotix", "brutal") if name != args.row}}
         result["rows"][args.row]["affinity_selection"]={"cpu":args.cpu,"pair":sorted(pair),"selection":selection,"wall":"indicative (shared host)"}
         destination=Path(args.json)

@@ -34,3 +34,18 @@ Each normalized frame contains 2352 raw bytes followed by 96 packed subcode
 symbols. Virtual gaps are materialized once. The core tests load this same
 stream for decoding, subcode and CD audio. The CHD round trip compares every
 normalized frame as well as the TOC and digest.
+
+## CPU throughput
+
+Set `TOP_MCD_FIXTURE_DIR` to the output directory from the build above.
+The `mode1` benchmark ends its diagnostic with the Sub stopped and Main
+spinning. Use `mode1-active` to keep both CPUs busy. Main uploads the
+authored Sub program, releases the bus and repeatedly accumulates the
+status word into work RAM. Sub alternates arithmetic with status writes.
+Neither row measures streaming disc I/O or CD audio decoding.
+
+Build the binary as described in `tools/x32-profile.py`. For one run
+without PMU counters, set `TOP_X32_REPORT` to a private JSON output path
+and pipe two newlines into `x32-bench hold mode1-active 400`. Compare the
+emulated ticks, final state hash, native digests and audio frame count
+before comparing times.
