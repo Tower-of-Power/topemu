@@ -10,9 +10,19 @@ No claim of silicon accuracy. This is a live device, never replay a recording.
 ## Activation and ownership
 
 W:35–43,110–119,346–368 and top-core/src/x32/pro.rs:128–150.
-For the V27 kit match cartridge SHA-1 40be0f7e04bb26dcaa7551f3df7e68fd7ac8b3f2
-and sibling mega-pro.rbf SHA-1 b97c69dda97fd905129e92978daa588e20feca56.
-Do not affect unrelated games sharing a folder. The RBF is an identifier only.
+The V27 reference cartridge has SHA-1 40be0f7e04bb26dcaa7551f3df7e68fd7ac8b3f2.
+Its sibling mega-pro.rbf has SHA-1 b97c69dda97fd905129e92978daa588e20feca56.
+Only the latter identifies the hardware profile. The RBF is never executed.
+
+TopEmu loader policy, independent of hardware timing. An explicit M92 request
+takes priority over a per-image `.fpga` file. Otherwise, for 32X images with
+`SEGA SSF` at $100 and a sibling RBF, use the folder's `mega-pro.rbf.ares`
+model declaration or identify the RBF by digest. This folder convention is
+documented in the [ares CD32X guide](https://github.com/MicroNut99/ares_android/blob/main/README-CD32X.md)
+(single source). A custom project can target the built-in board 0 layout
+without either reference file. The guest still has to stage data and arm
+the window. The [board contract](m92-board.md) limits the supported layouts.
+
 Use PRO mapper and optional sibling MD+ CUE. Bank 26 offsets below are bytes
 after mapping. Preserve ordinary memory writes and other banks including saves.
 From 41000 through 413FF each aligned long uses a shared high-word latch and
@@ -100,3 +110,23 @@ from the pinned reference checkout in an isolated scratch directory:
    run with DIP FFFFFF yielded only 7 distinct digests and 1 command.
    Always pass the guest's DIP value. These counts describe isolated
    library runs, not a 32X boot, audio output or hardware validation.
+
+## EDCD discovery
+
+Desktop loader policy. Local kit observations, 2026-12-15 (single source,
+SHA-1 identifiers only). The SSF launcher
+`3d5ee3c13de4627ff5cd9345ec5ede66a31ba41c` has the EDCD module name at
+$3C0, no RBF and a data/audio disc. Its instructions pair a cartridge
+ending in `_EDCD.32X` with a disc ending in `_MegaEverDrivePro.cue`.
+For a loose 32X cartridge with that module and SSF header, prefer a saved
+tray, then a same-stem CUE, then this suffix convention. Stage the disc
+in 32X CD Mode 1 with the PRO mapper. Never pick an unrelated nearby CUE.
+
+The same module occurs with separate FPGA bitstreams in
+`11c88e6fa2b2515e6a1425185c017de71030330e` and
+`d3c523de3480adb6e447f23c27ecba7868171b34`. Suppress automatic tray
+discovery for a folder RBF or per-image model declaration. The latter
+kit's RBF matches the [published cartfx-hur v4 digest](https://raw.githubusercontent.com/MicroNut99/CD32X-BootCamp/main/cartfx/quartus/RBF_SHA256.txt)
+(direct file comparison). The former has ORFX indicators, but the
+bitstream revision is unconfirmed. Neither observation establishes
+M92 compatibility. No program digest participates in these decisions.

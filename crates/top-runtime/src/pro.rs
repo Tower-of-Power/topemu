@@ -34,8 +34,8 @@ pub fn prepare(cue: Option<&Path>, sd: Option<&Path>) -> io::Result<ProMount> {
     })
 }
 
-/// Prepare a cartridge PRO mount when selected, or recognise the live M92 kit
-/// by both media hashes. An explicit M92 request requires the matching kit.
+/// Select the PRO hardware independently of the cartridge revision.
+/// Explicit M92 selection is for standalone 32X projects and requires no RBF.
 /// With no CUE preference, the live kit uses a same-stem CUE when present.
 /// An explicit empty preference disables music.
 ///
@@ -49,14 +49,15 @@ pub fn prepare_cartridge(
     cue: Option<Option<&Path>>,
     sd: Option<&Path>,
 ) -> io::Result<Option<ProMount>> {
-    let m92 = is_m92_kit(source, program)?;
-    if !m92 {
-        if require_m92 {
-            return Err(io::Error::other(
-                "Live M92 requires the R-Type Leo V27 cartridge and its matching sibling mega-pro.rbf.",
-            ));
-        }
-        return standard_pro.then(|| prepare(cue.flatten(), sd)).transpose();
+    let model = if require_m92 {
+        Some(ProFpgaModel::IremM92)
+    } else {
+        cartridge_model(source, program, standard_pro)?
+    };
+    if model != Some(ProFpgaModel::IremM92) {
+        return (standard_pro || model.is_some())
+            .then(|| prepare(cue.flatten(), sd))
+            .transpose();
     }
 
     let sibling = [source.with_extension("cue"), source.with_extension("CUE")]
@@ -67,22 +68,81 @@ pub fn prepare_cartridge(
     Ok(Some(mount))
 }
 
-fn is_m92_kit(source: &Path, program: &[u8]) -> io::Result<bool> {
-    const V27: [u8; 20] = [
-        0x40, 0xbe, 0x0f, 0x7e, 0x04, 0xbb, 0x26, 0xdc, 0xaa, 0x75, 0x51, 0xf3, 0xdf, 0x7e, 0x68,
-        0xfd, 0x7a, 0xc8, 0xb3, 0xf2,
-    ];
-    if program.len() != 23 * PER_GAME_BYTES || Sha1::digest(program)[..] != V27 {
-        return Ok(false);
+/// Path for the model declaration attached to a single cartridge.
+#[must_use]
+pub fn model_path(source: &Path) -> std::path::PathBuf {
+    let mut name = source.as_os_str().to_owned();
+    name.push(".fpga");
+    name.into()
+}
+
+// A per-image declaration also works for homebrew with a custom header.
+// Folder-level hints apply only to SSF cartridges. Never execute an RBF.
+fn cartridge_model(
+    source: &Path,
+    program: &[u8],
+    standard_pro: bool,
+) -> io::Result<Option<ProFpgaModel>> {
+    if let Some(model) = model_file(&model_path(source))? {
+        return Ok(Some(model));
+    }
+    if program.get(0x100..0x108) != Some(b"SEGA SSF") {
+        return Ok(None);
     }
     let path = source.with_file_name("mega-pro.rbf");
-    match fs::File::open(path) {
-        Ok(mut file) => {
-            let bytes = read_bounded(&mut file, SHARED_BYTES)?;
-            Ok(ProFpgaModel::from_sha1(Sha1::digest(bytes).into()) == ProFpgaModel::IremM92)
+    let Some(bytes) = optional_media(&path, SHARED_BYTES)? else {
+        return Ok(None);
+    };
+    if let Some(model) = model_file(&source.with_file_name("mega-pro.rbf.ares"))? {
+        return Ok(Some(model));
+    }
+    let digest = Sha1::digest(bytes);
+    let model = ProFpgaModel::from_sha1(digest.into());
+    if model == ProFpgaModel::Ssf && !standard_pro {
+        return Err(io::Error::other(format!(
+            "Unrecognized mega-pro.rbf (SHA-1 {digest:x}). Custom FPGA engines need a supported model. Only for standard SSF, select Mega EverDrive PRO in Game Settings."
+        )));
+    }
+    Ok(Some(model))
+}
+
+fn optional_media(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    match fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(io::Error::other(format!(
+                "Expected a regular file at {}",
+                path.display()
+            )));
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    read_bounded(&mut fs::File::open(path)?, limit).map(Some)
+}
+
+fn model_file(path: &Path) -> io::Result<Option<ProFpgaModel>> {
+    let Some(bytes) = optional_media(path, 64)? else {
+        return Ok(None);
+    };
+    let model = std::str::from_utf8(&bytes).unwrap_or_default().trim();
+    match model {
+        "m92" => Ok(Some(ProFpgaModel::IremM92)),
+        "ssf" => Ok(Some(ProFpgaModel::Ssf)),
+        name if !name.is_empty()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')) =>
+        {
+            Err(io::Error::other(format!(
+                "Unsupported Mega EverDrive PRO FPGA model '{name}' in {}. This build supports ssf and m92 (board 0).",
+                path.display()
+            )))
+        }
+        _ => Err(io::Error::other(format!(
+            "Invalid FPGA model in {}. Expected ssf or m92.",
+            path.display()
+        ))),
     }
 }
 
@@ -167,9 +227,49 @@ mod tests {
             .unwrap();
         assert_eq!(pro.fpga, ProFpgaModel::Ssf);
         assert!(pro.m92_host.is_none());
-        let error = prepare_cartridge(&rom, &rom_bytes, false, true, None, None)
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("R-Type Leo V27"));
+    }
+
+    #[test]
+    fn explicit_m92_accepts_rebuilt_programs_without_a_bitstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = dir.path().join("demo.32x");
+        let select = |program: &[u8], force| {
+            prepare_cartridge(&rom, program, false, force, None, None)
+                .unwrap()
+                .unwrap()
+                .fpga
+        };
+        assert_eq!(select(b"custom header", true), ProFpgaModel::IremM92);
+        fs::write(dir.path().join("demo.32x.fpga"), "m92\n").unwrap();
+        for revision in [b"first".as_slice(), b"rebuilt"] {
+            assert_eq!(select(revision, false), ProFpgaModel::IremM92);
+        }
+        let other = dir.path().join("other.32x");
+        assert!(
+            prepare_cartridge(&other, b"other", false, false, None, None)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn ssf_folder_model_is_scoped_and_unknown_engines_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = dir.path().join("demo.32x");
+        let mut bytes = vec![0; 0x200];
+        bytes[0x100..0x108].copy_from_slice(b"SEGA SSF");
+        let select = || prepare_cartridge(&rom, &bytes, false, false, None, None);
+        assert!(select().unwrap().is_none());
+        fs::write(dir.path().join("mega-pro.rbf"), b"unknown").unwrap();
+        assert!(select().err().unwrap().to_string().contains("mega-pro.rbf"));
+        let hint = dir.path().join("mega-pro.rbf.ares");
+        for name in ["orfx", "cartfx-hur"] {
+            fs::write(&hint, name).unwrap();
+            assert!(select().err().unwrap().to_string().contains(name));
+        }
+        fs::write(&hint, "m92").unwrap();
+        assert_eq!(select().unwrap().unwrap().fpga, ProFpgaModel::IremM92);
+        fs::write(dir.path().join("demo.32x.fpga"), "ssf").unwrap();
+        assert_eq!(select().unwrap().unwrap().fpga, ProFpgaModel::Ssf);
     }
 }
