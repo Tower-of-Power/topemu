@@ -82,7 +82,7 @@ impl Pass {
             BusIrqEvent::Wait {
                 master,
                 category,
-                mut ticks,
+                ticks,
                 request,
                 grant,
                 at,
@@ -93,47 +93,49 @@ impl Pass {
                     _ => return,
                 };
                 let category = host_category(category);
-                // Only charge the intersection with the observed DMA hold.
-                // Alignment after the release remains arbitration time.
-                if master == 0 && category == WaitCategory::Arbitration {
-                    let hold = self
-                        .live
-                        .dma_hold_since
-                        .map(|s| (s.edge, grant))
-                        .or(self.live.last_dma_hold);
-                    if let Some((start, end)) = hold {
-                        let overlap = grant.min(end).saturating_sub(request.max(start)).min(ticks);
-                        if overlap > 0 {
-                            self.totals.m68k.add(WaitCategory::DmaHold, overlap);
-                            self.waits.push(BusWaitEvent {
-                                source,
-                                category: WaitCategory::DmaHold,
-                                wait_ticks: overlap,
-                                request_edge: request.max(start),
-                                grant_edge: grant.min(end),
-                                at,
-                            });
-                            ticks -= overlap;
-                            if ticks == 0 {
-                                return;
-                            }
-                        }
-                    }
-                }
                 let breakdown = if master == 0 {
                     &mut self.totals.m68k
                 } else {
                     &mut self.totals.z80
                 };
-                breakdown.add(category, ticks);
-                self.waits.push(BusWaitEvent {
-                    source,
-                    category,
-                    wait_ticks: ticks,
-                    request_edge: request,
-                    grant_edge: grant,
-                    at,
-                });
+                let mut record = |category, request_edge, grant_edge, wait_ticks| {
+                    breakdown.add(category, wait_ticks);
+                    self.waits.push(BusWaitEvent {
+                        source,
+                        category,
+                        wait_ticks,
+                        request_edge,
+                        grant_edge,
+                        at,
+                    });
+                };
+                // A main-bus grant can span arbitration both before and after a hold.
+                let on_main = matches!(
+                    (master, category),
+                    (0, WaitCategory::Arbitration | WaitCategory::BusReq)
+                        | (1, WaitCategory::Z80Bank)
+                );
+                if on_main
+                    && let Some((start, end)) = self
+                        .live
+                        .dma_hold_since
+                        .map(|s| (s.edge, grant))
+                        .or(self.live.last_dma_hold)
+                {
+                    let lo = request.max(start);
+                    let hi = grant.min(end);
+                    if lo < hi {
+                        if request < lo {
+                            record(category, request, lo, lo - request);
+                        }
+                        record(WaitCategory::DmaHold, lo, hi, hi - lo);
+                        if hi < grant {
+                            record(category, hi, grant, grant - hi);
+                        }
+                        return;
+                    }
+                }
+                record(category, request, grant, ticks);
             }
             BusIrqEvent::BankStolen { ticks, at } => {
                 // Bank-stolen clocks delay 68000 execution and are totaled
@@ -550,18 +552,31 @@ mod tests {
                 at: Time::md(edge),
             });
         }
-        pass.record(BusIrqEvent::Wait {
-            master: 0,
-            category: BusWaitCategory::Arbitration,
-            request: 10,
-            grant: 45,
-            ticks: 35,
-            at: Time::md(45),
-        });
+        for (master, category) in [
+            (0, BusWaitCategory::Arbitration),
+            (0, BusWaitCategory::BusReq),
+            (1, BusWaitCategory::Z80Bank),
+        ] {
+            pass.record(BusIrqEvent::Wait {
+                master,
+                category,
+                request: 10,
+                grant: 45,
+                ticks: 35,
+                at: Time::md(45),
+            });
+        }
         log.retain(pass);
-        let totals = log.view().totals.m68k;
-        assert_eq!(totals.dma_hold_ticks, 20);
-        assert_eq!(totals.arbitration_ticks, 15);
+        let view = log.view();
+        assert_eq!(view.totals.m68k.dma_hold_ticks, 40);
+        assert_eq!(view.totals.m68k.arbitration_ticks, 15);
+        assert_eq!(view.totals.m68k.busreq_ticks, 15);
+        assert_eq!(view.totals.z80.dma_hold_ticks, 20);
+        assert_eq!(view.totals.z80.z80_bank_ticks, 15);
+        assert_eq!(view.waits.len(), 9);
+        for event in view.waits {
+            assert_eq!(event.grant_edge - event.request_edge, event.wait_ticks);
+        }
     }
 
     #[test]

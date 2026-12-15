@@ -48,6 +48,7 @@ struct TestPins<const OBSERVED: bool, const COUNTED: bool = false> {
     sample_at_end: bool,
     reset_free: u64,
     reset_exits: Vec<(u8, u64)>,
+    accepted_levels: Vec<u8>,
 }
 
 impl<const OBSERVED: bool, const COUNTED: bool> TestPins<OBSERVED, COUNTED> {
@@ -63,6 +64,7 @@ impl<const OBSERVED: bool, const COUNTED: bool> TestPins<OBSERVED, COUNTED> {
             sample_at_end: false,
             reset_free: 0,
             reset_exits: vec![],
+            accepted_levels: vec![],
         }
     }
 }
@@ -70,6 +72,10 @@ impl<const OBSERVED: bool, const COUNTED: bool> TestPins<OBSERVED, COUNTED> {
 impl<const OBSERVED: bool, const COUNTED: bool> Bus for TestPins<OBSERVED, COUNTED> {
     const OBSERVED: bool = OBSERVED;
     const COUNT_STEPS: bool = COUNTED;
+
+    fn interrupt_accepted(&mut self, _at: u64, level: u8) {
+        self.accepted_levels.push(level);
+    }
 
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
         if let top_bus::ProbeEvent::Before { at, .. } = event {
@@ -924,6 +930,18 @@ fn an_interrupt_raised_during_multiply_idles_waits_for_the_next_instruction() {
     run(&mut core, &mut pins, &ipl(4, 0), 120);
     let pushed = pins.requests.iter().find(|r| r.kind == CycleKind::Write);
     assert_eq!(pushed.map(|r| (r.addr, r.data)), Some((0x7ffe, 0x1004)));
+}
+
+#[test]
+fn acceptance_reports_the_level_polled_before_multiply_idles() {
+    for later in [0, 6] {
+        let mut core = cpu(0xc0c1, 0x4e71, 0x2000);
+        let mut pins = Pins::new();
+        run(&mut core, &mut pins, &ipl(4, 1), 10);
+        assert!(pins.accepted_levels.is_empty());
+        run(&mut core, &mut pins, &ipl(later, 2), 120);
+        assert_eq!(pins.accepted_levels.first(), Some(&4));
+    }
 }
 
 /// ADR-0007 §13 test 4: the result is discarded and occupancy stands.

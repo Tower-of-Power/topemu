@@ -362,6 +362,12 @@ pub trait Bus {
     /// Track the acceptance associated with a later handler receipt.
     fn interrupt_at(&mut self, _accepted: Option<u64>) {}
 
+    /// Record the level latched by the accepting CPU, even if the input
+    /// changed after polling. Other buses only need the acceptance edge.
+    fn interrupt_accepted(&mut self, at: u64, _level: u8) {
+        self.interrupt_at(Some(at));
+    }
+
     /// The master committed a micro-operation at this edge. Subsequent
     /// probes at the same edge must include the commit in their stop cut.
     fn committed(&mut self, _at: u64) {}
@@ -957,9 +963,8 @@ impl IrqSource {
 /// ticks in the MD reference domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusIrqEvent {
-    /// A master waited `ticks` master ticks between issuing a cycle at
-    /// `request` and its grant at `grant` (grant == `at` in the event
-    /// accepted by collectors as the ready edge).
+    /// Pre-grant waits span request to grant. FIFO waits span grant to
+    /// ready. Refresh penalties are attributed at the grant edge.
     Wait {
         master: u8,
         category: BusWaitCategory,
@@ -975,7 +980,7 @@ pub enum BusIrqEvent {
     /// Z80 bank-stolen clocks applied to 68000 execution, in master ticks.
     BankStolen { ticks: u64, at: Time },
     /// An interrupt line asserted. `masked` is the CPU mask sampled at the
-    /// assertion edge (68000 `level <= SR` mask, or Z80 `!IFF1`).
+    /// assertion edge (68000 `level <= SR` mask, or Z80 `!IFF1 || EI delay`).
     IrqAssert {
         source: IrqSource,
         level: u8,

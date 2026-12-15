@@ -494,14 +494,8 @@ impl DebugState {
         if let Some(writers) = &mut self.writers {
             writers.reset(cut);
         }
-        if let Some(dma_fifo) = &mut self.dma_fifo {
-            self.dma_fifo_epoch = self.dma_fifo_epoch.wrapping_add(1);
-            dma_fifo.discontinuity(self.dma_fifo_epoch);
-        }
-        if let Some(bus_irq) = &mut self.bus_irq {
-            self.bus_irq_epoch = self.bus_irq_epoch.wrapping_add(1);
-            bus_irq.discontinuity(self.bus_irq_epoch);
-        }
+        // Evicting a rewind entry only shortens writer coverage. A real
+        // timeline change clears the independent telemetry logs in loaded().
     }
 
     /// Apply retained DMA/FIFO commits to the writers table (M4-1).

@@ -1244,8 +1244,8 @@ impl Chips {
                         master: wait.master,
                         category: top_bus::BusWaitCategory::VdpFifo,
                         ticks: edges.at().saturating_sub(wait.grant),
-                        request: wait.request.edge,
-                        grant: wait.grant,
+                        request: wait.grant,
+                        grant: edges.at(),
                         at: Time::md(edges.at()),
                     });
                 }
@@ -2623,6 +2623,11 @@ impl Devices<3> for Chips {
             Media::Pbc(media) => Some(media),
             Media::Native(_) => None,
         }
+    }
+
+    fn irq_sources(&self) -> u8 {
+        let irq = self.vdp.raster().observed_irq();
+        (irq.enabled & irq.pending) | (u8::from(self.timing.int.level != 0) << 3)
     }
 
     fn interrupts(&self) -> &[InterruptLine; 2] {

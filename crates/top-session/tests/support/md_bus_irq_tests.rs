@@ -465,3 +465,69 @@ fn speculative_replay_parity_epoch_integrity_and_pbc() {
     assert_eq!(pbc.clear_bus_irq_history(), Err(DebugError::Unsupported));
     let _ = M68K;
 }
+
+#[test]
+fn forward_ring_eviction_retains_telemetry_and_rewind_resets_once() {
+    let mut session = new_session(&bus_dma_rom(), 1);
+    assert!(session.configure_rewind(16 * 1024 * 1024, 1));
+    session.set_bus_irq_telemetry(true).unwrap();
+    session.set_dma_fifo_tracking(true).unwrap();
+    let mut audio = new_sink();
+    session.capture_rewind().unwrap();
+    let epoch = session.bus_irq_view().unwrap().epoch;
+    for _ in 0..3 {
+        assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
+        session.capture_rewind().unwrap();
+    }
+    assert_eq!(session.rewind_available(), 1);
+    let view = session.bus_irq_view().unwrap();
+    assert_eq!(view.epoch, epoch);
+    assert_eq!(view.totals.dma_hold_count, 1);
+    assert_eq!(session.dma_fifo_view().unwrap().transfers.len(), 1);
+    session.rewind(1).unwrap();
+    let after = session.bus_irq_view().unwrap();
+    assert_eq!(after.epoch, epoch + 1);
+    assert_eq!(after.totals, BusContentionTotals::default());
+}
+
+#[test]
+fn masked_hint_survives_higher_priority_vint() {
+    let mut rom = fixture::header();
+    set_vector(&mut rom, 6, HANDLER);
+    sr_write(&mut rom, 0x2400);
+    for reg in [0x8164, 0x8010, 0x8a00] {
+        fixture::write(&mut rom, 0xc0_0004, reg, true);
+    }
+    fixture::emit(&mut rom, &[0x60fe]);
+    place_rte(&mut rom, HANDLER as usize);
+    let mut session = new_session(&rom, 1);
+    session.set_bus_irq_telemetry(true).unwrap();
+    let mut audio = new_sink();
+    let mut first = None;
+    for _ in 0..2 {
+        assert_eq!(run_frame(&mut session, &mut audio), RunOutcome::FrameDone);
+        let view = session.bus_irq_view().unwrap();
+        let hint = view
+            .snapshot
+            .pending_irqs
+            .iter()
+            .find(|irq| irq.source == IrqSource::M68kHint)
+            .unwrap();
+        assert!(hint.masked);
+        assert_eq!(*first.get_or_insert(hint.asserted_at), hint.asserted_at);
+        assert!(
+            !view
+                .irqs
+                .iter()
+                .any(|irq| irq.source == IrqSource::M68kHint)
+        );
+    }
+    // The first field can end before the VINT handler is entered.
+    let view = session.bus_irq_view().unwrap();
+    assert!(
+        view.irqs
+            .iter()
+            .any(|irq| irq.source == IrqSource::M68kVint && irq.acknowledged),
+        "{view:?}"
+    );
+}

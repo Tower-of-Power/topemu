@@ -1013,7 +1013,7 @@ pub struct BusContentionTotals {
     pub bank_stolen_ticks: u64,
     /// Interrupt assertions observed (including still-pending ones).
     pub irqs_asserted: u64,
-    /// Interrupt assertions sampled while masked (SR mask / `!IFF1`).
+    /// Interrupt assertions sampled while masked (SR mask / `!IFF1 || EI delay`).
     pub irqs_masked: u64,
     /// Interrupts acknowledged by their CPU.
     pub irqs_acknowledged: u64,
@@ -1066,7 +1066,7 @@ impl IrqSource {
 
 /// One finalized interrupt observation (M4-2). `masked` is the mask sampled
 /// at assertion (68000: `level <= SR` interrupt priority mask; Z80:
-/// `!IFF1`), so a record acknowledged after the mask was lowered still
+/// `!IFF1 || EI delay`), so a record acknowledged after the mask was lowered still
 /// reports `masked == true` with a latency that includes the masked delay.
 /// `acknowledged == false` means the line deasserted first (missed), or the
 /// record is a still-pending snapshot (see [`PendingIrq`]).

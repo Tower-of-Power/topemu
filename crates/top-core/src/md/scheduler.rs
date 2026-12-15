@@ -431,6 +431,11 @@ pub(super) trait Devices<const N: usize>: MdExt {
     fn pbc_media(&mut self) -> Option<&mut super::pbc::Pbc> {
         None
     }
+    /// Stand-alone MD enabled pending EXT/HINT/VINT and Z80 INT, before IPL encoding.
+    fn irq_sources(&self) -> u8 {
+        0
+    }
+
     /// IPL and INT, in CPU order. A sample on a drive edge sees the old value.
     fn interrupts(&self) -> &[InterruptLine; 2] {
         &[InterruptLine::LOW; 2]
@@ -2256,8 +2261,11 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         } else {
             None
         };
-        if X::Obs::BUS_IRQ_TELEMETRY && exec.exec.md_device_hooks().wants_bus_irq() {
-            exec.md_irq_levels = extension.interrupts().map(|line| line.after.level);
+        if X::Obs::BUS_IRQ_TELEMETRY {
+            exec.md_wants_bus_irq = exec.exec.md_device_hooks().wants_bus_irq();
+            if exec.md_wants_bus_irq {
+                exec.md_irq_sources = extension.irq_sources();
+            }
         }
         let mut runtime = Self {
             table: exec.table,
@@ -3211,7 +3219,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 _ => {}
             }
         }
-        self.observe_irq_edges();
+        self.observe_irq_edges(edge);
         if E::HAS_CHANGES {
             if let Some(deadline) = audit_deadline
                 && device_delivered
@@ -3226,7 +3234,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 }
             }
             let device_updates = self.device_change(edge);
-            self.observe_irq_edges();
+            self.observe_irq_edges(edge);
             updated |= device_updates;
             if !E::RESET_SOURCE_IS_BOARD_ONLY {
                 reset_inputs |= device_updates;
@@ -3748,7 +3756,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     crate::profile::Inclusive(self.exec.exec.md_device_hooks()),
                     self.exec.target,
                 );
-                self.observe_irq_edges();
+                self.observe_irq_edges(self.exec.target);
                 // Quiet-dot deferral during the main loop can jump past `target`,
                 // hiding a quiet dot that lands exactly on `target`. Now that
                 // `advance` has rendered all dots strictly before `target`,
@@ -4207,9 +4215,6 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             };
             assert_eq!(bound, expected_bound, "entry bound {selected} at {at}");
         }
-        if X::Obs::BUS_IRQ_TELEMETRY {
-            self.exec.md_irq_input = interrupt.level;
-        }
         let before_ack = i == usize::from(SOUND) && self.island.sound.busack();
         let mut port = Port::<_, _, N, SLOT> {
             board,
@@ -4410,7 +4415,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         if !PBC && i == usize::from(SOUND) && self.island.board.bank_stolen != 0 {
             let clocks = core::mem::take(&mut self.island.board.bank_stolen);
             if X::Obs::BUS_IRQ_TELEMETRY
-                && self.exec.exec.md_device_hooks().wants_bus_irq()
+                && self.exec.md_wants_bus_irq
                 && self.island.board.state.mode[usize::from(MAIN)] != Mode::Dormant
             {
                 self.exec
@@ -4418,7 +4423,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     .md_device_hooks()
                     .bus_irq(top_bus::BusIrqEvent::BankStolen {
                         ticks: u64::from(clocks) * M,
-                        at: Time::md(at),
+                        at: Time::md(now),
                     });
             }
             self.bank_budget(clocks);
@@ -4432,19 +4437,23 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         }
     }
 
-    fn observe_irq_edges(&mut self) {
-        if !X::Obs::BUS_IRQ_TELEMETRY || !self.exec.exec.md_device_hooks().wants_bus_irq() {
+    fn observe_irq_edges(&mut self, edge: u64) {
+        if !X::Obs::BUS_IRQ_TELEMETRY || !self.exec.md_wants_bus_irq {
             return;
         }
-        let lines = self.extension.interrupts();
-        let hooks = self.exec.exec.md_device_hooks();
-        let levels = &mut self.exec.md_irq_levels;
-        if lines[0].after.level != levels[0] || lines[1].after.level != levels[1] {
+        let current = self.extension.irq_sources();
+        let changed = self.exec.md_irq_sources ^ current;
+        if changed != 0 {
+            self.exec.md_irq_sources = current;
+            let hooks = self.exec.exec.md_device_hooks();
+            let regs = &self.island.sound.state().regs;
             emit_irq_edges(
-                lines,
-                levels,
+                changed,
+                current,
+                Time::md(edge),
+                self.extension.interrupts()[1].drive,
                 ((self.island.main.registers().sr >> 8) & 7) as u8,
-                !self.island.sound.state().regs.iff1,
+                !regs.iff1 || regs.ei,
                 &mut |event| hooks.bus_irq(event),
             );
         }
@@ -4453,45 +4462,39 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
 
 #[inline(never)]
 fn emit_irq_edges(
-    lines: &[InterruptLine; 2],
-    levels: &mut [u8; 2],
+    changed: u8,
+    current: u8,
+    edge: Time,
+    sound_edge: Time,
     main_mask: u8,
     sound_masked: bool,
     emit: &mut dyn FnMut(top_bus::BusIrqEvent),
 ) {
-    for (i, line) in lines.iter().enumerate() {
-        let level = line.after.level;
-        let previous = levels[i];
-        if level != previous {
-            if previous != 0 {
-                emit(top_bus::BusIrqEvent::IrqDeassert {
-                    source: if i == usize::from(SOUND) {
-                        top_bus::IrqSource::Z80Int
-                    } else {
-                        top_bus::IrqSource::m68k(previous)
-                    },
-                    level: previous,
-                    at: line.drive,
-                });
-            }
-            if level != 0 {
-                let masked = if i == usize::from(SOUND) {
-                    sound_masked
-                } else {
-                    level <= main_mask
-                };
-                emit(top_bus::BusIrqEvent::IrqAssert {
-                    source: if i == usize::from(SOUND) {
-                        top_bus::IrqSource::Z80Int
-                    } else {
-                        top_bus::IrqSource::m68k(level)
-                    },
-                    level,
-                    masked,
-                    at: line.drive,
-                });
-            }
-            levels[i] = level;
+    use top_bus::{BusIrqEvent, IrqSource};
+    for (bit, source, level) in [
+        (1, IrqSource::M68kExt, 2),
+        (2, IrqSource::M68kHint, 4),
+        (4, IrqSource::M68kVint, 6),
+        (8, IrqSource::Z80Int, 1),
+    ] {
+        if changed & bit == 0 {
+            continue;
+        }
+        let at = if bit == 8 { sound_edge } else { edge };
+        if current & bit == 0 {
+            emit(BusIrqEvent::IrqDeassert { source, level, at });
+        } else {
+            let masked = if bit == 8 {
+                sound_masked
+            } else {
+                level <= main_mask
+            };
+            emit(BusIrqEvent::IrqAssert {
+                source,
+                level,
+                masked,
+                at,
+            });
         }
     }
 }
@@ -5451,15 +5454,11 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> Port<'_, '_, E, X
             self.board.state.bank_resume = align(usize::from(SOUND), end);
         }
         self.reserve(req, route, timing, main_end);
-        // M4-2: attribute this grant's contention. The delay is the posted
-        // wait from the request edge to this grant; a FIFO-full grant is
-        // reported by the device (`ready_fifo`) instead, never here. DMA hold
-        // attribution for 68000 `Arbitration` delays overlapping a hold is
-        // refined in `BusIrqLog::record`.
+        // A full FIFO may add a separate stall after this grant.
         if X::Obs::BUS_IRQ_TELEMETRY
-            && self.exec.exec.md_device_hooks().wants_bus_irq()
+            && self.exec.md_wants_bus_irq
             && req.master <= SOUND
-            && !fifo_wait
+            && (at > req.request.edge || refresh_wait > 0)
         {
             let hooks = self.exec.exec.md_device_hooks();
             emit_grant_waits(
@@ -5747,12 +5746,11 @@ impl<E: Responses, X: Exec, const N: usize, const SLOT: usize> top_bus::Bus
 
     fn interrupt_at(&mut self, accepted: Option<u64>) {
         self.exec.irq_at[self.i] = accepted.map(Time::md);
-        if X::Obs::BUS_IRQ_TELEMETRY
-            && self.exec.exec.md_device_hooks().wants_bus_irq()
-            && self.i < 2
-            && let Some(accepted) = accepted
-        {
-            let level = self.exec.md_irq_input.max(1);
+    }
+
+    fn interrupt_accepted(&mut self, accepted: u64, level: u8) {
+        self.interrupt_at(Some(accepted));
+        if X::Obs::BUS_IRQ_TELEMETRY && self.exec.md_wants_bus_irq && self.i < 2 {
             let source = if self.i == usize::from(SOUND) {
                 top_bus::IrqSource::Z80Int
             } else {
