@@ -8,8 +8,10 @@ use crate::{Field, FieldInfo, SourceId, Time};
 
 mod audio;
 mod memory_search;
+mod profiler;
 pub use audio::*;
 pub use memory_search::*;
+pub use profiler::*;
 
 pub type RuleId = u64;
 
@@ -1535,6 +1537,31 @@ pub trait Probe {
     /// Returns `Unsupported` for other compositions or PBC, `Refused` in
     /// integrity mode, or `Unavailable` when capture is disabled.
     fn clear_vdp_raster_history(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports stand-alone MD profiling and whether it is enabled.
+    fn md_profiler_enabled(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable both CPUs' profiler. Disabling releases the capture.
+    /// # Errors
+    /// Returns `Unsupported` for other compositions or PBC, or `Refused`
+    /// if integrity mode denies access.
+    fn set_md_profiler(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Read the retained profiling totals and bounded tables.
+    /// # Errors
+    /// Returns `Unsupported` for other compositions or PBC, `Refused` in
+    /// integrity mode, or `Unavailable` when profiling is disabled.
+    fn md_profiler_view(&self) -> Result<MdProfilerView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear totals and start a new capture epoch.
+    /// # Errors
+    /// Returns `Unsupported` for other compositions or PBC, `Refused` in
+    /// integrity mode, or `Unavailable` when profiling is disabled.
+    fn clear_md_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// # Errors

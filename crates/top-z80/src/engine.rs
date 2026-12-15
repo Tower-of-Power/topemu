@@ -1226,18 +1226,30 @@ impl Z80 {
             sp: u32::from(regs.sp),
             supervisor: false,
         };
-        let pushed_sp = u32::from(regs.sp.wrapping_add(2));
+        let caller = StackLevel {
+            sp: u32::from(regs.sp.wrapping_add(2)),
+            ..level
+        };
+        let return_pc = u32::from(return_pc);
+        let mut interrupt_frame = None;
         let flow = if entry {
+            // IM 0 can supply an opcode that does not push a return address.
+            let pushed = matches!(
+                act,
+                Act::Im0RstPushLowStep3
+                    | Act::Im1PushLowStep3
+                    | Act::Im2VectorHighStep5
+                    | Act::NmiPushLowStep3
+                    | Act::CallPushLowStep5
+                    | Act::RstPushLowStep3
+            );
+            interrupt_frame = pushed.then_some((return_pc, caller));
             StackFlow::Interrupt
         } else {
             match act {
-                Act::CallPushLowStep5 | Act::RstPushLowStep3 => StackFlow::Call {
-                    return_pc: u32::from(return_pc),
-                    caller: StackLevel {
-                        sp: pushed_sp,
-                        ..level
-                    },
-                },
+                Act::CallPushLowStep5 | Act::RstPushLowStep3 => {
+                    StackFlow::Call { return_pc, caller }
+                }
                 Act::RetStackHighStep3
                 | Act::RetConditionalStackHighStep3
                 | Act::ReturnInterruptStackHighStep3 => StackFlow::Return { popped: level },
@@ -1497,6 +1509,7 @@ impl Z80 {
             pc: u32::from(regs.pc),
             level,
             flow,
+            interrupt_frame,
         }
     }
 

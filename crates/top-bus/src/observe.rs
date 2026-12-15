@@ -654,4 +654,6 @@ pub struct StackBoundary {
     pub pc: u32,
     pub level: StackLevel,
     pub flow: StackFlow,
+    /// Return PC and pre-entry stack for an interrupt that pushed a frame.
+    pub interrupt_frame: Option<(u32, StackLevel)>,
 }

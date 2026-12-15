@@ -940,19 +940,25 @@ impl M68000 {
             sp: s.a[7],
             supervisor: s.sr & SUPERVISOR != 0,
         };
-        let flow = if s.entry == EXCEPTIONS.interrupt {
-            StackFlow::Interrupt
-        } else if s.exception {
+        let mut interrupt_frame = None;
+        let flow = if s.exception {
             let supervisor = s.frame_sr & SUPERVISOR != 0;
             let sp = if supervisor {
                 level.sp.wrapping_add(if s.group0 { 14 } else { 6 })
             } else {
                 s.inactive_sp
             };
-            StackFlow::Exception {
-                vector: s.vector,
-                return_pc: s.frame_pc & 0xff_ffff,
-                caller: StackLevel { sp, supervisor },
+            let return_pc = s.frame_pc & 0xff_ffff;
+            let caller = StackLevel { sp, supervisor };
+            if s.entry == EXCEPTIONS.interrupt {
+                interrupt_frame = Some((return_pc, caller));
+                StackFlow::Interrupt
+            } else {
+                StackFlow::Exception {
+                    vector: s.vector,
+                    return_pc,
+                    caller,
+                }
             }
         } else if s.ird & 0xff00 == 0x6100 || s.ird & 0xffc0 == 0x4e80 {
             // BSR and JSR use the same return addresses as branch/control_ea.
@@ -987,6 +993,7 @@ impl M68000 {
             pc: s.au.wrapping_sub(4) & 0xff_ffff,
             level,
             flow,
+            interrupt_frame,
         }
     }
 
