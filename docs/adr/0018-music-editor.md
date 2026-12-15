@@ -15,9 +15,13 @@ SMS/GG/SG-1000, Mega CD Mode 1 and 32X, then Neo Geo CD.
 
 ## Decisions
 
-### D1 — Desktop Music mode
+### D1 — Desktop Music window
 
-Add Music to the sidebar and Tools menu of `top`. The `music/` module in
+As of 2026-12-15, the owner requested a separate editor window. Open it
+from **Tools → Music** and keep the library sidebar for system selection.
+Use the normal resizable SDL window with native decorations. Selecting
+Music again restores and raises the existing editor. Closing the editor
+keeps the main window open. The `music/` module in
 `top-ui` shares the SDL3 audio device, live settings, theme and AccessKit,
 and supports testing an export in the emulator. Keep the model, file format,
 compiler and exporters in headless `top-music`. Put chip cores and their
