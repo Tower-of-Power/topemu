@@ -49,6 +49,45 @@ fn rows(probe: &dyn Probe) -> Vec<MemorySearchRow> {
         .rows
 }
 
+fn run_field(session: &mut DebugSession) -> Vec<[i16; 2]> {
+    let mut audio = Sink {
+        first: session.system.audio_position(),
+        frames: Vec::new(),
+    };
+    assert_eq!(
+        session.run_frame(
+            RUN,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut Effects,
+            },
+        ),
+        RunOutcome::FrameDone
+    );
+    audio.frames
+}
+
+#[test]
+fn full_ram_search_preserves_play_and_slot_bytes() {
+    let mut searched = machine(false);
+    let mut play = machine(false);
+    let mut scan = request(WORK, 0, 65_536);
+    scan.format.width = Width::Long;
+    let summary = searched.memory_search_start(scan).unwrap();
+    assert_eq!(summary.total, 65_533);
+    for _ in 0..2 {
+        assert_eq!(run_field(&mut searched), run_field(&mut play));
+        searched.memory_search_refine(Refine::Unchanged).unwrap();
+        assert_eq!(searched.digests(), play.digests());
+        assert_eq!(searched.state_hash().unwrap(), play.state_hash().unwrap());
+        assert_eq!(
+            searched.save_slot("search").unwrap(),
+            play.save_slot("search").unwrap()
+        );
+    }
+}
+
 #[test]
 fn scans_each_writable_physical_space_without_mutation() {
     let mut session = machine(true);
@@ -375,6 +414,8 @@ fn clearing_loading_rewinding_reset_and_integrity_discard_search_results() {
         Err(DebugError::Unavailable)
     );
     session.memory_search_start(scan).unwrap();
+    run_field(&mut session);
+    assert!(session.memory_search_page(0, 1).is_ok());
     let saved = session.save_slot("memory-search").unwrap();
     session.load_slot(&saved).unwrap();
     assert_eq!(
@@ -385,17 +426,7 @@ fn clearing_loading_rewinding_reset_and_integrity_discard_search_results() {
     session.enable_rewind(64 * 1024 * 1024);
     session.capture_rewind().unwrap();
     session.memory_search_start(scan).unwrap();
-    session.run_frame(
-        RUN,
-        &mut FrameOutputs {
-            video: VideoOut::None,
-            audio: &mut Sink {
-                first: 0,
-                frames: Vec::new(),
-            },
-            effects: &mut Effects,
-        },
-    );
+    run_field(&mut session);
     session.capture_rewind().unwrap();
     session.rewind(1).unwrap();
     assert_eq!(
