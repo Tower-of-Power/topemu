@@ -6,6 +6,9 @@ use core::ops::RangeInclusive;
 
 use crate::{Field, FieldInfo, SourceId, Time};
 
+mod audio;
+pub use audio::*;
+
 pub type RuleId = u64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -1210,6 +1213,17 @@ pub trait Probe {
     /// Native Master System / Game Gear VDP storage at the current cut.
     fn sms_vdp(&self) -> Option<SmsVdpDebug<'_>> {
         None
+    }
+
+    /// Inspect live OPN2 and PSG state together without advancing time, reading
+    /// device ports, arming an observer or sampling the audio sink.
+    ///
+    /// # Errors
+    /// `Unsupported` outside stand-alone native MD (including Power Base
+    /// Converter mode and expansion sessions). `Refused` when debugger
+    /// access is disallowed by integrity mode. `Unavailable` at a provisional cut.
+    fn md_audio_view(&self) -> Result<MdAudioDebug, DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     /// Length of a physical debugger memory view in bytes, when supported.

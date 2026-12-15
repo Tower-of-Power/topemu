@@ -304,6 +304,185 @@ impl StateSink for Image {
     }
 }
 
+fn programmed_audio() -> (Vec<u8>, u32) {
+    fn fm(rom: &mut Vec<u8>, bank: u32, register: u16, value: u16) {
+        fixture::write(rom, 0xa0_4000 + bank * 2, register, false);
+        fixture::emit(rom, &[0x4e71; 40]);
+        fixture::write(rom, 0xa0_4001 + bank * 2, value, false);
+        fixture::emit(rom, &[0x4e71; 140]);
+    }
+
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xa1_1100, 0x100, true);
+    fixture::write(&mut rom, 0xa1_1200, 0x100, true);
+    // BTST #0,$A11100 / BNE.S poll. Keep the 68000 in control of the sound bus.
+    fixture::emit(&mut rom, &[0x0839, 0, 0x00a1, 0x1100, 0x66f6]);
+    for (offset, level) in [(0, 0x03), (8, 0x24), (4, 0x45), (12, 0x66)] {
+        for (reg, value) in [(0x30, 1), (0x40, level), (0x50, 0x1f), (0x80, 0x0f)] {
+            fm(&mut rom, 0, reg + offset, value);
+        }
+    }
+    for (bank, reg, value) in [
+        (0, 0xa4, 0x2b),
+        (0, 0xa0, 0x42),
+        (0, 0xb0, 0x2f),
+        (0, 0xb4, 0xa3),
+        (0, 0xac, 0x09),
+        (0, 0xa8, 0x10),
+        (0, 0xad, 0x12),
+        (0, 0xa9, 0x20),
+        (0, 0xae, 0x1b),
+        (0, 0xaa, 0x30),
+        (1, 0xa6, 0x24),
+        (1, 0xa2, 0xa5),
+        (0, 0x28, 0x30),
+        (0, 0x24, 0xff),
+        (0, 0x25, 0x03),
+        (0, 0x26, 0xff),
+        (0, 0x27, 0x4f),
+        (0, 0x2a, 0x00),
+        (0, 0x2c, 0x08),
+        (0, 0x2b, 0x80),
+        (0, 0x21, 0x40), // Port reads now return diagnostics and retain the byte.
+    ] {
+        fm(&mut rom, bank, reg, value);
+    }
+    for byte in [0x85, 0x12, 0x93, 0xc7, 0x04, 0xd4, 0xe7, 0xf2] {
+        fixture::write(&mut rom, 0xc0_0011, byte, false);
+    }
+    // Let both timers overflow and the PSG commit its final write.
+    fixture::emit(&mut rom, &[0x303c, 0x0400, 0x5340, 0x66fc]);
+    let pc = u32::try_from(rom.len()).unwrap();
+    fm(&mut rom, 0, 0x28, 0x00);
+    fm(&mut rom, 0, 0x2b, 0x00);
+    fixture::write(&mut rom, 0xc0_0011, 0xf9, false);
+    fixture::emit(&mut rom, &[0x60fe]);
+    (rom, pc)
+}
+
+#[test]
+fn md_audio_probe_reads_live_chips_without_changing_state_or_pcm() {
+    use top_host_api::MdFmEnvelopeStage;
+
+    let (rom, pc) = programmed_audio();
+    let new = |id| DebugSession::new(fixture::machine(Board::EARLY_NTSC, &rom, id));
+    let (mut debug, mut play) = (new(1), new(2));
+    let sink = || Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let (mut actual, mut expected) = (sink(), sink());
+    let read = |s: &mut DebugSession| s.probe().unwrap().md_audio_view().unwrap();
+    let save = |s: &mut DebugSession| {
+        let mut image = Image::default();
+        s.save_state(StateContext::SameBinary, &mut image).unwrap();
+        image.0
+    };
+    let assert_same_save = |actual: &[u8], expected: &[u8]| {
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual.iter().zip(expected).position(|(a, b)| a != b), None);
+    };
+
+    let cold = read(&mut debug);
+    assert!(!debug.armed());
+    assert_eq!(cold.cut, debug.cut());
+    assert_eq!(cold.opn2.channels[0].operators[0].envelope_level, 1023);
+    assert_eq!(cold.psg.tones.map(|tone| tone.attenuation), [15; 3]);
+    let id = debug
+        .set_rule(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc },
+        })
+        .unwrap();
+    let stop = next_stop(&mut debug, &mut actual);
+    assert_eq!(stop.stops[0].rule_id, id);
+
+    let before = save(&mut debug);
+    let view = read(&mut debug);
+    assert_eq!(view.cut, stop.cut);
+    for _ in 0..4 {
+        assert_eq!(read(&mut debug), view);
+    }
+    assert_same_save(&save(&mut debug), &before);
+
+    let fm = view.opn2;
+    let ch1 = fm.channels[0];
+    let ch6 = fm.channels[5];
+    assert_eq!((ch1.pitch.f_number, ch1.pitch.block), (0x342, 5));
+    assert_eq!((ch6.pitch.f_number, ch6.pitch.block), (0x4a5, 4));
+    assert_eq!((ch1.algorithm, ch1.feedback), (7, 5));
+    assert_eq!(ch1.pan, [true, false]);
+    assert_eq!((ch1.am_sensitivity, ch1.pm_sensitivity), (2, 3));
+    assert_eq!(
+        ch1.operators.map(|op| op.registers[1]),
+        [3, 0x24, 0x45, 0x66]
+    );
+    assert_eq!(
+        ch1.operators.map(|op| op.manual_key),
+        [true, true, false, false]
+    );
+    assert_eq!(ch1.operators.map(|op| op.key), [true, true, false, false]);
+    let o1 = ch1.operators[0];
+    assert_eq!(o1.envelope_stage, MdFmEnvelopeStage::Sustain);
+    assert_eq!((o1.envelope_level, o1.effective_attenuation), (0, 24));
+    assert!(o1.phase_increment > 0);
+    assert_eq!(
+        fm.ch3_split_pitches.map(|pitch| pitch.f_number),
+        [0x220, 0x330, 0x110]
+    );
+    assert_eq!(fm.ch3_split_pitches.map(|pitch| pitch.block), [2, 3, 1]);
+    assert_eq!((fm.timer_a.preload, fm.timer_b.preload), (1023, 255));
+    assert!(fm.timer_a.running && fm.timer_b.running);
+    assert!(fm.timer_a.overflow && fm.timer_b.overflow && fm.irq);
+    assert_eq!(fm.timer_control, 0x4f);
+    assert!(fm.dac.enabled && !fm.dac.test_override);
+    assert_eq!(fm.dac.sample, -255);
+
+    let psg = view.psg;
+    assert_eq!(psg.tones.map(|tone| tone.period), [0x125, 0, 0x047]);
+    assert_eq!(psg.tones.map(|tone| tone.attenuation), [3, 15, 4]);
+    assert_eq!(
+        psg.tones.map(|tone| tone.gated),
+        psg.tones.map(|tone| tone.polarity)
+    );
+    assert_eq!((psg.noise.control, psg.noise.attenuation), (7, 2));
+    assert!(psg.noise.lfsr != 0);
+    assert_eq!(psg.noise.gated, psg.noise.output);
+    assert_eq!(psg.latched_register, 7);
+
+    debug.clear_rule(id).unwrap();
+    assert!(!debug.armed());
+    for _ in 0..2 {
+        assert_eq!(frame(&mut debug, &mut actual), RunOutcome::FrameDone);
+        assert_eq!(frame(&mut play, &mut expected), RunOutcome::FrameDone);
+        let latest = read(&mut debug);
+        assert_eq!(latest.cut, debug.cut());
+        assert_eq!(
+            latest.opn2.channels[0].operators[0].envelope_stage,
+            MdFmEnvelopeStage::Release
+        );
+        assert!(!latest.opn2.dac.enabled);
+        assert_eq!(latest.psg.noise.attenuation, 9);
+        assert_eq!(hash(&mut debug.system), hash(&mut play.system));
+    }
+    assert_same_save(&save(&mut debug), &save(&mut play));
+    assert_eq!(actual.frames, expected.frames);
+    assert!(actual.frames.windows(2).any(|pair| pair[0] != pair[1]));
+}
+
+#[test]
+fn md_audio_probe_refuses_integrity_mode_and_power_base_converter() {
+    let mut pbc = super::pbc_battery();
+    assert_eq!(
+        pbc.probe().unwrap().md_audio_view(),
+        Err(DebugError::Unsupported)
+    );
+    let mut native = DebugSession::new(fixture::machine(Board::EARLY_NTSC, &journey(), 1));
+    native.integrity_gate.forced = true;
+    assert!(native.probe().is_none());
+    assert_eq!(native.md_audio_view(), Err(DebugError::Refused));
+}
+
 #[test]
 fn forward_attachment_and_reloaded_cut_have_the_documented_retirements() {
     for armed in [false, true] {

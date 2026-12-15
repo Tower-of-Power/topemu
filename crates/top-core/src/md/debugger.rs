@@ -220,6 +220,17 @@ impl MdMachine {
 }
 
 impl System<Md> {
+    /// Borrow the audio chips at a canonical native MD cut for immutable
+    /// inspection. This does not perform a chip port read.
+    #[must_use]
+    pub fn debug_audio_chips(&self) -> Option<(&top_opn2::Opn2, &top_psg::Psg)> {
+        if self.is_pbc() || self.machine.canonical().is_err() {
+            return None;
+        }
+        let chips = &self.machine.sys.chips;
+        Some((&chips.fm, &chips.psg))
+    }
+
     /// The native cartridge's ROM image, independent of the current mapping.
     #[must_use]
     pub fn debug_cart_rom(&self) -> Option<&[u8]> {
