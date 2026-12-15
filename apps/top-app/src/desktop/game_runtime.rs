@@ -274,6 +274,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             Event::Stopped(stop) => {
+                let live_m92_error = game
+                    .live_m92
+                    .then(|| {
+                        stop.device_errors
+                            .iter()
+                            .flat_map(|fault| &fault.diagnostics)
+                            .find_map(|diagnostic| match diagnostic {
+                                top_host_api::Diagnostic::Media {
+                                    container, reason, ..
+                                } if container == "m92host" => Some(reason.clone()),
+                                _ => None,
+                            })
+                    })
+                    .flatten();
                 if stop
                     .stops
                     .iter()
@@ -284,6 +298,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 game.reader = None;
                 game.stop = Some(stop);
                 game.refresh = true;
+                if let Some(error) = live_m92_error {
+                    self.report(error);
+                }
             }
             Event::SaveFailed(error) => self.report(error),
             Event::MegaNetDialFailed(detail) => {

@@ -308,16 +308,33 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
         crate::x32::map::cartridge_aperture(address, self.map.bank).unwrap_or(address & 0x3f_ffff)
     }
 
-    fn pro_sample(&self, chips: &mut Chips, route: Route, req: &CycleReq) -> Option<(u16, u16)> {
+    fn pro_sample(
+        &mut self,
+        chips: &mut Chips,
+        hooks: impl crate::profile::Hooks,
+        route: Route,
+        req: &CycleReq,
+        at: u64,
+    ) -> Option<(u16, u16)> {
         if req.kind.is_write() {
             return None;
         }
-        let cart = chips.pro.as_deref_mut().expect("selected PRO");
         let word = if (0xa1_3000..=0xa1_30ff).contains(&route.address) {
-            cart.time_read(route.address)?
+            chips.pro.as_deref_mut()?.time_read(route.address)?
         } else {
-            let offset = self.pro_offset(route.address);
-            u16::try_from(cart.read(offset & !1, top_bus::Size::Word)).unwrap()
+            let offset = self.pro_offset(route.address) & !1;
+            if chips.pro.as_deref()?.m92_mapped(offset)
+                && let Some(x) = self.cooperative.as_deref_mut()
+            {
+                x.catch_up(self.map, chips, at, hooks, &mut ());
+            }
+            u16::try_from(
+                chips
+                    .pro
+                    .as_deref_mut()?
+                    .read_at(offset, top_bus::Size::Word, at),
+            )
+            .unwrap()
         };
         Some((word, u16::MAX))
     }
@@ -360,7 +377,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             } else {
                 let offset = self.pro_offset(route.address);
                 let direct_low = route.address < 0x08_0000 && self.map.aden && cart.bootable();
-                cart.write(req, offset, direct_low);
+                cart.write(req, offset, direct_low, at);
             }
         }
         cart_route
@@ -780,7 +797,7 @@ impl<const DIRECT: bool, const PRO: bool> Devices<3> for Devices32x<'_, '_, DIRE
         at: u64,
     ) -> Option<(u16, u16)> {
         if route.target == Target::Cartridge && PRO {
-            return self.window.pro_sample(self.chips, route, req);
+            return self.window.pro_sample(self.chips, hooks, route, req, at);
         }
         self.window.sample(self.chips, hooks, route, req, at)
     }
@@ -1048,7 +1065,7 @@ impl<const PLAY: bool, const PRO: bool> Devices<3> for Devices32xCd<'_, '_, '_, 
             }
         }
         if PRO && route.target == Target::Cartridge {
-            return self.window.pro_sample(self.chips, route, req);
+            return self.window.pro_sample(self.chips, hooks, route, req, at);
         }
         if self.slot == CartridgeSlot::PagedRam && route.target == Target::Cartridge {
             let offset = self.pcb_offset(route.address)?;
@@ -1385,7 +1402,7 @@ mod tests {
             let mut map = Map::POWER;
             map.aden = aden;
             map.rv = rv;
-            let port = test_window(&mut map);
+            let mut port = test_window(&mut map);
             let pro = port.pro_route(route, &req, true, false).unwrap();
             assert_eq!(
                 pro.target,
@@ -1407,7 +1424,7 @@ mod tests {
             let (read, route) = physical_request(0xa1_30d4, MAIN, Size::Word, CycleKind::Read);
             let pro = port.pro_route(route, &read, true, false).unwrap();
             assert_eq!(
-                port.pro_sample(&mut md.chips, pro, &read),
+                port.pro_sample(&mut md.chips, (), pro, &read, 0),
                 Some((0x55a1, u16::MAX))
             );
         }

@@ -457,6 +457,11 @@ impl<const PEER: bool> RuntimeSession
     }
 
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled && self.live_m92() {
+            return Err(top_host_api::DebugError::IntegrityOption(
+                "Live Irem M92 requires the Play profile.",
+            ));
+        }
         let fast_rom = top_core::VideoHacks::STRICT
             .with(top_core::HackId::X32FastCartridgeRom, true)
             .bits();
@@ -471,7 +476,7 @@ impl<const PEER: bool> RuntimeSession
         self.picture()
     }
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
-        Some(self)
+        if self.live_m92() { None } else { Some(self) }
     }
     fn core(&mut self) -> &mut dyn CoreSession {
         self

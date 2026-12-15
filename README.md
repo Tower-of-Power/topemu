@@ -67,6 +67,37 @@ which the app reads:
 
 Never attach ROMs, BIOS files or disc images to either repository.
 
+## R-Type Leo V27 on 32X
+
+Put the V27 cartridge and its matching `mega-pro.rbf` in the same folder.
+TopEmu identifies both files by SHA-1 and mounts the Mega EverDrive PRO
+board. A same-stem CUE supplies optional MD+ music. The normal 32X BIOS
+requirements apply.
+
+Set `TOP_M92_HOST` to the absolute path of a trusted native library that
+implements the m92host ABI and matches the OS and CPU architecture of
+your TopEmu build. The library runs in the TopEmu process and starts
+the live arcade board when the cartridge requests it.
+
+Open the cartridge in the desktop app or run it headless.
+
+```sh
+TOP_M92_HOST=/absolute/path/to/m92host.so topemu --headless leo.32x --device m92 --fields 120
+```
+
+Live M92 runs in Play with Strict video off. The host has no state export,
+so save states, rewind, exact debugging and deterministic replay are unavailable.
+The desktop stores ordinary cartridge saves in the game's PRO battery file.
+
+The focused tests exercise the bank window, frame encoder, and native
+loader refusal paths with synthetic media. The guest fixture arms the
+board and reads a frame, palette, and sound command. Verifying V27 gameplay
+requires the matching kit, 32X BIOS and an independently supplied m92host.
+
+```sh
+cargo test -p top-core -p top-runtime -p top-app --lib --bins m92
+```
+
 ## License
 
 TopEmu is licensed under the [Mozilla Public License 2.0](LICENSE).

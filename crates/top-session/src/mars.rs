@@ -99,6 +99,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         mut settings: MdSettings,
     ) -> Self {
         settings.scope_svp(false);
+        let live_m92 = system.live_m92();
         system.set_audio_mix(settings.audio_mix());
         let mut surface = Surface::md();
         surface.release_pixels();
@@ -131,10 +132,10 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
                 ],
             },
             caps: SessionCaps {
-                probe: true,
+                probe: !live_m92,
                 layers: true,
                 timestamped_input: true,
-                determinism_claim: true,
+                determinism_claim: !live_m92,
                 preserves_state_on_load_failure: true,
                 ..SessionCaps::default()
             },
@@ -145,6 +146,12 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             cheats: top_cheats::Patches::new(),
             port_movie: None,
         }
+    }
+
+    /// Whether this cartridge has a live external M92 board.
+    #[must_use]
+    pub fn live_m92(&self) -> bool {
+        self.system.live_m92()
     }
 
     /// Active 320-dot adapter composite, independent of the presentation view.
@@ -388,8 +395,11 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         ctl: RunControl,
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
-        self.apply_cheats_at_cut();
         out.video = VideoOut::None;
+        if self.live_m92() && ctl.phase != top_host_api::ExecutionPhase::Retained {
+            return RunOutcome::Stopped(stopped(self.cut(), self.cut()));
+        }
+        self.apply_cheats_at_cut();
         self.staging.native.info = None;
         self.capture.view = None;
         self.digests = None;
@@ -489,6 +499,9 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
                 _ => return RunOutcome::Stopped(stopped(self.system.cut(), target)),
             }
         };
+        if let Some(error) = self.system.live_m92_failure() {
+            return live_m92_stop(self.system.cut(), target, self.next_index, error);
+        }
         pcm.complete &= self.system.audio_position() == pcm.first + pcm.frames.len() as u64;
         let mut metadata = self.system.field_info(self.next_index, interval);
         metadata.complete &= complete && prefix.is_none_or(|(_, _, c)| c);
@@ -577,10 +590,18 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         let mut report =
             self.settings
                 .integrity(self.profile.id, hacks, false, self.integrity_gate.forced);
-        if self.outside_writes() != 0 || hacks.used(top_core::HackId::X32FastCartridgeRom) {
+        if self.outside_writes() != 0
+            || hacks.used(top_core::HackId::X32FastCartridgeRom)
+            || self.live_m92()
+        {
             report
                 .enhancements
                 .push(top_host_api::EnhancementClass::MachineAltering);
+        }
+        if self.live_m92() {
+            report
+                .options
+                .push(("cartridge_board".into(), "live-m92".into()));
         }
         report
     }
@@ -588,6 +609,9 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         self.system.take_guest_diagnostics()
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
+        if self.live_m92() {
+            return None;
+        }
         self.integrity_gate.check().ok()?;
         Some(self)
     }
@@ -597,4 +621,20 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
             .as_mut()
             .map(|tap| tap as &mut dyn LayerTap)
     }
+}
+
+fn live_m92_stop(cut: Time, target: Time, field: u64, error: &str) -> RunOutcome {
+    RunOutcome::Stopped(top_host_api::StopReason {
+        device_errors: alloc::vec![top_host_api::DeviceFault {
+            source: crate::M68K,
+            code: 0,
+            diagnostics: alloc::vec![top_host_api::Diagnostic::Media {
+                frame: u32::try_from(field).unwrap_or(u32::MAX),
+                container: "m92host".into(),
+                path: "Live Irem M92".into(),
+                reason: error.into(),
+            }],
+        }],
+        ..stopped(cut, target)
+    })
 }

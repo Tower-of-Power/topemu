@@ -541,8 +541,21 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
         }
     }
 
-    fn device_can_stop(_machine: &Self::Machine) -> bool {
-        true
+    fn admits<X: Exec>(machine: &Self::Machine, _: &X, kind: TableKind) -> bool {
+        Self::state_refusal(machine).is_none() || (!X::STEPPED && kind == TableKind::Fast)
+    }
+
+    fn state_refusal(machine: &Self::Machine) -> Option<&'static str> {
+        machine
+            .m
+            .board
+            .pro()
+            .filter(|cart| cart.live_m92())
+            .map(|_| "Live Irem M92 cartridge")
+    }
+
+    fn device_can_stop(machine: &Self::Machine) -> bool {
+        Self::state_refusal(machine).is_none()
     }
 
     fn run<X: Exec>(machine: &mut Self::Machine, exec: &mut Execution<'_, X>, from: u64) {
@@ -1424,6 +1437,28 @@ impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
         self.machine.sys.m.board.md_board()
     }
 
+    /// Whether this cartridge has a live external M92 board.
+    #[must_use]
+    pub fn live_m92(&self) -> bool {
+        self.machine
+            .sys
+            .m
+            .board
+            .pro()
+            .is_some_and(pro::Cart::live_m92)
+    }
+
+    /// Host error from a guest arm request or live picture delivery.
+    #[must_use]
+    pub fn live_m92_failure(&self) -> Option<&str> {
+        self.machine
+            .sys
+            .m
+            .board
+            .pro()
+            .and_then(pro::Cart::m92_failure)
+    }
+
     #[must_use]
     pub fn multitap_bus(&self) -> (bool, usize) {
         self.machine.sys.m.board.multitap_bus_at(self.cut().edge)
@@ -1793,6 +1828,11 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         pro: crate::ProMount,
         battery: &[u8],
     ) -> Result<Self, MdLoadError> {
+        if pro.fpga == pro::FpgaModel::IremM92 && (options.strict_video || PEER) {
+            return Err(MdLoadError::MegaEverDrivePro(
+                pro::ProLoadError::LiveM92PlayOnly,
+            ));
+        }
         let pro = pro::Cart::new(pro, Some(image.bytes().into()), battery, board.pal)
             .map_err(MdLoadError::MegaEverDrivePro)?;
         Self::build_serial_config(

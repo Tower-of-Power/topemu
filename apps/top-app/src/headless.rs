@@ -163,6 +163,10 @@ enum Action {
     Quit,
 }
 
+struct M92Request<'a> {
+    cue: Option<&'a Path>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AdapterFiles {
@@ -371,12 +375,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 firmware,
             } => {
                 let path = base.join(rom);
-                if let Some(device) = device {
-                    if device != "megasd" {
-                        return Err(io::Error::other(format!(
-                            "Unknown device “{device}”. The only device is megasd."
-                        )));
-                    }
+                if device.as_deref() == Some("megasd") {
                     if adapter.is_some() || symbols.is_some() {
                         return Err(io::Error::other(
                             "MegaSD requires device megasd without adapter or symbols.",
@@ -388,11 +387,16 @@ impl<B: GfxBackend> Runner<'_, B> {
                         firmware.as_deref(),
                         config,
                     )
-                } else if cue.is_some() || firmware.is_some() {
+                } else if !matches!(device.as_deref(), None | Some("m92")) {
                     Err(io::Error::other(
-                        "CUE and firmware require --device megasd.",
+                        "The supported devices are megasd and m92.",
+                    ))
+                } else if firmware.is_some() || (device.is_none() && cue.is_some()) {
+                    Err(io::Error::other(
+                        "A CUE requires device megasd or m92. Firmware selection requires device megasd.",
                     ))
                 } else {
+                    let cue = cue.map(|path| base.join(path));
                     self.open(
                         &path,
                         symbols.map(|path| base.join(path)),
@@ -403,6 +407,9 @@ impl<B: GfxBackend> Runner<'_, B> {
                             master: base.join(files.master),
                             slave: base.join(files.slave),
                             sram: files.sram.map(|path| base.join(path)),
+                        }),
+                        device.map(|_| M92Request {
+                            cue: cue.as_deref(),
                         }),
                     )
                 }
@@ -447,6 +454,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         profile: Option<DacProfile>,
         config: Option<&top_runtime::config::Config>,
         adapter: Option<AdapterFiles>,
+        m92: Option<M92Request<'_>>,
     ) -> io::Result<()> {
         if self.shutdown || self.game.is_some() {
             return Err(io::Error::other(
@@ -460,9 +468,11 @@ impl<B: GfxBackend> Runner<'_, B> {
             .map_err(|error| {
             io::Error::other(crate::load_error::family_problem(error).summary)
         })?;
-        if adapter.is_some() && resolution.payload.family != top_content::Family::S32x {
+        if (adapter.is_some() || m92.is_some())
+            && resolution.payload.family != top_content::Family::S32x
+        {
             return Err(io::Error::other(
-                "Adapter firmware requires a 32X cartridge.",
+                "Adapter firmware and live M92 require a 32X cartridge.",
             ));
         }
         if resolution.pbc {
@@ -483,14 +493,18 @@ impl<B: GfxBackend> Runner<'_, B> {
         }
         let resolution = resolution.payload;
         if resolution.family == top_content::Family::S32x {
-            return self.open_mars(
-                path,
-                rom,
-                config.unwrap_or(&defaults),
+            let config = config.unwrap_or(&defaults);
+            let pro = crate::launch::prepare_cartridge_pro(
+                config,
                 &key,
-                adapter,
-                profile,
-            );
+                &source.path,
+                &rom,
+                m92.is_some(),
+                m92.and_then(|request| request.cue),
+            )?;
+            let settings = crate::family_settings(config, &key, top_content::Family::S32x);
+            let firmware = crate::bios::MdFirmware::resolve(Some(config), path, None, &settings);
+            return self.open_mars(rom, settings, firmware, adapter, profile, pro);
         }
         if resolution.family != top_content::Family::MegaDrive {
             let config = config.unwrap_or(&defaults);
@@ -543,15 +557,13 @@ impl<B: GfxBackend> Runner<'_, B> {
 
     fn open_mars(
         &mut self,
-        path: &Path,
         rom: Vec<u8>,
-        config: &top_runtime::config::Config,
-        key: &str,
+        settings: top_session::MdSettings,
+        mut firmware: crate::bios::MdFirmware,
         adapter: Option<AdapterFiles>,
         profile: Option<DacProfile>,
+        pro: Option<top_session::ProMount>,
     ) -> io::Result<()> {
-        let settings = crate::family_settings(config, key, top_content::Family::S32x);
-        let mut firmware = crate::bios::MdFirmware::resolve(Some(config), path, None, &settings);
         let save_path = if let Some(files) = adapter {
             firmware.mars = [Some(files.m68k), Some(files.master), Some(files.slave)];
             files.sram
@@ -563,7 +575,11 @@ impl<B: GfxBackend> Runner<'_, B> {
             save_path,
             RuntimeOptions::default(),
             move |save| {
-                let mut session = crate::launch::mars_session(&settings, &rom, &firmware, save)?;
+                let mut session = if let Some(pro) = pro {
+                    crate::launch::mars_pro_session(&settings, &rom, &firmware, pro, save)?
+                } else {
+                    crate::launch::mars_session(&settings, &rom, &firmware, save)?
+                };
                 if let Some(profile) = profile {
                     session.set_dac_profile(profile);
                 }
@@ -1402,7 +1418,7 @@ mod mdcd_tests {
             transcript: &mut transcript,
             sdl: &sdl,
         };
-        runner.open(&rom, None, None, None, None).unwrap();
+        runner.open(&rom, None, None, None, None, None).unwrap();
         runner.play(1, &[]).unwrap();
         let save = |r: &mut Runner<'_, Reference>| {
             let Reply::State(bytes) = r
@@ -1431,8 +1447,14 @@ mod mdcd_tests {
     }
 }
 
-/// Explicit command-line `MegaSD` launch through the scripted open path.
-pub(crate) fn run_megasd(rom: &Path, cue: Option<&Path>, firmware: Option<&str>) -> io::Result<()> {
+/// Explicit command-line cartridge device launch through the scripted open path.
+pub(crate) fn run_cartridge_device(
+    rom: &Path,
+    device: &str,
+    cue: Option<&Path>,
+    firmware: Option<&str>,
+    fields: u32,
+) -> io::Result<()> {
     run_on(
         Path::new("."),
         Script {
@@ -1445,12 +1467,12 @@ pub(crate) fn run_megasd(rom: &Path, cue: Option<&Path>, firmware: Option<&str>)
                     rom: rom.into(),
                     symbols: None,
                     adapter: None,
-                    device: Some("megasd".into()),
+                    device: Some(device.into()),
                     cue: cue.map(Path::to_owned),
                     firmware: firmware.map(str::to_owned),
                 },
                 Action::Play {
-                    fields: 3,
+                    fields,
                     input: Vec::new(),
                 },
                 Action::Quit,
