@@ -262,3 +262,17 @@ events. Bit 7 at `F9800` forces black regardless of palette entry zero.
 
 For physical timing and out-of-range map questions see
 [U-0964](../unknowns/U-0964-m92-board.md).
+
+## Standalone verification
+
+**Observed in software** on macOS arm64 at `6bc5461`, before the later
+V33 timing changes. The test used the hash-verified [V27 kit](m92-live.md)
+with DIP zero and ran 3,600 frames per case without a board error.
+With no inputs, the first nonzero picture appeared at zero-based frame
+233. There were 2,614 distinct picture hashes and three sound commands.
+With P1 coin (bit 11) on frames 900–905 and Start (bit 10) on frames
+960–965 inclusive, there were 2,796 distinct hashes and 64 commands.
+Visual inspection confirmed one credit, the Start prompt and gameplay
+with the ship, enemies and HUD. These observations cover the isolated
+board only. They do not establish pixel parity, audio playback, 32X
+integration or physical timing.
