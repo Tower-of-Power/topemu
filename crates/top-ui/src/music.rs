@@ -43,7 +43,7 @@ pub enum Play {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Library,
+    Close,
     Open,
     SaveAs,
     ImportWav(Option<Id>),

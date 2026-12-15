@@ -17,6 +17,10 @@ mod ime;
 #[cfg(target_os = "linux")]
 pub use accessibility::AtSpi;
 pub use accessibility::{AccessibilityAdapter, NoAccessibility};
+#[cfg(target_os = "linux")]
+pub type DesktopAccessibility = AtSpi;
+#[cfg(not(target_os = "linux"))]
+pub type DesktopAccessibility = NoAccessibility;
 pub use audio::{SdlAudio, SdlAudioDevice, SdlAudioOutput, SdlEditorAudio};
 pub use controls::SdlInput;
 pub use events::{

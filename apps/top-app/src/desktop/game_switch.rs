@@ -152,16 +152,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         mut notice: Option<String>,
     ) -> io::Result<()> {
         self.loading = None;
-        if !self.music_can_close() {
-            // The music editor asks about its unsaved song; the launch is
-            // not kept, so the player opens the game again after answering.
-            self.load_trace.finish("music_unsaved");
-            self.log_launch(format_args!(
-                "Launch held for the music editor's unsaved song: {}",
-                staged.source.path.display()
-            ));
-            return Ok(());
-        }
         let resume = match self.hold() {
             Ok(resume) => resume,
             Err(error) => {
@@ -231,8 +221,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // progress; an error here is its thread failing, and the new game
         // starts regardless.
         let close_span = staged.trace.step("close_previous_runtime_and_stream");
-        self.close_music_scene();
-        self.audio.drop_editor();
         self.shell.background_game = false;
         let closed = self.close();
         drop(close_span);

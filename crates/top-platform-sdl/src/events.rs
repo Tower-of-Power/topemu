@@ -74,7 +74,7 @@ struct MouseStart {
 /// Owns the sole SDL event pump, plus state associated with the shell's window.
 pub struct SdlPlatform<A> {
     // The Rust binding's main-thread token also keeps the event subsystem alive.
-    _pump: EventPump,
+    pump_token: std::rc::Rc<EventPump>,
     mouse: MouseUtil,
     gamepads: GamepadSubsystem,
     controls: Controls,
@@ -96,8 +96,31 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
     /// Returns an error if SDL cannot initialize events or gamepads, or if
     /// another event pump already exists.
     pub fn new(sdl: &Sdl, accessibility: A) -> io::Result<Self> {
+        Self::with_pump(
+            sdl,
+            accessibility,
+            std::rc::Rc::new(sdl.event_pump().map_err(io::Error::other)?),
+        )
+    }
+
+    /// Create independent input and IME state sharing the one SDL queue.
+    /// # Errors
+    /// Returns an error if SDL cannot initialize gamepads.
+    pub fn tool_platform(&self, sdl: &Sdl) -> io::Result<SdlPlatform<crate::DesktopAccessibility>> {
+        SdlPlatform::with_pump(
+            sdl,
+            crate::DesktopAccessibility::default(),
+            self.pump_token.clone(),
+        )
+    }
+
+    fn with_pump(
+        sdl: &Sdl,
+        accessibility: A,
+        pump_token: std::rc::Rc<EventPump>,
+    ) -> io::Result<Self> {
         Ok(Self {
-            _pump: sdl.event_pump().map_err(io::Error::other)?,
+            pump_token,
             mouse: sdl.mouse(),
             gamepads: sdl.gamepad().map_err(io::Error::other)?,
             controls: Controls::default(),
@@ -183,6 +206,24 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         runtime: Option<&Runtime>,
         ui_captures_keyboard: bool,
     ) -> PumpEvents {
+        self.pump_with_tool(window, bridge, runtime, ui_captures_keyboard, None)
+            .0
+    }
+
+    /// Drain SDL once. Only events explicitly addressed to the tool go to it.
+    pub fn pump_with_tool(
+        &mut self,
+        window: &Window,
+        bridge: &UiBridge,
+        runtime: Option<&Runtime>,
+        ui_captures_keyboard: bool,
+        mut tool: Option<(
+            &Window,
+            &UiBridge,
+            &mut SdlPlatform<crate::DesktopAccessibility>,
+        )>,
+    ) -> (PumpEvents, PumpEvents) {
+        let mut secondary = PumpEvents::default();
         let mut batch = PumpEvents::default();
         self.controls.set_ui_captures_keyboard(ui_captures_keyboard);
         let mut raw = SDL_Event::default();
@@ -200,18 +241,36 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             if let Some(render) = render {
                 // The pinned Rust wrapper drops the render window ID and has
                 // no variant for DEVICE_LOST. Read SDL_RenderEvent directly.
-                if unsafe { raw.render.windowID.0 } == window.id() {
+                let id = unsafe { raw.render.windowID.0 };
+                if id == window.id() {
                     batch.render.push(render);
+                } else if tool.as_ref().is_some_and(|(w, _, _)| id == w.id()) {
+                    secondary.render.push(render);
                 }
             } else {
                 let event = unsafe { Event::from_ll(raw) };
                 if event.get_window_id().is_none_or(|id| id == window.id()) {
                     self.translate(event, window, ui_captures_keyboard, &mut batch);
+                } else if let Some((w, _, platform)) = &mut tool
+                    && event.get_window_id() == Some(w.id())
+                {
+                    platform.translate(event, w, true, &mut secondary);
                 }
             }
         }
         self.controls.publish();
         batch.mouse_captured = self.mouse_captured;
+        self.pump_accessibility(window, bridge, &mut batch);
+        if let Some((w, ui, platform)) = tool {
+            platform.pump_accessibility(w, ui, &mut secondary);
+        }
+        if let Some(runtime) = runtime {
+            runtime.events().drain_frame(&mut batch.runtime);
+        }
+        (batch, secondary)
+    }
+
+    fn pump_accessibility(&mut self, window: &Window, bridge: &UiBridge, batch: &mut PumpEvents) {
         self.accessibility
             .drain_actions(&mut |action| batch.ui.push(UiEvent::Accessibility(action)));
         bridge.set_accessibility_enabled(self.accessibility.is_active());
@@ -227,10 +286,6 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             },
             window.has_input_focus(),
         );
-        if let Some(runtime) = runtime {
-            runtime.events().drain_frame(&mut batch.runtime);
-        }
-        batch
     }
 
     /// Apply the bridge's device requests. Meshes and textures remain available
@@ -239,8 +294,8 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
     /// # Errors
     /// Returns SDL clipboard or text-input errors.
     pub fn apply_frame(&mut self, window: &Window, frame: &mut UiFrame) -> io::Result<()> {
-        let visible = frame.cursor_icon != CursorIcon::None || !window.has_mouse_focus();
-        if self.mouse.is_cursor_showing() != visible {
+        let visible = frame.cursor_icon != CursorIcon::None;
+        if window.has_mouse_focus() && self.mouse.is_cursor_showing() != visible {
             self.mouse.show_cursor(visible);
         }
         if let Some(update) = frame.accessibility.take() {
