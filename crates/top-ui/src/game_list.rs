@@ -156,12 +156,6 @@ impl Sort {
         let cmp = match self.column {
             Column::Title => self.values(Some(&a.title), Some(&b.title)),
             Column::HeaderName => self.values(a.header_name.as_ref(), b.header_name.as_ref()),
-            Column::Code => self.values(a.game.details.code.as_ref(), b.game.details.code.as_ref()),
-            Column::Publisher => self.values(
-                a.game.details.publisher.as_ref(),
-                b.game.details.publisher.as_ref(),
-            ),
-            Column::Year => self.values(a.game.details.year, b.game.details.year),
             Column::Compatibility => self.values(
                 a.compatibility(results).and_then(Compat::level),
                 b.compatibility(results).and_then(Compat::level),
@@ -2254,7 +2248,6 @@ fn paint_cells(
     } else {
         (DARK.text, DARK.muted)
     };
-    let year = game.details.year.map(|v| v.to_string());
     let mut x = rect.left();
     for (column, cell) in view.visible() {
         let left = x;
@@ -2312,9 +2305,6 @@ fn paint_cells(
         }
         let (value, color, font) = match column {
             Column::Title => (Some(game.title.as_str()), title, text::MD),
-            Column::Code => (game.details.code.as_deref(), meta, text::BASE),
-            Column::Publisher => (game.details.publisher.as_deref(), meta, text::BASE),
-            Column::Year => (year.as_deref(), meta, text::BASE),
             Column::Size => (size, meta, text::BASE),
             Column::LastPlayed => (
                 game.last_played.as_ref().map(|d| d.label.as_str()),

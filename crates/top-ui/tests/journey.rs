@@ -557,7 +557,7 @@ fn game_list_journey_composes_filters_and_launches() {
         Role::TextInput,
         "Filter",
         Action::SetValue,
-        "13e3d83cd8cea03d729d8b33f21ff97ddb427a51e4990abaedfcd93e68b47c6d",
+        "332b0004cf50ec36e173fcaa908aabf94abe75c3eb7f2c93eb538d95f1b609ba",
     );
     assert_eq!(
         preedit.node(Role::TextInput, "Filter").1.value(),
@@ -572,7 +572,7 @@ fn game_list_journey_composes_filters_and_launches() {
         Role::TextInput,
         "Filter",
         Action::SetValue,
-        "2715aa1cc02392f4ad7749a921b7f3071d8aeecc415f0d3b7618f8d6fcd7894b",
+        "4fbd7878af9bc257570dcbc1fd74192307c31c1217d1bbf1ff4eeaec764144b0",
     );
     assert_eq!(
         filtered.node(Role::TextInput, "Filter").1.value(),
@@ -581,9 +581,9 @@ fn game_list_journey_composes_filters_and_launches() {
     assert_eq!(filtered.list_size(), 40);
     assert_eq!(filtered.item("Café 000").position_in_set(), Some(0));
 
-    // The toggle, view switch and eight headers lead to the collection (Refresh is disabled).
+    // The toggle, view switch and five headers lead to the collection (Refresh is disabled).
     let mut row = filtered;
-    for _ in 0..12 {
+    for _ in 0..9 {
         row = s.frame(key(Key::Tab, Modifiers::NONE));
     }
     assert_eq!(row.tree.focus, row.node(Role::Button, "Café 000").0);
@@ -594,7 +594,7 @@ fn game_list_journey_composes_filters_and_launches() {
         Role::Button,
         "Café 117",
         Action::Click,
-        "a6f6c42d6607eeb32a160d88d0b0bffb5d9154914ada022170a29f24086e4869",
+        "4cb291a2b33cfcdf1a47fd8c21ad4b16828b80dc1f058900d121587b1f6aadf9",
     );
     assert_eq!(row.item("Café 117").position_in_set(), Some(39));
 
@@ -632,7 +632,7 @@ fn game_list_journey_composes_filters_and_launches() {
     let refined = s.frame([UiEvent::Paste(" 11".into())]);
     assert_eq!(refined.list_size(), 3);
     let mut row = refined;
-    for _ in 0..12 {
+    for _ in 0..9 {
         row = s.frame(key(Key::Tab, Modifiers::NONE));
     }
     assert_eq!(row.tree.focus, row.node(Role::Button, "Café 114").0);
@@ -1020,7 +1020,7 @@ fn game_list_explains_empty_views() {
     assert!(empty.shows("0 games"));
     empty.image(
         "first run",
-        "a3682c77e8bd480ea0bcb363d1af1a1f77d80a465fc9d499f8e8cc4fe7079c62",
+        "0db077cd05cb2018c6083261292b112bb347bf970801378b0a08072dd50247c7",
     );
     let click = empty.action(Role::Button, "Add folder…", Action::Click);
     assert_eq!(s.frame(vec![click]).1, Some(GameListCommand::AddFolder));
@@ -1058,7 +1058,7 @@ fn game_list_explains_empty_views() {
     );
     games.image(
         "japanese titles",
-        "595c5a0d51fc9c36cfc80c0ff841efc0ef75976a6fe15db204e0e2868f951f73",
+        "241bb5e389ecf792e394a35aca402e8ae0e9a03d7c0d2f1671c4f6b9d93f650f",
     );
 
     // Every word must match a title, a system or a region.
@@ -1069,7 +1069,7 @@ fn game_list_explains_empty_views() {
     assert!(none.shows("0 of 4 games"));
     none.image(
         "no match",
-        "df43b7cf351254e8f790fb19b1989d8bd44874188736cf20d23b01061c2d6743",
+        "8a6f739029e7a6ae25310a22bdb2385107d856c715ea52c053e7950ae506ac23",
     );
 }
 
@@ -1095,7 +1095,7 @@ fn game_list_keeps_showing_games_during_refresh() {
     assert!(!refreshing.shows("Scanning 2 folders…"));
     refreshing.image(
         "library during refresh",
-        "914b84fad9448ae3206c8935e527f36f25c6927bd0b4564f2a10e1e955ec579e",
+        "27331fbf91cea0f29bf3ca20e0fb772534fb47958f06eb4610dc7c9c3d358e95",
     );
 }
 
@@ -1194,7 +1194,7 @@ fn game_list_tab_reaches_a_remembered_row_scrolled_away() {
     // Tab from the filter reaches it past Recently played, the view switch and the sort headers, and scrolls it
     // back into view.
     let mut row = away;
-    for _ in 0..12 {
+    for _ in 0..9 {
         row = s.frame(key(Key::Tab, Modifiers::NONE));
     }
     assert_eq!(row.tree.focus, row.node(Role::Button, "Café 000").0);
@@ -1466,7 +1466,7 @@ mod settings {
         let settings = s.picture();
         settings.image(
             "settings",
-            "ce1577133a279c08d34f61af459c8729b54440d171ca6adf249416184614ab8c",
+            "b0b9541cdd905e966e15f27c5e81e62c886ed539a0ee53c8d6418fba632a29de",
         );
         assert!(settings.shows("This game uses global settings."));
         assert!(settings.shows("Applies at next start."));
@@ -1490,7 +1490,7 @@ mod settings {
         let selected = s.picture();
         selected.image(
             "edited",
-            "e88fcd02e9d23968e493654116557f916766f7f631a5fb7bd05f5a653b926766",
+            "99c97406a9981e08019d8eb4d7ec706e82f6607d32266f9f2b00e8652b19083b",
         );
         assert_eq!(
             selected.node(Role::ComboBox, "Video standard").1.value(),
@@ -1657,7 +1657,7 @@ mod settings {
         let hacks = s.picture();
         hacks.image(
             "hacks",
-            "7d34ba4e6d75ce25ad958efa8a876a2c0fce8278df0254d693092bb51695e32f",
+            "43656ed946ddec29c7ed66cc87e237845984acfd930117afe703276bbaa29d7a",
         );
         assert!(hacks.shows(
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
@@ -1871,7 +1871,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game list page",
-            "f2ba5338740bfdb26cd2ee64bdfa26c7c5e8a76d3847095a27c5d628f5b04e61",
+            "e0c665bb1f38b19471adc089a4e983715decaf93b5238cb1859c7f4540401386",
         );
         let page = s.click(&page, Role::CheckBox, "Online game database");
         s.click(&page, Role::Button, "Remove /media/usb/roms");
@@ -2002,7 +2002,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "cartridge page",
-            "38cf9ed15f33cdf054dc194165b0a2dd24b09e5a52ef6e59d61627f3cee05b62",
+            "ca198476c9b4077e8be55e497970a6424eca346c74e22d199db002bee78d6481",
         );
         let chosen = s.select(
             &page,
@@ -2269,7 +2269,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "controls page",
-            "55508a1a3119fef72381fed968ba140402732c4761bd32c2580e4710ab6ef6a3",
+            "823b3bfa29f5e209a7f0fde8b6123bae105e0f25b0ba58fdaf74117067891671",
         );
         let waiting = s.click(&page, Role::Button, "Start on port 1");
         assert_eq!(
@@ -2446,7 +2446,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game controls page",
-            "0ac94d78907a20488ff24c04e7f593bf881827d7d4bfbdd30235d5197b5dd8ea",
+            "22d4060f7dcb728da662f0f63be108dbeb35b068f1486496be4462c98b6a70fa",
         );
         let page = s.click(&page, Role::Button, "Use global for Start on port 1");
         s.click(&page, Role::Button, "Reset this game to global");
@@ -2768,19 +2768,16 @@ fn library_view_switch_is_one_tab_stop_and_keeps_selection() {
 #[test]
 fn library_views_share_sort_direction_and_column() {
     let mut shelf = Shelf::japanese();
-    shelf.click(Role::Button, "Year");
+    shelf.click(Role::Button, "Size");
     let list = shelf.click(Role::RadioButton, "List view");
-    let sort = list.action(Role::Button, "Sort: Year ↑", Action::Focus);
+    let sort = list.action(Role::Button, "Sort: Size ↑", Action::Focus);
     shelf.frame(vec![sort]);
     shelf.frame(key(Key::Enter, Modifiers::NONE).into());
     let menu = shelf.frame(vec![]).0;
     for name in [
         "System",
-        "Code",
         "Title",
         "Header name",
-        "Publisher",
-        "Year",
         "Size",
         "Region",
         "Compatibility",
@@ -2788,10 +2785,9 @@ fn library_views_share_sort_direction_and_column() {
     ] {
         menu.node(Role::MenuItem, name);
     }
-    assert_eq!(menu.tree.focus, menu.node(Role::MenuItem, "Year").0);
+    assert_eq!(menu.tree.focus, menu.node(Role::MenuItem, "Size").0);
     let (region, _) = shelf.frame(key(Key::ArrowDown, Modifiers::NONE).into());
-    assert_eq!(region.tree.focus, region.node(Role::MenuItem, "Size").0);
-    shelf.frame(key(Key::ArrowDown, Modifiers::NONE).into());
+    assert_eq!(region.tree.focus, region.node(Role::MenuItem, "Region").0);
     shelf.frame(key(Key::Enter, Modifiers::NONE).into());
     let ascending = shelf.frame(vec![]).0;
     assert_eq!(ascending.item("ぷよぷよ").position_in_set(), Some(0));

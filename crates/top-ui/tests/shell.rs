@@ -2265,9 +2265,9 @@ fn library_toolbar_and_cartridge_table() {
             .unwrap()
             .contains("0.07 MiB")
     );
-    let year = selected.node(Role::Button, "Year").1.bounds().unwrap();
+    let size = selected.node(Role::Button, "Size").1.bounds().unwrap();
     #[allow(clippy::cast_possible_truncation)]
-    let pos = [(year.x0 + 8.) as f32, (year.y0 + 8.) as f32];
+    let pos = [(size.x0 + 8.) as f32, (size.y0 + 8.) as f32];
     let button = |pos, button, pressed| UiEvent::PointerButton {
         pos,
         button,
@@ -2285,7 +2285,11 @@ fn library_toolbar_and_cartridge_table() {
     script.tick += 20; // Let the menu finish fading in before capturing it.
     let menu = script.frame(model, []);
     assert!(menu.find(Role::CheckBox, "Header name").is_some());
-    let checkbox = menu.node(Role::CheckBox, "Publisher").0;
+    for removed in ["Code", "Publisher", "Year"] {
+        assert!(first.find(Role::Button, removed).is_none());
+        assert!(menu.find(Role::CheckBox, removed).is_none());
+    }
+    let checkbox = menu.node(Role::CheckBox, "Region").0;
     script.frame(
         model,
         [UiEvent::Accessibility(ActionRequest {
@@ -2297,7 +2301,7 @@ fn library_toolbar_and_cartridge_table() {
     );
     script.press(model, Key::Escape);
     let hidden = script.frame(model, []);
-    assert!(hidden.find(Role::Button, "Publisher").is_none());
+    assert!(hidden.find(Role::Button, "Region").is_none());
     let title = hidden.node(Role::Button, "Title").1.bounds().unwrap();
     #[allow(clippy::cast_possible_truncation)]
     let start = [(title.x1 - 1.) as f32, (title.y0 + 10.) as f32];
@@ -2314,15 +2318,15 @@ fn library_toolbar_and_cartridge_table() {
     let resized = script.frame(model, []);
     let bounds = resized.node(Role::Button, "Title").1.bounds().unwrap();
     assert!((bounds.x1 - title.x1 - 40.).abs() <= 1.);
-    let year_sort = resized.click("Year");
-    script.frame(model, [year_sort]);
+    let size_sort = resized.click("Size");
+    script.frame(model, [size_sort]);
     let sorted = script.frame(model, []);
     let top = |name| sorted.node(Role::Button, name).1.bounds().unwrap().y0;
+    assert!(top("night-build") < top("Moon Garden"));
+    assert!(top("Moon Garden") < top("Glass Meridian"));
     assert!(top("Glass Meridian") < top("Brass Harbor"));
-    assert!(top("Brass Harbor") < top("Moon Garden"));
-    assert!(top("Moon Garden") < top("night-build"));
     assert_eq!(
-        sorted.node(Role::Button, "Year").1.sort_direction(),
+        sorted.node(Role::Button, "Size").1.sort_direction(),
         Some(egui::accesskit::SortDirection::Ascending)
     );
 }
