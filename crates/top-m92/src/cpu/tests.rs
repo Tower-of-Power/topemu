@@ -219,3 +219,62 @@ fn ports_wrap_and_nec_decimal_carries_across_bytes() {
     assert_eq!(&mem.bytes[0x200..0x202], &[0, 0]);
     assert_eq!(cpu.flags & (CF | ZF), CF | ZF);
 }
+
+#[test]
+fn movbk_charges_setup_once_and_odd_word_transfers_individually() {
+    for (count, src, dst, cost) in [
+        (0, 0, 0, 3),
+        (3, 0, 0, 15),
+        (3, 1, 0, 21),
+        (3, 0, 1, 21),
+        (3, 1, 1, 27),
+    ] {
+        let (mut cpu, mut mem) = fixture(&[0xf3, 0xa5, 0xf4]);
+        cpu.regs[CX] = count;
+        cpu.regs[SI] = 0x100 + src;
+        cpu.regs[DI] = 0x200 + dst;
+        let mut elapsed = 0;
+        for _ in 0..count.max(1) {
+            elapsed += cpu.step(&mut mem).unwrap();
+        }
+        assert_eq!(elapsed, cost);
+        assert_eq!(cpu.pc(), 0x402);
+    }
+}
+
+#[test]
+fn packed_field_round_trip_crosses_word_and_preserves_surrounding_bits() {
+    let (mut cpu, mut mem) = fixture(&[
+        0x0f, 0x39, 0xc3, 7, // INS BL,8
+        0x31, 0xc0, 0xb3, 12, // clear AX and restore bit offset
+        0x0f, 0x3b, 0xc3, 7, // EXT BL,8
+        0xf4,
+    ]);
+    cpu.regs[AX] = 0x65;
+    cpu.regs[BX] = 12;
+    cpu.regs[DI] = 0x900;
+    cpu.regs[SI] = 0x900;
+    mem.put(0x900, &[0xff; 4]);
+    run(&mut cpu, &mut mem);
+    assert_eq!(&mem.bytes[0x900..0x904], &[0xff, 0x5f, 0xf6, 0xff]);
+    assert_eq!(cpu.regs[AX], 0x65);
+    assert_eq!(cpu.regs[BX], 4);
+    assert_eq!(cpu.regs[DI], 0x902);
+    assert_eq!(cpu.regs[SI], 0x902);
+}
+
+#[test]
+fn masked_irq_wakes_halt_without_push_and_popf_shadows_an_irq() {
+    let (mut cpu, mut mem) = fixture(&[0xf4, 0x9d, 0x43, 0xf4]);
+    cpu.regs[SP] = 0x800;
+    mem.put(0x800, &[0xff, 0x02]);
+    run(&mut cpu, &mut mem);
+    assert!(!cpu.interrupt(&mut mem, 0x50));
+    assert_eq!(cpu.regs[SP], 0x800);
+    cpu.step(&mut mem).unwrap();
+    assert_eq!(cpu.flags, 0xf2d7);
+    assert!(!cpu.interrupt(&mut mem, 0x50));
+    cpu.step(&mut mem).unwrap();
+    assert!(cpu.interrupt(&mut mem, 0x50));
+    assert_eq!(cpu.regs[BX], 1);
+}

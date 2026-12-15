@@ -253,8 +253,9 @@ the cartridge view (F:70,1630–1641,1849–1850,1993–2077,2784–2797).
 1785–1786,2079–2093,2162–2173,2793–2796). Palette writes change readback
 immediately. The odd byte commits a colour. Red occupies the low five
 bits followed by green and blue, with the most significant bit unused.
-Expand each channel to eight bits by repeating its top three bits after
-the original five. The palette has no bank switching in this profile.
+The reference expands each channel to eight bits by repeating its top
+three bits, then keeps only the original five in the PRO picture
+(A:33,75–86,96–104). The palette has no bank switching in this profile.
 Indices `400–7FF` remain black. At line 248 resolve the entire indexed
 picture through the palette, including lines captured at earlier raster
 events. Bit 7 at `F9800` forces black regardless of palette entry zero.

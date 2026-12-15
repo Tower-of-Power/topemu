@@ -14,16 +14,19 @@
 //! segments. The board owns the memory and I/O address decoders.
 //!
 //! # Behaviour and quirks
-//! 1. Reset fetches from FFFF:0000. Native addressing wraps at 20 bits.
+//! 1. Reset fetches from FFFF:0000. Native addressing wraps at 20 bits \[1].
 //! 2. A segment override replaces the source segment for string operations.
-//!    The destination remains ES:DI. REP can resume from its first prefix.
+//!    The destination remains ES:DI. REP can resume from its first prefix \[1].
+//! 3. Software faults save the faulting address, and native interrupt entry
+//!    pushes FLAGS, CS, IP. A masked INT can still wake HALT \[1].
 //!
 //! # Known unknowns
 //! Bus wait states, prefetch, undefined flags and instruction timing have
 //! not been verified on silicon. Extended addressing is not implemented.
 //!
 //! # References
-//! See the [V33 contract](../../../docs/specs/m92-v33.md).
+//! 1. [V33 contract](../../../docs/specs/m92-v33.md), NEC `μPD70136`
+//!    datasheet, pp. 3E-7, 3E-28–3E-42, official.
 
 use alloc::{format, string::String};
 
@@ -76,6 +79,7 @@ pub(crate) struct Cpu {
     flags: u16,
     halted: bool,
     block_irq: bool,
+    repeating: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -157,6 +161,7 @@ impl Cpu {
             flags: FIXED,
             halted: false,
             block_irq: false,
+            repeating: false,
         }
     }
 
@@ -252,6 +257,7 @@ impl Cpu {
 
     fn trap(&mut self, bus: &mut impl Bus, vector: u8) {
         self.halted = false;
+        self.repeating = false;
         self.push(bus, self.flags);
         self.flags &= !(IF | TF);
         self.push(bus, self.seg[CS]);
@@ -283,6 +289,7 @@ impl Cpu {
             start: self.ip,
             ..Prefix::default()
         };
+        let continuing = core::mem::take(&mut self.repeating);
         let trace = self.flags & TF != 0;
         let start_cs = self.seg[CS];
         for extra in 0..16 {
@@ -295,10 +302,20 @@ impl Cpu {
                     let cycles = self.execute(bus, p, op).map_err(|why| {
                         format!("V33 {start_cs:04x}:{:04x} opcode {op:02x}: {why}", p.start)
                     })?;
-                    if trace && self.flags & TF != 0 {
+                    let segment_load = matches!(op, 0x07 | 0x17 | 0x1f | 0x8e);
+                    if trace && self.flags & TF != 0 && !segment_load {
                         self.trap(bus, 1);
                     }
-                    return Ok(cycles + extra);
+                    // A suspended REP resumes at its original prefixes.
+                    // Within one uninterrupted REP charge setup only once.
+                    let setup = if continuing {
+                        0
+                    } else if p.repeat.is_some() {
+                        extra + 2
+                    } else {
+                        extra
+                    };
+                    return Ok(cycles + setup);
                 }
             }
         }

@@ -21,7 +21,11 @@ impl Cpu {
                     2 + rm.cost() * if kind == 7 { 1 } else { 2 },
                 )
             } else {
-                (Operand::Reg(reg), reg_val, data, 2 + rm.cost())
+                let cycles = match rm {
+                    Operand::Mem { addr, .. } if kind == 7 && wide => 6 + 2 * (addr & 1),
+                    _ => 2 + rm.cost(),
+                };
+                (Operand::Reg(reg), reg_val, data, cycles)
             }
         } else {
             (

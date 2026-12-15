@@ -8,7 +8,7 @@ impl Cpu {
     /// prefixes restores the source override if an interrupt intervenes.
     pub(super) fn string(&mut self, bus: &mut impl Bus, p: Prefix, op: u8) -> u32 {
         if p.repeat.is_some() && self.regs[CX] == 0 {
-            return 2;
+            return 0;
         }
         let wide = op & 1 != 0;
         let src = linear(self.seg[p.segment.unwrap_or(DS)], self.regs[SI]);
@@ -44,10 +44,10 @@ impl Cpu {
                 self.alu(7, self.reg(AX, wide), read(bus, dst, wide), wide);
             }
         }
-        if matches!(op,0x6e..=0x6f|0xa4..=0xa7|0xac..=0xad) {
+        if matches!(op, 0x6e..=0x6f | 0xa4..=0xa7 | 0xac..=0xad) {
             self.regs[SI] = self.regs[SI].wrapping_add(delta);
         }
-        if !matches!(op,0x6e..=0x6f|0xac..=0xad) {
+        if !matches!(op, 0x6e..=0x6f | 0xac..=0xad) {
             self.regs[DI] = self.regs[DI].wrapping_add(delta);
         }
         if let Some(prefix) = p.repeat {
@@ -61,9 +61,17 @@ impl Cpu {
             };
             if again && self.regs[CX] != 0 {
                 self.ip = p.start;
+                self.repeating = true;
             }
         }
-        if matches!(op, 0xa4..=0xa7) { 5 } else { 4 }
+        let src_wait = 2 * (src & 1) * u32::from(wide);
+        let dst_wait = 2 * (dst & 1) * u32::from(wide);
+        match op & 0xfe {
+            0xa4 => 4 + src_wait + dst_wait,
+            0xa6 => 5 + src_wait + dst_wait,
+            0xac | 0x6e => 3 + src_wait,
+            _ => 3 + dst_wait,
+        }
     }
 
     pub(super) fn decimal_string(&mut self, bus: &mut impl Bus, p: Prefix, op: u8) -> u32 {
