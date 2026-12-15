@@ -375,7 +375,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         window: &Window,
     ) -> io::Result<()> {
         match answer {
-            Answer::Start(index) => self.start_xband_choice(index),
+            Answer::Start(index) => {
+                self.start_xband_choice(index);
+                Ok(())
+            }
             Answer::Cancel => {
                 self.xband_prompt = None;
                 self.xband_file_picker = None;
@@ -393,16 +396,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    pub(super) fn start_xband_choice(&mut self, index: usize) -> io::Result<()> {
+    pub(super) fn start_xband_choice(&mut self, index: usize) {
         if let Some(prompt) = &self.xband_prompt
             && prompt.validation.is_none()
             && let Some(game) = prompt.sources.get(index)
             && prompt.mounted.as_ref() != Some(game)
         {
             let (modem, game) = (prompt.modem.clone(), game.clone());
-            self.request_xband(&modem, game)?;
+            self.request_xband(&modem, game);
         }
-        Ok(())
     }
 
     pub(super) fn poll_xband_file(&mut self) -> bool {

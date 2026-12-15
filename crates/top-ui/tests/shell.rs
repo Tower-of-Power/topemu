@@ -3139,6 +3139,11 @@ fn game_only_capture_ignores_chrome_notices_and_pointer_motion() {
     };
     let mut model = running(&EMPTY);
     enter_capture(&mut script, model);
+    script.shell.set_launching(Some(top_ui::shell::Launching {
+        title: "Next game".into(),
+        elapsed: 2.,
+        game: None,
+    }));
     let whole = Rect {
         x: 0,
         y: 0,
@@ -3162,6 +3167,7 @@ fn game_only_capture_ignores_chrome_notices_and_pointer_motion() {
         assert_eq!(frame.cursor_icon, CursorIcon::None);
         assert!(frame.find(Role::Button, "System").is_none());
         frame.no_text("Slot 1");
+        frame.no_text("Loading Next game… 2 s");
         frame.no_text("Not part of the recording");
         assert!(
             frame
@@ -3177,6 +3183,7 @@ fn game_only_capture_ignores_chrome_notices_and_pointer_motion() {
     assert!(!restored.output.game_only);
     restored.node(Role::Button, "View");
     restored.text("Slot 1");
+    restored.text("Loading Next game… 2 s");
     assert!(restored.output.video_rect.unwrap().height < whole.height);
 }
 

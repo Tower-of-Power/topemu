@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Explicit MD+ pairing, independent of the physical MSU-MD companion disc.
 use super::Desktop;
-use crate::launch::Staged;
+use crate::{launch::Staged, load_error::Problem};
 use std::{
     io,
     path::PathBuf,
@@ -157,7 +157,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .parent()
                 .unwrap_or(std::path::Path::new("."))
                 .join(path);
-            return self.import_mdplus(staged, cue);
+            self.import_mdplus(staged, cue);
+            return Ok(());
         }
         if staged.source.member.is_some() {
             return self.switch(staged, None, None);
@@ -186,7 +187,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         // discovery snapshot captured before the prompt appeared.
         prompt.staged.discovery = None;
         match answer {
-            MdPlusAnswer::Yes => self.import_mdplus(prompt.staged, prompt.cue),
+            MdPlusAnswer::Yes => {
+                self.import_mdplus(prompt.staged, prompt.cue);
+                Ok(())
+            }
             MdPlusAnswer::No => {
                 self.save_mdplus_choice(&prompt.staged.key, Some("off"))?;
                 self.start_pairing(prompt.staged)
@@ -240,25 +244,40 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.cartridge_page = None;
         Ok(())
     }
-    pub(super) fn import_mdplus(&mut self, staged: Staged, cue: PathBuf) -> io::Result<()> {
+    /// Import the pack on a worker. A firmware setting it cannot use, or a
+    /// worker that cannot start, is the launch's failure dialog.
+    pub(super) fn import_mdplus(&mut self, staged: Staged, cue: PathBuf) {
         self.begin_launch();
         self.load_trace = staged.trace.clone();
         let firmware =
-            crate::mdplus_firmware(option(&self.config.settings, &staged.key, FIRMWARE))?;
+            match crate::mdplus_firmware(option(&self.config.settings, &staged.key, FIRMWARE)) {
+                Ok(firmware) => firmware,
+                Err(error) => {
+                    let problem =
+                        Problem::launch_setup("use this game's MegaSD firmware setting", &error);
+                    self.refuse(&staged.source, None, problem);
+                    return;
+                }
+            };
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let path = cue.clone();
         let (sender, result) = mpsc::channel();
         let trace = staged.trace.clone();
-        thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("MD+ pack import".into())
             .spawn(move || {
                 let _import = trace.step("mdplus_pack_import");
                 let cancelled = || stop.load(Ordering::Relaxed);
                 let result =
                     MegaSdMedia::import(&path, &top_content::ImportOptions::cancelling(&cancelled));
+                // A closed receiver is a cancelled or superseded import.
                 let _ = sender.send(result);
-            })?;
+            });
+        if let Err(error) = spawned {
+            self.refuse(&staged.source, None, Problem::queue_failed(&error));
+            return;
+        }
         self.mdplus_import = Some(Import {
             staged,
             cue,
@@ -266,9 +285,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             _cancel: Cancel(cancel),
             result,
         });
-        Ok(())
     }
     fn failed_mdplus(&mut self, staged: Staged, sentence: String, detail: String) {
+        self.log_launch(format_args!(
+            "Launch failed: {} kind=mdplus: {sentence} ({detail})",
+            staged.source.path.display()
+        ));
         self.mdplus_failure = Some(Failure {
             title: format!("“{}” did not start", staged.source.title()),
             staged,
@@ -322,7 +344,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                                 return Ok(());
                             }
                         };
-                        self.import_mdplus(staged, cue)
+                        self.import_mdplus(staged, cue);
+                        Ok(())
                     } else {
                         let (bytes, _) = crate::launch::read(&pick.source)?;
                         self.save_mdplus_path(&pick.source, &crate::game_key(&bytes), &cue)
@@ -359,7 +382,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             }
             Ok(media) => {
                 if let Err(error) = self.save_mdplus_path(&staged.source, &staged.key, &cue) {
-                    self.report(error);
+                    let problem = Problem::launch_setup("save the MD+ pack choice", &error);
+                    self.refuse(&staged.source, None, problem);
                     return true;
                 }
                 staged.mdplus = Some((Arc::new(media), firmware));

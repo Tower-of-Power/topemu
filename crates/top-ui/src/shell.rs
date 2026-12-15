@@ -73,6 +73,49 @@ pub struct ShellModel<'a> {
     pub notice: Option<Notice<'a>>,
 }
 
+/// A game being loaded: from the click until it runs or is refused. The
+/// host gives it to [`Shell::set_launching`] before each pass; the status
+/// bar and the library entry say so until the game runs or a dialog
+/// explains why not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Launching {
+    pub title: String,
+    /// The library entry that asked for it, when one did.
+    pub game: Option<GameId>,
+    /// Seconds since the launch was requested.
+    pub elapsed: f64,
+}
+
+/// The host's notice, or else a launch in progress, for the fullscreen OSD.
+fn loading_notice<'a>(
+    ui: &Ui,
+    notice: Option<Notice<'a>>,
+    loading: Option<&'a str>,
+) -> Option<Notice<'a>> {
+    let until = ui.input(|input| input.time) + 1.;
+    notice.or_else(|| {
+        loading.map(|message| Notice {
+            message,
+            reveal_screenshot: false,
+            until,
+        })
+    })
+}
+
+/// The status chip's label: "Loading <title>…", with whole seconds once
+/// the load has taken more than a second.
+#[must_use]
+pub fn launching_label(launching: &Launching) -> String {
+    if launching.elapsed >= 1. {
+        // Truncation: the counter shows completed seconds.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let seconds = launching.elapsed as u64;
+        format!("Loading {}… {seconds} s", launching.title)
+    } else {
+        format!("Loading {}…", launching.title)
+    }
+}
+
 /// The open guest diagnostic and which of its two modals is showing.
 #[derive(Debug)]
 struct GuestOpen {
@@ -473,9 +516,22 @@ pub struct Shell {
     mouse_hint_started: Option<f64>,
     open_sc_input_menu: bool,
     guest: Option<GuestOpen>,
+    launching: Option<Launching>,
 }
 
 impl Shell {
+    /// The launch the host is preparing, or none. Also marks its library entry.
+    pub fn set_launching(&mut self, launching: Option<Launching>) {
+        self.library
+            .set_launching(launching.as_ref().and_then(|launching| launching.game));
+        self.launching = launching;
+    }
+
+    #[must_use]
+    pub fn launching(&self) -> Option<&Launching> {
+        self.launching.as_ref()
+    }
+
     pub fn set_md_keyboard(&mut self, enabled: bool) {
         self.md_keyboard = enabled;
     }
@@ -587,11 +643,21 @@ impl Shell {
         if model.game.is_none() {
             self.library.select_initial_game();
         }
+        if self.launching.is_some() {
+            // The elapsed counter advances without input.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(250));
+        }
         self.menu(ui, model, workspace.is_some(), &mut output);
         if self.library.view.toolbar {
             self.toolbar(ui, model, &mut output);
         }
-        let chips = status::chips(model, self.slot, self.library.scan_progress());
+        let chips = status::chips(
+            model,
+            self.slot,
+            self.library.scan_progress(),
+            self.launching.as_ref(),
+        );
         let frame = design::bar(ui);
         let (lines, height) = status::lines(ui, chips, ui.available_width(), frame.inner_margin);
         Panel::bottom("shell status")
@@ -776,7 +842,10 @@ impl Shell {
                 ui.ctx().request_repaint();
             }
         }
-        self.osd(ui, notice_area, model.notice, &mut output.commands);
+        // No status bar in fullscreen: a launch says so over the picture.
+        let loading = self.launching.as_ref().map(launching_label);
+        let notice = loading_notice(ui, model.notice, loading.as_deref());
+        self.osd(ui, notice_area, notice, &mut output.commands);
         if model.game.is_some() {
             self.guest_modal(ui, &mut output.commands);
         }

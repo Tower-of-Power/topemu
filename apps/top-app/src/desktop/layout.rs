@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::time::Duration;
 use top_platform_sdl::key_label;
-use top_runtime::{AudioConfig, input};
+use top_runtime::{AudioConfig, Clock as _, input};
 use top_ui::{
     notice::{self, Answer, Message},
     settings::{DataFolder, SettingsChange, SettingsModel, SettingsWindow},
@@ -153,6 +153,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 });
         status_model.board = board.as_ref();
         status_model.recording_seconds = self.recording.as_ref().map(|r| r.elapsed().as_secs_f64());
+        let now = self.clock.now();
+        let launching = self
+            .launch_pending()
+            .map(|pending| top_ui::shell::Launching {
+                title: pending.title.clone(),
+                game: pending.game,
+                elapsed: now.saturating_sub(pending.started).as_secs_f64(),
+            });
+        self.shell.set_launching(launching);
         let model = ShellModel {
             debug_modified: status.is_some_and(|s| s.debug_modified),
             game: self
@@ -433,17 +442,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             self.report(error);
         }
-        if let Some(source) = mega_cd_retry
-            && let Err(error) = self.request_mega_cd_retry(source)
-        {
-            self.report(error);
+        if let Some(source) = mega_cd_retry {
+            self.request_mega_cd_retry(source);
         }
         if let Some(answer) = disc_answer {
             let prompt = self.disc_prompt.take();
-            if let Some(((source, choice, _), family)) = prompt.zip(answer)
-                && let Err(error) = self.request_ngcd(Some((source, choice, family)))
-            {
-                self.report(error);
+            if let Some(((source, choice, _), family)) = prompt.zip(answer) {
+                self.request_ngcd(Some((source, choice, family)));
             }
         }
         if let Some(answer) = mdplus_failure_answer

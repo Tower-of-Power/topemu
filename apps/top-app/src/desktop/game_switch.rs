@@ -18,7 +18,7 @@ use top_ui::{
     shell::SlotNumber,
 };
 
-use super::{CartridgeChoice, Desktop, Dialog, Running, performance, playback, say, slots};
+use super::{CartridgeChoice, Desktop, Dialog, Running, performance, playback, slots};
 use crate::{
     launch,
     load_error::{self, Problem},
@@ -26,12 +26,15 @@ use crate::{
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Say why a file did not start, in a dialog that waits for the player.
-    fn refuse(&mut self, source: &Source, key: Option<String>, problem: Problem) {
+    /// Every launch failure ends here or in `refused`: the dialog, and the
+    /// launch log with the file and the failure kind.
+    pub(super) fn refuse(&mut self, source: &Source, key: Option<String>, problem: Problem) {
         self.load_trace.finish("refused");
         let name = source.title();
-        say(&format!(
-            "{}: {} ({})",
+        self.log_launch(format_args!(
+            "Launch failed: {} kind={}: {} ({})",
             source.path.display(),
+            problem.log_kind(),
             problem.summary,
             problem.detail
         ));
@@ -150,6 +153,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<()> {
         self.loading = None;
         if !self.music_can_close() {
+            // The music editor asks about its unsaved song; the launch is
+            // not kept, so the player opens the game again after answering.
+            self.load_trace.finish("music_unsaved");
+            self.log_launch(format_args!(
+                "Launch held for the music editor's unsaved song: {}",
+                staged.source.path.display()
+            ));
             return Ok(());
         }
         let resume = match self.hold() {
@@ -295,7 +305,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             board: staged.board,
             playback: playback::Buttons::default(),
         };
+        let started = running.source.path.display().to_string();
         self.install_game(running, staged.svp_cartridge_boot);
+        self.log_launch(format_args!("Launch started: {started}"));
         if let Some(reason) = notice {
             self.notify(format!("CD not attached. {reason}"), 9.);
         }
@@ -545,6 +557,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn refused(&mut self, mut refusal: launch::Refusal) {
         self.load_trace.finish("refused");
         if let Some(choice) = refusal.disc_choice.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for a disc choice: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
             self.disc_prompt = Some((*refusal.source, *choice, refusal.problem));
             return;
         }
@@ -577,6 +595,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.mdplus_prompt.is_some()
         {
             self.load_trace.finish("closed");
+        }
+        if let Some(load) = &self.loading {
+            self.log_launch(format_args!(
+                "Launch abandoned (closed): {}",
+                load.source().path.display()
+            ));
         }
         if let Some(game) = &mut self.game {
             game.load_trace.finish("closed");

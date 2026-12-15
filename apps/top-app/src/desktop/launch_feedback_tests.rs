@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: MPL-2.0
+// Launch steps that used to end in a transient toast: each is now the
+// failure dialog and a launch-log line (PR #97 review).
+
+fn launches(app: &Desktop) -> String {
+    fs::read_to_string(app.diagnostic_directory().join(crate::diagnostic_log::LAUNCH_LOG))
+        .unwrap_or_default()
+}
+
+/// Make every later configuration save fail: the file's place is taken by
+/// a folder with something in it.
+fn block_config_saves(root: &Path) {
+    let path = root.join("config.toml");
+    let _ = fs::remove_file(&path);
+    fs::create_dir_all(path.join("blocked")).unwrap();
+}
+
+fn assert_setup_failure(app: &mut Desktop, step: &str, file: &str) {
+    let dialog = app.dialog.take().expect("a dialog, not a toast");
+    assert!(
+        dialog.lines[0].starts_with(&format!("TopEmu could not {step}")),
+        "{:?}",
+        dialog.lines
+    );
+    assert!(dialog.detail.is_some_and(|detail| !detail.is_empty()));
+    let log = launches(app);
+    assert!(
+        log.lines().any(|line| {
+            line.contains("Launch failed: ")
+                && line.contains(file)
+                && line.contains(" kind=")
+                && line.contains(step)
+        }),
+        "{file}\n{log}"
+    );
+}
+
+#[test]
+fn mdplus_setup_failures_are_launch_dialogs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config");
+    let rom = write(dir.path(), "Concert.md", &synthetic_cartridge());
+    write(dir.path(), "Concert.cue", MDPLUS_CUE);
+    write(dir.path(), "track.bin", &[7; 2352]);
+    let mut app = desktop(&root);
+    app.config.settings.save_diagnostic_logs = true;
+    let key = game_key(&synthetic_cartridge());
+    let open = |app: &mut Desktop| {
+        app.request_open(&rom);
+        wait_for("cartridge load", || {
+            app.poll_load();
+            app.loading.is_none()
+        });
+        assert!(app.mdplus_prompt.is_some());
+    };
+
+    // A firmware setting the import cannot use: before, `?` into a toast.
+    app.config
+        .settings
+        .game_options
+        .entry(key.clone())
+        .or_default()
+        .insert(super::mdplus::FIRMWARE.into(), "9.99".into());
+    open(&mut app);
+    app.answer_mdplus(top_ui::notice::MdPlusAnswer::Yes).unwrap();
+    assert!(app.mdplus_import.is_none());
+    assert_setup_failure(&mut app, "use this game's MegaSD firmware setting", "Concert.md");
+
+    // The pack imports but its choice cannot be saved: before, the staged
+    // game was dropped behind a toast.
+    app.config
+        .settings
+        .game_options
+        .get_mut(&key)
+        .unwrap()
+        .remove(super::mdplus::FIRMWARE);
+    open(&mut app);
+    block_config_saves(&root);
+    app.answer_mdplus(top_ui::notice::MdPlusAnswer::Yes).unwrap();
+    finish_mdplus(&mut app);
+    assert!(app.game.is_none());
+    assert_setup_failure(&mut app, "save the MD+ pack choice", "Concert.md");
+}
+
+#[test]
+fn missing_m92_host_keeps_the_setting_in_the_dialog_and_launch_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(dir.path());
+    app.config.settings.save_diagnostic_logs = true;
+    let source = top_content::Source::file(dir.path().join("kit.32x"));
+    let error = io::Error::other(top_session::ProLoadError::MissingM92Host);
+    let problem = crate::load_error::from_start(&error, &source.path);
+    app.refuse(&source, None, problem);
+
+    let dialog = app.dialog.take().unwrap();
+    assert!(dialog.lines[0].contains("m92host library"));
+    assert!(dialog.detail.unwrap().contains("TOP_M92_HOST"));
+    assert!(launches(&app).lines().any(|line| {
+        line.contains("Launch failed: ") && line.contains("kit.32x") && line.contains("TOP_M92_HOST")
+    }));
+}
+
+#[test]
+fn live_m92_stop_keeps_the_host_reason_and_identifies_the_running_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(dir.path());
+    app.config.settings.save_diagnostic_logs = true;
+    let rom = write(dir.path(), "sample.md", &synthetic_cartridge());
+    app.open(&rom).unwrap();
+    // Inject the runtime event without loading a native host or external media.
+    let running = game(&mut app);
+    running.live_m92 = true;
+    let cut = running.core.runtime.status().cut;
+    let reason = "Synthetic M92 host failure";
+    app.event(Event::Stopped(top_host_api::StopReason {
+        cut,
+        field_target: cut,
+        stops: Vec::new(),
+        step_pending: false,
+        field_finalized: false,
+        device_errors: vec![top_host_api::DeviceFault {
+            source: top_session::M68K,
+            code: 0,
+            diagnostics: vec![top_host_api::Diagnostic::Media {
+                frame: 0,
+                container: "m92host".into(),
+                path: "Live Irem M92".into(),
+                reason: reason.into(),
+            }],
+        }],
+    }));
+
+    assert!(game(&mut app).stop.is_some());
+    assert_eq!(app.notice.as_ref().unwrap().0, reason);
+    assert!(launches(&app).lines().any(|line| {
+        line.contains("sample.md") && line.contains("kind=m92host") && line.contains(reason)
+    }));
+    app.close().unwrap();
+}
+
+#[test]
+fn mode1_pairing_save_failure_shows_a_dialog_and_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("config");
+    let mut app = desktop(&root);
+    app.config.settings.save_diagnostic_logs = true;
+    crate::launch::no_disc_tests::x32cd_bios(&mut app.config.settings, dir.path());
+    let rom = write(
+        dir.path(),
+        "cart.32x",
+        &crate::launch::mars_fixture::cartridge(),
+    );
+    let (disc, _) = crate::disc_target::tests::cue(dir.path(), "Companion", false);
+    block_config_saves(&root);
+
+    app.request_mode1_edit(top_content::Source::file(&rom), Some(disc));
+    wait_for("Mode 1 pairing", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+
+    assert_setup_failure(&mut app, "save the Mega CD pairing", "cart.32x");
+    assert!(
+        crate::pairing::Mode1::entries(&app.config.settings)
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn disc_choice_failures_are_launch_dialogs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = desktop(&dir.path().join("config"));
+    app.config.settings.save_diagnostic_logs = true;
+
+    // Retry as Mega CD for a disc that is gone: before, a toast and not
+    // even a "requested" line.
+    app.request_mega_cd_retry(top_content::Source::file(dir.path().join("Gone.cue")));
+    assert!(app.loading.is_none());
+    assert_setup_failure(&mut app, "save Mega CD as this disc's system", "Gone.cue");
+
+    // Attach a chosen disc to a cartridge that is gone: before, a toast.
+    let cue = write(dir.path(), "Music.cue", MDPLUS_CUE);
+    app.attach_disc(
+        &top_content::Source::file(dir.path().join("Vanished.md")),
+        &cue,
+    );
+    assert!(app.game.is_none());
+    assert_setup_failure(&mut app, "attach", "Vanished.md");
+}
+
+#[test]
+fn a_data_folder_change_keeps_the_launch_failure_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    let folders = Folders::load(root.clone(), dir.path().join("legacy")).unwrap();
+    let (started, _) = folders.start().unwrap();
+    // A setting that is not a string: the file opens with a warning, which
+    // a Root change shows again from the copied file.
+    let file = folders
+        .path(top_ui::settings::DataFolder::Config, &started.settings)
+        .join("config.toml");
+    let mut text = fs::read_to_string(&file).unwrap_or_default();
+    text.push_str("\n[options]\nunused_number = 5\n");
+    fs::write(&file, text).unwrap();
+    let config = ConfigFile::open(file).unwrap();
+    assert!(!config.warnings().is_empty());
+    let mut app = Desktop::new(
+        config,
+        folders,
+        SdlBackend::default(),
+        Err("no audio in tests".into()),
+        SdlInput::default(),
+    );
+    let rom = write(dir.path(), "Pair.md", &synthetic_cartridge());
+    // A pairing edit cannot be repeated on its own.
+    app.request_mode1_edit(top_content::Source::file(&rom), None);
+    app.change_location(top_ui::settings::DataFolder::Root, Some(dir.path().join("moved")));
+    let dialog = app.dialog.as_ref().unwrap_or_else(|| {
+        panic!("no dialog; notice {:?}, loading {}", app.notice, app.loading.is_some())
+    });
+    assert!(
+        dialog.lines[0].starts_with("A data folder changed while this game was loading"),
+        "{:?}",
+        dialog.lines
+    );
+    assert!(dialog.lines.len() > 1, "the warnings follow: {:?}", dialog.lines);
+}

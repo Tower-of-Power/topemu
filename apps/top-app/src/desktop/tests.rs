@@ -18,6 +18,7 @@ include!("game_switch_tests.rs");
 include!("hack_browser_tests.rs");
 include!("disc_tests.rs");
 include!("mdplus_tests.rs");
+include!("launch_feedback_tests.rs");
 include!("controls_tests.rs");
 include!("library_view_tests.rs");
 include!("performance_tests.rs");
@@ -200,7 +201,14 @@ fn diagnostic_log_records_a_synthetic_md_run() {
         );
     }
     app.close().unwrap();
-    assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+    // One run log, beside the launch log that records its request.
+    let launches = directory.join(crate::diagnostic_log::LAUNCH_LOG);
+    assert!(
+        fs::read_to_string(&launches)
+            .unwrap()
+            .contains("Launch started: ")
+    );
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 2);
     let stamp: u64 = name
         .strip_prefix("Synthetic MD (USA) ")
         .unwrap()

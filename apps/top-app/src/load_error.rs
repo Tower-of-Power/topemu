@@ -135,6 +135,111 @@ impl Problem {
     }
 }
 
+/// Launch failures outside the loader: the library entry, the preparation
+/// worker and the desktop's own bookkeeping. Each says what to do next.
+impl Problem {
+    /// The library entry has no file any more, usually after a rescan.
+    pub(crate) fn not_in_library() -> Self {
+        Self::new(
+            "This game is no longer in the library. Choose Refresh library, then open it again.",
+            "The library entry has no file after a rescan.",
+        )
+    }
+
+    /// The preparation thread could not be started.
+    pub(crate) fn queue_failed(error: &io::Error) -> Self {
+        Self::new(
+            "TopEmu could not start loading this game. Open it again; if this keeps \
+             happening, restart TopEmu.",
+            format!("cartridge load thread: {error}"),
+        )
+    }
+
+    /// The preparation thread ended without an answer: it panicked.
+    pub(crate) fn worker_stopped(panic: Option<&str>) -> Self {
+        Self::new(
+            "This file could not be loaded: TopEmu hit an internal error while reading \
+             it. Please report it with the diagnostic log.",
+            panic.map_or_else(
+                || "The cartridge loading worker stopped unexpectedly.".to_owned(),
+                |message| {
+                    format!(
+                        "The cartridge loading worker panicked: {}",
+                        one_line(message, PANIC_DETAIL_CHARS)
+                    )
+                },
+            ),
+        )
+    }
+
+    /// A step the launch needs before the game can start failed: saving a
+    /// choice it depends on, or reading a setting. `step` completes
+    /// "`TopEmu could not …`".
+    pub(crate) fn launch_setup(step: &str, error: &io::Error) -> Self {
+        Self::new(
+            format!(
+                "TopEmu could not {step}, so the game was not started. Check that the game's \
+                 files can be read and that TopEmu's settings folder can be written to, then \
+                 try again."
+            ),
+            error.to_string(),
+        )
+    }
+
+    /// Settings that preparation reads changed before the game could start,
+    /// and the request cannot be repeated on its own.
+    pub(crate) fn settings_changed() -> Self {
+        Self::new(
+            "Settings changed while this game was loading, so it was not started. \
+             Open it again to start it with the new settings.",
+            "Preparation settings changed before installation.",
+        )
+    }
+
+    /// A data folder moved while the game was loading.
+    pub(crate) fn data_folders_changed() -> Self {
+        Self::new(
+            "A data folder changed while this game was loading, so it was not started. \
+             Open it again.",
+            "Data folders changed before installation.",
+        )
+    }
+
+    /// The failure kind for the shared log: the problem's kind and the
+    /// error as the program names it.
+    pub(crate) fn log_kind(&self) -> String {
+        match &self.kind {
+            ProblemKind::General => "general".into(),
+            kind => format!("{kind:?}"),
+        }
+    }
+}
+
+/// How much of a panic message the dialog and the log keep.
+const PANIC_DETAIL_CHARS: usize = 300;
+
+/// `text` on one line, at most `max` characters: a log entry stays one
+/// line and a dialog stays readable.
+pub(crate) fn one_line(text: &str, max: usize) -> String {
+    let flat = text
+        .split(['\r', '\n'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ⏎ ");
+    match flat.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", &flat[..cut]),
+        None => flat,
+    }
+}
+
+/// The text of a panic payload, when it has one.
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+}
+
 /// The loader's refusal, carried through the runtime's `io::Error`.
 #[derive(Debug)]
 pub(crate) struct Refused(pub MdLoadError);
@@ -774,6 +879,21 @@ pub(crate) mod tests {
         assert!(overflow.summary.contains("4194304 bytes"));
         let state = refused(MdLoadError::State(StateError::InvalidScalar), &save);
         assert!(state.summary.contains("Settings"));
+    }
+
+    #[test]
+    fn panic_details_and_log_lines_stay_on_one_short_line() {
+        assert_eq!(one_line("a\r\nb\n\nc", 50), "a ⏎ b ⏎ c");
+        assert_eq!(one_line("ééééé", 3), "ééé…");
+        let long = "x".repeat(5000) + "\nsecond line";
+        let problem = Problem::worker_stopped(Some(&long));
+        assert!(!problem.detail.contains('\n'));
+        assert!(problem.detail.ends_with('…'));
+        assert!(
+            problem.detail.chars().count() < 400,
+            "{}",
+            problem.detail.len()
+        );
     }
 
     #[test]

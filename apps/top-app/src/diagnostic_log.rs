@@ -339,6 +339,31 @@ pub(crate) fn runtime_console() {
     top_runtime::set_diagnostic_log_sink(|message| copy_console(format_args!("{message}")));
 }
 
+/// Launch requests and outcomes, appended beside the per-run logs while
+/// "Save diagnostic logs" is on. A launch that fails before a game runs has
+/// no run log of its own, so this file is where a report finds it. Its name
+/// has no space, so run-log listing and pruning never take it.
+pub(crate) const LAUNCH_LOG: &str = "launches.log";
+const LAUNCH_LOG_PREVIOUS: &str = "launches.previous.log";
+const LAUNCH_LOG_BYTES: u64 = 1_000_000;
+
+/// Append one line to the launch log, the home folder redacted as in run
+/// logs. Past `LAUNCH_LOG_BYTES` the file moves aside, keeping one previous.
+pub(crate) fn launch_event(directory: &Path, message: fmt::Arguments<'_>) -> io::Result<()> {
+    fs::create_dir_all(directory)?;
+    let path = directory.join(LAUNCH_LOG);
+    if fs::metadata(&path).is_ok_and(|meta| meta.len() > LAUNCH_LOG_BYTES) {
+        fs::rename(&path, directory.join(LAUNCH_LOG_PREVIOUS))?;
+    }
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let text = Redactor::home().redact(format!("[{seconds}] {message}"));
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    writeln!(file, "{text}")
+}
+
 macro_rules! stderr {
     ($($arg:tt)*) => { $crate::diagnostic_log::console(format_args!($($arg)*)) };
 }
