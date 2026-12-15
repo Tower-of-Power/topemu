@@ -429,6 +429,7 @@ impl Graphics {
 
 pub(crate) struct Cart {
     graphics: Option<Graphics>,
+    recovery: Option<Box<cartfx::Board>>,
     pub(crate) state: State,
     pub(crate) config: Config,
     pub(crate) ram: MemBlock,
@@ -496,6 +497,7 @@ impl Cart {
         let graphics = Graphics::mount(mount.fpga, &mut identity);
         let mut cart = Self {
             graphics,
+            recovery: None,
             state: State {
                 edio: edio_state,
                 ..State::default()
@@ -560,7 +562,23 @@ impl Cart {
         }
     }
 
+    // CD reads may fault after the accelerator has consumed commands.
+    // Keep this private mark paired with the current run's recovery slot.
+    pub(crate) fn mark_graphics(&mut self) -> bool {
+        let Some(Graphics::Hur(board)) = &self.graphics else {
+            return false;
+        };
+        match &mut self.recovery {
+            Some(saved) => saved.clone_from(board),
+            None => self.recovery = Some(board.clone()),
+        }
+        true
+    }
+
     pub(crate) fn restore(&mut self, state: &State) {
+        if let (Some(Graphics::Hur(board)), Some(saved)) = (&mut self.graphics, &self.recovery) {
+            board.clone_from(saved);
+        }
         self.state = *state;
         self.written.clear();
     }

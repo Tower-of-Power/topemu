@@ -1109,6 +1109,13 @@ impl Composition for S32xCd {
             .and_then(crate::x32::pro::Cart::accelerator)
     }
 
+    fn mark_private_recovery(machine: &mut Machine) -> bool {
+        machine
+            .md
+            .pro_mut()
+            .is_some_and(crate::x32::pro::Cart::mark_graphics)
+    }
+
     fn device_can_stop(_: &Machine) -> bool {
         true
     }
@@ -2415,6 +2422,25 @@ mod tests {
             }
         }
         panic!("no overlapping CD and SH grants");
+    }
+
+    #[test]
+    fn cartfx_play_recovers_internally_but_refuses_public_snapshots() {
+        let mut p = power(Boot::Cartridge, Profile::Play);
+        p.pro = Some(crate::ProMount {
+            fpga: crate::ProFpgaModel::CartFxHur,
+            ..Default::default()
+        });
+        let mut system = build(p).unwrap();
+        let mut slot = system.slot();
+        assert!(system.save(&mut slot).is_err());
+        assert!(system.x32cd_file_tools(0).is_err());
+        let at = Time::md(210);
+        assert_eq!(
+            system.run_until(&mut crate::Play, at, &mut slot),
+            RunOutcome::Reached(at)
+        );
+        assert!(system.load(&mut slot).is_err());
     }
 
     #[test]

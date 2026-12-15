@@ -377,6 +377,12 @@ impl NativeSession<S32xCd> {
             .map(|info| self.staging.picture.frame(info))
     }
 
+    /// Whether this cartridge has a live PRO graphics accelerator.
+    #[must_use]
+    pub fn has_graphics_board(&self) -> bool {
+        self.system.has_graphics_board()
+    }
+
     /// Install host profiling callbacks for Play fields.
     pub fn set_profiling(&mut self, hooks: Option<crate::profile::Callbacks>) {
         self.staging.profiling = hooks;
@@ -1050,7 +1056,7 @@ impl CoreSession for NativeSession<S32xCd> {
             false,
             self.integrity_gate.forced,
         );
-        if self.integrity_gate.outside_writes != 0 {
+        if self.integrity_gate.outside_writes != 0 || self.has_graphics_board() {
             report
                 .enhancements
                 .push(top_host_api::EnhancementClass::MachineAltering);

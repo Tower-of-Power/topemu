@@ -26,7 +26,7 @@ fn word(ram: &[u8], addr: usize) -> u16 {
     u16::from_be_bytes([byte(ram, addr & !1), byte(ram, addr | 1)])
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Scene {
     columns: usize,
     rows: usize,
@@ -38,6 +38,7 @@ struct Scene {
     sprites: Vec<Packet>,
     shade: Vec<u8>,
 }
+#[derive(Clone)]
 struct Engine {
     enabled: bool,
     key: usize,
@@ -74,6 +75,7 @@ impl Default for Engine {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Board {
     sram: Vec<u16>,
     engine: Engine,

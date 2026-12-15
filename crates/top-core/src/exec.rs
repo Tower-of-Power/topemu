@@ -251,6 +251,12 @@ pub trait Composition: 'static {
     fn state_refusal(_machine: &Self::Machine) -> Option<&'static str> {
         None
     }
+    /// Mark device-local state for retries within this one run only.
+    #[doc(hidden)]
+    fn mark_private_recovery(_machine: &mut Self::Machine) -> bool {
+        false
+    }
+
     #[doc(hidden)]
     fn master_rank(_machine: &Self::Machine, master: u8) -> u8 {
         master
@@ -2457,7 +2463,11 @@ impl<C: Composition> System<C> {
         use crate::profile::{Hooks, Stage};
         let _scope = matches!(C::REFERENCE_DOMAIN, DomainId::Ngcd)
             .then(|| exec.hooks().scope(Stage::Recovery));
-        self.save(recovery)
+        if C::mark_private_recovery(&mut self.machine.sys) {
+            top_state::save(&mut self.machine, recovery)
+        } else {
+            self.save(recovery)
+        }
     }
 
     pub(crate) fn retain_fault_prefix<X: Exec>(
