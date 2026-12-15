@@ -128,6 +128,7 @@ impl UiScript {
             events,
             |ui| {
                 let pass = self.shell.show(ui, model);
+                output.game_only = pass.game_only;
                 output.video_rect = pass.video_rect;
                 output.game_rect = pass.game_rect;
                 output.rewind_held = pass.rewind_held;
@@ -3121,4 +3122,84 @@ fn scaled_sram_game_keeps_controls_and_status_on_single_rows() {
         assert!((resume.y0 - start.y0).abs() < 1.);
         assert_eq!(start.y1 - start.y0 > 44., surface[0] == 1920);
     }
+}
+
+fn enter_capture(script: &mut UiScript, model: ShellModel<'_>) {
+    let shown = script.frame(model, []);
+    script.frame(model, [shown.click("View")]);
+    let menu = script.frame(model, []);
+    script.frame(model, [menu.click("Game only (OBS)")]);
+}
+
+#[test]
+fn game_only_capture_ignores_chrome_notices_and_pointer_motion() {
+    let mut script = UiScript {
+        surface: Some(([800, 600], 2.)),
+        ..Default::default()
+    };
+    let mut model = running(&EMPTY);
+    enter_capture(&mut script, model);
+    let whole = Rect {
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+    };
+    for fullscreen in [false, true, false] {
+        model.fullscreen = fullscreen;
+        model.status.video_backend = Some("direct3d11");
+        model.status.save_failures += 1;
+        model.status.rewind_seconds = Some(10.);
+        model.notice = Some(Notice {
+            message: "Not part of the recording",
+            reveal_screenshot: false,
+            until: 30.,
+        });
+        let frame = script.frame(model, [UiEvent::PointerMoved([12., 1.])]);
+        assert!(frame.output.game_only);
+        assert_eq!(frame.output.game_rect, Some(whole));
+        assert_eq!(frame.output.video_rect, Some(whole));
+        assert_eq!(frame.cursor_icon, CursorIcon::None);
+        assert!(frame.find(Role::Button, "System").is_none());
+        frame.no_text("Slot 1");
+        frame.no_text("Not part of the recording");
+        assert!(
+            frame
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p == &frame.pixels[..4])
+        );
+        assert_ne!(&frame.pixels[..4], &[0, 0, 0, 255]);
+    }
+    let restored = script.press(model, Key::Escape);
+    assert!(!restored.output.game_only);
+    restored.node(Role::Button, "View");
+    restored.text("Slot 1");
+    assert!(restored.output.video_rect.unwrap().height < whole.height);
+}
+
+#[test]
+fn game_only_capture_keeps_aspect_and_restores_library() {
+    let mut script = UiScript {
+        surface: Some(([960, 540], 1.25)),
+        ..Default::default()
+    };
+    let model = running(&EMPTY);
+    enter_capture(&mut script, model);
+    let frame = script.frame(model, []);
+    assert_eq!(
+        frame.output.video_rect,
+        Some(Rect {
+            x: 120,
+            y: 0,
+            width: 720,
+            height: 540
+        })
+    );
+    let library = script.frame(ShellModel::default(), []);
+    assert!(!library.output.game_only);
+    library.node(Role::Button, "View");
+    assert!(!script.frame(model, []).output.game_only);
 }

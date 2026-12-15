@@ -162,3 +162,43 @@ fn dither_settings_are_per_system_and_game_and_never_reach_the_core() {
     );
     app.close().unwrap();
 }
+
+#[test]
+fn game_only_defers_desktop_dialogs_without_capturing_input() {
+    use top_ui::accesskit::{Action, ActionRequest, TreeId};
+    let scratch = Scratch::new("desktop-obs");
+    let path = write(&scratch.0, "capture.bin", &synthetic_cartridge());
+    let mut app = desktop(&scratch.0.join("config"));
+    app.open(&path).unwrap();
+    command(&mut game(&mut app).core, Command::Pause);
+    for label in ["View", "Game only (OBS)"] {
+        let (frame, _) = pass(&mut app, vec![]);
+        let target_node = frame.accessibility.unwrap().nodes.into_iter()
+            .find(|(_, node)| node.label() == Some(label)).unwrap().0;
+        pass(&mut app, vec![top_ui::UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })]);
+    }
+    app.about();
+    let (frame, _) = pass(&mut app, vec![]);
+    assert!(app.shell.game_only());
+    assert!(frame.meshes.is_empty());
+    assert_eq!(frame.cursor_icon, top_ui::CursorIcon::None);
+    assert!(!app.ui_owns_input());
+    assert!(app.dialog.is_some());
+    let escape = [true, false].map(|pressed| top_ui::UiEvent::Key {
+        key: top_ui::Key::Escape,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: top_ui::Modifiers::NONE,
+    });
+    let (restored, _) = pass(&mut app, escape.into());
+    assert!(!app.shell.game_only());
+    assert!(!restored.meshes.is_empty());
+    assert!(app.dialog.is_some());
+    app.close().unwrap();
+}
