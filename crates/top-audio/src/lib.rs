@@ -288,7 +288,7 @@
 //!    once per side. The standalone SMS/GG PSG mixer shares today's
 //!    constants and needs its existing scale. Desktop master volume and
 //!    soft knee are downstream of canonical PCM; MD-family desktop makeup
-//!    is unity, standalone 8-bit systems retain 2× makeup. Remeasure
+//!    is unity, standalone 8-bit systems use 79/15 makeup. Remeasure
 //!    desktop headroom separately at 100%.
 //! 2. Bind the canonical projection to emulation/output compatibility
 //!    (ADR-0005 §4). Preserve old File continuation with its old gain for

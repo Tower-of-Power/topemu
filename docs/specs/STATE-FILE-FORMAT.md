@@ -466,7 +466,7 @@ The six-voice-plus-PSG acceptance golden now reaches both signed PCM rails
 This overload clipping is permitted by the adopted reference contract;
 source gains and expansion units are unchanged. Desktop makeup is now
 unity for MD/PBC, Mega CD and 32X, while standalone Sega 8-bit systems
-retain ×2. This host-only change does not alter canonical PCM or epochs. See gain validation.
+use 79/15 to match the reference PSG scale. This host-only change does not alter canonical PCM or epochs. See gain validation.
 
 MACH v7 records the shared fast VDP DMA and first-rise six-button timing
 on native MD and cartridge 32X. It reads the v6 payload as-is and reports

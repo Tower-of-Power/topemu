@@ -68,7 +68,11 @@ mix. The preset rows above continue to set the relative PSG level.
    The standalone SMS/GG PSG mixer shares today's constants and needs its
    existing scale. Desktop master volume and the soft knee are downstream
    of canonical PCM. MD-family desktop makeup is unity; standalone Sega
-   8-bit systems retain their existing 2× makeup. Remeasure desktop headroom separately at 100%.
+   8-bit systems apply 79/15 to the complete board mix, matching the digital PSG slopes.
+   At 100%, four full PSG channels yield 14378 counts before the soft knee at 26214.
+   With the maximum additional YM2413 contribution (4080 milli-levels),
+   the combined 8080 milli-level test reaches 29045 before limiting and
+   28191 after it. These are synthetic bounds for the default mix.
 2. Bind the new canonical projection to emulation/output compatibility
    (ADR-0005 §4). Preserve old File continuation with its old gain for
    **both** the raw-slot and the reference 649 complete-frame formats. Give a new
