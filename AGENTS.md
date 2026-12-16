@@ -2,6 +2,12 @@
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
 
+- Keep the GitHub Project status current for each issue you take on. Link the
+  issue to the thread and move it to **In progress** when work starts. Move it
+  to **In review** when the pull request is ready for review. Add
+  `Closes #<number>` to the pull request that completes the issue so GitHub
+  closes it on merge. Verify the status after each update and confirm **Done**
+  if you handle the merge.
 - Clean room: never copy or transliterate code from another emulator. Research
   produces specs in our own words with citations and a confidence level;
   implementation works from the spec and tests. See
