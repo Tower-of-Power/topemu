@@ -310,7 +310,11 @@ fn local_renderer_execution() {
             if press || release.is_some_and(|field| index >= field) {
                 start_button = None;
                 release = press.then_some(index + 8);
-                let buttons = if press { 1 << 7 } else { 0 };
+                let buttons = if press {
+                    1 << top_runtime::input::Button::Start as u8
+                } else {
+                    0
+                };
                 eprintln!("Field {index}: P1 Start {press}");
                 command(
                     &mut running,
