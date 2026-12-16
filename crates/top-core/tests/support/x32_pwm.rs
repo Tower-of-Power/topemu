@@ -121,8 +121,9 @@ fn check_pcm(pulses: &[(u64, [Option<u16>; 2])], whole: &Audio) {
     let mut silent = interrupt_machine(9, [irq_writer(&[]), irq_writer(&[])], false);
     let mut md = Audio::default();
     capture(&mut silent, &mut Play, END, &mut md);
-    // The independently checked top-audio level-stream converter is used here
-    // to check board event delivery, normalization and final mixer summation.
+    // Both paths use PwmReconstruction to check board event delivery, width
+    // conversion and mixer summation. The top-audio PWM reference test checks
+    // the DSP separately against a floating-point implementation.
     let mut reconstruction = top_audio::PwmReconstruction::new(0);
     // Keep an ordinary zero stream before the first actual FIFO edge. Its
     // future timer deadline must not be installed as though enabled at zero.
