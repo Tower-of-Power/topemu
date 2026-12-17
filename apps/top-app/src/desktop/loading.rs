@@ -382,7 +382,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.tape_picker = None;
         match choice {
             Ok(Some(path)) => self.request_tape(path),
-            Ok(None) => {}
+            Ok(None) => return false,
             Err(error) => self.report(error),
         }
         true

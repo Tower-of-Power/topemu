@@ -1176,14 +1176,21 @@ fn stage_bytes_with_key(
     let rom = &source.path;
     let refuse = |key: Option<&String>, problem| Refusal::new(&source, key.cloned(), problem);
     let span = trace.step("system_resolution");
-    let resolution = resolve(&source, &bytes, config, &key).map_err(|error| Refusal {
-        choose_system: matches!(
-            error,
-            FamilyError::Ambiguous { .. }
-                | FamilyError::AmbiguousAtari
-                | FamilyError::Foreign(top_content::Foreign::NotCartridge)
-        ),
-        ..refuse(Some(&key), load_error::family_problem(error))
+    let resolution = resolve(&source, &bytes, config, &key).map_err(|error| {
+        let mut refusal = Refusal {
+            choose_system: matches!(
+                error,
+                FamilyError::Ambiguous { .. }
+                    | FamilyError::AmbiguousAtari
+                    | FamilyError::Foreign(top_content::Foreign::NotCartridge)
+            ),
+            ..refuse(Some(&key), load_error::family_problem(error))
+        };
+        if a2600::looks_like_tape(&source, &bytes) {
+            refusal.choose_system = false;
+            refusal.problem.summary = a2600::TAPE_ELSEWHERE.into();
+        }
+        refusal
     })?;
     drop(span);
     let span = trace.step("settings_and_save_paths");

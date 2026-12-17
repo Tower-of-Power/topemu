@@ -41,8 +41,17 @@ use crate::{
 pub(crate) const BIOS_KEY: &str = "a2600_supercharger_bios";
 const BIOS_LABEL: &str = "Supercharger BIOS";
 const BIOS_FILES: &str = "The 2 KiB Starpath Supercharger BIOS (NTSC). TopEmu identifies it by its SHA-1, not by its name.";
+/// What a recording is told when it is opened as a game.
+pub(crate) const TAPE_ELSEWHERE: &str = "This is a tape recording, not a cartridge. To play a Supercharger tape, choose System → Open tape.";
+
+/// A RIFF/WAVE file, or a `.wav` name: a recording, never a cartridge.
+pub(crate) fn looks_like_tape(source: &Source, bytes: &[u8]) -> bool {
+    (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE")
+        || extension(source).as_deref() == Some("wav")
+}
+
 /// The longest tape recording read: the core admits 2^25 samples of 16 bits.
-const MAX_TAPE_BYTES: u64 = 80 << 20;
+const MAX_TAPE_BYTES: u64 = 65 << 20;
 
 /// The profile's `SaveKey` and `AtariVox` image, shared by every game.
 pub(crate) const EEPROM_FILE: &str = "atari-2600-savekey.eeprom";
@@ -124,7 +133,8 @@ fn read_bios(path: &Path) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("Choose a regular file."));
     }
     let mut bytes = Vec::new();
-    file.take(firmware::BIOS_LEN as u64 + 1)
+    // A longer file is read whole enough to report its real size.
+    file.take(firmware::BIOS_LEN as u64 * 64)
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }
@@ -296,7 +306,7 @@ pub(crate) fn scheme_label(scheme: Scheme) -> String {
 pub(crate) fn resolve_problem(error: ResolveError) -> Problem {
     match error {
         ResolveError::NotCartridge => Problem::new(
-            "This is not an Atari 2600 cartridge image. A Supercharger tape recording starts from System → Open tape.",
+            "This is not an Atari 2600 cartridge image. Tape audio and empty files cannot start here. To play a Supercharger tape, choose System → Open tape.",
             error.to_string(),
         ),
         ResolveError::UnresolvedScheme => Problem::new(
