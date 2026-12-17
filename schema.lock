@@ -101,3 +101,6 @@
 
 # TLCS-900/H standalone CPU and continuation (ADR-0019)
 54394820 1 bc3f48d5b64a2e69
+
+# NMOS 6502 standalone CPU and continuation
+36353032 1 0d0894198535c90f

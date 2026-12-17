@@ -290,3 +290,12 @@ fn mega_cd_tables_files_and_probes() {
         ]
     );
 }
+
+#[test]
+fn nmos_6502_chunk_identity() {
+    use top_6502::{Cpu, M6502, Snapshot};
+    use top_state::{Stateful, file};
+    assert_eq!(Cpu::<M6502>::CHUNK, *b"6502");
+    assert_eq!(Cpu::<M6502>::VERSION, 1);
+    assert_eq!(file::layout::<Snapshot>(), 0x0d08_9419_8535_c90f);
+}
