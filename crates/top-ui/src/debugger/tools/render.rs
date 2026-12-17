@@ -25,6 +25,11 @@ impl Render {
         frame: Option<&A2600RenderFrame>,
     ) -> Option<Action> {
         let mut next = options;
+        if !options.enabled {
+            // Keep no stale texture while the render is off.
+            self.shown = None;
+            self.texture = None;
+        }
         ui.checkbox(&mut next.enabled, "Show the debug render");
         ui.weak(
             "A parallel frame in fixed colours per object. It never changes the game's \

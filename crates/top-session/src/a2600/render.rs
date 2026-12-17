@@ -44,13 +44,8 @@ use top_host_api::{
 
 use super::{
     CODES,
-    present::{Grid, Window},
+    present::{FIRST_VISIBLE as PICTURE, Grid, LINE_CLOCKS, MAX_RASTERS, Window},
 };
-
-/// The first colour clock of the picture. A blank clock at or after it is the HMOVE bar.
-const PICTURE: usize = 68;
-const LINE_CLOCKS: usize = 228;
-const MAX_RASTERS: usize = 676;
 
 /// The tags of the field, the options and the grid the tags are laid on.
 pub(super) struct DebugRender {
@@ -117,7 +112,7 @@ impl DebugRender {
                 pixels.push(pack(if outside { dim(colour) } else { colour }));
             }
         }
-        let inside_first = usize::from(window.first).saturating_sub(first);
+        let inside_first = usize::from(window.first).saturating_sub(first).min(rows);
         Some(A2600RenderFrame {
             width: u32::try_from(width).ok()?,
             height: u32::try_from(rows).ok()?,
@@ -125,7 +120,7 @@ impl DebugRender {
             window: if raw {
                 (
                     u16::try_from(inside_first).ok()?,
-                    window.height.min(u16::try_from(rows).ok()?),
+                    window.height.min(u16::try_from(rows - inside_first).ok()?),
                 )
             } else {
                 (0, u16::try_from(rows).ok()?)

@@ -61,7 +61,7 @@ impl A2600RenderObject {
     }
 }
 
-/// Colour of horizontal blank (colour clocks 0 to 67, or 0 to 75 with the HMOVE bar).
+/// Colour of horizontal blank at colour clocks 0 to 67.
 pub const A2600_RENDER_HBLANK: [u8; 3] = [70, 70, 78];
 /// Colour of the extended blank that HMOVE leaves at colour clocks 68 to 75.
 pub const A2600_RENDER_HMOVE_BAR: [u8; 3] = [250, 220, 60];

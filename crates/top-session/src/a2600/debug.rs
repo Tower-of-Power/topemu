@@ -124,6 +124,8 @@ impl FrameSink for Staged<'_, '_> {
     }
 }
 
+// Rolling back needs no tag rollback: tags are written at the index of the colour
+// codes they pair with, so a replayed pass overwrites the same slots.
 impl Retain for Staged<'_, '_> {
     type Mark = (FieldPrefix, usize, bool);
 

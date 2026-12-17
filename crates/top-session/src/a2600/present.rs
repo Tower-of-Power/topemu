@@ -24,11 +24,11 @@ pub const WIDTH: usize = 160;
 pub const WIDTH_PX: u32 = 160;
 /// Tallest window a picture can carry, as a pixel count.
 pub const MAX_HEIGHT_PX: u32 = 312;
-const FIRST_VISIBLE: usize = 68;
-const LINE_CLOCKS: usize = 228;
+pub(super) const FIRST_VISIBLE: usize = 68;
+pub(super) const LINE_CLOCKS: usize = 228;
 /// Rasters the grid holds. Fields end at 675 horizontal wraps, plus the
 /// opening fragment.
-const MAX_RASTERS: usize = 676;
+pub(super) const MAX_RASTERS: usize = 676;
 /// Tallest window a picture can carry.
 pub const MAX_HEIGHT: usize = 312;
 const MISSING: u32 = u32::MAX;
