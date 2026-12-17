@@ -68,7 +68,7 @@ When manuals are silent or incomplete:
   that a hardware test should confirm later. It never blocks implementation
   when an emulator already models the behaviour.
 
-Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket row added the same way, 2026-12-17):
+Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17):
 
 | Scope | Reference | Then compare with |
 |---|---|---|
@@ -78,6 +78,7 @@ Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator
 | 8-bit: SMS, GG, SG-1000, SC-3000 | Cega (https://gitlab.com/jgemu/cega) | Genesis Plus GX, MAME, Emulicious (black box) |
 | Neo Geo CD / CDZ (and the shared Neo Geo chips: LSPC2, YM2610) | Geolith (https://github.com/libretro/geolith-libretro) | neocd_libretro, MAME (`neocd`/`neocdz`), FBNeo |
 | Neo Geo Pocket / Pocket Color (TLCS-900/H, K1GE/K2GE, T6W28) | ares (https://github.com/ares-emulator/ares) | Mednafen (`ngp`), MAME (`ngp`/`ngpc`), RACE |
+| NES / Famicom / Famicom Disk System | [Mesen2](https://github.com/SourMesen/Mesen2) ([`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`](https://github.com/SourMesen/Mesen2/commit/b9fa69ddc6d0a331fb103fdb5eef6904305703c2)) | puNES, Nestopia UE, ares, MAME |
 | Cross-system composition (the "tower": MD + CD + 32X together) | ares | the per-system references above |
 
 The per-system reference decides behaviour inside one system. ares decides how

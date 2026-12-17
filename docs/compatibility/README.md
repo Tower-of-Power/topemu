@@ -11,6 +11,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Mega CD / Sega CD | [No sweep yet](mega-cd.md) |
 | Master System | [No sweep yet](master-system.md) |
 | Game Gear | [No sweep yet](game-gear.md) |
+| NES / Famicom / Famicom Disk System | [No sweep yet](nes.md) |
 
 “Runs” means the game ran 2,700 automated fields (~45 s) with a picture and audio.
 It does **not** mean it is fully playable or verified. The sweep uses scripted input;
