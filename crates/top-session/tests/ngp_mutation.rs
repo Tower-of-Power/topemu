@@ -4,7 +4,7 @@
 //! project-authored program.
 use core::num::NonZeroU64;
 use top_core::{
-    System, Time,
+    RunOutcome, System, Time,
     ngp::{BIOS_LEN, Model},
 };
 use top_host_api::{
@@ -29,9 +29,22 @@ const MAIN: &[u8] = &[
 ];
 const STORE_AA: u32 = START + 10;
 
+/// Stores a byte, then selects the reserved standby mode and halts. The board reports that as
+/// unknown hardware.
+const FAULTING: &[u8] = &[
+    0x47, 0x00, 0x60, 0x00, 0x00, // LD XSP,6000h
+    0xf1, 0x00, 0x40, 0x00, 0x55, // LD (4000h),#55h
+    0xf1, 0x6e, 0x00, 0x00, 0x0c, // LD (006Eh),#0Ch  (WDMOD: reserved standby mode)
+    0x05, // HALT
+];
+
 fn fixture() -> NgpDebugSession {
+    session_with(MAIN)
+}
+
+fn session_with(main: &[u8]) -> NgpDebugSession {
     let mut bios = vec![0; BIOS_LEN];
-    bios[..MAIN.len()].copy_from_slice(MAIN);
+    bios[..main.len()].copy_from_slice(main);
     bios[0xff00..0xff04].copy_from_slice(&START.to_le_bytes());
     let mut cart = vec![0; 0x8_0000];
     cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
@@ -505,4 +518,28 @@ fn a_mutation_cancels_an_armed_step() {
     assert!(session.armed());
     session.poke_register(poke("XIX", 5)).unwrap();
     assert!(!session.armed());
+}
+
+#[test]
+fn last_writer_coverage_follows_a_run_that_ended_on_unknown_hardware() {
+    let mut session = session_with(FAULTING);
+    session.set_last_writer_tracking(true).unwrap();
+    let run = session.run_until(Time::ngp(40_000));
+    assert!(
+        matches!(run, NgpRun::Failed(RunOutcome::UnknownHardware { .. })),
+        "{run:?}"
+    );
+    let (space, offset) = session.last_writer_storage(TLCS900H_SPACE, 0x4000).unwrap();
+    let LastWriter::Covered {
+        from,
+        through,
+        write,
+    } = session.last_writer(space, offset).unwrap()
+    else {
+        panic!("the retained run's write is covered");
+    };
+    assert!(through.edge > from.edge);
+    assert_eq!(through, session.cut());
+    assert_eq!(write.value, 0x55);
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: START + 5 });
 }

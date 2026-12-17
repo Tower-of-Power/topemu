@@ -712,3 +712,45 @@ fn a_stop_on_the_z80_keeps_its_entry_in_the_trace_while_a_main_instruction_is_in
     }
     assert!(interleaved > 0, "no stop landed after a main-CPU entry");
 }
+
+#[test]
+fn a_tiny_ring_that_evicts_whole_passes_keeps_the_newest_entries_exact() {
+    let both = |capacity| {
+        let mut config = TraceConfig::for_cpus(TraceCpuMask::TLCS900H.union(TraceCpuMask::Z80));
+        config.capacity = capacity;
+        config
+    };
+    let end = idle_edge() + 3000;
+    let mut straight = fixture();
+    straight.set_trace_logging(Some(both(4096))).unwrap();
+    assert!(matches!(
+        straight.run_until(Time::ngp(end)),
+        NgpRun::Reached(_)
+    ));
+    let full = straight.trace_log().unwrap().entries;
+    assert!(full.len() > 40, "{} entries", full.len());
+    // A pass longer than the ring evicts everything the log held, including a main-CPU entry
+    // that is still receiving bytes. Slices of every few edges cut both CPUs' instructions at
+    // every byte, and the log still ends with what the straight run ends with.
+    for capacity in [1, 2, 3, 5] {
+        for step in [13, 211, 997] {
+            let mut session = fixture();
+            session.set_trace_logging(Some(both(capacity))).unwrap();
+            for edge in (step..end)
+                .step_by(usize::try_from(step).unwrap())
+                .chain([end])
+            {
+                assert!(
+                    matches!(session.run_until(Time::ngp(edge)), NgpRun::Reached(_)),
+                    "capacity {capacity}, step {step}, edge {edge}"
+                );
+            }
+            let kept = session.trace_log().unwrap().entries;
+            assert_eq!(
+                kept.as_slice(),
+                &full[full.len() - capacity..],
+                "capacity {capacity}, step {step}"
+            );
+        }
+    }
+}
