@@ -195,3 +195,20 @@ and the memory at the cut before it. A condition that reads no memory is also
 tried inside the run, so a false one costs no stop. Any other hit stops at the
 cut, where the session evaluates the condition and resumes the run at once if
 it is false or the action is Mark.
+
+### Sound Z80
+
+A conditional rule whose source is the Pocket's Z80 uses the same options and the
+Mega Drive's `z80.` registers: `z80.A`, `z80.F`, `z80.B`..`z80.L`, `z80.AF`, `z80.BC`,
+`z80.DE`, `z80.HL` and their alternates (`z80.AF'`, `z80.H'`), `z80.IX`, `z80.IY`,
+`z80.SP`, `z80.PC`, `z80.I`, `z80.R`, `z80.IFF1`, `z80.IFF2` and `z80.IM`. An unqualified
+`pc` is the 16-bit address of the instruction. A condition is written for one CPU, so a
+`tlcs.` name in a Z80 rule and a `z80.` name in a TLCS-900/H rule are refused when the
+rule is installed.
+
+A peek takes the space `z80` and a 16-bit address, as in
+`peek8(z80, $0F00) == $55`. Only the shared RAM (`$0000`–`$0FFF`) and the mailbox
+latch (`$8000`) answer. Every other address is a device or open, and a peek of it is
+unavailable. The rest follows the TLCS-900/H rules above: registers at the start of the
+instruction, memory at the cut before it, and a condition that reads no memory is also
+tried inside the run.

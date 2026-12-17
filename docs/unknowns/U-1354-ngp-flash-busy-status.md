@@ -19,3 +19,5 @@ Use a RAM-resident probe with IRQs masked and timestamp each bus response with a
 ## Current implementation choice
 
 Use measured behavior within its supported scope. Use the ares completion model for unresolved profiles or operations and represent any scheduled duration in emulated time.
+
+Implemented in CART1 (#335): `Timing::IMMEDIATE` is the board default, and `Timing::MEASURED_16M` carries the three reported durations for 16 Mbit chips only. Other operations stay immediate. Status while busy is DQ7 complement and a DQ6 toggle per read, with DQ5 never set. A timed program that wants a zero-to-one transition clears what it can at once and then stalls without a deadline until an `$F0` write. Completion is applied at its deadline tick after that tick's samples, so a poll at the deadline still sees status.

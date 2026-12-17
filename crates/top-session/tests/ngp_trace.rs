@@ -51,7 +51,8 @@ fn tlcs900h_registers_and_traces_across_exclusive_cuts() {
     );
 
     let mut config = split.default_trace_config().unwrap();
-    assert_eq!(config.cpus, TraceCpuMask::TLCS900H);
+    // The default traces both CPUs of the Pocket. This boot never starts the Z80.
+    assert_eq!(config.cpus, TraceCpuMask::TLCS900H.union(TraceCpuMask::Z80));
     assert!(!config.capture_registers);
     assert_eq!(
         split.set_trace_logging(Some(top_host_api::TraceConfig::default())),

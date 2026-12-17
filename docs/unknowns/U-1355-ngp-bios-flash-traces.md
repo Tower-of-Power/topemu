@@ -19,3 +19,5 @@ Archive traces from both console models by BIOS SHA-1, with fitted and absent se
 ## Current implementation choice
 
 Execute original guest firmware atop the normal cartridge device. Leave unresolved call-specific behavior to firmware execution and trace verification.
+
+CART1 (#335) verifies the shared byte interface with a project-authored routine in BIOS space that issues the unlock and program cycles, and with direct bus commands. BIOS-hash-pinned call traces need the private firmware and games and stay open.

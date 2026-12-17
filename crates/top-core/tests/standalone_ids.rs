@@ -345,17 +345,17 @@ fn a2600_tables_files_and_probes() {
             (
                 0xa2a1_cf7b_d369_040f,
                 0xa17a_7549_422e_948c,
-                0xcf18_f28d_9324_f123,
+                0xc7fe_36e8_d037_65e7,
             ),
             (
                 0xa2a1_cf7b_d369_040f,
                 0xa17a_7549_422e_948c,
-                0xcf18_f28d_9324_f123,
+                0xc7fe_36e8_d037_65e7,
             ),
             (
                 0x9be7_58e9_4153_6ed6,
                 0xa17a_7549_422e_948c,
-                0xcf18_f28d_9324_f123,
+                0xc7fe_36e8_d037_65e7,
             ),
         ]
     );
@@ -365,7 +365,7 @@ fn a2600_tables_files_and_probes() {
 fn ngp_board_identity() {
     use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp};
     use top_state::Stateful;
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 4));
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 5));
     assert_eq!(
         top_state::file::layout::<top_core::ngp::Board>(),
         0x92de_7e68_5f8b_1979
@@ -378,6 +378,14 @@ fn ngp_board_identity() {
         top_state::file::layout::<top_audio::ngp::NgpMixer>(),
         0xcc7f_23c7_4206_9fe8
     );
+    assert_eq!(
+        (
+            top_cart::ngp::Flash::CHUNK,
+            top_cart::ngp::Flash::VERSION,
+            top_state::file::layout::<top_cart::ngp::Flash>()
+        ),
+        (*b"NFLA", 1, 0x65de_a99d_5c8c_27cf)
+    );
     let mut cart = vec![0; 0x80000].into_boxed_slice();
     cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
     cart[28..32].copy_from_slice(&0x20_0040_u32.to_le_bytes());
@@ -388,7 +396,7 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 5);
+    assert_eq!(system.ngp_state_identity().1, 6);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);

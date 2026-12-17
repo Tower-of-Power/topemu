@@ -36,7 +36,7 @@ const JACK_CHUNK: [u8; 4] = *b"A26J";
 const INPUT_CHUNK: [u8; 4] = *b"A26I";
 const SERIAL_CHUNK: [u8; 4] = *b"A26E";
 const BOARD_VERSION: u16 = 4;
-const CART_VERSION: u16 = 4;
+const CART_VERSION: u16 = 5;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
 pub struct Parameters {

@@ -769,6 +769,10 @@ impl NgpDebugSession {
         if physical(space).is_some() {
             return Some((space, address));
         }
+        // The sound CPU sees the shared RAM at the bottom of its own map.
+        if space == super::SOUND_Z80_SPACE {
+            return (address < NgpMemory::Shared.len() as u64).then_some((SHARED_RAM, address));
+        }
         if space != TLCS900H_SPACE {
             return None;
         }
