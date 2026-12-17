@@ -511,6 +511,7 @@ pub use mutation::{
 };
 use sha2::{Digest, Sha256};
 use top_bus::Master;
+use top_cart::ngp::{Evidence, Flash, Profile, Timing, normalize, resolve};
 use top_state::{MachineIdentity, StateError, Synced};
 use top_time::{DomainId, Time};
 use top_tlcs900::{Cpu, Stop};
@@ -523,7 +524,7 @@ pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
-const EPOCH: u32 = 5;
+const EPOCH: u32 = 6;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -570,6 +571,7 @@ pub struct Machine {
     sound: Z80,
     board: Board,
     rtc: Rtc,
+    flash: Flash,
     memory: Memory,
     audio: Audio,
     /// Finished lines, for display. Output only: not part of the state.
@@ -582,6 +584,43 @@ pub struct Config {
     cart: Box<[u8]>,
     synthetic: bool,
     calendar: [u8; 7],
+    /// Resolved flash geometry and timing (ADR-0019 IDEN).
+    profile: Profile,
+    /// SHA-256 over the normalized per-select images.
+    images: [u8; 32],
+}
+
+/// A cartridge image with the evidence that resolves its flash profile.
+pub struct Cartridge {
+    pub image: Box<[u8]>,
+    pub evidence: Evidence,
+    pub timing: Timing,
+}
+
+impl Config {
+    fn new(
+        model: Model,
+        bios: Box<[u8]>,
+        cart: Box<[u8]>,
+        profile: Profile,
+        synthetic: bool,
+        calendar: [u8; 7],
+    ) -> Self {
+        let mut digest = Sha256::new();
+        for image in normalize(&profile, &cart).iter().flatten() {
+            digest.update((image.len() as u64).to_be_bytes());
+            digest.update(image);
+        }
+        Self {
+            model,
+            bios,
+            cart,
+            synthetic,
+            calendar,
+            profile,
+            images: digest.finalize().into(),
+        }
+    }
 }
 
 impl Config {
@@ -597,6 +636,8 @@ impl Config {
             hash.update((image.len() as u64).to_be_bytes());
             hash.update(Sha256::digest(image));
         }
+        hash.update(self.profile.identity());
+        hash.update(self.images);
         let mut out = [0; 16];
         out.copy_from_slice(&hash.finalize()[..16]);
         out
@@ -615,20 +656,60 @@ impl System<Ngp> {
         cart: Box<[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, StateError> {
+        Self::ngp_testboot_timed(model, bios, cart, Timing::IMMEDIATE, instance)
+    }
+
+    /// As [`Self::ngp_testboot`] with a scripted flash timing profile.
+    /// # Errors
+    /// Rejects invalid fixture geometry, header or state layout.
+    pub fn ngp_testboot_timed(
+        model: Model,
+        bios: Box<[u8]>,
+        cart: Box<[u8]>,
+        timing: Timing,
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
         if bios.len() != BIOS_LEN
             || !matches!(cart.len(), 0x8_0000 | 0x10_0000 | 0x20_0000 | 0x40_0000)
             || top_cart::ngp::classify(&cart, false, cart.len() == 0x40_0000).is_err()
         {
             return Err(StateError::Layout);
         }
+        let profile = resolve(&cart, Evidence::Auto, timing)
+            .map_err(|_| StateError::Layout)?
+            .profile;
         Self::power_on_ngp(
-            Config {
-                model,
-                bios,
-                cart,
-                synthetic: true,
-                calendar: rtc::FIXED,
-            },
+            Config::new(model, bios, cart, profile, true, rtc::FIXED),
+            instance,
+        )
+    }
+
+    /// Boot a resolved stock BIOS with a cartridge. The caller validates the
+    /// firmware role and SHA-1 in top-content and the cartridge header with
+    /// `top_cart::ngp::classify`. The flash profile follows Flash §2.
+    /// # Errors
+    /// Rejects the wrong firmware length, an invalid seed, an image no
+    /// profile can hold or an invalid state layout.
+    pub fn ngp_cartridge(
+        model: Model,
+        bios: Box<[u8]>,
+        cartridge: Cartridge,
+        calendar: [u8; 7],
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        if bios.len() != BIOS_LEN || !rtc::valid_seed(calendar) {
+            return Err(StateError::Layout);
+        }
+        let Cartridge {
+            image,
+            evidence,
+            timing,
+        } = cartridge;
+        let profile = resolve(&image, evidence, timing)
+            .map_err(|_| StateError::Layout)?
+            .profile;
+        Self::power_on_ngp(
+            Config::new(model, bios, image, profile, false, calendar),
             instance,
         )
     }
@@ -647,14 +728,12 @@ impl System<Ngp> {
         if bios.len() != BIOS_LEN || !rtc::valid_seed(calendar) {
             return Err(StateError::Layout);
         }
+        let profile = Profile {
+            chips: [None, None],
+            timing: Timing::IMMEDIATE,
+        };
         Self::power_on_ngp(
-            Config {
-                model,
-                bios,
-                cart: Box::default(),
-                synthetic: false,
-                calendar,
-            },
+            Config::new(model, bios, Box::default(), profile, false, calendar),
             instance,
         )
     }
@@ -673,11 +752,12 @@ impl System<Ngp> {
         let machine = Machine {
             board: Board::new(),
             rtc: Rtc::new(config.calendar),
+            flash: Flash::default(),
+            memory: Memory::new(&config.profile, &config.cart),
             config,
             cpu: Cpu::power_on(RESET_HOLD, 4),
             mcu: Mcu::default(),
             sound: sound::fresh(0),
-            memory: Memory::new(),
             audio: Audio::new(),
             frame: Frame::new(),
         };
@@ -753,6 +833,7 @@ impl System<Ngp> {
             &m.memory,
             &m.mcu,
             &m.rtc,
+            &m.flash,
             address & 0xff_ffff,
             self.cut().edge,
         )
@@ -832,6 +913,7 @@ impl Machine {
             b.enabled.then(|| self.sound.now().max(b.retry)),
             Some(b.kge.next),
             Some(self.rtc.next),
+            self.flash.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -844,9 +926,14 @@ impl Machine {
         // host input or timer changes the same register during this tick.
         let prior = self.mcu;
         let pins = self.sound_inputs();
-        let data = self
-            .board
-            .sample_main(&self.config, &self.memory, &prior, &self.rtc, at);
+        let data = self.board.sample_main(
+            &self.config,
+            &self.memory,
+            &prior,
+            &self.rtc,
+            &self.flash,
+            at,
+        );
         let zdata = self.sample_sound(at);
         let mut reset = false;
         while let Some(event) = self.board.events[0].filter(|e| e.at == at) {
@@ -876,6 +963,11 @@ impl Machine {
         if self.rtc.next == at {
             self.rtc.second();
         }
+        // After the samples above: a poll at the deadline tick still sees status.
+        if self.flash.deadline().is_some_and(|due| due <= at) {
+            self.memory
+                .settle_flash(&mut self.flash, &self.config.profile, at);
+        }
         if reset {
             self.reset(at);
         }
@@ -885,6 +977,8 @@ impl Machine {
             instruction_address: 0,
             board: &mut self.board,
             rtc: &mut self.rtc,
+            flash: &mut self.flash,
+            profile: self.config.profile,
             memory: &mut self.memory,
             mcu: &mut self.mcu,
             prior,

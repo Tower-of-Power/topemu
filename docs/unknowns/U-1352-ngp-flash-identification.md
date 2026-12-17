@@ -19,3 +19,5 @@ Archive board photographs, base image hashes, select and address traces, and ful
 ## Current implementation choice
 
 Use the profile resolution and ares alias/missing-select baseline in the spec. Keep an ambiguous geometry read-only.
+
+Implemented in `crates/top-cart/src/ngp/flash.rs` (CART1, #335): the explicit chip map, then retail length defaults (the hash catalogue is not shipped yet). A 4 MiB image maps two writable chips only when its second half differs from the first and is not a constant fill. Anything else above 2 MiB maps read-only with a diagnostic. Autoselect offsets 2 and 3 report `$02`/`$80` for the known SNK ID pairs and `$FF` for any other supplied pair. A read of an absent select returns `$00`.
