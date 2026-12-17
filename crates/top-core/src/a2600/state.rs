@@ -16,12 +16,13 @@ use super::{
 };
 use super::{
     A2600BoardState,
+    audio::TiaSound,
     cart::{Geometry, Latches},
 };
 use top_tia::Tia;
 
 pub(super) const POLICY: &[u8] =
-    b"A2600/6507/TIA-video-v2/6532/phase-v1/frame-cut-2/tier-a-v1/tier2-v1";
+    b"A2600/6507/TIA-video-v2/6532/phase-v1/frame-cut-2/tier-a-v1/tier2-v1/tia-audio-v1";
 const BOARD_CHUNK: [u8; 4] = *b"A260";
 const TIA_CHUNK: [u8; 4] = *b"TIA ";
 const RIOT_CHUNK: [u8; 4] = *b"RIOT";
@@ -29,11 +30,13 @@ const CART_CHUNK: [u8; 4] = *b"A26C";
 const LEFT_PATH: [u8; 4] = [5, 0, 0, 0];
 const RIGHT_PATH: [u8; 4] = [6, 0, 0, 0];
 const INPUT_PATH: [u8; 4] = [8, 0, 0, 0];
+const SOUND_PATH: [u8; 4] = [9, 0, 0, 0];
+const SOUND_CHUNK: [u8; 4] = *b"A26S";
 const JACK_CHUNK: [u8; 4] = *b"A26J";
 const INPUT_CHUNK: [u8; 4] = *b"A26I";
 const SERIAL_CHUNK: [u8; 4] = *b"A26E";
 const BOARD_VERSION: u16 = 3;
-const CART_VERSION: u16 = 3;
+const CART_VERSION: u16 = 4;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
 pub struct Parameters {
@@ -60,6 +63,8 @@ pub struct Scalars {
     pins: InputPins,
     #[id(8)]
     serial: eeprom::Serial,
+    #[id(9)]
+    sound: TiaSound,
 }
 
 impl Machine {
@@ -80,6 +85,7 @@ impl Machine {
             jacks: self.ports.jacks,
             pins: self.ports.pins,
             serial: self.ports.serial,
+            sound: self.sound,
         }
     }
 }
@@ -163,6 +169,7 @@ impl Stateful for Machine {
         self.ports.jacks = src.jacks;
         self.ports.pins = src.pins;
         self.ports.serial = src.serial;
+        self.sound = src.sound;
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -175,6 +182,7 @@ impl Stateful for Machine {
         describe::<Jack, _>(w, RIGHT_PATH, JACK_CHUNK);
         describe::<InputPins, _>(w, INPUT_PATH, INPUT_CHUNK);
         describe::<eeprom::Serial, _>(w, eeprom::PATH, SERIAL_CHUNK);
+        describe::<TiaSound, _>(w, SOUND_PATH, SOUND_CHUNK);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -187,12 +195,14 @@ impl Stateful for Machine {
         hash(&mut f, RIGHT_PATH, JACK_CHUNK, &s.jacks[1]);
         hash(&mut f, INPUT_PATH, INPUT_CHUNK, &s.pins);
         hash(&mut f, eeprom::PATH, SERIAL_CHUNK, &s.serial);
+        hash(&mut f, SOUND_PATH, SOUND_CHUNK, &s.sound);
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
         Cpu::<M6507>::validate(&s.cpu, &())?;
         if !s.riot.valid()
             || !s.tia.valid()
+            || !s.sound.valid(parameters.config.ticks_per_second())
             || !s.cart.valid(
                 parameters.config.scheme,
                 Geometry {
@@ -242,6 +252,7 @@ impl Stateful for Machine {
             || at > MAX_CUT
             || u64::from(s.tia.timing.h()) % 3 != (at / COLOUR_TICKS) % 3
             || s.board.events[0].at.is_some_and(|tick| tick < at)
+            || s.sound.at() != at
             || s.tia.timing.boundary().is_some_and(|b| {
                 b.at > at || b.at % CPU_TICKS != 0 || b.sequence > b.at / CPU_TICKS
             })
@@ -280,6 +291,9 @@ impl Stateful for Machine {
         if let Some(ram) = &self.cart.ram {
             f(ram);
         }
+        if let Some(flash) = &self.cart.flash {
+            f(flash);
+        }
         if let Some(image) = &self.ports.image {
             f(&image.working);
         }
@@ -289,6 +303,9 @@ impl Stateful for Machine {
         f(&mut self.riot.ram);
         if let Some(ram) = &mut self.cart.ram {
             f(ram);
+        }
+        if let Some(flash) = &mut self.cart.flash {
+            f(flash);
         }
         if let Some(image) = &mut self.ports.image {
             f(&mut image.working);
@@ -369,7 +386,8 @@ impl FileMachine for Machine {
         visit(v, LEFT_PATH, JACK_CHUNK, &mut s.jacks[0])?;
         visit(v, RIGHT_PATH, JACK_CHUNK, &mut s.jacks[1])?;
         visit(v, INPUT_PATH, INPUT_CHUNK, &mut s.pins)?;
-        visit(v, eeprom::PATH, SERIAL_CHUNK, &mut s.serial)
+        visit(v, eeprom::PATH, SERIAL_CHUNK, &mut s.serial)?;
+        visit(v, SOUND_PATH, SOUND_CHUNK, &mut s.sound)
     }
 }
 
@@ -520,6 +538,7 @@ mod tests {
         for (tag, digest) in [
             (BOARD_CHUNK, file::layout::<A2600BoardState>()),
             (JACK_CHUNK, file::layout::<Jack>()),
+            (SOUND_CHUNK, file::layout::<TiaSound>()),
         ] {
             let row = alloc::format!(
                 "{:08x} {} {digest:016x}",

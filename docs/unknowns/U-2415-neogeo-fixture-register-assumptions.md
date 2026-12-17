@@ -29,6 +29,14 @@ from memory of the public wiki pages. No page was re-read for this entry and
 no emulator or hardware ran the cartridge. Confidence: community
 documentation, unqualified.
 
+## Oracle result (I-NG-ORACLE0, 2026-12-17)
+
+MAME 0.289 loads the cartridge and the six regions equal the fixture byte for
+byte, but neither the MVS nor the AES BIOS starts the program, so no register,
+port or header assumption above was exercised. What the BIOS requires of the
+header is [U-2449](U-2449-neogeo-bios-cartridge-acceptance.md). This entry stays
+open until a fixture header makes the oracle reach the mailbox.
+
 ## How it could be settled
 
 S-NG-SYS and S-NG-AV settle each register in their module headers. Running the

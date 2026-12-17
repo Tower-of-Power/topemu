@@ -697,14 +697,14 @@
 //!     carries only the WDSW dump. \[2]\[3]\[6]\[8]\[13] (U-1449).
 //!
 //! 19. **Implemented boards and the choices they rest on.** The code covers
-//!     4KSC, 3E, 3EX, 3E+, EF/EFSC, DF/DFSC, BF/BFSC, F0, FC, MDM, SB, X07 and
-//!     the seven multicart wrappers, besides the tier-1 boards. The rest of
-//!     the tier-2 list (FA2, CM, WD/WDSW, 4A50) and every scheme in notes 10
-//!     to 14 still return `UnsupportedScheme`. These readings fill places
-//!     where notes 2 to 9 leave room. None changes a stated rule.
+//!     4KSC, 3E, 3EX, 3E+, EF/EFSC, DF/DFSC, BF/BFSC, F0, FC, MDM, SB, X07,
+//!     FA2, CM, WD, WDSW, 4A50 and the seven multicart wrappers, besides the
+//!     tier-1 boards. Every scheme in notes 10 to 14 still returns
+//!     `UnsupportedScheme`. These readings fill places where notes 2 to 9
+//!     leave room. None changes a stated rule.
 //!
 //!     - Start banks follow the table: EF 1, EFSC 15, DF and DFSC 15, BF 1,
-//!       BFSC 15, F0 15, SB last, all others 0. The SC variants put the
+//!       BFSC 15, F0 15, SB last, CM 3, all others 0. The SC variants put the
 //!       128-byte RAM at $1000–10FF, so ROM starts at $1100 in every bank.
 //!     - 3E decodes only W $003E and W $003F, with no TIA mirrors. 3F keeps
 //!       its wider $0000–003F write decode. The 3E and 3EX low window is RAM
@@ -721,6 +721,29 @@
 //!       4 KiB 4K, then 8, 16 and 32 KiB as F8, F6 and F4. Larger slices are
 //!       not accepted. `Config::game` mounts the first slice. Each host power
 //!       cycle advances it, and the index is saved with the other latches.
+//!     - WD counts CPU cycles from power-on. A hotspot read at cycle t
+//!       commits at the first later read at cycle t + 4 or beyond. A request
+//!       that has expired is committed before a newer hotspot read is
+//!       recorded. The 64-byte RAM ports overlay the first 128 bytes of
+//!       window 0 in every layout, and the debugger lists the four ROM
+//!       windows only. WDSW's `dump blocks` are the 1 KiB windows: blocks 2
+//!       and 3 of the first 8 KiB trade places on load.
+//!     - FA2 budgets are fixed CPU-cycle counts at the NTSC clock, 597 for a
+//!       read and 120,512 for a write, so a PAL console takes about one per
+//!       cent longer in real time. The first access to $1FF4 with a command
+//!       in RAM offset 255 starts the clock, any access once it has run out
+//!       completes the command and clears that byte, and a flash write copies
+//!       the whole RAM, command byte included, before the clear. The flash
+//!       is a 256-byte durable block that starts erased ($FF); wiring it to
+//!       the host's save files is open. A six-bank image has no flash port.
+//!     - CM models the SWCHA bank select and the RAM window only. The
+//!       keyboard column counter and cassette clock of note 7 are not
+//!       modelled. Power-on leaves the RAM unmapped and ROM in every window.
+//!     - 4A50 applies the three console aliases ($0074, $0075 and $0078) on
+//!       every console-space access, and the table and fixed-page decodes
+//!       only after an arming cycle. RAM is 32 KiB, addressed in 2 KiB
+//!       slices for the low and middle windows and 256-byte pages for the
+//!       high window. A short image is mirrored to 128 KiB.
 //!
 //! # Known unknowns
 //!

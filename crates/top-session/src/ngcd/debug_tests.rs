@@ -1,0 +1,1031 @@
+// SPDX-License-Identifier: MPL-2.0
+//! T-NEO-DBG1 on the Neo Geo CD: access rules, step over/out/run-to, call
+//! history, last writer, mutation, freezes and memory search, all on synthetic
+//! firmware. The 68000 loops over a call, a RAM write and a branch; the Z80 is
+//! programmed through the debugger's own edit at the first cut.
+use super::tests::{Audio, PROFILE, debug_field, register, save, stop_of};
+use super::*;
+use crate::debug::neo::{NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE};
+use top_core::ngcd::{Firmware, SYSTEM_ROM_LEN, ZOOM_ROM_LEN};
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, DebugError, LastWriter, MemorySearchEndian,
+    MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchSignedness, MemorySearchWidth, MutationChange, MutationOrigin, RegisterPoke, Rule,
+    RuleAction, RuleSelector, StepUnit, StopDetail, WriterOrigin,
+};
+
+const PROGRAM_RAM: AddressSpace = AddressSpace(2);
+const SYSTEM_ROM: AddressSpace = AddressSpace(3);
+const PALETTE_RAM: AddressSpace = AddressSpace(4);
+const Z80_RAM: AddressSpace = AddressSpace(8);
+
+/// 68000 loop. `c00120` is a subroutine that adds 2 to D1 and returns.
+///
+/// ```text
+/// c00100  move.b #1,$ff0183   release the Z80
+/// c00108  moveq  #0,d0
+/// c0010a  bsr.s  c00120
+/// c0010c  addq.l #1,d0
+/// c0010e  move.w d0,$100000
+/// c00114  bra.s  c0010a
+/// c00120  addq.l #1,d1
+/// c00122  addq.l #1,d1
+/// c00124  rts
+/// ```
+fn firmware() -> Firmware {
+    let mut system = vec![0; SYSTEM_ROM_LEN];
+    system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    let main: [u16; 14] = [
+        0x13fc, 1, 0x00ff, 0x0183, 0x7000, 0x6114, 0x5280, 0x33c0, 0x0010, 0x0000, 0x60f4,
+        // c00120 is below, at its own offset.
+        0, 0, 0,
+    ];
+    for (bytes, word) in system[0x100..0x11c].chunks_exact_mut(2).zip(main) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    for (bytes, word) in system[0x120..]
+        .chunks_exact_mut(2)
+        .zip([0x5281_u16, 0x5281, 0x4e75])
+    {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    Firmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap()
+}
+
+/// Z80 program: `CALL 0010` then a jump back; `0010` increments A twice and returns.
+const Z80_CODE: [(u64, &[u8]); 2] = [
+    (0x0000, &[0xcd, 0x10, 0x00, 0x18, 0xfb]),
+    (0x0010, &[0x3c, 0x3c, 0xc9]),
+];
+
+fn session() -> NgcdSession {
+    let mut session = NgcdSession::from_ngcd_system(
+        System::ngcd_boot_with_media(
+            PROFILE,
+            firmware(),
+            None,
+            NonZeroU64::MIN,
+            Box::default(),
+            None,
+        )
+        .unwrap(),
+    );
+    let probe = session.probe().unwrap();
+    for (address, bytes) in Z80_CODE {
+        probe.edit_memory(Z80_RAM, address, bytes).unwrap();
+    }
+    session
+}
+
+fn access(
+    source: SourceId,
+    space: AddressSpace,
+    addresses: core::ops::RangeInclusive<u64>,
+    kind: AccessKind,
+    lanes: u8,
+    value: Option<u64>,
+) -> Rule {
+    Rule {
+        source,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(space),
+            addresses,
+            kind,
+            lanes,
+            phase: AccessPhase::Post,
+            value,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    }
+}
+
+fn instruction(source: SourceId, pc: u32) -> Rule {
+    Rule {
+        source,
+        selector: RuleSelector::Instruction { pc },
+    }
+}
+
+fn pc_of(session: &mut NgcdSession, source: SourceId) -> u32 {
+    session.probe().unwrap().location(source).unwrap().pc
+}
+
+fn clear_all(session: &mut NgcdSession) {
+    let probe = session.probe().unwrap();
+    for (id, _) in probe.rules() {
+        probe.clear_rule(id).unwrap();
+    }
+}
+
+fn peek(session: &mut NgcdSession, space: AddressSpace, address: u64, len: usize) -> Vec<u8> {
+    let mut out = vec![0; len];
+    session
+        .probe()
+        .unwrap()
+        .peek(space, address, &mut out)
+        .unwrap();
+    out
+}
+
+/// Finish the second field with nothing armed and compare it with a plain run.
+fn assert_matches_plain(session: &mut NgcdSession, pcm: &mut Audio) {
+    let mut plain = self::session();
+    let mut plain_pcm = Audio::default();
+    for _ in 0..2 {
+        assert_eq!(
+            debug_field(&mut plain, &mut plain_pcm),
+            RunOutcome::FrameDone
+        );
+    }
+    while session.cut().edge < plain.cut().edge {
+        assert_eq!(debug_field(session, pcm), RunOutcome::FrameDone);
+    }
+    assert_eq!(session.cut(), plain.cut());
+    assert_eq!(session.digests(), plain.digests());
+    // The debugger's own edits leave the machine; only they differ from boot.
+    assert_eq!(
+        save(session, StateContext::SameBinary),
+        save(&mut plain, StateContext::SameBinary)
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One scenario per contract.
+fn access_rules_follow_the_lane_value_and_execute_contract() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+
+    // What the family does not model is refused, not approximated.
+    let base = access(
+        NEO_M68K,
+        NEO_M68K_SPACE,
+        0x10_0000..=0x10_0001,
+        AccessKind::Write,
+        3,
+        None,
+    );
+    let with = |edit: &dyn Fn(&mut RuleSelector)| {
+        let mut rule = base.clone();
+        edit(&mut rule.selector);
+        rule
+    };
+    assert_eq!(
+        probe.set_rule(with(&|s| {
+            if let RuleSelector::Access { phase, .. } = s {
+                *phase = AccessPhase::Pre;
+            }
+        })),
+        Err(DebugError::Unsupported)
+    );
+    assert_eq!(
+        probe.set_rule(with(&|s| {
+            if let RuleSelector::Access { status, .. } = s {
+                *status = Some(1);
+            }
+        })),
+        Err(DebugError::Unsupported)
+    );
+    assert_eq!(
+        probe.set_rule(with(&|s| {
+            if let RuleSelector::Access { action, .. } = s {
+                *action = RuleAction::Mark;
+            }
+        })),
+        Err(DebugError::Unsupported)
+    );
+    assert_eq!(
+        probe.set_rule(with(&|s| {
+            if let RuleSelector::Access { space, .. } = s {
+                *space = AccessSpace::Architectural(NEO_Z80_SPACE);
+            }
+        })),
+        Err(DebugError::Unsupported)
+    );
+    assert_eq!(
+        probe.set_rule(with(&|s| {
+            if let RuleSelector::Access { lanes, .. } = s {
+                *lanes = 4;
+            }
+        })),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        probe.set_rule(access(
+            NEO_Z80,
+            NEO_Z80_SPACE,
+            0..=0,
+            AccessKind::Read,
+            3,
+            None
+        )),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        probe.set_rule(access(
+            NEO_M68K,
+            NEO_M68K_SPACE,
+            0..=0x100_0000,
+            AccessKind::Read,
+            3,
+            None
+        )),
+        Err(DebugError::InvalidTarget)
+    );
+
+    // A word write at 0x100000 stops once, with the cycle's lanes and payload.
+    let write = probe.set_rule(base.clone()).unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!((stop.source, stop.rule_id), (NEO_M68K, write));
+    assert_eq!(
+        stop.detail,
+        StopDetail::Access {
+            space: AccessSpace::Architectural(NEO_M68K_SPACE),
+            address: 0x10_0000,
+            kind: AccessKind::Write,
+            lanes: 3,
+            phase: AccessPhase::Post,
+            value: Some(1),
+            status: Some(0),
+        }
+    );
+    assert_eq!(peek(&mut session, PROGRAM_RAM, 0x10_0000, 2), [0, 1]);
+    // Resuming reports the next iteration, never the stop already taken.
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert!(matches!(
+        stop.detail,
+        StopDetail::Access { value: Some(2), .. }
+    ));
+
+    // The value filter selects one write.
+    let probe = session.probe().unwrap();
+    let write = probe
+        .replace_rule(
+            write,
+            access(
+                NEO_M68K,
+                NEO_M68K_SPACE,
+                0x10_0000..=0x10_0001,
+                AccessKind::Write,
+                3,
+                Some(5),
+            ),
+        )
+        .unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, write);
+    assert!(matches!(
+        stop.detail,
+        StopDetail::Access { value: Some(5), .. }
+    ));
+
+    // Lanes: the word cycle carries both bytes, so the upper lane of the odd
+    // address is the byte that is not at that address and never matches.
+    let probe = session.probe().unwrap();
+    let write = probe
+        .replace_rule(
+            write,
+            access(
+                NEO_M68K,
+                NEO_M68K_SPACE,
+                0x10_0001..=0x10_0001,
+                AccessKind::Write,
+                2,
+                None,
+            ),
+        )
+        .unwrap();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    let write = probe
+        .replace_rule(
+            write,
+            access(
+                NEO_M68K,
+                NEO_M68K_SPACE,
+                0x10_0001..=0x10_0001,
+                AccessKind::Write,
+                1,
+                None,
+            ),
+        )
+        .unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, write);
+    assert!(matches!(
+        stop.detail,
+        StopDetail::Access {
+            address: 0x10_0000,
+            lanes: 3,
+            ..
+        }
+    ));
+
+    // Read: the RTS pops the return address from the stack the BSR pushed.
+    let probe = session.probe().unwrap();
+    let read = probe
+        .replace_rule(
+            write,
+            access(
+                NEO_M68K,
+                NEO_M68K_SPACE,
+                0x10_cff0..=0x10_cfff,
+                AccessKind::Read,
+                3,
+                None,
+            ),
+        )
+        .unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, read);
+    assert!(matches!(
+        stop.detail,
+        StopDetail::Access {
+            address: 0x10_cffc,
+            kind: AccessKind::Read,
+            ..
+        }
+    ));
+
+    // Execute stops at the decode, through the bus address space too.
+    let probe = session.probe().unwrap();
+    probe.clear_rule(read).unwrap();
+    let execute = probe
+        .set_rule(Rule {
+            source: NEO_M68K,
+            selector: RuleSelector::Access {
+                space: AccessSpace::Bus(0),
+                addresses: 0xc0_0120..=0xc0_0124,
+                kind: AccessKind::Execute,
+                lanes: 0,
+                phase: AccessPhase::Post,
+                value: None,
+                status: None,
+                action: RuleAction::Stop,
+            },
+        })
+        .unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, execute);
+    assert_eq!(
+        stop.detail,
+        StopDetail::Access {
+            space: AccessSpace::Bus(0),
+            address: 0xc0_0120,
+            kind: AccessKind::Execute,
+            lanes: 0,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+        }
+    );
+    assert_eq!(stop.location.unwrap().pc, 0xc0_0120);
+
+    // The Z80 stack push is a write on its own CPU, with the single lane.
+    let probe = session.probe().unwrap();
+    probe.clear_rule(execute).unwrap();
+    let push = probe
+        .set_rule(access(
+            NEO_Z80,
+            NEO_Z80_SPACE,
+            0xfff0..=0xffff,
+            AccessKind::Write,
+            1,
+            None,
+        ))
+        .unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!((stop.source, stop.rule_id), (NEO_Z80, push));
+    assert!(matches!(
+        stop.detail,
+        StopDetail::Access {
+            kind: AccessKind::Write,
+            lanes: 1,
+            ..
+        }
+    ));
+
+    // Every stop and resume left the machine on the undisturbed timeline.
+    clear_all(&mut session);
+    assert_matches_plain(&mut session, &mut pcm);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One scenario per contract.
+fn step_over_out_and_run_to_use_the_stack_journal() {
+    use top_host_api::observe::StackFlow;
+
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    let call = probe.set_rule(instruction(NEO_M68K, 0xc0_010a)).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(pc_of(&mut session, NEO_M68K), 0xc0_010a);
+
+    // Over: the BSR runs to its return address with the subroutine done.
+    let probe = session.probe().unwrap();
+    probe.clear_rule(call).unwrap();
+    let over = probe.step(StepUnit::Over { master: NEO_M68K }).unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, over);
+    assert_eq!(
+        stop.detail,
+        StopDetail::Step(StepUnit::Over { master: NEO_M68K })
+    );
+    assert_eq!(pc_of(&mut session, NEO_M68K), 0xc0_010c);
+    assert_eq!(register(&mut session, NEO_M68K, "D1"), 2);
+
+    // Over on an instruction that is not a call is one instruction.
+    let probe = session.probe().unwrap();
+    probe.step(StepUnit::Over { master: NEO_M68K }).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(pc_of(&mut session, NEO_M68K), 0xc0_010e);
+
+    // Into the next call, then out of it. The call history shows the frame.
+    let probe = session.probe().unwrap();
+    let call = probe.set_rule(instruction(NEO_M68K, 0xc0_010a)).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    let probe = session.probe().unwrap();
+    probe.clear_rule(call).unwrap();
+    probe
+        .step(StepUnit::Instruction { master: NEO_M68K })
+        .unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(pc_of(&mut session, NEO_M68K), 0xc0_0120);
+    let history = session.probe().unwrap().call_history(NEO_M68K).unwrap();
+    let (boundary, _) = history.events.last().copied().unwrap();
+    assert!(
+        matches!(
+            boundary.flow,
+            StackFlow::Call {
+                return_pc: 0xc0_010c,
+                ..
+            }
+        ),
+        "{boundary:?}"
+    );
+    let out = session
+        .probe()
+        .unwrap()
+        .step(StepUnit::Out { master: NEO_M68K })
+        .unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, out);
+    assert_eq!(
+        stop.detail,
+        StopDetail::Step(StepUnit::Out { master: NEO_M68K })
+    );
+    assert_eq!(pc_of(&mut session, NEO_M68K), 0xc0_010c);
+    assert_eq!(register(&mut session, NEO_M68K, "D1"), 4);
+    let history = session.probe().unwrap().call_history(NEO_M68K).unwrap();
+    assert!(matches!(
+        history.events.last().unwrap().0.flow,
+        StackFlow::Return { .. }
+    ));
+
+    // Run to: a private one-shot breakpoint that reports as a step.
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.step(StepUnit::RunTo {
+            master: NEO_M68K,
+            pc: 0x100_0000
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+    let run = probe
+        .step(StepUnit::RunTo {
+            master: NEO_M68K,
+            pc: 0xc0_0124,
+        })
+        .unwrap();
+    let stop = stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(stop.rule_id, run);
+    assert!(matches!(
+        stop.detail,
+        StopDetail::Step(StepUnit::RunTo { pc: 0xc0_0124, .. })
+    ));
+    assert_eq!(pc_of(&mut session, NEO_M68K), 0xc0_0124);
+    assert!(!session.probe().unwrap().armed());
+
+    // The Z80 steps over its CALL and out of the callee the same way.
+    let probe = session.probe().unwrap();
+    let entry = probe.set_rule(instruction(NEO_Z80, 0x0000)).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    let probe = session.probe().unwrap();
+    probe.clear_rule(entry).unwrap();
+    probe.step(StepUnit::Over { master: NEO_Z80 }).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(pc_of(&mut session, NEO_Z80), 0x0003);
+    let a = register(&mut session, NEO_Z80, "A");
+    let probe = session.probe().unwrap();
+    let inside = probe.set_rule(instruction(NEO_Z80, 0x0011)).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    let probe = session.probe().unwrap();
+    probe.clear_rule(inside).unwrap();
+    probe.step(StepUnit::Out { master: NEO_Z80 }).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(pc_of(&mut session, NEO_Z80), 0x0003);
+    assert!(register(&mut session, NEO_Z80, "A") > a);
+    let history = session.probe().unwrap().call_history(NEO_Z80).unwrap();
+    assert!(!history.events.is_empty());
+
+    // A line step has no meaning here.
+    assert_eq!(
+        session.probe().unwrap().step(StepUnit::Line),
+        Err(DebugError::Unsupported)
+    );
+}
+
+#[test]
+fn a_navigation_step_that_never_completes_reports_its_limit() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let unit = StepUnit::RunTo {
+        master: NEO_M68K,
+        pc: 0xc0_0200,
+    };
+    let id = session.probe().unwrap().step(unit).unwrap();
+    for _ in 0..59 {
+        assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    }
+    let RunOutcome::Stopped(reason) = debug_field(&mut session, &mut pcm) else {
+        panic!("expected the step limit")
+    };
+    assert!(reason.field_finalized && !reason.step_pending);
+    let stop = &reason.stops[0];
+    assert_eq!((stop.rule_id, stop.source), (id, NEO_M68K));
+    assert_eq!(stop.detail, StopDetail::StepLimit { unit, fields: 60 });
+    assert!(!session.probe().unwrap().armed());
+}
+
+#[test]
+fn last_writer_resolves_logical_addresses_to_physical_blocks() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.last_writer_tracking(), Some(false));
+    assert_eq!(
+        probe.last_writer(PROGRAM_RAM, 0x10_0000),
+        Err(DebugError::Unavailable)
+    );
+    probe.set_last_writer_tracking(true).unwrap();
+    assert!(probe.armed());
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.last_writer_storage(NEO_M68K_SPACE, 0x10_0001),
+        Some((PROGRAM_RAM, 0x10_0001))
+    );
+    assert_eq!(
+        probe.last_writer_storage(NEO_Z80_SPACE, 0x8000),
+        Some((Z80_RAM, 0x8000))
+    );
+    // A system-ROM address is not a write target.
+    assert_eq!(probe.last_writer_storage(NEO_M68K_SPACE, 0xc0_0000), None);
+    let LastWriter::Covered {
+        from,
+        through,
+        write,
+    } = probe.last_writer(PROGRAM_RAM, 0x10_0001).unwrap()
+    else {
+        panic!("the loop writes this byte every iteration")
+    };
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: 0xc0_010e });
+    assert_eq!((write.source, write.lanes), (NEO_M68K, 3));
+    assert!(from.edge <= write.at.edge && write.at.edge <= through.edge);
+    assert_eq!(through, session.cut());
+    // Each byte reports its own half of the word cycle, as the Mega Drive ring does.
+    let stored = peek(&mut session, PROGRAM_RAM, 0x10_0000, 2);
+    assert_eq!(u64::from(stored[1]), write.value);
+    let LastWriter::Covered { write: upper, .. } = session
+        .probe()
+        .unwrap()
+        .last_writer(PROGRAM_RAM, 0x10_0000)
+        .unwrap()
+    else {
+        panic!("the upper byte of the same cycle")
+    };
+    assert_eq!(u64::from(stored[0]), upper.value);
+    assert_eq!((upper.at, upper.lanes), (write.at, write.lanes));
+
+    // The BSR's push is attributed to the BSR.
+    let probe = session.probe().unwrap();
+    let LastWriter::Covered { write, .. } = probe.last_writer(PROGRAM_RAM, 0x10_cffd).unwrap()
+    else {
+        panic!("the stack push")
+    };
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: 0xc0_010a });
+    // The Z80's own stack lives in its RAM.
+    assert!(matches!(
+        probe.last_writer(Z80_RAM, 0xfffe).unwrap(),
+        LastWriter::Covered { write, .. } if write.source == NEO_Z80 && write.lanes == 1
+    ));
+    // A byte nothing wrote reports the span instead of a writer.
+    assert!(matches!(
+        probe.last_writer(PROGRAM_RAM, 0x18_0000).unwrap(),
+        LastWriter::UnknownBeforeCoverage { through, .. } if through == session.cut()
+    ));
+}
+
+#[test]
+fn a_resumed_stop_does_not_record_its_write_twice() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    probe.set_last_writer_tracking(true).unwrap();
+    probe
+        .set_rule(access(
+            NEO_M68K,
+            NEO_M68K_SPACE,
+            0x10_0000..=0x10_0001,
+            AccessKind::Write,
+            3,
+            None,
+        ))
+        .unwrap();
+    for _ in 0..3 {
+        stop_of(debug_field(&mut session, &mut pcm));
+    }
+    // Three iterations, three writes to the byte.
+    assert_eq!(session.debug.writer_runs_at(PROGRAM_RAM, 0x10_0000), 3);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One scenario per contract.
+fn memory_edits_pokes_and_undo_follow_the_mutation_contract() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    let transcript = probe.mutation_transcript().unwrap();
+    // The two Z80 program edits made at boot are the first transcript entries.
+    assert_eq!(transcript.entries.len(), Z80_CODE.len());
+
+    // Refusals apply nothing and write no entry.
+    assert_eq!(
+        probe.edit_memory(SYSTEM_ROM, 0, &[1]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        probe.edit_memory(PALETTE_RAM, 0, &[1]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        probe.edit_memory(NEO_M68K_SPACE, 0xc0_0100, &[1]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        probe.edit_memory(NEO_M68K_SPACE, 0x30_0000, &[1]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        probe.edit_memory(NEO_M68K_SPACE, 0x100_0000, &[1]),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        probe.edit_memory(NEO_Z80_SPACE, 0xffff, &[1, 2]),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        probe.edit_memory(PROGRAM_RAM, 0x1f_ffff, &[1, 2]),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(probe.mutation_transcript().unwrap().entries.len(), 2);
+
+    // A change is recorded with its stored before and after image, through
+    // either the logical map or the physical block.
+    probe
+        .edit_memory(NEO_M68K_SPACE, 0x10_0100, &[1, 2, 3, 4])
+        .unwrap();
+    assert_eq!(peek(&mut session, PROGRAM_RAM, 0x10_0100, 4), [1, 2, 3, 4]);
+    let probe = session.probe().unwrap();
+    let transcript = probe.mutation_transcript().unwrap();
+    let entry = transcript.entries.last().unwrap();
+    assert_eq!(entry.origin, MutationOrigin::UserEdit);
+    assert_eq!(
+        entry.changes,
+        [MutationChange::Memory {
+            space: NEO_M68K_SPACE,
+            address: 0x10_0100,
+            before: vec![0; 4],
+            after: vec![1, 2, 3, 4],
+        }]
+    );
+    assert!(transcript.can_undo && !transcript.can_redo);
+    // Writing what is already stored is an accepted no-op.
+    probe
+        .edit_memory(PROGRAM_RAM, 0x10_0100, &[1, 2, 3, 4])
+        .unwrap();
+    assert_eq!(probe.mutation_transcript().unwrap().entries.len(), 3);
+
+    // Undo and redo are themselves recorded, after a value match.
+    probe.undo_mutation().unwrap();
+    assert_eq!(peek(&mut session, PROGRAM_RAM, 0x10_0100, 4), [0; 4]);
+    let probe = session.probe().unwrap();
+    let transcript = probe.mutation_transcript().unwrap();
+    assert!(!transcript.can_undo && transcript.can_redo);
+    assert_eq!(transcript.entries.len(), 4);
+    probe.redo_mutation().unwrap();
+    assert_eq!(peek(&mut session, PROGRAM_RAM, 0x10_0100, 4), [1, 2, 3, 4]);
+
+    // GDB-style writes need the exact cut.
+    let probe = session.probe().unwrap();
+    let cut = probe.pause().unwrap();
+    probe.write(PROGRAM_RAM, 0x10_0200, 3, 0xabcd, cut).unwrap();
+    probe.write(PROGRAM_RAM, 0x10_0203, 1, 0x00ee, cut).unwrap();
+    assert_eq!(
+        probe.write(PROGRAM_RAM, 0x10_0200, 3, 0, Time::ngcd(cut.edge + 1)),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        probe.write(PROGRAM_RAM, 0x10_0200, 0, 0, cut),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        peek(&mut session, PROGRAM_RAM, 0x10_0200, 4),
+        [0xab, 0xcd, 0, 0xee]
+    );
+
+    // Register pokes need an instruction boundary: the reset cut has none, a
+    // step stop does. They are validated as a batch, applied atomically and undoable.
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.poke_register(RegisterPoke {
+            master: NEO_M68K,
+            name: "D3",
+            value: 1
+        }),
+        Err(DebugError::Unavailable)
+    );
+    let at = probe.set_rule(instruction(NEO_M68K, 0xc0_010c)).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    let probe = session.probe().unwrap();
+    probe.clear_rule(at).unwrap();
+    probe
+        .step(StepUnit::Instruction { master: NEO_M68K })
+        .unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    let probe = session.probe().unwrap();
+    probe
+        .poke_register(RegisterPoke {
+            master: NEO_M68K,
+            name: "D3",
+            value: 0x1234,
+        })
+        .unwrap();
+    assert_eq!(register(&mut session, NEO_M68K, "D3"), 0x1234);
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.poke_registers(&[
+            RegisterPoke {
+                master: NEO_M68K,
+                name: "D4",
+                value: 7
+            },
+            RegisterPoke {
+                master: NEO_M68K,
+                name: "IRD",
+                value: 7
+            },
+        ]),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(register(&mut session, NEO_M68K, "D4"), 0);
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.poke_register(RegisterPoke {
+            master: NEO_Z80,
+            name: "IM",
+            value: 9
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+    probe.undo_mutation().unwrap();
+    assert_eq!(register(&mut session, NEO_M68K, "D3"), 0);
+
+    // After execution the cut and epoch moved on: the head is no longer
+    // undoable, and the earlier entries are history.
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.undo_mutation(), Err(DebugError::Unavailable));
+    assert!(!probe.mutation_transcript().unwrap().can_undo);
+    // A write that names an earlier cut is refused, not applied late.
+    let cut = probe.pause().unwrap();
+    assert_eq!(
+        probe.write(PROGRAM_RAM, 0x10_0200, 3, 0, Time::ngcd(cut.edge - 1)),
+        Err(DebugError::Refused)
+    );
+}
+
+#[test]
+fn an_edit_stops_a_pending_step_and_changes_what_runs() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    let call = probe.set_rule(instruction(NEO_M68K, 0xc0_010c)).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    let probe = session.probe().unwrap();
+    probe.clear_rule(call).unwrap();
+    probe
+        .step(StepUnit::Instruction { master: NEO_M68K })
+        .unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    // A register poke needs an instruction boundary, which the step stop is.
+    // It cancels the step armed after it, which the edit invalidated.
+    let probe = session.probe().unwrap();
+    probe
+        .step(StepUnit::Instruction { master: NEO_M68K })
+        .unwrap();
+    assert!(probe.armed());
+    probe
+        .poke_register(RegisterPoke {
+            master: NEO_M68K,
+            name: "D0",
+            value: 0x7000,
+        })
+        .unwrap();
+    assert!(!probe.armed());
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let stored = peek(&mut session, PROGRAM_RAM, 0x10_0000, 2);
+    assert!(u16::from_be_bytes([stored[0], stored[1]]) >= 0x7000);
+}
+
+#[test]
+fn freezes_hold_bytes_at_field_ends_and_memory_search_feeds_them() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.add_freeze(NEO_M68K_SPACE, 0x10_0000, 2),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(
+        probe.add_freeze(SYSTEM_ROM, 0, 2),
+        Err(DebugError::Unsupported)
+    );
+    assert_eq!(
+        probe.add_freeze(PROGRAM_RAM, 0x1f_ffff, 2),
+        Err(DebugError::InvalidTarget)
+    );
+
+    // Search: sample the loop counter, let it change, refine, freeze the hit.
+    let format = MemorySearchFormat {
+        width: MemorySearchWidth::Word,
+        endian: MemorySearchEndian::Big,
+        signedness: MemorySearchSignedness::Unsigned,
+    };
+    let summary = probe
+        .memory_search_start(MemorySearchRequest {
+            space: PROGRAM_RAM,
+            address: 0x10_0000,
+            len: 4,
+            format,
+            initial: MemorySearchInitial::Unknown,
+        })
+        .unwrap();
+    assert_eq!(summary.total, 3);
+    assert_eq!(
+        probe.memory_search_start(MemorySearchRequest {
+            space: SYSTEM_ROM,
+            address: 0,
+            len: 4,
+            format,
+            initial: MemorySearchInitial::Unknown,
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    let summary = probe
+        .memory_search_refine(MemorySearchRefinement::Changed)
+        .unwrap();
+    // The words at offsets 0 and 1 both cover the changing low byte.
+    assert_eq!(summary.total, 2);
+    let page = probe.memory_search_page(0, 8).unwrap();
+    assert_eq!(page.rows.len(), 2);
+    let row = page.rows[0];
+    assert_eq!(row.address, 0x10_0000);
+    let id = probe
+        .freeze_memory_search_result(&summary.revision, row.address)
+        .unwrap();
+    let frozen = probe.freezes();
+    assert_eq!((frozen.len(), frozen[0].id), (1, id));
+    assert_eq!(frozen[0].bytes.len(), 2);
+    probe.memory_search_clear().unwrap();
+    assert_eq!(probe.memory_search_page(0, 1), Err(DebugError::Unavailable));
+
+    // The loop rewrites the word all field long. At the field end the frozen
+    // bytes are back, and the transcript says a freeze did it.
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    assert_eq!(
+        peek(&mut session, PROGRAM_RAM, 0x10_0000, 2),
+        frozen[0].bytes
+    );
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe
+            .mutation_transcript()
+            .unwrap()
+            .entries
+            .last()
+            .unwrap()
+            .origin,
+        MutationOrigin::Freeze
+    );
+    probe.remove_freeze(id).unwrap();
+    assert_eq!(probe.remove_freeze(id), Err(DebugError::InvalidTarget));
+    assert!(probe.add_freeze(PROGRAM_RAM, 0x10_0000, 2).is_ok());
+    probe.clear_freezes().unwrap();
+    assert!(probe.freezes().is_empty());
+}
+
+#[test]
+fn a_savestate_load_clears_freezes_searches_and_history() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    probe.add_freeze(PROGRAM_RAM, 0x10_0000, 2).unwrap();
+    session.debug.set_writer_tracking(true);
+    session.restored_timeline();
+    let probe = session.probe().unwrap();
+    assert!(probe.freezes().is_empty());
+    assert!(!probe.mutation_transcript().unwrap().can_undo);
+    assert_eq!(
+        probe.last_writer(PROGRAM_RAM, 0x10_0000),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
+fn a_field_rule_runs_to_that_field_without_arming_the_stoppable_path() {
+    use crate::debug::neo::NEO_VIDEO;
+
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    let field = probe
+        .set_rule(Rule {
+            source: NEO_VIDEO,
+            selector: RuleSelector::Field { index: 1 },
+        })
+        .unwrap();
+    assert!(!probe.armed());
+    assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
+    let RunOutcome::Stopped(reason) = debug_field(&mut session, &mut pcm) else {
+        panic!("expected the field rule to stop at the end of field 1")
+    };
+    assert!(reason.field_finalized);
+    assert_eq!(reason.cut, Time::ngcd(2 * Grid::FIELD));
+    assert_eq!(
+        (reason.stops[0].rule_id, &reason.stops[0].detail),
+        (field, &StopDetail::FieldEnd)
+    );
+    assert_eq!(
+        session.probe().unwrap().set_rule(Rule {
+            source: NEO_M68K,
+            selector: RuleSelector::Field { index: 1 },
+        }),
+        Err(DebugError::InvalidTarget)
+    );
+}
+
+#[test]
+fn an_edit_inside_the_instruction_window_refills_the_prefetch() {
+    let mut session = session();
+    let mut pcm = Audio::default();
+    let probe = session.probe().unwrap();
+    let at = probe.set_rule(instruction(NEO_M68K, 0xc0_010c)).unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    let probe = session.probe().unwrap();
+    probe.clear_rule(at).unwrap();
+    probe
+        .step(StepUnit::Instruction { master: NEO_M68K })
+        .unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+
+    // Park the 68000 on RAM code: `addq.l #1,d2` and a branch back to it.
+    let probe = session.probe().unwrap();
+    probe
+        .edit_memory(PROGRAM_RAM, 0x10_0400, &[0x52, 0x82, 0x60, 0xfc])
+        .unwrap();
+    probe
+        .poke_register(RegisterPoke {
+            master: NEO_M68K,
+            name: "PC",
+            value: 0x10_0400,
+        })
+        .unwrap();
+    // Rewrite the instruction the CPU already holds: the prefetched word must
+    // follow the edit, or `addq.l #1` would run in place of `addq.l #2`.
+    probe
+        .edit_memory(PROGRAM_RAM, 0x10_0400, &[0x54, 0x82])
+        .unwrap();
+    probe
+        .step(StepUnit::Instruction { master: NEO_M68K })
+        .unwrap();
+    stop_of(debug_field(&mut session, &mut pcm));
+    assert_eq!(register(&mut session, NEO_M68K, "D2"), 2);
+    assert_eq!(pc_of(&mut session, NEO_M68K), 0x10_0402);
+}

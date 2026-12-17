@@ -528,6 +528,39 @@
 //! 0 and B to DC. These levels specify Stella compatibility, not
 //! calibrated voltages \[21]\[22], U-1416.
 //!
+//! ### Implementation contract
+//!
+//! The audio block is `audio::Audio`. It runs on its own 228-clock phase
+//! and never reads the horizontal counter. These choices fix what the
+//! sources leave open. They are project policy, with the confidence of the
+//! single-source timing above.
+//!
+//! 1. **Order within a clock.** A due AUDC, AUDF or AUDV write applies,
+//!    each channel adds its amplitude to its running sum, then the phase
+//!    event of that clock runs. A closure therefore takes its sample before
+//!    the shift at the same clock.
+//! 2. **Refresh, then compare.** A divider phase first refreshes the held
+//!    gate, saved N0 and N input when the **previous** enable was true. It
+//!    then compares the count and sets the enable for the output phase that
+//!    follows. The output phase shifts N, and Q when the gate is open, only
+//!    when that enable is set.
+//! 3. **Interval lengths.** The first interval sums clocks 0..=37 (38
+//!    clocks). Later intervals sum 112 clocks (38..=149) and 116 clocks
+//!    (150..=37 of the next period). Each channel's average is the integer
+//!    quotient of its sum by the clocks actually summed.
+//! 4. **Held level.** The mono level of a closure replaces the previous
+//!    one from the start of the clock that closed it, although that clock
+//!    is part of the interval it closes.
+//! 5. **Canonical stream.** Both lanes carry the mono level, converted to
+//!    48 kHz by the time-weighted integer mean of the held level over each
+//!    output interval, without filtering or DC removal
+//!    (`top_audio::a2600`). The stereo transfer and the two stems are
+//!    available to presentation through `Audio::stems` and
+//!    `audio::stereo_level`. They are not part of the canonical digest.
+//! 6. **Power.** A power cycle restarts both channels at phase zero and
+//!    silences the held level from that tick. The PCM grid keeps its
+//!    index.
+//!
 //! ## 11. Television standards and palette evidence
 //!
 //! The presentation index is the full seven-bit code from §7. NTSC
@@ -988,6 +1021,13 @@ impl TimingShell {
         }
     }
 
+    /// Advance `n` clocks that neither wrap the line nor carry a write,
+    /// as `n` calls of [`Self::end_clock`] with no write would.
+    pub(crate) fn skip_clocks(&mut self, n: u16) {
+        debug_assert!(self.h + n < LINE_CLOCKS);
+        self.h += n;
+    }
+
     /// Advance the horizontal counter and count wraps, then qualify a fall
     /// already committed on the bus. The pin write stays pending at the new
     /// clock. All other per-colour-clock work belongs in [`Self::start_clock`]
@@ -1170,6 +1210,7 @@ impl TriggerInputs {
         self.live <= 3 && self.held <= 3 && (vblank & 0x40 == 0 || self.held & !self.live == 0)
     }
 }
+pub mod audio;
 mod objects;
 mod video;
 pub use video::{HBLANK, Revision, Tia, VBLANK, function_mask};

@@ -21,6 +21,7 @@ fn layout() {
 
 extern crate std;
 mod audio_wiring;
+mod mutation;
 use crate::{Inspect, Play, Rewind, RunOutcome};
 use alloc::{vec, vec::Vec};
 use top_bus::{Apply, Class, Event, Flow, Observer, ProbeEvent, Reservation};

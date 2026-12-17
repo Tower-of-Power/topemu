@@ -27,6 +27,13 @@
 //!    cycle and restarts the board on a CPU boundary in the same Md epoch.
 //!    The physical switch levels and committed EEPROM bytes survive power.
 //!
+//! 6. TIA audio advances with the picture on the same colour clocks. Its
+//!    closures update a mixer that emits the canonical 48 kHz PCM (mono on
+//!    both lanes). A run emits the frames whose grid edge lies strictly
+//!    before its cut, and a frame whose edge is the cut waits for the next
+//!    run. Chip phase, held level, grid index and partial area are state
+//!    (`A26S`). The frames are not. See the TIA spec §10. \[1]
+//!
 //! # Known unknowns
 //!
 //! See the TIA, RIOT, 6507 and cartridge specifications for hardware unknowns.
@@ -39,6 +46,8 @@
 //! 1. ADR-0020, Composition and clocks, One bus cycle and its ties, and
 //!    Amendment to ADR-0005 §2.1, docs/adr/0020-atari-2600-family.md:29–210.
 
+mod audio;
+pub use audio::AudioView;
 pub mod cart;
 mod debugger;
 mod eeprom;
@@ -63,7 +72,10 @@ use crate::{
     Resource, ResourceTable, RunOutcome, SubmitError, System, TableKind, Time,
 };
 use cart::{Cartridge, Mapper, MapperError};
-use top_bus::av::{Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, SourceId};
+use top_bus::av::{
+    Aperture, AudioSink, AvSink, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity,
+    SourceId,
+};
 pub use top_tia::{HBLANK, Revision, VBLANK};
 use top_tia::{Tia, TimingShell};
 
@@ -326,6 +338,7 @@ pub struct Machine {
     medium: top_state::file::Medium,
     cpu: Cpu<M6507>,
     tia: Tia,
+    sound: audio::TiaSound,
     riot: top_riot::Riot,
     cart: Mapper,
     board: A2600BoardState,
@@ -490,6 +503,7 @@ impl System<A2600> {
             cpu: cold_cpu(power),
             ports: Ports::new(config, image),
             tia: Tia::COLD,
+            sound: audio::TiaSound::COLD,
             riot: top_riot::Riot::power_on(RIOT_PATH, power),
             cart,
             board: A2600BoardState {
@@ -523,6 +537,11 @@ impl System<A2600> {
         )
         .map(Self::new)
         .map_err(PowerOnError::State)
+    }
+
+    #[must_use]
+    pub const fn a2600_audio(&self) -> AudioView {
+        self.machine.sys.sound.view()
     }
 
     #[must_use]
@@ -696,6 +715,20 @@ impl System<A2600> {
         self.run_frame_video(exec, horizon, workspace, &mut ())
     }
 
+    /// [`Self::run_frame_video`] with the canonical 48 kHz PCM of the same
+    /// interval. Frames arrive in index order with no gap across cuts, and
+    /// every frame whose grid edge lies strictly before the cut has been emitted.
+    pub fn run_frame_av(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut FrameWorkspace<'_>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> FrameRun<Infallible> {
+        self.run_frame_video(exec, horizon, workspace, &mut AvSink { video, audio })
+    }
+
     #[must_use]
     pub fn a2600_video_start(&self) -> VideoStart {
         let timing = self.a2600_timing();
@@ -857,6 +890,13 @@ impl Machine {
             self.parameters.config.revision,
             output,
         );
+        self.sound.run(
+            *cursor,
+            to,
+            pending,
+            self.parameters.config.ticks_per_second(),
+            output,
+        );
         if matches!(pending, Some((1, _))) {
             self.ports.vblank(
                 self.parameters.config,
@@ -877,6 +917,9 @@ impl Machine {
         output: &mut impl FrameSink,
     ) {
         let mut cursor = from;
+        // The occupied 6507 request, kept across iterations so the CPU
+        // does not rebuild it at every bus phase.
+        let mut flight = self.cpu.in_flight().map(|(request, _, _)| request);
         let mut wrap = (from - from % COLOUR_TICKS)
             .saturating_add(u64::from(top_tia::LINE_CLOCKS - self.tia.timing.h()) * COLOUR_TICKS);
         let phase = from % CPU_TICKS;
@@ -907,7 +950,7 @@ impl Machine {
                 if power || matches!(pending, Some(1..=3)) {
                     self.catch_up(&mut cursor, at + 1, output);
                 }
-                self.arbitrate(exec, at);
+                flight = self.arbitrate(exec, at, flight);
                 if power {
                     wrap = at.saturating_add(LINE_TICKS);
                 } else if pending == Some(3) {
@@ -917,14 +960,12 @@ impl Machine {
                 continue;
             }
             let next = at + 1;
-            let access = self
-                .cpu
-                .in_flight()
-                .is_some_and(|(p, _, _)| matches!(Target::decode(p.pin_address), Target::Tia));
+            let access =
+                flight.is_some_and(|p| matches!(Target::decode(p.pin_address), Target::Tia));
             if access {
                 self.catch_up(&mut cursor, at, output);
             }
-            self.strobe(exec, at);
+            self.strobe(exec, at, flight);
             let boundary = if access {
                 // The final CC has already sampled collisions. Count its
                 // wrap under the old VSYNC level before qualifying a fall.
@@ -945,6 +986,12 @@ impl Machine {
             bus = next;
         }
         self.catch_up(&mut cursor, exec.stop_at, output);
+        // The cut can follow a strobe tick that already advanced the cursor.
+        self.sound.sync(
+            exec.stop_at,
+            self.parameters.config.ticks_per_second(),
+            output,
+        );
     }
 
     #[cfg(test)]
@@ -955,6 +1002,7 @@ impl Machine {
         bounded: bool,
         output: &mut impl FrameSink,
     ) {
+        let mut flight = self.cpu.in_flight().map(|(request, _, _)| request);
         let phase = from % COLOUR_TICKS;
         let mut beam = if phase == 0 {
             from
@@ -980,6 +1028,8 @@ impl Machine {
                     .map(|[register, data]| (register, data));
                 let raster = self.tia.timing.raster();
                 let pixel = self.tia.start_clock(write, self.parameters.config.revision);
+                self.sound
+                    .clock(at, write, self.parameters.config.ticks_per_second(), output);
                 if matches!(write, Some((1, _))) {
                     self.ports.vblank(
                         self.parameters.config,
@@ -997,13 +1047,13 @@ impl Machine {
                     &[pixel],
                 );
                 if at % CPU_TICKS == 0 {
-                    self.arbitrate(exec, at);
+                    flight = self.arbitrate(exec, at, flight);
                 }
                 beam += COLOUR_TICKS - 1;
             } else {
                 let next = at + 1;
                 if next % CPU_TICKS == 0 {
-                    self.strobe(exec, at);
+                    self.strobe(exec, at, flight);
                 }
                 let write = self
                     .board
@@ -1018,6 +1068,11 @@ impl Machine {
                 beam = next;
             }
         }
+        self.sound.sync(
+            exec.stop_at,
+            self.parameters.config.ticks_per_second(),
+            output,
+        );
     }
 
     fn apply_inputs<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
@@ -1103,6 +1158,7 @@ impl Machine {
         self.cpu = cold_cpu(power);
         self.cart.power_cycle(power);
         self.tia = Tia::COLD;
+        self.sound.power_cycle();
         let riot = top_riot::Riot::power_on(RIOT_PATH, power);
         self.riot.registers = riot.registers;
         assert!(self.riot.ram.write(0, riot.ram.bytes()));
@@ -1124,8 +1180,15 @@ impl Machine {
         );
     }
 
-    fn arbitrate<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
-        if let Some((request, _, _)) = self.cpu.in_flight() {
+    /// Complete the occupied cycle, then grant the next request unless a
+    /// WSYNC hold denies it. Returns the request now occupying the bus.
+    fn arbitrate<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        flight: Option<Proposal>,
+    ) -> Option<Proposal> {
+        if let Some(request) = flight {
             self.cpu
                 .complete(request.id, at)
                 .expect("completed 6507 receipt");
@@ -1144,7 +1207,7 @@ impl Machine {
                     .hold(request.id, Lines::default())
                     .expect("read can wait");
             }
-            return;
+            return None;
         }
         let end = at + CPU_TICKS;
         self.cpu
@@ -1176,11 +1239,12 @@ impl Machine {
             );
         }
         exec.count(|c| c.masters[0].cycles += 1);
+        Some(request)
     }
 
-    fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+    fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, flight: Option<Proposal>) {
         self.riot.clock(self.ports.digital());
-        let Some((request, grant, _)) = self.cpu.in_flight() else {
+        let Some(request) = flight else {
             return;
         };
         let result = self
@@ -1204,6 +1268,7 @@ impl Machine {
             .sample(request.id, at, Lines::default())
             .expect("one sample per grant");
         if X::OBSERVED {
+            let (_, grant, _) = self.cpu.in_flight().expect("occupied bus");
             let kind = cycle_kind(request);
             let addr = u32::from(request.logical_address);
             let data = u32::from(result.data);

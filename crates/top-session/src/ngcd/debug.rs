@@ -20,19 +20,40 @@
 //! The decode column restates the board module
 //! (`crates/top-core/src/ngcd/board.rs`, §1). The storage views are the
 //! physical blocks, independent of the current window or bank.
+//!
+//! # Qualified addresses (T-NEO-DBG1)
+//!
+//! A 68000 or Z80 address is logical. The physical qualification is the pair
+//! (space, offset) of the block it lands in: a 68000 write to `0x100200`
+//! lands in space 2 at offset `0x100200`, a Z80 write to `0x8000` in space 8
+//! at offset `0x8000`. `Probe::last_writer_storage` performs that resolution,
+//! and the transcript and the freeze table store the physical pair. Slot,
+//! cartridge-bank and NEO-ZMC window qualification belong to the cartridge
+//! board, which implements the same trait when it exists.
+//!
+//! Editable blocks are program RAM, sprite RAM, PCM RAM, fix RAM and Z80 RAM.
+//! System ROM is never a byte poke. Palette RAM is a video device view, and
+//! the memory card and backup RAM belong to the save path: all four answer
+//! `Refused`. A 68000-map byte outside program RAM (a port, the vector overlay,
+//! an upload window) answers `Refused` as well.
 
 use alloc::vec::Vec;
 use top_core::{
+    DebugRegisterId, DebugRegisterPoke, DebugRegisterPokeError, DebugWriteMemoryError,
     M68kRegisters, System, Z80Registers,
-    ngcd::{Ngcd, NgcdCpu, NgcdDebugMemory},
+    ngcd::{Ngcd, NgcdCpu, NgcdDebugMemory, NgcdMemoryWrite, NgcdWriteSpace},
 };
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe, Register, Rule,
-    RuleId, SourceId, StepUnit, Time,
+    AddressSpace, CallHistory, DebugCpu, DebugError, FreezeEntry, LastWriter, ListingLine,
+    Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, MutationChange, MutationOrigin, Probe, Register, RegisterPoke, Rule,
+    RuleId, SourceId, StepUnit, Time, TranscriptView,
 };
 
 use super::NgcdSession;
-use crate::debug::neo::{self, NEO_M68K_SPACE, NEO_Z80_SPACE, NeoBoard, NeoCpu, NeoDebugger};
+use crate::debug::neo::{
+    self, NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoBoard, NeoCpu, NeoDebugger,
+};
 
 const STORAGE: [(AddressSpace, &str, NgcdDebugMemory); 9] = [
     (AddressSpace(2), "Program RAM", NgcdDebugMemory::Program),
@@ -62,10 +83,60 @@ const SPACES: [(AddressSpace, &str); 11] = [
 
 const CPUS: [DebugCpu; 2] = neo::cpus::<System<Ngcd>>();
 
+fn write_space(space: AddressSpace) -> Option<NgcdWriteSpace> {
+    match space {
+        NEO_M68K_SPACE => Some(NgcdWriteSpace::Main),
+        NEO_Z80_SPACE => Some(NgcdWriteSpace::Sound),
+        _ => STORAGE
+            .iter()
+            .find(|&&(id, ..)| id == space)
+            .map(|&(.., memory)| NgcdWriteSpace::Storage(memory)),
+    }
+}
+
+fn host_space(space: NgcdWriteSpace) -> AddressSpace {
+    match space {
+        NgcdWriteSpace::Main => NEO_M68K_SPACE,
+        NgcdWriteSpace::Sound => NEO_Z80_SPACE,
+        NgcdWriteSpace::Storage(memory) => STORAGE
+            .iter()
+            .find(|&&(.., block)| block == memory)
+            .map_or(NEO_M68K_SPACE, |&(id, ..)| id),
+    }
+}
+
+const fn write_error(error: DebugWriteMemoryError) -> DebugError {
+    match error {
+        DebugWriteMemoryError::Provisional | DebugWriteMemoryError::Unavailable => {
+            DebugError::Unavailable
+        }
+        DebugWriteMemoryError::Refused => DebugError::Refused,
+        DebugWriteMemoryError::InvalidTarget => DebugError::InvalidTarget,
+    }
+}
+
+const fn poke_error(error: DebugRegisterPokeError) -> DebugError {
+    match error {
+        DebugRegisterPokeError::Provisional | DebugRegisterPokeError::Unavailable => {
+            DebugError::Unavailable
+        }
+        DebugRegisterPokeError::Refused => DebugError::Refused,
+        DebugRegisterPokeError::InvalidTarget => DebugError::InvalidTarget,
+    }
+}
+
 impl NeoBoard for System<Ngcd> {
     const SPACES: &'static [(AddressSpace, &'static str)] = &SPACES;
     /// Program RAM and Z80 RAM both start at address zero.
     const RAM_START: [u32; 2] = [0, 0];
+    /// Program, sprite, PCM, fix and Z80 RAM.
+    const FREEZABLE: &'static [AddressSpace] = &[
+        STORAGE[0].0,
+        STORAGE[3].0,
+        STORAGE[4].0,
+        STORAGE[5].0,
+        STORAGE[6].0,
+    ];
 
     fn storage(&self, space: AddressSpace) -> Option<&[u8]> {
         let &(.., memory) = STORAGE.iter().find(|&&(id, ..)| id == space)?;
@@ -98,6 +169,70 @@ impl NeoBoard for System<Ngcd> {
             NeoCpu::Z80 => NgcdCpu::Sound,
         })
     }
+
+    fn writer_target(&self, cpu: NeoCpu, address: u32) -> Option<(AddressSpace, u64)> {
+        match cpu {
+            NeoCpu::M68k => self
+                .ngcd_debug_program_offset(address)
+                .map(|offset| (STORAGE[0].0, offset as u64)),
+            NeoCpu::Z80 => Some((STORAGE[6].0, u64::from(address & 0xffff))),
+        }
+    }
+
+    fn debug_epoch(&self) -> u64 {
+        self.ngcd_debug_epoch()
+    }
+
+    fn write_memory(
+        &mut self,
+        writes: &[(AddressSpace, u64, Vec<u8>)],
+    ) -> Result<Vec<MutationChange>, DebugError> {
+        let writes = writes
+            .iter()
+            .map(|(space, address, bytes)| {
+                Ok(NgcdMemoryWrite {
+                    space: write_space(*space).ok_or(DebugError::Unsupported)?,
+                    address: *address,
+                    bytes: bytes.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, DebugError>>()?;
+        Ok(self
+            .ngcd_debug_write_memory(&writes)
+            .map_err(write_error)?
+            .into_iter()
+            .map(|change| MutationChange::Memory {
+                space: host_space(change.space),
+                address: change.address,
+                before: change.before,
+                after: change.after,
+            })
+            .collect())
+    }
+
+    fn poke_registers(
+        &mut self,
+        pokes: &[(DebugRegisterId, u64)],
+    ) -> Result<Vec<MutationChange>, DebugError> {
+        let pokes: Vec<_> = pokes
+            .iter()
+            .map(|&(id, value)| DebugRegisterPoke { id, value })
+            .collect();
+        Ok(self
+            .ngcd_debug_poke_registers(&pokes)
+            .map_err(poke_error)?
+            .into_iter()
+            .map(|change| {
+                let (master, name) = neo::change_register(change.id);
+                MutationChange::Register {
+                    master,
+                    name,
+                    before: change.before,
+                    after: change.after,
+                }
+            })
+            .collect())
+    }
 }
 
 impl NgcdSession {
@@ -117,6 +252,7 @@ impl Probe for NgcdSession {
         <System<Ngcd> as NeoBoard>::SPACES
     }
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        self.admit_debug().ok()?;
         neo::memory_len(&self.system, space)
     }
     fn armed(&self) -> bool {
@@ -139,7 +275,8 @@ impl Probe for NgcdSession {
     }
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        self.debug.step(unit)
+        let cut = self.cut();
+        self.debug.step(&self.system, cut, unit)
     }
     fn pause(&mut self) -> Result<Time, DebugError> {
         self.admit_debug()?;
@@ -166,12 +303,162 @@ impl Probe for NgcdSession {
         self.admit_debug()?;
         neo::listing_rows(&self.system, master, pc, rows)
     }
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn call_history(&self, master: SourceId) -> Option<CallHistory> {
+        self.admit_debug().ok()?;
+        self.debug.call_history(master, self.cut())
     }
-    /// Mutation is T-NEO-DBG1, behind the same gate.
-    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+    fn ram_write_watch(&self, master: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
+        match master {
+            NEO_M68K => Some((0..=0x1f_ffff, 3)),
+            NEO_Z80 => Some((0..=0xffff, 1)),
+            _ => None,
+        }
+    }
+
+    fn last_writer_tracking(&self) -> Option<bool> {
+        self.admit_debug().ok()?;
+        Some(self.debug.writer_tracking())
+    }
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
-        Err(DebugError::Unsupported)
+        self.debug.set_writer_tracking(enabled);
+        Ok(())
+    }
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        self.admit_debug().ok()?;
+        self.debug.last_writer_storage(&self.system, space, address)
+    }
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.admit_debug()?;
+        self.debug
+            .last_writer(&self.system, storage, offset, self.cut())
+    }
+
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug
+            .lane_write(&mut self.system, cut, space, address, lanes, value, at)
+    }
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug
+            .bytes_write(&mut self.system, cut, space, address, bytes, at)
+    }
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug.edit_memory(
+            &mut self.system,
+            cut,
+            space,
+            address,
+            bytes,
+            MutationOrigin::UserEdit,
+        )
+    }
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug.undo_redo(&mut self.system, cut, true)
+    }
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug.undo_redo(&mut self.system, cut, false)
+    }
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        self.admit_debug().ok()?;
+        Some(self.debug.transcript(&self.system, self.cut()))
+    }
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug.poke(&mut self.system, cut, pokes)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_debug()?;
+        self.debug.add_freeze(&self.system, space, address, len)
+    }
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.remove_freeze(id)
+    }
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.debug.freezes()
+    }
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.clear_freezes();
+        Ok(())
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug.search_start(&self.system, cut, request)
+    }
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug.search_refine(&self.system, cut, refinement)
+    }
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_debug()?;
+        self.debug.search_page(offset, limit)
+    }
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        self.debug.search_clear();
+        Ok(())
+    }
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        self.debug
+            .search_freeze(&self.system, cut, revision, address)
     }
 }

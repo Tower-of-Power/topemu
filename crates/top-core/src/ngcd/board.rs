@@ -1548,6 +1548,20 @@ impl Memory {
         }
     }
 
+    /// The program RAM byte behind a 68000 address, as `(block, offset)`.
+    ///
+    /// Only program RAM answers: the vector overlay, ROM, ports, the card, the
+    /// upload window and backup RAM are not byte pokes (a debugger edit resolves
+    /// the logical map to RAM backing only).
+    pub(super) fn debug_main_ram(c: &Controls, addr: usize) -> Option<(usize, usize)> {
+        let addr = addr & 0xff_ffff;
+        match addr {
+            0..=0x7f if c.rom_vectors => None,
+            0..=0x1f_ffff => Some((PROGRAM, addr)),
+            _ => None,
+        }
+    }
+
     /// Backup RAM decoded at `0xd00000`, for the debugger's storage view.
     pub(super) fn debug_backup(&self) -> &[u8] {
         self.ram[SRAM].bytes()

@@ -19,3 +19,5 @@ Probe chip-select and WAIT pins on a retail board while cycling each wait code a
 ## Current implementation choice
 
 Apply Toshiba wait-code definitions and use the ares board decode where no NGP-specific data is available.
+
+The debugger's Code/Data Logger and physical memory views (`crates/top-session/src/debug/ngp_cdl.rs`) place cartridge flash by the boot mapping, CS0 at `$200000` and CS1 at `$800000`. They ignore a firmware that moves or disables a window, so a byte reached through a moved window gets no flag.

@@ -486,6 +486,7 @@ pub mod mcu;
 mod audio;
 mod board;
 mod debugger;
+mod mutation;
 mod rtc;
 pub use rtc::Rtc;
 mod sound;
@@ -503,13 +504,17 @@ use audio::{Audio, Capture};
 pub use board::Board;
 use board::{MainPort, Memory};
 use core::num::NonZeroU64;
-pub use debugger::{InstructionByte, TraceObserver, disassemble};
+pub use debugger::{InstructionByte, Registers, TraceObserver, disassemble};
 use mcu::{Mcu, Source};
+pub use mutation::{
+    NgpMemory, NgpMemoryChange, NgpMemoryWrite, NgpMutationError, NgpRegisterChange,
+};
 use sha2::{Digest, Sha256};
 use top_bus::Master;
 use top_state::{MachineIdentity, StateError, Synced};
 use top_time::{DomainId, Time};
 use top_tlcs900::{Cpu, Stop};
+pub use top_tlcs900::{DebugPokeError, DebugRegister};
 use top_z80::Z80;
 
 use NgpTimebase as Grid;
@@ -764,6 +769,12 @@ impl System<Ngp> {
     #[must_use]
     pub fn ngp_registers(&self) -> &top_tlcs900::Registers {
         self.machine.sys.cpu.registers()
+    }
+
+    /// Length in bytes of the normalized cartridge image, zero with no cartridge.
+    #[must_use]
+    pub fn ngp_cartridge_len(&self) -> usize {
+        self.machine.sys.config.cart.len()
     }
 }
 

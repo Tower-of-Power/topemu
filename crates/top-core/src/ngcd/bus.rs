@@ -12,7 +12,7 @@ use crate::{
 };
 use top_bus::{
     Access, Apply, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, HackId,
-    ProbeEvent, RecordPhase, Reservation, SampleAt, Size, SourceId, Timing, Transaction,
+    Observer, ProbeEvent, RecordPhase, Reservation, SampleAt, Size, SourceId, Timing, Transaction,
 };
 
 pub(super) fn cycle_timing(req: &CycleReq) -> (Timing, u32) {
@@ -259,6 +259,14 @@ impl<'a, 'e, X: Exec> Port<'a, 'e, X> {
 impl<X: Exec> Bus for Port<'_, '_, X> {
     const OBSERVED: bool = X::OBSERVED;
     const COUNT_STEPS: bool = X::COUNTED;
+    const STACK_BOUNDARIES: bool = X::OBSERVED && X::Obs::STACK_BOUNDARIES;
+
+    fn stack_boundary(&mut self, event: top_bus::observe::StackBoundary) {
+        // Neither CPU banks its stack, so the bank slot of the shared channel is zero.
+        if let Some(observer) = self.exec.exec.observer() {
+            observer.md_stack(self.master, event, 0);
+        }
+    }
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
         debug_assert_eq!(req.master, self.master);
