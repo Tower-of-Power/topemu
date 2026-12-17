@@ -474,6 +474,7 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-1353](U-1353-ngp-flash-protection.md) | ngp | Flash protection | What locks ship set, and can the console verify, set or clear them? | medium — a missing lock can allow unintended code or save erasure |
 | [U-1354](U-1354-ngp-flash-busy-status.md) | ngp | Flash busy status | What are the per-profile poll bits and deadlines for successful and failed operations? | medium — affects save completion, instruction fetches and watchdog interaction |
 | [U-1355](U-1355-ngp-bios-flash-traces.md) | ngp | BIOS flash calls | What command, status and return sequences do individual retail BIOS builds use? | medium — may affect boot and saves on specific firmware revisions |
+| [U-1356](U-1356-ngp-stock-bios-boot-audio.md) | ngp | Stock BIOS boot audio | What do the stock BIOS images sound like from a virgin profile and where is the start-up jingle? | medium — pinned digests prove stability, not correctness |
 | [U-1400](U-1400-nmos-immediate-masks.md) | a2600, nes | NMOS ANE/LXA | Which masks vary with silicon revision and bus history? | low — affects unofficial immediate results and flags |
 | [U-1401](U-1401-6507-indexed-stores.md) | a2600 | 6507 indexed stores | Do 6507 revisions match the NMOS netlist on page carry and held dummy reads? | medium — may redirect an I/O or bank write |
 | [U-1402](U-1402-ricoh-store-corruption.md) | nes | Ricoh indexed stores | Which high-byte and data masks survive DMA on each revision? | medium — may change mapper writes and diagnostics |
