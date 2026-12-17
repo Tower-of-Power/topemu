@@ -181,6 +181,9 @@ impl Pass {
     }
 }
 
+/// Entries a pass keeps beyond the real capacity so that a rollback never needs an evicted one.
+pub(super) const PASS_HEADROOM: usize = 64;
+
 /// The retained trace ring and counters shared by the CPU collectors.
 pub(super) struct TraceBuffer {
     config: TraceConfig,
@@ -252,6 +255,40 @@ impl TraceBuffer {
             self.dropped = self.dropped.saturating_add(1);
         }
         self.entries.push_back(entry);
+    }
+
+    /// A command-local ring with spare room, so a short speculative suffix can be undone
+    /// without having evicted older entries.
+    pub(super) fn pass(config: TraceConfig, next_seq: u64) -> Self {
+        let mut spare = config;
+        spare.capacity = config.capacity.saturating_add(PASS_HEADROOM);
+        Self::new(spare, 0, next_seq)
+    }
+
+    /// Counters that [`Self::rollback`] restores. Settles the ring at its real size first
+    /// (`real` is the capacity the pass will publish with).
+    pub(super) fn checkpoint(&mut self, real: usize) -> (u64, u64, u64) {
+        while self.entries.len() > real {
+            self.entries.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        (self.total_recorded, self.dropped, self.next_seq)
+    }
+
+    /// Undo up to [`PASS_HEADROOM`] entries recorded since the checkpoint.
+    pub(super) fn rollback(&mut self, (recorded, dropped, next_seq): (u64, u64, u64)) {
+        let added = self.total_recorded.saturating_sub(recorded);
+        for _ in 0..added.min(self.entries.len() as u64) {
+            self.entries.pop_back();
+        }
+        self.total_recorded = recorded;
+        self.dropped = dropped;
+        self.next_seq = next_seq;
+    }
+
+    /// Settle at the real capacity before publishing the pass.
+    pub(super) fn settle(&mut self, real: usize) {
+        self.checkpoint(real);
     }
 
     /// Append the retained command journal, including entries it already evicted.
