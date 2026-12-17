@@ -365,10 +365,10 @@ fn a2600_tables_files_and_probes() {
 fn ngp_board_identity() {
     use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp};
     use top_state::Stateful;
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 3));
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 4));
     assert_eq!(
         top_state::file::layout::<top_core::ngp::Board>(),
-        0x1018_5509_2ce9_66c2
+        0x92de_7e68_5f8b_1979
     );
     assert_eq!(
         top_state::file::layout::<top_psg::t6w28::T6w28State>(),
@@ -388,7 +388,7 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 4);
+    assert_eq!(system.ngp_state_identity().1, 5);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);

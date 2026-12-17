@@ -497,7 +497,7 @@ fn a_simultaneous_sound_cpu_write_wins_the_common_selector() {
 }
 
 #[test]
-fn identity_rows_and_the_epoch_3_file() {
+fn identity_rows_and_the_epoch_4_file() {
     use top_state::Stateful;
     assert_eq!(
         (T6w28::PATH, T6w28::CHUNK, T6w28::VERSION),
@@ -511,10 +511,10 @@ fn identity_rows_and_the_epoch_3_file() {
         ),
         (*b"NPMX", *b"NPAM", 1)
     );
-    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 3, 4));
+    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 4, 5));
 
     // The pre-audio file keeps its bytes but no reader. It is refused whole.
-    let old = include_bytes!("../../../tests/fixtures/ngp-hello-epoch-3.topstate");
+    let old = include_bytes!("../../../tests/fixtures/ngp-hello-epoch-4.topstate");
     let mut s = hello(Model::Ngpc);
     let before = hash(&mut s);
     let mut scratch = s.state_scratch();
