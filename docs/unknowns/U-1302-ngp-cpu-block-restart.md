@@ -21,3 +21,7 @@ Trace a read-counting source with BC=0,1,2. Force an IRQ on each element of LDIR
 ## Current implementation choice
 
 CPU2 (#329). Poll once per completed element, restart at the opcode on continuation, omit an extra read. Follow §5 pointer order and allow BC to alias the address register.
+
+## Debugger view of element boundaries (DBG1d, #1080)
+
+The U-1300..U-1359 range has no free number, so this extends the closest unknown. The debugger can observe each element boundary of a repeat that continues (`NgpDebugSession::set_iterations`). The event is an observation of the poll in the choice above, not a hardware fact. It is raised only when that poll accepts nothing. A repeat an interrupt cuts short and the final element are ordinary retirements, and so raise none. If a hardware test shows the poll sits elsewhere, such as between the read and the write of one element, the boundary the debugger shows must move with it. The call history, the profile and the logger keep treating the whole repeat as one instruction.
