@@ -9,3 +9,6 @@ description = "Atari TIA (Television Interface Adaptor) for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

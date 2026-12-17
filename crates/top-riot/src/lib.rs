@@ -342,3 +342,260 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+use top_state::{MemBlock, MemClass, MemId, Pod, file::PowerOn};
+
+pub const RAM_LEN: usize = 128;
+const DIVIDERS: [u16; 4] = [1, 8, 64, 1024];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Port {
+    #[id(1)]
+    latch: u8,
+    #[id(2)]
+    ddr: u8,
+}
+
+impl Port {
+    const INPUT: Self = Self { latch: 0, ddr: 0 };
+
+    const fn outputs(self) -> u8 {
+        self.latch | !self.ddr
+    }
+}
+
+/// Timer, ports and PA7 continuation. RAM is a separate stamped block.
+#[allow(clippy::struct_excessive_bools, reason = "independent chip latches")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct Registers {
+    #[id(1)]
+    ports: [Port; 2],
+    #[id(2)]
+    count: u8,
+    #[id(3)]
+    divider: u16,
+    #[id(4)]
+    remaining: u16,
+    #[id(5)]
+    free_running: bool,
+    #[id(6)]
+    wrapped: bool,
+    #[id(7)]
+    rising_edge: bool,
+    #[id(8)]
+    pa7_flag: bool,
+    #[id(9)]
+    pa7_sample: bool,
+    #[id(10)]
+    pa7_stable: bool,
+}
+
+impl Registers {
+    #[must_use]
+    pub fn valid(self) -> bool {
+        DIVIDERS.contains(&self.divider)
+            && (1..=self.divider).contains(&self.remaining)
+            && (!self.wrapped || self.free_running)
+    }
+}
+
+/// 2600-wired MOS 6532. The board calls `clock` once per CPU cycle before
+/// the optional memory access at that cycle's strobe.
+pub struct Riot {
+    pub registers: Registers,
+    pub ram: MemBlock,
+}
+
+impl Riot {
+    /// # Panics
+    /// The allocated RAM must match the chip's 128-byte geometry.
+    #[must_use]
+    pub fn power_on(path: [u8; 4], power: PowerOn) -> Self {
+        let mut ram = MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, RAM_LEN);
+        let bytes: [u8; RAM_LEN] = core::array::from_fn(|i| power.byte(path, 1, 1, i as u64));
+        assert!(ram.write(0, &bytes));
+        Self {
+            ram,
+            registers: Registers {
+                ports: [Port::INPUT; 2],
+                count: power.byte(path, 2, 2, 0),
+                divider: 1024,
+                remaining: 1024,
+                free_running: false,
+                wrapped: false,
+                rising_edge: false,
+                pa7_flag: false,
+                pa7_sample: true,
+                pa7_stable: true,
+            },
+        }
+    }
+
+    /// The levels published to the port A peripherals.
+    #[must_use]
+    pub const fn port_a_outputs(&self) -> u8 {
+        self.registers.ports[0].outputs()
+    }
+
+    pub const fn clock(&mut self, controller_pins: u8) {
+        let r = &mut self.registers;
+        r.wrapped = false;
+        r.remaining -= 1;
+        let prescale_tick = r.remaining == 0;
+        if prescale_tick {
+            r.remaining = r.divider;
+        }
+        if prescale_tick || r.free_running {
+            r.wrapped = r.count == 0;
+            r.count = r.count.wrapping_sub(1);
+            r.free_running |= r.wrapped;
+        }
+
+        r.pa7_flag |= r.pa7_sample != r.pa7_stable && r.pa7_sample == r.rising_edge;
+        r.pa7_stable = r.pa7_sample;
+        let a = r.ports[0];
+        r.pa7_sample = ((a.latch & a.ddr) | (controller_pins & !a.ddr)) & 0x80 != 0;
+    }
+
+    /// The selected chip's memory or I/O, with no side effects.
+    #[must_use]
+    pub fn peek(&self, address: u16, controller_pins: u8, switch_pins: u8) -> u8 {
+        if address & 0x200 == 0 {
+            return self.ram.bytes()[usize::from(address & 0x7f)];
+        }
+        let r = &self.registers;
+        let [a, b] = r.ports;
+        match address & 7 {
+            0 => a.outputs() & controller_pins,
+            1 => a.ddr,
+            2 => (b.latch & b.ddr) | (switch_pins & !b.ddr),
+            3 => b.ddr,
+            4 | 6 => r.count,
+            _ => (u8::from(r.free_running) << 7) | (u8::from(r.pa7_flag) << 6),
+        }
+    }
+
+    pub fn read(&mut self, address: u16, controller_pins: u8, switch_pins: u8) -> u8 {
+        let result = self.peek(address, controller_pins, switch_pins);
+        if address & 0x204 == 0x204 {
+            if address & 1 != 0 {
+                self.registers.pa7_flag = false;
+            } else if !self.registers.wrapped {
+                self.registers.free_running = false;
+            }
+        }
+        result
+    }
+
+    /// # Panics
+    /// Panics if the board replaced RAM with an incompatible block.
+    pub fn write(&mut self, address: u16, data: u8) {
+        if address & 0x200 == 0 {
+            assert!(self.ram.set(usize::from(address & 0x7f), data));
+            return;
+        }
+        let r = &mut self.registers;
+        let port = usize::from((address >> 1) & 1);
+        match address & 0x15 {
+            0 | 0x10 => r.ports[port].latch = data,
+            1 | 0x11 => r.ports[port].ddr = data,
+            4 | 5 => r.rising_edge = address & 1 != 0,
+            _ => {
+                r.count = data;
+                r.divider = DIVIDERS[usize::from(address & 3)];
+                r.remaining = 1;
+                r.free_running = r.wrapped;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_state::file::FillProfile;
+
+    fn riot() -> Riot {
+        Riot::power_on(
+            [3, 0, 0, 0],
+            PowerOn {
+                seed: 0,
+                profile: FillProfile::Zeros,
+            },
+        )
+    }
+
+    fn clock(riot: &mut Riot, count: u16) {
+        for _ in 0..count {
+            riot.clock(0xff);
+        }
+    }
+
+    #[test]
+    fn a2600_timer_prescale_and_underflow() {
+        for (index, divider) in (0_u16..).zip(DIVIDERS) {
+            let mut r = riot();
+            r.write(0x29c + index, 2);
+            clock(&mut r, 1);
+            assert_eq!(r.read(0x28c, 0xff, 0xff), 1);
+            clock(&mut r, divider * 2 - 1);
+            assert_eq!(r.read(0x284, 0xff, 0xff), 0);
+            assert_eq!(r.peek(0x285, 0xff, 0xff), 0);
+            clock(&mut r, 1);
+            assert_eq!(r.read(0x284, 0xff, 0xff), 0xff);
+            assert_eq!(r.read(0x285, 0xff, 0xff), 0x80);
+            clock(&mut r, 1);
+            assert_eq!(r.read(0x284, 0xff, 0xff), 0xfe);
+            assert_eq!(r.read(0x285, 0xff, 0xff), 0);
+        }
+    }
+
+    #[test]
+    fn a2600_timer_rewrap_reload_and_preserved_phase() {
+        let mut r = riot();
+        clock(&mut r, 1023);
+        assert_eq!(r.peek(0x284, 0xff, 0xff), 0);
+        clock(&mut r, 1);
+        assert_eq!(r.read(0x284, 0xff, 0xff), 0xff);
+        clock(&mut r, 256);
+        assert_eq!(r.read(0x284, 0xff, 0xff), 0xff);
+        r.write(0x295, 10);
+        assert_eq!(r.read(0x284, 0xff, 0xff), 10);
+        assert_eq!(r.read(0x285, 0xff, 0xff), 0x80);
+        clock(&mut r, 3);
+        assert_eq!(r.read(0x284, 0xff, 0xff), 7);
+        clock(&mut r, 5);
+        assert_eq!(r.read(0x284, 0xff, 0xff), 7);
+        clock(&mut r, 1);
+        assert_eq!(r.read(0x284, 0xff, 0xff), 6);
+    }
+
+    #[test]
+    fn a2600_port_readback_and_pa7_pipeline() {
+        let mut r = riot();
+        r.write(0x2b8, 0x80);
+        r.write(0x2b9, 0x80);
+        r.write(0x29a, 0x80);
+        r.write(0x29b, 0x80);
+        assert_eq!(r.peek(0x280, 0x7f, 0xff), 0x7f);
+        assert_eq!(r.peek(0x282, 0xff, 0x7f), 0xff);
+        r.clock(0x7f);
+        r.clock(0x7f);
+        assert_eq!(r.read(0x285, 0x7f, 0xff), 0);
+
+        r.write(0x280, 0);
+        r.clock(0xff);
+        assert_eq!(r.read(0x285, 0xff, 0xff), 0);
+        r.clock(0xff);
+        assert_eq!(r.peek(0x285, 0xff, 0xff), 0x40);
+        assert_eq!(r.read(0x287, 0xff, 0xff), 0x40);
+        assert_eq!(r.read(0x285, 0xff, 0xff), 0);
+
+        r.write(0x285, 0);
+        r.write(0x281, 0);
+        r.clock(0xff);
+        assert_eq!(r.read(0x285, 0xff, 0xff), 0);
+        r.clock(0xff);
+        assert_eq!(r.read(0x285, 0xff, 0xff), 0x40);
+    }
+}

@@ -775,3 +775,306 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+use top_state::Pod;
+
+pub const LINE_CLOCKS: u16 = 228;
+pub const HBLANK_CLOCKS: u16 = 68;
+pub const FIELD_WRAP_LIMIT: u16 = 675;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum FieldEnd {
+    QualifiedFall = 1,
+    Forced675 = 2,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct FieldBoundary {
+    #[id(1)]
+    pub sequence: u64,
+    #[id(2)]
+    pub at: u64,
+    #[id(3)]
+    pub reason: FieldEnd,
+    #[id(4)]
+    pub aligned: bool,
+}
+
+/// Horizontal and sync continuation. The board stages each write at the
+/// bus strobe and applies it at the next colour clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct TimingShell {
+    #[id(1)]
+    h: u16,
+    #[id(2)]
+    rsync_origin: Option<u16>,
+    #[id(3)]
+    wsync: bool,
+    #[id(4)]
+    vsync: bool,
+    #[id(5)]
+    vblank: u8,
+    #[id(6)]
+    video_blank: bool,
+    #[id(7)]
+    blank_next_clock: Option<bool>,
+    #[id(8)]
+    high_wraps: Option<u8>,
+    #[id(9)]
+    field_wraps: u16,
+    #[id(10)]
+    boundary: FieldBoundary,
+}
+
+impl TimingShell {
+    const NO_BOUNDARY: FieldBoundary = FieldBoundary {
+        sequence: 0,
+        at: 0,
+        reason: FieldEnd::Forced675,
+        aligned: false,
+    };
+
+    pub const COLD: Self = Self {
+        h: 0,
+        rsync_origin: None,
+        wsync: false,
+        vsync: false,
+        vblank: 0,
+        video_blank: false,
+        blank_next_clock: None,
+        high_wraps: None,
+        field_wraps: 0,
+        boundary: Self::NO_BOUNDARY,
+    };
+
+    #[must_use]
+    pub const fn h(self) -> u16 {
+        self.h
+    }
+
+    #[must_use]
+    pub const fn hblank(self) -> bool {
+        let position = match self.rsync_origin {
+            Some(origin) => origin + (self.h - 225),
+            None => self.h,
+        };
+        position < HBLANK_CLOCKS
+    }
+
+    #[must_use]
+    pub const fn vblank(self) -> bool {
+        self.video_blank
+    }
+
+    #[must_use]
+    pub const fn vblank_pins(self) -> u8 {
+        self.vblank
+    }
+
+    #[must_use]
+    pub const fn vsync(self) -> bool {
+        self.vsync
+    }
+
+    #[must_use]
+    pub const fn held(self) -> bool {
+        self.wsync
+    }
+
+    #[must_use]
+    pub const fn boundary(self) -> Option<FieldBoundary> {
+        if self.boundary.sequence == 0 {
+            None
+        } else {
+            Some(self.boundary)
+        }
+    }
+
+    #[must_use]
+    pub fn valid(self) -> bool {
+        self.h < LINE_CLOCKS
+            && (!self.wsync || self.h != 0)
+            && self
+                .rsync_origin
+                .is_none_or(|h| h <= 225 && h % 3 == 0 && self.h >= 225)
+            && self.vblank & !0xc2 == 0
+            && self
+                .blank_next_clock
+                .map_or(self.video_blank == (self.vblank & 2 != 0), |next| {
+                    next == (self.vblank & 2 != 0)
+                })
+            && self.field_wraps < FIELD_WRAP_LIMIT
+            && self
+                .high_wraps
+                .is_none_or(|n| self.vsync && n <= 2 && u16::from(n) <= self.field_wraps)
+            && (!self.vsync || self.high_wraps.is_some() || self.boundary().is_some())
+            && self
+                .boundary()
+                .map_or(self.boundary == Self::NO_BOUNDARY, |b| {
+                    b.sequence != 0
+                        && b.at != 0
+                        && (!b.aligned || (b.sequence > 1 && b.reason == FieldEnd::QualifiedFall))
+                })
+    }
+
+    /// Apply immediate effects before the older one-clock video-blank entry.
+    /// Per-colour-clock work, including TIA1 collision latching, belongs here.
+    /// The board processes the third clock here before reads at the CPU strobe.
+    pub fn start_clock(&mut self, write: Option<(u8, u8)>) {
+        let older_blank = self.blank_next_clock.take();
+        match write {
+            Some((0, data)) if self.vsync != (data & 2 != 0) => {
+                self.vsync = data & 2 != 0;
+                self.high_wraps = self.vsync.then_some(0);
+            }
+            Some((1, data)) => {
+                self.vblank = data & 0xc2;
+                self.blank_next_clock = Some(data & 2 != 0);
+            }
+            Some((2, _)) => self.wsync = self.h != 0,
+            Some((3, _)) => {
+                self.rsync_origin = Some(self.h);
+                self.h = 225;
+            }
+            _ => {}
+        }
+        if let Some(video_blank) = older_blank {
+            self.video_blank = video_blank;
+        }
+    }
+
+    /// Advance the horizontal counter and count wraps, then qualify a fall
+    /// already committed on the bus. The pin write stays pending at the new
+    /// clock. All other per-colour-clock work belongs in [`Self::start_clock`]
+    /// so collision latching precedes a read on the third clock (TIA §2).
+    pub fn end_clock(&mut self, next: u64, write: Option<(u8, u8)>) -> Option<FieldBoundary> {
+        self.h += 1;
+        if self.h == LINE_CLOCKS {
+            self.h = 0;
+            self.rsync_origin = None;
+            self.wsync = false;
+            self.field_wraps += 1;
+            if let Some(count) = &mut self.high_wraps {
+                *count = (*count + 1).min(2);
+            }
+        }
+        let qualified =
+            matches!(write, Some((0, data)) if data & 2 == 0) && self.high_wraps == Some(2);
+        let reason = if qualified {
+            FieldEnd::QualifiedFall
+        } else if self.field_wraps == FIELD_WRAP_LIMIT {
+            FieldEnd::Forced675
+        } else {
+            return None;
+        };
+        let boundary = FieldBoundary {
+            sequence: self.boundary.sequence + 1,
+            at: next,
+            reason,
+            aligned: qualified
+                && self
+                    .boundary()
+                    .is_some_and(|b| b.reason == FieldEnd::QualifiedFall),
+        };
+        self.field_wraps = 0;
+        self.high_wraps = None;
+        self.boundary = boundary;
+        Some(boundary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cycle(
+        tia: &mut TimingShell,
+        clock: &mut u64,
+        write: Option<(u8, u8)>,
+    ) -> Option<FieldBoundary> {
+        let mut pending = None;
+        for i in 0..3 {
+            tia.start_clock(None);
+            *clock += 45;
+            pending = tia.end_clock(*clock, if i == 2 { write } else { None });
+        }
+        // Apply the write separately where the test can inspect the pin tie.
+        pending
+    }
+
+    #[test]
+    fn a2600_hblank_vblank_and_rsync_tail() {
+        let mut tia = TimingShell::COLD;
+        for h in 0..228 {
+            assert_eq!(tia.h(), h);
+            assert_eq!(tia.hblank(), h < 68);
+            tia.start_clock((h == 66).then_some((1, 0xc2)));
+            assert_eq!(tia.vblank(), h >= 67);
+            assert_eq!(tia.vblank_pins(), if h >= 66 { 0xc2 } else { 0 });
+            assert_eq!(tia.end_clock(u64::from(h + 1) * 45, None), None);
+        }
+        tia.start_clock(Some((2, 0xff)));
+        assert!(!tia.held());
+        tia.end_clock(10_305, None);
+        tia.start_clock(None);
+        tia.end_clock(10_350, None);
+        tia.start_clock(None);
+        tia.end_clock(10_395, None);
+        tia.start_clock(Some((3, 0)));
+        assert_eq!(tia.h(), 225);
+        assert!(tia.hblank());
+        for at in [10_440, 10_485, 10_530] {
+            tia.end_clock(at, None);
+        }
+        assert_eq!(tia.h(), 0);
+    }
+
+    #[test]
+    fn a2600_pulse_floor_depends_on_actual_wraps_and_old_level() {
+        for (start, high_cycles, qualifies) in [
+            (0, 152, true),
+            (0, 151, false),
+            (0, 77, false),
+            (75, 77, true),
+        ] {
+            let mut tia = TimingShell::COLD;
+            let mut clock = 0;
+            for _ in 0..start {
+                cycle(&mut tia, &mut clock, None);
+            }
+            tia.start_clock(Some((0, 2)));
+            for _ in 1..high_cycles {
+                cycle(&mut tia, &mut clock, None);
+            }
+            let boundary = cycle(&mut tia, &mut clock, Some((0, 0)));
+            assert_eq!(
+                boundary.map(|b| b.reason),
+                qualifies.then_some(FieldEnd::QualifiedFall)
+            );
+            assert!(tia.vsync());
+            tia.start_clock(Some((0, 0)));
+            assert!(!tia.vsync());
+        }
+    }
+
+    #[test]
+    fn a2600_qualified_fall_wins_at_ceiling() {
+        let mut tia = TimingShell::COLD;
+        let mut clock = 0;
+        for line in 0..675 {
+            if line == 673 {
+                tia.start_clock(Some((0, 2)));
+            }
+            for cpu in 0..76 {
+                let ceiling = line == 674 && cpu == 75;
+                let end = cycle(&mut tia, &mut clock, ceiling.then_some((0, 0)));
+                assert_eq!(
+                    end.map(|b| b.reason),
+                    ceiling.then_some(FieldEnd::QualifiedFall)
+                );
+            }
+        }
+        assert_eq!(clock, 675 * 10_260);
+    }
+}

@@ -3160,10 +3160,12 @@ dependencies = [
  "top-opn2",
  "top-opnb",
  "top-psg",
+ "top-riot",
  "top-sh7604",
  "top-sound-rig",
  "top-state",
  "top-svp",
+ "top-tia",
  "top-time",
  "top-tlcs900",
  "top-vdp",
@@ -3379,6 +3381,9 @@ dependencies = [
 [[package]]
 name = "top-riot"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-run"
@@ -3523,6 +3528,9 @@ dependencies = [
 [[package]]
 name = "top-tia"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-time"
