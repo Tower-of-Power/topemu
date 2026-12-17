@@ -294,8 +294,11 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         // The previous instruction retires on the edge this one starts, with its last bus
         // effect. The site is stamped one edge later, so that the exclusive cut at it holds
         // that retirement and the start of this instruction's first cycle, and none of its
-        // own effects. This is the stamp of the main CPU's `Insn` as well.
-        if let top_bus::ProbeEvent::Insn { master: 1, pc, at } = *event {
+        // own effects. This is the stamp of the main CPU's `Insn` as well, and as there it
+        // is for an observed run only.
+        if X::OBSERVED
+            && let top_bus::ProbeEvent::Insn { master: 1, pc, at } = *event
+        {
             self.exec.probe(&top_bus::ProbeEvent::Insn {
                 master: 1,
                 pc,

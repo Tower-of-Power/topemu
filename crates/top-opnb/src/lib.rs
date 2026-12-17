@@ -979,6 +979,16 @@
 //! mutates state. The Neo Geo CD profile supplies `144 * 882`, `32 * 882` and
 //! `432 * 882` exactly as today, so its baselines stay identical.
 //!
+//! **Implemented (I-NG-SHARE1, #872).** `YmClock` is the board input: the grid
+//! domain and the ticks per YM clock, from which it derives the three periods.
+//! `YmClock::NGCD` is the CD profile and `FM_PERIOD`, `SSG_PERIOD` and
+//! `ADPCM_PERIOD` are its values. `Opnb::power_on_with`, `service_with`,
+//! `service_solo_with` and `valid_at_with` take the clock as an argument, and
+//! the existing methods call them with `YmClock::NGCD`. The chip does not keep
+//! the clock, so the chunk, the scalars and the savestate identity are unchanged.
+//! `YmClock::edge` takes a `Time` and rejects a time of another grid. The chip's
+//! own methods take tick counts, so the board converts at its boundary.
+//!
 //! ### 8.2 Two logical ADPCM buses and the V ROM adapters
 //!
 //! The YM2610 has two independent external memory interfaces. ADPCM-A uses the
@@ -1015,6 +1025,14 @@
 //! Geolith@b165a0d:src/geo_ymfm.c:43-61`, `ref:
 //! FBNeo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:4282-4286` (consensus for the two
 //! spaces and the shared-region fallback).
+//!
+//! **Implemented (I-NG-SHARE1, #872).** `PcmBus` carries `read_a` and `read_b`,
+//! each a pure function of the board's storage that takes a 24-bit address. The
+//! chip masks the ADPCM-A cursor to its 1 MiB window (§4) before it asks. A
+//! plain byte slice implements the trait as one region on both buses with zero
+//! past the end, which is the CD adapter and a single-V-ROM cartridge. A cartridge
+//! with two regions supplies its own adapter. The chip does not read the B bus
+//! until I-NG-OPNB2 (#879).
 //!
 //! ### 8.3 ADPCM-B behaviour
 //!
@@ -1213,7 +1231,8 @@
 //! ### 8.8 Decisions for the implementation cuts
 //!
 //! - I-NG-SHARE1 (#872): the board-supplied YM period (§8.1) and the two V adapters
-//!   (§8.2), with the CD profile unchanged and the NGCD baselines identical.
+//!   (§8.2), with the CD profile unchanged and the NGCD baselines identical. Done:
+//!   `YmClock` and `PcmBus`, with fixtures in `board_tests.rs` written in raw ticks.
 //! - I-NG-OPNB2 (#879): an ADPCM-B engine per §8.3 with the Geolith contract and
 //!   the register-vector fixtures of §8.7. It adds state to the OPNB chunk. At
 //!   implementation time, bump the chunk version or epoch, update `schema.lock`
@@ -1371,11 +1390,107 @@ use adpcm::Adpcm;
 use fm::Fm;
 use ssg::Ssg;
 use top_state::pod_struct;
-use top_time::NgcdTimebase as Grid;
+use top_time::{DomainId, ForeignDomain, NgcdTimebase as Grid, Time};
 
-pub const FM_PERIOD: u64 = 144 * Grid::YM;
-pub const SSG_PERIOD: u64 = 32 * Grid::YM;
-pub const ADPCM_PERIOD: u64 = 432 * Grid::YM;
+/// FM and Timer A update, in ticks of the Neo Geo CD grid (§8.1).
+pub const FM_PERIOD: u64 = YmClock::NGCD.fm_period();
+/// SSG counter step, in ticks of the Neo Geo CD grid (§8.1).
+pub const SSG_PERIOD: u64 = YmClock::NGCD.ssg_period();
+/// ADPCM-A nibble, in ticks of the Neo Geo CD grid (§8.1).
+pub const ADPCM_PERIOD: u64 = YmClock::NGCD.adpcm_period();
+
+/// The YM2610 input clock a board supplies, as ticks of its own grid (§8.1).
+///
+/// Every board divides the same way (144 for the FM update, 32 for the SSG
+/// step, 432 for the ADPCM-A nibble), so the input clock is the only board
+/// input. Neo Geo CD supplies [`YmClock::NGCD`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct YmClock {
+    domain: DomainId,
+    ticks: u64,
+}
+
+impl YmClock {
+    /// The Neo Geo CD input clock: 882 ticks per YM clock.
+    pub const NGCD: Self = Self::new(DomainId::Ngcd, Grid::YM);
+
+    /// A board input clock of `ticks` grid ticks per YM clock.
+    ///
+    /// # Panics
+    /// If `ticks` is zero or so large that an ADPCM-A period overflows `u64`.
+    #[must_use]
+    pub const fn new(domain: DomainId, ticks: u64) -> Self {
+        assert!(
+            ticks != 0 && ticks <= u64::MAX / (2 * 432),
+            "YM clock ticks out of range"
+        );
+        Self { domain, ticks }
+    }
+
+    #[must_use]
+    pub const fn domain(self) -> DomainId {
+        self.domain
+    }
+
+    /// Ticks per YM input clock.
+    #[must_use]
+    pub const fn ticks(self) -> u64 {
+        self.ticks
+    }
+
+    /// Ticks per FM and Timer A update (144 YM clocks).
+    #[must_use]
+    pub const fn fm_period(self) -> u64 {
+        144 * self.ticks
+    }
+
+    /// Ticks per SSG counter step (32 YM clocks).
+    #[must_use]
+    pub const fn ssg_period(self) -> u64 {
+        32 * self.ticks
+    }
+
+    /// Ticks per ADPCM-A nibble (432 YM clocks).
+    #[must_use]
+    pub const fn adpcm_period(self) -> u64 {
+        432 * self.ticks
+    }
+
+    /// The tick count of `time` on this grid.
+    ///
+    /// # Errors
+    /// [`ForeignDomain`] when the time belongs to another grid.
+    pub const fn edge(self, time: Time) -> Result<u64, ForeignDomain> {
+        time.edge_on(self.domain)
+    }
+}
+
+/// Read-only ADPCM sample fetches of one board (§8.2).
+///
+/// Each is a pure function of the board's storage with no time input. A byte
+/// past the end of a region reads as zero, and the board decides how its
+/// regions map to the two buses. The chip masks the A address to its 1 MiB
+/// window before it asks.
+pub trait PcmBus {
+    /// One byte of the ADPCM-A bus (24-bit address).
+    fn read_a(&self, address: u32) -> u8;
+
+    /// One byte of the ADPCM-B bus (24-bit address). The chip does not play
+    /// ADPCM-B yet (I-NG-OPNB2).
+    fn read_b(&self, address: u32) -> u8;
+}
+
+/// One shared region on both buses: the Neo Geo CD adapter, and a cartridge
+/// with a single V ROM. Bytes past the end read as zero.
+impl PcmBus for [u8] {
+    fn read_a(&self, address: u32) -> u8 {
+        self.get(address as usize).copied().unwrap_or(0)
+    }
+
+    fn read_b(&self, address: u32) -> u8 {
+        self.read_a(address)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Timers {
@@ -1489,14 +1604,21 @@ impl Opnb {
     pub const PATH: [u8; 4] = *b"OPNB";
     pub const CHUNK: [u8; 4] = *b"OPNB";
     pub const VERSION: u16 = 1;
+    /// Power on with the Neo Geo CD input clock.
     #[must_use]
     pub const fn power_on(at: u64) -> Self {
+        Self::power_on_with(YmClock::NGCD, at)
+    }
+
+    /// Power on with a board's input clock.
+    #[must_use]
+    pub const fn power_on_with(clock: YmClock, at: u64) -> Self {
         Self {
             select: 0,
             busy: 0,
-            next_fm: at.saturating_add(FM_PERIOD),
-            next_ssg: at.saturating_add(SSG_PERIOD),
-            next_adpcm: at.saturating_add(ADPCM_PERIOD),
+            next_fm: at.saturating_add(clock.fm_period()),
+            next_ssg: at.saturating_add(clock.ssg_period()),
+            next_adpcm: at.saturating_add(clock.adpcm_period()),
             timers: Timers::RESET,
             fm: Fm::RESET,
             ssg: Ssg::RESET,
@@ -1574,6 +1696,11 @@ impl Opnb {
         self.service_solo(at, pcm, None)
     }
 
+    /// Like [`Opnb::service`], on a board's input clock and sample buses.
+    pub fn service_with<P: PcmBus + ?Sized>(&mut self, clock: YmClock, at: u64, pcm: &P) -> Stems {
+        self.service_solo_with(clock, at, pcm, None)
+    }
+
     /// Like [`Opnb::service`], but filter the mixed output to one stem.
     ///
     /// Every timer, FM channel, SSG channel and ADPCM-A voice clocks
@@ -1585,12 +1712,23 @@ impl Opnb {
     /// output, and the three `Ssg(0..3)` lanes reconstruct the full SSG
     /// vector.
     pub fn service_solo(&mut self, at: u64, pcm: &[u8], solo: Option<Stem>) -> Stems {
+        self.service_solo_with(YmClock::NGCD, at, pcm, solo)
+    }
+
+    /// Like [`Opnb::service_solo`], on a board's input clock and sample buses.
+    pub fn service_solo_with<P: PcmBus + ?Sized>(
+        &mut self,
+        clock: YmClock,
+        at: u64,
+        pcm: &P,
+        solo: Option<Stem>,
+    ) -> Stems {
         debug_assert!(at <= self.next());
         let mut stems = Stems::default();
         let fm_due = at == self.next_fm;
         let csm = fm_due && self.timers.clock();
         if at == self.next_ssg {
-            self.next_ssg = at.saturating_add(SSG_PERIOD);
+            self.next_ssg = at.saturating_add(clock.ssg_period());
             let raw = self.ssg.clock();
             stems.ssg = Some(match solo {
                 None => raw,
@@ -1605,11 +1743,11 @@ impl Opnb {
             });
         }
         if at == self.next_adpcm {
-            self.next_adpcm = at.saturating_add(ADPCM_PERIOD);
+            self.next_adpcm = at.saturating_add(clock.adpcm_period());
             self.adpcm.clock(pcm);
         }
         if fm_due {
-            self.next_fm = at.saturating_add(FM_PERIOD);
+            self.next_fm = at.saturating_add(clock.fm_period());
             self.busy = self.busy.saturating_sub(144);
             let fm_solo = match solo {
                 None => None,
@@ -1631,16 +1769,24 @@ impl Opnb {
 
     #[must_use]
     pub fn valid_at(&self, cut: u64) -> bool {
+        self.valid_at_with(YmClock::NGCD, cut)
+    }
+
+    /// Whether the continuation is consistent with a cut on a board's input clock.
+    #[must_use]
+    pub fn valid_at_with(&self, clock: YmClock, cut: u64) -> bool {
         let valid_edge = |next: u64, period: u64| next >= cut && next - cut <= period;
-        valid_edge(self.next_fm, FM_PERIOD)
-            && valid_edge(self.next_ssg, SSG_PERIOD)
-            && valid_edge(self.next_adpcm, ADPCM_PERIOD)
+        valid_edge(self.next_fm, clock.fm_period())
+            && valid_edge(self.next_ssg, clock.ssg_period())
+            && valid_edge(self.next_adpcm, clock.adpcm_period())
             && self.timers.valid()
             && self.fm.valid()
             && self.ssg.valid()
     }
 }
 
+#[cfg(test)]
+mod board_tests;
 #[cfg(test)]
 mod tests;
 

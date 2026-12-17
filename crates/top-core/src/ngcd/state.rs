@@ -319,7 +319,7 @@ impl Stateful for NgcdMachine {
     fn validate(s: &NgcdScalars, config: &NgcdConfig) -> Result<(), StateError> {
         M68000::validate(&s.board.main, &MAIN_CPU)?;
         Z80::validate(&s.board.sound, &SOUND_CPU)?;
-        top_lspc::Lspc::validate(&s.video, &())?;
+        top_lspc::Lspc::validate(&s.video, &top_lspc::BoardGrid::NGCD)?;
         let controls = &s.board.controls;
         if !controls.valid(config.profile.board, config.options.speed)
             || !controls.decoder.matches(config.profile.board)
