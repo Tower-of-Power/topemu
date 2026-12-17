@@ -745,7 +745,8 @@
 //!       slices for the low and middle windows and 256-byte pages for the
 //!       high window. A short image is mirrored to 128 KiB.
 //!     - DPC keeps the first 10,240 bytes: banks 0 and 1 then the display
-//!       ROM, which a fetcher addresses at 2047 minus its counter. Bank 1 is
+//!       ROM, which a fetcher addresses at 2047 minus its counter before the
+//!       read decrements it. Bank 1 is
 //!       mapped at power-on. Every access with A12 high that note 10 names
 //!       clocks the generator before anything else happens: a read of
 //!       $1000–1003 returns the value after that clock, and a write to

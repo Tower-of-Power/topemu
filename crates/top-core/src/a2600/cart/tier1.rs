@@ -442,6 +442,8 @@ impl Mapper {
             | Scheme::DfSc
             | Scheme::BfSc => 0x1100,
             Scheme::Fa | Scheme::Fa2 => 0x1200,
+            // The chip's registers take $1000–107F.
+            Scheme::Dpc => 0x1080,
             _ => 0x1000,
         }
     }

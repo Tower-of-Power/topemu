@@ -41,6 +41,8 @@ reset:
     sta $F055               ; counter low: the top value in music mode
     lda $F004
     sta $86                 ; fetcher 5 gated: weight 4
+                            ; (about 60 CPU cycles in: one clock or fewer, so the
+                            ; low count is 3, 2 or 1, all above the bottom of 0)
 spin:
     jmp spin
 
