@@ -10,7 +10,7 @@
     reason = "fixture values are bounded by construction"
 )]
 use top_psg::t6w28::{LEVELS_Q24, Port, T6w28, T6w28State};
-use top_state::{Pod, Put, StateError, Stateful};
+use top_state::{Pod, Put, Stateful};
 
 use Port::{Left, Right};
 
@@ -483,5 +483,4 @@ fn state_rejects_out_of_range_scalars() {
         let rejected = decoded.is_err() || T6w28::validate(&scalars, &()).is_err();
         assert!(rejected, "offset {offset} accepted");
     }
-    let _ = StateError::InvalidScalar;
 }

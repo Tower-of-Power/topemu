@@ -161,6 +161,8 @@ fn assert_indexed(rig: &Rig, frontier: u64) {
     }
 }
 
+/// Round-half-up equals the mixer's ties-to-even here only because 255 is odd,
+/// so a single code never lands on a tie. Do not "correct" this to ties-to-even.
 fn dac_pcm(code: u8) -> i16 {
     i16::try_from((2 * u32::from(code) * 32_767 + 255) / 510).unwrap()
 }
@@ -199,7 +201,6 @@ fn right_then_left_dac_steps_hold_until_the_next_write() {
     assert_eq!(rig.frames[4].1, [dac_pcm(37), dac_pcm(200)]);
     assert_eq!(rig.frames[7].1, [dac_pcm(38), dac_pcm(200)]);
     assert_eq!(rig.frames[11].1, [dac_pcm(38), 32_767]);
-    assert_ne!(dac_pcm(37), dac_pcm(38));
 }
 
 #[test]
@@ -216,6 +217,21 @@ fn only_the_last_hold_inside_a_native_period_is_observed() {
         i16::try_from(round_half_even(sum * 32_767, 4_080)).unwrap()
     };
     assert_eq!(a.frames[1].1[1], q([0, 200, 200, 200]));
+}
+
+/// Four visits summing to exactly half scale put the scaled mean on a tie:
+/// 32767 / 2 = 16383.5 rounds to the even neighbour 16384. The reference model
+/// refuses ties, so this case is checked directly.
+#[test]
+fn a_rounding_tie_goes_to_the_even_neighbour() {
+    // Right hold 255 for visits 64 and 128, then 0 for visits 192 and 256.
+    let events = [(1, Ev::Dac(Right, 255)), (130, Ev::Dac(Right, 0))];
+    let rig = run(&events, &[], 300);
+    assert_eq!(rig.frames[1].1, [0, 16_384]);
+    // The mirrored order sums the same and ties the same way.
+    let events = [(130, Ev::Dac(Right, 255))];
+    let rig = run(&events, &[], 300);
+    assert_eq!(rig.frames[1].1, [0, 16_384]);
 }
 
 #[test]
@@ -470,7 +486,13 @@ fn state_validity_rejects_unreachable_images() {
     rig.mixer.put(&mut bytes);
     // Layout: frontier 0..8, index 8..16, selector 16, holds 17..19,
     // partials 19..35, count 35.
-    for (offset, patch) in [(35usize, &[4u8][..]), (35, &[0]), (15, &[9]), (7, &[0])] {
+    for (offset, patch) in [
+        (35usize, &[4u8][..]),
+        (35, &[0]),
+        (15, &[9]),
+        (7, &[0]),
+        (19, &[0xff; 8]),
+    ] {
         let mut tampered = bytes.0.clone();
         tampered[offset..offset + patch.len()].copy_from_slice(patch);
         let mut m = NgpMixer::power_on();
