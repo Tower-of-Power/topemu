@@ -12,6 +12,7 @@
 //! output phase falls at 37 and 149 and first closes the interval with the
 //! sample just taken, so the new amplitude is counted before the shift.
 
+use super::view::{ChannelView, SoundView};
 use top_state::Pod;
 
 /// Colour clocks per audio period.
@@ -81,6 +82,19 @@ impl Channel {
 
     const fn amplitude(self) -> u8 {
         if self.q & 1 != 0 { self.audv } else { 0 }
+    }
+
+    const fn view(self) -> ChannelView {
+        ChannelView {
+            control: self.audc,
+            frequency: self.audf,
+            volume: self.audv,
+            divider: self.divider,
+            shift4: self.q,
+            shift5: self.n,
+            armed: self.enable,
+            output: self.q & 1 != 0,
+        }
     }
 
     /// The gate for a qualified shift of the four-stage section, by the
@@ -206,6 +220,17 @@ impl Audio {
     #[must_use]
     pub const fn phase(&self) -> u8 {
         self.phase
+    }
+
+    /// The registers and shift sections the debugger shows, copied without
+    /// any effect on the chip.
+    #[must_use]
+    pub const fn view(&self) -> SoundView {
+        SoundView {
+            channels: [self.channels[0].view(), self.channels[1].view()],
+            phase: self.phase,
+            stems: self.stems,
+        }
     }
 
     /// The averages of the most recent closure, one per channel.

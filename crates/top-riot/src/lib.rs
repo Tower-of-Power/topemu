@@ -397,12 +397,50 @@ impl Registers {
         self.ports[0].outputs()
     }
 
+    /// The debugger's copy, with no effect on the chip.
+    #[must_use]
+    pub const fn view(self) -> RegistersView {
+        RegistersView {
+            timer: self.count,
+            interval: self.divider,
+            remaining: self.remaining,
+            timer_flag: self.free_running,
+            edge_flag: self.pa7_flag,
+            rising_edge: self.rising_edge,
+            latch: [self.ports[0].latch, self.ports[1].latch],
+            direction: [self.ports[0].ddr, self.ports[1].ddr],
+        }
+    }
+
     #[must_use]
     pub fn valid(self) -> bool {
         DIVIDERS.contains(&self.divider)
             && (1..=self.divider).contains(&self.remaining)
             && (!self.wrapped || self.free_running)
     }
+}
+
+/// The timer, flags and port registers as the debugger shows them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RegistersView {
+    /// The counter that INTIM reads. It counts down once per `interval`
+    /// cycles until it wraps, then once per cycle.
+    pub timer: u8,
+    /// Cycles per count while the prescaler runs: 1, 8, 64 or 1024.
+    pub interval: u16,
+    /// Cycles until the prescaler's next count, 1..=`interval`.
+    pub remaining: u16,
+    /// INSTAT bit 7: the timer has wrapped and now counts every cycle. A
+    /// read of INTIM clears it, and loading the timer restarts the count.
+    pub timer_flag: bool,
+    /// INSTAT bit 6: PA7 has made the edge the program selected.
+    pub edge_flag: bool,
+    /// The edge PA7 detects: rising when set, falling when clear.
+    pub rising_edge: bool,
+    /// SWCHA and SWCHB output latches.
+    pub latch: [u8; 2],
+    /// SWACNT and SWBCNT: a set bit makes the pin an output.
+    pub direction: [u8; 2],
 }
 
 /// 2600-wired MOS 6532. The board calls `clock` once per CPU cycle before

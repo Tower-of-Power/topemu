@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sample just the selected debugger tool, on the core thread.
+mod a2600;
 mod beam;
 mod inspection;
 mod profile;
@@ -7,9 +8,9 @@ mod search;
 use super::{Command, Debugger, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
-    A2600EventsView, AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DmaFifoView,
-    FreezeEntry, MdAudioDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
-    WorkspaceCommand as Action,
+    A2600Debug, A2600EventsView, AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu,
+    DebugError, DmaFifoView, FreezeEntry, MdAudioDebug, Probe, TraceLogView, TranscriptView,
+    VdpRasterView, WorkspaceCommand as Action,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,11 +24,27 @@ enum Panel {
     Dma,
     Bus,
     Raster,
-    Events,
     Profile,
     Audio,
     Gdb,
+    /// The Atari 2600 panels, one snapshot of both chips.
+    Objects,
+    Collisions,
+    Sound,
+    Riot,
+    /// The Atari 2600 event viewer.
+    Events,
 }
+
+/// The panels of an Atari 2600 session. The CPU page is the shared one.
+const A2600_PANELS: [(Panel, &str); 6] = [
+    (Panel::Cpu, "CPU"),
+    (Panel::Objects, "TIA objects"),
+    (Panel::Collisions, "Collisions"),
+    (Panel::Sound, "TIA sound"),
+    (Panel::Riot, "RIOT"),
+    (Panel::Events, "Events"),
+];
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Request {
@@ -45,27 +62,38 @@ pub(super) enum Data {
     Dma(Option<DmaFifoView>),
     Bus(Option<Box<BusIrqView>>),
     Raster(Option<VdpRasterView>),
-    A2600 {
-        tracking: bool,
-        view: Option<Box<A2600EventsView>>,
-    },
     Profile(Option<Box<top_host_api::MdProfilerView>>),
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
+    A2600 {
+        debug: Result<Box<A2600Debug>, DebugError>,
+        tracking: bool,
+        events: Option<Box<A2600EventsView>>,
+    },
 }
 
 impl Request {
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
-        if let Some(tracking) = probe.a2600_events_tracking() {
-            // The history is copied only while its panel is open.
-            let view = (tracking && self.panel == Panel::Events)
-                .then(|| probe.a2600_events_view().ok().map(Box::new))
-                .flatten();
-            return Some(Data::A2600 { tracking, view });
+        // An Atari 2600 session offers its own panels, whatever the Mega Drive
+        // ones would answer.
+        match probe.a2600_view() {
+            Err(DebugError::Unsupported) => {}
+            debug => {
+                let tracking = probe.a2600_events_tracking().unwrap_or(false);
+                // The event history is copied only while its panel is open.
+                let events = (tracking && self.panel == Panel::Events)
+                    .then(|| probe.a2600_events_view().ok().map(Box::new))
+                    .flatten();
+                return Some(Data::A2600 {
+                    debug: debug.map(Box::new),
+                    tracking,
+                    events,
+                });
+            }
         }
         probe.dma_fifo_tracking()?;
         Some(match self.panel {
-            Panel::Cpu | Panel::Events => Data::Cpu,
+            Panel::Cpu => Data::Cpu,
             Panel::Search => Data::Search(
                 self.offset,
                 probe.memory_search_page(self.offset, search::PAGE).ok(),
@@ -89,6 +117,9 @@ impl Request {
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
+            Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot | Panel::Events => {
+                return None;
+            }
         })
     }
 }
@@ -134,18 +165,23 @@ impl Tools {
     }
 
     pub(super) fn select(&mut self, ui: &mut Ui) -> bool {
-        let Some(data) = &self.data else {
+        if self.data.is_none() {
             return false;
-        };
-        let a2600 = matches!(data, Data::A2600 { .. });
-        // A panel of the other machine family has nothing to show here.
-        if a2600 != matches!(self.panel, Panel::Events) && self.panel != Panel::Cpu {
-            self.panel = Panel::Cpu;
         }
-        let panels: &[(Panel, &str)] = if a2600 {
-            &[(Panel::Cpu, "CPU"), (Panel::Events, "Events")]
-        } else {
-            &[
+        if matches!(self.data, Some(Data::A2600 { .. })) {
+            // A panel of the Mega Drive has nothing to show here.
+            if !A2600_PANELS.iter().any(|&(panel, _)| panel == self.panel) {
+                self.panel = Panel::Cpu;
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (panel, name) in A2600_PANELS {
+                    ui.selectable_value(&mut self.panel, panel, name);
+                }
+            });
+            return self.panel != Panel::Cpu;
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (panel, name) in [
                 (Panel::Cpu, "CPU"),
                 (Panel::Edits, "Edit & freeze"),
                 (Panel::Search, "Search"),
@@ -157,10 +193,7 @@ impl Tools {
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, "Profiler"),
                 (Panel::Gdb, "GDB"),
-            ]
-        };
-        ui.horizontal_wrapped(|ui| {
-            for &(panel, name) in panels {
+            ] {
                 ui.selectable_value(&mut self.panel, panel, name);
             }
         });
@@ -204,15 +237,6 @@ impl Tools {
                 }
                 cmd
             }
-            (Panel::Events, Data::A2600 { tracking: on, view }) => {
-                let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
-                if let Some(view) = view {
-                    self.beam.show(ui, view);
-                } else if *on {
-                    ui.label("Reading session…");
-                }
-                cmd
-            }
             (Panel::Profile, Data::Profile(view)) => {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
                 if let Some(view) = view {
@@ -239,6 +263,38 @@ impl Tools {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui),
+            (
+                Panel::Events,
+                Data::A2600 {
+                    tracking: on,
+                    events,
+                    ..
+                },
+            ) => {
+                let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
+                if let Some(view) = events {
+                    self.beam.show(ui, view);
+                } else if *on {
+                    ui.label("Reading session…");
+                }
+                cmd
+            }
+            (panel, Data::A2600 { debug, .. }) => {
+                match debug {
+                    Ok(view) => match panel {
+                        Panel::Objects => a2600::objects(ui, view),
+                        Panel::Collisions => a2600::collisions(ui, view),
+                        Panel::Sound => a2600::sound(ui, view),
+                        Panel::Riot => a2600::riot(ui, view),
+                        // The CPU page is the shared one and never reaches here.
+                        _ => {}
+                    },
+                    Err(_) => {
+                        ui.label("The chips are unavailable while an integrity claim is held.");
+                    }
+                }
+                None
+            }
             _ => {
                 ui.label("Reading session…");
                 None

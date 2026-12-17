@@ -26,13 +26,13 @@ const COLUBK: u8 = 0x09;
 const PF1: u8 = 0x0e;
 
 /// A tiny 6502 emitter. Branch targets are absolute offsets in the image.
-struct Asm(Vec<u8>);
+pub(super) struct Asm(pub(super) Vec<u8>);
 
 impl Asm {
-    fn at(&self) -> usize {
+    pub(super) fn at(&self) -> usize {
         self.0.len()
     }
-    fn raw(&mut self, bytes: &[u8]) -> &mut Self {
+    pub(super) fn raw(&mut self, bytes: &[u8]) -> &mut Self {
         self.0.extend_from_slice(bytes);
         self
     }
@@ -40,7 +40,7 @@ impl Asm {
         let offset = i8::try_from(target.cast_signed() - (self.at().cast_signed() + 2)).unwrap();
         self.raw(&[op, offset.to_le_bytes()[0]])
     }
-    fn image(self) -> Box<[u8]> {
+    pub(super) fn image(self) -> Box<[u8]> {
         let mut image = vec![0xea; 4096];
         image[..self.0.len()].copy_from_slice(&self.0);
         image[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
@@ -130,7 +130,7 @@ fn settings() -> A2600Settings {
     }
 }
 
-fn boot(rom: Box<[u8]>) -> A2600Session {
+pub(super) fn boot(rom: Box<[u8]>) -> A2600Session {
     A2600Session::new(settings(), rom, None, INSTANCE).unwrap()
 }
 
@@ -1332,7 +1332,7 @@ fn go_raw(session: &mut A2600Session, sink: &mut Sink) -> (RunOutcome, Option<Ve
 }
 
 /// Run to the next stop.
-fn go(session: &mut A2600Session) -> StopReason {
+pub(super) fn go(session: &mut A2600Session) -> StopReason {
     match go_raw(session, &mut Sink::default()).0 {
         RunOutcome::Stopped(reason) => reason,
         other @ RunOutcome::FrameDone => panic!("expected a stop, ran {other:?}"),
@@ -1353,7 +1353,7 @@ fn register(session: &A2600Session, name: &str) -> u64 {
         .value
 }
 
-fn execute(pc: u32) -> Rule {
+pub(super) fn execute(pc: u32) -> Rule {
     Rule {
         source: CPU,
         selector: RuleSelector::Instruction { pc },

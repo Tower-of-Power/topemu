@@ -8,10 +8,12 @@ use crate::{Field, FieldInfo, SourceId, Time};
 
 mod workspace;
 pub use workspace::WorkspaceCommand;
+mod a2600;
 mod a2600_events;
 mod audio;
 mod memory_search;
 mod profiler;
+pub use a2600::*;
 pub use a2600_events::*;
 pub use audio::*;
 pub use memory_search::*;
@@ -1296,6 +1298,17 @@ pub trait Probe {
     /// Converter mode and expansion sessions). `Refused` when debugger
     /// access is disallowed by integrity mode. `Unavailable` at a provisional cut.
     fn md_audio_view(&self) -> Result<MdAudioDebug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Inspect the Atari 2600's TIA, audio channels and RIOT at the current
+    /// cut, without advancing time, reading through the bus or clearing a
+    /// flag.
+    ///
+    /// # Errors
+    /// `Unsupported` outside an Atari 2600 session. `Refused` when debugger
+    /// access is disallowed by integrity mode.
+    fn a2600_view(&self) -> Result<A2600Debug, DebugError> {
         Err(DebugError::Unsupported)
     }
 
