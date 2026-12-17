@@ -1102,6 +1102,50 @@ mod tests {
     }
 }
 
+/// INPT4/5 continuation, separate from the horizontal timing shell.
+/// Bits 0 and 1 correspond to the left and right jack's pin 6.
+#[derive(Clone, Copy, Pod)]
+pub struct TriggerInputs {
+    #[id(1)]
+    live: u8,
+    #[id(2)]
+    held: u8,
+}
+
+impl TriggerInputs {
+    pub const COLD: Self = Self { live: 3, held: 0 };
+
+    /// Publish every transition, including pulses between CPU reads.
+    pub const fn publish(&mut self, pins: u8, vblank: u8) {
+        self.live = pins & 3;
+        if vblank & 0x40 != 0 {
+            self.held &= self.live;
+        }
+    }
+
+    /// Apply VBLANK D6 at the same tick as the timing shell write.
+    pub const fn vblank(&mut self, value: u8) {
+        if value & 0x40 == 0 {
+            self.held = 3;
+        } else {
+            self.held &= self.live;
+        }
+    }
+
+    #[must_use]
+    pub const fn levels(self, vblank: u8) -> u8 {
+        if vblank & 0x40 == 0 {
+            self.live
+        } else {
+            self.held
+        }
+    }
+
+    #[must_use]
+    pub const fn valid(self, vblank: u8) -> bool {
+        self.live <= 3 && self.held <= 3 && (vblank & 0x40 == 0 || self.held & !self.live == 0)
+    }
+}
 mod objects;
 mod video;
 pub use video::{HBLANK, Revision, Tia, VBLANK, function_mask};

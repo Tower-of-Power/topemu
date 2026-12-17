@@ -193,8 +193,16 @@ fn a2600_retail_reset() {
 
     for n in 0..160 {
         if n == 145 {
-            // Hold right on the left joystick via the test-only RIOT pin fixture.
-            m.machine.sys.controller_pins = 0x7f;
+            m.a2600_submit_input(
+                m.cut(),
+                Input::Joypad {
+                    port: 0,
+                    directions: 8,
+                    fire: false,
+                    extra: [false; 2],
+                },
+            )
+            .unwrap();
         }
         if n == 100 || n == 120 {
             m.a2600_submit_switch(m.cut(), ConsoleSwitch::Reset, n == 100)

@@ -449,7 +449,18 @@ fn a2600_cartridge_address_and_data_snoop() {
             hold_eligible: direction == Direction::Read,
         };
         assert_eq!(
-            transfer(&mut cart, &m.tia, 0xff, &mut m.riot, &mut m.board, proposal),
+            transfer(
+                &mut cart,
+                &mut m.riot,
+                &mut m.board,
+                InputBus {
+                    tia: &m.tia,
+                    ports: &mut m.ports,
+                    config: m.parameters.config
+                },
+                proposal,
+                0
+            ),
             expected
         );
         assert_eq!(cart.transfers.last(), Some(&(proposal, expected)));
@@ -543,7 +554,7 @@ fn a2600_sync_and_first_ceiling_restore_at_adjacent_ticks() {
 #[ignore = "assemble the source fixtures first, then set TOP_A2600_TESTROMS"]
 fn a2600_ca65_roms() {
     let root = std::path::PathBuf::from(std::env::var_os("TOP_A2600_TESTROMS").unwrap());
-    let load = |name| std::fs::read(root.join(name)).unwrap();
+    let load = |name: &str| std::fs::read(root.join(name)).unwrap();
     let timer = load("timer.a26");
     assert_eq!(&timer[..TIMER_CODE.len()], TIMER_CODE);
     check_timer_fixture(&timer);
@@ -563,7 +574,7 @@ fn a2600_ca65_roms() {
     let sync = load("sync.a26");
     assert_eq!(&sync[..SYNC_CODE.len()], SYNC_CODE);
     check_sync_fixture(&sync);
-    std::println!("timer, mirrors, sync: expected RAM bytes and field edges");
+    super::input_tests::check_controller_roms(&load);
 }
 
 #[test]

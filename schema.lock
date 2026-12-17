@@ -127,3 +127,10 @@
 # Atari 2600 object sequencers, motion, latency queue and collision latches.
 54494120 2 58583a5720a23921
 4e475020 2 dcde21edf9c0e441
+
+# Atari 2600 controller queue, per-jack circuits, TIA input latches and EEPROM.
+41323630 2 d04db5bf52fdc14c
+4132364a 1 0212ca7325e16f28
+41323649 1 f04d100da41800a3
+41323645 1 3be59809e1e23ceb
+41323649 2 d3dfe2d78623c06e
