@@ -20,4 +20,4 @@ Phase sweep an interrupt across EI, RETI, a long wait and a pending-bit clear. P
 
 ## Current implementation choice
 
-Spec only. Use §8 final-state sampling, apply retiring IFF, allow immediate acceptance after RETI (single-source ares), and leave vector resolution to the controller.
+CPU2 (#329). Use §8 final-state sampling, apply retiring IFF, allow immediate acceptance after RETI (single-source ares), and leave vector resolution to the controller.

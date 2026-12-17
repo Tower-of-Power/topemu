@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! TLCS-900/H logical programs (EXTRACT-FORMAT v2). A separate expansion
-//! check for physical traffic belongs to CPU2, per ADR-0019.
+//! TLCS-900/H programs and ADR-0019 physical expansion (EXTRACT-FORMAT v2).
+mod physical;
+#[path = "../../../crates/top-tlcs900/src/timing.rs"]
+mod timing;
 use crate::{
     Signatures,
     emit::Generated,
@@ -9,6 +11,7 @@ use crate::{
 };
 use serde::Deserialize;
 use std::{collections::BTreeSet, fmt::Write as _, path::Path};
+use timing::Op;
 
 pub fn split(s: &str) -> (&str, &str) {
     s.find("\n# tlcs900 ")
@@ -23,6 +26,8 @@ struct Description {
     unit: String,
     demand: String,
     fallback: String,
+    signals: serde_json::Value,
+    counts: serde_json::Value,
     #[serde(deserialize_with = "unique_map")]
     prefixes: Map<Vec<[String; 3]>>,
     #[serde(deserialize_with = "unique_map")]
@@ -101,7 +106,7 @@ fn title(s: &str) -> String {
 #[derive(Debug)]
 struct Program {
     inline: u8,
-    ops: Vec<String>,
+    ops: Vec<Op>,
 }
 fn program((total, seq): &PathSpec, entry: Option<&str>) -> Result<Program> {
     let mut tokens = seq.split_whitespace().peekable();
@@ -120,25 +125,25 @@ fn program((total, seq): &PathSpec, entry: Option<&str>) -> Result<Program> {
     let mut dynamic = false;
     while let Some(t) = tokens.next() {
         let (op, cost) = match t {
-            "idle" => ("Idle".into(), 1),
-            "x" => ("Redirect".into(), 0),
-            "halt" => ("Halt".into(), 0),
-            "v" => ("Vector".into(), 4),
-            "vReset" => ("Reset".into(), 4),
-            "rDE" => ("De".into(), 2),
-            "rHL" => ("Hl".into(), 2),
-            "pushPC" => ("PushPc".into(), 4),
-            "popPC" => ("PopPc".into(), 4),
-            "pushSR" => ("PushSr".into(), 2),
-            "popSR" => ("PopSr".into(), 2),
+            "idle" => (Op::Idle, 1),
+            "x" => (Op::Redirect, 0),
+            "halt" => (Op::Halt, 0),
+            "v" => (Op::Vector, 4),
+            "vReset" => (Op::Reset, 4),
+            "rDE" => (Op::De, 2),
+            "rHL" => (Op::Hl, 2),
+            "pushPC" => (Op::PushPc, 4),
+            "popPC" => (Op::PopPc, 4),
+            "pushSR" => (Op::PushSr, 2),
+            "popSR" => (Op::PopSr, 2),
             _ if t.starts_with('i') => {
                 let n = number(&t[1..], 26)?;
                 if tokens.peek() == Some(&"ik") {
                     tokens.next();
                     dynamic = true;
-                    (format!("Shift({n})"), n)
+                    (Op::Shift(n), n)
                 } else {
-                    (format!("Window({n})"), n)
+                    (Op::Window(n), n)
                 }
             }
             _ => {
@@ -150,13 +155,13 @@ fn program((total, seq): &PathSpec, entry: Option<&str>) -> Result<Program> {
                     _ => return Err(format!("bad width {t}")),
                 };
                 let op = match verb {
-                    "r" => "Read",
-                    "w" => "Write",
-                    "push" => "Push",
-                    "pop" => "Pop",
+                    "r" => Op::Read(n),
+                    "w" => Op::Write(n),
+                    "push" => Op::Push(n),
+                    "pop" => Op::Pop(n),
                     _ => return Err(format!("bad op {t}")),
                 };
-                (format!("{op}({n})"), if n == 4 { 4 } else { 2 })
+                (op, if n == 4 { 4 } else { 2 })
             }
         };
         states += u32::from(cost);
@@ -284,10 +289,11 @@ fn check_dependencies(form: &Form, edge: &str, p: &Program) -> Result<()> {
     let (inline, tail) = dependencies(form, edge)?;
     require(
         p.inline == inline
-            && p.ops
-                .first()
-                .is_some_and(|op| op.starts_with("Window(") || op.starts_with("Shift("))
-            && p.ops[1..] == tail,
+            && matches!(p.ops.first(), Some(Op::Window(_) | Op::Shift(_)))
+            && p.ops[1..]
+                .iter()
+                .map(|op| format!("{op:?}"))
+                .eq(tail.iter().cloned()),
         || {
             format!(
                 "{} {edge}: expected d{inline} and {tail:?}, got {p:?}",
@@ -313,7 +319,7 @@ impl Seal {
     fn add(&mut self, id: u16, name: String, desc: &str) -> u64 {
         let mut d = Digest::new();
         for part in [
-            "tlcs900/v1 decode-demand:4 window:budget/4 transfer:offset/4 shift:16 repeat:element sample:last-or-candidate phases:start/sample/finish/commit",
+            "tlcs900/v2 decode-demand:4 window:budget/4 transfer:descriptor/offset/4 shift:16 repeat:element sample:last-or-candidate entry:defer halt:rise dma:boundary gear:anchor phases:start/wait/sample/finish/commit",
             &self.revision,
             &name,
             desc,
@@ -326,12 +332,23 @@ impl Seal {
     }
 }
 
-fn prefix_tables(
-    desc: &Description,
-    seal: &mut Seal,
-    out: &mut String,
-) -> Result<Vec<(usize, String, String)>> {
-    let mut prefixes = vec![(0, "base".into(), String::new())];
+struct Prefix {
+    space: usize,
+    mode: String,
+    signature: String,
+    bytes: u8,
+    window: u8,
+    sequence: String,
+}
+fn prefix_tables(desc: &Description, seal: &mut Seal, out: &mut String) -> Result<Vec<Prefix>> {
+    let mut prefixes = vec![Prefix {
+        space: 0,
+        mode: "base".into(),
+        signature: String::new(),
+        bytes: 0,
+        window: 0,
+        sequence: String::new(),
+    }];
     let mut leads = [0u8; 256];
     let mut selectors = std::collections::BTreeMap::new();
     let mut rows = vec!["Prefix::BASE".into()];
@@ -378,7 +395,14 @@ fn prefix_tables(
             let signature = format!("{selector} {mode} {seq}");
             let digest = seal.add(u16::from(id), format!("decode.{name}.{mode}"), &signature);
             rows.push(format!("Prefix {{ space:{index}, mode: Mode::{}, bytes:{bytes}, window:{window}, digest:0x{digest:016x} }}",format_args!("{}{}",&mode[..1].to_uppercase(),&mode[1..])));
-            prefixes.push((index, mode.clone(), signature));
+            prefixes.push(Prefix {
+                space: index,
+                mode: mode.clone(),
+                signature,
+                bytes,
+                window,
+                sequence: seq.clone(),
+            });
         }
     }
     require(
@@ -434,6 +458,7 @@ pub fn generate(root: &Path, revs: &Map<u16>, revision: u16) -> Result<Output> {
             && desc.forms.len() == 393,
         || "invalid TLCS extract".into(),
     )?;
+    physical::contract(&desc)?;
     let mut generated = Generated::new("tlcs900");
     let mut out = String::from(
         "// SPDX-License-Identifier: MPL-2.0\n// Generated by tablegen.\n#![allow(clippy::unreadable_literal)]\n#[rustfmt::skip]\nuse super::{Form, Mode, Op::{Window, PushSr, PopSr, Halt, PopPc, Redirect, Write, Push, Pop, PushPc, Vector, Read, Shift, De, Hl, Reset, Idle}, Operand, Path, Prefix};\n",
@@ -451,6 +476,9 @@ pub fn generate(root: &Path, revs: &Map<u16>, revision: u16) -> Result<Output> {
     let mut digests = vec![];
     for (key, f) in &desc.forms {
         let index = space(&f.space)?;
+        require(prefixes.iter().any(|prefix| prefix.space == index), || {
+            format!("unreachable {key}")
+        })?;
         let codes = range(&f.opcode)?;
         let first = *codes.start();
         for code in codes {
@@ -500,6 +528,10 @@ pub fn generate(root: &Path, revs: &Map<u16>, revision: u16) -> Result<Output> {
                 None,
             )?;
             check_dependencies(f, edge, &p)?;
+            for prefix in prefixes.iter().filter(|p| p.space == index) {
+                physical::check(&f.paths[edge], &p, Some(prefix), edge, f.sample.is_some())
+                    .map_err(|e| format!("{key}.{} {edge}: {e}", prefix.mode))?;
+            }
             require(
                 inline.replace(p.inline).is_none_or(|n| n == p.inline),
                 || format!("stream mismatch {key}"),
@@ -510,7 +542,14 @@ pub fn generate(root: &Path, revs: &Map<u16>, revision: u16) -> Result<Output> {
                 .insert(title(edge));
             paths += 1;
             nodes += p.ops.len();
-            bodies.push(format!("&[{}]", p.ops.join(",")));
+            bodies.push(format!(
+                "&[{}]",
+                p.ops
+                    .iter()
+                    .map(|op| format!("{op:?}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
         }
         if path == "Element" {
             require(
@@ -524,8 +563,17 @@ pub fn generate(root: &Path, revs: &Map<u16>, revision: u16) -> Result<Output> {
             bodies[0],
             bodies[1]
         );
-        for (i, (sp, mode, signature)) in prefixes.iter().enumerate().filter(|(_, p)| p.0 == index)
+        for (i, prefix) in prefixes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.space == index)
         {
+            let Prefix {
+                space: sp,
+                mode,
+                signature,
+                ..
+            } = prefix;
             require(
                 usize::from(inline.unwrap()) + if *sp == 0 { 1 } else { 5 } <= 10,
                 || "stream bound".into(),
@@ -588,12 +636,22 @@ pub fn generate(root: &Path, revs: &Map<u16>, revision: u16) -> Result<Output> {
                 .ok_or_else(|| format!("missing {name}"))?,
             Some(name),
         )?;
+        physical::check(&desc.entries[name], &p, None, name, name != "haltRun")?;
         let digest = seal.add(
             128 + crate::emit::index(i)?,
             format!("entry.{name}"),
             &format!("{p:?}"),
         );
-        writeln!(out, "(&[{}],0x{digest:016x}),", p.ops.join(",")).unwrap();
+        writeln!(
+            out,
+            "(&[{}],0x{digest:016x}),",
+            p.ops
+                .iter()
+                .map(|op| format!("{op:?}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+        .unwrap();
         nodes += p.ops.len();
         paths += 1;
     }

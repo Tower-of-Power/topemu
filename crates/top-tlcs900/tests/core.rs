@@ -19,6 +19,8 @@ struct Memory {
     samples: Vec<u64>,
     offer: Offer,
     narrow: bool,
+    vector_narrow: Option<bool>,
+    waits: u8,
     delayed: bool,
     retry: u8,
     inline: bool,
@@ -32,6 +34,8 @@ impl Memory {
             samples: vec![],
             offer: Offer::NONE,
             narrow: false,
+            vector_narrow: None,
+            waits: 0,
             delayed: false,
             retry: 0,
             inline: false,
@@ -67,11 +71,15 @@ impl Memory {
     }
 }
 impl Bus for Memory {
-    fn descriptor(&self, _: u32) -> Descriptor {
+    fn descriptor(&self, address: u32) -> Descriptor {
         Descriptor {
-            wide: !self.narrow,
+            wide: !(if address >= 0xff_ff00 {
+                self.vector_narrow.unwrap_or(self.narrow)
+            } else {
+                self.narrow
+            }),
+            waits: self.waits,
             external: self.delayed,
-            ..Descriptor::NARROW
         }
     }
     fn start(&mut self, r: Request, limit: u64) -> Grant {
@@ -84,7 +92,7 @@ impl Bus for Memory {
                 Grant::Open
             };
         }
-        let end = r.start + u64::from(r.states) + u64::from(self.delayed);
+        let end = r.end() + u64::from(self.delayed) * top_tlcs900::period(r.gear);
         if self.inline && end < limit {
             Grant::Done {
                 end,
@@ -127,7 +135,7 @@ fn step(cpu: &mut Cpu, bus: &mut Memory) -> Stop {
 }
 #[test]
 fn layout_and_continuation() {
-    let row = format!("54394820 1 {:016x}", layout::<CpuImage<Scalars>>());
+    let row = format!("54394820 2 {:016x}", layout::<CpuImage<Scalars>>());
     assert!(
         include_str!("../../../schema.lock")
             .lines()
@@ -135,6 +143,7 @@ fn layout_and_continuation() {
         "{row}"
     );
     let mut cpu = Cpu::default();
+    cpu.set_gear(0);
     let mut bus = Memory::new(&[0xf3, 0x13, 0, 0, 0x30]);
     for _ in 0..12 {
         cpu.advance(&mut bus, 50);
@@ -168,6 +177,7 @@ fn assembler_coverage() {
         assert!(out.starts_with(name.trim_end_matches('W')), "{line}: {out}");
         let mut bus = Memory::new(&code);
         let mut cpu = Cpu::default();
+        cpu.set_gear(0);
         assert!(
             matches!(step(&mut cpu, &mut bus), Stop::Retired | Stop::Element),
             "{line}"
@@ -180,6 +190,7 @@ fn previous_bank_and_address_aliases() {
     regs.banks[3][0] = 0xabcd_9876;
     regs.banks[0][0] = 0x1234;
     let mut cpu = Cpu::new(regs);
+    cpu.set_gear(0);
     let mut bus = Memory::new(&emit::ld_wa_previous(true));
     assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
     assert_eq!(cpu.registers().banks[3][0], 0xabcd_1234);
@@ -189,6 +200,7 @@ fn split_read_clear_retries_and_gear() {
     let mut regs = Registers::COLD;
     regs.index[0] = 0x101;
     let mut cpu = Cpu::new(regs);
+    cpu.set_gear(0);
     let mut bus = Memory::new(&[0xe5, 0xf2, 0x20]);
     bus.load(0x101, &[1, 2, 3, 4]);
     bus.delayed = true;
@@ -208,13 +220,14 @@ fn split_read_clear_retries_and_gear() {
         .map(|r| (r.offset, r.bytes, r.lanes, r.gear))
         .collect();
     assert_eq!(beats, [(0, 1, 2, 0), (1, 2, 3, 0), (3, 1, 1, 3)]);
-    assert_eq!(cpu.poll().0 + 1, cpu.time());
+    assert_eq!(cpu.poll().0 + top_tlcs900::period(cpu.gear()), cpu.time());
 }
 #[test]
 fn interrupted_repeat_and_return() {
     let mut regs = Registers::COLD;
     regs.banks[0] = [0, 2, 0x200, 0x300];
     let mut cpu = Cpu::new(regs);
+    cpu.set_gear(0);
     let mut bus = Memory::new(&[0x83, 0x11]);
     bus.load(0x300, &[42, 43]);
     bus.load(0xff_ff20, &[0x10, 0, 0, 0]);
@@ -243,6 +256,7 @@ fn interrupted_repeat_and_return() {
 #[test]
 fn reset_halt_and_inline_poll() {
     let mut cpu = Cpu::default();
+    cpu.set_gear(0);
     let mut bus = Memory::new(&[]);
     bus.inline = true;
     bus.load(0xff_ff00, &[32, 0, 0]);
@@ -259,7 +273,9 @@ fn reset_halt_and_inline_poll() {
     assert_eq!(step(&mut cpu, &mut bus), Stop::Standby);
     assert_eq!(count, bus.requests.len());
     assert_eq!(bus.samples.len(), 2);
-    cpu.wake();
+    assert!(cpu.gate());
+    assert!(cpu.restart_after(cpu.time()));
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Boundary);
     assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
     assert_eq!(cpu.registers().pc, 34);
 }
@@ -276,6 +292,7 @@ fn register_and_flag_examples() {
         let mut regs = Registers::COLD;
         regs.banks[0][0] = initial;
         let mut cpu = Cpu::new(regs);
+        cpu.set_gear(0);
         let mut bus = Memory::new(code);
         assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
         assert_eq!(cpu.registers().banks[0][0], expected, "{code:x?}");
@@ -297,6 +314,7 @@ fn all_leads_and_second_bytes_make_progress() {
         regs.banks[0] = [next(), next(), next(), next()];
         regs.index = [next(), next(), next(), next()];
         let mut cpu = Cpu::new(regs);
+        cpu.set_gear(0);
         let mut bus = Memory::new(&code);
         bus.narrow = pair & 1 != 0;
         let (out, len) = decode(&code).unwrap();
@@ -324,12 +342,13 @@ fn conditional_compare_poll_and_no_repeat_refetch() {
     let mut bus = Memory::new(&[0x83, 0x15]);
     bus.load(0x100, &[1, 42]);
     let mut cpu = Cpu::new(regs);
+    cpu.set_gear(0);
     assert_eq!(step(&mut cpu, &mut bus), Stop::Element);
-    assert_eq!(cpu.poll().0 + 1, cpu.time());
+    assert_eq!(cpu.poll().0 + top_tlcs900::period(cpu.gear()), cpu.time());
     let first = cpu.time();
     assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
-    assert_eq!(cpu.time() - first, 7);
-    assert_eq!(cpu.poll().0 + 1, cpu.time());
+    assert_eq!(cpu.time() - first, 7 * 4);
+    assert_eq!(cpu.poll().0 + top_tlcs900::period(cpu.gear()), cpu.time());
     assert_eq!(cpu.registers().pc, 2);
     assert_eq!(cpu.registers().banks[0][1], 1);
     assert_eq!(
@@ -352,11 +371,12 @@ fn interrupt_uses_retiring_mask_and_narrow_entry_budget() {
         dma: false,
     };
     let mut cpu = Cpu::default();
+    cpu.set_gear(0);
     assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
     let start = cpu.time();
     assert_eq!(cpu.accepted(), bus.offer);
     assert_eq!(step(&mut cpu, &mut bus), Stop::Entry);
-    assert_eq!(cpu.time() - start, 23);
+    assert_eq!(cpu.time() - start, 23 * 4);
     assert_eq!(cpu.registers().sr, 0xc800);
     assert_eq!(bus.ram[&0xfc], 2);
 }
@@ -367,14 +387,15 @@ fn io_sync_and_exclusive_bounds() {
     assert_eq!(Descriptor::io(true).waits, 1);
     let mut bus = Memory::new(&[0]);
     let mut cpu = Cpu::default();
+    cpu.set_gear(0);
     assert_eq!(cpu.run(&mut bus, 0), Stop::Bound);
     assert!(bus.requests.is_empty());
-    assert_eq!(cpu.run(&mut bus, 3), Stop::Bound);
+    assert_eq!(cpu.run(&mut bus, 12), Stop::Bound);
     assert!(bus.samples.is_empty());
-    assert_eq!(cpu.run(&mut bus, 4), Stop::Bound);
-    assert_eq!(bus.samples, [3]);
-    assert_eq!(cpu.run(&mut bus, 5), Stop::Retired);
-    assert_eq!(bus.samples, [3]);
+    assert_eq!(cpu.run(&mut bus, 13), Stop::Bound);
+    assert_eq!(bus.samples, [12]);
+    assert_eq!(cpu.run(&mut bus, 17), Stop::Retired);
+    assert_eq!(bus.samples, [12]);
 }
 
 #[test]
@@ -409,6 +430,7 @@ fn fallthrough_demand_polls_once_after_redirect() {
             let mut regs = Registers::COLD;
             regs.sr = 0x8800;
             let mut cpu = Cpu::new(regs);
+            cpu.set_gear(0);
             assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
             assert_eq!(cpu.registers().pc, 3);
 
@@ -421,18 +443,21 @@ fn fallthrough_demand_polls_once_after_redirect() {
             };
             assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
             assert_eq!(cpu.registers().pc, next);
-            assert_eq!(bus.samples, [cpu.time() - 1]);
+            assert_eq!(bus.samples, [cpu.time() - 4]);
             assert_eq!(cpu.accepted(), bus.offer);
-            assert_eq!(cpu.poll(), (cpu.time() - 1, Offer::NONE));
+            assert_eq!(cpu.poll(), (cpu.time() - 4, Offer::NONE));
 
             bus.offer = Offer::NONE;
-            if !dma {
+            if dma {
+                assert!(cpu.dma_complete(cpu.time() + 20));
+                assert_eq!(step(&mut cpu, &mut bus), Stop::Boundary);
+            } else {
                 assert_eq!(step(&mut cpu, &mut bus), Stop::Entry);
                 assert_eq!(cpu.registers().pc, next);
             }
             assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
             assert_eq!(cpu.accepted(), Offer::NONE);
-            assert_eq!(cpu.poll().0, cpu.time() - 1);
+            assert_eq!(cpu.poll().0, cpu.time() - 4);
         }
     }
 }
@@ -443,6 +468,7 @@ fn ccf_complements_only_carry_and_clears_h_and_n() {
         let mut regs = Registers::COLD;
         regs.sr |= flags;
         let mut cpu = Cpu::new(regs);
+        cpu.set_gear(0);
         assert_eq!(step(&mut cpu, &mut Memory::new(&[0x12])), Stop::Retired);
         assert_eq!(cpu.registers().sr, 0xf8c4 | (!flags & 1));
     }
@@ -454,6 +480,7 @@ fn push_xsp_captures_before_reservation() {
     let mut regs = Registers::COLD;
     regs.index[3] = 0x1234_5678;
     let mut cpu = Cpu::new(regs);
+    cpu.set_gear(0);
     let mut bus = Memory::new(&[0x3f]);
     assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
     assert_eq!(cpu.registers().index[3], 0x1234_5674);
@@ -476,7 +503,243 @@ fn byte_operand_aliases() {
         regs.banks[0][0] = initial;
         regs.banks[0][1] = 3;
         let mut cpu = Cpu::new(regs);
+        cpu.set_gear(0);
         assert_eq!(step(&mut cpu, &mut Memory::new(code)), Stop::Retired);
         assert_eq!(cpu.registers().banks[0][0], expected, "{code:x?}");
     }
+}
+
+#[test]
+fn nominal_windows_and_demand() {
+    // ADR-0019 short scripts. Totals include data traffic and any demand
+    // paid from an internal window. U-1300 placement is provisional.
+    for (code, ea, states) in [
+        (&[0x40, 1, 2, 3, 4][..], 0, 5),
+        (&[0xf7, 1, 2, 3, 4, 5], 0, 8),
+        (&[0x68, 0], 0, 5),
+        (&[0x60, 0], 0, 2),
+        (&[0x94, 0x61], 0x100, 6),
+        (&[0x94, 0x61], 0x101, 10),
+        (&[7], 0, 12),
+    ] {
+        let mut regs = Registers::COLD;
+        regs.index[0] = ea;
+        let mut bus = Memory::new(code);
+        let mut fifo = [0; 4];
+        let n = code.len().min(4);
+        fifo[..n].copy_from_slice(&code[..n]);
+        let mut cpu = Cpu::queued(regs, &fifo).unwrap();
+        cpu.set_gear(0);
+        assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+        assert_eq!(cpu.time(), states * 4, "{code:x?}");
+        assert_eq!(cpu.poll().0, cpu.time() - 4);
+        if code.len() > 4 {
+            assert_eq!(bus.requests[0].kind, Kind::Demand);
+            assert_eq!(bus.requests[0].address, 4);
+            assert_eq!(bus.requests[0].bytes, 2);
+        }
+        if code[0] == 0x68 {
+            assert_eq!(bus.requests.last().unwrap().address, 2);
+        }
+    }
+}
+
+#[test]
+fn odd_ldar_demand_carries_suffix_and_poll() {
+    // U-1300/1301. Two late four-state quotes exhaust i7. The second
+    // word supplies both d3's last byte and the suffix.
+    let mut bus = Memory::new(&[0, 0xf3, 0x13, 0, 0, 0x30]);
+    bus.waits = 2;
+    bus.offer = Offer {
+        level: 7,
+        vector: 0x20,
+        id: 4,
+        dma: false,
+    };
+    let mut cpu = Cpu::new(Registers {
+        pc: 1,
+        ..Registers::COLD
+    });
+    cpu.set_gear(0);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert_eq!(cpu.time(), 48);
+    assert_eq!(bus.samples, [44]);
+    assert_eq!(cpu.accepted(), bus.offer);
+    assert_eq!(
+        bus.requests.iter().map(|r| r.address).collect::<Vec<_>>(),
+        [1, 2, 4]
+    );
+}
+
+#[test]
+fn irq_width_matrix_and_first_handler_poll() {
+    for (narrow, vector, states) in [
+        (false, false, 18),
+        (false, true, 22),
+        (true, false, 24),
+        (true, true, 23),
+    ] {
+        let mut bus = Memory::new(&[0]);
+        bus.narrow = narrow;
+        bus.vector_narrow = Some(vector);
+        bus.offer = Offer {
+            level: 7,
+            vector: 0x20,
+            id: 1,
+            dma: false,
+        };
+        let mut cpu = Cpu::default();
+        cpu.set_gear(0);
+        assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+        let start = cpu.time();
+        bus.offer.id = 2;
+        assert_eq!(step(&mut cpu, &mut bus), Stop::Entry);
+        assert_eq!(cpu.time() - start, states * 4);
+        assert_eq!(bus.samples.len(), 1);
+        assert_eq!(cpu.accepted(), Offer::NONE);
+        assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+        assert_eq!(cpu.accepted(), bus.offer);
+    }
+}
+
+#[test]
+fn run_dma_and_gated_restart_edges() {
+    let mut cpu = Cpu::queued(
+        Registers {
+            sr: 0x8800,
+            ..Registers::COLD
+        },
+        &[5, 0, 0, 0],
+    )
+    .unwrap();
+    cpu.set_gear(0);
+    let mut bus = Memory::new(&[]);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert_eq!(cpu.time(), 24);
+    let mut gated = cpu;
+    assert!(gated.gate());
+    assert_eq!(gated.run(&mut bus, 1000), Stop::Pending);
+    assert!(gated.restart_after(40));
+    assert_eq!(gated.run(&mut bus, 44), Stop::Bound);
+    assert_eq!(step(&mut gated, &mut bus), Stop::Boundary);
+    assert_eq!(gated.time(), 44);
+    assert!(!gated.halted());
+    assert_eq!(gated.registers().pc, 1);
+
+    bus.offer = Offer {
+        level: 6,
+        vector: 0x40,
+        id: 1,
+        dma: true,
+    };
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Standby);
+    assert_eq!(cpu.accepted(), bus.offer);
+    assert!(cpu.halted());
+    assert_eq!(cpu.run(&mut bus, 1000), Stop::Pending);
+    assert!(cpu.dma_complete(52));
+    bus.offer = Offer {
+        level: 1,
+        vector: 0x74,
+        id: 2,
+        dma: false,
+    };
+    assert_eq!(cpu.run(&mut bus, 56), Stop::Bound);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Boundary);
+    assert_eq!(cpu.accepted(), bus.offer);
+    assert!(!cpu.halted());
+    assert_eq!(bus.samples, [20, 44, 32, 56]);
+    assert!(bus.requests.is_empty());
+}
+
+#[test]
+fn masked_int0_releases_halt_but_di_blocks_dma() {
+    let mut bus = Memory::new(&[]);
+    let mut cpu = Cpu::queued(Registers::COLD, &[5, 0, 0, 0]).unwrap();
+    cpu.set_gear(0);
+    bus.offer = Offer {
+        level: 6,
+        vector: 0x48,
+        id: 1,
+        dma: true,
+    };
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert_eq!(cpu.accepted(), Offer::NONE);
+    assert!(cpu.halted());
+    bus.offer = Offer {
+        level: 3,
+        vector: 0x28,
+        id: 2,
+        dma: false,
+    };
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Standby);
+    assert!(!cpu.halted());
+    assert_eq!(cpu.accepted(), Offer::NONE);
+    assert_eq!(cpu.registers().pc, 1);
+}
+
+#[test]
+fn gear_codes_and_descriptor_waits() {
+    for (code, waits, external) in [(0, 2, false), (1, 1, false), (2, 1, true), (3, 0, false)] {
+        let d = Descriptor::external(true, code);
+        assert_eq!((d.waits, d.external), (waits, external));
+    }
+    for gear in 0..=7 {
+        let mut cpu = Cpu::default();
+        assert_eq!(cpu.gear(), 4);
+        cpu.set_gear(gear);
+        let mut bus = Memory::new(&[0]);
+        assert_eq!(cpu.run(&mut bus, 4097), Stop::Retired);
+        assert_eq!(cpu.time(), 16 << gear);
+        assert_eq!(bus.samples, [12 << gear]);
+    }
+}
+
+#[test]
+fn queued_instruction_survives_write_to_its_address() {
+    // §8.1 U-1300. Write NOP over an already queued HALT.
+    let mut cpu = Cpu::queued(Registers::COLD, &[8, 3, 0, 5]).unwrap();
+    cpu.set_gear(0);
+    let mut bus = Memory::new(&[8, 3, 0, 5]);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert_eq!(bus.ram[&3], 0);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert!(cpu.halted());
+}
+
+#[test]
+fn final_compare_discards_earlier_irq_candidate() {
+    let mut regs = Registers::COLD;
+    regs.banks[0] = [42, 3, 0, 0x100];
+    let mut cpu = Cpu::new(regs);
+    cpu.set_gear(0);
+    let mut bus = Memory::new(&[0x83, 0x15]);
+    bus.load(0x100, &[42]);
+    bus.offer = Offer {
+        level: 7,
+        vector: 0x20,
+        id: 1,
+        dma: false,
+    };
+    assert_eq!(cpu.run(&mut bus, 32), Stop::Bound);
+    assert_eq!(bus.samples, [28]);
+    bus.offer = Offer::NONE;
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert_eq!(bus.samples, [28, 32]);
+    assert_eq!(cpu.accepted(), Offer::NONE);
+}
+
+#[test]
+fn halt_run_first_rise_after_odd_retirement() {
+    let mut cpu = Cpu::queued(Registers::COLD, &[6, 0, 5, 0]).unwrap();
+    cpu.set_gear(0);
+    let mut bus = Memory::new(&[]);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert_eq!(cpu.time(), 36);
+    assert_eq!(cpu.run(&mut bus, 40), Stop::Bound);
+    assert_eq!(bus.samples, [8, 32]);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Standby);
+    assert_eq!(cpu.poll().0, 40);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Standby);
+    assert_eq!(cpu.poll().0, 48);
 }

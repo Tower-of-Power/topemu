@@ -20,4 +20,4 @@ Capture RESET release and interrupt entry with the stack and vector regions inde
 
 ## Current implementation choice
 
-Spec only. Use three reset bytes, a long interrupt vector and the printed width totals in §7. For 8/8 the aggregate is known only as printed. Leave internal placement unqualified and use split beats for ordered comparisons.
+CPU2 (#329). Use three reset bytes, a long interrupt vector and the printed width totals in §7. For 8/8 the aggregate is known only as printed. Leave internal placement unqualified and use split beats for ordered comparisons.
