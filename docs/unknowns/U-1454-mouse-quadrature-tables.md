@@ -7,7 +7,7 @@
 
 ## Question
 
-Do real Amiga mice (and ST mice) plugged into a 2600 produce the pin encodings Stella models (Atari mouse: per-axis Gray on pins 1/2 and 3/4; Amiga mouse: interleaved pin pairs), and which encoding do homebrew games claiming mouse support actually decode?
+Do real Amiga mice (and ST mice) plugged into a 2600 produce the pin encodings Stella models (Atari mouse: per-axis Gray on pins 1/2 and 3/4; Amiga mouse: X on pins 4/2, Y on pins 3/1 — corroborated by the Amiga HRM pinout), and does the real Amiga right button on pin 9 (INPT1/3 node) need modelling for any homebrew title? Which encoding do homebrew games claiming mouse support actually decode?
 
 ## Why it matters
 
@@ -23,4 +23,4 @@ Hardware captures of a real Amiga mouse (and ST mouse) on a 2600 port during mot
 
 ## Current implementation choice
 
-Adopt Stella's per-device tables meanwhile (io.rs §8), tagged single-source (Stella).
+Adopt Stella's per-device tables and pin-6-only button model meanwhile (io.rs §8 items 37–40), tagged single-source (Stella); the Amiga pin pairing is corroborated by the Amiga HRM [12 in io.rs].

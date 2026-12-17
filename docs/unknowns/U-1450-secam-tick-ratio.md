@@ -7,11 +7,11 @@
 
 ## Question
 
-How is the SECAM colour clock (3,562,500 Hz, CPU 1,187,500 Hz) represented in the project's Md tick domain, given it is not an integer submultiple of either MD master clock (53,693,175 / 3,562,500 = 15.0717 colour clocks per 15 ticks; 53,203,424 / 3,562,500 = 14.9343), i.e. 45.215 or 44.803 Md ticks per colour clock instead of the exact 45 used for NTSC/PAL (plan D2)?
+How is the SECAM TIA clock (3,562,500 Hz, CPU 1,187,500 Hz) represented in the project's Md tick domain, given it is not an integer submultiple of either MD master clock (53,693,175 / 3,562,500 = 15.0717; 53,203,424 / 3,562,500 = 14.9343), i.e. 45.215 ticks/colour-clock on the NTSC master or 44.803 on the PAL master instead of 45? (The PAL video oscillator at 4,453,125 Hz is a presentation-domain rate and is not scheduled; see io.rs §13.1.)
 
 ## Why it matters
 
-SECAM consoles/games run on this clock. Rounding to 45 ticks/cc silently runs SECAM 0.44 % fast/slow (the PAL rate error), rescaling every timed effect; a fractional accumulator touches the scheduler's determinism model for the whole family.
+SECAM consoles/games run on this clock. Rounding to 45 ticks/cc silently respeeds SECAM by ≈0.48 % fast on the NTSC master or ≈0.44 % slow on the PAL master (separate errors — not a single figure), rescaling every timed effect; a fractional accumulator touches the scheduler's determinism model for the whole family.
 
 ## What the references say
 

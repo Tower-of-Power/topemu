@@ -23,4 +23,4 @@ Test ROM: bit-bang transactions using (a) compliant SDA-while-low pattern, (b) s
 
 ## Current implementation choice
 
-Contract is Stella's model meanwhile (io.rs §11 item 57), tagged single-source (Stella).
+Contract is Stella's model meanwhile (io.rs §11 items 52/55: same-cycle pairing clock-then-data, bits sampled and device drive changes only on SCL falling edges), tagged single-source (Stella). The write-cycle timer is separately fixed at the datasheet bound (ceil(5 ms × f_CPU), io.rs item 60) rather than Stella's fixed 5,965 cycles.

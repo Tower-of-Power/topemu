@@ -7,7 +7,7 @@
 
 ## Question
 
-What are the real MindLink position range, trigger threshold and pin-1 handshake timing? Stella's word format (position clamped 0x0B00–0x6500, trigger as bit 15 from a host button, power-on word 0x2A00, LSB-first, next bit presented when pin 1 reads high on an SWCHA write) is inherited from z26, not measured from surviving MindLink hardware.
+What are the real MindLink position range, trigger mechanism and pin-1 handshake timing? Settled from the reference implementation (io.rs §10): LSB-first, present-step on each SWCHA write only while the effective pin 1 is high, no wrap at bit 16 (mask runs out; only a host reload restarts), bit 15 explicitly NOT original hardware in Stella (host mouse-button addition). Still inherited from z26, not measured: the position clamp (0x0B00–0x6500), power-on word 0x2A00, and any real trigger threshold.
 
 ## Why it matters
 
@@ -15,7 +15,7 @@ MindLink support is level B (plan D9). If the clamp/trigger values are wrong, th
 
 ## What the references say
 
-Single-source (Stella, via z26): MindLink.hxx constants and MindLink.cxx transfer logic. The header comments tie the ranges to title-specific thresholds (06-22-84 vs later) without a hardware citation. No other reference read implements MindLink.
+Single-source (Stella, via z26): MindLink.hxx constants and MindLink.cxx transfer logic. The header comments tie position thresholds to title-specific calibrations (06-22-84 vs later) without a hardware citation, and the code itself labels the bit-15 trigger a host addition absent from original hardware. No other reference read implements MindLink.
 
 ## How it could be settled
 
@@ -23,4 +23,4 @@ Find surviving MindLink hardware or factory documentation (Atari Museum material
 
 ## Current implementation choice
 
-Adopt the Stella/z26 convention meanwhile (io.rs §10), tagged single-source (Stella).
+Adopt the Stella/z26 transfer mechanics (no-wrap, reload-on-host-word, pin-1 gating) meanwhile (io.rs §10), tagged single-source (Stella); bit 15 is currently a host-mapping choice, not a hardware trigger claim.

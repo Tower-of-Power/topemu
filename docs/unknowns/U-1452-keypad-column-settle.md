@@ -7,7 +7,7 @@
 
 ## Question
 
-Is the Stella Programmer's Guide's ≈400 µs row-drive-to-column-read delay wholly explained by the INPT0–3 RC circuit charging through the pressed key plus Stella's 4.7 kΩ idle-column resistance, or does real keypad hardware (matrix wiring resistance, TIA input impedance per revision) impose a different settle time? Does any known guest read columns inside the settle window?
+Is the Stella Programmer's Guide's ≈400 µs guest-side row-drive-to-read delay wholly explained by the INPT0–3 RC circuit (Stella: idle column ≈156 µs rise through 4.7 kΩ+R0; key-to-high-row ≈43 µs through the near-zero external path), or does real keypad hardware impose a different settle time? Does any known guest read columns inside the settle window?
 
 ## Why it matters
 

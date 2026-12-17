@@ -64,7 +64,13 @@
 //! on the left jack the same pins remain ordinary SWCHA lines. The pin map
 //! is consensus \[1\]\[2\]\[3\] (`Control.hxx:43-53` in Stella).
 //!
-//! ## SWCHA (RIOT port A, $0281/$0283 mirrors per the RIOT cut)
+//! ## Port A registers ($280 SWCHA, $281 SWACNT) and port B ($282/$283)
+//!
+//! Canonical I/O addresses (mirrored through the I/O page per the RIOT
+//! specification \[11\]): SWCHA `$0280`, SWACNT `$0281`, SWCHB `$0282`,
+//! SWBCNT `$0283`. SWCHA is the port-A output latch, SWACNT the port-A
+//! direction register (1 = output), and likewise for port B. Reading
+//! SWACNT/SWBCNT returns the stored direction byte.
 //!
 //! ```text
 //! Bit   Left jack pin   Right jack pin    Typical input reading
@@ -78,10 +84,21 @@
 //! D0    —               1
 //! ```
 //!
-//! Unpressed digital inputs read 1 (the RIOT pull-up wins over a
-//! disconnected pin); a closed switch to ground reads 0. As outputs, the
-//! same bits drive the pins, which is how keypad rows, CompuMate columns
-//! and I²C are produced (§5, §9, §11) \[1\]\[2\]\[3\] (consensus).
+//! **Resolved pin level (what the peripheral sees).** For each bit, the
+//! level presented to the peripheral's write path is the SWCHA latch bit
+//! where SWACNT configures the pin as an output, and **high (released)**
+//! where it configures the pin as an input — regardless of the latch bit.
+//! A new presented level is published to the peripheral after *either* a
+//! SWCHA write or a SWACNT write. A SWCHA read returns, per bit, the
+//! presented level ANDed with the pin level driven by the peripheral:
+//! an input bit reads its pin; an output bit reads back its latch unless
+//! the peripheral holds the pin low (the switch wins — wired-AND).
+//! Unpressed digital inputs therefore read 1; a closed switch to ground
+//! reads 0; and peripherals are driven or released by direction-register
+//! changes exactly as by latch changes (§11). This is the RIOT
+//! specification's port-A rule \[11\] and Stella's implementation
+//! (`M6532.cxx:228-240,365-385` \[1\]). The RIOT cut owns the latch/DDR
+//! state itself; this cut owns what the jacks do with it.
 //!
 //! ## TIA input ports and the VBLANK bits that drive them
 //!
@@ -98,7 +115,7 @@
 //! Only D7 of each INPT read is driven by the TIA (plan decision D10);
 //! D6–D0 follow the open-bus rule of the TIA cut. \[1\]\[10\]
 //!
-//! ## SWCHB (RIOT port B, console switches)
+//! ## SWCHB (RIOT port B, `$0282`, console switches)
 //!
 //! ```text
 //! Bit   Meaning                Active    Reading
@@ -119,12 +136,18 @@
 //!
 //! ## 1. The jacks and the direction of each pin
 //!
-//! 1. **Pins 1–4 are bidirectional through the RIOT.** In input mode the
-//!    RIOT pulls the pin lightly up, so a peripheral must pull it firmly to
-//!    ground to read 0. In output mode the RIOT drives the level the guest
-//!    wrote. A peripheral that answers on a pin (SaveKey SDA, §11) is read
-//!    while the guest configures that pin as an input for the ACK/read
-//!    phases. \[1\]\[2\] (consensus)
+//! 1. **Pins 1–4 are bidirectional through the RIOT, with a resolved
+//!    level per bit** (register map above): output bits present the SWCHA
+//!    latch bit to the peripheral, input bits present high (released),
+//!    and either register's write republishes the levels. The guest can
+//!    therefore drive a line low, drive it high, or release it — by
+//!    latch changes *or* by direction changes — and SaveKey/AtariVox
+//!    drivers use both mechanisms. A SWCHA read is the presented level
+//!    AND the peripheral's pin level, so a peripheral holding a line low
+//!    wins over a driven-high output. A peripheral that answers on a pin
+//!    (SaveKey SDA, §11) is read while the guest releases that pin
+//!    (input mode, or latch high) for the ACK/read phases.
+//!    \[1\]\[11\] (consensus Stella + RIOT spec)
 //! 2. **Pins 5 and 9 never carry RIOT signals.** They connect only to the
 //!    TIA RC circuits (§3). Software can neither drive them nor read them
 //!    except through INPT0–3. Peripherals nevertheless use them as
@@ -185,9 +208,27 @@
 //!     the dump; the capacitor then charges toward +5 V through the series
 //!     resistor plus the pot resistance (VCC connection), discharges toward
 //!     ground through the same path when the pin is grounded, or holds its
-//!     voltage when disconnected. \[1\] (single-source (Stella) for the
-//!     circuit values; the dump-then-time protocol itself is consensus
-//!     \[1\]\[2\])
+//!     voltage when disconnected. The model is evaluated lazily at each
+//!     event/read with elapsed colour clocks `dt` (Stella
+//!     `AnalogReadout.cxx:29-124` \[1\]):
+//!
+//!     ```text
+//!     model clock  f = 60*228*262 Hz (NTSC) | 50*228*312 Hz (PAL, SECAM)
+//!     threshold    U_thr = 5 * (1 - exp(-379*228 / (f * (1e6+1800) * 68n)))
+//!                          ~= 1.490 V (NTSC model) | 1.500 V (PAL/SECAM model)
+//!     dumped:      U *= exp(-dt / (50 * 68n * f))
+//!     VCC conn.:   U = 5 * (1 - (1 - U/5) * exp(-dt / ((R+1800) * 68n * f)))
+//!     ground conn: U *= exp(-dt / ((R+1800) * 68n * f))
+//!     disconnected: U unchanged
+//!     read:        INPT D7 = 1  iff  (not dumped) and U > U_thr   (strict)
+//!     ```
+//!
+//!     The model clock is Stella's nominal-rate clock, **not** the §13
+//!     crystal exactly (3,584,640 Hz nominal vs 3,579,545 Hz NTSC crystal);
+//!     because the threshold is derived from the same nominal clock, all
+//!     crossing times in colour clocks are identical either way (§3.2).
+//!     \[1\] (single-source (Stella) for the equations and constants; the
+//!     dump-then-time protocol itself is consensus \[1\]\[2\])
 //! 11. **Comparator polarity:** INPT D7 reads 1 once the capacitor voltage
 //!     has risen above the trip point, and 0 while it is still below it
 //!     (including during dump). \[1\]\[2\] (consensus as implemented;
@@ -205,13 +246,19 @@
 //!
 //! ### 3.2 Charge time as a function of resistance
 //!
-//! 13. **Stella's circuit constants** (single-source (Stella),
-//!     `AnalogReadout.hxx:156-167`): series resistor R0 = 1.8 kΩ, timing
-//!     capacitor C = 68 nF, dump resistor 50 Ω, supply 5 V, maximum pot
-//!     resistance 1 MΩ. The comparator trip voltage is defined as the
-//!     voltage the capacitor reaches after **379 scanlines at maximum
-//!     resistance**, which makes the trip point standard-dependent in
-//!     volts but standard-independent in colour clocks (below).
+//! 13. **Stella's circuit constants and startup state** (single-source
+//!     (Stella), `AnalogReadout.hxx:156-167`, `AnalogReadout.cxx:29-39`):
+//!     series resistor R0 = 1.8 kΩ, timing capacitor C = 68 nF, dump
+//!     resistor 50 Ω, supply 5 V, maximum pot resistance 1 MΩ. The
+//!     comparator trip voltage is defined as the voltage the capacitor
+//!     reaches after **379 scanlines at maximum resistance**, which makes
+//!     the trip point standard-dependent in volts but
+//!     standard-independent in colour clocks (below). At reset/power-on
+//!     each circuit starts at **U = 0 (discharged), not dumped,
+//!     disconnected, with the NTSC threshold** until the console timing
+//!     is first set. A VBLANK write first advances the charge to the
+//!     write cycle, then sets dump from D7 (set when D7 = 1, cleared when
+//!     D7 = 0 and previously dumped — i.e. level-sensitive).
 //!     \[1\] (single-source (Stella), U-1451)
 //! 14. **Crossing time from a fully discharged capacitor**, in colour
 //!     clocks, with pot resistance R in ohms:
@@ -270,20 +317,27 @@
 //! ### 3.4 The INPT4/5 latch (VBLANK D6)
 //!
 //! 20. Writing VBLANK with D6 = 1 enables latching on INPT4/5: a press
-//!     (pin low) at any moment while enabled is captured and INPT keeps
-//!     reading 0 until a VBLANK write with D6 = 0 clears the latch, after
-//!     which INPT follows the pin again. This exists so games can poll
-//!     fire buttons once per frame without missing short presses during
-//!     paddle charge timing. \[1\]\[2\] (consensus as implemented in
-//!     Stella `LatchedInput.cxx:28-37`; the TIA cut owns the latch circuit
-//!     itself, this note only fixes the pin-6 consequence)
-//! 21. **Latch initialisation quirk:** in Stella's model the held value
-//!     starts at 0 and only becomes 0x80 when a D6 = 0 write occurs, so
-//!     enabling the latch before any clearing write reads "pressed".
-//!     Games normally write VBLANK with both bits controlled each frame in
-//!     the order dump-on/latch-off first. The implementer must reproduce
-//!     the Stella power-on/reset state or accept a first-frame difference;
-//!     see the TIA cut. \[1\] (single-source (Stella), U-1451)
+//!     (pin low) captured while enabled holds INPT D7 at 0 until a VBLANK
+//!     write with D6 = 0 clears the latch (held value becomes released),
+//!     after which INPT follows the pin again. This exists so games can
+//!     poll fire buttons once per frame without missing short presses
+//!     during paddle charge timing. \[1\]\[2\]
+//! 21. **Capture timing — hardware vs Stella (definite rule).** On
+//!     hardware the latch is an asynchronous circuit inside the TIA: a
+//!     low pulse on pin 6 is captured at the moment it occurs while
+//!     latching is enabled, whether or not the guest reads INPT4/5 in
+//!     between. Stella instead captures lazily, at INPT read time only
+//!     (`LatchedInput.cxx:28-53`, called from `TIA.cxx:587-597` \[1\]), so
+//!     a low pulse that both starts and ends between two INPT reads is
+//!     **missed by Stella and captured by hardware**. Contract for this
+//!     core: the I/O layer delivers pin-6 level transitions with
+//!     timestamps, and capture-while-enabled is asynchronous, owned by
+//!     the TIA specification (R-TIA, #362); Stella's read-time capture is
+//!     a recorded divergence for pulses shorter than the guest's read
+//!     spacing. Latch power-on state is likewise the TIA cut's business
+//!     (Stella starts held-at-pressed until a D6 = 0 write; U-1451).
+//!     \[1\] (single-source (Stella) for the read-time behaviour; the
+//!     asynchronous rule is the hardware contract, owner #362)
 //!
 //! ## 4. Driving controller (Indy 500 wheel, CX50)
 //!
@@ -294,15 +348,23 @@
 //!     and are out of scope for the core contract). \[1\]\[3\]
 //!     (consensus for pins 1/2; single-source (Stella) for the splitter
 //!     exclusion)
-//! 23. **Gray sequence on (pin2, pin1)**, one step per detent, in
-//!     clockwise order: `11 → 10 → 00 → 01 → 11 …` (Stella's table
-//!     {0x03, 0x01, 0x00, 0x02} on pins 1/2, `Driving.cxx:80-85` \[1\]).
-//!     Counter-clockwise rotation walks the same cycle backwards. Each
-//!     step changes exactly one pin, which is what lets games decode
-//!     direction by sampling SWCHA twice per frame (or oftener). MAME's
-//!     lookup walks the same cycle in the opposite labelling direction
-//!     (`wheel.cpp:74` \[3\]); the cycle, not the direction name, is the
-//!     contract. \[1\]\[3\] (consensus on the cycle)
+//! 23. **Gray sequence on (pin2, pin1)**, one step per detent. Advancing
+//!     Stella's index walks `11 → 01 → 00 → 10 → 11 …` (table
+//!     {0x03, 0x01, 0x00, 0x02} on pins 1/2, `Driving.cxx:79-85` \[1\]);
+//!     retarding walks it backwards. MAME's lookup walks the same
+//!     4-cycle from a different start phase in the opposite index
+//!     direction as its host wheel value increases
+//!     (`00 → 01 → 11 → 10`, `wheel.cpp:72-76` \[3\]). Each step changes
+//!     exactly one pin, which is what lets games decode direction by
+//!     sampling SWCHA twice per frame (or oftener). **Reset phase:**
+//!     Stella constructs at index 0, presenting `(pin2,pin1) = (1,1)`;
+//!     that is the contract phase at machine reset. Which physical
+//!     rotation (clockwise viewed from the player) advances the index is
+//!     a host-mapping definition: the host must map its wheel direction
+//!     onto index advance/retard consistently and state the choice; the
+//!     core contract is only the cycle, the single-pin steps, and the
+//!     reset phase. \[1\]\[3\] (consensus on the cycle; reset phase
+//!     single-source (Stella))
 //! 24. **Fire is pin 6** (INPT4/5), an ordinary active-low button with the
 //!     §3.4 latch. \[1\]\[3\] (consensus)
 //! 25. **Sampling-time consequence:** the encoder state must be evaluated
@@ -316,24 +378,21 @@
 //! ## 5. Keypad / keyboard controller (12-key pad)
 //!
 //! The classic 12-key pad (1–9, \*, 0, #) is a 4-row × 3-column matrix
-//! wired with rows on the SWCHA pins and columns on pin 9 (INPT1/3), pin 5
-//! (INPT0/2) and pin 6 (INPT4/5), in column order: pin 5 = column 1,
-//! pin 9 = column 2, pin 6 = column 3. Rows are the four SWCHA pins driven
-//! by the guest in turn. \[1\]\[2\]\[3\] (consensus)
+//! with **fixed physical wiring**: rows are the four SWCHA pins
+//! (pin 1 = keys 1/2/3, pin 2 = 4/5/6, pin 3 = 7/8/9, pin 4 = \*/0/#) and
+//! columns are pin 5 = column 1 (INPT0/2), pin 9 = column 2 (INPT1/3),
+//! pin 6 = column 3 (INPT4/5). The guest drives one row low at a time
+//! (inactive rows high, or released via SWACNT — §1 item 1) and reads
+//! the three columns. \[1\]\[2\]\[3\] (consensus; wiring verified in
+//! Stella `Keyboard.cxx:59-117` and MAME `keypad.cpp:82-100`)
 //!
 //! ```text
-//!        Column 1      Column 2      Column 3
-//! Row    (pin 5)       (pin 9)       (pin 6)
-//! 1 *    1             2             3        \| rows driven low in turn
-//! 2 *    4             5             6        |
-//! 3 *    7             8             9        v
-//! 4 *    *             0             #
+//! Row (SWCHA pin)   Column 1 (pin 5)   Column 2 (pin 9)   Column 3 (pin 6)
+//! pin 1             1                  2                  3
+//! pin 2             4                  5                  6
+//! pin 3             7                  8                  9
+//! pin 4             *                  0                  #
 //! ```
-//!
-//! \* Row order on the four SWCHA pins is: the guest drives **one row pin
-//! low at a time** and reads the three columns; the row order itself is a
-//! guest convention (every known driver scans all four and reports the
-//! key, so the core needs no fixed row numbering). \[1\]\[2\]\[3\]
 //!
 //! 26. **Row drive:** the guest sets the row pins as SWCHA outputs. The
 //!     inactive rows are held high (or left high-impedance via SWACNT);
@@ -343,20 +402,37 @@
 //!     - a column whose pressed key ties it to a row held **low** reads 0
 //!       (capacitor discharged through the key);
 //!     - a column tied to a row held **high** reads 1 after the capacitor
-//!       charges through the internal resistance (§5.2);
+//!       charges through the key with near-zero external resistance
+//!       (Stella `connectToVcc()` with R = 0 external, §5.2);
 //!     - the pin-6 column reads directly (with the §3.4 latch applied if
 //!       the guest enabled it — keypad drivers normally keep D6 = 0 while
-//!       scanning). \[1\]\[2\]\[3\] (consensus on the wiring; the RC
-//!       consequence is single-source (Stella))
-//! 28. **Settle time:** the Stella Programmer's Guide requires a delay of
-//!     about 400 µs between driving a row and reading the columns
-//!     (quoted in Gopher2600 `keypad.go:225` \[2\], which does not emulate
-//!     the delay). In the RC model the delay is not a special rule: it is
-//!     the time for the column capacitor to cross the trip point through
-//!     the key + internal resistance. The core must therefore *not* latch
-//!     column values at row-write time; the guest-visible settle falls out
-//!     of §3's circuit. U-1452 records the silicon question. \[1\]\[2\]
-//!     (single-source (Stella) for the mechanism)
+//!       scanning).
+//!     **Several keys in one column:** if keys in the same column connect
+//!     it to different rows, a pressed key on **any low row wins**: the
+//!     column reads ground regardless of other pressed keys on high rows
+//!     (Stella checks all low-row keys in the column before any high-row
+//!     key, `Keyboard.cxx:59-75` \[1\] — the wired-AND result of the low
+//!     row shorting the column). **Idle columns** (no key pressed): the
+//!     pin-5 and pin-9 columns are pulled to VCC through 4.7 kΩ (§5.2),
+//!     and the pin-6 column reads high (digital, no key means not
+//!     grounded). \[1\] (wiring consensus \[1\]\[2\]\[3\]; multi-key
+//!     result and idle resistances single-source (Stella))
+//! 28. **Settle time — two different numbers, do not conflate.** (a) The
+//!     Stella Programmer's Guide tells the *guest programmer* to wait
+//!     ≈400 µs between driving a row and reading the columns (quoted in
+//!     Gopher2600 `keypad.go:225` \[2\], which does not emulate any
+//!     delay). (b) In Stella's RC model the idle column (VCC through
+//!     4.7 kΩ + R0) rises across the trip point in ≈560 colour clocks
+//!     ≈ **156 µs** from discharged; a key tied to a high row charges
+//!     through near-zero external resistance (≈155 colour clocks,
+//!     ≈43 µs); a key tied to a low row discharges through the key.
+//!     The 400 µs guide figure is a safe guest-side bound covering the
+//!     slowest (idle-column) case on hardware, not a simulator constant.
+//!     The core must therefore *not* latch column values at row-write
+//!     time; the guest-visible settle falls out of §3's circuit.
+//!     U-1452 records whether silicon matches this explanation.
+//!     \[1\]\[2\] (guide figure single-source via \[2\]; RC times
+//!     single-source (Stella))
 //!
 //! ### 5.2 Idle-column resistance (Stella detail)
 //!
@@ -364,7 +440,7 @@
 //!     columns as VCC through an internal 4.7 kΩ resistance
 //!     (`Keyboard.hxx:83`, `Keyboard.cxx:77-88` \[1\]), so an idle column
 //!     charges to 1 in ≈ (4700+1800) Ω terms — roughly 560 colour clocks
-//!     (≈2.5 lines) — and a column tied to a low row discharges through
+//!     (≈156 µs, ≈2.5 lines) — and a column tied to a low row discharges through
 //!     the key (near-zero resistance) almost immediately. If the core
 //!     instead needs a simpler contract, this resistance is the knob that
 //!     sets the observed settle time of item 28. \[1\] (single-source
@@ -392,10 +468,22 @@
 //!     as pin-6 fire**, and **C button on pin 9** (INPT1 left / INPT3
 //!     right), active low against a held-high idle: unpressed C presents
 //!     VCC (INPT reads 1 after charging), pressed C presents ground (INPT
-//!     reads 0). Pin 5 (INPT0/2) is held at VCC by the pad, which games
-//!     use as a works-like-a-Mega-Drive-pad presence flag after a dump.
-//!     \[1\]\[2\]\[8\]\[9\] (consensus Stella + Gopher2600; pinout detail
-//!     single-source \[8\], confidence medium)
+//!     reads 0). Pin 5 (INPT0/2) is modelled held at VCC, which games use
+//!     as a works-like-a-Mega-Drive-pad presence flag after a dump.
+//!     \[1\]\[2\]\[9\] (consensus Stella + Gopher2600 for directions,
+//!     B, active-low C and the pin-5 presence flag; startup wiring
+//!     `Genesis.cxx:21-27` and `Genesis.cxx:40-45` \[1\])
+//! 32a. **Modelling divergence — how C reaches INPT.** Stella drives the
+//!     pin-9 RC node (VCC idle / ground pressed, §3) so C inherits dump
+//!     and recharge timing; Gopher2600 writes the INPT1/3 value directly
+//!     with no RC (`gamepad.go` secondInptx \[2\]). Contract: Stella's
+//!     RC presentation (item 35). On real pads the pin-5 supply story is
+//!     variant-dependent: the pad expects +5 V on pin 5, which on a 2600
+//!     is an analog input node, and its mux chip/select pull-up behaviour
+//!     varies by construction — the pin-5 "presence" level is an
+//!     emulator-modelled idealisation, not a measured pad property
+//!     (U-1455). \[9\] (hardware pin-5/mux detail confidence low; the
+//!     emulator agreement above is separate from that hardware claim)
 //! 33. **Why only B and C:** the pad multiplexes its buttons with a select
 //!     line on DE-9 pin 7 (TH). On the console pin 7 is fixed +5 V (§1
 //!     item 4), so the pad is permanently in its "high-select" state:
@@ -429,39 +517,83 @@
 //! they differ only in how the four encoder lines are encoded.
 //! \[1\]\[3\] (consensus on the wiring)
 //!
-//! 37. **Atari CX22/CX80 Trak-Ball:** each axis presents a direction line
-//!     and a phase line. Horizontally: pin 1 = last X direction (left =
-//!     high), pin 2 = X phase (toggles every count); vertically: pin 3 =
-//!     last Y direction (down = high), pin 4 = Y phase. Decoding counts
-//!     phase edges gated by direction. MAME's CX22 model
-//!     (`trakball.cpp:136-148` \[3\]) and Stella's table
-//!     (`TrakBall.hxx:46-55` \[1\]) agree on this structure.
-//!     \[1\]\[3\] (consensus)
-//! 38. **Atari mouse (homebrew):** true Gray-code quadrature per axis —
-//!     horizontal pins 1/2 cycle `00 → 01 → 11 → 10` and vertical pins
-//!     3/4 cycle `00 → 01 → 11 → 10` (in pin order), independent of
-//!     direction; reversing direction reverses the walk.
-//!     (`AtariMouse.hxx:46-55` \[1\]) \[1\] (single-source (Stella),
-//!     U-1454)
-//! 39. **Amiga mouse (homebrew):** also Gray-style, but the two axes are
-//!     interleaved onto different pin pairs in Stella's table: horizontal
-//!     uses pins 1/4 (`00 → 10 → 11 → 01` on (pin4,pin1) reading) and
-//!     vertical uses pins 2/3. (`AmigaMouse.hxx:46-55` \[1\]) This difference from item 38 is exactly why the device type must be chosen
-//!     per port: a game written for one encoding misreads the other.
-//!     \[1\] (single-source (Stella), U-1454)
-//! 40. **Fire** is pin 6 in all three, with the §3.4 latch. Mouse buttons
-//!     beyond the single fire (e.g. an Amiga mouse's right button wired
-//!     to pin 1 on real Amiga hardware) are not part of the 2600 contract
-//!     modelled by any reference read here. \[1\]\[2\] (single-source
-//!     (Stella) for the single-button model)
+//! 37. **Atari CX22/CX80 Trak-Ball (trackball mode only).** The hardware
+//!     unit has a mode switch; MAME's device explicitly covers trackball
+//!     mode only, not its joystick-emulation mode (`trakball.cpp` header
+//!     \[3\]), and this specification likewise covers trackball mode
+//!     only (joystick mode is §2). Per axis the encoder presents a
+//!     **direction level** and a **phase level**, in this explicit pin
+//!     order (values are pin levels, higher-numbered pin first):
+//!
+//!     ```text
+//!     X axis (pin2, pin1): phase 0: right (0,0)  left (0,1)
+//!                          phase 1: right (1,0)  left (1,1)
+//!     Y axis (pin4, pin3): phase 0: up    (0,1)  down (0,0)
+//!                          phase 1: up    (1,1)  down (1,0)
+//!     ```
+//!
+//!     i.e. pin 1 is high exactly when the last X motion was leftward,
+//!     pin 3 is **low when the last Y motion was downward** (high = up),
+//!     and pins 2/4 are the phase bits toggling once per count. Rolling
+//!     right advances the X phase count, left retards it; rolling down
+//!     advances the Y phase count, up retards it. **On reversal** the
+//!     direction level flips immediately while the phase count is
+//!     retained, so the next step walks the phase the other way — the
+//!     direction line is a latch of the last step direction, not a
+//!     function of position. Power-on phase is count 0 with last
+//!     direction right/up: `(pin2,pin1) = (0,0)`, `(pin4,pin3) = (0,1)`.
+//!     MAME's CX22 model (`trakball.cpp:136-148` \[3\]) agrees on this
+//!     structure (direction bit + phase bit, same polarities); Stella's
+//!     tables are `TrakBall.hxx:44-55` \[1\]. \[1\]\[3\] (consensus
+//!     for the structure and polarities)
+//! 38. **Atari mouse (homebrew).** True Gray-code quadrature, direction-
+//!     independent (reversing motion reverses the walk). In explicit
+//!     higher-pin-first order, advancing count walks:
+//!
+//!     ```text
+//!     X axis (pin2, pin1): (0,0) -> (0,1) -> (1,1) -> (1,0) -> (0,0)
+//!     Y axis (pin4, pin3): (0,0) -> (0,1) -> (1,1) -> (1,0) -> (0,0)
+//!     ```
+//!
+//!     Power-on phase is count 0: all four pins low. (`AtariMouse.hxx:44-55`
+//!     \[1\]) \[1\] (single-source (Stella), U-1454)
+//! 39. **Amiga mouse (homebrew).** Gray-style, but the axes use different
+//!     pin pairs — **X on pins 4/2, Y on pins 3/1** — in this explicit
+//!     order (higher-numbered pin first), advancing count walks:
+//!
+//!     ```text
+//!     X axis (pin4, pin2): (0,0) -> (1,0) -> (1,1) -> (0,1) -> (0,0)
+//!     Y axis (pin3, pin1): (0,0) -> (1,0) -> (1,1) -> (0,1) -> (0,0)
+//!     ```
+//!
+//!     Power-on phase is count 0: all four pins low. This is consistent
+//!     with the Amiga hardware pinout (H-pulse pin 2 / HQ-pulse pin 4,
+//!     V-pulse pin 1 / VQ-pulse pin 3 \[12\], official). The difference
+//!     from item 38 is exactly why the device type must be chosen per
+//!     port: a game written for one encoding misreads the other.
+//!     (`AmigaMouse.hxx:44-55` \[1\]) \[1\] (single-source (Stella) for
+//!     the tables, U-1454; pin pairing corroborated by \[12\])
+//! 40. **Buttons.** Left/fire is pin 6 in all three, with the §3.4 latch.
+//!     On real Amiga hardware the **right button is on pin 9** (and a
+//!     third button on pin 5) \[12\] (official) — on a 2600 those land
+//!     on the INPT1/3 (and INPT0/2) RC nodes. Stella does **not** model
+//!     the pin-9 button as a pin signal: its host layer ORs both host
+//!     mouse buttons onto the pin-6 fire (`PointingDevice.cxx:96-105`
+//!     \[1\]). Contract: pin-6 fire only for the core device model; a
+//!     pin-9 right-button reading is a possible homebrew-specific
+//!     extension, not part of the adopted contract (U-1454).
+//!     \[1\]\[12\] (single-source (Stella) for the pin-6-only model)
 //! 41. **Motion spreading is a host problem:** a real encoder changes
 //!     lines as the ball/hand moves, at times unrelated to frames. The
 //!     core contract is only that each SWCHA read returns the encoder
-//!     state at that cycle (§1 item 6, §4 item 25). Stella spaces
-//!     host mouse motion evenly across the cycles of a frame; the core
-//!     must accept timestamped quadrature transitions from the host
-//!     instead. \[1\]\[10\] (single-source (Stella) for the spreading,
+//!     state at that cycle (§1 item 6, §4 item 25), advancing/retarding
+//!     the counts of items 37–39 as the host's timestamped transitions
+//!     arrive. Stella spaces host mouse motion evenly across the cycles
+//!     of a frame (`PointingDevice.cxx:53-105` \[1\]); the core accepts
+//!     timestamped quadrature transitions from the host instead.
+//!     \[1\]\[10\] (single-source (Stella) for the spreading,
 //!     plan D9 for the timestamped contract)
+//!
 //!
 //! ## 9. CompuMate keyboard (SpectraVideo)
 //!
@@ -471,51 +603,134 @@
 //! What the I/O layer must provide is this pin contract:
 //! \[1\] (single-source (Stella))
 //!
-//! 42. **Ten columns selected by the cartridge** (a 4017 decade counter
-//!     clocked by SWCHA D6 rising edges from the cart side, reset by
-//!     SWCHA D5 low; `CartCM.hxx:46-77` \[1\]). The I/O core registers the
-//!     column clock/reset handshake with the carriage driver; pin-level
-//!     timing is the cart cut's business.
-//! 43. **Four key lines per column, all active low:** left pin 6
-//!     (INPT4), right pin 3 (SWCHA D2), right pin 6 (INPT5) and right
-//!     pin 4 (SWCHA D3). A pressed key in the selected column pulls its
-//!     line low; the other twelve lines of the column group stay high.
-//!     \[1\] (single-source (Stella), `CompuMate.cxx:100-143`)
-//! 44. **Two modifier lines on RC pins:** Func/Shift raise left pin 5
-//!     (INPT0) and right pin 9 (INPT3) respectively (VCC when active,
-//!     ground otherwise), i.e. read like keypad columns, not like paddle
-//!     pots. \[1\] (single-source (Stella))
-//! 45. The remaining analog pins (left pin 9, right pin 5) are held at
-//!     fixed states by the device so that dump-and-poll probing reads a
-//!     consistent "CompuMate present" signature; their exact idle states
-//!     follow Stella's defaults in `CompuMate.hxx` CMControl constructor
-//!     and `CompuMate.cxx:63-75`. \[1\] (single-source (Stella))
+//! 42. **Column counter (4017) — hardware rule and Stella divergence.**
+//!     The keyboard matrix is scanned by a 4017 decade counter in the
+//!     CompuMate unit, clocked and reset from the cartridge side of SWCHA
+//!     (the CM cartridge scheme, owned by the cartridge cut):
+//!
+//!     - **Reset:** SWCHA D5 **high** resets the counter to column 0 and
+//!       inhibits clocking while high (`CartCM.hxx:49-77` \[1\]).
+//!     - **Advance:** a **rising edge** on SWCHA D6 advances the column by
+//!       one (mod 10), only while D5 is low.
+//!     - **Priority:** reset wins over clock — a D6 edge with D5 high does
+//!       not advance. (The 4017's asynchronous master-reset behaviour;
+//!       hardware.)
+//!
+//!     Stella diverges twice (`CartCM.cxx:86-102` \[1\]): it reacts only
+//!     to writes to the exact address `$0280`, advances on **every** such
+//!     write whose D6 bit is high (level, not edge), and applies reset
+//!     *then* advance within one write — so a write with D5|D6 both high
+//!     lands on column 1 where hardware stays at 0. **Contract: the
+//!     hardware rule above** (edge-triggered advance, reset priority),
+//!     because the 4017 behaviour is documented in the reference's own
+//!     hardware notes; Stella's level trigger is recorded as a divergence
+//!     (a driver that holds D6 high across writes, expecting one advance
+//!     per write, is non-conforming guest code). The counter state is
+//!     owned jointly: the cartridge cut owns the counter and its SWCHA
+//!     bit meanings (bank/RAM/cassette share D0–D7); this I/O cut owns
+//!     consuming the selected column to drive the row lines below. The
+//!     handoff is a single integer `column ∈ 0..9`, updated by the cart
+//!     side on each SWCHA write and read by the I/O side when presenting
+//!     row states. \[1\] (hardware rule from the reference's own notes;
+//!     Stella divergence single-source (Stella))
+//! 43. **Key matrix (10 columns × 4 rows)** and **row lines.** The
+//!     *selected* column exposes exactly four row lines, all active low:
+//!     left pin 6 (INPT4 = row 0), right pin 3 (SWCHA D2 = row 1), right
+//!     pin 6 (INPT5 = row 2), right pin 4 (SWCHA D3 = row 3). A pressed
+//!     key in the selected column pulls its row line low; lines for
+//!     unselected columns are not presented at all. The full matrix
+//!     (rows 0–3 top to bottom, columns 0–9 left to right; `ent` = Enter,
+//!     `spc` = Space, `<`/`>` = brackets) is:
+//!
+//!     ```text
+//!     row 0:  7   6   8   2   3   0   9   5   1   4
+//!     row 1:  U   Y   I   W   E   P   O   T   Q   R
+//!     row 2:  J   H   K   S   D   ent L   G   A   F
+//!     row 3:  M   N   <   X   C   spc >   B   Z   V
+//!     ```
+//!
+//!     (`CartCM.hxx:79-95`, `CompuMate.cxx:100-143` \[1\])
+//!     \[1\] (single-source (Stella))
+//! 44. **Modifier lines (Func/Shift) — polarity resolved.** Hardware
+//!     notes in Stella's own header are internally contradictory: the
+//!     bit list says INPT0/INPT3 read `1 = key pressed`, while a later
+//!     sentence says the buttons "pull the paddle input low when
+//!     pressed". Stella's implementation follows the bit list: Func
+//!     (left pin 5 = INPT0) and Shift (right pin 9 = INPT3) rest at
+//!     **ground (INPT reads 0)** and present **VCC (reads 1) while
+//!     pressed** (`CompuMate.cxx:63-75,136-143` \[1\]). **Contract:
+//!     Stella's polarity** (pressed = 1), with the pull-low sentence
+//!     recorded as erroneous documentation; confidence medium (the
+//!     header's own bit list corroborates Stella). Like keypad columns,
+//!     these read through the §3 RC nodes: read them without an
+//!     intervening dump, or allow recharge time after one.
+//!     \[1\] (single-source (Stella); confidence medium)
+//! 45. **Idle analog pins INPT1/INPT2.** Left pin 9 (INPT1) and right
+//!     pin 5 (INPT2) carry no key signal. Stella drives both to VCC with
+//!     no resistance (`CompuMate.hxx` CMControl defaults,
+//!     `CompuMate.cxx:63-68` \[1\]); the hardware notes describe them
+//!     "always HIGH (pulled high thru 20K resistor)" (`CartCM.hxx:62-63`).
+//!     **Contract: Stella's driven-high presentation** (INPT1/2 read 1
+//!     promptly after any dump releases), recording the 20 kΩ pull-up
+//!     (which would recharge in ≈1,900 colour clocks) as the hardware
+//!     note divergence. A guest probing "CompuMate present" by dumping
+//!     and watching INPT1/2 sees 1 either way after a few lines.
+//!     \[1\] (single-source (Stella) vs hardware note; confidence low)
 //! 46. **Both-ports consequence for the host model:** selecting a
 //!     CompuMate on one jack must consume the other jack too. The
 //!     host event model needs a two-port device kind (plan D9 level B
 //!     \[10\]).
+//!
 //!
 //! ## 10. MindLink (unreleased head controller)
 //!
 //! MindLink (1984, unreleased) sends a 16-bit sensor word to the guest one
 //! bit per SWCHA write. \[1\] (single-source (Stella), via z26)
 //!
-//! 47. **Transfer:** the guest writes SWCHA (any write to the port). If
-//!     digital pin 1 currently reads high, the device presents the next bit
-//!     on pin 4 (high = 1), pulls pins 3 and 4 low first, and advances;
-//!     pin 1 is the "ready/next" handshake line held high by the device.
-//!     Bits go **least-significant first**, sixteen per word, then repeat
-//!     from bit 0 on subsequent writes. (`MindLink.cxx:35-67` \[1\])
-//! 48. **Word format (Stella/z26 convention):** bits 14–0 are a position
-//!     value clamped to `0x0B00..0x6500` in the reference host mapping;
-//!     bit 15 (`0x8000`) is a trigger the reference adds from a host
-//!     button, which real hardware produced from a muscle-tension
-//!     sensor threshold. Power-on word in the reference is `0x2A00`.
-//!     (`MindLink.hxx:112-114` \[1\]) The clamp and trigger thresholds are
-//!     host-mapping choices, not measured silicon values (U-1456).
-//!     \[1\] (single-source (Stella))
+//! 47. **Transfer (core terms, no wrap).** The device state is a 16-bit
+//!     word `W`, a bit mask that starts at bit 0, and the four digital
+//!     pin levels. Pins 2 (and the idle defaults of 1/3/4) rest high;
+//!     pin 6 is not used. Three events act on the mask:
+//!
+//!     - **Reload (host presents a new word):** mask := bit 0, then the
+//!       present-step below runs once. In core terms the host delivers a
+//!       fresh 16-bit word with a timestamp (typically once per frame /
+//!       input poll); the device itself has no reload trigger. Before
+//!       the first reload the word is the power-on default (Stella:
+//!       `0x2A00`, `MindLink.hxx:130-134` \[1\]) with mask at bit 0 and
+//!       pins 1–4 all high.
+//!     - **Present-step (on reload, and on each SWCHA write to the port
+//!       — Stella's `controlWrite`, `MindLink.cxx:28-67` \[1\]):** if the
+//!       *effective* pin-1 level is high (the resolved level presented
+//!       to the device, §1 item 1: guest driving pin 1 low blocks the
+//!       step; pin 1 as an input presents high and allows it), then
+//!       pin 3 := low, pin 4 := (bit `W[mask]`), mask <<= 1. If pin 1
+//!       is low, **nothing changes** — pins keep their levels and the
+//!       mask does not advance.
+//!     - **Exhaustion:** after bit 15 is presented, the mask shifts to
+//!       bit 16 and beyond. The word has no such bit, so pin 4 reads low
+//!       on every further qualifying present-step and pin 3 stays low;
+//!       **the device does not wrap to bit 0** — only a reload restarts
+//!       the word. A guest that writes SWCHA more than sixteen times
+//!       per host word sees trailing zeros, exactly as in Stella.
+//!
+//!     Bits go least-significant first. \[1\] (single-source (Stella),
+//!     via z26; the no-wrap behaviour is an implementation fact, U-1456)
+//! 48. **Word format.** Bits 14–0 are the sensor position (Stella's host
+//!     mapping clamps its mouse-derived value to `0x0B00..0x6500`;
+//!     `MindLink.hxx:112-114` \[1\]). **Bit 15 is not original hardware
+//!     signalling:** Stella's code says explicitly that setting it from
+//!     the host mouse button is an "additional option (NOT existing in
+//!     original hardware!)" (`MindLink.cxx:43-47` \[1\]). The real
+//!     trigger mechanism (a muscle-tension threshold on the sensor
+//!     value, per the title-specific thresholds noted in the header) is
+//!     not asserted here. Contract: the host supplies all sixteen bits
+//!     as a host-mapping choice; the core presents them verbatim.
+//!     \[1\] (single-source (Stella) for the clamp/default; bit 15
+//!     explicitly host-added per the reference's own comment, U-1456)
 //! 49. Pins 5, 9, 6 carry no MindLink signal: the RC nodes are
 //!     disconnected and pin 6 reads high. \[1\] (single-source (Stella))
+//!
 //!
 //! ## 11. SaveKey and AtariVox (right jack, 24LC256 EEPROM)
 //!
@@ -535,113 +750,187 @@
 //!
 //! ### 11.1 I²C protocol over SWCHA
 //!
-//! 52. **Bit-banged, level-based I²C.** START = SDA falls while SCL is
-//!     high; STOP = SDA rises while SCL is high; data is stable while SCL
-//!     is high and changes while SCL is low. The guest produces both lines
-//!     with SWCHA writes (both pins are outputs), and reads SDA back with
-//!     SWCHA reads after switching pin 3 to an input for ACK/data phases.
-//!     A single SWCHA write changes SDA and SCL **simultaneously**; the
-//!     core must process a simultaneous double change as one update
-//!     (Stella queues the two pin writes and applies clock-then-data when
-//!     they land in the same cycle, `MicroChip24LC.hxx:446-465` \[1\]).
-//!     Processing them as two sequential writes in the wrong order turns
-//!     a legal STOP/START into a spurious bit. \[1\] (single-source
-//!     (Stella), U-1453)
-//! 53. **Device address byte** is `1010_000w` (`0xA0` write, `0xA1` read):
-//!     A2/A1/A0 are strapped 000, followed by the R/W bit. Any other first
-//!     byte aborts the transaction (no ACK). ACK = slave pulls SDA low for
-//!     the ninth clock; the guest samples it while SCL is high.
-//!     \[1\]\[2\]\[6\] (consensus)
-//! 54. **Write transaction:** START, `0xA0`, ACK, address-high, ACK,
-//!     address-low, ACK, then a data byte + ACK per byte, then STOP.
-//!     **Page size is 64 bytes** (24LC256 geometry; 32 KiB / 64 = 512
-//!     pages, `MT24LC256.hxx:29` \[1\]\[2\] \[6\]). A write that crosses
-//!     the end of its 64-byte page **wraps to the start of that page**
-//!     and overwrites earlier bytes in the same transaction — it does not
-//!     continue into the next page (24LC256 datasheet behaviour quoted in
-//!     Gopher2600 `eeprom.go:113-122` \[2\]\[6\]). Stella truncates at the
-//!     page end instead of wrapping (`MicroChip24LC.hxx:552-558` \[1\]);
-//!     this is a recorded divergence — the datasheet (hardware) behaviour
-//!     is the contract, and conforming drivers never cross a page in one
-//!     transaction, so the difference is observable only to broken guests.
-//!     \[1\]\[2\]\[6\] (official datasheet vs single-source (Stella);
-//!     datasheet wins as hardware truth)
-//! 55. **Write cycle (busy) time:** after a committing STOP the chip is
-//!     busy for its internal write cycle, **5 ms** (Stella
-//!     `TIMER_CYCLES` = 5 ms × CPU clock, `MicroChip24LC.hxx:732-740`
-//!     \[1\]; 24LC256 datasheet tWR \[6\]). During the busy window the chip
-//!     does not ACK a new device-address byte (ACK-skipping is how real
-//!     drivers poll for readiness). 5 ms ≈ 5,966 CPU cycles NTSC
-//!     (1.193182 MHz × 0.005) / 5,911 PAL / 5,938 SECAM — the core should
-//!     compute it from the active CPU clock, not hardcode the NTSC count.
-//!     \[1\]\[6\] (consensus)
-//! 56. **Read transaction:** START, `0xA1`, ACK, then data bytes out,
-//!     MSB first, the guest ACKing (SDA low) after each byte except the
-//!     last (SDA high) before STOP. The internal address counter
-//!     auto-increments per byte and rolls over from `0x7FFF` to `0x0000`
-//!     on reads. \[1\]\[2\]\[6\] (consensus)
-//! 57. **Timing the guest must respect** (and the core may assume): SDA
-//!     stable while SCL high; SCL high/low setup of the order of a few
-//!     CPU cycles (real drivers insert ≈10–30 cycle delays per phase);
-//!     the simultaneous-update rule of item 52. The core must not impose
-//!     a minimum SCL period of its own: Stella's model is purely
-//!     edge-driven (bits sampled on the SCL falling edge) with no clock-
-//!     frequency check, and the 24LC256's 400 kHz maximum is never
-//!     approached by a 6507 bit-bang loop. Gopher2600 samples on the SCL
-//!     rising edge instead (`savekey.go:254-378` \[2\]) — equivalent for
-//!     compliant guests, different for guests that change SDA exactly on
-//!     the SCL edge in the same SWCHA write. **Contract: Stella**
-//!     (falling-edge sampling + simultaneous-update pairing), recorded as
-//!     `single-source (Stella)` / U-1453. \[1\]\[2\]\[6\]
-//! 58. **Random read** (the usual driver pattern) is: write `0xA0`, ACK,
-//!     address hi/lo, ACKs, repeated START, `0xA1`, ACK, read. A repeated
-//!     START (SDA falling while SCL high without an intervening STOP) is
-//!     legal and must not commit a page write. \[1\]\[2\]\[6\] (consensus)
-//! 59. **Busy/abort edges:** a STOP after a partial byte discards the
-//!     transaction; only a STOP after a complete address-plus-data
-//!     sequence commits and arms the 5 ms timer. A START during the busy
-//!     window is ignored (no ACK). \[1\] (single-source (Stella))
+//! 52. **Line resolution and the simultaneous-write rule.** The guest
+//!     drives SCL (pin 4) and SDA (pin 3) through SWCHA/SWACNT (§1
+//!     item 1): output bits present their latch level to the peripheral,
+//!     input bits present high/released, and **either register's write
+//!     republishes both pins in the same CPU cycle**. The device sees
+//!     only the resolved pair `(SCL_new, SDA_new)` together with the old
+//!     pair `(SCL_old, SDA_old)` and its own SDA drive state. Processing
+//!     order within one simultaneous update (Stella
+//!     `MicroChip24LC.hxx:420-465`, `SaveKey.cxx:52-68` \[1\]):
+//!
+//!     1. **Clock first:** if SCL fell (old high, new low), the falling
+//!        edge is processed with the *old* SDA level (bit sample / ACK
+//!        advance / read-bit output — item 55). If SCL rose, only the
+//!        clock level updates.
+//!     2. **Data second:** a START is recognised only if SDA fell while
+//!        the (already updated) SCL is high **and** the device is not
+//!        itself holding SDA low; a STOP likewise only on SDA rising
+//!        with SCL high and the device not holding SDA low. A
+//!        simultaneous SDA+SCL fall therefore samples the bit and
+//!        cannot be a START; a simultaneous SDA fall + SCL rise *is* a
+//!        START (clock update lands first).
+//!
+//!     The SDA line read back by the guest is wired-AND: high only if
+//!     the master presents high **and** the device is not pulling low
+//!     (`readSDA`, `MicroChip24LC.hxx:71-76` \[1\]). The guest reads
+//!     ACKs and read data by releasing pin 3 (SWACNT input, or latch
+//!     high) and reading SWCHA D2. \[1\] (single-source (Stella) for the
+//!     processing order, U-1453)
+//! 53. **Bytes are MSB-first; device byte `1010_000w`.** `0xA0` = write,
+//!     `0xA1` = read (A2/A1/A0 strapped 000). Any other first byte aborts
+//!     (no ACK, back to idle). ACK = device pulls SDA low for the ninth
+//!     clock (item 55). Host bytes are shifted in MSB-first on SCL
+//!     falling edges. \[1\]\[2\]\[6\] (consensus; datasheet \[6\] §§4–5)
+//! 54. **Addressing.** After a write device byte, two address bytes
+//!     follow, high then low. The word address is **15 bits**
+//!     (`0x0000–0x7FFF`): the top bit of the address-high byte is a
+//!     don't-care and is ignored (datasheet Fig. 5-2 \[6\]); the
+//!     effective address is `(high & 0x7F) << 8 | low`. The internal
+//!     address pointer starts at **0** at power-on, is loaded by the
+//!     address bytes of a write transaction, and is the pointer a bare
+//!     read (`0xA1` with no preceding address bytes in that
+//!     transaction) starts from — the "current address read" of the
+//!     datasheet. After a byte/page write commits, the pointer sits
+//!     past the last byte written (within page-wrap rules, item 56);
+//!     after read bytes it increments per byte and rolls over from
+//!     `0x7FFF` to `0x0000` (datasheet §8 \[6\]). \[1\]\[6\]
+//!     (official datasheet for the 15-bit/don't-care/roll-over rules)
+//! 55. **ACK and read-data drive edges (device side).** The device
+//!     changes its SDA drive **only on SCL falling edges**, and only
+//!     then:
+//!
+//!     - completing a host byte (8th falling edge): drive SDA low
+//!       (= ACK) for device/address/data bytes; for a read device byte,
+//!       drive low for the ACK clock as well;
+//!     - at the ACK clock's falling edge: release SDA (address/data
+//!       ACKs), or load the byte at the pointer and drive its MSB
+//!       (read data), then drive successive bits on each falling edge;
+//!     - after the eighth read bit: release SDA for the master's
+//!       ACK/NAK clock and advance the pointer; a master NAK (SDA high
+//!       at that clock) ends the read.
+//!
+//!     \[1\] (single-source (Stella) for the falling-edge drive points;
+//!     the ACK/read sequence itself is consensus \[1\]\[2\]\[6\], U-1453)
+//! 56. **Write transaction and page wrap (explicit exception).** START,
+//!     `0xA0`, ACK, address-high, ACK, address-low, ACK, data bytes
+//!     (ACKed, buffered in a 64-byte page buffer), STOP. **Page size is
+//!     64 bytes** (512 pages). On STOP the buffer commits to the image,
+//!     wrapping within the page if the guest wrote past its end
+//!     (datasheet §6.2 \[6\], official). **Stella diverges:** it
+//!     truncates at the page end and discards the remainder
+//!     (`MicroChip24LC.hxx:552-572` \[1\]). **Contract: hardware wrap**
+//!     (recorded exception to Stella, like §9 item 42); conforming
+//!     drivers never cross a page, so the divergence is observable only
+//!     to broken guests. \[1\]\[2\]\[6\] (official datasheet vs
+//!     single-source (Stella); datasheet wins as hardware truth)
+//! 57. **Incomplete byte / aborted write.** Bytes already ACKed into
+//!     the page buffer are **not** committed unless the transaction
+//!     ends with a STOP after a complete address-plus-at-least-one-data
+//!     byte sequence and no partial byte in flight: a STOP mid-byte
+//!     (host bits shifted but byte incomplete), a repeated START
+//!     mid-byte, or a STOP with address bytes but no data discards the
+//!     whole buffered write, forgets the loaded address, and does
+//!     **not** arm the write-cycle timer. \[1\] (single-source (Stella),
+//!     `MicroChip24LC.hxx:506-600`)
+//! 58. **Read transaction:** START, `0xA1`, ACK, data bytes out MSB-first
+//!     (item 55), master ACKs each byte (SDA low) except the last
+//!     (NAK = SDA high), STOP. **Random read** (the usual pattern) is
+//!     write-address-bytes then repeated START (no STOP) then `0xA1`;
+//!     a repeated START must not commit any buffered write (there is
+//!     none in a read-address sequence) and must not be treated as a
+//!     STOP. \[1\]\[2\]\[6\] (consensus)
+//!
+//! ### 11.1a Guest timing limits and write-cycle timer
+//!
+//! 59. **Datasheet limits the guest must respect** (24LC256 at
+//!     2.5–5.5 V, DS20001203 Table 1-2, §§4–8 \[6\], official): SCL
+//!     frequency **≤ 400 kHz**; SCL high time **≥ 600 ns**; SCL low time
+//!     **≥ 1,300 ns**; data setup to SCL rising edge **≥ 100 ns** (data
+//!     stable while SCL is high, changes only while SCL is low except
+//!     START/STOP). At 6507 speeds a compliant bit-bang loop is three
+//!     orders of magnitude inside these limits (one SCL period is tens
+//!     of CPU cycles ≈ tens of µs). The core imposes **no** minimum SCL
+//!     period or frequency gate of its own — it is edge-driven per
+//!     items 52/55, as in Stella; guests violating the datasheet limits
+//!     still get Stella's edge behaviour. Whether real silicon (with
+//!     its input spike filter) agrees for sub-100 ns violations is
+//!     U-1453. \[6\] (official limits)
+//!
+//! 60. **Write-cycle (busy) timer — chosen rule.** The datasheet
+//!     specifies the internal write cycle as **5 ms maximum** (TWC,
+//!     Table 1-2 \[6\]); during it the device does not ACK (ACK polling
+//!     is the normal readiness test). Stella instead uses a fixed
+//!     **5,965 CPU cycles on every standard** (NTSC-derived:
+//!     `5 ms × 3,579,545 / 3`, truncated; `MicroChip24LC.hxx:732-768`
+//!     \[1\]), which exceeds 5 ms slightly at PAL/SECAM CPU rates.
+//!     **Contract: per-standard timer, `ceil(0.005 × f_CPU)` CPU cycles**
+//!     (NTSC 5,966; PAL 5,912; SECAM 5,938), counted from the committing
+//!     STOP; the device is busy (no ACK, STARTs ignored) while elapsed
+//!     is strictly less than that count. Recorded divergence from
+//!     Stella's fixed count; observable only to guests that poll ACK
+//!     with sub-5 ms timeouts. \[1\]\[6\] (official bound; divergence
+//!     recorded)
 //!
 //! ### 11.2 Persistence contract
 //!
-//! 60. **Image:** exactly **32 KiB (32,768 bytes)**, initialised to `0xFF`
+//! 61. **Image:** exactly **32 KiB (32,768 bytes)**, initialised to `0xFF`
 //!     when no image exists. Erased state is `0xFF`, not `0x00`.
 //!     \[1\]\[2\] (consensus)
-//! 61. **One shared image per profile** for SaveKey and AtariVox
-//!     (Stella merges legacy separate files into one; Gopher2600 uses one
-//!     `savekey` file). The core/session layer owns the file; this
-//!     specification only fixes size, initial value and commit semantics:
-//!     bytes become durable on the committing STOP (item 59), not on a
-//!     later flush. Plan D9/Phase-6 rules (no commit from speculative
-//!     frames, per-profile storage) are session policy, referenced here
-//!     but owned there. \[1\]\[2\]\[10\] (consensus for size/init;
-//!     single-source (Stella) for the shared-file merge)
-//! 62. **Savestate identity:** the EEPROM *contents* are external media
-//!     (item 61), but the in-flight I²C transaction state (partial byte,
-//!     page buffer, busy-timer start cycle, line levels) is machine state
-//!     and must be saved/restored, or a state loaded mid-byte continues
-//!     with a corrupted transaction. \[1\] (single-source (Stella))
+//! 62. **STOP commits in-emulation; the session persists later.** At the
+//!     committing STOP (item 56) the buffered page lands in the
+//!     emulator's EEPROM image immediately — subsequent reads in the
+//!     same run see the new bytes, and the write-cycle timer of item 60
+//!     starts. That is distinct from *persisting* the image to storage:
+//!     the session layer may write the file only from non-speculative
+//!     state (never from rewind/run-ahead frames; plan session rules
+//!     \[10\]), and a crash before that write loses the bytes exactly
+//!     as a power cut during the chip's internal write cycle would.
+//!     Stella writes its file on device destruction when dirty
+//!     (`MicroChip24LC.hxx` destructor \[1\]); the multi-frame
+//!     durability policy is session-owned, not this cut's. One shared
+//!     image per profile serves SaveKey and AtariVox (Stella merges
+//!     legacy separate files into one \[1\]). \[1\]\[10\] (consensus for
+//!     size/init/shared image; commit-vs-persist split is this plan's
+//!     session contract)
+//! 63. **Savestate identity:** the EEPROM *contents* are external media
+//!     (item 62), but the in-flight I²C transaction state (partial byte,
+//!     page buffer, busy-timer start cycle, line levels, address
+//!     pointer) is machine state and must be saved/restored, or a state
+//!     loaded mid-byte continues with a corrupted transaction. \[1\]
+//!     (single-source (Stella))
 //!
-//! ### 11.3 AtariVox SpeakJet line (speech ignored)
+//! ### 11.3 AtariVox SpeakJet line (speech ignored, deterministic)
 //!
-//! 63. **Serial line on pin 1, READY on pin 2.** The guest bit-bangs an
-//!     asynchronous serial stream on pin 1 (idle high) at **19,200 baud**
-//!     to the SpeakJet; pin 2 reads high when the chip can accept data.
-//!     As measured by Stella: a falling edge on the idle-high line starts
-//!     a byte (no start-bit validation), bits are sampled every
-//!     **62 CPU cycles** starting 25 cycles after the edge, LSB first,
-//!     eight data bits, no stop-bit check (`AtariVox.hxx:151-153` \[1\];
-//!     Gopher2600 uses the same 62-cycle baud count, `atarivox.go:265`
-//!     \[2\]). \[1\]\[2\] (consensus)
-//! 64. **This core ignores speech** (plan D9, out of scope \[10\]): the
-//!     contract is only that (a) pin 2 READY must behave plausibly
-//!     (high when idle) so guest drivers that poll it do not hang, and
-//!     (b) pin-1 traffic must not disturb the EEPROM lines — the
-//!     driver's I²C writes pulse pin 1 low as a side effect, and a real
-//!     SpeakJet would hear those as garbage bytes. Emitting or dropping
-//!     those bytes is presentation policy, not machine state. A
-//!     receiver-state savestate is only needed if speech is ever added.
-//!     \[1\]\[10\] (single-source (Stella) for the side-effect detail)
+//! 64. **Framing and READY — definite model.** The guest bit-bangs an
+//!     asynchronous serial stream on pin 1 (idle high): **19,200 baud,
+//!     8N1 framing** (one start bit, eight LSB-first data bits, one stop
+//!     bit) to the SpeakJet; pin 2 is READY, high when the chip can
+//!     accept a byte. **This core ignores speech** (plan D9 \[10\]), so
+//!     the contract is fixed as follows, with no hidden state:
+//!
+//!     - **READY (pin 2) is permanently high** in the speech-disabled
+//!     model, so guest drivers that poll READY never hang.
+//!     - Byte reception (only needed if a future cut logs or synthesises
+//!     speech) follows Stella's measured receiver: any falling edge on
+//!     the idle-high line starts a byte (no start-bit validation);
+//!     data bit 0 is sampled **87 CPU cycles** after the start edge
+//!     (25-cycle sample offset + one 62-cycle bit period), then one bit
+//!     every **62 CPU cycles**, LSB first, eight bits, no stop-bit
+//!     check, byte acted on whatever its stop level
+//!     (`AtariVox.hxx:151-153`, `AtariVox.cxx:121-165` \[1\]; Gopher2600
+//!     uses the same 62-cycle count \[2\]). At NTSC CPU rate 62 cycles
+//!     ≈ 19,244 baud; the fixed cycle count (not a per-standard baud
+//!     conversion) is the contract, matching both references.
+//!     - Pin-1 traffic must not disturb the EEPROM lines: the driver's
+//!     I²C writes pulse pin 1 low as a side effect and a real SpeakJet
+//!     would hear those as garbage bytes. Emitting or dropping them is
+//!     presentation policy, not machine state; no receiver state enters
+//!     savestate identity while speech stays disabled.
+//!     \[1\]\[2\]\[10\] (consensus for framing/timing; READY-always-high
+//!     is this plan's definite choice for the disabled model)
+//!
 //!
 //! ## 12. Console switches
 //!
@@ -658,7 +947,8 @@
 //! 67. **Momentary vs latching:** Reset/Select are momentary inputs with
 //!     timestamps — a press/release between two SWCHB reads inside one
 //!     frame must be visible to the second read (Stella replays them at
-//!     the read's window position, `Switches.cxx:100-118` \[1\]).
+//!     the read's window position, `Switches.cxx:119-141` \[1\];
+//!     momentary update `Switches.cxx:100-118`).
 //!     Difficulty and TV type are latching configuration switches; they
 //!     read as their current set state. \[1\]\[10\] (consensus for the
 //!     semantics; single-source (Stella) for the replay mechanism)
@@ -713,17 +1003,32 @@
 //!
 //! ## 13. TV standards: clocks and lines
 //!
-//! ### 13.1 Crystal and derived clocks (exact values)
+//! ### 13.1 Three distinct rates: TIA clock, video oscillator, scheduler rate
 //!
-//! One crystal per console family drives everything: the colour clock is
-//! the crystal frequency, the CPU clock is crystal ÷ 3, and one scanline
-//! is 228 colour clocks = 76 CPU cycles. \[1\]\[2\]\[3\] (consensus)
+//! Three rates must not be conflated:
 //!
-//! | Standard | Crystal (colour clk) | CPU clk (÷3) | Nominal lines | Hz/frame at nominal lines |
-//! |---|---|---|---|---|
-//! | NTSC | 3,579,545 Hz | 1,193,181.67 Hz → 1,193,182 Hz (rounded) | 262 | 59.92 Hz (≈60) |
-//! | PAL | 3,546,894 Hz | 1,182,298 Hz | 312 | 49.86 Hz (≈50) |
-//! | SECAM | 3,562,500 Hz | 1,187,500 Hz | 312 | 50.08 Hz (≈50) |
+//! - **TIA (colour) clock — the scheduler rate.** The TIA's pixel/CPU
+//!   clock: CPU clock = TIA clock ÷ 3, one scanline = 228 colour clocks
+//!   = 76 CPU cycles. This is the only rate the core scheduler needs.
+//! - **Video oscillator — chroma/subcarrier generation (presentation).**
+//!   NTSC uses the TIA clock itself as the colour subcarrier
+//!   (3,579,545 Hz). PAL and SECAM boards carry a **separate video
+//!   oscillator** in a 5:4 ratio to the TIA clock: PAL 4,433,618 Hz
+//!   (4.43361875 MHz subcarrier; 4/5 × it = 3,546,894 Hz TIA clock),
+//!   SECAM 4,453,125 Hz (4/5 × it = 3,562,500 Hz TIA clock) \[13\].
+//!   The video oscillator affects RF/composite colour encoding
+//!   (presentation/palette domain), **not** CPU/TIA timing, and the core
+//!   does not schedule from it. Confidence: medium (board reconstruction
+//!   \[13\]; the 5:4 ratio is exact arithmetic on the tabulated rates).
+//! - **Scheduler (Md tick) rate** — plan D2's timebase (§13.3); an
+//!   approximation of the TIA clock for PAL and of SECAM (below), exact
+//!   only for NTSC.
+//!
+//! | Standard | TIA clock (scheduler) | Video oscillator | CPU clk (÷3) | Nominal lines | Hz/frame |
+//! |---|---|---|---|---|---|
+//! | NTSC | 3,579,545 Hz | = TIA clock | 1,193,182 Hz | 262 | 59.92 Hz (≈60) |
+//! | PAL | 3,546,894 Hz | 4,433,618 Hz | 1,182,298 Hz | 312 | 49.86 Hz (≈50) |
+//! | SECAM | 3,562,500 Hz | 4,453,125 Hz | 1,187,500 Hz | 312 | 50.08 Hz (≈50) |
 //!
 //! Sources: NTSC/PAL crystals and CPU rates agree in Stella
 //! (`ConsoleTiming.hxx:26-28` \[1\], CPU-clk constants in `CartARM.cxx:62-63`
@@ -766,25 +1071,26 @@
 //!
 //! ### 13.3 Fit with the project timebase (plan D2)
 //!
-//! 76. **NTSC and PAL fit the shared Md time domain exactly (plan D2):**
-//!     the NTSC colour clock is exactly 1/15 of the MD NTSC master clock
-//!     (53,693,175 / 15 = 3,579,545), so one colour clock is 45 Md ticks
-//!     and one CPU cycle is 135 ticks. PAL is 53,203,424 / 15 =
-//!     3,546,894.93… — the PAL crystal (3,546,894) is that value rounded
-//!     down by <1 Hz (≈3×10⁻⁷ relative), so 45 ticks/cc holds to under
-//!     one tick of drift per nominal frame (≈1 ms/hour against the true
-//!     crystal) — exact for scheduling purposes \[10\].
-//!     \[10\] (plan decision D2; arithmetic verified for this
-//!     specification)
+//! 76. **NTSC exact, PAL approximate (plan D2 scheduling approximation):**
+//!     the NTSC TIA clock is exactly 1/15 of the MD NTSC master clock
+//!     (53,693,175 / 15 = 3,579,545), so one colour clock is exactly
+//!     45 Md ticks and one CPU cycle 135 ticks. For PAL, 45 ticks/cc is
+//!     the D2 *scheduling approximation*: the tabulated PAL TIA clock
+//!     (3,546,894 Hz) is 53,203,424 / 15 = 3,546,894.93… rounded down by
+//!     <1 Hz, so the approximation drifts by ≈0.84 Md ticks per nominal
+//!     frame against the tabulated clock (≈1 ms/hour) — accepted by D2
+//!     as exact for scheduling. \[10\] (plan decision D2; arithmetic
+//!     verified for this specification)
 //! 77. **SECAM does not fit:** 3,562,500 Hz is not an integer submultiple
 //!     of either MD master (53,693,175 / 3,562,500 = 15.0717… → 45.215
 //!     ticks/cc; 53,203,424 / 3,562,500 = 14.9343… → 44.803 ticks/cc).
 //!     SECAM therefore needs a rational/accumulated tick ratio in the
 //!     scheduler, or a domain decision of its own. This is U-1450; the
 //!     contract meanwhile is: **never run SECAM at the PAL CPU rate**
-//!     (1.187500 MHz ≠ 1.182298 MHz — a 0.44 % speed error would rescale
-//!     every timed effect). \[1\]\[2\]\[10\] (consensus on the frequencies;
-//!     scheduler choice open)
+//!     (1.187500 MHz ≠ 1.182298 MHz). Rounding to 45 ticks/cc respeeds
+//!     SECAM by ≈0.48 % fast on the NTSC master or ≈0.44 % slow on the
+//!     PAL master, rescaling every timed effect. \[1\]\[2\]\[10\]
+//!     (consensus on the frequencies; scheduler choice open)
 //!
 //! ## 14. VSYNC, frame cutting and the visible window
 //!
@@ -796,20 +1102,55 @@
 //!
 //! ### 14.1 VSYNC conventions in the references
 //!
-//! 78. **A frame exists only around a validated VSYNC pulse.** Stella's
-//!     frame manager treats a VSYNC rising edge as pending and only
-//!     promotes it once it has stayed high for **≥2 scanlines**; a pulse
-//!     shorter than that is discarded. A pulse held beyond 50 lines
-//!     abandons the current wait (`FrameManager.cxx:60,73-82` \[1\]).
-//!     This is the concrete form of plan D4's minimum-pulse rule
-//!     \[10\]. \[1\] (single-source (Stella))
+//! 78. **Qualifying width (floor) and cut edge — Stella.** A VSYNC
+//!     rising edge is *pending*; it is promoted to real only when it has
+//!     survived **2 line-boundary callbacks** (`onNextLine` increments a
+//!     pending counter; at ≥2 the pulse qualifies) — units are whole
+//!     scanlines counted at line boundaries, not colour clocks
+//!     (`FrameManager.cxx:52-65` \[1\]). The **cut** (frame complete +
+//!     frame start notification) happens at the **falling edge** of a
+//!     qualified pulse, so the frame origin is the end of VSYNC, in
+//!     whatever part of a line the guest drops it. A pulse falling
+//!     before promotion is discarded. **Fallback ceiling:** while
+//!     waiting (before or during VSYNC), a counter increments only
+//!     *conditionally* — in `waitForVsyncStart` when the frame already
+//!     exceeds `frameLines-3` (or at startup) and VBLANK is on or the
+//!     frame exceeds 624 lines; in `waitForVsyncEnd` when VBLANK is on
+//!     or the frame exceeds 624 lines — and a cut is forced when that
+//!     counter **exceeds 50** (`FrameManager.cxx:68-96` \[1\]). The
+//!     earliest possible cut is therefore a qualified pulse's falling
+//!     edge — never earlier than 2 line boundaries after the rising
+//!     edge. \[1\] (single-source (Stella))
 //! 79. **MAME instead reconfigures the screen when the counted frame
 //!     height is within ±3 lines of 262/312/328/342**
 //!     (`a2600.cpp:122,460-470` \[3\]) — a tolerance-window convention, with
 //!     no minimum-pulse rule. \[3\] (single-source (MAME))
-//! 80. **Gopher2600** decides frames ("from VSYNC") from its own sync
-//!     tracker and treats non-VSYNC frames as unreliable for resizing
-//!     (§14.3). \[2\] (single-source (Gopher2600))
+//! 80. **Gopher2600 validates at deassertion and cuts at the next line
+//!     boundary — its frame origin is the end of VSYNC, not the rising
+//!     edge.** When VSYNC goes inactive, the pulse is accepted iff its
+//!     whole-scanline count (`activeScanlineCount`) is ≥ the
+//!     configurable minimum (default **2 scanlines**,
+//!     `preferences/television.go:96` \[2\]); the frame cut then fires
+//!     at the next scanline boundary (clock wrap at 228) with
+//!     `fromVSYNC` set (`television.go:623-633,655-695` \[2\]). Without
+//!     a validated VSYNC it falls back to **natural flyback**: at
+//!     ≥350 lines (`AbsoluteMaxScanlines`) if the previous frame was
+//!     synced, or past `min(349, TotalScanlines)` in continuing
+//!     unsynced state. \[2\] (single-source (Gopher2600))
+//! 80a. **Project interim contract (floor/ceiling owned by ADR #366).**
+//!     Until the family ADR (issue #366) fixes its own constants, this
+//!     core adopts Stella's rules as the interim contract, because
+//!     Stella is the reference (plan D1): qualify at **≥2 line-boundary
+//!     scanlines**, **cut at the VSYNC falling edge**, and force a
+//!     fallback cut by Stella's conditional >50-line timeout (its
+//!     increments are gated as in item 78 — guests that never assert
+//!     VSYNC still cut). The numeric floor (2 lines) and ceiling (50
+//!     conditional counts vs Gopher2600's 350-line absolute max) are
+//!     **open decisions owned by the family ADR #366**, which must
+//!     confirm or replace them; catalogued/user framing (plan D5)
+//!     outranks both. \[1\]\[2\]\[10\] (interim single-source (Stella);
+//!     constants open)
+//!
 //! 81. **Nominal anatomy inside one validated frame** (the Programmer's
 //!     Guide pattern quoted by Gopher2600 \[2\]): NTSC ≈ 3 VSYNC lines +
 //!     37 VBLANK lines + 192 visible + 30 overscan = 262; PAL/SECAM ≈
@@ -829,10 +1170,13 @@
 //!     never re-detects. The detected layout can still be forced by the
 //!     user/catalog. (`FrameLayoutDetector.hxx:20-100` \[1\])
 //!     \[1\] (single-source (Stella))
-//! 83. **Gopher2600 flips NTSC↔PAL by counted lines at a 302-line
-//!     threshold** (`PALTrigger = 302`, `specifications.go:253` \[2\])
-//!     and otherwise keeps the requested spec; its resizer then adapts
-//!     the window continuously (§14.3). \[2\] (single-source
+//! 83. **Gopher2600 AUTO detection is startup-only.** When the requested
+//!     spec is AUTO (and only then), during the startup stability window
+//!     (`1 < stableFrames < 6`, `television.go:34-38,806-826` \[2\]) it
+//!     flips NTSC→PAL when the counted frame exceeds **302** lines
+//!     (strict `> PALTrigger`, `specifications.go:253` \[2\]) and
+//!     PAL→NTSC at ≤302. Once stable, AUTO never flips again; its
+//!     resizer then adapts the window (§14.3). \[2\] (single-source
 //!     (Gopher2600))
 //! 84. **MAME never auto-detects the console standard** — NTSC and PAL
 //!     are separate drivers with separate crystals/screens
@@ -851,12 +1195,13 @@
 //!
 //! ### 14.3 Visible-window conventions (first line, height)
 //!
-//! Line numbers use each reference's own origin, which differ by the
-//! VSYNC pulse (≈3 lines nominal): Stella counts lines from the falling
-//! edge of the validated VSYNC pulse, Gopher2600 counts from the frame
-//! top (VSYNC start), and MAME counts screen lines from its generated
-//! frame top. "First visible line" is where that reference's output
-//! window starts; heights are in scanlines.
+//! Line numbers use each reference's own origin: Stella counts lines
+//! from the falling edge of the validated VSYNC pulse (item 78);
+//! Gopher2600 counts from the first line boundary after VSYNC
+//! deassertion (item 80) — both are therefore ≈VSYNC-end origins,
+//! differing by less than one line; MAME counts screen lines from its
+//! generated frame top. "First visible line" is where that reference's
+//! output window starts; heights are in scanlines.
 //!
 //! 86. **Stella (fixed per layout):** first visible line **23** (NTSC) /
 //!     **32** (PAL) lines after the validated VSYNC pulse *ends*, window
@@ -872,9 +1217,14 @@
 //!     36 below); its *ideal* NTSC window expands to **29–242** (213
 //!     high) for a 4:3 picture, and the resizer may extend between
 //!     **23–250** (NTSC) / **30–305** (PAL) / **30–299** (SECAM) following
-//!     the guest's actual non-blank extent, committing changes only
-//!     after several consistent frames and never on non-VSYNC frames.
-//!     (`specifications.go:282-400`, `resizer.go:132-` \[2\])
+//!     the guest's actual non-blank extent. Candidate collection
+//!     (`examine`) ignores non-VSYNC frames and resets pending state on
+//!     them, but the **commit counter itself has no VSYNC gate** — the
+//!     synced check in `commit()` is commented out (`resizer.go:224-253`
+//!     \[2\]): a changed candidate arms a **3-frame pending counter**
+//!     (`framesUntilResize = 3`) that decrements once per frame and
+//!     commits at zero if the candidate still differs.
+//!     (`specifications.go:282-400`, `resizer.go:132-290` \[2\])
 //!     \[2\] (single-source (Gopher2600))
 //! 88. **MAME (fixed screen geometry per driver):** NTSC visible starts
 //!     at screen line **24**, height **223** (192 + 31); PAL starts at
@@ -904,27 +1254,28 @@
 //! - [U-1451] — Paddle RC constants (1.8 kΩ, 68 nF, 50 Ω dump, 379-line
 //!   trip point) and the INPT4/5 latch power-on state rest on Stella
 //!   alone; no hardware measurement in the references confirms them.
-//! - [U-1452] — Keypad column settle time (the guide's ≈400 µs) and the
-//!   4.7 kΩ idle-column resistance: is the RC explanation the whole
-//!   story on silicon, and does any guest read columns inside the settle
-//!   window?
+//! - [U-1452] — Keypad settle: the guide's ≈400 µs guest delay vs
+//!   Stella's ≈156 µs idle-column rise (4.7 kΩ) and ≈43 µs key-to-high-row
+//!   rise: is the RC explanation the whole story on silicon, and does any
+//!   guest read columns inside the settle window?
 //! - [U-1453] — SaveKey/AtariVox I²C on simultaneous SDA+SCL SWCHA
 //!   writes: Stella samples on the SCL falling edge with same-cycle
 //!   pairing, Gopher2600 on the rising edge; which edges do real
 //!   bit-bang drivers (and the 24LC256) actually require?
-//! - [U-1454] — Atari/Amiga mouse quadrature tables on real modded/ported
-//!   hardware vs the Stella tables adopted here; which encoding do
-//!   homebrew games that claim mouse support actually decode?
+//! - [U-1454] — Atari/Amiga mouse quadrature tables and the Amiga pin-9
+//!   right button on real hardware vs the Stella tables adopted here;
+//!   which encoding do homebrew games that claim mouse support decode?
 //! - [U-1455] — Mega Drive pad variants (six-button, third-party mux
 //!   chips) on a 2600: which stop working, and does C remain readable
 //!   when the guest dumps the paddle ports every frame?
-//! - [U-1456] — MindLink sensor word range, trigger bit and handshake
-//!   details rest on the Stella/z26 convention, not on surviving-hardware
-//!   measurements.
-//! - [U-1457] — Visible-window auto-detection algorithm (lock/hysteresis
-//!   frame counts, black-extent fallback) for plan D4: the references
-//!   diverge (fixed vs adaptive), so the session cut must pick and
-//!   justify one.
+//! - [U-1456] — MindLink: no-wrap transfer and reload event are defined
+//!   in §10; the sensor range/power-on word rest on Stella/z26, bit 15 is
+//!   explicitly host-added there, and the real trigger mechanism is
+//!   unmeasured.
+//! - [U-1457] — Frame-cut floor/ceiling constants and visible-window
+//!   lock/hysteresis algorithm for plan D4, referenced behaviour vs
+//!   project requirements separated in §14: interim = Stella, constants
+//!   owned by family ADR #366.
 //! - [U-1458] — Whether the four-switch/Jr. board consolidation changed
 //!   anything electrically observable at the jacks (drive strength,
 //!   switch settling); adopted contract is "no observable difference".
@@ -940,7 +1291,7 @@
 //!    (paddle RC, dump, trip point); `tia/LatchedInput.cxx:28-37` (INPT4/5
 //!    latch); `Joystick.cxx:97-101`, `Paddles.cxx:197,365`,
 //!    `Driving.cxx:80-85`, `Keyboard.cxx:59-117` and `Keyboard.hxx:83`,
-//!    `Booster.cxx:49-56`, `Genesis.cxx:40-45` and `Genesis.hxx:25-28`,
+//!    `Booster.cxx:49-56`, `Genesis.cxx:21-27,40-45` and `Genesis.hxx:25-28`,
 //!    `Joy2BPlus.cxx:49-56`, `TrakBall.hxx:46-55`, `AtariMouse.hxx:46-55`,
 //!    `AmigaMouse.hxx:46-55`, `PointingDevice.cxx:53-105`,
 //!    `MindLink.hxx:112-114` and `MindLink.cxx:35-67`,
@@ -948,7 +1299,8 @@
 //!    (controllers); `SaveKey.cxx:43-68`, `AtariVox.cxx:69-115`,
 //!    `AtariVox.hxx:151-153`, `MT24LC256.hxx:24-29`,
 //!    `MicroChip24LC.hxx:446-465,552-558,623-640,732-740` (EEPROM/SpeakJet);
-//!    `Switches.hxx:100-120` and `Switches.cxx:28-118` (SWCHB);
+//!    `Switches.hxx:100-120` and `Switches.cxx:28-118,119-141` (SWCHB,
+//!    incl. momentary replay);
 //!    `tia/frame-manager/FrameManager.hxx:38-51`,
 //!    `FrameManager.cxx:60-96,287-320`,
 //!    `FrameLayoutDetector.hxx:20-100` (VSYNC/visible window).
@@ -979,10 +1331,13 @@
 //!    from Gopher2600 `savekey/doc.go`:
 //!    [AtariVox for the 7800 wiki](https://7800.8bitdev.org/index.php/AtariVox_for_the_7800).
 //!    Protocol summary as implemented in \[1\]\[2\]; confidence medium.
-//! 6. Microchip, [24LC256 datasheet](https://ww1.microchip.com/downloads/aemDocuments/documents/MPD/ProductDocuments/DataSheets/25LCXXXX-8K-256K-SPI-Serial-EEPROM-High-Temp-Family-Data-Sheet-DS20002131.pdf)
-//!    (via Gopher2600 `savekey/doc.go`): page-wrap on page-boundary write,
-//!    read-address roll-over, write-cycle time. Confidence: official for
-//!    the values quoted.
+//! 6. Microchip, [24AA256/24LC256/24FC256 256K I2C Serial EEPROM data sheet DS20001203](https://ww1.microchip.com/downloads/aemDocuments/documents/MPD/ProductDocuments/DataSheets/24AA256-24LC256-24FC256-256K-I2C-Serial-EEPROM-DS20001203.pdf):
+//!    Table 1-2 AC characteristics (400 kHz max, 600 ns min SCL high,
+//!    1,300 ns min SCL low, 100 ns min data setup at 2.5–5.5 V, TWC 5 ms
+//!    max), §4–5 device addressing (don't-care top address bit), §6 page
+//!    write wrap, §8 sequential-read roll-over. (The SPI 25LC family
+//!    datasheet previously linked here was the wrong part.) Confidence:
+//!    official for the values quoted.
 //! 7. Martin Korth, [Atari 2600 specifications](https://problemkaputt.de/2k6specs.htm):
 //!    SECAM consoles omit the colour switch (SWCHB bit 3 grounded); Game
 //!    Reset/Select and the colour switch are software-visible only, Power
@@ -999,6 +1354,26 @@
 //!    (decisions D2 timebase, D4 frame cutting/visible window,
 //!    D5 catalog, D9 controllers, D10 power-on state), fetched
 //!    2026-12-17.
+//! 11. Tower of Power, RIOT specification (`crates/top-riot/src/lib.rs` in
+//!    this repository): $280–$283 port register map and the resolved
+//!    presented-level/read-back rule for port A (behaviour 3).
+//! 12. Commodore-Amiga, [Amiga Hardware Reference Manual](http://amiga.serveftp.net/Datasheets/Amiga_Hardware_Reference_Manual.pdf),
+//!    ch. 8 (Controller Port Interface, Table 8-1 and Mouse Buttons):
+//!    Amiga mouse quadrature pin pairs (H/HQ on pins 2/4, V/VQ on pins
+//!    1/3) and the right button on pin 9. Confidence: official.
+//! 13. Board reconstruction of PAL/SECAM 2600 oscillator arrangement
+//!    (AtariAge, ["I feel sorry for the French too... but"](https://forums.atariage.com/topic/298695-i-feel-sorry-for-the-french-too-but)):
+//!    separate PAL video oscillator 4.433618 MHz and SECAM 4.453125 MHz
+//!    in 5:4 ratio to the TIA clocks 3.546894 / 3.5625 MHz. Confidence:
+//!    medium (secondary reconstruction; arithmetic corroborates the
+//!    tabulated rates).
+//!
+//! Direct pinned-commit links for the most-cited Stella evidence
+//! (commit `d3b63f664e7a9ea77f19bd7d568ac2fef88d0137`): [Genesis startup wiring](https://github.com/stella-emu/stella/blob/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137/src/emucore/Genesis.cxx#L21-L27),
+//! [Genesis C button](https://github.com/stella-emu/stella/blob/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137/src/emucore/Genesis.cxx#L40-L45),
+//! [Switches momentary replay](https://github.com/stella-emu/stella/blob/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137/src/emucore/Switches.cxx#L119-L141),
+//! [analog RC update](https://github.com/stella-emu/stella/blob/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137/src/emucore/tia/AnalogReadout.cxx#L29-L124),
+//! [frame-manager promotion/timeout](https://github.com/stella-emu/stella/blob/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137/src/emucore/tia/frame-manager/FrameManager.cxx#L52-L96).
 //!
 //! [U-1450]: archived source
 //! [U-1451]: archived source

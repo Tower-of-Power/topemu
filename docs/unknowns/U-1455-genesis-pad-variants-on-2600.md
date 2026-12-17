@@ -15,7 +15,7 @@ Two-button homebrew relies on C via INPT1/3. If some pads power their mux from p
 
 ## What the references say
 
-Stella and Gopher2600 model the well-behaved pad: B on pin 6, C ground-when-pressed on pin 9 against VCC idle, pin 5 held high (Genesis.cxx; Gopher gamepad.go). Forum/hardware reports (VOGONS, AtariAge) say pin-7-high select leaves only directions+B+C reachable (A/Start/X/Y/Z/Mode unreachable) and that some 6-button/third-party pads stop responding on a 2600 — single-source, confidence low. No reference models per-variant breakage.
+Stella and Gopher2600 model the well-behaved pad: B on pin 6, C ground-when-pressed on pin 9 against VCC idle, pin 5 held high (Genesis.cxx:21-27 startup wiring; Gopher gamepad.go writes INPT directly with no RC, Stella goes through the RC node — io.rs §7 item 32a). Whether a real pad's pin-5 supply/mux behaviour matches that idealisation is variant-dependent and unmeasured. Forum/hardware reports (VOGONS, AtariAge) say pin-7-high select leaves only directions+B+C reachable (A/Start/X/Y/Z/Mode unreachable) and that some 6-button/third-party pads stop responding on a 2600 — single-source, confidence low. No reference models per-variant breakage.
 
 ## How it could be settled
 
