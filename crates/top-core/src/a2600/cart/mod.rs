@@ -1,6 +1,829 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 2600 cartridge bus and bank-switching schemes.
+//! Atari 2600 cartridge bus, mapper schemes and media identification.
 //!
-//! Placeholder. The research cut R-CART of M-A26 (epic #317) writes the
-//! specification here: every scheme's hotspots and RAM ports, snooping of
-//! all bus cycles, power-on bank, DPC, the Supercharger and identification.
+//! # Used in
+//!
+//! Atari Video Computer System / 2600 and 2600 Jr. Atari, third-party and
+//! aftermarket boards share the connector, with different address decoders,
+//! latches and memories. DPC is Activision's Pitfall II display processor.
+//! AR is the Arcadia/Starpath Supercharger cassette interface. \[1]\[9]\[10]\[11]
+//!
+//! # Overview
+//!
+//! The connector carries A0–A12 and D0–D7. It has no CPU R/W, clock or
+//! separate cartridge select pin. The cartridge sees address activity outside
+//! its 4 KiB window, including TIA, RIOT and stack cycles. The board model
+//! allows cartridge data to drive CPU reads with A12 high and observes the
+//! resolved data bus on snooped cycles. DPC has its own oscillator. AR
+//! distinguishes a cassette waveform at the cartridge input and derives its
+//! RAM write timing from address transitions. \[1]\[4]\[9]\[10]\[11] (high).
+//!
+//! Research only. The baseline uses Stella's player profile with bank/RAM
+//! randomization and random hotspot data disabled and no debugger lock or
+//! probing. Gopher2600 and MAME comparisons are static source inspection
+//! under their ordinary defaults. The AR cassette path follows MAME and
+//! hardware documentation under D7. D10 supplies seeded power-on state.
+//!
+//! # Register / port map
+//!
+//! Addresses are physical 13-bit addresses in hex. Bank indices start at zero;
+//! 'last' is the last ROM bank. A is any access, R is a read, W is a write.
+//! Dummy cycles qualify whenever their direction and address qualify. Start
+//! means the stock reference power-on bank configuration. Physical power-on
+//! values for ordinary latch and RAM state are undefined unless established
+//! (U-1435). R and W in the RAM column are the decoded data ports.
+//!
+//! ```text
+//! ID         Image (KiB)       Window / bank selection                 RAM ports                      Start
+//! 2K         <=2; mirror 4     2 KiB repeated, no hotspot               —                              fixed
+//! 4K         4; mirror 8       4 KiB fixed, no hotspot                  —                              fixed
+//! 4KSC       4                4 KiB fixed, no hotspot                  SC                             fixed
+//! F8/F8SC    8                2 x 4 KiB, A $1FF8–1FF9                  — / SC                         1
+//! F6/F6SC    16               4 x 4 KiB, A $1FF6–1FF9                  — / SC                         0
+//! F4/F4SC    32               8 x 4 KiB, A $1FF4–1FFB                  — / SC                         0
+//! FA         12               3 x 4 KiB, A $1FF8–1FFA                  RAM+                           2
+//! FE         8                2 x 4 KiB, A $01FE then next-cycle D5     —                              0
+//! E0         8                8 x 1 KiB, A $1FE0–1FF7, see note 3      —                              4/5/6/7
+//! E7         8/12/16          2 KiB halves, A $1FE0–1FEB, see note 3    E7                             0/last; RAM 0
+//! 3F         8–512            2 KiB halves, W $0000–003F, data         —                              0/last
+//! UA/UASW    8                2 x 4 KiB, A $0220/$0240 + aliases       —                              0
+//! 0840       8                2 x 4 KiB, A $0800/$0840 + aliases       —                              0
+//! CV         <=2 or 4         fixed ROM at $1800–1FFF                  R $1000–13FF W $1400–17FF      fixed
+//!
+//! 3E / 3EX   8–512            2 KiB halves, W $3F ROM/$3E RAM          R $1000–13FF W $1400–17FF (*)  0/last
+//! 3E+        8–64              four 1 KiB windows, W $3F ROM/$3E RAM    R low 512 W high 512 (*)      undef/undef/undef/0
+//! EF/EFSC    64               16 x 4 KiB, A $1FE0–1FEF                 — / SC                         1 / 15
+//! DF/DFSC    128              32 x 4 KiB, A $1FC0–1FDF                 — / SC                         15
+//! BF/BFSC    256              64 x 4 KiB, A $1F80–1FBF                 — / SC                         1 / 15
+//! F0         64               16 x 4 KiB, A $1FF0 increments           —                              15
+//! FA2        24/28/29/32      6/7 x 4 KiB, A $1FF5–1FFB; $1FF4 flash    RAM+                           0
+//! CM         16               4 x 4 KiB, SWCHA W $0280                $1800–1FFF R if D4=0,          3
+//!                                                                    W if D4=0 and D5=1
+//! FC         4/8/16/32        4 KiB, W $1FF8/$1FF9, R $1FFC commit      —                              0
+//! MDM        >=8              4 KiB, A $0800–0BFF, see note 6          —                              0
+//! WD/WDSW    8 (+3 for WDSW)  four 1 KiB windows, R $0030–003F delayed  R $1000–103F W $1040–107F      layout 0
+//! SB         128/256          32/64 x 4 KiB, A $0800–0FFF             —                              last
+//! X07        64               16 x 4 KiB, decoded A12=0, see note 4     —                              0
+//! 4A50       32/64/128        four windows, A, see note 8              32 KiB mapped in place (*)     ROM offsets 0
+//! DPC        10 + 0–256 B     F8 program banking + 2 KiB display data   registers below               1
+//! AR         6 or n * 8448 B  two 2 KiB windows, A $1FF8 control        3 x 2 KiB, delayed write       RAM 2 / BIOS
+//!
+//! SC           R $1080–10FF, W $1000–107F, 128 bytes shared across ROM banks
+//! RAM+         R $1100–11FF, W $1000–10FF, 256 bytes shared across ROM banks
+//! E7           R $1400–17FF / W $1000–13FF when low RAM selected (1 KiB)
+//!              R $1900–19FF / W $1800–18FF (256 bytes from selected high RAM bank)
+//! (*)          Where the corresponding RAM mapping is enabled
+//!
+//! DPC address     Direction      Function (i = low three address bits)
+//! $1000–1003      R              PRNG output
+//! $1004–1007      R              Music DAC value encoded on D3–D0
+//! $1008+i         R              Display data selected by fetcher i
+//! $1010+i         R              Selected display data AND fetcher flag
+//! $1018–1037      R              Zero on the baseline, see U-1439
+//! $1038+i         R              Fetcher flag ($00 or $FF)
+//! $1040+i         W              Top threshold, clear flag
+//! $1048+i         W              Bottom threshold
+//! $1050+i         W              Counter low byte
+//! $1058+i         W              D2–D0 = counter high bits, D4 = music (i=5–7)
+//! $1060–106F      W              Unused on baseline
+//! $1070–1077      W              Reset PRNG to 1
+//! $1078–107F      W              Unused on baseline
+//! $1080–1FFF      R              Selected program ROM, with F8 hotspots
+//!
+//! AR address      Direction      Function
+//! $1000–10FF      R              Latch A7–A0 as next control or RAM data, see note 12
+//! $1000–17FF      R              Lower RAM, D7–D0
+//! $1800–1FFF      R              Upper RAM or BIOS, D7–D0
+//! $1FF8           A              Commit held byte: D7–5 delay; D4–2 map;
+//!                                 D1 RAM write enable; D0 BIOS power off
+//! $1FF9           R              Tape comparator in D0 when BIOS is mapped and powered
+//! ```
+//!
+//! Scheme IDs and sizes come from Stella's scheme list and actual loaders.
+//! Variable-size ranges give ordinary images; explicit CV/2K loaders also
+//! tile short images. DPC and AR detail overrides generic mapper rules.
+//! \[2]\[3]\[4]\[5]\[6] (high for reference behavior).
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Cycle ordering and power-on.** Deliver address, access direction and
+//!    resolved data at the appropriate phase of every cycle. Device selection
+//!    below $1000 still belongs to the board. Address-only switches in the
+//!    active cartridge window take effect before ROM data is returned in
+//!    Stella. MAME's read taps usually change the mapping after the data read.
+//!    Use Stella's same-cycle result. RAM W ports store the write byte, or
+//!    the current open-bus value on a read, including RMW dummy reads. A
+//!    split-port read from W returns that bus value, and a write to R leaves
+//!    RAM alone. Stella injects address-indexed seeded test data at a W-port
+//!    read. `TopEmu` uses D10's bus state, preserving the shared side effect.
+//!    Debugger observations leave latches, timing counters and RAM intact.
+//!    Persist mapper latches, pending accesses, RAM and clock residues in
+//!    deterministic state. Use known boot selections first, with seeded RAM
+//!    (CV's preloaded bytes are media) and the developer bank-randomization
+//!    option for eligible switches. A title-specific Stella `StartBank`
+//!    property can be evidence for a boot override. \[1]\[2]\[7]\[8]\[12]
+//!    (high, single-source (Stella) on hot read ordering).
+//!
+//! 2. **Flat, Atari, RAM+ and large ROM windows.** 2K repeats the image in
+//!    a power-of-two block up to 2 KiB, padding short non-power-of-two
+//!    payloads with zeros before mirroring. An 8 KiB image
+//!    consisting of identical 4 KiB halves can resolve to 4K. On linear
+//!    hotspots, subtract the first hotspot to get the selected bank; all
+//!    writes to ordinary ROM are ignored. F0 adds one modulo 16. MAME calls
+//!    this incrementing design DC, and uses F0 for the four-bank Tarzan
+//!    scheme that Stella calls JANE. For CV, a 4 KiB preloaded form
+//!    initializes RAM from the first 1 KiB and takes ROM from the last 2 KiB.
+//!    \[2]\[3]\[7]\[8] (consensus on basic ROM layout and port ranges; high,
+//!    single-source (Stella) on reference IDs and power-on defaults).
+//!
+//! 3. **Segmented banks.** E0 has three 1 KiB selectors at $1FE0–1FE7,
+//!    $1FE8–1FEF, and $1FF0–1FF7, mapping $1000, $1400 and $1800
+//!    respectively. Their low three address bits select the bank. $1C00–1FFF
+//!    always uses bank 7. E7 maps the final ROM bank into the top half minus
+//!    the high RAM ports. For 16 KiB, $1FE0–1FE7 select indices 0–7 in the
+//!    lower half. At 12 KiB, the eight addresses select 0,1,0,1,2,3,4,5.
+//!    At 8 KiB, $1FE4–1FE7 select 0–3. The last index maps 1 KiB of RAM
+//!    in place of low ROM. $1FE8–1FEB select one of four high RAM banks.
+//!    This high RAM window operates independently of the low mapping.
+//!    \[2]\[7]\[8] (consensus for E0 and 16 KiB E7; high, single-source
+//!    (Stella) for the short E7 images).
+//!
+//! 4. **Address-only snooping and FE.** For UA, address masked by $1260
+//!    equals $0220 (0) or $0240 (1). UASW reverses these selections. For
+//!    0840, address masked by $1840 equals $0800 (0) or $0840 (1).
+//!    For SB, A12=0 and A11=1 select a bank from low five bits (128 KiB)
+//!    or six bits (256 KiB). For X07, address masked by $180F equal to
+//!    $080D selects from A7–A4. Otherwise, when A12/A11/A7 are all zero
+//!    and the bank is already 14 or 15, A6 selects between them. The real
+//!    TIA/RIOT cycle still completes. For FE, a cycle at $01FE arms a
+//!    one-cycle latch. Resolve the following cycle using the old mapping,
+//!    then set bank 0 if observed D5 is high or bank 1 if it is low.
+//!    That cycle consumes the arm, even if its address is $01FE again.
+//!    This captures target PCH in a JSR or stacked PCH in an RTS. The next
+//!    cycle may be anywhere on the bus. Gopher2600 accepts only D7–D5
+//!    values 111/110. MAME ignores the first $01FE during reset; Stella
+//!    starts in bank 0 and its CPU does not perform that reset sequence.
+//!    Use Stella's mapping, with actual reset bus cycles reaching the
+//!    latch. Qualify Decathlon's reset behavior separately (U-1436).
+//!    \[2]\[7]\[8] (consensus on FE's one-cycle delay and X07 decode;
+//!    high, single-source (Stella) on FE D5-only and UA mirrors).
+//!
+//! 5. **Tigervision and its RAM extensions.** A 3F write in $0000–003F
+//!    selects the lower 2 KiB ROM bank by data modulo bank count. The top
+//!    2 KiB is the last ROM bank. MAME agrees on write-only decode but
+//!    starts with the last ROM bank in both halves. Gopher2600 instead
+//!    uses a passive low-to-high A12 edge after a cycle with A6 and A7
+//!    low and derives the bank from the preceding cycle. Stella wins
+//!    pending the board-level comparison in U-1437. For 3E, W $003F
+//!    selects low ROM and W $003E selects one of 32 x 1 KiB RAM banks
+//!    (D4–D0), with ROM held in the higher window. 3EX extends the RAM
+//!    selector to a header-defined number of 1 KiB banks (1–256), equal
+//!    to one plus the byte six bytes from the end of the image. For 3E+,
+//!    both commands use
+//!    D7–D6 to select a 1 KiB CPU segment in increasing address order,
+//!    and D5–D0 to select a ROM or one of 64 x 512-byte RAM banks. The
+//!    four segments can all be remapped. Initialize segment 3 to ROM
+//!    bank 0; seed the others independently. When a ROM command requests
+//!    an absent bank, Stella's shared selector wraps the overflow into
+//!    RAM: index minus ROM-bank count, modulo RAM-bank count (U-1445).
+//!    For 3E and 3EX, the RAM command always selects modulo RAM count.
+//!    Switch writes also reach the TIA. \[2]\[7]\[8] (consensus for 3E/3E+
+//!    port layouts; high, single-source (Stella) on 3F strobe and starting bank).
+//!
+//! 6. **FC, MDM and WD.** FC stages its bank selection: W $1FF8 sets
+//!    a two-bit low part. W $1FF9 adds four times its byte to the staged
+//!    index modulo bank count if that shift fits the image. Otherwise use
+//!    the raw second byte modulo bank count. R $1FFC commits the index
+//!    before returning data. At the pinned revision, the write path masks
+//!    A12 before calling a selector that tests $1FFC, so only reads commit.
+//!    A known static signature includes a write to that port, hence U-1441.
+//!    MDM selects using A7–A0 anywhere in $0800–0BFF. A selection of
+//!    128–255 also locks out subsequent selections, after committing the
+//!    bank modulo bank count. The byte can address at most 256 banks.
+//!    Start at bank 0 with lock clear on a fresh power-on. A WD read at
+//!    $0030–003F saves the low address nibble and CPU time. Reduce the
+//!    nibble modulo the ROM bank count (eight) when applying the layout.
+//!    Commit on the first read cycle strictly more than three CPU cycles
+//!    after the hotspot read, including a TIA-space read, before sourcing
+//!    its data. Writes never commit the pending layout. An earlier hotspot
+//!    read replaces the pending selection and timestamp. The sequence
+//!    begins with a TIA read and uses the old ROM
+//!    mapping through the three intervening cycles. The following lists
+//!    ROM banks in ascending CPU address order for layouts 0 through 7.
+//!
+//!     ```text
+//!     0  0 0 1 3     1  0 1 2 3     2  4 5 6 7     3  7 4 2 3
+//!     4  0 0 6 7     5  0 1 7 6     6  2 3 4 5     7  6 0 5 1
+//!     ```
+//!
+//!    WDSW's 8195-byte form swaps dump blocks 2 and 3 of the first 8 KiB;
+//!    its last three bytes carry no mapped ROM. Gopher2600 models WD
+//!    snooping both directions and a different time origin/layout 0.
+//!    \[2]\[3]\[7] (high, single-source (Stella); U-1442).
+//!
+//! 7. **FA2 and `CompuMate`.** FA2 uses six banks in a 24 KiB file and
+//!    seven in a 28 KiB file. A 29 or 32 KiB container places those seven
+//!    banks at offsets 1024 through 29695. Stella wraps bank selection
+//!    modulo six on the 24 KiB image; Gopher2600 leaves $1FFB inert there.
+//!    With seven banks, any $1FF4 access triggers or polls an operation.
+//!    RAM offset 255 requests read (1) or write (2) of all 256 bytes.
+//!    A read at the hotspot takes D6 from busy status and the other bits
+//!    from selected ROM. From the first access, budget 0.5 ms for reading
+//!    or 101 ms for writing, using emulated time per D10. Completion at
+//!    a poll clears the command byte. Persist guest flash through the
+//!    host save mechanism. Error behavior is U-1443. CM uses SWCHA low
+//!    two output bits to select its ROM bank. With SWCHA D4 high the whole
+//!    window is ROM. D4 low maps upper 2 KiB RAM for reads; D5 high
+//!    additionally enables writes. Lower 2 KiB always comes from ROM.
+//!    Stella snoops writes to exactly $0280; an input on D7 carries the
+//!    keyboard cassette signal. D5 resets the column counter, D6 advances
+//!    it, with both operations in that order if asserted together. A D6
+//!    transition in either direction on an SWCHA write also sends a cassette
+//!    clock event timestamped at that CPU cycle.
+//!    \[2]\[7]\[8] (high, single-source (Stella) on FA2 wrapping and
+//!    flash status and CM banking; MAME only installs a ROM window for CM).
+//!
+//! 8. **4A50.** Treat a short image as mirrored to 128 KiB. Denote the
+//!    lower 64 KiB ROM by L and upper 64 KiB by H. The four CPU windows are
+//!    $1000–17FF (2 KiB slice of L or RAM), $1800–1DFF (first 1.5 KiB of a
+//!    2 KiB slice of H or RAM), $1E00–1EFF (256-byte page of H or RAM), and
+//!    $1F00–1FFF (final page of H). RAM, when selected, reads and writes
+//!    at the same addresses. Reset selects offset zero for all movable
+//!    windows, all in ROM. A console-space cycle with previous address in
+//!    $0000–01FF or $1000–1FFF and previous D7–D5 = 011 can switch banks.
+//!
+//!     ```text
+//!     Current A masked by   equals     Action (selector from current A)
+//!     $0F00                 $0C00      high page H, A7–A0
+//!     $0F00                 $0D00      high page RAM, A6–A0
+//!     $0F40                 $0E00      low slice L, A4–A0
+//!     $0F40                 $0E40      low slice RAM, A3–A0
+//!     $0F40                 $0F00      middle slice H, A4–A0
+//!     $0F50                 $0F40      middle slice RAM, A3–A0
+//!     $0F00                 $0400      toggle low slice offset bit 11
+//!     $0F00                 $0500      toggle low slice offset bit 12
+//!     $0F00                 $0800      toggle middle slice offset bit 11
+//!     $0F00                 $0900      toggle middle slice offset bit 12
+//!     ```
+//!
+//!    With the same prior-cycle condition, a fixed-page access also
+//!    replaces the high selection's bits 3–0 with A3 as bit 3 and A6–A4
+//!    as bits 2–0, while keeping the memory type. Additionally, a decoded
+//!    console-space access with A masked by $0F75 equal to $0074 or $0075
+//!    selects high H or RAM respectively, using current D7–D0 or D6–D0.
+//!    Console addresses with A masked by $0F7C equal to $0078 use D7–D4
+//!    values 0,4,9,C to select low L, low RAM, middle H, or middle RAM.
+//!    D3–D0 select the slice, with 16 added for middle H. Resolve the
+//!    current operation against the mapping active at its data phase,
+//!    then apply any decoded change before the following access. Stella
+//!    explicitly dispatches this selector on console-space accesses, with
+//!    a special fixed-page path; apply that decode (U-1444).
+//!    \[2]\[13] (high, single-source (Stella) on emulated aliases).
+//!
+//! 9. **Multicart wrappers.** Stella names 2IN1, 4IN1, 8IN1, 16IN1, 32IN1,
+//!    64IN1 and 128IN1. Recognize N equal contiguous slices of the image;
+//!    ordinary total sizes in KiB are 4–64, 8–64, 16–64, 32–128,
+//!    64–128, 128–256 and 256–512 respectively. A selected slice of up to
+//!    2 KiB maps as 2K, 4 KiB as 4K, and 8/16/32/64/128 KiB is classified
+//!    separately. Require exact divisibility and a supported slice size.
+//!    No common in-game hotspot exists for the outer selection. Stella
+//!    advances a host game index when loading; MAME models physical
+//!    reset-cycling for 4IN1 (4 KiB), 8IN1 (F8 per 8 KiB slice), and
+//!    32IN1 (mirrored 2 KiB). Start the host selector at slice 0 on a fresh
+//!    mount and store its index in replayable media state. An explicit media
+//!    selection sets the index. A host power cycle with the same multicart
+//!    mounted advances the index once modulo N before booting the new slice.
+//!    The Game Reset switch is a RIOT input and leaves it alone. For distinct
+//!    menu and address-decoded multicarts use their own scheme (MDM, SB,
+//!    X07, F0). \[2]\[3]\[8] (high, single-source (Stella) for image wrapper).
+//!
+//! 10. **DPC fetchers and random data.** Two 4 KiB program banks and an
+//!     independent 2 KiB display ROM occupy the first 10 KiB. Ignore the
+//!     permitted trailing 0–256 bytes. Each of eight fetchers has an
+//!     11-bit down-counter, two 8-bit thresholds and a flag. At power-on
+//!     all fetcher registers and flags are zero, music mode is off, and the
+//!     PRNG seed is 1. On a fetcher register read, compare the
+//!     pre-decrement low byte to top (set flag)
+//!     and bottom (clear flag), with top taking priority on a tie. Use that
+//!     flag for the selected function. Display index is 2047 minus the
+//!     counter. The same read decrements the selected counter modulo 2048,
+//!     except fetchers 5–7 in music mode. Top writes clear the flag. Low
+//!     counter writes select the top value in music mode. High counter
+//!     writes preserve the low bits and set music enable on fetchers 5–7.
+//!     The PRNG shifts left in eight bits with the complement of the XOR
+//!     of old bits 7,5,4,3 entering bit 0. With seed 1, the first clock
+//!     produces 3. A $1070–1077 write reloads 1 after the access clock.
+//!     The Stella profile clocks on cartridge writes, $1000–107F reads
+//!     and last 64-byte program-page reads ($1FC0–1FFF). Ordinary program
+//!     reads use Stella's direct ROM path and omit PRNG clocks. Its comment
+//!     describes hardware clocking on every cartridge access. Gopher2600
+//!     and MAME seed zero and implement more of the patent's graphics
+//!     operations, including transformations in $1018–1037; Stella returns
+//!     zero there. Draw-line movement is also outside Stella's subset.
+//!     \[2]\[4]\[7]\[8]\[9] (high, single-source (Stella) on exact profile;
+//!     U-1438 and U-1439).
+//!
+//! 11. **DPC music and audio path.** Music fetchers count with a separate
+//!     oscillator. The default 20,000 Hz is an emulation profile, independent
+//!     of the console master clock. Convert elapsed emulated time to whole
+//!     oscillator clocks and carry the fractional remainder with an integer
+//!     rational accumulator. Stella updates at a $1004–1007 read, retaining
+//!     its phase across reads. For an enabled channel, decrement the low
+//!     byte on that oscillator, wrapping in the range 0 through top, with
+//!     top zero holding zero. Preserve the counter's upper three bits.
+//!     For the updated low count, clear the gate at or below bottom, and
+//!     set it above bottom through top. The amplitude nibble sums gated
+//!     weights 4, 5 and 6 for fetchers 5, 6 and 7 respectively. The CPU
+//!     reads this nibble and writes the TIA volume port (AUDV), making the
+//!     TIA channel the DAC. The cartridge connector has no separate
+//!     analog sound feed. A debugger audio stem may expose the DPC state,
+//!     while canonical audio includes the sound once, through TIA.
+//!
+//!     Stella uses the oscillator whenever D4 is set for a music fetcher.
+//!     Gopher2600 and MAME implement high-register D5 as oscillator select;
+//!     Gopher2600 approximates 20 kHz at integer CPU-cycle intervals, MAME
+//!     has a separate 18.4 kHz timer, and Crane's patent gives 42 kHz for a
+//!     preferred embodiment. Use the Stella update profile, with the
+//!     oscillators derived from guest time and the boot/reset phase stored.
+//!     \[4]\[7]\[8]\[9]\[14] (high, single-source (Stella) on clock choice
+//!     and sampling; U-1438).
+//!
+//! 12. **Supercharger mapper and BIOS.** Three banks of 2 KiB RAM and the
+//!     2 KiB BIOS fill the two address windows as follows (0–2 are RAM).
+//!
+//!     ```text
+//!      D4–D2       0       1       2       3       4       5       6       7
+//!      Lower       2       0       2       0       2       1       2       1
+//!      Upper       BIOS    BIOS    0       2       BIOS    BIOS    1       2
+//!     ```
+//!
+//!     Power-on selects mode 0, write disabled, BIOS powered. Use the BIOS
+//!     reset vector and execute the real 6507 loader. A read at $1000–10FF
+//!     supplies the byte in A7–A0 when writes are disabled or no write is
+//!     pending. With writes enabled, capturing a byte also arms a
+//!     transaction. A CPU write in that range leaves the held byte and
+//!     armed state alone, apart from address-transition accounting. This
+//!     read-only latch follows MAME. Stella can latch on either direction.
+//!     Count five changes of the physical address after the latch cycle,
+//!     including A12=0 cycles and excluding repeated unchanged addresses.
+//!     If the destination is mapped RAM and
+//!     the cycle is a read, store the held byte before returning RAM data;
+//!     otherwise the pending write expires. Save the hold register, address
+//!     history and phase. A $1FF8 access applies the held byte and cancels
+//!     the pending write. A control read returns the byte from the old
+//!     window before applying the new mapping, as in MAME. Stella applies
+//!     the mapping first and reads from the new window.
+//!
+//!     A $1FF9 read cancels a pending write and supplies the sampled level
+//!     in D0 (D7–D1 zero) when the powered BIOS is mapped. With upper RAM
+//!     selected it is an ordinary RAM read, including ordinary delayed-write
+//!     behavior. With the BIOS selected but powered off it returns $FF.
+//!     This comparator gate follows the Cuttle Cart manual, with MAME's
+//!     powered-off upper-window value. MAME's separately installed $1FF9
+//!     handler actually returns the sampled bit regardless of the mapping
+//!     or the power bit. Retain the five-transition MAME timing profile and
+//!     latch D7–D5. Silicon pulse calibration, latch direction, control
+//!     read ordering and tape gating remain open under U-1440.
+//!     \[5]\[8]\[10]\[11] (high for control map, medium for timing and gating).
+//!
+//!     Recognize the 2048-byte BIOS by digest. MAME lists the NTSC SHA-1
+//!     cd9d030a59f5bdcc88f1f80a6cc9fc2cd932f7db (CRC32 c3a3f073).
+//!     Gopher2600 verifies NTSC MD5 4565c1a7abce773e53c75b35414adefd and
+//!     PAL MD5 4a8c743396b8ad69d97e6fd3dd3e3132. PAL SHA-1 still needs
+//!     independent confirmation for a SHA-1-only firmware registry.
+//!     Select the ROM revision using console region. A missing matching
+//!     BIOS is a firmware error. Byte size, archive name and embedded
+//!     placeholders are insufficient firmware identity. \[5]\[7]\[8]
+//!     (high for NTSC SHA-1/verifier values, U-1446).
+//!
+//! 13. **Supercharger tape and images.** Each bit is one complete bipolar
+//!     period. A zero is the shorter period and a one is the longer period;
+//!     maintain the same starting phase and send consecutive bits without
+//!     gaps, most significant bit first per byte. The compatible manual
+//!     suggests nominal cassette tones of 2.94 kHz for zero and 2.10 kHz
+//!     for one, preceded by at least 0.1 s of clearing tone and roughly a
+//!     second of alternating bits. MAME's synthesized .a26 waveform uses
+//!     44,100 samples/s, 10 samples for zero and 15 for one, giving
+//!     periods of 226.76 and 340.14 us (4410 and 2940 Hz). Its stream
+//!     starts with one second of silence, 2755 pairs of (0,1), and (0,0)
+//!     to end the leader. A duplicate leader pattern acts as the footer.
+//!     Use that MAME waveform timing for synthesized media. A sign
+//!     comparator supplies the input register; use an integer timebase
+//!     and persist the tape cursor and fractional sample phase.
+//!
+//!     An .a26 load block is 8448 bytes. Payload pages occupy the beginning
+//!     of the block, each 256 bytes. The conventional 6 KiB RAM area is
+//!     followed by a reserved 2 KiB area, then a 256-byte header at $2000.
+//!     The reserved area has no role as BIOS. Emit these eight header bytes
+//!     in order: execution address low/high, control, page count, checksum,
+//!     load ID, and loader progress pacing low/high. At $2010 and $2040
+//!     are parallel page-map and checksum arrays. For each page from zero
+//!     through count minus one, emit its map byte, checksum byte, then
+//!     its 256 payload bytes. For AR, map bits 1–0 are destination RAM
+//!     bank 0–2 and bits 4–2 are page 0–7. Validate the map before using it
+//!     and take at most 24 pages per load. Both the header sum and each
+//!     map/checksum/payload sum are $55 modulo 256. Preserve published
+//!     checksums on transmission. Only pages present in the new load may
+//!     overwrite RAM. Bare 6 KiB is a Stella convenience that needs a
+//!     title-qualified header before synthesis (U-1447).
+//!
+//!     Multiload files concatenate complete blocks in tape order. The
+//!     initial expected ID is normally 0. Later, the guest maps and powers
+//!     the BIOS, keeps delay bits in RIOT RAM $80, writes the desired ID
+//!     to RIOT RAM $FA, and jumps to $F800 (physical $1800). The BIOS
+//!     waits for that ID, applies the decoded control and jumps to the
+//!     requested start address. Treat the guest handoff as a transport
+//!     cue. Play, rewind and choose the next load through `MediaControl`.
+//!     Select by block position plus header ID, since several independent
+//!     games on one tape image may all use ID zero. Dragonstomper's
+//!     IDs are 0,4,5 and Survival Island's are 0,6,7. Party Mix uses 0
+//!     for each of its three blocks. These were checked statically in
+//!     the corpus, including their header and page checksums. For real
+//!     .wav input, advance the recorded waveform under explicit tape
+//!     control. Keep the general ROM scanner's RIFF/WAVE rejection.
+//!
+//!     MAME pairs a BIOS cartridge entry with a separate stopped cassette
+//!     and accepts one 8448-byte .a26 load in its waveform reader. Extend
+//!     that synthesis per block. Stella's binary AR path runs a stub and
+//!     copies pages in bulk, as does Gopher2600 fast loading. Both also
+//!     have separate sound-load modes with real firmware. Normal `TopEmu`
+//!     AR uses the real loader for synthetic and recorded tapes under D7.
+//!     \[5]\[7]\[8]\[10]\[12] (high for framing, medium for real tape
+//!     thresholds and pending write behavior; U-1440, U-1447).
+//!
+//! 14. **Later CPU-assisted boards.** DPC+ adds an ARM-assisted driver
+//!     with shared graphics and audio state. CDF, CDFJ and CDFJ+ use
+//!     related ARM-driven data streams and coordination with the 6507.
+//!     Stella exposes one CDF scheme and detects driver variants inside
+//!     it; the catalogue can retain the more specific CDFJ/CDFJ+ labels.
+//!     Phase 6 needs the Harmony/Melody `LPC210x` ARM7TDMI-S (`ARMv4T`, Thumb
+//!     and the expected cartridge memory/timing model). ELF is a
+//!     relocatable little-endian ARM object loaded with a cartridge bus
+//!     service ABI. The reference baseline uses Cortex-M0 (ARMv6-M Thumb
+//!     subset), while Phase 7 must qualify the Cortex-M ISA required by
+//!     its chosen targets before promising broader Thumb-2 coverage.
+//!     Recognize them now and return a typed unsupported-scheme result
+//!     until the necessary CPU path exists. \[3]\[7]\[12]\[15] (high).
+//!
+//! 15. **Identification order.** `TopEmu` resolves the explicit user choice,
+//!     then full uncompressed SHA-1, then explicit mapper extension, then
+//!     heuristics. The canonical suffix is a dot followed by the lowercased
+//!     scheme ID, including any `+`. Compare the final extension
+//!     case-insensitively and use the inner member's name for ZIPs.
+//!     `AUTO` and `NONE` are metadata values. The generic cartridge
+//!     extensions `.bin`, `.a26` and `.rom` provide no mapper hint.
+//!     Accept these Stella mapper aliases:
+//!
+//!     ```text
+//!     .03e    → 03E0          .084    → 0840          .0fa    → 0FA0
+//!     .2n1    → 2IN1          .4n1    → 4IN1          .8n1    → 8IN1
+//!     .16n, .16n1 → 16IN1    .32n, .32n1 → 32IN1    .64n, .64n1 → 64IN1
+//!     .128, .128n1 → 128IN1   .3ep    → 3E+           .4a5    → 4A50
+//!     .4ks    → 4KSC          .bfs    → BFSC          .dfs    → DFSC
+//!     .dpp, .dpcp → DPC+     .e78, .e78k → E7       .efs    → EFSC
+//!     .f4s    → F4SC          .f6s    → F6SC          .f8s    → F8SC
+//!     .jan    → JANE          .tvb    → TVBOY
+//!     ```
+//!
+//!     All other suffixes provide no mapper hint, including Stella's generic
+//!     `.cu`. Route `.wav` to AR only through the explicit Supercharger
+//!     tape path. Recognize `.mp3` as tape media there, returning an
+//!     unsupported encoding error under D7's WAV-only scope. Exclude both
+//!     audio extensions and RIFF/WAVE content from general cartridge
+//!     scanning regardless of filename hints. If a forced decoder is
+//!     unsupported, return `UnsupportedScheme`. If a supported forced
+//!     type fails its register-map size or structure checks, return an
+//!     invalid-image error without retrying heuristics.
+//!
+//!     Stella gives the final extension precedence over its MD5
+//!     properties and offers an information mode that forces detection.
+//!     Gopher2600 similarly accepts forced final extensions. MAME uses
+//!     software list slot/RAM metadata and plain-ROM content probes, with
+//!     a separate .a26 cassette extension on the AR cassette device.
+//!     Preserve media identities for unsupported schemes and do not infer
+//!     a large board from a digest of a prefix. \[3]\[5]\[7]\[8]\[12] (high).
+//!
+//! 16. **Stella size and signature probes.** On an unknown file apply
+//!     structure gates for ELF and AR first. For fallback candidate order
+//!     this is the reference behavior, with rare/out-of-phase IDs retained
+//!     to distinguish them from supported boards. Validate the candidate's
+//!     shape separately. Every instruction probe below refers to a literal
+//!     6507 instruction byte sequence anywhere in the indicated image or
+//!     range, with no control-flow proof. \[3] (high for reference behavior).
+//!
+//!     ```text
+//!      Input size              First matching probe wins; final size fallback
+//!      n*8448 B or 6144 B      AR (6144 + LDA $0CB8 is GL)
+//!      Up to 2 KiB / mirror   CV, then 2K
+//!      4 KiB                  CV / 4KSC / FC / GL, then 4K
+//!      8 KiB                  F8SC / mirrored 4K / E0 / 3EX / 3E / 3F / UA / 0FA0 /
+//!                             FE unless F8 signature / 0840 / E7 short / WD / FC / 03E0 / F8
+//!      8195 B                 WDSW
+//!      10240–10496 B          DPC
+//!      12 KiB                 E7, else FA
+//!      16 KiB                 F6SC / E7 / FC / 3EX / 3E / JANE, else F6
+//!      24 or 28 KiB           DEVC or FA2
+//!      29 KiB                 ARM loader prefix implies FA2, otherwise DPC+
+//!      32 KiB                 CTY / CDF / DPC+ / F4SC / 3EX / 3E / 3F / BUS / FA2 / FC / F4
+//!      60 KiB                 CTY, else Stella fallback F4
+//!      64 KiB                 EFF / CDF / 3EX / 3E / 3F / 4A50 / EF(SC) / X07 / F0
+//!      128 KiB                CDF / 3EX / 3E / DF(SC) / 3F / 4A50 / SB
+//!      256 KiB                CDF / 3EX / 3E / BF(SC) / 3F / SB
+//!      512 KiB                TVBOY / CDF / 3EX / 3E / 3F
+//!      Other                  3EX / 3E / 3F if signature, else unresolved
+//!     ```
+//!
+//!     Stella can override a size decision with TJ3E (3E+), MDMC in the
+//!     first 8 KiB (MDM), or the `MovieCart` header. It falls back to 4K if
+//!     nothing matches. For `TopEmu`, report a typed unresolved or invalid
+//!     result if an unmatched image cannot be accepted as a flat ROM.
+//!     Do not treat a switch instruction as a file header. Keep the
+//!     reference tests for collision-prone signatures in this order.
+//!
+//!     SC inference compares bytes 0–127 to 128–255 within each 4 KiB
+//!     bank. For standalone 4KSC require constant first 256 bytes and
+//!     SC at the unused NMI vector. Plain 2K and 4K mirrored overdumps
+//!     have identical halves. CV probes stores indexed to $F3FF,X or
+//!     $F400,Y. For 3E look for STA $3E plus two STA $3F sequences.
+//!     For 3F use two STA $3F sequences alone. For 3EX look for two
+//!     ASCII 3EX markers. 4A50 has an unused NMI vector value $4A50 at
+//!     file end minus six, or a reset target in a mirror of $1F00–1FFF
+//!     starting with an absolute NOP to $6Exx/$6Fxx. For the latter,
+//!     Stella interprets the 16-bit target directly as a file offset.
+//!
+//!     E0 probes absolute STA/LDA/NOP to $1FE0, STA to $5FE0, STA/LDA
+//!     to $FFE9, and LDA to $FFED or $BFF3. E7 probes LDA $FFE2/$FFE5/
+//!     $1FE5/$1FE7, NOP $1FE7, and STA $FFE7/$1FE7. On 8 KiB E7 the
+//!     probes are LDA $FFE4/$FFE5/$FFE6. UA probes STA or LDA $0240,
+//!     LDA $021F,X, BIT/STA/LDA $02C0, or two BIT $0FB0 sequences.
+//!     0840 looks for two copies of a candidate switch instruction
+//!     (LDA $0800/$0840 or BIT $0800), or two copies of NOP $0800 or
+//!     $0FFF followed by JMP. F8 evidence is two STA $1FF9 or two
+//!     STA $FFF9 sequences. FE probes JSR $D000 followed by DEC $C5,
+//!     JSR $F8C3 followed by LDA $82, BNE with displacement -5 followed
+//!     by JSR $FE73 or $FE68, or JSR $F000 followed by STY $D6.
+//!     WD probes zero-page LDA $39
+//!     followed by JMP. FC probes STA $1FF8 + two accumulator LSRs
+//!     and absolute STA, STA $FFF8 + STA $FFFC, or STY $FFF9 +
+//!     LDA $FFFC. X07 probes LDA or absolute NOP to $080D, $081D or
+//!     $082D. A 128/256 KiB SB size fallback needs no code hit in
+//!     Stella, although it has a helper for LDA $0800 with or without X.
+//!
+//!     Near the end of large images (last eight bytes), EFEF or EFSC,
+//!     DFDF or DFSC, and BFBF or BFSC encode their respective schemes.
+//!     LDA/NOP $1FE0 or $FFE0 is also EF evidence at 64 KiB, refined by
+//!     the SC test.
+//!     At 32 KiB, the FA2 test requires zero padding from 29 KiB to the
+//!     end. At 29 KiB it searches the first KiB for either ARM loader
+//!     word $E01FC1A0 or $E0028000 in little-endian order.
+//!     Identify driver tags DPC+ (two hits) and CDF (three hits or PLUSCDFJ).
+//!     Additional disambiguators are the explicit type for CM, known
+//!     hashes for multicart layouts and subtype preferences. The fixed
+//!     ARM ELF header identifies a relocatable little-endian ARM ELF32
+//!     with enough bytes for its header. \[3]\[7] (high).
+//!
+//!     Retain these additional detector results as distinct scheme IDs.
+//!     Return `UnsupportedScheme` until their board models are available.
+//!     The probes are classification evidence, with the size gates shown
+//!     here taken from the pinned detector. \[3]\[7] (high).
+//!
+//!     ```text
+//!     03E0   8 KiB: ORA $03E0 then an absolute ORA opcode, or LDA $03E0 then absolute LDA.
+//!     0FA0   8 KiB: BIT/STA/LDA $0FC0, or BIT $EFC0.
+//!     GL     4 or 6 KiB: LDA $0CB8.
+//!     JANE   16 KiB: LDA $FFF1 immediately followed by RTS.
+//!     DEVC   24 or 28 KiB: LDA #$FD immediately followed by STA $08.
+//!     BUS    32 KiB: at least two ASCII BUS markers.
+//!     CTY    32 or 60 KiB: ASCII LENIN marker.
+//!     EFF    64 KiB: EFFB in the last eight bytes, or all three probes
+//!            NOP $FFE0, NOP $1FF0 and LDA $1FF4 anywhere in the image.
+//!     TVBOY  512 KiB: STA ($82),Y immediately followed by JMP ($FFFC).
+//!     WF8    8 KiB: explicit suffix or a known catalogue digest. Gopher2600 uses
+//!            exact MD5 matches, with no general signature.
+//!     MVC    Variable: ASCII MVC followed by a zero byte at offset 0 or 1.
+//!            The image consists of 4 KiB fields, two fields per frame.
+//!     ```
+//!
+//! 17. **Comparison detectors.** Gopher2600 checks ELF/ACE, embedded
+//!     drivers, AR (including tape input), 3E+/3PO, then 3E before size
+//!     cases. It recognizes 3E by STA $3E followed by LDA #0 and 3F by
+//!     more than two STA $3F sequences. Its 8 KiB probes include hash
+//!     matches for WF8 then 3F, E0, E7, WD, FE and UA before F8. E7 uses
+//!     absolute LDA to the $1FE0–1FE7 and $FFE0–FFE7 mirrors. It checks
+//!     DPC+ for a fixed little-endian $10ADAB1E loader marker at offset
+//!     $20 plus two DPC+ hits. It searches only the first 2 KiB for
+//!     PLUSCDFJ, CDFJ, or repeated versioned CDF tags; it detects FA2 by
+//!     loader layout/size. It uses 10240/10495/10496 B for DPC, 12 KiB
+//!     for FA, and defaults 16/32 KiB to F6/F4 after its probes. Large
+//!     cases look for EF at 64 KiB, then DF/SB at 128 KiB or BF/SB at
+//!     256 KiB. SB there requires the $0800 load signature. SC uses
+//!     the mirrored-half test. Gopher2600 can report unrecognized.
+//!
+//!     MAME's loose-file probes use STA $FFF0 for DC; 3E and AR use
+//!     small-ROM setup/bootstrap sequences. It shares the classic FE,
+//!     E0, CV, E7 and UA opcode-pattern approach with Stella. FV and
+//!     JVP have separate 8/16 KiB title patterns. Its 8 KiB 3F gate looks
+//!     for both known immediate-bank stores to $3F. At 32 KiB and up
+//!     it asks for repeated LDA #$0E / STA $3F sequences. For SC it
+//!     checks the first 256 bytes match across all 4 KiB banks and
+//!     the reset vector stays outside the SC page, or accepts known
+//!     16 KiB game signatures. Its fallback table is 2/4 KiB flat,
+//!     8 KiB F8, 10495/10496 B DPC, 12 KiB FA, 16 KiB F6, 32 KiB F4,
+//!     64 KiB 32IN1 and 512 KiB 3F. The legacy F8-swapped hint recognizes
+//!     the tail of an 8 KiB Snow White prototype and shares F8 handlers
+//!     at this pin. It is distinct from Stella's data-bit Coleco WF8.
+//!     \[7]\[8] (high for detector comparison).
+//!
+//! 18. **Catalogue and boot milestones.** The fact table in
+//!     crates/top-cart/src/a2600_catalogue.tsv has one row per full SHA-1.
+//!     There are 915 unique members in 910 archives across all three
+//!     requested sets. Seven rows identify Kid Vid audio with no cartridge
+//!     scheme. Use the per-field provenance and uncertainty marks. Explicit
+//!     Stella properties took precedence, then MAME slot/region entries,
+//!     then static classification. Controller fallback uses input polling
+//!     signatures or tentative joystick defaults. Region tags and markets
+//!     can imply different clocks and presentation and remain provisional.
+//!     Historical Stella crop data is advisory, because its scanline origin
+//!     and crop defaults are version-dependent. Use D4's adaptive crop
+//!     where there is no absolute measurement. No title was executed for
+//!     this classification pass. \[3]\[6]\[7]\[8]\[12]\[16] (mixed
+//!     confidence by field; U-1448).
+//!
+//!     ```text
+//!      Scheme   Suggested boot target                  SHA-1
+//!      2K       3-D Tic-Tac-Toe (USA)                   21d983f2f52b84c22ecae84b0943678ae2c31c10
+//!      4K       Adventure (USA)                         e07e48d463d30321239a8acc00c490f27f1f7422
+//!      F8       Asteroids (Japan, USA)                  d68937e57a367e61eaa4b44550ae8b9d69456661
+//!      F8SC     Stargate (USA)                          4f87be0ef16a1d0389226d1fbda9b4c16b06e13e
+//!      F6       Commando (USA)                          68a7cb3ff847cd987a551f3dd9cda5f90ce0a3bf
+//!      F6SC     Dig Dug (USA)                           79e746524520da546249149c33614fc23a4f2a51
+//!      F4       AVGN K.O. Boxing (NTSC, Aftermarket)     bbcac5c5b2384ab6aa83574e6b9486c4b60822d4
+//!      F4SC     Fatal Run (USA)                         59d004547e693aa05bb3333f055163ade2c9ea95
+//!      FE       Robot Tank (USA)                        21a3ee57cb622f410ffd51986ab80acadb8d44b7
+//!      FE       The Activision Decathlon (USA), reset    e0d47565df935c064bc4055636f37a0432ab3727
+//!      E0       Gyruss (USA)                            4bd87ba8b3b6d7850e3ea41b4d494c3b12659f27
+//!      E7       Bump 'n' Jump (USA)                     f3a61be1e29b42c0675db51c01f80852ad31d915
+//!      E7       BurgerTime (USA, 12 KiB)                54a44dc9b2145f40bb7398e7d031ea4c8d091afe
+//!      3F       Espial (USA)                            5db168bb450dc82f618dfa60b9f271ade3a057c7
+//!      FA       Tunnel Runner (USA)                     fc1a0b58765a7dcbd8e33562e1074ddd9e0ac624
+//!      UA       Funky Fish (USA prototype)               fba461d2a2d1395945806c883f4dca925712885e
+//!      CV       MagiCard (USA)                          4c66b84ab0d25e46729bbcf23f985d59ca8520ad
+//!      DPC      Pitfall II (USA)                        920cfbd517764ad3fa6a7425c031bd72dc7d927c
+//!      AR       Phaser Patrol (USA)                    21c255e489d126475c3744cdd0d6e8a8e618e3eb
+//!      AR       Dragonstomper (USA), next-load handoff   d0777b4572903756c25559538ecde1a301a0b003
+//!      F0       MegaBoy                                46977baf0e1ee6124b524258879c46f80d624fae
+//!      WDSW     Pursuit of the Pink Panther (bad dump)   b1d552d77add00d1e75af3f122cbcd9e547948fb
+//!      FC       3-D Havoc (USA prototype)               ce616d66d4ed90ddc972ea22555df73f6b41af8c
+//!      32IN1    32 in 1 Game Cartridge (Europe/Australia) 97ffc252438a5c9361096a1151bdbf79bd717cb3
+//!     ```
+//!
+//!     MAME lists these independent milestone candidates outside the
+//!     downloaded corpus: Boulder Dash demo v2 (3E)
+//!     adcb4b38413ad6851a1562cacd376dbf25a4dd00, `CompuMate` NTSC (CM)
+//!     1947b26419fadfc6b2c9b5d552fd3d2bd220bc61, Stella's Stocking 2008 (X07)
+//!     4d9c06940754ba03e2eca2d88ea4201b8d9e7805, Bitcorp 4 Game in One (4IN1)
+//!     b6193826df511f39077013369e625e56577f2f36, and 8 in 1 prototype (8IN1)
+//!     c066942446c3fc7075ee8430a381d5da4adaec41. \[8] (medium, metadata).
+//!
+//!     No verified title SHA-1 was found for 0840, 3E+, 3EX, 4KSC, UASW,
+//!     EF, EFSC, BF, BFSC, DF, DFSC, FA2, SB, 4A50, native WD, MDM, or
+//!     2/16/64/128IN1 in the three sets. Start with a synthetic boot
+//!     fixture per scheme, with a reset vector in the intended boot
+//!     mapping and a unique payload in each bank. Exercise the last and
+//!     first switch, dummy cycles, RAM aliasing and any special latch.
+//!     Toyshop Trouble (4A50) and Homestar Runner (EF) are leads; Stella's
+//!     Toyshop Trouble F8 emulator release uses another board. Use both
+//!     native WD and WDSW normalization vectors even though the corpus
+//!     carries only the WDSW dump. \[2]\[3]\[6]\[8]\[13] (U-1449).
+//!
+//! # Known unknowns
+//!
+//! - U-1435 — Physical power-on bank/volatile state and write-port bus capture.
+//! - U-1436 — FE reset trigger and Decathlon recovery on the actual 6507 bus.
+//! - U-1437 — 3F latch strobe and behavior on dummy reads and TIA mirrors.
+//! - U-1438 — DPC oscillator frequency, phase and PRNG clock/reset.
+//! - U-1439 — DPC unused graphics transforms and draw-line arithmetic.
+//! - U-1440 — AR calibrated delay, comparator gating and RAM destination cycle.
+//! - U-1441 — FC commit on writes and out-of-range latch behavior.
+//! - U-1442 — WD delay, selector 0 and access direction on a production board.
+//! - U-1443 — FA2 flash fault/status semantics and completion timing.
+//! - U-1444 — 4A50 board revisions and console-space decode mirrors.
+//! - U-1445 — Absent-bank selections for 3E-family boards.
+//! - U-1446 — PAL Supercharger BIOS SHA-1 and other BIOS revisions.
+//! - U-1447 — Headerless AR conversion and transport behavior at tape boundaries.
+//! - U-1448 — Per-digest controller, clock/display and visible window evidence.
+//! - U-1449 — Boot milestone hashes for schemes absent from the corpus.
+//!
+//! # References
+//!
+//! 1. Atari, *2600/2600A VCS Domestic Field Service Manual*, FD100133
+//!    Rev. 02, connector signal tables and system schematics (official).
+//!    <https://www.atarimania.com/2600/files/vcs_domestic_field_service_manual.pdf>.
+//!    See Atari Compendium VCS cartridge pinout for the connector table
+//!    <https://www.ataricompendium.com/faq/faq.html>.
+//! 2. Stella team, mapper behavior, commit
+//!    [d3b63f664e7a9ea77f19bd7d568ac2fef88d0137][stella].
+//!    Files below are in src/emucore/ at this pin.
+//!    `Cart.cxx:30–38,109–145,332–365`; `CartEnhanced.cxx:26–159,166–248`,
+//!    255–339 and `CartEnhanced.hxx:321–347`; `System.hxx:53–66`.
+//!    `Cart2K.cxx:22–56`; `CartCV.cxx:22–76`; `Cart4KSC.cxx:21–27`;
+//!    `CartF8.cxx:27–45` and `CartF8.hxx:73–78`; `CartF6.cxx:28–39`;
+//!    `CartF4.cxx:28–39`; `CartFA.cxx:27–44` and `CartFA.hxx:78–87`;
+//!    `CartF0.cxx:27–39` and `CartF0.hxx:73–77`; `CartEF.cxx:32–47` and
+//!    `CartEF.hxx:81–86`; `CartBF.cxx:28–44` and `CartBF.hxx:76–81`;
+//!    `CartDF.cxx:26–42` and `CartDF.hxx:76–81`; `CartEFSC.hxx:69–79`;
+//!    `CartBFSC.hxx:68–78`; `CartDFSC.cxx:21–28`.
+//!    `CartE0.cxx:22–70`; `CartE7.cxx:30–79,119–248,259–310`;
+//!    `CartFE.cxx:31–104`; `Cart3F.cxx:22–52`; `Cart3E.cxx:23–85` and
+//!    `Cart3E.hxx:130–139`; `Cart3EX.cxx:21–29`; `Cart3EPlus.cxx:22–58`;
+//!    `CartUA.cxx:32–112`; `Cart0840.cxx:31–99`; `CartSB.cxx:32–97` and
+//!    `CartSB.hxx:103–107`; `CartX07.cxx:31–88`; `CartFC.cxx:21–77`;
+//!    `CartMDM.cxx:22–101`; `CartWD.cxx:24–115` and `CartWD.hxx:173–200`;
+//!    `CartFA2.cxx:22–67,77–152` and `CartFA2.hxx:105–113`;
+//!    `CartCM.cxx:23–107,127–179` and `CartCM.hxx:34–68`;
+//!    `Cart4A50.cxx:24–185,258–324` and `Cart4A50.hxx:180–224`.
+//! 3. Stella team, scheme IDs, size selection and signatures, same [pin][stella].
+//!    `src/emucore/Bankswitch.hxx:39–143,151–216,269–413`;
+//!    `src/emucore/CartDetector.cxx:28–198,202–360,364–789`;
+//!    `src/emucore/CartCreator.cxx:94–150,169–198,505–595`;
+//!    `src/emucore/CartMVC.hxx:45–48`;
+//!    `src/common/bspf.hxx:546–578`. [Stella user guide][stella-guide],
+//!    bankswitch extensions and ROM properties.
+//! 4. Stella team, DPC, same [pin][stella].
+//!    `src/emucore/CartDPC.cxx:24–133,139–247,251–335`;
+//!    `src/emucore/CartDPC.hxx:45–51,165–181`;
+//!    `src/common/AudioSettings.hxx:52–65`.
+//! 5. Stella team, AR loader, same [pin][stella].
+//!    `src/emucore/CartAR.cxx:40–126,143–218,224–320,416–480`;
+//!    `src/emucore/CartCreator.cxx:372–427,510–512`.
+//! 6. Stella team, catalogue properties, same [pin][stella].
+//!    `src/emucore/DefProps.hxx:30–3825`; `src/emucore/Props.hxx:183–247`;
+//!    `src/emucore/PropsSet.cxx:40–123`; `src/emucore/Console.cxx:152–207`,
+//!    249–307,325–386,489–515,843–867,894–955;
+//!    `src/emucore/ControllerDetector.cxx:26–104,105–224,380–469,634–644`.
+//! 7. `JetSetIlly`, Gopher2600 commit
+//!    [ad4c8d52bc797dff10d2a2c8e95a0de679235fa2][gopher].
+//!    Relative to hardware/memory/cartridge/: `fingerprint.go:32–76`,
+//!    100–122,125–201,204–369,431–637,645–738; `mapper_atari.go:132–152`,
+//!    250–310,615–658,725–773,841–888; `mapper_scabs.go:139–191`;
+//!    `mapper_tigervision.go:115–127,205–234`; `mapper_3e.go:132–195`,
+//!    284–306; `mapper_3eplus.go:121–196,267–286`; `mapper_ua.go:166–182`;
+//!    `mapper_mnetwork.go:125–251`; `mapper_superbank.go:101–155`;
+//!    `mapper_wickstead_design.go:130–180,300–322`; `mapper_fa2.go:126–259`;
+//!    `mapper_dpc.go:114–245,247–295,375–408`;
+//!    `supercharger/bios.go:28–59,118–166`; `supercharger/registers.go:50–125`;
+//!    `supercharger/supercharger.go:150–256,374–381`;
+//!    `supercharger/fastload.go:49–62,81–95,159–245`;
+//!    `supercharger/fastload_block.go:23–95`;
+//!    `supercharger/soundload.go:108–139,178–249`. Controller database access
+//!    at `properties/properties.go:28–58` and loader TV hints at
+//!    `cartridgeloader/loader.go:194–201`.
+//! 8. MAME contributors, commit [c94e98df8fa5e863db1cd7eca379200a96936d6a][mame].
+//!    `src/mame/atari/a2600.cpp:564–601,603–665`;
+//!    `src/devices/bus/vcs/rom.cpp:75–228,251–301,325–405,425–601`,
+//!    613–638,738–913; `vcs_slot.cpp:211–313,334–685,694–764` (same
+//!    directory); `dpc.cpp:32–225,251–262`; `compumat.cpp:25–52`;
+//!    `scharger.cpp:73–218` and `scharger.h:28–42`. Tape framing:
+//!    `src/lib/formats/a26_cas.cpp:12–25,52–120,143–166`.
+//!    Software entries in `hash/a2600.xml:342–393,11708–11740`,
+//!    16476–16484,18780–18846 and SHA-1-keyed cartridge entries;
+//!    `hash/a2600_cass.xml:6–29` and cassette entries.
+//! 9. David P. Crane / Activision, *Video memory system*, US patent
+//!    4,644,495, figures 2–5 and description columns 4–9 (official for
+//!    the disclosed design). <https://patents.google.com/patent/US4644495A/en>.
+//! 10. Chad Schell, *Cuttle Cart User's Manual*, programmer's section,
+//!     PDF pp. 11–14, 16, 18–22 (official for Cuttle Cart and
+//!     single-source hardware documentation for Supercharger compatibility).
+//!     <https://www.ataricompendium.com/archives/manuals/vcs/cuttle_cart.pdf>.
+//! 11. Stephen Landrum, interview by James Hague, *2600 Connection* #14,
+//!     Supercharger cassette and BIOS playback (first-hand developer).
+//!     <https://www.ataricompendium.com/archives/interviews/stephen_landrum/interview_stephen_landrum.html>.
+//! 12. `TopEmu`, [M-A26 plan][plan], D1, D4–D7, D9–D10, D14. Local corpus
+//!     evidence: full uncompressed SHA-1, header/page checksums and
+//!     static instruction scans, recorded in the TSV. The archives
+//!     belong to the No-Intro Atari - Atari 2600 main, Aftermarket
+//!     and Private sets supplied for R-CART.
+//! 13. John Payson, *4A50 Banking*, register/bit-decode tables
+//!     <https://www.haerdin.se/files/vcs/4a50.html>; Atari Compendium,
+//!     *Longevity*, VCS cartridge board survey
+//!     <https://www.ataricompendium.com/archives/articles/longevity/longevity.html>.
+//! 14. David Crane and batari, `AtariAge` DPC discussion, May 2009
+//!     <https://forums.atariage.com/topic/144075-how-exactly-does-the-pitfall-2-dpc-work/>;
+//!     TIA-volume routing discussion
+//!     <https://forums.atariage.com/topic/28149-pitfall-2-how-does-the-sound-travel-from-the-cart/>.
+//! 15. Stella team, ARM cart architecture, same [pin][stella].
+//!     `src/emucore/CartARM.cxx:33–59`; `src/emucore/CartCDF.cxx:746–842`;
+//!     `src/emucore/CartELF.hxx:34–52`; `src/emucore/CartELF.cxx:537–550`,
+//!     592–657; Gopher2600 `hardware/memory/cartridge/arm/doc.go:16–46`,
+//!     at [its pin][gopher].
+//! 16. Stella 3.9.3 [8ab9090451a850b001bc102306ced492ee41c1ac][stella-old],
+//!     historical controller and crop properties. src/emucore/DefProps.hxx
+//!     per-MD5 rows; `Props.cxx:308–327`; `Console.cxx:566–590` and
+//!     `TIA.cxx:158–214,546–577` (same directory).
+//!
+//! [stella]: https://github.com/stella-emu/stella/tree/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137
+//! [stella-old]: https://github.com/stella-emu/stella/tree/8ab9090451a850b001bc102306ced492ee41c1ac
+//! [stella-guide]: https://stella-emu.github.io/docs/
+//! [gopher]: https://github.com/JetSetIlly/Gopher2600/tree/ad4c8d52bc797dff10d2a2c8e95a0de679235fa2
+//! [mame]: https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a
+//! [plan]: https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe
