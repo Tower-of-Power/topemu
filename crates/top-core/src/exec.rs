@@ -57,6 +57,23 @@ const fn master_mask(masters: usize) -> u8 {
     u8::MAX >> (MAX_MASTERS - masters)
 }
 
+/// A `&'static` reference to a [`ResourceTable`] with a single address in the
+/// whole program.
+///
+/// Scheduler caches key on the table's address (the MD scheduling policy
+/// and the 32X pair calendar policy). `&CONST` names a promoted constant,
+/// which the compiler may emit once per codegen unit. With generic sharing
+/// off (opt-level 2 and up), a generic `table()` then returns a different
+/// address for the same table depending on its caller, and every borrow
+/// looks like a policy change (#266). A block-local `static` is one item.
+macro_rules! static_table {
+    ($table:expr) => {{
+        static TABLE: $crate::exec::ResourceTable = $table;
+        &TABLE
+    }};
+}
+pub(crate) use static_table;
+
 /// Static touch and influence sets for a composition (ADR-0002 §3).
 /// Rows are indexed by stable resource and master IDs. Resources beyond the
 /// supplied rows are absent from this composition.
@@ -221,6 +238,8 @@ pub trait Composition: 'static {
     const SINGLE_STEP: bool = false;
     #[doc(hidden)]
     const REFERENCE_DOMAIN: DomainId = DomainId::Md;
+    /// The returned address is the table's identity: hand out a `static`
+    /// (see `static_table!`), never `&CONST`.
     fn table(kind: TableKind) -> &'static ResourceTable;
     /// Check a construction-bound profile before taking recovery, even at a zero cut.
     #[doc(hidden)]

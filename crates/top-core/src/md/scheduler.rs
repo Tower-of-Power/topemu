@@ -1928,13 +1928,20 @@ struct SchedulingPolicy {
 }
 impl PartialEq for SchedulingPolicy {
     fn eq(&self, other: &Self) -> bool {
-        // Static type-name identity needs pointer/length checks, not a string
-        // scan on each of the hundreds of thousands of adapter borrows.
+        // Static type-name identity takes a pointer check first, not a string
+        // scan on each of the hundreds of thousands of adapter borrows. The
+        // pointer is not an identity: each codegen unit that instantiates
+        // `type_name` may carry its own copy of the string (#266), so a
+        // pointer miss falls back to the contents. `table` is a `static`
+        // address (`Composition::table`).
+        fn same(a: &'static str, b: &'static str) -> bool {
+            core::ptr::eq(a, b) || a == b
+        }
         self.table == other.table
             && self.exact == other.exact
             && self.pbc == other.pbc
-            && core::ptr::eq(self.extension, other.extension)
-            && core::ptr::eq(self.execution, other.execution)
+            && same(self.extension, other.extension)
+            && same(self.execution, other.execution)
     }
 }
 

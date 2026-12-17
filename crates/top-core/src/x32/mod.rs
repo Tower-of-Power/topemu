@@ -281,6 +281,7 @@
 //! 13. Desk archive, `knowledge/platforms/sega-32x.md`, named sections inline; emulator measurements there remain emulator evidence.
 //! 14. SH-2 deep dive, `docs/research/sh2-deep-dive.md` §§7.1–7.2 and the source notes for the additive wait interpretation.
 
+use crate::exec::static_table;
 use crate::profile::{Hooks, Stage};
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
@@ -476,33 +477,33 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Composition
     fn table(kind: TableKind) -> &'static ResourceTable {
         if PEER {
             return match (SCI_LINK, kind) {
-                (false, TableKind::Audit) => &PEER_AUDIT,
-                (true, TableKind::Audit) => &PEER_WIRED_AUDIT,
-                (false, _) => &PEER_EXACT,
-                (true, _) => &PEER_WIRED_EXACT,
+                (false, TableKind::Audit) => static_table!(PEER_AUDIT),
+                (true, TableKind::Audit) => static_table!(PEER_WIRED_AUDIT),
+                (false, _) => static_table!(PEER_EXACT),
+                (true, _) => static_table!(PEER_WIRED_EXACT),
             };
         }
         if GRID {
             return match (SCI_LINK, kind) {
-                (false, TableKind::Fast) => &GRID_FAST,
-                (false, TableKind::Exact) => &GRID_EXACT,
-                (false, TableKind::Audit) => &GRID_AUDIT,
-                (true, TableKind::Fast) => &GRID_WIRED_FAST,
-                (true, TableKind::Exact) => &GRID_WIRED_EXACT,
-                (true, TableKind::Audit) => &GRID_WIRED_AUDIT,
+                (false, TableKind::Fast) => static_table!(GRID_FAST),
+                (false, TableKind::Exact) => static_table!(GRID_EXACT),
+                (false, TableKind::Audit) => static_table!(GRID_AUDIT),
+                (true, TableKind::Fast) => static_table!(GRID_WIRED_FAST),
+                (true, TableKind::Exact) => static_table!(GRID_WIRED_EXACT),
+                (true, TableKind::Audit) => static_table!(GRID_WIRED_AUDIT),
             };
         }
         if SCI_LINK {
             return match kind {
-                TableKind::Fast => &WIRED_FAST,
-                TableKind::Exact => &WIRED_EXACT,
-                TableKind::Audit => &WIRED_AUDIT,
+                TableKind::Fast => static_table!(WIRED_FAST),
+                TableKind::Exact => static_table!(WIRED_EXACT),
+                TableKind::Audit => static_table!(WIRED_AUDIT),
             };
         }
         match kind {
-            TableKind::Fast => &FAST,
-            TableKind::Exact => &EXACT,
-            TableKind::Audit => &AUDIT,
+            TableKind::Fast => static_table!(FAST),
+            TableKind::Exact => static_table!(EXACT),
+            TableKind::Audit => static_table!(AUDIT),
         }
     }
 
