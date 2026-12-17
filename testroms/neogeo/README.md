@@ -10,7 +10,7 @@ make -C testroms/neogeo check    # also diff against expected.manifest
 ```
 
 Output goes to `~/.cache/topemu/neogeo/fixtures` (override with `OUT=`).
-Nothing generated is committed. The build needs GNU Make, Python 3, curl,
+Nothing generated is committed. The build needs GNU Make 4.3 or newer, Python 3, curl,
 GCC, G++, GNU tar and bzip2 for the toolchain, and Rust for the packer. SDCC's
 configure also needs the Boost Graph headers. The toolchain script downloads a
 pinned copy when the system has none.

@@ -13,7 +13,7 @@ command and reply at `$320000`, LSPC address, data and modulo at
 `$3c0000`..`$3c0004`, palette RAM at `$400000`), the Z80 port numbers (command
 in at `0x00`, YM2610 address and data at `0x06` and `0x07`, NMI enable at
 `0x08`, reply out at `0x0c`), the `NEO-GEO` header at `$100` with the entry
-jumps at `$122`..`$134`, and the five YM2610 ADPCM-A registers the second
+jumps at `$122`..`$134`, and the seven YM2610 ADPCM-A register writes the second
 sound command writes.
 
 ## Why it matters
