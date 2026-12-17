@@ -1,0 +1,14 @@
+al C:0001 .VBLANK
+al C:0000 .VSYNC
+al C:00fe .INCLUDED_FLAG
+
+al C:0002 .WSYNC
+al C:0009 .COLUBK
+al C:0080 .FRAME
+
+al C:f010 .Bank1Table
+al C:f00c .MainLoop
+al C:f01b .SwitchToBank1
+al C:f000 .Bank1Entry
+al C:f000 .Reset
+al C:f012 .Bank0Sub

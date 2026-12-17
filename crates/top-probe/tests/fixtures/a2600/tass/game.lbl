@@ -1,0 +1,12 @@
+COLUBK		= $09
+Bank0Sub	= $f012
+MainLoop	= $f00c
+FRAME		= $80
+SwitchToBank1	= $f01b
+VBLANK		= $01
+Reset		= $f000
+VSYNC		= $00
+Bank1Table	= $f010
+INCLUDED_FLAG	= $fe
+WSYNC		= $02
+Bank1Entry	= $f000

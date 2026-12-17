@@ -1,0 +1,56 @@
+
+; 64tass Turbo Assembler Macro V1.59.3120 listing file
+; 64tass -C -a -f -o game.bin -L game.lst -l game.lbl game.asm
+; Thu Dec 17 20:13:08 2026
+
+;Offset	;PC	;Hex		;Monitor	;Source
+
+;******  Processing input file: game.asm
+
+
+;******  Processing file: equates.inc
+
+=$fe						INCLUDED_FLAG = $fe
+
+;******  Return to file: game.asm
+
+=$00						VSYNC   = $00
+=$01						VBLANK  = $01
+=$02						WSYNC   = $02
+=$09						COLUBK  = $09
+=$80						FRAME   = $80
+.1000	f000					Reset
+.1000	f000	78		sei		        sei
+.1001	f001	d8		cld		        cld
+.1002	f002	a2 ff		ldx #$ff	        ldx #$ff
+.1004	f004	9a		txs		        txs
+.1005	f005	a9 00		lda #$00	        lda #0
+.1007	f007	95 00		sta $00,x	_clear  sta 0,x
+.1009	f009	ca		dex		        dex
+.100a	f00a	d0 fb		bne $f007	        bne _clear
+.100c	f00c					MainLoop
+.100c	f00c	20 12 f0	jsr $f012	        jsr Bank0Sub
+.100f	f00f	4c 1b f0	jmp $f01b	        jmp SwitchToBank1
+.1012	f012					Bank0Sub
+.1012	f012	a9 0e		lda #$0e	        lda #$0e
+.1014	f014	85 09		sta $09		        sta COLUBK
+.1016	f016	85 02		sta $02		        sta WSYNC
+.1018	f018	e6 80		inc $80		        inc FRAME
+.101a	f01a	60		rts		        rts
+.101b	f01b					SwitchToBank1
+.101b	f01b	ad f9 1f	lda $1ff9	        lda $1ff9
+.101e	f01e	4c 00 f0	jmp $f000	        jmp Bank1Entry
+>1ffc	fffc	00 f0 00 f0			        .word Reset, Reset
+.2000	f000					Bank1Entry
+.2000	f000	a2 04		ldx #$04	        ldx #4
+.2002	f002	bd 10 f0	lda $f010,x	_again  lda Bank1Table,x
+.2005	f005	85 09		sta $09		        sta COLUBK
+.2007	f007	ca		dex		        dex
+.2008	f008	10 f8		bpl $f002	        bpl _again
+.200a	f00a	ad f8 1f	lda $1ff8	        lda $1ff8
+.200d	f00d	4c 0c f0	jmp $f00c	        jmp MainLoop
+.2010	f010					Bank1Table
+>2010	f010	00 02 04 06 08			        .byte $00, $02, $04, $06, $08
+>2ffc	fffc	00 f0 00 f0			        .word Bank1Entry, Bank1Entry
+
+;******  End of listing

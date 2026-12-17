@@ -1,0 +1,35 @@
+--- Symbol List (sorted by symbol)
+0.condpart0              f486
+0.condpart1              f48d
+0.condpart2              f49f
+0.L00                    f45d
+0.L01                    f45d
+0.L010                   f48f
+0.L011                   f492
+0.L012                   f495
+0.L013                   f498
+0.L014                   f4a1
+0.L02                    f45d
+0.L03                    f45d
+0.L04                    f469
+0.L05                    f46d
+0.L06                    f471
+0.L07                    f479
+0.L08                    f481
+0.L09                    f488
+0.mainloop               f479              (R )
+0.moveup                 f498              (R )
+0.skipL013               f4a1              (R )
+0.skipL08                f488              (R )
+0.skipL09                f48f              (R )
+COLUBK                   0009              (R )
+COLUP0                   0006              (R )
+drawscreen               f3bd              (R )
+game                     f45d              (R )
+player0x                 0080              (R )
+player0y                 0085              (R )
+playerL03_0              f4a2              (R )
+start                    f000              (R )
+x                        00eb              (R )
+y                        00ec              (R )
+--- End of Symbol List.

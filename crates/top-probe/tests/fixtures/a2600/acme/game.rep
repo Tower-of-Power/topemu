@@ -1,0 +1,70 @@
+
+; ******** Source: game.asm
+     1                          ; TopEmu debugger fixture, ACME dialect. Original source for this repository.
+     2                          ; Two 4 KiB banks (F8 layout); a stub program for the symbol importers.
+     3                          !cpu 6502
+     4                          !src "equates.inc"
+
+; ******** Source: equates.inc
+     1                          ; Included file for the ACME fixture.
+     2                          INCLUDED_FLAG = $fe
+     3
+
+; ******** Source: game.asm
+     6                          VSYNC   = $00
+     7                          VBLANK  = $01
+     8                          WSYNC   = $02
+     9                          COLUBK  = $09
+    10                          FRAME   = $80
+    11
+    12                          ; ---- bank 0 ----
+    13                          * = $1000
+    14                          !pseudopc $F000 {
+    15                          Reset
+    16  1000 78                         sei
+    17  1001 d8                         cld
+    18  1002 a2ff                       ldx #$ff
+    19  1004 9a                         txs
+    20  1005 a900                       lda #0
+    21  1007 9500               .clear  sta 0,x
+    22  1009 ca                         dex
+    23  100a d0fb                       bne .clear
+    24                          MainLoop
+    25  100c 2012f0                     jsr Bank0Sub
+    26  100f 4c1bf0                     jmp SwitchToBank1
+    27                          Bank0Sub
+    28  1012 a90e                       lda #$0e
+    29  1014 8509                       sta COLUBK
+    30  1016 8502                       sta WSYNC
+    31  1018 e680                       inc FRAME
+    32  101a 60                         rts
+    33                          SwitchToBank1
+    34  101b adf91f                     lda $1ff9
+    35  101e 4c00f0                     jmp Bank1Entry
+    36                          }
+    37                          * = $1ffc
+    38                          !pseudopc $fffc {
+    39  1ffc 00f000f0                   !word Reset, Reset
+    40                          }
+    41
+    42                          ; ---- bank 1 ----
+    43                          * = $2000
+    44                          !pseudopc $F000 {
+    45                          Bank1Entry
+    46  2000 a204                       ldx #4
+    47  2002 bd10f0             .again  lda Bank1Table,x
+    48  2005 8509                       sta COLUBK
+    49  2007 ca                         dex
+    50  2008 10f8                       bpl .again
+    51  200a adf81f                     lda $1ff8
+    52  200d 4c0cf0                     jmp MainLoop
+    53                          Bank1Table
+    54  2010 0002040608                 !byte $00, $02, $04, $06, $08
+    55                          }
+    56                          * = $2ffc
+    57                          !pseudopc $fffc {
+    58  2ffc 00f000f0                   !word Bank1Entry, Bank1Entry
+    59                          }
+    60
+
+; ******** done
