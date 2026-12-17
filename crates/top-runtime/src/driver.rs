@@ -1591,23 +1591,28 @@ impl Driver<'_> {
         let Some(fixed) = self.fixed else {
             return false;
         };
-        let locked = self
+        let Some((refresh, declared)) = self
             .refresh
             .zip(self.status.content_rate)
-            .zip(field.and_then(|field| self.cadence.observe(fixed, field)))
-            .is_some_and(|((refresh, declared), sum)| {
-                cadence_locks(refresh, declared, self.session.ticks_per_second(), sum)
-            });
-        if field.is_none() {
+            .filter(|_| self.status.fast_forward.is_none())
+        else {
+            // Nothing to lock to: no display refresh, or fast-forward.
+            self.cadence.clear();
+            self.cadence_locked = false;
+            return false;
+        };
+        let sum = field.and_then(|field| self.cadence.observe(fixed, field));
+        let locked = sum.is_some_and(|sum| {
+            cadence_locks(refresh, declared, self.session.ticks_per_second(), sum)
+        });
+        if field.is_none() || (sum.is_some() && !locked) {
+            // A header-less field or a failed rate check restarts the window.
             self.cadence.clear();
         }
         if locked == self.cadence_locked {
             return false;
         }
         self.cadence_locked = locked;
-        if self.refresh.is_none() {
-            return false;
-        }
         self.anchor(Discontinuity::PacingChanged);
         true
     }

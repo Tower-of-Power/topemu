@@ -16,9 +16,10 @@
 //!   its line count, alternates 262 and 263 lines, or runs a 312-line field
 //!   on a 50 Hz display that misses by 0.279 % stays on the timer.
 //! - **Lock lost.** An unaligned or off-length field, a discontinuity (load,
-//!   resume, rewind) or a field without a header returns to the timer in the
-//!   same step, with the usual audio flush of a pacing change. Sixteen new
-//!   qualified fields are needed to lock again.
+//!   resume, rewind), a failed rate check, a withdrawn refresh, fast-forward
+//!   or a field without a header returns to the timer in the same step, with
+//!   the usual audio flush of a pacing change. Sixteen new qualified fields
+//!   are needed to lock again.
 //! - **Swap does not block.** The shared speed check (`VSYNC_SPEED_LIMIT`)
 //!   still drops the refresh and falls back to the timer.
 //!
@@ -420,8 +421,8 @@ mod tests {
 
     #[test]
     fn cadence_locks_only_when_measured_and_declared_rates_fit_one_multiple() {
-        const NTSC: u64 = 161_079_545;
-        const PAL: u64 = 159_610_257;
+        const NTSC: u64 = 161_079_525;
+        const PAL: u64 = 159_610_272;
         let hz = |hz| NonZeroU64::new(hz).unwrap();
         let declared = |hz, lines: u64| ratio(hz, 10_260 * lines);
         let window = |lines: u64| 16 * 10_260 * lines;
