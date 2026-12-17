@@ -206,9 +206,10 @@ fn a_write_cycle_or_a_bios_destination_lets_the_transaction_expire() {
 
 #[test]
 fn the_control_and_comparator_hotspots_cancel_a_pending_write() {
+    // Mode 1 with writes on keeps the BIOS in the upper window.
     for hotspot in [0x1ff8, 0x1ff9] {
         let mut cart = board(&[(0, 1)]);
-        control(&mut cart, 0x0e);
+        control(&mut cart, 0x06);
         read(&mut cart, 0, 0x1055);
         assert_eq!(cart.latches.flags & 1, 1);
         read(&mut cart, 0, hotspot);
@@ -216,7 +217,7 @@ fn the_control_and_comparator_hotspots_cancel_a_pending_write() {
     }
     // A write to $1FF9 is not a comparator read and leaves it armed.
     let mut cart = board(&[(0, 1)]);
-    control(&mut cart, 0x0e);
+    control(&mut cart, 0x06);
     read(&mut cart, 0, 0x1055);
     step(
         &mut cart,
@@ -229,7 +230,25 @@ fn the_control_and_comparator_hotspots_cancel_a_pending_write() {
 }
 
 #[test]
-fn a_write_without_the_enable_bit_only_replaces_the_held_byte() {
+fn with_upper_ram_1ff9_is_an_ordinary_cycle_that_can_land_a_write() {
+    let mut cart = board(&[(0, 1)]);
+    // Mode 2 with writes on: RAM bank 0 in the upper window.
+    control(&mut cart, 0x0a);
+    read(&mut cart, 0, 0x1055);
+    for filler in FILLER {
+        read(&mut cart, 0, filler);
+    }
+    assert_eq!(read(&mut cart, 0, 0x1ff9), 0x55);
+    assert_eq!(cart.ram()[0x7f9], 0x55);
+    assert_eq!(cart.latches.flags, 0);
+    // An earlier $1FF9 read only counts.
+    read(&mut cart, 0, 0x1066);
+    read(&mut cart, 0, 0x1ff9);
+    assert_eq!(cart.latches.flags, 1 | (1 << 1));
+}
+
+#[test]
+fn a_write_without_the_enable_bit_leaves_the_held_byte_alone() {
     let mut cart = board(&[(0, 1)]);
     read(&mut cart, 0, 0x1012);
     read(&mut cart, 0, 0x1034);

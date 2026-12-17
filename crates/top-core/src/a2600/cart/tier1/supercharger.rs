@@ -196,7 +196,9 @@ impl Mapper {
                 self.ar_commit = true;
                 self.ar_cancel();
             }
-            0x1ff9 if read => self.ar_cancel(),
+            // With upper RAM mapped $1FF9 is an ordinary RAM read, so it counts
+            // as an address change and can land the write (note 12).
+            0x1ff9 if read && UPPER[self.ar_mode()].is_none() => self.ar_cancel(),
             _ => {}
         }
         if self.ar_pending() && changed {

@@ -788,11 +788,14 @@
 //!       address differs from the one before it, and only if that cycle is a
 //!       read of mapped RAM, which stores the held byte before it returns the
 //!       RAM data. Any other fifth cycle lets it expire, and a $1FF8 access or
-//!       a $1FF9 read cancels it earlier. A $1FF8 access applies the held byte
-//!       after the old window answered, whatever its direction.
+//!       a $1FF9 read with the BIOS mapped cancels it earlier. With upper RAM
+//!       mapped a $1FF9 read is an ordinary RAM cycle: it counts, and it can
+//!       be the destination. A $1FF8 access applies the held byte after the
+//!       old window answered, whatever its direction.
 //!     - The comparator is the level of the tape sample under the head. A deck
 //!       that is stopped, or past the end of its tape, delivers no signal and
-//!       reads low. The sample is the anchor sample plus the whole samples in
+//!       reads low, and a deck that reaches the end keeps its play state
+//!       (U-1447 leaves the boundary open). The sample is the anchor sample plus the whole samples in
 //!       the ticks since the anchor, taken from the anchor each time, so any
 //!       split of the same elapsed time reads the same level. A debugger peek of
 //!       $1FF9 reports the level at the last bus cycle.
@@ -809,7 +812,9 @@
 //!       netplay carry them. Rewind and Cue stop the deck. A power cycle leaves
 //!       the cassette where it is. The guest's jump to $F800 with the powered
 //!       BIOS mapped counts as a loader entry the host can poll, with the load
-//!       ID the guest left in RIOT RAM $FA.
+//!       ID the guest left in RIOT RAM $FA. A boot that enters the loader at
+//!       $F800 counts too. A `.mp3` has no tape variant and is refused as not
+//!       a recording.
 //!     - The cassette and the BIOS enter the state identity as one manifest
 //!       hash. Fast load, which replaces the loader's work, is not modelled:
 //!       no note describes the loader's state well enough to do it without the
