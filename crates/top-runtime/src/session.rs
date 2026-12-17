@@ -680,6 +680,12 @@ impl RuntimeSession for top_session::NgcdSession {
         Some("Neo Geo CD RGB (placeholder)")
     }
 
+    /// The debugger's D10 gate is the integrity claim. Mutation is not wired,
+    /// so the session reports no outside writes.
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.integrity_mode(), false)
+    }
+
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
     }

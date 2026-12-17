@@ -8,6 +8,7 @@ mod dma_fifo;
 mod kdebug;
 mod memory_search;
 mod mutation;
+pub(crate) mod neo;
 pub(crate) mod ngp;
 mod profiler;
 mod source;

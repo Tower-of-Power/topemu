@@ -1513,6 +1513,46 @@ impl Memory {
         }))
     }
 
+    /// One 68000 byte for the debugger, decoded without side effects.
+    ///
+    /// Only storage decodes answer: the vector overlay, program RAM, palette,
+    /// card, system ROM, backup RAM and an open upload window. Device ports
+    /// and unmapped addresses answer `None`, so a peek never strobes a latch.
+    pub(super) fn debug_main_byte(&self, c: &Controls, addr: usize) -> Option<u8> {
+        let addr = addr & 0xff_ffff;
+        let narrow = |block: &MemBlock, index: usize| {
+            u8::try_from(read_narrow(block, index, addr, false)).ok()
+        };
+        match addr {
+            0..=0x7f if c.rom_vectors => self.firmware.system.get(addr).copied(),
+            0..=0x1f_ffff => self.ram[PROGRAM].bytes().get(addr).copied(),
+            0x40_0000..=0x7f_ffff => self
+                .video
+                .palette_bytes()
+                .get(palette(self.video.bank(), addr))
+                .copied(),
+            0x80_0000..=0xbf_ffff => narrow(&self.ram[CARD], (addr >> 1) & (CARD_LEN - 1)),
+            0xc0_0000..=0xcf_ffff => self.firmware.system.get(addr & 0x7ffff).copied(),
+            0xd0_0000..=0xdf_ffff => self.ram[SRAM].bytes().get(addr & 0xffff).copied(),
+            0xe0_0000..=0xef_ffff => {
+                let Upload { block, index, .. } = upload(c, addr).filter(|u| u.requested(c))?;
+                if block == SPRITE {
+                    self.ram[block].bytes().get(index).copied()
+                } else if index < self.ram[block].bytes().len() {
+                    narrow(&self.ram[block], index)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Backup RAM decoded at `0xd00000`, for the debugger's storage view.
+    pub(super) fn debug_backup(&self) -> &[u8] {
+        self.ram[SRAM].bytes()
+    }
+
     pub(super) fn main_bus(
         &mut self,
         c: &mut Controls,
