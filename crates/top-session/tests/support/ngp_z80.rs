@@ -130,7 +130,8 @@ pub fn z80_poke(name: &'static str, value: u64) -> RegisterPoke {
 }
 
 /// The edges at which the Z80 starts an instruction at `pc`, in order, over a run of `span`
-/// edges past the first start. Each is a cut at which the Z80 stands between instructions.
+/// edges past the first start. A cut at one of them is a candidate for a cut at which the Z80
+/// stands between instructions, which a poke that changes nothing confirms.
 pub fn starts_at(sound: Sound, pc: u32, span: u64) -> Vec<u64> {
     let mut probe = session(sound);
     probe

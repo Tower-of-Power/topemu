@@ -729,7 +729,8 @@ refuses the whole range (`Refused`), and a range past `$FFFF` is `InvalidTarget`
 logical range is `Refused` for both CPUs, so a freeze is created on the physical view. The
 Z80 has no prefetch queue. It reads an opcode or an operand in the bus cycle that fetches it,
 so a byte edited between two cycles is the byte the next cycle reads, with no refill and no
-timing change, and no edit is refused for aliasing a fetch.
+timing change, and no edit is refused for aliasing a Z80 fetch. The main CPU's queue rule of
+§4.3 still applies to a byte it is about to fetch from the shared RAM.
 
 **Registers.** The names are the Mega Drive Z80's (`A`, `F`, `BC`, `DE`, `HL`, `AF'`, `BC'`,
 `DE'`, `HL'`, `IX`, `IY`, `SP`, `PC`, `I`, `R`, `IM`, `IFF1`, `IFF2`), poked with the Z80 as
