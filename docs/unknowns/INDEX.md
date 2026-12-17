@@ -28,6 +28,8 @@ U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 
 
 U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1400..U-1409, TIA U-1410..U-1429, RIOT U-1430..U-1434, cartridges U-1435..U-1449 and U-1459, controllers and TV standards U-1450..U-1458.
 
+U-1460..U-1499 are reserved for M-A26 phase 6, the ARM-assisted cartridges (R-ARM #416, 2026-12-17): ARM7TDMI instruction set and exceptions U-1460..1469, LPC2103 flash/MAM/RAM/peripherals U-1470..1479, ARM time against the 6507 timeline U-1480..1485, DPC+ U-1486..1489, CDF/CDFJ/CDFJ+ U-1490..1495, spare U-1496..1499.
+
 U-2000..U-2079 are reserved for M-GB (Game Boy / Game Boy Color, epic #742, 2026-12-17): SM83 CPU U-2000..2009, PPU U-2010..2029, APU U-2030..2039, system U-2040..2049, cartridges U-2050..2064, peripherals and link U-2065..2071, Super Game Boy U-2072..2075, tools U-2076..2079.
 
 U-2000 through U-2009 were filed from the [SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17.
