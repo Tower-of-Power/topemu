@@ -78,6 +78,8 @@ pub const ROM: AddressSpace = AddressSpace(2);
 pub const CART_RAM: AddressSpace = AddressSpace(3);
 
 const BUS_MASK: u32 = 0x1fff;
+/// The kind byte of a power input in a `HostInput` event.
+const POWER_INPUT: u8 = 6;
 const HIT_LOG: usize = 128;
 /// The last line a field can show: 675 wraps end a field, counted from zero.
 const LAST_LINE: u16 = 674;
@@ -183,7 +185,16 @@ impl Observer for A2600SharedObserver {
     type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
 
-    fn event(&mut self, _: u8, _: &top_core::Event) {}
+    fn event(&mut self, _: u8, event: &top_core::Event) {
+        // A power input restarts the TIA's beam. The kind byte is the board's
+        // `InputKind::Power` (top-core, a2600 io), in the sixth payload byte.
+        if let (Some(capture), top_core::Event::HostInput { payload, .. }) =
+            (&mut self.capture, event)
+            && payload[5] == POWER_INPUT
+        {
+            capture.power_cycled();
+        }
+    }
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
 
     #[allow(clippy::too_many_lines)] // One match over the probe events keeps the rule order visible.
@@ -433,7 +444,14 @@ impl A2600Debugger {
     /// Fold the pass that ran from `from` to `cut` into the history.
     pub(crate) fn end_pass(&mut self, from: Time, cut: Time) {
         if let Some(capture) = self.exec.obs.capture.take() {
-            self.events.retain(capture.finish(cut.edge), from, cut);
+            let pass = capture.finish(cut.edge);
+            if pass.power_cycled {
+                // The pass crossed a power cycle, so its beam is no longer the
+                // one it started with. What came before belongs to another run.
+                self.restart_events();
+            } else {
+                self.events.retain(pass, from, cut);
+            }
         }
     }
 

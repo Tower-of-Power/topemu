@@ -1829,7 +1829,8 @@ fn a_supercharger_session_offers_the_deck_and_records_its_keys() {
 }
 
 /// `testroms/a2600/beam.s` assembled with ca65 and linked with `rom4k.cfg`,
-/// without the fill and the vectors. The image checksum is in `SHA256SUMS`.
+/// without the fill and the vectors. The image checksum is in `SHA256SUMS`. The
+/// event viewer test in `top-ui` holds a second copy: keep the two equal.
 const BEAM_CODE: &[u8] = &[
     0x78, 0xd8, 0xa2, 0xff, 0x9a, 0xa9, 0x02, 0x85, 0x00, 0x85, 0x02, 0x85, 0x02, 0x85, 0x02, 0xa9,
     0x00, 0x85, 0x00, 0xa9, 0x02, 0x85, 0x01, 0xa2, 0x05, 0x85, 0x02, 0xca, 0xd0, 0xfb, 0xa9, 0x00,
@@ -1881,6 +1882,8 @@ fn the_event_viewer_places_each_chip_access_on_its_colour_clock() {
             on_line == signature
         })
         .collect();
+    // Nine kernel lines start with the loop's branch. The tenth is the first,
+    // which follows the setup, and may be cut by the field.
     assert!(matching.len() >= 8, "{} lines match", matching.len());
     for line in matching {
         assert_eq!(
@@ -1899,6 +1902,20 @@ fn the_event_viewer_places_each_chip_access_on_its_colour_clock() {
     // Turning capture off releases the history.
     session.set_a2600_events(false).unwrap();
     assert_eq!(session.a2600_events_view(), Err(DebugError::Unavailable));
+}
+
+#[test]
+fn a_power_cycle_restarts_the_event_history() {
+    let mut session = boot(beam());
+    session.set_a2600_events(true).unwrap();
+    run(&mut session);
+    run(&mut session);
+    let before = session.a2600_events_view().unwrap().epoch;
+    session.reset(ResetKind::PowerOn).unwrap();
+    run(&mut session);
+    let after = session.a2600_events_view().unwrap();
+    assert_ne!(after.epoch, before);
+    assert!(after.fields.iter().all(|field| field.lines.len() < 700));
 }
 
 #[test]

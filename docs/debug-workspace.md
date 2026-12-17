@@ -120,7 +120,7 @@ I/O ports and timer, and to a cartridge hotspot on a grid of colour clocks by
 lines over a field. Select **Start capture**, then run or step the game. Capture is
 opt-in and off by default. While it is on the console runs through the observed
 path, as it does for a breakpoint, and it never changes the machine. Stopping the
-capture releases the history, and loading a state or rewinding starts a new one.
+capture releases the history, and loading a state, rewinding or a power cycle starts a new one.
 
 - **Position.** A mark sits on the colour clock where the chip sees the access. A
   TIA write takes effect on the first clock after its CPU cycle (three clocks per

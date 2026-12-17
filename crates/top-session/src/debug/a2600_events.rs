@@ -139,6 +139,9 @@ pub(crate) struct Pass {
     lost: u64,
     /// The instruction that issued the last cycle, for the next pass.
     pub(crate) pc: u32,
+    /// The console was powered off and on during the pass, which restarts the
+    /// beam: the counter this collector was seeded with no longer holds.
+    pub(crate) power_cycled: bool,
 }
 
 /// The collector of one armed pass.
@@ -157,6 +160,7 @@ pub(crate) struct Mark {
     events: usize,
     lines: usize,
     lost: u64,
+    power_cycled: bool,
 }
 
 /// Where the machine stands at a cut, for seeding a pass.
@@ -198,7 +202,13 @@ impl Capture {
             events: self.pass.events.len(),
             lines: self.pass.lines.len(),
             lost: self.pass.lost,
+            power_cycled: self.pass.power_cycled,
         }
+    }
+
+    /// A power input reached the machine in this pass.
+    pub(crate) fn power_cycled(&mut self) {
+        self.pass.power_cycled = true;
     }
 
     pub(crate) fn rewind(&mut self, mark: &Mark) {
@@ -207,6 +217,7 @@ impl Capture {
         self.pass.events.truncate(mark.events);
         self.pass.lines.truncate(mark.lines);
         self.pass.lost = mark.lost;
+        self.pass.power_cycled = mark.power_cycled;
     }
 
     /// Read one probe event. Only instruction starts and completed cycles matter.
