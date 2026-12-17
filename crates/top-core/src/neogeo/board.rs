@@ -381,7 +381,10 @@
 //!     the mirror to CFFFFF. The two MV-1C mask-ROM images are 512 KiB. MAME
 //!     keeps the whole image in the region but maps only the first 128 KiB;
 //!     Geolith reads at address `& 0x1FFFF`. Whether the hardware banks the
-//!     other three 128 KiB is unknown. [U-2410] \[1]\[6]
+//!     other three 128 KiB is unknown. The dumps do not depend on it: in
+//!     `sp-45.sp1` the four quarters are identical and in `sp-j3.sp1` the
+//!     upper three are blank (CORPUS0, `crates/top-content/src/firmware/neogeo.rs`
+//!     quirk 3). [U-2410] \[1]\[6]
 //! 18. **Wait states.** The cartridge connector carries ROMWAIT, PWAIT0, PWAIT1
 //!     and PDTACT lines so that slow ROM can stall the 68000 (the signals are
 //!     in the MAME connector table). No reference models cartridge wait states:
@@ -419,9 +422,11 @@
 //! Roles: **BIOS** (68000 system ROM, byte-swapped pairs in MAME's loader),
 //! **SM1** (Z80 system ROM), **SFIX** (system fix-layer ROM), **L0** (000-lo,
 //! the Y-zoom ROM). All values below are from the MAME `neogeo` and `aes`
-//! BIOS tables at the pinned revision; they have not been compared with the
-//! maintainer's private corpus, which CORPUS0 (#824) inventories. Hash
-//! equality is the identification; the file names are MAME's. SHA-1:
+//! BIOS tables at the pinned revision. CORPUS0 (#824) found every one of them
+//! in the maintainer's private corpus; sizes, byte order, accepted rows, the
+//! game-carried images and the missing firmware are in
+//! `crates/top-content/src/firmware/neogeo.rs`. Hash equality is the
+//! identification; the file names are MAME's. SHA-1:
 //! \[1]
 //!
 //! ```text

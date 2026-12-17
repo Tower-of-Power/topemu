@@ -15,11 +15,11 @@ A wrong firmware role matrix refuses a valid console or runs a game on the wrong
 
 ## What the references say
 
-MAME's BIOS table lists 16 MVS images, three AES images and the Universe BIOS series with one SM1/SFIX/L0 set from a NEO-MVH MV1FS board (`mame@7713cf71:src/mame/snk/neogeo.cpp:2190-2412`). The board table says the MV-1B has no SM1 ROM (`mame@7713cf71:src/mame/snk/neogeo.cpp:60-97`); MAME loads SM1 for every MVS row. The two mask-ROM BIOS files are 512 KiB and MAME maps only the first 128 KiB (`mame@7713cf71:src/mame/snk/neogeo.cpp:1722-1740`); Geolith reads the lower 128 KiB (`Geolith@b165a0df:src/geo_m68k.c:898-900,969-971`). CORPUS0 (#824) will inventory the owner's copies.
+MAME's BIOS table lists 16 MVS images, three AES images and the Universe BIOS series with one SM1/SFIX/L0 set from a NEO-MVH MV1FS board (`mame@7713cf71:src/mame/snk/neogeo.cpp:2190-2412`). The board table says the MV-1B has no SM1 ROM (`mame@7713cf71:src/mame/snk/neogeo.cpp:60-97`); MAME loads SM1 for every MVS row. The two mask-ROM BIOS files are 512 KiB and MAME maps only the first 128 KiB (`mame@7713cf71:src/mame/snk/neogeo.cpp:1722-1740`); Geolith reads the lower 128 KiB (`Geolith@b165a0df:src/geo_m68k.c:898-900,969-971`). CORPUS0 (#824) found every image of those tables, both Irritating Maze BIOS images and nothing else except the `FBNeo`-only NeoOpen BIOS, and exactly one SM1/SFIX pair in all five archives it read (`crates/top-content/src/firmware/neogeo.rs`). In the corpus dumps the upper 384 KiB of the two 512 KiB images carry no further code: `sp-45.sp1` repeats one 128 KiB program four times and `sp-j3.sp1` is blank (`0xFF`) after its first 128 KiB (single-source, corpus).
 
 ## How it could be settled
 
-The CORPUS0 hash inventory and a trace of an MV-1C boot looking for accesses above 128 KiB of the BIOS window and for the sound ROM source.
+The CORPUS0 inventory is done and found no MV-1B-specific firmware. What is left: an MV-1B boot trace showing the Z80 ROM source, and an MV-1C trace looking for accesses above 128 KiB of the BIOS window. The second matters only for undumped images, since the dumped data is the same in every 128 KiB quarter that holds code.
 
 ## Current implementation choice
 
