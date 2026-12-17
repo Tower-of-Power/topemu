@@ -34,6 +34,18 @@ shared `top-6502` NMOS 6507 profile (decimal enabled, no IRQ, NMI or SO),
 RAM, ports and timer. Keep mapper modules in `a2600::cart`. Keep chip
 crates under the architecture lint, free of host formats and I/O.
 
+The [top-a2600] crate is the family crate. It owns the right-jack
+[24LC256 EEPROM][eeprom] (`SaveKey` and `AtariVox`) and its local protocol
+tests. Run `cargo test -p top-a2600 --lib` to exercise them independently.
+`top_core::a2600` keeps `System<A2600>`, the scheduler, the state adapters
+and the debugger, and re-exports the moved items through its own `eeprom`
+module. The write-cycle length depends on `Config` and `CPU_TICKS`, which
+stay in `top-core`: the crate takes the cycle count as an argument. The
+crate must stay independent of `top-core`, `top-content`, `top-session` and
+every sibling family. State identity is unchanged by the move: the EEPROM
+serial keeps instance path `[7,0,0,0]` and its image keeps block key 1.
+Cartridge logic moves in a later cut.
+
 Use a static [Composition] with a local resource table, 6507 at rank
 zero, initially identical Fast and Exact ordering. Keep the default
 `REFERENCE_DOMAIN = DomainId::Md` and `reference_bounds`. Accept ordered
@@ -544,6 +556,8 @@ and their frame-step target in ADR-0013.
 [RIOT]: ../../crates/top-riot/src/lib.rs
 [cartridge]: ../../crates/top-core/src/a2600/cart/mod.rs
 [I/O]: ../../crates/top-core/src/a2600/io.rs
+[top-a2600]: ../../crates/top-a2600/src/lib.rs
+[eeprom]: ../../crates/top-a2600/src/eeprom.rs
 [unknowns]: ../unknowns/INDEX.md
 [clean]: ../process/CLEAN-ROOM.md
 [Composition]: ../../crates/top-core/src/exec.rs
