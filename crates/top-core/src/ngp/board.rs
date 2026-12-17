@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SYS §§1–5, 12. One main-bus receipt serves the TLCS and its DMA substitute.
 use super::{
-    Audio, CAPACITY, Config, Exec, Execution, Input, Mcu, Model, Resource, Rtc, Source, Z80,
+    Audio, CAPACITY, Config, Exec, Execution, Input, Mcu, Model, Off, Resource, Rtc, Source, Z80,
 };
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, ProbeEvent, Reservation, Size, SourceId, Transaction,
@@ -331,6 +331,7 @@ pub(super) struct MainPort<'a, 'e, X: Exec> {
     pub memory: &'a mut Memory,
     pub mcu: &'a mut Mcu,
     pub rtc: &'a mut Rtc,
+    pub off: &'a mut Off,
     pub flash: &'a mut Flash,
     pub profile: Profile,
     pub model: Model,
@@ -347,11 +348,19 @@ impl<X: Exec> MainPort<'_, '_, X> {
         match a {
             0x3c..=0x3f | 0x5c..=0x5f | 0x68..=0x6c => b.selects.write(a.to_le_bytes()[0], v),
             0..=0x80 => self.mcu.write(a.to_le_bytes()[0], v),
-            0x90..=0x97 => self.rtc.write(a.to_le_bytes()[0], v),
+            0x90..=0x9b => {
+                self.rtc.write(a.to_le_bytes()[0], v);
+                // The alarm line is INT0 itself (MCU §21, U-1322).
+                self.mcu.pin(Source::Int0, self.rtc.line());
+            }
             0xa0..=0xa3 | 0xb8 => self.audio.main_write(a, v, at),
             0xb2 => b.io[0] = v & 1,
             0xb3 => b.io[1] = v & 4,
-            0xb4..=0xb7 => b.io[a as usize - 0xb2] = v,
+            0xb6 => {
+                b.io[4] = v;
+                self.off.b6(v, at, self.instruction_address >= 0xff_0000);
+            }
+            0xb4 | 0xb5 | 0xb7 => b.io[a as usize - 0xb2] = v,
             0xb9 => b.gate(self.mcu, self.sound, v, at),
             0xba => b.strobe(self.sound),
             0xbc => b.mailbox = v,

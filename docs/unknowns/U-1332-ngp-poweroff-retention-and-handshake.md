@@ -21,3 +21,12 @@ Fill work and sound RAM with distinguishable sentinels. Save, power-cycle, swap 
 Keep an opaque console profile with main and sound RAM plus RTC. Let firmware own the resume decision and persist after guest shutdown has reached its wait state.
 
 See also [U-1316](U-1316-ngp-standby.md) and [U-1322](U-1322-ngp-rtc-alarm.md).
+
+**RTC1 update (2026-12-17).** Version 1 of the board's off-path tracker
+(`Shutdown`, chunk `NSDN`) records a BIOS `$50` write to `$B6` and a
+following STOP-mode HALT in BIOS space. Powered-on operation is a BIOS `$05`
+write since the last reset, so the initial battery wait cannot qualify. A
+Power press while powered on is recorded as the shutdown request. A `$05`
+write before the HALT cancels the sequence. The tracker reports and never
+changes the guest. Completion of the retained range and the physical RAM
+domains stay open, as does the per-firmware row.

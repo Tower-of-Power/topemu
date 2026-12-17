@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0019. Keep board receipts and CPU continuations in separate instances.
 use super::{
-    Config, Cpu, EPOCH, Grid, Machine, Mcu, Ngp, System, Time, Z80,
+    Config, Cpu, EPOCH, Grid, Machine, Mcu, Ngp, Off, OffState, Source, System, Time, Z80,
     board::{Board, FLASH_PATH, PATH},
     sound,
 };
@@ -38,6 +38,8 @@ pub struct Scalars {
     mixer: NgpMixer,
     #[id(8)]
     flash: Flash,
+    #[id(9)]
+    off: OffState,
 }
 
 impl Machine {
@@ -51,6 +53,7 @@ impl Machine {
             psg: *self.audio.psg.state(),
             mixer: self.audio.mixer,
             flash: self.flash,
+            off: self.off.state(),
         };
         self.save_scalars(&mut s);
         s
@@ -73,6 +76,7 @@ impl Stateful for Machine {
         self.audio.psg.save_scalars(&mut s.psg);
         self.audio.mixer.save_scalars(&mut s.mixer);
         s.flash = self.flash;
+        self.off.save_scalars(&mut s.off);
     }
     fn load_scalars(&mut self, s: &Scalars) {
         self.board = s.board;
@@ -83,6 +87,7 @@ impl Stateful for Machine {
         self.audio.psg.load_scalars(&s.psg);
         self.audio.mixer.load_scalars(&s.mixer);
         self.flash = s.flash;
+        self.off.load_scalars(&s.off);
         // A retained run replays from its recovery image. Pairs captured by the
         // withdrawn attempt must not be published twice.
         if let Some(capture) = &mut self.audio.output {
@@ -113,6 +118,7 @@ impl Stateful for Machine {
         describe_instance::<T6w28, W>(T6w28::PATH, w);
         describe_instance::<NgpMixer, W>(NgpMixer::PATH, w);
         describe_instance::<Flash, W>(FLASH_PATH, w);
+        describe_instance::<Off, W>(OFF_PATH, w);
     }
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         f(PATH, Self::CHUNK, scalar_hash(PATH, Self::CHUNK, &s.board));
@@ -151,9 +157,15 @@ impl Stateful for Machine {
             Flash::CHUNK,
             scalar_hash(FLASH_PATH, Flash::CHUNK, &s.flash),
         );
+        f(
+            OFF_PATH,
+            Off::CHUNK,
+            scalar_hash(OFF_PATH, Off::CHUNK, &s.off),
+        );
     }
     fn validate(s: &Scalars, c: &Config) -> Result<(), StateError> {
         Rtc::validate(&s.rtc, &())?;
+        Off::validate(&s.off, &())?;
         Cpu::validate(&s.cpu, &())?;
         let mut cpu = Cpu::default();
         cpu.load_scalars(&s.cpu);
@@ -166,6 +178,9 @@ impl Stateful for Machine {
         let tx = &b.sound;
         Z80::validate_transaction(&s.sound, tx, 0)?;
         if b.pad > 127
+            // Power is active low on the NMI pin, and the alarm line is INT0.
+            || s.mcu.level(Source::Nmi) == b.power
+            || s.mcu.level(Source::Int0) != s.rtc.line()
             || b.io[0] > 1
             || b.io[1] & !4 != 0
             || b.events.iter().flatten().any(|e| !e.valid())
@@ -220,6 +235,7 @@ impl Stateful for Machine {
             || !s.mcu.valid_at(t)
             || s.rtc.next < t
             || s.rtc.next - t > TICKS_PER_SECOND
+            || !s.off.valid_at(t)
             || !b.kge.valid_at(t, c.model.kind())
             || s.mixer.frontier() != t
             || b.shared_until > t && !shared_grant && b.shared_m1_tail.is_none()
@@ -299,13 +315,25 @@ impl FileMachine for Machine {
                 previous: None,
             },
             &mut s.flash,
+        )?;
+        v.instance(
+            OFF_PATH,
+            &Schema {
+                tag: Off::CHUNK,
+                version: Off::VERSION,
+                previous: None,
+            },
+            &mut s.off,
         )
     }
 }
 
+/// Instance path of the BIOS off path tracker (ADR-0019 Power and shutdown sequence).
+const OFF_PATH: [u8; 4] = *b"NPSD";
+
 struct Media {
     board: [u8; 2],
-    calendar: [u8; 7],
+    boot: [u8; 59],
     profile: [u8; 40],
     normalized: [u8; 32],
     bios: [u8; 20],
@@ -314,7 +342,7 @@ struct Media {
 impl Media {
     fn new(c: &Config) -> Self {
         Self {
-            calendar: c.calendar,
+            boot: c.boot.bytes(),
             board: [c.model as u8, u8::from(c.synthetic)],
             bios: sha1::Sha1::digest(&c.bios).into(),
             profile: c.profile.identity(),
@@ -339,8 +367,8 @@ impl Media {
                     bytes: &self.board,
                 },
                 IdentityField {
-                    name: "NGP fixed RTC seed",
-                    bytes: &self.calendar,
+                    name: "NGP RTC inputs, start calendar and initial profile",
+                    bytes: &self.boot,
                 },
                 IdentityField {
                     name: "NGP firmware SHA-1",
