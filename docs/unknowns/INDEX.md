@@ -407,6 +407,10 @@ U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1
 | [U-0965](U-0965-svp-game-genie-edge.md) | md | SVP Game Genie | Does a patch follow the connector (68000 reads, DMA beats after the latch) and never reach DSP ROM reads? | low — only codes on DSP code or latched DMA words differ |
 | [U-0966](U-0966-edcd-red-screen.md) | 32xcd | EDCD launcher, Mode 1 | Which guest operation first diverges before the solid red picture after EDCD startup? | medium — single title kit does not reach gameplay |
 | [U-0967](U-0967-pro-renderer-timing.md) | 32x | PRO ORFX / CartFX-HUR | How do the kit 14 ORFX and v4 CartFX-HUR boards arbitrate PSRAM and time queued work on the console? | medium — a lost command can stall boot or expose an incomplete frame |
+| [U-1352](U-1352-ngp-flash-identification.md) | ngp | Flash identification | Which retail revisions use each ID pair, and how do array/ID aliases and absent selects read? | medium — wrong topology or sector geometry can lose saves |
+| [U-1353](U-1353-ngp-flash-protection.md) | ngp | Flash protection | What locks ship set, and can the console verify, set or clear them? | medium — a missing lock can allow unintended code or save erasure |
+| [U-1354](U-1354-ngp-flash-busy-status.md) | ngp | Flash busy status | What are the per-profile poll bits and deadlines for successful and failed operations? | medium — affects save completion, instruction fetches and watchdog interaction |
+| [U-1355](U-1355-ngp-bios-flash-traces.md) | ngp | BIOS flash calls | What command, status and return sequences do individual retail BIOS builds use? | medium — may affect boot and saves on specific firmware revisions |
 
 ## Reading notes
 

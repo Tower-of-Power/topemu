@@ -157,6 +157,7 @@ mod mapper;
 mod meganet;
 pub mod megasd;
 mod megasd_v3;
+pub mod ngp;
 mod paprium;
 mod pier_spi;
 #[cfg(feature = "board-exceptions")]
