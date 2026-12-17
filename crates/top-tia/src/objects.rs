@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Object-clock sequencers. See the crate spec §§4–6 for age and phase conventions.
 
+use super::view::{BallView, MissileView, ObjectView, PlayerView};
 use top_state::Pod;
 
 const IDLE: u8 = 255;
@@ -67,6 +68,18 @@ impl Object {
 
     fn advance(&mut self) {
         self.c = if self.c == 159 { 0 } else { self.c + 1 };
+    }
+
+    /// The debugger's copy. `to_decode` is the distance to the next count
+    /// that starts a copy under the owner's pattern.
+    fn view(self, to_decode: u8) -> ObjectView {
+        ObjectView {
+            counter: self.c,
+            drawing: self.age != IDLE,
+            moving: self.moving,
+            motion: (self.stop ^ 8) & 15,
+            to_decode,
+        }
     }
 
     fn valid(self) -> bool {
@@ -189,6 +202,20 @@ impl Player {
     /// Ticks that cannot start a draw.
     pub fn distance(self) -> u8 {
         decode_distance(self.obj.c, self.pattern)
+    }
+
+    /// The debugger's copy of the player.
+    pub fn view(self) -> PlayerView {
+        PlayerView {
+            object: self.obj.view(self.distance()),
+            pattern: self.pattern,
+            scale: self.scale,
+            bit: self.bit,
+            graphics: self.live,
+            delayed_graphics: self.old,
+            delayed: self.delayed,
+            reflect: self.reflect,
+        }
     }
 
     pub fn skip(&mut self, n: u16) {
@@ -354,6 +381,27 @@ impl Pulse {
     /// pattern, or 0 for the ball.
     pub fn distance(self, pattern: u8) -> u8 {
         decode_distance(self.obj.c, pattern)
+    }
+
+    /// The debugger's copy of a missile whose player has `pattern`.
+    pub fn view_missile(self, pattern: u8) -> MissileView {
+        MissileView {
+            object: self.obj.view(self.distance(pattern)),
+            width: self.width,
+            enabled: self.live,
+            locked: self.lock,
+        }
+    }
+
+    /// The debugger's copy of the ball.
+    pub fn view_ball(self) -> BallView {
+        BallView {
+            object: self.obj.view(self.distance(0)),
+            width: self.width,
+            enabled: self.live,
+            delayed_enabled: self.old,
+            delayed: self.delayed,
+        }
     }
 
     pub fn skip(&mut self, n: u16) {
