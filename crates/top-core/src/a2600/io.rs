@@ -82,8 +82,8 @@
 //!   and wins over D6, and a rising edge on D6 with D5 low advances it
 //!   (item 42's hardware rule, not Stella's level trigger). The cartridge
 //!   side (CM bank select, RAM window, cassette) does not touch it. Function
-//!   and Shift read high while pressed and INPT1 and INPT2 sit at VCC
-//!   (items 44 and 45). A power cycle puts the counter back at column 0 and
+//!   and Shift read high while pressed (item 44) and INPT1 and INPT2 sit at
+//!   VCC (item 45). A power cycle puts the counter back at column 0 and
 //!   keeps held keys.
 //! - The `MindLink` (§10) keeps its word in the sample and its shift state
 //!   in the encoder byte: the number of bits presented so far (it
@@ -1983,7 +1983,8 @@ pub(super) fn mates(jacks: &[Jack; 2]) -> [Mate; 2] {
         },
         Connection::SUPPLY,
     ];
-    right.pins = 15 & !(((pressed >> 1) & 1) << 2) & !(((pressed >> 3) & 1) << 3);
+    // Row 1 pulls pin 3 (bit 2) low and row 3 pulls pin 4 (bit 3) low.
+    right.pins = 15 & !(((pressed & 0b0010) << 1) | (pressed & 0b1000));
     right.trigger = pressed & 4 == 0;
     right.analog = [
         Connection::SUPPLY,
