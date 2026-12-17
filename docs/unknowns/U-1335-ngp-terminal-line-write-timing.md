@@ -19,3 +19,5 @@ On both models change the suspected register before/after the compare and VBlank
 ## Current implementation choice
 
 Use the ares $8006 inclusive/clamped terminal line and $C6 reset in the reference implementation.
+
+See also [U-1338](U-1338-ngp-kge-ref-writes.md).

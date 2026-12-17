@@ -419,6 +419,16 @@ U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1
 | [U-1333](U-1333-ngp-rtc-crystal-and-off-domain.md) | ngp | RTC clock domain | Is the RTC oscillator 32.768 kHz on each board, and what advances or wakes the system in HALT, STOP and while off? | medium — alarm wake, time replay and RTC phase |
 | [U-1334](U-1334-ngp-k2ge-mode-privilege.md) | ngp | K2GE mode privilege | Which signal authenticates a MODE write, and how do foreign BIOS pairings behave? | medium — accurate K1GE compatibility mode |
 | [U-1335](U-1335-ngp-terminal-line-write-timing.md) | ngp | Terminal line | Which mode can change the raster terminal line, when does the write take effect and what happens below line 152? | medium — refresh and raster edges |
+| [U-1336](U-1336-ngp-kge-line-latch.md) | ngp | Next-line latches and micro-DMA | Where are the next-line latches relative to CPU and micro-DMA writes? | high — line placement of raster effects |
+| [U-1337](U-1337-ngp-kge-hblank-edges.md) | ngp | HBlank pin timing | At what clocks do both HBlank pin edges occur, including the terminal pulse? | high — timer 0 and micro-DMA |
+| [U-1338](U-1338-ngp-kge-ref-writes.md) | ngp | Terminal-line register writes | How do privilege and live changes affect the terminal-line comparator? | medium — programmable cadence and wrap |
+| [U-1339](U-1339-ngp-kge-raster-readback.md) | ngp | Raster readback and counter reload | What is the H counter reload phase and are paired raster reads coherent? | medium — polling and rollover |
+| [U-1340](U-1340-ngp-kge-mode-privilege.md) | ngp | K2GE mode write protection | What hardware grants MODE writes and resets the lock? | high — game palette mode selection |
+| [U-1341](U-1341-ngp-kge-window-vint.md) | ngp | Window sampling and VINT | When do window bounds latch and how do they affect shortened-window VINT? | high — window raster effects and interrupts |
+| [U-1342](U-1342-ngp-kge-vram-arbitration.md) | ngp | VRAM arbitration and fetch deadlines | What are the display fetch slots and VRAM contention rules? | high — sprite dropout and raster updates |
+| [U-1343](U-1343-ngp-kge-palette-bus.md) | ngp | Palette byte accesses and output latency | How do color palette byte access and DAC output timing behave? | medium — raster palette changes |
+| [U-1344](U-1344-ngp-kge-reset-retention.md) | ngp | Reset domains and RAM retention | What survives software reset and what is visible at cold boot? | medium — boot and reset state |
+| [U-1345](U-1345-ngp-kge-reserved-background.md) | ngp | Reserved decode and background control | How do reserved addresses and undocumented background control modes behave? | medium — background output and probes |
 | [U-1346](U-1346-t6w28-port-latch.md) | ngp | T6W28 port latch | How do selection and data-only writes behave across PSG ports? | medium — pitch and panning |
 | [U-1347](U-1347-t6w28-oscillator-timing.md) | ngp | T6W28 oscillators | What are the reload, feedback and reset rules? | medium — pitch and noise |
 | [U-1348](U-1348-ngp-sound-bus-gates.md) | ngp | Sound bus gates | Which CPU writes reach the PSG and what state resets or freezes? | high — boot and sample playback |

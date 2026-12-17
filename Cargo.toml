@@ -33,6 +33,7 @@ members = [
     "crates/top-m68000",
     "crates/top-vdp",
     "crates/top-lspc",
+    "crates/top-k2ge",
     "crates/top-psg",
     "crates/top-vectors",
     "crates/top-z80",
