@@ -681,6 +681,8 @@ impl Tia {
     /// [`Self::segments`]) with `pending` as its write. Timing writes
     /// (VSYNC to RSYNC), HMOVE and the missile locks go through the general
     /// path: they move the beam, start motion or bind objects together.
+    /// Objects that already move or lock make [`Self::still`] false, which
+    /// refuses the segment as well.
     fn segment_ready(&self, pending: Option<(u8, u8)>) -> bool {
         let t = &self.timing;
         t.h >= if t.bar { 76 } else { HBLANK_CLOCKS }
@@ -693,7 +695,9 @@ impl Tia {
 
     /// Clocks, counting the next one, whose register state is the same: no
     /// queued write retires before the clock after them. A graphics write
-    /// retires at the first call that follows it.
+    /// retires at the first call that follows it, so it counts as one; a
+    /// `slow_capture` graphics write retires in two steps (live, then the
+    /// other player's old copy) and is split at both.
     fn quiet_clocks(&self) -> u16 {
         self.queue
             .iter()
