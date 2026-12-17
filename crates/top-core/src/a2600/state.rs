@@ -33,7 +33,7 @@ const JACK_CHUNK: [u8; 4] = *b"A26J";
 const INPUT_CHUNK: [u8; 4] = *b"A26I";
 const SERIAL_CHUNK: [u8; 4] = *b"A26E";
 const BOARD_VERSION: u16 = 3;
-const CART_VERSION: u16 = 3;
+const CART_VERSION: u16 = 4;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
 pub struct Parameters {
@@ -280,6 +280,9 @@ impl Stateful for Machine {
         if let Some(ram) = &self.cart.ram {
             f(ram);
         }
+        if let Some(flash) = &self.cart.flash {
+            f(flash);
+        }
         if let Some(image) = &self.ports.image {
             f(&image.working);
         }
@@ -289,6 +292,9 @@ impl Stateful for Machine {
         f(&mut self.riot.ram);
         if let Some(ram) = &mut self.cart.ram {
             f(ram);
+        }
+        if let Some(flash) = &mut self.cart.flash {
+            f(flash);
         }
         if let Some(image) = &mut self.ports.image {
             f(&mut image.working);

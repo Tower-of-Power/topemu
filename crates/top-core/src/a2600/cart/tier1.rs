@@ -7,7 +7,11 @@ use top_state::{MemBlock, MemClass, MemId, Pod, file::PowerOn};
 
 use super::{Bank, BankWindow, Cartridge, Hotspot, MapperError, Scheme};
 
+mod tier2;
+
 const HOTSPOT_CAPACITY: usize = 64;
+
+use tier2::Loc;
 
 #[derive(Clone, Copy, Pod)]
 pub struct Latches {
@@ -30,6 +34,18 @@ pub struct Latches {
     /// Multicart: index of the mounted slice.
     #[id(7)]
     pub(super) game: u8,
+    /// WD and FA2: CPU cycles seen so far, the clock of their delays.
+    #[id(8)]
+    pub(super) stamp: u64,
+    /// WD: cycle of the pending layout's hotspot read. FA2: cycle at which a
+    /// started flash command completes.
+    #[id(9)]
+    pub(super) mark: u64,
+    /// 4A50: address and data of the previous cycle.
+    #[id(10)]
+    pub(super) last_addr: u16,
+    #[id(11)]
+    pub(super) last_data: u8,
 }
 
 const RAM_SEGMENT: u16 = 0x100;
@@ -54,12 +70,23 @@ impl Latches {
             staged: 0,
             flags: 0,
             game,
+            stamp: 0,
+            mark: 0,
+            last_addr: 0,
+            last_data: 0,
         }
     }
 
     pub(in crate::a2600) fn valid(self, scheme: Scheme, geometry: Geometry) -> bool {
         let Geometry { banks, ram_banks } = geometry;
         let games = scheme.multicart_games().unwrap_or(1);
+        if let Some(ok) = self.valid_tier2(scheme, banks) {
+            return ok
+                && self.high_ram == 0
+                && !self.fe_armed
+                && self.staged == 0
+                && self.game == 0;
+        }
         let rom_ok = if scheme == Scheme::ThreeEPlus {
             self.rom == [0; 3]
         } else {
@@ -86,6 +113,10 @@ impl Latches {
             _ => self.flags == 0,
         };
         rom_ok
+            && self.stamp == 0
+            && self.mark == 0
+            && self.last_addr == 0
+            && self.last_data == 0
             && seg_ok
             && flag_ok
             && if scheme == Scheme::E7 {
@@ -117,6 +148,8 @@ pub struct Mapper {
     boot_latches: Latches,
     cv_ram_image: Option<Box<[u8]>>,
     ram_banks: u16,
+    /// FA2's guest flash.
+    pub(in crate::a2600) flash: Option<MemBlock>,
     /// Multicart slice currently copied into `rom`.
     mounted: u8,
     pub(in crate::a2600) latches: Latches,
@@ -178,28 +211,11 @@ impl Mapper {
             rom = slice_of(&whole, game, slice);
             image = Some(whole);
         }
-        let (ram_len, ram_banks) = match scheme {
-            Scheme::Rom4KSc
-            | Scheme::F8Sc
-            | Scheme::F6Sc
-            | Scheme::F4Sc
-            | Scheme::EfSc
-            | Scheme::DfSc
-            | Scheme::BfSc => (128, 0),
-            Scheme::Fa => (256, 0),
-            Scheme::Cv => (1024, 0),
-            Scheme::E7 => (2048, 0),
-            Scheme::ThreeE => (32 * 1024, 32),
-            // One plus the byte six bytes from the end, 1 KiB per bank.
-            Scheme::ThreeEx => {
-                let banks = u16::from(rom[rom.len() - 6]) + 1;
-                (usize::from(banks) * 1024, banks)
-            }
-            Scheme::ThreeEPlus => (usize::from(PLUS_RAM_BANKS) * 512, PLUS_RAM_BANKS),
-            _ => (0, 0),
-        };
+        let (ram_len, ram_banks) = ram_geometry(scheme, &rom);
         let ram = (ram_len != 0)
             .then(|| MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, ram_len));
+        let rom = Self::normalize(scheme, rom);
+        let mut rom = rom;
         let cv_ram_image = (scheme == Scheme::Cv && rom.len() == 4096).then(|| rom[..1024].into());
         match (scheme, rom.len()) {
             (Scheme::Rom2K, 4096) => rom = rom[..2048].into(),
@@ -221,6 +237,7 @@ impl Mapper {
             boot_latches: Latches::cold(game),
             cv_ram_image,
             ram_banks,
+            flash: Self::flash_block(scheme, path),
             mounted: game,
             latches: Latches::cold(game),
             ram,
@@ -234,9 +251,10 @@ impl Mapper {
                 [boot_bank(scheme), 0, 0]
             }
             Scheme::Sb => [last, 0, 0],
+            Scheme::Cm => [3, 0, 0],
             _ => [0; 3],
         };
-        if vary_banks && scheme != Scheme::ThreeEPlus {
+        if vary_banks && !matches!(scheme, Scheme::ThreeEPlus | Scheme::S4A50) {
             let windows = if scheme == Scheme::E0 { 3 } else { 1 };
             let count = mapper.bank_count();
             for (i, bank) in rom_latches[..windows].iter_mut().enumerate() {
@@ -285,7 +303,7 @@ impl Mapper {
     pub(in crate::a2600) fn bank_count(&self) -> u16 {
         let size = match self.scheme {
             Scheme::Rom2K | Scheme::Cv => return 1,
-            Scheme::E0 | Scheme::ThreeEPlus => 1024,
+            Scheme::E0 | Scheme::ThreeEPlus | Scheme::Wd | Scheme::WdSw => 1024,
             Scheme::E7 | Scheme::ThreeF | Scheme::ThreeE | Scheme::ThreeEx => 2048,
             _ => 4096,
         };
@@ -408,7 +426,7 @@ impl Mapper {
             | Scheme::EfSc
             | Scheme::DfSc
             | Scheme::BfSc => 0x1100,
-            Scheme::Fa => 0x1200,
+            Scheme::Fa | Scheme::Fa2 => 0x1200,
             _ => 0x1000,
         }
     }
@@ -441,7 +459,7 @@ impl Mapper {
                 (sel & RAM_SEGMENT != 0)
                     .then(|| split(address ^ 0x0200, 512, usize::from(sel & !RAM_SEGMENT) * 512))
             }
-            (Scheme::Fa, 0x1000..=0x11ff) => Some(split(address, 256, 0)),
+            (Scheme::Fa | Scheme::Fa2, 0x1000..=0x11ff) => Some(split(address, 256, 0)),
             (Scheme::E7, 0x1000..=0x17ff) if self.latches.rom[0] == self.last_bank() => {
                 Some(split(address, 1024, 0))
             }
@@ -451,7 +469,10 @@ impl Mapper {
                 1024 + usize::from(self.latches.high_ram) * 256,
             )),
             (Scheme::Cv, 0x1000..=0x17ff) => Some(split(address ^ 0x0400, 1024, 0)),
-            _ => None,
+            _ => self
+                .wd_ram_port(address)
+                .or_else(|| self.cm_ram_port(address))
+                .or_else(|| self.s4a50_ram_port(address)),
         }
     }
 
@@ -465,6 +486,11 @@ impl Mapper {
                 let bank = self.latches.rom.as_slice().get(slot).copied().unwrap_or(7);
                 usize::from(bank) * 1024 + (addr & 1023)
             }
+            Scheme::Wd | Scheme::WdSw => self.wd_offset(addr),
+            Scheme::S4A50 => match self.loc_4a50(address) {
+                Loc::Rom(offset) => offset,
+                Loc::Ram(_) => 0,
+            },
             Scheme::ThreeEPlus => {
                 let sel = self.latches.seg[(addr >> 10) & 3];
                 usize::from(sel) * 1024 + (addr & 1023)
@@ -479,6 +505,32 @@ impl Mapper {
             }
             _ => low_bank * 4096 + (addr & 4095),
         }
+    }
+}
+
+/// Cartridge RAM size in bytes and the number of selectable RAM banks.
+fn ram_geometry(scheme: Scheme, rom: &[u8]) -> (usize, u16) {
+    match scheme {
+        Scheme::Rom4KSc
+        | Scheme::F8Sc
+        | Scheme::F6Sc
+        | Scheme::F4Sc
+        | Scheme::EfSc
+        | Scheme::DfSc
+        | Scheme::BfSc => (128, 0),
+        Scheme::Fa | Scheme::Fa2 => (256, 0),
+        Scheme::Wd | Scheme::WdSw => (64, 0),
+        Scheme::S4A50 => (32 * 1024, 0),
+        Scheme::Cv => (1024, 0),
+        Scheme::E7 | Scheme::Cm => (2048, 0),
+        Scheme::ThreeE => (32 * 1024, 32),
+        // One plus the byte six bytes from the end, 1 KiB per bank.
+        Scheme::ThreeEx => {
+            let banks = u16::from(rom[rom.len() - 6]) + 1;
+            (usize::from(banks) * 1024, banks)
+        }
+        Scheme::ThreeEPlus => (usize::from(PLUS_RAM_BANKS) * 512, PLUS_RAM_BANKS),
+        _ => (0, 0),
     }
 }
 
@@ -502,6 +554,8 @@ fn select_bank(byte: u8, count: u16) -> u8 {
 enum Port {
     Read(usize),
     Write(usize),
+    /// One port for reads and writes; the flag says whether writes land.
+    Both(usize, bool),
 }
 
 fn split(address: u16, size: usize, base: usize) -> Port {
@@ -542,8 +596,10 @@ const fn ram_window(start: u16, end: u16, bank: u8) -> BankWindow {
 
 impl Cartridge for Mapper {
     fn address(&mut self, cycle: Proposal) {
+        self.tier2_address(cycle);
         let addr = cycle.pin_address;
         let bank = match (self.scheme, addr) {
+            (Scheme::Fa2, _) if self.fa2_bank(addr).is_some() => self.fa2_bank(addr).unwrap_or(0),
             (Scheme::F8 | Scheme::F8Sc | Scheme::Fa, 0x1ff8..=0x1ffa)
                 if addr != 0x1ffa || self.scheme == Scheme::Fa =>
             {
@@ -613,21 +669,32 @@ impl Cartridge for Mapper {
         if address & 0x1000 == 0 {
             return residue;
         }
+        if let Some(status) = self.fa2_status(address) {
+            return status;
+        }
         match self.ram_port(address) {
-            Some(Port::Read(offset)) => self.ram()[offset],
+            Some(Port::Read(offset) | Port::Both(offset, _)) => self.ram()[offset],
             Some(Port::Write(_)) => residue,
             None => self.rom[self.rom_offset(address)],
         }
     }
 
     fn data(&mut self, cycle: Proposal, byte: u8) {
-        if let Some(Port::Write(offset)) = self.ram_port(cycle.pin_address) {
-            assert!(
+        let writing = matches!(cycle.direction, Direction::Write(_));
+        match self.ram_port(cycle.pin_address) {
+            Some(Port::Write(offset)) => assert!(
                 self.ram
                     .as_mut()
                     .expect("decoded cartridge RAM")
                     .set(offset, byte)
-            );
+            ),
+            Some(Port::Both(offset, true)) if writing => assert!(
+                self.ram
+                    .as_mut()
+                    .expect("decoded cartridge RAM")
+                    .set(offset, byte)
+            ),
+            _ => {}
         }
         match self.scheme {
             Scheme::Fe if self.latches.fe_armed => {
@@ -650,6 +717,8 @@ impl Cartridge for Mapper {
             Scheme::Fc if matches!(cycle.direction, Direction::Write(_)) => {
                 self.stage_fc(cycle.pin_address, byte);
             }
+            Scheme::Cm => self.cm_data(cycle, byte),
+            Scheme::S4A50 => self.s4a50_data(cycle, byte),
             _ => {}
         }
     }
@@ -661,6 +730,9 @@ impl Cartridge for Mapper {
         let start = self.linear_rom_start();
         let low = self.latches.rom[0];
         let last = self.last_bank();
+        if self.tier2_banks(&mut visit) {
+            return windows;
+        }
         match self.scheme {
             Scheme::E0 => {
                 for (i, bank) in self.latches.rom.into_iter().chain([7]).enumerate() {
