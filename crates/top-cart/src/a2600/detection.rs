@@ -353,6 +353,8 @@ pub(super) fn probe(image: &[u8]) -> Option<(Scheme, MapperSource)> {
             32_768 => F4,
             65_536 => F0,
             131_072 | 262_144 => Sb,
+            // This includes unmatched 60 KiB images. F4 requires exactly 32 KiB,
+            // and R-CART §16 leaves images without a valid fallback unresolved.
             _ => return None,
         }))
     })

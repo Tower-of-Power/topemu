@@ -85,6 +85,7 @@ impl Mapper {
             (Scheme::Rom4K, 8192) => rom = rom[..4096].into(),
             (Scheme::Cv, 4096) => rom = rom[2048..].into(),
             (Scheme::Rom2K | Scheme::Cv, len) if !len.is_power_of_two() => {
+                // R-CART specifies zero padding for 2K. CV follows it pending U-1459.
                 let mut padded = rom.into_vec();
                 padded.resize(len.next_power_of_two(), 0);
                 rom = padded.into_boxed_slice();
@@ -291,7 +292,11 @@ impl Cartridge for Mapper {
                 };
                 bank ^ u16::from(self.scheme == Scheme::UaSw)
             }
-            (Scheme::S0840, _) if addr & 0x1800 == 0x0800 => (addr >> 6) & 1,
+            (Scheme::S0840, _) => match addr & 0x1840 {
+                0x0800 => 0,
+                0x0840 => 1,
+                _ => return,
+            },
             _ => return,
         };
         self.select_rom(cycle, 0, bank.to_le_bytes()[0]);

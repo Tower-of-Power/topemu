@@ -50,7 +50,27 @@ schemes! {
 impl Scheme {
     #[must_use]
     pub const fn implemented(self) -> bool {
-        (self as u8) <= (Self::S0840 as u8)
+        matches!(
+            self,
+            Self::Rom2K
+                | Self::Rom4K
+                | Self::Rom4KSc
+                | Self::F8
+                | Self::F8Sc
+                | Self::F6
+                | Self::F6Sc
+                | Self::F4
+                | Self::F4Sc
+                | Self::Fe
+                | Self::E0
+                | Self::E7
+                | Self::ThreeF
+                | Self::Fa
+                | Self::Ua
+                | Self::UaSw
+                | Self::Cv
+                | Self::S0840
+        )
     }
 
     /// Validate tier-1 geometry before constructing the cartridge.

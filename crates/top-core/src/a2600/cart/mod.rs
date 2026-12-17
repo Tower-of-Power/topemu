@@ -713,6 +713,7 @@
 //! - U-1447 — Headerless AR conversion and transport behavior at tape boundaries.
 //! - U-1448 — Per-digest controller, clock/display and visible window evidence.
 //! - U-1449 — Boot milestone hashes for schemes absent from the corpus.
+//! - U-1459 — Padding and mirroring for non-power-of-two CV images.
 //!
 //! # References
 //!

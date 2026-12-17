@@ -211,6 +211,8 @@ pub fn classify(
 
 /// Identify and validate a complete cartridge image using the supplied override.
 ///
+/// Validation failure drops the [`Resolution`]. Call [`classify`] to retain its evidence.
+///
 /// # Errors
 /// Returns a typed error for unrecognized, unsupported or malformed images.
 pub fn resolve(
@@ -466,6 +468,22 @@ mod mapper_tests {
         assert_eq!(
             resolve(&image, Some("mp3"), Some(Scheme::F8)),
             Err(ResolveError::NotCartridge)
+        );
+    }
+
+    #[test]
+    fn a2600_unmatched_60_kib_image_has_no_f4_fallback() {
+        let mut image = alloc::vec![0xea; 61_440];
+        assert_eq!(
+            resolve(&image, None, None),
+            Err(ResolveError::UnresolvedScheme)
+        );
+
+        image[..5].copy_from_slice(b"LENIN");
+        let classified = classify(&image, None, None).unwrap();
+        assert_eq!(
+            (classified.scheme, classified.source),
+            (Scheme::Cty, MapperSource::Signature)
         );
     }
 

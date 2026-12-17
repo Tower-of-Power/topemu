@@ -145,6 +145,16 @@ fn cv_short_and_preloaded_ram() {
 }
 
 #[test]
+fn cv_non_power_of_two_image_is_zero_padded() {
+    let rom = vec![0xa5; 1536].into_boxed_slice();
+    let cart = Mapper::new(Scheme::Cv, rom, [0; 4], PowerOn::default(), false).unwrap();
+    assert_eq!(cart.peek(0x1800, 0xff), 0xa5);
+    assert_eq!(cart.peek(0x1dff, 0xff), 0xa5);
+    assert_eq!(cart.peek(0x1e00, 0xff), 0);
+    assert_eq!(cart.peek(0x1fff, 0xff), 0);
+}
+
+#[test]
 fn e0_windows_and_fixed_top() {
     let mut cart = mapper(Scheme::E0, 1024, 8);
     let starts = [0x1000, 0x1400, 0x1800, 0x1c00];
@@ -164,12 +174,17 @@ fn e0_windows_and_fixed_top() {
 #[test]
 fn e7_short_decode_and_independent_ram_windows() {
     for (banks, expected) in [
-        (4, [0, 0, 0, 0, 0, 1, 2, 3]),
+        (4, [2, 2, 2, 2, 0, 1, 2, 3]),
         (6, [0, 1, 0, 1, 2, 3, 4, 5]),
         (8, [0, 1, 2, 3, 4, 5, 6, 7]),
     ] {
         let mut cart = mapper(Scheme::E7, 2048, banks);
         assert_eq!(cart.peek(0x1a00, 0xff), banks as u8 - 1);
+        if banks == 4 {
+            // Select a nonzero bank before checking the inert hotspots.
+            dummy_read(&mut cart, 0x1fe6, 0xff);
+            assert_eq!(cart.peek(0x1000, 0xff), 2);
+        }
         for (i, bank) in expected.into_iter().enumerate() {
             assert_eq!(
                 dummy_read(&mut cart, 0x1fe0 + i as u16, 0xff),
