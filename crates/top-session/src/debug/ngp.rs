@@ -361,10 +361,14 @@ impl NgpDebugSession {
             if let (Some(log), Some((buffer, carry))) = (self.trace.as_mut(), pass) {
                 // The entry that was still receiving bytes is the newest main-CPU one, which
                 // a Z80 entry may follow.
-                if let Some(carry) = carry
-                    && let Some(last) = log.entries.iter_mut().rev().find(|e| e.seq == carry.seq)
-                {
-                    *last = carry;
+                if let Some(carry) = carry {
+                    let last = log.entries.iter_mut().rev().find(|e| e.seq == carry.seq);
+                    // Reconfiguring and clearing the log happen only between passes, so the
+                    // entry the pass carried is still there. A miss would drop its bytes.
+                    debug_assert!(last.is_some(), "the carried trace entry left the log");
+                    if let Some(last) = last {
+                        *last = carry;
+                    }
                 }
                 log.append(buffer);
             }
@@ -385,6 +389,7 @@ impl NgpDebugSession {
             if let Some(stage) = &mut self.exec.obs.stage {
                 stage.events.clear();
                 stage.dropped = 0;
+                stage.dropped_ticks = 0;
             }
         }
         match outcome {
@@ -694,6 +699,7 @@ impl NgpDebugSession {
                     },
                 );
                 self.exec.obs.conds.remove(&id);
+                self.exec.invalidate_rule::<StopDetail>(id);
                 return false;
             }
         };
@@ -722,6 +728,11 @@ impl NgpDebugSession {
         if spec.once {
             status.disabled = true;
             self.exec.obs.conds.remove(&id);
+            // A reported stop keeps its key: a step taken from it must not stop on the same
+            // instruction again. A hit that resumes has nothing to wait for.
+            if !stop {
+                self.exec.invalidate_rule::<StopDetail>(id);
+            }
         }
         stop
     }
@@ -1122,7 +1133,10 @@ impl Probe for NgpDebugSession {
                 self.profiler = Some(Profiler::new(self.profiler_epoch));
                 self.exec.obs.stage = Some(profile::Stage::default());
                 // An instruction decoded before the capture began has no start to measure.
-                self.exec.obs.current = None;
+                // It stays for the call history.
+                if let Some(current) = &mut self.exec.obs.current {
+                    current.profiled = false;
+                }
             }
         } else if self.profiler.take().is_some() {
             self.profiler_epoch = self.profiler_epoch.wrapping_add(1);
@@ -1334,6 +1348,9 @@ struct Current {
     at: u64,
     /// The registers before the instruction.
     registers: Registers,
+    /// Whether the profiler measured it from its first byte. One decoded before the capture
+    /// began has no start to measure, but still belongs to the call history.
+    profiled: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1377,8 +1394,8 @@ struct Snapshot {
     sound: z80::SoundState,
     writes: usize,
     cdl: Option<ngp_cdl::Mark>,
-    /// Staged profile records and the ones dropped for want of room.
-    staged: Option<(usize, u64)>,
+    /// Staged profile records, and the count and ticks of the ones dropped for want of room.
+    staged: Option<(usize, u64, u64)>,
 }
 
 /// Matches rules against the instruction stream and keeps the retained call history.
@@ -1500,7 +1517,9 @@ impl NgpObserver {
             returned: class == Class::Return,
             sp: cur.sp,
         });
-        if let Some(stage) = &mut self.stage {
+        if let Some(stage) = &mut self.stage
+            && cur.profiled
+        {
             let flow = match boundary.as_ref().map(|b| b.flow) {
                 Some(StackFlow::Call { .. }) => profile::Flow::Call(next_pc),
                 Some(StackFlow::Return { .. }) => profile::Flow::Return,
@@ -1678,7 +1697,10 @@ impl Rewind for NgpObserver {
             sound: self.z80.clone(),
             writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
             cdl: self.cdl.as_ref().map(Cdl::mark),
-            staged: self.stage.as_ref().map(|s| (s.events.len(), s.dropped)),
+            staged: self
+                .stage
+                .as_ref()
+                .map(|s| (s.events.len(), s.dropped, s.dropped_ticks)),
         }
     }
 
@@ -1697,9 +1719,12 @@ impl Rewind for NgpObserver {
         if let (Some(cdl), Some(mark)) = (self.cdl.as_mut(), mark.cdl) {
             cdl.rewind(mark);
         }
-        if let (Some(stage), Some((len, dropped))) = (self.stage.as_mut(), mark.staged) {
+        if let (Some(stage), Some((len, dropped, dropped_ticks))) =
+            (self.stage.as_mut(), mark.staged)
+        {
             stage.events.truncate(len);
             stage.dropped = dropped;
+            stage.dropped_ticks = dropped_ticks;
         }
     }
 }
@@ -1759,6 +1784,7 @@ impl TraceObserver for NgpObserver {
                 bytes: [0; MAX_TRACE_BYTES],
                 at: event.at.edge,
                 registers: *event.registers,
+                profiled: self.stage.is_some(),
             });
         }
         if let Some(cur) = self.current.as_mut()
@@ -1821,7 +1847,101 @@ impl TraceObserver for NgpObserver {
 
 #[cfg(test)]
 mod tests {
-    use super::Class;
+    use super::*;
+    use alloc::vec;
+    use core::num::NonZeroU64;
+    use top_core::{
+        Exec,
+        ngp::{BIOS_LEN, Model},
+    };
+
+    const START: u32 = 0xff_0000;
+    const AFTER_CALL: u32 = 0xff_0009;
+    const LOOP: u32 = 0xff_000e;
+    const END: Time = Time::ngp(4096);
+    const MAIN: &[u8] = &[
+        0x47, 0x00, 0x60, 0x00, 0x00, // LD XSP,6000h
+        0x1d, 0x20, 0x00, 0xff, // CALL ff0020h
+        0xf1, 0x10, 0x40, 0x00, 0xaa, // LD (4010h),#AAh
+        0x68, 0xfe, // JR T,$
+    ];
+    const SUB: &[u8] = &[
+        0xf1, 0x00, 0x40, 0x00, 0x55, // LD (4000h),#55h
+        0x0e, // RET
+    ];
+
+    fn session() -> NgpDebugSession {
+        let mut bios = vec![0; BIOS_LEN];
+        bios[..MAIN.len()].copy_from_slice(MAIN);
+        bios[0x20..0x20 + SUB.len()].copy_from_slice(SUB);
+        bios[0xff00..0xff04].copy_from_slice(&START.to_le_bytes());
+        let mut cart = vec![0; 0x8_0000];
+        cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
+        cart[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
+        cart[35] = 16;
+        cart[36..48].copy_from_slice(b"TOPEMU DEBUG");
+        NgpDebugSession::new(
+            System::ngp_testboot(Model::Ngpc, bios.into(), cart.into(), NonZeroU64::MIN).unwrap(),
+        )
+    }
+
+    fn conditional(pc: u32, condition: &str, action: RuleAction, once: bool) -> Rule {
+        Rule {
+            source: TLCS900H,
+            selector: RuleSelector::Conditional {
+                trigger: RuleTrigger::Pc(pc),
+                options: top_host_api::RuleOptions {
+                    condition: Some(String::from(condition)),
+                    action,
+                    every: None,
+                    once,
+                },
+            },
+        }
+    }
+
+    /// Whether a resume key for the main CPU's instruction event at `pc` is still held.
+    fn holds_key(session: &NgpDebugSession, pc: u32) -> bool {
+        (0..=END.edge + 8).any(|at| {
+            session
+                .exec
+                .resumed(&ProbeEvent::Insn { master: 0, pc, at })
+        })
+    }
+
+    #[test]
+    fn an_unavailable_conditional_rule_leaves_no_resume_key() {
+        let mut session = session();
+        let id = session
+            .set_rule(conditional(
+                AFTER_CALL,
+                "1 / tlcs.XWA0",
+                RuleAction::Stop,
+                false,
+            ))
+            .unwrap();
+        let run = session.run_until(END);
+        assert!(matches!(run, NgpRun::Reached(_)), "{run:?}");
+        assert!(session.rule_status(id).unwrap().disabled);
+        assert!(!holds_key(&session, AFTER_CALL));
+    }
+
+    #[test]
+    fn a_spent_once_mark_leaves_no_resume_key() {
+        let mut session = session();
+        let id = session
+            .set_rule(conditional(
+                LOOP,
+                "tlcs.XSP == $6000",
+                RuleAction::Mark,
+                true,
+            ))
+            .unwrap();
+        let run = session.run_until(END);
+        assert!(matches!(run, NgpRun::Reached(_)), "{run:?}");
+        assert!(session.rule_status(id).unwrap().disabled);
+        assert!(!holds_key(&session, LOOP));
+    }
 
     #[test]
     fn control_flow_classes_follow_the_disassembler_mnemonics() {

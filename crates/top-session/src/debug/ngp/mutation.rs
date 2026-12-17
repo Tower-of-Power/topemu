@@ -8,7 +8,7 @@
 
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use top_core::{
-    CycleKind, ProbeEvent,
+    CycleKind, ProbeEvent, RunOutcome,
     ngp::{
         DebugRegister, NgpMemory, NgpMemoryChange, NgpMemoryWrite, NgpMutationError,
         NgpRegisterChange,
@@ -244,12 +244,17 @@ impl NgpDebugSession {
             journal.records.clear();
         }
         let run = self.run_core(target);
-        let retained = matches!(run, NgpRun::Reached(_) | NgpRun::Stopped(_));
+        // The core keeps a run that ended on unknown hardware at the cut it reached, and the
+        // writes up to it stand, so the coverage follows.
+        let through = match &run {
+            NgpRun::Failed(RunOutcome::UnknownHardware { .. }) => Some(self.system.cut()),
+            run => run.cut(),
+        };
         if let (Some(journal), Some(writers)) =
             (self.exec.obs.writes.as_mut(), self.edit.writers.as_mut())
         {
             let records = core::mem::take(&mut journal.records);
-            if let (true, Some(cut)) = (retained, run.cut()) {
+            if let Some(cut) = through {
                 writers.fold(&records, cut);
             }
         }
