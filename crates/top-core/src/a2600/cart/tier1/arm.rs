@@ -773,13 +773,21 @@ impl Mapper {
         {
             self.latches.arm.last_fetch = addr;
         }
-        let bank = match (family, addr) {
-            (Family::DpcPlus, 0x1ff6..=0x1ffb) => addr - 0x1ff6,
-            (Family::CdfJPlus, 0x1ff4..=0x1ffa) => addr - 0x1ff4,
-            (Family::CdfJPlus, 0x1ffb) => 0,
-            (_, 0x1ff4 | 0x1ffb) => 6,
-            (_, 0x1ff5..=0x1ffa) => addr - 0x1ff5,
-            _ => return,
+        let bank = match family {
+            Family::DpcPlus => match addr {
+                0x1ff6..=0x1ffb => addr - 0x1ff6,
+                _ => return,
+            },
+            Family::CdfJPlus => match addr {
+                0x1ff4..=0x1ffa => addr - 0x1ff4,
+                0x1ffb => 0,
+                _ => return,
+            },
+            _ => match addr {
+                0x1ff4 | 0x1ffb => 6,
+                0x1ff5..=0x1ffa => addr - 0x1ff5,
+                _ => return,
+            },
         };
         self.select_rom(cycle, 0, bank.to_le_bytes()[0]);
     }

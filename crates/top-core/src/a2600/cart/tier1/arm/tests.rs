@@ -109,6 +109,10 @@ fn dpcplus_banks_start_at_five_and_follow_the_hotspots() {
     assert_eq!(read(&mut cart, 0x1100, AccessKind::DataRead), 0x10);
     read(&mut cart, 0x1ffb, AccessKind::DummyRead);
     assert_eq!(read(&mut cart, 0x1100, AccessKind::DataRead), 0x15);
+    // $1FF4 and $1FF5 select nothing on DPC+.
+    read(&mut cart, 0x1ff4, AccessKind::DummyRead);
+    read(&mut cart, 0x1ff5, AccessKind::DummyRead);
+    assert_eq!(cart.banks()[0].unwrap().bank, Bank::Rom(5));
 }
 
 #[test]
