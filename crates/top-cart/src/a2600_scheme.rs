@@ -99,6 +99,10 @@ impl Scheme {
                 | Self::ThirtyTwoInOne
                 | Self::SixtyFourInOne
                 | Self::OneTwentyEightInOne
+                | Self::DpcPlus
+                | Self::Cdf
+                | Self::CdfJ
+                | Self::CdfJPlus
         )
     }
 
@@ -151,7 +155,7 @@ impl Scheme {
             | Self::S0840
             | Self::Wd => len == 8192,
             Self::F6 | Self::F6Sc | Self::Cm => len == 16_384,
-            Self::F4 | Self::F4Sc => len == 32_768,
+            Self::F4 | Self::F4Sc | Self::Cdf | Self::CdfJ => len == 32_768,
             Self::E7 => matches!(len, 8192 | 12_288 | 16_384),
             Self::ThreeF | Self::ThreeE | Self::ThreeEx => {
                 (8192..=524_288).contains(&len) && len % 2048 == 0
@@ -161,6 +165,9 @@ impl Scheme {
             // of the dump belong to no board.
             Self::Dpc => (10_240..=10_496).contains(&len),
             Self::Cv => (1..=2048).contains(&len) || len == 4096,
+            // A short image sits at the end of the 32 KiB flash.
+            Self::DpcPlus => matches!(len, 29_696 | 32_768),
+            Self::CdfJPlus => (32_768..=524_288).contains(&len) && len % 4096 == 0,
             Self::ThreeEPlus => (8192..=65_536).contains(&len) && len % 1024 == 0,
             Self::Ef | Self::EfSc | Self::F0 | Self::X07 => len == 65_536,
             Self::Df | Self::DfSc => len == 131_072,

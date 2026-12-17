@@ -3154,6 +3154,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "top-6502",
+ "top-arm",
  "top-audio",
  "top-bus",
  "top-cart",
