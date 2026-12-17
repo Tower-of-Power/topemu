@@ -419,6 +419,12 @@ U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1
 | [U-1333](U-1333-ngp-rtc-crystal-and-off-domain.md) | ngp | RTC clock domain | Is the RTC oscillator 32.768 kHz on each board, and what advances or wakes the system in HALT, STOP and while off? | medium — alarm wake, time replay and RTC phase |
 | [U-1334](U-1334-ngp-k2ge-mode-privilege.md) | ngp | K2GE mode privilege | Which signal authenticates a MODE write, and how do foreign BIOS pairings behave? | medium — accurate K1GE compatibility mode |
 | [U-1335](U-1335-ngp-terminal-line-write-timing.md) | ngp | Terminal line | Which mode can change the raster terminal line, when does the write take effect and what happens below line 152? | medium — refresh and raster edges |
+| [U-1346](U-1346-t6w28-port-latch.md) | ngp | T6W28 port latch | How do selection and data-only writes behave across PSG ports? | medium — pitch and panning |
+| [U-1347](U-1347-t6w28-oscillator-timing.md) | ngp | T6W28 oscillators | What are the reload, feedback and reset rules? | medium — pitch and noise |
+| [U-1348](U-1348-ngp-sound-bus-gates.md) | ngp | Sound bus gates | Which CPU writes reach the PSG and what state resets or freezes? | high — boot and sample playback |
+| [U-1349](U-1349-t6w28-attenuation-transfer.md) | ngp | T6W28 attenuation | What levels do the attenuation codes produce under board load? | medium — volume and balance |
+| [U-1350](U-1350-ngp-direct-dacs.md) | ngp | Direct DACs | What are the physical side assignment, effective bits and write timing? | medium — PCM transfer and stereo |
+| [U-1351](U-1351-ngp-analog-mix.md) | ngp | Board audio | How do PSG and DAC sources reach each output and at what gains? | medium — routing and balance |
 | [U-1352](U-1352-ngp-flash-identification.md) | ngp | Flash identification | Which retail revisions use each ID pair, and how do array/ID aliases and absent selects read? | medium — wrong topology or sector geometry can lose saves |
 | [U-1353](U-1353-ngp-flash-protection.md) | ngp | Flash protection | What locks ship set, and can the console verify, set or clear them? | medium — a missing lock can allow unintended code or save erasure |
 | [U-1354](U-1354-ngp-flash-busy-status.md) | ngp | Flash busy status | What are the per-profile poll bits and deadlines for successful and failed operations? | medium — affects save completion, instruction fetches and watchdog interaction |

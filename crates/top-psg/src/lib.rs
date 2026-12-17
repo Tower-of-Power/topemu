@@ -187,6 +187,7 @@
 #![deny(clippy::float_arithmetic)]
 
 mod span;
+pub mod t6w28;
 
 use top_bus::{CycleReq, CycleStatus, Device, LineSink, Response, Target};
 use top_state::{StateError, Stateful, pod_enum, pod_struct};
