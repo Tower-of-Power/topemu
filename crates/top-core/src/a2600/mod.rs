@@ -3,7 +3,7 @@
 //!
 //! Placeholder for M-A26 (epic #317). The family ADR and the core cuts
 //! fill this module; the research cuts R-CART and R-IO write their
-//! specifications in [`cart`] and [`io`].
+//! specifications in `cart` and `io`.
 
-pub mod cart;
-pub mod io;
+mod cart;
+mod io;

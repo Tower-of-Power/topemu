@@ -26,7 +26,7 @@ U-1100..U-1199 are reserved for M-NES.
 
 U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359.
 
-U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1400..1409, TIA U-1410..1429, RIOT U-1430..1434, cartridges U-1435..1449, controllers and TV standards U-1450..1459.
+U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1400..U-1409, TIA U-1410..U-1429, RIOT U-1430..U-1434, cartridges U-1435..U-1449, controllers and TV standards U-1450..U-1459.
 
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|
