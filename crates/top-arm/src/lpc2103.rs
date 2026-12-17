@@ -145,6 +145,21 @@
 //!     (`architecture.go:189-194`). On the chip an unmapped access is a data abort
 //!     (U-1462).
 //!
+//! # Cost model implemented here
+//!
+//! [`Timing`] is the deterministic form of notes 1, 3, 4 and 5 (`I-ARM1` #418), in whole core
+//! clocks. Per cycle: an internal cycle, SRAM, a peripheral or an unmapped address costs 1. A
+//! flash address (0 to 0x7FFF) costs FC (4 at 70 MHz) unless a buffer hits (1 clock). A *line* is
+//! 16 bytes (address >> 4). Mode 0 never hits. Mode 1: only a sequential instruction fetch hits,
+//! when it is in the line the prefetch buffer holds, or in the next line while the prefetch is
+//! still running ahead. Mode 2 also lets a non-sequential instruction fetch hit the prefetch
+//! line or the branch-trail line (the line of the previous branch target), and a data read hit
+//! the data line. A data access to flash stops the running prefetch (the next sequential fetch
+//! into a new line pays FC) in every mode; an access in the same line does not restart it.
+//! Entering a new line starts the prefetch of the one after. [`Chip`] adds the memory behind the
+//! map and the `MAMCR` write; it is the `Bus` the ARM core runs on in the Harmony and Melody
+//! cartridges (the 6507-facing GPIO and driver protocols belong to I-ARMCART #420).
+//!
 //! # Known unknowns
 //!
 //! - U-1470: MAM line size and how hits are decided (16 bytes vs Stella's 128-byte mask).
@@ -171,3 +186,350 @@
 //! 6. MAME same revision, `src/devices/cpu/arm7/lpc210x.cpp:23-43` (address map).
 //! 7. ARM7TDMI-S: see [`crate::armv4t`].
 //! 8. Part sizes: UM10161, recalled and consistent with \[6].
+
+// --- Implementation: the flash/MAM cost model and a memory-system wrapper -------------------
+
+use top_state::Pod;
+
+use crate::bus::{Bus, Cycle, Dir, Kind, Size};
+
+/// Memory accelerator mode (`MAMCR`, note 3). Mode 2 is the contract's power-on mode (note 10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MamMode {
+    /// Every flash access costs FC.
+    Off = 0,
+    /// Only sequential instruction fetches may hit.
+    Partial = 1,
+    /// Instruction fetches (sequential and branch targets) and data reads may hit.
+    Full = 2,
+}
+
+const NONE: u32 = u32::MAX;
+/// Last byte address of the 32 KiB flash.
+pub const FLASH_END: u32 = 0x7FFF;
+/// `MAMCR` register address.
+pub const MAMCR: u32 = 0xE01F_C000;
+
+/// Flash and MAM cost model (notes 1, 3, 4, 5). All values are core clocks; no floating point.
+///
+/// The three 16-byte buffers are tracked by the line (address >> 4) they hold: the
+/// instruction prefetch buffer (`fetch_line`, with `ahead` set while the following line is
+/// already being fetched), the branch-trail buffer (`branch_line`) and the data buffer
+/// (`data_line`). Reading flash data interrupts the prefetch, so the next sequential fetch
+/// into a new line pays FC (note 5; reading SRAM or a peripheral does not, an assumption
+/// recorded as part of U-1471).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct Timing {
+    /// `MamMode` as written to `MAMCR`.
+    #[id(1)]
+    pub mode: u8,
+    /// Clocks per flash access, FC (4 at 70 MHz, note 1).
+    #[id(2)]
+    pub fc: u8,
+    #[id(3)]
+    fetch_line: u32,
+    #[id(4)]
+    ahead: bool,
+    #[id(5)]
+    branch_line: u32,
+    #[id(6)]
+    data_line: u32,
+}
+
+impl Timing {
+    /// A model with `fc` clocks per flash access and the contract's power-on mode (full).
+    #[must_use]
+    pub const fn new(fc: u8) -> Self {
+        Self {
+            mode: MamMode::Full as u8,
+            fc,
+            fetch_line: NONE,
+            ahead: false,
+            branch_line: NONE,
+            data_line: NONE,
+        }
+    }
+
+    /// Harmony and Melody: FC 4 at 70 MHz.
+    #[must_use]
+    pub const fn harmony() -> Self {
+        Self::new(4)
+    }
+
+    /// Write `MAMCR`: the low two bits select the mode (3 behaves like 2).
+    pub fn set_mode(&mut self, value: u32) {
+        self.mode = (value & 3).min(2) as u8;
+    }
+
+    /// Clocks consumed by `cycle` and the buffer update it causes.
+    pub fn cost(&mut self, cycle: &Cycle) -> u32 {
+        let flash = cycle.address <= FLASH_END;
+        if cycle.kind == Kind::I || !flash {
+            return 1;
+        }
+        let fc = u32::from(self.fc);
+        let line = cycle.address >> 4;
+        if !cycle.fetch {
+            // A data access interrupts the prefetch whatever the mode.
+            self.ahead = false;
+            if self.mode == MamMode::Full as u8 && cycle.dir == Dir::Read && line == self.data_line
+            {
+                return 1;
+            }
+            self.data_line = line;
+            return fc;
+        }
+        if self.mode == MamMode::Off as u8 {
+            return fc;
+        }
+        let sequential = cycle.kind == Kind::S;
+        let hit = if sequential {
+            line == self.fetch_line || (self.ahead && line == self.fetch_line.wrapping_add(1))
+        } else {
+            self.mode == MamMode::Full as u8
+                && (line == self.fetch_line || line == self.branch_line)
+        };
+        if !sequential {
+            self.branch_line = line;
+        }
+        // Moving to a new line starts the prefetch of the one after it; staying in the same line
+        // does not restart a prefetch that a data access interrupted.
+        if line != self.fetch_line {
+            self.ahead = true;
+        }
+        self.fetch_line = line;
+        if hit { 1 } else { fc }
+    }
+}
+
+/// Storage behind the LPC2103 memory map: flash, SRAM and peripherals as the cartridge sees them.
+pub trait Memory {
+    fn read(&mut self, address: u32, size: Size) -> u32;
+    fn write(&mut self, address: u32, size: Size, value: u32);
+}
+
+/// The ARM-facing LPC2103: a [`Memory`] plus the [`Timing`] model, counting core clocks.
+/// A write to `MAMCR` changes the mode and is not passed on.
+#[derive(Clone, Debug)]
+pub struct Chip<M> {
+    pub memory: M,
+    pub timing: Timing,
+    /// Core clocks consumed since the chip was created or [`Chip::take_clocks`] was last called.
+    pub clocks: u64,
+}
+
+impl<M: Memory> Chip<M> {
+    #[must_use]
+    pub const fn new(memory: M, timing: Timing) -> Self {
+        Self {
+            memory,
+            timing,
+            clocks: 0,
+        }
+    }
+
+    /// Return and reset the clock counter.
+    pub fn take_clocks(&mut self) -> u64 {
+        core::mem::take(&mut self.clocks)
+    }
+}
+
+impl<M: Memory> Bus for Chip<M> {
+    fn cycle(&mut self, cycle: Cycle, value: u32) -> u32 {
+        self.clocks += u64::from(self.timing.cost(&cycle));
+        if cycle.kind == Kind::I {
+            return 0;
+        }
+        match cycle.dir {
+            Dir::Read => self.memory.read(cycle.address, cycle.size),
+            Dir::Write => {
+                if cycle.address & !3 == MAMCR {
+                    self.timing.set_mode(value);
+                } else {
+                    self.memory.write(cycle.address, cycle.size, value);
+                }
+                0
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fetch(kind: Kind, address: u32) -> Cycle {
+        Cycle {
+            kind,
+            address,
+            size: Size::Half,
+            dir: Dir::Read,
+            fetch: true,
+            lock: false,
+        }
+    }
+
+    fn data(address: u32) -> Cycle {
+        Cycle {
+            kind: Kind::N,
+            address,
+            size: Size::Word,
+            dir: Dir::Read,
+            fetch: false,
+            lock: false,
+        }
+    }
+
+    #[test]
+    fn sram_peripherals_and_internal_cycles_cost_one_clock() {
+        let mut t = Timing::harmony();
+        assert_eq!(t.cost(&data(0x4000_0010)), 1);
+        assert_eq!(t.cost(&data(0xE000_8008)), 1);
+        let internal = Cycle {
+            kind: Kind::I,
+            address: 0x100,
+            size: Size::Word,
+            dir: Dir::Read,
+            fetch: false,
+            lock: false,
+        };
+        assert_eq!(t.cost(&internal), 1);
+    }
+
+    #[test]
+    fn mode_off_pays_flash_clocks_on_every_access() {
+        let mut t = Timing::harmony();
+        t.set_mode(0);
+        for a in [0x100, 0x102, 0x104] {
+            assert_eq!(t.cost(&fetch(Kind::S, a)), 4);
+        }
+        assert_eq!(t.cost(&data(0x200)), 4);
+        assert_eq!(t.cost(&data(0x200)), 4);
+    }
+
+    #[test]
+    fn partial_mode_hits_only_sequential_fetches() {
+        let mut t = Timing::harmony();
+        t.set_mode(1);
+        assert_eq!(t.cost(&fetch(Kind::N, 0x100)), 4, "branch target pays FC");
+        assert_eq!(t.cost(&fetch(Kind::S, 0x102)), 1, "same line");
+        assert_eq!(
+            t.cost(&fetch(Kind::S, 0x110)),
+            1,
+            "next line was prefetched"
+        );
+        assert_eq!(
+            t.cost(&fetch(Kind::N, 0x110)),
+            4,
+            "N fetch never hits below mode 2"
+        );
+        assert_eq!(t.cost(&data(0x110)), 4, "data never hits below mode 2");
+        assert_eq!(t.cost(&data(0x110)), 4);
+    }
+
+    #[test]
+    fn full_mode_hits_branch_trail_and_data_buffers() {
+        let mut t = Timing::harmony();
+        assert_eq!(t.cost(&fetch(Kind::N, 0x100)), 4);
+        assert_eq!(t.cost(&fetch(Kind::S, 0x102)), 1);
+        assert_eq!(t.cost(&fetch(Kind::S, 0x110)), 1, "prefetched next line");
+        assert_eq!(
+            t.cost(&fetch(Kind::S, 0x120)),
+            1,
+            "prefetch keeps running ahead"
+        );
+        // A loop back to the earlier branch target hits the branch-trail buffer.
+        assert_eq!(t.cost(&fetch(Kind::N, 0x100)), 1);
+        // A target never seen before pays FC and becomes the trail.
+        assert_eq!(t.cost(&fetch(Kind::N, 0x300)), 4);
+        assert_eq!(t.cost(&fetch(Kind::N, 0x300)), 1);
+        // Data: first access to a line pays FC, the next in the same line hits.
+        assert_eq!(t.cost(&data(0x200)), 4);
+        assert_eq!(t.cost(&data(0x20C)), 1);
+        assert_eq!(t.cost(&data(0x210)), 4);
+    }
+
+    #[test]
+    fn a_flash_data_read_interrupts_the_prefetch() {
+        let mut t = Timing::harmony();
+        assert_eq!(t.cost(&fetch(Kind::N, 0x100)), 4);
+        assert_eq!(t.cost(&fetch(Kind::S, 0x102)), 1);
+        assert_eq!(t.cost(&data(0x600)), 4);
+        assert_eq!(t.cost(&fetch(Kind::S, 0x104)), 1, "still the same line");
+        assert_eq!(
+            t.cost(&fetch(Kind::S, 0x110)),
+            4,
+            "next line pays FC after a data read"
+        );
+        // An SRAM read does not disturb the prefetch.
+        assert_eq!(t.cost(&fetch(Kind::S, 0x112)), 1);
+        assert_eq!(t.cost(&data(0x4000_0000)), 1);
+        assert_eq!(t.cost(&fetch(Kind::S, 0x120)), 1);
+    }
+
+    #[test]
+    fn mamcr_write_changes_the_mode_through_the_chip() {
+        struct Flat;
+        impl Memory for Flat {
+            fn read(&mut self, _address: u32, _size: Size) -> u32 {
+                0
+            }
+            fn write(&mut self, _address: u32, _size: Size, _value: u32) {
+                panic!("MAMCR is not backing memory");
+            }
+        }
+        let mut chip = Chip::new(Flat, Timing::harmony());
+        assert_eq!(chip.timing.mode, 2);
+        let write = Cycle {
+            kind: Kind::N,
+            address: MAMCR,
+            size: Size::Word,
+            dir: Dir::Write,
+            fetch: false,
+            lock: false,
+        };
+        chip.cycle(write, 1);
+        assert_eq!(chip.timing.mode, 1);
+        assert_eq!(chip.take_clocks(), 1);
+    }
+
+    #[test]
+    fn thumb_loop_total_matches_the_cost_model() {
+        // Eleven Thumb NOPs and a branch back, from flash with the MAM fully enabled. The
+        // loop spans two 16-byte lines. First pass: the refill pays FC for its N fetch (4) and
+        // 1 for the S fetch, then every fetch hits (the second line was prefetched), and the
+        // branch costs S+N+S = 3 hits. Second pass: the branch-trail buffer holds line 0.
+        struct Rom([u16; 16]);
+        impl Memory for Rom {
+            fn read(&mut self, address: u32, size: Size) -> u32 {
+                let half = |a: usize| u32::from(self.0[(a / 2) % 16]);
+                match size {
+                    Size::Half => half(address as usize),
+                    Size::Word => half(address as usize) | (half(address as usize + 2) << 16),
+                    Size::Byte => 0,
+                }
+            }
+            fn write(&mut self, _a: u32, _s: Size, _v: u32) {}
+        }
+        let mut code = [0x46C0_u16; 16]; // MOV r8, r8
+        code[11] = 0xE7F3; // B 0x00
+        let mut chip = Chip::new(Rom(code), Timing::harmony());
+        let mut cpu = crate::Cpu::new();
+        cpu.state.cpsr = crate::Mode::System as u32 | (1 << 5);
+        cpu.state.slot = 0;
+        cpu.refill(&mut chip, 0);
+        for _ in 0..12 {
+            cpu.step(&mut chip, crate::Lines::default());
+        }
+        assert_eq!(
+            cpu.state.r[15], 4,
+            "back at the loop head, pipeline refilled"
+        );
+        let first = chip.take_clocks();
+        for _ in 0..12 {
+            cpu.step(&mut chip, crate::Lines::default());
+        }
+        let second = chip.take_clocks();
+        assert_eq!((first, second), (19, 14));
+    }
+}

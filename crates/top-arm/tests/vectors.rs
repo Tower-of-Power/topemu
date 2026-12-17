@@ -1,0 +1,415 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Differential test against the public `SingleStepTests` ARM7TDMI vector set (`v1/*.json.bin`).
+//!
+//! The vectors are media: they are never committed. Point `TOP_ARM_VECTORS` at a directory with
+//! the `.json.bin` files fetched by hash (see `docs/process` and the test `README` below) and run
+//! `cargo test -p top-arm --test vectors -- --ignored`. `TOP_ARM_VECTOR_LIMIT` caps the number of
+//! cases per file (default 2000, 0 means all 20 000).
+//!
+//! File layout (binary form of the published JSON): `u32 magic 0xD33DBAE0`, `u32 count`, then per
+//! test `i32 size`, the initial and final states (`i32 size`, 4 bytes skipped, 40 `u32`), the
+//! transactions (`i32 size`, `i32 3`, `i32 count`, count x 6 `u32`) and the opcode block
+//! (`i32 size`, 4 bytes skipped, opcode, base address). State words: R0-R15, FIQ R8-R14, SVC, ABT,
+//! IRQ and UND R13-R14, CPSR, SPSR (FIQ, SVC, ABT, IRQ, UND), the two pipeline opcodes, access.
+//!
+//! The set was generated from a third-party emulator; where it disagrees with the specification
+//! the difference is recorded in `armv4t.rs` (the vectors are an oracle for architectural state
+//! and the order of bus transactions, not for cycle counts).
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    reason = "a test-only binary parser and reporter"
+)]
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use top_arm::{Bus, Cpu, Cycle, Dir, Kind, Lines, Mode, Size, State};
+
+fn u32_at(b: &[u8], p: usize) -> u32 {
+    u32::from_le_bytes(b[p..p + 4].try_into().unwrap())
+}
+
+#[derive(Clone, Copy, Default)]
+struct VState {
+    r: [u32; 16],
+    fiq: [u32; 7],
+    svc: [u32; 2],
+    abt: [u32; 2],
+    irq: [u32; 2],
+    und: [u32; 2],
+    cpsr: u32,
+    spsr: [u32; 5],
+    pipe: [u32; 2],
+    access: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tx {
+    kind: u32,
+    size: u32,
+    addr: u32,
+    data: u32,
+    access: u32,
+}
+
+struct Case {
+    initial: VState,
+    fin: VState,
+    tx: Vec<Tx>,
+    opcode: u32,
+    base: u32,
+}
+
+fn parse_state(b: &[u8], p: usize) -> (VState, usize) {
+    let size = u32_at(b, p) as usize;
+    let v: Vec<u32> = (0..40).map(|i| u32_at(b, p + 8 + 4 * i)).collect();
+    let mut s = VState::default();
+    s.r.copy_from_slice(&v[0..16]);
+    s.fiq.copy_from_slice(&v[16..23]);
+    s.svc.copy_from_slice(&v[23..25]);
+    s.abt.copy_from_slice(&v[25..27]);
+    s.irq.copy_from_slice(&v[27..29]);
+    s.und.copy_from_slice(&v[29..31]);
+    s.cpsr = v[31];
+    s.spsr.copy_from_slice(&v[32..37]);
+    s.pipe.copy_from_slice(&v[37..39]);
+    s.access = v[39];
+    (s, size)
+}
+
+fn parse(b: &[u8], limit: usize) -> Vec<Case> {
+    assert_eq!(u32_at(b, 0), 0xD33D_BAE0, "bad magic");
+    let count = u32_at(b, 4) as usize;
+    let mut p = 8;
+    let mut out = Vec::new();
+    for _ in 0..count.min(limit) {
+        let total = u32_at(b, p) as usize;
+        let start = p + 4;
+        let (initial, s1) = parse_state(b, start);
+        let (fin, s2) = parse_state(b, start + s1);
+        let t = start + s1 + s2;
+        let ts = u32_at(b, t) as usize;
+        let n = u32_at(b, t + 8) as usize;
+        let tx = (0..n)
+            .map(|i| {
+                let q = t + 12 + 24 * i;
+                Tx {
+                    kind: u32_at(b, q),
+                    size: u32_at(b, q + 4),
+                    addr: u32_at(b, q + 8),
+                    data: u32_at(b, q + 12),
+                    access: u32_at(b, q + 20),
+                }
+            })
+            .collect();
+        let o = t + ts;
+        out.push(Case {
+            initial,
+            fin,
+            tx,
+            opcode: u32_at(b, o + 8),
+            base: u32_at(b, o + 12),
+        });
+        p += total;
+    }
+    out
+}
+
+const FLAG_C: u32 = 1 << 29;
+
+fn mode_slot(m: u32) -> usize {
+    match m & 0x1F {
+        0x11 => 1,
+        0x12 => 2,
+        0x13 => 3,
+        0x17 => 4,
+        0x1B => 5,
+        _ => 0,
+    }
+}
+
+/// Multiplies leave C meaningless on `ARMv4T` (U-1463): the vectors' value is not modelled.
+fn is_multiply(op: u32, thumb: bool) -> bool {
+    if thumb {
+        op & 0xFFC0 == 0x4340
+    } else {
+        let hi = (op >> 20) & 0xFF;
+        (op >> 4) & 0xF == 9 && (hi <= 0x03 || (0x08..=0x0F).contains(&hi))
+    }
+}
+
+/// The vectors keep R0-R15 as the user/system registers and the live R13/R14 of an exception
+/// mode (and the live R8-R14 of FIQ) in the per-mode arrays, whichever mode is current.
+fn load(v: &VState) -> Cpu {
+    let mut s = State::reset();
+    let cur = mode_slot(v.cpsr);
+    s.cpsr = v.cpsr;
+    s.spsr = v.spsr;
+    s.pipe = v.pipe;
+    s.r = v.r;
+    s.slot = cur as u8;
+    s.bank[0] = [v.r[13], v.r[14]];
+    s.bank[1] = [v.fiq[5], v.fiq[6]];
+    s.bank[2] = v.irq;
+    s.bank[3] = v.svc;
+    s.bank[4] = v.abt;
+    s.bank[5] = v.und;
+    // `fiq_hi` is the R8-R12 set that is not visible.
+    s.fiq_hi.copy_from_slice(&v.fiq[0..5]);
+    if cur == 1 {
+        s.fiq_hi.copy_from_slice(&v.r[8..13]);
+        s.r[8..13].copy_from_slice(&v.fiq[0..5]);
+    }
+    if cur != 0 {
+        s.r[13] = s.bank[cur][0];
+        s.r[14] = s.bank[cur][1];
+    }
+    Cpu { state: s }
+}
+
+/// Architectural state of `cpu` in the vector layout.
+fn dump(cpu: &Cpu) -> VState {
+    let s = &cpu.state;
+    let cur = usize::from(s.slot);
+    let mut o = VState {
+        r: s.r,
+        cpsr: s.cpsr,
+        spsr: s.spsr,
+        pipe: s.pipe,
+        ..VState::default()
+    };
+    let bank = |slot: usize| {
+        if slot == cur {
+            [s.r[13], s.r[14]]
+        } else {
+            s.bank[slot]
+        }
+    };
+    [o.r[13], o.r[14]] = bank(0);
+    o.svc = bank(3);
+    o.abt = bank(4);
+    o.irq = bank(2);
+    o.und = bank(5);
+    if cur == 1 {
+        o.r[8..13].copy_from_slice(&s.fiq_hi);
+        o.fiq[0..5].copy_from_slice(&s.r[8..13]);
+    } else {
+        o.fiq[0..5].copy_from_slice(&s.fiq_hi);
+    }
+    [o.fiq[5], o.fiq[6]] = bank(1);
+    o
+}
+
+struct Rig<'a> {
+    case: &'a Case,
+    used: Vec<bool>,
+    log: Vec<Tx>,
+    cycles: u32,
+}
+
+impl Bus for Rig<'_> {
+    fn cycle(&mut self, c: Cycle, value: u32) -> u32 {
+        if c.kind == Kind::I {
+            self.cycles += 1;
+            return 0;
+        }
+        self.cycles += 1;
+        let size = c.size as u32;
+        let mut access =
+            u32::from(c.kind == Kind::S) | (u32::from(c.fetch) << 1) | (u32::from(c.lock) << 3);
+        if c.lock && c.dir == Dir::Read {
+            // The reference marks only the write half of SWP as locked; the spec locks both.
+            access &= !8;
+        }
+        if self.log.is_empty() {
+            // The sequential flag of the first fetch is part of the initial vector state (bus
+            // history), not of the instruction.
+            access = (access & !1) | (self.case.initial.access & 1);
+        }
+        let (kind, data) = match (c.dir, c.fetch) {
+            (Dir::Read, true) => {
+                let d = if c.address == self.case.base {
+                    self.case.opcode
+                } else {
+                    c.address
+                };
+                (0, d)
+            }
+            (Dir::Read, false) => {
+                let found = self
+                    .case
+                    .tx
+                    .iter()
+                    .enumerate()
+                    .position(|(i, t)| !self.used[i] && t.kind == 1 && t.addr == c.address);
+                match found {
+                    Some(i) => {
+                        self.used[i] = true;
+                        (1, self.case.tx[i].data)
+                    }
+                    None => (1, 0),
+                }
+            }
+            (Dir::Write, _) => (2, value),
+        };
+        let data = match size {
+            1 => data & 0xFF,
+            2 => data & 0xFFFF,
+            _ => data,
+        };
+        self.log.push(Tx {
+            kind,
+            size,
+            addr: c.address,
+            data,
+            access,
+        });
+        data
+    }
+}
+
+/// Thumb LDMIA/POP with an empty list load R15 and keep bit 0 of it; recorded as U-1465.
+fn is_empty_list_thumb_load(op: u32, thumb: bool) -> bool {
+    thumb && op.trailing_zeros() >= 8 && (op & 0xF800 == 0xC800 || op & 0xFF00 == 0xBC00)
+}
+
+fn run_case(case: &Case) -> Result<(), String> {
+    let mut cpu = load(&case.initial);
+    let mut rig = Rig {
+        case,
+        used: vec![false; case.tx.len()],
+        log: Vec::new(),
+        cycles: 0,
+    };
+    cpu.step(&mut rig, Lines::default());
+    let got = dump(&cpu);
+    let mut why = String::new();
+    let exp = &case.fin;
+    for i in 0..16 {
+        if got.r[i] != exp.r[i] {
+            let _ = write!(why, " r{i}:{:08x}!={:08x}", got.r[i], exp.r[i]);
+        }
+    }
+    let c_mask = if is_multiply(case.initial.pipe[0], case.initial.cpsr & 0x20 != 0) {
+        !FLAG_C
+    } else {
+        u32::MAX
+    };
+    if got.cpsr & c_mask != exp.cpsr & c_mask {
+        let _ = write!(why, " cpsr:{:08x}!={:08x}", got.cpsr, exp.cpsr);
+    }
+    for i in 0..5 {
+        if got.spsr[i] != exp.spsr[i] {
+            let _ = write!(why, " spsr{i}:{:08x}!={:08x}", got.spsr[i], exp.spsr[i]);
+        }
+    }
+    if got.pipe != exp.pipe {
+        let _ = write!(why, " pipe:{:08x?}!={:08x?}", got.pipe, exp.pipe);
+    }
+    for (n, a, b) in [
+        ("svc", got.svc, exp.svc),
+        ("abt", got.abt, exp.abt),
+        ("irq", got.irq, exp.irq),
+        ("und", got.und, exp.und),
+    ] {
+        if a != b {
+            let _ = write!(why, " {n}:{a:08x?}!={b:08x?}");
+        }
+    }
+    if got.fiq != exp.fiq {
+        let _ = write!(why, " fiq:{:08x?}!={:08x?}", got.fiq, exp.fiq);
+    }
+    if rig.log
+        != case
+            .tx
+            .iter()
+            .map(|t| Tx {
+                kind: t.kind,
+                size: t.size,
+                addr: t.addr,
+                data: t.data,
+                access: t.access,
+            })
+            .collect::<Vec<_>>()
+    {
+        let first = rig
+            .log
+            .iter()
+            .zip(&case.tx)
+            .position(|(a, b)| a != b)
+            .unwrap_or(rig.log.len().min(case.tx.len()));
+        let _ = write!(
+            why,
+            "\n   tx differ at {first}: got {:x?} exp {:x?} (lens {} {})",
+            rig.log.get(first),
+            case.tx.get(first),
+            rig.log.len(),
+            case.tx.len()
+        );
+    }
+    if why.is_empty() { Ok(()) } else { Err(why) }
+}
+
+#[test]
+#[ignore = "needs the SingleStepTests ARM7TDMI files in TOP_ARM_VECTORS"]
+fn single_step_vectors() {
+    let Some(dir) = std::env::var_os("TOP_ARM_VECTORS").map(PathBuf::from) else {
+        panic!("set TOP_ARM_VECTORS to the directory with the .json.bin files");
+    };
+    let limit = match std::env::var("TOP_ARM_VECTOR_LIMIT")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        Some(0) => usize::MAX,
+        Some(n) => n,
+        None => 2000,
+    };
+    let only = std::env::var("TOP_ARM_VECTOR_ONLY").ok();
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".json.bin"))
+        .filter(|n| only.as_ref().is_none_or(|o| n.contains(o.as_str())))
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "no vector files in {}", dir.display());
+    let mut failed_files = Vec::new();
+    for name in &names {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        let cases = parse(&bytes, limit);
+        let mut bad = 0;
+        let mut shown = 0;
+        for case in &cases {
+            if is_empty_list_thumb_load(case.initial.pipe[0], case.initial.cpsr & 0x20 != 0) {
+                continue;
+            }
+            if let Err(why) = run_case(case) {
+                bad += 1;
+                if shown < 2 {
+                    shown += 1;
+                    println!(
+                        "{name} exec {:08x} cpsr {:08x}: {why}",
+                        case.initial.pipe[0], case.initial.cpsr
+                    );
+                    if std::env::var_os("TOP_ARM_VECTOR_DEBUG").is_some() {
+                        let i = &case.initial;
+                        println!(
+                            "   init r {:08x?} fiq {:08x?} svc {:08x?} abt {:08x?} irq {:08x?} und {:08x?} spsr {:08x?}",
+                            i.r, i.fiq, i.svc, i.abt, i.irq, i.und, i.spsr
+                        );
+                    }
+                }
+            }
+        }
+        println!("{name}: {} cases, {bad} failed", cases.len());
+        if bad > 0 {
+            failed_files.push(name.clone());
+        }
+    }
+    assert!(failed_files.is_empty(), "failing files: {failed_files:?}");
+    let _ = (Mode::User, Size::Byte);
+}
