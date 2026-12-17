@@ -266,6 +266,11 @@ pub trait RuntimeSession {
         None
     }
 
+    /// The cassette deck, while a Supercharger is running.
+    fn tape(&self) -> Option<top_host_api::TapeStatus> {
+        None
+    }
+
     fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
         None
     }
@@ -712,6 +717,10 @@ impl RuntimeSession for top_session::A2600Session {
 
     fn console_switches(&self) -> Option<top_session::ConsoleSwitches> {
         Some(A2600Session::console_switches(self))
+    }
+
+    fn tape(&self) -> Option<top_host_api::TapeStatus> {
+        top_host_api::MediaControl::tape(self)
     }
 
     fn active_lines(&self) -> Option<u32> {

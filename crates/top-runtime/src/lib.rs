@@ -275,6 +275,8 @@ pub struct Status {
     pub port_two_device: Option<u32>,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
+    /// The cassette deck of an Atari 2600 Supercharger at the published cut.
+    pub tape: Option<top_host_api::TapeStatus>,
     pub cut: Time,
     pub paused: bool,
     /// A user save can be encoded at `cut`. False at a stop inside a field,

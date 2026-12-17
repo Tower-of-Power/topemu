@@ -5,30 +5,250 @@
 //! catalogue, the file name and the image itself, in that order. A choice that
 //! does not fit the image is refused here, before the running game is touched.
 //! The `SaveKey` and `AtariVox` image is one file for the whole profile.
+//!
+//! A Supercharger cassette starts the same way from a multi-load `.a26` image
+//! in the library and from a `.wav` recording chosen with System → Open tape.
+//! Both need the BIOS, which is looked up by its SHA-1 in Settings → BIOS.
 use std::{
-    io,
+    fs,
+    io::{self, Read},
     num::{NonZeroU8, NonZeroU64},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use top_content::{
-    Family,
+    Family, Source,
     a2600::{self, MapperSource, ResolveError, Scheme},
+    firmware::a2600 as firmware,
 };
 use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config};
-use top_session::{A2600Facts, A2600Session, A2600Settings};
-use top_ui::shell::BoardSource;
+use top_session::{
+    A2600Facts, A2600PowerOnError as PowerOnError, A2600Session, A2600Settings,
+    A2600TapeMedia as TapeMedia,
+};
+use top_ui::{
+    settings::{BiosRow, DataFolder},
+    shell::BoardSource,
+};
 
 use super::{BoardStatus, Launch, Refusal, Staged, system_status};
-use crate::load_error::{self, Problem};
+use crate::{
+    folders::Folders,
+    load_error::{self, Problem},
+};
+
+/// The Supercharger BIOS row in Settings → BIOS.
+pub(crate) const BIOS_KEY: &str = "a2600_supercharger_bios";
+const BIOS_LABEL: &str = "Supercharger BIOS";
+const BIOS_FILES: &str = "The 2 KiB Starpath Supercharger BIOS (NTSC). TopEmu identifies it by its SHA-1, not by its name.";
+/// What a recording is told when it is opened as a game.
+pub(crate) const TAPE_ELSEWHERE: &str = "This is a tape recording, not a cartridge. To play a Supercharger tape, choose System → Open tape.";
+
+/// A RIFF/WAVE file, or a `.wav` name: a recording, never a cartridge.
+pub(crate) fn looks_like_tape(source: &Source, bytes: &[u8]) -> bool {
+    (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE")
+        || extension(source).as_deref() == Some("wav")
+}
+
+/// The longest tape recording read: the core admits 2^25 samples of 16 bits.
+const MAX_TAPE_BYTES: u64 = 65 << 20;
 
 /// The profile's `SaveKey` and `AtariVox` image, shared by every game.
 pub(crate) const EEPROM_FILE: &str = "atari-2600-savekey.eeprom";
+
+/// A Supercharger's BIOS, and which form its staged bytes are in.
+#[derive(Clone)]
+struct Cassette {
+    /// The staged bytes are a recording, not a multi-load image.
+    wav: bool,
+    bios: Box<[u8]>,
+}
+
+impl Cassette {
+    /// Find the BIOS the console's region needs.
+    fn load(
+        config: &Config,
+        folders: &Folders,
+        settings: &A2600Settings,
+        wav: bool,
+    ) -> Result<Self, Problem> {
+        let region = firmware::Region::of(settings.config.standard);
+        let folder = folders.path(DataFolder::Bios, config);
+        let read = find_bios(config, &folder)
+            .map(|path| read_bios(&path).map_err(|error| (path, error)))
+            .transpose()
+            .map_err(|(path, error)| {
+                let mut problem = Problem::new(
+                    format!(
+                        "TopEmu could not read the Supercharger BIOS. Check the file in Settings → BIOS. {error}"
+                    ),
+                    format!("{}: {error}", path.display()),
+                );
+                problem.firmware = true;
+                problem
+            })?;
+        match firmware::resolve(region, read.as_deref()) {
+            Ok(_) => Ok(Self {
+                wav,
+                bios: read.unwrap_or_default().into_boxed_slice(),
+            }),
+            Err(diagnostic) => Err(bios_problem(&diagnostic)),
+        }
+    }
+
+    fn media(&self, bytes: &[u8]) -> TapeMedia {
+        if self.wav {
+            TapeMedia::Wav(bytes.into())
+        } else {
+            TapeMedia::A26(bytes.into())
+        }
+    }
+}
+
+/// The BIOS file the player chose, else the first file in the BIOS folder
+/// that the firmware catalogue verifies.
+pub(crate) fn find_bios(config: &Config, folder: &Path) -> Option<PathBuf> {
+    if let Some(chosen) = crate::bios::path(config, BIOS_KEY) {
+        return Some(chosen.to_owned());
+    }
+    let mut verified: Vec<PathBuf> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_type()
+                .is_ok_and(|kind| kind.is_file() || kind.is_symlink())
+        })
+        .map(|entry| entry.path())
+        .filter(|path| firmware::inspect(path).ok().flatten().is_some())
+        .collect();
+    verified.sort();
+    verified.into_iter().next()
+}
+
+fn read_bios(path: &Path) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Choose a regular file."));
+    }
+    let mut bytes = Vec::new();
+    // A longer file is read whole enough to report its real size.
+    file.take(firmware::BIOS_LEN as u64 * 64)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Check a file chosen in Settings → BIOS before it is stored.
+///
+/// # Errors
+/// Says why the file is not the verified Supercharger BIOS.
+pub(crate) fn inspect_bios(path: &Path) -> io::Result<()> {
+    match firmware::inspect(path)? {
+        Some(_) => Ok(()),
+        None => Err(io::Error::other(
+            "The file does not match the Supercharger BIOS in the firmware catalogue.",
+        )),
+    }
+}
+
+/// The Supercharger BIOS row of Settings → BIOS.
+pub(crate) fn bios_row(config: &Config, folder: &Path) -> BiosRow {
+    let explicit = crate::bios::path(config, BIOS_KEY);
+    let found = find_bios(config, folder);
+    let name = |path: &Path| {
+        path.file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    };
+    let (status, warning) = match found.as_deref().map(|path| (path, firmware::inspect(path))) {
+        Some((path, Ok(Some(_)))) => (format!("{} · Verified NTSC", name(path)), false),
+        Some((path, Ok(None))) => (format!("{} · Not the Supercharger BIOS", name(path)), true),
+        Some((path, Err(error))) => (format!("{} · {error}", name(path)), true),
+        None => (format!("Missing · {BIOS_FILES}"), true),
+    };
+    BiosRow {
+        key: BIOS_KEY,
+        label: BIOS_LABEL,
+        status,
+        detail: BIOS_FILES.into(),
+        overridden: explicit.is_some(),
+        warning,
+        alternative_boot: None,
+        candidates: Vec::new(),
+    }
+}
+
+/// Why the BIOS cannot be used, in words for the player.
+fn bios_problem(diagnostic: &firmware::Diagnostic) -> Problem {
+    use firmware::{Cause, Region};
+    let region = |region| match region {
+        Region::Ntsc => "NTSC",
+        Region::Pal => "PAL",
+    };
+    let summary = match &diagnostic.cause {
+        Cause::Missing => "The Supercharger cartridge needs its BIOS, which was not found. Add the Starpath Supercharger BIOS in Settings → BIOS.".to_owned(),
+        Cause::WrongLength(len) => format!(
+            "The Supercharger BIOS file is {len} bytes, but the BIOS is {} bytes. Choose another file in Settings → BIOS.",
+            firmware::BIOS_LEN
+        ),
+        Cause::Unknown(_) => "The file chosen as the Supercharger BIOS is not a known dump. Choose another file in Settings → BIOS.".to_owned(),
+        Cause::WrongRegion(entry) => format!(
+            "This is the {} Supercharger BIOS, but this game runs as {}. Choose the matching BIOS in Settings → BIOS.",
+            region(entry.region),
+            region(diagnostic.region)
+        ),
+        Cause::Unqualified => format!(
+            "TopEmu has no verified Supercharger BIOS for a {} console yet. Set this game's TV standard to NTSC in its game settings.",
+            region(diagnostic.region)
+        ),
+    };
+    let detail = format!(
+        "Supercharger BIOS {:?}; expected {}",
+        diagnostic.cause,
+        diagnostic.expected().join(", ")
+    );
+    let mut problem = Problem::new(summary, detail);
+    problem.firmware = true;
+    problem
+}
+
+/// Power a console on: a Supercharger from its cassette and BIOS, any other
+/// cartridge from its image.
+fn power_on(
+    settings: A2600Settings,
+    bytes: &[u8],
+    cassette: Option<&Cassette>,
+    eeprom: Option<Box<[u8]>>,
+) -> Result<A2600Session, PowerOnError> {
+    match cassette {
+        Some(cassette) => A2600Session::new_supercharger(
+            settings,
+            &cassette.media(bytes),
+            cassette.bios.clone(),
+            NonZeroU64::MIN,
+        ),
+        None => A2600Session::new(settings, bytes.into(), eeprom, NonZeroU64::MIN),
+    }
+}
+
+/// Why a console would not power on, in words for the player.
+fn power_on_problem(error: &PowerOnError) -> Problem {
+    let summary = if matches!(error, PowerOnError::Tape(_)) {
+        "TopEmu cannot use this Supercharger tape. A cartridge image holds whole 8,448-byte loads, and a recording is a one-channel 8 or 16-bit PCM WAV file between 8 and 192 kHz."
+    } else {
+        "Could not power on this Atari 2600 cartridge."
+    };
+    Problem::new(summary, error.to_string())
+}
 
 /// What a staged Atari 2600 start needs besides the cartridge bytes.
 #[derive(Clone)]
 pub(super) struct A2600Launch {
     settings: A2600Settings,
+    /// Present for a Supercharger: its BIOS and the form of the staged bytes.
+    cassette: Option<Cassette>,
     /// Fields of run-ahead the player stored. It is a live option, so it is
     /// applied to the session after power-on rather than carried in its identity.
     run_ahead: Option<NonZeroU8>,
@@ -86,7 +306,7 @@ pub(crate) fn scheme_label(scheme: Scheme) -> String {
 pub(crate) fn resolve_problem(error: ResolveError) -> Problem {
     match error {
         ResolveError::NotCartridge => Problem::new(
-            "This is not an Atari 2600 cartridge image. Tape audio and empty files cannot start here.",
+            "This is not an Atari 2600 cartridge image. Tape audio and empty files cannot start here. To play a Supercharger tape, choose System → Open tape.",
             error.to_string(),
         ),
         ResolveError::UnresolvedScheme => Problem::new(
@@ -216,8 +436,8 @@ fn extension(source: &top_content::Source) -> Option<String> {
 
 pub(super) fn stage(
     config: &Config,
-    folders: &crate::folders::Folders,
-    source: top_content::Source,
+    folders: &Folders,
+    source: Source,
     key: String,
     bytes: Vec<u8>,
     resolution: top_content::FamilyResolution,
@@ -237,23 +457,116 @@ pub(super) fn stage(
             )
         })?;
     let settings = settings(config, &key, &resolved);
-    // Power on once now, so that a configuration the machine refuses is
-    // reported before the running game is touched.
-    A2600Session::new(
-        settings,
-        bytes.clone().into_boxed_slice(),
-        None,
-        NonZeroU64::MIN,
+    let cassette = (resolved.scheme == Scheme::Ar)
+        .then(|| Cassette::load(config, folders, &settings, false))
+        .transpose()
+        .map_err(|problem| refuse(false, problem))?;
+    let mut board = system_status(resolution);
+    let scheme = board_status(&resolved, config.game_boards.contains_key(&key));
+    board.short = scheme.short;
+    board.full = if resolution.provenance == top_content::FamilyProvenance::Explicit {
+        format!("{} {}", scheme.full, board.full)
+    } else {
+        scheme.full
+    };
+    board.source = scheme.source;
+    finish(
+        config, folders, source, key, bytes, settings, cassette, board,
     )
-    .map_err(|error| {
+}
+
+/// Start a Supercharger from a tape recording the player chose with
+/// System → Open tape. This is the only path that reads a `.wav` as a game.
+pub(crate) fn stage_tape(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+) -> Result<Staged, Refusal> {
+    let refuse = |key: Option<String>, problem| Refusal {
+        source: Box::new(source.clone()),
+        key,
+        choose_system: false,
+        disc_choice: None,
+        problem,
+    };
+    let bytes = read_tape(&source.path).map_err(|error| {
         refuse(
-            false,
+            None,
             Problem::new(
-                "Could not power on this Atari 2600 cartridge.",
+                format!("TopEmu could not read this tape recording. {error}"),
                 error.to_string(),
             ),
         )
     })?;
+    let key = crate::game_key(&bytes);
+    let resolved = Resolved {
+        scheme: Scheme::Ar,
+        source: MapperSource::Explicit,
+        conflicting_hints: false,
+        catalogue: None,
+    };
+    let settings = settings(config, &key, &resolved);
+    let cassette = Cassette::load(config, folders, &settings, true)
+        .map_err(|problem| refuse(Some(key.clone()), problem))?;
+    let board = BoardStatus {
+        short: Scheme::Ar.id().to_owned(),
+        full: format!(
+            "{}. Played from a tape recording you opened.",
+            scheme_label(Scheme::Ar)
+        ),
+        source: BoardSource::Explicit,
+        sms_profile: None,
+    };
+    finish(
+        config,
+        folders,
+        source.clone(),
+        key,
+        bytes,
+        settings,
+        Some(cassette),
+        board,
+    )
+}
+
+/// Read a recording, refusing one longer than the core admits.
+fn read_tape(path: &Path) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("Choose a regular file."));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_TAPE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_TAPE_BYTES {
+        return Err(io::Error::other(
+            "The recording is longer than a Supercharger tape can be.",
+        ));
+    }
+    Ok(bytes)
+}
+
+#[allow(clippy::too_many_arguments)] // One staged start, whichever way it was found.
+fn finish(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    settings: A2600Settings,
+    cassette: Option<Cassette>,
+    board: BoardStatus,
+) -> Result<Staged, Refusal> {
+    let refuse = |problem| Refusal {
+        source: Box::new(source.clone()),
+        key: Some(key.clone()),
+        choose_system: false,
+        disc_choice: None,
+        problem,
+    };
+    // Power on once now, so that a configuration the machine refuses is
+    // reported before the running game is touched.
+    power_on(settings, &bytes, cassette.as_ref(), None)
+        .map_err(|error| refuse(power_on_problem(&error)))?;
     let stem = format!("a26-{key}");
     let files = crate::folders::GameFiles {
         save: folders
@@ -269,17 +582,10 @@ pub(super) fn stage(
     // Reserve the shared preferences name after the cartridge checks.
     folders
         .game(config, &key, Some(&source.title()))
-        .map_err(|error| refuse(false, load_error::from_start(&error, &source.path)))?;
-    let mut board = system_status(resolution);
-    let scheme = board_status(&resolved, config.game_boards.contains_key(&key));
-    board.short = scheme.short;
-    board.full = if resolution.provenance == top_content::FamilyProvenance::Explicit {
-        format!("{} {}", scheme.full, board.full)
-    } else {
-        scheme.full
-    };
-    board.source = scheme.source;
+        .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let run_ahead = stored_run_ahead(config, &key);
+    // A cassette has no SaveKey: the profile's EEPROM file is not its to touch.
+    let save_enabled = cassette.is_none();
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,
@@ -295,9 +601,10 @@ pub(super) fn stage(
         disc_targets: Vec::new(),
         launch: Launch::A2600(Box::new(A2600Launch {
             settings,
+            cassette,
             run_ahead,
         })),
-        save_enabled: true,
+        save_enabled,
         bytes,
     })
 }
@@ -315,19 +622,23 @@ impl A2600Launch {
         bytes: Vec<u8>,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let (settings, run_ahead) = (self.settings, self.run_ahead);
+        let cassette = self.cassette.clone();
         Runtime::spawn_with(clock, save, options, move |eeprom| {
-            // An empty file is a blank SaveKey, as a missing one is.
-            let eeprom = eeprom.filter(|image| !image.is_empty());
+            // An empty file is a blank SaveKey, as a missing one is. A cassette
+            // has no SaveKey, so a profile file of the wrong size is no concern.
+            let eeprom = eeprom
+                .filter(|image| !image.is_empty())
+                .filter(|_| cassette.is_none());
             if eeprom.is_some_and(|image| image.len() != top_session::A2600_EEPROM_LEN) {
                 return Err(io::Error::other(
                     "The SaveKey file is not a 32 KiB image. Move it aside to start with a blank one.",
                 ));
             }
-            let mut session = A2600Session::new(
+            let mut session = power_on(
                 settings,
-                bytes.into_boxed_slice(),
+                &bytes,
+                cassette.as_ref(),
                 eeprom.map(Box::<[u8]>::from),
-                NonZeroU64::MIN,
             )
             .map_err(|error| io::Error::other(error.to_string()))?;
             session.set_run_ahead(run_ahead);

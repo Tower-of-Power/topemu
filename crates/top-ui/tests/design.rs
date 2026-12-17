@@ -11,7 +11,7 @@ use top_gfx::{
     FrameParams, GfxBackend, PresentRequest, ReadTarget, SourceRef, SurfaceConfig, Vsync,
     reference::Reference,
 };
-use top_host_api::{FrameRef, PixelFormat, Ratio};
+use top_host_api::{FrameRef, PixelFormat, Ratio, TapeKey};
 use top_session::MdSettings;
 use top_ui::{
     Key, Modifiers, Painter, UiBridge, UiEvent, UiInput,
@@ -327,6 +327,7 @@ const BOARD: BoardReading<'_> = BoardReading {
     full: "Sega linear board with 8 KiB of battery-backed SRAM",
     source: BoardSource::Header,
     console: None,
+    tape: None,
 };
 
 fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a> {
@@ -1988,6 +1989,7 @@ fn mega_ld_library_and_open_tray_gallery() {
         full: "Mega LD · LaserActive · Sega PAC",
         source: BoardSource::Explicit,
         console: None,
+        tape: None,
     };
     model.status.board = Some(&board);
     let bar = gallery.settled(model);
@@ -2326,6 +2328,7 @@ const ATARI_BOARD: BoardReading<'_> = BoardReading {
     full: "F8 — 8 KiB, two banks. Identified by the cartridge catalogue.",
     source: BoardSource::Catalogue,
     console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
+    tape: None,
 };
 
 /// A SECAM console: the TV type switch is not wired to anything.
@@ -2334,6 +2337,7 @@ const SECAM_BOARD: BoardReading<'_> = BoardReading {
     full: "4K — 4 KiB, no banking. Identified by the cartridge catalogue.",
     source: BoardSource::Catalogue,
     console: Some(ConsoleReading::new(false, false, true, false, [true, true])),
+    tape: None,
 };
 
 fn atari<'a>(
@@ -2415,6 +2419,103 @@ fn atari_2600_bar_buttons_send_console_commands() {
             .iter()
             .any(|command| matches!(command, ShellCommand::Console(_)))
     );
+}
+
+const fn deck(playing: bool, selected: u32, cues: u16) -> top_host_api::TapeStatus {
+    top_host_api::TapeStatus {
+        loads: 3,
+        selected,
+        playing,
+        position: 44_100 * 75,
+        length: 44_100 * 300,
+        rate: 44_100,
+        cues,
+        requested_id: 2,
+    }
+}
+
+const fn supercharger_board(tape: top_host_api::TapeStatus) -> BoardReading<'static> {
+    BoardReading {
+        short: "AR",
+        full: "AR \u{2014} Supercharger. Identified by the cartridge catalogue.",
+        source: BoardSource::Catalogue,
+        console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
+        tape: Some(tape),
+    }
+}
+
+#[test]
+fn supercharger_tape_deck_shows_the_transport_as_the_machine_reads_it() {
+    let mut gallery = gallery();
+    let board = supercharger_board(deck(false, 1, 1));
+    let state = gallery.settled(atari(&EMPTY, &board));
+    state.node(Role::Toolbar, "Tape deck");
+    for name in [
+        "Play tape",
+        "Stop tape",
+        "Rewind tape",
+        "Load 1 of 3",
+        "Load 2 of 3",
+        "Load 3 of 3",
+    ] {
+        assert!(
+            !state.node(Role::Button, name).1.is_disabled(),
+            "{name} should be available"
+        );
+    }
+    // The tape is cued to the second load.
+    for (name, on) in [
+        ("Load 1 of 3", false),
+        ("Load 2 of 3", true),
+        ("Load 3 of 3", false),
+    ] {
+        let toggled = state.node(Role::Button, name).1.toggled();
+        assert_eq!(toggled == Some(Toggled::True), on, "{name}");
+    }
+    state.dump("atari-tape-deck");
+
+    // While the tape plays the deck says nothing about waiting.
+    let playing = supercharger_board(deck(true, 0, 1));
+    let state = gallery.settled(atari(&EMPTY, &playing));
+    state.dump("atari-tape-deck-playing");
+}
+
+#[test]
+fn supercharger_deck_buttons_send_tape_keys() {
+    let mut gallery = gallery();
+    let board = supercharger_board(deck(false, 0, 0));
+    let model = atari(&EMPTY, &board);
+    let state = gallery.settled(model);
+    for (name, key) in [
+        ("Play tape", TapeKey::Play),
+        ("Stop tape", TapeKey::Stop),
+        ("Rewind tape", TapeKey::Rewind),
+        ("Load 3 of 3", TapeKey::Cue(2)),
+    ] {
+        let click = state.click(Role::Button, name);
+        let pressed = gallery.frame(model, [click], |_, _| {});
+        assert!(
+            pressed.output.commands.contains(&ShellCommand::Tape(key)),
+            "{name}"
+        );
+    }
+    // The load the tape is already cued to sends nothing.
+    let click = state.click(Role::Button, "Load 1 of 3");
+    let same = gallery.frame(model, [click], |_, _| {});
+    assert!(
+        !same
+            .output
+            .commands
+            .iter()
+            .any(|command| matches!(command, ShellCommand::Tape(_)))
+    );
+}
+
+#[test]
+fn a_cartridge_without_a_deck_has_no_tape_bar() {
+    let mut gallery = gallery();
+    let state = gallery.settled(atari(&EMPTY, &ATARI_BOARD));
+    assert!(state.find(Role::Toolbar, "Tape deck").is_none());
 }
 
 #[test]

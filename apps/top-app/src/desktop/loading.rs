@@ -243,6 +243,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.link_picker = None;
         self.xband_prompt = None;
         self.xband_file_picker = None;
+        self.tape_picker = None;
     }
 
     pub(super) fn begin_game_picker(&mut self) {
@@ -356,6 +357,35 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.request_disc(source, move |config, folders, source, trace| {
             launch::stage_selected_disc(config, folders, source, imported, family, trace)
         });
+    }
+
+    /// Start a Supercharger from a tape recording. This is the only way a
+    /// `.wav` file becomes a game: the library and Open game refuse it.
+    pub(super) fn request_tape(&mut self, path: std::path::PathBuf) {
+        self.request_disc(Source::file(path), |config, folders, source, _| {
+            launch::a2600::stage_tape(config, folders, source)
+        });
+    }
+
+    /// Take the recording chosen for Open tape, if the dialog has closed.
+    pub(super) fn poll_tape_picker(&mut self) -> bool {
+        let Some(receiver) = &self.tape_picker else {
+            return false;
+        };
+        let choice = match receiver.try_recv() {
+            Ok(choice) => choice,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(io::Error::other(
+                "The tape file picker closed unexpectedly.",
+            )),
+        };
+        self.tape_picker = None;
+        match choice {
+            Ok(Some(path)) => self.request_tape(path),
+            Ok(None) => return false,
+            Err(error) => self.report(error),
+        }
+        true
     }
 
     pub(super) fn request_mld_player(&mut self, japan: bool) {
