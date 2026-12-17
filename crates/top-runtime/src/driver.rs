@@ -20,7 +20,7 @@ use crate::{
     audio::{Audio, PcmQueue},
     diagnostics::{Buttons, Capture},
     io_worker::{self, SaveWorker},
-    pacing::{Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer},
+    pacing::{CadenceWindow, Pacer, SpeedMeter, VSYNC_SPEED_LIMIT, VsyncPacer, cadence_locks},
     rewind_worker::RewindWorker,
     video::FrameSender,
 };
@@ -208,6 +208,7 @@ fn setup<S: RuntimeSession + 'static>(
         diagnostics: None,
         recording: None,
         io: endpoints,
+        fixed: session.fixed_vsync_field(),
         session: Box::new(session),
         saves,
         rewind,
@@ -222,6 +223,8 @@ fn setup<S: RuntimeSession + 'static>(
         },
         pacer,
         vsync: VsyncPacer::default(),
+        cadence: CadenceWindow::default(),
+        cadence_locked: false,
         refresh: None,
         ticket: 0,
         field_period,
@@ -258,6 +261,11 @@ struct Driver<'a> {
     status: Status,
     pacer: Pacer,
     vsync: VsyncPacer,
+    /// Set for a session whose field length varies. Its fixed-refresh lock
+    /// waits for `cadence` to fill with qualified fields (ADR-0020).
+    fixed: Option<crate::FixedVsyncField>,
+    cadence: CadenceWindow,
+    cadence_locked: bool,
     refresh: Option<top_host_api::Ratio>,
     ticket: u64,
     field_period: Duration,
@@ -1074,14 +1082,20 @@ impl Driver<'_> {
             .with_multiplier(multiplier.unwrap_or(1));
         self.vsync = VsyncPacer::default();
         self.anchored = now;
+        if reason != Discontinuity::PacingChanged {
+            // A new timeline starts on the timer until the window refills.
+            self.cadence.clear();
+            self.cadence_locked = false;
+        }
+        let synchronized = self.refresh.is_some() && (self.fixed.is_none() || self.cadence_locked);
         self.status.pacing = match (
             self.status.rewinding,
             fast_forward,
             multiplier,
-            self.refresh,
+            synchronized,
         ) {
             (false, Some(_), None, _) => PacingMode::Unpaced,
-            (false, None, _, Some(_)) => PacingMode::Vsync,
+            (false, None, _, true) => PacingMode::Vsync,
             _ => PacingMode::Timer,
         };
         if let Some(live) = &mut self.performance {
@@ -1164,6 +1178,7 @@ impl Driver<'_> {
             );
         }
         self.status.digests = self.session.frame_digests();
+        let cadence = self.session.take_field_cadence();
         self.debug_status();
         let ticket = started
             .filter(|_| matches!(outcome, RunOutcome::FrameDone))
@@ -1229,7 +1244,7 @@ impl Driver<'_> {
             self.report_audio();
         } else {
             let now = self.clock.now();
-            let pacing_changed = self.pace(now);
+            let pacing_changed = self.pace(now, cadence);
             self.audio.poll(now);
             if self.stepping.is_none() && !self.gdb_stepping() {
                 let speed = self.audio_speed();
@@ -1533,7 +1548,7 @@ impl Driver<'_> {
     }
 
     /// Returns whether the pacing mode changed and invalidated queued audio.
-    fn pace(&mut self, now: Duration) -> bool {
+    fn pace(&mut self, now: Duration, cadence: Option<crate::FieldCadence>) -> bool {
         let edge = self.status.cut.edge;
         self.status.speed = self
             .speed
@@ -1550,6 +1565,9 @@ impl Driver<'_> {
             self.anchor(Discontinuity::PacingChanged);
             return true;
         }
+        if self.track_cadence(cadence) {
+            return true;
+        }
         if self.status.pacing == PacingMode::Timer {
             let (due, slip) = self.pacer.after_run(now, edge);
             self.status.deadline = Some(due);
@@ -1561,6 +1579,42 @@ impl Driver<'_> {
             }
         }
         false
+    }
+
+    /// Feed one completed field to the cadence window of a session with
+    /// variable field length. The lock needs a full window of qualified
+    /// fields whose measured rate and the declared rate fit the same
+    /// multiple of the display refresh. A miss in length or alignment, or
+    /// a field without a header, returns to the timer. Returns whether the
+    /// pacing mode changed and invalidated queued audio.
+    fn track_cadence(&mut self, field: Option<crate::FieldCadence>) -> bool {
+        let Some(fixed) = self.fixed else {
+            return false;
+        };
+        let Some((refresh, declared)) = self
+            .refresh
+            .zip(self.status.content_rate)
+            .filter(|_| self.status.fast_forward.is_none())
+        else {
+            // Nothing to lock to: no display refresh, or fast-forward.
+            self.cadence.clear();
+            self.cadence_locked = false;
+            return false;
+        };
+        let sum = field.and_then(|field| self.cadence.observe(fixed, field));
+        let locked = sum.is_some_and(|sum| {
+            cadence_locks(refresh, declared, self.session.ticks_per_second(), sum)
+        });
+        if field.is_none() || (sum.is_some() && !locked) {
+            // A header-less field or a failed rate check restarts the window.
+            self.cadence.clear();
+        }
+        if locked == self.cadence_locked {
+            return false;
+        }
+        self.cadence_locked = locked;
+        self.anchor(Discontinuity::PacingChanged);
+        true
     }
 
     fn report_audio(&mut self) {
