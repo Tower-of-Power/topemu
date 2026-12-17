@@ -449,7 +449,7 @@ fn a2600_cartridge_address_and_data_snoop() {
             hold_eligible: direction == Direction::Read,
         };
         assert_eq!(
-            transfer(&mut cart, &mut m.riot, &mut m.board, proposal),
+            transfer(&mut cart, &m.tia, 0xff, &mut m.riot, &mut m.board, proposal),
             expected
         );
         assert_eq!(cart.transfers.last(), Some(&(proposal, expected)));
@@ -706,3 +706,5 @@ fn a2600_synthetic_low_address_mapper_boot() {
         assert_eq!(hit.window.bank, Bank::Rom(1));
     }
 }
+
+mod video;

@@ -58,7 +58,9 @@ use crate::{
     Resource, ResourceTable, RunOutcome, SubmitError, System, TableKind, Time,
 };
 use cart::{Cartridge, Mapper, MapperError};
-use top_tia::TimingShell;
+use top_bus::av::{Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, SourceId};
+pub use top_tia::{HBLANK, Revision, VBLANK};
+use top_tia::{Tia, TimingShell};
 
 pub use cart::Scheme;
 pub use io::ConsoleSwitch;
@@ -66,9 +68,9 @@ pub use state::A2600FileTools;
 pub use top_bus::av::VideoStandard;
 pub use top_tia::{FieldBoundary, FieldEnd};
 
-pub const COLOUR_TICKS: u64 = 45;
+pub const COLOUR_TICKS: u64 = top_tia::PERIOD as u64;
 pub const CPU_TICKS: u64 = 3 * COLOUR_TICKS;
-pub const LINE_TICKS: u64 = top_tia::LINE_CLOCKS as u64 * COLOUR_TICKS;
+pub const LINE_TICKS: u64 = top_tia::LINE_TICKS as u64;
 pub const MAX_FIELD_TICKS: u64 = top_tia::FIELD_WRAP_LIMIT as u64 * LINE_TICKS;
 
 const HOST_SLOTS: u16 = 32;
@@ -104,6 +106,7 @@ pub struct Config {
     pub scheme: Scheme,
     pub seed: u64,
     pub boot_banks: BootBanks,
+    pub revision: Revision,
     pub colour: bool,
     pub left_difficulty_a: bool,
     pub right_difficulty_a: bool,
@@ -116,6 +119,7 @@ impl Default for Config {
             scheme: Scheme::Rom4K,
             seed: PowerOn::default().seed,
             boot_banks: BootBanks::Documented,
+            revision: Revision::default(),
             colour: true,
             left_difficulty_a: true,
             right_difficulty_a: true,
@@ -184,10 +188,12 @@ pub struct Machine {
     parameters: state::Parameters,
     medium: top_state::file::Medium,
     cpu: Cpu<M6507>,
-    tia: TimingShell,
+    tia: Tia,
     riot: top_riot::Riot,
     cart: Mapper,
     board: A2600BoardState,
+    #[cfg(test)]
+    controller_pins: u8,
 }
 
 /// A normal field completion can shorten a run's horizon.
@@ -195,6 +201,47 @@ pub struct Machine {
 pub struct FrameRun<R> {
     pub outcome: RunOutcome<R>,
     pub end: Option<FieldEnd>,
+}
+
+/// Capture metadata at the opening cut. Keep it with the output
+/// arenas across split runs. It is not part of machine state.
+#[derive(Clone, Copy)]
+pub struct VideoStart {
+    at: u64,
+    offset: u32,
+    raster: u16,
+    sequence: u64,
+    complete: bool,
+}
+
+impl VideoStart {
+    /// Finalize once the board has reached the next detected field cut.
+    #[must_use]
+    pub fn finish<'a>(self, system: &System<A2600>, writer: FieldWriter<'a>) -> Field<'a> {
+        let end = system.cut().edge;
+        let boundary = system.a2600_timing().boundary();
+        let info = FieldInfo {
+            index: self.sequence,
+            complete: self.complete
+                && boundary.is_some_and(|b| b.sequence == self.sequence + 1 && b.at == end),
+            aperture: Aperture::FullRaster,
+            standard: system.a2600_config().standard,
+            start: self.at,
+            end,
+            parity: Parity::Progressive,
+            aligned: boundary.is_some_and(|b| b.aligned),
+            start_cut: (self.offset != 0).then_some(FieldCut {
+                raster: self.raster,
+                offset: self.offset,
+                line_ticks: top_tia::LINE_TICKS,
+            }),
+        };
+        writer.finish_source(
+            info,
+            SourceId::Tia,
+            self.at.saturating_sub(u64::from(self.offset)),
+        )
+    }
 }
 
 pub struct FrameWorkspace<'a> {
@@ -290,9 +337,11 @@ impl System<A2600> {
             },
             medium,
             cpu,
-            tia: TimingShell::COLD,
+            tia: Tia::COLD,
             riot: top_riot::Riot::power_on(RIOT_PATH, power),
             cart,
+            #[cfg(test)]
+            controller_pins: 0xff,
             board: A2600BoardState {
                 // ADR-0003's seeded undefined latch, before any reset transfer.
                 residue: power.byte([0; 4], 2, 1, 0),
@@ -332,7 +381,7 @@ impl System<A2600> {
 
     #[must_use]
     pub const fn a2600_timing(&self) -> TimingShell {
-        self.machine.sys.tia
+        self.machine.sys.tia.timing
     }
 
     #[must_use]
@@ -359,8 +408,8 @@ impl System<A2600> {
         let address = address & 0x1fff;
         match Target::decode(address) {
             Target::Cart => m.cart.peek(address, m.board.residue),
-            Target::Riot => m.riot.peek(address, 0xff, m.board.switch_pins),
-            Target::Tia => tia_read(address, m.board.residue),
+            Target::Riot => m.riot.peek(address, m.port_a(), m.board.switch_pins),
+            Target::Tia => m.tia.read(address, m.board.residue),
         }
     }
 
@@ -405,6 +454,34 @@ impl System<A2600> {
         horizon: Time,
         workspace: &mut FrameWorkspace<'_>,
     ) -> FrameRun<Infallible> {
+        self.run_frame_video(exec, horizon, workspace, &mut ())
+    }
+
+    #[must_use]
+    pub fn a2600_video_start(&self) -> VideoStart {
+        let timing = self.a2600_timing();
+        let at = self.cut().edge;
+        let boundary = timing.boundary();
+        VideoStart {
+            at,
+            offset: u32::from(timing.position()) * top_tia::PERIOD
+                + u32::try_from(at % COLOUR_TICKS).unwrap_or_default(),
+            raster: timing.raster(),
+            sequence: boundary.map_or(0, |b| b.sequence),
+            complete: at == 0 || boundary.is_some_and(|b| b.at == at),
+        }
+    }
+
+    /// Emit progressive TIA codes, including blanking, for the retained
+    /// prefix. Append to the same writer across cuts and call
+    /// [`VideoStart::finish`] to retain the opening raster offset in VID2.
+    pub fn run_frame_video(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut FrameWorkspace<'_>,
+        output: &mut impl FrameSink,
+    ) -> FrameRun<Infallible> {
         let from = self.cut();
         let outcome = if A2600::reference_bounds(&self.machine.sys, from, horizon).is_none() {
             RunOutcome::InvalidTarget
@@ -419,7 +496,7 @@ impl System<A2600> {
         } else {
             self.machine.begin_provisional();
             let mut run = Execution::new(exec, horizon.edge, &TABLE);
-            self.machine.sys.advance(&mut run, from.edge, true);
+            self.machine.sys.render(&mut run, from.edge, true, output);
             let cut = Time::md(run.stop_at);
             self.machine.set_cut(cut);
             RunOutcome::Reached(cut)
@@ -478,20 +555,10 @@ const fn observe_id(id: u64) -> u32 {
     id as u32
 }
 
-const fn tia_read(address: u16, residue: u8) -> u8 {
-    // Collision and controller circuitry are deferred. Released triggers
-    // are high in the fixed disconnected-peripheral fixture. #374 adds
-    // the VBLANK D6 latch and its initially low stored trigger values.
-    let driven = if matches!(address & 0xf, 12 | 13) {
-        0x80
-    } else {
-        0
-    };
-    driven | (residue & 0x3f)
-}
-
 fn transfer(
     cart: &mut impl Cartridge,
+    tia: &Tia,
+    pins: u8,
     riot: &mut top_riot::Riot,
     board: &mut A2600BoardState,
     proposal: Proposal,
@@ -501,8 +568,8 @@ fn transfer(
     let data = match proposal.direction {
         Direction::Write(data) => {
             match Target::decode(addr) {
-                Target::Tia if addr & 0x3f < 4 => {
-                    board.tia_write = Some([(addr & 3) as u8, data]);
+                Target::Tia if addr & 0x3f <= 0x2c => {
+                    board.tia_write = Some([(addr & 0x3f) as u8, data]);
                 }
                 Target::Riot => riot.write(addr, data),
                 _ => {}
@@ -511,8 +578,8 @@ fn transfer(
         }
         Direction::Read => match Target::decode(addr) {
             Target::Cart => cart.read(addr, board.residue),
-            Target::Riot => riot.read(addr, 0xff, board.switch_pins),
-            Target::Tia => tia_read(addr, board.residue),
+            Target::Riot => riot.read(addr, pins, board.switch_pins),
+            Target::Tia => tia.read(addr, board.residue),
         },
     };
     cart.data(proposal, data);
@@ -521,12 +588,131 @@ fn transfer(
 }
 
 impl Machine {
+    // The test harness can drive static RIOT pins before #374 connects controllers.
+    #[cfg_attr(
+        not(test),
+        allow(
+            clippy::unused_self,
+            reason = "only the test fixture drives port A before #374"
+        )
+    )]
+    fn port_a(&self) -> u8 {
+        #[cfg(test)]
+        {
+            self.controller_pins
+        }
+        #[cfg(not(test))]
+        {
+            0xff
+        }
+    }
+
     fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, from: u64, bounded: bool) {
+        self.render(exec, from, bounded, &mut ());
+    }
+
+    fn catch_up(&mut self, cursor: &mut u64, to: u64, output: &mut impl FrameSink) -> bool {
+        if *cursor >= to {
+            return false;
+        }
+        let pending = self.board.tia_write.take().map(|[r, d]| (r, d));
+        let end = self.tia.run(
+            *cursor,
+            to,
+            pending,
+            self.parameters.config.revision,
+            output,
+        );
+        *cursor = to;
+        end.is_some()
+    }
+
+    fn render<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        bounded: bool,
+        output: &mut impl FrameSink,
+    ) {
+        let mut cursor = from;
+        let mut wrap = (from - from % COLOUR_TICKS)
+            .saturating_add(u64::from(top_tia::LINE_CLOCKS - self.tia.timing.h()) * COLOUR_TICKS);
+        let phase = from % CPU_TICKS;
+        let mut bus = if phase == 0 {
+            from
+        } else {
+            from - phase + (CPU_TICKS - 1)
+        };
+        loop {
+            let at = self.board.events[0].at.map_or(bus, |tick| tick.min(bus));
+            if at >= exec.stop_at {
+                break;
+            }
+            exec.verify_cut(at);
+            if self.board.events[0].at == Some(at) {
+                self.catch_up(&mut cursor, at, output);
+                self.apply_switches(exec, at);
+                if at != bus {
+                    continue;
+                }
+            }
+            if at % CPU_TICKS == 0 {
+                // Only horizontal strobes can affect arbitration or the
+                // next wrap. Other writes stay at the catch-up cursor.
+                if let Some([r @ (2 | 3), _]) = self.board.tia_write {
+                    self.catch_up(&mut cursor, at + 1, output);
+                    if r == 3 {
+                        wrap = at + CPU_TICKS;
+                    }
+                }
+                self.arbitrate(exec, at);
+                bus += CPU_TICKS - 1;
+                continue;
+            }
+            let next = at + 1;
+            let access = self
+                .cpu
+                .in_flight()
+                .is_some_and(|(p, _, _)| matches!(Target::decode(p.pin_address), Target::Tia));
+            if access {
+                self.catch_up(&mut cursor, at, output);
+            }
+            self.strobe(exec, at);
+            let boundary = if access {
+                // The final CC has already sampled collisions. Count its
+                // wrap under the old VSYNC level before qualifying a fall.
+                cursor = next;
+                self.tia
+                    .timing
+                    .end_clock(next, self.board.tia_write.map(|[r, d]| (r, d)))
+                    .is_some()
+            } else {
+                next == wrap && self.catch_up(&mut cursor, next, output)
+            };
+            if boundary && bounded {
+                exec.stop_at = exec.stop_at.min(next);
+            }
+            if next == wrap {
+                wrap = next.saturating_add(LINE_TICKS);
+            }
+            bus = next;
+        }
+        self.catch_up(&mut cursor, exec.stop_at, output);
+    }
+
+    #[cfg(test)]
+    fn reference<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        bounded: bool,
+        output: &mut impl FrameSink,
+    ) {
         let phase = from % COLOUR_TICKS;
         let mut beam = if phase == 0 {
             from
         } else {
-            from + COLOUR_TICKS - 1 - phase
+            from - phase + (COLOUR_TICKS - 1)
         };
         loop {
             let at = self.board.events[0].at.map_or(beam, |tick| tick.min(beam));
@@ -545,7 +731,16 @@ impl Machine {
                     .tia_write
                     .take()
                     .map(|[register, data]| (register, data));
-                self.tia.start_clock(write);
+                let raster = self.tia.timing.raster();
+                let pixel = self.tia.start_clock(write, self.parameters.config.revision);
+                output.span(
+                    top_bus::av::Span {
+                        raster,
+                        start: at,
+                        period: top_tia::PERIOD,
+                    },
+                    &[pixel],
+                );
                 if at % CPU_TICKS == 0 {
                     self.arbitrate(exec, at);
                 }
@@ -559,10 +754,10 @@ impl Machine {
                     .board
                     .tia_write
                     .map(|[register, data]| (register, data));
-                if self.tia.end_clock(next, write).is_some() && bounded {
+                if self.tia.timing.end_clock(next, write).is_some() && bounded {
                     exec.stop_at = exec.stop_at.min(next);
                 }
-                if self.tia.h() == 0 {
+                if self.tia.timing.h() == 0 {
                     debug_assert_eq!(next % CPU_TICKS, 0);
                 }
                 beam = next;
@@ -608,7 +803,7 @@ impl Machine {
         }
         let request = self.cpu.proposal().expect("RES released");
         self.board.requested_at.get_or_insert(at);
-        if self.tia.held() && request.would_read_now() {
+        if self.tia.timing.held() && request.would_read_now() {
             // Report the denied arbitration once. The request remains pending
             // and its CPU phase stays fixed until horizontal release.
             if !self.cpu.was_held() {
@@ -651,14 +846,22 @@ impl Machine {
     }
 
     fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
-        self.riot.clock(0xff);
+        let pins = self.port_a();
+        self.riot.clock(pins);
         let Some((request, grant, _)) = self.cpu.in_flight() else {
             return;
         };
         let result = self
             .cpu
             .effect(request.id, at, |cycle| {
-                transfer(&mut self.cart, &mut self.riot, &mut self.board, cycle)
+                transfer(
+                    &mut self.cart,
+                    &self.tia,
+                    pins,
+                    &mut self.riot,
+                    &mut self.board,
+                    cycle,
+                )
             })
             .expect("one strobe per grant");
         self.cpu

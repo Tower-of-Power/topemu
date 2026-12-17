@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
 
-use top_bus::SourceId;
+use top_bus::{SourceId, av::FieldWriter};
 
 use crate::{
     Inspect, Observer, Rewind, RuleMatch, StopRequest, StopSite,
@@ -26,8 +26,24 @@ impl System<A2600> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
+        self.run_frame_stoppable_video(exec, horizon, workspace, frame_step, None)
+    }
+
+    /// Retain the same video prefix as a Play run to the selected stop.
+    /// Tentative pixels are discarded along with speculative observations.
+    pub fn run_frame_stoppable_video<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        horizon: Time,
+        workspace: &mut FrameWorkspace<'_>,
+        frame_step: Option<RuleMatch<R>>,
+        output: Option<&mut FieldWriter<'_>>,
+    ) -> FrameRun<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
         let from = self.cut();
-        let outcome = self.run_frame_observed(exec, horizon, workspace, frame_step);
+        let outcome = self.run_frame_observed(exec, horizon, workspace, frame_step, output);
         self.frame_result(from, outcome)
     }
 
@@ -37,6 +53,7 @@ impl System<A2600> {
         horizon: Time,
         workspace: &mut FrameWorkspace<'_>,
         frame_step: Option<RuleMatch<R>>,
+        mut output: Option<&mut FieldWriter<'_>>,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -76,13 +93,21 @@ impl System<A2600> {
         run.from = from.edge;
         run.with_matches();
         self.machine.begin_provisional();
-        self.machine.sys.advance(&mut run, from.edge, true);
+        let prefix = output.as_deref().map(FieldWriter::prefix);
+        if let Some(writer) = output.as_deref_mut() {
+            self.machine.sys.render(&mut run, from.edge, true, writer);
+        } else {
+            self.machine.sys.advance(&mut run, from.edge, true);
+        }
         let cut = Time::md(run.stop_at);
         let mut ties = Vec::new();
         take_ties(&mut run.requests, cut.edge, &mut ties);
 
         if run.through.is_some_and(|at| at >= cut.edge) {
             entry.restore(run.exec);
+            if let Some((writer, mark)) = output.as_deref_mut().zip(prefix) {
+                writer.resume(mark);
+            }
             if let Err(e) = top_state::load(&mut self.machine, workspace.recovery) {
                 return RunOutcome::StateError(e);
             }
@@ -91,7 +116,13 @@ impl System<A2600> {
             retain.pass = Pass::Retain;
             retain.from = from.edge;
             retain.with_matches();
-            self.machine.sys.advance(&mut retain, from.edge, true);
+            if let Some(writer) = output.as_deref_mut() {
+                self.machine
+                    .sys
+                    .render(&mut retain, from.edge, true, writer);
+            } else {
+                self.machine.sys.advance(&mut retain, from.edge, true);
+            }
             // The retained prefix cannot contain a pending event at cut.
             ties.retain(|hit| hit.at.edge < cut.edge);
         }
@@ -100,6 +131,9 @@ impl System<A2600> {
         let exec = run.exec;
         if let Err(error) = self.frame_equal_cut(exec, cut, workspace.equality, &mut ties) {
             entry.restore(exec);
+            if let Some((writer, mark)) = output.zip(prefix) {
+                writer.resume(mark);
+            }
             return RunOutcome::StateError(
                 top_state::load(&mut self.machine, workspace.recovery)
                     .err()
@@ -116,11 +150,22 @@ impl System<A2600> {
         if cut != from {
             exec.resume.clear();
         }
+        self.frame_stops(from, cut, ties, frame_step)
+    }
+
+    fn frame_stops<R>(
+        &self,
+        from: Time,
+        cut: Time,
+        ties: Vec<Hit<Vec<RuleMatch<R>>>>,
+        frame_step: Option<RuleMatch<R>>,
+    ) -> RunOutcome<R> {
         let mut stops = flatten(ties, |_| None);
         if let Some(boundary) = self
             .machine
             .sys
             .tia
+            .timing
             .boundary()
             .filter(|b| b.at > from.edge && b.at == cut.edge)
             && let Some(step) = frame_step
