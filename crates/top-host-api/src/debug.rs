@@ -676,7 +676,10 @@ pub enum TraceRegisters {
 pub struct TraceEntry {
     /// Monotonic entry sequence number.
     pub seq: u64,
-    /// Exact instruction-start edge in the machine's reference domain.
+    /// Instruction-start edge in the machine's reference domain: the edge at which decode
+    /// begins for the Mega Drive CPUs and consumes the first byte for the TLCS-900/H. After
+    /// a redirect that is later than the redirect, because decode waits for the demand fill.
+    /// A TLCS-900/H block repeat is one entry for the whole repeat.
     pub cut: Time,
     /// Executing CPU source in the probe's source catalog.
     pub source: SourceId,

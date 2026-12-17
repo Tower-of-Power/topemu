@@ -3,10 +3,12 @@
 use super::{
     CAPACITY, Config, Exec, Execution, Grid, Input, Mcu, Model, Resource, Rtc, Source, Z80,
 };
-use top_bus::{Apply, Class, CycleStatus, Reservation, SourceId, Transaction};
+use top_bus::{
+    Apply, Class, CycleKind, CycleStatus, ProbeEvent, Reservation, Size, SourceId, Transaction,
+};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::Time;
-use top_tlcs900::{Bus, Cpu, Data, Descriptor, Grant, Offer, Request, period};
+use top_tlcs900::{Bus, Cpu, Data, Descriptor, Grant, Kind, Offer, Request, period};
 
 pub(super) const PATH: [u8; 4] = *b"NPBD";
 pub(super) struct Memory {
@@ -382,6 +384,30 @@ impl<X: Exec> MainPort<'_, '_, X> {
             }
         }
         self.board.beat = None;
+        if X::OBSERVED && matches!(r.kind, Kind::Data | Kind::Stack) {
+            self.exec.probe(&ProbeEvent::After {
+                master: 0,
+                addr: r.address & 0xff_ffff,
+                size: match r.bytes {
+                    1 => Size::Byte,
+                    2 => Size::Word,
+                    _ => Size::Long,
+                },
+                // A micro-DMA transfer has no originating instruction.
+                pc: (!self.mcu.dma_active()).then_some(self.instruction_address),
+                data: if r.write {
+                    r.value.into()
+                } else {
+                    self.data.value.into()
+                },
+                kind: if r.write {
+                    CycleKind::Write
+                } else {
+                    CycleKind::Read
+                },
+                at: end,
+            });
+        }
         self.exec.apply(
             Resource::Main as u16,
             &Apply {
@@ -407,7 +433,7 @@ impl<X: Exec> super::mcu::MainBus for MainPort<'_, '_, X> {
     }
 }
 impl<X: Exec> Bus for MainPort<'_, '_, X> {
-    const TRACE_INSTRUCTIONS: bool = X::NGP_TRACE;
+    const TRACE_INSTRUCTIONS: bool = X::NGP_TRACE || X::OBSERVED;
 
     fn instruction_byte(
         &mut self,
@@ -417,13 +443,25 @@ impl<X: Exec> Bus for MainPort<'_, '_, X> {
         byte: u8,
         registers: &top_tlcs900::Registers,
     ) {
-        self.exec.exec.ngp_instruction_byte(super::InstructionByte {
-            at: Time::ngp(at),
-            pc,
-            offset,
-            byte,
-            registers,
-        });
+        if X::NGP_TRACE {
+            self.exec.exec.ngp_instruction_byte(super::InstructionByte {
+                at: Time::ngp(at),
+                pc,
+                offset,
+                byte,
+                registers,
+            });
+        }
+        // The previous instruction retires on the same edge that decode takes this
+        // instruction's first byte, ahead of it. The site is stamped one edge later so the
+        // exclusive cut at it holds that retirement and not yet any of this instruction's work.
+        if X::OBSERVED && offset == 0 {
+            self.exec.probe(&ProbeEvent::Insn {
+                master: 0,
+                pc,
+                at: at + 1,
+            });
+        }
     }
 
     fn descriptor(&self, a: u32) -> Descriptor {
