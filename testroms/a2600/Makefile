@@ -3,7 +3,8 @@ CA65 ?= ca65
 LD65 ?= ld65
 OUT ?= $(HOME)/.cache/topemu-scratch/371
 ROMS := timer mirrors sync cells late eeprom keypad driving
-IMAGES := $(addprefix $(OUT)/,$(addsuffix .a26,$(ROMS)))
+TIER2 := ef df bf f0 sb x07 mdm fc 3e 3eplus 4in1 8in1
+IMAGES := $(addprefix $(OUT)/,$(addsuffix .a26,$(ROMS) $(TIER2)))
 
 .PHONY: all
 all: $(IMAGES)
@@ -19,3 +20,64 @@ $(OUT)/mirrors.a26: $(OUT)/mirrors.o rom2k.cfg
 
 $(OUT)/%.a26: $(OUT)/%.o rom4k.cfg
 	$(LD65) -C rom4k.cfg -o "$@" "$<"
+
+# Tier-2 bank walkers (cartridge spec; issue #390). Each image concatenates one
+# assembled copy per bank. NAME:BANKS:T1,T2,T3 for the linear 4 KiB boards.
+define walker
+$(OUT)/$(1).a26: bank4k.s rom4k.cfg | $(OUT)
+	set -e; : > "$$@"; \
+	for b in $$$$(seq 0 $$$$(($(2) - 1))); do \
+	  $(CA65) -D SCHEME_$(3) -D BANKID=$$$$b -D T1=$(4) -D T2=$(5) -D T3=$(6) \
+	    -o "$(OUT)/$(1)_$$$$b.o" bank4k.s; \
+	  $(LD65) -C rom4k.cfg -o "$(OUT)/$(1)_$$$$b.bin" "$(OUT)/$(1)_$$$$b.o"; \
+	  cat "$(OUT)/$(1)_$$$$b.bin" >> "$$@"; \
+	  rm -f "$(OUT)/$(1)_$$$$b.o" "$(OUT)/$(1)_$$$$b.bin"; \
+	done
+endef
+$(eval $(call walker,ef,16,EF,7,15,0))
+$(eval $(call walker,df,32,DF,20,31,0))
+$(eval $(call walker,bf,64,BF,33,63,0))
+$(eval $(call walker,f0,16,F0,0,0,0))
+$(eval $(call walker,sb,32,SB,3,17,0))
+$(eval $(call walker,x07,16,X07,5,14,2))
+$(eval $(call walker,mdm,8,MDM,2,5,7))
+$(eval $(call walker,fc,8,FC,3,6,1))
+
+# 3E: five 2 KiB banks, the last one holds the code. 3E+: eight 1 KiB banks,
+# bank 0 holds the code (segment 3 at power-on).
+$(OUT)/3e.a26: bank3e.s rom3e.cfg plain.s plain.cfg | $(OUT)
+	set -e; : > "$@"; \
+	for b in 0 1 2 3; do \
+	  $(CA65) -D BANKID=$$b -o "$(OUT)/3e_p.o" plain.s; \
+	  $(LD65) -C plain.cfg -D BANKSIZE=2048 -o "$(OUT)/3e_p.bin" "$(OUT)/3e_p.o"; \
+	  cat "$(OUT)/3e_p.bin" >> "$@"; \
+	done; \
+	$(CA65) -D SCHEME_3E -o "$(OUT)/3e_c.o" bank3e.s; \
+	$(LD65) -C rom3e.cfg -o "$(OUT)/3e_c.bin" "$(OUT)/3e_c.o"; \
+	cat "$(OUT)/3e_c.bin" >> "$@"; \
+	rm -f "$(OUT)"/3e_p.* "$(OUT)"/3e_c.*
+
+$(OUT)/3eplus.a26: bank3e.s rom3eplus.cfg plain.s plain.cfg | $(OUT)
+	set -e; \
+	$(CA65) -D SCHEME_3EPLUS -o "$(OUT)/3p_c.o" bank3e.s; \
+	$(LD65) -C rom3eplus.cfg -o "$@" "$(OUT)/3p_c.o"; \
+	for b in 1 2 3 4 5 6 7; do \
+	  $(CA65) -D BANKID=$$b -o "$(OUT)/3p_p.o" plain.s; \
+	  $(LD65) -C plain.cfg -D BANKSIZE=1024 -o "$(OUT)/3p_p.bin" "$(OUT)/3p_p.o"; \
+	  cat "$(OUT)/3p_p.bin" >> "$@"; \
+	done; \
+	rm -f "$(OUT)"/3p_*
+
+# Multicarts: n 2 KiB slices, each recording its own number.
+define multi
+$(OUT)/$(1)in1.a26: multi2k.s rom2k.cfg | $(OUT)
+	set -e; : > "$$@"; \
+	for g in $$$$(seq 0 $$$$(($(1) - 1))); do \
+	  $(CA65) -D GAME=$$$$g -o "$(OUT)/$(1)in1_$$$$g.o" multi2k.s; \
+	  $(LD65) -C rom2k.cfg -o "$(OUT)/$(1)in1_$$$$g.bin" "$(OUT)/$(1)in1_$$$$g.o"; \
+	  cat "$(OUT)/$(1)in1_$$$$g.bin" >> "$$@"; \
+	  rm -f "$(OUT)/$(1)in1_$$$$g.o" "$(OUT)/$(1)in1_$$$$g.bin"; \
+	done
+endef
+$(eval $(call multi,4))
+$(eval $(call multi,8))

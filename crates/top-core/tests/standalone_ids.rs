@@ -2,6 +2,7 @@
 //! Original goldens captured at e9d22cce for Fast, Exact and Audit, in that order.
 //! Each tuple pins the table fingerprint, observation stream and full File bytes.
 //! Mega CD File hashes reflect the identity revisions in reference 810, reference 818 and reference 827.
+//! NGCD witnesses were added by NGCD-BASE0 (docs/process/NGCD-BASELINES.md).
 //! Trace digests reflect the `ProbeEvent::After` size, pc and write-payload fields added for post-write breakpoints in 4d2b169.
 use std::{convert::Infallible, fmt::Debug, num::NonZeroU64};
 
@@ -344,17 +345,17 @@ fn a2600_tables_files_and_probes() {
             (
                 0xa2a1_cf7b_d369_040f,
                 0xa17a_7549_422e_948c,
-                0x3439_4a8a_9721_3f5d,
+                0x8156_ca6b_f170_ab4e,
             ),
             (
                 0xa2a1_cf7b_d369_040f,
                 0xa17a_7549_422e_948c,
-                0x3439_4a8a_9721_3f5d,
+                0x8156_ca6b_f170_ab4e,
             ),
             (
                 0x9be7_58e9_4153_6ed6,
                 0xa17a_7549_422e_948c,
-                0x3439_4a8a_9721_3f5d,
+                0x8156_ca6b_f170_ab4e,
             ),
         ]
     );
@@ -364,10 +365,18 @@ fn a2600_tables_files_and_probes() {
 fn ngp_board_identity() {
     use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp};
     use top_state::Stateful;
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 2));
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"NGP ", 4));
     assert_eq!(
         top_state::file::layout::<top_core::ngp::Board>(),
-        0xdcde_21ed_f9c0_e441
+        0x92de_7e68_5f8b_1979
+    );
+    assert_eq!(
+        top_state::file::layout::<top_psg::t6w28::T6w28State>(),
+        0x9c2e_9ddb_814e_5ed5
+    );
+    assert_eq!(
+        top_state::file::layout::<top_audio::ngp::NgpMixer>(),
+        0xcc7f_23c7_4206_9fe8
     );
     let mut cart = vec![0; 0x80000].into_boxed_slice();
     cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
@@ -379,9 +388,115 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 3);
+    assert_eq!(system.ngp_state_identity().1, 5);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);
     }
+}
+
+fn ngcd_fixture(
+    board: top_core::ngcd::Board,
+    region: top_core::ngcd::Region,
+) -> System<top_core::ngcd::Ngcd> {
+    use top_core::ngcd::{Firmware, Profile, SYSTEM_ROM_LEN, ZOOM_ROM_LEN};
+    let mut rom = vec![0; SYSTEM_ROM_LEN];
+    rom[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    rom[0x100..0x102].copy_from_slice(&[0x60, 0xfe]); // BRA.S self
+    let firmware = Firmware::from_normalized(
+        rom.into_boxed_slice(),
+        vec![0; ZOOM_ROM_LEN].into_boxed_slice(),
+    )
+    .unwrap();
+    System::ngcd_boot(Profile { board, region }, firmware, None, INSTANCE).unwrap()
+}
+
+/// NGCD-BASE0 identity witness. Shared-chip cuts that claim "NGCD unchanged"
+/// must leave every value below as it is. The behavioural baselines live in
+/// `crates/top-core/src/ngcd/baseline_tests.rs`.
+#[test]
+fn ngcd_tables_files_and_probes() {
+    use top_core::ngcd::{Board, Ngcd, Region};
+
+    let runs = KINDS.map(|kind| {
+        let mut system = ngcd_fixture(Board::EarlyTop, Region::Japan);
+        let mut trace = Inspect::trace(Trace::default(), kind);
+        let at = Time::ngcd(top_core::ngcd::NgcdTimebase::FIELD);
+        assert_eq!(
+            system.run_until(&mut trace, at, &mut system.slot()),
+            RunOutcome::Reached(at)
+        );
+        assert_eq!(trace.obs.instruction_sources, 1);
+        let trace = trace.obs.digest;
+        let mut scratch = system.state_scratch();
+        let (size, _) = system.ngcd_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; size];
+        let len = system.save_ngcd_file(&mut file, &mut scratch).unwrap();
+        (
+            Ngcd::table(kind).fingerprint(),
+            trace,
+            xxh64(0, &file[..len]),
+        )
+    });
+    assert_eq!(
+        runs,
+        [
+            (
+                0xee55_c4ad_52ef_b11c,
+                0x417d_c24c_ad61_5c52,
+                0x0fa8_7464_a38f_dfe1
+            ),
+            (
+                0xee55_c4ad_52ef_b11c,
+                0x417d_c24c_ad61_5c52,
+                0x0fa8_7464_a38f_dfe1
+            ),
+            (
+                0xee55_c4ad_52ef_b11c,
+                0x417d_c24c_ad61_5c52,
+                0x0fa8_7464_a38f_dfe1
+            ),
+        ]
+    );
+}
+
+#[test]
+fn ngcd_state_identity_per_profile() {
+    use top_core::ngcd::{Board, Region};
+
+    let identity = [
+        (Board::Front, Region::Japan),
+        (Board::EarlyTop, Region::Japan),
+        (Board::LateTop, Region::Usa),
+        (Board::Cdz, Region::Europe),
+    ]
+    .map(|(board, region)| {
+        let (fingerprint, epoch, schema) = ngcd_fixture(board, region).ngcd_state_identity();
+        (u128::from_be_bytes(fingerprint), epoch, schema)
+    });
+    assert_eq!(
+        identity,
+        [
+            (
+                0x7d7c_a9b4_c366_a797_de72_4555_9b84_9cd8,
+                11,
+                0xda91_7104_c40f_ff86
+            ),
+            (
+                0x7a00_9fa5_86bc_e9df_ce22_972f_d060_4c42,
+                11,
+                0xda91_7104_c40f_ff86
+            ),
+            (
+                0x6ffd_7d2f_8daa_70d6_6ccd_9528_1d08_8f9a,
+                11,
+                0xda91_7104_c40f_ff86
+            ),
+            (
+                0xbb19_9fd6_bfa7_5e4a_3389_b86b_6417_4551,
+                11,
+                0xda91_7104_c40f_ff86
+            ),
+        ]
+    );
 }

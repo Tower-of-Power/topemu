@@ -317,6 +317,14 @@
 //! strobes count actual deliveries. For example t=219 starts at 225,
 //! so h=0 next line gets the first comparison without a bar \[7]\[14].
 //!
+//! Reference output \[31] (single-source, Stella, HM=0, ball reset at
+//! x=2, visible background) fixes the late edge. Let c be the CPU
+//! cycle in which the HMOVE write completes (t=3c). Next line, c=66
+//! to 74 leave the ball at x=0,159,158,157,157,156,155,154,154 with
+//! no bar. Cycle 73 is the example above and cycle 74 starts exactly
+//! at h=0. From cycle 75, and for a write right after WSYNC, the next
+//! line has the bar at x=0..7 and the ball is back at x=2 beneath it.
+//!
 //! `HMxx` takes effect at t+2, including during a train. HMCLR replaces
 //! all five values with zero after two CC. Neither rearms a stopped
 //! object. Atari advises waiting 24 CPU cycles before changing motion
@@ -349,7 +357,11 @@
 //! For each actual cell start s=68+4i, i=0..39, take the latest PF
 //! write for its source with t+2 ≤ s. With t ≡ 0 (mod 3), writes at
 //! x=43,46,49 are reachable. The earliest new cells begin at
-//! x=48,48,52 respectively. Only cells addressing the changed bits can
+//! x=48,48,52 respectively. A PF2 sweep \[31] (clear at line start,
+//! then write $FF at x=10,13,...,70) lights the first cell at x=48 for
+//! every write up to x=46, then at 52,56,60,60,64,68,72,72 for the
+//! writes at x=49,52,...,70. A write at x=46 therefore shows from x=48
+//! as the rule predicts. Only cells addressing the changed bits can
 //! differ. The rule carries past line wrap and through the bar. MAME's
 //! rounding in §2 gives the same boundary for these examples \[5]\[7]\[17].
 //!
@@ -772,6 +784,18 @@
 //!     April 2018, controls and NTSC and PAL-60 downloads.
 //! 30. alijani1, [Four-Paddle Tester](https://github.com/alijani1/atari2600-4paddle-tester/tree/c261788c173dc35d64a8e70226f79e5b5d5913dc),
 //!     `README.md:16–45`, [v1.0.0 download](https://github.com/alijani1/atari2600-4paddle-tester/releases/tag/v1.0.0).
+//! 31. Stella \[3] at `d3b63f664e7a9ea77f19bd7d568ac2fef88d0137`, run as a
+//!     black box on 2026-12-17 (R-DIG, #991): built unmodified, SDL
+//!     dummy video driver, `-rawstream` TIA colour indices, no source
+//!     read for this item. It shows 228 rows, rasters 23..250 of the
+//!     262-line field, calibrated with a probe that wrote the row number
+//!     to COLUBK. Rasters 1..22 and 251..262 are not observable. The
+//!     steady frames are bit-identical and every one matches the
+//!     expected rows of `testroms/a2600/cells.s` (frame SHA-256 prefix
+//!     `6a01482e376d87a3`) and `late.s` (`699069a6c0bb2354`), whose
+//!     images match `SHA256SUMS`. The PF2 and HMOVE sweeps use two
+//!     scratch kernels of our own, not committed. Confidence:
+//!     single-source (Stella).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]

@@ -24,10 +24,12 @@ use top_host_api::{
 };
 
 use crate::{
-    FrameDigests, IntegrityClaim, NgcdPresentation, Pcm, SaveWrite, WriteAck, persistence::SaveRam,
-    settings::fired_video_hack_titles, system::stopped,
+    FrameDigests, IntegrityClaim, NgcdPresentation, Pcm, SaveWrite, WriteAck,
+    debug::neo::NeoDebugger, persistence::SaveRam, settings::fired_video_hack_titles,
+    system::stopped,
 };
 
+mod debug;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -268,6 +270,9 @@ pub struct NgcdSession {
     pub(crate) system: System<Ngcd>,
     pub(crate) states: Box<state::States>,
     recovery: Box<Slot<NgcdMachine>>,
+    /// Endpoint check for an armed run, allocated on the first one.
+    endpoint: Option<Box<Slot<NgcdMachine>>>,
+    pub(crate) debug: NeoDebugger,
     prediction: Option<Box<Prediction>>,
     run_ahead: Option<NonZeroU8>,
     picture: Picture,
@@ -413,6 +418,8 @@ impl NgcdSession {
         Self {
             states: Box::new(state::States::new(&system)),
             recovery: Box::new(system.slot()),
+            endpoint: None,
+            debug: NeoDebugger::default(),
             saves: SaveRam::new(&initial_card),
             initial_card,
             system,
@@ -506,6 +513,7 @@ impl NgcdSession {
         }
         self.integrity_claim = Some(claim);
         self.claim_ended_reason = None;
+        self.debug.reset();
         Ok(())
     }
 
@@ -696,14 +704,33 @@ impl NgcdSession {
             capture: &mut self.pcm,
             sink: ctl.audio.then_some(sink),
         };
-        if let Err(stop) = play(
-            &mut self.system,
-            &mut self.recovery,
-            target,
-            &mut audio,
-            self.profiling,
-        ) {
-            return RunOutcome::Stopped(stop);
+        let played = if self.debug.armed() {
+            let endpoint = self
+                .endpoint
+                .get_or_insert_with(|| Box::new(self.system.slot()));
+            debug_play(
+                &mut self.system,
+                &mut self.debug,
+                (&mut self.recovery, endpoint),
+                target,
+                &mut audio,
+            )
+        } else {
+            play(
+                &mut self.system,
+                &mut self.recovery,
+                target,
+                &mut audio,
+                self.profiling,
+            )
+        };
+        // A debugger stop on the field's last edge still finishes the field.
+        let mut stop = played.err();
+        if let Some(reason) = &mut stop {
+            if reason.cut != target || reason.stops.is_empty() || !reason.device_errors.is_empty() {
+                return RunOutcome::Stopped(stop.unwrap());
+            }
+            reason.field_finalized = true;
         }
         if self.integrity_claim.is_some()
             && self
@@ -732,7 +759,15 @@ impl NgcdSession {
         if ctl.phase == ExecutionPhase::Retained {
             self.confirm_card();
         }
-        RunOutcome::FrameDone
+        if let Some(id) = self.debug.take_field_step() {
+            let reason = stop.get_or_insert_with(|| stopped(target, target));
+            reason.stops.push(crate::debug::neo::field_end(id, target));
+            reason.field_finalized = true;
+        }
+        stop.map_or(RunOutcome::FrameDone, |mut reason| {
+            reason.step_pending = self.debug.step_pending();
+            RunOutcome::Stopped(reason)
+        })
     }
 
     fn predict(&mut self, depth: NonZeroU8) -> bool {
@@ -767,6 +802,7 @@ impl NgcdSession {
     }
 
     pub(crate) fn restored_timeline(&mut self) {
+        self.debug.loaded();
         self.confirmable = None;
         self.speculative = false;
         self.digests = None;
@@ -813,7 +849,11 @@ impl CoreSession for NgcdSession {
         None
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        if self.integrity_mode() {
+            None
+        } else {
+            Some(self)
+        }
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
@@ -1087,7 +1127,6 @@ fn play(
     audio: &mut impl av::AudioSink,
     profiling: Option<Callbacks>,
 ) -> Result<(), StopReason> {
-    use top_core::RunOutcome::{DeviceStopped, MediaFault, Reached, UnknownHardware};
     let outcome = if let Some(hooks) = profiling {
         let _core = hooks.scope(Stage::Scheduler);
         if let Some(callbacks) = hooks.sampling {
@@ -1106,6 +1145,38 @@ fn play(
     } else {
         system.run_ngcd_with_audio(&mut Play, target, recovery, audio)
     };
+    settle(system, target, outcome)
+}
+
+/// Run to `target` on the stoppable path while a rule or step is armed.
+fn debug_play(
+    system: &mut System<Ngcd>,
+    debug: &mut NeoDebugger,
+    (recovery, endpoint): (&mut Slot<NgcdMachine>, &mut Slot<NgcdMachine>),
+    target: Time,
+    audio: &mut impl av::AudioSink,
+) -> Result<(), StopReason> {
+    use top_core::RunOutcome::{DeviceStopped, Stopped};
+    debug.exec.stopping = true;
+    let outcome =
+        system.run_ngcd_stoppable_with_audio(&mut debug.exec, target, recovery, endpoint, audio);
+    let (mut reason, stops) = match outcome {
+        Stopped { cut, stops } => (stopped(cut, target), stops),
+        DeviceStopped { cut, errors, stops } => {
+            (crate::md::device_stop(cut, target, errors), stops)
+        }
+        other => return settle(system, target, other),
+    };
+    debug.project(system, stops, &mut reason);
+    Err(reason)
+}
+
+fn settle<R>(
+    system: &System<Ngcd>,
+    target: Time,
+    outcome: top_core::RunOutcome<R>,
+) -> Result<(), StopReason> {
+    use top_core::RunOutcome::{DeviceStopped, MediaFault, Reached, UnknownHardware};
     let stop = match outcome {
         Reached(cut) if cut == target => return Ok(()),
         DeviceStopped { cut, errors, .. } => crate::md::device_stop(cut, target, errors),

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SYS §§1–5, 12. One main-bus receipt serves the TLCS and its DMA substitute.
 use super::{
-    CAPACITY, Config, Exec, Execution, Grid, Input, Mcu, Model, Resource, Rtc, Source, Z80,
+    Audio, CAPACITY, Config, Exec, Execution, Input, Mcu, Model, Resource, Rtc, Source, Z80,
 };
-use top_bus::{Apply, Class, CycleStatus, Reservation, SourceId, Transaction};
+use top_bus::{
+    Apply, Class, CycleKind, CycleStatus, ProbeEvent, Reservation, Size, SourceId, Transaction,
+};
+use top_k2ge::{Kge, Write};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::Time;
-use top_tlcs900::{Bus, Cpu, Data, Descriptor, Grant, Offer, Request, period};
+use top_tlcs900::{Bus, Cpu, Data, Descriptor, Grant, Kind, Offer, Request, period};
 
 pub(super) const PATH: [u8; 4] = *b"NPBD";
 pub(super) struct Memory {
@@ -20,8 +23,15 @@ impl Memory {
         Self {
             work: MemBlock::new(MemId { path: PATH, key: 1 }, MemClass::Durable, 0x3000),
             shared: MemBlock::new(MemId { path: PATH, key: 2 }, MemClass::Durable, 0x1000),
-            // Temporary raw KxGE aperture until K2GE1 owns the individual arrays.
-            video: MemBlock::new(MemId { path: PATH, key: 3 }, MemClass::Volatile, 0x4000),
+            // The raw KxGE aperture. `top-k2ge` classifies every access.
+            video: {
+                let mut video =
+                    MemBlock::new(MemId { path: PATH, key: 3 }, MemClass::Volatile, 0x4000);
+                for (offset, value) in top_k2ge::register_defaults() {
+                    assert!(video.write(offset, &[value]));
+                }
+                video
+            },
         }
     }
 }
@@ -124,58 +134,10 @@ impl Selects {
     }
 }
 
-/// Timing stand-in for K2GE1. Blanking outputs change even while the MCU sleeps.
-#[derive(Clone, Copy, Pod)]
-pub(super) struct Raster {
-    #[id(1)]
-    pub next: u64,
-    #[id(2)]
-    pub line: u8,
-    #[id(3)]
-    pub terminal: u8,
-    #[id(4)]
-    control: u8,
-    #[id(5)]
-    horizontal: bool,
-    #[id(6)]
-    drawing_end: bool,
-}
-impl Raster {
-    pub(super) fn valid_at(self, cut: u64) -> bool {
-        if self.control & 0x3f != 0 || self.terminal < 152 {
-            return false;
-        }
-        let limit = match (self.line, self.drawing_end, self.horizontal) {
-            (0..=150, true, false) => 960,
-            (0..=150, false, true) => 70,
-            // The terminal flag was sampled on line entry. A write to
-            // $8006 can change the terminal byte before the next line.
-            (151, false, false) | (152.., false, _) => Grid::LINE,
-            _ => return false,
-        };
-        self.next >= cut && self.next - cut < limit
-    }
-    fn pins(self, mcu: &mut Mcu) {
-        mcu.pin(Source::Int4, self.line < 152 || self.control & 128 == 0);
-        mcu.timer_input(0, !self.horizontal || self.control & 64 == 0);
-    }
-    pub fn advance(&mut self, mcu: &mut Mcu, at: u64) {
-        if self.drawing_end {
-            self.horizontal = true;
-            self.drawing_end = false;
-            self.next = at.saturating_add(70);
-        } else {
-            self.line = if self.line >= self.terminal {
-                0
-            } else {
-                self.line + 1
-            };
-            self.horizontal = self.line == self.terminal;
-            self.drawing_end = self.line <= 150;
-            self.next = at.saturating_add(if self.drawing_end { 960 } else { Grid::LINE });
-        }
-        self.pins(mcu);
-    }
+/// Blanking outputs change even while the MCU sleeps.
+pub(super) fn pins(kge: &Kge, mcu: &mut Mcu) {
+    mcu.pin(Source::Int4, kge.vint_idle());
+    mcu.timer_input(0, kge.hint_idle());
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -216,15 +178,13 @@ pub struct Board {
     pub(super) retry: u64,
     #[id(12)]
     pub(super) shared_until: u64,
-    #[id(13)]
-    pub(super) raster: Raster,
-    #[id(14)]
-    pub(super) audio: [u8; 4],
-    #[id(15)]
-    pub(super) psg: bool,
     /// Early M1 data edge. The RAM grant remains occupied through M1 end.
     #[id(16)]
     pub(super) shared_m1_tail: Option<u64>,
+    /// K1GE/K2GE timing, line latches and the partial line (replaces the
+    /// raster stand-in, id 13, of epoch 3).
+    #[id(17)]
+    pub(super) kge: Kge,
 }
 
 impl Board {
@@ -258,20 +218,11 @@ impl Board {
             sound: Transaction::default(),
             retry: 0,
             shared_until: 0,
-            raster: Raster {
-                next: 0,
-                line: 151,
-                terminal: 198,
-                control: 0,
-                horizontal: false,
-                drawing_end: false,
-            },
-            audio: [0; 4],
-            psg: false,
+            kge: Kge::new(),
             shared_m1_tail: None,
         }
     }
-    pub(super) fn read(&self, c: &Config, m: &Memory, mcu: &Mcu, rtc: &Rtc, a: u32) -> u8 {
+    pub(super) fn read(&self, c: &Config, m: &Memory, mcu: &Mcu, rtc: &Rtc, a: u32, at: u64) -> u8 {
         match a {
             0x3c..=0x3f | 0x5c..=0x5f => self.selects.base_mask[Selects::index(a.to_le_bytes()[0])],
             0..=0x80 => mcu.read(a.to_le_bytes()[0]),
@@ -283,12 +234,9 @@ impl Board {
             0x81..=0xff => 0,
             0x4000..=0x6fff => m.work.bytes()[a as usize - 0x4000],
             0x7000..=0x7fff => m.shared.bytes()[a as usize - 0x7000],
-            0x8000 => self.raster.control,
-            0x8006 => self.raster.terminal,
-            0x8009 => self.raster.line,
-            0x8010 => u8::from(self.raster.line >= 152) << 6,
-            0x8001..=0x8005 | 0x8007..=0x8008 | 0x800a..=0x800f | 0x8011..=0xbfff => {
-                m.video.bytes()[a as usize - 0x8000]
+            0x8000..=0xbfff => {
+                self.kge
+                    .read(c.model.kind(), m.video.bytes(), a as usize - 0x8000, at)
             }
             0xff_0000..=0xff_ffff => c.bios[a as usize & 0xffff],
             _ => {
@@ -312,9 +260,14 @@ impl Board {
         let mut data = Data::default();
         if let Some(Beat { req, .. }) = self.beat.filter(|b| b.end == at && !b.req.write) {
             for i in 0..req.bytes {
-                data.value |=
-                    u16::from(self.read(c, m, mcu, rtc, (req.address + u32::from(i)) & 0xff_ffff))
-                        << (8 * i);
+                data.value |= u16::from(self.read(
+                    c,
+                    m,
+                    mcu,
+                    rtc,
+                    (req.address + u32::from(i)) & 0xff_ffff,
+                    at,
+                )) << (8 * i);
             }
         }
         data
@@ -332,6 +285,7 @@ pub(super) struct MainPort<'a, 'e, X: Exec> {
     pub prior: Mcu,
     pub data: Data,
     pub sound: &'a mut Z80,
+    pub audio: &'a mut Audio,
 }
 
 impl<X: Exec> MainPort<'_, '_, X> {
@@ -341,30 +295,39 @@ impl<X: Exec> MainPort<'_, '_, X> {
             0x3c..=0x3f | 0x5c..=0x5f | 0x68..=0x6c => b.selects.write(a.to_le_bytes()[0], v),
             0..=0x80 => self.mcu.write(a.to_le_bytes()[0], v),
             0x90..=0x97 => self.rtc.write(a.to_le_bytes()[0], v),
-            0xa0..=0xa3 => b.audio[a as usize - 0xa0] = v,
+            0xa0..=0xa3 | 0xb8 => self.audio.main_write(a, v, at),
             0xb2 => b.io[0] = v & 1,
             0xb3 => b.io[1] = v & 4,
             0xb4..=0xb7 => b.io[a as usize - 0xb2] = v,
-            0xb8 if matches!(v, 0x55 | 0xaa) => b.psg = v == 0x55,
             0xb9 => b.gate(self.mcu, self.sound, v, at),
             0xba => b.strobe(self.sound),
             0xbc => b.mailbox = v,
             0x4000..=0x6fff => assert!(self.memory.work.write(a as usize - 0x4000, &[v])),
             0x7000..=0x7fff => assert!(self.memory.shared.write(a as usize - 0x7000, &[v])),
-            0x8000 => {
-                b.raster.control = v & 0xc0;
-                b.raster.pins(self.mcu);
-            }
-            0x8006 => b.raster.terminal = v.max(152),
-            0x87e2 => {
-                if b.beat.is_some_and(|beat| beat.mode_write) {
-                    assert!(self.memory.video.write(0x7e2, &[v & 0x80]));
-                }
-            }
-            0x8001..=0x8005 | 0x8007 | 0x800a..=0x800f | 0x8011..=0x87e1 | 0x87e3..=0xbfff => {
-                assert!(self.memory.video.write(a as usize - 0x8000, &[v]));
-            }
+            0x8000..=0xbfff => self.video_write(a as usize - 0x8000, v, at),
             _ => {} // ROM, unconnected space and read-only flash until CART1.
+        }
+    }
+    /// One byte of the `$8000` aperture. MODE needs the privileged beat.
+    fn video_write(&mut self, off: usize, v: u8, at: u64) {
+        if off == 0x7e2 && !self.board.beat.is_some_and(|beat| beat.mode_write) {
+            return;
+        }
+        let kind = self.model.kind();
+        match self
+            .board
+            .kge
+            .write(kind, self.memory.video.bytes(), off, v, at)
+        {
+            Write::Ignore => {}
+            Write::Store(at, byte) => assert!(self.memory.video.write(at, &[byte])),
+            Write::Control => pins(&self.board.kge, self.mcu),
+            Write::Reset => {
+                for (at, byte) in top_k2ge::register_defaults() {
+                    assert!(self.memory.video.write(at, &[byte]));
+                }
+                pins(&self.board.kge, self.mcu);
+            }
         }
     }
     pub fn commit_abandoned(&mut self, at: u64) {
@@ -382,6 +345,30 @@ impl<X: Exec> MainPort<'_, '_, X> {
             }
         }
         self.board.beat = None;
+        if X::OBSERVED && matches!(r.kind, Kind::Data | Kind::Stack) {
+            self.exec.probe(&ProbeEvent::After {
+                master: 0,
+                addr: r.address & 0xff_ffff,
+                size: match r.bytes {
+                    1 => Size::Byte,
+                    2 => Size::Word,
+                    _ => Size::Long,
+                },
+                // A micro-DMA transfer has no originating instruction.
+                pc: (!self.mcu.dma_active()).then_some(self.instruction_address),
+                data: if r.write {
+                    r.value.into()
+                } else {
+                    self.data.value.into()
+                },
+                kind: if r.write {
+                    CycleKind::Write
+                } else {
+                    CycleKind::Read
+                },
+                at: end,
+            });
+        }
         self.exec.apply(
             Resource::Main as u16,
             &Apply {
@@ -407,7 +394,7 @@ impl<X: Exec> super::mcu::MainBus for MainPort<'_, '_, X> {
     }
 }
 impl<X: Exec> Bus for MainPort<'_, '_, X> {
-    const TRACE_INSTRUCTIONS: bool = X::NGP_TRACE;
+    const TRACE_INSTRUCTIONS: bool = X::NGP_TRACE || X::OBSERVED;
 
     fn instruction_byte(
         &mut self,
@@ -417,13 +404,25 @@ impl<X: Exec> Bus for MainPort<'_, '_, X> {
         byte: u8,
         registers: &top_tlcs900::Registers,
     ) {
-        self.exec.exec.ngp_instruction_byte(super::InstructionByte {
-            at: Time::ngp(at),
-            pc,
-            offset,
-            byte,
-            registers,
-        });
+        if X::NGP_TRACE {
+            self.exec.exec.ngp_instruction_byte(super::InstructionByte {
+                at: Time::ngp(at),
+                pc,
+                offset,
+                byte,
+                registers,
+            });
+        }
+        // The previous instruction retires on the same edge that decode takes this
+        // instruction's first byte, ahead of it. The site is stamped one edge later so the
+        // exclusive cut at it holds that retirement and not yet any of this instruction's work.
+        if X::OBSERVED && offset == 0 {
+            self.exec.probe(&ProbeEvent::Insn {
+                master: 0,
+                pc,
+                at: at + 1,
+            });
+        }
     }
 
     fn descriptor(&self, a: u32) -> Descriptor {
@@ -485,65 +484,5 @@ impl Default for Beat {
             abandoned: false,
             mode_write: false,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn raster_cut_rejects_inconsistent_phase() {
-        let mut raster = Raster {
-            next: 960,
-            line: 42,
-            terminal: 198,
-            control: 0xc0,
-            horizontal: false,
-            drawing_end: true,
-        };
-        assert!(raster.valid_at(1));
-        assert!(
-            !Raster {
-                control: 0xc1,
-                ..raster
-            }
-            .valid_at(1)
-        );
-        assert!(
-            !Raster {
-                horizontal: true,
-                ..raster
-            }
-            .valid_at(1)
-        );
-        assert!(
-            !Raster {
-                line: 151,
-                ..raster
-            }
-            .valid_at(1)
-        );
-
-        raster.drawing_end = false;
-        raster.horizontal = true;
-        assert!(raster.valid_at(891));
-        assert!(!raster.valid_at(890));
-        assert!(
-            !Raster {
-                horizontal: false,
-                ..raster
-            }
-            .valid_at(891)
-        );
-        // A terminal write during blanking does not refresh the output latch.
-        assert!(
-            Raster {
-                line: 198,
-                terminal: 152,
-                ..raster
-            }
-            .valid_at(1)
-        );
     }
 }

@@ -1886,3 +1886,108 @@ fn workspace_admits_edits_only_when_paused_and_publishes_changes() {
         Some(true)
     );
 }
+
+/// Synthetic NGCD firmware: release the Z80 onto a NOP sled, then count in D0.
+fn ngcd_debug_session() -> top_session::NgcdSession {
+    use top_core::{
+        System,
+        ngcd::{Board, Firmware, Profile, Region, SYSTEM_ROM_LEN, ZOOM_ROM_LEN},
+    };
+    let mut rom = vec![0; SYSTEM_ROM_LEN];
+    rom[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    let code: [u16; 7] = [
+        0x13fc, 1, 0x00ff, 0x0183, // c00100: move.b #1,$ff0183
+        0x7002, // c00108: moveq #2,d0
+        0x5280, // c0010a: addq.l #1,d0
+        0x60fc, // c0010c: bra.s c0010a
+    ];
+    for (bytes, word) in rom[0x100..].chunks_exact_mut(2).zip(code) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    let firmware = Firmware::from_normalized(rom.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap();
+    let profile = Profile {
+        board: Board::EarlyTop,
+        region: Region::Japan,
+    };
+    top_session::NgcdSession::from_ngcd_system(
+        System::ngcd_boot_with_media(
+            profile,
+            firmware,
+            None,
+            NonZeroU64::MIN,
+            Box::default(),
+            None,
+        )
+        .unwrap(),
+    )
+}
+
+/// T-NEO-DBG0 desktop smoke: the runtime commands the desktop debugger sends
+/// stop a Neo Geo CD on a 68000 breakpoint, then step the Z80.
+#[test]
+fn ngcd_desktop_breakpoint_smoke_stops_the_68000_and_steps_the_z80() {
+    let (rt, _) =
+        Runtime::spawn(VirtualClock::default(), None, |_| Ok(ngcd_debug_session())).unwrap();
+    let reply = |tag, cmd| {
+        rt.send(tag, cmd).unwrap();
+        rt.events()
+            .iter()
+            .find_map(|event| match event {
+                Event::Command {
+                    tag: received,
+                    result,
+                } => {
+                    assert_eq!(received, tag);
+                    Some(result.unwrap())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let stopped = || {
+        rt.events()
+            .iter()
+            .find_map(|event| match event {
+                Event::Stopped(reason) => Some(reason),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let cpus = rt
+        .inspect(|probe, _| {
+            probe.map(|probe| probe.cpus().iter().map(|cpu| cpu.name).collect::<Vec<_>>())
+        })
+        .unwrap();
+    let Reply::Rule(bp) = reply(
+        1,
+        Command::SetRule(Rule {
+            source: top_session::NEO_M68K,
+            selector: RuleSelector::Instruction { pc: 0xc0_010a },
+        }),
+    ) else {
+        panic!("missing breakpoint")
+    };
+    assert_eq!(cpus.recv().unwrap(), Some(vec!["68000", "Z80"]));
+    reply(2, Command::Resume);
+    let reason = stopped();
+    assert_eq!(reason.stops[0].rule_id, bp);
+    assert_eq!(reason.stops[0].source, top_session::NEO_M68K);
+    assert_eq!(
+        reason.stops[0].detail,
+        StopDetail::Instruction { pc: 0xc0_010a }
+    );
+    reply(3, Command::ClearRule(bp));
+    let Reply::Rule(step) = reply(
+        4,
+        Command::Step(StepUnit::Instruction {
+            master: top_session::NEO_Z80,
+        }),
+    ) else {
+        panic!("missing step")
+    };
+    let reason = stopped();
+    assert_eq!(reason.stops[0].rule_id, step);
+    assert_eq!(reason.stops[0].source, top_session::NEO_Z80);
+    assert!(!reason.step_pending);
+    rt.shutdown().unwrap();
+}

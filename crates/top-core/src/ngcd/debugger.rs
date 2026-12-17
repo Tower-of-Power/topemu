@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{HYPOTHESIS_SOURCE, Ngcd, NgcdMachine, TABLE};
+//! Debugger access to a Neo Geo CD at an exclusive cut.
+//!
+//! The stoppable run follows ADR-0013 §§2–3. The read views borrow storage and
+//! decode the 68000 map without strobing a device: a peek at a port answers
+//! nothing rather than a value that would differ from the bus read. The audio
+//! of a stoppable run is published once, for the retained prefix only.
+use super::{HYPOTHESIS_SOURCE, MAIN, Ngcd, NgcdMachine, SOUND, TABLE, audio::Capture, board};
 use crate::{
     Composition, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,
     exec::{DebugHistory, Pass, RunMark, flatten, match_announced, site_order, take_ties},
@@ -9,7 +15,147 @@ use top_bus::Observer;
 use top_state::Slot;
 use top_time::Time;
 
+/// A Neo Geo CD processor, in the order of its bus masters.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NgcdCpu {
+    /// The 68000 main CPU.
+    Main,
+    /// The Z80 sound CPU.
+    Sound,
+}
+
+/// Physical storage the debugger borrows at a cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NgcdDebugMemory {
+    /// 2 MiB program RAM at `0x000000`.
+    Program,
+    /// The installed system ROM, mapped at `0xc00000`.
+    SystemRom,
+    /// Both palette banks, bank 0 first.
+    Palette,
+    /// 4 MiB sprite tile RAM, reached through the upload window.
+    Sprite,
+    /// 1 MiB ADPCM sample RAM.
+    Pcm,
+    /// 128 KiB fix-layer RAM.
+    Fix,
+    /// 64 KiB Z80 RAM.
+    SoundRam,
+    /// The built-in memory card.
+    Card,
+    /// Backup RAM decoded at `0xd00000`.
+    Backup,
+}
+
 impl System<Ngcd> {
+    /// Borrow one physical storage block at this cut.
+    #[must_use]
+    pub fn ngcd_debug_memory(&self, storage: NgcdDebugMemory) -> &[u8] {
+        let memory = &self.machine.sys.memory;
+        match storage {
+            NgcdDebugMemory::Program => memory.ram[board::PROGRAM].bytes(),
+            NgcdDebugMemory::SystemRom => &memory.firmware.system,
+            NgcdDebugMemory::Palette => memory.video.palette_bytes(),
+            NgcdDebugMemory::Sprite => memory.ram[board::SPRITE].bytes(),
+            NgcdDebugMemory::Pcm => memory.ram[board::PCM].bytes(),
+            NgcdDebugMemory::Fix => memory.ram[board::FIX].bytes(),
+            NgcdDebugMemory::SoundRam => memory.ram[board::SOUND_RAM].bytes(),
+            NgcdDebugMemory::Card => memory.ram[board::CARD].bytes(),
+            NgcdDebugMemory::Backup => memory.debug_backup(),
+        }
+    }
+
+    /// One byte of the 68000 map with no side effect, or `None` for a port.
+    #[must_use]
+    pub fn ngcd_debug_main_byte(&self, address: u32) -> Option<u8> {
+        let sys = &self.machine.sys;
+        sys.memory
+            .debug_main_byte(&sys.controls, usize::try_from(address).ok()?)
+    }
+
+    /// One byte of the Z80 memory map. All 64 KiB are RAM on this board.
+    #[must_use]
+    pub fn ngcd_debug_sound_byte(&self, address: u16) -> u8 {
+        self.machine.sys.memory.ram[board::SOUND_RAM].bytes()[usize::from(address)]
+    }
+
+    #[must_use]
+    pub fn ngcd_main_registers(&self) -> top_m68000::Registers {
+        self.machine.sys.main.registers()
+    }
+
+    #[must_use]
+    pub fn ngcd_sound_registers(&self) -> top_z80::Registers {
+        self.machine.sys.sound.state().regs
+    }
+
+    /// The current or pending 68000 instruction at a debugger cut.
+    #[must_use]
+    pub fn ngcd_main_debug_pc(&self) -> u32 {
+        self.machine.sys.main.debug_pc() & 0xff_ffff
+    }
+
+    /// Instruction at the cut, including an end announced beyond it.
+    #[must_use]
+    pub fn ngcd_debug_location(&self, cpu: NgcdCpu) -> Option<u32> {
+        let master = match cpu {
+            NgcdCpu::Main => MAIN,
+            NgcdCpu::Sound => SOUND,
+        };
+        let owed = self.receipts.epoch == self.debug_epoch
+            && self.receipts.boundaries[usize::from(master) * 2].is_some();
+        let sys = &self.machine.sys;
+        match cpu {
+            NgcdCpu::Main => sys.main.debug_location(owed).map(|pc| pc & 0xff_ffff),
+            NgcdCpu::Sound => sys.sound.debug_location(owed).map(u32::from),
+        }
+    }
+
+    /// [`Self::run_ngcd_stoppable`] that publishes the retained PCM once.
+    ///
+    /// A replay or a rejected tie pass rewinds the capture with the mixer, so
+    /// the batch holds exactly the frames up to the returned cut.
+    pub fn run_ngcd_stoppable_with_audio<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<NgcdMachine>,
+        endpoint: &mut Slot<NgcdMachine>,
+        audio: &mut impl top_bus::av::AudioSink,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        let first = self.machine.sys.audio.mixer.index();
+        self.machine.sys.audio.output = Some(Capture {
+            first,
+            frames: Vec::new(),
+        });
+        let outcome = self.run_ngcd_stoppable(inspect, target, recovery, endpoint);
+        if let Some(mut capture) = self.machine.sys.audio.output.take()
+            && matches!(
+                outcome,
+                RunOutcome::Reached(_)
+                    | RunOutcome::Stopped { .. }
+                    | RunOutcome::DeviceStopped { .. }
+                    | RunOutcome::MediaFault { .. }
+            )
+        {
+            let retained = self.machine.sys.audio.mixer.index().saturating_sub(first);
+            capture
+                .frames
+                .truncate(usize::try_from(retained).unwrap_or(usize::MAX));
+            if !capture.frames.is_empty() {
+                audio.push(top_bus::av::PcmBatch {
+                    first,
+                    rate: top_audio::RATE,
+                    frames: &capture.frames,
+                });
+            }
+        }
+        outcome
+    }
+
     /// Run to the first stop or exclusive target, retaining only its prefix.
     ///
     /// The caller lends a recovery slot for the start and one for the

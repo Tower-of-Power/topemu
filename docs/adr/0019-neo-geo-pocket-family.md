@@ -211,7 +211,7 @@ Fail on unspecified reads. CPU1 has one exemption for the MAME seed while `instr
 
 Exercise Posted, repeated Pending, open WAIT, inline Done, reset, split read-to-clear, interrupted repeat, HALT wake and gear changes. Inject a swapped pair of strobes and a duplicated poll and require the first differing edge. A MAME pass is single-source agreement.
 
-Before growing the seeds, replace the [generator](../../tools/generate_tlcs900h_vectors.py)'s abort on manual/MAME disagreement with preserved observations and ledger dispositions. On regeneration record the MAME-for-ai commit in provenance options and retain the pinned binary privately (#327). Include [emit.rs](../../testroms/ngp/emit.rs) by test-only path in CPU1 for the two rejected previous-bank word forms (#328). [AS build 318](../../testroms/ngp/README.md) qualifies only the checked encodings. It supplies no execution oracle.
+Before growing the seeds, replace the [generator](../../tools/generate_tlcs900h_vectors.py)'s abort on manual/MAME disagreement with preserved observations and ledger dispositions. On regeneration record the producer build in provenance options and keep its fetch recipe next to the corpus (#327, #996). The seed run used the packaged MAME directly, so MAME-for-ai is recorded as unused; see [the producer pin](../tools/MAME-NGPC-PRODUCER.md). Include [emit.rs](../../testroms/ngp/emit.rs) by test-only path in CPU1 for the two rejected previous-bank word forms (#328). [AS build 318](../../testroms/ngp/README.md) qualifies only the checked encodings. It supplies no execution oracle.
 
 ### State identity and compatibility
 

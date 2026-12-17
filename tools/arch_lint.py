@@ -122,6 +122,9 @@ CHIP_CRATES = {
     "top-lspc",
     # Atari 2600 chips (M-A26): foundation deps only.
     "top-6502", "top-tia", "top-riot",
+    # Shared ARM7TDMI (ARMv4T) core, first used by the Atari 2600 Harmony/Melody
+    # cartridges (M-A26), shared with M-GBA and M-3DO: foundation deps only.
+    "top-arm",
     # NES / Famicom chips (M-NES): foundation deps only.
     "top-ppu", "top-apu",
     # Game Boy / Game Boy Color chips (M-GB): foundation deps only.
