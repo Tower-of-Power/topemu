@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SYS §§1–5, 12. One main-bus receipt serves the TLCS and its DMA substitute.
-use super::{CAPACITY, Config, Exec, Execution, Grid, Input, Mcu, Resource, Rtc, Source, Z80};
+use super::{
+    CAPACITY, Config, Exec, Execution, Grid, Input, Mcu, Model, Resource, Rtc, Source, Z80,
+};
 use top_bus::{Apply, Class, CycleStatus, Reservation, SourceId, Transaction};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::Time;
@@ -62,16 +64,11 @@ pub(super) struct Selects {
     control: [u8; 5],
 }
 impl Selects {
-    pub fn new(fixture: bool) -> Self {
-        let mut s = Self {
+    pub fn new() -> Self {
+        Self {
             base_mask: [0xff; 8],
             control: [0, 0, 0x10, 0, 0],
-        };
-        if fixture {
-            s.base_mask[..4].copy_from_slice(&[0x20, 0xff, 0x80, 0x7f]);
-            s.control[..2].fill(0x17);
         }
-        s
     }
     // TMP95C061 table 3.6(4), p.57 (MCU reference 1, official).
     // MAMR0 groups A9..14, MAMR1 A9..15. CS2/3 mask A15..22.
@@ -144,6 +141,20 @@ pub(super) struct Raster {
     drawing_end: bool,
 }
 impl Raster {
+    pub(super) fn valid_at(self, cut: u64) -> bool {
+        if self.control & 0x3f != 0 || self.terminal < 152 {
+            return false;
+        }
+        let limit = match (self.line, self.drawing_end, self.horizontal) {
+            (0..=150, true, false) => 960,
+            (0..=150, false, true) => 70,
+            // The terminal flag was sampled on line entry. A write to
+            // $8006 can change the terminal byte before the next line.
+            (151, false, false) | (152.., false, _) => Grid::LINE,
+            _ => return false,
+        };
+        self.next >= cut && self.next - cut < limit
+    }
     fn pins(self, mcu: &mut Mcu) {
         mcu.pin(Source::Int4, self.line < 152 || self.control & 128 == 0);
         mcu.timer_input(0, !self.horizontal || self.control & 64 == 0);
@@ -211,6 +222,9 @@ pub struct Board {
     pub(super) audio: [u8; 4],
     #[id(15)]
     pub(super) psg: bool,
+    /// Early M1 data edge. The RAM grant remains occupied through M1 end.
+    #[id(16)]
+    pub(super) shared_m1_tail: Option<u64>,
 }
 
 impl Board {
@@ -230,9 +244,9 @@ impl Board {
         }
         mcu.dma_deadline().or_else(|| cpu.next_phase())
     }
-    pub(super) fn new(fixture: bool) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            selects: Selects::new(fixture),
+            selects: Selects::new(),
             events: [None; CAPACITY],
             pad: 0,
             power: false,
@@ -254,6 +268,7 @@ impl Board {
             },
             audio: [0; 4],
             psg: false,
+            shared_m1_tail: None,
         }
     }
     pub(super) fn read(&self, c: &Config, m: &Memory, mcu: &Mcu, rtc: &Rtc, a: u32) -> u8 {
@@ -312,7 +327,8 @@ pub(super) struct MainPort<'a, 'e, X: Exec> {
     pub memory: &'a mut Memory,
     pub mcu: &'a mut Mcu,
     pub rtc: &'a mut Rtc,
-    pub privileged: bool,
+    pub model: Model,
+    pub instruction_address: u32,
     pub prior: Mcu,
     pub data: Data,
     pub sound: &'a mut Z80,
@@ -404,7 +420,11 @@ impl<X: Exec> Bus for MainPort<'_, '_, X> {
             req,
             end,
             abandoned: false,
-            mode_write: self.privileged && req.write && req.address == 0x87e2,
+            mode_write: req.write
+                && req.address == 0x87e2
+                && self.model == Model::Ngpc
+                && !self.mcu.dma_active()
+                && self.instruction_address >= 0xff_0000,
         });
         self.exec.reserve(
             Resource::Main as u16,
@@ -446,5 +466,65 @@ impl Default for Beat {
             abandoned: false,
             mode_write: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raster_cut_rejects_inconsistent_phase() {
+        let mut raster = Raster {
+            next: 960,
+            line: 42,
+            terminal: 198,
+            control: 0xc0,
+            horizontal: false,
+            drawing_end: true,
+        };
+        assert!(raster.valid_at(1));
+        assert!(
+            !Raster {
+                control: 0xc1,
+                ..raster
+            }
+            .valid_at(1)
+        );
+        assert!(
+            !Raster {
+                horizontal: true,
+                ..raster
+            }
+            .valid_at(1)
+        );
+        assert!(
+            !Raster {
+                line: 151,
+                ..raster
+            }
+            .valid_at(1)
+        );
+
+        raster.drawing_end = false;
+        raster.horizontal = true;
+        assert!(raster.valid_at(891));
+        assert!(!raster.valid_at(890));
+        assert!(
+            !Raster {
+                horizontal: false,
+                ..raster
+            }
+            .valid_at(891)
+        );
+        // A terminal write during blanking does not refresh the output latch.
+        assert!(
+            Raster {
+                line: 198,
+                terminal: 152,
+                ..raster
+            }
+            .valid_at(1)
+        );
     }
 }

@@ -21,6 +21,9 @@ pub(super) fn fresh(at: u64) -> Z80 {
     Z80::new(CONFIG, Registers::power_on(), at)
 }
 
+// A shared M1 retains RAM for two T-states after delivering its byte.
+pub(super) const M1_TAIL: u64 = 2 * T;
+
 impl Board {
     pub(super) fn gate(&mut self, mcu: &mut Mcu, cpu: &mut Z80, value: u8, at: u64) {
         if !matches!(value, 0x55 | 0xaa) {
@@ -108,6 +111,9 @@ impl Machine {
     ) {
         if self.board.sound.pending_effect() == Some(at) {
             let req = *self.board.sound.req();
+            if req.kind == CycleKind::Fetch && shared(&req) {
+                self.board.shared_m1_tail = Some(at);
+            }
             self.sound_write(req);
             self.board.sound.mark_sample_taken();
             assert!(self.board.sound.apply_effect(data.into(), CycleStatus::Ok));
@@ -203,6 +209,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         }
         let (timing, clocks) = timing(req, self.at);
         if shared(req) {
+            b.shared_m1_tail = None;
             b.shared_until = timing.end.unwrap_or(u64::MAX);
         }
         b.retry = 0;
