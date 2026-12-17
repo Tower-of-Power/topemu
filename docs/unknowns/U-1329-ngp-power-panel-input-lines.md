@@ -20,4 +20,12 @@ Capture Power electrical level and raw I/O reads on press/release. Compare $B1 w
 
 Use ares polarity and normal battery defaults, with deterministic transitions. Treat opposing directions and development-input bit 7 as board or input-policy questions.
 
+BOOTIO1 feeds both edges to the MCU with the gate open, including release
+when IIMC.0 is set. The raw level follows the button behind a closed gate
+and enabling the gate alone creates no edge. With virgin RAM and no cart,
+both World BIOSes in the headless test return to their wait after a press
+at field 90 and release at 100. Releasing at 120 reaches powered-on VRAM
+initialization. This is a fixture observation, not a measured debounce
+threshold. Compare both scripts on hardware.
+
 See also [U-1320](U-1320-ngp-inputs.md).

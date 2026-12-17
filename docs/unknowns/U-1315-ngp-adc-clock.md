@@ -15,6 +15,8 @@ completions.
 through four channels and two gears. Log pending before and after low and high reads
 in single and repeat modes.
 
-**Current implementation choice.** Spec only. Use documented scan and read effects,
-single-source (ares) [2] 160/320 master ticks per channel independent of gear
-and a completion request per repeated sequence.
+**Current implementation choice.** BOOTIO1 uses the documented scan order and
+read effects, single-source (ares) [2] 160/320 master ticks per channel
+independent of gear and a completion request per repeated sequence. While
+busy, only cancellation of repeat takes effect. Verify writes during a scan
+and which channel clears pending after a change of selection on hardware.
