@@ -71,6 +71,10 @@ pub struct ProfileLoss {
     pub omitted_function_entries: u64,
     /// Callbacks excluded by the per-pass or pending-event limit.
     pub dropped_events: u64,
+    /// Ticks of the instructions behind `dropped_events`, when the profiler knows them. The
+    /// totals leave those ticks out, so a total plus this is the whole of the observed run.
+    /// Zero for profilers that cannot tell.
+    pub dropped_ticks: u64,
     /// Instruction boundaries with no observed instruction start.
     pub unpaired_boundaries: u64,
     /// Starts invalidated before a matching boundary was observed.

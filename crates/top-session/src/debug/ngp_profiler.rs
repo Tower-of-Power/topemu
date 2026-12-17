@@ -24,7 +24,9 @@
 //! - **Staging.** A run can be rewound after the observer saw an instruction retire,
 //!   so the observer stages one record per retired instruction and the session applies
 //!   them when the pass is retained. A pass that overflows its staging area keeps the
-//!   records it has, counts the rest as dropped and resets the stack.
+//!   records it has, counts the rest as dropped, with the ticks they cost, and resets the
+//!   stack. The totals hold what was applied, so the total ticks plus the dropped ticks
+//!   are the whole of the observed run.
 
 use alloc::{collections::BTreeMap, vec::Vec};
 use top_host_api::{
@@ -58,6 +60,8 @@ pub(super) struct Retired {
 pub(super) struct Stage {
     pub events: Vec<Retired>,
     pub dropped: u64,
+    /// The ticks those dropped records cost.
+    pub dropped_ticks: u64,
 }
 
 impl Stage {
@@ -66,6 +70,7 @@ impl Stage {
             self.events.push(event);
         } else {
             self.dropped = self.dropped.saturating_add(1);
+            self.dropped_ticks = self.dropped_ticks.saturating_add(event.ticks);
         }
     }
 }
@@ -162,7 +167,9 @@ impl Profiler {
         }
         if stage.dropped != 0 {
             self.loss.dropped_events = self.loss.dropped_events.saturating_add(stage.dropped);
+            self.loss.dropped_ticks = self.loss.dropped_ticks.saturating_add(stage.dropped_ticks);
             stage.dropped = 0;
+            stage.dropped_ticks = 0;
             self.discontinuity();
         }
     }
@@ -421,6 +428,29 @@ mod tests {
     }
 
     #[test]
+    fn the_ticks_of_dropped_records_reconcile_with_the_total() {
+        let mut profiler = Profiler::new(0);
+        let mut stage = Stage::default();
+        let mut observed = 0;
+        for i in 0..MAX_STAGED + 5 {
+            let ticks = 1 + u64::try_from(i % 7).unwrap();
+            observed += ticks;
+            stage.push(Retired {
+                pc: 0x100,
+                ticks,
+                flow: Flow::Plain,
+            });
+        }
+        profiler.apply(&mut stage);
+        let cpu = profiler.view().tlcs900h;
+        assert_eq!(cpu.loss.dropped_events, 5);
+        assert!(cpu.loss.dropped_ticks > 0);
+        assert_eq!(cpu.total.ticks + cpu.loss.dropped_ticks, observed);
+        // The next pass starts from nothing.
+        assert_eq!((stage.dropped, stage.dropped_ticks), (0, 0));
+    }
+
+    #[test]
     fn a_full_stage_counts_what_it_drops_and_resets_the_stack() {
         let mut profiler = Profiler::new(0);
         let mut stage = Stage::default();
@@ -451,6 +481,7 @@ mod tests {
         profiler.apply(&mut stage);
         let view = profiler.view();
         assert_eq!(view.tlcs900h.loss.dropped_events, 2);
+        assert_eq!(view.tlcs900h.loss.dropped_ticks, 2);
         assert_eq!(view.tlcs900h.loss.stack_discontinuities, 1);
         assert_eq!(view.tlcs900h.total.executions, MAX_STAGED as u64);
         assert!(stage.events.is_empty());
