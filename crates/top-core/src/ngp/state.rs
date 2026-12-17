@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0019. Keep board receipts and CPU continuations in separate instances.
 use super::{
-    Config, Cpu, EPOCH, Grid, Machine, Mcu, Ngp, Rtc, System, Time, Z80,
+    Config, Cpu, EPOCH, Grid, Machine, Mcu, Ngp, System, Time, Z80,
     board::{Board, FLASH_PATH, PATH},
     sound,
 };
@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use top_audio::ngp::NgpMixer;
 use top_bus::RecordPhase;
 use top_cart::ngp::Flash;
+use top_ngp::{TICKS_PER_SECOND, rtc::Rtc};
 use top_psg::t6w28::{T6w28, T6w28State};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful, describe_instance,
@@ -218,7 +219,7 @@ impl Stateful for Machine {
         if !Grid.is_live(cut)
             || !s.mcu.valid_at(t)
             || s.rtc.next < t
-            || s.rtc.next - t > Grid::TICKS_PER_SECOND
+            || s.rtc.next - t > TICKS_PER_SECOND
             || !b.kge.valid_at(t, c.model.kind())
             || s.mixer.frontier() != t
             || b.shared_until > t && !shared_grant && b.shared_m1_tail.is_none()

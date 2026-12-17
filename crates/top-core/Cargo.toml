@@ -54,6 +54,7 @@ top-svp = { path = "../top-svp" }
 top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
 top-neogeo = { path = "../top-neogeo" }
+top-ngp = { path = "../top-ngp" }
 top-a2600 = { path = "../top-a2600" }
 
 [dev-dependencies]

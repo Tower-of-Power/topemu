@@ -3176,6 +3176,7 @@ dependencies = [
  "top-mmi-synth",
  "top-music",
  "top-neogeo",
+ "top-ngp",
  "top-opn2",
  "top-opnb",
  "top-psg",
@@ -3348,6 +3349,13 @@ dependencies = [
 [[package]]
 name = "top-neogeo"
 version = "0.1.0"
+
+[[package]]
+name = "top-ngp"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-opn2"
