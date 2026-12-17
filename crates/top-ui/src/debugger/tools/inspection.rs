@@ -453,6 +453,7 @@ fn register_summary(registers: top_host_api::TraceRegisters) -> String {
             iff2,
             im,
         },
+        TraceRegisters::Tlcs900h { sr, f_alt, .. } => return format!("SR={sr:04X} F'={f_alt:02X}"),
     };
     format_registers(&snapshot)
 }
