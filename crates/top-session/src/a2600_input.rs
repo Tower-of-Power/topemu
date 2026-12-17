@@ -2,9 +2,9 @@
 //! Host event adapter for the native Atari 2600 board (ADR-0020).
 use top_core::{
     SubmitError, System,
-    a2600::{A2600, Controller, Input},
+    a2600::{A2600, Controller, Input, TapeKey},
 };
-use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind};
+use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, TapeKey as DeckKey};
 
 /// Stamp an Atari controller or console event at its supplied tick, or the
 /// current cut when the host omitted a timestamp. Pad buttons use libretro
@@ -88,6 +88,14 @@ pub fn submit_a2600_input(system: &mut System<A2600>, event: &HostEvent) -> Resu
             colour: color,
             difficulty_a,
         },
+        HostEventKind::AtariTape(key) => Input::Tape(match key {
+            DeckKey::Play => TapeKey::Play,
+            DeckKey::Stop => TapeKey::Stop,
+            DeckKey::Rewind => TapeKey::Rewind,
+            DeckKey::Cue(load) => {
+                TapeKey::Cue(u8::try_from(load).map_err(|_| EventError::Unsupported)?)
+            }
+        }),
         HostEventKind::Reset(ResetKind::PowerOn) => Input::PowerOn,
         _ => return Err(EventError::Unsupported),
     };

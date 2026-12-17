@@ -106,6 +106,9 @@ fn mapper_problem(error: &a2600::MapperError) -> Problem {
         Error::InvalidImage { scheme, len } => format!(
             "A {len}-byte image does not fit the {scheme} cartridge scheme. Choose another scheme in this game's Cartridge settings, or let TopEmu pick one."
         ),
+        Error::MissingFirmware(scheme) => format!(
+            "The {scheme} cartridge needs its BIOS, which was not found. Add the Starpath Supercharger BIOS in Settings → BIOS."
+        ),
     };
     Problem::new(summary, error.to_string())
 }

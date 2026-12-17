@@ -66,7 +66,7 @@
 //! X07        64               16 x 4 KiB, decoded A12=0, see note 4     —                              0
 //! 4A50       32/64/128        four windows, A, see note 8              32 KiB mapped in place (*)     ROM offsets 0
 //! DPC        10 + 0–256 B     F8 program banking + 2 KiB display data   registers below               1
-//! AR         6 or n * 8448 B  two 2 KiB windows, A $1FF8 control        3 x 2 KiB, delayed write       RAM 2 / BIOS
+//! AR         n * 8448 B       two 2 KiB windows, A $1FF8 control        3 x 2 KiB, delayed write       mode 0 / BIOS
 //!
 //! SC           R $1080–10FF, W $1000–107F, 128 bytes shared across ROM banks
 //! RAM+         R $1100–11FF, W $1000–10FF, 256 bytes shared across ROM banks
@@ -701,10 +701,10 @@
 //!
 //! 19. **Implemented boards and the choices they rest on.** The code covers
 //!     4KSC, 3E, 3EX, 3E+, EF/EFSC, DF/DFSC, BF/BFSC, F0, FC, MDM, SB, X07,
-//!     FA2, CM, WD, WDSW, 4A50, DPC, DPC+, CDF, CDFJ, CDFJ+ and the seven
-//!     multicart wrappers, besides the tier-1 boards. AR and ELF still
-//!     return `UnsupportedScheme`. These readings fill places where notes 2 to
-//!     10 leave room. None changes a stated rule.
+//!     FA2, CM, WD, WDSW, 4A50, DPC, DPC+, CDF, CDFJ, CDFJ+, AR and the seven
+//!     multicart wrappers, besides the tier-1 boards. ELF still returns
+//!     `UnsupportedScheme`. These readings fill places where notes 2 to 13
+//!     leave room. None changes a stated rule.
 //!
 //!     - Start banks follow the table: EF 1, EFSC 15, DF and DFSC 15, BF 1,
 //!       BFSC 15, F0 15, SB last, CM 3, all others 0. The SC variants put the
@@ -775,6 +775,54 @@
 //!       The cartridge chunk `A26C` is version 6 (ARM boards add the music, register,
 //!       stall and debugger state of the `tier1::arm` module). Version 5 holds fetcher registers, flags,
 //!       music modes, generator, last update tick and the remainder.
+//!     - AR needs two media the generic constructors cannot supply, so they
+//!       refuse it with a missing-firmware error. `Mapper::supercharger` takes
+//!       the 2,048-byte BIOS, whose digest the host has already checked against
+//!       the firmware catalogue, and the cassette. The board keeps no state
+//!       beside the shared cartridge latches, so the `A26C` layout is unchanged.
+//!       Power-on is mode 0, writes disabled, the BIOS powered and a zero held
+//!       byte (the BIOS always latches before it commits). RAM starts from the
+//!       seed. D7–D5 of the control byte are stored and not used (U-1440). A
+//!       powered-off BIOS reads $FF across the whole upper window, a rule the
+//!       notes give only for $1FF9.
+//!     - The held byte is the low address byte of a read in $1000–10FF. It is
+//!       captured when writes are disabled or no write is pending, and with
+//!       writes enabled the capture arms the transaction. The latching cycle
+//!       itself does not count. The transaction lands on the fifth cycle whose
+//!       address differs from the one before it, and only if that cycle is a
+//!       read of mapped RAM, which stores the held byte before it returns the
+//!       RAM data. Any other fifth cycle lets it expire, and a $1FF8 access or
+//!       a $1FF9 read with the BIOS mapped cancels it earlier. With upper RAM
+//!       mapped a $1FF9 read is an ordinary RAM cycle: it counts, and it can
+//!       be the destination. A $1FF8 access applies the held byte after the
+//!       old window answered, whatever its direction.
+//!     - The comparator is the level of the tape sample under the head. A deck
+//!       that is stopped, or past the end of its tape, delivers no signal and
+//!       reads low, and a deck that reaches the end keeps its play state
+//!       (U-1447 leaves the boundary open). The sample is the anchor sample plus the whole samples in
+//!       the ticks since the anchor, taken from the anchor each time, so any
+//!       split of the same elapsed time reads the same level. A debugger peek of
+//!       $1FF9 reports the level at the last bus cycle.
+//!     - A synthesized `.a26` tape sends, per load, one second of silence, the
+//!       leader, the eight header bytes, each page as map byte, checksum byte
+//!       and 256 payload bytes, and the leader again. A bit is high for half
+//!       its samples (rounded down) then low. The header sum covers all eight
+//!       header bytes. A page map byte has bits 7–5 clear and a bank of 0 to
+//!       2, and a load has 1 to 24 pages. An image that is not whole loads,
+//!       including a bare 6 KiB payload, is refused (U-1447). A `.wav` tape
+//!       takes 8 or 16-bit one-channel PCM and is one load.
+//!     - The deck keys Play, Stop, Rewind and Cue (a load by position in file
+//!       order) are console-switch inputs stamped at their tick, so movies and
+//!       netplay carry them. Rewind and Cue stop the deck. A power cycle leaves
+//!       the cassette where it is. The guest's jump to $F800 with the powered
+//!       BIOS mapped counts as a loader entry the host can poll, with the load
+//!       ID the guest left in RIOT RAM $FA. A boot that enters the loader at
+//!       $F800 counts too. A `.mp3` has no tape variant and is refused as not
+//!       a recording.
+//!     - The cassette and the BIOS enter the state identity as one manifest
+//!       hash. Fast load, which replaces the loader's work, is not modelled:
+//!       no note describes the loader's state well enough to do it without the
+//!       reference's source.
 //!
 //! # Known unknowns
 //!
@@ -909,6 +957,7 @@
 //! [mame]: https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a
 //! [plan]: https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe
 
+pub mod tape;
 mod tier1;
 
 use alloc::collections::VecDeque;
@@ -973,5 +1022,7 @@ pub trait Cartridge {
     }
 }
 
+#[cfg(test)]
+mod supercharger_tests;
 #[cfg(test)]
 mod tests;

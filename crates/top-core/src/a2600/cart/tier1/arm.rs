@@ -757,7 +757,7 @@ impl Mapper {
 
     /// Cycle time and rate of the bus cycle about to run.
     pub(super) fn arm_time(&mut self, at: u64, ticks_per_second: u64) {
-        self.dpc_now = (at, ticks_per_second);
+        self.bus_time = (at, ticks_per_second);
     }
 
     /// Snoop one cycle: bank hotspots and the program stream.
@@ -897,7 +897,7 @@ impl Mapper {
 
     /// Run the custom ARM code that a CALLFUNCTION write started, and begin the stall.
     pub(super) fn arm_call(&mut self, family: Family) {
-        let (now, tps) = self.dpc_now;
+        let (now, tps) = self.bus_time;
         let Some(ram) = self.ram.as_mut() else { return };
         let flash: &[u8] = &self.rom;
         let st = &mut self.latches.arm;
