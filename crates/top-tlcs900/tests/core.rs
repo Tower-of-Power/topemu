@@ -25,6 +25,9 @@ struct Memory {
     retry: u8,
     inline: bool,
     clear: bool,
+    /// The element boundaries of block repeats that continued: edge, instruction address
+    /// and the count register.
+    iterations: Vec<(u64, u32, u16)>,
 }
 impl Memory {
     fn new(code: &[u8]) -> Self {
@@ -40,6 +43,7 @@ impl Memory {
             retry: 0,
             inline: false,
             clear: false,
+            iterations: vec![],
         };
         bus.load(0, code);
         bus
@@ -71,6 +75,11 @@ impl Memory {
     }
 }
 impl Bus for Memory {
+    const TRACE_ITERATIONS: bool = true;
+    fn iteration(&mut self, at: u64, pc: u32, registers: &Registers) {
+        #[allow(clippy::cast_possible_truncation)]
+        self.iterations.push((at, pc, registers.banks[0][1] as u16));
+    }
     fn descriptor(&self, address: u32) -> Descriptor {
         Descriptor {
             wide: !(if address >= 0xff_ff00 {
@@ -256,6 +265,50 @@ fn interrupted_repeat_and_return() {
     assert_eq!(bus.ram[&0x201], 43);
     assert_eq!(cpu.registers().intnest, 0);
 }
+#[test]
+fn a_continuing_repeat_reports_each_element_boundary_and_the_final_one_does_not() {
+    let mut regs = Registers::COLD;
+    regs.banks[0] = [0, 3, 0x200, 0x300];
+    let mut cpu = Cpu::new(regs);
+    cpu.set_gear(0);
+    let mut bus = Memory::new(&[0x83, 0x11]);
+    bus.load(0x300, &[1, 2, 3]);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Element);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Element);
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Retired);
+    assert_eq!(bus.ram[&0x202], 3);
+    // Two continuations of three elements, each with the count already stepped, at the
+    // edge the element ended on. The final element is the instruction's retirement.
+    assert_eq!(bus.iterations.len(), 2);
+    assert_eq!(bus.iterations[0].1, 0);
+    assert_eq!(
+        bus.iterations.iter().map(|i| i.2).collect::<Vec<_>>(),
+        [2, 1]
+    );
+    assert!(bus.iterations[0].0 < bus.iterations[1].0);
+    assert!(bus.iterations[1].0 < cpu.time());
+}
+
+#[test]
+fn an_interrupted_repeat_reports_no_boundary() {
+    let mut regs = Registers::COLD;
+    regs.banks[0] = [0, 2, 0x200, 0x300];
+    let mut cpu = Cpu::new(regs);
+    cpu.set_gear(0);
+    let mut bus = Memory::new(&[0x83, 0x11]);
+    bus.load(0x300, &[42, 43]);
+    bus.load(0xff_ff20, &[0x10, 0, 0, 0]);
+    bus.offer = Offer {
+        level: 7,
+        vector: 0x20,
+        id: 9,
+        dma: false,
+    };
+    // The interrupt takes the boundary, so the repeat does not continue.
+    assert_eq!(step(&mut cpu, &mut bus), Stop::Element);
+    assert!(bus.iterations.is_empty());
+}
+
 #[test]
 fn reset_halt_and_inline_poll() {
     let mut cpu = Cpu::default();

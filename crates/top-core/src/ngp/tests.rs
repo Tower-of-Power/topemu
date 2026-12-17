@@ -1092,3 +1092,81 @@ fn hello_file_continues_from_tick_16384() {
     assert_eq!(resumed_trace.obs.1, straight_trace.obs.1);
     assert_eq!(hash(&mut resumed), hash(&mut straight));
 }
+
+// Boot audio of both stock World BIOSes (U-1356). Same Power hold as
+// `stock_video`, two A presses of six fields each at fields 330 and 390 (the
+// language prompt and the step after it), then 480 fields in 60-field cuts.
+// The digest covers every 48 kHz pair of `[0, 480 fields)` as little-endian
+// `i16` left/right.
+#[test]
+fn stock_boot_sound() {
+    let Some(dir) = std::env::var_os("NGP_BIOS_DIR") else {
+        return;
+    };
+    for (model, name, sha1, first, peak, expected) in [
+        (
+            Model::Ngp,
+            "ngp.bin",
+            "470781ddb614d4eca11e5a3d8a97be0e04314af6",
+            314_785,
+            8192,
+            0x7a43_1287_9e41_4288,
+        ),
+        (
+            Model::Ngpc,
+            "ngpc.bin",
+            "edc13192054a59be49c6d55f83b70e2510968e86",
+            131_696,
+            21_415,
+            0xa72c_cfb1_6a84_8243,
+        ),
+    ] {
+        let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
+        assert_eq!(bios.len(), BIOS_LEN);
+        assert_eq!(alloc::format!("{:x}", sha1::Sha1::digest(&bios)), sha1);
+        let mut s = System::ngp_bios(model, bios.into(), rtc::FIXED, NonZeroU64::MIN).unwrap();
+        s.submit_ngp(Time::ngp(90 * Grid::FIELD), Input::Power(true))
+            .unwrap();
+        s.submit_ngp(Time::ngp(120 * Grid::FIELD), Input::Power(false))
+            .unwrap();
+        for press in [330, 390] {
+            s.submit_ngp(Time::ngp(press * Grid::FIELD), Input::Pad(0x10))
+                .unwrap();
+            s.submit_ngp(Time::ngp((press + 6) * Grid::FIELD), Input::Pad(0))
+                .unwrap();
+        }
+        let mut sink = audio_wiring::Pairs::default();
+        for end in (60..=480).step_by(60) {
+            let target = Time::ngp(end * Grid::FIELD);
+            assert_eq!(
+                s.run_ngp_with_audio(&mut Play, target, &mut s.slot(), &mut sink),
+                RunOutcome::Reached(target)
+            );
+        }
+        let (start, pairs) = sink.frames();
+        assert_eq!(start, 0);
+        assert_eq!(
+            pairs.len() as u64,
+            (480 * Grid::FIELD).div_ceil(top_audio::ngp::PAIR_TICKS)
+        );
+        let loud = pairs.iter().filter(|p| **p != [0, 0]).count();
+        assert!(loud > 0, "{model:?} boot is silent");
+        let bytes: Vec<u8> = pairs
+            .iter()
+            .flat_map(|p| p.iter().flat_map(|v| v.to_le_bytes()))
+            .collect();
+        let got_first = pairs.iter().position(|p| *p != [0, 0]).unwrap();
+        let got_peak = pairs
+            .iter()
+            .flatten()
+            .map(|v| v.unsigned_abs())
+            .max()
+            .unwrap();
+        let got = top_state::xxh64(0, &bytes);
+        assert_eq!(
+            (got_first, got_peak, got),
+            (first, peak, expected),
+            "{model:?}"
+        );
+    }
+}

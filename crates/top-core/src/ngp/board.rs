@@ -475,6 +475,27 @@ impl<X: Exec> super::mcu::MainBus for MainPort<'_, '_, X> {
 }
 impl<X: Exec> Bus for MainPort<'_, '_, X> {
     const TRACE_INSTRUCTIONS: bool = X::NGP_TRACE || X::OBSERVED;
+    const TRACE_ITERATIONS: bool = X::NGP_ITERATIONS;
+
+    fn iteration(&mut self, at: u64, pc: u32, registers: &top_tlcs900::Registers) {
+        if !self.exec.exec.ngp_iterations() {
+            return;
+        }
+        self.exec.exec.ngp_iteration(super::InstructionIteration {
+            at: Time::ngp(at),
+            pc,
+            registers,
+        });
+        // Stamped like an instruction start: the cut one edge on holds the completed element
+        // and none of the next one's work.
+        if X::OBSERVED {
+            self.exec.probe(&ProbeEvent::Insn {
+                master: 0,
+                pc,
+                at: at + 1,
+            });
+        }
+    }
 
     fn instruction_byte(
         &mut self,
