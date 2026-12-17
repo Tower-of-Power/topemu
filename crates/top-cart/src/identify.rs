@@ -591,6 +591,9 @@ impl FamilyCandidates {
             {
                 return Err(disagreement(declared, inferred));
             }
+            if declared == Family::Atari2600 && inferred.is_none() {
+                return Err(FamilyError::AmbiguousAtari);
+            }
             return Ok(resolution(declared, FamilyProvenance::Declaration));
         }
         if inferred.is_none()
@@ -641,6 +644,8 @@ pub fn identify_family(
         })
     });
     let atari_catalogue = a2600::catalogue_match(head, len);
+    let atari_suggestion = name.extension.and_then(a2600::mapper_extension).is_some()
+        || a2600::suggests_family(head, len);
     let known_md_board = known_board(head, len);
     let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
     let head = &head[..head.len().min(count)];
@@ -673,11 +678,12 @@ pub fn identify_family(
         // A non-constant prefix may prompt a choice. It never selects Atari.
         atari: if atari_catalogue {
             AtariEvidence::Catalogue
-        } else if (name.extension.is_none() || name.has_extension("bin"))
-            && a2600::candidate_size(len)
-            && head
-                .first()
-                .is_some_and(|first| head.iter().any(|byte| byte != first))
+        } else if atari_suggestion
+            || (name.extension.is_none() || name.has_extension("bin"))
+                && a2600::candidate_size(len)
+                && head
+                    .first()
+                    .is_some_and(|first| head.iter().any(|byte| byte != first))
         {
             AtariEvidence::Candidate
         } else {
@@ -962,9 +968,7 @@ mod tests {
                 .unwrap()
                 .resolve(FamilyChoice::Auto)
         };
-        let resolved = probe(&bytes).unwrap();
-        assert_eq!(resolved.family, Family::Atari2600);
-        assert_eq!(resolved.provenance, FamilyProvenance::Declaration);
+        assert_eq!(probe(&bytes), Err(FamilyError::AmbiguousAtari));
         bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
         assert_eq!(
             probe(&bytes),

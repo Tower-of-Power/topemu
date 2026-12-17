@@ -565,3 +565,144 @@ fn a2600_ca65_roms() {
     check_sync_fixture(&sync);
     std::println!("timer, mirrors, sync: expected RAM bytes and field edges");
 }
+
+#[test]
+#[ignore = "requires a SHA-1 verified uncompressed Atari cartridge in TOP_A2600_BOOT_ROM"]
+fn a2600_catalogue_boot_milestone() {
+    use sha1::{Digest, Sha1};
+    let Some(path) = std::env::var_os("TOP_A2600_BOOT_ROM") else {
+        return;
+    };
+    let rom = std::fs::read(path).expect("read the supplied cartridge");
+    let hash = alloc::format!("{:x}", Sha1::digest(&rom));
+    let (scheme, loop_pc) = match hash.as_str() {
+        "21d983f2f52b84c22ecae84b0943678ae2c31c10" => (Scheme::Rom2K, 0xf143),
+        "e07e48d463d30321239a8acc00c490f27f1f7422" => (Scheme::Rom4K, 0xf109),
+        "d68937e57a367e61eaa4b44550ae8b9d69456661" => (Scheme::F8, 0xdb61),
+        "4f87be0ef16a1d0389226d1fbda9b4c16b06e13e" => (Scheme::F8Sc, 0xd9a5),
+        "68a7cb3ff847cd987a551f3dd9cda5f90ce0a3bf" => (Scheme::F6, 0xf655),
+        "79e746524520da546249149c33614fc23a4f2a51" => (Scheme::F6Sc, 0x980f),
+        "bbcac5c5b2384ab6aa83574e6b9486c4b60822d4" => (Scheme::F4, 0xf741),
+        "59d004547e693aa05bb3333f055163ade2c9ea95" => (Scheme::F4Sc, 0x713b),
+        "21a3ee57cb622f410ffd51986ab80acadb8d44b7" => (Scheme::Fe, 0xf27f),
+        "4bd87ba8b3b6d7850e3ea41b4d494c3b12659f27" => (Scheme::E0, 0xfd72),
+        "f3a61be1e29b42c0675db51c01f80852ad31d915" => (Scheme::E7, 0xfe00),
+        "5db168bb450dc82f618dfa60b9f271ade3a057c7" => (Scheme::ThreeF, 0x357b),
+        "fc1a0b58765a7dcbd8e33562e1074ddd9e0ac624" => (Scheme::Fa, 0xd4a9),
+        "fba461d2a2d1395945806c883f4dca925712885e" => (Scheme::Ua, 0xf545),
+        "4c66b84ab0d25e46729bbcf23f985d59ca8520ad" => (Scheme::Cv, 0xfb5e),
+        _ => panic!("no boot fixture for SHA-1 {hash}"),
+    };
+    let resolved = top_cart::a2600::resolve(&rom, None, None).unwrap();
+    assert_eq!(resolved.source, top_cart::a2600::MapperSource::Catalogue);
+    assert_eq!(resolved.scheme, scheme);
+    let mut machine = boot(
+        Config {
+            scheme,
+            ..Config::default()
+        },
+        &rom,
+    );
+    // A qualified VSYNC at the same PC on three consecutive fields
+    // demonstrates that the CPU reaches the recurring display loop.
+    let mut cut = 0;
+    let mut consecutive = 0;
+    for _ in 0..12 {
+        let result = frame(&mut machine, cut + MAX_FIELD_TICKS + LINE_TICKS);
+        let RunOutcome::Reached(next) = result.outcome else {
+            panic!("unexpected boot stop for SHA-1 {hash}");
+        };
+        cut = next.edge;
+        if result.end == Some(FieldEnd::QualifiedFall) && machine.a2600_registers().pc == loop_pc {
+            consecutive += 1;
+            if consecutive == 3 {
+                std::println!("{scheme} display loop ${loop_pc:04X} at tick {cut}");
+                return;
+            }
+        } else {
+            consecutive = 0;
+        }
+    }
+    panic!("SHA-1 {hash} did not reach three consecutive fields at ${loop_pc:04X}");
+}
+
+#[test]
+fn a2600_mapper_file_layout() {
+    assert_eq!(
+        top_state::file::layout::<cart::Latches>(),
+        0x1f4b_c625_55f8_b017
+    );
+}
+
+#[test]
+fn a2600_mapper_split_restore_keeps_fe_arm_and_ram_pages() {
+    // LDA $01FE arms FE, then the CLC opcode has D5 clear and selects bank 1.
+    let mut fe = program(&[0xad, 0xfe, 0x01, 0x18, 0x02]);
+    fe.extend(program(&[
+        0xad, 0xfe, 0x01, 0x18, 0xa9, 0x51, 0x85, 0x80, 0x02,
+    ]));
+    let config = Config {
+        scheme: Scheme::Fe,
+        ..Config::default()
+    };
+    check_splits(
+        config,
+        &fe,
+        &[11 * CPU_TICKS, 12 * CPU_TICKS],
+        30 * CPU_TICKS,
+    );
+    let mut machine = boot(config, &fe);
+    play(&mut machine, 30 * CPU_TICKS);
+    assert_eq!(machine.a2600_peek(0x80), 0x51);
+
+    // LDA #$42; STA $F07F; INC $F07F; LDA $F0FF; STA $80; JAM.
+    let mut sc = vec![0xea; 4096];
+    sc[0x100..0x10e].copy_from_slice(&[
+        0xa9, 0x42, 0x8d, 0x7f, 0xf0, 0xee, 0x7f, 0xf0, 0xad, 0xff, 0xf0, 0x85, 0x80, 0x02,
+    ]);
+    sc[0xffc..0xffe].copy_from_slice(&0xf100_u16.to_le_bytes());
+    let config = Config {
+        scheme: Scheme::Rom4KSc,
+        ..Config::default()
+    };
+    check_splits(
+        config,
+        &sc,
+        &[13 * CPU_TICKS, 17 * CPU_TICKS, 19 * CPU_TICKS],
+        30 * CPU_TICKS,
+    );
+    let mut machine = boot(config, &sc);
+    play(&mut machine, 30 * CPU_TICKS);
+    assert_eq!(machine.a2600_cartridge().ram()[127], 0xf1);
+    assert_eq!(machine.a2600_peek(0x80), 0xf1);
+}
+
+#[test]
+fn a2600_synthetic_low_address_mapper_boot() {
+    use cart::Bank;
+    for (scheme, address) in [(Scheme::S0840, 0x0840_u16), (Scheme::UaSw, 0x0220)] {
+        let [lo, hi] = address.to_le_bytes();
+        let mut rom = program(&[0xad, lo, hi, 0x02]);
+        rom.extend(program(&[
+            0xad, lo, hi, 0xa9, 0x65, 0x85, 0x80, 0x4c, 7, 0xf0,
+        ]));
+        let mut machine = boot(
+            Config {
+                scheme,
+                ..Config::default()
+            },
+            &rom,
+        );
+        machine.a2600_log_hotspots(true);
+        play(&mut machine, 30 * CPU_TICKS);
+        assert_eq!(machine.a2600_peek(0x80), 0x65, "{scheme}");
+        let hit = machine
+            .a2600_cartridge()
+            .hotspots()
+            .unwrap()
+            .back()
+            .unwrap();
+        assert_eq!(hit.cycle.pin_address, address);
+        assert_eq!(hit.window.bank, Bank::Rom(1));
+    }
+}

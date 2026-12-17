@@ -713,6 +713,7 @@
 //! - U-1447 — Headerless AR conversion and transport behavior at tape boundaries.
 //! - U-1448 — Per-digest controller, clock/display and visible window evidence.
 //! - U-1449 — Boot milestone hashes for schemes absent from the corpus.
+//! - U-1459 — Padding and mirroring for non-power-of-two CV images.
 //!
 //! # References
 //!
@@ -828,8 +829,34 @@
 //! [mame]: https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a
 //! [plan]: https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe
 
-use alloc::boxed::Box;
+mod tier1;
+
+use alloc::collections::VecDeque;
 use top_6502::Proposal;
+
+pub(super) use tier1::Latches;
+pub use tier1::Mapper;
+pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
+
+/// A mapped bank and its CPU-visible window, or a separately selected RAM bank.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Bank {
+    Rom(u8),
+    Ram(u8),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BankWindow {
+    pub start: u16,
+    pub end: u16,
+    pub bank: Bank,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Hotspot {
+    pub cycle: Proposal,
+    pub window: BankWindow,
+}
 
 /// Two-phase observation of a single physical bus transfer. The proposal's
 /// pin address is the connector address and direction and kind are metadata.
@@ -845,44 +872,22 @@ pub trait Cartridge {
 
     /// Called once with the resolved bus byte, also for A12-low cycles.
     fn data(&mut self, _cycle: Proposal, _byte: u8) {}
-}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Scheme {
-    Rom2K,
-    Rom4K,
-}
+    /// Enumerate the currently mapped ROM and RAM windows in address order.
+    fn banks(&self) -> [Option<BankWindow>; 4] {
+        [None; 4]
+    }
 
-pub(super) struct Flat(Box<[u8]>);
+    /// Physical cartridge RAM in bank order, including currently unmapped RAM.
+    fn ram(&self) -> &[u8] {
+        &[]
+    }
 
-impl Flat {
-    pub(super) fn new(scheme: Scheme, mut rom: Box<[u8]>) -> Option<Self> {
-        match (scheme, rom.len()) {
-            (Scheme::Rom2K, 1..=2048) if !rom.len().is_power_of_two() => {
-                let mut padded = rom.into_vec();
-                padded.resize(padded.len().next_power_of_two(), 0);
-                rom = padded.into_boxed_slice();
-            }
-            (Scheme::Rom2K, 1..=2048) | (Scheme::Rom4K, 4096) => (),
-            (Scheme::Rom2K, 4096) | (Scheme::Rom4K, 8192) => {
-                let (low, high) = rom.split_at(rom.len() / 2);
-                if low != high {
-                    return None;
-                }
-                rom = low.into();
-            }
-            _ => return None,
-        }
-        Some(Self(rom))
+    /// Recent bank selections in bus order, when logging is enabled.
+    fn hotspots(&self) -> Option<&VecDeque<Hotspot>> {
+        None
     }
 }
 
-impl Cartridge for Flat {
-    fn read(&mut self, address: u16, residue: u8) -> u8 {
-        self.peek(address, residue)
-    }
-
-    fn peek(&self, address: u16, _: u8) -> u8 {
-        self.0[usize::from(address & 0xfff) & (self.0.len() - 1)]
-    }
-}
+#[cfg(test)]
+mod tests;
