@@ -272,6 +272,35 @@
 //!     C.OVR from contention (single-source, ares, U-1342).
 //!     \[1] §§3-5, 4 \[2] §§4-10, 4-15, 6 \[7]
 //!
+//! # Implementation contract
+//!
+//! The chip is a pure function of its scalar state and the 16 KiB `$8000`
+//! aperture, which the board keeps as one memory block. This crate never owns
+//! the aperture. It classifies each access, normalises stored bytes and
+//! renders from a borrowed slice. These choices fill gaps the spec leaves
+//! open. Each is recorded against the unknown that owns it.
+//!
+//! - **Pixel clock (U-1337, U-1339).** Pixel column `x` of a visible line is
+//!   output at clock `3 x` after the line starts, so 160 columns end at clock
+//!   480, where the pin waveform of quirk 9 places the end of drawing. The
+//!   `$8008` read value is `(515 − elapsed) >> 2`.
+//! - **Latch point (U-1336, U-1341).** Scroll, plane order, sprite offsets,
+//!   background control, NEG, outside index and the four window bounds are
+//!   sampled once, when a line starts. A write that commits on the same tick
+//!   as the line start misses that line. The 64 sprite records and selectors
+//!   are snapshotted at the same moment.
+//! - **Immediate state.** Shade LUTs, RGB palette words, tile maps, patterns
+//!   and the K2GE mode bit apply to later columns of the line being drawn.
+//!   The renderer catches up to the column of the write before storing it.
+//! - **Reads and writes of unmapped bytes** return zero and are ignored, the
+//!   same as the reserved shade LUT slots and K1GE-absent colour apertures.
+//!   `$87F0` keeps whatever was written. `$87E0` accepts only `$52`. It
+//!   restores the register defaults and leaves every RAM, the palette and
+//!   MODE untouched (U-1344).
+//! - **Output.** A K1GE pixel is its three-bit shade. A K2GE pixel is the
+//!   12-bit RGB word, R in 3:0, G in 7:4, B in 11:8, in both display modes.
+//! - **Character over (U-1342).** `$8010` bit 7 stays clear.
+//!
 //! # Known unknowns
 //!
 //! - U-1336 — Next-line register latch phase and micro-DMA commit ordering.
@@ -319,3 +348,14 @@
 //! from ares, MAME, Mednafen and RACE, plus the `NeoPop` memory-map document.
 //! The review follow-up also consulted the pinned ares KGE source.
 //! The researcher is excluded from implementing K1GE/K2GE.
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+mod chip;
+mod render;
+
+pub use chip::{
+    APERTURE, CLOCK_TICKS, DRAW_CLOCKS, DRAW_TICKS, HEIGHT, Kge, Kind, LINE_CLOCKS, LINE_TICKS,
+    WIDTH, Write, register_defaults, rgb8,
+};

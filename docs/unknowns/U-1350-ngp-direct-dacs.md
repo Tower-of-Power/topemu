@@ -23,3 +23,5 @@ Write isolated pulses at each address and identify the jack channel. Sweep all 2
 ## Current implementation choice
 
 Use the ares side assignment, full-byte transfer, and independent holds. In the baseline the DAC stream sees the held codes at its native visits.
+
+SND2 (#1003): a TLCS word store to `$A2` takes two byte beats on the 8-bit I/O page. The right hold changes on the first beat's effect tick and the left hold on the second's, so a PSG visit can fall between them.

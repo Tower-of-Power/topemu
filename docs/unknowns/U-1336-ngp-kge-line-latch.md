@@ -19,6 +19,12 @@ registers during pixel output ([7], `kge/plane.cpp:1–18`, `kge/dac.cpp:5–19,
 the following line's sample. The hardware clock of that sample and same-clock write ordering
 remain open.
 
+**Implemented (#333).** `top-k2ge` samples all next-line registers and the 64 sprite records at the
+line-start event. A write that commits on the same tick as that event misses the line, because the
+board applies the event before the bus commits. A timer-0 micro-DMA stream started by the rising
+TI0 edge at a line start therefore reaches the latch one line later (the synthetic raster fixture in
+`crates/top-core/src/ngp/tests.rs` pins this).
+
 **Experiment.** Transfer alternating scroll bytes via timer-0 micro-DMA. Vary the write phase
 around TI0 and line rollover with a CPU loop while capturing the line offsets and bus write
 strobes. Repeat with the other next-line registers.

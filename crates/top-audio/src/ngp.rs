@@ -181,7 +181,7 @@
 //! [U-1351]: ../../../docs/unknowns/U-1351-ngp-analog-mix.md
 
 use top_psg::t6w28::{Port, T6w28};
-use top_state::pod_struct;
+use top_state::{MemBlock, StateError, Stateful, pod_struct};
 use top_time::NgpTimebase;
 
 /// Scheduler ticks between two PSG visits and DAC observations (192 kHz).
@@ -267,7 +267,9 @@ pub fn speaker_fold(frame: [i16; 2]) -> [i16; 2] {
 impl NgpMixer {
     /// Instance path of the mixer inside a composition.
     pub const PATH: [u8; 4] = *b"NPMX";
+    /// Savestate chunk tag (ADR-0019).
     pub const CHUNK: [u8; 4] = *b"NPAM";
+    /// Savestate chunk version.
     pub const VERSION: u16 = 1;
 
     /// Power-on image: DAC selected, both holds zero, nothing emitted.
@@ -471,4 +473,35 @@ impl NgpMixer {
         }
         Ok(())
     }
+}
+
+impl Stateful for NgpMixer {
+    type Scalars = Self;
+    type Config = ();
+    const CHUNK: [u8; 4] = Self::CHUNK;
+    const VERSION: u16 = Self::VERSION;
+
+    fn config(&self) -> &() {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut Self) {
+        *out = *self;
+    }
+
+    fn load_scalars(&mut self, src: &Self) {
+        *self = *src;
+    }
+
+    fn validate(scalars: &Self, (): &()) -> Result<(), StateError> {
+        if scalars.valid() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
 }

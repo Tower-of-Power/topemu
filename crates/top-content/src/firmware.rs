@@ -310,6 +310,7 @@
 //! 3. **G** — Genesis Plus GX at `2499cd3e3d1d8b7d0130d8b2825adb4cc608b2c0`, `core/loadrom.c`, `libretro/libretro.c` (CDX/WonderMega model strings, firmware file names, per-region BRAM names).
 //! 4. This repository's launch code at the time of the contract: `apps/top-app/src/{bios.rs,headless.rs,launch.rs}`, `crates/top-libretro/src/ffi.rs` (desktop/headless/libretro entry points named in section 3).
 //! 5. Machine identity and core inputs for the resolved BIOS: `crates/top-core/src/mcd/bios.rs`. BRAM contract: `crates/top-core/src/mcd/bram.rs`.
+pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
 

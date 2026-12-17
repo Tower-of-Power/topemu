@@ -3,16 +3,24 @@ use super::*;
 
 #[test]
 fn layout() {
-    let row = alloc::format!("4e475020 2 {:016x}", top_state::file::layout::<Board>());
-    assert!(
-        include_str!("../../../../schema.lock")
-            .lines()
-            .any(|l| l == row),
-        "missing {row}"
-    );
+    let lock = include_str!("../../../../schema.lock");
+    for row in [
+        alloc::format!("4e475020 4 {:016x}", top_state::file::layout::<Board>()),
+        alloc::format!(
+            "54365738 1 {:016x}",
+            top_state::file::layout::<top_psg::t6w28::T6w28State>()
+        ),
+        alloc::format!(
+            "4e50414d 1 {:016x}",
+            top_state::file::layout::<top_audio::ngp::NgpMixer>()
+        ),
+    ] {
+        assert!(lock.lines().any(|l| l == row), "missing {row}");
+    }
 }
 
 extern crate std;
+mod audio_wiring;
 use crate::{Inspect, Play, Rewind, RunOutcome};
 use alloc::{vec, vec::Vec};
 use top_bus::{Apply, Class, Event, Flow, Observer, ProbeEvent, Reservation};
@@ -49,6 +57,11 @@ impl Rewind for Trace {
 // Project-authored bytes checked against the complete AS images by
 // testroms/ngp/verify.py. The checked-in File fixture uses these exact media.
 fn hello(model: Model) -> System<Ngp> {
+    guest(model, &[0xf1, 0, 0x40, 0, 0xa5, 0x68, 0xfe])
+}
+
+/// The assembled reset stub with `program` placed at the cartridge entry.
+fn guest(model: Model, program: &[u8]) -> System<Ngp> {
     let mut bios = vec![0xff; BIOS_LEN];
     let reset = [
         6, 7, 0x47, 0, 0x6c, 0, 0, 0x08, 0x3c, 0x20, 0x08, 0x3d, 0xff, 0x08, 0x3e, 0x80, 0x08,
@@ -63,7 +76,7 @@ fn hello(model: Model) -> System<Ngp> {
     cart[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
     cart[35] = 16;
     cart[36..48].copy_from_slice(b"TOPEMU HELLO");
-    cart[64..71].copy_from_slice(&[0xf1, 0, 0x40, 0, 0xa5, 0x68, 0xfe]);
+    cart[64..64 + program.len()].copy_from_slice(program);
     System::ngp_testboot(model, bios.into(), cart.into(), NonZeroU64::MIN).unwrap()
 }
 
@@ -129,7 +142,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
     assert_eq!(straight.ngp_peek(0x4000), 0xa5);
     assert_eq!(straight.ngp_registers().index[3], 0x6c00);
     let expected = hash(&mut straight);
-    assert_eq!(expected, 0x9404_1ee9_6e3a_1835);
+    assert_eq!(expected, 0x9838_9d9b_8aee_bebf);
     std::println!(
         "pending={} pass={} hash={expected:016x}",
         writes[0].at.edge,
@@ -278,6 +291,7 @@ fn poke(s: &mut System<Ngp>, a: u32, v: u8) {
         mcu: &mut m.mcu,
         memory: &mut m.memory,
         sound: &mut m.sound,
+        audio: &mut m.audio,
         data: top_tlcs900::Data::default(),
     }
     .write(a, v, at);
@@ -565,13 +579,13 @@ fn stock_video() {
             Model::Ngp,
             "ngp.bin",
             "470781ddb614d4eca11e5a3d8a97be0e04314af6",
-            0x7b78_6395_4391_f8b1,
+            0xd926_8433_f2df_3340,
         ),
         (
             Model::Ngpc,
             "ngpc.bin",
             "edc13192054a59be49c6d55f83b70e2510968e86",
-            0xc5c8_8d1a_bc35_f39e,
+            0x6e71_7b2d_c6f5_360d,
         ),
     ] {
         let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
@@ -631,6 +645,195 @@ fn stock_video() {
         assert_eq!(hash(&mut s), expected, "{model:?}");
         std::println!("{model:?} {sha1} {expected:016x}");
     }
+}
+
+fn frame_hash(s: &System<Ngp>) -> u64 {
+    let kind = s.machine.sys.config.model.kind();
+    let rgb: Vec<u8> = s
+        .ngp_frame()
+        .pixels()
+        .iter()
+        .flat_map(|&p| top_k2ge::rgb8(kind, p))
+        .collect();
+    top_state::xxh64(0, &rgb)
+}
+
+fn write_ppm(s: &System<Ngp>, path: &std::path::Path) {
+    let kind = s.machine.sys.config.model.kind();
+    let mut out = b"P6\n160 152\n255\n".to_vec();
+    for &p in s.ngp_frame().pixels() {
+        out.extend(top_k2ge::rgb8(kind, p));
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+// Milestone: the language prompt that the stock setup flow shows from a virgin
+// profile. Same Power hold as `stock_video`, then 300 fields. The hash covers
+// the 160 x 152 frame as RGB bytes. NGP_FRAME_DIR optionally keeps a PPM.
+#[test]
+fn stock_setup_screen() {
+    let Some(dir) = std::env::var_os("NGP_BIOS_DIR") else {
+        return;
+    };
+    for (model, name, expected) in [
+        (Model::Ngp, "ngp.bin", 0x98a3_08f4_c9d2_fb09),
+        (Model::Ngpc, "ngpc.bin", 0x96ca_7497_ce6c_46d7),
+    ] {
+        let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
+        let mut s = System::ngp_bios(model, bios.into(), rtc::FIXED, NonZeroU64::MIN).unwrap();
+        s.submit_ngp(Time::ngp(90 * Grid::FIELD), Input::Power(true))
+            .unwrap();
+        s.submit_ngp(Time::ngp(120 * Grid::FIELD), Input::Power(false))
+            .unwrap();
+        run(&mut s, 300 * Grid::FIELD);
+        let mut colors: Vec<u16> = s.ngp_frame().pixels().to_vec();
+        colors.sort_unstable();
+        colors.dedup();
+        assert!(colors.len() >= 5, "{model:?} shows a flat screen");
+        if let Some(out) = std::env::var_os("NGP_FRAME_DIR") {
+            write_ppm(
+                &s,
+                &std::path::Path::new(&out).join(alloc::format!("{model:?}.ppm")),
+            );
+        }
+        assert_eq!(frame_hash(&s), expected, "{model:?}");
+    }
+}
+
+// Synthetic mid-frame raster fixture. Timer 0 counts the HBlank pin and
+// micro-DMA channel 0 moves one byte of a work RAM table to plane 1 scroll X
+// per event, so every line gets its own offset. The image is a column of
+// opaque pixels at the left of every tile.
+fn raster_fixture(model: Model) -> System<Ngp> {
+    use top_tlcs900::{Dma, Registers};
+    let mut s = fixture(model);
+    let mut regs = Registers {
+        sr: 0xe800,
+        pc: 0x4100,
+        ..Registers::COLD
+    };
+    regs.dma[0] = Dma {
+        source: 0x4200,
+        destination: 0x8032,
+        count: 152,
+        mode: 0x08,
+    };
+    // JR T,-2 keeps the CPU on one instruction.
+    s.machine.sys.cpu = Cpu::queued(regs, &[0x68, 0xfe, 0, 0]).unwrap();
+    poke(&mut s, 0x4100, 0x68);
+    poke(&mut s, 0x4101, 0xfe);
+    poke(&mut s, 0x80, 0);
+    // Disable the watchdog, which would take the CPU off its loop.
+    poke(&mut s, 0x6e, 0);
+    poke(&mut s, 0x6f, 0xb1);
+    for i in 0..152_u32 {
+        poke(&mut s, 0x4200 + i, scroll_for_event(i));
+    }
+    for y in 0..8 {
+        poke(&mut s, 0xa010 + 2 * y, 0);
+        poke(&mut s, 0xa011 + 2 * y, 0xc0);
+    }
+    for cell in 0..32 * 19 {
+        poke(&mut s, 0x9000 + 2 * cell, 1);
+    }
+    // Plane 1 pixel 3 is opaque against a dark background. K1GE LUT 0 maps
+    // it to shade 3. K2GE uses native palette 0.
+    if model == Model::Ngp {
+        poke(&mut s, 0x810b, 3);
+        poke(&mut s, 0x8118, 0x40);
+    } else {
+        poke(&mut s, 0x8286, 0xff);
+        poke(&mut s, 0x8287, 0x0f);
+    }
+    poke(&mut s, 0x7c, 0x10);
+    poke(&mut s, 0x22, 1);
+    poke(&mut s, 0x20, 1);
+    poke(&mut s, 0x8000, 0x40);
+    s
+}
+
+// The rising HBlank edge at the start of line N fires DMA event N. The byte
+// lands after the line-start sample, so line N + 1 shows it.
+fn scroll_for_event(event: u32) -> u8 {
+    u8::try_from(3 * event % 256).unwrap()
+}
+
+// Line 0 of frame 0 starts after 47 vertical-blank lines.
+const fn line_start(frame: u64, line: u64) -> u64 {
+    (47 + 199 * frame + line) * Grid::LINE
+}
+
+fn first_opaque_column(s: &System<Ngp>, line: usize) -> usize {
+    s.ngp_frame().pixels()[line * 160..(line + 1) * 160]
+        .iter()
+        .position(|&p| p != 0)
+        .unwrap()
+}
+
+#[test]
+fn micro_dma_scroll_reaches_the_following_line() {
+    for model in [Model::Ngp, Model::Ngpc] {
+        let mut s = raster_fixture(model);
+        run(&mut s, line_start(0, 151) + 961);
+        for line in 1..=151_u32 {
+            let scroll = usize::from(scroll_for_event(line - 1));
+            assert_eq!(
+                first_opaque_column(&s, line as usize),
+                (8 - scroll % 8) % 8,
+                "{model:?} line {line}"
+            );
+        }
+        // Every line is a full image: opaque pixels repeat every 8 columns.
+        let px = s.ngp_frame().pixels();
+        assert!(px[160 * 90..160 * 91].iter().filter(|&&p| p != 0).count() >= 19);
+        // Golden: the hash of the frame above, from synthetic data only.
+        let expected = if model == Model::Ngp {
+            0xab66_a52b_30ed_ccda
+        } else {
+            0x5fbc_19ae_2191_563d
+        };
+        assert_eq!(frame_hash(&s), expected, "{model:?}");
+    }
+}
+
+#[test]
+fn restored_raster_run_redraws_the_same_frame() {
+    let mut straight = raster_fixture(Model::Ngpc);
+    run(&mut straight, line_start(0, 70) + 500);
+    let mut resumed = restore(&straight);
+    assert_eq!(hash(&mut resumed), hash(&mut straight));
+    let end = line_start(1, 151) + 961;
+    run(&mut straight, end);
+    run(&mut resumed, end);
+    assert_eq!(resumed.ngp_frame().pixels(), straight.ngp_frame().pixels());
+    assert_eq!(hash(&mut resumed), hash(&mut straight));
+    // A cut inside a line changes nothing about the output.
+    let mut cut = raster_fixture(Model::Ngpc);
+    run(&mut cut, line_start(0, 30) + 1);
+    run(&mut cut, line_start(0, 31) + 959);
+    run(&mut cut, end);
+    assert_eq!(cut.ngp_frame().pixels(), straight.ngp_frame().pixels());
+}
+
+#[test]
+fn video_registers_read_through_the_bus() {
+    let mut s = fixture(Model::Ngpc);
+    assert_eq!((s.ngp_peek(0x8006), s.ngp_peek(0x8004)), (0xc6, 0xff));
+    assert_eq!(s.ngp_peek(0x87fe), 0x3f);
+    assert_eq!(s.ngp_peek(0x8100), 0, "reserved shade slot");
+    assert_eq!(s.ngp_peek(0x8101), 7);
+    poke(&mut s, 0x8201, 0xff);
+    assert_eq!(s.ngp_peek(0x8201), 0x0f);
+    poke(&mut s, 0x8c45, 9);
+    assert_eq!(s.ngp_peek(0x8c05), 9);
+    assert_eq!(s.ngp_peek(0x8c45), 0);
+    run(&mut s, line_start(0, 10) + 200);
+    assert_eq!(s.ngp_peek(0x8009), 10);
+    assert_eq!(s.ngp_peek(0x8008), 128 - 25);
+    // A mono board has no colour palette.
+    let mut m = fixture(Model::Ngp);
+    poke(&mut m, 0x8200, 0xff);
+    assert_eq!(m.ngp_peek(0x8200), 0);
 }
 
 // A real TLCS read has no effects until the granted beat ends. Exercise a
@@ -825,8 +1028,8 @@ fn rejects_future_shared_hold_without_a_grant() {
 
 #[test]
 fn hello_file_continues_from_tick_16384() {
-    // NGPC, fixed RTC, no input, saved from the assembled testboot pair.
-    let bytes = include_bytes!("../../tests/fixtures/ngp-hello-epoch-3.topstate");
+    // NGPC, fixed RTC, no input, saved from the assembled testboot pair at epoch 5.
+    let bytes = include_bytes!("../../tests/fixtures/ngp-hello-epoch-5.topstate");
     let mut resumed = hello(Model::Ngpc);
     let mut scratch = resumed.state_scratch();
     let (_, chunks) = resumed.ngp_file_requirements(&mut scratch).unwrap();

@@ -32,6 +32,7 @@ top-riot = { path = "../top-riot" }
 top-tia = { path = "../top-tia" }
 top-m92 = { path = "../top-m92" }
 top-tlcs900 = { path = "../top-tlcs900" }
+top-k2ge = { path = "../top-k2ge" }
 sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
