@@ -299,3 +299,24 @@ label. `tools/frontend-mf1.sh` assembles it into a temporary directory.
 It displays raw port phases, buttons, latched/live HV, shot/reload counters and
 an eight-hit trail. Build with `testroms/gun/build.sh /tmp/top-gun-rom`; run the
 normal headless regression with `cargo test -p top-core --test gun_testrom`.
+
+## NES (ca65)
+
+Use [cc65 V2.19](https://github.com/cc65/cc65/releases/tag/V2.19) for the NES
+test ROM toolchain. Build from the release tag in a scratch directory with
+GNU Make and a C compiler. Confirm that `$HOME/.local/bin` is on PATH in
+a clean login shell before linking the tools.
+
+The V2.19 tag points to commit `555282497c3ecf8b313d87d5973093af19c35bd5`.
+The installed tools report `V2.18 - Git 5552824` in their version banners.
+
+```sh
+git clone --depth 1 --branch V2.19 https://github.com/cc65/cc65.git cc65
+prefix="$HOME/.local/opt/cc65-2.19"
+make -C cc65 -j8 PREFIX="$prefix"
+make -C cc65 install PREFIX="$prefix"
+mkdir -p "$HOME/.local/bin"
+for tool in ca65 ld65 cc65; do
+    ln -s "$prefix/bin/$tool" "$HOME/.local/bin/$tool"
+done
+```
