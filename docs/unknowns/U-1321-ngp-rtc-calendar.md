@@ -16,6 +16,11 @@ latches on year read. [3] uses calendar services. None measures carry behaviour.
 April 30, and year 99. Vary $97 high bits and $90 stop duration independently. Sample
 across a carry and repeat with invalid BCD.
 
-**Current implementation choice.** Spec only. Single-source (ares) [2] for live
-reads, phase and provisional carry behaviour pending measurement. Preserve exact
-subsecond phase per [8].
+**Current implementation choice.** BOOTIO1 uses live reads and a free-running
+divider (single-source (ares) [2]). Preserve the control byte and explicit
+weekday and four-year phase written by firmware. Provisionally use BCD
+month lengths, phase zero for leap years, and 99 → 00 with a separate
+phase carry. This avoids deriving the phase from packed decimal across
+decades. Preserve raw guest writes, including invalid BCD. Their carry
+behaviour remains unqualified. The saved next second and machine cut
+retain both divider remainders per [8].

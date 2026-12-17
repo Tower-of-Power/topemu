@@ -302,6 +302,7 @@ fn nmos_6502_chunk_identity() {
 
 #[test]
 fn ngp_mcu_and_tlcs_chunk_identity() {
+    use top_core::ngp::Rtc;
     use top_core::ngp::mcu::Mcu;
     use top_state::{Stateful, file};
     use top_tlcs900::{Cpu, Scalars};
@@ -310,8 +311,10 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
         file::layout::<file::CpuImage<Scalars>>(),
         0x10d0_06b4_70d0_f5bb
     );
-    assert_eq!((Mcu::CHUNK, Mcu::VERSION), (*b"NMCU", 1));
-    assert_eq!(file::layout::<Mcu>(), 0x91bc_63f4_9749_6791);
+    assert_eq!((Mcu::CHUNK, Mcu::VERSION), (*b"NMCU", 2));
+    assert_eq!(file::layout::<Mcu>(), 0xa4f8_b1cb_9371_107c);
+    assert_eq!((Rtc::CHUNK, Rtc::VERSION), (*b"NRTC", 1));
+    assert_eq!(file::layout::<Rtc>(), 0x2f36_fb00_35fa_d4ce);
 }
 
 #[test]

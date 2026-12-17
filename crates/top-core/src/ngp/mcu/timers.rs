@@ -280,7 +280,7 @@ impl Timers {
             }
         }
     }
-    fn pair_clock(&mut self, irq: &mut Interrupts, i: usize, low: bool, high: bool) {
+    fn pair_clock(&mut self, irq: &mut Interrupts, i: usize, low: bool, high: bool) -> u8 {
         let old = self.pair[i].ff;
         let hits = self.pair[i].clock(low, high, self.run >> (2 * i), self.control >> (4 * i));
         for n in 0..2 {
@@ -289,30 +289,37 @@ impl Timers {
             }
         }
         self.changed(i, old);
+        hits
+    }
+    pub fn prescaler(&self) -> bool {
+        self.run & 128 != 0
     }
     #[allow(clippy::cast_possible_truncation)] // With TRUN.7 set, delta ends at or before the next 256-tick tap.
-    pub fn elapse(&mut self, irq: &mut Interrupts, delta: u64) {
+    pub fn elapse(&mut self, irq: &mut Interrupts, delta: u64) -> bool {
         if self.run & 128 == 0 {
-            return;
+            return false;
         }
         self.phase = self.phase.wrapping_add(delta as u16);
         if self.phase % 256 != 0 {
-            return;
+            return false;
         }
+        let mut t2 = false;
         for i in 0..2 {
             let mode = self.pair[i].mode;
-            self.pair_clock(
+            let hits = self.pair_clock(
                 irq,
                 i,
                 tap(self.phase, mode, false),
                 tap(self.phase, mode >> 2, true),
             );
+            t2 |= i == 1 && hits & 1 != 0;
         }
         for (i, w) in self.wide.iter_mut().enumerate() {
             if self.run & (16 << i) != 0 && tap(self.phase, w.mode, false) {
                 w.clock(irq, i, self.t45cr & (1 << i) != 0);
             }
         }
+        t2
     }
     pub fn input(&mut self, irq: &mut Interrupts, pin: u8, high: bool, gated: bool) {
         if !matches!(pin, 0 | 4..=7) || (self.inputs & (1 << pin) != 0) == high {

@@ -121,6 +121,8 @@
 
 # Neo Geo Pocket board (ADR-0019 CORE1)
 4e475020 1 3bc06aea002cdc42
+4e4d4355 2 a4f8b1cb9371107c
+4e525443 1 2f36fb0035fad4ce
 
 # Atari 2600 object sequencers, motion, latency queue and collision latches.
 54494120 2 58583a5720a23921
