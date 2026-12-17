@@ -267,9 +267,13 @@ fn a_new_board_is_checked_against_the_save_on_disk() {
 /// returned sender is dropped or sent to, as a busy core would be.
 fn block(app: &mut Desktop) -> mpsc::Sender<()> {
     let (gate, wait) = mpsc::channel::<()>();
+    let (entered, held) = mpsc::channel::<()>();
     let _ = game(app).core.runtime.inspect(move |_, _| {
+        let _ = entered.send(());
         let _ = wait.recv();
     });
+    held.recv_timeout(Duration::from_secs(20))
+        .expect("the core reaches the inspection");
     gate
 }
 
@@ -300,6 +304,8 @@ fn a_failed_switch_keeps_the_players_last_command() {
         let first = write(&scratch.0, "first.bin", &counter(b'A'));
         let second = write(&scratch.0, "second.bin", &counter(b'B'));
         app.open(&first).unwrap();
+        // Take the launch Resume's reply before `command` drains it unseen.
+        pump(&mut app);
         let id = game(&mut app).id;
         if paused_first {
             command(&mut game(&mut app).core, Command::Pause);
@@ -339,6 +345,39 @@ fn a_failed_switch_keeps_the_players_last_command() {
                 status.paused && status.cut != cut
             }),
         }
+        app.close().unwrap();
+    }
+}
+/// Issue 208: two Pause/Resume presses that reach a held core before
+/// either is taken restore the starting state. The second press must not
+/// read the status the first one has not changed yet.
+#[test]
+fn two_quick_pause_presses_restore_the_starting_state() {
+    for paused_first in [false, true] {
+        let scratch = Scratch::new("desktop-double-toggle");
+        let mut app = desktop(&scratch.0.join("config"));
+        let rom = write(&scratch.0, "game.bin", &counter(b'T'));
+        app.open(&rom).unwrap();
+        // Take the launch Resume's reply before `command` drains it unseen.
+        pump(&mut app);
+        if paused_first {
+            command(&mut game(&mut app).core, Command::Pause);
+        } else {
+            wait_for("the game to run", || {
+                !game(&mut app).core.runtime.status().paused
+            });
+        }
+        let gate = block(&mut app);
+        app.game_command(ShellCommand::TogglePause).unwrap();
+        assert_eq!(game(&mut app).paused(), !paused_first, "the first press");
+        app.game_command(ShellCommand::TogglePause).unwrap();
+        assert_eq!(game(&mut app).paused(), paused_first, "the second press");
+        gate.send(()).unwrap();
+        pump(&mut app);
+        let status = game(&mut app).core.runtime.status();
+        assert_eq!(status.paused, paused_first, "paused first: {paused_first}");
+        assert_eq!(game(&mut app).pause_intent, None, "both replies taken");
+        assert_eq!(game(&mut app).paused(), paused_first);
         app.close().unwrap();
     }
 }

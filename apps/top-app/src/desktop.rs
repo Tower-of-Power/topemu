@@ -447,6 +447,11 @@ struct Running {
     load_wait: Option<crate::load_trace::Span>,
     slots: [Option<slots::Slot>; SLOT_COUNT],
     pending: HashMap<u64, Pending>,
+    /// The tag of the newest Pause, Resume or step still on its way to the
+    /// core, and whether the game is paused once the core takes it. The
+    /// published status only moves when the core admits the command, so a
+    /// second Pause/Resume press reads this instead (issue 208).
+    pause_intent: Option<(u64, bool)>,
     stop: Option<StopReason>,
     view: View,
     fired_hacks: u32,
@@ -463,6 +468,21 @@ struct Running {
     guest_rom: Option<guest::GuestRom>,
 }
 impl Running {
+    /// Whether the game is paused once every Pause or Resume sent so far has
+    /// reached the core: the pending intent, else the published status.
+    fn paused(&self) -> bool {
+        self.pause_intent
+            .map_or_else(|| self.core.runtime.status().paused, |(_, paused)| paused)
+    }
+
+    /// Send a command that pauses or resumes the game and remember the state
+    /// it leaves until its reply arrives.
+    fn send_pause(&mut self, command: top_runtime::Command, paused: bool) -> io::Result<u64> {
+        let tag = self.core.send(command)?;
+        self.pause_intent = Some((tag, paused));
+        Ok(tag)
+    }
+
     fn input_layout(&self) -> top_runtime::input::Layout {
         if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd

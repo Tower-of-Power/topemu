@@ -184,7 +184,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify(format!("Compare closed. {reason}"), 6.);
         }
         let focus = self.compare_focus(top_ui::shell::Screen::One);
-        let (core, audio, gate) = loop {
+        let ((core, launch_resume), audio, gate) = loop {
             let (options, audio, gate) = self.start_options(&staged, focus);
             let startup_span = staged.trace.step("runtime_startup");
             let result = if let Some(cd) = &attachment {
@@ -200,11 +200,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     core.send(Command::Performance(true))
                         .map_err(|e| staged.refusal(&e))?;
                 }
-                core.send(Command::Resume).map_err(|e| staged.refusal(&e))?;
-                Ok(core)
+                let resume = core.send(Command::Resume).map_err(|e| staged.refusal(&e))?;
+                Ok((core, resume))
             });
             match result {
-                Ok(core) => break (core, audio, gate),
+                Ok(started) => break (started, audio, gate),
                 Err(refusal) => {
                     if let Some(cd) = attachment.take() {
                         let message = format!("{}: {}", cd.cue.display(), refusal.problem.detail);
@@ -248,12 +248,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.report(error);
         }
         let media = self.mounted_media(attachment, core.media, &staged);
-        let running = self.assemble_running(
+        let mut running = self.assemble_running(
             staged,
             (core, audio, gate),
             media,
             (diagnostic_run, diagnostic_media, diagnostic_sha1, rom_sha1),
         );
+        // The launch Resume is still on its way to the new core.
+        running.pause_intent = Some((launch_resume, false));
         let started = running.source.path.display().to_string();
         self.install_game(running, svp_cartridge_boot);
         self.log_launch(format_args!("Launch started: {started}"));
@@ -327,6 +329,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             load_wait: staged.trace.step("first_frame_wait"),
             slots: std::array::from_fn(|_| None),
             pending: HashMap::new(),
+            pause_intent: None,
             stop: None,
             view: View::default(),
             fired_hacks: 0,
@@ -525,7 +528,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn release(&mut self, resume: bool) {
         if resume
             && let Some(game) = &mut self.game
-            && let Err(error) = game.core.send(Command::Resume)
+            && let Err(error) = game.send_pause(Command::Resume, false)
         {
             self.report(error);
         }

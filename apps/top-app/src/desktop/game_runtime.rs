@@ -156,6 +156,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             log.event(&event);
         }
+        if let Event::Command { tag, .. } = &event
+            && let Some(game) = &mut self.game
+            && game.pause_intent.is_some_and(|(sent, _)| sent == *tag)
+        {
+            // The core has taken the newest pause or resume; its status rules.
+            game.pause_intent = None;
+        }
         match event {
             Event::GuestDiagnostic(diagnostic) => self.guest_diagnostic(&diagnostic),
             Event::Command {
@@ -384,12 +391,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify(SAVE_NEEDS_PICTURE.into(), 6.);
             return Ok(());
         }
+        // Two quick presses must not both read the same stale status.
+        let pausing = command == ShellCommand::TogglePause
+            && self.game.as_ref().is_some_and(|game| !game.paused());
+        if pausing {
+            // A pause by hand is the player's, never the notice's.
+            self.guest_pause_taken();
+        }
         let Some(game) = &mut self.game else {
             return Ok(());
         };
         let (command, pending) = match command {
             ShellCommand::Screenshot => return self.save_screenshot(),
-            ShellCommand::TogglePause if !game.core.runtime.status().paused => (
+            ShellCommand::TogglePause if pausing => (
                 Command::UserPause,
                 Some(Pending::Debug(debugger::Command::Pause)),
             ),
@@ -485,7 +499,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             _ => return Ok(()),
         };
-        let tag = game.core.send(command)?;
+        let tag = if matches!(pending, Some(Pending::Debug(debugger::Command::Pause))) {
+            game.send_pause(command, true)?
+        } else {
+            game.core.send(command)?
+        };
         if let Some(pending) = pending {
             game.pending.insert(tag, pending);
         }
@@ -544,7 +562,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             debugger::Command::Pause => Command::Pause,
             debugger::Command::Step(unit) => Command::Step(*unit),
         };
-        let tag = game.core.send(command)?;
+        let tag = match &action {
+            // The core resumes when it admits a step and pauses again at its
+            // stop, so a press before the stop pauses, as it would after.
+            debugger::Command::Continue | debugger::Command::Step(_) => {
+                game.send_pause(command, false)?
+            }
+            debugger::Command::Pause => game.send_pause(command, true)?,
+            _ => game.core.send(command)?,
+        };
         game.pending.insert(tag, Pending::Debug(action));
         Ok(())
     }
