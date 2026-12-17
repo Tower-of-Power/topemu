@@ -3,7 +3,7 @@
 
 - System — `neogeo`
 - Impact — medium
-- Source keys and contract — S-NG-MVS `crates/top-core/src/neogeo/mvs.rs` quirk 26, issue #974, M-NG plan
+- Source keys and contract — S-NG-MVS `crates/top-neogeo/src/mvs.rs` quirk 26, issue #974, M-NG plan
 
 ## Question
 

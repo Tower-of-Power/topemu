@@ -53,6 +53,7 @@ top-sh7604 = { path = "../top-sh7604" }
 top-svp = { path = "../top-svp" }
 top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
+top-neogeo = { path = "../top-neogeo" }
 
 [dev-dependencies]
 top-cart = { path = "../top-cart", features = ["identify"] }

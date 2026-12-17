@@ -4,7 +4,7 @@
 //! This is a specification module (M-NG CORPUS0, issue #824). It holds no code
 //! yet. The BIOS loader cut (BOOT1) implements it. Board behaviour, the
 //! firmware roles and the Q5 source swap are S-NG-SYS
-//! (`crates/top-core/src/neogeo/board.rs`, "Firmware roles and accepted images").
+//! (`crates/top-neogeo/src/board.rs`, "Firmware roles and accepted images").
 //! This header adds what the private corpus showed: which images exist, their
 //! sizes and byte order, which board rows accept them and what is missing.
 //!
@@ -199,7 +199,7 @@
 //!    `ref: FBNeo@c6e0c6995e71524e90757740645c857257cefd44:src/burn/drv/neogeo/d_neogeo.cpp:1701`.
 //! 8. MAME, Kizuna Encounter 4-way set —
 //!    `ref: mame@7713cf7196a5f412c206117ce2c0d01320e5379f:src/mame/snk/neogeo.cpp:7315-7350`.
-//! 9. S-NG-SYS, firmware roles and quirks 12 and 17 — `crates/top-core/src/neogeo/board.rs`.
+//! 9. S-NG-SYS, firmware roles and quirks 12 and 17 — `crates/top-neogeo/src/board.rs`.
 //!
 //! Provenance. Written 2026-12-17 for CORPUS0 (#824). Archive members were
 //! hashed in memory from single-file copies that were deleted afterwards. The

@@ -3,7 +3,7 @@
 
 - System — `neogeo`
 - Impact — medium
-- Source keys and contract — S-NG-MVS `crates/top-core/src/neogeo/mvs.rs` quirks 1–3 and the DIP table, issue #845, M-NG plan
+- Source keys and contract — S-NG-MVS `crates/top-neogeo/src/mvs.rs` quirks 1–3 and the DIP table, issue #845, M-NG plan
 
 ## Question
 

@@ -3,7 +3,7 @@
 
 - System — `neogeo`
 - Impact — high
-- Source keys and contract — the S-NG-SYS specification (`crates/top-core/src/neogeo/board.rs`), issue #836, M-NG plan
+- Source keys and contract — the S-NG-SYS specification (`crates/top-neogeo/src/board.rs`), issue #836, M-NG plan
 
 ## Question
 
