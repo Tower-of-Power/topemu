@@ -14,11 +14,14 @@ use super::{
     Timing, VideoStandard, eeprom,
     io::{A2600InputChange, Jack},
 };
-use super::{A2600BoardState, cart::Latches};
+use super::{
+    A2600BoardState,
+    cart::{Geometry, Latches},
+};
 use top_tia::Tia;
 
 pub(super) const POLICY: &[u8] =
-    b"A2600/6507/TIA-video-v2/6532/phase-v1/frame-cut-2/tier-a-v1/tier1-v2";
+    b"A2600/6507/TIA-video-v2/6532/phase-v1/frame-cut-2/tier-a-v1/tier2-v1";
 const BOARD_CHUNK: [u8; 4] = *b"A260";
 const TIA_CHUNK: [u8; 4] = *b"TIA ";
 const RIOT_CHUNK: [u8; 4] = *b"RIOT";
@@ -30,12 +33,13 @@ const JACK_CHUNK: [u8; 4] = *b"A26J";
 const INPUT_CHUNK: [u8; 4] = *b"A26I";
 const SERIAL_CHUNK: [u8; 4] = *b"A26E";
 const BOARD_VERSION: u16 = 2;
-const CART_VERSION: u16 = 2;
+const CART_VERSION: u16 = 3;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
 pub struct Parameters {
     pub(super) config: Config,
     pub(super) bank_count: u16,
+    pub(super) ram_banks: u16,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -102,13 +106,13 @@ fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identi
     })
 }
 
-pub(super) fn config_bytes(config: Config) -> [u8; 26] {
+pub(super) fn config_bytes(config: Config) -> [u8; 27] {
     let console = match config.standard {
         VideoStandard::Ntsc => 0,
         VideoStandard::Pal => 1,
         VideoStandard::Secam => 2,
     };
-    let mut bytes = [0; 26];
+    let mut bytes = [0; 27];
     bytes[..4].copy_from_slice(&[
         console,
         config.scheme as u8,
@@ -130,7 +134,8 @@ pub(super) fn config_bytes(config: Config) -> [u8; 26] {
         ]
         .map(u8::from),
     );
-    bytes[24..].copy_from_slice(&config.controllers.map(|device| device as u8));
+    bytes[24..26].copy_from_slice(&config.controllers.map(|device| device as u8));
+    bytes[26] = config.game;
     bytes
 }
 
@@ -187,9 +192,13 @@ impl Stateful for Machine {
         Cpu::<M6507>::validate(&s.cpu, &())?;
         if !s.riot.valid()
             || !s.tia.valid()
-            || !s
-                .cart
-                .valid(parameters.config.scheme, parameters.bank_count)
+            || !s.cart.valid(
+                parameters.config.scheme,
+                Geometry {
+                    banks: parameters.bank_count,
+                    ram_banks: parameters.ram_banks,
+                },
+            )
             || s.board.switch_pins & 0x34 != 0x34
             || (parameters.config.standard == VideoStandard::Secam && s.board.switch_pins & 8 != 0)
             || s.board

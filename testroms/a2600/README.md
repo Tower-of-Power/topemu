@@ -9,6 +9,7 @@ export TOP_A2600_TESTROMS="$HOME/.cache/topemu-scratch/371"
 make -C testroms/a2600 OUT="$TOP_A2600_TESTROMS"
 (cd "$TOP_A2600_TESTROMS" && sha256sum -c "$OLDPWD/testroms/a2600/SHA256SUMS")
 top-cargo test -p top-core --lib a2600_ca65 -- --ignored --nocapture
+top-cargo test -p top-core --lib a2600_tier2_ca65 -- --ignored --nocapture
 ```
 
 | Fixture | Image | Expected result |
@@ -21,6 +22,9 @@ top-cargo test -p top-core --lib a2600_ca65 -- --ignored --nocapture
 | `driving.s` | 4 KiB | RAM at $80–$84 is `30 10 00 20 30`. The host advances the wheel one detent between each guest sample. |
 | `cells.s` | 4 KiB | VID2 `cfa01ce948e7674c`. PF2 written at x=46 reaches the x=48 sample. Code $27 occupies x=48–79 and 128–159. |
 | `late.s` | 4 KiB | VID2 `c8824052ec5944a3`. RESBL lights x=2. HMOVE at h=219 starts at 225 and delivers eight pulses from h=0 without a bar. The next line lights x=154. |
+| `bank4k.s` | 16–256 x 4 KiB | One copy per bank (`make` builds EF, DF, BF, F0, SB, X07, MDM, FC). RAM $80+ holds the identity byte of each visited bank: EF `01 07 0F 00`, DF `0F 14 1F 00`, BF `01 21 3F 00`, F0 `0F 00 01 02`, SB `1F 03 11 00`, X07 `00 05 0E 02`, MDM `00 02 05 07 02 02`, FC `00 03 06 01`. The first byte of SB, X07 and MDM is not checked: the cold 6507 fetches from a seeded PC during reset and may already have switched. |
+| `bank3e.s` | 10 KiB (3E), 8 KiB (3E+) | 3E: `03 01 5A 5A 02` (ROM bank, ROM bank, RAM write then read, RAM bank survives a switch, ROM bank). 3E+: `05 06 5A 5A` (two ROM segments, then one RAM cell through the write port, the read port, and a second segment). |
+| `multi2k.s` | 8 KiB (4IN1), 16 KiB (8IN1) | Each 2 KiB slice stores its game number at $80. After n host power cycles slice n modulo the game count boots. |
 
 The VID2 checks use the second qualified field, from h=15 to h=15,
 including the 675-tick opening offset and all horizontal blank clocks.

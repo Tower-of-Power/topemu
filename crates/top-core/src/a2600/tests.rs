@@ -578,6 +578,86 @@ fn a2600_ca65_roms() {
 }
 
 #[test]
+#[ignore = "assemble the source fixtures first, then set TOP_A2600_TESTROMS"]
+fn a2600_tier2_ca65_boot_fixtures() {
+    let root = std::path::PathBuf::from(std::env::var_os("TOP_A2600_TESTROMS").unwrap());
+    // Each walker stores the identity byte of every bank it visits from $80.
+    // The cold 6507 fetches from a seeded PC during reset, so the schemes that
+    // decode A12-low addresses (SB, X07, MDM) may already have switched when
+    // the first byte is stored. Their boot bank is covered by the unit tests.
+    let walkers: [(&str, Scheme, &[u8], usize); 8] = [
+        ("ef.a26", Scheme::Ef, &[1, 7, 15, 0], 0),
+        ("df.a26", Scheme::Df, &[15, 20, 31, 0], 0),
+        ("bf.a26", Scheme::Bf, &[1, 33, 63, 0], 0),
+        ("f0.a26", Scheme::F0, &[15, 0, 1, 2], 0),
+        ("sb.a26", Scheme::Sb, &[31, 3, 17, 0], 1),
+        ("x07.a26", Scheme::X07, &[0, 5, 14, 2], 1),
+        ("mdm.a26", Scheme::Mdm, &[0, 2, 5, 7, 2, 2], 1),
+        ("fc.a26", Scheme::Fc, &[0, 3, 6, 1], 0),
+    ];
+    for (name, scheme, expected, first) in walkers {
+        let rom = std::fs::read(root.join(name)).unwrap();
+        let config = Config {
+            scheme,
+            ..Config::default()
+        };
+        let mut machine = boot(config, &rom);
+        play(&mut machine, 200 * CPU_TICKS);
+        let ram = machine.machine.sys.riot.ram.bytes();
+        assert_eq!(&ram[first..expected.len()], &expected[first..], "{name}");
+        check_splits(
+            config,
+            &rom,
+            &[40 * CPU_TICKS, 77 * CPU_TICKS],
+            150 * CPU_TICKS,
+        );
+    }
+    for (name, scheme, expected) in [
+        ("3e.a26", Scheme::ThreeE, &[3_u8, 1, 0x5a, 0x5a, 2][..]),
+        ("3eplus.a26", Scheme::ThreeEPlus, &[5, 6, 0x5a, 0x5a][..]),
+    ] {
+        let rom = std::fs::read(root.join(name)).unwrap();
+        let mut machine = boot(
+            Config {
+                scheme,
+                ..Config::default()
+            },
+            &rom,
+        );
+        play(&mut machine, 200 * CPU_TICKS);
+        assert_eq!(
+            &machine.machine.sys.riot.ram.bytes()[..expected.len()],
+            expected,
+            "{name}"
+        );
+    }
+    for (name, scheme, games) in [
+        ("4in1.a26", Scheme::FourInOne, 4_u8),
+        ("8in1.a26", Scheme::EightInOne, 8),
+    ] {
+        let rom = std::fs::read(root.join(name)).unwrap();
+        let mut machine = boot(
+            Config {
+                scheme,
+                ..Config::default()
+            },
+            &rom,
+        );
+        let mut at = 0;
+        for pass in 0..=games {
+            at += 100 * CPU_TICKS;
+            if pass > 0 {
+                machine
+                    .a2600_submit_input(Time::md(at - 99 * CPU_TICKS), Input::PowerOn)
+                    .unwrap();
+            }
+            play(&mut machine, at);
+            assert_eq!(machine.a2600_peek(0x80), pass % games, "{name} pass {pass}");
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires a SHA-1 verified uncompressed Atari cartridge in TOP_A2600_BOOT_ROM"]
 fn a2600_catalogue_boot_milestone() {
     use sha1::{Digest, Sha1};
@@ -602,6 +682,9 @@ fn a2600_catalogue_boot_milestone() {
         "fc1a0b58765a7dcbd8e33562e1074ddd9e0ac624" => (Scheme::Fa, 0xd4a9),
         "fba461d2a2d1395945806c883f4dca925712885e" => (Scheme::Ua, 0xf545),
         "4c66b84ab0d25e46729bbcf23f985d59ca8520ad" => (Scheme::Cv, 0xfb5e),
+        "46977baf0e1ee6124b524258879c46f80d624fae" => (Scheme::F0, 0xf27c),
+        "ce616d66d4ed90ddc972ea22555df73f6b41af8c" => (Scheme::Fc, 0xb035),
+        "97ffc252438a5c9361096a1151bdbf79bd717cb3" => (Scheme::ThirtyTwoInOne, 0xf029),
         _ => panic!("no boot fixture for SHA-1 {hash}"),
     };
     let resolved = top_cart::a2600::resolve(&rom, None, None).unwrap();
@@ -618,7 +701,9 @@ fn a2600_catalogue_boot_milestone() {
     // demonstrates that the CPU reaches the recurring display loop.
     let mut cut = 0;
     let mut consecutive = 0;
-    for _ in 0..12 {
+    // MegaBoy checksums all sixteen banks first, which takes about 25 fields.
+    let fields = if scheme == Scheme::F0 { 60 } else { 12 };
+    for _ in 0..fields {
         let result = frame(&mut machine, cut + MAX_FIELD_TICKS + LINE_TICKS);
         let RunOutcome::Reached(next) = result.outcome else {
             panic!("unexpected boot stop for SHA-1 {hash}");
@@ -641,7 +726,7 @@ fn a2600_catalogue_boot_milestone() {
 fn a2600_mapper_file_layout() {
     assert_eq!(
         top_state::file::layout::<cart::Latches>(),
-        0x1f4b_c625_55f8_b017
+        0x5cb7_4c2d_a30f_caa3
     );
 }
 
@@ -716,6 +801,112 @@ fn a2600_synthetic_low_address_mapper_boot() {
         assert_eq!(hit.cycle.pin_address, address);
         assert_eq!(hit.window.bank, Bank::Rom(1));
     }
+}
+
+#[test]
+fn a2600_tier2_synthetic_boots_and_split_restores() {
+    // FC: stage bank 1 over two writes, then the commit read fetches the next
+    // opcode from bank 1 at the same address.
+    let stage = [
+        0xa9, 0x01, 0x8d, 0xf8, 0xff, 0xa9, 0x00, 0x8d, 0xf9, 0xff, 0xad, 0xfc, 0xff,
+    ];
+    let mut fc = program(&stage);
+    fc.extend(program(&[]));
+    fc[4096 + stage.len()..][..7].copy_from_slice(&[0xa9, 0x77, 0x85, 0x80, 0x4c, 0x11, 0xf0]);
+    let config = Config {
+        scheme: Scheme::Fc,
+        ..Config::default()
+    };
+    check_splits(
+        config,
+        &fc,
+        &[9 * CPU_TICKS, 14 * CPU_TICKS, 18 * CPU_TICKS],
+        40 * CPU_TICKS,
+    );
+    let mut machine = boot(config, &fc);
+    play(&mut machine, 40 * CPU_TICKS);
+    assert_eq!(machine.a2600_peek(0x80), 0x77);
+
+    // 3E: select ROM bank 2, read it, then switch the low window to RAM bank 5
+    // and read back a write. The code runs from the fixed upper half.
+    let mut e3 = vec![0xea; 4 * 2048];
+    e3[2 * 2048] = 0x66;
+    let code = [
+        0xa9, 0x02, 0x85, 0x3f, 0xad, 0x00, 0xf0, 0x85, 0x80, 0xa9, 0x05, 0x85, 0x3e, 0xa9, 0x5a,
+        0x8d, 0x00, 0xf4, 0xad, 0x00, 0xf0, 0x85, 0x81, 0x4c, 0x17, 0xf8,
+    ];
+    e3[3 * 2048..][..code.len()].copy_from_slice(&code);
+    e3[4 * 2048 - 4..][..2].copy_from_slice(&0xf800_u16.to_le_bytes());
+    let config = Config {
+        scheme: Scheme::ThreeE,
+        ..Config::default()
+    };
+    check_splits(
+        config,
+        &e3,
+        &[10 * CPU_TICKS, 20 * CPU_TICKS, 28 * CPU_TICKS],
+        60 * CPU_TICKS,
+    );
+    let mut machine = boot(config, &e3);
+    play(&mut machine, 60 * CPU_TICKS);
+    assert_eq!(machine.a2600_peek(0x80), 0x66);
+    assert_eq!(machine.a2600_peek(0x81), 0x5a);
+    assert_eq!(machine.a2600_cartridge().ram()[5 * 1024], 0x5a);
+}
+
+#[test]
+fn a2600_multicart_slice_advances_on_each_power_cycle() {
+    // Each 2 KiB slice stores its own tag and loops.
+    let mut rom = vec![0xea; 4 * 2048];
+    for game in 0..4_usize {
+        let at = game * 2048;
+        rom[at..][..7].copy_from_slice(&[
+            0xa9,
+            0xa0 + u8::try_from(game).unwrap(),
+            0x85,
+            0x80,
+            0x4c,
+            0x04,
+            0xf8,
+        ]);
+        rom[at + 0x7fc..][..2].copy_from_slice(&0xf800_u16.to_le_bytes());
+    }
+    let config = Config {
+        scheme: Scheme::FourInOne,
+        game: 2,
+        ..Config::default()
+    };
+    let mut machine = boot(config, &rom);
+    play(&mut machine, 20 * CPU_TICKS);
+    assert_eq!(machine.a2600_peek(0x80), 0xa2);
+    let mut at = 20 * CPU_TICKS;
+    for expected in [0xa3, 0xa0, 0xa1, 0xa2] {
+        at += 20 * CPU_TICKS;
+        machine
+            .a2600_submit_input(Time::md(at - 19 * CPU_TICKS), Input::PowerOn)
+            .unwrap();
+        play(&mut machine, at);
+        assert_eq!(machine.a2600_peek(0x80), expected);
+    }
+    // The advanced slice is part of the saved state and the file identity
+    // carries the configured starting slice.
+    let saved = file(&machine);
+    let mut other = boot(config, &rom);
+    play(&mut other, 20 * CPU_TICKS);
+    assert_ne!(file(&other), saved);
+    let other = Config { game: 1, ..config };
+    assert_ne!(file(&boot(other, &rom)), file(&boot(config, &rom)));
+    assert!(
+        Mapper::with_game(
+            Scheme::FourInOne,
+            rom.into(),
+            CART_PATH,
+            PowerOn::default(),
+            false,
+            4
+        )
+        .is_err()
+    );
 }
 
 mod video;

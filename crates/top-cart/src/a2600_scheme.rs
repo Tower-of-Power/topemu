@@ -70,7 +70,57 @@ impl Scheme {
                 | Self::UaSw
                 | Self::Cv
                 | Self::S0840
+                | Self::ThreeE
+                | Self::ThreeEx
+                | Self::ThreeEPlus
+                | Self::Ef
+                | Self::EfSc
+                | Self::Df
+                | Self::DfSc
+                | Self::Bf
+                | Self::BfSc
+                | Self::F0
+                | Self::Fc
+                | Self::Mdm
+                | Self::Sb
+                | Self::X07
+                | Self::TwoInOne
+                | Self::FourInOne
+                | Self::EightInOne
+                | Self::SixteenInOne
+                | Self::ThirtyTwoInOne
+                | Self::SixtyFourInOne
+                | Self::OneTwentyEightInOne
         )
+    }
+
+    /// Number of games in a multicart wrapper, or `None` for a single board.
+    #[must_use]
+    pub const fn multicart_games(self) -> Option<u8> {
+        match self {
+            Self::TwoInOne => Some(2),
+            Self::FourInOne => Some(4),
+            Self::EightInOne => Some(8),
+            Self::SixteenInOne => Some(16),
+            Self::ThirtyTwoInOne => Some(32),
+            Self::SixtyFourInOne => Some(64),
+            Self::OneTwentyEightInOne => Some(128),
+            _ => None,
+        }
+    }
+
+    /// Board that runs each equal slice of a multicart image, chosen by the
+    /// slice size, or `None` when the slice size is not a supported board.
+    #[must_use]
+    pub const fn multicart_slice_board(slice: usize) -> Option<Self> {
+        match slice {
+            2048 => Some(Self::Rom2K),
+            4096 => Some(Self::Rom4K),
+            8192 => Some(Self::F8),
+            16_384 => Some(Self::F6),
+            32_768 => Some(Self::F4),
+            _ => None,
+        }
     }
 
     /// Validate tier-1 geometry before constructing the cartridge.
@@ -90,15 +140,49 @@ impl Scheme {
             Self::F6 | Self::F6Sc => len == 16_384,
             Self::F4 | Self::F4Sc => len == 32_768,
             Self::E7 => matches!(len, 8192 | 12_288 | 16_384),
-            Self::ThreeF => (8192..=524_288).contains(&len) && len % 2048 == 0,
+            Self::ThreeF | Self::ThreeE | Self::ThreeEx => {
+                (8192..=524_288).contains(&len) && len % 2048 == 0
+            }
             Self::Fa => len == 12_288,
             Self::Cv => (1..=2048).contains(&len) || len == 4096,
+            Self::ThreeEPlus => (8192..=65_536).contains(&len) && len % 1024 == 0,
+            Self::Ef | Self::EfSc | Self::F0 | Self::X07 => len == 65_536,
+            Self::Df | Self::DfSc => len == 131_072,
+            Self::Bf | Self::BfSc => len == 262_144,
+            Self::Fc => matches!(len, 4096 | 8192 | 16_384 | 32_768),
+            Self::Mdm => (8192..=1_048_576).contains(&len) && len % 4096 == 0,
+            Self::Sb => matches!(len, 131_072 | 262_144),
+            Self::TwoInOne
+            | Self::FourInOne
+            | Self::EightInOne
+            | Self::SixteenInOne
+            | Self::ThirtyTwoInOne
+            | Self::SixtyFourInOne
+            | Self::OneTwentyEightInOne => self.multicart_geometry(len),
             _ => return Err(MapperError::UnsupportedScheme(self)),
         };
         if !valid {
             return Err(MapperError::InvalidImage { scheme: self, len });
         }
         Ok(())
+    }
+}
+
+impl Scheme {
+    fn multicart_geometry(self, len: usize) -> bool {
+        let games = usize::from(self.multicart_games().unwrap_or(1));
+        // Ordinary total sizes in KiB for each wrapper (cartridge spec §9).
+        let (low, high) = match games {
+            2 | 4 => (games * 2, 64),
+            8 => (16, 64),
+            16 => (32, 128),
+            32 => (64, 128),
+            64 => (128, 256),
+            _ => (256, 512),
+        };
+        len % games == 0
+            && (low * 1024..=high * 1024).contains(&len)
+            && Self::multicart_slice_board(len / games).is_some()
     }
 }
 
