@@ -502,3 +502,89 @@ fn unblocked_swaps_fall_back_to_the_timer() {
     assert_eq!(status.pacing, PacingMode::Timer);
     assert!((status.speed - 1.0).abs() < 0.000_001, "{status:?}");
 }
+
+/// Run `fields` fields on the timer, one script step each.
+fn timer_fields(rig: &Rig, first: u64, fields: u64) {
+    for field in first..first + fields {
+        rig.script.send(EMULATE).unwrap();
+        begin(rig, field + 1);
+        assert_eq!(rig.runtime.status().pacing, PacingMode::Timer, "{field}");
+    }
+}
+
+fn set_cadence(rig: &Rig, ticks: u64, aligned: bool) {
+    *rig.cadence.lock().unwrap() = FieldCadence { ticks, aligned };
+}
+
+#[test]
+fn a_variable_length_session_locks_after_sixteen_qualified_fields() {
+    let rig = Rig::fixed_vsync();
+    rig.runtime.set_vsync(Some(ratio(60, 1))).unwrap();
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    // The refresh is known from the start, yet the first fields run on the
+    // timer: the window is not full until the sixteenth qualified field.
+    timer_fields(&rig, 0, 15);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 16);
+    let status = rig.runtime.status();
+    assert_eq!(status.pacing, PacingMode::Vsync);
+    assert!(!status.audio.primed, "{status:?}");
+
+    // A field of twice the declared length returns to the timer,
+    // and 16 more qualified fields are needed to lock again.
+    set_cadence(&rig, 2 * FIELD, true);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 17);
+    assert_eq!(rig.runtime.status().pacing, PacingMode::Timer);
+    set_cadence(&rig, FIELD, true);
+    timer_fields(&rig, 17, 15);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 33);
+    assert_eq!(rig.runtime.status().pacing, PacingMode::Vsync);
+
+    // An unaligned field does the same, even at the declared length.
+    set_cadence(&rig, FIELD, false);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 34);
+    assert_eq!(rig.runtime.status().pacing, PacingMode::Timer);
+
+    // Withdrawing the display refresh while locked returns to the timer.
+    set_cadence(&rig, FIELD, true);
+    timer_fields(&rig, 34, 15);
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 50);
+    assert_eq!(rig.runtime.status().pacing, PacingMode::Vsync);
+    rig.runtime.set_vsync(None).unwrap();
+    rig.script.send(EMULATE).unwrap();
+    begin(&rig, 51);
+    assert_eq!(rig.runtime.status().pacing, PacingMode::Timer);
+}
+
+#[test]
+fn a_variable_length_session_stays_on_the_timer_when_the_window_never_qualifies() {
+    // Within the per-field tolerance, yet 0.6 % slow: the declared rate
+    // fits the display, the measured one does not.
+    let rig = Rig::fixed_vsync();
+    set_cadence(&rig, FIELD + 5, true);
+    rig.runtime.set_vsync(Some(ratio(60, 1))).unwrap();
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    timer_fields(&rig, 0, 40);
+
+    // A 262/263-style alternation never fills a window of qualified fields.
+    let rig = Rig::fixed_vsync();
+    rig.runtime.set_vsync(Some(ratio(60, 1))).unwrap();
+    rig.command(Command::Resume);
+    begin(&rig, 0);
+    for field in 0..40 {
+        set_cadence(&rig, if field % 8 == 7 { 2 * FIELD } else { FIELD }, true);
+        rig.script.send(EMULATE).unwrap();
+        begin(&rig, field + 1);
+        assert_eq!(rig.runtime.status().pacing, PacingMode::Timer, "{field}");
+    }
+    // The timer paces the actual edges: no slip, steady speed.
+    let status = rig.runtime.status();
+    assert_eq!(status.slips, 0);
+    assert!((status.speed - 1.0).abs() < 0.000_001, "{status:?}");
+}

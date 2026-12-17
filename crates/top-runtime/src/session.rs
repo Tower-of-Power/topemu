@@ -95,6 +95,25 @@ impl RuntimeRewind for top_session::mld::MldSession {
     }
 }
 
+/// Nominal field of a session whose fixed-vsync lock is qualified by
+/// measuring completed fields (ADR-0020, output and pacing).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FixedVsyncField {
+    /// Scheduled ticks of one field of the declared display format.
+    pub ticks: u64,
+    /// A field is of the declared length when it is closer than this.
+    pub tolerance: u64,
+}
+
+/// One completed field as the cadence window sees it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FieldCadence {
+    /// Scheduled ticks from the opening to the closing cut.
+    pub ticks: u64,
+    /// Whether the field closed on a qualified vertical sync.
+    pub aligned: bool,
+}
+
 /// Session services that the core thread needs in addition to the portable
 /// core contract. The cut and constant tick rate describe one clock domain
 /// during forward execution. A successful load can move to an earlier cut.
@@ -122,6 +141,18 @@ pub trait RuntimeSession {
     /// Standalone Sega 8-bit sessions override this to retain their makeup.
     fn audio_family(&self) -> crate::AudioFamily {
         crate::AudioFamily::MegaDrive
+    }
+
+    /// `Some` when fields vary in length, so the runtime locks to a fixed
+    /// refresh only after measuring the cadence. Other families keep their
+    /// existing vsync behaviour.
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        None
+    }
+
+    /// The field completed since the last call, if any.
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        None
     }
 
     fn native_capture(&mut self) -> Option<top_host_api::FrameRef<'_>> {
@@ -636,6 +667,19 @@ impl RuntimeSession for top_session::SmsSession {
 impl RuntimeSession for top_session::A2600Session {
     fn diagnostic_epoch(&self) -> Option<u32> {
         None
+    }
+
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        let (ticks, tolerance) = A2600Session::fixed_vsync_field(self);
+        Some(FixedVsyncField { ticks, tolerance })
+    }
+
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        let info = self.take_last_field()?;
+        Some(FieldCadence {
+            ticks: info.end.edge.saturating_sub(info.start.edge),
+            aligned: info.aligned,
+        })
     }
 
     fn core(&mut self) -> &mut dyn CoreSession {

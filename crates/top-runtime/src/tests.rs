@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod a2600_pacing;
 mod save_rewind;
 mod vsync;
 
@@ -56,6 +57,8 @@ struct ScriptedPattern {
     started: mpsc::Sender<u64>,
     script: mpsc::Receiver<Duration>,
     digests: Arc<Mutex<Vec<u64>>>,
+    /// Present for a session that reports the length of each field.
+    cadence: Option<Arc<Mutex<FieldCadence>>>,
 }
 
 impl ScriptedPattern {
@@ -75,6 +78,19 @@ impl RuntimeSession for ScriptedPattern {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         NonZeroU64::new(self.fps * FIELD).unwrap()
+    }
+
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        self.cadence.as_ref().map(|_| FixedVsyncField {
+            ticks: FIELD,
+            tolerance: FIELD / 2,
+        })
+    }
+
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        self.cadence
+            .as_ref()
+            .map(|cadence| *cadence.lock().unwrap())
     }
 }
 
@@ -215,6 +231,8 @@ struct Rig {
     frames: FrameReceiver,
     clock: VirtualClock,
     digests: Arc<Mutex<Vec<u64>>>,
+    /// The next field's reported length, for a rig built with `fixed_vsync`.
+    cadence: Arc<Mutex<FieldCadence>>,
 }
 
 impl Rig {
@@ -227,6 +245,21 @@ impl Rig {
     }
 
     fn at_rate(options: RuntimeOptions, mark_audio: bool, fps: u64) -> Self {
+        Self::build(options, mark_audio, fps, false)
+    }
+
+    /// A 60 fps session of variable field length: it reports the length of
+    /// every field and declares `FIELD` ticks, `FIELD / 2` tolerance.
+    fn fixed_vsync() -> Self {
+        Self::build(RuntimeOptions::default(), false, 60, true)
+    }
+
+    fn build(options: RuntimeOptions, mark_audio: bool, fps: u64, fixed_vsync: bool) -> Self {
+        let cadence = Arc::new(Mutex::new(FieldCadence {
+            ticks: FIELD,
+            aligned: true,
+        }));
+        let reported = fixed_vsync.then(|| Arc::clone(&cadence));
         let (tx, pad_events) = mpsc::channel();
         let (script, costs) = mpsc::channel();
         let (started, entered) = mpsc::channel();
@@ -244,6 +277,7 @@ impl Rig {
                 pad_events: tx,
                 script: costs,
                 digests: fixture_digests,
+                cadence: reported,
             })
         })
         .unwrap();
@@ -255,6 +289,7 @@ impl Rig {
             frames,
             clock,
             digests,
+            cadence,
         }
     }
 

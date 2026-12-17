@@ -1,4 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
+//! Host pacing: the content timer, fixed-refresh vsync and its fallbacks.
+//!
+//! Every family starts on the timer and moves to fixed vsync when the shell
+//! announces a display refresh within 0.2 % of an integer multiple of the
+//! declared field rate ([`vsync_interval`]).
+//!
+//! A session whose field length varies (the Atari 2600, ADR-0020 "Output and
+//! pacing") adds one more gate. The driver keeps a [`CadenceWindow`] of the
+//! last 16 completed fields and locks to the display only while all of them
+//! are aligned and within half a line of the declared length, and the
+//! measured rate `16 * H / sum(d)` and the declared rate pick the same
+//! multiple ([`cadence_locks`]). The policy when the display does not match:
+//!
+//! - **No lock.** The timer paces by actual cut edges. A game that changes
+//!   its line count, alternates 262 and 263 lines, or runs a 312-line field
+//!   on a 50 Hz display that misses by 0.279 % stays on the timer.
+//! - **Lock lost.** An unaligned or off-length field, a discontinuity (load,
+//!   resume, rewind) or a field without a header returns to the timer in the
+//!   same step, with the usual audio flush of a pacing change. Sixteen new
+//!   qualified fields are needed to lock again.
+//! - **Swap does not block.** The shared speed check (`VSYNC_SPEED_LIMIT`)
+//!   still drops the refresh and falls back to the timer.
+//!
+//! Audio is unchanged: the ring takes the actual PCM count of each field and
+//! its rate controller absorbs the residual drift of both modes.
 use std::{
     collections::VecDeque,
     num::{NonZeroU32, NonZeroU64},
@@ -7,6 +32,8 @@ use std::{
 
 use top_gfx::{BackendCaps, PresentFeedback, Vsync};
 use top_host_api::Ratio;
+
+use crate::session::{FieldCadence, FixedVsyncField};
 
 /// Choose fixed-refresh vsync only for a display close to an integer
 /// multiple of the content cadence. VRR uses the content timer.
@@ -24,6 +51,12 @@ pub fn vsync_interval(
     if variable_refresh || !caps.present || !caps.vsync.contains(&Vsync::On) {
         return None;
     }
+    refresh_multiple(refresh, content)
+}
+
+/// The integer number of display refreshes per content field when the
+/// display runs within 0.2 % of that multiple, whatever the backend offers.
+pub(crate) fn refresh_multiple(refresh: Ratio, content: Ratio) -> Option<NonZeroU32> {
     let display = u128::from(refresh.numerator) * u128::from(content.denominator.get());
     let field = u128::from(content.numerator) * u128::from(refresh.denominator.get());
     let whole = display.checked_div(field)?;
@@ -36,6 +69,61 @@ pub fn vsync_interval(
         return None;
     }
     Some(interval)
+}
+
+/// Fields the cadence window spans before a fixed refresh may be used.
+pub(crate) const CADENCE_FIELDS: usize = 16;
+
+/// Rolling record of the last [`CADENCE_FIELDS`] completed fields of a
+/// session whose field length varies (Atari 2600, ADR-0020). The driver
+/// starts on the timer and locks to the display only while every field in
+/// the window is aligned and of the declared length.
+#[derive(Default)]
+pub(crate) struct CadenceWindow {
+    ticks: [u64; CADENCE_FIELDS],
+    next: usize,
+    len: usize,
+    sum: u64,
+}
+
+impl CadenceWindow {
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Record one completed field. A field that is unaligned, or farther
+    /// from the declared length than the tolerance, empties the window.
+    /// Returns the total ticks of a full window of qualified fields.
+    pub(crate) fn observe(&mut self, nominal: FixedVsyncField, field: FieldCadence) -> Option<u64> {
+        if !field.aligned || field.ticks.abs_diff(nominal.ticks) >= nominal.tolerance {
+            self.clear();
+            return None;
+        }
+        self.sum = self.sum - self.ticks[self.next] + field.ticks;
+        self.ticks[self.next] = field.ticks;
+        self.next = (self.next + 1) % CADENCE_FIELDS;
+        self.len = (self.len + 1).min(CADENCE_FIELDS);
+        (self.len == CADENCE_FIELDS).then_some(self.sum)
+    }
+}
+
+/// Whether a full window that took `sum` ticks of the `hz` clock allows a
+/// fixed refresh: the measured cadence and the declared rate must both fit
+/// the same integer multiple of the display refresh.
+pub(crate) fn cadence_locks(refresh: Ratio, declared: Ratio, hz: NonZeroU64, sum: u64) -> bool {
+    let Some(measured) = u64::try_from(CADENCE_FIELDS)
+        .ok()
+        .and_then(|fields| hz.get().checked_mul(fields))
+        .zip(NonZeroU64::new(sum))
+        .map(|(numerator, denominator)| Ratio {
+            numerator,
+            denominator,
+        })
+    else {
+        return false;
+    };
+    let multiple = refresh_multiple(refresh, measured);
+    multiple.is_some() && multiple == refresh_multiple(refresh, declared)
 }
 
 const DELAY_SAMPLES: usize = 120;
@@ -258,6 +346,132 @@ mod tests {
         push(&mut pacer, 9);
         push(&mut pacer, 2);
         assert_eq!(delay(&pacer), Some(Duration::from_millis(2)));
+    }
+
+    const NOMINAL: FixedVsyncField = FixedVsyncField {
+        ticks: 10_260 * 262,
+        tolerance: 5_130,
+    };
+
+    fn field(ticks: u64, aligned: bool) -> FieldCadence {
+        FieldCadence { ticks, aligned }
+    }
+
+    const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+        Ratio {
+            numerator,
+            denominator: NonZeroU64::new(denominator).unwrap(),
+        }
+    }
+
+    #[test]
+    fn cadence_window_fills_after_sixteen_qualified_fields_and_then_rolls() {
+        let mut window = CadenceWindow::default();
+        for index in 1..CADENCE_FIELDS {
+            assert_eq!(
+                window.observe(NOMINAL, field(NOMINAL.ticks, true)),
+                None,
+                "{index}"
+            );
+        }
+        let full = 16 * NOMINAL.ticks;
+        assert_eq!(
+            window.observe(NOMINAL, field(NOMINAL.ticks, true)),
+            Some(full)
+        );
+        // A half-line slip stays inside the tolerance and rolls the oldest out.
+        assert_eq!(
+            window.observe(NOMINAL, field(NOMINAL.ticks + 5_129, true)),
+            Some(full + 5_129)
+        );
+        assert_eq!(
+            window.observe(NOMINAL, field(NOMINAL.ticks - 5_129, true)),
+            Some(full + 5_129 - 5_129)
+        );
+    }
+
+    #[test]
+    fn cadence_window_restarts_on_a_length_or_alignment_miss() {
+        for miss in [
+            field(NOMINAL.ticks, false),
+            field(NOMINAL.ticks + 5_130, true),
+            field(NOMINAL.ticks - 5_130, true),
+            field(NOMINAL.ticks + 10_260, true),
+        ] {
+            let mut window = CadenceWindow::default();
+            for _ in 0..CADENCE_FIELDS {
+                window.observe(NOMINAL, field(NOMINAL.ticks, true));
+            }
+            assert_eq!(window.observe(NOMINAL, miss), None);
+            for index in 1..CADENCE_FIELDS {
+                assert_eq!(
+                    window.observe(NOMINAL, field(NOMINAL.ticks, true)),
+                    None,
+                    "{miss:?} {index}"
+                );
+            }
+            assert!(
+                window
+                    .observe(NOMINAL, field(NOMINAL.ticks, true))
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn cadence_locks_only_when_measured_and_declared_rates_fit_one_multiple() {
+        const NTSC: u64 = 161_079_545;
+        const PAL: u64 = 159_610_257;
+        let hz = |hz| NonZeroU64::new(hz).unwrap();
+        let declared = |hz, lines: u64| ratio(hz, 10_260 * lines);
+        let window = |lines: u64| 16 * 10_260 * lines;
+        // 262 lines at 59.923 Hz fits a 60 Hz display, 263 lines does not.
+        assert!(cadence_locks(
+            ratio(60, 1),
+            declared(NTSC, 262),
+            hz(NTSC),
+            window(262)
+        ));
+        assert!(!cadence_locks(
+            ratio(60, 1),
+            declared(NTSC, 262),
+            hz(NTSC),
+            window(263)
+        ));
+        assert!(cadence_locks(
+            ratio(120, 1),
+            declared(NTSC, 262),
+            hz(NTSC),
+            window(262)
+        ));
+        // 312 lines on a PAL console is 49.86 Hz: 0.279 % off a 50 Hz display.
+        assert!(!cadence_locks(
+            ratio(50, 1),
+            declared(PAL, 312),
+            hz(PAL),
+            window(312)
+        ));
+        // Fields half a line short on average keep the multiple.
+        assert!(cadence_locks(
+            ratio(60, 1),
+            declared(NTSC, 262),
+            hz(NTSC),
+            window(262) - 8 * 5_129
+        ));
+        // A measured rate that fits another multiple than the declared one
+        // does not lock.
+        assert!(!cadence_locks(
+            ratio(60, 1),
+            declared(NTSC, 262),
+            hz(NTSC),
+            window(131)
+        ));
+        assert!(!cadence_locks(
+            ratio(60, 1),
+            declared(NTSC, 262),
+            hz(NTSC),
+            0
+        ));
     }
 
     #[test]
