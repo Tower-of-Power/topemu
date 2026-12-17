@@ -12,7 +12,7 @@ use super::{
     A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, Cpu, Direction, DomainId,
     InputPins, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, System, TIA_PATH, Time,
     Timing, VideoStandard, eeprom,
-    io::{A2600InputChange, Controller, Jack},
+    io::{A2600InputChange, Controller, Jack, mates},
 };
 use super::{
     A2600BoardState,
@@ -35,7 +35,7 @@ const SOUND_CHUNK: [u8; 4] = *b"A26S";
 const JACK_CHUNK: [u8; 4] = *b"A26J";
 const INPUT_CHUNK: [u8; 4] = *b"A26I";
 const SERIAL_CHUNK: [u8; 4] = *b"A26E";
-const BOARD_VERSION: u16 = 3;
+const BOARD_VERSION: u16 = 4;
 const CART_VERSION: u16 = 4;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
@@ -220,7 +220,10 @@ impl Stateful for Machine {
         }
         let [left, right] = s.jacks.map(|jack| jack.device);
         let slot = parameters.config.has_eeprom_slot();
-        if left.has_eeprom() || (right.has_eeprom() && !slot) {
+        if left.has_eeprom()
+            || (right.has_eeprom() && !slot)
+            || (left == Controller::CompuMate) != (right == Controller::CompuMate)
+        {
             return Err(StateError::InvalidScalar);
         }
         let queued = s.board.events.iter().take_while(|event| event.at.is_some());
@@ -264,8 +267,9 @@ impl Stateful for Machine {
         let right = right_jack.device;
         let blank = s.tia.timing.vblank_pins();
         let dumped = blank & 0x80 != 0;
-        let live = u8::from(left_jack.trigger_high(outputs >> 4))
-            | (u8::from(right_jack.trigger_high(outputs & 15)) << 1);
+        let [left_mate, right_mate] = mates(&s.jacks);
+        let live = u8::from(left_jack.trigger_high(outputs >> 4, left_mate))
+            | (u8::from(right_jack.trigger_high(outputs & 15, right_mate)) << 1);
         let serial_valid = if right.has_eeprom() {
             s.serial.valid(
                 outputs,
@@ -277,8 +281,8 @@ impl Stateful for Machine {
         };
         if !s.pins.triggers.valid(blank)
             || s.pins.triggers.levels(0) != live
-            || !left_jack.valid(outputs >> 4, dumped, at)
-            || !right_jack.valid(outputs & 15, dumped, at)
+            || !left_jack.valid(outputs >> 4, dumped, at, left_mate)
+            || !right_jack.valid(outputs & 15, dumped, at, right_mate)
             || !serial_valid
         {
             return Err(StateError::InvalidScalar);
@@ -412,7 +416,8 @@ fn version(tag: [u8; 4]) -> u16 {
     match tag {
         BOARD_CHUNK => BOARD_VERSION,
         CART_CHUNK => CART_VERSION,
-        TIA_CHUNK | INPUT_CHUNK | JACK_CHUNK => 2,
+        TIA_CHUNK | INPUT_CHUNK => 2,
+        JACK_CHUNK => 3,
         _ => 1,
     }
 }

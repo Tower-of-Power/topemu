@@ -20,6 +20,17 @@ pub struct PortMovie {
 }
 
 impl PortMovie {
+    pub(crate) const fn new(checkpoint: Vec<u8>) -> Self {
+        Self {
+            checkpoint,
+            events: Vec::new(),
+        }
+    }
+
+    pub(crate) fn record(&mut self, change: PortChange) {
+        self.events.push(change);
+    }
+
     /// Restore the starting cut, including attachments and pending inputs.
     /// # Errors
     /// The File reader refuses incompatible content, machine or schema.

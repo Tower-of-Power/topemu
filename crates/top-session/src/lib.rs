@@ -4,7 +4,13 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+mod a2600;
 mod a2600_input;
+pub use a2600::{
+    A2600_ASPECT_KEY, A2600_FRAME_CUT, A2600_PALETTE_KEY, A2600_PHOSPHOR_KEY, A2600_RUN_AHEAD_KEY,
+    A2600_WINDOW_KEY, A2600Movie, A2600Session, A2600Settings, Aspect, Crop, Layout, MovieEvent,
+    Persistence, Window,
+};
 pub use a2600_input::submit_a2600_input;
 
 pub use top_core::profile;

@@ -54,12 +54,37 @@ pub enum SoundEvent {
     Stack(top_bus::observe::StackBoundary),
 }
 
+/// An element boundary inside a block repeat that continues (`LDIR`, `LDDR`, `CPIR`, `CPDR`
+/// and the other repeating forms). The instruction decoded once and iterates in the core
+/// without a refetch, so this is the only place a debugger can see between two elements.
+///
+/// Timing is the core's own: the event carries no extra clocks and adds none. The final
+/// element, and a repeat an interrupt cuts short, are ordinary retirements and are not
+/// reported here.
+pub struct InstructionIteration<'a> {
+    /// The edge of the boundary. The completed element's last beat ends at or before it.
+    pub at: Time,
+    /// The address of the repeating instruction.
+    pub pc: u32,
+    /// State after the completed element, with the count register already stepped.
+    pub registers: &'a top_tlcs900::Registers,
+}
+
 /// The trace stream participates in the same mark and rewind as the observer's bus streams.
 pub trait TraceObserver: Observer + Rewind {
     fn instruction_byte(&mut self, byte: InstructionByte<'_>);
 
     /// A sound-CPU observation. An observer of the main CPU alone ignores it.
     fn sound_event(&mut self, _: SoundEvent) {}
+
+    /// Whether the observer asked to see every element of a block repeat. Polled once per
+    /// element boundary, never per bus beat. Off by default.
+    fn iterations(&self) -> bool {
+        false
+    }
+
+    /// An element boundary of a block repeat that continues, when `iterations` is on.
+    fn instruction_iteration(&mut self, _: InstructionIteration<'_>) {}
 }
 
 impl System<Ngp> {
@@ -111,6 +136,7 @@ impl<O: TraceObserver> Exec for TraceExec<'_, O> {
     type Obs = O;
     const STEPPED: bool = false;
     const NGP_TRACE: bool = O::ENABLED;
+    const NGP_ITERATIONS: bool = O::ENABLED;
 
     fn ngp_instruction_byte(&mut self, byte: InstructionByte<'_>) {
         self.0.instruction_byte(byte);
@@ -118,6 +144,14 @@ impl<O: TraceObserver> Exec for TraceExec<'_, O> {
 
     fn ngp_sound_event(&mut self, event: super::SoundEvent) {
         self.0.sound_event(event);
+    }
+
+    fn ngp_iterations(&self) -> bool {
+        self.0.iterations()
+    }
+
+    fn ngp_iteration(&mut self, event: InstructionIteration<'_>) {
+        self.0.instruction_iteration(event);
     }
 
     fn observer(&mut self) -> Option<&mut O> {
@@ -321,6 +355,7 @@ impl<O: TraceObserver> Exec for NgpInspect<'_, O> {
     type Obs = O;
     const STEPPED: bool = false;
     const NGP_TRACE: bool = true;
+    const NGP_ITERATIONS: bool = true;
 
     fn ngp_instruction_byte(&mut self, byte: InstructionByte<'_>) {
         self.0.obs.instruction_byte(byte);
@@ -328,6 +363,14 @@ impl<O: TraceObserver> Exec for NgpInspect<'_, O> {
 
     fn ngp_sound_event(&mut self, event: super::SoundEvent) {
         self.0.obs.sound_event(event);
+    }
+
+    fn ngp_iterations(&self) -> bool {
+        self.0.obs.iterations()
+    }
+
+    fn ngp_iteration(&mut self, event: InstructionIteration<'_>) {
+        self.0.obs.instruction_iteration(event);
     }
 
     fn observer(&mut self) -> Option<&mut O> {
