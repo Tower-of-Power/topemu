@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Spec-derived stock-chip tests (single-source timing, §§2, 4–9).
 use super::*;
+extern crate std;
+use std::vec::Vec;
 
 fn tick(tia: &mut Tia, write: Option<(u8, u8)>) -> u32 {
     let code = tia.start_clock(write, Revision::default());
@@ -312,4 +314,154 @@ fn a2600_revision_delay_is_independent_of_live_graphics() {
         }
         tia.timing.end_clock(u64::from(PERIOD), None);
     }
+}
+
+// Catch-up equivalence under random schedules (PERF1). `reference_run` is
+// the one-colour-clock loop that `Tia::run` must match for every cut
+// pattern, write mix and chip revision.
+
+#[derive(Default)]
+struct Record(Vec<(u64, u32)>);
+
+impl FrameSink for Record {
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        for (i, code) in codes.iter().enumerate() {
+            self.0
+                .push((span.start + i as u64 * u64::from(span.period), code.0));
+        }
+    }
+}
+
+/// `None` when the interval crosses a line wrap.
+fn reference_run(
+    tia: &mut Tia,
+    from: u64,
+    to: u64,
+    mut pending: Option<(u8, u8)>,
+    rev: Revision,
+    out: &mut Record,
+) -> Option<Option<FieldBoundary>> {
+    let period = u64::from(PERIOD);
+    let mut at = from - from % period;
+    let mut boundary = None;
+    while at < to {
+        if at >= from {
+            out.0.push((at, tia.start_clock(pending.take(), rev).0));
+        }
+        at += period;
+        if at <= to {
+            boundary = tia.timing.end_clock(at, None);
+            if tia.timing.h == 0 && at != to {
+                return None;
+            }
+        }
+    }
+    Some(boundary)
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// Drive random cuts, writes and revisions. Compare `run` with the
+/// reference after every cut and fold everything observable into a hash.
+fn fuzz(seed: u64, trials: u64, check: bool) -> u64 {
+    let mut rng = Rng(seed);
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let fold = |hash: &mut u64, value: u64| {
+        *hash = (*hash ^ value).wrapping_mul(0x0100_0000_01b3);
+    };
+    for trial in 0..trials {
+        let bits = rng.next();
+        let rev = Revision {
+            inverted: [bits & 1 != 0, bits & 2 != 0, bits & 4 != 0],
+            late_reset: [bits & 8 != 0, bits & 16 != 0, bits & 32 != 0],
+            short_late_motion: bits & 64 != 0,
+            slow_pf: bits & 128 != 0,
+            slow_colupf: bits & 256 != 0,
+            slow_colubk: bits & 512 != 0,
+            early_score: bits & 1024 != 0,
+            slow_capture: bits & 2048 != 0,
+        };
+        // Sparse trials leave long idle stretches between writes.
+        let density = [2, 6, 24, 80][trial as usize % 4];
+        let mut tia = Tia::COLD;
+        let mut cursor = 0_u64;
+        let end = 6 * u64::from(crate::LINE_TICKS);
+        while cursor < end {
+            let span = if rng.below(4) == 0 { 40 } else { 700 };
+            let mut to = cursor + 1 + rng.below(span);
+            let write = if rng.below(100) < density {
+                let register = match rng.below(8) {
+                    0 => 0x2a,
+                    1 => 0x10 + rng.below(5) as u8,
+                    2 => 0x20 + rng.below(6) as u8,
+                    3 => 0x04 + rng.below(2) as u8,
+                    _ => rng.below(0x2d) as u8,
+                };
+                // An RSYNC strobe at h >= 226 leaves the origin beyond 225, a
+                // state `valid` rejects and the playfield cannot index.
+                let register = if register == 3 && tia.timing.h() >= 222 {
+                    2
+                } else {
+                    register
+                };
+                Some((register, rng.next() as u8))
+            } else {
+                None
+            };
+            let (outcome, expect, seen) = loop {
+                let (mut expect, mut seen) = (tia, Record::default());
+                if let Some(boundary) =
+                    reference_run(&mut expect, cursor, to, write, rev, &mut seen)
+                {
+                    break (boundary, expect, seen);
+                }
+                to = cursor + (to - cursor) / 2;
+            };
+            let mut actual = Record::default();
+            let mut after = tia;
+            let boundary = after.run(cursor, to, write, rev, &mut actual);
+            if check {
+                assert_eq!(boundary, outcome, "trial {trial} cut {cursor}..{to}");
+                assert_eq!(actual.0, seen.0, "trial {trial} cut {cursor}..{to}");
+                assert_eq!(after, expect, "trial {trial} cut {cursor}..{to}");
+            }
+            for (at, code) in &actual.0 {
+                fold(&mut hash, *at);
+                fold(&mut hash, u64::from(*code));
+            }
+            fold(&mut hash, u64::from(boundary.is_some()));
+            fold(&mut hash, after.collisions);
+            fold(&mut hash, u64::from(after.timing.h()));
+            for object in [after.players[0].obj, after.players[1].obj, after.ball.obj] {
+                fold(&mut hash, u64::from(object.c));
+            }
+            tia = after;
+            cursor = to;
+        }
+    }
+    hash
+}
+
+#[test]
+fn a2600_run_matches_the_one_clock_loop_under_random_cuts() {
+    assert!(fuzz(0x2600_0990, 400, true) != 0);
+}
+
+// Recorded on the chip model before PERF1. Any change is a behaviour change.
+#[test]
+fn a2600_run_output_is_stable_across_optimisation() {
+    assert_eq!(fuzz(0x2600_0991, 600, false), 0x93ac338a06b87972);
 }
