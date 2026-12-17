@@ -325,17 +325,13 @@ DYN_RE = re.compile(r"\bdyn\s+([A-Za-z_][\w]*(?:::[\w]+)*)")
 MEM_PTR_RE = re.compile(r"\*mut\s+u8\b|\bas_mut_ptr\b")
 # A hook call is a `.probe(..)` method call or the construction of a
 # `ProbeEvent` variant. Declaring, importing or naming the type (or
-# matching on it, a line with `=>`) is not a call.
+# using it in a match pattern) is not a call.
 HOOK_CALL_RE = re.compile(r"\.probe\s*\(|\btap\.(?:fetch|native|state)\s*\(|\bProbeEvent::\w+")
 # Bus::ACCESS_PROBES defaults to Self::OBSERVED (top-bus) and is the guard
 # the chip engines use at their probe sites (ADR-0004 section 9).
-GUARD_RE = re.compile(r"\b(?:OBSERVED|ENABLED|ACCESS_PROBES)\b")
-NEGATED_GUARD_RE = re.compile(
-    r"^!\s*[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*\s*::\s*(?:OBSERVED|ENABLED|ACCESS_PROBES)$"
-)
-NEGATED_GUARD_PART_RE = re.compile(
-    r"!\s*(?:[A-Za-z_]\w*\s*::\s*)*(?:OBSERVED|ENABLED|ACCESS_PROBES)\b"
-)
+HOOK_GUARD_PATH = r"(?:[A-Za-z_]\w*\s*::\s*)+(?:OBSERVED|ENABLED|ACCESS_PROBES)"
+POSITIVE_GUARD_RE = re.compile(rf"(?:::\s*)?{HOOK_GUARD_PATH}")
+NEGATED_GUARD_RE = re.compile(rf"!\s*{HOOK_GUARD_PATH}")
 UPC_ASSIGN_RE = re.compile(r"(?:\bupc|\.upc)\s*(?:<<|>>|[+\-*/%])?=(?!=)")
 INSPECT_RE = re.compile(r"\bInspect\s*<\s*([A-Za-z_][\w:]*)")
 ACTION_SCRUTINEE_RE = re.compile(r"\b(?:act|action|Act|Action)\b")
@@ -466,12 +462,13 @@ def crate_dirs(root: Path) -> dict[str, Path]:
     return result
 
 
-def strip_noncode(text: str) -> str:
-    """Blank out comments and string/char literals, keeping line numbers."""
+def strip_noncode(text: str, *, keep_literal_tokens: bool = False) -> str:
+    """Blank comments and literal contents, optionally masking literals as `0`."""
     out: list[str] = []
     i, n = 0, len(text)
     state = "code"  # code | line | block | string | raw | char
     raw_hashes = 0
+    literal = "0" if keep_literal_tokens else " "
     while i < n:
         ch = text[i]
         nxt = text[i + 1] if i + 1 < n else ""
@@ -494,21 +491,21 @@ def strip_noncode(text: str) -> str:
                 if j < n and text[j] == '"':
                     state = "raw"
                     raw_hashes = hashes
-                    out.append(" " * (j - i + 1))
+                    out.append(literal + " " * (j - i))
                     i = j + 1
                 else:
                     out.append(ch)
                     i += 1
             elif ch == '"':
                 state = "string"
-                out.append(" ")
+                out.append(literal)
                 i += 1
             elif ch == "'" and nxt and (nxt.isalpha() or nxt == "_"):
                 # Lifetime ('a) or char literal ('x'): only treat a quote
                 # followed by one char and a closing quote as a literal.
                 if i + 2 < n and text[i + 2] == "'":
                     state = "code"
-                    out.append("   ")
+                    out.append(literal + "  ")
                     i += 3
                 else:
                     out.append(ch)
@@ -1097,13 +1094,44 @@ def _in_spans(offset: int, spans: list[tuple[int, int]]) -> bool:
     return any(start <= offset < end for start, end in spans)
 
 
+def _requires_positive_hook_guard(rust: RustText, start: int, end: int) -> bool:
+    """Recognize a guard path required by a condition's `&&` tree."""
+    words = rust.words
+    while start < end and words[start] == "(" and rust.ends.get(start) == end - 1:
+        start, end = start + 1, end - 1
+    if POSITIVE_GUARD_RE.fullmatch(rust.text(start, end)):
+        return True
+
+    term = start
+    guarded = False
+    for i in rust.top(start, end):
+        operator = words[i]
+        if operator not in {"&&", "||", "|"}:
+            continue
+        # A logical operator follows an operand. In prefix position, `&&`
+        # borrows and a closure's body can consume the rest of the condition.
+        previous = words[i - 1] if i > term else ""
+        if (not re.fullmatch(r"\w+|[)\]}?]", previous)
+                or previous in {"return", "break", "yield", "mut", "const", "move", "async"}):
+            if operator in {"||", "|"}:
+                return guarded
+            continue
+        if operator == "||":
+            return False
+        if operator == "&&":
+            guarded = guarded or _requires_positive_hook_guard(rust, term, i)
+            term = i + 1
+    return guarded or (term > start and _requires_positive_hook_guard(rust, term, end))
+
+
 def check_hook_guards(root: Path, errors: list[str]) -> None:
     """Hook calls only inside an OBSERVED / ENABLED guard (ADR-0004 s.9).
 
     Textual approximation over balanced tokens: a call counts as guarded
-    inside an `if` block whose condition has a positive OBSERVED / ENABLED /
-    ACCESS_PROBES guard, or in the remainder of an enclosing block after an
-    exact early-return guard `if !<path>::(OBSERVED|ENABLED|ACCESS_PROBES)
+    inside an `if` block whose condition is a positive OBSERVED / ENABLED /
+    ACCESS_PROBES path or requires one through `&&`, or in the remainder of an
+    enclosing block after an exact early-return guard
+    `if !<path>::(OBSERVED|ENABLED|ACCESS_PROBES)
     { ... return ...; }`. `ProbeEvent::` is suppressed only inside match-arm
     patterns (before `=>`) and the pattern argument of `matches!(...)`.
     """
@@ -1112,7 +1140,8 @@ def check_hook_guards(root: Path, errors: list[str]) -> None:
             continue
         for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
-            code = strip_noncode(production_source(path.read_text(encoding="utf-8")))
+            code = strip_noncode(production_source(path.read_text(encoding="utf-8")),
+                                 keep_literal_tokens=True)
             if not HOOK_CALL_RE.search(code):
                 continue
             rust = RustText(code)
@@ -1176,11 +1205,8 @@ def check_hook_guards(root: Path, errors: list[str]) -> None:
                     if (at_stmt_start and outer_end is not None
                             and _body_unconditionally_returns(rust, brace, body_end)):
                         guarded_spans.append((tokens[body_end].end(), tokens[outer_end].start()))
-                else:
-                    # Positive guard: condition contains a non-negated guard constant.
-                    positive_cond = NEGATED_GUARD_PART_RE.sub("", cond_text)
-                    if GUARD_RE.search(positive_cond):
-                        guarded_spans.append((tokens[brace].start(), tokens[body_end].end()))
+                elif _requires_positive_hook_guard(rust, i + 1, brace):
+                    guarded_spans.append((tokens[brace].start(), tokens[body_end].end()))
 
             reported_lines: set[int] = set()
             for match in HOOK_CALL_RE.finditer(code):
