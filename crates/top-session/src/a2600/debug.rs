@@ -154,6 +154,12 @@ impl A2600Session {
             if self.debug.take_pause() {
                 return RunOutcome::Stopped(stopped(from, target));
             }
+            // A field ends by its ceiling at the latest. A run that cannot
+            // advance would only repeat itself.
+            if from.edge >= ceiling {
+                self.partial = None;
+                return RunOutcome::Stopped(stopped(from, target));
+            }
             let horizon = Time::md(self.debug.horizon(&self.system, ceiling));
             let frame_step = self.debug.frame_step();
             self.debug.exec.stopping = true;

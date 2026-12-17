@@ -223,7 +223,7 @@ case-insensitive.
 
 | Name | Value |
 |---|---|
-| `pc`, `tick` | Address of the instruction. Scheduler edge of the cut. |
+| `pc`, `tick` | Address of the instruction as the CPU fetched it (`$F020`, not its mirror `$1020`). Scheduler edge of the cut. |
 | `cpu.A`, `cpu.X`, `cpu.Y`, `cpu.S`, `cpu.P`, `cpu.PC` | The registers at the start of the instruction. |
 | `cpu.N`, `cpu.V`, `cpu.D`, `cpu.I`, `cpu.Z`, `cpu.C` | The flags of `P`, each 0 or 1. |
 | `scanline` (or `line`), `clock`, `frame` | Lines since the start of the field, colour clocks since the start of the line, and completed fields. They read the beam at the cut. |

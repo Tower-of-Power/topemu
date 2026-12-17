@@ -95,6 +95,8 @@ pub use top_tia::{FieldBoundary, FieldEnd};
 
 pub const COLOUR_TICKS: u64 = top_tia::PERIOD as u64;
 pub const CPU_TICKS: u64 = 3 * COLOUR_TICKS;
+/// Colour clocks in a line.
+pub const LINE_CLOCKS: u16 = top_tia::LINE_CLOCKS;
 pub const LINE_TICKS: u64 = top_tia::LINE_TICKS as u64;
 pub const MAX_FIELD_TICKS: u64 = top_tia::FIELD_WRAP_LIMIT as u64 * LINE_TICKS;
 

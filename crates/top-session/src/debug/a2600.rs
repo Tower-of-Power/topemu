@@ -49,7 +49,7 @@ use core::num::NonZeroU32;
 use top_core::{
     CycleKind, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, StopRequest, StopSite,
     System, TableKind,
-    a2600::{A2600, COLOUR_TICKS},
+    a2600::{A2600, COLOUR_TICKS, LINE_CLOCKS},
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamTarget, CpuAccess, CpuActivity,
@@ -78,8 +78,6 @@ const BUS_MASK: u32 = 0x1fff;
 const HIT_LOG: usize = 128;
 /// The last line a field can show: 675 wraps end a field, counted from zero.
 const LAST_LINE: u16 = 674;
-/// Colour clocks in a line.
-const LINE_CLOCKS: u16 = 228;
 
 const fn mirror(address: u32) -> u32 {
     address & BUS_MASK
@@ -138,6 +136,9 @@ pub(crate) struct Step {
 pub(crate) struct A2600SharedObserver {
     pub(crate) rules: BTreeMap<RuleId, Rule>,
     pub(crate) step: Option<Step>,
+    /// Conditional rules that disabled themselves (once, or an unavailable
+    /// operand). They no longer stop the run.
+    pub(crate) muted: alloc::collections::BTreeSet<RuleId>,
     /// A return was fetched since the last instruction start (step out).
     returned: bool,
 }
@@ -186,6 +187,9 @@ impl Observer for A2600SharedObserver {
         match *event {
             ProbeEvent::Insn { pc, at, .. } => {
                 for (&rule_id, rule) in &self.rules {
+                    if self.muted.contains(&rule_id) {
+                        continue;
+                    }
                     if let Some(reason) = instruction_hit(&rule.selector, pc) {
                         matches.push(RuleMatch { rule_id, reason });
                     }
@@ -363,6 +367,7 @@ impl A2600Debugger {
         self.exec.invalidate_history();
         self.cancel_step();
         self.hits.clear();
+        self.exec.obs.muted.clear();
         for entry in self.conditional.values_mut() {
             entry.status = RuleStatus::default();
             entry.active = true;
@@ -374,6 +379,7 @@ impl A2600Debugger {
         self.cancel_step();
         self.exec.obs.rules.clear();
         self.conditional.clear();
+        self.exec.obs.muted.clear();
         self.exec.invalidate_history();
         self.hits.clear();
     }
@@ -398,6 +404,7 @@ impl A2600Debugger {
 
     pub(crate) fn drop_rule(&mut self, id: RuleId) -> bool {
         let known = self.exec.obs.rules.remove(&id).is_some();
+        self.exec.obs.muted.remove(&id);
         self.conditional.remove(&id);
         self.exec.invalidate_rule::<StopDetail>(id);
         known
@@ -710,6 +717,7 @@ impl A2600Debugger {
                 status.unavailable += 1;
                 status.disabled = true;
                 entry.active = false;
+                self.exec.obs.muted.insert(id);
                 let matches = status.matches;
                 record(
                     status,
@@ -748,6 +756,7 @@ impl A2600Debugger {
         if entry.spec.once {
             status.disabled = true;
             entry.active = false;
+            self.exec.obs.muted.insert(id);
         }
         stop
     }
