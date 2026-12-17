@@ -1,0 +1,721 @@
+{
+  "version": 2,
+  "cpu": "tlcs900h",
+  "source": "top-tlcs900 module header [1-12], especially CPU900H pp. 156-171 and TMP95C061 pp. 11-13",
+  "confidence": "Official base states and documented codes [5]. Ordering convention U-1300. See header sections 5-8 for aliases, exceptions, bus and sample qualifications.",
+  "unit": "state",
+  "demand": "next-window",
+  "counts": {
+    "k": [
+      0,
+      4,
+      "floor(effective shift count / 4)"
+    ],
+    "n": [
+      1,
+      65536,
+      "elements with independent BC, uninterrupted. XBC alias has no finite run bound"
+    ]
+  },
+  "signals": {
+    "default": "retire",
+    "repeat": "element",
+    "entry": "defer",
+    "haltRun": "CLK rising",
+    "edge": null
+  },
+  "entries": {
+    "irq": [
+      18,
+      "i6 pushPC pushSR v x i2"
+    ],
+    "nmi": [
+      18,
+      "i6 pushPC pushSR v x i2"
+    ],
+    "irq8x8": [23, "i1 pushPC pushSR v x i2"],
+    "irq8x16": [24, "i6 pushPC pushSR v x i2"],
+    "irq16x8": [22, "i6 pushPC pushSR v x i2"],
+    "illegal": [
+      19,
+      "i7 pushPC pushSR v x i2"
+    ],
+    "reset": [
+      null,
+      "vReset x"
+    ],
+    "haltRun": [
+      2,
+      "idle idle"
+    ]
+  },
+  "fallback": "illegal",
+  "prefixes": {
+    "regB": [
+      [
+        "C8-CF",
+        "short",
+        "f"
+      ],
+      [
+        "C7",
+        "extended",
+        "f d1 i1"
+      ]
+    ],
+    "regW": [
+      [
+        "D8-DF",
+        "short",
+        "f"
+      ],
+      [
+        "D7",
+        "extended",
+        "f d1 i1"
+      ]
+    ],
+    "regL": [
+      [
+        "E8-EF",
+        "short",
+        "f"
+      ],
+      [
+        "E7",
+        "extended",
+        "f d1 i1"
+      ]
+    ],
+    "srcB": [
+      [
+        "80-87",
+        "ind",
+        "f"
+      ],
+      [
+        "88-8F",
+        "disp8",
+        "f d1 i1"
+      ],
+      [
+        "C0",
+        "abs8",
+        "f d1 i1"
+      ],
+      [
+        "C1",
+        "abs16",
+        "f d2 i2"
+      ],
+      [
+        "C2",
+        "abs24",
+        "f d3 i3"
+      ],
+      [
+        "C3 ......00",
+        "extInd",
+        "f d1 i1"
+      ],
+      [
+        "C3 ......01",
+        "disp16",
+        "f d3 i3"
+      ],
+      [
+        "C3 03",
+        "index8",
+        "f d3 i3"
+      ],
+      [
+        "C3 07",
+        "index16",
+        "f d3 i3"
+      ],
+      [
+        "C4",
+        "pre",
+        "f d1 i1"
+      ],
+      [
+        "C5",
+        "post",
+        "f d1 i1"
+      ]
+    ],
+    "srcW": [
+      [
+        "90-97",
+        "ind",
+        "f"
+      ],
+      [
+        "98-9F",
+        "disp8",
+        "f d1 i1"
+      ],
+      [
+        "D0",
+        "abs8",
+        "f d1 i1"
+      ],
+      [
+        "D1",
+        "abs16",
+        "f d2 i2"
+      ],
+      [
+        "D2",
+        "abs24",
+        "f d3 i3"
+      ],
+      [
+        "D3 ......00",
+        "extInd",
+        "f d1 i1"
+      ],
+      [
+        "D3 ......01",
+        "disp16",
+        "f d3 i3"
+      ],
+      [
+        "D3 03",
+        "index8",
+        "f d3 i3"
+      ],
+      [
+        "D3 07",
+        "index16",
+        "f d3 i3"
+      ],
+      [
+        "D4",
+        "pre",
+        "f d1 i1"
+      ],
+      [
+        "D5",
+        "post",
+        "f d1 i1"
+      ]
+    ],
+    "srcL": [
+      [
+        "A0-A7",
+        "ind",
+        "f"
+      ],
+      [
+        "A8-AF",
+        "disp8",
+        "f d1 i1"
+      ],
+      [
+        "E0",
+        "abs8",
+        "f d1 i1"
+      ],
+      [
+        "E1",
+        "abs16",
+        "f d2 i2"
+      ],
+      [
+        "E2",
+        "abs24",
+        "f d3 i3"
+      ],
+      [
+        "E3 ......00",
+        "extInd",
+        "f d1 i1"
+      ],
+      [
+        "E3 ......01",
+        "disp16",
+        "f d3 i3"
+      ],
+      [
+        "E3 03",
+        "index8",
+        "f d3 i3"
+      ],
+      [
+        "E3 07",
+        "index16",
+        "f d3 i3"
+      ],
+      [
+        "E4",
+        "pre",
+        "f d1 i1"
+      ],
+      [
+        "E5",
+        "post",
+        "f d1 i1"
+      ]
+    ],
+    "dst": [
+      [
+        "B0-B7",
+        "ind",
+        "f"
+      ],
+      [
+        "B8-BF",
+        "disp8",
+        "f d1 i1"
+      ],
+      [
+        "F0",
+        "abs8",
+        "f d1 i1"
+      ],
+      [
+        "F1",
+        "abs16",
+        "f d2 i2"
+      ],
+      [
+        "F2",
+        "abs24",
+        "f d3 i3"
+      ],
+      [
+        "F3 ......00",
+        "extInd",
+        "f d1 i1"
+      ],
+      [
+        "F3 ......01",
+        "disp16",
+        "f d3 i3"
+      ],
+      [
+        "F3 03",
+        "index8",
+        "f d3 i3"
+      ],
+      [
+        "F3 07",
+        "index16",
+        "f d3 i3"
+      ],
+      [
+        "F4",
+        "pre",
+        "f d1 i1"
+      ],
+      [
+        "F5",
+        "post",
+        "f d1 i1"
+      ]
+    ],
+    "relative": [
+      [
+        "F3 13",
+        "ldar",
+        "f d3"
+      ]
+    ]
+  },
+  "forms": {
+    "base.00.NOP.-": {"space": "base", "opcode": "00", "instruction": "NOP", "size": "-", "paths": {"normal": [2, "f i2"]}},
+    "base.02.PUSH.W": {"space": "base", "opcode": "02", "instruction": "PUSH SR", "size": "W", "paths": {"normal": [3, "f i1 pushSR"]}},
+    "base.03.POP.W": {"space": "base", "opcode": "03", "instruction": "POP SR", "size": "W", "paths": {"normal": [4, "f i2 popSR"]}},
+    "base.05.HALT.-": {"space": "base", "opcode": "05", "instruction": "HALT", "size": "-", "paths": {"normal": [6, "f i6 halt"]}},
+    "base.06.EI.-": {"space": "base", "opcode": "06", "instruction": "EI #3 / DI", "size": "-", "paths": {"enable": [3, "f d1 i3"], "disable": [4, "f d1 i4"]}},
+    "base.07.RETI.-": {"space": "base", "opcode": "07", "instruction": "RETI", "size": "-", "paths": {"normal": [12, "f i4 popSR popPC x i2"]}},
+    "base.08.LD.B": {"space": "base", "opcode": "08", "instruction": "LD (a8),#", "size": "B", "paths": {"normal": [5, "f d2 i3 wB"]}},
+    "base.09.PUSH.B": {"space": "base", "opcode": "09", "instruction": "PUSH #", "size": "B", "paths": {"normal": [4, "f d1 i2 pushB"]}},
+    "base.0A.LD.W": {"space": "base", "opcode": "0A", "instruction": "LD (a8),#", "size": "W", "paths": {"normal": [6, "f d3 i4 wW"]}},
+    "base.0B.PUSH.W": {"space": "base", "opcode": "0B", "instruction": "PUSH #", "size": "W", "paths": {"normal": [5, "f d2 i3 pushW"]}},
+    "base.0C.INCF.-": {"space": "base", "opcode": "0C", "instruction": "INCF", "size": "-", "paths": {"normal": [2, "f i2"]}},
+    "base.0D.DECF.-": {"space": "base", "opcode": "0D", "instruction": "DECF", "size": "-", "paths": {"normal": [2, "f i2"]}},
+    "base.0E.RET.-": {"space": "base", "opcode": "0E", "instruction": "RET", "size": "-", "paths": {"normal": [9, "f i3 popPC x i2"]}},
+    "base.0F.RETD.-": {"space": "base", "opcode": "0F", "instruction": "RETD d16", "size": "-", "paths": {"normal": [11, "f d2 i5 popPC x i2"]}},
+    "base.10.RCF.-": {"space": "base", "opcode": "10", "instruction": "RCF", "size": "-", "paths": {"normal": [2, "f i2"]}},
+    "base.11.SCF.-": {"space": "base", "opcode": "11", "instruction": "SCF", "size": "-", "paths": {"normal": [2, "f i2"]}},
+    "base.12.CCF.-": {"space": "base", "opcode": "12", "instruction": "CCF", "size": "-", "paths": {"normal": [2, "f i2"]}},
+    "base.13.ZCF.-": {"space": "base", "opcode": "13", "instruction": "ZCF", "size": "-", "paths": {"normal": [2, "f i2"]}},
+    "base.14.PUSH.B": {"space": "base", "opcode": "14", "instruction": "PUSH A", "size": "B", "paths": {"normal": [3, "f i1 pushB"]}},
+    "base.15.POP.B": {"space": "base", "opcode": "15", "instruction": "POP A", "size": "B", "paths": {"normal": [4, "f i2 popB"]}},
+    "base.16.EX.B": {"space": "base", "opcode": "16", "instruction": "EX F,F'", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "base.17.LDF.-": {"space": "base", "opcode": "17", "instruction": "LDF #3", "size": "-", "paths": {"normal": [2, "f d1 i2"]}},
+    "base.18.PUSH.B": {"space": "base", "opcode": "18", "instruction": "PUSH F", "size": "B", "paths": {"normal": [3, "f i1 pushB"]}},
+    "base.19.POP.B": {"space": "base", "opcode": "19", "instruction": "POP F", "size": "B", "paths": {"normal": [4, "f i2 popB"]}},
+    "base.1A.JP.-": {"space": "base", "opcode": "1A", "instruction": "JP a16", "size": "-", "paths": {"normal": [5, "f d2 i3 x i2"]}},
+    "base.1B.JP.-": {"space": "base", "opcode": "1B", "instruction": "JP a24", "size": "-", "paths": {"normal": [6, "f d3 i4 x i2"]}},
+    "base.1C.CALL.-": {"space": "base", "opcode": "1C", "instruction": "CALL a16", "size": "-", "paths": {"normal": [9, "f d2 i3 pushPC x i2"]}},
+    "base.1D.CALL.-": {"space": "base", "opcode": "1D", "instruction": "CALL a24", "size": "-", "paths": {"normal": [10, "f d3 i4 pushPC x i2"]}},
+    "base.1E.CALR.-": {"space": "base", "opcode": "1E", "instruction": "CALR d16", "size": "-", "paths": {"normal": [10, "f d2 i4 pushPC x i2"]}},
+    "base.20.LD.B": {"space": "base", "opcode": "20-27", "instruction": "LD R,#", "size": "B", "paths": {"normal": [2, "f d1 i2"]}},
+    "base.28.PUSH.W": {"space": "base", "opcode": "28-2F", "instruction": "PUSH R", "size": "W", "paths": {"normal": [3, "f i1 pushW"]}},
+    "base.30.LD.W": {"space": "base", "opcode": "30-37", "instruction": "LD R,#", "size": "W", "paths": {"normal": [3, "f d2 i3"]}},
+    "base.38.PUSH.L": {"space": "base", "opcode": "38-3F", "instruction": "PUSH R", "size": "L", "paths": {"normal": [5, "f i1 pushL"]}},
+    "base.40.LD.L": {"space": "base", "opcode": "40-47", "instruction": "LD R,#", "size": "L", "paths": {"normal": [5, "f d4 i5"]}},
+    "base.48.POP.W": {"space": "base", "opcode": "48-4F", "instruction": "POP R", "size": "W", "paths": {"normal": [4, "f i2 popW"]}},
+    "base.58.POP.L": {"space": "base", "opcode": "58-5F", "instruction": "POP R", "size": "L", "paths": {"normal": [6, "f i2 popL"]}},
+    "base.60.JR.-": {"space": "base", "opcode": "60-6F", "instruction": "JR cc,d8", "size": "-", "paths": {"taken": [5, "f d1 i3 x i2"], "fallthrough": [2, "f d1 i2"]}},
+    "base.70.JRL.-": {"space": "base", "opcode": "70-7F", "instruction": "JRL cc,d16", "size": "-", "paths": {"taken": [5, "f d2 i3 x i2"], "fallthrough": [2, "f d2 i2"]}},
+    "base.F7.LDX.B": {"space": "base", "opcode": "F7", "instruction": "LDX (a8),#", "size": "B", "paths": {"normal": [8, "f d5 i6 wB"]}},
+    "base.F8.SWI.-": {"space": "base", "opcode": "F8-FF", "instruction": "SWI #3", "size": "-", "sample": "defer", "paths": {"normal": [19, "f i7 pushPC pushSR v x i2"]}},
+    "dst.00.LD.B": {"space": "dst", "opcode": "00", "instruction": "LD (M),#", "size": "B", "paths": {"normal": [5, "f d1 i3 wB"]}},
+    "dst.02.LD.W": {"space": "dst", "opcode": "02", "instruction": "LD (M),#", "size": "W", "paths": {"normal": [6, "f d2 i4 wW"]}},
+    "dst.04.POP.B": {"space": "dst", "opcode": "04", "instruction": "POP (M)", "size": "B", "paths": {"normal": [7, "f i3 popB wB"]}},
+    "dst.06.POP.W": {"space": "dst", "opcode": "06", "instruction": "POP (M)", "size": "W", "paths": {"normal": [7, "f i3 popW wW"]}},
+    "dst.14.LD.B": {"space": "dst", "opcode": "14", "instruction": "LD (M),(a16)", "size": "B", "paths": {"normal": [8, "f d2 i4 rB wB"]}},
+    "dst.16.LD.W": {"space": "dst", "opcode": "16", "instruction": "LD (M),(a16)", "size": "W", "paths": {"normal": [8, "f d2 i4 rW wW"]}},
+    "dst.20.LDA.W": {"space": "dst", "opcode": "20-27", "instruction": "LDA R,M", "size": "W", "paths": {"normal": [4, "f i4"]}},
+    "dst.28.ANDCF.B": {"space": "dst", "opcode": "28", "instruction": "ANDCF A,(M)", "size": "B", "paths": {"valid": [6, "f i4 rB"], "high": [6, "f i6"]}},
+    "dst.29.ORCF.B": {"space": "dst", "opcode": "29", "instruction": "ORCF A,(M)", "size": "B", "paths": {"valid": [6, "f i4 rB"], "high": [6, "f i6"]}},
+    "dst.2A.XORCF.B": {"space": "dst", "opcode": "2A", "instruction": "XORCF A,(M)", "size": "B", "paths": {"valid": [6, "f i4 rB"], "high": [6, "f i6"]}},
+    "dst.2B.LDCF.B": {"space": "dst", "opcode": "2B", "instruction": "LDCF A,(M)", "size": "B", "paths": {"valid": [6, "f i4 rB"], "high": [6, "f i6"]}},
+    "dst.2C.STCF.B": {"space": "dst", "opcode": "2C", "instruction": "STCF A,(M)", "size": "B", "paths": {"valid": [7, "f i3 rB wB"], "high": [7, "f i7"]}},
+    "dst.30.LDA.L": {"space": "dst", "opcode": "30-37", "instruction": "LDA R,M", "size": "L", "paths": {"normal": [4, "f i4"]}},
+    "dst.40.LD.B": {"space": "dst", "opcode": "40-47", "instruction": "LD (M),R", "size": "B", "paths": {"normal": [4, "f i2 wB"]}},
+    "dst.50.LD.W": {"space": "dst", "opcode": "50-57", "instruction": "LD (M),R", "size": "W", "paths": {"normal": [4, "f i2 wW"]}},
+    "dst.60.LD.L": {"space": "dst", "opcode": "60-67", "instruction": "LD (M),R", "size": "L", "paths": {"normal": [6, "f i2 wL"]}},
+    "dst.80.ANDCF.B": {"space": "dst", "opcode": "80-87", "instruction": "ANDCF #3,(M)", "size": "B", "paths": {"normal": [6, "f i4 rB"]}},
+    "dst.88.ORCF.B": {"space": "dst", "opcode": "88-8F", "instruction": "ORCF #3,(M)", "size": "B", "paths": {"normal": [6, "f i4 rB"]}},
+    "dst.90.XORCF.B": {"space": "dst", "opcode": "90-97", "instruction": "XORCF #3,(M)", "size": "B", "paths": {"normal": [6, "f i4 rB"]}},
+    "dst.98.LDCF.B": {"space": "dst", "opcode": "98-9F", "instruction": "LDCF #3,(M)", "size": "B", "paths": {"normal": [6, "f i4 rB"]}},
+    "dst.A0.STCF.B": {"space": "dst", "opcode": "A0-A7", "instruction": "STCF #3,(M)", "size": "B", "paths": {"normal": [7, "f i3 rB wB"]}},
+    "dst.A8.TSET.B": {"space": "dst", "opcode": "A8-AF", "instruction": "TSET #3,(M)", "size": "B", "paths": {"normal": [7, "f i3 rB wB"]}},
+    "dst.B0.RES.B": {"space": "dst", "opcode": "B0-B7", "instruction": "RES #3,(M)", "size": "B", "paths": {"normal": [7, "f i3 rB wB"]}},
+    "dst.B8.SET.B": {"space": "dst", "opcode": "B8-BF", "instruction": "SET #3,(M)", "size": "B", "paths": {"normal": [7, "f i3 rB wB"]}},
+    "dst.C0.CHG.B": {"space": "dst", "opcode": "C0-C7", "instruction": "CHG #3,(M)", "size": "B", "paths": {"normal": [7, "f i3 rB wB"]}},
+    "dst.C8.BIT.B": {"space": "dst", "opcode": "C8-CF", "instruction": "BIT #3,(M)", "size": "B", "paths": {"normal": [6, "f i4 rB"]}},
+    "dst.D0.JP.-": {"space": "dst", "opcode": "D0-DF", "instruction": "JP cc,M", "size": "-", "paths": {"taken": [7, "f i5 x i2"], "fallthrough": [4, "f i4"]}},
+    "dst.E0.CALL.-": {"space": "dst", "opcode": "E0-EF", "instruction": "CALL cc,M", "size": "-", "paths": {"taken": [12, "f i6 pushPC x i2"], "fallthrough": [4, "f i4"]}},
+    "dst.F0.RET.-": {"space": "dst", "opcode": "F0-FF", "instruction": "RET cc", "size": "-", "canonical": "B0", "paths": {"taken": [12, "f i6 popPC x i2"], "fallthrough": [4, "f i4"]}},
+    "regB.03.LD.B": {"space": "regB", "opcode": "03", "instruction": "LD r,#", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.04.PUSH.B": {"space": "regB", "opcode": "04", "instruction": "PUSH r", "size": "B", "paths": {"normal": [4, "f i2 pushB"]}},
+    "regB.05.POP.B": {"space": "regB", "opcode": "05", "instruction": "POP r", "size": "B", "paths": {"normal": [5, "f i3 popB"]}},
+    "regB.06.CPL.B": {"space": "regB", "opcode": "06", "instruction": "CPL r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.07.NEG.B": {"space": "regB", "opcode": "07", "instruction": "NEG r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.08.MUL.B": {"space": "regB", "opcode": "08", "instruction": "MUL rr,#", "size": "B", "paths": {"normal": [12, "f d1 i12"]}},
+    "regB.09.MULS.B": {"space": "regB", "opcode": "09", "instruction": "MULS rr,#", "size": "B", "paths": {"normal": [10, "f d1 i10"]}},
+    "regB.0A.DIV.B": {"space": "regB", "opcode": "0A", "instruction": "DIV rr,#", "size": "B", "paths": {"normal": [15, "f d1 i15"]}},
+    "regB.0B.DIVS.B": {"space": "regB", "opcode": "0B", "instruction": "DIVS rr,#", "size": "B", "paths": {"normal": [18, "f d1 i18"]}},
+    "regB.10.DAA.B": {"space": "regB", "opcode": "10", "instruction": "DAA r", "size": "B", "paths": {"normal": [4, "f i4"]}},
+    "regB.1C.DJNZ.B": {"space": "regB", "opcode": "1C", "instruction": "DJNZ r,d8", "size": "B", "paths": {"taken": [6, "f d1 i4 x i2"], "fallthrough": [4, "f d1 i4"]}},
+    "regB.20.ANDCF.B": {"space": "regB", "opcode": "20", "instruction": "ANDCF #4,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.21.ORCF.B": {"space": "regB", "opcode": "21", "instruction": "ORCF #4,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.22.XORCF.B": {"space": "regB", "opcode": "22", "instruction": "XORCF #4,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.23.LDCF.B": {"space": "regB", "opcode": "23", "instruction": "LDCF #4,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.24.STCF.B": {"space": "regB", "opcode": "24", "instruction": "STCF #4,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.28.ANDCF.B": {"space": "regB", "opcode": "28", "instruction": "ANDCF A,r", "size": "B", "paths": {"normal": [3, "f i3"]}},
+    "regB.29.ORCF.B": {"space": "regB", "opcode": "29", "instruction": "ORCF A,r", "size": "B", "paths": {"normal": [3, "f i3"]}},
+    "regB.2A.XORCF.B": {"space": "regB", "opcode": "2A", "instruction": "XORCF A,r", "size": "B", "paths": {"normal": [3, "f i3"]}},
+    "regB.2B.LDCF.B": {"space": "regB", "opcode": "2B", "instruction": "LDCF A,r", "size": "B", "paths": {"normal": [3, "f i3"]}},
+    "regB.2C.STCF.B": {"space": "regB", "opcode": "2C", "instruction": "STCF A,r", "size": "B", "paths": {"normal": [3, "f i3"]}},
+    "regB.2E.LDC.B": {"space": "regB", "opcode": "2E", "instruction": "LDC cr,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.2F.LDC.B": {"space": "regB", "opcode": "2F", "instruction": "LDC r,cr", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.30.RES.B": {"space": "regB", "opcode": "30", "instruction": "RES #4,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.31.SET.B": {"space": "regB", "opcode": "31", "instruction": "SET #4,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.32.CHG.B": {"space": "regB", "opcode": "32", "instruction": "CHG #4,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.33.BIT.B": {"space": "regB", "opcode": "33", "instruction": "BIT #4,r", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.34.TSET.B": {"space": "regB", "opcode": "34", "instruction": "TSET #4,r", "size": "B", "paths": {"normal": [4, "f d1 i4"]}},
+    "regB.40.MUL.B": {"space": "regB", "opcode": "40-47", "instruction": "MUL RR,r", "size": "B", "paths": {"normal": [11, "f i11"]}},
+    "regB.48.MULS.B": {"space": "regB", "opcode": "48-4F", "instruction": "MULS RR,r", "size": "B", "paths": {"normal": [9, "f i9"]}},
+    "regB.50.DIV.B": {"space": "regB", "opcode": "50-57", "instruction": "DIV RR,r", "size": "B", "paths": {"normal": [15, "f i15"]}},
+    "regB.58.DIVS.B": {"space": "regB", "opcode": "58-5F", "instruction": "DIVS RR,r", "size": "B", "paths": {"normal": [18, "f i18"]}},
+    "regB.60.INC.B": {"space": "regB", "opcode": "60-67", "instruction": "INC #3,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.68.DEC.B": {"space": "regB", "opcode": "68-6F", "instruction": "DEC #3,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.70.SCC.B": {"space": "regB", "opcode": "70-7F", "instruction": "SCC cc,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.80.ADD.B": {"space": "regB", "opcode": "80-87", "instruction": "ADD R,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.88.LD.B": {"space": "regB", "opcode": "88-8F", "instruction": "LD R,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.90.ADC.B": {"space": "regB", "opcode": "90-97", "instruction": "ADC R,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.98.LD.B": {"space": "regB", "opcode": "98-9F", "instruction": "LD r,R", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.A0.SUB.B": {"space": "regB", "opcode": "A0-A7", "instruction": "SUB R,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.A8.LD.B": {"space": "regB", "opcode": "A8-AF", "instruction": "LD r,#3", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.B0.SBC.B": {"space": "regB", "opcode": "B0-B7", "instruction": "SBC R,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.B8.EX.B": {"space": "regB", "opcode": "B8-BF", "instruction": "EX R,r", "size": "B", "paths": {"normal": [3, "f i3"]}},
+    "regB.C0.AND.B": {"space": "regB", "opcode": "C0-C7", "instruction": "AND R,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.C8.ADD.B": {"space": "regB", "opcode": "C8", "instruction": "ADD r,#", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.C9.ADC.B": {"space": "regB", "opcode": "C9", "instruction": "ADC r,#", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.CA.SUB.B": {"space": "regB", "opcode": "CA", "instruction": "SUB r,#", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.CB.SBC.B": {"space": "regB", "opcode": "CB", "instruction": "SBC r,#", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.CC.AND.B": {"space": "regB", "opcode": "CC", "instruction": "AND r,#", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.CD.XOR.B": {"space": "regB", "opcode": "CD", "instruction": "XOR r,#", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.CE.OR.B": {"space": "regB", "opcode": "CE", "instruction": "OR r,#", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.CF.CP.B": {"space": "regB", "opcode": "CF", "instruction": "CP r,#", "size": "B", "paths": {"normal": [3, "f d1 i3"]}},
+    "regB.D0.XOR.B": {"space": "regB", "opcode": "D0-D7", "instruction": "XOR R,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.D8.CP.B": {"space": "regB", "opcode": "D8-DF", "instruction": "CP r,#3", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.E0.OR.B": {"space": "regB", "opcode": "E0-E7", "instruction": "OR R,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.E8.RLC.B": {"space": "regB", "opcode": "E8", "instruction": "RLC #4,r", "size": "B", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regB.E9.RRC.B": {"space": "regB", "opcode": "E9", "instruction": "RRC #4,r", "size": "B", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regB.EA.RL.B": {"space": "regB", "opcode": "EA", "instruction": "RL #4,r", "size": "B", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regB.EB.RR.B": {"space": "regB", "opcode": "EB", "instruction": "RR #4,r", "size": "B", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regB.EC.SLA.B": {"space": "regB", "opcode": "EC", "instruction": "SLA #4,r", "size": "B", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regB.ED.SRA.B": {"space": "regB", "opcode": "ED", "instruction": "SRA #4,r", "size": "B", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regB.EE.SLL.B": {"space": "regB", "opcode": "EE", "instruction": "SLL #4,r", "size": "B", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regB.EF.SRL.B": {"space": "regB", "opcode": "EF", "instruction": "SRL #4,r", "size": "B", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regB.F0.CP.B": {"space": "regB", "opcode": "F0-F7", "instruction": "CP R,r", "size": "B", "paths": {"normal": [2, "f i2"]}},
+    "regB.F8.RLC.B": {"space": "regB", "opcode": "F8", "instruction": "RLC A,r", "size": "B", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regB.F9.RRC.B": {"space": "regB", "opcode": "F9", "instruction": "RRC A,r", "size": "B", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regB.FA.RL.B": {"space": "regB", "opcode": "FA", "instruction": "RL A,r", "size": "B", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regB.FB.RR.B": {"space": "regB", "opcode": "FB", "instruction": "RR A,r", "size": "B", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regB.FC.SLA.B": {"space": "regB", "opcode": "FC", "instruction": "SLA A,r", "size": "B", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regB.FD.SRA.B": {"space": "regB", "opcode": "FD", "instruction": "SRA A,r", "size": "B", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regB.FE.SLL.B": {"space": "regB", "opcode": "FE", "instruction": "SLL A,r", "size": "B", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regB.FF.SRL.B": {"space": "regB", "opcode": "FF", "instruction": "SRL A,r", "size": "B", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regL.03.LD.L": {"space": "regL", "opcode": "03", "instruction": "LD r,#", "size": "L", "paths": {"normal": [6, "f d4 i6"]}},
+    "regL.04.PUSH.L": {"space": "regL", "opcode": "04", "instruction": "PUSH r", "size": "L", "paths": {"normal": [6, "f i2 pushL"]}},
+    "regL.05.POP.L": {"space": "regL", "opcode": "05", "instruction": "POP r", "size": "L", "paths": {"normal": [7, "f i3 popL"]}},
+    "regL.0C.LINK.L": {"space": "regL", "opcode": "0C", "instruction": "LINK r,d16", "size": "L", "paths": {"normal": [8, "f d2 i4 pushL"]}},
+    "regL.0D.UNLK.L": {"space": "regL", "opcode": "0D", "instruction": "UNLK r", "size": "L", "paths": {"normal": [7, "f i3 popL"]}},
+    "regL.12.EXTZ.L": {"space": "regL", "opcode": "12", "instruction": "EXTZ r", "size": "L", "paths": {"normal": [3, "f i3"]}},
+    "regL.13.EXTS.L": {"space": "regL", "opcode": "13", "instruction": "EXTS r", "size": "L", "paths": {"normal": [3, "f i3"]}},
+    "regL.14.PAA.L": {"space": "regL", "opcode": "14", "instruction": "PAA r", "size": "L", "paths": {"normal": [4, "f i4"]}},
+    "regL.2E.LDC.L": {"space": "regL", "opcode": "2E", "instruction": "LDC cr,r", "size": "L", "paths": {"normal": [3, "f d1 i3"]}},
+    "regL.2F.LDC.L": {"space": "regL", "opcode": "2F", "instruction": "LDC r,cr", "size": "L", "paths": {"normal": [3, "f d1 i3"]}},
+    "regL.60.INC.L": {"space": "regL", "opcode": "60-67", "instruction": "INC #3,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.68.DEC.L": {"space": "regL", "opcode": "68-6F", "instruction": "DEC #3,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.80.ADD.L": {"space": "regL", "opcode": "80-87", "instruction": "ADD R,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.88.LD.L": {"space": "regL", "opcode": "88-8F", "instruction": "LD R,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.90.ADC.L": {"space": "regL", "opcode": "90-97", "instruction": "ADC R,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.98.LD.L": {"space": "regL", "opcode": "98-9F", "instruction": "LD r,R", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.A0.SUB.L": {"space": "regL", "opcode": "A0-A7", "instruction": "SUB R,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.A8.LD.L": {"space": "regL", "opcode": "A8-AF", "instruction": "LD r,#3", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.B0.SBC.L": {"space": "regL", "opcode": "B0-B7", "instruction": "SBC R,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.C0.AND.L": {"space": "regL", "opcode": "C0-C7", "instruction": "AND R,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.C8.ADD.L": {"space": "regL", "opcode": "C8", "instruction": "ADD r,#", "size": "L", "paths": {"normal": [6, "f d4 i6"]}},
+    "regL.C9.ADC.L": {"space": "regL", "opcode": "C9", "instruction": "ADC r,#", "size": "L", "paths": {"normal": [6, "f d4 i6"]}},
+    "regL.CA.SUB.L": {"space": "regL", "opcode": "CA", "instruction": "SUB r,#", "size": "L", "paths": {"normal": [6, "f d4 i6"]}},
+    "regL.CB.SBC.L": {"space": "regL", "opcode": "CB", "instruction": "SBC r,#", "size": "L", "paths": {"normal": [6, "f d4 i6"]}},
+    "regL.CC.AND.L": {"space": "regL", "opcode": "CC", "instruction": "AND r,#", "size": "L", "paths": {"normal": [6, "f d4 i6"]}},
+    "regL.CD.XOR.L": {"space": "regL", "opcode": "CD", "instruction": "XOR r,#", "size": "L", "paths": {"normal": [6, "f d4 i6"]}},
+    "regL.CE.OR.L": {"space": "regL", "opcode": "CE", "instruction": "OR r,#", "size": "L", "paths": {"normal": [6, "f d4 i6"]}},
+    "regL.CF.CP.L": {"space": "regL", "opcode": "CF", "instruction": "CP r,#", "size": "L", "paths": {"normal": [6, "f d4 i6"]}},
+    "regL.D0.XOR.L": {"space": "regL", "opcode": "D0-D7", "instruction": "XOR R,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.E0.OR.L": {"space": "regL", "opcode": "E0-E7", "instruction": "OR R,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.E8.RLC.L": {"space": "regL", "opcode": "E8", "instruction": "RLC #4,r", "size": "L", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regL.E9.RRC.L": {"space": "regL", "opcode": "E9", "instruction": "RRC #4,r", "size": "L", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regL.EA.RL.L": {"space": "regL", "opcode": "EA", "instruction": "RL #4,r", "size": "L", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regL.EB.RR.L": {"space": "regL", "opcode": "EB", "instruction": "RR #4,r", "size": "L", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regL.EC.SLA.L": {"space": "regL", "opcode": "EC", "instruction": "SLA #4,r", "size": "L", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regL.ED.SRA.L": {"space": "regL", "opcode": "ED", "instruction": "SRA #4,r", "size": "L", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regL.EE.SLL.L": {"space": "regL", "opcode": "EE", "instruction": "SLL #4,r", "size": "L", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regL.EF.SRL.L": {"space": "regL", "opcode": "EF", "instruction": "SRL #4,r", "size": "L", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regL.F0.CP.L": {"space": "regL", "opcode": "F0-F7", "instruction": "CP R,r", "size": "L", "paths": {"normal": [2, "f i2"]}},
+    "regL.F8.RLC.L": {"space": "regL", "opcode": "F8", "instruction": "RLC A,r", "size": "L", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regL.F9.RRC.L": {"space": "regL", "opcode": "F9", "instruction": "RRC A,r", "size": "L", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regL.FA.RL.L": {"space": "regL", "opcode": "FA", "instruction": "RL A,r", "size": "L", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regL.FB.RR.L": {"space": "regL", "opcode": "FB", "instruction": "RR A,r", "size": "L", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regL.FC.SLA.L": {"space": "regL", "opcode": "FC", "instruction": "SLA A,r", "size": "L", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regL.FD.SRA.L": {"space": "regL", "opcode": "FD", "instruction": "SRA A,r", "size": "L", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regL.FE.SLL.L": {"space": "regL", "opcode": "FE", "instruction": "SLL A,r", "size": "L", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regL.FF.SRL.L": {"space": "regL", "opcode": "FF", "instruction": "SRL A,r", "size": "L", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regW.03.LD.W": {"space": "regW", "opcode": "03", "instruction": "LD r,#", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.04.PUSH.W": {"space": "regW", "opcode": "04", "instruction": "PUSH r", "size": "W", "paths": {"normal": [4, "f i2 pushW"]}},
+    "regW.05.POP.W": {"space": "regW", "opcode": "05", "instruction": "POP r", "size": "W", "paths": {"normal": [5, "f i3 popW"]}},
+    "regW.06.CPL.W": {"space": "regW", "opcode": "06", "instruction": "CPL r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.07.NEG.W": {"space": "regW", "opcode": "07", "instruction": "NEG r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.08.MUL.W": {"space": "regW", "opcode": "08", "instruction": "MUL rr,#", "size": "W", "paths": {"normal": [15, "f d2 i15"]}},
+    "regW.09.MULS.W": {"space": "regW", "opcode": "09", "instruction": "MULS rr,#", "size": "W", "paths": {"normal": [13, "f d2 i13"]}},
+    "regW.0A.DIV.W": {"space": "regW", "opcode": "0A", "instruction": "DIV rr,#", "size": "W", "paths": {"normal": [23, "f d2 i23"]}},
+    "regW.0B.DIVS.W": {"space": "regW", "opcode": "0B", "instruction": "DIVS rr,#", "size": "W", "paths": {"normal": [26, "f d2 i26"]}},
+    "regW.0E.BS1F.W": {"space": "regW", "opcode": "0E", "instruction": "BS1F A,r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.0F.BS1B.W": {"space": "regW", "opcode": "0F", "instruction": "BS1B A,r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.12.EXTZ.W": {"space": "regW", "opcode": "12", "instruction": "EXTZ r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.13.EXTS.W": {"space": "regW", "opcode": "13", "instruction": "EXTS r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.14.PAA.W": {"space": "regW", "opcode": "14", "instruction": "PAA r", "size": "W", "paths": {"normal": [4, "f i4"]}},
+    "regW.16.MIRR.W": {"space": "regW", "opcode": "16", "instruction": "MIRR r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.19.MULA.W": {"space": "regW", "opcode": "19", "instruction": "MULA rr", "size": "W", "paths": {"normal": [19, "f i15 rDE rHL"]}},
+    "regW.1C.DJNZ.W": {"space": "regW", "opcode": "1C", "instruction": "DJNZ r,d8", "size": "W", "paths": {"taken": [6, "f d1 i4 x i2"], "fallthrough": [4, "f d1 i4"]}},
+    "regW.20.ANDCF.W": {"space": "regW", "opcode": "20", "instruction": "ANDCF #4,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.21.ORCF.W": {"space": "regW", "opcode": "21", "instruction": "ORCF #4,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.22.XORCF.W": {"space": "regW", "opcode": "22", "instruction": "XORCF #4,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.23.LDCF.W": {"space": "regW", "opcode": "23", "instruction": "LDCF #4,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.24.STCF.W": {"space": "regW", "opcode": "24", "instruction": "STCF #4,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.28.ANDCF.W": {"space": "regW", "opcode": "28", "instruction": "ANDCF A,r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.29.ORCF.W": {"space": "regW", "opcode": "29", "instruction": "ORCF A,r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.2A.XORCF.W": {"space": "regW", "opcode": "2A", "instruction": "XORCF A,r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.2B.LDCF.W": {"space": "regW", "opcode": "2B", "instruction": "LDCF A,r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.2C.STCF.W": {"space": "regW", "opcode": "2C", "instruction": "STCF A,r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.2E.LDC.W": {"space": "regW", "opcode": "2E", "instruction": "LDC cr,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.2F.LDC.W": {"space": "regW", "opcode": "2F", "instruction": "LDC r,cr", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.30.RES.W": {"space": "regW", "opcode": "30", "instruction": "RES #4,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.31.SET.W": {"space": "regW", "opcode": "31", "instruction": "SET #4,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.32.CHG.W": {"space": "regW", "opcode": "32", "instruction": "CHG #4,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.33.BIT.W": {"space": "regW", "opcode": "33", "instruction": "BIT #4,r", "size": "W", "paths": {"normal": [3, "f d1 i3"]}},
+    "regW.34.TSET.W": {"space": "regW", "opcode": "34", "instruction": "TSET #4,r", "size": "W", "paths": {"normal": [4, "f d1 i4"]}},
+    "regW.38.MINC1.W": {"space": "regW", "opcode": "38", "instruction": "MINC1 #,r", "size": "W", "paths": {"normal": [5, "f d2 i5"]}},
+    "regW.39.MINC2.W": {"space": "regW", "opcode": "39", "instruction": "MINC2 #,r", "size": "W", "paths": {"normal": [5, "f d2 i5"]}},
+    "regW.3A.MINC4.W": {"space": "regW", "opcode": "3A", "instruction": "MINC4 #,r", "size": "W", "paths": {"normal": [5, "f d2 i5"]}},
+    "regW.3C.MDEC1.W": {"space": "regW", "opcode": "3C", "instruction": "MDEC1 #,r", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.3D.MDEC2.W": {"space": "regW", "opcode": "3D", "instruction": "MDEC2 #,r", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.3E.MDEC4.W": {"space": "regW", "opcode": "3E", "instruction": "MDEC4 #,r", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.40.MUL.W": {"space": "regW", "opcode": "40-47", "instruction": "MUL RR,r", "size": "W", "paths": {"normal": [14, "f i14"]}},
+    "regW.48.MULS.W": {"space": "regW", "opcode": "48-4F", "instruction": "MULS RR,r", "size": "W", "paths": {"normal": [12, "f i12"]}},
+    "regW.50.DIV.W": {"space": "regW", "opcode": "50-57", "instruction": "DIV RR,r", "size": "W", "paths": {"normal": [23, "f i23"]}},
+    "regW.58.DIVS.W": {"space": "regW", "opcode": "58-5F", "instruction": "DIVS RR,r", "size": "W", "paths": {"normal": [26, "f i26"]}},
+    "regW.60.INC.W": {"space": "regW", "opcode": "60-67", "instruction": "INC #3,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.68.DEC.W": {"space": "regW", "opcode": "68-6F", "instruction": "DEC #3,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.70.SCC.W": {"space": "regW", "opcode": "70-7F", "instruction": "SCC cc,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.80.ADD.W": {"space": "regW", "opcode": "80-87", "instruction": "ADD R,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.88.LD.W": {"space": "regW", "opcode": "88-8F", "instruction": "LD R,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.90.ADC.W": {"space": "regW", "opcode": "90-97", "instruction": "ADC R,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.98.LD.W": {"space": "regW", "opcode": "98-9F", "instruction": "LD r,R", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.A0.SUB.W": {"space": "regW", "opcode": "A0-A7", "instruction": "SUB R,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.A8.LD.W": {"space": "regW", "opcode": "A8-AF", "instruction": "LD r,#3", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.B0.SBC.W": {"space": "regW", "opcode": "B0-B7", "instruction": "SBC R,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.B8.EX.W": {"space": "regW", "opcode": "B8-BF", "instruction": "EX R,r", "size": "W", "paths": {"normal": [3, "f i3"]}},
+    "regW.C0.AND.W": {"space": "regW", "opcode": "C0-C7", "instruction": "AND R,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.C8.ADD.W": {"space": "regW", "opcode": "C8", "instruction": "ADD r,#", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.C9.ADC.W": {"space": "regW", "opcode": "C9", "instruction": "ADC r,#", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.CA.SUB.W": {"space": "regW", "opcode": "CA", "instruction": "SUB r,#", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.CB.SBC.W": {"space": "regW", "opcode": "CB", "instruction": "SBC r,#", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.CC.AND.W": {"space": "regW", "opcode": "CC", "instruction": "AND r,#", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.CD.XOR.W": {"space": "regW", "opcode": "CD", "instruction": "XOR r,#", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.CE.OR.W": {"space": "regW", "opcode": "CE", "instruction": "OR r,#", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.CF.CP.W": {"space": "regW", "opcode": "CF", "instruction": "CP r,#", "size": "W", "paths": {"normal": [4, "f d2 i4"]}},
+    "regW.D0.XOR.W": {"space": "regW", "opcode": "D0-D7", "instruction": "XOR R,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.D8.CP.W": {"space": "regW", "opcode": "D8-DF", "instruction": "CP r,#3", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.E0.OR.W": {"space": "regW", "opcode": "E0-E7", "instruction": "OR R,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.E8.RLC.W": {"space": "regW", "opcode": "E8", "instruction": "RLC #4,r", "size": "W", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regW.E9.RRC.W": {"space": "regW", "opcode": "E9", "instruction": "RRC #4,r", "size": "W", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regW.EA.RL.W": {"space": "regW", "opcode": "EA", "instruction": "RL #4,r", "size": "W", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regW.EB.RR.W": {"space": "regW", "opcode": "EB", "instruction": "RR #4,r", "size": "W", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regW.EC.SLA.W": {"space": "regW", "opcode": "EC", "instruction": "SLA #4,r", "size": "W", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regW.ED.SRA.W": {"space": "regW", "opcode": "ED", "instruction": "SRA #4,r", "size": "W", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regW.EE.SLL.W": {"space": "regW", "opcode": "EE", "instruction": "SLL #4,r", "size": "W", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regW.EF.SRL.W": {"space": "regW", "opcode": "EF", "instruction": "SRL #4,r", "size": "W", "paths": {"normal": ["3+k", "f d1 i3 ik"]}},
+    "regW.F0.CP.W": {"space": "regW", "opcode": "F0-F7", "instruction": "CP R,r", "size": "W", "paths": {"normal": [2, "f i2"]}},
+    "regW.F8.RLC.W": {"space": "regW", "opcode": "F8", "instruction": "RLC A,r", "size": "W", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regW.F9.RRC.W": {"space": "regW", "opcode": "F9", "instruction": "RRC A,r", "size": "W", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regW.FA.RL.W": {"space": "regW", "opcode": "FA", "instruction": "RL A,r", "size": "W", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regW.FB.RR.W": {"space": "regW", "opcode": "FB", "instruction": "RR A,r", "size": "W", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regW.FC.SLA.W": {"space": "regW", "opcode": "FC", "instruction": "SLA A,r", "size": "W", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regW.FD.SRA.W": {"space": "regW", "opcode": "FD", "instruction": "SRA A,r", "size": "W", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regW.FE.SLL.W": {"space": "regW", "opcode": "FE", "instruction": "SLL A,r", "size": "W", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "regW.FF.SRL.W": {"space": "regW", "opcode": "FF", "instruction": "SRL A,r", "size": "W", "paths": {"normal": ["3+k", "f i3 ik"]}},
+    "relative.20.LDAR.W": {"space": "relative", "opcode": "20-27", "instruction": "LDAR R,d16", "size": "W", "paths": {"normal": [7, "f i7"]}},
+    "relative.30.LDAR.L": {"space": "relative", "opcode": "30-37", "instruction": "LDAR R,d16", "size": "L", "paths": {"normal": [7, "f i7"]}},
+    "srcB.04.PUSH.B": {"space": "srcB", "opcode": "04", "instruction": "PUSH (M)", "size": "B", "paths": {"normal": [6, "f i2 rB pushB"]}},
+    "srcB.06.RLD.B": {"space": "srcB", "opcode": "06", "instruction": "RLD A,(M)", "size": "B", "paths": {"normal": [14, "f i10 rB wB"]}},
+    "srcB.07.RRD.B": {"space": "srcB", "opcode": "07", "instruction": "RRD A,(M)", "size": "B", "paths": {"normal": [14, "f i10 rB wB"]}},
+    "srcB.10.LDI.B": {"space": "srcB", "opcode": "10", "instruction": "LDI (dst),(src)", "size": "B", "canonical": "83 85", "paths": {"normal": [8, "f i4 rB wB"]}},
+    "srcB.11.LDIR.B": {"space": "srcB", "opcode": "11", "instruction": "LDIR (dst),(src)", "size": "B", "canonical": "83 85", "paths": {"repeat": [7, "f i3 rB wB"], "final": [8, "f i3 rB wB i1"]}},
+    "srcB.12.LDD.B": {"space": "srcB", "opcode": "12", "instruction": "LDD (dst),(src)", "size": "B", "canonical": "83 85", "paths": {"normal": [8, "f i4 rB wB"]}},
+    "srcB.13.LDDR.B": {"space": "srcB", "opcode": "13", "instruction": "LDDR (dst),(src)", "size": "B", "canonical": "83 85", "paths": {"repeat": [7, "f i3 rB wB"], "final": [8, "f i3 rB wB i1"]}},
+    "srcB.14.CPI.B": {"space": "srcB", "opcode": "14", "instruction": "CPI A,(R)", "size": "B", "canonical": "80-87", "paths": {"normal": [6, "f i4 rB"]}},
+    "srcB.15.CPIR.B": {"space": "srcB", "opcode": "15", "instruction": "CPIR A,(R)", "size": "B", "canonical": "80-87", "paths": {"repeat": [6, "f i4 rB"], "final": [7, "f i4 rB i1"]}},
+    "srcB.16.CPD.B": {"space": "srcB", "opcode": "16", "instruction": "CPD A,(R)", "size": "B", "canonical": "80-87", "paths": {"normal": [6, "f i4 rB"]}},
+    "srcB.17.CPDR.B": {"space": "srcB", "opcode": "17", "instruction": "CPDR A,(R)", "size": "B", "canonical": "80-87", "paths": {"repeat": [6, "f i4 rB"], "final": [7, "f i4 rB i1"]}},
+    "srcB.19.LD.B": {"space": "srcB", "opcode": "19", "instruction": "LD (a16),(M)", "size": "B", "paths": {"normal": [8, "f d2 i4 rB wB"]}},
+    "srcB.20.LD.B": {"space": "srcB", "opcode": "20-27", "instruction": "LD R,(M)", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcB.30.EX.B": {"space": "srcB", "opcode": "30-37", "instruction": "EX (M),R", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.38.ADD.B": {"space": "srcB", "opcode": "38", "instruction": "ADD (M),#", "size": "B", "paths": {"normal": [7, "f d1 i3 rB wB"]}},
+    "srcB.39.ADC.B": {"space": "srcB", "opcode": "39", "instruction": "ADC (M),#", "size": "B", "paths": {"normal": [7, "f d1 i3 rB wB"]}},
+    "srcB.3A.SUB.B": {"space": "srcB", "opcode": "3A", "instruction": "SUB (M),#", "size": "B", "paths": {"normal": [7, "f d1 i3 rB wB"]}},
+    "srcB.3B.SBC.B": {"space": "srcB", "opcode": "3B", "instruction": "SBC (M),#", "size": "B", "paths": {"normal": [7, "f d1 i3 rB wB"]}},
+    "srcB.3C.AND.B": {"space": "srcB", "opcode": "3C", "instruction": "AND (M),#", "size": "B", "paths": {"normal": [7, "f d1 i3 rB wB"]}},
+    "srcB.3D.XOR.B": {"space": "srcB", "opcode": "3D", "instruction": "XOR (M),#", "size": "B", "paths": {"normal": [7, "f d1 i3 rB wB"]}},
+    "srcB.3E.OR.B": {"space": "srcB", "opcode": "3E", "instruction": "OR (M),#", "size": "B", "paths": {"normal": [7, "f d1 i3 rB wB"]}},
+    "srcB.3F.CP.B": {"space": "srcB", "opcode": "3F", "instruction": "CP (M),#", "size": "B", "paths": {"normal": [5, "f d1 i3 rB"]}},
+    "srcB.40.MUL.B": {"space": "srcB", "opcode": "40-47", "instruction": "MUL RR,(M)", "size": "B", "paths": {"normal": [13, "f i11 rB"]}},
+    "srcB.48.MULS.B": {"space": "srcB", "opcode": "48-4F", "instruction": "MULS RR,(M)", "size": "B", "paths": {"normal": [11, "f i9 rB"]}},
+    "srcB.50.DIV.B": {"space": "srcB", "opcode": "50-57", "instruction": "DIV RR,(M)", "size": "B", "paths": {"normal": [16, "f i14 rB"]}},
+    "srcB.58.DIVS.B": {"space": "srcB", "opcode": "58-5F", "instruction": "DIVS RR,(M)", "size": "B", "paths": {"normal": [19, "f i17 rB"]}},
+    "srcB.60.INC.B": {"space": "srcB", "opcode": "60-67", "instruction": "INC #3,(M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.68.DEC.B": {"space": "srcB", "opcode": "68-6F", "instruction": "DEC #3,(M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.78.RLC.B": {"space": "srcB", "opcode": "78", "instruction": "RLC (M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.79.RRC.B": {"space": "srcB", "opcode": "79", "instruction": "RRC (M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.7A.RL.B": {"space": "srcB", "opcode": "7A", "instruction": "RL (M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.7B.RR.B": {"space": "srcB", "opcode": "7B", "instruction": "RR (M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.7C.SLA.B": {"space": "srcB", "opcode": "7C", "instruction": "SLA (M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.7D.SRA.B": {"space": "srcB", "opcode": "7D", "instruction": "SRA (M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.7E.SLL.B": {"space": "srcB", "opcode": "7E", "instruction": "SLL (M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.7F.SRL.B": {"space": "srcB", "opcode": "7F", "instruction": "SRL (M)", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.80.ADD.B": {"space": "srcB", "opcode": "80-87", "instruction": "ADD R,(M)", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcB.88.ADD.B": {"space": "srcB", "opcode": "88-8F", "instruction": "ADD (M),R", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.90.ADC.B": {"space": "srcB", "opcode": "90-97", "instruction": "ADC R,(M)", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcB.98.ADC.B": {"space": "srcB", "opcode": "98-9F", "instruction": "ADC (M),R", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.A0.SUB.B": {"space": "srcB", "opcode": "A0-A7", "instruction": "SUB R,(M)", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcB.A8.SUB.B": {"space": "srcB", "opcode": "A8-AF", "instruction": "SUB (M),R", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.B0.SBC.B": {"space": "srcB", "opcode": "B0-B7", "instruction": "SBC R,(M)", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcB.B8.SBC.B": {"space": "srcB", "opcode": "B8-BF", "instruction": "SBC (M),R", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.C0.AND.B": {"space": "srcB", "opcode": "C0-C7", "instruction": "AND R,(M)", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcB.C8.AND.B": {"space": "srcB", "opcode": "C8-CF", "instruction": "AND (M),R", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.D0.XOR.B": {"space": "srcB", "opcode": "D0-D7", "instruction": "XOR R,(M)", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcB.D8.XOR.B": {"space": "srcB", "opcode": "D8-DF", "instruction": "XOR (M),R", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.E0.OR.B": {"space": "srcB", "opcode": "E0-E7", "instruction": "OR R,(M)", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcB.E8.OR.B": {"space": "srcB", "opcode": "E8-EF", "instruction": "OR (M),R", "size": "B", "paths": {"normal": [6, "f i2 rB wB"]}},
+    "srcB.F0.CP.B": {"space": "srcB", "opcode": "F0-F7", "instruction": "CP R,(M)", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcB.F8.CP.B": {"space": "srcB", "opcode": "F8-FF", "instruction": "CP (M),R", "size": "B", "paths": {"normal": [4, "f i2 rB"]}},
+    "srcL.20.LD.L": {"space": "srcL", "opcode": "20-27", "instruction": "LD R,(M)", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcL.80.ADD.L": {"space": "srcL", "opcode": "80-87", "instruction": "ADD R,(M)", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcL.88.ADD.L": {"space": "srcL", "opcode": "88-8F", "instruction": "ADD (M),R", "size": "L", "paths": {"normal": [10, "f i2 rL wL"]}},
+    "srcL.90.ADC.L": {"space": "srcL", "opcode": "90-97", "instruction": "ADC R,(M)", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcL.98.ADC.L": {"space": "srcL", "opcode": "98-9F", "instruction": "ADC (M),R", "size": "L", "paths": {"normal": [10, "f i2 rL wL"]}},
+    "srcL.A0.SUB.L": {"space": "srcL", "opcode": "A0-A7", "instruction": "SUB R,(M)", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcL.A8.SUB.L": {"space": "srcL", "opcode": "A8-AF", "instruction": "SUB (M),R", "size": "L", "paths": {"normal": [10, "f i2 rL wL"]}},
+    "srcL.B0.SBC.L": {"space": "srcL", "opcode": "B0-B7", "instruction": "SBC R,(M)", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcL.B8.SBC.L": {"space": "srcL", "opcode": "B8-BF", "instruction": "SBC (M),R", "size": "L", "paths": {"normal": [10, "f i2 rL wL"]}},
+    "srcL.C0.AND.L": {"space": "srcL", "opcode": "C0-C7", "instruction": "AND R,(M)", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcL.C8.AND.L": {"space": "srcL", "opcode": "C8-CF", "instruction": "AND (M),R", "size": "L", "paths": {"normal": [10, "f i2 rL wL"]}},
+    "srcL.D0.XOR.L": {"space": "srcL", "opcode": "D0-D7", "instruction": "XOR R,(M)", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcL.D8.XOR.L": {"space": "srcL", "opcode": "D8-DF", "instruction": "XOR (M),R", "size": "L", "paths": {"normal": [10, "f i2 rL wL"]}},
+    "srcL.E0.OR.L": {"space": "srcL", "opcode": "E0-E7", "instruction": "OR R,(M)", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcL.E8.OR.L": {"space": "srcL", "opcode": "E8-EF", "instruction": "OR (M),R", "size": "L", "paths": {"normal": [10, "f i2 rL wL"]}},
+    "srcL.F0.CP.L": {"space": "srcL", "opcode": "F0-F7", "instruction": "CP R,(M)", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcL.F8.CP.L": {"space": "srcL", "opcode": "F8-FF", "instruction": "CP (M),R", "size": "L", "paths": {"normal": [6, "f i2 rL"]}},
+    "srcW.04.PUSH.W": {"space": "srcW", "opcode": "04", "instruction": "PUSH (M)", "size": "W", "paths": {"normal": [6, "f i2 rW pushW"]}},
+    "srcW.10.LDI.W": {"space": "srcW", "opcode": "10", "instruction": "LDI (dst),(src)", "size": "W", "canonical": "93 95", "paths": {"normal": [8, "f i4 rW wW"]}},
+    "srcW.11.LDIR.W": {"space": "srcW", "opcode": "11", "instruction": "LDIR (dst),(src)", "size": "W", "canonical": "93 95", "paths": {"repeat": [7, "f i3 rW wW"], "final": [8, "f i3 rW wW i1"]}},
+    "srcW.12.LDD.W": {"space": "srcW", "opcode": "12", "instruction": "LDD (dst),(src)", "size": "W", "canonical": "93 95", "paths": {"normal": [8, "f i4 rW wW"]}},
+    "srcW.13.LDDR.W": {"space": "srcW", "opcode": "13", "instruction": "LDDR (dst),(src)", "size": "W", "canonical": "93 95", "paths": {"repeat": [7, "f i3 rW wW"], "final": [8, "f i3 rW wW i1"]}},
+    "srcW.14.CPI.W": {"space": "srcW", "opcode": "14", "instruction": "CPI WA,(R)", "size": "W", "canonical": "90-97", "paths": {"normal": [6, "f i4 rW"]}},
+    "srcW.15.CPIR.W": {"space": "srcW", "opcode": "15", "instruction": "CPIR WA,(R)", "size": "W", "canonical": "90-97", "paths": {"repeat": [6, "f i4 rW"], "final": [7, "f i4 rW i1"]}},
+    "srcW.16.CPD.W": {"space": "srcW", "opcode": "16", "instruction": "CPD WA,(R)", "size": "W", "canonical": "90-97", "paths": {"normal": [6, "f i4 rW"]}},
+    "srcW.17.CPDR.W": {"space": "srcW", "opcode": "17", "instruction": "CPDR WA,(R)", "size": "W", "canonical": "90-97", "paths": {"repeat": [6, "f i4 rW"], "final": [7, "f i4 rW i1"]}},
+    "srcW.19.LD.W": {"space": "srcW", "opcode": "19", "instruction": "LD (a16),(M)", "size": "W", "paths": {"normal": [8, "f d2 i4 rW wW"]}},
+    "srcW.20.LD.W": {"space": "srcW", "opcode": "20-27", "instruction": "LD R,(M)", "size": "W", "paths": {"normal": [4, "f i2 rW"]}},
+    "srcW.30.EX.W": {"space": "srcW", "opcode": "30-37", "instruction": "EX (M),R", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.38.ADD.W": {"space": "srcW", "opcode": "38", "instruction": "ADD (M),#", "size": "W", "paths": {"normal": [8, "f d2 i4 rW wW"]}},
+    "srcW.39.ADC.W": {"space": "srcW", "opcode": "39", "instruction": "ADC (M),#", "size": "W", "paths": {"normal": [8, "f d2 i4 rW wW"]}},
+    "srcW.3A.SUB.W": {"space": "srcW", "opcode": "3A", "instruction": "SUB (M),#", "size": "W", "paths": {"normal": [8, "f d2 i4 rW wW"]}},
+    "srcW.3B.SBC.W": {"space": "srcW", "opcode": "3B", "instruction": "SBC (M),#", "size": "W", "paths": {"normal": [8, "f d2 i4 rW wW"]}},
+    "srcW.3C.AND.W": {"space": "srcW", "opcode": "3C", "instruction": "AND (M),#", "size": "W", "paths": {"normal": [8, "f d2 i4 rW wW"]}},
+    "srcW.3D.XOR.W": {"space": "srcW", "opcode": "3D", "instruction": "XOR (M),#", "size": "W", "paths": {"normal": [8, "f d2 i4 rW wW"]}},
+    "srcW.3E.OR.W": {"space": "srcW", "opcode": "3E", "instruction": "OR (M),#", "size": "W", "paths": {"normal": [8, "f d2 i4 rW wW"]}},
+    "srcW.3F.CP.W": {"space": "srcW", "opcode": "3F", "instruction": "CP (M),#", "size": "W", "paths": {"normal": [6, "f d2 i4 rW"]}},
+    "srcW.40.MUL.W": {"space": "srcW", "opcode": "40-47", "instruction": "MUL RR,(M)", "size": "W", "paths": {"normal": [16, "f i14 rW"]}},
+    "srcW.48.MULS.W": {"space": "srcW", "opcode": "48-4F", "instruction": "MULS RR,(M)", "size": "W", "paths": {"normal": [14, "f i12 rW"]}},
+    "srcW.50.DIV.W": {"space": "srcW", "opcode": "50-57", "instruction": "DIV RR,(M)", "size": "W", "paths": {"normal": [24, "f i22 rW"]}},
+    "srcW.58.DIVS.W": {"space": "srcW", "opcode": "58-5F", "instruction": "DIVS RR,(M)", "size": "W", "paths": {"normal": [27, "f i25 rW"]}},
+    "srcW.60.INC.W": {"space": "srcW", "opcode": "60-67", "instruction": "INC #3,(M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.68.DEC.W": {"space": "srcW", "opcode": "68-6F", "instruction": "DEC #3,(M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.78.RLC.W": {"space": "srcW", "opcode": "78", "instruction": "RLC (M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.79.RRC.W": {"space": "srcW", "opcode": "79", "instruction": "RRC (M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.7A.RL.W": {"space": "srcW", "opcode": "7A", "instruction": "RL (M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.7B.RR.W": {"space": "srcW", "opcode": "7B", "instruction": "RR (M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.7C.SLA.W": {"space": "srcW", "opcode": "7C", "instruction": "SLA (M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.7D.SRA.W": {"space": "srcW", "opcode": "7D", "instruction": "SRA (M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.7E.SLL.W": {"space": "srcW", "opcode": "7E", "instruction": "SLL (M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.7F.SRL.W": {"space": "srcW", "opcode": "7F", "instruction": "SRL (M)", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.80.ADD.W": {"space": "srcW", "opcode": "80-87", "instruction": "ADD R,(M)", "size": "W", "paths": {"normal": [4, "f i2 rW"]}},
+    "srcW.88.ADD.W": {"space": "srcW", "opcode": "88-8F", "instruction": "ADD (M),R", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.90.ADC.W": {"space": "srcW", "opcode": "90-97", "instruction": "ADC R,(M)", "size": "W", "paths": {"normal": [4, "f i2 rW"]}},
+    "srcW.98.ADC.W": {"space": "srcW", "opcode": "98-9F", "instruction": "ADC (M),R", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.A0.SUB.W": {"space": "srcW", "opcode": "A0-A7", "instruction": "SUB R,(M)", "size": "W", "paths": {"normal": [4, "f i2 rW"]}},
+    "srcW.A8.SUB.W": {"space": "srcW", "opcode": "A8-AF", "instruction": "SUB (M),R", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.B0.SBC.W": {"space": "srcW", "opcode": "B0-B7", "instruction": "SBC R,(M)", "size": "W", "paths": {"normal": [4, "f i2 rW"]}},
+    "srcW.B8.SBC.W": {"space": "srcW", "opcode": "B8-BF", "instruction": "SBC (M),R", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.C0.AND.W": {"space": "srcW", "opcode": "C0-C7", "instruction": "AND R,(M)", "size": "W", "paths": {"normal": [4, "f i2 rW"]}},
+    "srcW.C8.AND.W": {"space": "srcW", "opcode": "C8-CF", "instruction": "AND (M),R", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.D0.XOR.W": {"space": "srcW", "opcode": "D0-D7", "instruction": "XOR R,(M)", "size": "W", "paths": {"normal": [4, "f i2 rW"]}},
+    "srcW.D8.XOR.W": {"space": "srcW", "opcode": "D8-DF", "instruction": "XOR (M),R", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.E0.OR.W": {"space": "srcW", "opcode": "E0-E7", "instruction": "OR R,(M)", "size": "W", "paths": {"normal": [4, "f i2 rW"]}},
+    "srcW.E8.OR.W": {"space": "srcW", "opcode": "E8-EF", "instruction": "OR (M),R", "size": "W", "paths": {"normal": [6, "f i2 rW wW"]}},
+    "srcW.F0.CP.W": {"space": "srcW", "opcode": "F0-F7", "instruction": "CP R,(M)", "size": "W", "paths": {"normal": [4, "f i2 rW"]}},
+    "srcW.F8.CP.W": {"space": "srcW", "opcode": "F8-FF", "instruction": "CP (M),R", "size": "W", "paths": {"normal": [4, "f i2 rW"]}}
+  }
+}

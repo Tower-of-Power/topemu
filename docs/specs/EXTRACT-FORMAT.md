@@ -142,3 +142,57 @@ These are transaction-level comparisons with one generator per CPU.
 The Z80 rows cannot distinguish boundaries within a stretch of quiet
 T-states, and neither corpus records interrupt-sample edges. Register
 results and general data-bus values belong to the CPU execution gate.
+
+## EXTRACT-FORMAT v2 proposal
+
+Opt in with `(version, cpu) = (2, "tlcs900h")`. Version 1, its two
+grammars and its checkers stay unchanged. Reject unrecognised pairs.
+[NGP input](ngp/tlcs900h.extract.json) uses local **states**. The
+[CPU header](../../crates/top-tlcs900/src/lib.rs) §§2–8 defines fields,
+effects, evidence and physical expansion. Require unique keys, disjoint
+(lead, second-byte) selectors across spaces and disjoint opcode selectors
+within each space. For example, F3 13 selects `relative`, while F3 03
+selects `dst`. An unconstrained second byte matches all values.
+
+- Match either a `base` form's `opcode` or a `prefixes` triple
+  `[selector, mode, sequence]` followed by a form in that space. A selector
+  is a hex byte or inclusive hex range, optionally followed after a space
+  by a second hex byte or eight MSB-first bits with dots free. That second
+  byte is **part of** the prefix data. Consume exactly the bytes in the
+  prefix sequence, then test the next byte as `opcode`. Unmatched lead,
+  selector or opcode consumes through the failing byte only, retains
+  completed prefix work and takes `entries[fallback]`. Optional `canonical`
+  lists documented lead bytes/ranges separated by spaces. Other matching
+  prefixes use the aliases in §6.
+- Form keys are stable family IDs. Append mode to distinguish addressing
+  variants. `size` names the encoded operation width. `paths` values
+  and `entries` are `[nominal states, sequence]`. Add prefix states once.
+  For IRQ or NMI select `irqSxV` for narrow regions (stack S, vector V
+  in bits), otherwise use the 16/16 row. Split the transfers before
+  checking that total. The 8/8 internal reduction is provisional (U-1307).
+  SWI and illegal-instruction entry have no printed narrow-stack total.
+  Split their beats normally without applying an IRQ budget adjustment.
+  A null total leaves elapsed time unqualified. Choose `normal`, condition
+  `taken/fallthrough` (DJNZ tests the decremented result), EI
+  `enable/disable` (disable iff low three bits are seven), or A-indexed
+  byte `valid/high` (high iff A bit 3 set). Expand `3+k` with `counts.k`.
+  For n elements use n−1 `repeat` bodies then `final`, stripping the prefix
+  and leading `f` on all but the first. Each body is interruptible at its end.
+  For an XBC alias, check one iteration and its exit conditions (CPU §5).
+- Split on spaces. `f` consumes one opcode byte, `dN` N stream bytes.
+  `iN` offers N internal states for prefetch, `ik` offers k (omit zero).
+  Treat adjacent internal tokens as one refill window. With
+  `demand: "next-window"`, a miss on the first `f` adds a full beat.
+  For each later miss in `dN` or a suffix `f`, fetch immediately and
+  subtract the quoted beat cost from the next window of this instruction
+  before speculative refill. Floor the remaining budget at zero and discard
+  any excess charge at that window. Excess time and dynamic holds delay
+  subsequent events (§8.1).
+  `idle` costs one state without refill. `rB/W/L`, `wB/W/L` are operand
+  transfers, `rDE rHL` ordered word reads, `push`/`pop` plus B/W/L/SR/PC
+  stack transfers, `v` and `vReset` vector reads. `x` redirects and flushes,
+  `halt` enters standby. Use §8 to expand queue hits, misses, split beats
+  and waits before comparing ordered events, lanes, durations and samples.
+  `signals.default` marks the final state, also on repeat. `sample: defer`
+  and exception/reset entries suppress that poll. `haltRun` uses its own
+  rising-edge poll. A null edge denotes the §8 fallback, never a missing poll.
