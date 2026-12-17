@@ -453,8 +453,11 @@ fn a2600_cartridge_address_and_data_snoop() {
                 &mut cart,
                 &mut m.riot,
                 &mut m.board,
-                &mut m.ports,
-                m.parameters.config,
+                InputBus {
+                    tia: &m.tia,
+                    ports: &mut m.ports,
+                    config: m.parameters.config
+                },
                 proposal,
                 0
             ),
@@ -714,3 +717,5 @@ fn a2600_synthetic_low_address_mapper_boot() {
         assert_eq!(hit.window.bank, Bank::Rom(1));
     }
 }
+
+mod video;

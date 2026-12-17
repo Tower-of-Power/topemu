@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 top-state = { path = "../top-state" }
+top-bus = { path = "../top-bus" }

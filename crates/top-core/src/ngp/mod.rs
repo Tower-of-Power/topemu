@@ -484,6 +484,8 @@
 pub mod mcu;
 
 mod board;
+mod rtc;
+pub use rtc::Rtc;
 mod sound;
 mod state;
 #[cfg(test)]
@@ -510,7 +512,7 @@ pub use top_time::NgpTimebase;
 
 pub const BIOS_LEN: usize = 0x1_0000;
 const CAPACITY: usize = 32;
-const EPOCH: u32 = 1;
+const EPOCH: u32 = 2;
 const RESET_HOLD: u64 = 10 * top_tlcs900::period(4);
 static TABLE: ResourceTable =
     ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
@@ -545,6 +547,7 @@ pub struct Machine {
     mcu: Mcu,
     sound: Z80,
     board: Board,
+    rtc: Rtc,
     memory: Memory,
 }
 
@@ -553,6 +556,7 @@ pub struct Config {
     bios: Box<[u8]>,
     cart: Box<[u8]>,
     synthetic: bool,
+    calendar: [u8; 7],
 }
 
 impl Config {
@@ -560,6 +564,7 @@ impl Config {
         let mut hash = Sha256::new();
         hash.update(b"NGP ");
         hash.update([self.model as u8, u8::from(self.synthetic), 1, 1, 1]); // tie, cut and input policies
+        hash.update(self.calendar);
         hash.update(Grid::TICKS_PER_SECOND.to_be_bytes());
         hash.update(TABLE.fingerprint().to_be_bytes());
         hash.update(sha1::Sha1::digest(&self.bios));
@@ -597,6 +602,33 @@ impl System<Ngp> {
                 bios,
                 cart,
                 synthetic: true,
+                calendar: rtc::FIXED,
+            },
+            instance,
+        )
+    }
+
+    /// Boot a resolved stock BIOS without a cartridge, with a fixed RTC seed.
+    /// The caller validates the firmware role and SHA-1 in top-content.
+    /// Calendar bytes follow $91–97 (MCU §20).
+    /// # Errors
+    /// Rejects the wrong firmware length, an invalid seed or an invalid state layout.
+    pub fn ngp_bios(
+        model: Model,
+        bios: Box<[u8]>,
+        calendar: [u8; 7],
+        instance: NonZeroU64,
+    ) -> Result<Self, StateError> {
+        if bios.len() != BIOS_LEN || !rtc::valid_seed(calendar) {
+            return Err(StateError::Layout);
+        }
+        Self::power_on_ngp(
+            Config {
+                model,
+                bios,
+                cart: Box::default(),
+                synthetic: false,
+                calendar,
             },
             instance,
         )
@@ -615,6 +647,7 @@ impl System<Ngp> {
         };
         let machine = Machine {
             board: Board::new(config.synthetic),
+            rtc: Rtc::new(config.calendar),
             config,
             cpu: Cpu::power_on(RESET_HOLD, 4),
             mcu: Mcu::default(),
@@ -651,7 +684,7 @@ impl System<Ngp> {
     pub fn ngp_peek(&self, address: u32) -> u8 {
         let m = &self.machine.sys;
         m.board
-            .read(&m.config, &m.memory, &m.mcu, address & 0xff_ffff)
+            .read(&m.config, &m.memory, &m.mcu, &m.rtc, address & 0xff_ffff)
     }
 
     #[must_use]
@@ -711,6 +744,7 @@ impl Machine {
             b.sound.pending_effect(),
             b.enabled.then(|| self.sound.now().max(b.retry)),
             Some(b.raster.next),
+            Some(self.rtc.next),
         ]
         .into_iter()
         .flatten()
@@ -725,7 +759,7 @@ impl Machine {
         let pins = self.sound_inputs();
         let data = self
             .board
-            .sample_main(&self.config, &self.memory, &prior, at);
+            .sample_main(&self.config, &self.memory, &prior, &self.rtc, at);
         let zdata = self.sample_sound(at);
         let mut reset = false;
         while let Some(event) = self.board.events[0].filter(|e| e.at == at) {
@@ -734,9 +768,7 @@ impl Machine {
             match event.input() {
                 Input::Pad(bits) => self.board.pad = bits,
                 Input::Power(down) => {
-                    if down && !self.board.power && self.board.io[1] & 4 != 0 {
-                        self.mcu.request(Source::Nmi);
-                    }
+                    self.mcu.power_pin(down, self.board.io[1] & 4 != 0);
                     self.board.power = down;
                 }
                 Input::Reset => reset = true,
@@ -747,6 +779,9 @@ impl Machine {
         }
         self.mcu.advance_to(at);
         reset |= self.mcu.take_reset();
+        if self.rtc.next == at {
+            self.rtc.second();
+        }
         if reset {
             self.reset(at);
         }
@@ -756,6 +791,7 @@ impl Machine {
                 && !self.mcu.dma_active()
                 && self.cpu.instruction_address() >= 0xff_0000,
             board: &mut self.board,
+            rtc: &mut self.rtc,
             memory: &mut self.memory,
             mcu: &mut self.mcu,
             prior,
@@ -787,6 +823,7 @@ impl Machine {
         });
         self.cpu = Cpu::power_on(end.max(at.saturating_add(RESET_HOLD)), 4);
         self.mcu = Mcu::reset_at(at);
+        self.mcu.power_pin(b.power, false);
         b.selects = board::Selects::new(self.config.synthetic);
         b.io = [0; 6];
         assert!(self.memory.video.write(0x7e2, &[0]));

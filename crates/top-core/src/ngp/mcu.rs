@@ -553,8 +553,10 @@
 //! The researcher must not implement the components examined. No hardware
 //! run or ROM material accompanies this specification.
 
+mod adc;
 mod dma;
 mod interrupt;
+mod serial;
 #[cfg(test)]
 mod tests;
 mod timers;
@@ -610,6 +612,12 @@ pub struct Mcu {
     wake_id: u64,
     #[id(13)]
     warm_until: u64,
+    #[id(14)]
+    adc: adc::Adc,
+    #[id(15)]
+    serial: [serial::Serial; 2],
+    #[id(16)]
+    ode: u8,
 }
 
 impl Default for Mcu {
@@ -628,6 +636,9 @@ impl Default for Mcu {
             restart: 0,
             wake_id: 0,
             warm_until: 0,
+            adc: adc::Adc::default(),
+            serial: [serial::Serial::default(); 2],
+            ode: 0,
         }
         .cold_pins()
     }
@@ -642,16 +653,30 @@ impl Mcu {
     #[must_use]
     pub fn read(&self, addr: u8) -> u8 {
         match addr {
+            0x50..=0x57 => self.serial[usize::from(addr >= 0x54)].read(addr),
+            0x58 => self.ode,
+            0x60..=0x67 | 0x6d => self.adc.read(addr),
             0x6e => self.wdmod,
             0x70..=0x7a => self.irq.read(addr),
             0x80 => self.gear,
             _ => self.timers.read(addr),
         }
     }
+    /// Apply read strobes only at commit, after same-tick device deadlines.
+    pub fn commit_read(&mut self, addr: u8) {
+        match addr {
+            0x50..=0x57 => self.serial[usize::from(addr >= 0x54)].commit_read(&mut self.irq, addr),
+            0x60..=0x67 => self.adc.commit_read(&mut self.irq, addr),
+            _ => {}
+        }
+    }
     /// One committed main-bus byte. The CPU wrapper applies gear before
     /// another transition can issue. DMA applies it at unit completion.
     pub fn write(&mut self, addr: u8, value: u8) {
         match addr {
+            0x50..=0x57 => self.serial[usize::from(addr >= 0x54)].write(addr, value),
+            0x58 => self.ode = value & 3,
+            0x6d => self.adc.write(value),
             0x6e => {
                 self.wdmod = value;
                 if value & 128 != 0 {
@@ -672,6 +697,16 @@ impl Mcu {
             0x7c..=0x7f => self.irq.selectors[usize::from(addr - 0x7c)] = value & 31,
             0x80 => self.gear = value & 7,
             _ => self.timers.write(addr, value),
+        }
+    }
+    // U-1320. Track the physical level even behind the closed gate,
+    // so reopening it never creates an edge or loses the next press.
+    pub(super) fn power_pin(&mut self, down: bool, enabled: bool) {
+        if enabled {
+            self.pin(Source::Nmi, !down);
+        } else {
+            let mask = 1 << Source::Nmi as u8;
+            self.irq.pins = (self.irq.pins & !mask) | if down { 0 } else { mask };
         }
     }
     pub fn pin(&mut self, src: Source, high: bool) {
@@ -731,7 +766,13 @@ impl Mcu {
         } else {
             u64::MAX
         };
-        self.timers.next().min(watchdog)
+        let running = self.timers.prescaler();
+        self.timers
+            .next()
+            .min(watchdog)
+            .min(self.adc.next())
+            .min(self.serial[0].next(running))
+            .min(self.serial[1].next(running))
     }
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {
@@ -745,7 +786,7 @@ impl Mcu {
             self.now.checked_add(delta)
         }
     }
-    /// Process the timer and watchdog change phase through tick t inclusive.
+    /// Process the clocked MCU change phase through tick t inclusive.
     /// For an exclusive cut T, stop at T−1. Never step through a board
     /// interaction (in particular a watchdog reset) without settling it.
     #[allow(clippy::cast_possible_truncation)] // Enabled watchdog bounds delta to at most 2^23 ticks.
@@ -762,7 +803,11 @@ impl Mcu {
         while self.now < t {
             let delta = self.delta().min(t - self.now);
             self.now += delta;
-            self.timers.elapse(&mut self.irq, delta);
+            let t2 = self.timers.elapse(&mut self.irq, delta);
+            for (port, tx) in self.serial.iter_mut().zip([Source::Tx0, Source::Tx1]) {
+                port.elapse(&mut self.irq, tx, delta, self.timers.prescaler(), t2);
+            }
+            self.adc.elapse(&mut self.irq, delta);
             if self.watchdog {
                 self.elapsed += delta as u32;
                 if self.elapsed == self.period() {
@@ -850,7 +895,7 @@ impl Stateful for Mcu {
     type Scalars = Self;
     type Config = ();
     const CHUNK: [u8; 4] = *b"NMCU";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
     fn config(&self) -> &() {
         &()
     }
@@ -862,6 +907,9 @@ impl Stateful for Mcu {
     }
     fn validate(s: &Self, (): &()) -> Result<(), StateError> {
         if !s.irq.valid()
+            || !s.adc.valid()
+            || !s.serial.iter().all(|port| port.valid())
+            || s.ode > 3
             || s.gear > 7
             || s.elapsed >= s.period()
             || !s.unit.valid()

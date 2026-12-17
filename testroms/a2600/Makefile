@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 CA65 ?= ca65
 LD65 ?= ld65
-OUT ?= $(HOME)/.cache/topemu-scratch/369
-ROMS := timer mirrors sync eeprom keypad driving
+OUT ?= $(HOME)/.cache/topemu-scratch/371
+ROMS := timer mirrors sync cells late eeprom keypad driving
 IMAGES := $(addprefix $(OUT)/,$(addsuffix .a26,$(ROMS)))
 
 .PHONY: all

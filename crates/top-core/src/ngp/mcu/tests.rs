@@ -1111,3 +1111,97 @@ fn alarm_disarm_and_power_gate_ties() {
         assert_eq!(m.pending(Source::Int0), event >= 10);
     }
 }
+
+// MCU §12, U-1315. Console durations are single-source (ares).
+#[test]
+fn battery_conversion_and_result_read_strobes() {
+    for (mode, period) in [(0, 320), (8, 640)] {
+        let mut m = Mcu::default();
+        write(&mut m, &[(0x70, 0x50), (0x6d, mode | 4)]);
+        assert_eq!(m.read(0x6d), mode | 0x40);
+        m.advance_to(period - 1);
+        m.write(0x80, 0);
+        reload(&mut m);
+        assert!(!m.pending(Source::Ad));
+        m.advance_to(period);
+        assert_eq!(m.read(0x6d), mode | 0x80);
+        let sample = u16::from_le_bytes([m.read(0x60), m.read(0x61)]);
+        assert_eq!((sample >> 6, sample & 63), (1023, 63));
+        assert_eq!((m.sample().vector, m.sample().level), (0x70, 5));
+        m.commit_read(0x60);
+        assert_eq!(m.read(0x6d), mode);
+        m.commit_read(0x63);
+        assert!(m.pending(Source::Ad));
+        m.commit_read(0x61);
+        assert!(!m.pending(Source::Ad));
+    }
+}
+
+#[test]
+fn scan_repeats_until_cancelled_and_only_requests_at_sequence_end() {
+    let mut m = Mcu::default();
+    m.write(0x6d, 0x37);
+    for channel in 0..4u8 {
+        m.advance_to(320 * (1 + u64::from(channel)));
+        assert_eq!(m.read(0x61 + 2 * channel), 255);
+        assert_eq!(m.pending(Source::Ad), channel == 3);
+    }
+    assert_eq!(m.read(0x6d), 0xf3);
+    m.commit_read(0x63);
+    m.write(0x6d, 0x13);
+    m.advance_to(2559);
+    assert!(!m.pending(Source::Ad));
+    m.advance_to(2560);
+    assert_eq!(m.read(0x6d), 0x93);
+    assert!(m.pending(Source::Ad));
+}
+
+// U-1320. No RX or external clock, CTS0 high. Internal UART timing
+// uses the provisional console fc, including across gear changes.
+#[test]
+fn disconnected_serial_and_local_transmit() {
+    let mut m = Mcu::default();
+    write(
+        &mut m,
+        &[
+            (0x20, 128),
+            (0x52, 0x69),
+            (0x53, 5),
+            (0x50, 0x55),
+            (0x55, 1),
+            (0x56, 0x20),
+            (0x54, 0xaa),
+        ],
+    );
+    m.advance_to(10_000);
+    assert_eq!((m.read(0x50), m.read(0x54)), (0, 0));
+    assert_eq!((m.read(0x77), m.read(0x78)), (0, 0));
+    m.write(0x52, 0x29);
+    m.write(0x80, 0);
+    m.advance_to(15_759);
+    reload(&mut m);
+    assert!(!m.pending(Source::Tx0));
+    m.advance_to(15_760);
+    assert_eq!(m.read(0x77), 128);
+    m.request(Source::Rx0);
+    m.commit_read(0x54);
+    assert_eq!(m.read(0x77), 136);
+    m.commit_read(0x50);
+    assert_eq!(m.read(0x77), 128);
+    assert!(!m.pending(Source::Rx1));
+}
+
+#[test]
+fn serial_counts_timer_matches_even_with_t2_pending() {
+    let mut m = Mcu::default();
+    write(
+        &mut m,
+        &[(0x26, 1), (0x28, 1), (0x20, 0x84), (0x56, 8), (0x54, 0x55)],
+    );
+    let stop = 256 * 16 * 9;
+    m.advance_to(stop - 1);
+    assert!(m.pending(Source::T2));
+    assert!(!m.pending(Source::Tx1));
+    m.advance_to(stop);
+    assert!(m.pending(Source::Tx1));
+}

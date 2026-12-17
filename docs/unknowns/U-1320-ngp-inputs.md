@@ -18,9 +18,14 @@ generator formula [1] pp. 134–136 this is consistent with fc at 6.144 MHz.
 edges. Scan AN0–3 with known batteries. Compare B1.2 and TX pending with no cable,
 open cable and peer RTS toggled. Measure TX bit widths at each gear.
 
-**Current implementation choice.** Spec only. Use timestamped Power and the ares
-active-low gated line, full-scale default samples and disconnected high input
-(single-source (ares) [2]). No fabricated peer RX. Provisionally use one master
-tick per fc period for SIO regardless of gear (320 ticks per BIOS UART bit).
+**Current implementation choice.** BOOTIO1 tracks the active-low Power pin
+through gate changes. Only transitions while enabled can request NMI,
+including releases with IIMC.0 set. Opening the gate on a held press does
+not generate a transition (ADR-0019). Use full-scale default samples and
+disconnected high link sense (single-source (ares) [2]). Provisionally hold
+CTS0 high, so enabling flow control stalls the next frame. There is no
+peer RX or external clock. Count one master tick per fc period for SIO
+regardless of gear (320 master ticks per BIOS UART bit). Check the idle
+CTS level, first-bit phase, and writes during a pending transfer on hardware.
 
 See also [U-1329](U-1329-ngp-power-panel-input-lines.md).

@@ -34,8 +34,11 @@ fn write(machine: &mut Machine, addr: u16, data: u8, at: u64) {
         &mut machine.cart,
         &mut machine.riot,
         &mut machine.board,
-        &mut machine.ports,
-        machine.parameters.config,
+        InputBus {
+            tia: &machine.tia,
+            ports: &mut machine.ports,
+            config: machine.parameters.config,
+        },
         proposal,
         at,
     );
@@ -100,7 +103,7 @@ fn a2600_keypad_scans_rows_and_uses_ddr_release() {
     play(&mut system, 1);
     let m = &mut system.machine.sys;
     let read = |m: &Machine, at| {
-        [8, 9, 12].map(|reg| m.ports.tia_read(reg, 0xff, at, m.parameters.config))
+        [8, 9, 12].map(|reg| m.ports.tia_read(&m.tia, reg, 0xff, at, m.parameters.config))
     };
     assert_eq!(read(m, 1), [0x3f, 0x3f, 0xbf]);
     assert_eq!(read(m, 155 * COLOUR_TICKS)[0], 0x3f);
@@ -183,17 +186,27 @@ fn a2600_paddle_thresholds_and_movement() {
         // A short dump retains charge. Switching the pot preserves it too.
         let at = system.cut().edge;
         let m = &mut system.machine.sys;
-        m.ports.vblank(config, 0xff, at, 0x80);
-        assert_eq!(m.ports.tia_read(8, 0, at, config), 0);
-        m.ports.vblank(config, 0xff, at + COLOUR_TICKS, 0);
-        assert_eq!(m.ports.tia_read(8, 0, at + COLOUR_TICKS, config), 0x80);
+        m.tia.timing.start_clock(Some((1, 0x80)));
+        m.ports.vblank(config, 0xff, at, m.tia.timing.vblank_pins());
+        assert_eq!(m.ports.tia_read(&m.tia, 8, 0, at, config), 0);
+        m.tia.timing.start_clock(Some((1, 0)));
+        m.ports
+            .vblank(config, 0xff, at + COLOUR_TICKS, m.tia.timing.vblank_pins());
+        assert_eq!(
+            m.ports.tia_read(&m.tia, 8, 0, at + COLOUR_TICKS, config),
+            0x80
+        );
         m.ports.jacks[0].sample(A2600InputChange::from_input(Input::Paddles {
             port: 0,
             resistance: [65535; 2],
             fire: [false; 2],
         }));
-        m.ports.publish(config, 0xff, at + COLOUR_TICKS);
-        assert_eq!(m.ports.tia_read(8, 0, at + COLOUR_TICKS, config), 0x80);
+        m.ports
+            .publish(config, 0xff, at + COLOUR_TICKS, m.tia.timing.vblank_pins());
+        assert_eq!(
+            m.ports.tia_read(&m.tia, 8, 0, at + COLOUR_TICKS, config),
+            0x80
+        );
     }
 }
 

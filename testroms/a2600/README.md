@@ -5,10 +5,10 @@ as the NES fixtures. The expected results below come from the RIOT and
 TIA specifications and ADR-0020. Run the tests on the core with:
 
 ```sh
-make -C testroms/a2600
-(cd "$HOME/.cache/topemu-scratch/369" && sha256sum -c "$OLDPWD/testroms/a2600/SHA256SUMS")
-TOP_A2600_TESTROMS="$HOME/.cache/topemu-scratch/369" \
-  top-cargo test -p top-core --lib a2600_ca65_roms -- --ignored --nocapture
+export TOP_A2600_TESTROMS="$HOME/.cache/topemu-scratch/371"
+make -C testroms/a2600 OUT="$TOP_A2600_TESTROMS"
+(cd "$TOP_A2600_TESTROMS" && sha256sum -c "$OLDPWD/testroms/a2600/SHA256SUMS")
+top-cargo test -p top-core --lib a2600_ca65 -- --ignored --nocapture
 ```
 
 | Fixture | Image | Expected result |
@@ -19,6 +19,14 @@ TOP_A2600_TESTROMS="$HOME/.cache/topemu-scratch/369" \
 | `eeprom.s` | 4 KiB | RAM at $80–$86 is `10 A5 FF 81 3C 7E 42`. The program checks SDA around the ninth clock, writes one byte and a wrapping page, polls for write completion, then reads both regions back. $87 counts NAKs while busy. |
 | `keypad.s` | 4 KiB | RAM at $80–$83 is `03 05 06 03` for the supplied four-row matrix. Each value packs the two analog column levels and the digital column level. |
 | `driving.s` | 4 KiB | RAM at $80–$84 is `30 10 00 20 30`. The host advances the wheel one detent between each guest sample. |
+| `cells.s` | 4 KiB | VID2 `cfa01ce948e7674c`. PF2 written at x=46 reaches the x=48 sample. Code $27 occupies x=48–79 and 128–159. |
+| `late.s` | 4 KiB | VID2 `c8824052ec5944a3`. RESBL lights x=2. HMOVE at h=219 starts at 225 and delivers eight pulses from h=0 without a bar. The next line lights x=154. |
+
+The VID2 checks use the second qualified field, from h=15 to h=15,
+including the 675-tick opening offset and all horizontal blank clocks.
+Both kernels draw 256 rows in a 262-line field. The oracle constructs the
+expected rows from TIA §§2, 4, 6 and 7 independently of the chip model.
+These are spec-derived expectations pending a research-side black-box check.
 
 The tests also compare the uninterrupted and split traces, and replay
 from Slot, Positional and File snapshots at the relevant Md edges.

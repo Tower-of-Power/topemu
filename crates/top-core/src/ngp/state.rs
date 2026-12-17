@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0019. Keep board receipts and CPU continuations in separate instances.
 use super::{
-    Config, Cpu, EPOCH, Grid, Machine, Mcu, Ngp, System, Time, Z80,
+    Config, Cpu, EPOCH, Grid, Machine, Mcu, Ngp, Rtc, System, Time, Z80,
     board::{Board, PATH},
     sound,
 };
@@ -26,12 +26,15 @@ pub struct Scalars {
     cpu: top_tlcs900::Scalars,
     #[id(4)]
     sound: top_z80::Z80State,
+    #[id(5)]
+    rtc: Rtc,
 }
 
 impl Machine {
     pub(super) fn scalars(&self) -> Scalars {
         let mut s = Scalars {
             board: self.board,
+            rtc: self.rtc,
             mcu: self.mcu,
             cpu: top_tlcs900::Scalars::COLD,
             sound: *self.sound.state(),
@@ -50,12 +53,14 @@ impl Stateful for Machine {
     }
     fn save_scalars(&self, s: &mut Scalars) {
         s.board = self.board;
+        s.rtc = self.rtc;
         s.mcu = self.mcu;
         self.cpu.save_scalars(&mut s.cpu);
         self.sound.save_scalars(&mut s.sound);
     }
     fn load_scalars(&mut self, s: &Scalars) {
         self.board = s.board;
+        self.rtc = s.rtc;
         self.mcu = s.mcu;
         self.cpu.load_scalars(&s.cpu);
         self.sound.load_scalars(&s.sound);
@@ -76,6 +81,7 @@ impl Stateful for Machine {
         Self::VERSION.put(w);
         Board::describe(w);
         describe_instance::<Mcu, W>(*b"NPMC", w);
+        describe_instance::<Rtc, W>(*b"NPRT", w);
         describe_instance::<Cpu, W>(*b"NPTL", w);
         describe_instance::<Z80, W>(*b"NPZ8", w);
     }
@@ -85,6 +91,11 @@ impl Stateful for Machine {
             *b"NPMC",
             Mcu::CHUNK,
             scalar_hash(*b"NPMC", Mcu::CHUNK, &s.mcu),
+        );
+        f(
+            *b"NPRT",
+            Rtc::CHUNK,
+            scalar_hash(*b"NPRT", Rtc::CHUNK, &s.rtc),
         );
         f(
             *b"NPTL",
@@ -98,6 +109,7 @@ impl Stateful for Machine {
         );
     }
     fn validate(s: &Scalars, c: &Config) -> Result<(), StateError> {
+        Rtc::validate(&s.rtc, &())?;
         Cpu::validate(&s.cpu, &())?;
         let mut cpu = Cpu::default();
         cpu.load_scalars(&s.cpu);
@@ -158,6 +170,8 @@ impl Stateful for Machine {
         let sound_phase = Z80::validate_transaction(&s.sound, &b.sound, 0)?;
         if !Grid.is_live(cut)
             || !s.mcu.valid_at(t)
+            || s.rtc.next < t
+            || s.rtc.next - t > Grid::TICKS_PER_SECOND
             || b.raster.next < t
             || b.raster.next.saturating_sub(t) >= Grid::LINE
             || b.retry.saturating_sub(t) >= u64::from(Grid::Z80.get())
@@ -196,6 +210,15 @@ impl FileMachine for Machine {
             },
             &mut s.mcu,
         )?;
+        v.instance(
+            *b"NPRT",
+            &Schema {
+                tag: Rtc::CHUNK,
+                version: Rtc::VERSION,
+                previous: None,
+            },
+            &mut s.rtc,
+        )?;
         s.cpu.visit_file(*b"NPTL", v)?;
         s.sound.visit_file(*b"NPZ8", v)
     }
@@ -203,12 +226,14 @@ impl FileMachine for Machine {
 
 struct Media {
     board: [u8; 2],
+    calendar: [u8; 7],
     bios: [u8; 20],
     images: [file::Medium; 2],
 }
 impl Media {
     fn new(c: &Config) -> Self {
         Self {
+            calendar: c.calendar,
             board: [c.model as u8, u8::from(c.synthetic)],
             bios: sha1::Sha1::digest(&c.bios).into(),
             images: [&c.bios, &c.cart].map(|image| file::Medium {
@@ -229,6 +254,10 @@ impl Media {
                 IdentityField {
                     name: "NGP board and fixture",
                     bytes: &self.board,
+                },
+                IdentityField {
+                    name: "NGP fixed RTC seed",
+                    bytes: &self.calendar,
                 },
                 IdentityField {
                     name: "NGP firmware SHA-1",
