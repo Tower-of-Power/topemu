@@ -1063,3 +1063,39 @@ fn a_secam_console_reports_the_tv_type_switch_as_unwired() {
         A2600Session::new(A2600Settings::new(config), kernel(false), None, INSTANCE).unwrap();
     assert!(!session.console_switches().colour_wired);
 }
+
+#[test]
+fn a_sample_for_the_new_device_is_accepted_before_the_attach_has_run() {
+    let mut session = boot(kernel(false));
+    run(&mut session);
+    let paddles = u32::from(Controller::Paddles.code());
+    session.set_device(0, paddles).unwrap();
+    // The attach is queued at this cut and has not run yet, but the jack
+    // already reads as the new device, so the host samples that device.
+    assert_eq!(session.device(0), Some(paddles));
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::AtariPaddles {
+                port: 0,
+                resistance: [100, 200],
+                fire: [false, true],
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        session.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::AtariJoypadExtra {
+                port: 0,
+                directions: 0,
+                fire: false,
+                extra: [false; 2],
+            },
+        }),
+        Err(EventError::Unsupported),
+        "a joystick sample is for the device that was unplugged"
+    );
+    run(&mut session);
+    assert_eq!(session.device(0), Some(paddles));
+}

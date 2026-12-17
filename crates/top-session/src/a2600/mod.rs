@@ -387,6 +387,10 @@ pub struct A2600Session {
     port_movie: Option<PortMovie>,
     claim: Option<IntegrityClaim>,
     cold_boot_invalidated: bool,
+    /// Devices after an attach queued at this edge. The machine applies the
+    /// attach when it runs, but a sample queued behind it must already be for
+    /// the new device.
+    pending_attach: Option<(u64, [Controller; 2])>,
     cheats_active: bool,
     option_categories: Vec<OptionCategory>,
     option_defs: Vec<OptionDef>,
@@ -459,6 +463,7 @@ impl A2600Session {
             port_movie: None,
             claim: None,
             cold_boot_invalidated: false,
+            pending_attach: None,
             cheats_active: false,
             option_categories,
             option_defs,
@@ -506,7 +511,10 @@ impl A2600Session {
     /// The controllers plugged in at the current cut.
     #[must_use]
     pub fn controllers(&self) -> [Controller; 2] {
-        self.system.a2600_controllers()
+        match self.pending_attach {
+            Some((edge, controllers)) if edge == self.system.cut().edge => controllers,
+            _ => self.system.a2600_controllers(),
+        }
     }
 
     /// The console switches at the current cut.
@@ -1277,6 +1285,19 @@ impl CoreSession for A2600Session {
             kind: ev.kind.clone(),
         };
         submit_a2600_input(&mut self.system, &stamped)?;
+        if let HostEventKind::AtariAttach { port, device } = stamped.kind
+            && stamped.at == Some(self.system.cut())
+            && let Some(controller) = Controller::from_code(device)
+            && let Ok(port) = usize::try_from(port)
+        {
+            let mut controllers = self.controllers();
+            if controller == Controller::CompuMate {
+                controllers = [controller; 2];
+            } else if let Some(jack) = controllers.get_mut(port) {
+                *jack = controller;
+            }
+            self.pending_attach = Some((self.system.cut().edge, controllers));
+        }
         // Every accepted input leaves the cold-boot timeline.
         self.cold_boot_invalidated = true;
         if let Some(movie) = &mut self.movie {
@@ -1410,7 +1431,7 @@ impl OptionSet for A2600Session {
             },
             key if A2600_PORT_KEYS.contains(&key) => {
                 let port = A2600_PORT_KEYS.iter().position(|&k| k == key)?;
-                let controller = self.system.a2600_controllers()[port];
+                let controller = self.controllers()[port];
                 return a2600_controller_value(controller);
             }
             A2600_RUN_AHEAD_KEY => match self.run_ahead.map(NonZeroU8::get) {
@@ -1432,7 +1453,7 @@ impl PortSet for A2600Session {
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        let controllers = self.system.a2600_controllers();
+        let controllers = self.controllers();
         let port = usize::try_from(port).ok()?;
         controllers.get(port).map(|c| u32::from(c.code()))
     }
