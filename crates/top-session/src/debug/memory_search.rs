@@ -12,20 +12,20 @@ use top_host_api::{
 
 use super::{CRAM, DebugSession, SRAM, VRAM, VSRAM, WORK_RAM, Z80_RAM, physical_storage};
 
-struct Candidate {
-    offset: u32,
-    bits: u32,
+pub(crate) struct Candidate {
+    pub(crate) offset: u32,
+    pub(crate) bits: u32,
 }
 
-pub(super) struct Search {
-    request: MemorySearchRequest,
-    revision: MemorySearchRevision,
-    cut: Time,
-    candidates: Vec<Candidate>,
+pub(crate) struct Search {
+    pub(crate) request: MemorySearchRequest,
+    pub(crate) revision: MemorySearchRevision,
+    pub(crate) cut: Time,
+    pub(crate) candidates: Vec<Candidate>,
 }
 
 impl Search {
-    fn summary(&self) -> MemorySearchSummary {
+    pub(crate) fn summary(&self) -> MemorySearchSummary {
         MemorySearchSummary {
             revision: self.revision.clone(),
             cut: self.cut,
@@ -36,7 +36,7 @@ impl Search {
     }
 }
 
-fn read_bits(endian: MemorySearchEndian, bytes: &[u8]) -> u32 {
+pub(crate) fn read_bits(endian: MemorySearchEndian, bytes: &[u8]) -> u32 {
     let mut padded = [0; 4];
     match endian {
         MemorySearchEndian::Big => {
@@ -50,7 +50,7 @@ fn read_bits(endian: MemorySearchEndian, bytes: &[u8]) -> u32 {
     }
 }
 
-fn value(format: MemorySearchFormat, bits: u32) -> i64 {
+pub(crate) fn value(format: MemorySearchFormat, bits: u32) -> i64 {
     let unsigned = i64::from(bits);
     let modulus = 1_i64 << (format.width.bytes() * 8);
     if format.signedness == MemorySearchSignedness::Signed && unsigned >= modulus / 2 {
@@ -60,7 +60,7 @@ fn value(format: MemorySearchFormat, bits: u32) -> i64 {
     }
 }
 
-fn validate_value(format: MemorySearchFormat, operand: i64) -> Result<(), DebugError> {
+pub(crate) fn validate_value(format: MemorySearchFormat, operand: i64) -> Result<(), DebugError> {
     let modulus = 1_i64 << (format.width.bytes() * 8);
     let bounds = match format.signedness {
         MemorySearchSignedness::Unsigned => 0..modulus,
@@ -73,7 +73,7 @@ fn validate_value(format: MemorySearchFormat, operand: i64) -> Result<(), DebugE
     }
 }
 
-fn matches(refinement: MemorySearchRefinement, current: i64, previous: i64) -> bool {
+pub(crate) fn matches(refinement: MemorySearchRefinement, current: i64, previous: i64) -> bool {
     use MemorySearchComparison as Compare;
     use MemorySearchRefinement as Refine;
     match refinement {
@@ -92,7 +92,7 @@ fn matches(refinement: MemorySearchRefinement, current: i64, previous: i64) -> b
     }
 }
 
-fn region(storage: &[u8], request: MemorySearchRequest) -> Result<&[u8], DebugError> {
+pub(crate) fn region(storage: &[u8], request: MemorySearchRequest) -> Result<&[u8], DebugError> {
     let start = usize::try_from(request.address).map_err(|_| DebugError::InvalidTarget)?;
     let end = start
         .checked_add(request.len)

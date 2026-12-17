@@ -30,6 +30,8 @@ use crate::{
 };
 
 mod debug;
+#[cfg(test)]
+mod debug_tests;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -759,9 +761,17 @@ impl NgcdSession {
         if ctl.phase == ExecutionPhase::Retained {
             self.confirm_card();
         }
-        if let Some(id) = self.debug.take_field_step() {
+        if ctl.phase == ExecutionPhase::Retained
+            && self.integrity_claim.is_none()
+            && self.debug.has_freezes()
+        {
+            let cut = self.cut();
+            self.debug.apply_freezes(&mut self.system, cut);
+        }
+        let boundary = self.debug.field_boundary(target, info.index);
+        if !boundary.is_empty() {
             let reason = stop.get_or_insert_with(|| stopped(target, target));
-            reason.stops.push(crate::debug::neo::field_end(id, target));
+            reason.stops.extend(boundary);
             reason.field_finalized = true;
         }
         stop.map_or(RunOutcome::FrameDone, |mut reason| {
@@ -1156,10 +1166,16 @@ fn debug_play(
     target: Time,
     audio: &mut impl av::AudioSink,
 ) -> Result<(), StopReason> {
-    use top_core::RunOutcome::{DeviceStopped, Stopped};
+    use top_core::RunOutcome::{DeviceStopped, MediaFault, Reached, Stopped};
+    debug.observe_from(system, system.cut());
     debug.exec.stopping = true;
     let outcome =
         system.run_ngcd_stoppable_with_audio(&mut debug.exec, target, recovery, endpoint, audio);
+    let retained = matches!(
+        outcome,
+        Reached(_) | Stopped { .. } | DeviceStopped { .. } | MediaFault { .. }
+    );
+    debug.finish_run(system, system.cut(), retained);
     let (mut reason, stops) = match outcome {
         Stopped { cut, stops } => (stopped(cut, target), stops),
         DeviceStopped { cut, errors, stops } => {

@@ -6,7 +6,7 @@ use top_core::{
     ngcd::{Disc, Firmware, SYSTEM_ROM_LEN, ZOOM_ROM_LEN},
 };
 
-const PROFILE: Profile = Profile {
+pub(super) const PROFILE: Profile = Profile {
     board: Board::EarlyTop,
     region: Region::Japan,
 };
@@ -87,7 +87,7 @@ fn boot(profile: Profile, media: bool) -> NgcdSession {
 }
 
 #[derive(Default, Debug, Eq, PartialEq)]
-struct Audio(Vec<[i16; 2]>, Option<u64>);
+pub(super) struct Audio(Vec<[i16; 2]>, Option<u64>);
 
 impl AudioSink for Audio {
     fn push(&mut self, batch: PcmBatch<'_>) {
@@ -190,7 +190,7 @@ impl StateSink for Bytes {
     }
 }
 
-fn save(session: &mut NgcdSession, context: StateContext) -> Vec<u8> {
+pub(super) fn save(session: &mut NgcdSession, context: StateContext) -> Vec<u8> {
     let mut bytes = Bytes::default();
     session.save_state(context, &mut bytes).unwrap();
     bytes.0
@@ -589,7 +589,7 @@ fn debug_boot() -> NgcdSession {
 }
 
 /// Run one `run_frame` and return its outcome, appending its PCM.
-fn debug_field(session: &mut NgcdSession, pcm: &mut Audio) -> RunOutcome {
+pub(super) fn debug_field(session: &mut NgcdSession, pcm: &mut Audio) -> RunOutcome {
     let mut effects = Audio::default();
     let mut out = FrameOutputs {
         video: VideoOut::None,
@@ -607,7 +607,7 @@ fn debug_field(session: &mut NgcdSession, pcm: &mut Audio) -> RunOutcome {
     )
 }
 
-fn stop_of(outcome: RunOutcome) -> top_host_api::DebugStop {
+pub(super) fn stop_of(outcome: RunOutcome) -> top_host_api::DebugStop {
     let RunOutcome::Stopped(reason) = outcome else {
         panic!("expected a debugger stop, got {outcome:?}")
     };
@@ -615,7 +615,7 @@ fn stop_of(outcome: RunOutcome) -> top_host_api::DebugStop {
     reason.stops.into_iter().next().unwrap()
 }
 
-fn register(session: &mut NgcdSession, source: SourceId, name: &str) -> u64 {
+pub(super) fn register(session: &mut NgcdSession, source: SourceId, name: &str) -> u64 {
     session
         .probe()
         .unwrap()
@@ -661,12 +661,9 @@ fn debugger_breakpoints_and_steps_on_both_cpus_preserve_pcm_and_state() {
             source: NEO_M68K,
             selector: RuleSelector::Field { index: 0 },
         }),
-        Err(DebugError::Unsupported)
+        Err(DebugError::InvalidTarget)
     );
-    assert_eq!(
-        probe.step(StepUnit::Over { master: NEO_M68K }),
-        Err(DebugError::Unsupported)
-    );
+    assert_eq!(probe.step(StepUnit::Line), Err(DebugError::Unsupported));
     let main_bp = probe
         .set_rule(Rule {
             source: NEO_M68K,
@@ -803,6 +800,11 @@ fn integrity_claim_closes_the_debugger_gate() {
     assert!(session.probe().is_none());
     assert_eq!(
         Probe::set_rule(&mut session, rule),
+        Err(top_host_api::DebugError::Refused)
+    );
+    assert_eq!(Probe::memory_len(&session, AddressSpace(2)), None);
+    assert_eq!(
+        Probe::edit_memory(&mut session, AddressSpace(2), 0, &[1]),
         Err(top_host_api::DebugError::Refused)
     );
     let mut pcm = Audio::default();
