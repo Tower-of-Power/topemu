@@ -247,6 +247,13 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 
 [U-0870](U-0870-mld-media.md) requires independent decodes of the same capture, so no console measurement is queued.
 
+## Neo Geo CD (`ngcd`)
+
+Only the DMA timing item is triaged here so far. The other Neo Geo CD unknowns
+(U-0700..U-0759) are not yet queued.
+
+- [U-0709 — DMA bus ownership, cycle cost and completion edge](U-0709-ngcd-dma-bus-timing.md) (LC8953 / LC98000 DMA; impact medium — replaces HACK-0023 and decides the qualified CD speeds. Synthetic CD-R program with one-word and sector-length transfers, narrow destinations, a coincident VBlank and a decoder transfer end, on one board of each controller family. Logic analyser on BR, BG, BGACK, AS, UDS, LDS, DTACK and IPL. An LSPC line-counter delta is a coarse self-measuring check of the sector-length hold. Batch with [U-0708](U-0708-ngcd-dma-program-semantics.md) operand cases, [U-0722](U-0722-decoder-irq-lifetime.md) decoder IRQ phasing and [U-0737](U-0737-ngcd-graphics-bus-ownership.md) DMA uploads, and record [U-0700](U-0700-ngcd-board-and-late-top-firmware.md) board markings)
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
