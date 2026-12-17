@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0019 — Neo Geo Pocket and Pocket Color as one native family
 
-- Status: proposed
+- Status: accepted (2026-12-17, orchestrator under the owner's delegation; opus-5.5 review, one revision round)
 - Date: 2026-12-17
 - Decider: orchestrator after cross-family review
 - Scope: [#325](https://github.com/Tower-of-Power/topemu/issues/325) in [M-NGP](https://github.com/Tower-of-Power/topemu/issues/350), [approved plan](https://plans.paulo.dev/p/m-ngp-neo-geo-pocket-e-pocket-color-b1adcf98) D1–D10
