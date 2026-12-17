@@ -22,6 +22,7 @@ usage: neogeo_oracle.py --regions DIR --bios-dir DIR --aes-dir DIR --work DIR
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -106,7 +107,8 @@ def build_set(regions: Path, work: Path) -> None:
 def run_mame(out: Path, work: Path, system: str, args: list, rompath: list, mode: str, extra_env: dict = None) -> dict:
     if out.exists():
         shutil.rmtree(out)
-    out.mkdir(parents=True)
+    for sub in ("regions.start", "regions.end", "bus"):
+        (out / sub).mkdir(parents=True)
     run_dir = work / "run"
     run_dir.mkdir(exist_ok=True)
     env = dict(os.environ, ORACLE_OUT=str(out), ORACLE_MODE=mode,
@@ -147,6 +149,15 @@ def boot_probe(name: str, work: Path, system: str, args: list, rompath: list, li
     shutil.rmtree(out)
 
 
+def clocks(system: str, lines: list) -> None:
+    """The clocks MAME declares for the board, from its own machine listing."""
+    xml = subprocess.run(["mame", "-listxml", system], capture_output=True, text=True, check=True).stdout
+    found = re.findall(r'<chip type="(?:cpu|audio)" tag="([^"]+)" name="([^"]+)" clock="(\d+)"', xml)
+    pix = re.search(r'pixclock="(\d+)"', xml)
+    lines.append(f"clocks {system} " + " ".join(f"{t.lstrip(':')}={c}" for t, _, c in found)
+                 + (f" pixclock={pix.group(1)}" if pix else ""))
+
+
 def tlines(path: Path) -> list:
     return [l for l in path.read_text().splitlines() if l.startswith("T ")]
 
@@ -156,6 +167,10 @@ def describe_run(name: str, out: Path, meta: dict, fixture: dict, lines: list) -
                  f"m68k-pc-at-start={meta['m68k-pc-at-start']} state-at-start={meta['execution-state-at-start']}")
     for region, tag in CART_TAGS.items():
         full = f"{PREFIX}:{tag}"
+        if full not in meta["regions"]:
+            # A set without the area (V-B often) has no such region.
+            lines.append(f"region {name} {region} tag={full} absent=yes")
+            continue
         info = meta["regions"][full]
         name_on_disk = full.lstrip(":").replace(":", "_") + ".bin"
         start = (out / "regions.start" / name_on_disk).read_bytes()
@@ -219,6 +234,7 @@ def main() -> None:
             for n in names:
                 data = member(zpath, n)
                 lines.append(f"input {name} {n} length={len(data)} sha1={hashlib.sha1(data).hexdigest()}")
+        lines.append(f"input-note {name} partial=yes (the firmware members this run reads; not the whole set)")
 
     # 1. Synthetic cartridge on the MVS board, both CPUs traced from reset. Twice,
     # to prove the capture repeats byte for byte.
@@ -238,6 +254,8 @@ def main() -> None:
     lines.append(f"repeat synthetic-mvs runs=2 identical={'yes' if same else 'no'}")
     shutil.rmtree(again)
     shutil.rmtree(out / "regions.end")
+    clocks("neogeo", lines)
+    clocks("aes", lines)
     lines.append("")
 
     # 2. Same cartridge, P member stored word swapped and loaded with the swap flag.

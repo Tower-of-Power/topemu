@@ -80,12 +80,12 @@
 //!    board and the cartridge M1 on the AES board (S-NG-SYS quirk 12). The
 //!    ADPCM-A and B buses show V-A and V-B from address 0. Reads of the 68000
 //!    window beyond the loaded P are not repeatable when the software list
-//!    declares only the P data: in two runs of a 128 KiB P area, 82,880 of the
-//!    917,504 bytes past it differed, the first at `$88092`. The harness cap is
-//!    the P length. In an exploratory run (not in the manifest) with the same
-//!    128 KiB file in a declared 1 MiB area, the region past the data read as
-//!    zero, the window equalled the region from `$80` and two runs agreed
-//!    (U-2418). A fixture that wants that answer must declare the full area.
+//!    declares only the P data: two exploratory runs of a 128 KiB P area (not in
+//!    the manifest) disagreed on part of the bytes past it. The harness cap is
+//!    the P length. In an exploratory run with the same file in a declared
+//!    1 MiB area, the region past the data read as zero, the window equalled
+//!    the region from `$80` and two runs agreed (U-2418). A fixture that wants
+//!    that answer must declare the full area.
 //! 6. **Traces.** The debugger `trace` command with the `noloop` flag logs one
 //!    line per instruction before it executes, and `step #N` (a leading `#`
 //!    means decimal) stops after exactly N instructions. The harness starts the
@@ -95,9 +95,9 @@
 //!    instructions. A Z80 trace set while the 68000 is the stepped CPU logs
 //!    nothing, so the Z80 window does not start at the Z80's first fetch.
 //!    Two runs of the same command give identical traces, regions and buses.
-//! 7. **Clock.** MAME lists the same 12 MHz 68000, 4 MHz Z80 and 8 MHz YM2610
-//!    for `neogeo` and `aes` with one 6 MHz pixel clock, that is one 24 MHz
-//!    master clock for both boards. U-2478 covers what the AES crystal is.
+//! 7. **Clock.** The `clocks` lines of the manifest, taken from `mame -listxml`,
+//!    show the same 68000, Z80 and YM2610 clocks and the same pixel clock for
+//!    `neogeo` and `aes`, that is one master clock for both boards. U-2478 covers what the AES crystal is.
 //!    Whether the instruction timing inside a frame matches hardware is not
 //!    measured here.
 //!
@@ -211,13 +211,12 @@ fn fixture() -> BTreeMap<String, (usize, String)> {
 }
 
 fn runs_with_regions(lines: &[Line]) -> Vec<String> {
-    let mut names: Vec<String> = lines
+    let names: std::collections::BTreeSet<String> = lines
         .iter()
         .filter(|l| l.kind == "region")
         .map(|l| l.words[0].clone())
         .collect();
-    names.dedup();
-    names
+    names.into_iter().collect()
 }
 
 #[test]
@@ -236,6 +235,7 @@ fn every_synthetic_run_saw_exactly_the_fixture_regions() {
                 .iter()
                 .find(|l| l.kind == "region" && l.words[0] == *run && l.words[1] == name)
                 .unwrap_or_else(|| panic!("{run} lacks region {name}"));
+            assert!(!line.fields.contains_key("absent"), "{run} {name} absent");
             let (length, hash) = &fixture[name];
             assert_eq!(line.fields["length"], length.to_string(), "{run} {name}");
             assert_eq!(&line.fields["sha256"], hash, "{run} {name}");
@@ -248,7 +248,10 @@ fn every_synthetic_run_saw_exactly_the_fixture_regions() {
 #[test]
 fn p_is_normalized_big_endian_and_the_other_regions_are_bytes() {
     let lines = manifest();
-    for line in lines.iter().filter(|l| l.kind == "region") {
+    for line in lines
+        .iter()
+        .filter(|l| l.kind == "region" && !l.fields.contains_key("absent"))
+    {
         match line.words[1].as_str() {
             "P" => {
                 assert_eq!(line.fields["width"], "16");
@@ -274,7 +277,13 @@ fn traces_have_the_requested_length_and_repeat() {
     let traces: Vec<_> = lines.iter().filter(|l| l.kind == "trace").collect();
     assert!(traces.len() >= 4, "m68k and z80 for MVS and AES");
     for t in traces {
-        assert_eq!(t.fields["instructions"], t.fields["requested"]);
+        let expected = match t.words[1].as_str() {
+            "m68k" => "20000",
+            "z80" => "5000",
+            other => panic!("unexpected trace CPU {other}"),
+        };
+        assert_eq!(t.fields["requested"], expected, "{}", t.words[0]);
+        assert_eq!(t.fields["instructions"], expected, "{}", t.words[0]);
         assert_eq!(t.fields["file-sha256"].len(), 64);
     }
     assert!(
@@ -286,7 +295,7 @@ fn traces_have_the_requested_length_and_repeat() {
 }
 
 #[test]
-fn the_boot_probe_discriminates() {
+fn the_boot_probe_can_say_reached_and_the_synthetic_result_is_recorded() {
     let lines = manifest();
     let boot = |name: &str| {
         lines
@@ -300,8 +309,25 @@ fn the_boot_probe_discriminates() {
     // result is recorded as data (U-2449); this test does not pin it.
     assert_eq!(boot("control-kof98"), "reached");
     for run in ["synthetic-mvs", "synthetic-aes"] {
+        // Recorded as data, not pinned: I-NG-ORACLE1 flips it.
         assert!(matches!(boot(run).as_str(), "reached" | "not-reached"));
     }
+}
+
+#[test]
+fn both_boards_have_declared_clocks() {
+    let lines = manifest();
+    let clock = |system: &str| {
+        lines
+            .iter()
+            .find(|l| l.kind == "clocks" && l.words[0] == system)
+            .unwrap_or_else(|| panic!("no clocks line for {system}"))
+            .fields
+            .clone()
+    };
+    assert_eq!(clock("neogeo"), clock("aes"));
+    assert_eq!(clock("aes")["maincpu"], "12000000");
+    assert_eq!(clock("aes")["audiocpu"], "4000000");
 }
 
 #[test]
@@ -344,7 +370,10 @@ fn private_dumps_match_the_manifest_when_present() {
         return;
     }
     let lines = manifest();
-    for line in lines.iter().filter(|l| l.kind == "region") {
+    for line in lines
+        .iter()
+        .filter(|l| l.kind == "region" && !l.fields.contains_key("absent"))
+    {
         let run = &line.words[0];
         let tag = line.fields["tag"].trim_start_matches(':').replace(':', "_");
         let path = root
@@ -358,6 +387,25 @@ fn private_dumps_match_the_manifest_when_present() {
             "{run} {tag}"
         );
         assert_eq!(sha256_hex(&bytes), line.fields["sha256"], "{run} {tag}");
+    }
+    for line in lines.iter().filter(|l| l.kind == "bus") {
+        let path = root
+            .join(&line.words[0])
+            .join("bus")
+            .join(format!("{}.bin", line.words[1]));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(
+            bytes.len().to_string(),
+            line.fields["length"],
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            sha256_hex(&bytes),
+            line.fields["sha256"],
+            "{}",
+            path.display()
+        );
     }
     for line in lines.iter().filter(|l| l.kind == "trace") {
         let path = root

@@ -2,7 +2,7 @@ topemu-neogeo-oracle 1
 oracle mame 0.289 (mame0289-dirty)
 mame-binary-sha256 ee1c59bafc5e5441e99fa4c58108a3e18048e60672f34de865c8a5a976094dba
 mame-for-ai 38d342ae00aeed50494d00697b8ca14d56c7bdc1 (reference only: its MCP surface has no region read)
-script neogeo_oracle.lua sha256=7337c2eeb5e27562a7a2f15e447a846326d35cc620d0a0d97dd22c3816117ba6
+script neogeo_oracle.lua sha256=490657ff29bcd71d2682b41ab4eaa112432f2f4525da4e763443efe3e1753e2d
 options -debug -debugger none -video none -sound none -nothrottle -skip_gameinfo -seconds_to_run 600 -autoboot_delay 0 -hashpath <own softlist dir> -rompath <bios dir>;<set dir>
 fixture recipe=synthetic-tool0-v1 P=f43c4ebd12d23649c1258f9a35242df4dd9175f8dd82b793462a87b6f12cce39 S=7ccd52c62f7e55989826e62d0fb08b3434a3629af405e843c16a3b490622583a M1=b4d29dceb9dbdd7ca08d395412923f02547634f271739192572ff710ea8a57ee VA=a5132632d544ebea961d81c7aae4772ccb696d4c0bb9cb08ade546e252579984 VB=e024d98638d5644241da2a8159a2f1f7c7718c2cfa721141b1e8125759e51319 C=6dd08d1b4aaf81c6411547f83e98c4a3dfb5b21b0c4c8c5d471f647ae6f811ca
 
@@ -11,6 +11,7 @@ input synthetic-mvs sp-s2.sp1 length=131072 sha1=4f5ed7105b7128794654ce82b51723e
 input synthetic-mvs sm1.sm1 length=131072 sha1=42f9d7ddd6c0931fd64226a60dc73602b2819dcf
 input synthetic-mvs sfix.sfix length=131072 sha1=fd4a618cdcdbf849374f0a50dd8efe9dbab706c3
 input synthetic-mvs 000-lo.lo length=131072 sha1=5992277debadeb64d1c1c64b0a92d9293eaf7e4a
+input-note synthetic-mvs partial=yes (the firmware members this run reads; not the whole set)
 run synthetic-mvs mode=reset time-at-start=0000.000,000,000 m68k-pc-at-start=0 state-at-start=stop
 region synthetic-mvs P tag=:cslot1:maincpu length=131072 width=16 order=big-endian sha256=f43c4ebd12d23649c1258f9a35242df4dd9175f8dd82b793462a87b6f12cce39 unchanged-at-end=yes matches-fixture=yes
 region synthetic-mvs S tag=:cslot1:fixed length=32768 width=8 order=little-endian sha256=7ccd52c62f7e55989826e62d0fb08b3434a3629af405e843c16a3b490622583a unchanged-at-end=yes matches-fixture=yes
@@ -28,6 +29,8 @@ trace synthetic-mvs m68k instructions=20000 requested=20000 first-pc=c00402 last
 trace synthetic-mvs z80 instructions=5000 requested=5000 first-pc=013c last-pc=013d file-length=424303 file-sha256=110b3a45ea1162a90b246549c7ae4f0a0346c989b263b4a9e6c7b65d4fd4bb5a
 boot synthetic-mvs breakpoints=122,128,12e,134,200 result=not-reached pc=c18714 emulated-time=0060.014,591,999
 repeat synthetic-mvs runs=2 identical=yes
+clocks neogeo maincpu=12000000 audiocpu=4000000 ymsnd=8000000 pixclock=6000000
+clocks aes maincpu=12000000 audiocpu=4000000 ymsnd=8000000 pixclock=6000000
 
 run-args synthetic-mvs-wordswap neogeo tngcw -bios euro
 run synthetic-mvs-wordswap mode=regions time-at-start=0000.000,000,000 m68k-pc-at-start=0 state-at-start=stop
@@ -47,6 +50,7 @@ relation synthetic-mvs-wordswap z80-program-vs-M1 first-32KiB-equal=no
 run-args synthetic-aes aes -cart tngc -bios asia
 input synthetic-aes neo-epo.bin length=131072 sha1=1b3b22092f30c4d1b2c15f04d1670eb1e9fbea07
 input synthetic-aes 000-lo.lo length=131072 sha1=5992277debadeb64d1c1c64b0a92d9293eaf7e4a
+input-note synthetic-aes partial=yes (the firmware members this run reads; not the whole set)
 run synthetic-aes mode=reset time-at-start=0000.000,000,000 m68k-pc-at-start=0 state-at-start=stop
 region synthetic-aes P tag=:cslot1:maincpu length=131072 width=16 order=big-endian sha256=f43c4ebd12d23649c1258f9a35242df4dd9175f8dd82b793462a87b6f12cce39 unchanged-at-end=yes matches-fixture=yes
 region synthetic-aes S tag=:cslot1:fixed length=32768 width=8 order=little-endian sha256=7ccd52c62f7e55989826e62d0fb08b3434a3629af405e843c16a3b490622583a unchanged-at-end=yes matches-fixture=yes

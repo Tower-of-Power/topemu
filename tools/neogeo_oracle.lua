@@ -88,9 +88,15 @@ end
 
 local function dump_bus(name, space, first, last)
     local f = assert(io.open(out_dir .. "/bus/" .. name .. ".bin", "wb"))
+    local chunk = {}
     for address = first, last do
-        f:write(string.char(space:read_u8(address)))
+        chunk[#chunk + 1] = string.char(space:read_u8(address))
+        if #chunk == 4096 then
+            f:write(table.concat(chunk))
+            chunk = {}
+        end
     end
+    f:write(table.concat(chunk))
     f:close()
     note("bus", string.format("%s first=%x last=%x", name, first, last))
 end
@@ -105,8 +111,10 @@ note("execution-state-at-start", debugger.execution_state)
 if mode == "boot" then
     -- Does the BIOS hand control to the cartridge? Stop the first time the
     -- 68000 is about to execute one of the given addresses.
+    local wanted = {}
     for address in (os.getenv("ORACLE_BREAKPOINTS") or ""):gmatch("%S+") do
         debugger:command("bpset " .. address)
+        wanted[tonumber(address, 16)] = true
     end
     local limit = tonumber(os.getenv("ORACLE_SECONDS") or "60")
     local done = false
@@ -114,7 +122,9 @@ if mode == "boot" then
     emu.register_periodic(function()
         if done then return end
         -- The debugger starts stopped; a stop after time has moved is a hit.
+        -- and the stop must be at one of the requested addresses.
         local hit = debugger.execution_state == "stop" and machine.time.seconds > 0
+            and wanted[m68k.state["CURPC"].value] == true
         if hit or machine.time.seconds >= limit then
             done = true
             note("boot-result", hit and "reached" or "not-reached")
@@ -127,7 +137,7 @@ if mode == "boot" then
     return
 end
 
-os.execute("mkdir -p '" .. out_dir .. "/regions.start' '" .. out_dir .. "/regions.end' '" .. out_dir .. "/bus'")
+-- The runner creates regions.start, regions.end and bus before MAME starts.
 
 dump_regions(out_dir .. "/regions.start", true)
 
@@ -163,7 +173,8 @@ end
 
 -- The line is tagged "T" so it can be told from the debugger's own disassembly
 -- lines in the same file. curpc is the address of the instruction about to
--- execute; pc would include the prefetch.
+-- execute; pc would include the prefetch (the 68000 PC register reads two or
+-- more bytes ahead), so the traces and the boot probe use curpc.
 local M68K_ACTION = '{tracelog "T %06x %04x %08x %08x %08x %08x %08x %08x %08x %08x '
     .. '%08x %08x %08x %08x %08x %08x %08x %08x %08x\\n",curpc,sr,'
     .. 'd0,d1,d2,d3,d4,d5,d6,d7,a0,a1,a2,a3,a4,a5,a6,sp,usp}'
