@@ -22,6 +22,8 @@ U-0860 through U-0870 cover [Mega LD](../../crates/top-core/src/mld/bridge.rs) (
 
 U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md). U-0920..U-0959 are reserved for M14.
 
+U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359.
+
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|
 | [U-0001](U-0001-md-vdp-display-disabled-status.md) | md | MD VDP status | What VBlank/status-bit transitions does the MD VDP actually produce while the display is disabled, on the same board and boot sequence? | high — boot-critical poll loops on MD and 32X |
