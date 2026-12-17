@@ -61,7 +61,7 @@ impl Snapshot {
                 count: c.count,
                 mode: c.mode,
             }),
-            intnest: 0,
+            intnest: Registers::COLD.intnest,
         }
     }
 }
@@ -355,23 +355,30 @@ fn difference(a: &[Event], b: &[Event]) -> Option<usize> {
 }
 #[test]
 fn detects_reordering_and_duplicate_poll() {
-    let strobe = |address| {
-        Event::Byte(Access {
-            address,
-            kind: "write".into(),
-            value: 42,
-        })
+    let mut ram = Ram {
+        mame: true,
+        ..Ram::EMPTY
     };
-    assert_eq!(
-        difference(&[strobe(1), strobe(2)], &[strobe(2), strobe(1)]),
-        Some(0)
-    );
-    let a = [Event::Sample(3), Event::Poll(3)];
-    assert_eq!(difference(&a, &[Event::Poll(3), Event::Sample(3)]), Some(0));
-    assert_eq!(
-        difference(&a, &[Event::Sample(3), Event::Poll(3), Event::Poll(3)]),
-        Some(2)
-    );
+    ram.write(0, 0x28); // PUSH WA on a byte-wide bus gives two distinct strobes.
+    let (_, baseline, _) = run(Registers::COLD, ram, Mode::Straight);
+    let (_, mut events, _) = run(Registers::COLD, ram, Mode::Split);
+    assert_eq!(difference(&baseline, &events), None);
+
+    let mut strobes = events
+        .iter()
+        .enumerate()
+        .filter_map(|(n, e)| matches!(e, Event::Byte(_)).then_some(n));
+    let first = strobes.next().unwrap();
+    let second = strobes.next().unwrap();
+    events.swap(first, second);
+    assert_eq!(difference(&baseline, &events), Some(first));
+    events.swap(first, second);
+
+    let Some(&Event::Poll(edge)) = events.last() else {
+        panic!("missing retirement poll");
+    };
+    events.push(Event::Poll(edge));
+    assert_eq!(difference(&baseline, &events), Some(baseline.len()));
 }
 #[allow(clippy::too_many_lines)]
 fn check_vector(v: &Value, mame: bool, id: &str) {
@@ -417,6 +424,12 @@ fn check_vector(v: &Value, mame: bool, id: &str) {
     for mode in [Mode::Straight, Mode::Split, Mode::Random] {
         let (image, events, result) = run(regs, ram, mode);
         assert_eq!(result.bank(), bank, "{id}");
+        // INTNEST is absent from the ADR-0019 vector row. Keep comparing
+        // it in the full CPU images across modes below.
+        let expected = Registers {
+            intnest: result.intnest,
+            ..expected
+        };
         assert_eq!(result, expected, "{id} {mode:?} {:?}", v.get("reference"));
         for n in 0..usize::from(image.ram.len) {
             let address = image.ram.address[n];
