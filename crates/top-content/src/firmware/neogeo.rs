@@ -1004,6 +1004,7 @@ fn identify_input(
             },
         ));
     };
+    // SHA-1 is unique per row, so this only guards a catalogue typo.
     if entry.len != bytes.len() {
         return Err(problem(
             catalogue,
@@ -1062,15 +1063,27 @@ pub fn resolve(row: Row, inputs: Inputs) -> Result<Resolved, Diagnostic> {
 /// The fixture interface: resolution against a caller-supplied catalogue, so
 /// tests use synthetic images and never real firmware.
 fn resolve_with(catalogue: &[Entry], row: Row, mut inputs: Inputs) -> Result<Resolved, Diagnostic> {
+    assemble(catalogue, row, |role| {
+        inputs
+            .take(role)
+            .ok_or_else(|| problem(catalogue, row, role, Cause::Missing))
+    })
+}
+
+/// Fetch, identify and normalize each role the row loads, in [`Role::ALL`]
+/// order, so the first failing role is the one reported whatever the source.
+fn assemble(
+    catalogue: &[Entry],
+    row: Row,
+    mut fetch: impl FnMut(Role) -> Result<Vec<u8>, Diagnostic>,
+) -> Result<Resolved, Diagnostic> {
     let mut entries: [Option<Entry>; 4] = [None; 4];
     let mut images: [Option<Box<[u8]>>; 4] = [None, None, None, None];
     for (slot, role) in Role::ALL.into_iter().enumerate() {
         if !row.roles().contains(&role) {
             continue;
         }
-        let bytes = inputs
-            .take(role)
-            .ok_or_else(|| problem(catalogue, row, role, Cause::Missing))?;
+        let bytes = fetch(role)?;
         entries[slot] = Some(identify_input(catalogue, row, role, &bytes)?);
         images[slot] = Some(normalize(role, bytes));
     }
@@ -1125,14 +1138,10 @@ pub fn load(row: Row, paths: Paths<'_>) -> Result<Resolved, Diagnostic> {
 }
 
 fn load_with(catalogue: &[Entry], row: Row, paths: Paths<'_>) -> Result<Resolved, Diagnostic> {
-    let mut inputs = Inputs::default();
-    for role in Role::ALL {
-        if !row.roles().contains(&role) {
-            continue;
-        }
-        let Some(path) = paths.get(role) else {
-            continue;
-        };
+    assemble(catalogue, row, |role| {
+        let path = paths
+            .get(role)
+            .ok_or_else(|| problem(catalogue, row, role, Cause::Missing))?;
         let io = |error: std::io::Error| problem(catalogue, row, role, Cause::Io(error));
         let file = open_image(path).map_err(io)?;
         let len = file.metadata().map_err(io)?.len();
@@ -1144,15 +1153,8 @@ fn load_with(catalogue: &[Entry], row: Row, paths: Paths<'_>) -> Result<Resolved
                 Cause::WrongLength { observed_len: len },
             ));
         }
-        let bytes = Some(read_image(file, len).map_err(io)?);
-        match role {
-            Role::Bios => inputs.bios = bytes,
-            Role::Sm1 => inputs.sm1 = bytes,
-            Role::Sfix => inputs.sfix = bytes,
-            Role::L0 => inputs.l0 = bytes,
-        }
-    }
-    resolve_with(catalogue, row, inputs)
+        read_image(file, len).map_err(io)
+    })
 }
 
 #[cfg(test)]
@@ -1258,7 +1260,7 @@ mod tests {
     #[test]
     fn an_mvs_row_loads_all_four_roles_and_swaps_bios_words_only() {
         let f = fixture();
-        let resolved = f.resolve(Row::Mvs, f.inputs(&f.mvs)).ok().unwrap();
+        let resolved = f.resolve(Row::Mvs, f.inputs(&f.mvs)).unwrap();
         assert_eq!(resolved.row, Row::Mvs);
         assert_eq!(resolved.bios.name, "mvs");
         assert_eq!(resolved.sm1.unwrap().name, "sm1");
@@ -1288,7 +1290,7 @@ mod tests {
         // The pair is supplied, and even malformed: the row never looks at it.
         let mut inputs = f.inputs(&f.aes);
         inputs.sm1 = Some(vec![1, 2, 3]);
-        let resolved = f.resolve(Row::Aes, inputs).ok().unwrap();
+        let resolved = f.resolve(Row::Aes, inputs).unwrap();
         assert_eq!(resolved.bios.name, "aes");
         assert!(resolved.sm1.is_none() && resolved.sfix.is_none());
         assert!(resolved.firmware.sm1().is_none() && resolved.firmware.sfix().is_none());
@@ -1305,7 +1307,7 @@ mod tests {
     #[test]
     fn the_mask_rom_bios_maps_its_first_128_kib() {
         let f = fixture();
-        let resolved = f.resolve(Row::Mvs, f.inputs(&f.mask_rom)).ok().unwrap();
+        let resolved = f.resolve(Row::Mvs, f.inputs(&f.mask_rom)).unwrap();
         assert_eq!(resolved.bios.len, MASK_ROM_BYTES);
         assert_eq!(resolved.firmware.bios().len(), IMAGE_BYTES);
         assert_eq!(
@@ -1317,12 +1319,12 @@ mod tests {
     #[test]
     fn the_development_rom_universe_and_game_images_load_on_their_rows() {
         let f = fixture();
-        let dev = f.resolve(Row::AesDev, f.inputs(&f.dev)).ok().unwrap();
+        let dev = f.resolve(Row::AesDev, f.inputs(&f.dev)).unwrap();
         assert!(!dev.vendor_claims());
-        let uni_aes = f.resolve(Row::Aes, f.inputs(&f.universe)).ok().unwrap();
-        let uni_mvs = f.resolve(Row::Mvs, f.inputs(&f.universe)).ok().unwrap();
+        let uni_aes = f.resolve(Row::Aes, f.inputs(&f.universe)).unwrap();
+        let uni_mvs = f.resolve(Row::Mvs, f.inputs(&f.universe)).unwrap();
         assert!(!uni_aes.vendor_claims() && !uni_mvs.vendor_claims());
-        let game = f.resolve(Row::MvsGame, f.inputs(&f.game)).ok().unwrap();
+        let game = f.resolve(Row::MvsGame, f.inputs(&f.game)).unwrap();
         assert!(game.vendor_claims());
         assert!(game.sm1.is_some() && game.sfix.is_some());
     }
@@ -1506,7 +1508,7 @@ mod tests {
             sfix: Some(&sfix),
             l0: Some(&l0),
         };
-        let resolved = load_with(&f.catalogue, Row::Mvs, paths).ok().unwrap();
+        let resolved = load_with(&f.catalogue, Row::Mvs, paths).unwrap();
         assert_eq!(resolved.firmware.bios(), swapped(&f.mvs));
 
         // An AES row never opens the pair, so a missing file there is fine.
@@ -1545,6 +1547,29 @@ mod tests {
         };
         let error = load_with(&f.catalogue, Row::Aes, paths).err().unwrap();
         assert!(matches!(error.cause, Cause::Io(_)));
+
+        // The first failing role wins even when a later file is also bad.
+        let paths_mixed = Paths {
+            bios: None,
+            sm1: Some(&short),
+            ..Paths::default()
+        };
+        let error = load_with(&f.catalogue, Row::Mvs, paths_mixed)
+            .err()
+            .unwrap();
+        assert_eq!(error.role, Role::Bios);
+        assert!(matches!(error.cause, Cause::Missing));
+        let unknown = write("unknown", &vec![0x5A; IMAGE_BYTES]);
+        let paths_mixed = Paths {
+            bios: Some(&unknown),
+            sm1: Some(&short),
+            ..Paths::default()
+        };
+        let error = load_with(&f.catalogue, Row::Mvs, paths_mixed)
+            .err()
+            .unwrap();
+        assert_eq!(error.role, Role::Bios);
+        assert!(matches!(error.cause, Cause::UnknownHash { .. }));
 
         let paths = Paths {
             bios: Some(&aes_bios),
