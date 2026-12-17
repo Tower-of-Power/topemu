@@ -1,0 +1,21 @@
+# U-1328 — Sound interrupt latches
+
+## Question
+
+Does only OUT ($FF) acknowledge the sound IRQ, what lowers INT5, and how are repeated NMIs latched?
+
+## Why it matters
+
+Incorrect clear or merge behavior changes repeated interrupts and wake-up of a sound driver.
+
+## What the references say
+
+ares `apu/apu.cpp:33–49,68–81`, `apu/memory.cpp:24–42` and `cpu/timers.cpp:83–87` model a one-bit pending NMI, rising TO3 IRQ and a low-byte-$FF OUT that clears both pins. MAME `ngp.cpp:327–329,582–608,649–654` pulses NMI, accepts any OUT and explicitly guesses INT5 clearance. The [system spec](../../crates/top-core/src/ngp/mod.rs) pins the reference revisions.
+
+## How it could be settled
+
+Exercise multiple OUT address high/low combinations, hold the Z80 in reset during repeated strobes, and observe TO3, Z80 IRQ/NMI and TLCS INT5 at the pins and on re-entry.
+
+## Current implementation choice
+
+Follow ares for the strobe and port acknowledge and model the MCU pending state independently.
