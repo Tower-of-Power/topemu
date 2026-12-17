@@ -8,6 +8,10 @@
 //! decode, upload ownership strobes and IRQ routing live in
 //! `crates/top-core/src/ngcd/board.rs`.
 //!
+//! Neo Geo AES and MVS cartridge boards (LSPC2-A2 with NEO-B1, and the
+//! first-generation LSPC-A0 chipset): the cartridge contract is §9. Nothing in
+//! §§1–8 changes for the Neo Geo CD.
+//!
 //! # Overview
 //!
 //! Draft behaviour specification for M-NGCD, this LSPC module. Research only
@@ -714,6 +718,374 @@
 //!   `docs/verification.md:19-42`. The port exercises the CD video path in
 //!   MAME.
 //!
+//! ## 9. Cartridge boards (AES and MVS)
+//!
+//! Amendment for M-NG (S-NG-AV, #861). It adds the cartridge-board contract of
+//! this chip beside the Neo Geo CD contract above. **Nothing in §§1–8 changes and
+//! no change to Neo Geo CD behaviour is proposed**: a CD-side difference is
+//! recorded here as a difference, and the CD code keeps its current behaviour
+//! (15 tile bits, the CD plane order, a fixed 128 KiB fix store, the Neo Geo CD
+//! time grid) until a witness says otherwise. This is stage 1 of the clean-room
+//! pipeline only. Nothing here was run: every item is static source analysis at the
+//! pinned revisions below, and the runnable oracle (I-NG-ORACLE0, #831) has not
+//! produced a trace yet. Wiki pages are single-source and are pinned by `oldid`.
+//!
+//! ```text
+//! Source                                   Revision                                   Role for cartridge boards
+//! MAME                                     7713cf7196a5f412c206117ce2c0d01320e5379f   Contract for the cartridge board (CLEAN-ROOM.md row)
+//! Geolith                                  b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43   Contract for the shared chip (this crate)
+//! FBNeo                                    c6e0c6995e71524e90757740645c857257cefd44   Third voice
+//! NeoGeo Development Wiki                  pinned per reference below                 Hardware account, single-source
+//! ```
+//!
+//! Citations in this section use the first eight hex digits, as above. When
+//! MAME and Geolith differ on something that lives on the cartridge board (tile
+//! address masking, fix banking), the board contract is MAME. When they differ on
+//! something inside the LSPC (sprite evaluation, shrink, timing), §§1–8 and
+//! Geolith decide.
+//!
+//! ### 9.1 Device clock inputs
+//!
+//! This crate takes its time grid from `top_time::NgcdTimebase` today (the `Grid`
+//! alias in `lib.rs` and the event slots in `raster.rs`). That is a property of the
+//! CD profile, not of the chip. A cartridge profile needs these inputs from the
+//! board, as integer tick counts of its own grid per input clock edge: the master
+//! clock, the dot clock (master ÷ 4), dots per line (384), lines per field (264,
+//! or 312 for PAL, §9.7) and the field-start phase. The slot labels of §5.2 stay
+//! valid on every board, because they are 68000 cycle counts and the 68000 runs at
+//! master ÷ 2 in both references (cycle c is 2c master clocks).
+//!
+//! ```text
+//! Board profile       Master clock (Hz)   Dot (÷4)       Line (384 dots)   Field (264 lines)   Evidence
+//! MVS, every slot     24,000,000          6,000,000      15,625            59.185606           MAME@7713cf71:src/mame/snk/neogeo.h:32-36; Geolith@b165a0df:src/geo.h:69; wiki Framerate
+//! AES                 24,167,829          6,041,957.25   15,733.8          59.599484           Geolith@b165a0df:src/geo.h:68; wiki Clock and Framerate; MAME uses 24 MHz
+//! Neo Geo CD (§5.1)   24,168,000          unchanged      unchanged         unchanged           this crate, unchanged
+//! ```
+//!
+//! The master-clock-to-field arithmetic is the same on every board: 1,536 master
+//! clocks per line and 405,504 per field. Geolith runs both cartridge systems on
+//! that count and changes only the reported presentation rate (it picks 59.185606
+//! Hz for MVS and the Universe BIOS and 59.599484 Hz for AES). MAME runs the AES
+//! on its 24 MHz constant. So the crystal changes the real-time scale and no
+//! reference changes a chip ratio. The AES crystal value 24,167,829 Hz is
+//! single-source (wiki \[39], \[40]) corroborated by Geolith's presentation constant; the
+//! MVS 24 MHz is consensus (MAME, Geolith, wiki). Whether the AES revisions all
+//! share one crystal and the oscillator tolerance are U-2478. `ref:
+//! MAME@7713cf71:src/mame/snk/neogeo.cpp:2151-2162`, `ref:
+//! Geolith@b165a0df:src/geo.c:48-54`, `ref: Geolith@b165a0df:src/geo_mixer.c:127-135`.
+//!
+//! Requirements for the shared-chip cut (I-NG-SHARE1, #872):
+//!
+//! - The chip takes a board-supplied grid and rejects a foreign grid before it
+//!   mutates state, in both argument orders. The CD profile keeps
+//!   `NgcdTimebase` bit for bit, and the NGCD baselines (NGCD-BASE0, #833) stay
+//!   identical.
+//! - The raster event table of §5.2 is written once in master-clock labels. A
+//!   board's grid scales those labels, so a cartridge profile adds no new slot.
+//! - Field-start phase and the readable V counter origin (§5.1) stay the
+//!   Geolith phase for every board. MAME's origin is eight lines later and is a
+//!   recorded divergence, not a board property.
+//!
+//! ### 9.2 Board fetch adapters
+//!
+//! The CD profile passes the `Graphics` struct: fixed arrays of 4 MiB sprite RAM,
+//! 128 KiB fix RAM and the 64 KiB lookup, with three CD limits written into the
+//! renderer: the sprite tile number is masked to 15 bits, the fix cell addresses a
+//! fixed 128 KiB store through 12 tile bits, and `sprite_pen` reads the CD plane
+//! order (§6). A cartridge profile must not reuse those three choices. It supplies
+//! four read-only functions of storage, each a pure function with no time input:
+//!
+//! ```text
+//! Adapter           Input                                                         Output       Owner of the policy
+//! Sprite pen        20-bit tile number, pixel row 0–15, pixel column 0–15         4-bit pen    Board (C ROM size, mirror, plane order)
+//! Fix pen           source (SFIX or S), 14-bit tile index, row 0–7, column 0–7    4-bit pen    Board (S size, bank selection input)
+//! Lookup byte       shrink table 0–255, row 0–255                                 byte         Board (one 64 KiB ROM, as on CD)
+//! Fix bank type     none, per line, per tile                                      parameter    Cartridge recipe (S-NG-PROT, #843)
+//! ```
+//!
+//! Auto-animation substitution (§2.5), vertical flip, horizontal flip and the
+//! shrink taps stay in the chip, so the adapter sees the final row and column.
+//! The CD adapter keeps its 15-bit mask and its plane order inside itself. A
+//! cartridge adapter keeps the other policies of §9.3 and §9.4 inside itself.
+//! Chip code never branches on the board name.
+//!
+//! ### 9.3 Cartridge sprite tile addressing
+//!
+//! **Tile number.** The sprite tile is 20 bits. SCB1's even word holds tile bits
+//! 15–0 and bits 7–4 of the odd word hold tile bits 19–16 (§2.1). The cartridge
+//! board uses all 20 bits, which can address 2^20 tiles of 128 bytes (128 MiB).
+//! The CD renderer's 15-bit mask comes from the CD sprite RAM size and is not a
+//! chip property. The P bus carries the C ROM address as a 20-bit tile number, a
+//! half select (CA4) and a 4-bit line number (wiki \[31], single-source (wiki)).
+//! Auto-animation (§2.5) replaces the low two or three bits of the 20-bit number.
+//! `ref: MAME@7713cf71:src/mame/snk/neogeo_spr.cpp:373-384`, `ref:
+//! Geolith@b165a0df:src/geo_lspc.c:872-878,925-928` (consensus MAME and Geolith for
+//! the field positions and for substitution on the full number).
+//!
+//! **C ROM pair layout.** Cartridge C ROMs come in pairs. The pair image
+//! interleaves bytes: the odd-numbered ROM of a pair (C1, C3, …) supplies even
+//! byte offsets and the even-numbered ROM (C2, C4, …) supplies odd offsets. A tile
+//! is 128 bytes of the pair image.
+//!
+//! ```text
+//! Byte offset in the 128-byte tile   Content
+//! $00–$3F                            Pixels 8–15 (the right half), rows 0–15, four bytes per row
+//! $40–$7F                            Pixels 0–7 (the left half), rows 0–15, four bytes per row
+//! Within a row, the four bytes at +0, +1, +2, +3 are bit planes 0, 2, 1, 3 respectively
+//! Within a plane byte, bit 0 is the left-most pixel of that half and bit 7 the right-most
+//! Pen = plane 3 in bit 3, plane 2 in bit 2, plane 1 in bit 1, plane 0 in bit 0
+//! ```
+//!
+//! So the odd ROM of a pair carries planes 0 and 1 and the even ROM carries
+//! planes 2 and 3, as the wiki states for cartridge systems. MAME, Geolith and
+//! `FBNeo` agree on every item of the table, each in its own container. `ref:
+//! MAME@7713cf71:src/mame/snk/neogeo_spr.cpp:631-643,662-696` (decoder of the pair
+//! image), `ref: MAME@7713cf71:src/mame/snk/neogeo.cpp:3083` (the driver tags C1 as
+//! planes 0 and 1, loaded on the even bytes), `ref:
+//! Geolith@b165a0df:src/geo_lspc.c:737-777,925-957` (cartridge order 0, 2, 1, 3,
+//! and half selection), `ref:
+//! FBNeo@c6e0c699:src/burn/drv/neogeo/neogeo.cpp:255-310`, wiki \[29] Sprite
+//! graphics format (consensus of three). The CD upload order of §6 stores the same
+//! four planes in a different byte arrangement: byte 0 feeds pen bit 1, byte 1
+//! feeds bit 0, byte 2 feeds bit 3 and byte 3 feeds bit 2, while the cartridge
+//! image feeds bits 0, 2, 1 and 3 from bytes 0 to 3. Geolith and `FBNeo` decode the
+//! two arrangements with separate routines (`ref:
+//! Geolith@b165a0df:src/geo_lspc.c:755-775`, `ref:
+//! FBNeo@c6e0c699:src/burn/drv/neogeo/neogeo.cpp:342-377`), so a board adapter
+//! selects the arrangement and the chip does not.
+//!
+//! **Region size and mirroring.** The pair image is addressed by tile number
+//! masked to the next power of two of its size in tiles. For a power-of-two image
+//! the masking is an address mirror, and all three references agree. For an image
+//! that is not a power of two (for example 24,576 tiles), they differ:
+//!
+//! ```text
+//! Reference   Tile number between the image size and the next power of two
+//! MAME        Its decoded array is zero-filled up to the next power of two, so every pen is 0 (transparent).
+//! FBNeo       Marks those tiles transparent. Mask is the next power of two of the image size.
+//! Geolith     Wraps the byte offset modulo the image size, so the tile shows the tile at (number mod size).
+//! ```
+//!
+//! The board contract is MAME and `FBNeo` (consensus of two against one on a
+//! board-side address mask): **the tile number is masked to the next power of two
+//! of the populated tile count. A masked number below the populated count maps
+//! directly and one at or above it reads transparent. For a power-of-two image
+//! the second case cannot occur, so the mask is a pure mirror.** Geolith's modulo
+//! differs only for non-power-of-two images. Whether real C ROM sockets with unpopulated address
+//! lines mirror or float is U-2465. `ref:
+//! MAME@7713cf71:src/mame/snk/neogeo_spr.cpp:393,542-562,662-696`, `ref:
+//! FBNeo@c6e0c699:src/burn/drv/neogeo/neo_run.cpp:665-667,729`, `ref:
+//! FBNeo@c6e0c699:src/burn/drv/neogeo/neo_sprite.cpp:307-330`, `ref:
+//! Geolith@b165a0df:src/geo_lspc.c:355-357,925-928`, `ref:
+//! Geolith@b165a0df:src/geo.c:153-172`.
+//!
+//! **Unchanged.** Positions, chaining, heights, shrink taps, the lookup table,
+//! the 96-per-line limit and the 1–381 range follow §2. The only addressing
+//! changes of this section are the mask width and the plane arrangement.
+//!
+//! ### 9.4 S ROM, SFIX and banked fix fetches
+//!
+//! **Sources.** A cartridge S ROM holds 4,096 tiles (128 KiB) of 32 bytes without
+//! banking. MVS boards also carry the board SFIX ROM (64 KiB or 128 KiB, wiki
+//! \[44]). The AES has no SFIX ROM. The S address is a 12-bit tile number, then a
+//! half bit (right half = 0), a column-in-half bit and a 3-bit line number, which
+//! is the byte layout of §3 (wiki \[19], \[31]).
+//!
+//! **Selector.** An odd-byte write to $3A000B (`REG_BRDFIX`) selects the board SFIX
+//! and a write to $3A001B (`REG_CRTFIX`) selects the cartridge S ROM. The data
+//! byte is ignored. The same latch bit also selects the Z80 program ROM: SM1 on
+//! the board for $3A000B and the cartridge M1 for $3A001B. MAME wires one
+//! system-latch output to both (`set_use_cart_audio`), and Geolith's two cases
+//! switch both. The latch bit is outside this crate; the board tells the chip
+//! which source is current. On the **AES** the latch has no effect: MAME connects
+//! the latch output to nothing on the AES and fixes the source to the cartridge.
+//! Geolith's AES path would select a null SFIX on a `REG_BRDFIX` write, which is
+//! not adopted. Geolith selects the cartridge source at load, and MAME's power-on
+//! value follows its latch reset, which was not read here. The BIOS writes the
+//! latch early: U-2479. `ref:
+//! MAME@7713cf71:src/mame/snk/neogeo.cpp:1133-1138,1992,2131-2140`, `ref:
+//! Geolith@b165a0df:src/geo_m68k.c:1069-1073,1108-1112,1323-1324`, `ref:
+//! Geolith@b165a0df:src/geo_neo.c:130` (consensus for the switch on MVS,
+//! single-source (MAME) for the AES rule).
+//!
+//! **Size and mirroring.** Fix tile addressing masks the byte address with the
+//! source size minus one, so a 64 KiB SFIX or S ROM mirrors every 2,048 tiles
+//! (MAME). Geolith does not mask the plain S ROM, which reads past a short array
+//! and is not adopted. `ref: MAME@7713cf71:src/mame/snk/neogeo_spr.cpp:180-245`,
+//! `ref: Geolith@b165a0df:src/geo_lspc.c:535-602`.
+//!
+//! **Banked fix (S larger than 128 KiB).** Late cartridges carry up to 512 KiB of
+//! S data as four banks of 4,096 tiles. The cartridge chip adds two bank bits to
+//! the 12-bit tile number. The bank bits are inverted: a stored 0 selects bank 3
+//! and a stored 3 selects bank 0. They come from VRAM words $7500–$75DF, which sit
+//! outside the 40 × 32 map the chip draws. Banking applies to the cartridge S ROM
+//! only and never to the SFIX. All three references use the same two algorithms
+//! and differ in how they choose one.
+//!
+//! ```text
+//! Type 1, per line (Garou, Metal Slug 3 and 4; wiki: NEO-CMC 042 and 050)
+//!   Words are walked in pairs: the flag word at $7500+2i and the bank word at $7580+2i, i = 0, 1, ...
+//!   A pair is a switch when the flag word is $0200 and the high byte of the bank word is $FF.
+//!   A switch sets the current bank to (bank word & 3) ^ 3 and gives that bank to two successive map rows.
+//!   Any other pair gives the current bank to one map row. The bank persists across rows until the next switch.
+//!   The map row r (2–29 on the visible aperture) uses entry r − 2 of the resulting list of 32 rows.
+//!   Initial bank before the first switch: 3 in MAME and FBNeo, 0 in Geolith.
+//!
+//! Type 2, per tile (King of Fighters 2000, Matrimelee, SVC Chaos, King of Fighters 2003; wiki: NEO-CMC 050)
+//!   The word for map column x and map row r is at $7500 + (r − 1) + 32 × floor(x / 6).
+//!   Its 2-bit group for column x is at bit shift (5 − (x mod 6)) × 2, left-most column of the six in bits 11–10.
+//!   The bank is (group) ^ 3. The tile number gains bank × 4,096.
+//! ```
+//!
+//! The board contract is MAME for the algorithms (consensus of the three), with
+//! **initial bank 3** (MAME and `FBNeo`). Geolith's initial bank 0 is a divergence.
+//! Which of the three types a cartridge uses (none, 1 or 2) is a recipe property
+//! (S-NG-PROT, #843): MAME stores it in each cartridge device, Geolith in its
+//! per-title table and `FBNeo` from a hardware flag, and `FBNeo` turns banking on from
+//! 256 KiB of S data while MAME's test is more than 128 KiB. When banking is not
+//! selected the plain map is drawn even if the S data is larger. The hardware
+//! account (wiki \[32]) says the cartridge chip latches the extra bits while the
+//! LSPC fetches the off-screen part of the map; no reference models the latch, and
+//! all three read VRAM at draw time. What the chip holds at the first line of a
+//! field, on which VRAM state a mid-frame write acts, and how many rows a switch
+//! covers on hardware are U-2466. `ref:
+//! MAME@7713cf71:src/mame/snk/neogeo_spr.cpp:180-245`, `ref:
+//! MAME@7713cf71:src/devices/bus/neogeo/cmc.h:23-215` (types per device), `ref:
+//! Geolith@b165a0df:src/geo_lspc.c:605-734`, `ref:
+//! Geolith@b165a0df:src/geo_neo.c:205-340`, `ref:
+//! FBNeo@c6e0c699:src/burn/drv/neogeo/neo_text.cpp:84-136,374-393`.
+//!
+//! ### 9.5 Serializer (NEO-ZMC2, PRO-CT0, NEO-CMC) placement
+//!
+//! The serializer turns the 32 bits of C ROM data (two 16-bit ROMs) into the
+//! eight pixels of a half line. Its inputs are a 12 MHz clock, the flip control H
+//! (reverse the pixel order for horizontal flip), EVEN (swap the two pixel outputs),
+//! LOAD and chip selects, and its outputs are two opacity bits and two 4-bit pens
+//! (wiki \[33]). It holds no state that is visible to software, and no reference
+//! models it as a separate device: its effect is the pixel order of §9.3 and the
+//! flip rule of §2.3. Placement differs by board generation, from the wiki
+//! (single-source):
+//!
+//! ```text
+//! Part                  Placement
+//! PRO-CT0               First serializer. AES and MVS cartridges, and the MV4 and MV6 mainboards. Later replaced by NEO-ZMC2 and then NEO-CMC.
+//! NEO-ZMC2              AES cartridges, and the mainboards of the MV1, MV1A, MV1F family and MV2 family. On a cartridge it also carries the Z80 bank function (cartridge spec, #840).
+//! NEO-CMC (042, 050)    Cartridges only. It contains the NEO-ZMC2 function, so the serializer travels with the cartridge on both AES and MVS.
+//! NEO-GRC2, NEO-GRZ     MV1B family and MV1C mainboards: integrated, no separate serializer chip.
+//! ```
+//!
+//! Two facts follow for the model. The AES board has no serializer, so an AES
+//! cartridge always carries one. An MVS mainboard may carry one, and an older MVS
+//! cartridge may then rely on it. A board that has a serializer on the mainboard
+//! and a cartridge that has its own give the same pixels, because the serializer is
+//! a pure transform. The wiki board list is incomplete for some boards (the MV4F
+//! row is cut off), and the per-board table belongs to the board spec (S-NG-SYS
+//! #836, S-NG-MVS #845). Which cartridges depend on the mainboard part, and whether the
+//! three parts differ in any observable corner (for example EVEN and H for
+//! non-power-of-two images), is U-2467. Wiki \[33], \[34], \[35], \[42], \[43].
+//!
+//! ### 9.6 LSPC-A0
+//!
+//! The first-generation chipset (LSPC-A0 with PRO-B0 and PRO-C0, instead of
+//! LSPC2-A2 with NEO-B1) is on the first AES revision and on the MV1, MV2, MV4 and
+//! MV6 boards. PRO-B0 holds the palette-number half of the line buffers and PRO-C0
+//! the colour-number half (wiki \[37], \[42]). The wiki says the two LSPC chips do
+//! approximately the same thing. MAME, Geolith and `FBNeo` have one video model for
+//! every cartridge board and none of them names a behavioural difference. **Contract:
+//! the LSPC-A0 boards use the LSPC2-A2 contract of §§1–8 and §9.1–§9.5.** Whether
+//! register read-back bits, the timer, the sprite limit or the line-buffer
+//! visibility differ is U-2468 and needs a hardware witness; no difference is
+//! proposed without one.
+//!
+//! ### 9.7 LSPC2 PAL (documented only)
+//!
+//! Nothing here is implemented and no cartridge profile ships PAL. The LSPC2-A2
+//! has a PAL/NTSC pin latched at reset (wiki \[36]). PAL has 312 lines, so the
+//! field is 384 × 312 dots, with the 16 border lines above and below active, which
+//! gives a 320 × 256 aperture (wiki \[24], \[41]). At the AES crystal that is
+//! 24,167,829 ÷ 4 ÷ 384 ÷ 312 = 50.4303 Hz (the wiki prints 50.429; the difference
+//! is rounding). The AES video clock cleaner divides the main clock against the
+//! colour burst, which is analogue and has no digital effect (wiki Video PLL).
+//! Bit 0 of the $3C000E write stops the timer during the first and last 16 lines in
+//! PAL (wiki \[13]), and the polarity of the PAL flag in the LSPCMODE read
+//! conflicts between the SNK manual and the other sources (§5.1). MAME and Geolith
+//! model NTSC only, so there is no oracle. U-2469. A PAL board row is a later item
+//! (issue #975).
+//!
+//! ### 9.8 RGB DAC levels per board
+//!
+//! The digital word, the dark bit, the shadow latch and the bank rules of §4 are the
+//! same on every cartridge board, because the palette store, the strobes and the
+//! DAC ladder are the same parts. The analogue stage is a resistor ladder with
+//! five bit resistors of 3,900, 2,200, 1,000, 470 and 220 Ω (bit 4 to bit 0), an
+//! 8,200 Ω pull-down that the dark bit enables and a 150 Ω pull-down that the
+//! shadow latch enables (both pull-downs together are the parallel value). MAME
+//! and Geolith use the same resistor values and the same model (consensus):
+//! output = sum of the conductances of the set bits divided by the sum of all five
+//! conductances plus the enabled pull-downs, then scaled so that the unshadowed
+//! full-scale value is 255. From these resistors, the full-scale output relative to
+//! the plain full scale is:
+//!
+//! ```text
+//! Dark   Shadow   Full-scale output relative to the plain value
+//! 0      0        1.0000
+//! 1      0        0.9857
+//! 0      1        0.5571
+//! 1      1        0.5526
+//! ```
+//!
+//! These four ratios are derived arithmetic from the five resistors and the two
+//! pull-downs and a fixture can check them (§9.9). The **board** differences are
+//! after the ladder: an MVS sends the ladder output straight to the JAMMA edge as
+//! a 0–3.5 V signal, and an AES divides it by 2,200 ÷ (6,800 + 2,200) = 0.244
+//! before the video encoder, about 0.86 V full scale (wiki \[38], single-source).
+//! No reference models the AES divider: both emulators normalise every board to
+//! full scale. The digital contract of §4 is unchanged and the per-board analogue
+//! level is a presentation profile, not core state. The byte-write lane rule for
+//! palette RAM on cartridges is not settled either: MAME's palette handler takes a
+//! word and no byte mask, Geolith uses one routine for CD and cartridge that picks
+//! the lane by word-index parity (the shortcut §4 flags for CD), and the wiki
+//! describes a byte copied to both lanes. The cartridge question is the same as
+//! U-0734 and is carried with the DAC chain in U-2476. `ref:
+//! MAME@7713cf71:src/mame/snk/neogeo_v.cpp:23-113`, `ref:
+//! MAME@7713cf71:src/mame/snk/neogeo.cpp:1719`, `ref:
+//! Geolith@b165a0df:src/geo_lspc.c:96-142,282-312,413-428`, `ref:
+//! Geolith@b165a0df:src/geo_m68k.c:1135,1235`.
+//!
+//! ### 9.9 Cartridge fixture expectations
+//!
+//! Derived expectations in the style of §7, with no board runs implied. Supply the
+//! 64 KiB lookup table at the chip interface as in §7.
+//!
+//! ```text
+//! Fixture                      Stimulus                                                                                        Expected result and evidence
+//! 20-bit tile, mirrored        SCB1 even word 0, odd word bits 7–4 = 1, so tile 65,536. C image of 4 MiB (32,768 tiles).       Tile 0 shows (mask mirror). All three references agree for a power-of-two image. Derived from §9.3.
+//! 20-bit tile, populated       The same tile number with an 8 MiB image whose tile 65,536 differs from tile 0.                 The image's tile 65,536 shows. Derived from §9.3 (consensus).
+//! Non-power-of-two image       C image of 3 MiB (24,576 tiles) and tile number 24,576.                                         Transparent (MAME, FBNeo). Geolith would show tile 0. Contract MAME. Derived from §9.3, U-2465.
+//! Plane bytes                  Left-half row bytes at offsets $40–$43 equal $01, $00, $00, $00, then $00, $00, $01, $00,       Pixel 0 of the row has pen 1, then pen 2, then pen 4, then pen 8 in the four cases.
+//!                              then $00, $01, $00, $00, then $00, $00, $00, $01 in four separate runs.                         Derived from §9.3 (consensus).
+//! Half order                   One set bit in a right-half byte (offset $00) and one in a left-half byte (offset $40).          The right-half bit appears at pixel 8, the left-half bit at pixel 0. Derived from §9.3 (consensus).
+//! CD arrangement is separate   The same tile in the CD plane arrangement fed to the CD adapter.                                 Same pixels as the cartridge arrangement. Derived from §6 and §9.3.
+//! Fix source switch (MVS)      Write $3A001B, then $3A000B, with different tiles in S and SFIX.                                 First S tile, then SFIX tile. The Z80 program ROM switches with it (board spec). Derived from §9.4.
+//! Fix source on AES            Write $3A000B on an AES profile.                                                                Cartridge S ROM stays selected. Derived from §9.4 (single-source (MAME)).
+//! Fix bank, no markers         S of 512 KiB, type 1, VRAM $7500–$75BF all zero.                                                Every map row uses bank 3. Geolith would use bank 0. Derived from §9.4, U-2466.
+//! Fix bank type 2              S of 512 KiB, type 2, word $7501 with bits 11–10 = 3 and the rest 0, tile at column 0, row 2.    That tile uses bank 0. With bits 11–10 = 0 it uses bank 3. Derived from §9.4 (consensus).
+//! Fix size mirror              SFIX of 64 KiB and tile 2,048 on the board source.                                              Shows tile 0 (mirror). Derived from §9.4 (single-source (MAME)).
+//! DAC full scale               Palette words $7FFF (dark clear) and $FFFF (dark set), each with the shadow latch clear and set.   Output ratios 1.0000, 0.9857, 0.5571, 0.5526 of the plain full scale. Derived from §9.8.
+//! ```
+//!
+//! ### 9.10 Decisions for the implementation cuts
+//!
+//! - I-NG-SHARE1 (#872): the board-supplied grid and the three adapters of
+//!   §9.2. The CD adapter keeps the 15-bit mask and the 1, 0, 3, 2 arrangement and
+//!   the NGCD baselines stay identical.
+//! - I-NG-LSPC2 (#877): the cartridge sprite adapter (§9.3), the S and SFIX
+//!   adapter with the three bank types (§9.4) and fixtures of §9.9. Banking
+//!   parameters come from the recipe, never from the chip.
+//! - ADR (M-NG): the MVS and AES time grids (§9.1), how the divergences of §9.3 and
+//!   §9.4 are shown in accuracy claims, and whether the DAC profile of §9.8 is an
+//!   integrity-relevant setting.
+//!
 //! # Known unknowns
 //!
 //! - [U-0731] — Undefined VRAM offsets and video-port read lanes
@@ -726,6 +1098,14 @@
 //! - [U-0736] — Raster timer terminal count and reload races
 //! - [U-0737] — CD graphics ownership during CPU and DMA upload
 //! - [U-0738] — CD video gate blanking and buffer recovery
+//! - U-2465 — Cartridge C ROM sizes that are not a power of two: tile numbers above the populated count, and sockets with unpopulated address lines (§9.3)
+//! - U-2466 — Banked fix: initial bank, latch timing, which VRAM state a mid-frame write acts on, and rows covered by a switch (§9.4)
+//! - U-2467 — Serializer placement per board and cartridge, and any observable difference between PRO-CT0, NEO-ZMC2 and NEO-CMC (§9.5)
+//! - U-2468 — Behavioural differences of the first-generation LSPC-A0 chipset (§9.6)
+//! - U-2469 — LSPC2 PAL mode: flag polarity, timer stop, geometry and rates (§9.7, documented only)
+//! - U-2476 — Board RGB DAC chain, the AES output divider and palette byte-write lanes on cartridges (§9.8)
+//! - U-2478 — AES crystal value and clock phase relations, shared with the OPNB header (§9.1)
+//! - U-2479 — Power-on and timing of the board and cartridge fix-source switch (§9.4)
 //!
 //! # References
 //!
@@ -806,6 +1186,48 @@
 //!
 //! 30. Toshiba,
 //!     [Toshiba](https://www.alldatasheet.com/datasheet-pdf/pdf/115078/TOSHIBA/TC531001.html)
+//!
+//! 31. P bus,
+//!     [P bus](https://wiki.neogeodev.org/index.php?title=P_bus&oldid=6048)
+//!
+//! 32. Fix bankswitching,
+//!     [Fix bankswitching](https://wiki.neogeodev.org/index.php?title=Fix_bankswitching&oldid=9247)
+//!
+//! 33. NEO-ZMC2,
+//!     [NEO-ZMC2](https://wiki.neogeodev.org/index.php?title=NEO-ZMC2&oldid=9311)
+//!
+//! 34. PRO-CT0,
+//!     [PRO-CT0](https://wiki.neogeodev.org/index.php?title=PRO-CT0&oldid=9171)
+//!
+//! 35. NEO-CMC,
+//!     [NEO-CMC](https://wiki.neogeodev.org/index.php?title=NEO-CMC&oldid=9366)
+//!
+//! 36. LSPC2-A2,
+//!     [LSPC2-A2](https://wiki.neogeodev.org/index.php?title=LSPC2-A2&oldid=6156)
+//!
+//! 37. LSPC-A0,
+//!     [LSPC-A0](https://wiki.neogeodev.org/index.php?title=LSPC-A0&oldid=6155)
+//!
+//! 38. Video DAC,
+//!     [Video DAC](https://wiki.neogeodev.org/index.php?title=Video_DAC&oldid=6615)
+//!
+//! 39. Clock (cartridge),
+//!     [Clock (cartridge)](https://wiki.neogeodev.org/index.php?title=Clock&oldid=9305)
+//!
+//! 40. Framerate (cartridge),
+//!     [Framerate (cartridge)](https://wiki.neogeodev.org/index.php?title=Framerate&oldid=5921)
+//!
+//! 41. Display timing (pinned),
+//!     [Display timing (pinned)](https://wiki.neogeodev.org/index.php?title=Display_timing&oldid=5920)
+//!
+//! 42. MVS board types,
+//!     [MVS board types](https://wiki.neogeodev.org/index.php?title=MVS_board_types&oldid=9405)
+//!
+//! 43. NEO-AES board,
+//!     [NEO-AES board](https://wiki.neogeodev.org/index.php?title=NEO-AES_board&oldid=6522)
+//!
+//! 44. SFIX ROM,
+//!     [SFIX ROM](https://wiki.neogeodev.org/index.php?title=SFIX_ROM&oldid=9404)
 //!
 //! [U-0731]: archived source
 //! [U-0730]: archived source

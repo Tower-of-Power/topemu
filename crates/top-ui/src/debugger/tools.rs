@@ -192,7 +192,7 @@ impl Tools {
             (Panel::Edits, Data::Edits(log, freezes)) => {
                 self.inspection.edits(ui, probe, cpu, running, log, freezes)
             }
-            (Panel::Trace, Data::Trace(log)) => self.inspection.trace(ui, log),
+            (Panel::Trace, Data::Trace(log)) => self.inspection.trace(ui, probe, log),
             (Panel::Cdl, Data::Cdl(summary, page)) => {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }

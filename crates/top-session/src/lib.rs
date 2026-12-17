@@ -13,7 +13,7 @@ pub use top_probe::{listing::Cpu as SymbolCpu, symbols::Symbols};
 mod board_choice;
 mod debug;
 mod palette;
-pub use debug::ngp::{NgpDebugSession, TLCS900H, TLCS900H_SPACE};
+pub use debug::ngp::{NgpDebugSession, NgpRun, TLCS900H, TLCS900H_SPACE};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
 mod gg_pair;

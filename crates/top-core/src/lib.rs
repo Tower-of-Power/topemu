@@ -24,6 +24,7 @@ pub mod iso9660;
 mod mcd;
 mod md;
 mod mld;
+pub mod neogeo;
 pub mod nes;
 pub use mld::{
     LdFormat, LdLine, LdMix, LdRegion, LdRegions, LdRun, LdSide, LdVideo, PictureKey, SegaPacBios,
