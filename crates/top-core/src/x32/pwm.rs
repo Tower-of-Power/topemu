@@ -6,7 +6,7 @@
 
 pub use top_audio::pwm::PwmView;
 pub(crate) use top_audio::pwm::{Programming, Pwm};
-use top_state::pod_struct;
+use top_state::{StateError, pod_struct};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct LegacyIntegration {
@@ -27,16 +27,17 @@ impl LegacyIntegration {
             area: [0; 2],
         }
     }
-    pub(super) fn restart(self, pwm: Pwm) -> Integration {
+    pub(super) fn restart(self, pwm: Pwm) -> Result<Integration, StateError> {
+        let period = pwm.audio_period();
+        let next = pwm.audio_next();
+        if let Some(next) = next {
+            // Validate the legacy deadline before configure re-anchors the clock.
+            next.checked_sub(u64::from(period) * u64::from(top_time::SH2_TICKS))
+                .ok_or(StateError::InvalidScalar)?;
+        }
         let mut audio = Integration::new(self.start);
-        audio.configure(
-            self.start,
-            pwm.audio_period(),
-            pwm.audio_source(),
-            pwm.audio_next(),
-            false,
-        );
-        audio
+        audio.configure(self.start, period, pwm.audio_source(), next, false);
+        Ok(audio)
     }
 }
 

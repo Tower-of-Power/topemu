@@ -194,8 +194,10 @@
 //!
 //! At fresh power-on the controls, cycle, active samples and audio histories
 //! are zero; both queues are empty. With outputs disabled the zero stream
-//! stays silent. \[1]'s power routine clears active samples, queue contents,
-//! latches and DC state and resets stream frequency/history. **Reset caveat:**
+//! stays silent. The core preserves PWM reconstruction state across both
+//! front-panel reset and SH-2 RES assertion. \[1]'s power routine clears active
+//! samples, queue contents, latches and DC state and resets stream
+//! frequency/history. **Reset caveat:**
 //! its FIFO `flush()` does not explicitly clear the separate last-read fallback.
 //! A reused PWM object's warm reset can therefore expose that retained fallback
 //! on a later empty read. Preserve that distinction for reference comparison;
@@ -593,6 +595,29 @@ mod tests {
                 assert_eq!(
                     audio.sample(begin + i * 161_079_525 / 48_000, false),
                     [0; 2]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn constant_input_settles_to_exact_pcm_zero_with_lowpass_enabled() {
+        let period = 237;
+        let duration = u64::from(period) * S;
+        for (pal, hz) in [(false, 161_079_525), (true, 159_610_272)] {
+            let mut audio = PwmReconstruction::new(0);
+            audio.configure(0, period, [118, -118], None, pal);
+            assert!(audio.coefficients(pal).is_some());
+            let transient = audio.sample(8 * duration, pal);
+            assert_ne!(transient[0], 0);
+            assert_ne!(transient[1], 0);
+
+            let settled = (20_000 * duration * 48_000).div_ceil(hz);
+            for index in settled..settled + 48_000 {
+                assert_eq!(
+                    audio.sample(crate::grid_tick(index, hz), pal),
+                    [0; 2],
+                    "pal={pal} sample={index}"
                 );
             }
         }

@@ -249,6 +249,8 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> FileMachine
                             },
                             &mut old,
                         )?;
+                        let integration =
+                            old.integration.map(|v| v.restart(old.pwm)).transpose()?;
                         current.m = old.m;
                         current.x = old.x;
                         current.transfers = old.transfers;
@@ -261,7 +263,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool> FileMachine
                         current.fifo = old.fifo;
                         current.pwm = old.pwm;
                         current.video = old.video;
-                        current.integration = old.integration.map(|v| v.restart(old.pwm));
+                        current.integration = integration;
                         Ok(())
                     }),
                 },
