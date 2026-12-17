@@ -165,3 +165,7 @@
 
 # Atari 2600 ARM boards (DPC+, CDF, CDFJ, CDFJ+): music, registers, ARM time and stall state added to the cartridge chunk (ADR-0020, I-ARMCART).
 41323643 6 b05c877838cb4358
+
+# Neo Geo Pocket battery calendar with alarm and the BIOS off path tracker (ADR-0019 RTC1)
+4e525443 2 d7d09115f9369aee
+4e53444e 1 2fd628e8e281b868

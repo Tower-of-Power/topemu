@@ -511,10 +511,13 @@ fn sprite_wrap_and_sticky_inheritance_use_virtual_coordinates() {
 fn restored_timer_deadline_must_be_on_the_dot_grid() {
     let mut state = Rig::new().chip.scalars();
     state.raster.expiry = 3 * Grid::DOT;
-    assert_eq!(Lspc::validate(&state, &()), Ok(()));
+    assert_eq!(Lspc::validate(&state, &BoardGrid::NGCD), Ok(()));
     assert!(state.valid_at(3 * Grid::DOT));
     state.raster.expiry += 1;
-    assert_eq!(Lspc::validate(&state, &()), Err(StateError::InvalidScalar));
+    assert_eq!(
+        Lspc::validate(&state, &BoardGrid::NGCD),
+        Err(StateError::InvalidScalar)
+    );
     assert!(!state.valid_at(3 * Grid::DOT));
     state.raster.expiry = u64::MAX;
     assert!(state.valid_at(3 * Grid::DOT));

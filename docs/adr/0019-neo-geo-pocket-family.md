@@ -226,10 +226,13 @@ Bind `IDEN` v1 to the resolved board, chip and boot revisions, BIOS role and SHA
 | `Z80 ` / `NPZ8` | 4 | Existing Z80 codec and continuation. Board holds and IRQ/NMI wiring stay in NPBD. |
 | `NMCU` / `NPMC` | 1 | Registers, ports, priorities, pending/accepted IDs, timer phases, captures, ADC, serial, watchdog, standby, wake and DMA unit, including read data, offsets and outstanding beat. |
 | `NRTC` / `NPRT` | 1 | Live calendar, run/control, oscillator and divider phase, selection, alarm bytes, arm and line. MCU pending remains in NPMC. |
+| `NSDN` / `NPSD` | 1 | BIOS off path: powered-on flag, request, `$50` marker and STOP-halt ticks and the halt PC (RTC1 #336, behaviour epoch 7). The board owns it beside NPBD so the NPBD layout stays at version 5. |
 | `KXGE` / `NPGE` | 1 | Variant registers, MODE, raster and pin phases, line snapshot, fetch state and pending pixel. Volatile keys 1 patterns, 2 maps, 3 sprite records, 4 palette selectors, 5 RGB RAM when fitted. |
 | `T6W8` / `NPSG` | 1 | Common latch, periods, counters, gates, LFSR, stereo attenuations and visit phase. |
 | `NPAM` / `NPMX` | 1 | Selector, DAC holds, projection history, partial interval and next PCM index. |
 | `NFLA` / `NPFL` | 1 | Per-chip command progress, mode, locks, pending operation, target/data, deadline, poll phase and erase acknowledgement. MediaBacked keys 1 CS0 and 2 CS1 only when fitted. |
+
+`NRTC` version 2 (RTC1) holds the alarm bytes, selection and line in addition to the calendar, control byte and divider deadline. The state identity records the RTC policy, seed, applied off seconds, start phase, start calendar and the initial profile hash (`Start`, `ConsoleProfile` in `top-core::ngp`).
 
 Use `MEM ` v1 block layouts and `END ` v1. Slot retains typed scalars and stamped pages for private rollback. Positional has exact identity/schema and fixed size per configuration, including worst-case flash patches. File at field cuts carries versioned chunks and stable continuation addresses. In both byte forms encode flash as the standard 64-byte XOR-cell patch over the immutable normalized base. Neither contains the base or BIOS. Hash the reconstructed machine, including mutable flash and profile contents.
 

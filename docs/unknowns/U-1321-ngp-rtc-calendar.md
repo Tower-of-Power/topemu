@@ -24,3 +24,10 @@ phase carry. This avoids deriving the phase from packed decimal across
 decades. Preserve raw guest writes, including invalid BCD. Their carry
 behaviour remains unqualified. The saved next second and machine cut
 retain both divider remainders per [8].
+
+**RTC1 update (2026-12-17).** The year carry now keeps `$97` bits 7–6 like the
+weekday step does, and the leap counter reads only bits 5–4, so a guest-set
+upper pair never changes month lengths. Whether silicon keeps or clears those
+bits stays unmeasured. Elapsed off time takes the same carries as live time
+(`Rtc::elapse` against `Rtc::second` in `top-ngp`, tested equal for valid and
+raw seconds), and a raw seconds byte is stepped one second at a time.

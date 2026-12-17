@@ -314,8 +314,9 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
     );
     assert_eq!((Mcu::CHUNK, Mcu::VERSION), (*b"NMCU", 2));
     assert_eq!(file::layout::<Mcu>(), 0xa4f8_b1cb_9371_107c);
-    assert_eq!((Rtc::CHUNK, Rtc::VERSION), (*b"NRTC", 1));
-    assert_eq!(file::layout::<Rtc>(), 0x2f36_fb00_35fa_d4ce);
+    // NRTC v1 (0x2f36_fb00_35fa_d4ce) kept its row in schema.lock. v2 adds the alarm.
+    assert_eq!((Rtc::CHUNK, Rtc::VERSION), (*b"NRTC", 2));
+    assert_eq!(file::layout::<Rtc>(), 0xd7d0_9115_f936_9aee);
 }
 
 #[test]
@@ -396,7 +397,7 @@ fn ngp_board_identity() {
         INSTANCE,
     )
     .unwrap();
-    assert_eq!(system.ngp_state_identity().1, 6);
+    assert_eq!(system.ngp_state_identity().1, 7);
     assert_eq!(Ngp::REFERENCE_DOMAIN, top_time::DomainId::Ngp);
     for kind in KINDS {
         assert_eq!(Ngp::table(kind).fingerprint(), 0x6a0c_15a5_9d00_97da);
