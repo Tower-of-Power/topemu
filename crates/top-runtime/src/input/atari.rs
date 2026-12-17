@@ -119,7 +119,9 @@ impl Input {
         };
         if let Some(seen) = self.atari.console {
             let held = |button: Button| masks.iter().any(|mask| mask & (1 << button as u8) != 0);
-            let [flip_colour, flip_left, flip_right] = std::mem::take(&mut self.atari.flips);
+            let [mut flip_colour, flip_left, flip_right] = std::mem::take(&mut self.atari.flips);
+            // A SECAM console ignores TV Type: there is nothing to flip.
+            flip_colour &= seen.colour_wired;
             let want = ConsoleSwitches {
                 reset: held(Button::Start) || self.atari.taps[0] > 0,
                 select: held(Button::Select) || self.atari.taps[1] > 0,
@@ -281,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_jack_gets_no_sample() {
+    fn a_jack_with_nothing_or_storage_gets_no_sample() {
         let mut input = input(ScriptedInput::default());
         let events = collect(&mut input, 0, [Some(0), Some(8)]);
         assert!(events.is_empty());
@@ -400,6 +402,10 @@ mod tests {
         };
         assert_eq!(count(Port::One, Button::B), 2);
         assert_eq!(count(Port::One, Button::Start), 2);
-        assert_eq!(count(Port::Two, Button::Start), 1);
+        assert_eq!(
+            count(Port::Two, Button::Start),
+            0,
+            "console buttons are port one's"
+        );
     }
 }

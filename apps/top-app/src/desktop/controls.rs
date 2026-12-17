@@ -438,7 +438,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             A26Device::Paddles => " · mouse turns paddle 1, buttons fire",
             A26Device::Driving => " · mouse turns the wheel",
             A26Device::Keypad => " · fixed keys: 1–9, 0, [ for *, ] for #",
-            A26Device::Nothing => " · nothing plugged in",
+            A26Device::Nothing => " · nothing to press here",
             _ => "",
         };
         section.title.push_str(note);

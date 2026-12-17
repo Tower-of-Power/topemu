@@ -2608,3 +2608,18 @@ fn atari_2600_settings_page_lists_the_console_rows() {
     }
     state.dump("atari-console-settings");
 }
+
+#[test]
+fn atari_2600_secam_console_ignores_the_tv_type_hotkey() {
+    let mut gallery = gallery();
+    let model = atari(&EMPTY, &SECAM_BOARD);
+    gallery.settled(model);
+    let state = gallery.frame(model, press(Key::F9), |_, _| {});
+    assert!(
+        !state
+            .output
+            .commands
+            .iter()
+            .any(|command| matches!(command, ShellCommand::Console(_)))
+    );
+}

@@ -394,6 +394,7 @@ impl Hotkey {
         match self {
             Self::TogglePause if model.game.is_some_and(|game| game.paused) => "Resume".into(),
             Self::TogglePause => "Pause".into(),
+            Self::Reset if model.status.console().is_some() => "Power".into(),
             Self::LoadSlot => format!("Load slot {}", slot.get()),
             Self::SaveSlot => format!("Save slot {}", slot.get()),
             _ => self.title().into(),
@@ -404,9 +405,12 @@ impl Hotkey {
         let Some(game) = model.game else { return false };
         match self {
             Self::CycleMarsView => model.status.mars_view.is_some(),
+            Self::ConsoleColour => model
+                .status
+                .console()
+                .is_some_and(ConsoleReading::colour_wired),
             Self::GameReset
             | Self::ConsoleSelect
-            | Self::ConsoleColour
             | Self::LeftDifficulty
             | Self::RightDifficulty => model.status.console().is_some(),
             Self::StepInstruction

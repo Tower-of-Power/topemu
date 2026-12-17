@@ -314,6 +314,8 @@ impl A2600Launch {
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let (settings, run_ahead) = (self.settings, self.run_ahead);
         Runtime::spawn_with(clock, save, options, move |eeprom| {
+            // An empty file is a blank SaveKey, as a missing one is.
+            let eeprom = eeprom.filter(|image| !image.is_empty());
             if eeprom.is_some_and(|image| image.len() != top_session::A2600_EEPROM_LEN) {
                 return Err(io::Error::other(
                     "The SaveKey file is not a 32 KiB image. Move it aside to start with a blank one.",

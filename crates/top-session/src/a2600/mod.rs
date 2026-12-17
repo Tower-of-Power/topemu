@@ -792,6 +792,7 @@ impl A2600Session {
 
     /// A timeline change the picture and the votes cannot follow.
     pub(crate) fn restored_timeline(&mut self) {
+        self.pending_attach = None;
         self.digests = None;
         self.shown.info = None;
         self.speculative = false;
