@@ -4,7 +4,8 @@
 //! This is a specification module. It holds no code yet. I-NG-CART1 implements
 //! it in `top-cart::neogeo`. The regions and load operations are in
 //! `top-content::neogeo::layout`. The Z80 side is in [`z80_banking`] and the
-//! sample buses are in [`pcm_buses`].
+//! sample buses are in [`pcm_buses`]. Protection and encryption recipes
+//! (S-NG-PROT) are in [`protection`].
 //!
 //! # Used in
 //!
@@ -127,4 +128,5 @@
 //! the 9 MiB maximum agree with the catalogue facts of the layout module.
 
 pub mod pcm_buses;
+pub mod protection;
 pub mod z80_banking;
