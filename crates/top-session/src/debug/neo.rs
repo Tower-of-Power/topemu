@@ -20,21 +20,66 @@
 //! - **Storage.** Each board lists its physical blocks after the two maps
 //!   ([`NeoBoard::STORAGE`]): the per-board memory spaces of plan T-NEO-DBG0.
 //!
-//! # Rules and steps (T-NEO-DBG0)
+//! # Rules and steps (T-NEO-DBG0, T-NEO-DBG1)
 //!
 //! - An instruction rule names a source and a PC. The 68000 PC is compared
 //!   in 24 bits and the Z80 PC in 16 bits. A rule stops at the instruction's
 //!   decode, before it executes.
+//! - An access rule names a CPU's logical map ([`NEO_M68K_SPACE`] or
+//!   [`NEO_Z80_SPACE`], or the same CPU's `AccessSpace::Bus`: neither CPU of
+//!   this family translates its address before the bus, so the two views name
+//!   the same bytes), an address range and a kind. `Read` and `Write` see each
+//!   completed data cycle after its effect (`Post`). `Execute` stops at the
+//!   decode of an instruction whose PC lies in the range, like an instruction
+//!   rule. Lanes follow the Mega Drive: bit 1 is the upper (even) byte and bit 0
+//!   the lower (odd) byte of a 68000 word, so a word cycle carries both and a
+//!   byte cycle one; the Z80 has lane 1 only. A value filter compares the cycle's
+//!   right-justified payload. The only status filter is `Ok` (0): the shared bus
+//!   completes every watched cycle that way, and a bus-error or open-bus status
+//!   is [`DebugError::Unsupported`]. `Pre` rules, `Mark` actions and the Z80's
+//!   I/O port cycles are [`DebugError::Unsupported`] too.
 //! - `StepUnit::Instruction` runs one instruction of the named CPU, or stops at
 //!   a handler entry that comes first. The other CPU keeps running in
 //!   lockstep.
+//! - `StepUnit::Over` steps a taken call (68000 `BSR`, `JSR`, `TRAP`, Z80
+//!   `CALL`, `RST`) to its return address at the stack it left, and any other
+//!   instruction as one instruction. `StepUnit::Out` runs until a return pops
+//!   above the current stack level. `StepUnit::RunTo` is a private one-shot
+//!   instruction breakpoint. All three share the Mega Drive's stack journal
+//!   (`top_probe::stack`), fed by the cores' stack boundaries, and the same
+//!   60-field limit (`StopDetail::StepLimit`).
 //! - `StepUnit::Field` runs to the end of the current field and reports
 //!   `FieldEnd` from [`NEO_VIDEO`]. It needs no stoppable run: the session
 //!   already stops at every field end.
 //! - A stop on a field's last edge still finishes that field (picture, PCM,
 //!   card confirmation) and is reported with `field_finalized`.
-//! - Access rules, step over/out, run-to and call history are T-NEO-DBG1. They
-//!   answer [`DebugError::Unsupported`] here, never a partial behaviour.
+//! - `StepUnit::Line` has no meaning on this video and answers
+//!   [`DebugError::Unsupported`].
+//!
+//! # Call history
+//!
+//! The journal is the Mega Drive's: call, return and exception boundaries per
+//! CPU, bounded to 64. It is built while the run is observed (a rule, a step or
+//! last-writer tracking arms the stoppable path), so after unobserved play it
+//! shows nothing until the next armed run rather than a gap.
+//!
+//! # Last writer
+//!
+//! Opt-in ([`NeoDebugger::set_writer_tracking`]). While on, every completed
+//! CPU write to program RAM or Z80 RAM is kept in a ring of the newest 65 536
+//! byte runs, with its CPU, instruction PC, lanes, payload and edge. A query
+//! answers the newest covering write, or `UnknownBeforeCoverage` for the span
+//! the ring still covers. DMA, the upload window and device writes are not
+//! CPU writes and are not recorded; an edit through the debugger is not either.
+//! A write to the first 128 bytes is placed with the vector-overlay state at
+//! the end of the run that retained it.
+//!
+//! # Mutation (T-NEO-DBG1)
+//!
+//! Edits, register pokes, undo/redo, the bounded transcript and freezes follow
+//! the Mega Drive's contract (`docs/debug-mutation.md`), through the board's
+//! [`NeoBoard::write_memory`] and [`NeoBoard::poke_registers`]. Freezes
+//! re-apply at every retained field end and a load clears them.
 //!
 //! # Session gate (plan D10, ADR-0005)
 //!
@@ -50,18 +95,36 @@
 //! core's stoppable run (ADR-0013 §§2–3), which retains only the prefix up to
 //! the stop. Its PCM is published once, for that prefix.
 
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, VecDeque},
+    vec::Vec,
+};
 use top_core::{
-    Flow, Inspect, M68kRegisters, Observer, ProbeEvent, Rewind, RuleMatch, StopRequest, StopSite,
-    TableKind, Z80Registers,
+    DebugRegisterId, Flow, Inspect, M68kRegisters, MasterSlot, Observer, ProbeEvent, Rewind,
+    RuleMatch, StopRequest, StopSite, TableKind, Z80Registers,
+    observe::{StackBoundary, StackLevel},
 };
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, DebugStop, ListingLine, Location, Register, Rule, RuleId,
-    RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, AppliedWrite, CallHistory, DebugCpu,
+    DebugError, DebugStop, FreezeEntry, LastWriter, ListingLine, Location, MAX_MEMORY_SEARCH_BYTES,
+    MAX_MEMORY_SEARCH_PAGE, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchRevision, MemorySearchRow, MemorySearchSummary, MutationChange, MutationOrigin,
+    Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail,
+    StopReason, Time, TranscriptEntry, TranscriptView, WriterOrigin,
 };
 use top_probe::listing::{self, Cpu};
+use top_probe::{Mux, stack::Goal};
 
-use super::{decode_location, m68k_registers, z80_registers};
+use super::{
+    decode_location, m68k_registers,
+    memory_search::{self, Candidate, Search},
+    mutation::{
+        EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES, MutationLog,
+        register_id, register_name,
+    },
+    z80_registers,
+};
 
 /// The 68000 main CPU. Same number as on the Mega Drive.
 pub const NEO_M68K: SourceId = super::M68K;
@@ -77,6 +140,10 @@ const Z80_MASK: u32 = 0xffff;
 /// The video timing source that reports field ends (the LSPC).
 pub const NEO_VIDEO: SourceId = super::VDP;
 const SOURCES: [(SourceId, &str); 3] = [(NEO_VIDEO, "LSPC"), (NEO_M68K, "68000"), (NEO_Z80, "Z80")];
+/// Fields a step over, step out or run-to may run before it reports a limit.
+const STEP_FIELDS: u8 = 60;
+/// Byte runs the last-writer ring keeps.
+const WRITER_CAPACITY: usize = 1 << 16;
 
 /// A CPU of the family.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,10 +177,39 @@ impl NeoCpu {
         }
     }
 
+    const fn master(self) -> u8 {
+        match self {
+            Self::M68k => 0,
+            Self::Z80 => 1,
+        }
+    }
+
+    const fn slot(self) -> MasterSlot {
+        match self {
+            Self::M68k => MasterSlot::M68000,
+            Self::Z80 => MasterSlot::Z80,
+        }
+    }
+
     const fn mask(self) -> u32 {
         match self {
             Self::M68k => M68K_MASK,
             Self::Z80 => Z80_MASK,
+        }
+    }
+
+    const fn space(self) -> AddressSpace {
+        match self {
+            Self::M68k => NEO_M68K_SPACE,
+            Self::Z80 => NEO_Z80_SPACE,
+        }
+    }
+
+    /// The lanes a rule may name on this CPU.
+    const fn lanes(self) -> u8 {
+        match self {
+            Self::M68k => 3,
+            Self::Z80 => 1,
         }
     }
 
@@ -125,7 +221,8 @@ impl NeoCpu {
     }
 }
 
-/// The board side of the family debugger: read views at an exclusive cut.
+/// The board side of the family debugger: read views at an exclusive cut, and
+/// the board's own storage and register mutation.
 ///
 /// Running stays with the session, which owns the recovery slots and the
 /// output path. A board provides storage and the two CPUs' architectural state.
@@ -135,6 +232,8 @@ pub trait NeoBoard {
     const SPACES: &'static [(AddressSpace, &'static str)];
     /// Lowest address of each CPU's work RAM, for the memory view's first page.
     const RAM_START: [u32; 2];
+    /// The physical blocks a freeze or a search may name (writable RAM).
+    const FREEZABLE: &'static [AddressSpace];
 
     /// One physical storage block, or `None` for a space that is not storage.
     fn storage(&self, space: AddressSpace) -> Option<&[u8]>;
@@ -149,23 +248,148 @@ pub trait NeoBoard {
     /// The instruction at the cut, or `None` while the CPU is between
     /// instructions with nothing owed.
     fn location_pc(&self, cpu: NeoCpu) -> Option<u32>;
+    /// The physical block and offset a CPU write at `address` lands in, for the
+    /// blocks the last-writer ring covers.
+    fn writer_target(&self, cpu: NeoCpu, address: u32) -> Option<(AddressSpace, u64)>;
+    /// The debugger epoch: it advances when an edit changes the machine.
+    fn debug_epoch(&self) -> u64;
+    /// Write RAM atomically at a canonical cut. Returns the bytes that changed,
+    /// in the submitted spaces, as transcript changes.
+    ///
+    /// # Errors
+    /// The refusal. Nothing is applied on error.
+    fn write_memory(
+        &mut self,
+        writes: &[(AddressSpace, u64, Vec<u8>)],
+    ) -> Result<Vec<MutationChange>, DebugError>;
+    /// Poke registers atomically at a canonical cut and return what changed.
+    ///
+    /// # Errors
+    /// The refusal. Nothing is applied on error.
+    fn poke_registers(
+        &mut self,
+        pokes: &[(DebugRegisterId, u64)],
+    ) -> Result<Vec<MutationChange>, DebugError>;
 }
 
-/// The board-independent DBG0 rule set: instruction rules and one step.
+/// The stack level a CPU runs at.
+fn stack_level<B: NeoBoard>(board: &B, cpu: NeoCpu) -> StackLevel {
+    match cpu {
+        NeoCpu::M68k => {
+            let r = board.main_registers();
+            let supervisor = r.sr & 0x2000 != 0;
+            StackLevel {
+                sp: if supervisor { r.ssp } else { r.usp },
+                supervisor,
+            }
+        }
+        NeoCpu::Z80 => StackLevel {
+            sp: u32::from(board.sound_registers().sp),
+            supervisor: false,
+        },
+    }
+}
+
+/// What a step does when its CPU's instruction ends.
+#[derive(Clone, Copy, Debug)]
+enum Nav {
+    /// One instruction, over or out, decided by the stack journal's goal.
+    Stack,
+    RunTo(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Step {
+    id: RuleId,
+    unit: StepUnit,
+    /// `None` for a field step.
+    cpu: Option<NeoCpu>,
+    nav: Nav,
+}
+
+/// One data write the observer saw.
+#[derive(Clone, Copy, Debug)]
+struct WriteRecord {
+    cpu: NeoCpu,
+    address: u32,
+    size: u8,
+    data: u32,
+    at: u64,
+    pc: Option<u32>,
+}
+
+#[derive(Clone)]
+pub(crate) struct NeoMark {
+    stack: <Mux as Rewind>::Mark,
+    writes: usize,
+    pcs: [Option<u32>; 2],
+}
+
+/// The board-independent rule set: instruction and access rules, one step, the
+/// stack journal and the pass-local write log.
 #[derive(Default)]
 pub(crate) struct NeoObserver {
     rules: BTreeMap<RuleId, Rule>,
-    step: Option<(RuleId, StepUnit)>,
+    step: Option<Step>,
+    /// Only its stack journal and step goal are used, through the same
+    /// observer the Mega Drive shares.
+    mux: Mux,
+    /// The instruction in decode on each CPU, for write attribution.
+    pcs: [Option<u32>; 2],
+    writes: Vec<WriteRecord>,
+    track: bool,
+}
+
+/// What a rule's access range and lanes see of one completed data cycle.
+fn access_lanes(cpu: NeoCpu, address: u32, size: u8) -> u8 {
+    match cpu {
+        NeoCpu::Z80 => 1,
+        NeoCpu::M68k if size >= 2 => 3,
+        NeoCpu::M68k => 2 >> (address & 1),
+    }
+}
+
+impl NeoObserver {
+    fn rule_space_matches(space: AccessSpace, cpu: NeoCpu) -> bool {
+        match space {
+            AccessSpace::Architectural(space) => space == cpu.space(),
+            AccessSpace::Bus(master) => master == u32::from(cpu.master()),
+        }
+    }
+
+    /// Whether a data cycle hits an access rule, by the Mega Drive's lane rule:
+    /// a word cycle matches once even when both bytes are watched.
+    fn data_hit(
+        addresses: &core::ops::RangeInclusive<u64>,
+        wanted: u8,
+        lanes: u8,
+        address: u32,
+    ) -> bool {
+        let first = u64::from(address);
+        let selected = lanes & wanted;
+        if lanes == 3 {
+            (selected & 2 != 0 && addresses.contains(&first))
+                || (selected & 1 != 0 && addresses.contains(&(first + 1)))
+        } else {
+            selected != 0 && addresses.contains(&first)
+        }
+    }
 }
 
 impl Observer for NeoObserver {
     type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
+    const STACK_BOUNDARIES: bool = true;
+
+    fn md_stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
+        self.mux.md_stack(master, event, bank);
+    }
 
     fn event(&mut self, _: u8, _: &top_core::Event) {}
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
 
-    fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+    #[allow(clippy::too_many_lines)] // One match over the family's probe events.
+    fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
         let mut matches = Vec::new();
         match *event {
             ProbeEvent::Insn { master, pc, .. } => {
@@ -173,30 +397,141 @@ impl Observer for NeoObserver {
                     return Flow::Continue;
                 };
                 let pc = pc & cpu.mask();
+                self.pcs[usize::from(master)] = Some(pc);
                 for (&rule_id, rule) in &self.rules {
-                    if rule.source == cpu.source()
-                        && rule.selector == (RuleSelector::Instruction { pc })
-                    {
-                        matches.push(RuleMatch {
-                            rule_id,
-                            reason: StopDetail::Instruction { pc },
-                        });
+                    if rule.source != cpu.source() {
+                        continue;
+                    }
+                    match &rule.selector {
+                        RuleSelector::Instruction { pc: wanted } if *wanted == pc => {
+                            matches.push(RuleMatch {
+                                rule_id,
+                                reason: StopDetail::Instruction { pc },
+                            });
+                        }
+                        RuleSelector::Access {
+                            space,
+                            addresses,
+                            kind: AccessKind::Execute,
+                            phase,
+                            ..
+                        } if Self::rule_space_matches(*space, cpu)
+                            && addresses.contains(&u64::from(pc)) =>
+                        {
+                            matches.push(RuleMatch {
+                                rule_id,
+                                reason: StopDetail::Access {
+                                    space: *space,
+                                    address: u64::from(pc),
+                                    kind: AccessKind::Execute,
+                                    lanes: 0,
+                                    phase: *phase,
+                                    value: None,
+                                    status: None,
+                                },
+                            });
+                        }
+                        _ => {}
                     }
                 }
-            }
-            ProbeEvent::InsnEnd { master, .. } | ProbeEvent::HandlerEntry { master, .. } => {
-                if let Some((rule_id, unit @ StepUnit::Instruction { master: source })) = self.step
-                    && NeoCpu::from_master(master).is_some_and(|cpu| cpu.source() == source)
+                if let Some(step) = self.step
+                    && step.cpu == Some(cpu)
+                    && let Nav::RunTo(target) = step.nav
+                    && target == pc
                 {
+                    matches.push(RuleMatch {
+                        rule_id: step.id,
+                        reason: StopDetail::Step(step.unit),
+                    });
+                }
+            }
+            ProbeEvent::InsnEnd { master, at } | ProbeEvent::HandlerEntry { master, at, .. } => {
+                if let Some(step) = self.step
+                    && let Some(cpu) = step.cpu
+                    && cpu.master() == master
+                    && matches!(step.nav, Nav::Stack)
+                    && self.mux.step_complete(cpu.slot(), at)
+                {
+                    // The core adds the accepted edge when projecting the handler receipt.
                     let reason = match *event {
-                        // The core adds the accepted edge when projecting the handler receipt.
                         ProbeEvent::HandlerEntry { pc, .. } => StopDetail::HandlerEntry {
                             pc,
                             accepted_at: None,
                         },
-                        _ => StopDetail::Step(unit),
+                        _ => StopDetail::Step(step.unit),
                     };
-                    matches.push(RuleMatch { rule_id, reason });
+                    matches.push(RuleMatch {
+                        rule_id: step.id,
+                        reason,
+                    });
+                }
+            }
+            ProbeEvent::Accept { master, .. } => {
+                // An interrupt or reset entry stacks on behalf of no instruction.
+                if let Some(pc) = self.pcs.get_mut(usize::from(master)) {
+                    *pc = None;
+                }
+            }
+            ProbeEvent::After {
+                master,
+                addr,
+                size,
+                kind,
+                data,
+                at,
+                ..
+            } => {
+                let Some(cpu) = NeoCpu::from_master(master) else {
+                    return Flow::Continue;
+                };
+                let access = match kind {
+                    top_core::CycleKind::Read | top_core::CycleKind::RmwRead => AccessKind::Read,
+                    top_core::CycleKind::Write | top_core::CycleKind::RmwWrite => AccessKind::Write,
+                    _ => return Flow::Continue,
+                };
+                let address = addr & cpu.mask();
+                let bytes = size as u8;
+                if self.track && access == AccessKind::Write && !resumed {
+                    self.writes.push(WriteRecord {
+                        cpu,
+                        address,
+                        size: bytes,
+                        data,
+                        at,
+                        pc: self.pcs[usize::from(master)],
+                    });
+                }
+                let lanes = access_lanes(cpu, address, bytes);
+                for (&rule_id, rule) in &self.rules {
+                    if rule.source != cpu.source() {
+                        continue;
+                    }
+                    if let RuleSelector::Access {
+                        space,
+                        addresses,
+                        kind: wanted_kind,
+                        lanes: wanted,
+                        value,
+                        ..
+                    } = &rule.selector
+                        && *wanted_kind == access
+                        && Self::rule_space_matches(*space, cpu)
+                        && value.is_none_or(|v| v == u64::from(data))
+                        && Self::data_hit(addresses, *wanted, lanes, address)
+                    {
+                        matches.push(RuleMatch {
+                            rule_id,
+                            reason: StopDetail::Access {
+                                space: *space,
+                                address: u64::from(address),
+                                kind: access,
+                                lanes,
+                                phase: AccessPhase::Post,
+                                value: Some(u64::from(data)),
+                                status: Some(0),
+                            },
+                        });
+                    }
                 }
             }
             _ => {}
@@ -210,15 +545,50 @@ impl Observer for NeoObserver {
 }
 
 impl Rewind for NeoObserver {
-    type Mark = ();
-    fn mark(&mut self) {}
-    fn rewind(&mut self, (): &()) {}
+    type Mark = NeoMark;
+
+    fn mark(&mut self) -> NeoMark {
+        NeoMark {
+            stack: self.mux.mark(),
+            writes: self.writes.len(),
+            pcs: self.pcs,
+        }
+    }
+
+    fn rewind(&mut self, mark: &NeoMark) {
+        self.mux.rewind(&mark.stack);
+        self.writes.truncate(mark.writes);
+        self.pcs = mark.pcs;
+    }
 }
 
-/// Rules, step and admission shared by every family board.
+/// One run of bytes a CPU wrote, in a physical block.
+struct WriterRun {
+    space: AddressSpace,
+    offset: u64,
+    len: u8,
+    write: AppliedWrite,
+}
+
+/// The newest CPU writes to the covered RAM, and the span they cover.
+struct Writers {
+    /// The edge coverage starts at. `None` until the next observed run anchors it.
+    from: Option<Time>,
+    runs: VecDeque<WriterRun>,
+}
+
+/// Rules, step, history and mutation shared by every family board.
 pub(crate) struct NeoDebugger {
     pub(crate) exec: Inspect<NeoObserver>,
     next_id: RuleId,
+    /// Fields left before a navigation step reports its limit.
+    remaining: u8,
+    observed_until: Option<Time>,
+    writers: Option<Writers>,
+    mutations: MutationLog,
+    freezes: Vec<FreezeEntry>,
+    next_freeze: u64,
+    search: Option<Box<Search>>,
 }
 
 impl Default for NeoDebugger {
@@ -226,6 +596,13 @@ impl Default for NeoDebugger {
         Self {
             exec: Inspect::trace(NeoObserver::default(), TableKind::Fast),
             next_id: 1,
+            remaining: 0,
+            observed_until: None,
+            writers: None,
+            mutations: MutationLog::default(),
+            freezes: Vec::new(),
+            next_freeze: 1,
+            search: None,
         }
     }
 }
@@ -243,8 +620,14 @@ impl NeoDebugger {
     /// Whether the next run must take the stoppable path. A field step does
     /// not: the session stops at the field end it runs to anyway.
     pub(crate) fn armed(&self) -> bool {
-        matches!(self.exec.obs.step, Some((_, StepUnit::Instruction { .. })))
-            || !self.exec.obs.rules.is_empty()
+        self.exec.obs.step.is_some_and(|step| step.cpu.is_some())
+            || self
+                .exec
+                .obs
+                .rules
+                .values()
+                .any(|rule| !matches!(rule.selector, RuleSelector::Field { .. }))
+            || self.exec.obs.track
     }
 
     /// Whether a step is still armed after a stop.
@@ -252,19 +635,71 @@ impl NeoDebugger {
         self.exec.obs.step.is_some()
     }
 
-    /// Complete an armed field step at the field end the session reached.
-    pub(crate) fn take_field_step(&mut self) -> Option<RuleId> {
-        let (id, StepUnit::Field) = self.exec.obs.step? else {
-            return None;
-        };
-        self.cancel_step();
-        Some(id)
+    /// Whether freezes wait for a retained field end.
+    pub(crate) fn has_freezes(&self) -> bool {
+        !self.freezes.is_empty()
     }
 
-    /// A load or rewind replaced the timeline: forget history and the step.
+    /// Settle the field a run just finished: complete a field step and report
+    /// a navigation step that outlived its fields.
+    pub(crate) fn field_boundary(&mut self, at: Time, index: u64) -> Vec<DebugStop> {
+        let mut stops = Vec::new();
+        for (&id, rule) in &self.exec.obs.rules {
+            if rule.selector == (RuleSelector::Field { index }) {
+                stops.push(field_end(id, at));
+            }
+        }
+        if let Some(Step {
+            id,
+            unit: StepUnit::Field,
+            ..
+        }) = self.exec.obs.step
+        {
+            stops.push(field_end(id, at));
+            self.cancel_step();
+        }
+        if self.remaining != 0 {
+            self.remaining -= 1;
+            if self.remaining == 0
+                && let Some(Step {
+                    id,
+                    unit,
+                    cpu: Some(cpu),
+                    ..
+                }) = self.exec.obs.step
+            {
+                stops.push(DebugStop {
+                    source: cpu.source(),
+                    detail: StopDetail::StepLimit {
+                        unit,
+                        fields: STEP_FIELDS,
+                    },
+                    ..field_end(id, at)
+                });
+                self.cancel_step();
+            }
+        }
+        stops.sort_unstable_by_key(|stop| stop.rule_id);
+        stops
+    }
+
+    /// A load or rewind replaced the timeline: forget history and the step, and
+    /// everything that was anchored to the old one. Freezes and searches name
+    /// bytes of the old state, so they go too.
     pub(crate) fn loaded(&mut self) {
         self.exec.invalidate_history();
         self.cancel_step();
+        self.observed_until = None;
+        self.exec.obs.mux.reset_stack([None; 2]);
+        self.exec.obs.writes.clear();
+        self.exec.obs.pcs = [None; 2];
+        if let Some(writers) = &mut self.writers {
+            writers.from = None;
+            writers.runs.clear();
+        }
+        self.mutations.mark_historical();
+        self.freezes.clear();
+        self.search = None;
     }
 
     /// Drop every rule and step, for an integrity claim.
@@ -275,6 +710,8 @@ impl NeoDebugger {
             self.exec.obs.rules.remove(&id);
             self.exec.invalidate_rule(id);
         }
+        self.exec.obs.track = false;
+        self.writers = None;
     }
 
     fn allocate(&mut self) -> Result<RuleId, DebugError> {
@@ -284,8 +721,10 @@ impl NeoDebugger {
     }
 
     fn cancel_step(&mut self) {
-        if let Some((id, _)) = self.exec.obs.step.take() {
-            self.exec.invalidate_rule(id);
+        self.remaining = 0;
+        if let Some(step) = self.exec.obs.step.take() {
+            self.exec.obs.mux.disarm_step();
+            self.exec.invalidate_rule(step.id);
         }
     }
 
@@ -298,17 +737,75 @@ impl NeoDebugger {
             .collect()
     }
 
+    /// Validate an access rule against its CPU and the contract above.
+    fn validate_access(rule: &Rule, cpu: NeoCpu) -> Result<(), DebugError> {
+        let RuleSelector::Access {
+            space,
+            addresses,
+            kind,
+            lanes,
+            phase,
+            value,
+            status,
+            action,
+        } = &rule.selector
+        else {
+            return Err(DebugError::Unsupported);
+        };
+        if !NeoObserver::rule_space_matches(*space, cpu) {
+            return Err(DebugError::Unsupported);
+        }
+        if *phase != AccessPhase::Post
+            || *action != RuleAction::Stop
+            || status.is_some_and(|status| status != 0)
+        {
+            return Err(DebugError::Unsupported);
+        }
+        if addresses.is_empty() || *addresses.end() > u64::from(cpu.mask()) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if *kind == AccessKind::Execute {
+            if *lanes != 0 || value.is_some() || status.is_some() {
+                return Err(DebugError::InvalidTarget);
+            }
+            return Ok(());
+        }
+        let widest = match cpu {
+            NeoCpu::M68k => 0xffff,
+            NeoCpu::Z80 => 0xff,
+        };
+        if *lanes == 0 || *lanes & !cpu.lanes() != 0 || value.is_some_and(|v| v > widest) {
+            return Err(DebugError::InvalidTarget);
+        }
+        Ok(())
+    }
+
     pub(crate) fn install(
         &mut self,
         rule: Rule,
         old: Option<RuleId>,
     ) -> Result<RuleId, DebugError> {
-        let RuleSelector::Instruction { pc } = rule.selector else {
-            return Err(DebugError::Unsupported);
-        };
-        if pc > NeoCpu::from_source(rule.source)?.mask() {
-            return Err(DebugError::InvalidTarget);
+        // A field rule belongs to the video source: it is run-to-field.
+        if matches!(rule.selector, RuleSelector::Field { .. }) {
+            if rule.source != NEO_VIDEO {
+                return Err(DebugError::InvalidTarget);
+            }
+            return self.insert(rule, old);
         }
+        let cpu = NeoCpu::from_source(rule.source)?;
+        match &rule.selector {
+            RuleSelector::Instruction { pc } => {
+                if *pc > cpu.mask() {
+                    return Err(DebugError::InvalidTarget);
+                }
+            }
+            RuleSelector::Access { .. } => Self::validate_access(&rule, cpu)?,
+            _ => return Err(DebugError::Unsupported),
+        }
+        self.insert(rule, old)
+    }
+
+    fn insert(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
         if old.is_some_and(|id| !self.exec.obs.rules.contains_key(&id)) {
             return Err(DebugError::UnknownRule);
         }
@@ -322,7 +819,7 @@ impl NeoDebugger {
     }
 
     pub(crate) fn clear(&mut self, id: RuleId) -> Result<(), DebugError> {
-        if self.exec.obs.step.is_some_and(|(step, _)| step == id) {
+        if self.exec.obs.step.is_some_and(|step| step.id == id) {
             self.cancel_step();
         } else {
             self.exec
@@ -335,17 +832,67 @@ impl NeoDebugger {
         Ok(())
     }
 
-    pub(crate) fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
-        match unit {
-            StepUnit::Instruction { master } => {
-                NeoCpu::from_source(master)?;
-            }
-            StepUnit::Field => {}
-            _ => return Err(DebugError::Unsupported),
+    /// Start observing at `cut`. Execution that was not observed leaves the
+    /// stack journal and the writer coverage with a gap, so both restart here.
+    pub(crate) fn observe_from<B: NeoBoard>(&mut self, board: &B, cut: Time) {
+        let gap = self.observed_until != Some(cut);
+        if gap {
+            self.exec.obs.mux.reset_stack(
+                [NeoCpu::M68k, NeoCpu::Z80]
+                    .map(|cpu| board.location_pc(cpu).map(|_| stack_level(board, cpu))),
+            );
+            self.observed_until = Some(cut);
         }
+        if let Some(writers) = &mut self.writers
+            && (gap || writers.from.is_none())
+        {
+            writers.runs.clear();
+            writers.from = Some(cut);
+        }
+    }
+
+    pub(crate) fn step<B: NeoBoard>(
+        &mut self,
+        board: &B,
+        cut: Time,
+        unit: StepUnit,
+    ) -> Result<RuleId, DebugError> {
+        let (cpu, nav, goal) = match unit {
+            StepUnit::Instruction { master } => (
+                Some(NeoCpu::from_source(master)?),
+                Nav::Stack,
+                Goal::Instruction,
+            ),
+            StepUnit::Over { master } => {
+                (Some(NeoCpu::from_source(master)?), Nav::Stack, Goal::Over)
+            }
+            StepUnit::Out { master } => {
+                let cpu = NeoCpu::from_source(master)?;
+                (Some(cpu), Nav::Stack, Goal::Out(stack_level(board, cpu)))
+            }
+            StepUnit::RunTo { master, pc } => {
+                let cpu = NeoCpu::from_source(master)?;
+                if pc > cpu.mask() {
+                    return Err(DebugError::InvalidTarget);
+                }
+                (Some(cpu), Nav::RunTo(pc), Goal::Instruction)
+            }
+            StepUnit::Field => (None, Nav::Stack, Goal::Instruction),
+            StepUnit::Line => return Err(DebugError::Unsupported),
+        };
         let id = self.allocate()?;
         self.cancel_step();
-        self.exec.obs.step = Some((id, unit));
+        self.observe_from(board, cut);
+        if let Some(cpu) = cpu {
+            self.exec.obs.mux.arm_step(id, cpu.slot());
+            if !matches!(goal, Goal::Instruction) {
+                self.exec.obs.mux.set_goal(cpu.slot(), goal, cut.edge);
+            }
+            if !matches!(unit, StepUnit::Instruction { .. }) {
+                self.remaining = STEP_FIELDS;
+            }
+        }
+        self.exec.obs.step = Some(Step { id, unit, cpu, nav });
         Ok(id)
     }
 
@@ -358,7 +905,12 @@ impl NeoDebugger {
     ) {
         self.exec.resume.replace(&hits);
         for hit in hits {
-            if self.exec.obs.step.is_some_and(|(id, _)| id == hit.rule_id) {
+            if self
+                .exec
+                .obs
+                .step
+                .is_some_and(|step| step.id == hit.rule_id)
+            {
                 self.cancel_step();
             }
             let cpu = match hit.source {
@@ -373,6 +925,11 @@ impl NeoDebugger {
             };
             let pc = match detail {
                 StopDetail::Instruction { pc } | StopDetail::HandlerEntry { pc, .. } => Some(pc),
+                StopDetail::Access {
+                    kind: AccessKind::Execute,
+                    address,
+                    ..
+                } => u32::try_from(address).ok(),
                 _ => cpu.and_then(|cpu| board.location_pc(cpu)),
             };
             reason.stops.push(DebugStop {
@@ -388,6 +945,633 @@ impl NeoDebugger {
         }
         reason.step_pending = self.exec.obs.step.is_some();
     }
+
+    /// Record that a run ended at `cut` after observing every cycle, and keep
+    /// the writes it retained. `retained` is false for a run that left no
+    /// prefix to keep (an error).
+    pub(crate) fn finish_run<B: NeoBoard>(&mut self, board: &B, cut: Time, retained: bool) {
+        let pending = core::mem::take(&mut self.exec.obs.writes);
+        if !retained {
+            self.observed_until = None;
+            return;
+        }
+        self.observed_until = Some(cut);
+        let Some(writers) = &mut self.writers else {
+            return;
+        };
+        for write in pending {
+            let width = usize::from(write.size).min(4);
+            let lanes = access_lanes(write.cpu, write.address, write.size);
+            for index in 0..width {
+                let Some(address) = write
+                    .address
+                    .checked_add(u32::try_from(index).unwrap_or(0))
+                    .filter(|&a| a <= write.cpu.mask())
+                else {
+                    continue;
+                };
+                let Some((space, offset)) = board.writer_target(write.cpu, address) else {
+                    continue;
+                };
+                let applied = AppliedWrite {
+                    origin: write
+                        .pc
+                        .map_or(WriterOrigin::Unknown, |pc| WriterOrigin::Instruction { pc }),
+                    source: write.cpu.source(),
+                    lanes,
+                    // The byte at this offset: the payload is right-justified and
+                    // big-endian, as the Mega Drive ring stores it.
+                    value: u64::from(
+                        (write.data >> (8 * u32::try_from(width - 1 - index).unwrap_or(0))) & 0xff,
+                    ),
+                    at: Time::ngcd(write.at),
+                };
+                // Equal records of one cycle that land contiguously share a run.
+                if index > 0
+                    && let Some(last) = writers.runs.back_mut()
+                    && last.space == space
+                    && last.write == applied
+                    && last.offset + u64::from(last.len) == offset
+                {
+                    last.len += 1;
+                    continue;
+                }
+                if writers.runs.len() == WRITER_CAPACITY
+                    && let Some(old) = writers.runs.pop_front()
+                {
+                    writers.from = Some(old.write.at);
+                }
+                writers.runs.push_back(WriterRun {
+                    space,
+                    offset,
+                    len: 1,
+                    write: applied,
+                });
+            }
+        }
+    }
+
+    /// The call history of a CPU at `cut`. Unobserved execution leaves none.
+    pub(crate) fn call_history(&self, master: SourceId, cut: Time) -> Option<CallHistory> {
+        let cpu = NeoCpu::from_source(master).ok()?;
+        if self.observed_until != Some(cut) {
+            return Some(CallHistory::default());
+        }
+        let journal = self.exec.obs.mux.stack(cpu.slot());
+        Some(CallHistory {
+            events: journal
+                .events
+                .iter()
+                .copied()
+                .filter(|(boundary, _)| boundary.at <= cut.edge)
+                .collect(),
+            approximate: journal.approximate_since.is_some_and(|at| at <= cut.edge),
+        })
+    }
+
+    /// Runs the ring holds for one byte, to check a resume never records twice.
+    #[cfg(test)]
+    pub(crate) fn writer_runs_at(&self, space: AddressSpace, offset: u64) -> usize {
+        self.writers.as_ref().map_or(0, |writers| {
+            writers
+                .runs
+                .iter()
+                .filter(|run| {
+                    run.space == space
+                        && run.offset <= offset
+                        && offset < run.offset + u64::from(run.len)
+                })
+                .count()
+        })
+    }
+
+    pub(crate) const fn writer_tracking(&self) -> bool {
+        self.writers.is_some()
+    }
+
+    pub(crate) fn set_writer_tracking(&mut self, enabled: bool) {
+        if enabled == self.writers.is_some() {
+            return;
+        }
+        self.exec.obs.track = enabled;
+        self.exec.obs.writes.clear();
+        self.writers = enabled.then(|| Writers {
+            from: None,
+            runs: VecDeque::new(),
+        });
+    }
+
+    pub(crate) fn last_writer<B: NeoBoard>(
+        &self,
+        board: &B,
+        space: AddressSpace,
+        offset: u64,
+        cut: Time,
+    ) -> Result<LastWriter, DebugError> {
+        let _ = board;
+        let writers = self.writers.as_ref().ok_or(DebugError::Unavailable)?;
+        let from = writers.from.ok_or(DebugError::Unavailable)?;
+        let newest = writers.runs.iter().rev().find(|run| {
+            run.space == space && run.offset <= offset && offset < run.offset + u64::from(run.len)
+        });
+        Ok(match newest {
+            Some(run) => LastWriter::Covered {
+                from,
+                through: cut,
+                write: run.write,
+            },
+            None => LastWriter::UnknownBeforeCoverage { from, through: cut },
+        })
+    }
+
+    /// Resolve a byte of a memory view to the block a last-writer query keys on.
+    pub(crate) fn last_writer_storage<B: NeoBoard>(
+        &self,
+        board: &B,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        self.writers.as_ref()?;
+        let cpu = match space {
+            NEO_M68K_SPACE => NeoCpu::M68k,
+            NEO_Z80_SPACE => NeoCpu::Z80,
+            // A physical block is queryable by its own offsets. The ring only
+            // holds blocks a CPU write reaches, so any other block answers
+            // "no write seen" rather than a write.
+            _ => return board.storage(space).and(Some((space, address))),
+        };
+        board.writer_target(
+            cpu,
+            u32::try_from(address).ok().filter(|&a| a <= cpu.mask())?,
+        )
+    }
+
+    // ----- mutation -----
+
+    fn record<B: NeoBoard>(
+        &mut self,
+        board: &B,
+        cut: Time,
+        origin: MutationOrigin,
+        changes: Vec<MutationChange>,
+        kind: EntryKind,
+    ) -> bool {
+        if changes.is_empty() {
+            return false;
+        }
+        self.mutations.append(
+            TranscriptEntry {
+                seq: 0,
+                cut,
+                epoch: board.debug_epoch(),
+                origin,
+                changes,
+            },
+            kind,
+        );
+        self.cancel_step();
+        self.exec.resume.clear();
+        true
+    }
+
+    pub(crate) fn edit_memory<B: NeoBoard>(
+        &mut self,
+        board: &mut B,
+        cut: Time,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        origin: MutationOrigin,
+    ) -> Result<(), DebugError> {
+        if bytes.len() > MAX_SINGLE_TXN_BYTES {
+            return Err(DebugError::InvalidTarget);
+        }
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let changes = board.write_memory(&[(space, address, bytes.to_vec())])?;
+        self.record(board, cut, origin, changes, EntryKind::Normal);
+        Ok(())
+    }
+
+    /// A GDB-style lane write at the current cut: bit 1 is the first byte of the
+    /// big-endian word, bit 0 the second.
+    #[allow(clippy::too_many_arguments)] // The Probe contract's lane write, plus the board and cut.
+    pub(crate) fn lane_write<B: NeoBoard>(
+        &mut self,
+        board: &mut B,
+        cut: Time,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at.edge < cut.edge {
+            return Err(DebugError::Refused);
+        }
+        if lanes == 0 || lanes > 3 || value > 0xffff {
+            return Err(DebugError::InvalidTarget);
+        }
+        let [low, high] = value.to_le_bytes()[..2].try_into().unwrap_or([0, 0]);
+        let mut bytes = Vec::new();
+        if lanes & 2 != 0 {
+            bytes.push(high);
+        }
+        if lanes & 1 != 0 {
+            bytes.push(low);
+        }
+        self.edit_memory(board, cut, space, address, &bytes, MutationOrigin::GdbWrite)
+    }
+
+    pub(crate) fn bytes_write<B: NeoBoard>(
+        &mut self,
+        board: &mut B,
+        cut: Time,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at.edge < cut.edge {
+            return Err(DebugError::Refused);
+        }
+        self.edit_memory(board, cut, space, address, bytes, MutationOrigin::GdbWrite)
+    }
+
+    pub(crate) fn poke<B: NeoBoard>(
+        &mut self,
+        board: &mut B,
+        cut: Time,
+        pokes: &[RegisterPoke],
+    ) -> Result<(), DebugError> {
+        if pokes.is_empty() {
+            return Ok(());
+        }
+        let mut ids = Vec::with_capacity(pokes.len());
+        for poke in pokes {
+            ids.push((register_id(poke.master, poke.name)?, poke.value));
+        }
+        let changes = board.poke_registers(&ids)?;
+        self.record(
+            board,
+            cut,
+            MutationOrigin::RegisterPoke,
+            changes,
+            EntryKind::Normal,
+        );
+        Ok(())
+    }
+
+    /// Undo or redo the head entry, after an exact value-match of its after image.
+    pub(crate) fn undo_redo<B: NeoBoard>(
+        &mut self,
+        board: &mut B,
+        cut: Time,
+        undo: bool,
+    ) -> Result<(), DebugError> {
+        let (origin, changes) = {
+            let head = self
+                .mutations
+                .head(cut, board.debug_epoch())
+                .ok_or(DebugError::Unavailable)?;
+            let kind_ok = if undo {
+                head.kind != EntryKind::Undo
+            } else {
+                head.kind == EntryKind::Undo
+            };
+            if !kind_ok {
+                return Err(DebugError::Unavailable);
+            }
+            (head.entry.origin, head.entry.changes.clone())
+        };
+        let mut writes = Vec::new();
+        let mut pokes = Vec::new();
+        for change in &changes {
+            match change {
+                MutationChange::Memory {
+                    space,
+                    address,
+                    before,
+                    after,
+                } => {
+                    let mut current = alloc::vec![0; after.len()];
+                    peek(board, *space, *address, &mut current)
+                        .map_err(|_| DebugError::Unavailable)?;
+                    if current != *after {
+                        return Err(DebugError::Unavailable);
+                    }
+                    writes.push((*space, *address, before.clone()));
+                }
+                MutationChange::Register {
+                    master,
+                    name,
+                    before,
+                    after,
+                } => {
+                    let id = register_id(*master, name)?;
+                    if register_value(board, id) != *after {
+                        return Err(DebugError::Unavailable);
+                    }
+                    pokes.push((id, *before));
+                }
+            }
+        }
+        // A homogeneous entry applies as one batch. A mixed one cannot come
+        // from the public calls.
+        if !writes.is_empty() && !pokes.is_empty() {
+            return Err(DebugError::Unsupported);
+        }
+        let mut applied = Vec::new();
+        if !writes.is_empty() {
+            applied = board.write_memory(&writes)?;
+        }
+        if !pokes.is_empty() {
+            applied = board.poke_registers(&pokes)?;
+        }
+        let kind = if undo {
+            EntryKind::Undo
+        } else {
+            EntryKind::Redo
+        };
+        if self.record(board, cut, origin, applied, kind) {
+            Ok(())
+        } else {
+            Err(DebugError::Unavailable)
+        }
+    }
+
+    pub(crate) fn transcript<B: NeoBoard>(&self, board: &B, cut: Time) -> TranscriptView {
+        self.mutations.view(cut, board.debug_epoch())
+    }
+
+    // ----- freezes -----
+
+    pub(crate) fn add_freeze<B: NeoBoard>(
+        &mut self,
+        board: &B,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        if space == NEO_M68K_SPACE || space == NEO_Z80_SPACE {
+            return Err(DebugError::Refused);
+        }
+        if !B::FREEZABLE.contains(&space) {
+            return Err(DebugError::Unsupported);
+        }
+        let len = usize::try_from(len).map_err(|_| DebugError::InvalidTarget)?;
+        if len == 0 {
+            return Err(DebugError::InvalidTarget);
+        }
+        let storage = board.storage(space).ok_or(DebugError::Unsupported)?;
+        let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let end = start
+            .checked_add(len)
+            .filter(|&end| end <= storage.len())
+            .ok_or(DebugError::InvalidTarget)?;
+        let bytes: usize = self.freezes.iter().map(|freeze| freeze.bytes.len()).sum();
+        if self.freezes.len() >= MAX_FREEZE_ENTRIES || bytes + len > MAX_FREEZE_BYTES {
+            return Err(DebugError::QueueFull);
+        }
+        let id = self.next_freeze.max(1);
+        self.next_freeze = id.wrapping_add(1);
+        self.freezes.push(FreezeEntry {
+            id,
+            space,
+            address,
+            bytes: storage[start..end].to_vec(),
+        });
+        Ok(id)
+    }
+
+    pub(crate) fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        let index = self
+            .freezes
+            .iter()
+            .position(|freeze| freeze.id == id)
+            .ok_or(DebugError::InvalidTarget)?;
+        self.freezes.remove(index);
+        Ok(())
+    }
+
+    pub(crate) fn freezes(&self) -> Vec<FreezeEntry> {
+        self.freezes.clone()
+    }
+
+    pub(crate) fn clear_freezes(&mut self) {
+        self.freezes.clear();
+    }
+
+    /// Write every freeze back at a retained field end, as one transaction per
+    /// freeze with its own transcript entry.
+    pub(crate) fn apply_freezes<B: NeoBoard>(&mut self, board: &mut B, cut: Time) {
+        let freezes = self.freezes.clone();
+        for freeze in freezes {
+            if let Ok(changes) = board.write_memory(&[(freeze.space, freeze.address, freeze.bytes)])
+            {
+                self.record(
+                    board,
+                    cut,
+                    MutationOrigin::Freeze,
+                    changes,
+                    EntryKind::Normal,
+                );
+            }
+        }
+    }
+
+    // ----- memory search -----
+
+    fn search_bytes<B: NeoBoard>(board: &B, space: AddressSpace) -> Result<&[u8], DebugError> {
+        if !B::FREEZABLE.contains(&space) {
+            return Err(DebugError::InvalidTarget);
+        }
+        board.storage(space).ok_or(DebugError::InvalidTarget)
+    }
+
+    pub(crate) fn search_start<B: NeoBoard>(
+        &mut self,
+        board: &B,
+        cut: Time,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        use top_host_api::MemorySearchInitial;
+        let width = request.format.width.bytes();
+        if !(width..=MAX_MEMORY_SEARCH_BYTES).contains(&request.len) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if let MemorySearchInitial::Exact(operand) = request.initial {
+            memory_search::validate_value(request.format, operand)?;
+        }
+        let bytes = memory_search::region(Self::search_bytes(board, request.space)?, request)?;
+        let mut candidates = Vec::new();
+        for (offset, window) in (0_u32..).zip(bytes.windows(width)) {
+            let bits = memory_search::read_bits(request.format.endian, window);
+            match request.initial {
+                MemorySearchInitial::Exact(operand)
+                    if memory_search::value(request.format, bits) != operand => {}
+                _ => candidates.push(Candidate { offset, bits }),
+            }
+        }
+        let search = Search {
+            request,
+            revision: MemorySearchRevision::fresh(),
+            cut,
+            candidates,
+        };
+        let summary = search.summary();
+        self.search = Some(Box::new(search));
+        Ok(summary)
+    }
+
+    pub(crate) fn search_refine<B: NeoBoard>(
+        &mut self,
+        board: &B,
+        cut: Time,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        let search = self.search.as_mut().ok_or(DebugError::Unavailable)?;
+        let request = search.request;
+        if let MemorySearchRefinement::Value(_, operand) = refinement {
+            memory_search::validate_value(request.format, operand)?;
+        }
+        let bytes = memory_search::region(Self::search_bytes(board, request.space)?, request)?;
+        let width = request.format.width.bytes();
+        search.candidates.retain_mut(|candidate| {
+            let start = candidate.offset as usize;
+            let bits =
+                memory_search::read_bits(request.format.endian, &bytes[start..start + width]);
+            let current = memory_search::value(request.format, bits);
+            let previous = memory_search::value(request.format, candidate.bits);
+            candidate.bits = bits;
+            memory_search::matches(refinement, current, previous)
+        });
+        search.revision = MemorySearchRevision::fresh();
+        search.cut = cut;
+        Ok(search.summary())
+    }
+
+    pub(crate) fn search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        let search = self.search.as_ref().ok_or(DebugError::Unavailable)?;
+        if !(1..=MAX_MEMORY_SEARCH_PAGE).contains(&limit) || offset > search.candidates.len() {
+            return Err(DebugError::InvalidTarget);
+        }
+        let rows = search.candidates[offset..]
+            .iter()
+            .take(limit)
+            .map(|candidate| MemorySearchRow {
+                address: search.request.address + u64::from(candidate.offset),
+                value: memory_search::value(search.request.format, candidate.bits),
+            })
+            .collect();
+        Ok(MemorySearchPage {
+            summary: search.summary(),
+            rows,
+        })
+    }
+
+    pub(crate) fn search_clear(&mut self) {
+        self.search = None;
+    }
+
+    pub(crate) fn search_freeze<B: NeoBoard>(
+        &mut self,
+        board: &B,
+        cut: Time,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        let search = self.search.as_ref().ok_or(DebugError::Unavailable)?;
+        if *revision != search.revision || search.cut != cut {
+            return Err(DebugError::Unavailable);
+        }
+        let request = search.request;
+        let offset = address
+            .checked_sub(request.address)
+            .and_then(|offset| u32::try_from(offset).ok())
+            .ok_or(DebugError::InvalidTarget)?;
+        let index = search
+            .candidates
+            .binary_search_by_key(&offset, |candidate| candidate.offset)
+            .map_err(|_| DebugError::InvalidTarget)?;
+        let bytes = memory_search::region(Self::search_bytes(board, request.space)?, request)?;
+        let start = offset as usize;
+        let width = request.format.width.bytes();
+        let live = memory_search::read_bits(request.format.endian, &bytes[start..start + width]);
+        if live != search.candidates[index].bits {
+            return Err(DebugError::Unavailable);
+        }
+        self.add_freeze(board, request.space, address, width as u64)
+    }
+}
+
+/// The current value of one register, for the undo value-match check.
+fn register_value<B: NeoBoard>(board: &B, id: DebugRegisterId) -> u64 {
+    use top_core::{M68kDebugRegister as M, Z80DebugRegister as Z};
+    match id {
+        DebugRegisterId::M68k(reg) => {
+            let r = board.main_registers();
+            match reg {
+                M::D(i) => u64::from(r.d[usize::from(i.min(7))]),
+                M::A(i) => u64::from(r.a[usize::from(i.min(6))]),
+                M::Usp => u64::from(r.usp),
+                M::Ssp => u64::from(r.ssp),
+                M::A7 => u64::from(if r.sr & 0x2000 != 0 { r.ssp } else { r.usp }),
+                M::Sr => u64::from(r.sr),
+                M::Pc => u64::from(board.main_pc()),
+                M::Ird => u64::from(r.ird),
+                M::Irc => u64::from(r.irc),
+                M::Au => u64::from(r.au),
+            }
+        }
+        DebugRegisterId::Z80(reg) => {
+            let r = board.sound_registers();
+            match reg {
+                Z::A => u64::from(r.a),
+                Z::F => u64::from(r.f),
+                Z::Bc => u64::from(r.bc),
+                Z::De => u64::from(r.de),
+                Z::Hl => u64::from(r.hl),
+                Z::AfAlt => u64::from(r.af_alt),
+                Z::BcAlt => u64::from(r.bc_alt),
+                Z::DeAlt => u64::from(r.de_alt),
+                Z::HlAlt => u64::from(r.hl_alt),
+                Z::Ix => u64::from(r.ix),
+                Z::Iy => u64::from(r.iy),
+                Z::Sp => u64::from(r.sp),
+                Z::Pc => u64::from(r.pc),
+                Z::I => u64::from(r.i),
+                Z::R => u64::from(r.r),
+                Z::Im => u64::from(r.im),
+                Z::Iff1 => u64::from(r.iff1),
+                Z::Iff2 => u64::from(r.iff2),
+                Z::Wz => u64::from(r.wz),
+                Z::Q => u64::from(r.q),
+                Z::Ei => u64::from(r.ei),
+                Z::P => u64::from(r.p),
+            }
+        }
+    }
+}
+
+/// The host name of a core register, for a transcript change.
+pub(crate) fn change_register(id: DebugRegisterId) -> (SourceId, &'static str) {
+    let master = match id {
+        DebugRegisterId::M68k(_) => NEO_M68K,
+        DebugRegisterId::Z80(_) => NEO_Z80,
+    };
+    (master, register_name(id))
 }
 
 /// The stop of a field step, reported by the board's video source.
@@ -396,7 +1580,7 @@ pub(crate) fn field_end(rule_id: RuleId, at: top_host_api::Time) -> DebugStop {
     super::field_stop(rule_id, at)
 }
 
-/// The DBG0 CPU catalog of a family board.
+/// The CPU catalog of a family board.
 pub(crate) const fn cpus<B: NeoBoard>() -> [DebugCpu; 2] {
     [
         DebugCpu {

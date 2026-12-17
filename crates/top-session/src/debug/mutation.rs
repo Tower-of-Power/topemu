@@ -162,7 +162,7 @@ fn map_register_error(error: DebugRegisterPokeError) -> DebugError {
 
 /// Map a host register name to its core identifier (§4). Unknown names
 /// are `InvalidTarget`; internal registers map to ids the engines refuse.
-fn register_id(master: SourceId, name: &str) -> Result<DebugRegisterId, DebugError> {
+pub(crate) fn register_id(master: SourceId, name: &str) -> Result<DebugRegisterId, DebugError> {
     use top_core::{M68kDebugRegister as M, Z80DebugRegister as Z};
     let id = match master {
         M68K => {
@@ -230,7 +230,7 @@ fn register_id(master: SourceId, name: &str) -> Result<DebugRegisterId, DebugErr
 const M68K_D_NAMES: [&str; 8] = ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"];
 const M68K_A_NAMES: [&str; 7] = ["A0", "A1", "A2", "A3", "A4", "A5", "A6"];
 
-fn register_name(id: DebugRegisterId) -> &'static str {
+pub(crate) fn register_name(id: DebugRegisterId) -> &'static str {
     use top_core::{M68kDebugRegister as M, Z80DebugRegister as Z};
     match id {
         DebugRegisterId::M68k(reg) => match reg {
