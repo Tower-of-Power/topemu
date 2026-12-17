@@ -391,6 +391,12 @@ pub struct Registers {
 }
 
 impl Registers {
+    /// The levels published to the port A peripherals.
+    #[must_use]
+    pub const fn port_a_outputs(self) -> u8 {
+        self.ports[0].outputs()
+    }
+
     #[must_use]
     pub fn valid(self) -> bool {
         DIVIDERS.contains(&self.divider)
@@ -434,7 +440,7 @@ impl Riot {
     /// The levels published to the port A peripherals.
     #[must_use]
     pub const fn port_a_outputs(&self) -> u8 {
-        self.registers.ports[0].outputs()
+        self.registers.port_a_outputs()
     }
 
     pub const fn clock(&mut self, controller_pins: u8) {

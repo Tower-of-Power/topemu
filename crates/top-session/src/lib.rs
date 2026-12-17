@@ -4,6 +4,8 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+mod a2600_input;
+pub use a2600_input::submit_a2600_input;
 
 pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};
@@ -11,6 +13,7 @@ pub use top_probe::{listing::Cpu as SymbolCpu, symbols::Symbols};
 mod board_choice;
 mod debug;
 mod palette;
+pub use debug::ngp::{NgpDebugSession, TLCS900H, TLCS900H_SPACE};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
 mod gg_pair;

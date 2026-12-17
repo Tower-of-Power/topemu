@@ -68,7 +68,12 @@ def main():
     hello = header + bytes.fromhex("F1 00 40 00 A5 68 FE")
     check_bytes("hello.ngc", (out / "hello.ngc").read_bytes(), hello.ljust(0x80000, b"\xff"))
 
-    reset = bytes.fromhex("06 07 47 00 6C 00 00 F1 00 40 00 00 E2 1C 00 20 20 B0 D8")
+    reset = bytes.fromhex(
+        "06 07 47 00 6C 00 00 "
+        "08 3C 20 08 3D FF 08 3E 80 08 3F 7F 08 5C FF 08 5D FF "
+        "08 68 17 08 69 17 08 6A 10 "
+        "F1 00 40 00 00 E2 1C 00 20 20 B0 D8"
+    )
     reset = reset.ljust(0xFF00, b"\xff") + bytes.fromhex("00 00 FF 00")
     check_bytes("reset.bin", (out / "reset.bin").read_bytes(), reset.ljust(0x10000, b"\xff"))
     print("Matched the complete hello cartridge and reset images")

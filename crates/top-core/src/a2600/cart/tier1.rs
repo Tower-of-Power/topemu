@@ -40,6 +40,8 @@ impl Latches {
 pub struct Mapper {
     scheme: Scheme,
     rom: Box<[u8]>,
+    boot_latches: Latches,
+    cv_ram_image: Option<Box<[u8]>>,
     pub(in crate::a2600) latches: Latches,
     pub(in crate::a2600) ram: Option<MemBlock>,
     hotspots: Option<VecDeque<Hotspot>>,
@@ -69,17 +71,9 @@ impl Mapper {
             Scheme::E7 => 2048,
             _ => 0,
         };
-        let ram = (ram_len != 0).then(|| {
-            let mut ram = MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, ram_len);
-            if scheme == Scheme::Cv && rom.len() == 4096 {
-                assert!(ram.write(0, &rom[..1024]));
-            } else {
-                for i in 0..ram_len {
-                    assert!(ram.set(i, power.byte(path, 1, 1, i as u64)));
-                }
-            }
-            ram
-        });
+        let ram = (ram_len != 0)
+            .then(|| MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, ram_len));
+        let cv_ram_image = (scheme == Scheme::Cv && rom.len() == 4096).then(|| rom[..1024].into());
         match (scheme, rom.len()) {
             (Scheme::Rom2K, 4096) => rom = rom[..2048].into(),
             (Scheme::Rom4K, 8192) => rom = rom[..4096].into(),
@@ -92,19 +86,22 @@ impl Mapper {
             }
             _ => {}
         }
+        let latches = Latches {
+            rom: match scheme {
+                Scheme::E0 => [4, 5, 6],
+                Scheme::F8 | Scheme::F8Sc => [1, 0, 0],
+                Scheme::Fa => [2, 0, 0],
+                _ => [0; 3],
+            },
+            high_ram: 0,
+            fe_armed: false,
+        };
         let mut mapper = Self {
             scheme,
             rom,
-            latches: Latches {
-                rom: match scheme {
-                    Scheme::E0 => [4, 5, 6],
-                    Scheme::F8 | Scheme::F8Sc => [1, 0, 0],
-                    Scheme::Fa => [2, 0, 0],
-                    _ => [0; 3],
-                },
-                high_ram: 0,
-                fe_armed: false,
-            },
+            boot_latches: latches,
+            cv_ram_image,
+            latches,
             ram,
             hotspots: None,
         };
@@ -118,7 +115,23 @@ impl Mapper {
                 mapper.latches.high_ram = power.byte(path, 2, 2, 0) & 3;
             }
         }
+        mapper.boot_latches = mapper.latches;
+        mapper.power_cycle(power);
         Ok(mapper)
+    }
+
+    pub(in crate::a2600) fn power_cycle(&mut self, power: PowerOn) {
+        self.restore(self.boot_latches);
+        if let Some(ram) = &mut self.ram {
+            if let Some(image) = &self.cv_ram_image {
+                assert!(ram.write(0, image));
+            } else {
+                let path = ram.id().path;
+                for i in 0..ram.len() {
+                    assert!(ram.set(i, power.byte(path, 1, 1, i as u64)));
+                }
+            }
+        }
     }
 
     pub(in crate::a2600) fn bank_count(&self) -> u16 {

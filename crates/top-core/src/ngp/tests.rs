@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn layout() {
-    let row = alloc::format!("4e475020 1 {:016x}", top_state::file::layout::<Board>());
+    let row = alloc::format!("4e475020 2 {:016x}", top_state::file::layout::<Board>());
     assert!(
         include_str!("../../../../schema.lock")
             .lines()
@@ -46,30 +46,34 @@ impl Rewind for Trace {
     }
 }
 
-// Project-authored instruction vectors qualified by testroms/ngp/verify.py.
-// NGP_FIXTURES selects the actual AS output for the full assembly witness.
+// Project-authored bytes checked against the complete AS images by
+// testroms/ngp/verify.py. The checked-in File fixture uses these exact media.
+fn hello(model: Model) -> System<Ngp> {
+    let mut bios = vec![0xff; BIOS_LEN];
+    let reset = [
+        6, 7, 0x47, 0, 0x6c, 0, 0, 0x08, 0x3c, 0x20, 0x08, 0x3d, 0xff, 0x08, 0x3e, 0x80, 0x08,
+        0x3f, 0x7f, 0x08, 0x5c, 0xff, 0x08, 0x5d, 0xff, 0x08, 0x68, 0x17, 0x08, 0x69, 0x17, 0x08,
+        0x6a, 0x10, 0xf1, 0, 0x40, 0, 0, 0xe2, 0x1c, 0, 0x20, 0x20, 0xb0, 0xd8,
+    ];
+    bios[..reset.len()].copy_from_slice(&reset);
+    bios[0xff00..0xff04].copy_from_slice(&[0, 0, 0xff, 0]);
+    let mut cart = vec![0xff; 0x80000];
+    cart[..64].fill(0);
+    cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
+    cart[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
+    cart[35] = 16;
+    cart[36..48].copy_from_slice(b"TOPEMU HELLO");
+    cart[64..71].copy_from_slice(&[0xf1, 0, 0x40, 0, 0xa5, 0x68, 0xfe]);
+    System::ngp_testboot(model, bios.into(), cart.into(), NonZeroU64::MIN).unwrap()
+}
+
 fn fixture(model: Model) -> System<Ngp> {
-    let (bios, cart) = if let Some(path) = std::env::var_os("NGP_FIXTURES") {
-        let path = std::path::PathBuf::from(path);
-        (
-            std::fs::read(path.join("reset.bin")).unwrap(),
-            std::fs::read(path.join("hello.ngc")).unwrap(),
-        )
-    } else {
-        let mut bios = vec![0xff; BIOS_LEN];
-        bios[..19].copy_from_slice(&[
-            6, 7, 0x47, 0, 0x6c, 0, 0, 0xf1, 0, 0x40, 0, 0, 0xe2, 0x1c, 0, 0x20, 0x20, 0xb0, 0xd8,
-        ]);
-        bios[0xff00..0xff04].copy_from_slice(&[0, 0, 0xff, 0]);
-        let mut cart = vec![0xff; 0x80000];
-        cart[..64].fill(0);
-        cart[..28].copy_from_slice(b" LICENSED BY SNK CORPORATION");
-        cart[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
-        cart[35] = 16;
-        cart[36..48].copy_from_slice(b"TOPEMU HELLO");
-        cart[64..71].copy_from_slice(&[0xf1, 0, 0x40, 0, 0xa5, 0x68, 0xfe]);
-        (bios, cart)
+    let Some(path) = std::env::var_os("NGP_FIXTURES") else {
+        return hello(model);
     };
+    let path = std::path::PathBuf::from(path);
+    let bios = std::fs::read(path.join("reset.bin")).unwrap();
+    let cart = std::fs::read(path.join("hello.ngc")).unwrap();
     System::ngp_testboot(model, bios.into(), cart.into(), NonZeroU64::MIN).unwrap()
 }
 
@@ -125,7 +129,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
     assert_eq!(straight.ngp_peek(0x4000), 0xa5);
     assert_eq!(straight.ngp_registers().index[3], 0x6c00);
     let expected = hash(&mut straight);
-    assert_eq!(expected, 0x9640_43a4_2be2_7ed9);
+    assert_eq!(expected, 0x9404_1ee9_6e3a_1835);
     std::println!(
         "pending={} pass={} hash={expected:016x}",
         writes[0].at.edge,
@@ -191,7 +195,7 @@ fn foreign_cuts_events_and_models_fail_atomically() {
 
 #[test]
 fn fixed_regions_select_priority_and_official_wait_codes() {
-    let mut cs = board::Selects::new(false);
+    let mut cs = board::Selects::new();
     assert_eq!(cs.select(0x20_0000), 2);
     for a in [0, 0x80, 0xff] {
         assert_eq!(cs.descriptor(a), Descriptor::NARROW);
@@ -202,7 +206,15 @@ fn fixed_regions_select_priority_and_official_wait_codes() {
         let d = cs.descriptor(a);
         assert!(d.wide && d.waits == 0);
     }
-    cs = board::Selects::new(true);
+    for (a, v) in [
+        (0x3c, 0x20),
+        (0x3e, 0x80),
+        (0x3f, 0x7f),
+        (0x68, 0x17),
+        (0x69, 0x17),
+    ] {
+        cs.write(a, v);
+    }
     for (a, i) in [
         (0x1f_ffff, 2),
         (0x20_0000, 0),
@@ -260,7 +272,8 @@ fn poke(s: &mut System<Ngp>, a: u32, v: u8) {
         exec: &mut exec,
         board: &mut m.board,
         rtc: &mut m.rtc,
-        privileged: false,
+        model: m.config.model,
+        instruction_address: m.cpu.instruction_address(),
         prior: m.mcu,
         mcu: &mut m.mcu,
         memory: &mut m.memory,
@@ -300,6 +313,8 @@ fn panel_order_power_gate_and_edge_retention() {
 #[test]
 fn remapped_cartridge_retains_identity_and_absent_select_reads_zero() {
     let mut s = fixture(Model::Ngp);
+    assert_eq!(s.ngp_peek(0x20_0001), 0);
+    run(&mut s, 16_384);
     assert_eq!(s.ngp_peek(0x20_0001), b'L');
     assert_eq!(s.ngp_peek(0x28_0001), b'L');
     assert_eq!(s.ngp_peek(0x80_0001), 0);
@@ -420,6 +435,8 @@ fn shared_dma_and_m1_grants_survive_retry_and_restore() {
         .unwrap();
     run(&mut cancelled, grant + 21);
     assert_eq!(cancelled.ngp_peek(0x7000), 0);
+    run(&mut older, grant + 9);
+    assert!(older.machine.sys.board.shared_m1_tail.is_some());
     let mut restored = restore(&older);
     run(&mut older, grant + 21);
     run(&mut restored, grant + 20);
@@ -431,14 +448,29 @@ fn shared_dma_and_m1_grants_survive_retry_and_restore() {
 
 #[test]
 fn reset_preserves_a_granted_write_through_its_strobe() {
-    for tick in [3967, 3968] {
+    let mut baseline = fixture(Model::Ngpc);
+    let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let target = Time::ngp(16_384);
+    assert_eq!(
+        baseline.run_until(&mut trace, target, &mut baseline.slot()),
+        RunOutcome::Reached(target)
+    );
+    let pass = trace
+        .obs
+        .0
+        .iter()
+        .find(|e| e.addr == 0x4000 && e.class == Class::Change && e.written == 0xa5)
+        .unwrap()
+        .at
+        .edge;
+    for tick in [pass - 1, pass] {
         let mut s = fixture(Model::Ngpc);
         s.submit_ngp(Time::ngp(tick), Input::Reset).unwrap();
-        run(&mut s, 3968);
+        run(&mut s, pass);
         assert_eq!(s.ngp_peek(0x4000), 0);
         let mut resumed = restore(&s);
-        run(&mut resumed, 3969);
-        run(&mut s, 3969);
+        run(&mut resumed, pass + 1);
+        run(&mut s, pass + 1);
         assert_eq!(resumed.ngp_peek(0x4000), 0xa5);
         assert_eq!(hash(&mut resumed), hash(&mut s));
     }
@@ -465,6 +497,37 @@ fn mode_checks_the_issuing_instruction_and_physical_board() {
         run(&mut s, 4096);
         assert_eq!(s.ngp_peek(0x87e2), expected, "{model:?} {pc:x}");
     }
+}
+
+#[test]
+fn mode_checks_origin_after_wrapping_out_of_bios() {
+    // The queued NOP at $FFFFFF retires into LDB (XIX),$FF at $000000.
+    let mut s = hello(Model::Ngpc);
+    let mut regs = top_tlcs900::Registers {
+        pc: 0xff_ffff,
+        ..top_tlcs900::Registers::COLD
+    };
+    regs.index[0] = 0x87e2;
+    s.machine.sys.cpu = Cpu::queued(regs, &[0x00, 0xb4, 0x00, 0xff]).unwrap();
+
+    while s.cut().edge < 1024 {
+        let at = s.machine.sys.next();
+        run(&mut s, at + 1);
+        if let Some(beat) = s
+            .machine
+            .sys
+            .board
+            .beat
+            .filter(|beat| beat.req.address == 0x87e2)
+        {
+            assert!(beat.req.write);
+            assert!(!beat.mode_write);
+            run(&mut s, beat.end + 1);
+            assert_eq!(s.ngp_peek(0x87e2), 0);
+            return;
+        }
+    }
+    panic!("MODE write did not reach the bus");
 }
 
 #[test]
@@ -502,13 +565,13 @@ fn stock_video() {
             Model::Ngp,
             "ngp.bin",
             "470781ddb614d4eca11e5a3d8a97be0e04314af6",
-            0x6629_0852_5d3a_75b0,
+            0x7b78_6395_4391_f8b1,
         ),
         (
             Model::Ngpc,
             "ngpc.bin",
             "edc13192054a59be49c6d55f83b70e2510968e86",
-            0x70fe_8e74_3a27_cbdb,
+            0xc5c8_8d1a_bc35_f39e,
         ),
     ] {
         let bios = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
@@ -734,4 +797,61 @@ fn dma_serial_read_acknowledges_at_the_strobe() {
     resumed.machine.sys.mcu.request(Source::Rx0);
     run(&mut resumed, read + 32);
     assert!(resumed.machine.sys.mcu.pending(Source::Rx0));
+}
+
+#[test]
+fn rejects_future_shared_hold_without_a_grant() {
+    let mut forged = hello(Model::Ngpc);
+    run(&mut forged, 16_384);
+    forged.machine.sys.board.shared_until = u64::MAX;
+
+    let mut live = hello(Model::Ngpc);
+    let before = hash(&mut live);
+    let mut scratch = live.state_scratch();
+    assert_eq!(
+        live.load_ngp_positional(&snapshot(&forged), &mut scratch),
+        Err(StateError::InvalidScalar)
+    );
+    let (len, chunks) = forged.ngp_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; len];
+    let actual = forged.save_ngp_file(&mut bytes, &mut scratch).unwrap();
+    assert!(
+        live.load_ngp_file(&bytes[..actual], &mut scratch, &mut Directory::new(chunks))
+            .is_err()
+    );
+    assert_eq!(live.cut(), Time::ngp(0));
+    assert_eq!(hash(&mut live), before);
+}
+
+#[test]
+fn hello_file_continues_from_tick_16384() {
+    // NGPC, fixed RTC, no input, saved from the assembled testboot pair.
+    let bytes = include_bytes!("../../tests/fixtures/ngp-hello-epoch-3.topstate");
+    let mut resumed = hello(Model::Ngpc);
+    let mut scratch = resumed.state_scratch();
+    let (_, chunks) = resumed.ngp_file_requirements(&mut scratch).unwrap();
+    resumed
+        .load_ngp_file(bytes, &mut scratch, &mut Directory::new(chunks))
+        .unwrap();
+    assert_eq!(resumed.cut(), Time::ngp(16_384));
+    assert_eq!(resumed.ngp_peek(0x4000), 0xa5);
+
+    let mut straight = hello(Model::Ngpc);
+    run(&mut straight, 16_384);
+    assert_eq!(hash(&mut resumed), hash(&mut straight));
+
+    let target = Time::ngp(32_768);
+    let mut straight_trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    let mut resumed_trace = Inspect::trace(Trace::default(), TableKind::Exact);
+    assert_eq!(
+        straight.run_until(&mut straight_trace, target, &mut straight.slot()),
+        RunOutcome::Reached(target)
+    );
+    assert_eq!(
+        resumed.run_until(&mut resumed_trace, target, &mut resumed.slot()),
+        RunOutcome::Reached(target)
+    );
+    assert_eq!(resumed_trace.obs.0, straight_trace.obs.0);
+    assert_eq!(resumed_trace.obs.1, straight_trace.obs.1);
+    assert_eq!(hash(&mut resumed), hash(&mut straight));
 }

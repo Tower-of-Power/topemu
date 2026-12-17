@@ -20,6 +20,18 @@ pub enum Grant {
     Done { end: u64, data: Data },
 }
 pub trait Bus {
+    /// Observe bytes as the decoder consumes them, including bytes held in the prefetch FIFO.
+    const TRACE_INSTRUCTIONS: bool = false;
+    /// Byte offset zero carries the architectural state before the instruction begins.
+    fn instruction_byte(
+        &mut self,
+        _at: u64,
+        _pc: u32,
+        _offset: u8,
+        _byte: u8,
+        _registers: &super::Registers,
+    ) {
+    }
     fn descriptor(&self, address: u32) -> Descriptor;
     /// An open wait or posted request is retried under the same ID.
     fn start(&mut self, req: Request, limit: u64) -> Grant;
@@ -506,7 +518,7 @@ impl Scalars {
             self.decode.step += 1;
         }
     }
-    fn fetch(&mut self, bus: &impl Bus) -> Stop {
+    fn fetch<B: Bus>(&mut self, bus: &mut B) -> Stop {
         let d = &mut self.decode;
         if d.len == 0 {
             d.start = self.regs.pc;
@@ -544,6 +556,9 @@ impl Scalars {
             return Stop::Unspecified;
         }
         let b = self.queue[0];
+        if B::TRACE_INSTRUCTIONS {
+            bus.instruction_byte(self.time, d.start & MASK, d.len, b, &self.regs);
+        }
         self.queue.rotate_left(1);
         self.queue[3] = 0;
         self.unknown >>= 1;

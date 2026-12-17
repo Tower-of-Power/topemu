@@ -9,19 +9,27 @@ use top_state::{
 };
 
 use super::{
-    A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, ConsoleSwitch, Cpu, Direction,
-    DomainId, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, System, TIA_PATH, Time, Timing,
-    VideoStandard,
+    A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, Cpu, Direction, DomainId,
+    InputPins, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, System, TIA_PATH, Time,
+    Timing, VideoStandard, eeprom,
+    io::{A2600InputChange, Jack},
 };
 use super::{A2600BoardState, cart::Latches};
-use top_tia::TimingShell;
+use top_tia::Tia;
 
 pub(super) const POLICY: &[u8] =
-    b"A2600/6507/stock-TIA/6532/phase-v1/frame-cut-2/ports-open/tier1-v2";
+    b"A2600/6507/TIA-video-v2/6532/phase-v1/frame-cut-2/tier-a-v1/tier1-v2";
 const BOARD_CHUNK: [u8; 4] = *b"A260";
 const TIA_CHUNK: [u8; 4] = *b"TIA ";
 const RIOT_CHUNK: [u8; 4] = *b"RIOT";
 const CART_CHUNK: [u8; 4] = *b"A26C";
+const LEFT_PATH: [u8; 4] = [5, 0, 0, 0];
+const RIGHT_PATH: [u8; 4] = [6, 0, 0, 0];
+const INPUT_PATH: [u8; 4] = [8, 0, 0, 0];
+const JACK_CHUNK: [u8; 4] = *b"A26J";
+const INPUT_CHUNK: [u8; 4] = *b"A26I";
+const SERIAL_CHUNK: [u8; 4] = *b"A26E";
+const BOARD_VERSION: u16 = 2;
 const CART_VERSION: u16 = 2;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
@@ -37,11 +45,17 @@ pub struct Scalars {
     #[id(2)]
     cpu: Snapshot,
     #[id(3)]
-    tia: TimingShell,
+    tia: Tia,
     #[id(4)]
     riot: top_riot::Registers,
     #[id(5)]
     cart: Latches,
+    #[id(6)]
+    jacks: [Jack; 2],
+    #[id(7)]
+    pins: InputPins,
+    #[id(8)]
+    serial: eeprom::Serial,
 }
 
 impl Machine {
@@ -59,6 +73,9 @@ impl Machine {
             tia: self.tia,
             riot: self.riot.registers,
             cart: self.cart.latches,
+            jacks: self.ports.jacks,
+            pins: self.ports.pins,
+            serial: self.ports.serial,
         }
     }
 }
@@ -66,7 +83,7 @@ impl Machine {
 fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
     f(&Identity {
         major: 0,
-        release: 2,
+        release: 3,
         power: PowerOn {
             seed: config.seed,
             ..PowerOn::default()
@@ -85,20 +102,35 @@ fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identi
     })
 }
 
-pub(super) fn config_bytes(config: Config) -> [u8; 12] {
+pub(super) fn config_bytes(config: Config) -> [u8; 26] {
     let console = match config.standard {
         VideoStandard::Ntsc => 0,
         VideoStandard::Pal => 1,
         VideoStandard::Secam => 2,
     };
-    let mut bytes = [0; 12];
+    let mut bytes = [0; 26];
     bytes[..4].copy_from_slice(&[
         console,
         config.scheme as u8,
         config.switch_pins(),
         config.boot_banks as u8,
     ]);
-    bytes[4..].copy_from_slice(&config.ticks_per_second().to_le_bytes());
+    bytes[4..12].copy_from_slice(&config.ticks_per_second().to_le_bytes());
+    let r = config.revision;
+    bytes[12..15].copy_from_slice(&r.inverted.map(u8::from));
+    bytes[15..18].copy_from_slice(&r.late_reset.map(u8::from));
+    bytes[18..24].copy_from_slice(
+        &[
+            r.short_late_motion,
+            r.slow_pf,
+            r.slow_colupf,
+            r.slow_colubk,
+            r.early_score,
+            r.slow_capture,
+        ]
+        .map(u8::from),
+    );
+    bytes[24..].copy_from_slice(&config.controllers.map(|device| device as u8));
     bytes
 }
 
@@ -106,7 +138,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Parameters;
     const CHUNK: [u8; 4] = BOARD_CHUNK;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = BOARD_VERSION;
 
     fn config(&self) -> &Parameters {
         &self.parameters
@@ -122,14 +154,21 @@ impl Stateful for Machine {
         self.tia = src.tia;
         self.riot.registers = src.riot;
         self.cart.restore(src.cart);
+        self.ports.jacks = src.jacks;
+        self.ports.pins = src.pins;
+        self.ports.serial = src.serial;
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
         describe::<A2600BoardState, _>(w, [0; 4], BOARD_CHUNK);
         describe::<Snapshot, _>(w, CPU_PATH, CPU_CHUNK);
-        describe::<TimingShell, _>(w, TIA_PATH, TIA_CHUNK);
+        describe::<Tia, _>(w, TIA_PATH, TIA_CHUNK);
         describe::<top_riot::Registers, _>(w, RIOT_PATH, RIOT_CHUNK);
         describe::<Latches, _>(w, CART_PATH, CART_CHUNK);
+        describe::<Jack, _>(w, LEFT_PATH, JACK_CHUNK);
+        describe::<Jack, _>(w, RIGHT_PATH, JACK_CHUNK);
+        describe::<InputPins, _>(w, INPUT_PATH, INPUT_CHUNK);
+        describe::<eeprom::Serial, _>(w, eeprom::PATH, SERIAL_CHUNK);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -138,6 +177,10 @@ impl Stateful for Machine {
         hash(&mut f, TIA_PATH, TIA_CHUNK, &s.tia);
         hash(&mut f, RIOT_PATH, RIOT_CHUNK, &s.riot);
         hash(&mut f, CART_PATH, CART_CHUNK, &s.cart);
+        hash(&mut f, LEFT_PATH, JACK_CHUNK, &s.jacks[0]);
+        hash(&mut f, RIGHT_PATH, JACK_CHUNK, &s.jacks[1]);
+        hash(&mut f, INPUT_PATH, INPUT_CHUNK, &s.pins);
+        hash(&mut f, eeprom::PATH, SERIAL_CHUNK, &s.serial);
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
@@ -149,15 +192,25 @@ impl Stateful for Machine {
                 .valid(parameters.config.scheme, parameters.bank_count)
             || s.board.switch_pins & 0x34 != 0x34
             || (parameters.config.standard == VideoStandard::Secam && s.board.switch_pins & 8 != 0)
-            || s.board.tia_write.is_some_and(|[register, _]| register >= 4)
+            || s.board
+                .tia_write
+                .is_some_and(|[register, _]| register > 0x2c)
         {
             return Err(StateError::InvalidScalar);
         }
         let mut previous = Some(0);
         for event in s.board.events {
             let valid = match event.at {
-                Some(tick) => previous.is_some_and(|at| tick >= at) && tick < MAX_CUT,
-                None => event.switch == ConsoleSwitch::Reset && !event.active,
+                Some(tick) => {
+                    previous.is_some_and(|at| tick >= at)
+                        && tick < MAX_CUT
+                        && event.valid(parameters.config.controllers)
+                }
+                None => {
+                    event.kind == A2600InputChange::VACANT.kind
+                        && event.port == 0
+                        && event.data == [0; 5]
+                }
             };
             if !valid {
                 return Err(StateError::InvalidScalar);
@@ -172,11 +225,35 @@ impl Stateful for Machine {
         let at = cut.edge;
         if cut.domain != DomainId::Md
             || at > MAX_CUT
-            || u64::from(s.tia.h()) % 3 != (at / COLOUR_TICKS) % 3
+            || u64::from(s.tia.timing.h()) % 3 != (at / COLOUR_TICKS) % 3
             || s.board.events[0].at.is_some_and(|tick| tick < at)
-            || s.tia.boundary().is_some_and(|b| {
+            || s.tia.timing.boundary().is_some_and(|b| {
                 b.at > at || b.at % CPU_TICKS != 0 || b.sequence > b.at / CPU_TICKS
             })
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        let outputs = s.riot.port_a_outputs();
+        let [left, right] = parameters.config.controllers;
+        let [left_jack, right_jack] = s.jacks;
+        let blank = s.tia.timing.vblank_pins();
+        let dumped = blank & 0x80 != 0;
+        let live = u8::from(left_jack.trigger_high(left, outputs >> 4))
+            | (u8::from(right_jack.trigger_high(right, outputs & 15)) << 1);
+        let serial_valid = if right.has_eeprom() {
+            s.serial.valid(
+                outputs,
+                at / CPU_TICKS,
+                eeprom::busy_cycles(parameters.config),
+            )
+        } else {
+            s.serial == eeprom::Serial::COLD
+        };
+        if !s.pins.triggers.valid(blank)
+            || s.pins.triggers.levels(0) != live
+            || !left_jack.valid(left, outputs >> 4, dumped, at)
+            || !right_jack.valid(right, outputs & 15, dumped, at)
+            || !serial_valid
         {
             return Err(StateError::InvalidScalar);
         }
@@ -188,6 +265,9 @@ impl Stateful for Machine {
         if let Some(ram) = &self.cart.ram {
             f(ram);
         }
+        if let Some(image) = &self.ports.image {
+            f(&image.working);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -195,17 +275,16 @@ impl Stateful for Machine {
         if let Some(ram) = &mut self.cart.ram {
             f(ram);
         }
+        if let Some(image) = &mut self.ports.image {
+            f(&mut image.working);
+        }
     }
-}
-
-fn chunk_version(tag: [u8; 4]) -> u16 {
-    if tag == CART_CHUNK { CART_VERSION } else { 1 }
 }
 
 fn describe<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4]) {
     w.put(&path);
     w.put(&tag);
-    chunk_version(tag).put(w);
+    version(tag).put(w);
     T::describe(w);
 }
 
@@ -221,7 +300,7 @@ fn validate_bus(s: &Scalars, at: u64) -> Result<(), StateError> {
             .proposal()
             .is_some_and(top_6502::Proposal::would_read_now)
             && cpu.was_held()
-            && (s.tia.held() || (at % CPU_TICKS == 0 && s.tia.h() == 0));
+            && (s.tia.timing.held() || (at % CPU_TICKS == 0 && s.tia.timing.h() == 0));
         return if s.board.tia_write.is_none()
             && match s.board.requested_at {
                 Some(request) => held && request < at && request % CPU_TICKS == 0,
@@ -246,8 +325,8 @@ fn validate_bus(s: &Scalars, at: u64) -> Result<(), StateError> {
         return Err(StateError::InvalidScalar);
     }
     let pending = match cycle.direction {
-        Direction::Write(data) if at == end && cycle.pin_address & 0x10bf < 4 => {
-            Some([(cycle.pin_address & 3) as u8, data])
+        Direction::Write(data) if at == end && cycle.pin_address & 0x10bf <= 0x2c => {
+            Some([(cycle.pin_address & 0x3f) as u8, data])
         }
         _ => None,
     };
@@ -271,7 +350,11 @@ impl FileMachine for Machine {
         visit(v, CPU_PATH, CPU_CHUNK, &mut s.cpu)?;
         visit(v, TIA_PATH, TIA_CHUNK, &mut s.tia)?;
         visit(v, RIOT_PATH, RIOT_CHUNK, &mut s.riot)?;
-        visit(v, CART_PATH, CART_CHUNK, &mut s.cart)
+        visit(v, CART_PATH, CART_CHUNK, &mut s.cart)?;
+        visit(v, LEFT_PATH, JACK_CHUNK, &mut s.jacks[0])?;
+        visit(v, RIGHT_PATH, JACK_CHUNK, &mut s.jacks[1])?;
+        visit(v, INPUT_PATH, INPUT_CHUNK, &mut s.pins)?;
+        visit(v, eeprom::PATH, SERIAL_CHUNK, &mut s.serial)
     }
 }
 
@@ -285,11 +368,20 @@ fn visit<T: Pod, V: Visitor>(
         path,
         &Schema {
             tag,
-            version: chunk_version(tag),
+            version: version(tag),
             previous: None,
         },
         value,
     )
+}
+
+fn version(tag: [u8; 4]) -> u16 {
+    match tag {
+        BOARD_CHUNK => BOARD_VERSION,
+        CART_CHUNK => CART_VERSION,
+        TIA_CHUNK | INPUT_CHUNK => 2,
+        _ => 1,
+    }
 }
 
 /// Reusable File staging and directory for an Atari 2600 console.
@@ -402,7 +494,10 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
-    use crate::a2600::tests::{boot, file, play, positional, program};
+    use crate::a2600::{
+        ConsoleSwitch,
+        tests::{boot, file, play, positional, program},
+    };
 
     const PENDING_WRITE: u64 = 12 * CPU_TICKS;
 

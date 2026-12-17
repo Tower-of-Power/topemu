@@ -3174,6 +3174,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-gb-apu"
+version = "0.1.0"
+
+[[package]]
+name = "top-gb-ppu"
+version = "0.1.0"
+
+[[package]]
 name = "top-gfx"
 version = "0.1.0"
 dependencies = [
@@ -3481,6 +3489,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-sm83"
+version = "0.1.0"
+
+[[package]]
 name = "top-sound-rig"
 version = "0.1.0"
 dependencies = [
@@ -3529,6 +3541,7 @@ dependencies = [
 name = "top-tia"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-state",
 ]
 

@@ -27,3 +27,83 @@ Verify the files from the repository root:
 M-NES uses the [`nes6502` vectors from SingleStepTests/65x02](https://github.com/SingleStepTests/65x02/tree/2f6980a2d95757486c7bee24355c360e40e2a224/nes6502),
 pinned at commit `2f6980a2d95757486c7bee24355c360e40e2a224`. Cut C1 will
 download the vectors and add their hash manifest under `corpus/singlestep/`.
+
+## Game Boy and Game Boy Color test suites
+
+M-GB verifies against community test suites. They are never committed: fetch
+them into `$TOP_CORPUS_DIR` and check them against the manifests here. All
+manifests are SHA-1, list paths relative to the directory named in their header,
+and ignore `#` comment lines.
+
+The ROM suites come from one pinned bundle, the
+[c-sp/gameboy-test-roms v7.0](https://github.com/c-sp/gameboy-test-roms/releases/tag/v7.0)
+release (MIT, tag `v7.0`, commit `8e1f6d7f3a1d8683f11fdf23008d1b1b26e51b52`). It holds
+compiled ROMs, reference screenshots and a per-suite `game-boy-test-roms-howto.md`
+with the exit condition and the pass test. Its
+[changelog](https://github.com/c-sp/gameboy-test-roms/blob/v7.0/CHANGELOG.md) is
+the source of the upstream revisions below.
+
+```sh
+# REPO is the TopEmu checkout
+mkdir -p "$TOP_CORPUS_DIR/testroms/gb" && cd "$TOP_CORPUS_DIR/testroms/gb"
+curl --fail --location -O https://github.com/c-sp/gameboy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip
+echo 'b9a9d7a1075aa35a3d07c07c34974048672d8520dca9e07a50178f5860c3832c  game-boy-test-roms-v7.0.zip' | sha256sum --strict -c -
+unzip -q game-boy-test-roms-v7.0.zip -d game-boy-test-roms-v7.0
+(cd game-boy-test-roms-v7.0 && sha1sum --strict -c --quiet -) < "$REPO/corpus/testroms/gb.sha1"
+```
+
+| Suite | Upstream, pinned revision (as bundled) | Licence | Bundle directory | Use |
+|---|---|---|---|---|
+| Blargg's Game Boy tests | [retrio/gb-test-roms](https://github.com/retrio/gb-test-roms) `c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15` | none stated in the mirror | `blargg/` | CPU instructions and timing, APU, OAM bug, HALT bug |
+| Mooneye Test Suite | [Gekkio/mooneye-test-suite](https://github.com/Gekkio/mooneye-test-suite) `8d742b9d55055f6878a2f3017e0ccf2234cd692c`, built with [wla-dx](https://github.com/vhelin/wla-dx) `d8b51a99ff1d8c9cb64ba4db90191718508f9c98` | MIT | `mooneye-test-suite/` (`acceptance/`) | Hardware-accurate timing and behaviour by device |
+| Mooneye (wilbertpol) | [wilbertpol/mooneye-gb](https://github.com/wilbertpol/mooneye-gb) `b78dd21f0b6d00513bdeab20f7950e897a0379b3` | GPL-3.0 | `mooneye-test-suite-wilbertpol/` | Extra timing tests, optional |
+| SameSuite | [LIJI32/SameSuite](https://github.com/LIJI32/SameSuite) `f71b4b3c3773b771f94955f5081dd2b36aabe54d` | MIT | `same-suite/` | CGB APU, DMA, interrupts, PPU |
+| Gambatte hardware tests | [pokemon-speedrunning/gambatte-core](https://github.com/pokemon-speedrunning/gambatte-core) `d819bad196942db6bc31fd4196b911584c415594` (`test/hwtests`; the original sinamas/gambatte repository is no longer public) | GPL-2.0 | `gambatte/` | Cycle-level PPU, timer, DMA and interrupt probes; the expected result is in the file name |
+| Mealybug Tearoom Tests | [mattcurrie/mealybug-tearoom-tests](https://github.com/mattcurrie/mealybug-tearoom-tests) `70e88fb90b59d19dfbb9c3ac36c64105202bb1f4` | MIT | `mealybug-tearoom-tests/` | Mid-frame PPU register changes, screenshot compare per device |
+| dmg-acid2 | [mattcurrie/dmg-acid2](https://github.com/mattcurrie/dmg-acid2) `8a98ce731f96dde032ffb22ec36dc985d78fdb18` | MIT | `dmg-acid2/` | DMG PPU rendering |
+| cgb-acid2 | [mattcurrie/cgb-acid2](https://github.com/mattcurrie/cgb-acid2) `04c6ca40cf75b6a93513fe596de4ab797efaff97` | MIT | `cgb-acid2/` | CGB PPU rendering |
+| rtc3test | [aaaaaa123456789/rtc3test](https://github.com/aaaaaa123456789/rtc3test) `80ae792bf1b3c3387929b912e6df001af3511e24` | Unlicense | `rtc3test/` | MBC3 real-time clock |
+| MBC3 Tester | [EricKirschenmann/MBC3-Tester-gb](https://github.com/EricKirschenmann/MBC3-Tester-gb) `40065adab0e2a5597621bb7e7e4812d0e0f43da7` (from a 2003 original by HyperHacker) | none stated | `mbc3-tester/` | MBC3 bank count |
+
+Also in the bundle, optional and not yet planned as gates: age-test-roms
+(`cd3f654d13bf7137fa4f7fb7e5dd041d10f7098e`, MIT), cgb-acid-hell
+(`107b7c5a875f26473ebc1193e32c59394bdd3049`, MIT), GBMicrotest
+(`f3b55497c1d1202c784b8201dafc888c838b7302`, MIT), BullyGB
+(`e24fe6fd7f3fbc6021e3ee7f0f29e9166fce5937`, MIT), scribbltests
+(`96dd2f14bc8cce1fd5df25427056e059a175e9f7`, MIT), strikethrough
+(`7cd01bf91665b85809379b71e655da751809994e`, MIT), TurtleTests
+(`b341ff54ec1e6a501d37dd309c556b6968a07eec`, none stated) and parts of
+little-things-gb (`9d168486e1210da23f7160043b224bba79f05c08`; see the readmes
+in `little-things-gb/`).
+
+The bundle's ROMs are built outside this repository. A suite whose ROM must be
+rebuilt, or whose licence matters for redistribution, is rebuilt from the
+upstream revision in the table with the [pinned RGBDS](../docs/tools/RGBDS.md)
+or wla-dx as that suite requires.
+
+### SM83 single-step vectors
+
+M-GB uses the [`sm83` vectors from SingleStepTests](https://github.com/SingleStepTests/sm83)
+(MIT), pinned at commit `f9c30210245dd691661db39f5ace022c465ecc2f`: 500 files in
+`v1/` (one per defined opcode: `00`-`FF` without the undefined ones and the `CB` prefix, plus `CB 00`-`CB FF`), 1000 vectors each, counted per
+M-cycle. Put the tree in `$TOP_CORPUS_DIR/singlestep/sm83/` and verify it with
+[`singlestep/sm83.sha1`](singlestep/sm83.sha1):
+
+```sh
+mkdir -p "$TOP_CORPUS_DIR/singlestep/sm83" && cd "$TOP_CORPUS_DIR/singlestep/sm83"
+curl --fail --location https://github.com/SingleStepTests/sm83/archive/f9c30210245dd691661db39f5ace022c465ecc2f.tar.gz \
+  | tar -xz --strip-components=1
+sha1sum --strict -c --quiet - < "$REPO/corpus/singlestep/sm83.sha1"
+```
+
+### Boot ROMs, oracles and game images
+
+Boot ROM images, Super Game Boy firmware, the commercial game sets and the
+reference-emulator oracles (SameBoy, Mesen, MAME) are not in this repository.
+Their hashes, locations, versions, commands and limitations are in the private
+corpus READMEs under `$TOP_CORPUS_DIR/games/` and `$TOP_CORPUS_DIR/oracles/gb/`.
+
+### RGBDS
+
+Game Boy test cartridges and firmware are assembled with the pinned
+[RGBDS 1.0.4](../docs/tools/RGBDS.md). Run `tools/build-rgbds.sh` to install it.

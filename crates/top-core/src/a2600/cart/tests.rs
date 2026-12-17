@@ -5,9 +5,9 @@ use top_state::file::PowerOn;
 
 use super::*;
 
-fn mapper(scheme: Scheme, bank_size: usize, banks: usize) -> Mapper {
+fn mapper(scheme: Scheme, bank_size: usize, banks: u8) -> Mapper {
     let rom = (0..banks)
-        .flat_map(|bank| core::iter::repeat_n(bank as u8, bank_size))
+        .flat_map(|bank| core::iter::repeat_n(bank, bank_size))
         .collect();
     Mapper::new(scheme, rom, [4, 0, 0, 0], PowerOn::default(), false).unwrap()
 }
@@ -85,12 +85,12 @@ fn linear_hotspots_drive_the_new_bank_on_the_dummy_read() {
         cart.set_hotspot_logging(true);
         assert_eq!(cart.peek(base, 0xff), start);
         assert!(cart.hotspots().unwrap().is_empty());
-        for bank in 0..banks as u16 {
+        for bank in 0..banks {
             assert_eq!(
-                dummy_read(&mut cart, base + bank + 0xe000, 0xff),
-                bank as u8
+                dummy_read(&mut cart, base + u16::from(bank) + 0xe000, 0xff),
+                bank
             );
-            assert_eq!(cart.peek(0x1400, 0xff), bank as u8);
+            assert_eq!(cart.peek(0x1400, 0xff), bank);
         }
         write(&mut cart, base, 0xff);
         assert_eq!(cart.peek(0x1400, 0xff), 0);
@@ -159,13 +159,13 @@ fn e0_windows_and_fixed_top() {
     let mut cart = mapper(Scheme::E0, 1024, 8);
     let starts = [0x1000, 0x1400, 0x1800, 0x1c00];
     assert_eq!(starts.map(|addr| cart.peek(addr, 0xff)), [4, 5, 6, 7]);
-    for (slot, &addr) in starts[..3].iter().enumerate() {
+    for (slot, &addr) in (0_u16..).zip(&starts[..3]) {
         for bank in [7, 0] {
             assert_eq!(
-                dummy_read(&mut cart, 0x1fe0 + slot as u16 * 8 + bank, 0xff),
+                dummy_read(&mut cart, 0x1fe0 + slot * 8 + u16::from(bank), 0xff),
                 7
             );
-            assert_eq!(cart.peek(addr, 0xff), bank as u8);
+            assert_eq!(cart.peek(addr, 0xff), bank);
             assert_eq!(cart.peek(0x1c00, 0xff), 7);
         }
     }
@@ -179,17 +179,14 @@ fn e7_short_decode_and_independent_ram_windows() {
         (8, [0, 1, 2, 3, 4, 5, 6, 7]),
     ] {
         let mut cart = mapper(Scheme::E7, 2048, banks);
-        assert_eq!(cart.peek(0x1a00, 0xff), banks as u8 - 1);
+        assert_eq!(cart.peek(0x1a00, 0xff), banks - 1);
         if banks == 4 {
             // Select a nonzero bank before checking the inert hotspots.
             dummy_read(&mut cart, 0x1fe6, 0xff);
             assert_eq!(cart.peek(0x1000, 0xff), 2);
         }
-        for (i, bank) in expected.into_iter().enumerate() {
-            assert_eq!(
-                dummy_read(&mut cart, 0x1fe0 + i as u16, 0xff),
-                banks as u8 - 1
-            );
+        for (i, bank) in (0_u16..).zip(expected) {
+            assert_eq!(dummy_read(&mut cart, 0x1fe0 + i, 0xff), banks - 1);
             let low = cart.banks()[0].unwrap().bank;
             assert_eq!(
                 low,
@@ -202,8 +199,8 @@ fn e7_short_decode_and_independent_ram_windows() {
         }
         check_split_ports(&mut cart, 0x13ff, 0x17ff);
         for high in 0..4 {
-            dummy_read(&mut cart, 0x1fe8 + high, 0xff);
-            write(&mut cart, 0x18ff, high as u8 + 0x40);
+            dummy_read(&mut cart, 0x1fe8 + u16::from(high), 0xff);
+            write(&mut cart, 0x18ff, high + 0x40);
             assert_eq!(cart.peek(0x17ff, 0), 0x91);
         }
         dummy_read(&mut cart, 0x1fe9, 0);

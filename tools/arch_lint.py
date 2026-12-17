@@ -124,6 +124,8 @@ CHIP_CRATES = {
     "top-6502", "top-tia", "top-riot",
     # NES / Famicom chips (M-NES): foundation deps only.
     "top-ppu", "top-apu",
+    # Game Boy / Game Boy Color chips (M-GB): foundation deps only.
+    "top-sm83", "top-gb-ppu", "top-gb-apu",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.

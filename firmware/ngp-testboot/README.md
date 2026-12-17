@@ -12,8 +12,9 @@ other device events out of this smoke test.
 | `reset.bin` | `0xFF0000` | 64 KiB with reset code at the base and a three-byte little-endian reset vector at `0xFFFF00`, followed by one padding byte |
 | `hello.ngc` | `0x200000` | 512 KiB with a 64-byte SNK-format header followed by code and erased flash fill |
 
-The stub sets the interrupt mask to 7, sets XSP to `0x6C00`, and clears the
-mailbox. It loads the little-endian entry address from cartridge offset
+The stub sets the interrupt mask to 7 and XSP to `0x6C00`. It programs
+CS0 and CS1 for byte-wide, zero-wait cartridge access, leaves CS2 in its
+reset mapping, and clears the mailbox. It loads the little-endian entry address from cartridge offset
 `0x1C` and jumps there. The harness supplies a trusted, paired fixture with a
 valid 24-bit entry stored in that four-byte field. The header includes the
 format's recognition string at `0x00` and the Color flag `0x10` at `0x23`.

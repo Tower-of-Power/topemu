@@ -22,12 +22,14 @@
 //!    from the configured ADR-0003 power-on seed (board path, scalar 1). The
 //!    6507 reset receives this residue on any undriven pins. See [U-1404]
 //!    for reset bus activity and [U-1414] for TIA read pin drive.
+//! 5. Host pin changes precede guest bus effects at the same tick. Game
+//!    Reset and Select affect only SWCHB. Power drains the current 6507
+//!    cycle and restarts the board on a CPU boundary in the same Md epoch.
+//!    The physical switch levels and committed EEPROM bytes survive power.
 //!
 //! # Known unknowns
 //!
 //! See the TIA, RIOT, 6507 and cartridge specifications for hardware unknowns.
-//! The fixed trigger fixture leaves INPT4/5 high even with VBLANK D6
-//! enabled. The trigger latches, including their cold low state, land in #374.
 //!
 //! [U-1404]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1404-nmos-reset-bus.md
 //! [U-1414]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1414-tia-bus.md
@@ -39,6 +41,9 @@
 
 pub mod cart;
 mod debugger;
+mod eeprom;
+#[cfg(test)]
+mod input_tests;
 mod io;
 mod state;
 #[cfg(test)]
@@ -58,17 +63,22 @@ use crate::{
     Resource, ResourceTable, RunOutcome, SubmitError, System, TableKind, Time,
 };
 use cart::{Cartridge, Mapper, MapperError};
-use top_tia::TimingShell;
+use top_bus::av::{Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, SourceId};
+pub use top_tia::{HBLANK, Revision, VBLANK};
+use top_tia::{Tia, TimingShell};
 
 pub use cart::Scheme;
-pub use io::ConsoleSwitch;
+pub use eeprom::EEPROM_LEN;
+use io::{A2600InputChange, InputKind, Jack};
+pub use io::{ConsoleSwitch, Controller, Input};
 pub use state::A2600FileTools;
 pub use top_bus::av::VideoStandard;
+use top_tia::TriggerInputs;
 pub use top_tia::{FieldBoundary, FieldEnd};
 
-pub const COLOUR_TICKS: u64 = 45;
+pub const COLOUR_TICKS: u64 = top_tia::PERIOD as u64;
 pub const CPU_TICKS: u64 = 3 * COLOUR_TICKS;
-pub const LINE_TICKS: u64 = top_tia::LINE_CLOCKS as u64 * COLOUR_TICKS;
+pub const LINE_TICKS: u64 = top_tia::LINE_TICKS as u64;
 pub const MAX_FIELD_TICKS: u64 = top_tia::FIELD_WRAP_LIMIT as u64 * LINE_TICKS;
 
 const HOST_SLOTS: u16 = 32;
@@ -104,9 +114,11 @@ pub struct Config {
     pub scheme: Scheme,
     pub seed: u64,
     pub boot_banks: BootBanks,
+    pub revision: Revision,
     pub colour: bool,
     pub left_difficulty_a: bool,
     pub right_difficulty_a: bool,
+    pub controllers: [Controller; 2],
 }
 
 impl Default for Config {
@@ -116,9 +128,11 @@ impl Default for Config {
             scheme: Scheme::Rom4K,
             seed: PowerOn::default().seed,
             boot_banks: BootBanks::Documented,
+            revision: Revision::default(),
             colour: true,
             left_difficulty_a: true,
             right_difficulty_a: true,
+            controllers: [Controller::Joystick; 2],
         }
     }
 }
@@ -149,45 +163,123 @@ impl Config {
 }
 
 #[derive(Clone, Copy, Pod)]
-struct SwitchChange {
-    #[id(1)]
-    at: Option<u64>,
-    #[id(2)]
-    switch: ConsoleSwitch,
-    #[id(3)]
-    active: bool,
-}
-
-impl SwitchChange {
-    const VACANT: Self = Self {
-        at: None,
-        switch: ConsoleSwitch::Reset,
-        active: false,
-    };
-}
-
-#[derive(Clone, Copy, Pod)]
 struct A2600BoardState {
     #[id(1)]
     residue: u8,
     #[id(2)]
     switch_pins: u8,
     #[id(3)]
-    events: [SwitchChange; HOST_SLOTS as usize],
+    events: [A2600InputChange; HOST_SLOTS as usize],
     #[id(4)]
     requested_at: Option<u64>,
     #[id(5)]
     tia_write: Option<[u8; 2]>,
+    #[id(6)]
+    power_pending: bool,
+}
+
+#[derive(Clone, Copy, Pod)]
+#[retired(1)]
+struct InputPins {
+    #[id(2)]
+    triggers: TriggerInputs,
+}
+
+struct Ports {
+    jacks: [Jack; 2],
+    pins: InputPins,
+    serial: eeprom::Serial,
+    image: Option<eeprom::Image>,
+}
+
+impl Ports {
+    fn new(config: Config, image: Option<Box<[u8]>>) -> Self {
+        let mut ports = Self {
+            jacks: [Jack::COLD; 2],
+            pins: InputPins {
+                triggers: TriggerInputs::COLD,
+            },
+            serial: eeprom::Serial::COLD,
+            image: config.controllers[1]
+                .has_eeprom()
+                .then(|| eeprom::Image::new(image)),
+        };
+        ports.publish(config, 0xff, 0, Tia::COLD.timing.vblank_pins());
+        ports
+    }
+
+    fn digital(&self, config: Config) -> u8 {
+        let [left, right] = config.controllers;
+        ((self.jacks[0].pins(left) << 4) | self.jacks[1].pins(right)) & self.serial.pins()
+    }
+
+    fn publish(&mut self, config: Config, outputs: u8, at: u64, blank: u8) {
+        let mut triggers = 0;
+        for (index, (jack, device)) in self.jacks.iter_mut().zip(config.controllers).enumerate() {
+            let rows = if index == 0 {
+                outputs >> 4
+            } else {
+                outputs & 15
+            };
+            jack.publish(device, rows, blank & 0x80 != 0, at, config.standard);
+            triggers |= u8::from(jack.trigger_high(device, rows)) << index;
+        }
+        self.pins.triggers.publish(triggers, blank);
+    }
+
+    fn vblank(&mut self, config: Config, outputs: u8, at: u64, data: u8) {
+        self.pins.triggers.vblank(data);
+        self.publish(config, outputs, at, data);
+    }
+
+    fn port_a_changed(&mut self, config: Config, outputs: u8, at: u64, blank: u8) {
+        if let Some(image) = &mut self.image {
+            let cycles = eeprom::busy_cycles(config);
+            self.serial
+                .publish(outputs, at / CPU_TICKS, cycles, &mut image.working);
+        }
+        self.publish(config, outputs, at, blank);
+    }
+
+    fn tia_read(&self, tia: &Tia, address: u16, residue: u8, at: u64, config: Config) -> u8 {
+        let high = match address & 15 {
+            index @ 8..=11 => {
+                let input = usize::from(index - 8);
+                self.jacks[input / 2].analog(input % 2, at, config.standard)
+            }
+            index @ 12..=13 => {
+                self.pins.triggers.levels(tia.timing.vblank_pins()) & (1 << (index - 12)) != 0
+            }
+            _ => return tia.read(address, residue),
+        };
+        (u8::from(high) << 7) | (residue & 0x3f)
+    }
+}
+
+fn cold_cpu(power: PowerOn) -> Cpu<M6507> {
+    let byte = |field, offset| power.byte(CPU_PATH, 2, field, offset);
+    let mut cpu = Cpu::new(Registers {
+        pc: u16::from_be_bytes([byte(1, 0), byte(1, 1)]),
+        a: byte(2, 0),
+        x: byte(3, 0),
+        y: byte(4, 0),
+        s: byte(5, 0),
+        p: byte(6, 0),
+    });
+    cpu.reset(true);
+    cpu.reset(false);
+    cpu
 }
 
 pub struct Machine {
     parameters: state::Parameters,
     medium: top_state::file::Medium,
     cpu: Cpu<M6507>,
-    tia: TimingShell,
+    tia: Tia,
     riot: top_riot::Riot,
     cart: Mapper,
     board: A2600BoardState,
+    ports: Ports,
 }
 
 /// A normal field completion can shorten a run's horizon.
@@ -195,6 +287,47 @@ pub struct Machine {
 pub struct FrameRun<R> {
     pub outcome: RunOutcome<R>,
     pub end: Option<FieldEnd>,
+}
+
+/// Capture metadata at the opening cut. Keep it with the output
+/// arenas across split runs. It is not part of machine state.
+#[derive(Clone, Copy)]
+pub struct VideoStart {
+    at: u64,
+    offset: u32,
+    raster: u16,
+    sequence: u64,
+    complete: bool,
+}
+
+impl VideoStart {
+    /// Finalize once the board has reached the next detected field cut.
+    #[must_use]
+    pub fn finish<'a>(self, system: &System<A2600>, writer: FieldWriter<'a>) -> Field<'a> {
+        let end = system.cut().edge;
+        let boundary = system.a2600_timing().boundary();
+        let info = FieldInfo {
+            index: self.sequence,
+            complete: self.complete
+                && boundary.is_some_and(|b| b.sequence == self.sequence + 1 && b.at == end),
+            aperture: Aperture::FullRaster,
+            standard: system.a2600_config().standard,
+            start: self.at,
+            end,
+            parity: Parity::Progressive,
+            aligned: boundary.is_some_and(|b| b.aligned),
+            start_cut: (self.offset != 0).then_some(FieldCut {
+                raster: self.raster,
+                offset: self.offset,
+                line_ticks: top_tia::LINE_TICKS,
+            }),
+        };
+        writer.finish_source(
+            info,
+            SourceId::Tia,
+            self.at.saturating_sub(u64::from(self.offset)),
+        )
+    }
 }
 
 pub struct FrameWorkspace<'a> {
@@ -233,12 +366,14 @@ impl Composition for A2600 {
 pub enum PowerOnError {
     Mapper(MapperError),
     State(StateError),
+    PortConfiguration,
 }
 
 impl core::fmt::Display for PowerOnError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Mapper(error) => error.fmt(f),
+            Self::PortConfiguration => f.write_str("EEPROM requires the right controller jack"),
             Self::State(error) => write!(f, "invalid Atari 2600 state layout: {error:?}"),
         }
     }
@@ -256,6 +391,30 @@ impl System<A2600> {
         rom: Box<[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, PowerOnError> {
+        Self::a2600_power_on_with_eeprom(config, rom, None, instance)
+    }
+
+    /// Power on with an optional confirmed 32 KiB `SaveKey`/`AtariVox` image.
+    ///
+    /// # Errors
+    /// Refuses mismatched cartridge or EEPROM geometry and left-jack EEPROMs.
+    pub fn a2600_power_on_with_eeprom(
+        config: Config,
+        rom: Box<[u8]>,
+        image: Option<Box<[u8]>>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        if config.controllers[0].has_eeprom()
+            || (image.is_some() && !config.controllers[1].has_eeprom())
+        {
+            return Err(PowerOnError::PortConfiguration);
+        }
+        if image
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() != EEPROM_LEN)
+        {
+            return Err(PowerOnError::State(StateError::Identity));
+        }
         let medium = top_state::file::Medium {
             hash: Sha256::digest(&rom).into(),
             len: rom.len() as u64,
@@ -272,34 +431,25 @@ impl System<A2600> {
             config.boot_banks == BootBanks::Seeded,
         )
         .map_err(PowerOnError::Mapper)?;
-        let byte = |field, offset| power.byte(CPU_PATH, 2, field, offset);
-        let mut cpu = Cpu::new(Registers {
-            pc: u16::from_be_bytes([byte(1, 0), byte(1, 1)]),
-            a: byte(2, 0),
-            x: byte(3, 0),
-            y: byte(4, 0),
-            s: byte(5, 0),
-            p: byte(6, 0),
-        });
-        cpu.reset(true);
-        cpu.reset(false);
         let machine = Machine {
             parameters: state::Parameters {
                 config,
                 bank_count: cart.bank_count(),
             },
             medium,
-            cpu,
-            tia: TimingShell::COLD,
+            cpu: cold_cpu(power),
+            ports: Ports::new(config, image),
+            tia: Tia::COLD,
             riot: top_riot::Riot::power_on(RIOT_PATH, power),
             cart,
             board: A2600BoardState {
                 // ADR-0003's seeded undefined latch, before any reset transfer.
                 residue: power.byte([0; 4], 2, 1, 0),
                 switch_pins: config.switch_pins(),
-                events: [SwitchChange::VACANT; HOST_SLOTS as usize],
+                events: [A2600InputChange::VACANT; HOST_SLOTS as usize],
                 requested_at: None,
                 tia_write: None,
+                power_pending: false,
             },
         };
         let mut digest = Sha256::new();
@@ -315,7 +465,7 @@ impl System<A2600> {
             instance,
             &MachineIdentity {
                 fingerprint,
-                behaviour_epoch: 2,
+                behaviour_epoch: 3,
                 tables: TABLE.fingerprint(),
                 continuations: &[],
                 host_event_capacity: HOST_SLOTS,
@@ -332,7 +482,7 @@ impl System<A2600> {
 
     #[must_use]
     pub const fn a2600_timing(&self) -> TimingShell {
-        self.machine.sys.tia
+        self.machine.sys.tia.timing
     }
 
     #[must_use]
@@ -346,21 +496,42 @@ impl System<A2600> {
         &self.machine.sys.cart
     }
 
+    /// Initial EEPROM hash for movie and netplay admission.
+    #[must_use]
+    pub fn a2600_initial_eeprom_hash(&self) -> Option<[u8; 32]> {
+        self.machine
+            .sys
+            .ports
+            .image
+            .as_ref()
+            .map(|image| image.initial_hash)
+    }
+
     /// Enable or discard the bounded debugger history.
     pub fn a2600_log_hotspots(&mut self, enabled: bool) {
         self.machine.sys.cart.set_hotspot_logging(enabled);
     }
 
     /// Read the current board decode without clearing RIOT flags or changing
-    /// open bus. The TIA input fixture leaves triggers released.
+    /// open bus.
     #[must_use]
     pub fn a2600_peek(&self, address: u16) -> u8 {
         let m = &self.machine.sys;
         let address = address & 0x1fff;
         match Target::decode(address) {
             Target::Cart => m.cart.peek(address, m.board.residue),
-            Target::Riot => m.riot.peek(address, 0xff, m.board.switch_pins),
-            Target::Tia => tia_read(address, m.board.residue),
+            Target::Riot => m.riot.peek(
+                address,
+                m.ports.digital(m.parameters.config),
+                m.board.switch_pins,
+            ),
+            Target::Tia => m.ports.tia_read(
+                &m.tia,
+                address,
+                m.board.residue,
+                self.cut().edge,
+                m.parameters.config,
+            ),
         }
     }
 
@@ -374,7 +545,30 @@ impl System<A2600> {
         switch: ConsoleSwitch,
         active: bool,
     ) -> Result<(), SubmitError> {
-        if at.domain != DomainId::Md || at.edge >= MAX_CUT {
+        self.enqueue_input(
+            at,
+            A2600InputChange::new(
+                InputKind::Switch,
+                0,
+                [switch as u8, u8::from(active), 0, 0, 0],
+            ),
+        )
+    }
+
+    /// Enqueue a sample at an exclusive Md tick, in admission order on ties.
+    /// Power takes effect at the next CPU boundary after draining the bus.
+    ///
+    /// # Errors
+    /// Rejects invalid port/device pairs, foreign or past ticks and a full queue.
+    pub fn a2600_submit_input(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
+        self.enqueue_input(at, A2600InputChange::from_input(input))
+    }
+
+    fn enqueue_input(&mut self, at: Time, mut change: A2600InputChange) -> Result<(), SubmitError> {
+        if at.domain != DomainId::Md
+            || at.edge >= MAX_CUT
+            || !change.valid(self.a2600_config().controllers)
+        {
             return Err(SubmitError::Invalid);
         }
         if at.edge < self.cut().edge {
@@ -389,12 +583,38 @@ impl System<A2600> {
         let position =
             events[..free].partition_point(|event| event.at.is_some_and(|tick| tick <= at.edge));
         events[position..=free].rotate_right(1);
-        events[position] = SwitchChange {
-            at: Some(at.edge),
-            switch,
-            active,
-        };
+        change.at = Some(at.edge);
+        events[position] = change;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Return the current dirty EEPROM image at a canonical cut. A session
+    /// may persist it only after committing its emulated timeline.
+    #[must_use]
+    pub fn a2600_eeprom_dirty(&self) -> Option<&[u8]> {
+        self.machine.canonical().ok()?;
+        self.machine.sys.ports.image.as_ref()?.dirty()
+    }
+
+    /// Acknowledge the exact image the session successfully persisted.
+    /// A newer working image remains dirty if it differs from these bytes.
+    ///
+    /// # Errors
+    /// Refuses a provisional cut, missing EEPROM or wrong image length.
+    pub fn a2600_confirm_eeprom(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.machine.canonical()?;
+        let image = self
+            .machine
+            .sys
+            .ports
+            .image
+            .as_mut()
+            .ok_or(StateError::Identity)?;
+        if bytes.len() != EEPROM_LEN {
+            return Err(StateError::Layout);
+        }
+        image.confirm(bytes);
         Ok(())
     }
 
@@ -404,6 +624,34 @@ impl System<A2600> {
         exec: &mut Play,
         horizon: Time,
         workspace: &mut FrameWorkspace<'_>,
+    ) -> FrameRun<Infallible> {
+        self.run_frame_video(exec, horizon, workspace, &mut ())
+    }
+
+    #[must_use]
+    pub fn a2600_video_start(&self) -> VideoStart {
+        let timing = self.a2600_timing();
+        let at = self.cut().edge;
+        let boundary = timing.boundary();
+        VideoStart {
+            at,
+            offset: u32::from(timing.position()) * top_tia::PERIOD
+                + u32::try_from(at % COLOUR_TICKS).unwrap_or_default(),
+            raster: timing.raster(),
+            sequence: boundary.map_or(0, |b| b.sequence),
+            complete: at == 0 || boundary.is_some_and(|b| b.at == at),
+        }
+    }
+
+    /// Emit progressive TIA codes, including blanking, for the retained
+    /// prefix. Append to the same writer across cuts and call
+    /// [`VideoStart::finish`] to retain the opening raster offset in VID2.
+    pub fn run_frame_video(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut FrameWorkspace<'_>,
+        output: &mut impl FrameSink,
     ) -> FrameRun<Infallible> {
         let from = self.cut();
         let outcome = if A2600::reference_bounds(&self.machine.sys, from, horizon).is_none() {
@@ -419,7 +667,7 @@ impl System<A2600> {
         } else {
             self.machine.begin_provisional();
             let mut run = Execution::new(exec, horizon.edge, &TABLE);
-            self.machine.sys.advance(&mut run, from.edge, true);
+            self.machine.sys.render(&mut run, from.edge, true, output);
             let cut = Time::md(run.stop_at);
             self.machine.set_cut(cut);
             RunOutcome::Reached(cut)
@@ -478,41 +726,45 @@ const fn observe_id(id: u64) -> u32 {
     id as u32
 }
 
-const fn tia_read(address: u16, residue: u8) -> u8 {
-    // Collision and controller circuitry are deferred. Released triggers
-    // are high in the fixed disconnected-peripheral fixture. #374 adds
-    // the VBLANK D6 latch and its initially low stored trigger values.
-    let driven = if matches!(address & 0xf, 12 | 13) {
-        0x80
-    } else {
-        0
-    };
-    driven | (residue & 0x3f)
+struct InputBus<'a> {
+    tia: &'a Tia,
+    ports: &'a mut Ports,
+    config: Config,
 }
 
 fn transfer(
     cart: &mut impl Cartridge,
     riot: &mut top_riot::Riot,
     board: &mut A2600BoardState,
+    inputs: InputBus<'_>,
     proposal: Proposal,
+    at: u64,
 ) -> u8 {
+    let InputBus { tia, ports, config } = inputs;
     cart.address(proposal);
     let addr = proposal.pin_address;
     let data = match proposal.direction {
         Direction::Write(data) => {
             match Target::decode(addr) {
-                Target::Tia if addr & 0x3f < 4 => {
-                    board.tia_write = Some([(addr & 3) as u8, data]);
+                Target::Tia if addr & 0x3f <= 0x2c => {
+                    board.tia_write = Some([(addr & 0x3f) as u8, data]);
                 }
-                Target::Riot => riot.write(addr, data),
+                Target::Riot => {
+                    let before = riot.port_a_outputs();
+                    riot.write(addr, data);
+                    let outputs = riot.port_a_outputs();
+                    if before != outputs {
+                        ports.port_a_changed(config, outputs, at, tia.timing.vblank_pins());
+                    }
+                }
                 _ => {}
             }
             data
         }
         Direction::Read => match Target::decode(addr) {
             Target::Cart => cart.read(addr, board.residue),
-            Target::Riot => riot.read(addr, 0xff, board.switch_pins),
-            Target::Tia => tia_read(addr, board.residue),
+            Target::Riot => riot.read(addr, ports.digital(config), board.switch_pins),
+            Target::Tia => ports.tia_read(tia, addr, board.residue, at, config),
         },
     };
     cart.data(proposal, data);
@@ -522,11 +774,124 @@ fn transfer(
 
 impl Machine {
     fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, from: u64, bounded: bool) {
+        self.render(exec, from, bounded, &mut ());
+    }
+
+    fn catch_up(&mut self, cursor: &mut u64, to: u64, output: &mut impl FrameSink) -> bool {
+        if *cursor >= to {
+            return false;
+        }
+        let pending = self.board.tia_write.take().map(|[r, d]| (r, d));
+        let end = self.tia.run(
+            *cursor,
+            to,
+            pending,
+            self.parameters.config.revision,
+            output,
+        );
+        if matches!(pending, Some((1, _))) {
+            self.ports.vblank(
+                self.parameters.config,
+                self.riot.port_a_outputs(),
+                *cursor,
+                self.tia.timing.vblank_pins(),
+            );
+        }
+        *cursor = to;
+        end.is_some()
+    }
+
+    fn render<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        bounded: bool,
+        output: &mut impl FrameSink,
+    ) {
+        let mut cursor = from;
+        let mut wrap = (from - from % COLOUR_TICKS)
+            .saturating_add(u64::from(top_tia::LINE_CLOCKS - self.tia.timing.h()) * COLOUR_TICKS);
+        let phase = from % CPU_TICKS;
+        let mut bus = if phase == 0 {
+            from
+        } else {
+            from - phase + (CPU_TICKS - 1)
+        };
+        loop {
+            let at = self.board.events[0].at.map_or(bus, |tick| tick.min(bus));
+            if at >= exec.stop_at {
+                break;
+            }
+            exec.verify_cut(at);
+            if self.board.events[0].at == Some(at) {
+                self.catch_up(&mut cursor, at, output);
+                self.apply_inputs(exec, at);
+                if at != bus {
+                    continue;
+                }
+            }
+            if at % CPU_TICKS == 0 {
+                // Resolve VBLANK pins at their write tick, before any
+                // later host transition or RIOT port access. Horizontal
+                // strobes and Power can also change the next wrap.
+                let pending = self.board.tia_write.map(|[register, _]| register);
+                let power = self.board.power_pending;
+                if power || matches!(pending, Some(1..=3)) {
+                    self.catch_up(&mut cursor, at + 1, output);
+                }
+                self.arbitrate(exec, at);
+                if power {
+                    wrap = at.saturating_add(LINE_TICKS);
+                } else if pending == Some(3) {
+                    wrap = at + CPU_TICKS;
+                }
+                bus += CPU_TICKS - 1;
+                continue;
+            }
+            let next = at + 1;
+            let access = self
+                .cpu
+                .in_flight()
+                .is_some_and(|(p, _, _)| matches!(Target::decode(p.pin_address), Target::Tia));
+            if access {
+                self.catch_up(&mut cursor, at, output);
+            }
+            self.strobe(exec, at);
+            let boundary = if access {
+                // The final CC has already sampled collisions. Count its
+                // wrap under the old VSYNC level before qualifying a fall.
+                cursor = next;
+                self.tia
+                    .timing
+                    .end_clock(next, self.board.tia_write.map(|[r, d]| (r, d)))
+                    .is_some()
+            } else {
+                next == wrap && self.catch_up(&mut cursor, next, output)
+            };
+            if boundary && bounded {
+                exec.stop_at = exec.stop_at.min(next);
+            }
+            if next == wrap {
+                wrap = next.saturating_add(LINE_TICKS);
+            }
+            bus = next;
+        }
+        self.catch_up(&mut cursor, exec.stop_at, output);
+    }
+
+    #[cfg(test)]
+    fn reference<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        bounded: bool,
+        output: &mut impl FrameSink,
+    ) {
         let phase = from % COLOUR_TICKS;
         let mut beam = if phase == 0 {
             from
         } else {
-            from + COLOUR_TICKS - 1 - phase
+            from - phase + (COLOUR_TICKS - 1)
         };
         loop {
             let at = self.board.events[0].at.map_or(beam, |tick| tick.min(beam));
@@ -534,7 +899,7 @@ impl Machine {
                 break;
             }
             exec.verify_cut(at);
-            self.apply_switches(exec, at);
+            self.apply_inputs(exec, at);
             if at != beam {
                 continue;
             }
@@ -545,7 +910,24 @@ impl Machine {
                     .tia_write
                     .take()
                     .map(|[register, data]| (register, data));
-                self.tia.start_clock(write);
+                let raster = self.tia.timing.raster();
+                let pixel = self.tia.start_clock(write, self.parameters.config.revision);
+                if matches!(write, Some((1, _))) {
+                    self.ports.vblank(
+                        self.parameters.config,
+                        self.riot.port_a_outputs(),
+                        at,
+                        self.tia.timing.vblank_pins(),
+                    );
+                }
+                output.span(
+                    top_bus::av::Span {
+                        raster,
+                        start: at,
+                        period: top_tia::PERIOD,
+                    },
+                    &[pixel],
+                );
                 if at % CPU_TICKS == 0 {
                     self.arbitrate(exec, at);
                 }
@@ -559,10 +941,10 @@ impl Machine {
                     .board
                     .tia_write
                     .map(|[register, data]| (register, data));
-                if self.tia.end_clock(next, write).is_some() && bounded {
+                if self.tia.timing.end_clock(next, write).is_some() && bounded {
                     exec.stop_at = exec.stop_at.min(next);
                 }
-                if self.tia.h() == 0 {
+                if self.tia.timing.h() == 0 {
                     debug_assert_eq!(next % CPU_TICKS, 0);
                 }
                 beam = next;
@@ -570,25 +952,50 @@ impl Machine {
         }
     }
 
-    fn apply_switches<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+    fn apply_inputs<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
         let mut order = 0;
         while self.board.events[0].at == Some(at) {
-            let input = core::mem::replace(&mut self.board.events[0], SwitchChange::VACANT);
+            let input = core::mem::replace(&mut self.board.events[0], A2600InputChange::VACANT);
             self.board.events.rotate_left(1);
-            self.board.switch_pins = io::set_switch(
-                self.board.switch_pins,
-                input.switch,
-                input.active
-                    && !(input.switch == ConsoleSwitch::Colour
-                        && self.parameters.config.standard == VideoStandard::Secam),
-            );
+            let switches = [
+                ConsoleSwitch::Reset,
+                ConsoleSwitch::Select,
+                ConsoleSwitch::Colour,
+                ConsoleSwitch::LeftDifficulty,
+                ConsoleSwitch::RightDifficulty,
+            ];
+            match input.kind {
+                InputKind::Switch => {
+                    let switch = switches
+                        .into_iter()
+                        .find(|&switch| switch as u8 == input.data[0])
+                        .expect("validated switch");
+                    self.set_switch(switch, input.data[1] != 0);
+                }
+                InputKind::Switches => {
+                    for (switch, active) in switches.into_iter().zip(input.data) {
+                        self.set_switch(switch, active != 0);
+                    }
+                }
+                InputKind::Power => self.board.power_pending = true,
+                _ => {
+                    self.ports.jacks[usize::from(input.port)].sample(input);
+                    self.ports.publish(
+                        self.parameters.config,
+                        self.riot.port_a_outputs(),
+                        at,
+                        self.tia.timing.vblank_pins(),
+                    );
+                }
+            }
             if X::OBSERVED {
                 let mut payload = [0; 16];
-                payload[..2].copy_from_slice(&[input.switch as u8, u8::from(input.active)]);
+                payload[..5].copy_from_slice(&input.data);
+                payload[5] = input.kind as u8;
                 exec.event(
                     0,
                     &Event::HostInput {
-                        port: 0,
+                        port: input.port,
                         payload,
                         at,
                         order,
@@ -599,6 +1006,45 @@ impl Machine {
         }
     }
 
+    fn set_switch(&mut self, switch: ConsoleSwitch, active: bool) {
+        self.board.switch_pins = io::set_switch(
+            self.board.switch_pins,
+            switch,
+            active
+                && !(switch == ConsoleSwitch::Colour
+                    && self.parameters.config.standard == VideoStandard::Secam),
+        );
+    }
+
+    fn power_cycle(&mut self, at: u64) {
+        let power = PowerOn {
+            seed: self.parameters.config.seed,
+            ..PowerOn::default()
+        };
+        self.cpu = cold_cpu(power);
+        self.cart.power_cycle(power);
+        self.tia = Tia::COLD;
+        let riot = top_riot::Riot::power_on(RIOT_PATH, power);
+        self.riot.registers = riot.registers;
+        assert!(self.riot.ram.write(0, riot.ram.bytes()));
+        self.board.residue = power.byte([0; 4], 2, 1, 0);
+        self.board.power_pending = false;
+        self.board.requested_at = None;
+        self.ports.pins = InputPins {
+            triggers: TriggerInputs::COLD,
+        };
+        self.ports.serial = eeprom::Serial::COLD;
+        for jack in &mut self.ports.jacks {
+            jack.power();
+        }
+        self.ports.publish(
+            self.parameters.config,
+            0xff,
+            at,
+            self.tia.timing.vblank_pins(),
+        );
+    }
+
     fn arbitrate<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
         if let Some((request, _, _)) = self.cpu.in_flight() {
             self.cpu
@@ -606,9 +1052,12 @@ impl Machine {
                 .expect("completed 6507 receipt");
             self.board.requested_at = None;
         }
+        if self.board.power_pending {
+            self.power_cycle(at);
+        }
         let request = self.cpu.proposal().expect("RES released");
         self.board.requested_at.get_or_insert(at);
-        if self.tia.held() && request.would_read_now() {
+        if self.tia.timing.held() && request.would_read_now() {
             // Report the denied arbitration once. The request remains pending
             // and its CPU phase stays fixed until horizontal release.
             if !self.cpu.was_held() {
@@ -651,14 +1100,25 @@ impl Machine {
     }
 
     fn strobe<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
-        self.riot.clock(0xff);
+        self.riot.clock(self.ports.digital(self.parameters.config));
         let Some((request, grant, _)) = self.cpu.in_flight() else {
             return;
         };
         let result = self
             .cpu
             .effect(request.id, at, |cycle| {
-                transfer(&mut self.cart, &mut self.riot, &mut self.board, cycle)
+                transfer(
+                    &mut self.cart,
+                    &mut self.riot,
+                    &mut self.board,
+                    InputBus {
+                        tia: &self.tia,
+                        ports: &mut self.ports,
+                        config: self.parameters.config,
+                    },
+                    cycle,
+                    at,
+                )
             })
             .expect("one strobe per grant");
         self.cpu
