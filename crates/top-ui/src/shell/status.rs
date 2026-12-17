@@ -81,6 +81,12 @@ impl ShellStatus<'_> {
         self.board.and_then(|board| board.console)
     }
 
+    /// The running Supercharger's cassette deck.
+    #[must_use]
+    pub fn tape(&self) -> Option<top_host_api::TapeStatus> {
+        self.board.and_then(|board| board.tape)
+    }
+
     pub(super) fn rewind_supported(&self) -> bool {
         self.cd.is_none_or(|disc| disc.kind.supports_rewind())
     }
@@ -131,6 +137,8 @@ pub struct BoardReading<'a> {
     /// The Atari 2600's console switches, while one is running. They sit here
     /// because the shell's model is passed by value and must stay small.
     pub console: Option<super::ConsoleReading>,
+    /// The Supercharger's cassette deck, while one is running.
+    pub tape: Option<top_host_api::TapeStatus>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

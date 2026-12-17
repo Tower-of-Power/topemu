@@ -135,6 +135,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             full: &game.board.full,
             source: game.board.source,
             console,
+            tape: status
+                .as_ref()
+                .and_then(|status| status.tape)
+                .filter(|_| game.family == top_content::Family::Atari2600),
         });
         status_model.mars_view = self
             .game

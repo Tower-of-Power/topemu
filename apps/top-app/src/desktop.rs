@@ -615,6 +615,8 @@ struct Desktop<I = SdlInput> {
     link_picker: Option<(crate::launch::GgInsert, Receiver<FileChoice>)>,
     xband_prompt: Option<xband::Prompt>,
     xband_file_picker: Option<Receiver<FileChoice>>,
+    /// The recording being chosen for System → Open tape.
+    tape_picker: Option<Receiver<FileChoice>>,
     recent_xband: HashMap<GameId, top_content::Source>,
     notice: Option<(String, f64)>,
     screenshot_file: Option<PathBuf>,
@@ -743,6 +745,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             link_picker: None,
             xband_prompt: None,
             xband_file_picker: None,
+            tape_picker: None,
             recent_xband: HashMap::new(),
             notice: None,
             screenshot_file: None,
@@ -835,6 +838,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_disc();
         changed |= self.poll_mdplus();
         changed |= self.poll_xband_file();
+        changed |= self.poll_tape_picker();
         changed |= self.poll_music_file();
         changed |= self.poll_hacks();
         changed |= self.poll_library_data();
@@ -1037,6 +1041,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One arm per shell command.
     fn command(&mut self, command: ShellCommand, window: &Window) -> io::Result<()> {
         if self.routes_to_screen_two(command) {
             return self.screen_two_command(command);
@@ -1088,6 +1093,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }) {
                     self.game_picker_choice(Err(error))?;
                 }
+            }
+            ShellCommand::OpenTape => {
+                let (send, receive) = mpsc::channel();
+                top_platform_sdl::choose_wav(window, move |choice| {
+                    let _ = send.send(choice);
+                })?;
+                self.tape_picker = Some(receive);
             }
             ShellCommand::ToggleFullscreen => top_platform_sdl::toggle_fullscreen(window)?,
             ShellCommand::CloseGame => {
