@@ -249,3 +249,44 @@ fn svp_game_genie_replaces_the_dma_beat_at_its_address() {
         assert_eq!(field::<4>(&mut play, &mut exact), [expected; 2], "{set:?}");
     }
 }
+
+/// Byte reads take the matching half of the patched word (even address
+/// the high byte, odd the low byte), and the overlay stops at the ROM
+/// window: a code aimed at SVP DRAM (`0x300000`) leaves DRAM reads alone.
+#[test]
+fn svp_game_genie_byte_halves_and_window_edge() {
+    let mut rom = header();
+    emit(
+        &mut rom,
+        &[
+            0x33fc, 0x1234, 0x0030, 0x0000, // MOVE.W #$1234,$300000
+            0x13f9, 0x0000, 0x0400, 0x00ff, 0x0000, // MOVE.B $400,$FF0000
+            0x13f9, 0x0000, 0x0401, 0x00ff, 0x0001, // MOVE.B $401,$FF0001
+            0x33f9, 0x0030, 0x0000, 0x00ff, 0x0002, // MOVE.W $300000,$FF0002
+            0x60fe, // BRA.S *
+        ],
+    );
+    assert!(rom.len() <= 0x1c8);
+    rom.resize(0x800, 0);
+    rom[0x400..0x402].copy_from_slice(&[0x56, 0x78]);
+    let patches = top_cheats::Patches::from_patches([
+        top_cheats::Patch::RomWord {
+            address: 0x400,
+            value: 0xbeef,
+        },
+        top_cheats::Patch::RomWord {
+            address: 0x30_0000,
+            value: 0xbeef,
+        },
+    ]);
+    for (id, set, expected) in [
+        (14, top_cheats::Patches::new(), [0x56, 0x78, 0x12, 0x34]),
+        (16, patches, [0xbe, 0xef, 0x12, 0x34]),
+    ] {
+        let mut play = svp_machine(rom.clone(), id);
+        let mut exact = svp_machine(rom.clone(), id + 1);
+        assert!(play.set_cheats(&set).rom);
+        assert!(exact.set_cheats(&set).rom);
+        assert_eq!(field::<4>(&mut play, &mut exact), [expected; 2], "{set:?}");
+    }
+}

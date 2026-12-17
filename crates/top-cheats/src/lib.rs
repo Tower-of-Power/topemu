@@ -93,6 +93,10 @@
 //!   not reject a code whose check digit does not match any published
 //!   rule. The compare byte itself is unaffected. Recorded as
 //!   `docs/unknowns/U-0963-sms-game-genie-cloak.md`.
+//! * Whether a Game Genie on an SVP cartridge reaches only the
+//!   connector (quirk 4) or also the SSP1601's internal ROM reads is
+//!   inferred from the topology, not measured. Recorded as
+//!   `docs/unknowns/U-0965-svp-game-genie-edge.md`.
 //! * Encrypted Mega Drive PAR codes (a later Datel variant) are not
 //!   decoded; only the raw address:value form is. The games index stores
 //!   codes as opaque strings, so such a code fails validation with a
