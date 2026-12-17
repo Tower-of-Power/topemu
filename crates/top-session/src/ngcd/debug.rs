@@ -252,6 +252,7 @@ impl Probe for NgcdSession {
         <System<Ngcd> as NeoBoard>::SPACES
     }
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        self.admit_debug().ok()?;
         neo::memory_len(&self.system, space)
     }
     fn armed(&self) -> bool {

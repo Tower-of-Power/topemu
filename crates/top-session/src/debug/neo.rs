@@ -679,6 +679,7 @@ impl NeoDebugger {
                 self.cancel_step();
             }
         }
+        stops.sort_unstable_by_key(|stop| stop.rule_id);
         stops
     }
 
@@ -978,10 +979,14 @@ impl NeoDebugger {
                         .map_or(WriterOrigin::Unknown, |pc| WriterOrigin::Instruction { pc }),
                     source: write.cpu.source(),
                     lanes,
-                    value: u64::from(write.data),
+                    // The byte at this offset: the payload is right-justified and
+                    // big-endian, as the Mega Drive ring stores it.
+                    value: u64::from(
+                        (write.data >> (8 * u32::try_from(width - 1 - index).unwrap_or(0))) & 0xff,
+                    ),
                     at: Time::ngcd(write.at),
                 };
-                // Bytes of one cycle that land contiguously share a run.
+                // Equal records of one cycle that land contiguously share a run.
                 if index > 0
                     && let Some(last) = writers.runs.back_mut()
                     && last.space == space
@@ -1095,7 +1100,10 @@ impl NeoDebugger {
             // "no write seen" rather than a write.
             _ => return board.storage(space).and(Some((space, address))),
         };
-        board.writer_target(cpu, u32::try_from(address).ok()?)
+        board.writer_target(
+            cpu,
+            u32::try_from(address).ok().filter(|&a| a <= cpu.mask())?,
+        )
     }
 
     // ----- mutation -----

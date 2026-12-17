@@ -802,6 +802,11 @@ fn integrity_claim_closes_the_debugger_gate() {
         Probe::set_rule(&mut session, rule),
         Err(top_host_api::DebugError::Refused)
     );
+    assert_eq!(Probe::memory_len(&session, AddressSpace(2)), None);
+    assert_eq!(
+        Probe::edit_memory(&mut session, AddressSpace(2), 0, &[1]),
+        Err(top_host_api::DebugError::Refused)
+    );
     let mut pcm = Audio::default();
     assert_eq!(debug_field(&mut session, &mut pcm), RunOutcome::FrameDone);
     session.leave_integrity_claim();

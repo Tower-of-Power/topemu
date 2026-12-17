@@ -596,12 +596,19 @@ fn last_writer_resolves_logical_addresses_to_physical_blocks() {
     assert_eq!((write.source, write.lanes), (NEO_M68K, 3));
     assert!(from.edge <= write.at.edge && write.at.edge <= through.edge);
     assert_eq!(through, session.cut());
-    // The byte holds the low half of the last written count.
+    // Each byte reports its own half of the word cycle, as the Mega Drive ring does.
     let stored = peek(&mut session, PROGRAM_RAM, 0x10_0000, 2);
-    assert_eq!(
-        u64::from(u16::from_be_bytes([stored[0], stored[1]])),
-        write.value
-    );
+    assert_eq!(u64::from(stored[1]), write.value);
+    let LastWriter::Covered { write: upper, .. } = session
+        .probe()
+        .unwrap()
+        .last_writer(PROGRAM_RAM, 0x10_0000)
+        .unwrap()
+    else {
+        panic!("the upper byte of the same cycle")
+    };
+    assert_eq!(u64::from(stored[0]), upper.value);
+    assert_eq!((upper.at, upper.lanes), (write.at, write.lanes));
 
     // The BSR's push is attributed to the BSR.
     let probe = session.probe().unwrap();
