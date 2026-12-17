@@ -2,12 +2,13 @@
 //! ADR-0019. Keep board receipts and CPU continuations in separate instances.
 use super::{
     Config, Cpu, EPOCH, Grid, Machine, Mcu, Ngp, Rtc, System, Time, Z80,
-    board::{Board, PATH},
+    board::{Board, FLASH_PATH, PATH},
     sound,
 };
 use sha2::{Digest, Sha256};
 use top_audio::ngp::NgpMixer;
 use top_bus::RecordPhase;
+use top_cart::ngp::Flash;
 use top_psg::t6w28::{T6w28, T6w28State};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful, describe_instance,
@@ -34,6 +35,8 @@ pub struct Scalars {
     psg: T6w28State,
     #[id(7)]
     mixer: NgpMixer,
+    #[id(8)]
+    flash: Flash,
 }
 
 impl Machine {
@@ -46,6 +49,7 @@ impl Machine {
             sound: *self.sound.state(),
             psg: *self.audio.psg.state(),
             mixer: self.audio.mixer,
+            flash: self.flash,
         };
         self.save_scalars(&mut s);
         s
@@ -55,7 +59,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"NGP ";
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5;
     fn config(&self) -> &Config {
         &self.config
     }
@@ -67,6 +71,7 @@ impl Stateful for Machine {
         self.sound.save_scalars(&mut s.sound);
         self.audio.psg.save_scalars(&mut s.psg);
         self.audio.mixer.save_scalars(&mut s.mixer);
+        s.flash = self.flash;
     }
     fn load_scalars(&mut self, s: &Scalars) {
         self.board = s.board;
@@ -76,6 +81,7 @@ impl Stateful for Machine {
         self.sound.load_scalars(&s.sound);
         self.audio.psg.load_scalars(&s.psg);
         self.audio.mixer.load_scalars(&s.mixer);
+        self.flash = s.flash;
         // A retained run replays from its recovery image. Pairs captured by the
         // withdrawn attempt must not be published twice.
         if let Some(capture) = &mut self.audio.output {
@@ -86,11 +92,13 @@ impl Stateful for Machine {
         f(&self.memory.work);
         f(&self.memory.shared);
         f(&self.memory.video);
+        self.memory.flash.iter().flatten().for_each(f);
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.memory.work);
         f(&mut self.memory.shared);
         f(&mut self.memory.video);
+        self.memory.flash.iter_mut().flatten().for_each(f);
     }
     fn describe_instances<W: Put>(w: &mut W) {
         w.put(&PATH);
@@ -103,6 +111,7 @@ impl Stateful for Machine {
         describe_instance::<Z80, W>(*b"NPZ8", w);
         describe_instance::<T6w28, W>(T6w28::PATH, w);
         describe_instance::<NgpMixer, W>(NgpMixer::PATH, w);
+        describe_instance::<Flash, W>(FLASH_PATH, w);
     }
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         f(PATH, Self::CHUNK, scalar_hash(PATH, Self::CHUNK, &s.board));
@@ -136,6 +145,11 @@ impl Stateful for Machine {
             NgpMixer::CHUNK,
             scalar_hash(NgpMixer::PATH, NgpMixer::CHUNK, &s.mixer),
         );
+        f(
+            FLASH_PATH,
+            Flash::CHUNK,
+            scalar_hash(FLASH_PATH, Flash::CHUNK, &s.flash),
+        );
     }
     fn validate(s: &Scalars, c: &Config) -> Result<(), StateError> {
         Rtc::validate(&s.rtc, &())?;
@@ -146,6 +160,7 @@ impl Stateful for Machine {
         Z80::validate(&s.sound, &sound::CONFIG)?;
         T6w28::validate(&s.psg, &())?;
         NgpMixer::validate(&s.mixer, &())?;
+        s.flash.check(&c.profile, None)?;
         let b = &s.board;
         let tx = &b.sound;
         Z80::validate_transaction(&s.sound, tx, 0)?;
@@ -195,6 +210,7 @@ impl Stateful for Machine {
         Self::validate(s, c)?;
         let b = &s.board;
         let t = cut.edge;
+        s.flash.check(&c.profile, Some(t))?;
         let mut cpu = Cpu::default();
         cpu.load_scalars(&s.cpu);
         let sound_phase = Z80::validate_transaction(&s.sound, &b.sound, 0)?;
@@ -273,6 +289,15 @@ impl FileMachine for Machine {
                 previous: None,
             },
             &mut s.mixer,
+        )?;
+        v.instance(
+            FLASH_PATH,
+            &Schema {
+                tag: Flash::CHUNK,
+                version: Flash::VERSION,
+                previous: None,
+            },
+            &mut s.flash,
         )
     }
 }
@@ -280,6 +305,8 @@ impl FileMachine for Machine {
 struct Media {
     board: [u8; 2],
     calendar: [u8; 7],
+    profile: [u8; 40],
+    normalized: [u8; 32],
     bios: [u8; 20],
     images: [file::Medium; 2],
 }
@@ -289,6 +316,8 @@ impl Media {
             calendar: c.calendar,
             board: [c.model as u8, u8::from(c.synthetic)],
             bios: sha1::Sha1::digest(&c.bios).into(),
+            profile: c.profile.identity(),
+            normalized: c.images,
             images: [&c.bios, &c.cart].map(|image| file::Medium {
                 hash: Sha256::digest(image).into(),
                 len: image.len() as u64,
@@ -315,6 +344,14 @@ impl Media {
                 IdentityField {
                     name: "NGP firmware SHA-1",
                     bytes: &self.bios,
+                },
+                IdentityField {
+                    name: "NGP cartridge flash geometry and timing",
+                    bytes: &self.profile,
+                },
+                IdentityField {
+                    name: "NGP normalized cartridge image SHA-256",
+                    bytes: &self.normalized,
                 },
                 IdentityField {
                     name: "NGP tie, cut, input and audio revisions",

@@ -238,7 +238,8 @@ impl Ports {
     }
 
     fn digital(&self) -> u8 {
-        ((self.jacks[0].pins() << 4) | self.jacks[1].pins()) & self.serial.pins()
+        let [left, right] = io::mates(&self.jacks);
+        ((self.jacks[0].pins(left) << 4) | self.jacks[1].pins(right)) & self.serial.pins()
     }
 
     fn devices(&self) -> [Controller; 2] {
@@ -247,14 +248,15 @@ impl Ports {
 
     fn publish(&mut self, config: Config, outputs: u8, at: u64, blank: u8) {
         let mut triggers = 0;
+        let mates = io::mates(&self.jacks);
         for (index, jack) in self.jacks.iter_mut().enumerate() {
             let rows = if index == 0 {
                 outputs >> 4
             } else {
                 outputs & 15
             };
-            jack.publish(rows, blank & 0x80 != 0, at, config.standard);
-            triggers |= u8::from(jack.trigger_high(rows)) << index;
+            jack.publish(rows, blank & 0x80 != 0, at, config.standard, mates[index]);
+            triggers |= u8::from(jack.trigger_high(rows, mates[index])) << index;
         }
         self.pins.triggers.publish(triggers, blank);
     }
@@ -264,7 +266,14 @@ impl Ports {
         self.publish(config, outputs, at, data);
     }
 
-    fn port_a_changed(&mut self, config: Config, outputs: u8, at: u64, blank: u8) {
+    /// A guest write to SWCHA clocks the devices that count its writes.
+    fn swcha_written(&mut self, outputs: u8) {
+        self.jacks[0].swcha_written(outputs >> 4);
+        self.jacks[1].swcha_written(outputs & 15);
+    }
+
+    fn port_a_changed(&mut self, config: Config, before: u8, outputs: u8, at: u64, blank: u8) {
+        self.jacks[0].clock_column(before >> 4, outputs >> 4);
         if self.jacks[1].device.has_eeprom()
             && let Some(image) = &mut self.image
         {
@@ -288,13 +297,16 @@ impl Ports {
         at: u64,
         blank: u8,
     ) {
-        let was = self.jacks[port].device;
-        if was == device {
+        let was = self.devices();
+        let now = io::plug(was, port, device);
+        if was == now {
             return;
         }
-        self.jacks[port].attach(device);
-        if port == 1 && was.has_eeprom() != device.has_eeprom() {
-            self.serial = if device.has_eeprom() {
+        for (jack, device) in self.jacks.iter_mut().zip(now) {
+            jack.attach(device);
+        }
+        if was[1].has_eeprom() != now[1].has_eeprom() {
+            self.serial = if now[1].has_eeprom() {
                 eeprom::Serial::attached(outputs)
             } else {
                 eeprom::Serial::COLD
@@ -467,7 +479,11 @@ impl System<A2600> {
         image: Option<Box<[u8]>>,
         instance: NonZeroU64,
     ) -> Result<Self, PowerOnError> {
-        if config.controllers[0].has_eeprom() || (image.is_some() && !config.has_eeprom_slot()) {
+        let [left, right] = config.controllers;
+        if left.has_eeprom()
+            || (image.is_some() && !config.has_eeprom_slot())
+            || (left == Controller::CompuMate) != (right == Controller::CompuMate)
+        {
             return Err(PowerOnError::PortConfiguration);
         }
         if image
@@ -872,8 +888,12 @@ fn transfer(
                     let before = riot.port_a_outputs();
                     riot.write(addr, data);
                     let outputs = riot.port_a_outputs();
+                    // A9 set and A2..A0 clear: SWCHA, in any of its mirrors.
+                    if addr & 0x207 == 0x200 {
+                        ports.swcha_written(outputs);
+                    }
                     if before != outputs {
-                        ports.port_a_changed(config, outputs, at, tia.timing.vblank_pins());
+                        ports.port_a_changed(config, before, outputs, at, tia.timing.vblank_pins());
                     }
                 }
                 _ => {}
@@ -1131,7 +1151,14 @@ impl Machine {
                     );
                 }
                 _ => {
-                    self.ports.jacks[usize::from(input.port)].sample(input);
+                    let outputs = self.riot.port_a_outputs();
+                    // The keyboard's modifier keys sit in the right jack.
+                    let (index, rows) = match input.kind {
+                        InputKind::Modifiers => (1, outputs & 15),
+                        _ if input.port == 0 => (0, outputs >> 4),
+                        _ => (1, outputs & 15),
+                    };
+                    self.ports.jacks[index].sample(input, rows);
                     self.ports.publish(
                         self.parameters.config,
                         self.riot.port_a_outputs(),

@@ -61,11 +61,21 @@ fn cpus(ui: &mut Ui, selected: &mut TraceCpuMask, supported: TraceCpuMask) {
         ui.label("TLCS-900/H");
         return;
     }
-    for (mask, label) in [
-        (TraceCpuMask::BOTH, "Both CPUs"),
-        (TraceCpuMask::M68K, "68000 only"),
-        (TraceCpuMask::Z80, "Z80 only"),
-    ] {
+    // The Pocket has a TLCS-900/H and a Z80 sound CPU. The Mega Drive family has a 68000.
+    let options = if supported.contains(TraceCpuMask::TLCS900H) {
+        [
+            (supported, "Both CPUs"),
+            (TraceCpuMask::TLCS900H, "TLCS-900/H only"),
+            (TraceCpuMask::Z80, "Z80 only"),
+        ]
+    } else {
+        [
+            (TraceCpuMask::BOTH, "Both CPUs"),
+            (TraceCpuMask::M68K, "68000 only"),
+            (TraceCpuMask::Z80, "Z80 only"),
+        ]
+    };
+    for (mask, label) in options {
         ui.selectable_value(selected, mask, label);
     }
 }

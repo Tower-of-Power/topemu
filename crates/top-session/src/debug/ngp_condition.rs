@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Conditions for TLCS-900/H rules (`docs/debug-expressions.md`, Pocket section).
 //!
+//! A condition belongs to one CPU. The TLCS-900/H names are below. The sound Z80's are the
+//! Mega Drive's: `z80.A`, `z80.AF'`, `z80.IX`, `z80.SP`, `z80.IFF1`... (`docs/debug-expressions.md`)
+//! with the registers at the start of the instruction, and its peeks name the space `z80`
+//! and a 16-bit address of the Z80 map: the shared RAM and the mailbox latch.
+//!
 //! The language is the one of the Mega Drive debugger: signed 64-bit wrapping
 //! arithmetic, the same operators and precedence, the same casts, the same
 //! short-circuit and `Unavailable` rules, and the same limits. Only the names
@@ -24,13 +29,45 @@
 //!   would see it at the cut, without side effects.
 
 use alloc::vec::Vec;
-use top_core::ngp::Registers;
+use top_core::{ngp::Registers, observe::Z80Sample};
+use top_probe::expression::Z80Register;
 
 pub const MAX_SOURCE_BYTES: usize = 4096;
 pub const MAX_NODES: usize = 128;
 pub const MAX_DEPTH: u8 = 32;
 pub const MAX_PEEK_BYTES: u8 = 32;
 const ADDRESS_MASK: u32 = 0xff_ffff;
+const Z80_MASK: u32 = 0xffff;
+
+/// The CPU a condition is written for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Cpu {
+    Tlcs,
+    Z80,
+}
+
+impl Cpu {
+    const fn mask(self) -> u32 {
+        match self {
+            Self::Tlcs => ADDRESS_MASK,
+            Self::Z80 => Z80_MASK,
+        }
+    }
+
+    const fn space(self) -> &'static str {
+        match self {
+            Self::Tlcs => "tlcs",
+            Self::Z80 => "z80",
+        }
+    }
+}
+
+/// The registers a condition reads, at the start of the instruction.
+#[derive(Clone, Copy)]
+pub enum Regs<'a> {
+    Tlcs(&'a Registers),
+    Z80(&'a Z80Sample),
+}
 
 /// A zero-based UTF-8 byte offset and the reason.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,6 +82,8 @@ pub enum ParseError {
     Expected(&'static str),
     UnexpectedToken,
     UnknownName,
+    /// A register of the other CPU.
+    WrongCpu,
     InvalidLiteral,
     SourceTooLong,
     TooManyNodes,
@@ -53,7 +92,7 @@ pub enum ParseError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Unavailable {
-    /// A peek at the I/O area, or outside the 24-bit map.
+    /// A peek at the I/O area, at an address no storage answers, or outside the map.
     Refused,
     ByteBudget,
     DivisionByZero,
@@ -73,12 +112,13 @@ impl Unavailable {
 /// What a condition can observe.
 pub struct Context<'a> {
     /// Registers at the start of the instruction.
-    pub registers: &'a Registers,
+    pub registers: Regs<'a>,
     /// Address of the instruction.
     pub pc: u32,
     pub tick: u64,
-    /// Side-effect-free byte at a 24-bit address.
-    pub peek: &'a dyn Fn(u32) -> u8,
+    /// Side-effect-free byte at an address of the CPU's map, or `None` where no storage
+    /// answers.
+    pub peek: &'a dyn Fn(u32) -> Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,6 +136,7 @@ enum Register {
     Flag(u8),
     Iff,
     Rfp,
+    Z80(Z80Register),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -168,6 +209,7 @@ struct Node {
 pub struct Condition {
     nodes: Vec<Node>,
     peeks: bool,
+    cpu: Cpu,
 }
 
 impl Condition {
@@ -180,7 +222,15 @@ impl Condition {
 
     /// # Errors
     /// A positioned syntax, name or resource-limit error.
+    #[cfg(test)]
     pub fn compile(source: &str) -> Result<Self, Diagnostic<ParseError>> {
+        Self::compile_for(source, Cpu::Tlcs)
+    }
+
+    /// # Errors
+    /// A positioned syntax, name or resource-limit error. A register of the other CPU is
+    /// [`ParseError::WrongCpu`].
+    pub fn compile_for(source: &str, cpu: Cpu) -> Result<Self, Diagnostic<ParseError>> {
         if source.len() > MAX_SOURCE_BYTES {
             let mut offset = MAX_SOURCE_BYTES;
             while !source.is_char_boundary(offset) {
@@ -196,6 +246,7 @@ impl Condition {
             offset: 0,
             nodes: Vec::new(),
             peeks: false,
+            cpu,
         };
         parser.expr(1, 1)?;
         if !parser.token().is_empty() {
@@ -204,6 +255,7 @@ impl Condition {
         Ok(Self {
             nodes: parser.nodes,
             peeks: parser.peeks,
+            cpu,
         })
     }
 
@@ -230,7 +282,7 @@ impl Condition {
         let mut child = |index: u8| self.eval(usize::from(index), ctx, budget);
         match node.op {
             Op::Constant(n) => Ok(n),
-            Op::Field(Field::Pc) => Ok(i64::from(ctx.pc & ADDRESS_MASK)),
+            Op::Field(Field::Pc) => Ok(i64::from(ctx.pc & self.cpu.mask())),
             Op::Field(Field::Tick) => Ok(i64::from_ne_bytes(ctx.tick.to_ne_bytes())),
             Op::Register(register) => Ok(register.read(ctx)),
             Op::Unary(op, inner) => Ok(op.apply(child(inner)?)),
@@ -251,13 +303,18 @@ impl Condition {
                 *budget = budget
                     .checked_sub(width)
                     .ok_or_else(|| error(Unavailable::ByteBudget))?;
+                // The TLCS-900/H refuses its I/O area, whose registers carry hardware behaviour.
+                let floor = if self.cpu == Cpu::Tlcs { 0x100 } else { 0 };
                 let base = u32::try_from(address)
                     .ok()
-                    .filter(|&base| (0x100..=ADDRESS_MASK - (u32::from(width) - 1)).contains(&base))
+                    .filter(|&base| {
+                        (floor..=self.cpu.mask() - (u32::from(width) - 1)).contains(&base)
+                    })
                     .ok_or_else(|| error(Unavailable::Refused))?;
                 let mut value = 0_i64;
                 for i in 0..width {
-                    let byte = (ctx.peek)(base + u32::from(i));
+                    let byte = (ctx.peek)(base + u32::from(i))
+                        .ok_or_else(|| error(Unavailable::Refused))?;
                     let shift = if little { i } else { width - 1 - i };
                     value |= i64::from(byte) << (u32::from(shift) * 8);
                 }
@@ -367,7 +424,13 @@ impl Register {
     }
 
     fn read(self, ctx: &Context<'_>) -> i64 {
-        let regs = ctx.registers;
+        let regs = match (self, ctx.registers) {
+            (Self::Z80(register), Regs::Z80(sample)) => return register.read(sample),
+            (Self::Z80(_), Regs::Tlcs(_)) | (_, Regs::Z80(_)) => {
+                unreachable!("a condition only names the registers of its own CPU")
+            }
+            (_, Regs::Tlcs(regs)) => regs,
+        };
         match self {
             Self::Bank { bank, pair, lane } => {
                 let bank = bank.unwrap_or_else(|| regs.bank());
@@ -386,6 +449,7 @@ impl Register {
             Self::Flag(bit) => ((regs.sr >> bit) & 1).into(),
             Self::Iff => ((regs.sr >> 12) & 7).into(),
             Self::Rfp => regs.bank().into(),
+            Self::Z80(_) => unreachable!("handled above"),
         }
     }
 }
@@ -403,6 +467,7 @@ struct Parser<'a> {
     offset: usize,
     nodes: Vec<Node>,
     peeks: bool,
+    cpu: Cpu,
 }
 
 impl<'a> Parser<'a> {
@@ -514,7 +579,7 @@ impl<'a> Parser<'a> {
             _ => None,
         } {
             self.expect("(")?;
-            self.expect("tlcs")?;
+            self.expect(self.cpu.space())?;
             self.expect(",")?;
             let addr = self.expr(1, depth + 1)?;
             self.expect(")")?;
@@ -577,8 +642,18 @@ impl<'a> Parser<'a> {
             Op::Field(Field::Pc)
         } else if token == "tick" {
             Op::Field(Field::Tick)
-        } else if let Some(register) = token.strip_prefix("tlcs.").and_then(Register::parse) {
-            Op::Register(register)
+        } else if let Some(name) = token
+            .strip_prefix("tlcs.")
+            .filter(|_| self.cpu == Cpu::Tlcs)
+        {
+            Op::Register(Register::parse(name).ok_or_else(|| error(ParseError::UnknownName))?)
+        } else if let Some(name) = token.strip_prefix("z80.").filter(|_| self.cpu == Cpu::Z80) {
+            let name = name.to_ascii_uppercase();
+            Op::Register(Register::Z80(
+                Z80Register::parse(&name).ok_or_else(|| error(ParseError::UnknownName))?,
+            ))
+        } else if token.starts_with("tlcs.") || token.starts_with("z80.") {
+            return Err(error(ParseError::WrongCpu));
         } else {
             return Err(error(if first.is_ascii_alphabetic() {
                 ParseError::UnknownName
@@ -620,17 +695,49 @@ mod tests {
 
     fn eval(source: &str, regs: &Registers, memory: &[(u32, u8)]) -> Result<i64, Unavailable> {
         let peek = |address: u32| {
-            memory
-                .iter()
-                .find(|&&(a, _)| a == address)
-                .map_or(0, |&(_, v)| v)
+            Some(
+                memory
+                    .iter()
+                    .find(|&&(a, _)| a == address)
+                    .map_or(0, |&(_, v)| v),
+            )
         };
         Condition::compile(source)
             .expect("compiles")
             .evaluate(&Context {
-                registers: regs,
+                registers: Regs::Tlcs(regs),
                 pc: 0xff_0123,
                 tick: 77,
+                peek: &peek,
+            })
+            .map_err(|d| d.reason)
+    }
+
+    fn z80_sample() -> Z80Sample {
+        Z80Sample {
+            pairs: [0x1280, 0x3456, 0x789a, 0xbcde],
+            alternate: [0x0102, 0x0304, 0x0506, 0x0708],
+            ix: 0x1111,
+            iy: 0x2222,
+            pc: 0x0123,
+            sp: 0x0ff0,
+            i: 0x3f,
+            r: 0x55,
+            iff1: true,
+            iff2: false,
+            im: 1,
+        }
+    }
+
+    fn eval_z80(source: &str, memory: &[(u32, u8)]) -> Result<i64, Unavailable> {
+        let peek = |address: u32| memory.iter().find(|&&(a, _)| a == address).map(|&(_, v)| v);
+        let sample = z80_sample();
+        Condition::compile_for(source, Cpu::Z80)
+            .expect("compiles")
+            .evaluate(&Context {
+                registers: Regs::Z80(&sample),
+                pc: 0x1_0123,
+                tick: 9,
                 peek: &peek,
             })
             .map_err(|d| d.reason)
@@ -675,6 +782,77 @@ mod tests {
         ] {
             assert_eq!(eval(source, &regs, &[]), Ok(value), "{source}");
         }
+    }
+
+    #[test]
+    fn z80_registers_use_the_shared_names_and_the_instruction_start_sample() {
+        for (source, value) in [
+            ("z80.A", 0x12),
+            ("z80.a", 0x12),
+            ("z80.F", 0x80),
+            ("z80.AF", 0x1280),
+            ("z80.B", 0x34),
+            ("z80.HL", 0xbcde),
+            ("z80.L", 0xde),
+            ("z80.AF'", 0x0102),
+            ("z80.H'", 0x07),
+            ("z80.IX", 0x1111),
+            ("z80.IY", 0x2222),
+            ("z80.SP", 0x0ff0),
+            ("z80.PC", 0x0123),
+            ("z80.I", 0x3f),
+            ("z80.R", 0x55),
+            ("z80.IFF1", 1),
+            ("z80.IFF2", 0),
+            ("z80.IM", 1),
+            // The instruction address of the Z80 is 16 bits.
+            ("pc", 0x0123),
+            ("tick", 9),
+            ("z80.SP == $0ff0 && z80.A == $12", 1),
+        ] {
+            assert_eq!(eval_z80(source, &[]), Ok(value), "{source}");
+        }
+        assert_eq!(
+            Condition::compile_for("tlcs.XWA0", Cpu::Z80).err(),
+            Some(Diagnostic {
+                offset: 0,
+                reason: ParseError::WrongCpu
+            })
+        );
+        assert_eq!(
+            Condition::compile_for("z80.QQ", Cpu::Z80)
+                .err()
+                .map(|d| d.reason),
+            Some(ParseError::UnknownName)
+        );
+    }
+
+    #[test]
+    fn z80_peeks_read_the_z80_map_and_refuse_what_no_storage_answers() {
+        let memory = [(0x0f00, 0x34), (0x0f01, 0x12), (0x8000, 0x7e)];
+        assert_eq!(eval_z80("peek8(z80, $0f00)", &memory), Ok(0x34));
+        assert_eq!(eval_z80("peek16le(z80, $0f00)", &memory), Ok(0x1234));
+        assert_eq!(eval_z80("peek16be(z80, $0f00)", &memory), Ok(0x3412));
+        assert_eq!(eval_z80("peek8(z80, $8000)", &memory), Ok(0x7e));
+        // A device or open address, a read past the 16-bit map, and a TLCS space.
+        for source in [
+            "peek8(z80, $4000)",
+            "peek16le(z80, $ffff)",
+            "peek8(z80, -1)",
+        ] {
+            assert_eq!(
+                eval_z80(source, &memory),
+                Err(Unavailable::Refused),
+                "{source}"
+            );
+        }
+        assert_eq!(
+            Condition::compile_for("peek8(tlcs, 0)", Cpu::Z80).err(),
+            Some(Diagnostic {
+                offset: 6,
+                reason: ParseError::Expected("z80")
+            })
+        );
     }
 
     #[test]
@@ -744,6 +922,7 @@ mod tests {
             ("(1", 2, ParseError::Expected(")")),
             ("1 2", 2, ParseError::UnexpectedToken),
             ("peek8(z80, 0)", 6, ParseError::Expected("tlcs")),
+            ("z80.A", 0, ParseError::WrongCpu),
             ("99999999999999999999", 0, ParseError::InvalidLiteral),
         ] {
             assert_eq!(
