@@ -511,7 +511,7 @@ fn identity_rows_and_the_epoch_4_file() {
         ),
         (*b"NPMX", *b"NPAM", 1)
     );
-    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 4, 5));
+    assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 5, 6));
 
     // The pre-audio file keeps its bytes but no reader. It is refused whole.
     let old = include_bytes!("../../../tests/fixtures/ngp-hello-epoch-4.topstate");

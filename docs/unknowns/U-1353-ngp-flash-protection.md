@@ -19,3 +19,5 @@ Probe autoselect across blocks on multiple hardware revisions. On an expendable,
 ## Current implementation choice
 
 Use the ares per-block protect effect and skip protected targets. Carry lock state in savestates. Power-cycle persistence and unprotect require profile evidence.
+
+Implemented in CART1 (#335): protect, program and block erase follow the spec table. Erase and protect confirmations are accepted after either setup byte (`$80` or `$9A`). A confirm `$10` is taken only at the `$5555` alias, and `$30` and `$9A` take their block from the confirm address. This is the reading of "retain the ares decoder behaviour for unresolved aliases" that the spec allows without reading the reference. Locks live in the `NFLA` instance and in savestates only, and clear when the cartridge reloads.

@@ -145,3 +145,7 @@
 
 # Atari 2600 tier-2 cartridge selectors: 3E family segments, FC staging, MDM lock, multicart slice (ADR-0020, I-CART2).
 41323643 3 5cb74c2da30fcaa3
+
+# Neo Geo Pocket cartridge flash and board wiring (ADR-0019 CART1)
+4e475020 5 92de7e685f8b1979
+4e464c41 1 65dea99d5c8c27cf
