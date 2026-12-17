@@ -34,7 +34,7 @@
 //!   columns, Booster Grip, Mega Drive C button): the TIA capacitor charges
 //!   or discharges and the INPT comparator flips when the voltage crosses
 //!   its threshold (§3).
-//! - **Driven lines** (SaveKey/AtariVox I²C, keypad rows, CompuMate
+//! - **Driven lines** (SaveKey/AtariVox I²C, keypad rows, `CompuMate`
 //!   columns): the RIOT drives SWCHA pins as outputs and the peripheral
 //!   answers on the same pins or on INPT lines (§5, §9, §11).
 //!
@@ -90,7 +90,7 @@
 //! where it configures the pin as an input — regardless of the latch bit.
 //! A new presented level is published to the peripheral after *either* a
 //! SWCHA write or a SWACNT write. A SWCHA read returns, per bit, the
-//! presented level ANDed with the pin level driven by the peripheral:
+//! presented level `ANDed` with the pin level driven by the peripheral:
 //! an input bit reads its pin; an output bit reads back its latch unless
 //! the peripheral holds the pin low (the switch wins — wired-AND).
 //! Unpressed digital inputs therefore read 1; a closed switch to ground
@@ -145,7 +145,7 @@
 //!    drivers use both mechanisms. A SWCHA read is the presented level
 //!    AND the peripheral's pin level, so a peripheral holding a line low
 //!    wins over a driven-high output. A peripheral that answers on a pin
-//!    (SaveKey SDA, §11) is read while the guest releases that pin
+//!    (`SaveKey` SDA, §11) is read while the guest releases that pin
 //!    (input mode, or latch high) for the ACK/read phases.
 //!    \[1\]\[11\] (consensus Stella + RIOT spec)
 //! 2. **Pins 5 and 9 never carry RIOT signals.** They connect only to the
@@ -163,7 +163,7 @@
 //!    report (§7). \[8\]\[9\] (consensus)
 //! 5. **Left/right asymmetry is only in the SWCHA nibble.** The left jack
 //!    uses D7–D4, the right jack D3–D0; pin functions are identical.
-//!    Peripherals that use both jacks at once exist (CompuMate, §9), so
+//!    Peripherals that use both jacks at once exist (`CompuMate`, §9), so
 //!    the core's input model must allow one device to span both. \[1\]\[2\]
 //!    (consensus; the two-port span is single-source (Stella))
 //! 6. **Nothing is sampled once per frame on real hardware.** Every Stella
@@ -407,16 +407,16 @@
 //!     - the pin-6 column reads directly (with the §3.4 latch applied if
 //!       the guest enabled it — keypad drivers normally keep D6 = 0 while
 //!       scanning).
-//!     **Several keys in one column:** if keys in the same column connect
-//!     it to different rows, a pressed key on **any low row wins**: the
-//!     column reads ground regardless of other pressed keys on high rows
-//!     (Stella checks all low-row keys in the column before any high-row
-//!     key, `Keyboard.cxx:59-75` \[1\] — the wired-AND result of the low
-//!     row shorting the column). **Idle columns** (no key pressed): the
-//!     pin-5 and pin-9 columns are pulled to VCC through 4.7 kΩ (§5.2),
-//!     and the pin-6 column reads high (digital, no key means not
-//!     grounded). \[1\] (wiring consensus \[1\]\[2\]\[3\]; multi-key
-//!     result and idle resistances single-source (Stella))
+//!       **Several keys in one column:** if keys in the same column connect
+//!       it to different rows, a pressed key on **any low row wins**: the
+//!       column reads ground regardless of other pressed keys on high rows
+//!       (Stella checks all low-row keys in the column before any high-row
+//!       key, `Keyboard.cxx:59-75` \[1\] — the wired-AND result of the low
+//!       row shorting the column). **Idle columns** (no key pressed): the
+//!       pin-5 and pin-9 columns are pulled to VCC through 4.7 kΩ (§5.2),
+//!       and the pin-6 column reads high (digital, no key means not
+//!       grounded). \[1\] (wiring consensus \[1\]\[2\]\[3\]; multi-key
+//!       result and idle resistances single-source (Stella))
 //! 28. **Settle time — two different numbers, do not conflate.** (a) The
 //!     Stella Programmer's Guide tells the *guest programmer* to wait
 //!     ≈400 µs between driving a row and reading the columns (quoted in
@@ -462,7 +462,7 @@
 //!     by this polarity and by which pin is alive. The core must keep the
 //!     two polarities distinct per device type. \[1\]\[2\] (consensus)
 //!
-//! ## 7. Sega Mega Drive / Genesis pad (and the Joy2B+ pattern)
+//! ## 7. Sega Mega Drive / Genesis pad (and the `Joy2B`+ pattern)
 //!
 //! 32. **What works on a stock 2600:** directions on pins 1–4, **B button
 //!     as pin-6 fire**, and **C button on pin 9** (INPT1 left / INPT3
@@ -473,7 +473,7 @@
 //!     \[1\]\[2\]\[9\] (consensus Stella + Gopher2600 for directions,
 //!     B, active-low C and the pin-5 presence flag; startup wiring
 //!     `Genesis.cxx:21-27` and `Genesis.cxx:40-45` \[1\])
-//! 32a. **Modelling divergence — how C reaches INPT.** Stella drives the
+//!     32a. **Modelling divergence — how C reaches INPT.** Stella drives the
 //!     pin-9 RC node (VCC idle / ground pressed, §3) so C inherits dump
 //!     and recharge timing; Gopher2600 writes the INPT1/3 value directly
 //!     with no RC (`gamepad.go` secondInptx \[2\]). Contract: Stella's
@@ -506,7 +506,7 @@
 //!     reads C-pressed. Competent two-button homebrew polls C without
 //!     dumping, or accounts for the recharge. The core needs no special
 //!     case: §3's circuit produces this. \[1\] (single-source (Stella))
-//! 36. **Joy2B+ (two-extra-button joystick)** follows the Booster pin
+//! 36. **`Joy2B`+ (two-extra-button joystick)** follows the Booster pin
 //!     pattern with the Mega Drive polarity: C-equivalent on pin 9 and a
 //!     third button on pin 5, both ground-when-pressed against VCC idle.
 //!     \[1\] (single-source (Stella), `Joy2BPlus.cxx:49-56`)
@@ -595,9 +595,9 @@
 //!     plan D9 for the timestamped contract)
 //!
 //!
-//! ## 9. CompuMate keyboard (SpectraVideo)
+//! ## 9. `CompuMate` keyboard (`SpectraVideo`)
 //!
-//! The CompuMate is not a one-jack device: its keyboard occupies **both
+//! The `CompuMate` is not a one-jack device: its keyboard occupies **both
 //! jacks at once** and its column selection is driven by the cartridge
 //! (the CM scheme, owned by the cartridge cut), not by the RIOT alone.
 //! What the I/O layer must provide is this pin contract:
@@ -605,7 +605,7 @@
 //!
 //! 42. **Column counter (4017) — hardware rule and Stella divergence.**
 //!     The keyboard matrix is scanned by a 4017 decade counter in the
-//!     CompuMate unit, clocked and reset from the cartridge side of SWCHA
+//!     `CompuMate` unit, clocked and reset from the cartridge side of SWCHA
 //!     (the CM cartridge scheme, owned by the cartridge cut):
 //!
 //!     - **Reset:** SWCHA D5 **high** resets the counter to column 0 and
@@ -667,24 +667,24 @@
 //!     \[1\] (single-source (Stella); confidence medium)
 //! 45. **Idle analog pins INPT1/INPT2.** Left pin 9 (INPT1) and right
 //!     pin 5 (INPT2) carry no key signal. Stella drives both to VCC with
-//!     no resistance (`CompuMate.hxx` CMControl defaults,
+//!     no resistance (`CompuMate.hxx` `CMControl` defaults,
 //!     `CompuMate.cxx:63-68` \[1\]); the hardware notes describe them
 //!     "always HIGH (pulled high thru 20K resistor)" (`CartCM.hxx:62-63`).
 //!     **Contract: Stella's driven-high presentation** (INPT1/2 read 1
 //!     promptly after any dump releases), recording the 20 kΩ pull-up
 //!     (which would recharge in ≈1,900 colour clocks) as the hardware
-//!     note divergence. A guest probing "CompuMate present" by dumping
+//!     note divergence. A guest probing "`CompuMate` present" by dumping
 //!     and watching INPT1/2 sees 1 either way after a few lines.
 //!     \[1\] (single-source (Stella) vs hardware note; confidence low)
 //! 46. **Both-ports consequence for the host model:** selecting a
-//!     CompuMate on one jack must consume the other jack too. The
+//!     `CompuMate` on one jack must consume the other jack too. The
 //!     host event model needs a two-port device kind (plan D9 level B
 //!     \[10\]).
 //!
 //!
-//! ## 10. MindLink (unreleased head controller)
+//! ## 10. `MindLink` (unreleased head controller)
 //!
-//! MindLink (1984, unreleased) sends a 16-bit sensor word to the guest one
+//! `MindLink` (1984, unreleased) sends a 16-bit sensor word to the guest one
 //! bit per SWCHA write. \[1\] (single-source (Stella), via z26)
 //!
 //! 47. **Transfer (core terms, no wrap).** The device state is a 16-bit
@@ -728,23 +728,23 @@
 //!     as a host-mapping choice; the core presents them verbatim.
 //!     \[1\] (single-source (Stella) for the clamp/default; bit 15
 //!     explicitly host-added per the reference's own comment, U-1456)
-//! 49. Pins 5, 9, 6 carry no MindLink signal: the RC nodes are
+//! 49. Pins 5, 9, 6 carry no `MindLink` signal: the RC nodes are
 //!     disconnected and pin 6 reads high. \[1\] (single-source (Stella))
 //!
 //!
-//! ## 11. SaveKey and AtariVox (right jack, 24LC256 EEPROM)
+//! ## 11. `SaveKey` and `AtariVox` (right jack, 24LC256 EEPROM)
 //!
-//! 50. **One device, two products.** The SaveKey is a bare 32 KiB
-//!     24LC256 I²C EEPROM in a DE-9 shell; the AtariVox is the same EEPROM
-//!     plus a SpeakJet speech chip. Both plug into the **right jack**
+//! 50. **One device, two products.** The `SaveKey` is a bare 32 KiB
+//!     24LC256 I²C EEPROM in a DE-9 shell; the `AtariVox` is the same EEPROM
+//!     plus a `SpeakJet` speech chip. Both plug into the **right jack**
 //!     (plan D9; homebrew drivers assume right-port wiring). Electrically
 //!     Stella also allows the left jack — same pins, other SWCHA nibble —
 //!     but games are written for the right, so the core contract is
 //!     right-jack-only. \[1\]\[2\]\[5\]\[10\] (consensus for the right jack;
 //!     single-source (Stella) for left-jack tolerance)
 //! 51. **Pin assignment (right jack):** pin 3 (SWCHA D2) = **SDA**, pin 4
-//!     (SWCHA D3) = **SCL**. Pins 1 and 2 are unused by the SaveKey; on
-//!     the AtariVox pin 1 = SpeakJet DATA and pin 2 = SpeakJet READY
+//!     (SWCHA D3) = **SCL**. Pins 1 and 2 are unused by the `SaveKey`; on
+//!     the `AtariVox` pin 1 = `SpeakJet` DATA and pin 2 = `SpeakJet` READY
 //!     (§11.3). Pins 5, 6, 9 are unused (pin 6 reads high). \[1\]\[2\]
 //!     (consensus)
 //!
@@ -815,7 +815,7 @@
 //!     the ACK/read sequence itself is consensus \[1\]\[2\]\[6\], U-1453)
 //! 56. **Write transaction and page wrap (explicit exception).** START,
 //!     `0xA0`, ACK, address-high, ACK, address-low, ACK, data bytes
-//!     (ACKed, buffered in a 64-byte page buffer), STOP. **Page size is
+//!     (`ACKed`, buffered in a 64-byte page buffer), STOP. **Page size is
 //!     64 bytes** (512 pages). On STOP the buffer commits to the image,
 //!     wrapping within the page if the guest wrote past its end
 //!     (datasheet §6.2 \[6\], official). **Stella diverges:** it
@@ -825,7 +825,7 @@
 //!     drivers never cross a page, so the divergence is observable only
 //!     to broken guests. \[1\]\[2\]\[6\] (official datasheet vs
 //!     single-source (Stella); datasheet wins as hardware truth)
-//! 57. **Incomplete byte / aborted write.** Bytes already ACKed into
+//! 57. **Incomplete byte / aborted write.** Bytes already `ACKed` into
 //!     the page buffer are **not** committed unless the transaction
 //!     ends with a STOP after a complete address-plus-at-least-one-data
 //!     byte sequence and no partial byte in flight: a STOP mid-byte
@@ -890,7 +890,7 @@
 //!     Stella writes its file on device destruction when dirty
 //!     (`MicroChip24LC.hxx` destructor \[1\]); the multi-frame
 //!     durability policy is session-owned, not this cut's. One shared
-//!     image per profile serves SaveKey and AtariVox (Stella merges
+//!     image per profile serves `SaveKey` and `AtariVox` (Stella merges
 //!     legacy separate files into one \[1\]). \[1\]\[10\] (consensus for
 //!     size/init/shared image; commit-vs-persist split is this plan's
 //!     session contract)
@@ -901,35 +901,35 @@
 //!     loaded mid-byte continues with a corrupted transaction. \[1\]
 //!     (single-source (Stella))
 //!
-//! ### 11.3 AtariVox SpeakJet line (speech ignored, deterministic)
+//! ### 11.3 `AtariVox` `SpeakJet` line (speech ignored, deterministic)
 //!
 //! 64. **Framing and READY — definite model.** The guest bit-bangs an
 //!     asynchronous serial stream on pin 1 (idle high): **19,200 baud,
 //!     8N1 framing** (one start bit, eight LSB-first data bits, one stop
-//!     bit) to the SpeakJet; pin 2 is READY, high when the chip can
+//!     bit) to the `SpeakJet`; pin 2 is READY, high when the chip can
 //!     accept a byte. **This core ignores speech** (plan D9 \[10\]), so
 //!     the contract is fixed as follows, with no hidden state:
 //!
 //!     - **READY (pin 2) is permanently high** in the speech-disabled
-//!     model, so guest drivers that poll READY never hang.
+//!       model, so guest drivers that poll READY never hang.
 //!     - Byte reception (only needed if a future cut logs or synthesises
-//!     speech) follows Stella's measured receiver: any falling edge on
-//!     the idle-high line starts a byte (no start-bit validation);
-//!     data bit 0 is sampled **87 CPU cycles** after the start edge
-//!     (25-cycle sample offset + one 62-cycle bit period), then one bit
-//!     every **62 CPU cycles**, LSB first, eight bits, no stop-bit
-//!     check, byte acted on whatever its stop level
-//!     (`AtariVox.hxx:151-153`, `AtariVox.cxx:121-165` \[1\]; Gopher2600
-//!     uses the same 62-cycle count \[2\]). At NTSC CPU rate 62 cycles
-//!     ≈ 19,244 baud; the fixed cycle count (not a per-standard baud
-//!     conversion) is the contract, matching both references.
+//!       speech) follows Stella's measured receiver: any falling edge on
+//!       the idle-high line starts a byte (no start-bit validation);
+//!       data bit 0 is sampled **87 CPU cycles** after the start edge
+//!       (25-cycle sample offset + one 62-cycle bit period), then one bit
+//!       every **62 CPU cycles**, LSB first, eight bits, no stop-bit
+//!       check, byte acted on whatever its stop level
+//!       (`AtariVox.hxx:151-153`, `AtariVox.cxx:121-165` \[1\]; Gopher2600
+//!       uses the same 62-cycle count \[2\]). At NTSC CPU rate 62 cycles
+//!       ≈ 19,244 baud; the fixed cycle count (not a per-standard baud
+//!       conversion) is the contract, matching both references.
 //!     - Pin-1 traffic must not disturb the EEPROM lines: the driver's
-//!     I²C writes pulse pin 1 low as a side effect and a real SpeakJet
-//!     would hear those as garbage bytes. Emitting or dropping them is
-//!     presentation policy, not machine state; no receiver state enters
-//!     savestate identity while speech stays disabled.
-//!     \[1\]\[2\]\[10\] (consensus for framing/timing; READY-always-high
-//!     is this plan's definite choice for the disabled model)
+//!       I²C writes pulse pin 1 low as a side effect and a real `SpeakJet`
+//!       would hear those as garbage bytes. Emitting or dropping them is
+//!       presentation policy, not machine state; no receiver state enters
+//!       savestate identity while speech stays disabled.
+//!       \[1\]\[2\]\[10\] (consensus for framing/timing; READY-always-high
+//!       is this plan's definite choice for the disabled model)
 //!
 //!
 //! ## 12. Console switches
@@ -1137,7 +1137,7 @@
 //!     ≥350 lines (`AbsoluteMaxScanlines`) if the previous frame was
 //!     synced, or past `min(349, TotalScanlines)` in continuing
 //!     unsynced state. \[2\] (single-source (Gopher2600))
-//! 80a. **Project interim contract (floor/ceiling owned by ADR #366).**
+//!     80a. **Project interim contract (floor/ceiling owned by ADR #366).**
 //!     Until the family ADR (issue #366) fixes its own constants, this
 //!     core adopts Stella's rules as the interim contract, because
 //!     Stella is the reference (plan D1): qualify at **≥2 line-boundary
@@ -1268,7 +1268,7 @@
 //! - [U-1455] — Mega Drive pad variants (six-button, third-party mux
 //!   chips) on a 2600: which stop working, and does C remain readable
 //!   when the guest dumps the paddle ports every frame?
-//! - [U-1456] — MindLink: no-wrap transfer and reload event are defined
+//! - [U-1456] — `MindLink`: no-wrap transfer and reload event are defined
 //!   in §10; the sensor range/power-on word rest on Stella/z26, bit 15 is
 //!   explicitly host-added there, and the real trigger mechanism is
 //!   unmeasured.
@@ -1304,13 +1304,13 @@
 //!    `tia/frame-manager/FrameManager.hxx:38-51`,
 //!    `FrameManager.cxx:60-96,287-320`,
 //!    `FrameLayoutDetector.hxx:20-100` (VSYNC/visible window).
-//! 2. JetSetIlly and contributors, [Gopher2600](https://github.com/JetSetIlly/Gopher2600)
+//! 2. `JetSetIlly` and contributors, [Gopher2600](https://github.com/JetSetIlly/Gopher2600)
 //!    at commit `ad4c8d52` (pinned 2026-12-17). Paths relative to
 //!    `hardware/`. Key evidence: `clocks/clocks.go:31-42` (CPU/TIA clocks,
 //!    Woodgrain Wizard source); `peripherals/controllers/paddle.go:37-38,
 //!    267-303`, `stick.go`, `gamepad.go:29-37,76-96`, `keypad.go:225-250`;
 //!    `peripherals/savekey/savekey.go:181,254-378`,
-//!    `peripherals/savekey/eeprom.go:31-34,113-122` (and its doc.go AtariVox
+//!    `peripherals/savekey/eeprom.go:31-34,113-122` (and its doc.go `AtariVox`
 //!    Guide/datasheet links); `peripherals/atarivox/atarivox.go:260-265`;
 //!    `television/specification/specifications.go:253,282-400`,
 //!    `television/resizer.go:132-220`, `television/vsync.go` (standards,
@@ -1327,7 +1327,7 @@
 //!    (the source cited by Gopher2600 `clocks.go` for NTSC/PAL/SECAM CPU
 //!    rates). Confidence: medium (secondary survey, corroborated by
 //!    \[1\]\[2\]\[3\]).
-//! 5. Alex Herbert, AtariVox Programmer's Guide (16 Nov 2004), as linked
+//! 5. Alex Herbert, `AtariVox` Programmer's Guide (16 Nov 2004), as linked
 //!    from Gopher2600 `savekey/doc.go`:
 //!    [AtariVox for the 7800 wiki](https://7800.8bitdev.org/index.php/AtariVox_for_the_7800).
 //!    Protocol summary as implemented in \[1\]\[2\]; confidence medium.
@@ -1342,31 +1342,31 @@
 //!    SECAM consoles omit the colour switch (SWCHB bit 3 grounded); Game
 //!    Reset/Select and the colour switch are software-visible only, Power
 //!    and channel select are hardware. Confidence: medium.
-//! 8. ConsoleMods Wiki, [Atari 2600 model differences](https://consolemods.org/wiki/Atari_2600:Atari_2600_Model_Differences):
+//! 8. `ConsoleMods` Wiki, [Atari 2600 model differences](https://consolemods.org/wiki/Atari_2600:Atari_2600_Model_Differences):
 //!    heavy/light sixer, four-switch and Jr. construction and switch
 //!    placement. Confidence: medium (secondary survey).
 //! 9. VOGONS forum, [Using Genesis/Mega Drive controllers on an Atari?](https://www.vogons.org/viewtopic.php?t=98403)
-//!    and AllPinouts, [Sega Genesis joystick controller pinout](https://allpinouts.org/pinouts/connectors/videogame/sega-genesis-joystick-controller):
+//!    and `AllPinouts`, [Sega Genesis joystick controller pinout](https://allpinouts.org/pinouts/connectors/videogame/sega-genesis-joystick-controller):
 //!    pin-7 select held high on a 2600 leaves only directions + B + C
 //!    reachable; six-button/third-party pads unreliable. Confidence:
 //!    medium for the pin-7 argument, low for per-variant breakage.
 //! 10. Tower of Power, [M-A26 Atari 2600 plan](https://plans.paulo.dev/p/m-a26-atari-2600-bb8cffbe)
-//!    (decisions D2 timebase, D4 frame cutting/visible window,
-//!    D5 catalog, D9 controllers, D10 power-on state), fetched
-//!    2026-12-17.
+//!     (decisions D2 timebase, D4 frame cutting/visible window,
+//!     D5 catalog, D9 controllers, D10 power-on state), fetched
+//!     2026-12-17.
 //! 11. Tower of Power, RIOT specification (`crates/top-riot/src/lib.rs` in
-//!    this repository): $280–$283 port register map and the resolved
-//!    presented-level/read-back rule for port A (behaviour 3).
+//!     this repository): $280–$283 port register map and the resolved
+//!     presented-level/read-back rule for port A (behaviour 3).
 //! 12. Commodore-Amiga, [Amiga Hardware Reference Manual](http://amiga.serveftp.net/Datasheets/Amiga_Hardware_Reference_Manual.pdf),
-//!    ch. 8 (Controller Port Interface, Table 8-1 and Mouse Buttons):
-//!    Amiga mouse quadrature pin pairs (H/HQ on pins 2/4, V/VQ on pins
-//!    1/3) and the right button on pin 9. Confidence: official.
+//!     ch. 8 (Controller Port Interface, Table 8-1 and Mouse Buttons):
+//!     Amiga mouse quadrature pin pairs (H/HQ on pins 2/4, V/VQ on pins
+//!     1/3) and the right button on pin 9. Confidence: official.
 //! 13. Board reconstruction of PAL/SECAM 2600 oscillator arrangement
-//!    (AtariAge, ["I feel sorry for the French too... but"](https://forums.atariage.com/topic/298695-i-feel-sorry-for-the-french-too-but)):
-//!    separate PAL video oscillator 4.433618 MHz and SECAM 4.453125 MHz
-//!    in 5:4 ratio to the TIA clocks 3.546894 / 3.5625 MHz. Confidence:
-//!    medium (secondary reconstruction; arithmetic corroborates the
-//!    tabulated rates).
+//!     (`AtariAge`, [I feel sorry for the French too... but](https://forums.atariage.com/topic/298695-i-feel-sorry-for-the-french-too-but)):
+//!     separate PAL video oscillator 4.433618 MHz and SECAM 4.453125 MHz
+//!     in 5:4 ratio to the TIA clocks 3.546894 / 3.5625 MHz. Confidence:
+//!     medium (secondary reconstruction; arithmetic corroborates the
+//!     tabulated rates).
 //!
 //! Direct pinned-commit links for the most-cited Stella evidence
 //! (commit `d3b63f664e7a9ea77f19bd7d568ac2fef88d0137`): [Genesis startup wiring](https://github.com/stella-emu/stella/blob/d3b63f664e7a9ea77f19bd7d568ac2fef88d0137/src/emucore/Genesis.cxx#L21-L27),

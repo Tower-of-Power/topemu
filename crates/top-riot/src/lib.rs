@@ -129,7 +129,7 @@
 //!    it is input (consensus \[2]\[3]\[4]), and a new presented level is
 //!    published after either a SWCHA write or a SWACNT write \[2]. A read
 //!    returns, per bit, the presented
-//!    level ANDed with the pin level as driven by the arrangement:
+//!    level `ANDed` with the pin level as driven by the arrangement:
 //!
 //!    ```text
 //!    DDR bit   Latch bit   Pin driven by    Read bit
@@ -196,11 +196,11 @@
 //!    timer at the same time the interrupt occurs will not reset the
 //!    interrupt flag"). One cycle earlier the same read returns `$00` with
 //!    the flag still clear; one cycle later it returns `$FE`, clears the
-//!    flag and ends the free run. A TIMxT write whose effect falls in the
+//!    flag and ends the free run. A `TIMxT` write whose effect falls in the
 //!    wrap cycle likewise leaves the flag set even though it fully applies
 //!    otherwise — it installs the new value, the new divider and a fresh
 //!    prescaler phase \[2] — so the loaded counter then free-runs at ÷1 from
-//!    that value until a non-wrap INTIM read (or a later non-wrap TIMxT
+//!    that value until a non-wrap INTIM read (or a later non-wrap `TIMxT`
 //!    write, which clears the flag and so ends the free run too). The exact
 //!    effect-cycle rule, for both reads and writes, is the contract here and
 //!    applies explicitly at the first wrap and at every later free-run
@@ -237,28 +237,28 @@
 //!    cycle therefore reports bit 7 set. A side-effect-free peek returns the
 //!    same byte and clears nothing.
 //! 10. **Interrupts that go nowhere.** The 6532 has a dedicated IRQ pin,
-//!    normally high and driven low to signal a timer timeout or an enabled
-//!    PA7 edge (official \[1] p. 6, Interface Signal Description). That pin
-//!    is distinct from PB7: it is the ROM-bearing 6530 sibling whose
-//!    interrupt output is folded onto the PB7 line \[4]. Either way, the
-//!    enables (A3 on timer accesses, A1 on edge-control writes) only gate
-//!    the IRQ output; the flag bits themselves are set whether or not the
-//!    corresponding enable is on (official \[1]\[5]). On the 2600 the 6532's
-//!    IRQ pin is not connected — the 6507 has no interrupt input — so both
-//!    enables are unobservable and an implementation need not store them;
-//!    PB7 is simply the right difficulty input/output bit (consensus
-//!    \[2]\[4]). The data byte of an edge-control write is ignored; only its
-//!    address bits matter.
+//!     normally high and driven low to signal a timer timeout or an enabled
+//!     PA7 edge (official \[1] p. 6, Interface Signal Description). That pin
+//!     is distinct from PB7: it is the ROM-bearing 6530 sibling whose
+//!     interrupt output is folded onto the PB7 line \[4]. Either way, the
+//!     enables (A3 on timer accesses, A1 on edge-control writes) only gate
+//!     the IRQ output; the flag bits themselves are set whether or not the
+//!     corresponding enable is on (official \[1]\[5]). On the 2600 the 6532's
+//!     IRQ pin is not connected — the 6507 has no interrupt input — so both
+//!     enables are unobservable and an implementation need not store them;
+//!     PB7 is simply the right difficulty input/output bit (consensus
+//!     \[2]\[4]). The data byte of an edge-control write is ignored; only its
+//!     address bits matter.
 //! 11. **PA7 edge flag.** The flag (TIMINT bit 6) is set when the PA7 line
-//!    makes the transition selected by the most recent edge-control write
-//!    (A0 = 1: low to high; A0 = 0: high to low), whether or not the PA7
-//!    interrupt enable (A1) is on (official \[1] p. 7). The sampled line is the
-//!    pin when the bit is an input, and the output latch bit when DDRA bit 7
-//!    makes it an output — so writing SWCHA or SWACNT can itself produce the
-//!    detected edge \[2]\[4]. Reading TIMINT clears the flag after returning
-//!    it; reading INTIM or the ports does not. The exact sampling rule
-//!    contracted here is the reference emulator's (single-source (Stella)
-//!    for the sampling detail; the flag semantics are official \[1]):
+//!     makes the transition selected by the most recent edge-control write
+//!     (A0 = 1: low to high; A0 = 0: high to low), whether or not the PA7
+//!     interrupt enable (A1) is on (official \[1] p. 7). The sampled line is the
+//!     pin when the bit is an input, and the output latch bit when DDRA bit 7
+//!     makes it an output — so writing SWCHA or SWACNT can itself produce the
+//!     detected edge \[2]\[4]. Reading TIMINT clears the flag after returning
+//!     it; reading INTIM or the ports does not. The exact sampling rule
+//!     contracted here is the reference emulator's (single-source (Stella)
+//!     for the sampling detail; the flag semantics are official \[1]):
 //!
 //!    - The chip is updated at each new CPU-cycle timestamp, including an
 //!      update caused by a RAM access. Repeated accesses within the same
@@ -306,7 +306,7 @@
 //! - [U-1430] — Power-on contents of RAM and the timer counter (session-seeded meanwhile).
 //! - [U-1431] — Prescaler phase when an INTIM read ends the free run.
 //! - [U-1432] — PA7 edge sampling latency and the cycle the flag becomes visible.
-//! - [U-1433] — Exact wrap-cycle protection window for INTIM reads and TIMxT writes.
+//! - [U-1433] — Exact wrap-cycle protection window for INTIM reads and `TIMxT` writes.
 //! - [U-1434] — Port A output-bit readback when a peripheral holds the pin low.
 //!
 //! # References
@@ -320,7 +320,7 @@
 //!    the reference emulator for the 2600 (D1); `src/emucore/M6532.cxx:47-77`
 //!    (power-on), `:106-140` (PA7 sampling), `:142-188,191-215,217-365,367-396`,
 //!    `M6532.hxx:254-318`, `Switches.cxx:24-145` (SWCHB bits, TV-type polarity).
-//! 3. JetSetIlly, [Gopher2600 at ad4c8d52](https://github.com/JetSetIlly/Gopher2600/tree/ad4c8d52bc797dff10d2a2c8e95a0de679235fa2) —
+//! 3. `JetSetIlly`, [Gopher2600 at ad4c8d52](https://github.com/JetSetIlly/Gopher2600/tree/ad4c8d52bc797dff10d2a2c8e95a0de679235fa2) —
 //!    `hardware/riot/timer/timer.go:26-261`, `hardware/riot/ports/ports.go:326-598`,
 //!    `hardware/memory/memorymap/memorymap.go:90-151`, `hardware/memory/cpubus/cpubus.go:168-193`.
 //! 4. MAME contributors, [MAME at c94e98df](https://github.com/mamedev/mame/tree/c94e98df8fa5e863db1cd7eca379200a96936d6a) —
