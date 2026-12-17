@@ -46,10 +46,10 @@ const SCRIPT: &[(u8, u8)] = &[
     (0x20, 0x70), // HMP0
     (0x21, 0x90), // HMP1
     (0x15, 0x04), // AUDC0: divide by two
-    (0x16, 0x0f), // AUDF0
-    (0x17, 0x0a), // AUDV0
-    (0x18, 0x0c), // AUDC1: divide by six
-    (0x19, 0x00), // AUDF1
+    (0x16, 0x0c), // AUDC1: divide by six
+    (0x17, 0x0f), // AUDF0
+    (0x18, 0x00), // AUDF1
+    (0x19, 0x0a), // AUDV0
     (0x1a, 0x05), // AUDV1
 ];
 
@@ -172,7 +172,7 @@ impl Script {
         let probe = session.probe().unwrap();
         let mut view = self.workspace.view_request().capture(probe);
         self.workspace.accept_tools(&mut view);
-        let out = self.bridge.run(input, events, |ui| {
+        let mut out = self.bridge.run(input, events, |ui| {
             self.workspace.show(ui, &view);
         });
         if let Ok(dir) = std::env::var("TOP_UI_DUMP") {
@@ -201,6 +201,9 @@ impl Script {
                 .unwrap();
             let test = std::thread::current().name().unwrap_or("frame").to_owned();
             std::fs::write(format!("{dir}/{test}-{:02}.rgba", self.tick), &pixels).unwrap();
+        } else {
+            // Nothing paints, so the frame's texture changes are not applied.
+            out.textures.clear();
         }
         State {
             tree: out.accessibility.unwrap(),

@@ -121,10 +121,10 @@ fn the_audio_view_reports_both_channels_and_their_pitch() {
     let mut program = Asm(PROLOGUE.to_vec());
     for (register, value) in [
         (0x15, 0x04), // AUDC0: divide by two
-        (0x16, 0x0f), // AUDF0
-        (0x17, 0x0a), // AUDV0
-        (0x18, 0x0c), // AUDC1: divide by six
-        (0x19, 0x00), // AUDF1
+        (0x16, 0x0c), // AUDC1: divide by six
+        (0x17, 0x0f), // AUDF0
+        (0x18, 0x00), // AUDF1
+        (0x19, 0x0a), // AUDV0
         (0x1a, 0x05), // AUDV1
     ] {
         store(&mut program, register, value);
