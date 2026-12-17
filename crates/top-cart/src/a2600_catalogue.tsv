@@ -10,8 +10,7 @@
 # Controller values are device types. KEYBOARD is the VCS keypad family.
 # Scheme NONE denotes Kid Vid tape audio, unsupported as a cartridge under D9.
 # JOYSTICK? is a usable default where the port is unverified (including unused ports).
-# Window ? means no absolute crop. center:+N or center:-N records only Stella's
-# per-title vertical adjustment in lines, relative to its detected window.
+# Window ? means no absolute crop.
 # legacy:start+count? gives a Stella 3.9.3 crop, zero-based scanlines from that
 # version's frame start. At least one value was explicitly set. An omitted
 # field uses its old default (start 34, height 210, subject to PAL height
@@ -27,8 +26,9 @@
 # hardware/memory/cartridge/fingerprint.go:442-463. Other S paths identify the
 # Stella classifier or controller binding named in the evidence marker.
 # R is that run: length and mirror tests, Stella-style byte signatures/markers,
-# corpus region tags, and explicitly unverified fallbacks. R scheme guesses are
-# provisional for this digest. A known scheme value is a boot candidate.
+# corpus region tags, and explicitly unverified fallbacks. A bare scheme value
+# whose scheme= evidence is solely R: is a static classification guess for
+# that digest, even without a trailing ?. A known scheme value is a boot candidate.
 # Field-specific evidence keys: scheme, ports (both), L, R, tv (includes format), crop.
 sha1	sets	bytes	scheme	left	right	console_tv	display_format	visible_window	evidence
 005a6a53f5a856f0bdbca519af1ef236aaa1494d	M	16384	F6	JOYSTICK?	JOYSTICK?	NTSC?	NTSC?	?	scheme=M:a2600/trackfld/cart;L=R:fire-read-pattern+S:ControllerDetector/105;R=R:fire-read-pattern+S:ControllerDetector/105;tv=R:archive-market;crop=R:no-absolute-window

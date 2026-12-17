@@ -1,4 +1,9 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1444 — 4A50 hardware revisions and aliases
+
+- System — `a2600`
+- Impact — medium
+- Source keys and contract — Atari 2600 cartridge specification (`crates/top-core/src/a2600/cart/mod.rs`), M-A26 epic #317
 
 ## Question
 
