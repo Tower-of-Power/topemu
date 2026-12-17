@@ -526,3 +526,35 @@ fn identity_rows_and_the_epoch_3_file() {
     assert_eq!(s.cut(), Time::ngp(0));
     assert_eq!(hash(&mut s), before);
 }
+
+#[test]
+fn host_reset_leaves_the_sound_devices_alone() {
+    let mut s = hello(Model::Ngpc);
+    let mut sink = Pairs::default();
+    for (address, byte) in [
+        (0xb8, 0x55),
+        (0xa1, 0x83),
+        (0xa1, 0x00),
+        (0xa0, 0x94),
+        (0xa3, 0x40),
+    ] {
+        poke_pairs(&mut s, address, byte, &mut sink);
+    }
+    let (psg, mixer) = (s.machine.sys.audio.psg, s.machine.sys.audio.mixer);
+    assert_eq!(psg.tone_periods()[0], 3);
+    s.submit_ngp(Time::ngp(200), Input::Reset).unwrap();
+    run_play(&mut s, 199, &mut sink);
+    let before = s.machine.sys.audio.psg;
+    run_play(&mut s, 4_000, &mut sink);
+    let after = &s.machine.sys.audio;
+    // The visits keep running. Everything a reset could have touched is intact.
+    assert!(after.mixer.psg_selected());
+    assert_eq!(after.mixer.dac(Port::Left), mixer.dac(Port::Left));
+    assert_eq!(after.psg.tone_periods(), psg.tone_periods());
+    assert_eq!(
+        after.psg.attenuation(Port::Right),
+        psg.attenuation(Port::Right)
+    );
+    assert_eq!(before.tone_periods(), psg.tone_periods());
+    assert_eq!(sink.frames().1.len() as u64, 4_000u64.div_ceil(PAIR_TICKS));
+}
