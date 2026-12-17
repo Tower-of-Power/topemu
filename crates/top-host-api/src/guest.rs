@@ -40,9 +40,10 @@ impl PromptContext<'_> {
             GuestCpu::VdpDma => GuestCpu::M68000,
             _ => cpu,
         };
+        let width = if cpu == GuestCpu::M6507 { 4 } else { 6 };
         (self.symbol)(cpu, address).map_or_else(
-            || format!("${address:06X}"),
-            |label| format!("${address:06X} ({label})"),
+            || format!("${address:0width$X}"),
+            |label| format!("${address:0width$X} ({label})"),
         )
     }
 }
@@ -146,6 +147,160 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         | Kind::MdSoundBusDenied
         | Kind::MdTmssVdpLocked
         | Kind::MdVramCopyWithoutCd4 => return md_notice(d, &format!("${at:06X}")),
+        _ => return a2600_notice(d, &|address| format!("${address:04X}")),
+    };
+    GuestNotice { title, body }
+}
+
+/// The notice of an Atari 2600 rule. `label` names a 6507 address.
+#[allow(clippy::too_many_lines)] // One arm per rule keeps the wording next to its kind.
+fn a2600_notice(d: &GuestDiagnostic, label: &dyn Fn(u32) -> String) -> GuestNotice {
+    use GuestDiagnosticKind as Kind;
+    let at = label(d.address);
+    let writer = writer_pc(d).map_or_else(|| String::from("the program"), label);
+    let (title, body) = match d.kind {
+        Kind::A2600FieldLines => {
+            let (lines, previous, pal) = match d.detail {
+                GuestDetail::FieldLines {
+                    lines,
+                    previous,
+                    pal,
+                } => (lines, previous, pal),
+                _ => (u16::try_from(d.address).unwrap_or(u16::MAX), 0, false),
+            };
+            let varied = if previous != 0 && previous != lines {
+                format!(" after a frame of {previous}")
+            } else {
+                String::new()
+            };
+            let colour = if pal && lines % 2 == 1 {
+                " On a 50 Hz set an odd count also makes the colour drop out."
+            } else {
+                ""
+            };
+            (
+                "Unusual number of lines per frame",
+                format!(
+                    "The game drew a frame of {lines} lines{varied}. Televisions expect 262 \
+                     lines (60 Hz) or 312 lines (50 Hz) and the same count every frame, and \
+                     other counts make the picture roll or shift.{colour} Fix: count the \
+                     lines of the vertical sync, blank, picture and overscan so that every \
+                     frame adds up to the same 262 or 312."
+                ),
+            )
+        }
+        Kind::A2600VsyncLength => (
+            "VSYNC did not last three lines",
+            format!(
+                "The game held VSYNC for {} lines, starting with the write at {writer}. A \
+                 television expects a pulse of three lines and may lose sync or roll for \
+                 any other length. Fix: write VSYNC with bit 1 set, wait three lines with \
+                 WSYNC, then clear it.",
+                d.address
+            ),
+        ),
+        Kind::A2600UndrivenBits => (
+            "Program relies on undriven TIA bits",
+            format!(
+                "The instruction at {at} used bits D5-D0 of a TIA register that the read at \
+                 {writer} returned. The TIA drives only D7 and D6 on a read. The other six \
+                 bits are whatever the data bus held last, so they differ between consoles \
+                 and with the instruction before. Fix: test only bit 7 or 6 (`BIT` followed \
+                 by `BMI` or `BVS`) or mask the value with `AND #$C0` before comparing, \
+                 branching on or storing it."
+            ),
+        ),
+        Kind::A2600UninitialisedRam => {
+            let ram = if d.address & 0x1000 != 0 {
+                "cartridge RAM"
+            } else {
+                "RAM"
+            };
+            (
+                "RAM read before it was written",
+                format!(
+                    "The instruction at {writer} read {ram} at ${:04X} before the program \
+                     wrote that byte since power-on. Console RAM powers up with unpredictable \
+                     contents, so the game can behave differently on each console. Fix: clear \
+                     RAM at start-up (for example store zero from $FF down to $80 and set the \
+                     stack pointer in the same loop) and give every variable a value before \
+                     reading it.",
+                    d.address & 0x1fff
+                ),
+            )
+        }
+        Kind::A2600DummyBankSwitch => {
+            let how = if d.detail == GuestDetail::IndexedCycle {
+                "an indexed access"
+            } else {
+                "a dummy cycle"
+            };
+            (
+                "Bank switched by a dummy or indexed access",
+                format!(
+                    "The instruction at {writer} switched the cartridge bank through ${:04X} \
+                     with {how}, which the program does not ask for. Real hardware switches \
+                     on any access to the address, so the bank changes wherever the extra \
+                     read or the index lands. Fix: keep code and tables away from the \
+                     bank-switch addresses, or use an absolute access to switch on purpose.",
+                    d.address & 0x1fff
+                ),
+            )
+        }
+        Kind::A2600Jam => (
+            "The 6507 executed a halting opcode",
+            format!(
+                "The 6507 executed the KIL opcode ${:02X} at {at} and has halted: only a \
+                 reset runs it again. This usually means the program jumped into data or \
+                 past the end of a routine. Fix: find the jump, branch or return that \
+                 reached this address and correct it.",
+                d.cause.map_or(0, |cause| cause.value & 0xff)
+            ),
+        ),
+        Kind::A2600StackOverflow => (
+            "Stack ran out of RAM",
+            format!(
+                "The instruction at {at} pushed with the stack pointer at $80, so the next \
+                 push lands in the TIA mirror at $0100-$017F, and the stack has already \
+                 grown over the variables below it. Fix: set the stack pointer to $FF at \
+                 start-up (`LDX #$FF`, `TXS`), cut the call depth and keep variables away \
+                 from the bottom of the stack."
+            ),
+        ),
+        Kind::A2600TimerWrapRead => (
+            "INTIM read as the timer wraps",
+            format!(
+                "The instruction at {at} read INTIM in the cycle in which the timer counted \
+                 past zero. That read returns $FF and leaves the timer flag set, one cycle \
+                 earlier it returns $00 and one later $FE, so the value depends on exact \
+                 timing. Fix: wait on bit 7 of TIMINT, or compare INTIM with a margin (it \
+                 goes negative after the wrap) instead of testing the exact count."
+            ),
+        ),
+        Kind::A2600HmoveRace => {
+            let register = match d.detail {
+                GuestDetail::Register(register) => register & 0x3f,
+                _ => 0x24,
+            };
+            let register = match register {
+                0x20 => "HMP0",
+                0x21 => "HMP1",
+                0x22 => "HMM0",
+                0x23 => "HMM1",
+                _ => "HMBL",
+            };
+            (
+                "Motion value written right after HMOVE",
+                format!(
+                    "The game wrote {register} at {at} within 24 CPU cycles of the HMOVE \
+                     at {writer}. While the pulses of an HMOVE are running, a new motion value \
+                     can leave an object stuck or moved too far, and consoles differ in \
+                     the details. Fix: wait at least 24 CPU cycles after HMOVE before \
+                     changing any HMxx register."
+                ),
+            )
+        }
+        _ => unreachable!("Atari 2600 notice requires an Atari 2600 diagnostic"),
     };
     GuestNotice { title, body }
 }
@@ -233,6 +388,23 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
             let _ = writeln!(text, "ROM SHA-1: {sha1}");
         }
         let notice = md_notice(d, &context.at(d.cpu, d.address));
+        let _ = write!(
+            text,
+            "\nTopEmu observed this while running my game. {}\n\n\
+             Please find the relevant code and show me how to correct it.",
+            notice.body
+        );
+        return text;
+    }
+    if d.kind.is_a2600() {
+        let mut text = String::from(
+            "I am developing an Atari 2600 game and want help checking this hardware \
+             issue.\n\nPlatform: Atari 2600 (VCS) cartridge.\n",
+        );
+        if let Some(sha1) = context.rom_sha1 {
+            let _ = writeln!(text, "ROM SHA-1: {sha1}");
+        }
+        let notice = a2600_notice(d, &|address| context.at(GuestCpu::M6507, address));
         let _ = write!(
             text,
             "\nTopEmu observed this while running my game. {}\n\n\
@@ -609,5 +781,76 @@ mod tests {
                 .body
                 .contains("The 68000 attempted to write to $A00000")
         );
+    }
+    const A2600: [GuestDiagnosticKind; 9] = [
+        GuestDiagnosticKind::A2600FieldLines,
+        GuestDiagnosticKind::A2600VsyncLength,
+        GuestDiagnosticKind::A2600UndrivenBits,
+        GuestDiagnosticKind::A2600UninitialisedRam,
+        GuestDiagnosticKind::A2600DummyBankSwitch,
+        GuestDiagnosticKind::A2600Jam,
+        GuestDiagnosticKind::A2600StackOverflow,
+        GuestDiagnosticKind::A2600TimerWrapRead,
+        GuestDiagnosticKind::A2600HmoveRace,
+    ];
+
+    #[test]
+    fn every_atari_2600_kind_has_a_short_notice_and_a_prompt_with_labels() {
+        let symbol = |cpu: GuestCpu, address: u32| {
+            assert_eq!(cpu, GuestCpu::M6507);
+            (address == 0xf123).then(|| String::from("kernel+0x4"))
+        };
+        for kind in A2600 {
+            assert!(kind.is_a2600() && !kind.is_md(), "{kind:?}");
+            let mut d = diagnostic(kind, 0xf123, Some(0xf123));
+            d.cpu = GuestCpu::M6507;
+            if kind == GuestDiagnosticKind::A2600HmoveRace {
+                d.detail = GuestDetail::Register(0x22);
+            }
+            let notice = notice(&d);
+            let sentences = notice.body.matches(". ").count() + 1;
+            assert!((2..=4).contains(&sentences), "{kind:?}: {}", notice.body);
+            assert!(notice.body.contains("Fix: ") && !notice.title.is_empty());
+            // A notice has no symbols, and a 6507 address has four digits.
+            assert!(notice.body.contains("$F123") || kind == GuestDiagnosticKind::A2600FieldLines);
+            let text = prompt(
+                &d,
+                &PromptContext {
+                    rom_sha1: Some("da39a3ee5e6b4b0d3255bfef95601890afd80709"),
+                    symbol: &symbol,
+                },
+            );
+            for needle in [
+                "Platform: Atari 2600 (VCS) cartridge",
+                "ROM SHA-1: da39a3ee5e6b4b0d3255bfef95601890afd80709",
+                "Fix: ",
+            ] {
+                assert!(text.contains(needle), "{kind:?} lacks {needle:?}:\n{text}");
+            }
+            assert!(
+                text.contains("$F123 (kernel+0x4)") || kind == GuestDiagnosticKind::A2600FieldLines,
+                "{kind:?}:\n{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_field_lines_notice_says_when_an_odd_count_loses_the_colour() {
+        let mut d = diagnostic(GuestDiagnosticKind::A2600FieldLines, 313, None);
+        d.cpu = GuestCpu::M6507;
+        d.detail = GuestDetail::FieldLines {
+            lines: 313,
+            previous: 312,
+            pal: true,
+        };
+        let body = notice(&d).body;
+        assert!(body.contains("313 lines after a frame of 312"), "{body}");
+        assert!(body.contains("colour"), "{body}");
+        d.detail = GuestDetail::FieldLines {
+            lines: 263,
+            previous: 0,
+            pal: false,
+        };
+        assert!(!notice(&d).body.contains("colour"));
     }
 }

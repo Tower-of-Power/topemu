@@ -6,6 +6,7 @@ pub(crate) mod a2600_collect;
 mod a2600_condition;
 pub(crate) mod a2600_edit;
 pub(crate) mod a2600_events;
+pub(crate) mod a2600_faults;
 mod a2600_profiler;
 mod access_observer;
 mod audio;

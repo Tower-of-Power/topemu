@@ -34,6 +34,7 @@ top-cargo test -p top-core --lib a2600_tier2_ca65 -- --ignored --nocapture
 | `wd.s` | 8 KiB | `00 01 5A 01 02 04 5A 07`: layout 0 windows, RAM ports, layout 1 after three cycles, layout 3, RAM over window 0. |
 | `fourafty.s` | 128 KiB | `00 FF 18 FA EF 97 31 00 97`: reset windows, low slice 3, high page 5, middle slice 2, low RAM, high RAM, and back. |
 | `dpc.s` | 10 KiB | `FF FF FF 00 03 07 04`: fetcher 0 flag at low byte 5 (top), 4, 3 and 2 (bottom), the generator after a reseed, and the level of a gated music fetcher. The display ROM is zero. |
+| `faults.s` | 4 KiB (8 KiB for 5 and 10) | Guest-fault detector fixtures (#409), one image per rule, assembled with `-D FAULT=n`. Each report is checked by the `faults` tests of the `top-session` A2600 tests, which hold the assembled code of each variant. 0: the idioms that must report nothing (clearing loop with TXS and PHA, BIT and LDA on a TIA input for bit 7 only, TXS and PHP to `$011D`, HMOVE then HMxx a line later, an INTIM wait). 1: a steady field of 263 lines. 2: a VSYNC pulse of two lines. 3: `LDA CXM0P` then `BEQ`. 4: `LDA $80` before any write. 5: `LDA $FFF8,X` on an F8 cartridge. 6: a KIL opcode. 7: three pushes from `$82`, the third taking the pointer to `$7F`. 8: INTIM read in the wrap cycle (`LDA #13`, `STA TIM1T`, five `NOP`, `LDA INTIM`). 9: HMP0 written five cycles after HMOVE. 10: a `NOP` at `$FFF7` whose dummy read is the F8 hotspot at `$FFF8`. |
 
 The VID2 checks use the second qualified field, from h=15 to h=15,
 including the 675-tick opening offset and all horizontal blank clocks.

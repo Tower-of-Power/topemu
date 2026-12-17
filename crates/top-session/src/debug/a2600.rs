@@ -51,8 +51,8 @@
 use alloc::{boxed::Box, collections::BTreeMap, collections::VecDeque, vec::Vec};
 use core::num::NonZeroU32;
 use top_core::{
-    CycleBacking, CycleKind, CycleRole, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
-    StopRequest, StopSite, System, TableKind,
+    CycleBacking, CycleFact, CycleKind, CycleRole, Flow, Inspect, Observer, ProbeEvent, Rewind,
+    RuleMatch, StopRequest, StopSite, System, TableKind,
     a2600::{A2600, COLOUR_TICKS, LINE_CLOCKS},
 };
 use top_host_api::{
@@ -66,6 +66,7 @@ use super::a2600_collect::{self as collect, Collected, Collector};
 use super::a2600_condition::{self as condition, Condition};
 use super::a2600_edit::{Edit, WriteJournal};
 use super::a2600_events::{self as events, Capture, Log, Pins, Seed};
+use super::a2600_faults::{self as faults, Faults, Watch};
 use super::{DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop};
 
 /// The TIA, as the source of field events.
@@ -164,6 +165,8 @@ pub(crate) struct A2600SharedObserver {
     pub(crate) writes: Option<WriteJournal>,
     /// The trace, the Code/Data Logger and the profiler, while any is on.
     pub(crate) collect: Option<Box<Collector>>,
+    /// The guest-fault detectors, while they are on.
+    pub(crate) faults: Option<Box<Watch>>,
 }
 
 /// A write to the TIA register `register`, as the bus decodes it.
@@ -202,14 +205,22 @@ impl Observer for A2600SharedObserver {
     const ENABLED: bool = true;
     const CPU_REGISTERS: bool = true;
     const CYCLE_BACKING: bool = true;
+    const CYCLE_FACTS: bool = true;
 
     fn wants_backing(&self) -> bool {
-        self.collect.is_some()
+        self.collect.is_some() || self.faults.is_some()
+    }
+
+    fn wants_cycle_facts(&self) -> bool {
+        self.faults.is_some()
     }
 
     fn cpu_registers(&mut self, _: u8, _: u32, registers: [u16; 6]) {
         if let Some(collector) = &mut self.collect {
             collector.registers(registers);
+        }
+        if let Some(watch) = &mut self.faults {
+            watch.registers(registers);
         }
     }
 
@@ -217,16 +228,29 @@ impl Observer for A2600SharedObserver {
         if let Some(collector) = &mut self.collect {
             collector.note(role, backing);
         }
+        if let Some(watch) = &mut self.faults {
+            watch.note(role, backing);
+        }
+    }
+
+    fn cycle_fact(&mut self, _: u8, fact: CycleFact) {
+        if let Some(watch) = &mut self.faults {
+            watch.fact(fact);
+        }
     }
 
     fn event(&mut self, _: u8, event: &top_core::Event) {
         // A power input restarts the TIA's beam. The kind byte is the board's
         // `InputKind::Power` (top-core, a2600 io), in the sixth payload byte.
-        if let (Some(capture), top_core::Event::HostInput { payload, .. }) =
-            (&mut self.capture, event)
+        if let top_core::Event::HostInput { payload, .. } = event
             && payload[5] == POWER_INPUT
         {
-            capture.power_cycled();
+            if let Some(capture) = &mut self.capture {
+                capture.power_cycled();
+            }
+            if let Some(watch) = &mut self.faults {
+                watch.power_cycled();
+            }
         }
     }
     fn apply(&mut self, _: u16, _: &top_core::Apply) {}
@@ -242,6 +266,9 @@ impl Observer for A2600SharedObserver {
                 self.pc = Some(pc);
                 if let Some(collector) = &mut self.collect {
                     collector.insn(pc, at);
+                }
+                if let Some(watch) = &mut self.faults {
+                    watch.insn(pc, at);
                 }
                 for (&rule_id, rule) in &self.rules {
                     if self.muted.contains(&rule_id) {
@@ -278,6 +305,9 @@ impl Observer for A2600SharedObserver {
                 let bus = mirror(addr);
                 if let Some(collector) = &mut self.collect {
                     collector.cycle(kind, byte);
+                }
+                if let Some(watch) = &mut self.faults {
+                    watch.after(addr, data, kind, edge);
                 }
                 match kind {
                     CycleKind::Fetch => {
@@ -372,6 +402,7 @@ pub(crate) struct Snapshot {
     writes: usize,
     collect: Option<collect::Snapshot>,
     events: Option<events::Mark>,
+    faults: Option<faults::Mark>,
 }
 
 impl Rewind for A2600SharedObserver {
@@ -384,6 +415,7 @@ impl Rewind for A2600SharedObserver {
             writes: self.writes.as_ref().map_or(0, WriteJournal::mark),
             collect: self.collect.as_ref().map(|collector| collector.mark()),
             events: self.capture.as_ref().map(Capture::mark),
+            faults: self.faults.as_ref().map(|watch| watch.mark()),
         }
     }
 
@@ -398,6 +430,9 @@ impl Rewind for A2600SharedObserver {
         }
         if let (Some(capture), Some(mark)) = (&mut self.capture, &mark.events) {
             capture.rewind(mark);
+        }
+        if let (Some(watch), Some(mark)) = (&mut self.faults, &mark.faults) {
+            watch.rewind(mark);
         }
     }
 }
@@ -433,6 +468,8 @@ pub(crate) struct A2600Debugger {
     pub(crate) edit: Edit,
     /// The trace ring, the profiler totals and the logger's epoch.
     pub(crate) collected: Collected,
+    /// What the guest-fault detectors found and the host has not taken.
+    pub(crate) faults: Faults,
     /// The cut at which the last observed run ended. A run that starts elsewhere
     /// followed unobserved execution, so the observer's instruction is stale.
     observed_until: Option<Time>,
@@ -452,6 +489,7 @@ impl A2600Debugger {
             epoch: 1,
             edit: Edit::default(),
             collected: Collected::default(),
+            faults: Faults::default(),
             observed_until: None,
         }
     }
@@ -474,7 +512,33 @@ impl A2600Debugger {
             || !self.exec.obs.rules.is_empty()
             || self.exec.obs.writes.is_some()
             || self.exec.obs.collect.is_some()
+            || self.exec.obs.faults.is_some()
             || self.events_on
+    }
+
+    /// Whether the guest-fault detectors are on.
+    pub(crate) fn faults_on(&self) -> bool {
+        Faults::enabled(&self.exec.obs)
+    }
+
+    /// Turn the guest-fault detectors on or off. `at_power_on` says that the machine
+    /// has not run since power-on, which the RAM rule needs.
+    pub(crate) fn set_faults(&mut self, on: bool, at_power_on: bool, cart_ram_len: usize) {
+        if on {
+            self.faults
+                .enable(&mut self.exec.obs, at_power_on, cart_ram_len);
+        } else {
+            self.faults.disable(&mut self.exec.obs);
+        }
+        self.observed_until = None;
+    }
+
+    pub(crate) fn faults_view(&self) -> Result<top_host_api::A2600FaultsView, DebugError> {
+        self.faults.view(&self.exec.obs)
+    }
+
+    pub(crate) fn rearm_faults(&mut self) -> Result<(), DebugError> {
+        self.faults.rearm(&mut self.exec.obs)
     }
 
     /// Whether the event viewer's capture is on.
@@ -505,6 +569,13 @@ impl A2600Debugger {
 
     /// Seed the collector of a pass that starts at the machine's cut.
     pub(crate) fn begin_pass(&mut self, system: &System<A2600>) {
+        let continuous = self.observed_until == Some(system.cut());
+        if let Some(watch) = &mut self.exec.obs.faults
+            && (!continuous || !watch.seeded())
+        {
+            watch.forget();
+            watch.seed(system.a2600_line_end(), system.a2600_timing().vsync());
+        }
         if !self.events_on {
             return;
         }
@@ -556,6 +627,7 @@ impl A2600Debugger {
             self.exec.obs.pc = None;
         }
         self.collected.begin(&mut self.exec.obs, continuous);
+        Faults::begin(&mut self.exec.obs);
         if let Some(journal) = &mut self.exec.obs.writes {
             journal.clear();
         }
@@ -566,6 +638,7 @@ impl A2600Debugger {
     pub(crate) fn end_run(&mut self, cut: Time, kept: bool) {
         self.observed_until = kept.then_some(cut);
         self.collected.end(&mut self.exec.obs, cut, kept);
+        self.faults.end(&mut self.exec.obs, cut.edge, kept);
         if let Some(journal) = &mut self.exec.obs.writes {
             if kept {
                 self.edit.fold(journal, cut);
@@ -577,6 +650,7 @@ impl A2600Debugger {
 
     /// The field that ended at `end` is complete.
     pub(crate) fn finish_event_field(&mut self, info: &top_core::av::FieldInfo) {
+        self.faults.field(&self.exec.obs, info);
         if self.events_on {
             self.events
                 .finish_field(info.index, info.start, info.end, info.complete);
@@ -586,6 +660,7 @@ impl A2600Debugger {
     /// A debugger edit changed the machine. A step in flight and the resume keys no
     /// longer describe it.
     pub(crate) fn mutated(&mut self) {
+        Faults::mutated(&mut self.exec.obs);
         self.cancel_step();
         self.exec.invalidate_history();
         self.observed_until = None;
@@ -599,6 +674,7 @@ impl A2600Debugger {
             self.restart_events();
         }
         self.collected.timeline_changed(&mut self.exec.obs);
+        self.faults.timeline_changed(&mut self.exec.obs);
         self.observed_until = None;
         self.exec.invalidate_history();
         self.cancel_step();
@@ -616,6 +692,7 @@ impl A2600Debugger {
         self.cancel_step();
         self.edit.clear();
         self.collected.clear(&mut self.exec.obs);
+        self.faults.disable(&mut self.exec.obs);
         self.exec.obs.writes = None;
         self.observed_until = None;
         self.exec.obs.rules.clear();

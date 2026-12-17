@@ -4,7 +4,12 @@ LD65 ?= ld65
 OUT ?= $(HOME)/.cache/topemu-scratch/371
 ROMS := timer mirrors sync cells late eeprom keypad driving audio pointer mindlink compumate beam
 TIER2 := ef df bf f0 sb x07 mdm fc 3e 3eplus 4in1 8in1 cm fa2 wd 4a50 dpc
+# Guest-fault fixtures (issue #409), one image per rule. Variants 5 and 10 are
+# F8 cartridges: two copies of the same 4 KiB bank.
+FAULTS := 0 1 2 3 4 6 7 8 9
+F8FAULTS := 5 10
 IMAGES := $(addprefix $(OUT)/,$(addsuffix .a26,$(ROMS) $(TIER2)))
+IMAGES += $(foreach n,$(FAULTS) $(F8FAULTS),$(OUT)/faults$(n).a26)
 
 .PHONY: all
 all: $(IMAGES)
@@ -112,3 +117,21 @@ $(OUT)/dpc.a26: dpc.s rom4k_dpc.cfg | $(OUT)
 	{ head -c 4096 /dev/zero | tr '\0' '\352'; cat "$(OUT)/dpc_c.bin"; \
 	  head -c 2048 /dev/zero; } > "$@"; \
 	rm -f "$(OUT)"/dpc_c.*
+
+# Guest-fault fixtures: faults.s assembled with -D FAULT=n.
+define fault
+$(OUT)/faults$(1).a26: faults.s rom4k.cfg | $(OUT)
+	set -e; $(CA65) -D FAULT=$(1) -o "$(OUT)/faults$(1).o" faults.s; \
+	$(LD65) -C rom4k.cfg -o "$$@" "$(OUT)/faults$(1).o"; \
+	rm -f "$(OUT)/faults$(1).o"
+endef
+$(foreach n,$(FAULTS),$(eval $(call fault,$(n))))
+
+define f8fault
+$(OUT)/faults$(1).a26: faults.s rom4k_hot.cfg | $(OUT)
+	set -e; $(CA65) -D FAULT=$(1) -o "$(OUT)/faults$(1).o" faults.s; \
+	$(LD65) -C rom4k_hot.cfg -o "$(OUT)/faults$(1).bin" "$(OUT)/faults$(1).o"; \
+	cat "$(OUT)/faults$(1).bin" "$(OUT)/faults$(1).bin" > "$$@"; \
+	rm -f "$(OUT)/faults$(1).o" "$(OUT)/faults$(1).bin"
+endef
+$(foreach n,$(F8FAULTS),$(eval $(call f8fault,$(n))))

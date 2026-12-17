@@ -44,6 +44,42 @@ pub enum GuestDiagnosticKind {
     /// (MD VDP spec, Copy, `official` command, `hw-measured` CD4 requirement,
     /// U-0300 for the lock-up question).
     MdVramCopyWithoutCd4 = 7,
+    /// An Atari 2600 field whose line count is neither 262 nor 312, or
+    /// differs from the previous field's (TIA spec §3 and the frame cut,
+    /// ADR-0020). `address` is the line count, [`GuestDetail::FieldLines`]
+    /// names the previous one and the standard.
+    A2600FieldLines = 8,
+    /// A VSYNC pulse that did not last three lines (TIA spec §3).
+    /// `address` is the length in lines, `cause` the write that raised VSYNC.
+    A2600VsyncLength = 9,
+    /// The program used a bit that a TIA read leaves undriven (D5–D0 retain
+    /// the previous bus byte, TIA spec §9) to decide a branch, to feed a
+    /// consumed flag or to build a stored value. `address` is the consuming
+    /// instruction, `cause` the TIA read that produced the bits.
+    A2600UndrivenBits = 10,
+    /// A read of RIOT or cartridge RAM before the program wrote that byte
+    /// since power-on (RIOT spec, RAM; ADR-0020 power and seed rules).
+    /// `address` is the 13-bit bus address, `cause` the reading instruction.
+    A2600UninitialisedRam = 11,
+    /// A cartridge bank switched by a dummy or an indexed access rather than
+    /// by an access the program asked for (cartridge spec, hotspots).
+    /// `address` is the 13-bit bus address, `cause` the accessing instruction.
+    A2600DummyBankSwitch = 12,
+    /// The 6507 executed a KIL/JAM opcode and halts (6507 spec). `address`
+    /// is the opcode's address.
+    A2600Jam = 13,
+    /// A push or JSR took the stack pointer from $80 below it, where the next
+    /// push lands in the TIA mirror at $0100–$017F (RIOT spec, RAM; 6507
+    /// spec, stack). `address` is the pushing instruction.
+    A2600StackOverflow = 14,
+    /// A read of INTIM in the cycle where the counter wraps, which returns
+    /// $FF and keeps the timer flag (RIOT spec behaviour 7). `address` is the
+    /// reading instruction.
+    A2600TimerWrapRead = 15,
+    /// A write to HMP0, HMP1, HMM0, HMM1 or HMBL within 24 CPU cycles of an
+    /// HMOVE strobe (TIA spec §6). `address` is the writing instruction,
+    /// [`GuestDetail::Register`] the register and `cause` the HMOVE strobe.
+    A2600HmoveRace = 16,
 }
 
 impl GuestDiagnosticKind {
@@ -59,6 +95,23 @@ impl GuestDiagnosticKind {
         )
     }
 
+    /// Whether this rule applies to the Atari 2600.
+    #[must_use]
+    pub const fn is_a2600(self) -> bool {
+        matches!(
+            self,
+            Self::A2600FieldLines
+                | Self::A2600VsyncLength
+                | Self::A2600UndrivenBits
+                | Self::A2600UninitialisedRam
+                | Self::A2600DummyBankSwitch
+                | Self::A2600Jam
+                | Self::A2600StackOverflow
+                | Self::A2600TimerWrapRead
+                | Self::A2600HmoveRace
+        )
+    }
+
     /// Stable identifier for logs and settings.
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -71,6 +124,15 @@ impl GuestDiagnosticKind {
             Self::MdSoundBusDenied => "md-sound-bus-denied",
             Self::MdTmssVdpLocked => "md-tmss-vdp-locked",
             Self::MdVramCopyWithoutCd4 => "md-vram-copy-without-cd4",
+            Self::A2600FieldLines => "a2600-field-lines",
+            Self::A2600VsyncLength => "a2600-vsync-length",
+            Self::A2600UndrivenBits => "a2600-undriven-bits",
+            Self::A2600UninitialisedRam => "a2600-uninitialised-ram",
+            Self::A2600DummyBankSwitch => "a2600-dummy-bank-switch",
+            Self::A2600Jam => "a2600-jam",
+            Self::A2600StackOverflow => "a2600-stack-overflow",
+            Self::A2600TimerWrapRead => "a2600-timer-wrap-read",
+            Self::A2600HmoveRace => "a2600-hmove-race",
         }
     }
 
@@ -144,6 +206,20 @@ pub enum GuestDetail {
     None,
     /// This sound access was denied while Z80 RESET was asserted.
     SoundResetAsserted,
+    /// An Atari 2600 field of `lines` lines after one of `previous`
+    /// (zero when none). `pal` tells a 50 Hz console, where an odd count
+    /// also loses the colour.
+    FieldLines {
+        lines: u16,
+        previous: u16,
+        pal: bool,
+    },
+    /// The TIA register (0 to 63) that a write named.
+    Register(u8),
+    /// The bank switch came from a dummy cycle of the instruction.
+    DummyCycle,
+    /// The bank switch came from an indexed access.
+    IndexedCycle,
 }
 
 /// A passive, once-per-kind collector. It holds no emulation state.
