@@ -3023,6 +3023,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
+name = "top-6502"
+version = "0.1.0"
+
+[[package]]
 name = "top-app"
 version = "0.0.31-dev"
 dependencies = [
@@ -3356,6 +3360,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-riot"
+version = "0.1.0"
+
+[[package]]
 name = "top-run"
 version = "0.1.0"
 dependencies = [
@@ -3494,6 +3502,10 @@ version = "0.1.0"
 dependencies = [
  "top-host-api",
 ]
+
+[[package]]
+name = "top-tia"
+version = "0.1.0"
 
 [[package]]
 name = "top-time"

@@ -120,6 +120,8 @@ CHIP_CRATES = {
     "top-mcd-asic", "top-32x-vdp", "top-pwm", "top-svp", "top-m92",
     # Passive Neo Geo CD video device (ADR-0016): foundation deps only.
     "top-lspc",
+    # Atari 2600 chips (M-A26): foundation deps only.
+    "top-6502", "top-tia", "top-riot",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.

@@ -15,6 +15,7 @@ extern crate self as top_core;
 #[path = "../tests/support/topsound_expansion.rs"]
 mod topsound_expansion;
 
+pub mod a2600;
 mod cdrom;
 mod diagnostics;
 mod exec;
