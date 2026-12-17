@@ -248,6 +248,34 @@ impl<'a> FieldWriter<'a> {
             select: &[],
         }
     }
+    /// Finish a raster whose first captured line can begin partway
+    /// through a row. Keep the missing prefix in the span offsets.
+    #[must_use]
+    pub fn finish_source(mut self, info: FieldInfo, source: SourceId, origin: u64) -> Field<'a> {
+        if self.nl != 0 {
+            let first = &mut self.lines[0];
+            let offset = first
+                .origin
+                .checked_sub(origin)
+                .and_then(|n| u32::try_from(n).ok());
+            if let Some(offset) = offset {
+                first.origin = origin;
+                for span in &mut self.spans[..first.span_count as usize] {
+                    if let Some(start) = span.start.checked_add(offset) {
+                        span.start = start;
+                    } else {
+                        self.complete = false;
+                    }
+                }
+            } else {
+                self.complete = false;
+            }
+        }
+        let mut field = self.finish(info);
+        field.source = source;
+        field
+    }
+
     fn append(&mut self, s: Span, c: &[PixelCode]) -> Option<()> {
         let n = u16::try_from(c.len()).ok()?;
         let end = self.nc.checked_add(c.len())?;

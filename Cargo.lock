@@ -3529,6 +3529,7 @@ dependencies = [
 name = "top-tia"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-state",
 ]
 

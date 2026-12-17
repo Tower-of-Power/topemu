@@ -341,17 +341,17 @@ fn a2600_tables_files_and_probes() {
             (
                 0xa2a1_cf7b_d369_040f,
                 0xa17a_7549_422e_948c,
-                0x3b67_f757_abdf_4ffd,
+                0x8143_7bef_5c6a_8d10,
             ),
             (
                 0xa2a1_cf7b_d369_040f,
                 0xa17a_7549_422e_948c,
-                0x3b67_f757_abdf_4ffd,
+                0x8143_7bef_5c6a_8d10,
             ),
             (
                 0x9be7_58e9_4153_6ed6,
                 0xa17a_7549_422e_948c,
-                0x3b67_f757_abdf_4ffd,
+                0x8143_7bef_5c6a_8d10,
             ),
         ]
     );

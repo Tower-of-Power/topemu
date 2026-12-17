@@ -804,6 +804,10 @@ pub struct FieldBoundary {
 /// Horizontal and sync continuation. The board stages each write at the
 /// bus strobe and applies it at the next colour clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent sync and blank latches"
+)]
 pub struct TimingShell {
     #[id(1)]
     h: u16,
@@ -825,6 +829,8 @@ pub struct TimingShell {
     field_wraps: u16,
     #[id(10)]
     boundary: FieldBoundary,
+    #[id(11)]
+    bar: bool,
 }
 
 impl TimingShell {
@@ -846,6 +852,7 @@ impl TimingShell {
         high_wraps: None,
         field_wraps: 0,
         boundary: Self::NO_BOUNDARY,
+        bar: false,
     };
 
     #[must_use]
@@ -855,11 +862,21 @@ impl TimingShell {
 
     #[must_use]
     pub const fn hblank(self) -> bool {
-        let position = match self.rsync_origin {
+        self.position() < if self.bar { 76 } else { HBLANK_CLOCKS }
+    }
+
+    #[must_use]
+    pub const fn raster(self) -> u16 {
+        self.field_wraps
+    }
+
+    /// Physical output position, including the three-clock RSYNC tail.
+    #[must_use]
+    pub const fn position(self) -> u16 {
+        match self.rsync_origin {
             Some(origin) => origin + (self.h - 225),
             None => self.h,
-        };
-        position < HBLANK_CLOCKS
+        }
     }
 
     #[must_use]
@@ -1078,3 +1095,7 @@ mod tests {
         assert_eq!(clock, 675 * 10_260);
     }
 }
+
+mod objects;
+mod video;
+pub use video::{HBLANK, Revision, Tia, VBLANK, function_mask};
