@@ -394,7 +394,7 @@
 //!   follows `nes6502` here. `AccuracyCoin` deliberately tolerates differing
 //!   masks. \[9]–\[11]\[13]\[14] (high for corpus, medium for hardware,
 //!   U-1400). For LAS follow Stella, `Gopher2600` and `Mesen2` (§6), despite
-//!   MAME forcing X=$FF and ORing $51 into A.
+//!   MAME forcing X=$FF and `ORing` $51 into A.
 //! - For SHA/AHX ($93/$9F) and TAS/SHS ($9B) let G=A AND X. TAS also
 //!   sets S=G at the final write. For SHX ($9E) G=X and SHY ($9C) G=Y.
 //!   No flags change. Use §4's B,E,Q, with H=wrap8(high(B)+1).
@@ -612,10 +612,10 @@
 //!    MPS 6500 pin diagrams, PDF pp. 33–34.
 //! 4. John West and Marko Mäkelä, [NMOS 65xx instruction notes](https://www.nesdev.org/6502_cpu.txt),
 //!    `64doc` rev 1.8, `6502_cpu.txt:61–114,269–355,524–535,560–807,843–1310`.
-//! 5. NESdev, [CPU unofficial opcodes, Arrangement](https://www.nesdev.org/w/index.php?oldid=23975).
-//! 6. NESdev, [CPU clock](https://www.nesdev.org/w/index.php?oldid=24046)
+//! 5. `NESdev`, [CPU unofficial opcodes, Arrangement](https://www.nesdev.org/w/index.php?oldid=23975).
+//! 6. `NESdev`, [CPU clock](https://www.nesdev.org/w/index.php?oldid=24046)
 //!    and `Visual6502`, [decimal tests and RP2A03G die](https://www.nesdev.org/w/index.php?oldid=19143).
-//! 7. NESdev, [CPU interrupts](https://www.nesdev.org/w/index.php?oldid=21632),
+//! 7. `NESdev`, [CPU interrupts](https://www.nesdev.org/w/index.php?oldid=21632),
 //!    [power-up measurements](https://www.nesdev.org/w/index.php?oldid=22091)
 //!    and Michael Steil, [Visual6502 reset trace](https://www.pagetable.com/?p=410).
 //! 8. [SingleStepTests 65x02](https://github.com/SingleStepTests/65x02/tree/2f6980a2d95757486c7bee24355c360e40e2a224),
@@ -634,7 +634,7 @@
 //! 11. [Gopher2600](https://github.com/JetSetIlly/Gopher2600/tree/ad4c8d52bc797dff10d2a2c8e95a0de679235fa2),
 //!     `hardware/cpu/cpu.go:99–106,151–154,599–618,1489–1497,1520–1607,1693–1747`,
 //!     `hardware/tia/tia.go:195–199,293–299`.
-//! 12. NESdev, [DMA, halt and repeated reads](https://www.nesdev.org/w/index.php?oldid=23450).
+//! 12. `NESdev`, [DMA, halt and repeated reads](https://www.nesdev.org/w/index.php?oldid=23450).
 //! 13. [Mesen2](https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2),
 //!     `Core/NES/NesCpu.cpp:33–35,178–238,294–320,327–361,571–580`,
 //!     `Core/NES/NesCpu.h:432–448,693–700,716–800`.
