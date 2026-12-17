@@ -59,3 +59,8 @@ $(OUT)/game-h32.o: GAME_FLAGS := --defsym H32=1
 $(OUT)/game-pal.o: GAME_FLAGS := --defsym PAL=1
 $(GAME_ROMS:%=$(OUT)/%.o): game-like.s save-results.inc $(OUT)/game-sound.bin
 	$(CROSS)as -m68000 --register-prefix-optional -I "$(OUT)" $(GAME_FLAGS) -o "$@" "$<"
+
+# Keep this opt-in so the Mega Drive default does not install AS.
+.PHONY: ngp
+ngp:
+	$(MAKE) -C ngp $(if $(filter command,$(origin OUT)),OUT="$(abspath $(OUT))/ngp")
