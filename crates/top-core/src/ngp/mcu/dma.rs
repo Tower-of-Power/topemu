@@ -63,6 +63,13 @@ fn width(mode: u8) -> Result<u8, Fault> {
     }
 }
 impl Mcu {
+    /// # Errors
+    /// A reserved mode is reported after the CPU has accepted the DMA
+    /// offer, because the mode lives only in the CPU's channel tuples
+    /// and the offer is made without them. The fault is terminal: the
+    /// board stops the run as unknown hardware, and the CPU/MCU pair it
+    /// leaves (accepted DMA, no active unit) is rejected by
+    /// [`Mcu::validate_cpu`], so it can neither resume nor be restored.
     pub(super) fn start_dma(&mut self, cpu: &Cpu) -> Result<(), Fault> {
         let channel = self.irq.sampled_channel;
         let width = width(cpu.registers().dma[usize::from(channel)].mode)?;
@@ -230,13 +237,31 @@ impl Unit {
         self.phase = Phase::Start;
         Ok(())
     }
+    /// Take the data of a finished beat. The beat's side effect has run
+    /// by now, so the unit always leaves `Finish` and a later transition
+    /// can never run `finish` again for this beat (the next beat's
+    /// `finish` runs normally). An unspecified byte of a read still stops
+    /// the run (`Stop::Unspecified` is fatal for the board); the unit then
+    /// holds only the specified bytes, zero elsewhere. Only the two byte
+    /// bits of a beat exist, so higher bits are never set by a sound board.
     fn receive(&mut self, data: Data) -> Stop {
-        if data.unspecified != 0 && !self.req.write {
-            return Stop::Unspecified;
+        let mut value = data.value;
+        let unspecified = data.unspecified != 0 && !self.req.write;
+        if unspecified {
+            if data.unspecified & 1 != 0 {
+                value &= 0xff00;
+            }
+            if data.unspecified & 2 != 0 {
+                value &= 0x00ff;
+            }
         }
-        self.result = data.value;
+        self.result = value;
         self.phase = Phase::Commit;
-        Stop::Progress
+        if unspecified {
+            Stop::Unspecified
+        } else {
+            Stop::Progress
+        }
     }
     fn progress(&mut self, cpu: &Cpu, bus: &mut impl MainBus, limit: u64) -> Result<Stop, Fault> {
         let r = self.req;
