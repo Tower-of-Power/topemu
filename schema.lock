@@ -148,3 +148,6 @@
 
 # Atari 2600 timed and decoded cartridge latches: WD pending layout, FA2 flash command, 4A50 previous cycle (ADR-0020, I-CART2).
 41323643 4 0141f3d3aa17cb73
+
+# Atari 2600 TIA audio channels and the 48 kHz mixer (ADR-0020, I-TIA2).
+41323653 1 10c02799fe524ee1
