@@ -13,7 +13,7 @@
 //!
 //! The TLCS-900/H runs the SNK system ROM and cartridge program. It shares a
 //! 4 KiB RAM with the sound Z80, which has no private ROM on the board. The
-//! KxGE drives the 160 × 152 LCD. Low I/O combines MCU peripherals and
+//! `KxGE` drives the 160 × 152 LCD. Low I/O combines MCU peripherals and
 //! console-specific wiring. The MCU register and pin contract is issue #320,
 //! video is #322, sound is #323, and cartridge flash is #324. \[1]\[5]\[8]\[10]
 //!
@@ -185,12 +185,12 @@
 //!    battery warning. Firmware chooses the exact prompts and defaults. MAME
 //!    reports that an initial Power cycle is required to save the settings.
 //!    ares offers optional boot-ROM patching and synthesizes a Power press in
-//!    BIOS HALT. Those are emulator policies. TopEmu's boot should execute the
+//!    BIOS HALT. Those are emulator policies. `TopEmu`'s boot should execute the
 //!    unmodified ROM and model the power input. \[1]\[3]\[7]\[8]\[13]\[16]
 //!
 //! 8. **BIOS calls for the debugger.** Put the numeric selector in RW3 with
 //!    the arguments in register bank 3. Games can use SWI 1 or link SNK's
-//!    SYSTEM_CALL wrapper for an indirect subroutine call. SWI 1 masks ordinary
+//!    `SYSTEM_CALL` wrapper for an indirect subroutine call. SWI 1 masks ordinary
 //!    interrupts during dispatch. SNK specifies this route for shutdown and
 //!    flash operations. Each entry is four bytes at $FFFE00 + 4 × ID. The
 //!    actual target is the low 24 bits of that BIOS's entry, independent of
@@ -209,33 +209,33 @@
 //!
 //!    | ID | Name | Inputs | Outputs | Effect |
 //!    |---|---|---|---|---|
-//!    | $00 | VECT_SHUTDOWN | — | No ordinary return | Begin the BIOS power-down sequence. |
-//!    | $01 | VECT_CLOCKGEARSET | RB3 gear 0–4, RC3 nonzero to auto-restore fast gear on panel input | — | Change the TLCS clock gear independently of the other board domains. |
-//!    | $02 | VECT_RTCGET | XHL3 destination | Seven bytes through XHL3 | Write BCD year, month, day, hour, minute, second, then leap phase in bits 7–4 and weekday in bits 3–0. |
+//!    | $00 | `VECT_SHUTDOWN` | — | No ordinary return | Begin the BIOS power-down sequence. |
+//!    | $01 | `VECT_CLOCKGEARSET` | RB3 gear 0–4, RC3 nonzero to auto-restore fast gear on panel input | — | Change the TLCS clock gear independently of the other board domains. |
+//!    | $02 | `VECT_RTCGET` | XHL3 destination | Seven bytes through XHL3 | Write BCD year, month, day, hour, minute, second, then leap phase in bits 7–4 and weekday in bits 3–0. |
 //!    | $03 | Unnamed | XHL3 points to a time record in examined retail BIOSes | Unverified | Validates time fields. The full contract is undocumented. |
-//!    | $04 | VECT_INTLVSET | RB3 level 0–5, RC3 source 0–9 | — | Change priority while preserving a pending request. Zero disables. |
-//!    | $05 | VECT_SYSFONTSET | RA3 high nibble background, low nibble foreground, each 0–3 | — | Load 256 system glyph patterns into $00A000–$00AFFF. |
-//!    | $06 | VECT_FLASHWRITE | RA3 chip, RBC3 count of 256-byte units, XHL3 source, XDE3 chip-relative destination | RA3 status | Program flash. RBC3/XHL3/XDE3 may change. |
-//!    | $07 | VECT_FLASHALLERS | RA3 chip | RA3 status | Erase unprotected blocks on the selected chip. |
-//!    | $08 | VECT_FLASHERS | RA3 chip, RB3 block | RA3 status | Erase one unprotected block. SNK documents special handling for 16 Mbit blocks 32–34. |
-//!    | $09 | VECT_ALARMSET | QC3 day, RB3 hour, RC3 minute | RA3 success/failure | Arm the active game's alarm for the running state. Calls the game's $6FC8 hook on a match, subject to the cartridge check. |
+//!    | $04 | `VECT_INTLVSET` | RB3 level 0–5, RC3 source 0–9 | — | Change priority while preserving a pending request. Zero disables. |
+//!    | $05 | `VECT_SYSFONTSET` | RA3 high nibble background, low nibble foreground, each 0–3 | — | Load 256 system glyph patterns into $00A000–$00AFFF. |
+//!    | $06 | `VECT_FLASHWRITE` | RA3 chip, RBC3 count of 256-byte units, XHL3 source, XDE3 chip-relative destination | RA3 status | Program flash. RBC3/XHL3/XDE3 may change. |
+//!    | $07 | `VECT_FLASHALLERS` | RA3 chip | RA3 status | Erase unprotected blocks on the selected chip. |
+//!    | $08 | `VECT_FLASHERS` | RA3 chip, RB3 block | RA3 status | Erase one unprotected block. SNK documents special handling for 16 Mbit blocks 32–34. |
+//!    | $09 | `VECT_ALARMSET` | QC3 day, RB3 hour, RC3 minute | RA3 success/failure | Arm the active game's alarm for the running state. Calls the game's $6FC8 hook on a match, subject to the cartridge check. |
 //!    | $0A | Unnamed | Unverified on mono | Unverified on mono | Color World returns immediately. English mono uses a display-related routine. |
-//!    | $0B | VECT_ALARMDOWNSET | QC3 day, RB3 hour, RC3 minute | RA3 success/failure | Arm a wake alarm for the matching cartridge while powered off. Set the alarm boot flag on wake. |
+//!    | $0B | `VECT_ALARMDOWNSET` | QC3 day, RB3 hour, RC3 minute | RA3 success/failure | Arm a wake alarm for the matching cartridge while powered off. Set the alarm boot flag on wake. |
 //!    | $0C | Unnamed | Unknown | Unknown | Populated in the inspected BIOSes. |
-//!    | $0D | VECT_FLASHPROTECT | RA3 = 1, RB3 first block, RC3 chip type (0/1/2 = 4/8/16 Mbit), RD3 number of blocks | RA3 status | Development-card CS1 operation. May clobber about $400 bytes from $006000. Protected blocks resist programming and erasing. |
-//!    | $0E | VECT_GEMODESET | RA3 $00 for K1GE compatibility, $10 for native K2GE | — | Mode switches immediately on Color BIOS. Actual register bit polarity is given below. |
+//!    | $0D | `VECT_FLASHPROTECT` | RA3 = 1, RB3 first block, RC3 chip type (0/1/2 = 4/8/16 Mbit), RD3 number of blocks | RA3 status | Development-card CS1 operation. May clobber about $400 bytes from $006000. Protected blocks resist programming and erasing. |
+//!    | $0E | `VECT_GEMODESET` | RA3 $00 for K1GE compatibility, $10 for native K2GE | — | Mode switches immediately on Color BIOS. Actual register bit polarity is given below. |
 //!    | $0F | Unnamed | — in examined retail BIOSes | — in examined retail BIOSes | Immediate return in English mono and World Color. The beta slot is null. |
-//!    | $10 | VECT_COMINIT | — | — | Initialize serial communication ports and BIOS state. |
-//!    | $11 | VECT_COMSENDSTART | — | — | Start transmission of the queued bytes. |
-//!    | $12 | VECT_COMRECIVESTART | — | — | Enable reception. |
-//!    | $13 | VECT_COMCREATEDATA | RB3 byte | RA3 buffer status | Append to the 64-byte transmit ring or report full. |
-//!    | $14 | VECT_COMGETDATA | — | RA3 buffer status, RB3 received byte on success | Dequeue a byte or report empty. |
-//!    | $15 | VECT_COMONRTS | — | — | Drive RTS low so the peer may transmit. |
-//!    | $16 | VECT_COMOFFRTS | — | — | Drive RTS high to pause the peer. |
-//!    | $17 | VECT_COMSENDSTATUS | — | RWA3 count and error bits | Report transmit FIFO occupancy and overflow status. |
-//!    | $18 | VECT_COMRECIVESTATUS | — | RWA3 count and error bits | Report receive occupancy, overflow, framing, parity and overrun, then clear receive error flags. |
-//!    | $19 | VECT_COMCREATEBUFDATA | XHL3 source, RB3 byte count | XHL3 next source, RB3 bytes remaining | Append as much of the source buffer as fits. |
-//!    | $1A | VECT_COMGETBUFDATA | XHL3 destination, RB3 byte count | XHL3 next destination, RB3 bytes remaining | Drain available bytes into the destination up to the requested count. |
+//!    | $10 | `VECT_COMINIT` | — | — | Initialize serial communication ports and BIOS state. |
+//!    | $11 | `VECT_COMSENDSTART` | — | — | Start transmission of the queued bytes. |
+//!    | $12 | `VECT_COMRECIVESTART` | — | — | Enable reception. |
+//!    | $13 | `VECT_COMCREATEDATA` | RB3 byte | RA3 buffer status | Append to the 64-byte transmit ring or report full. |
+//!    | $14 | `VECT_COMGETDATA` | — | RA3 buffer status, RB3 received byte on success | Dequeue a byte or report empty. |
+//!    | $15 | `VECT_COMONRTS` | — | — | Drive RTS low so the peer may transmit. |
+//!    | $16 | `VECT_COMOFFRTS` | — | — | Drive RTS high to pause the peer. |
+//!    | $17 | `VECT_COMSENDSTATUS` | — | RWA3 count and error bits | Report transmit FIFO occupancy and overflow status. |
+//!    | $18 | `VECT_COMRECIVESTATUS` | — | RWA3 count and error bits | Report receive occupancy, overflow, framing, parity and overrun, then clear receive error flags. |
+//!    | $19 | `VECT_COMCREATEBUFDATA` | XHL3 source, RB3 byte count | XHL3 next source, RB3 bytes remaining | Append as much of the source buffer as fits. |
+//!    | $1A | `VECT_COMGETBUFDATA` | XHL3 destination, RB3 byte count | XHL3 next destination, RB3 bytes remaining | Drain available bytes into the destination up to the requested count. |
 //!
 //!    INTLVSET source 0 is RTC alarm, 1 is Z80, 2–5 are timers 0–3 and
 //!    6–9 are micro-DMA completion 0–3. Alarm fields are BCD and $FF makes
@@ -259,7 +259,7 @@
 //!    $6F80. Backup-good is separate at $B1. Firmware can force shutdown on
 //!    Power. For low voltage and optional inactivity timeout (documented as
 //!    ten minutes), software should poll $6F85, finish any flash save and
-//!    promptly invoke VECT_SHUTDOWN. The BIOS power-down/up path writes $50/$05
+//!    promptly invoke `VECT_SHUTDOWN`. The BIOS power-down/up path writes $50/$05
 //!    respectively to $B6 in the inspected BIOSes. Use the actual shutdown
 //!    path and off/wait state to identify a completed guest shutdown, since a
 //!    title can call the vector and there can still be firmware work before
@@ -318,7 +318,7 @@
 //!
 //!     SNK documents the MODE write as privileged. On K2GE, bit 7 at $87E2
 //!     is 0 for native color (reset) and 1 for K1GE upper-palette
-//!     compatibility. The Color BIOS's VECT_GEMODESET writes $AA to $87F0,
+//!     compatibility. The Color BIOS's `VECT_GEMODESET` writes $AA to $87F0,
 //!     sets MODE and updates $6F95, then writes $55 to $87F0. MAME gates
 //!     MODE on the $AA latch, which matches that firmware sequence. ares
 //!     instead gates it on execution from the BIOS range and ignores direct
@@ -334,7 +334,7 @@
 //!     play music and display a title-specific incompatibility warning.
 //!     Match of the Millennium also has its own warning artwork and messages.
 //!     These paths require the cartridge entry to run. The available evidence
-//!     does not support a universal BIOS reject screen on $10. TopEmu should
+//!     does not support a universal BIOS reject screen on $10. `TopEmu` should
 //!     let the selected firmware and cartridge execute the path, without
 //!     using the header as a frontend compatibility gate. \[1]\[5]\[13]\[14]
 //!
@@ -356,7 +356,7 @@
 //! 12. **Raster period and tick grid.** The default terminal-line byte is
 //!     $C6. Lines 0 through $C6 count inclusively, so a frame is 515 × 199
 //!     = 102,485 master clocks and the rate is exactly 6,144,000/102,485 Hz
-//!     (about 59.95 Hz). In ares, VBlank begins at line 152 and the raster
+//!     (about 59.95 Hz). In ares, `VBlank` begins at line 152 and the raster
 //!     returns to line 0 after the terminal line. Writing $8006 updates the
 //!     terminal value immediately, clamped to at least 152. It affects
 //!     comparisons at subsequent line boundaries. Lowering it below the
@@ -408,7 +408,7 @@
 //! # References
 //!
 //! 1. SNK, [System Programming Reference Manual](https://neogeopocket.es/articles/desarrollo-docs/system-programming/),
-//!    “NeoGeo Pocket Function Table,” “Memory Map,” “User Program Startup/Shutdown”
+//!    “`NeoGeo` Pocket Function Table,” “Memory Map,” “User Program Startup/Shutdown”
 //!    and “System Program Management Area” (official).
 //! 2. SNK, [System Call Reference Manual v1.0](https://neogeopocket.es/articles/desarrollo-docs/system-calls/)
 //!    and [System Library](https://neogeopocket.es/articles/desarrollo-docs/system-library/),
