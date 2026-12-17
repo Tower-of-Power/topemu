@@ -312,6 +312,8 @@ pub struct A2600Session {
     equality: Box<Slot<Machine>>,
     arenas: Box<Arenas>,
     grid: Box<Grid>,
+    /// The grid holds a predicted field, not the retained one.
+    grid_predicted: bool,
     pcm: Pcm,
     shown: Shown,
     phosphor: Phosphor,
@@ -380,6 +382,7 @@ impl A2600Session {
             equality: Box::new(system.slot()),
             arenas: Box::new(Arenas::new()),
             grid: Box::new(Grid::new()),
+            grid_predicted: false,
             pcm: Pcm {
                 first: 0,
                 frames: Vec::with_capacity(PCM_PAIRS),
@@ -458,6 +461,7 @@ impl A2600Session {
             Crop::Auto => self
                 .settings
                 .catalogue_window
+                .filter(|window| window.valid())
                 .unwrap_or_else(|| self.auto_crop.window()),
         }
     }
@@ -480,8 +484,9 @@ impl A2600Session {
     fn presentation_changed(&mut self) {
         self.phosphor.invalidate();
         self.auto_crop.discontinuity();
-        if self.shown.info.is_some() {
-            // Repaint the retained field's picture under the new settings.
+        // After a prediction the grid holds the predicted field, so the
+        // retained picture is left for the next field to replace.
+        if self.shown.info.is_some() && !self.grid_predicted {
             self.repaint();
         }
     }
@@ -716,6 +721,11 @@ impl A2600Session {
         self.phosphor.invalidate();
         self.auto_crop.discontinuity();
         self.prediction = None;
+        self.grid_predicted = true;
+        // A recording cannot span a load or rewind: its later cuts no longer
+        // follow its earlier events.
+        self.movie = None;
+        self.port_movie = None;
         self.check_eeprom_branch();
     }
 
@@ -746,6 +756,7 @@ impl A2600Session {
         };
         let info = crate::project_info(field.info);
         let laid_out = self.grid.load(&field);
+        self.grid_predicted = false;
         let vid2 = field.digest();
         self.digests = vid2
             .zip(self.pcm.digest())
@@ -812,6 +823,7 @@ impl A2600Session {
             if lead == depth.get() {
                 let info = crate::project_info(field.info);
                 self.grid.load(&field);
+                self.grid_predicted = true;
                 prediction.shown.picture.paint(
                     &self.grid,
                     match self.settings.crop {
@@ -820,6 +832,7 @@ impl A2600Session {
                         Crop::Auto => self
                             .settings
                             .catalogue_window
+                            .filter(|window| window.valid())
                             .unwrap_or_else(|| self.auto_crop.window()),
                     },
                     self.settings.palette(),

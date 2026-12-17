@@ -2,7 +2,6 @@
 //! Session tests on synthetic, hand-assembled programs. They exercise the
 //! detected-field delivery, state, rewind, run-ahead, movies, persistence and
 //! presentation without any retail image.
-extern crate std;
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -511,6 +510,7 @@ fn controllers_swap_live_and_record_in_the_port_movie() {
     run(&mut session);
     session.begin_port_movie().unwrap();
     let before = session.state_hash().unwrap();
+    let cut = session.cut();
     assert_eq!(
         session.device(0),
         Some(u32::from(Controller::Joystick.code()))
@@ -518,11 +518,8 @@ fn controllers_swap_live_and_record_in_the_port_movie() {
     session
         .set_device(0, u32::from(Controller::Paddles.code()))
         .unwrap();
-    // The machine was not rebuilt: it is the same lineage at the same cut.
-    assert_eq!(
-        session.cut().edge % LINE_TICKS,
-        session.cut().edge % LINE_TICKS
-    );
+    // The machine was not rebuilt: the cut did not move.
+    assert_eq!(session.cut(), cut);
     run(&mut session);
     assert_eq!(
         session.device(0),
@@ -925,4 +922,28 @@ fn power_on_reset_is_a_recorded_input_and_soft_reset_is_unsupported() {
     assert!(run(&mut session).digests.is_none());
     let field = run(&mut session);
     assert!(field.digests.is_some());
+}
+
+#[test]
+fn a_speculative_field_keeps_the_eeprom_unconfirmed_for_the_session() {
+    let mut session = saveable();
+    let mut sink = Sink::default();
+    run_with(&mut session, ExecutionPhase::Speculative, &mut sink);
+    run_with(&mut session, ExecutionPhase::Retained, &mut sink);
+    assert!(session.save_write().is_none());
+    assert_eq!(session.confirmed_eeprom().unwrap()[0x22], 0xff);
+}
+
+#[test]
+fn a_load_ends_a_recording() {
+    let mut session = boot(kernel(false));
+    run(&mut session);
+    session.begin_movie().unwrap();
+    session.begin_port_movie().unwrap();
+    let state = bytes(&mut session, StateContext::SameInstance);
+    session
+        .load_state(StateContext::SameInstance, StateSource::Bytes(&state))
+        .unwrap();
+    assert!(session.finish_movie().is_none());
+    assert!(session.finish_port_movie().is_none());
 }
