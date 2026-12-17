@@ -6,7 +6,9 @@ use super::{
     sound,
 };
 use sha2::{Digest, Sha256};
+use top_audio::ngp::NgpMixer;
 use top_bus::RecordPhase;
+use top_psg::t6w28::{T6w28, T6w28State};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful, describe_instance,
     file::{
@@ -28,6 +30,10 @@ pub struct Scalars {
     sound: top_z80::Z80State,
     #[id(5)]
     rtc: Rtc,
+    #[id(6)]
+    psg: T6w28State,
+    #[id(7)]
+    mixer: NgpMixer,
 }
 
 impl Machine {
@@ -38,6 +44,8 @@ impl Machine {
             mcu: self.mcu,
             cpu: top_tlcs900::Scalars::COLD,
             sound: *self.sound.state(),
+            psg: *self.audio.psg.state(),
+            mixer: self.audio.mixer,
         };
         self.save_scalars(&mut s);
         s
@@ -47,7 +55,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"NGP ";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     fn config(&self) -> &Config {
         &self.config
     }
@@ -57,6 +65,8 @@ impl Stateful for Machine {
         s.mcu = self.mcu;
         self.cpu.save_scalars(&mut s.cpu);
         self.sound.save_scalars(&mut s.sound);
+        self.audio.psg.save_scalars(&mut s.psg);
+        self.audio.mixer.save_scalars(&mut s.mixer);
     }
     fn load_scalars(&mut self, s: &Scalars) {
         self.board = s.board;
@@ -64,6 +74,13 @@ impl Stateful for Machine {
         self.mcu = s.mcu;
         self.cpu.load_scalars(&s.cpu);
         self.sound.load_scalars(&s.sound);
+        self.audio.psg.load_scalars(&s.psg);
+        self.audio.mixer.load_scalars(&s.mixer);
+        // A retained run replays from its recovery image. Pairs captured by the
+        // withdrawn attempt must not be published twice.
+        if let Some(capture) = &mut self.audio.output {
+            capture.frames.clear();
+        }
     }
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.memory.work);
@@ -84,6 +101,8 @@ impl Stateful for Machine {
         describe_instance::<Rtc, W>(*b"NPRT", w);
         describe_instance::<Cpu, W>(*b"NPTL", w);
         describe_instance::<Z80, W>(*b"NPZ8", w);
+        describe_instance::<T6w28, W>(T6w28::PATH, w);
+        describe_instance::<NgpMixer, W>(NgpMixer::PATH, w);
     }
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         f(PATH, Self::CHUNK, scalar_hash(PATH, Self::CHUNK, &s.board));
@@ -107,6 +126,16 @@ impl Stateful for Machine {
             Z80::CHUNK,
             scalar_hash(*b"NPZ8", Z80::CHUNK, &s.sound),
         );
+        f(
+            T6w28::PATH,
+            T6w28::CHUNK,
+            scalar_hash(T6w28::PATH, T6w28::CHUNK, &s.psg),
+        );
+        f(
+            NgpMixer::PATH,
+            NgpMixer::CHUNK,
+            scalar_hash(NgpMixer::PATH, NgpMixer::CHUNK, &s.mixer),
+        );
     }
     fn validate(s: &Scalars, c: &Config) -> Result<(), StateError> {
         Rtc::validate(&s.rtc, &())?;
@@ -115,6 +144,8 @@ impl Stateful for Machine {
         cpu.load_scalars(&s.cpu);
         s.mcu.validate_cpu(&cpu)?;
         Z80::validate(&s.sound, &sound::CONFIG)?;
+        T6w28::validate(&s.psg, &())?;
+        NgpMixer::validate(&s.mixer, &())?;
         let b = &s.board;
         let tx = &b.sound;
         Z80::validate_transaction(&s.sound, tx, 0)?;
@@ -173,6 +204,7 @@ impl Stateful for Machine {
             || s.rtc.next < t
             || s.rtc.next - t > Grid::TICKS_PER_SECOND
             || !b.raster.valid_at(t)
+            || s.mixer.frontier() != t
             || b.shared_until > t && !shared_grant && b.shared_m1_tail.is_none()
             || b.shared_m1_tail.is_some_and(|edge| {
                 shared_grant || edge >= t || edge.saturating_add(sound::M1_TAIL) != b.shared_until
@@ -223,7 +255,25 @@ impl FileMachine for Machine {
             &mut s.rtc,
         )?;
         s.cpu.visit_file(*b"NPTL", v)?;
-        s.sound.visit_file(*b"NPZ8", v)
+        s.sound.visit_file(*b"NPZ8", v)?;
+        v.instance(
+            T6w28::PATH,
+            &Schema {
+                tag: T6w28::CHUNK,
+                version: T6w28::VERSION,
+                previous: None,
+            },
+            &mut s.psg,
+        )?;
+        v.instance(
+            NgpMixer::PATH,
+            &Schema {
+                tag: NgpMixer::CHUNK,
+                version: NgpMixer::VERSION,
+                previous: None,
+            },
+            &mut s.mixer,
+        )
     }
 }
 
@@ -267,8 +317,8 @@ impl Media {
                     bytes: &self.bios,
                 },
                 IdentityField {
-                    name: "NGP tie, cut and input revisions",
-                    bytes: &[1, 1, 1],
+                    name: "NGP tie, cut, input and audio revisions",
+                    bytes: &[1, 1, 1, 1],
                 },
             ],
             manifest: &self.images,

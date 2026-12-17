@@ -23,3 +23,5 @@ Write a distinctive tone or attenuation from each CPU under every gate combinati
 ## Current implementation choice
 
 The spec follows ares for admission, source selection, paused oscillator state and independent Z80 control. See U-1350 for direct DAC bus behavior and U-1351 for the analog routes.
+
+SND2 (#1003) wires that choice into `System<Ngp>`. A main-bus write to `$A0`/`$A1` and a Z80 write to `$4000`/`$4001` reach the T6W28 at the tick their beat takes effect. When both land on one tick, the Z80 write is applied last. `$B9` never touches the PSG or the mixer. Neither the host Reset input nor a Z80 restart resets the chip, the source selector or the DAC holds, because no reference shows a coupling. Reads of `$A0..$A3` and `$B8` stay `$00`.

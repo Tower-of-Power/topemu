@@ -3,16 +3,24 @@ use super::*;
 
 #[test]
 fn layout() {
-    let row = alloc::format!("4e475020 2 {:016x}", top_state::file::layout::<Board>());
-    assert!(
-        include_str!("../../../../schema.lock")
-            .lines()
-            .any(|l| l == row),
-        "missing {row}"
-    );
+    let lock = include_str!("../../../../schema.lock");
+    for row in [
+        alloc::format!("4e475020 3 {:016x}", top_state::file::layout::<Board>()),
+        alloc::format!(
+            "54365738 1 {:016x}",
+            top_state::file::layout::<top_psg::t6w28::T6w28State>()
+        ),
+        alloc::format!(
+            "4e50414d 1 {:016x}",
+            top_state::file::layout::<top_audio::ngp::NgpMixer>()
+        ),
+    ] {
+        assert!(lock.lines().any(|l| l == row), "missing {row}");
+    }
 }
 
 extern crate std;
+mod audio_wiring;
 use crate::{Inspect, Play, Rewind, RunOutcome};
 use alloc::{vec, vec::Vec};
 use top_bus::{Apply, Class, Event, Flow, Observer, ProbeEvent, Reservation};
@@ -49,6 +57,11 @@ impl Rewind for Trace {
 // Project-authored bytes checked against the complete AS images by
 // testroms/ngp/verify.py. The checked-in File fixture uses these exact media.
 fn hello(model: Model) -> System<Ngp> {
+    guest(model, &[0xf1, 0, 0x40, 0, 0xa5, 0x68, 0xfe])
+}
+
+/// The assembled reset stub with `program` placed at the cartridge entry.
+fn guest(model: Model, program: &[u8]) -> System<Ngp> {
     let mut bios = vec![0xff; BIOS_LEN];
     let reset = [
         6, 7, 0x47, 0, 0x6c, 0, 0, 0x08, 0x3c, 0x20, 0x08, 0x3d, 0xff, 0x08, 0x3e, 0x80, 0x08,
@@ -63,7 +76,7 @@ fn hello(model: Model) -> System<Ngp> {
     cart[28..32].copy_from_slice(&0x20_0040u32.to_le_bytes());
     cart[35] = 16;
     cart[36..48].copy_from_slice(b"TOPEMU HELLO");
-    cart[64..71].copy_from_slice(&[0xf1, 0, 0x40, 0, 0xa5, 0x68, 0xfe]);
+    cart[64..64 + program.len()].copy_from_slice(program);
     System::ngp_testboot(model, bios.into(), cart.into(), NonZeroU64::MIN).unwrap()
 }
 
@@ -129,7 +142,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
     assert_eq!(straight.ngp_peek(0x4000), 0xa5);
     assert_eq!(straight.ngp_registers().index[3], 0x6c00);
     let expected = hash(&mut straight);
-    assert_eq!(expected, 0x9404_1ee9_6e3a_1835);
+    assert_eq!(expected, 0xc267_e719_ddb8_ec54);
     std::println!(
         "pending={} pass={} hash={expected:016x}",
         writes[0].at.edge,
@@ -278,6 +291,7 @@ fn poke(s: &mut System<Ngp>, a: u32, v: u8) {
         mcu: &mut m.mcu,
         memory: &mut m.memory,
         sound: &mut m.sound,
+        audio: &mut m.audio,
         data: top_tlcs900::Data::default(),
     }
     .write(a, v, at);
@@ -825,8 +839,8 @@ fn rejects_future_shared_hold_without_a_grant() {
 
 #[test]
 fn hello_file_continues_from_tick_16384() {
-    // NGPC, fixed RTC, no input, saved from the assembled testboot pair.
-    let bytes = include_bytes!("../../tests/fixtures/ngp-hello-epoch-3.topstate");
+    // NGPC, fixed RTC, no input, saved from the assembled testboot pair at epoch 4.
+    let bytes = include_bytes!("../../tests/fixtures/ngp-hello-epoch-4.topstate");
     let mut resumed = hello(Model::Ngpc);
     let mut scratch = resumed.state_scratch();
     let (_, chunks) = resumed.ngp_file_requirements(&mut scratch).unwrap();
