@@ -440,6 +440,12 @@ U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1
 | [U-1354](U-1354-ngp-flash-busy-status.md) | ngp | Flash busy status | What are the per-profile poll bits and deadlines for successful and failed operations? | medium — affects save completion, instruction fetches and watchdog interaction |
 | [U-1355](U-1355-ngp-bios-flash-traces.md) | ngp | BIOS flash calls | What command, status and return sequences do individual retail BIOS builds use? | medium — may affect boot and saves on specific firmware revisions |
 
+| [U-1430](U-1430-riot-power-on-contents.md) | a2600 | RIOT power-on state | What do the 128 RAM cells and the timer's initial counter contain at power-on on real silicon, per chip and power cycle? | high — uninitialised RAM reads are a top homebrew bug class; session-seeded meanwhile |
+| [U-1431](U-1431-riot-intim-read-prescaler-phase.md) | a2600 | RIOT interval timer | When an INTIM read ends the free run, does the prescaler resume on its free-cycling phase or restart (and if it restarts, does the first decrement come after 1 cycle or a full divider)? | medium — elapsed-time readers that keep timing after underflow see up to one prescaler count of error |
+| [U-1432](U-1432-riot-pa7-edge-sampling-latency.md) | a2600 | RIOT PA7 edge flag | Through what synchroniser/latency does a PA7 pin transition reach TIMINT bit 6, what pulse widths register, and what level does the detector start from at power-on? | low — only software polling the edge flag (or peripherals pulsing the line) depends on it |
+| [U-1433](U-1433-riot-timer-wrap-read-protection-window.md) | a2600 | RIOT timer wrap cycle | How wide (in cycles) is the read/write protection at the `$00`→`$FF` wrap, does a TIMxT write in the window leave the flag set with the new value free-running, and do later free-run re-wraps protect the same way? | medium — timer polling loops and timer test ROMs land exactly on this boundary |
+| [U-1434](U-1434-riot-port-a-output-read-pulldown.md) | a2600 | RIOT port A | Does an output-configured port A bit with latch 1 read back 0 when the peripheral holds the pin low (wired-AND), or always read the latch? | medium — keypad/SaveKey-class peripherals that contest output lines |
+
 ## Reading notes
 
 - Duplicates across the M0 sources are merged: each row names every source that raised the question

@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-1430 — RIOT power-on RAM and timer counter contents
+
+- **Question** — What do the 128 RAM cells and the interval timer's initial counter value (and prescaler phase) contain at power-on on real 6532 silicon, and with what distribution across chips and power cycles?
+- **Why it matters** — The 2600 has no BIOS and programs commonly read zero-page RAM before writing it; the initial INTIM value is likewise visible to any program that reads the timer before loading it. Both are classic uninitialised-read bug classes.
+- **What the references say** — The 6532 datasheet's RES description covers only the interrupt enables and the negative-edge arming; it does not state RAM or counter contents (official, by omission \[1]). Stella zeroes the RAM by default (with a randomise option) and seeds the counter from its random generator at ÷1024 (single-source (Stella) \[2]). Gopher2600 zeroes chip memory by default and seeds the counter at ÷1024, optionally random (single-source (Gopher2600) \[3]). MAME's device reset does not initialise the counter at all (single-source (MAME) \[4]). No hardware measurement was found.
+- **How it could be settled** — A test ROM that checksums all 128 cells and reads INTIM before any timer write, run on several consoles/chips with repeated power cycles; record whether values are stable per power cycle and whether they correlate with the environment.
+- **Current implementation choice** — Session-seeded, per plan D10: RAM cells and the initial counter value derive from the composition's durable seed; DDRs, output latches and flags power on at zero, edge polarity negative, prescaler ÷1024 with a fresh phase. See behaviour 12 (`crates/top-riot/src/lib.rs`).
