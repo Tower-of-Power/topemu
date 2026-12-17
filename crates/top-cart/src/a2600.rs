@@ -67,12 +67,14 @@ pub(crate) fn arm_elf_header(head: &[u8]) -> bool {
         && head.get(16..20) == Some(b"\x01\x00\x28\x00")
 }
 
-/// R-CART §16 size evidence can prompt a family choice.
+/// R-CART §16 size evidence can prompt a family choice. The inclusive
+/// 10,240–10,496 byte range is the DPC range in
+/// `crates/top-core/src/a2600/cart/mod.rs` §16.
 pub(crate) fn candidate_size(len: u64) -> bool {
     matches!(
         len,
-        2048 | 4096 | 6144 | 8192 | 8195 | 10240
-            ..=10496
+        2048 | 4096 | 6144 | 8192 | 8195 | 10_240
+            ..=10_496
                 | 12288
                 | 16384
                 | 24576
@@ -89,6 +91,8 @@ pub(crate) fn candidate_size(len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use crate::identify::{
         Family, FamilyChoice, FamilyError, FamilyProvenance, FileName, identify_family,
@@ -142,6 +146,22 @@ mod tests {
     }
 
     #[test]
+    fn atari_prompt_does_not_apply_to_rom_extension() {
+        let mut bytes = [0; 4096];
+        bytes[0] = 0xff;
+        let name = FileName {
+            base: None,
+            extension: Some("rom"),
+        };
+        assert_eq!(
+            identify_family(name, &bytes, bytes.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto),
+            Err(FamilyError::Foreign(crate::identify::Foreign::NotCartridge))
+        );
+    }
+
+    #[test]
     fn atari_catalogue_matches_only_the_complete_payload() {
         let mut bytes = alloc::vec![0; 64 * 1024];
         let len = bytes.len() as u64;
@@ -151,6 +171,32 @@ mod tests {
         assert!(!matches_rows(&bytes[..crate::identify::HEAD], len, row()));
         *bytes.last_mut().unwrap() = 1;
         assert!(!matches_rows(&bytes, len, row()));
+    }
+
+    #[test]
+    #[ignore = "requires the private catalogue image in TOP_ATARI2600_ROM"]
+    fn atari_private_image_resolves_by_full_catalogue_sha1() {
+        use crate::identify::HEAD;
+        use std::{env, fs};
+
+        let path = env::var_os("TOP_ATARI2600_ROM").expect("path to the private Atari image");
+        let bytes = fs::read(path).expect("read the private Atari image");
+        let len = bytes.len() as u64;
+        let digest = format!("{:x}", Sha1::digest(&bytes));
+        assert!(
+            cartridge_rows().any(|(hash, size)| hash == digest && size == len),
+            "SHA-1 {digest} is absent from the cartridge catalogue"
+        );
+        assert!(catalogue_match(&bytes, len));
+        if bytes.len() > HEAD {
+            assert!(!catalogue_match(&bytes[..HEAD], len));
+        }
+        let resolved = identify_family(FileName::default(), &bytes, len, None)
+            .unwrap()
+            .resolve(FamilyChoice::Auto)
+            .unwrap();
+        assert_eq!(resolved.family, Family::Atari2600);
+        assert_eq!(resolved.provenance, FamilyProvenance::Catalogue);
     }
 
     #[test]

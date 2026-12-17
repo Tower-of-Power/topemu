@@ -393,7 +393,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut audio_config = self.audio_config;
         audio_config.output = self.config.settings.master_volume;
         audio_config.output.muted |= !audible;
-        let layout = super::controls::input_layout(staged.family).unwrap_or(self.controls_layout);
+        let layout = super::controls::input_layout_or_default(Some(staged.family));
         let gate = super::compare::open_gate();
         gate.set_open(takes_controllers);
         let mut input = Input::for_layout(

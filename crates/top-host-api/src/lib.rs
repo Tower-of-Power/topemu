@@ -286,7 +286,8 @@ pub const fn multitap_pad(port: u8, socket: u8, ea: bool) -> u8 {
 
 /// Host events are the only way in for outside input (ADR-0003 §10).
 /// `CoreSession::reset` and the `MediaControl` setters push the same
-/// events, stamped at the current cut.
+/// events, stamped at the current cut. Movie and netplay encodings must assign
+/// stable, explicit event tags independent of variant order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostEventKind {
     /// The whole state of one pad. Bit `n` of `buttons` is libretro's
@@ -361,7 +362,9 @@ pub enum HostEventKind {
         reset: bool,
     },
     /// Momentary Game Reset/Select and latched TV type/difficulty levels.
-    /// Difficulty A levels are ordered left, right, and power uses `Reset(PowerOn)`.
+    /// True means pressed for `reset` and `select`, Colour for `color`
+    /// (SWCHB D3 = 1), and position A for each `difficulty_a` entry (left, right).
+    /// Power uses `Reset(PowerOn)`.
     AtariSwitches {
         reset: bool,
         select: bool,
@@ -381,15 +384,18 @@ pub enum HostEventKind {
         steps: i16,
         fire: bool,
     },
-    /// Four keypad rows in order, column bits 0 through 2.
+    /// Four keypad rows in order. Column 1 is bit 0 (pin 5), column 2 is
+    /// bit 1 (pin 9), and column 3 is bit 2 (pin 6), per R-IO §5.
     AtariKeypad {
         port: u32,
         rows: [u8; 4],
     },
     /// Joystick directions (up, down, left, right in bits 0 through 3)
-    /// and the three independent trigger levels. The extra buttons are
-    /// ordered by jack pins 5, 9.
-    AtariBoosterGrip {
+    /// and three independent trigger levels. Extra buttons are ordered by jack
+    /// pins 5, 9. True means pressed. The core applies the attached device's
+    /// polarity: INPT reads 1 for a pressed Booster Grip button and 0 for
+    /// a pressed Mega Drive C or `Joy2B+` button (R-IO §6 item 31, §7 items 32/36).
+    AtariJoypadExtra {
         port: u32,
         directions: u8,
         fire: bool,
