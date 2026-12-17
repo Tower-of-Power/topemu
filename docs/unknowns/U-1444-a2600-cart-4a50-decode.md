@@ -1,0 +1,21 @@
+# U-1444 — 4A50 hardware revisions and aliases
+
+## Question
+
+Which console-space selector aliases and previous-cycle qualifiers apply to each physical 4A50 board revision?
+
+## Why it matters
+
+One misdecoded cross-window branch or read can replace program code or work RAM.
+
+## What the references say
+
+Stella d3b63f6 provides a full port model with previous-data qualification and additional offset toggles (src/emucore/Cart4A50.cxx:86–185,258–324). John Payson describes the design at https://www.haerdin.se/files/vcs/4a50.html. Exact agreement on all mirrors and revisions has medium confidence.
+
+## How it could be settled
+
+Use a synthetic bank-label fixture followed by a representative 4A50 cartridge trace, exercising low/middle/high and the fixed page on consecutive accesses.
+
+## Current implementation choice
+
+Use Stella address/data masks and event order with bounded memory indices.
