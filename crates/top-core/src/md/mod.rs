@@ -260,7 +260,7 @@ const fn rank(master: u8, reverse: bool) -> u8 {
     if reverse { u8::MAX - master } else { master }
 }
 
-/// Observation `application_order`. This is [`rank`], not the reversed loop index.
+/// Observation `application_order`. This is `rank`, not the reversed loop index.
 #[must_use]
 pub const fn application_rank(master: u8, reverse_priority: bool) -> u8 {
     rank(master, reverse_priority)
