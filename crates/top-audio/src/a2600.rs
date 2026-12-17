@@ -129,9 +129,7 @@ impl TiaMixer {
             return self.at == 0 && self.area == 0;
         };
         let start = grid_tick(last, hz);
-        self.at >= start
-            && self.at <= self.next_tick(hz)
-            && self.area <= (self.at - start) * 32_767
+        self.at >= start && self.at <= self.next_tick(hz) && self.area <= (self.at - start) * 32_767
     }
 }
 
@@ -196,7 +194,13 @@ mod tests {
 
     #[test]
     fn tia_mixer_any_split_emits_the_same_frames() {
-        let changes = [(700, 12_345), (3355, 777), (4000, 32_767), (9000, 99), (20_000, 5)];
+        let changes = [
+            (700, 12_345),
+            (3355, 777),
+            (4000, 32_767),
+            (9000, 99),
+            (20_000, 5),
+        ];
         let total = 40_000;
         let drive = |cuts: &[u64]| {
             // A cut sorts before a level change at the same tick.

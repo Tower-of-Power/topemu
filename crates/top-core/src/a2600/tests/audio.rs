@@ -73,7 +73,7 @@ fn writes(rom: &[u8], until: u64) -> Vec<(u64, u8, u8)> {
                 effect,
                 ..
             } if (0x15..=0x1a).contains(&(addr & 0x3f)) => {
-                Some((effect + 1, (addr & 0x3f) as u8, data as u8))
+                Some((effect + 1, (addr & 0x3f) as u8, u8::try_from(data).unwrap()))
             }
             _ => None,
         })
@@ -84,6 +84,7 @@ fn writes(rom: &[u8], until: u64) -> Vec<(u64, u8, u8)> {
 // clock at a time with explicit bit arrays, then the grid mean by direct
 // summation over the held levels.
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools, reason = "held hardware signals")]
 struct Chan {
     c: u8,
     f: u8,
@@ -98,7 +99,7 @@ struct Chan {
     sum: u32,
 }
 
-fn n_value(n: &[bool; 5]) -> u8 {
+fn n_value(n: [bool; 5]) -> u8 {
     (0..5).map(|i| u8::from(n[i]) << i).sum()
 }
 
@@ -123,7 +124,7 @@ impl Chan {
         if self.enable {
             self.gate = match self.c & 3 {
                 0 | 1 => true,
-                2 => matches!(n_value(&self.n), 2 | 3),
+                2 => matches!(n_value(self.n), 2 | 3),
                 _ => self.n[0],
             };
             self.n0 = self.n[0];
@@ -155,7 +156,8 @@ impl Chan {
                 1..=3 => q.iter().all(|&b| !b) || q[0] != q[1],
                 4..=7 => !q[3],
                 8..=11 => self.n0,
-                _ => !q[1] || (q[3] && !q[2] && q[1]),
+                // Q1 is set on this side, so Q3 Q2 Q1 = 101 reduces to Q3 and not Q2.
+                _ => !q[1] || (q[3] && !q[2]),
             };
             self.q = [q[1], q[2], q[3], bit];
         }
@@ -186,14 +188,20 @@ fn model_levels(writes: &[(u64, u8, u8)], clocks: u64) -> Vec<(u64, u64)> {
         count += 1;
         let phase = cc % 228;
         if phase == 9 || phase == 81 {
-            ch.iter_mut().for_each(Chan::divider);
+            for c in &mut ch {
+                c.divider();
+            }
         }
         if phase == 37 || phase == 149 {
             let v: u64 = ch.iter().map(|c| u64::from(c.sum / count)).sum();
             changes.push((tick, 65_534 * v / (30 + v)));
-            ch.iter_mut().for_each(|c| c.sum = 0);
+            for c in &mut ch {
+                c.sum = 0;
+            }
             count = 0;
-            ch.iter_mut().for_each(Chan::output);
+            for c in &mut ch {
+                c.output();
+            }
         }
     }
     changes
@@ -318,9 +326,8 @@ fn a2600_audio_catch_up_matches_the_one_clock_reference() {
     ]);
     cuts.push(12 * LINE_TICKS + 5);
     let mut machines = [boot(Config::default(), &rom), boot(Config::default(), &rom)];
-    let mut traces = core::array::from_fn::<_, 2, _>(|_| {
-        Inspect::trace(Trace::default(), TableKind::Exact)
-    });
+    let mut traces =
+        core::array::from_fn::<_, 2, _>(|_| Inspect::trace(Trace::default(), TableKind::Exact));
     let mut pcm = [Pcm::default(), Pcm::default()];
     let mut from = 0;
     for &to in &cuts {
@@ -371,7 +378,10 @@ fn volume_write_stems(clock: u32) -> ([u8; 2], [u8; 2]) {
     // The jump goes back to the start, which is harmless after the write.
     let rom = program(&code);
     let w = writes(&rom, 2 * LINE_TICKS);
-    assert!(w.contains(&(228 * 45 + u64::from(clock) * 45, AUDV0, 0)), "{w:?}");
+    assert!(
+        w.contains(&(228 * 45 + u64::from(clock) * 45, AUDV0, 0)),
+        "{w:?}"
+    );
     let mut m = boot(Config::default(), &rom);
     let closure = (228 + 149) * 45;
     play(&mut m, closure);
@@ -401,7 +411,16 @@ fn a2600_audio_phase_ignores_rsync_and_wsync() {
     let rom = program(&[0x85, 2, 0x85, 3, 0x4c, 0, 0xf0]);
     let mut m = boot(Config::default(), &rom);
     let mut diverged = false;
-    for cut in [1, 44, 45, 46, 5000, LINE_TICKS + 3, 20 * LINE_TICKS + 133, 40 * LINE_TICKS] {
+    for cut in [
+        1,
+        44,
+        45,
+        46,
+        5000,
+        LINE_TICKS + 3,
+        20 * LINE_TICKS + 133,
+        40 * LINE_TICKS,
+    ] {
         play(&mut m, cut);
         let phase = u64::from(m.a2600_audio().phase);
         assert_eq!(phase, cut.div_ceil(45) % 228, "at {cut}");

@@ -27,6 +27,13 @@
 //!    cycle and restarts the board on a CPU boundary in the same Md epoch.
 //!    The physical switch levels and committed EEPROM bytes survive power.
 //!
+//! 6. TIA audio advances with the picture on the same colour clocks. Its
+//!    closures update a mixer that emits the canonical 48 kHz PCM (mono on
+//!    both lanes). A run emits the frames whose grid edge lies strictly
+//!    before its cut, and a frame whose edge is the cut waits for the next
+//!    run. Chip phase, held level, grid index and partial area are state
+//!    (`A26S`). The frames are not. See the TIA spec §10. \[1]
+//!
 //! # Known unknowns
 //!
 //! See the TIA, RIOT, 6507 and cartridge specifications for hardware unknowns.
@@ -331,7 +338,7 @@ pub struct Machine {
     medium: top_state::file::Medium,
     cpu: Cpu<M6507>,
     tia: Tia,
-    sound: audio::Sound,
+    sound: audio::TiaSound,
     riot: top_riot::Riot,
     cart: Mapper,
     board: A2600BoardState,
@@ -496,7 +503,7 @@ impl System<A2600> {
             cpu: cold_cpu(power),
             ports: Ports::new(config, image),
             tia: Tia::COLD,
-            sound: audio::Sound::COLD,
+            sound: audio::TiaSound::COLD,
             riot: top_riot::Riot::power_on(RIOT_PATH, power),
             cart,
             board: A2600BoardState {
@@ -1021,12 +1028,8 @@ impl Machine {
                     .map(|[register, data]| (register, data));
                 let raster = self.tia.timing.raster();
                 let pixel = self.tia.start_clock(write, self.parameters.config.revision);
-                self.sound.clock(
-                    at,
-                    write,
-                    self.parameters.config.ticks_per_second(),
-                    output,
-                );
+                self.sound
+                    .clock(at, write, self.parameters.config.ticks_per_second(), output);
                 if matches!(write, Some((1, _))) {
                     self.ports.vblank(
                         self.parameters.config,

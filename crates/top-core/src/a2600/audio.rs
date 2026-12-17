@@ -35,7 +35,7 @@ pub struct AudioView {
 const BATCH: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub struct Sound {
+pub struct TiaSound {
     #[id(1)]
     pub(super) chip: Audio,
     #[id(2)]
@@ -82,7 +82,7 @@ impl<'a, O: FrameSink> Batch<'a, O> {
     }
 }
 
-impl Sound {
+impl TiaSound {
     pub const COLD: Self = Self {
         chip: Audio::COLD,
         mixer: TiaMixer::SILENT,
@@ -132,7 +132,9 @@ impl Sound {
         let Self { chip, mixer } = self;
         let mut batch = Batch::new(output);
         chip.run(count, write, |k, closure| {
-            mixer.advance((first + k) * COLOUR_TICKS, hz, true, |i, f| batch.push(i, f));
+            mixer.advance((first + k) * COLOUR_TICKS, hz, true, |i, f| {
+                batch.push(i, f);
+            });
             mixer.set_level(closure.level);
         });
         mixer.advance(to, hz, false, |i, f| batch.push(i, f));
@@ -150,8 +152,7 @@ impl Sound {
     ) {
         if let Some(closure) = self.chip.clock(write) {
             let mut batch = Batch::new(output);
-            self.mixer
-                .advance(at, hz, true, |i, f| batch.push(i, f));
+            self.mixer.advance(at, hz, true, |i, f| batch.push(i, f));
             batch.flush();
             self.mixer.set_level(closure.level);
         }

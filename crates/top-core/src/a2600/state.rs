@@ -15,7 +15,8 @@ use super::{
     io::{A2600InputChange, Controller, Jack},
 };
 use super::{
-    A2600BoardState, audio,
+    A2600BoardState,
+    audio::TiaSound,
     cart::{Geometry, Latches},
 };
 use top_tia::Tia;
@@ -63,7 +64,7 @@ pub struct Scalars {
     #[id(8)]
     serial: eeprom::Serial,
     #[id(9)]
-    sound: audio::Sound,
+    sound: TiaSound,
 }
 
 impl Machine {
@@ -181,7 +182,7 @@ impl Stateful for Machine {
         describe::<Jack, _>(w, RIGHT_PATH, JACK_CHUNK);
         describe::<InputPins, _>(w, INPUT_PATH, INPUT_CHUNK);
         describe::<eeprom::Serial, _>(w, eeprom::PATH, SERIAL_CHUNK);
-        describe::<audio::Sound, _>(w, SOUND_PATH, SOUND_CHUNK);
+        describe::<TiaSound, _>(w, SOUND_PATH, SOUND_CHUNK);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -531,7 +532,7 @@ mod tests {
         for (tag, digest) in [
             (BOARD_CHUNK, file::layout::<A2600BoardState>()),
             (JACK_CHUNK, file::layout::<Jack>()),
-            (SOUND_CHUNK, file::layout::<audio::Sound>()),
+            (SOUND_CHUNK, file::layout::<TiaSound>()),
         ] {
             let row = alloc::format!(
                 "{:08x} {} {digest:016x}",

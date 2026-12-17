@@ -159,15 +159,23 @@ pub struct Closure {
 
 /// The reference mono transfer for the sum `v` of two stems (0..=30).
 #[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "v is clamped to 30, so the level is at most 32,767"
+)]
 pub const fn mono_level(v: u8) -> u16 {
-    let v = v as u32;
+    let v = if v > 30 { 30 } else { v } as u32;
     (65_534 * v / (30 + v)) as u16
 }
 
 /// Isolated per-channel level of the stereo transfer, for `v` of 0..=15.
 #[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "v is clamped to 15, so the level is at most 32,767"
+)]
 pub const fn stereo_level(v: u8) -> u16 {
-    let v = v as u32;
+    let v = if v > 15 { 15 } else { v } as u32;
     (98_301 * v / (30 + v)) as u16
 }
 

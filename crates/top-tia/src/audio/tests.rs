@@ -16,10 +16,10 @@ fn step_pair(channel: &mut Channel) {
     channel.output_phase();
 }
 
-fn programmed(audc: u8, audf: u8) -> Channel {
+fn programmed(mode: u8, rate: u8) -> Channel {
     Channel {
-        audc,
-        audf,
+        audc: mode,
+        audf: rate,
         audv: 15,
         ..Channel::COLD
     }
@@ -179,8 +179,7 @@ fn audio_waveform_periods() {
     assert_eq!(period(&asymmetric), Some(31), "sparse divide by 31");
     let tail = &asymmetric[155..186];
     assert_eq!(
-        tail.windows(2).filter(|w| w[0] != w[1]).count()
-            + usize::from(tail[0] != tail[30]),
+        tail.windows(2).filter(|w| w[0] != w[1]).count() + usize::from(tail[0] != tail[30]),
         2
     );
     let settled = mode(0, 8);
@@ -225,7 +224,7 @@ fn audio_run_matches_per_clock_stepping() {
         let mut stepped = Audio::COLD;
         let mut chunked = Audio::COLD;
         let mut expected = Vec::new();
-        let mut seen = Vec::new();
+        let mut got = Vec::new();
         let mut cc = 0_u64;
         for _ in 0..60 {
             let count = u64::from(next() % 400);
@@ -238,12 +237,12 @@ fn audio_run_matches_per_clock_stepping() {
                     expected.push((cc + i, closure));
                 }
             }
-            chunked.run(count, write, |i, closure| seen.push((cc + i, closure)));
+            chunked.run(count, write, |i, closure| got.push((cc + i, closure)));
             cc += count;
             assert_eq!(stepped, chunked, "after {cc} clocks");
             assert!(chunked.valid());
         }
-        assert_eq!(expected, seen);
+        assert_eq!(expected, got);
     }
 }
 
