@@ -12,7 +12,7 @@ use super::{
     A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, Cpu, Direction, DomainId,
     InputPins, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, System, TIA_PATH, Time,
     Timing, VideoStandard, eeprom,
-    io::{A2600InputChange, Jack},
+    io::{A2600InputChange, Controller, Jack},
 };
 use super::{A2600BoardState, cart::Latches};
 use top_tia::Tia;
@@ -29,7 +29,7 @@ const INPUT_PATH: [u8; 4] = [8, 0, 0, 0];
 const JACK_CHUNK: [u8; 4] = *b"A26J";
 const INPUT_CHUNK: [u8; 4] = *b"A26I";
 const SERIAL_CHUNK: [u8; 4] = *b"A26E";
-const BOARD_VERSION: u16 = 2;
+const BOARD_VERSION: u16 = 3;
 const CART_VERSION: u16 = 2;
 const CPU_CHUNK: [u8; 4] = Cpu::<M6507>::CHUNK;
 
@@ -102,13 +102,13 @@ fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identi
     })
 }
 
-pub(super) fn config_bytes(config: Config) -> [u8; 26] {
+pub(super) fn config_bytes(config: Config) -> [u8; 27] {
     let console = match config.standard {
         VideoStandard::Ntsc => 0,
         VideoStandard::Pal => 1,
         VideoStandard::Secam => 2,
     };
-    let mut bytes = [0; 26];
+    let mut bytes = [0; 27];
     bytes[..4].copy_from_slice(&[
         console,
         config.scheme as u8,
@@ -130,7 +130,8 @@ pub(super) fn config_bytes(config: Config) -> [u8; 26] {
         ]
         .map(u8::from),
     );
-    bytes[24..].copy_from_slice(&config.controllers.map(|device| device as u8));
+    bytes[24..26].copy_from_slice(&config.controllers.map(Controller::code));
+    bytes[26] = u8::from(config.has_eeprom_slot());
     bytes
 }
 
@@ -198,14 +199,19 @@ impl Stateful for Machine {
         {
             return Err(StateError::InvalidScalar);
         }
+        let [left, right] = s.jacks.map(|jack| jack.device);
+        let slot = parameters.config.has_eeprom_slot();
+        if left.has_eeprom() || (right.has_eeprom() && !slot) {
+            return Err(StateError::InvalidScalar);
+        }
+        let queued = s.board.events.iter().take_while(|event| event.at.is_some());
+        if !A2600InputChange::queue_valid([left, right], slot, queued.copied()) {
+            return Err(StateError::InvalidScalar);
+        }
         let mut previous = Some(0);
         for event in s.board.events {
             let valid = match event.at {
-                Some(tick) => {
-                    previous.is_some_and(|at| tick >= at)
-                        && tick < MAX_CUT
-                        && event.valid(parameters.config.controllers)
-                }
+                Some(tick) => previous.is_some_and(|at| tick >= at) && tick < MAX_CUT,
                 None => {
                     event.kind == A2600InputChange::VACANT.kind
                         && event.port == 0
@@ -234,12 +240,12 @@ impl Stateful for Machine {
             return Err(StateError::InvalidScalar);
         }
         let outputs = s.riot.port_a_outputs();
-        let [left, right] = parameters.config.controllers;
         let [left_jack, right_jack] = s.jacks;
+        let right = right_jack.device;
         let blank = s.tia.timing.vblank_pins();
         let dumped = blank & 0x80 != 0;
-        let live = u8::from(left_jack.trigger_high(left, outputs >> 4))
-            | (u8::from(right_jack.trigger_high(right, outputs & 15)) << 1);
+        let live = u8::from(left_jack.trigger_high(outputs >> 4))
+            | (u8::from(right_jack.trigger_high(outputs & 15)) << 1);
         let serial_valid = if right.has_eeprom() {
             s.serial.valid(
                 outputs,
@@ -251,8 +257,8 @@ impl Stateful for Machine {
         };
         if !s.pins.triggers.valid(blank)
             || s.pins.triggers.levels(0) != live
-            || !left_jack.valid(left, outputs >> 4, dumped, at)
-            || !right_jack.valid(right, outputs & 15, dumped, at)
+            || !left_jack.valid(outputs >> 4, dumped, at)
+            || !right_jack.valid(outputs & 15, dumped, at)
             || !serial_valid
         {
             return Err(StateError::InvalidScalar);
@@ -379,7 +385,7 @@ fn version(tag: [u8; 4]) -> u16 {
     match tag {
         BOARD_CHUNK => BOARD_VERSION,
         CART_CHUNK => CART_VERSION,
-        TIA_CHUNK | INPUT_CHUNK => 2,
+        TIA_CHUNK | INPUT_CHUNK | JACK_CHUNK => 2,
         _ => 1,
     }
 }
@@ -500,6 +506,25 @@ mod tests {
     };
 
     const PENDING_WRITE: u64 = 12 * CPU_TICKS;
+    #[test]
+    fn a2600_controller_chunks_are_locked_at_their_versions() {
+        for (tag, digest) in [
+            (BOARD_CHUNK, file::layout::<A2600BoardState>()),
+            (JACK_CHUNK, file::layout::<Jack>()),
+        ] {
+            let row = alloc::format!(
+                "{:08x} {} {digest:016x}",
+                u32::from_be_bytes(tag),
+                version(tag)
+            );
+            assert!(
+                include_str!("../../../../schema.lock")
+                    .lines()
+                    .any(|line| line == row),
+                "append schema: {row}"
+            );
+        }
+    }
 
     #[test]
     fn a2600_malformed_images_leave_live_state_unchanged() {

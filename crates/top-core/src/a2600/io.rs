@@ -49,6 +49,22 @@
 //! - Driving steps advance the Gray sequence modulo four.
 //! - Joypad bits 0–3 carry up, down, left and right in that order.
 //! - Extra buttons follow jack pin order 5, then 9.
+//! - Each jack stores the device plugged into it in its savestate chunk.
+//!   `Config::controllers` is only the power-on choice, and part of the
+//!   identity. Swapping a controller needs no restart (owner rule): an
+//!   `Input::Attach` is an ordinary timestamped input, applied before any
+//!   guest bus effect at its tick. It unplugs the old device and plugs in
+//!   the new one released (zero sample, Gray step 0), republishes the pins
+//!   and re-anchors both RC nodes at that tick. The capacitors keep their
+//!   charge, as on a real jack. A power cycle keeps the devices, since it
+//!   resets the console and not the plugs. Samples are admitted against
+//!   the device plugged in at their tick, and an attach that would strand
+//!   a queued sample is refused. The right jack hosts a `SaveKey` or
+//!   `AtariVox` only when the machine carries the 32 KiB image block
+//!   (`Config::eeprom_slot`, implied by a power-on EEPROM). Attaching one
+//!   wakes the chip on whatever levels the guest presents, so the attach
+//!   itself is no START. Detaching releases the lines and idles the chip,
+//!   and the durable image keeps its bytes.
 //!
 //! # Register / port map
 //!
@@ -1393,8 +1409,10 @@ pub(super) const fn set_switch(pins: u8, switch: ConsoleSwitch, active: bool) ->
     (pins & !mask) | if high { mask } else { 0 }
 }
 
-/// Device wired to a controller jack at power-on.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Device wired to a controller jack. [`Config::controllers`] names the
+/// power-on device of each jack and part of the identity; an
+/// [`Input::Attach`] event changes the live device at its tick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
 pub enum Controller {
     /// Open jack.
@@ -1422,6 +1440,30 @@ pub enum Controller {
 impl Controller {
     pub(super) const fn has_eeprom(self) -> bool {
         matches!(self, Self::SaveKey | Self::AtariVox)
+    }
+
+    /// Stable one-byte device code, as carried by host events and movies.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// The device with this stable code, if any.
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => Self::Disconnected,
+            1 => Self::Joystick,
+            2 => Self::Paddles,
+            3 => Self::Driving,
+            4 => Self::Keypad,
+            5 => Self::BoosterGrip,
+            6 => Self::SegaPad,
+            7 => Self::Joy2BPlus,
+            8 => Self::SaveKey,
+            9 => Self::AtariVox,
+            _ => return None,
+        })
     }
 }
 
@@ -1455,6 +1497,12 @@ pub enum Input {
         colour: bool,
         difficulty_a: [bool; 2],
     },
+    /// Plug `controller` into `port` at the event tick. The new device starts
+    /// released: send a sample for it after the attach.
+    Attach {
+        port: u8,
+        controller: Controller,
+    },
     PowerOn,
 }
 
@@ -1468,6 +1516,7 @@ pub(super) enum InputKind {
     Driving = 4,
     Keypad = 5,
     Power = 6,
+    Attach = 7,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -1544,13 +1593,19 @@ impl A2600InputChange {
                     right as u8,
                 ],
             ),
+            Input::Attach { port, controller } => {
+                Self::new(K::Attach, port, [controller.code(), 0, 0, 0, 0])
+            }
             Input::PowerOn => Self::new(K::Power, 0, [0; 5]),
         }
     }
 
-    pub fn valid(self, controllers: [Controller; 2]) -> bool {
+    /// Whether the event is admissible when `controllers` are plugged in
+    /// at its tick. `eeprom_slot` says whether the right jack has an image
+    /// block to host a `SaveKey` or `AtariVox`.
+    pub fn valid(self, controllers: [Controller; 2], eeprom_slot: bool) -> bool {
         let data = self.data;
-        let device = controllers.get(usize::from(self.port)).copied();
+        let device = controllers.as_slice().get(usize::from(self.port)).copied();
         match self.kind {
             InputKind::Switch => {
                 self.port == 0
@@ -1586,7 +1641,31 @@ impl A2600InputChange {
                     && data[4] == 0
             }
             InputKind::Power => self.port == 0 && self.data == [0; 5],
+            InputKind::Attach => Controller::from_code(data[0]).is_some_and(|controller| {
+                (self.port == 1 || (self.port == 0 && !controller.has_eeprom()))
+                    && (!controller.has_eeprom() || eeprom_slot)
+                    && data[1..] == [0; 4]
+            }),
         }
+    }
+
+    /// Check an ordered queue against the devices plugged in before its
+    /// first event. An attach changes what later samples must match.
+    pub fn queue_valid(
+        mut controllers: [Controller; 2],
+        eeprom_slot: bool,
+        events: impl IntoIterator<Item = Self>,
+    ) -> bool {
+        for event in events {
+            if !event.valid(controllers, eeprom_slot) {
+                return false;
+            }
+            if event.kind == InputKind::Attach {
+                let controller = Controller::from_code(event.data[0]).expect("validated device");
+                controllers[usize::from(event.port)] = controller;
+            }
+        }
+        true
     }
 }
 
@@ -1736,14 +1815,31 @@ pub(super) struct Jack {
     gray: u8,
     #[id(3)]
     capacitors: [Capacitor; 2],
+    /// The device plugged in now. Power-on takes it from the configuration.
+    #[id(4)]
+    pub(super) device: Controller,
 }
 
 impl Jack {
-    pub const COLD: Self = Self {
-        sample: [0; 5],
-        gray: 0,
-        capacitors: [Capacitor::COLD; 2],
-    };
+    pub const fn cold(device: Controller) -> Self {
+        Self {
+            sample: [0; 5],
+            gray: 0,
+            capacitors: [Capacitor::COLD; 2],
+            device,
+        }
+    }
+
+    /// Unplug the current device and plug in `device`, released and with its
+    /// encoder at the origin. The capacitors keep their charge and are
+    /// re-anchored by the following [`Jack::publish`].
+    pub fn attach(&mut self, device: Controller) {
+        if self.device != device {
+            self.device = device;
+            self.sample = [0; 5];
+            self.gray = 0;
+        }
+    }
 
     pub fn sample(&mut self, change: A2600InputChange) {
         if change.kind == InputKind::Driving {
@@ -1783,8 +1879,8 @@ impl Jack {
         [row1, row2, row3, row4]
     }
 
-    pub const fn pins(self, controller: Controller) -> u8 {
-        match controller {
+    pub const fn pins(self) -> u8 {
+        match self.device {
             Controller::Joystick
             | Controller::BoosterGrip
             | Controller::SegaPad
@@ -1798,8 +1894,8 @@ impl Jack {
         }
     }
 
-    pub fn trigger_high(self, controller: Controller, outputs: u8) -> bool {
-        match controller {
+    pub fn trigger_high(self, outputs: u8) -> bool {
+        match self.device {
             Controller::Joystick
             | Controller::BoosterGrip
             | Controller::SegaPad
@@ -1823,12 +1919,12 @@ impl Jack {
         connection
     }
 
-    fn connections(self, controller: Controller, outputs: u8, dumped: bool) -> [Connection; 2] {
+    fn connections(self, outputs: u8, dumped: bool) -> [Connection; 2] {
         if dumped {
             return [Connection::DUMP; 2];
         }
         let [pin5, pin9] = self.extra_buttons();
-        match controller {
+        match self.device {
             Controller::Paddles => self.paddle_resistance().map(|r| {
                 let ohms = u64::from(r) * u64::from(POT_MAX) / u64::from(u16::MAX);
                 Connection::pot(u32::try_from(ohms).expect("one megohm pot"))
@@ -1847,20 +1943,13 @@ impl Jack {
         }
     }
 
-    pub fn publish(
-        &mut self,
-        controller: Controller,
-        outputs: u8,
-        dumped: bool,
-        at: u64,
-        standard: super::VideoStandard,
-    ) {
+    pub fn publish(&mut self, outputs: u8, dumped: bool, at: u64, standard: super::VideoStandard) {
         let rate = if standard == super::VideoStandard::Ntsc {
             NOMINAL_NTSC
         } else {
             NOMINAL_50HZ
         };
-        let connections = self.connections(controller, outputs, dumped);
+        let connections = self.connections(outputs, dumped);
         for (cap, connection) in self.capacitors.iter_mut().zip(connections) {
             cap.connect(at, rate, connection);
         }
@@ -1876,7 +1965,8 @@ impl Jack {
         cap.connection != Connection::DUMP && cap.voltage(at, rate) > trip
     }
 
-    pub fn valid(self, controller: Controller, outputs: u8, dumped: bool, at: u64) -> bool {
+    pub fn valid(self, outputs: u8, dumped: bool, at: u64) -> bool {
+        let controller = self.device;
         let kind = match controller {
             Controller::Joystick
             | Controller::BoosterGrip
@@ -1888,7 +1978,7 @@ impl Jack {
             _ => None,
         };
         let valid_sample = kind.map_or(self.sample == [0; 5], |kind| {
-            A2600InputChange::new(kind, 0, self.sample).valid([controller; 2])
+            A2600InputChange::new(kind, 0, self.sample).valid([controller; 2], false)
         });
         valid_sample
             && self.gray < 4
@@ -1896,7 +1986,7 @@ impl Jack {
             && self
                 .capacitors
                 .iter()
-                .zip(self.connections(controller, outputs, dumped))
+                .zip(self.connections(outputs, dumped))
                 .all(|(cap, connection)| {
                     cap.at <= at && cap.voltage <= ONE && cap.connection == connection
                 })

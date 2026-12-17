@@ -437,6 +437,12 @@ ordered patches, machine-altering settings and SHA-256 manifest of
 guest images, tape and firmware across loads, movies and netplay.
 Retain names and catalogue evidence for diagnosis only.
 
+The ports in identity are the power-on devices. The device plugged into
+each jack at a cut is state: it lives in the jack's chunk, and a
+timestamped attach input changes it without a restart. It is recorded
+like any other input, and the right-jack EEPROM block exists whenever
+the identity allows that jack to host one.
+
 | Form | Required contract |
 |---|---|
 | Slot | Same-instance scalar continuations and stamped block pages at any exclusive cut, including mid-hold and mid-byte. |
