@@ -18,9 +18,11 @@ period with reset routing off. Enter each HALT mode with a Z80 counter, a runnin
 timer and a scheduled alarm. Compare RAM, timer phase, display position and wake
 latency.
 
-**Current implementation choice.** Spec only. Follow [1] for defined MCU gates and
+**Current implementation choice.** Follow [1] for defined MCU gates and
 watchdog periods. Provisionally count each fc period as one master tick for
 watchdog and STOP warm-up, independent of gear. Retain the RTC per [8].
 External deep-sleep clocks remain unknown.
 
 See also [U-1332](U-1332-ngp-poweroff-retention-and-handshake.md) and [U-1333](U-1333-ngp-rtc-crystal-and-off-domain.md).
+
+**Watchdog phase on a period change (MCU1).** When WDMOD changes the period while the watchdog runs, MCU1 keeps the elapsed phase modulo the new period. Provisional; measure the first overflow after a period change on hardware.

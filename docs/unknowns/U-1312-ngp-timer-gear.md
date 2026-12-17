@@ -15,6 +15,6 @@ FF1040–1052 clamps requests to 4 but cannot establish reset or codes 5–7.
 Change gear just before a match and compare the next two intervals. Read $80 before
 and after each change and trace reset separately.
 
-**Current implementation choice.** Spec only. Single-source (ares) [2], use
+**Current implementation choice.** Single-source (ares) [2], use
 128/512/2048/32768 master ticks and retain prescaler phase. Gear defaults to 4 with a
 three-bit exponent.

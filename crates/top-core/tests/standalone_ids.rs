@@ -299,3 +299,17 @@ fn nmos_6502_chunk_identity() {
     assert_eq!(Cpu::<M6502>::VERSION, 1);
     assert_eq!(file::layout::<Snapshot>(), 0x0d08_9419_8535_c90f);
 }
+
+#[test]
+fn ngp_mcu_and_tlcs_chunk_identity() {
+    use top_core::ngp::mcu::Mcu;
+    use top_state::{Stateful, file};
+    use top_tlcs900::{Cpu, Scalars};
+    assert_eq!((Cpu::CHUNK, Cpu::VERSION), (*b"T9H ", 3));
+    assert_eq!(
+        file::layout::<file::CpuImage<Scalars>>(),
+        0x10d0_06b4_70d0_f5bb
+    );
+    assert_eq!((Mcu::CHUNK, Mcu::VERSION), (*b"NMCU", 1));
+    assert_eq!(file::layout::<Mcu>(), 0x91bc_63f4_9749_6791);
+}

@@ -232,7 +232,8 @@ impl Request {
             .saturating_add(u64::from(self.states) * period(self.gear))
     }
 
-    pub(crate) fn valid_end(self, end: u64) -> bool {
+    #[must_use]
+    pub fn valid_end(self, end: u64) -> bool {
         end >= self.end()
             && end > self.start
             && (end - self.start) % period(self.gear) == 0
@@ -520,6 +521,10 @@ impl Cpu {
         self.0.time
     }
     #[must_use]
+    pub fn resume_at(&self) -> Option<u64> {
+        (self.0.resume_at != 0).then_some(self.0.resume_at)
+    }
+    #[must_use]
     pub fn halted(&self) -> bool {
         self.0.halted
     }
@@ -692,7 +697,7 @@ impl Stateful for Cpu {
     type Scalars = Scalars;
     type Config = ();
     const CHUNK: [u8; 4] = *b"T9H ";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
     fn config(&self) -> &() {
         &()
     }

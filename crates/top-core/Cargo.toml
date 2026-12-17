@@ -28,6 +28,7 @@ psg-coverage = ["top-psg/path-coverage"]
 
 [dependencies]
 top-m92 = { path = "../top-m92" }
+top-tlcs900 = { path = "../top-tlcs900" }
 sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
 top-audio = { path = "../top-audio" }
