@@ -618,10 +618,11 @@ impl Tia {
         ];
         masks[5] = self.playfield_run(h0, n);
         let video_blank = self.timing.video_blank;
-        let any = masks.iter().fold(0, |all, mask| all | mask);
+        let [a, b, c, d, e, f] = masks;
+        let any = a | b | c | d | e | f;
         if !video_blank {
-            for (i, &(a, b)) in PAIRS.iter().enumerate() {
-                if a != 6 && masks[usize::from(a)] & masks[usize::from(b)] != 0 {
+            for (i, &(x, y)) in PAIRS.iter().enumerate() {
+                if x != 6 && masks[usize::from(x)] & masks[usize::from(y)] != 0 {
                     self.collisions |= (0x80 >> (i % 2)) << (8 * (i / 2));
                 }
             }
@@ -634,10 +635,13 @@ impl Tia {
             } else if any >> k & 1 == 0 {
                 background
             } else {
-                let sources = masks.iter().enumerate().fold(0, |bits, (i, mask)| {
-                    bits | (usize::from(mask >> k & 1 != 0) << i)
-                });
-                u32::from(self.colour(sources, h0 + k as u16, rev))
+                let sources = (a >> k & 1)
+                    | (b >> k & 1) << 1
+                    | (c >> k & 1) << 2
+                    | (d >> k & 1) << 3
+                    | (e >> k & 1) << 4
+                    | (f >> k & 1) << 5;
+                u32::from(self.colour(sources as usize, h0 + k as u16, rev))
             };
             out[k] = PixelCode(tia | code);
         }
@@ -724,7 +728,7 @@ impl Tia {
                     count = 0;
                 }
                 let whole = ((to - at) / period) as usize;
-                if whole > 1 && pending.is_none() {
+                if whole > 1 && pending.is_none() && self.queue[0].is_none() {
                     self.settle(&mut lean);
                     let done = self.stretch(whole, rev, &mut codes[count..]);
                     if done != 0 {
