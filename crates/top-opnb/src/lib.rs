@@ -953,7 +953,7 @@
 //! written from the Neo Geo CD constant `Grid::YM`. A cartridge profile needs the YM
 //! clock as a board input: the number of its grid ticks per YM input clock. On both
 //! cartridge boards the LSPC divides the master clock by 3 to make the 8 MHz YM
-//! clock (wiki \[34], `ref: MAME@7713cf7:src/mame/snk/neogeo.h:34`, `ref:
+//! clock (wiki \[34], `ref: MAME@7713cf7:src/mame/snk/neogeo.h:35`, `ref:
 //! MAME@7713cf7:src/mame/snk/neogeo.cpp:1960`), so only the master clock differs.
 //!
 //! ```text
@@ -1170,21 +1170,23 @@
 //! Reference   AES and MVS stereo                                   MVS mono boards (MV1FZ and the mono drivers)   Evidence
 //! Geolith     FM and ADPCM at weight 1, SSG at weight 1,            No mono mode                                   geo_ymfm.c:106-114, geo_mixer.c
 //!             same for AES and MVS
-//! MAME        SSG 0.84 to each side, FM and ADPCM 0.98 per side     SSG 0.84, FM and ADPCM 0.49 per side into      neogeo.cpp:1965-1973,2003-2009,2050-2059
+//! MAME        SSG 0.84 to each side, FM and ADPCM 0.98 per side     SSG 0.84, FM and ADPCM 0.49 per side into      neogeo.cpp:1965-1973,2003-2009,2050-2059,2461-2490,2805-2808; neopcb.cpp:78-81
 //!                                                                  the one speaker
 //! FBNeo       FM and ADPCM 1.00 per side, SSG 0.20 to both          No mono mode                                   neo_run.cpp:4289-4291
 //! ```
 //!
 //! The numeric weights are not comparable across emulators: each is in its own sample
-//! units. Only MAME separates stereo and mono boards, and it does so for the MV1FZ,
-//! Kizuna 4 Player and Irritating Maze drivers. **Contract:** the core's digital
+//! units. Only MAME separates stereo and mono boards. It selects the mono
+//! configuration for the MV1FZ, Kizuna 4 Player, Irritating Maze and Pop 'n Bounce
+//! drivers and for the NEO-PCB board driver. **Contract:** the core's digital
 //! output is the Geolith unit-weight sum of §6 for every cartridge board. A board
 //! profile (stereo AES, stereo MVS, mono MVS) is a revisioned presentation gain
 //! applied after it, as in §6.3 step 2 and ADR-0005, and no profile changes core
 //! state. The MAME numbers are the only per-board evidence and are single-source
 //! (MAME); calibrated gains and the AES headphone path need a measurement
 //! (U-2477). `ref: Geolith@b165a0d:src/geo_ymfm.c:106-114`, `ref:
-//! MAME@7713cf7:src/mame/snk/neogeo.cpp:1965-1973,2003-2009,2050-2059,2461-2490`, `ref:
+//! MAME@7713cf7:src/mame/snk/neogeo.cpp:1965-1973,2003-2009,2050-2059,2461-2490,2805-2808`,
+//! `ref: MAME@7713cf7:src/mame/snk/neopcb.cpp:78-81`, `ref:
 //! FBNeo@c6e0c69:src/burn/drv/neogeo/neo_run.cpp:4289-4291`, wiki \[35], \[36].
 //!
 //! ### 8.7 Cartridge fixture expectations
