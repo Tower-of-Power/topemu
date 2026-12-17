@@ -1,0 +1,12 @@
+	Bank1Table	= $f010	; ?
+	VBLANK	= $1	; unused
+	MainLoop	= $f00c
+	WSYNC	= $2
+	SwitchToBank1	= $f01b	; ?
+	VSYNC	= $0	; unused
+	COLUBK	= $9
+	Bank1Entry	= $f000	; ?
+	INCLUDED_FLAG	= $fe	; unused
+	Reset	= $f000
+	FRAME	= $80
+	Bank0Sub	= $f012	; ?

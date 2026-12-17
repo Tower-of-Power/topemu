@@ -1,0 +1,69 @@
+------- FILE game.asm LEVEL 1 PASS 2
+      1  3000 ????						; TopEmu debugger fixture, DASM dialect. Original source for this repository.
+      2  3000 ????						; Two 4 KiB banks (F8 layout). The program is a stub: it only has to give the
+      3  3000 ????						; symbol and source importers labels, local labels and a bank boundary.
+      4  3000 ????				      processor	6502
+      5  3000 ????
+      6  3000 ????	       00 00	   VSYNC      =	$00
+      7  3000 ????	       00 01	   VBLANK     =	$01
+      8  3000 ????	       00 02	   WSYNC      =	$02
+      9  3000 ????	       00 09	   COLUBK     =	$09
+     10  3000 ????	       02 80	   SWCHA      =	$0280
+     11  3000 ????	       00 80	   FRAME      =	$80	; RIOT RAM
+     12  3000 ????
+------- FILE equates.inc LEVEL 2 PASS 2
+      0  3000 ????				      include	"equates.inc"
+      1  3000 ????						; Included file: keeps one line of the listing outside the main source.
+      2  3000 ????	       00 fe	   INCLUDED_FLAG =	$FE
+------- FILE game.asm
+     14  3000 ????
+     15  3000 ????						; ---- bank 0 ----------------------------------------------------------
+     16  3000 ????				      seg	code
+     17  1000					      org	$1000
+     18  1000					      rorg	$F000
+     19  1000				   Reset
+     20  1000		       78		      sei
+     21  1001		       d8		      cld
+     22  1002		       a2 ff		      ldx	#$FF
+     23  1004		       9a		      txs
+     24  1005		       a9 00		      lda	#0
+     25  1007				   ClearLoop
+     26  1007		       95 00		      sta	0,x
+     27  1009		       ca		      dex
+     28  100a		       d0 fb		      bne	ClearLoop
+     29  100c		       ad f8 1f 	      lda	$1FF8	; hotspot: select bank 0 (idempotent)
+     30  100f				   MainLoop
+     31  100f		       20 15 f0 	      jsr	Bank0Sub
+     32  1012		       4c 1e f0 	      jmp	SwitchToBank1
+     33  1015				   Bank0Sub
+     34  1015		       a9 0e		      lda	#$0E
+     35  1017		       85 09		      sta	COLUBK
+     36  1019		       85 02		      sta	WSYNC
+     37  101b		       e6 80		      inc	FRAME
+     38  101d		       60		      rts
+     39  101e				   SwitchToBank1
+     40  101e		       ad f9 1f 	      lda	$1FF9	; hotspot: select bank 1
+     41  1021		       4c 00 f0 	      jmp	Bank1Entry
+     42  1ffc					      org	$1FFC
+     43  1ffc					      rorg	$FFFC
+     44  1ffc		       00 f0		      .word.w	Reset
+     45  1ffe		       00 f0		      .word.w	Reset
+     46  2000
+     47  2000							; ---- bank 1 ----------------------------------------------------------
+     48  2000					      org	$2000
+     49  2000					      rorg	$F000
+     50  2000				   Bank1Entry
+     51  2000		       a2 04		      ldx	#4
+     52  2002				   .again
+     53  2002		       bd 10 f0 	      lda	Bank1Table,x
+     54  2005		       85 09		      sta	COLUBK
+     55  2007		       ca		      dex
+     56  2008		       10 f8		      bpl	.again
+     57  200a		       ad f8 1f 	      lda	$1FF8	; hotspot: back to bank 0
+     58  200d		       4c 0f f0 	      jmp	MainLoop
+     59  2010				   Bank1Table
+     60  2010		       00 02 04 06*	      .byte.b	$00,$02,$04,$06,$08
+     61  2ffc					      org	$2FFC
+     62  2ffc					      rorg	$FFFC
+     63  2ffc		       00 f0		      .word.w	Bank1Entry
+     64  2ffe		       00 f0		      .word.w	Bank1Entry

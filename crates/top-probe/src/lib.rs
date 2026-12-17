@@ -4,6 +4,7 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+pub mod a2600;
 pub mod access;
 pub mod expression;
 pub mod listing;
