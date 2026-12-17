@@ -662,29 +662,64 @@ impl Tia {
         }
     }
 
-    /// Render up to `limit` whole clocks of the picture in one pass, when
-    /// nothing is queued, moving or locked. Returns the number of clocks
-    /// written to `out`, and leaves the beam after them.
-    fn stretch(&mut self, limit: u16, rev: Revision, out: &mut [PixelCode]) -> u16 {
-        let h0 = self.timing.h;
-        let blank_end = if self.timing.bar { 76 } else { HBLANK_CLOCKS };
-        if h0 < blank_end
-            || self.timing.rsync_origin.is_some()
-            || self.timing.blank_next_clock.is_some()
-            || self.queue[0].is_some()
-            || self.queue[1].is_some()
-            || !self.still()
-        {
-            return 0;
-        }
+    /// Whether the next picture clock can join a segment (see
+    /// [`Self::segments`]) with `pending` as its write. Timing writes
+    /// (VSYNC to RSYNC), HMOVE and the missile locks go through the general
+    /// path: they move the beam, start motion or bind objects together.
+    fn segment_ready(&self, pending: Option<(u8, u8)>) -> bool {
+        let t = &self.timing;
+        t.h >= if t.bar { 76 } else { HBLANK_CLOCKS }
+            && t.rsync_origin.is_none()
+            && t.blank_next_clock.is_none()
+            && pending.is_none_or(|(r, _)| r >= NUSIZ0 && !matches!(r, RESMP0 | RESMP1 | HMOVE))
+            && !self.queue.iter().flatten().any(|&[r, ..]| r == HMOVE)
+            && self.still()
+    }
+
+    /// Clocks, counting the next one, whose register state is the same: no
+    /// queued write retires before the clock after them. A graphics write
+    /// retires at the first call that follows it.
+    fn quiet_clocks(&self) -> u16 {
+        self.queue
+            .iter()
+            .flatten()
+            .map(|&[r, _, n]| if matches!(r, GRP0 | GRP1) { 1 } else { u16::from(n) })
+            .fold(u16::MAX, u16::min)
+    }
+
+    /// Render up to `starts` picture clocks from the beam, the last of
+    /// them cut short when `partial`. The write in `pending` lands on the
+    /// first clock. The clocks split only where a queued write retires, so
+    /// a write costs one segment instead of a run of general clocks. Each
+    /// segment runs [`Self::render`] over registers that do not change.
+    /// Returns the clocks written to `out`; the beam ends after them, or
+    /// at the cut clock.
+    fn segments(
+        &mut self,
+        starts: u16,
+        partial: bool,
+        pending: &mut Option<(u8, u8)>,
+        rev: Revision,
+        out: &mut [PixelCode],
+    ) -> u16 {
+        // The last clock of a line wraps the beam, so it stays general.
         let room = u16::try_from(out.len()).unwrap_or(u16::MAX);
-        let n = limit.min(LINE_CLOCKS - 1 - h0).min(room).min(64);
-        if n < 2 {
-            return 0;
+        let limit = starts.min(LINE_CLOCKS.saturating_sub(1 + self.timing.h)).min(room);
+        let mut done = 0;
+        while done < limit && self.segment_ready(*pending) {
+            // The write is not a timing write, so only the queue sees it.
+            self.effects(pending.take(), rev);
+            let n = (limit - done).min(self.quiet_clocks()).min(64);
+            self.render(self.timing.h, n, rev, &mut out[usize::from(done)..]);
+            // The registers hold, so the queue only counts down.
+            for _ in 1..n {
+                self.effects(None, rev);
+            }
+            done += n;
+            self.timing
+                .skip_clocks(n - u16::from(partial && done == starts));
         }
-        self.render(h0, n, rev, out);
-        self.timing.skip_clocks(n);
-        n
+        done
     }
 
     /// Catch up a half-open interval of Md ticks through at most one line.
@@ -740,10 +775,12 @@ impl Tia {
                     start = at;
                     count = 0;
                 }
-                let whole = u16::try_from((to - at) / period).unwrap_or(u16::MAX);
-                if whole > 1 && pending.is_none() && self.queue[0].is_none() {
+                if self.segment_ready(pending) {
                     self.settle(&mut lean);
-                    let done = self.stretch(whole, rev, &mut codes[count..]);
+                    let starts = u16::try_from((to - at).div_ceil(period)).unwrap_or(u16::MAX);
+                    let partial = (to - at) % period != 0;
+                    let done =
+                        self.segments(starts, partial, &mut pending, rev, &mut codes[count..]);
                     if done != 0 {
                         lean.known = false;
                         count += usize::from(done);

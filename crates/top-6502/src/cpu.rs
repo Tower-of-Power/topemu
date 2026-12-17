@@ -415,6 +415,11 @@ impl<P: Profile> Cpu<P> {
         (!self.state.reset_low && self.state.receipt.is_none()).then(|| self.current_request())
     }
 
+    /// Whether [`Self::proposal`] would offer request `id`, without building it.
+    pub(crate) fn offers(&self, id: u64) -> bool {
+        !self.state.reset_low && self.state.receipt.is_none() && self.state.id == id
+    }
+
     fn instruction(&self) -> (Op, Mode) {
         P::OPCODES[usize::from(self.state.opcode)]
     }

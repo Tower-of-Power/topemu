@@ -432,6 +432,9 @@ impl Mapper {
     }
 
     fn ram_port(&self, address: u16) -> Option<Port> {
+        // Every scheme that decodes a RAM port allocates its RAM, so a
+        // cartridge without RAM never reaches the scheme match.
+        self.ram.as_ref()?;
         match (self.scheme, address) {
             (
                 Scheme::Rom4KSc
