@@ -1181,3 +1181,11 @@ fn a2600_attach_hosts_and_releases_the_right_jack_eeprom() {
     assert_eq!(reloaded.a2600_controllers()[1], Controller::AtariVox);
     assert_eq!(positional(&system), positional(&reloaded));
 }
+
+#[test]
+fn a2600_controller_codes_round_trip() {
+    for code in 0..=9 {
+        assert_eq!(Controller::from_code(code).unwrap().code(), code);
+    }
+    assert_eq!(Controller::from_code(10), None);
+}

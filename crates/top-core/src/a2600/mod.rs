@@ -602,7 +602,9 @@ impl System<A2600> {
         )
     }
 
-    /// Enqueue a sample at an exclusive Md tick, in admission order on ties.
+    /// Enqueue a sample or a controller attach at an exclusive Md tick, in
+    /// admission order on ties. An attach that would leave a later queued
+    /// sample without its device is refused; queue it after that sample's tick.
     /// Power takes effect at the next CPU boundary after draining the bus.
     ///
     /// # Errors
