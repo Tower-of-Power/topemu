@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 top-music = { path = "../../crates/top-music" }
-top-cart = { path = "../../crates/top-cart", features = ["identify"] }
 top-content = { path = "../../crates/top-content" }
 # Blocking HTTPS on the database worker avoids an async runtime in the desktop app.
 ureq = { version = "3", default-features = false, features = ["rustls"] }

@@ -229,7 +229,16 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "join-bench": set(),
     # Host bench tool: loads media through top-content like the desktop does.
     "top-bench": {"top-core", "top-runtime", "top-session", "top-host-api", "top-content"},
-    "top-run": {"top-content", "top-core", "top-session", "top-runtime"},  # shared audio options and firmware lookup
+    # Shared audio options and firmware lookup. The Atari 2600 runner drives
+    # the session through the host API and decodes cheat codes.
+    "top-run": {
+        "top-cheats",
+        "top-content",
+        "top-core",
+        "top-host-api",
+        "top-runtime",
+        "top-session",
+    },
     # Headless sweep tool driving cartridge systems through core/session.
     "compat-sweep": {"top-core", "top-session", "top-cart", "top-host-api"},
     "top-tablegen": set(),

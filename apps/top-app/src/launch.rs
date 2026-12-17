@@ -2950,7 +2950,7 @@ pub(crate) mod tests {
         let staged = stage(&Config::default(), &scratch.0.join("config"), &cart).unwrap();
         assert_eq!(staged.family, Family::Atari2600);
         assert_eq!(staged.board.short, "4K");
-        assert_eq!(staged.board.source, BoardSource::Header);
+        assert_eq!(staged.board.source, BoardSource::Detected);
         assert_eq!(
             staged.files.save.file_name().and_then(|name| name.to_str()),
             Some(a2600::EEPROM_FILE),

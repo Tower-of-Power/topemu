@@ -368,7 +368,7 @@ impl Hotkey {
             Self::CycleMarsView => "Cycle 32X video view",
             Self::GameReset => "Atari 2600 Game Reset",
             Self::ConsoleSelect => "Atari 2600 Select",
-            Self::ConsoleColour => "Atari 2600 TV Type (Color / B&W)",
+            Self::ConsoleColour => "Atari 2600 TV type (Color / B&W)",
             Self::LeftDifficulty => "Atari 2600 left difficulty (A / B)",
             Self::RightDifficulty => "Atari 2600 right difficulty (A / B)",
             Self::VolumeDown => "Volume down",

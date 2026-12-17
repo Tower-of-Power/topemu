@@ -1099,3 +1099,114 @@ fn a_sample_for_the_new_device_is_accepted_before_the_attach_has_run() {
     run(&mut session);
     assert_eq!(session.device(0), Some(paddles));
 }
+
+fn ram_cheat(address: u32, value: u8) -> top_cheats::Patches {
+    top_cheats::Patches::from_patches([top_cheats::Patch::RamByte { address, value }])
+}
+
+#[test]
+fn ram_cheats_write_riot_ram_at_every_field_start() {
+    let mut session = boot(kernel(true));
+    let support = session.set_cheats(ram_cheat(0x80, 0x40));
+    assert!(support.ram && !support.rom);
+    // The first field ends before the program's first increment.
+    run(&mut session);
+    for _ in 0..3 {
+        run(&mut session);
+        // The program increments the counter once per field.
+        assert_eq!(session.system.a2600_peek(0x80), 0x41);
+    }
+    // ROM patches cannot be installed live and are dropped.
+    let rom = top_cheats::Patches::from_patches([top_cheats::Patch::RomByte {
+        address: 1,
+        value: 0,
+        compare: None,
+    }]);
+    session.set_cheats(rom);
+    assert!(session.cheats().is_empty());
+    assert!(session.integrity().enhancements.is_empty());
+}
+
+#[test]
+fn run_ahead_with_cheats_leaves_the_timeline_alone() {
+    let drive = |depth: Option<NonZeroU8>| {
+        let mut session = boot(kernel(true));
+        session.set_cheats(ram_cheat(0x80, 0x10));
+        session.set_run_ahead(depth);
+        (0..6)
+            .map(|_| {
+                let f = run(&mut session);
+                (f.hash, f.digests, f.cut)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(drive(None), drive(NonZeroU8::new(2)));
+}
+
+#[test]
+fn cheats_are_machine_altering_and_refused_by_claims() {
+    let mut session = boot(kernel(false));
+    session.set_cheats(ram_cheat(0x90, 1));
+    assert!(
+        session
+            .integrity()
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    );
+    assert!(matches!(
+        session.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    session.set_cheats(top_cheats::Patches::new());
+    assert!(session.integrity().enhancements.is_empty());
+    session
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert!(!session.set_cheats(ram_cheat(0x90, 1)).ram);
+    assert!(session.cheats().is_empty());
+}
+
+#[test]
+fn rom_patches_change_the_image_and_the_identity() {
+    let plain = kernel(false);
+    // The blank-lines count: `LDX #37`.
+    let at = plain.windows(2).position(|w| w == [0xa2, 37]).unwrap();
+    let patches = top_cheats::Patches::from_patches([
+        top_cheats::Patch::RomByte {
+            address: u32::try_from(at + 1).unwrap(),
+            value: 38,
+            compare: None,
+        },
+        top_cheats::Patch::RomByte {
+            address: 0x10_0000,
+            value: 0,
+            compare: None,
+        },
+    ]);
+    let mut image = plain.clone();
+    assert_eq!(apply_a2600_rom_patches(&mut image, &patches), 1);
+    assert_eq!(image[at + 1], 38);
+    assert_eq!(apply_a2600_rom_patches(&mut image, &patches), 0);
+    let rom_settings = A2600Settings {
+        patched_rom: true,
+        crop: Crop::Layout(Layout::Hz60),
+        ..A2600Settings::new(Config::default())
+    };
+    let mut session = A2600Session::new(rom_settings, image, None, INSTANCE).unwrap();
+    let mut stock = boot(plain);
+    run(&mut session);
+    run(&mut stock);
+    assert_eq!(lines(&run(&mut session)), 263);
+    assert_eq!(lines(&run(&mut stock)), 262);
+    assert_ne!(session.state_hash().unwrap(), stock.state_hash().unwrap());
+    assert!(matches!(
+        session.enter_integrity_claim(IntegrityClaim::Verify),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    assert!(
+        session
+            .integrity()
+            .enhancements
+            .contains(&top_host_api::EnhancementClass::MachineAltering)
+    );
+}

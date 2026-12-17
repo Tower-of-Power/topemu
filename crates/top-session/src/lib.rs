@@ -13,6 +13,7 @@ pub use a2600::{
     A2600_STANDARD_KEY, A2600_WINDOW_KEY, A2600Facts, A2600Movie, A2600Session, A2600Settings,
     Aspect, ConsoleSwitches, Crop, Layout, MovieEvent, Persistence, Window,
     a2600_controller_choice, a2600_controller_value, a2600_option_schema, a2600_settings,
+    apply_a2600_rom_patches,
 };
 pub use a2600_input::submit_a2600_input;
 pub use top_core::a2600::EEPROM_LEN as A2600_EEPROM_LEN;

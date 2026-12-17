@@ -11,11 +11,10 @@ use std::{
     path::PathBuf,
 };
 
-use top_cart::{
-    A2600Scheme as Scheme,
-    a2600::{self, MapperSource, ResolveError},
+use top_content::{
+    Family,
+    a2600::{self, MapperSource, ResolveError, Scheme},
 };
-use top_content::Family;
 use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config};
 use top_session::{A2600Facts, A2600Session, A2600Settings};
 use top_ui::shell::BoardSource;
@@ -98,8 +97,8 @@ pub(crate) fn resolve_problem(error: ResolveError) -> Problem {
     }
 }
 
-fn mapper_problem(error: &top_cart::A2600MapperError) -> Problem {
-    use top_cart::A2600MapperError as Error;
+fn mapper_problem(error: &a2600::MapperError) -> Problem {
+    use a2600::MapperError as Error;
     let summary = match error {
         Error::UnsupportedScheme(scheme) => format!(
             "The {scheme} cartridge scheme is recognised, but this version cannot run it yet. Choose another scheme in this game's Cartridge settings if you think it is wrong."
@@ -166,18 +165,18 @@ pub(crate) fn board_status(resolved: &Resolved, explicit: bool) -> BoardStatus {
         match resolved.source {
             MapperSource::Explicit => (BoardSource::Explicit, "You chose this scheme."),
             MapperSource::Catalogue => (
-                BoardSource::CartridgeFiles,
+                BoardSource::Catalogue,
                 "Identified by the cartridge catalogue.",
             ),
             MapperSource::Extension => (
-                BoardSource::Header,
-                "Identified by the file name's scheme suffix.",
+                BoardSource::FileName,
+                "Identified by the scheme suffix in the file name.",
             ),
             MapperSource::Signature => (
-                BoardSource::Header,
-                "Inferred from the program's bank-switching accesses.",
+                BoardSource::Detected,
+                "Detected from the program's bank-switching accesses.",
             ),
-            MapperSource::Size => (BoardSource::Header, "Inferred from the image size."),
+            MapperSource::Size => (BoardSource::Detected, "Detected from the image size."),
         }
     };
     let mut full = format!("{}. {evidence}", scheme_label(resolved.scheme));

@@ -2,13 +2,13 @@
 //! The Atari 2600 console switches: a bar under the picture and a menu.
 //!
 //! The console has five switches besides its power. Game Reset and Select are
-//! momentary. TV Type and the two difficulty switches stay where they are put
+//! momentary. TV type and the two difficulty switches stay where they are put
 //! and are shown as they read on the machine, so a loaded state or a rewind
 //! cannot leave the bar out of step. Every switch also has a hotkey.
-use egui::{Button, Panel, Role, Ui, accesskit::Toggled};
+use egui::{Panel, Role, Ui, accesskit::Toggled};
 
 use super::{Hotkey, Shell, ShellCommand, ShellModel};
-use crate::design::{self, size, space, text};
+use crate::design::{self, Button, space, text};
 
 /// A switch on the console that the shell operates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,7 +17,7 @@ pub enum ConsoleSwitch {
     GameReset,
     /// Momentary: Select.
     Select,
-    /// TV Type, Color or B&W.
+    /// TV type, Color or B&W.
     Colour,
     /// Left difficulty, A or B.
     LeftDifficulty,
@@ -41,7 +41,7 @@ impl ConsoleReading {
     const PRESENT: u8 = 128;
 
     /// `difficulty_a` is true for position A, left then right. `colour_wired`
-    /// is false on a SECAM console, where TV Type changes nothing.
+    /// is false on a SECAM console, where TV type changes nothing.
     #[must_use]
     #[allow(clippy::fn_params_excessive_bools)] // Five independent switches.
     pub const fn new(
@@ -83,13 +83,13 @@ impl ConsoleReading {
         self.has(Self::SELECT)
     }
 
-    /// TV Type is Color.
+    /// TV type is Color.
     #[must_use]
     pub const fn colour(self) -> bool {
         self.has(Self::COLOUR)
     }
 
-    /// The TV Type switch changes the picture.
+    /// The TV type switch changes the picture.
     #[must_use]
     pub const fn colour_wired(self) -> bool {
         self.has(Self::WIRED)
@@ -131,7 +131,7 @@ impl ConsoleSwitch {
         match self {
             Self::GameReset => "Game Reset",
             Self::Select => "Select",
-            Self::Colour => "TV Type",
+            Self::Colour => "TV type",
             Self::LeftDifficulty => "Left difficulty",
             Self::RightDifficulty => "Right difficulty",
         }
@@ -143,6 +143,16 @@ impl ConsoleSwitch {
         match self {
             Self::Colour => ("Color", "B&W"),
             _ => ("A", "B"),
+        }
+    }
+
+    /// A position as a tooltip or a menu says it.
+    const fn position_name(self, first: bool) -> &'static str {
+        match (self, first) {
+            (Self::Colour, true) => "Color",
+            (Self::Colour, false) => "B&W",
+            (_, true) => "A (Pro)",
+            (_, false) => "B (Amateur)",
         }
     }
 }
@@ -170,7 +180,7 @@ impl Shell {
                     ui.spacing_mut().item_spacing = egui::vec2(space::SM, space::XS);
                     ui.label(text::label("Console"));
                     if ui
-                        .add(Button::new("Power"))
+                        .add(Button::secondary("Power").small())
                         .on_hover_text(self.switch_hint(
                             ui,
                             Hotkey::Reset,
@@ -185,13 +195,17 @@ impl Shell {
                             ConsoleSwitch::GameReset => console.reset(),
                             _ => console.select(),
                         };
-                        let response = ui.add(Button::selectable(down, switch.name()));
+                        let response = ui.add(if down {
+                            Button::primary(switch.name()).small()
+                        } else {
+                            Button::secondary(switch.name()).small()
+                        });
                         let hint = self.switch_hint(ui, switch.hotkey(), "Press and release.");
                         if response.on_hover_text(hint).clicked() {
                             out.push(ShellCommand::Console(switch));
                         }
                     }
-                    design::divider(ui, space::XS);
+                    ui.separator();
                     for switch in [
                         ConsoleSwitch::Colour,
                         ConsoleSwitch::LeftDifficulty,
@@ -217,11 +231,12 @@ impl Shell {
         ui.label(text::help(switch.name()));
         for (position, label) in [(true, first), (false, second)] {
             let chosen = at == position;
-            let response = ui.add_enabled(
-                wired,
-                Button::selectable(chosen && wired, label)
-                    .min_size(egui::vec2(size::CONTROL_SM + space::MD, size::CONTROL_SM)),
-            );
+            let button = if chosen && wired {
+                Button::primary(label)
+            } else {
+                Button::secondary(label)
+            };
+            let response = ui.add_enabled(wired, button.small().min_width(space::XXXL));
             let name = format!("{} {label}", switch.name());
             ui.ctx().accesskit_node_builder(response.id, |node| {
                 node.set_label(name.clone());
@@ -232,7 +247,12 @@ impl Shell {
                 });
             });
             let hint = if wired {
-                self.switch_hint(ui, switch.hotkey(), "Flip the switch.")
+                let what = format!(
+                    "{} {}. Flip the switch.",
+                    switch.name(),
+                    switch.position_name(position)
+                );
+                self.switch_hint(ui, switch.hotkey(), &what)
             } else {
                 SECAM_NOTE.to_owned()
             };
@@ -276,8 +296,9 @@ impl Shell {
                 let wired = switch != ConsoleSwitch::Colour || console.colour_wired();
                 ui.add_enabled_ui(wired, |ui| {
                     ui.menu_button(switch.name(), |ui| {
-                        for (position, label) in [(true, first), (false, second)] {
+                        for (position, _) in [(true, first), (false, second)] {
                             let chosen = wired && at == position;
+                            let label = switch.position_name(position);
                             if design::menu_indent(ui, |ui| ui.radio(chosen, label)).clicked() {
                                 if !chosen {
                                     out.push(ShellCommand::Console(switch));

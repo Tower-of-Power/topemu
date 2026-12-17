@@ -19,7 +19,11 @@
 //! The TIA audio channels are not modelled yet (U-1409 area); the `AUDx`
 //! writes decode and are dropped, so sound adds no cost until that lands.
 //!
-//! `a2600-bench [--fields N] [--warmup N]` prints one report. `a2600-bench
+//! `--session` drives the same kernel through `A2600Session::run_frame` with
+//! the host's video, audio and presentation work (palette, window, phosphor
+//! off), so the report is the cost a frontend pays per field.
+//!
+//! `a2600-bench [--session] [--fields N] [--warmup N]` prints one report. `a2600-bench
 //! hold kernel SECONDS` follows the READY/DONE protocol of `md-bench hold`,
 //! so `tools/md-profile.py` can count and sample it from outside.
 use std::{
@@ -35,7 +39,8 @@ use top_core::{
 };
 use top_runtime::performance::{self, Stage};
 
-const USAGE: &str = "a2600-bench [--fields N] [--warmup N] | a2600-bench hold kernel SECONDS";
+const USAGE: &str =
+    "a2600-bench [--session] [--fields N] [--warmup N] | a2600-bench hold kernel SECONDS";
 
 // TIA write registers and RIOT addresses used by the kernel.
 const VSYNC: u8 = 0x00;
@@ -326,6 +331,107 @@ fn hold(seconds: u64) {
     wait();
 }
 
+/// The session scenario: the kernel through `run_frame` with video and PCM.
+struct SessionBench {
+    session: top_session::A2600Session,
+}
+
+impl SessionBench {
+    fn new() -> Self {
+        let session = top_session::A2600Session::new(
+            top_session::A2600Settings::new(Config::default()),
+            kernel().into(),
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        Self { session }
+    }
+
+    fn field(&mut self) -> Option<top_session::FrameDigests> {
+        use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, VideoOut};
+        struct Sink(u64);
+        impl top_host_api::AudioSink for Sink {
+            fn push(&mut self, batch: top_host_api::PcmBatch<'_>) {
+                self.0 += batch.frames.len() as u64;
+            }
+        }
+        impl top_host_api::EffectSink for Sink {
+            fn stage(&mut self, _: top_host_api::Effect) {}
+        }
+        let (mut audio, mut effects) = (Sink(0), Sink(0));
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut effects,
+        };
+        let outcome = self.session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        );
+        if let VideoOut::Software(frame) = &out.video {
+            black_box(frame.pixels.len());
+        }
+        assert_eq!(outcome, top_host_api::RunOutcome::FrameDone);
+        black_box(audio.0);
+        self.session.digests()
+    }
+}
+
+fn run_session(fields: u32, warmup: u32) {
+    let mut bench = SessionBench::new();
+    let hz = bench.session.ticks_per_second();
+    for _ in 0..warmup {
+        bench.field();
+    }
+    let begin = bench.session.cut().edge;
+    let wall = Instant::now();
+    let ((), sample) = performance::measure(true, Stage::Presentation, |_| {
+        for _ in 0..fields {
+            bench.field();
+        }
+    });
+    let wall = wall.elapsed();
+    let ticks = bench.session.cut().edge - begin;
+    let seconds = ticks as f64 / hz as f64;
+    println!(
+        "session: A2600Session::run_frame with video, PCM and presentation, kernel SHA-1 {}",
+        sha1_hex(&kernel())
+    );
+    println!(
+        "{fields} fields after {warmup} warm-up: {ticks} Md ticks = {seconds:.4} emulated s ({} ticks/field)",
+        ticks / u64::from(fields)
+    );
+    if let Some(counts) = sample.instructions {
+        let total = counts[Stage::Presentation as usize];
+        println!(
+            "host instructions: {total} total, {} per field, {:.0} per emulated second",
+            total / u64::from(fields),
+            total as f64 / seconds
+        );
+    } else {
+        println!("host instructions: unavailable (PMU denied)");
+    }
+    println!(
+        "wall: {:.3} ms/field, {:.2}x real time (quote only from a quiet run)",
+        wall.as_secs_f64() * 1000. / f64::from(fields),
+        seconds / wall.as_secs_f64()
+    );
+    let mut check = SessionBench::new();
+    let mut folded = 0_u64;
+    for _ in 0..warmup + fields {
+        let digests = check.field();
+        folded = folded.rotate_left(5) ^ digests.map_or(0, |d| d.vid2 ^ d.aud1.rotate_left(1));
+    }
+    let hash = check.session.state_hash().unwrap();
+    println!("field digest fold {folded:016x} · state hash {hash:?}");
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "hold") {
@@ -340,6 +446,10 @@ fn run() -> Result<(), String> {
     let warmup = parse(&args, "--warmup", 60)?;
     if fields == 0 {
         return Err(USAGE.into());
+    }
+    if args.iter().any(|arg| arg == "--session") {
+        run_session(fields, warmup);
+        return Ok(());
     }
     let mut bench = Bench::new();
     let hz = bench.machine.a2600_config().ticks_per_second();

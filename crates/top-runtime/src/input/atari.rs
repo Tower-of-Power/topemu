@@ -346,16 +346,16 @@ mod tests {
 
     #[test]
     fn paddle_keys_turn_the_knob_and_stay_inside_the_travel() {
+        // Right is pressed once and held: the knob keeps turning until it
+        // reaches the end of its travel and then stays there.
         let mut script = ScriptedInput::default();
-        for field in 0..40 {
-            script.push(
-                field,
-                crate::input::ControlChange {
-                    control: Control::Key(0x4f),
-                    pressed: field == 0,
-                },
-            );
-        }
+        script.push(
+            0,
+            crate::input::ControlChange {
+                control: Control::Key(0x4f),
+                pressed: true,
+            },
+        );
         let mut input = input(script);
         let mut last = 0;
         for field in 0..40 {

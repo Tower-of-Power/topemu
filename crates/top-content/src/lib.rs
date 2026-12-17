@@ -7,6 +7,12 @@
 mod archive;
 mod classify;
 mod disc;
+/// The Atari 2600 cartridge resolver, for hosts that may not depend on
+/// `top-cart` directly (ADR-0020, "Resolution and firmware").
+pub mod a2600 {
+    pub use top_cart::a2600::{CatalogueEntry, MapperSource, ResolveError, classify};
+    pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
+}
 pub mod firmware;
 mod identify;
 pub mod mmi;

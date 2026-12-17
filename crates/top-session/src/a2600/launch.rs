@@ -100,8 +100,8 @@ pub fn a2600_settings<'a>(
             BootBanks::Documented
         },
         colour: option("a2600_tv_type") != Some("bw"),
-        left_difficulty_a: option("a2600_difficulty_left") != Some("b"),
-        right_difficulty_a: option("a2600_difficulty_right") != Some("b"),
+        left_difficulty_a: option("a2600_difficulty_left") == Some("a"),
+        right_difficulty_a: option("a2600_difficulty_right") == Some("a"),
         controllers,
         // Every console can take a SaveKey or AtariVox in the right jack later.
         eeprom_slot: true,
@@ -159,7 +159,8 @@ mod tests {
         let settings = a2600_settings(Scheme::Rom4K, None, &none);
         assert_eq!(settings.config.standard, VideoStandard::Ntsc);
         assert_eq!(settings.config.controllers, [Controller::Joystick; 2]);
-        assert!(settings.config.colour && settings.config.left_difficulty_a);
+        assert!(settings.config.colour);
+        assert!(!settings.config.left_difficulty_a && !settings.config.right_difficulty_a);
         assert!(!settings.forced_standard);
         assert!(settings.config.has_eeprom_slot());
     }
@@ -201,7 +202,7 @@ mod tests {
             "a2600_port_1" => Some("driving"),
             "a2600_port_2" => Some("atarivox"),
             "a2600_tv_type" => Some("bw"),
-            "a2600_difficulty_right" => Some("b"),
+            "a2600_difficulty_left" => Some("a"),
             "a2600_power_on" => Some("seeded"),
             "a2600_phosphor" => Some("high"),
             "a2600_aspect" => Some("from-the-future"),

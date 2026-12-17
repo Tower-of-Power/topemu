@@ -2324,15 +2324,15 @@ fn music_macro_keyboard() {
 const ATARI_BOARD: BoardReading<'_> = BoardReading {
     short: "F8",
     full: "F8 — 8 KiB, two banks. Identified by the cartridge catalogue.",
-    source: BoardSource::CartridgeFiles,
+    source: BoardSource::Catalogue,
     console: Some(ConsoleReading::new(false, false, true, true, [true, false])),
 };
 
-/// A SECAM console: the TV Type switch is not wired to anything.
+/// A SECAM console: the TV type switch is not wired to anything.
 const SECAM_BOARD: BoardReading<'_> = BoardReading {
     short: "4K",
     full: "4K — 4 KiB, no banking. Identified by the cartridge catalogue.",
-    source: BoardSource::CartridgeFiles,
+    source: BoardSource::Catalogue,
     console: Some(ConsoleReading::new(false, false, true, false, [true, true])),
 };
 
@@ -2354,8 +2354,8 @@ fn atari_2600_console_bar_shows_every_switch_as_the_machine_reads_it() {
         "Power",
         "Game Reset",
         "Select",
-        "TV Type Color",
-        "TV Type B&W",
+        "TV type Color",
+        "TV type B&W",
         "Left difficulty A",
         "Left difficulty B",
         "Right difficulty A",
@@ -2368,8 +2368,8 @@ fn atari_2600_console_bar_shows_every_switch_as_the_machine_reads_it() {
     }
     // The machine reads Color, left A and right B; the bar says the same.
     for (name, on) in [
-        ("TV Type Color", true),
-        ("TV Type B&W", false),
+        ("TV type Color", true),
+        ("TV type B&W", false),
         ("Left difficulty A", true),
         ("Left difficulty B", false),
         ("Right difficulty A", false),
@@ -2391,7 +2391,7 @@ fn atari_2600_bar_buttons_send_console_commands() {
     for (name, switch) in [
         ("Game Reset", ConsoleSwitch::GameReset),
         ("Select", ConsoleSwitch::Select),
-        ("TV Type B&W", ConsoleSwitch::Colour),
+        ("TV type B&W", ConsoleSwitch::Colour),
         ("Left difficulty B", ConsoleSwitch::LeftDifficulty),
         ("Right difficulty A", ConsoleSwitch::RightDifficulty),
     ] {
@@ -2406,7 +2406,7 @@ fn atari_2600_bar_buttons_send_console_commands() {
         );
     }
     // A switch already in that position sends nothing.
-    let click = state.click(Role::Button, "TV Type Color");
+    let click = state.click(Role::Button, "TV type Color");
     let same = gallery.frame(model, [click], |_, _| {});
     assert!(
         !same
@@ -2458,7 +2458,7 @@ fn atari_2600_hotkeys_work_only_while_a_console_runs() {
 fn atari_2600_secam_console_disables_the_tv_type_switch() {
     let mut gallery = gallery();
     let state = gallery.settled(atari(&EMPTY, &SECAM_BOARD));
-    for name in ["TV Type Color", "TV Type B&W"] {
+    for name in ["TV type Color", "TV type B&W"] {
         assert!(state.node(Role::Button, name).1.is_disabled(), "{name}");
     }
     assert!(
@@ -2470,13 +2470,39 @@ fn atari_2600_secam_console_disables_the_tv_type_switch() {
     state.dump("atari-console-bar-secam");
 }
 
+/// The Atari 2600 settings rows as a desktop offers them.
+struct A2600Rows(
+    Vec<top_host_api::OptionCategory>,
+    Vec<top_host_api::OptionDef>,
+);
+
+impl top_host_api::OptionSet for A2600Rows {
+    fn categories(&self) -> &[top_host_api::OptionCategory] {
+        &self.0
+    }
+    fn schema(&self) -> &[top_host_api::OptionDef] {
+        &self.1
+    }
+    fn value(&self, key: &str) -> Option<&str> {
+        self.1
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| row.default.as_str())
+    }
+}
+
+fn a2600_rows() -> A2600Rows {
+    let (categories, rows) = top_session::a2600_option_schema(true);
+    A2600Rows(categories, rows)
+}
+
 #[test]
 fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
     use top_ui::settings::CartridgePage;
 
     let mut gallery = gallery();
     let mut window = SettingsWindow::default();
-    let options = MdSettings::default();
+    let options = a2600_rows();
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let page = CartridgePage {
         a2600_scheme: true,
@@ -2515,7 +2541,7 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
         gallery.see().page([], |ui| {
             let opener = ui.button("Open");
             if !window.is_open() {
-                window.open_cartridge(&opener, "pitfall".into(), "Pitfall!".into());
+                window.open_cartridge(&opener, "asteroids".into(), "Asteroids".into());
             }
             window.show(ui, &model);
         })
@@ -2533,25 +2559,7 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
 
 #[test]
 fn atari_2600_settings_page_lists_the_console_rows() {
-    use top_host_api::{OptionCategory, OptionDef, OptionSet};
-
-    struct Rows(Vec<OptionCategory>, Vec<OptionDef>);
-    impl OptionSet for Rows {
-        fn categories(&self) -> &[OptionCategory] {
-            &self.0
-        }
-        fn schema(&self) -> &[OptionDef] {
-            &self.1
-        }
-        fn value(&self, key: &str) -> Option<&str> {
-            self.1
-                .iter()
-                .find(|row| row.key == key)
-                .map(|row| row.default.as_str())
-        }
-    }
-    let (categories, rows) = top_session::a2600_option_schema(true);
-    let options = Rows(categories, rows);
+    let options = a2600_rows();
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let mut gallery = gallery();
     let mut window = SettingsWindow::default();
@@ -2576,7 +2584,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         gallery.see().page(events, |ui| {
             let opener = ui.button("Open");
             if !window.is_open() {
-                window.open_game(&opener, "pitfall".into(), "Pitfall!".into());
+                window.open_game(&opener, "asteroids".into(), "Asteroids".into());
             }
             window.show(ui, &model);
         })
@@ -2584,9 +2592,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
     draw(&mut gallery, vec![]);
     let state = draw(&mut gallery, vec![]);
     // The console page is the first page that has rows of its own.
-    let page = state
-        .find(Role::Button, "Atari 2600 Console")
-        .map(|(id, _)| id);
+    let page = state.find(Role::Button, "Console").map(|(id, _)| id);
     let page = page.expect("the Atari 2600 Console page");
     let click = UiEvent::Accessibility(ActionRequest {
         action: Action::Click,
@@ -2596,7 +2602,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
     });
     draw(&mut gallery, vec![click]);
     let state = draw(&mut gallery, vec![]);
-    for label in ["TV standard", "TV Type switch", "Power-on cartridge state"] {
+    for label in ["TV standard", "TV type switch", "Power-on cartridge state"] {
         assert!(
             state
                 .tree
